@@ -139,6 +139,9 @@ pub fn reloaded_text(changed: &[String]) -> String {
 }
 
 #[cfg(test)]
+mod cpu_tests;
+
+#[cfg(test)]
 pub(crate) mod tests {
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
@@ -444,7 +447,7 @@ pub(crate) mod tests {
     }
 
     /// Main red with one failed check: a held ticket waits on it.
-    struct RedMain;
+    pub(super) struct RedMain;
 
     impl super::super::Lanes for RedMain {
         fn pass(
@@ -687,13 +690,14 @@ pub(crate) mod tests {
         assert_eq!(*checks.borrow(), ["make verify"], "{report:?}");
     }
 
-    fn spec(
+    pub(super) fn spec(
         kind: crate::ports::job_runner::JobKind,
         ticket: crate::types::TicketId,
     ) -> crate::ports::job_runner::JobSpec {
         crate::ports::job_runner::JobSpec {
             models: None,
             lane: Default::default(),
+            token_limit: None,
             command: None,
             slot: None,
             quota: Default::default(),

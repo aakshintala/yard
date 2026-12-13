@@ -2,6 +2,7 @@
 //! work and streams left out of the sidebar, by latest post, each opening its channel as Home's
 //! rows do. Hiding and "Show in sidebar" are t-304's.
 
+use crate::ui::Fit as _;
 use rune::{El, ScrollSpec, col, text};
 use rune_kit::Kit;
 
@@ -87,7 +88,7 @@ pub fn view(h: &Hidden, k: &Kit, back: bool, _device: &Device) -> El {
                     .color(k.c.text_base)
                     .grow(1.0)
                     .min_w(0.0)
-                    .truncate(),
+                    .fit(k),
             ),
         );
     }

@@ -3335,6 +3335,7 @@ fn running_build(world: &World) -> (TicketId, String) {
         activation: None,
         docs: String::new(),
         lane: Default::default(),
+        token_limit: None,
         slot: None,
     };
     let handle = world.jobs.start(&job.key, &spec).unwrap();
@@ -4974,6 +4975,7 @@ fn local_failure(failed: &[&str], failed_on_base: &[&str]) -> JobOutput {
         running: Vec::new(),
         base_timed_out: false,
         token_lost: false,
+        test_report: None,
     }
 }
 
@@ -5160,6 +5162,7 @@ fn rerun_check(failed: &[&str], flaky: &[&str]) -> (JobState, JobOutput) {
         running: Vec::new(),
         base_timed_out: false,
         token_lost: false,
+        test_report: None,
     };
     (state, output)
 }
@@ -5267,6 +5270,7 @@ fn check_ended(exit: &str) -> JobOutput {
         running: Vec::new(),
         base_timed_out: false,
         token_lost: false,
+        test_report: None,
     }
 }
 
@@ -5287,6 +5291,7 @@ fn timed_out(
         base_timed_out,
         token_lost: false,
         flaky: Vec::new(),
+        test_report: None,
     }
 }
 
@@ -5891,6 +5896,7 @@ fn with_check_left_running(world: &World, ticket: TicketId) -> yard::store::Job 
         slot: None,
         builds: None,
         lane: Default::default(),
+        token_limit: None,
     };
     let handle = world.jobs.start(&left.key, &spec).unwrap();
     world.store.set_job_handle(left.id, &handle.0).unwrap();
@@ -6961,7 +6967,13 @@ fn a_failed_check_on_a_head_no_job_made_parks_with_no_repair() {
         panic!("expected a park");
     };
     assert_eq!(report.reason, ParkReason::JobFailed);
-    assert!(!world.record(ticket).contains(&"check.failed".to_string()));
+    // The failure is recorded for a ruling to repair (t-711), and the
+    // ticket parks on it with no repair job.
+    let record = world.record(ticket);
+    assert!(
+        record.ends_with(&["check.failed".to_string(), "parked".to_string()]),
+        "{record:?}"
+    );
     assert_eq!(world.job_kinds(), [JobKind::Check]);
 }
 
@@ -7022,6 +7034,7 @@ fn a_pass_that_died_while_the_repair_ran_waits_on_that_job_and_starts_no_second(
         activation: None,
         docs: String::new(),
         lane: Default::default(),
+        token_limit: None,
         slot: None,
     };
     let handle = world.jobs.start(&left.key, &spec).unwrap();
@@ -7428,6 +7441,7 @@ fn a_verify_already_running_cannot_undo_a_settlement() {
         activation: None,
         docs: String::new(),
         lane: Default::default(),
+        token_limit: None,
         slot: None,
     };
     assert_eq!(spec.findings.len(), 2);
@@ -10375,6 +10389,7 @@ fn a_check_left_behind_on_an_earlier_commit_is_discarded_and_the_new_head_checke
         activation: None,
         docs: String::new(),
         lane: Default::default(),
+        token_limit: None,
         slot: None,
     };
     let handle = world.jobs.start(&stale.key, &spec).unwrap();
@@ -11308,6 +11323,7 @@ fn a_verify_left_behind_before_an_adoption_does_not_close_the_adopted_heads_find
         activation: None,
         docs: String::new(),
         lane: Default::default(),
+        token_limit: None,
         slot: None,
     };
     let handle = world.jobs.start(&left.key, &spec).unwrap();
@@ -15688,6 +15704,7 @@ fn a_review_left_behind_from_before_trust_on_is_discarded_and_sent_to_the_review
         docs: String::new(),
         not_harness: Vec::new(),
         lane: Default::default(),
+        token_limit: None,
         slot: None,
     };
     let handle = world.jobs.start(&stale.key, &spec).unwrap();
@@ -18126,6 +18143,324 @@ fn a_fix_on_the_second_reviewer_s_family_voids_that_review() {
     assert_eq!(drive_with(&world, &conductor, ticket), Outcome::Done);
 }
 
+/// t-565: a merge call that errors after GitHub took it is read back before
+/// the merge lock is released: the PR reads as merged, so the merge is
+/// recorded and the lock is not let go with the outcome unknown.
+#[test]
+fn a_merge_call_that_errors_but_merged_is_recorded_before_the_lock_is_released() {
+    let (world, _) = file_world("merge-timeout-readback");
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let repo = repo_of(&world, ticket);
+    world.github.die_after_next_merge();
+
+    let _ = drive_with(&world, &merge_checked(&world), ticket);
+
+    let record = world.record(ticket);
+    assert!(record.contains(&"merge.done".to_string()), "{record:?}");
+    assert_eq!(world.store.merge_lock_holder(&repo).unwrap(), None);
+}
+
+/// t-565: before each PR read, whether `repo`'s merge lock is held live by
+/// `ticket`, read through the database file: one entry per read.
+fn lock_at_reads(world: &World, repo: &str, ticket: TicketId) -> Arc<Mutex<Vec<bool>>> {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let (db, clock, repo) = (
+        world.passes.join("yard.db"),
+        world.clock.clone(),
+        repo.to_string(),
+    );
+    let (db, log) = (rusqlite::Connection::open(db).unwrap(), seen.clone());
+    let db = Mutex::new(db);
+    world.github.on_read(move || {
+        let held: Option<(i64, i64)> = db
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT ticket_id, expires_at FROM merge_locks WHERE repo = ?1",
+                [&repo],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .ok();
+        let live = held.is_some_and(|(id, ends)| id == ticket.0 && ends > clock.now().0);
+        log.lock().unwrap().push(live);
+    });
+    seen
+}
+
+/// t-565 (D-565-1): a read-back that answers on its third try goes on, the
+/// lock held and live through the 5s and 10s waits, and the merge recorded.
+#[test]
+fn a_merge_read_back_that_answers_on_the_third_try_records_the_merge() {
+    let (world, _) = file_world("merge-readback-third");
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let repo = repo_of(&world, ticket);
+    world.github.time_out_next_merge(PrState::Merged, 2);
+    let seen = lock_at_reads(&world, &repo, ticket);
+    let start = world.clock.now();
+
+    assert_eq!(
+        drive_with(&world, &merge_checked(&world), ticket),
+        Outcome::Done
+    );
+
+    let record = world.record(ticket);
+    assert!(record.contains(&"merge.done".to_string()), "{record:?}");
+    assert!(!record.contains(&"parked".to_string()), "{record:?}");
+    assert_eq!(world.github.squashes().len(), 1);
+    assert!(world.clock.now().0 - start.0 >= 15_000);
+    let seen = seen.lock().unwrap().clone();
+    assert!(seen.ends_with(&[true, true, true]), "{seen:?}");
+    assert_eq!(world.store.merge_lock_holder(&repo).unwrap(), None);
+}
+
+/// t-565 (D-565-1): a read-back that never answers keeps the lock, renewed,
+/// for 10 minutes, then parks `job_failed` at the merge step and only then
+/// lets it go. The ticket's next pass reads the PR before anything else and
+/// makes no merge call until GitHub answers; then it records the merge.
+#[test]
+fn a_merge_read_back_that_never_answers_parks_and_then_reads_first() {
+    let (world, _) = file_world("merge-readback-never");
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let repo = repo_of(&world, ticket);
+    world.github.time_out_next_merge(PrState::Merged, u32::MAX);
+    let seen = lock_at_reads(&world, &repo, ticket);
+    let start = world.clock.now();
+
+    let outcome = drive_with(&world, &merge_checked(&world), ticket);
+
+    let Outcome::Park(report) = outcome else {
+        panic!("{outcome:?}");
+    };
+    assert_eq!(
+        (report.step, report.reason),
+        (Step::Merge, ParkReason::JobFailed)
+    );
+    assert!(
+        report.seen.contains("merge state unknown"),
+        "{}",
+        report.seen
+    );
+    assert!(world.clock.now().0 - start.0 >= 600_000);
+    // Reads at 0s, 5s, 15s, 35s and nine 60s on: 13, all locked; none at 600s.
+    let at_reads = seen.lock().unwrap().clone();
+    assert!(
+        at_reads.len() >= 13 && at_reads.ends_with(&[true; 13]),
+        "{at_reads:?}"
+    );
+    assert_eq!(world.store.merge_lock_holder(&repo).unwrap(), None);
+    assert!(!world.record(ticket).contains(&"merge.done".to_string()));
+
+    unpark(&world, ticket);
+    let reads = world.github.pr_reads();
+    assert!(merge_checked(&world).run(ticket).is_err());
+    assert_eq!(world.github.pr_reads(), reads + 1);
+    assert_eq!(world.github.squashes().len(), 1);
+
+    world.github.fail_next_reads(0);
+    assert_eq!(
+        drive_with(&world, &merge_checked(&world), ticket),
+        Outcome::Done
+    );
+    assert!(world.record(ticket).contains(&"merge.done".to_string()));
+    assert_eq!(world.github.squashes().len(), 1);
+}
+
+/// t-565: log, in the database, what the ticket's record holds the moment
+/// its merge lock row is deleted: `(merge.done count, parked count)`.
+fn log_lock_release(world: &World, ticket: TicketId) -> rusqlite::Connection {
+    let db = rusqlite::Connection::open(world.passes.join("yard.db")).unwrap();
+    db.execute_batch(&format!(
+        "CREATE TABLE release_log (done INTEGER, parked INTEGER);
+         CREATE TRIGGER release_seen AFTER DELETE ON merge_locks BEGIN
+           INSERT INTO release_log VALUES (
+             (SELECT COUNT(*) FROM events WHERE ticket_id = {id} AND name = 'merge.done'),
+             (SELECT COUNT(*) FROM events WHERE ticket_id = {id} AND name = 'parked'));
+         END;",
+        id = ticket.0
+    ))
+    .unwrap();
+    db
+}
+
+/// t-565: a second ticket asks for the repo's merge lock before every PR
+/// read; each answer (who holds it) is logged.
+fn second_asks_at_reads(
+    world: &World,
+    repo: &str,
+    second: TicketId,
+) -> Arc<Mutex<Vec<Option<TicketId>>>> {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let store = Store::open(&world.passes.join("yard.db"), world.clock.clone()).unwrap();
+    let (repo, log) = (repo.to_string(), seen.clone());
+    world.github.on_read(move || {
+        // Reads before the merge step find the lock free: not asked then.
+        if store.merge_lock_holder(&repo).unwrap().is_none() {
+            return;
+        }
+        let held = store
+            .take_merge_lock(&repo, second, "lane-b", MERGE_LOCK)
+            .unwrap();
+        log.lock().unwrap().push(held);
+    });
+    seen
+}
+
+/// t-565: the lock is let go only after the merge is recorded, and a second
+/// ticket asking at each read finds it held by the first, never free.
+#[test]
+fn a_second_ticket_cannot_merge_before_a_timed_out_merge_is_recorded() {
+    let (world, _) = file_world("merge-readback-second");
+    let first = world.ticket(TicketKind::Task, &[]);
+    let second = world.ticket(TicketKind::Task, &[]);
+    let repo = repo_of(&world, first);
+    let log = log_lock_release(&world, first);
+    world.github.time_out_next_merge(PrState::Merged, 2);
+    let asked = second_asks_at_reads(&world, &repo, second);
+
+    assert_eq!(
+        drive_with(&world, &merge_checked(&world), first),
+        Outcome::Done
+    );
+
+    let asked = asked.lock().unwrap().clone();
+    assert!(
+        asked.len() >= 3 && asked.iter().all(|by| *by == Some(first)),
+        "{asked:?}"
+    );
+    let (done, parked): (i64, i64) = log
+        .query_row("SELECT done, parked FROM release_log", [], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .unwrap();
+    assert_eq!((done, parked), (1, 0));
+}
+
+/// t-565: with no answer for the bound, the park is recorded before the lock
+/// is released, and the second ticket was held off through the whole wait.
+#[test]
+fn an_unknown_merge_outcome_is_parked_before_the_lock_is_released() {
+    let (world, _) = file_world("merge-readback-second-never");
+    let first = world.ticket(TicketKind::Task, &[]);
+    let second = world.ticket(TicketKind::Task, &[]);
+    let repo = repo_of(&world, first);
+    let log = log_lock_release(&world, first);
+    world.github.time_out_next_merge(PrState::Merged, u32::MAX);
+    let asked = second_asks_at_reads(&world, &repo, second);
+
+    let outcome = drive_with(&world, &merge_checked(&world), first);
+    assert!(matches!(outcome, Outcome::Park(_)), "{outcome:?}");
+
+    let asked = asked.lock().unwrap().clone();
+    assert!(
+        asked.len() >= 13 && asked.iter().all(|by| *by == Some(first)),
+        "{asked:?}"
+    );
+    let (done, parked): (i64, i64) = log
+        .query_row("SELECT done, parked FROM release_log", [], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .unwrap();
+    assert_eq!((done, parked), (0, 1));
+}
+
+/// t-565 (D-565-2): the ten minutes are wall time from the first read, reads
+/// included. Each read takes 30s on the clock; each is given what is left,
+/// the last is cut to it, and the park is made by the bound.
+#[test]
+fn slow_read_backs_are_cut_to_the_time_left_and_park_by_ten_minutes() {
+    let (world, _) = file_world("merge-readback-slow");
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world.github.time_out_next_merge(PrState::Merged, u32::MAX);
+    world
+        .github
+        .reads_take(world.clock.clone(), Duration::from_secs(30));
+    let starts = Arc::new(Mutex::new(Vec::new()));
+    let (at, clock) = (starts.clone(), world.clock.clone());
+    let reader = Store::open(&world.passes.join("yard.db"), world.clock.clone()).unwrap();
+    let repo = repo_of(&world, ticket);
+    world.github.on_read(move || {
+        if reader.merge_lock_holder(&repo).unwrap().is_some() {
+            at.lock().unwrap().push(clock.now().0);
+        }
+    });
+
+    let outcome = drive_with(&world, &merge_checked(&world), ticket);
+
+    assert!(matches!(outcome, Outcome::Park(_)), "{outcome:?}");
+    let began = starts.lock().unwrap()[0];
+    let took = world.clock.now().0 - began;
+    assert!(took <= 600_000, "parked after {took}ms");
+    let limits = world.github.read_limits();
+    assert!(limits.iter().all(|left| *left <= Duration::from_secs(600)));
+    assert!(
+        limits.last().unwrap() < &Duration::from_secs(30),
+        "{limits:?}"
+    );
+}
+
+/// t-565 (D-565-2): a park that cannot be written is tried again, and when
+/// it still fails the pass errors with the merge lock still held: it stays
+/// held, renewed, past its lease, so a second ticket cannot take it.
+#[test]
+fn an_unrecorded_unknown_merge_outcome_does_not_release_the_lock() {
+    let (world, _) = file_world("merge-readback-park-fails");
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let second = world.ticket(TicketKind::Task, &[]);
+    let repo = repo_of(&world, ticket);
+    world.github.time_out_next_merge(PrState::Merged, u32::MAX);
+    let db = rusqlite::Connection::open(world.passes.join("yard.db")).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER no_park BEFORE INSERT ON events WHEN NEW.name = 'parked'
+         BEGIN SELECT RAISE(ABORT, 'disk full'); END;",
+    )
+    .unwrap();
+
+    assert!(merge_checked(&world).run(ticket).is_err());
+    assert!(!world.record(ticket).contains(&"parked".to_string()));
+
+    // Hours past the lease, the lock is still the first ticket's.
+    world.clock.advance(Duration::from_secs(3 * 3600));
+    assert_eq!(
+        world
+            .store
+            .take_merge_lock(&repo, second, "lane-b", MERGE_LOCK)
+            .unwrap(),
+        Some(ticket)
+    );
+}
+
+/// t-565: a merge call that errors with the PR still open releases the lock
+/// and fails the pass as before; the next pass merges. One closed meanwhile
+/// parks `pr_closed`, the lock released (D-565-1).
+#[test]
+fn a_merge_read_back_that_finds_the_pr_open_or_closed_lets_the_lock_go() {
+    let (world, _) = file_world("merge-readback-open");
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let repo = repo_of(&world, ticket);
+    world.github.time_out_next_merge(PrState::Open, 0);
+    assert!(merge_checked(&world).run(ticket).is_err());
+    assert_eq!(world.store.merge_lock_holder(&repo).unwrap(), None);
+    assert!(!world.record(ticket).contains(&"merge.done".to_string()));
+    assert_eq!(
+        drive_with(&world, &merge_checked(&world), ticket),
+        Outcome::Done
+    );
+
+    let (world, _) = file_world("merge-readback-closed");
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let repo = repo_of(&world, ticket);
+    world.github.time_out_next_merge(PrState::Closed, 0);
+    let outcome = drive_with(&world, &merge_checked(&world), ticket);
+    let Outcome::Park(report) = outcome else {
+        panic!("{outcome:?}");
+    };
+    assert_eq!(
+        (report.step, report.reason),
+        (Step::Merge, ParkReason::PrClosed)
+    );
+    assert_eq!(world.store.merge_lock_holder(&repo).unwrap(), None);
+}
+
 /// pipeline.md section 4: a configured job node's `models` list reaches the
 /// pick, and its `session = "fresh"` governs the session, though the
 /// default pipeline's build node says otherwise.
@@ -18207,4 +18542,47 @@ fn a_renamed_continue_node_keeps_its_session_and_a_command_runs_in_the_lane() {
         .collect();
     assert!(!commands.is_empty());
     assert!(commands.iter().all(|spec| spec.head.is_none()));
+}
+
+/// t-711: the check of a head made by a merge of main at the CI wait fails
+/// and parks; an unpark with a ruling and no `--recheck` starts a fix job
+/// carrying the ruling, and the check runs only after it.
+#[test]
+fn a_ruling_on_a_failed_check_after_the_ci_wait_merged_main_starts_a_fix_with_the_ruling() {
+    let world = World::new();
+    let ticket = no_checks_at_the_pushed_head(&world);
+    conflict_on(&world, "c1");
+    world.clock.advance(Duration::from_secs(60 * 60));
+    world.git.set_merge_main(MergeMain::Merged(sha("m1")));
+    // The merged tree's check fails on a test the base passes.
+    let output = local_failure(&["widgets::holds_three"], &[]);
+    world.jobs.script(JobKind::Check, JobState::Failed, output);
+    let Outcome::Park(report) = world.run(ticket).outcome else {
+        panic!("expected a park");
+    };
+    assert_eq!(report.reason, ParkReason::JobFailed);
+    assert!(
+        world
+            .record(ticket)
+            .contains(&"wait_ci.merged_main".to_string())
+    );
+
+    let before = world.jobs.started().len();
+    unpark_ruling(&world, ticket, "raise that entry");
+    world.run(ticket);
+
+    // The first job after the unpark is the fix; a check follows it.
+    let after: Vec<JobKind> = world.jobs.started()[before..]
+        .iter()
+        .map(|spec| spec.kind)
+        .collect();
+    assert_eq!(after.first(), Some(&JobKind::Fix), "{after:?}");
+    assert!(after[1..].contains(&JobKind::Check), "{after:?}");
+    let fixes = jobs_of(&world, JobKind::Fix);
+    assert_eq!(fixes.len(), 1, "{:?}", world.record(ticket));
+    assert!(
+        fixes[0].brief.contains("raise that entry"),
+        "{}",
+        fixes[0].brief
+    );
 }

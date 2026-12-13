@@ -12,7 +12,8 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use crate::dispatcher::{Medians, brake, stopped};
-use crate::gauges::{Gauges, Limit};
+use crate::gauges::{Gauges, Limit, START_SPACING};
+use crate::ports::clock::{Clock, SystemClock};
 use crate::ports::job_runner::{
     JobHandle, JobKind, JobResult, JobRunner, JobSpec, JobState, LaneToken, Pick,
 };
@@ -232,6 +233,10 @@ pub const HOLD_GRACE: Duration = Duration::from_secs(600);
 /// guard's start.
 pub const CLAIM_WITHIN: Duration = Duration::from_secs(60);
 
+/// What a refused first claim says when the host is past its CPU ceiling:
+/// the slot stays held, and the guard asks again.
+pub const CPU_HELD: &str = "the host is past its CPU ceiling";
+
 /// Where a host's slot holds are kept for a restart (repos.md section 3).
 pub trait HoldLedger: Send + Sync {
     /// A slot is being taken: it is taken only if the hold is kept.
@@ -283,6 +288,10 @@ pub enum HeldBack {
     /// A red main's fix that fits the host waits for a slot, and takes it
     /// first (order.md, Amendment 2026-12-12).
     MainFix { ticket: Option<TicketId> },
+    /// The host's CPU guard is set and a build started there less than
+    /// [`START_SPACING`] ago: the next waits, so the reading it is admitted
+    /// on holds the last start's load (repos.md, Amendment 2026-12-12).
+    Spacing { left_secs: u64 },
 }
 
 impl HeldBack {
@@ -299,12 +308,16 @@ impl HeldBack {
                 limit: Limit::Memory,
                 ..
             } => "guard_memory",
+            HeldBack::Guard {
+                limit: Limit::Cpu, ..
+            } => "guard_cpu",
             HeldBack::Unread => "unread",
             HeldBack::Clearing { .. } => "clearing",
             HeldBack::Unkept { .. } => "unkept",
             HeldBack::Memory { .. } => "memory",
             HeldBack::Disk { .. } => "disk",
             HeldBack::MainFix { .. } => "main_fix",
+            HeldBack::Spacing { .. } => "spacing",
         }
     }
 }
@@ -342,6 +355,11 @@ impl std::fmt::Display for HeldBack {
             HeldBack::Disk { have_gb, need_gb } => write!(
                 f,
                 "{have_gb} GB of the lanes disk is free to promise, under the {need_gb} GB the build and the floor need"
+            ),
+            HeldBack::Spacing { left_secs } => write!(
+                f,
+                "a build started on this host less than {} seconds ago; the next may start in {left_secs} s",
+                START_SPACING.as_secs()
             ),
         }
     }
@@ -423,6 +441,15 @@ struct Taken {
     /// with the tickets placed on the host it held. An entry, even an empty
     /// one, opens the limit's wait condition.
     guarded: BTreeMap<Limit, BTreeSet<TicketId>>,
+    /// When the last build started here, in nanoseconds on `clock`'s
+    /// monotonic time (before its zero for a start a restart remembers):
+    /// on a host that reads its CPU pressure the next waits
+    /// [`START_SPACING`] after it. A check starts as it takes its slot; a
+    /// `yard slot run` when its guard claims the slot.
+    last_start: Option<i128>,
+    /// The clock the start spacing is read on; the system's when none is
+    /// set. A test sets a fake one.
+    clock: Option<Arc<dyn Clock>>,
 }
 
 /// A ticket waiting for a job slot.
@@ -436,6 +463,39 @@ struct Waiter {
 }
 
 impl Taken {
+    /// Now on the spacing clock's monotonic time.
+    fn monotonic(&self) -> Duration {
+        match &self.clock {
+            Some(clock) => clock.monotonic(),
+            None => SystemClock.monotonic(),
+        }
+    }
+
+    /// How long until a build may start after the last, on a host that
+    /// reads its CPU pressure; `None` when it may start now. A slot taken
+    /// for a `yard slot run` whose guard has not claimed it is a start
+    /// that has not happened yet: nothing starts beside it until it does,
+    /// or it is given back.
+    fn spacing_left(&self, gauges: &Gauges) -> Option<Duration> {
+        if !gauges.spaces_starts() {
+            return None;
+        }
+        if !self.unclaimed.is_empty() {
+            return Some(START_SPACING);
+        }
+        let since = self.monotonic().as_nanos() as i128 - self.last_start?;
+        let left = START_SPACING.as_nanos() as i128 - since;
+        u64::try_from(left)
+            .ok()
+            .filter(|left| *left > 0)
+            .map(Duration::from_nanos)
+    }
+
+    /// A build started now.
+    fn started(&mut self) {
+        self.last_start = Some(self.monotonic().as_nanos() as i128);
+    }
+
     /// Give back every slot whose claim is overdue; the keys given back.
     fn reap(&mut self) -> Vec<String> {
         let now = Instant::now();
@@ -541,6 +601,11 @@ impl Taken {
                 return Some(HeldBack::Guard { limit, why });
             }
         }
+        if let Some(left) = self.spacing_left(gauges) {
+            return Some(HeldBack::Spacing {
+                left_secs: left.as_secs_f64().ceil() as u64,
+            });
+        }
         // debt: a running build's promise counts whole, as if it used none of
         // it yet, since yardd does not read a build's own memory. Upgrade when
         // S6 records each build's memory: subtract what it uses now.
@@ -579,6 +644,11 @@ impl BuildSlots {
             changed: Condvar::new(),
             ledger: std::sync::OnceLock::new(),
         }
+    }
+
+    /// Read the start spacing on `clock` from now on: a test's fake clock.
+    pub fn set_clock(&self, clock: Arc<dyn Clock>) {
+        self.lock().clock = Some(clock);
     }
 
     /// Keep this host's holds in `ledger`, so a restart finds them again.
@@ -1184,6 +1254,9 @@ impl BuildSlots {
             taken.first_queued -= 1;
         }
         if let Ok(number) = granted {
+            if need.claim_within.is_none() {
+                taken.started();
+            }
             taken.keys.insert(key.to_string(), need.clone());
             taken.numbers.insert(key.to_string(), number);
             if let Some(within) = need.claim_within {
@@ -1215,15 +1288,49 @@ impl BuildSlots {
         if !taken.keys.contains_key(key) {
             return Ok(false);
         }
+        // The first claim is the build's start: a host that went past its CPU
+        // ceiling since the slot was granted starts nothing. The hold is kept
+        // unclaimed, its deadline renewed, for the guard to ask again.
+        if taken.unclaimed.contains_key(key)
+            && let Some(why) = taken
+                .gauges
+                .as_ref()
+                .and_then(|gauges| gauges.passed(Limit::Cpu))
+        {
+            // The start waits on the guard, as a build waiting for a slot
+            // does: its ticket opens `host:<name>:cpu`, and the guard, which
+            // goes on asking while the answer says so ([`CPU_HELD`]), claims
+            // once the host is back within the ceiling.
+            let ticket = taken.keys.get(key).and_then(|need| need.ticket);
+            taken.guarded.entry(Limit::Cpu).or_default().extend(ticket);
+            taken
+                .unclaimed
+                .insert(key.to_string(), Instant::now() + CLAIM_WITHIN);
+            return Err(format!("{CPU_HELD}: {why}"));
+        }
         // A claimed hold is written again when its guard names a new `pid`:
         // the command's group, once the command runs.
         if taken.unclaimed.contains_key(key) || pid.is_some() {
             if let Some((_, ledger)) = self.ledger.get() {
                 ledger.claimed(key, pid)?;
             }
+            // Each claim that is kept is the command's start (or, with the
+            // group's pid, its running): the next build waits from the
+            // latest, also for a hold a restart found already claimed.
             taken.unclaimed.remove(key);
+            taken.started();
         }
         Ok(true)
+    }
+
+    /// A build started `ago` before now, as the store kept it across a
+    /// restart: the next start waits out what remains of its 30 seconds.
+    pub fn restore_start(&self, ago: Duration) {
+        let mut taken = self.lock();
+        let at = taken.monotonic().as_nanos() as i128 - ago.as_nanos() as i128;
+        // A start the gate saw since is newer than the oldest build the store
+        // still holds a slot for: a reconnect does not move the clock back.
+        taken.last_start = Some(taken.last_start.map_or(at, |last| last.max(at)));
     }
 
     /// Whether the slot `key` holds waits for its guard to claim it.
@@ -2074,6 +2181,9 @@ impl Gated<'_> {
 }
 
 #[cfg(test)]
+mod cpu_tests;
+
+#[cfg(test)]
 mod tests {
     use std::collections::HashSet;
     use std::path::PathBuf;
@@ -2218,6 +2328,7 @@ mod tests {
             activation: None,
             docs: String::new(),
             lane: Default::default(),
+            token_limit: None,
             slot: None,
         }
     }
@@ -2610,7 +2721,7 @@ mod tests {
             mem_pressure: None,
             min_avail_mem_pct: 10,
             max_mem_pressure: None,
-            clear_below_gb: 0,
+            ..Default::default()
         }
     }
 
@@ -3728,6 +3839,7 @@ mod tests {
             | HeldBack::Unkept { .. }
             | HeldBack::Memory { .. }
             | HeldBack::Disk { .. }
+            | HeldBack::Spacing { .. }
             | HeldBack::MainFix { .. } => held.cause(),
         };
         let held =
