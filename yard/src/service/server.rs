@@ -529,13 +529,14 @@ impl Server {
                 park_bundle(&store, &*self.lanes, *ticket, &caller.actor)
             }
             Command::Import { command } => {
-                let store = Store::open_configured(&self.config.get(), self.clock.clone())?;
+                let config = self.config.get();
+                let store = Store::open_configured(&config, self.clock.clone())?;
                 let github =
-                    crate::cli::live_github(&self.config.get(), "main", &self.shared.tokens)?;
+                    crate::base_branch::import_port(&config, command, &self.shared.tokens)?;
                 crate::cli::import_command(
                     command,
                     &store,
-                    &self.config.get(),
+                    &config,
                     &github,
                     &mut request.stdin.as_bytes(),
                 )

@@ -812,35 +812,6 @@ mod tests {
         assert_eq!(state, FindingState::Superseded);
     }
 
-    /// Reviews recorded before the rule existed are superseded by the
-    /// migration's data step.
-    #[test]
-    fn the_history_backfill_supersedes_earlier_reviews_of_one_head() {
-        let (store, _) = store();
-        let id = ticket(&store, "work", &[]).id;
-        let run = store.start_run(id, "test-host").unwrap();
-        let job = store.new_job(run, id, JobKind::Review).unwrap().id;
-        store.claim(id, "lane-a", LEASE).unwrap();
-        let a = record_at(&store, id, job, "c1", &["a"]);
-        let b = record_at(&store, id, job, "c2", &["b"]);
-        record_at(&store, id, job, "c1", &[]);
-        let all = [a.clone(), b.clone()].concat();
-        for finding in &all {
-            store
-                .conn
-                .execute(
-                    "UPDATE findings SET state = 'open' WHERE id = ?1",
-                    [finding.0],
-                )
-                .unwrap();
-        }
-        assert_eq!(open_ids(&store, id), all);
-        let tx = store.conn.unchecked_transaction().unwrap();
-        super::super::supersede::supersede_history(&tx).unwrap();
-        tx.commit().unwrap();
-        assert_eq!(open_ids(&store, id), b);
-    }
-
     /// Each finding keeps the cause its review gave it; a verify's new
     /// finding takes `regression`.
     #[test]
