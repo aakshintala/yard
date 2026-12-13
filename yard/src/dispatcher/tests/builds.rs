@@ -501,3 +501,29 @@ fn a_job_started_while_the_clear_waits_for_the_fence_keeps_its_build() {
     drop(stop);
     assert_eq!(clearing.join().unwrap(), Vec::<TicketId>::new());
 }
+
+/// Two in-process hosts share one worktrees filesystem and both read 10 GB
+/// free under a 30 GB threshold. The first host's clear frees 25 GB, which
+/// is on the shared disk, so the second host must clear nothing; its own
+/// gauge never saw the bytes.
+#[test]
+fn a_clear_on_one_host_counts_for_a_host_sharing_its_disk() {
+    let mut rig = rig("builds-shared-disk", 25_000_000_000);
+    let first = rig.dispatcher.config.hosts["lane-host"].clone();
+    rig.dispatcher.config.hosts.insert("other-host".to_string(), first);
+    let a = rig.worktree("first host's");
+    let b = ticket(&rig.store, "second host's", &[]).id;
+    rig.event(b, "claim.done", json!({}));
+    rig.event(b, "placed", json!({ "host": "other-host" }));
+    let run = rig.store.start_run(b, "other-host").unwrap();
+    let job = rig.store.new_job(run, b, JobKind::Build).unwrap();
+    rig.store.finish_job(job.id, JobState::Succeeded, "", None).unwrap();
+    rig.park(a);
+    rig.park(b);
+    rig.disk(10);
+    rig.shared.slots("other-host").set_gauges(rig.shared.slots("lane-host").gauges());
+    let clear = |ticket| rig.lanes.clear_build(ticket).map_err(|e| e.to_string());
+    rig.clearing(&clear).low_disk("lane-host");
+    rig.clearing(&clear).low_disk("other-host");
+    assert_eq!(*rig.lanes.cleared.lock().unwrap(), vec![a]);
+}
