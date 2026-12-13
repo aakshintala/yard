@@ -25,8 +25,8 @@ use ureq::http::{Request, Response};
 
 use super::{
     BaseCi, Check, CheckState, CommentWrite, FailedLog, FailedTestPattern, GitHub, Issue,
-    IssueClose, IssueComment, IssueState, IssueWrite, NewIssue, OpenPr, PolledIssue, PrSnapshot,
-    PrState, Rerun, Reruns, ReviewStatus, RunAttempt,
+    IssueClose, IssueComment, IssueState, IssueWrite, Mergeable, NewIssue, OpenPr, PolledIssue,
+    PrSnapshot, PrState, Rerun, Reruns, ReviewStatus, RunAttempt,
 };
 use crate::ports::PortError;
 use crate::ports::clock::Clock;
@@ -1438,6 +1438,16 @@ fn header<T: std::str::FromStr>(response: &Response<ureq::Body>, name: &str) -> 
         .ok()
 }
 
+/// The PR's mergeable state from REST's `mergeable` (`null` while GitHub
+/// computes it) and `mergeable_state`, where `dirty` also means a conflict.
+fn mergeable(mergeable: Option<bool>, state: Option<&str>) -> Mergeable {
+    match (mergeable, state) {
+        (Some(false), _) | (_, Some("dirty")) => Mergeable::Conflicting,
+        (Some(true), _) => Mergeable::Mergeable,
+        (None, _) => Mergeable::Unknown,
+    }
+}
+
 #[derive(Deserialize)]
 struct Pull {
     number: i64,
@@ -1779,7 +1789,7 @@ impl GitHub for LiveGitHub {
             head: CommitSha(head),
             state,
             checks,
-            conflicting: pull.mergeable == Some(false),
+            mergeable: mergeable(pull.mergeable, pull.mergeable_state.as_deref()),
             merge_commit: pull
                 .merge_commit_sha
                 .filter(|_| state == PrState::Merged)

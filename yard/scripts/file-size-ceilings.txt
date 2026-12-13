@@ -33,11 +33,15 @@
 # t-649: briefs per repo; raised to the size after the change
 # raised for t-623 (DECISION-trial-1): red-main fix gets one review round and first claim on build slots
 9701 yard/src/conductor/drive.rs
+# t-596: the PR mergeable state is three-valued (UNKNOWN names itself in a ci_missing park), with tests
+9317 yard/src/conductor/drive.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # t-232 pipelines load from config: this file grew with the pipeline loader, command node, placement and their tests
 # raised for t-623 (DECISION-trial-1): red-main fix gets one review round and first claim on build slots
 # t-232 pipelines load from config: the pipeline walk, command node and session lookup live here
 9690 yard/src/conductor/drive.rs
+# t-596: the PR mergeable state is three-valued (UNKNOWN names itself in a ci_missing park), with tests
+4772 yard/src/conductor/position.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # t-232 pipelines load from config: this file grew with the pipeline loader, command node, placement and their tests
 # raised for t-623 (DECISION-trial-1): red-main fix gets one review round and first claim on build slots
@@ -53,10 +57,13 @@
 6692 yard/src/ports/git/live.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # t-664: #1161 grew it before the ratchet saw it; rate-limit guard fix
-2612 yard/src/ports/github/live.rs
+# t-596: the PR mergeable state is three-valued (UNKNOWN names itself in a ci_missing park), with tests
+2622 yard/src/ports/github/live.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # t-649: briefs per repo; raised to the size after the change
 2819 yard/src/ports/github/live/tests.rs
+# t-596: the PR mergeable state is three-valued (UNKNOWN names itself in a ci_missing park), with tests
+2828 yard/src/ports/github/live/tests.rs
 # t-643: the slot-run command env drops the Fiber session variables (5 lines in the runner's env setup)
 3584 yard/src/ports/job_runner/live.rs
 # raised for t-623 (DECISION-trial-1): red-main fix gets one review round and first claim on build slots
@@ -135,6 +142,13 @@
 2426 yard/tests/job_end.rs
 # t-232 pipelines load from config: this file grew with the pipeline loader, command node, placement and their tests
 1934 yard/tests/position_fold.rs
+# t-596: the PR mergeable state is three-valued (UNKNOWN names itself in a ci_missing park), with tests
+17573 yard/tests/end_to_end.rs
+# reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
+# t-649: briefs per repo; raised to the size after the change
+2424 yard/tests/job_end.rs
+# t-596: the PR mergeable state is three-valued (UNKNOWN names itself in a ci_missing park), with tests
+1938 yard/tests/position_fold.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # O10 adds red_main_holds_merges (config, reload, hold, status, tests); the key must live beside the other repo keys
 12609 yard/tests/service.rs
