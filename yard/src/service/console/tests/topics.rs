@@ -508,6 +508,9 @@ fn an_expired_permission_stays_in_needs_you_until_the_owner_opens_it() {
     assert_eq!(row["state"], "closed");
     assert_eq!(row["owes"], json!(["owner"]));
     assert_eq!(json_of(&world, "/api/nav")["needs_you"], 1);
+    let board = json_of(&world, "/api/needs-you");
+    assert_eq!(ids(&board["topics"]), [root], "needs-you lists it too");
+    assert_eq!(board["topics"][0]["owes"], "owner");
     let read = json_of(&world, &format!("/api/topics/{root}"));
     assert_eq!(read["posts"][0]["permission"]["state"], "expired");
     // Opening the thread reads its last post, the close: it leaves Needs you.
@@ -517,6 +520,7 @@ fn an_expired_permission_stays_in_needs_you_until_the_owner_opens_it() {
         .unwrap();
     assert!(needs(&world).is_empty());
     assert_eq!(json_of(&world, "/api/nav")["needs_you"], 0);
+    assert!(ids(&json_of(&world, "/api/needs-you")["topics"]).is_empty());
     assert_eq!(
         json_of(&world, &format!("/api/topics/{root}"))["owes"],
         json!([])

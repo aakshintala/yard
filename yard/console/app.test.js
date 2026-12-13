@@ -5621,6 +5621,11 @@ test("the permission card shows the role, its reason, tool, input, wait and the 
   assert.doesNotMatch(whole, /Show all/);
 });
 
+test("a permission card's Show all is a 44px target on a phone", () => {
+  const css = fs.readFileSync(path.join(__dirname, "app.css"), "utf8");
+  assert.match(css, /^  [^\n]*\.perm \.qshow \{ min-height: 44px; \}/m, "Show all is in the phone's indented 44px rule");
+});
+
 test("the permission card draws Markdown and HTML in its input literally, and says how many values were hidden", async () => {
   const page = await liveAt("#needs/topic/100", [], undefined, { now: PERM_NOW });
   const card = permCard(page);

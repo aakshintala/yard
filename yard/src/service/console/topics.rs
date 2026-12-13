@@ -280,6 +280,22 @@ pub fn needs_you(store: &Store) -> Result<Value, StoreError> {
             Ok(value)
         })
         .collect::<Result<Vec<_>, StoreError>>()?;
+    // An expired permission's thread the owner has not opened since is closed
+    // but still owed: after the open ones, as `Thread::expired_unseen` says.
+    let mut expired = Vec::new();
+    for thread in threads(store)?
+        .iter()
+        .filter(|thread| thread.expired_unseen && thread.member(OWNER))
+    {
+        let mut value = summary(store, &thread.topic)?;
+        value["owes"] = json!(OWNER);
+        value["asked_by"] = json!(thread.topic.root.sender);
+        value["work"] = json!(thread.work.as_ref().map(|work| &work.slug));
+        expired.push((last_at(&thread.topic), thread.topic.root.id, value));
+    }
+    expired.sort_by_key(|(at, id, _)| (*at, *id));
+    let mut topics = topics;
+    topics.extend(expired.into_iter().map(|(_, _, value)| value));
     let mut alerts = alert_posts(store)?;
     alerts.extend(round_alerts(store)?);
     alerts.extend(note_alerts(store, &open)?);

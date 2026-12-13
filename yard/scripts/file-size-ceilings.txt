@@ -14,7 +14,7 @@
 3859 yard/console/app.js
 # tests for the Settings screen (t-324) beside the screens they share helpers with
 # t-285: tests for the permission card
-6200 yard/console/app.test.js
+6205 yard/console/app.test.js
 # rendered Settings tests at 390px and 1280px (t-324)
 2114 yard/console/browser.test.js
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
@@ -91,7 +91,7 @@
 2794 yard/src/service/console/tests/threads.rs
 2179 yard/src/service/console/tests/writes.rs
 # t-285: permission rows in the topic feed
-1851 yard/src/service/console/topics.rs
+1867 yard/src/service/console/topics.rs
 # raised for t-623 (DECISION-trial-1): red-main fix gets one review round and first claim on build slots
 4184 yard/src/service/gate.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
