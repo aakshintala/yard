@@ -153,7 +153,8 @@
 # t-667 (repos.md S7): [hosts.<name>] max_cpu_pressure and build_threads live beside the host's other guard keys
 7087 yard/src/config.rs
 # t-667 (repos.md S7): the guard tick samples each host's CPU pressure where it keeps the host conditions
-7407 yard/src/dispatcher.rs
+# t-717: declares the main-read test module (its tests live in dispatcher/tests/main_read.rs)
+7408 yard/src/dispatcher.rs
 2603 yard/src/import.rs
 7405 yard/src/dispatcher.rs
 # t-232 pipelines load from config: this file grew with the pipeline work and merges of main
@@ -571,7 +572,8 @@
 # t-711: the reproduction test of a ruling on a failed check after the CI wait merged main
 18270 yard/tests/end_to_end.rs
 # t-638: test_report setting and its fields, on top of merges of main
-18557 yard/src/cli.rs
+# t-717: a test's fake GitHub answers the two reads of main's head and push runs the main read now makes
+18566 yard/src/cli.rs
 # t-638: test_report setting and its fields, on top of merges of main
 7065 yard/src/config.rs
 # t-638: test_report setting and its fields, on top of merges of main
