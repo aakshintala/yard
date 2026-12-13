@@ -512,6 +512,7 @@ fn default_output(kind: JobKind) -> JobOutput {
             quotes: Vec::new(),
             reading: None,
             open: Vec::new(),
+            blocks_main: Vec::new(),
             new: Vec::new(),
             surveyor: Vec::new(),
             preexisting: Vec::new(),

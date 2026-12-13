@@ -412,6 +412,19 @@ impl GitCall {
         )
     }
 
+    /// Whether the call makes the ticket's worktree: one the ticket takes
+    /// once it is placed on a host again after its worktree there was
+    /// removed.
+    pub fn makes_worktree(&self) -> bool {
+        matches!(
+            self,
+            GitCall::Worktree { .. }
+                | GitCall::FreshWorktree { .. }
+                | GitCall::Locate { .. }
+                | GitCall::WorktreeOn { .. }
+        )
+    }
+
     /// Whether the call is one of those a closed ticket still takes: the
     /// removals, clearing its build output, deleting its saved ref 30 days
     /// on, and the save a close
