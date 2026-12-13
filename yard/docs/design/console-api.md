@@ -1161,7 +1161,7 @@ The first conversation held in a thread, on a phone, found seven things. Two are
 | A post to the owner | A role's post in a thread the owner is a member of is drawn with its body in full, and no headline line above it: the headline is the line a list shows. A body over 2,000 bytes shows its first 2,000, cut at a line end, and "Show more". In a thread the owner is not a member of, a role's post stays headline first with "Show the detail" |
 | The reply box | Starts at two lines and grows with its text to eight, then scrolls. The same in Direct. The thread above stays scrolled to where it was as the box grows |
 | Posts that arrive while typing | A new post is added to the thread without redrawing the reply box: the draft, the cursor, the selection and a half-typed character of an input method are untouched |
-| Where the thread stands | A thread opens at its newest post. While the newest post is in view, a new one is scrolled to. When the owner has scrolled up, nothing moves, and a "New messages" button at the foot goes to the newest |
+| Where the thread stands | A thread opens at its newest post. While the newest post is in view, a new one is scrolled to. When the owner has scrolled up, nothing moves, and a "New messages" button at the foot goes to the newest. A thread or channel whose posts do not fill the screen draws them at the foot, against the box, on the page and in the app |
 
 ### Whether the role has it
 
