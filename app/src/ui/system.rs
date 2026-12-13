@@ -444,7 +444,7 @@ pub fn view(s: &System, k: &Kit, back: bool, _device: &Device) -> El {
                 .label(format!("{} {}", r.ticket, r.title))
                 .on_press(move |st: &mut State| super::ticket::open(st, id.clone()))
                 .child(text(format!("{} {}", r.ticket, r.title)).font(k.ty.ui).color(k.c.text_base).wrap())
-                .child(text(format!("{}{on}", r.step)).font(k.ty.small).color(k.c.text_muted)),
+                .child(text(format!("{}{on}", r.step)).font(k.ty.small).color(k.c.text_muted).wrap()),
         );
     }
     col().key("system").w_full().h_full().child(bar).child(

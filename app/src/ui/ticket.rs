@@ -314,7 +314,7 @@ fn status(d: &Detail, taker: &str) -> (String, Option<String>) {
 }
 
 pub fn view(t: &Ticket, k: &Kit, back: bool, device: &Device) -> El {
-    let mut bar = row().w_full().h(48.0).px(16.0).gap(8.0).center_y();
+    let mut bar = row().w_full().min_h(48.0).px(16.0).gap(8.0).center_y();
     if back {
         bar = bar.child(
             Button::new("Back")
@@ -410,13 +410,13 @@ fn head(t: &Ticket, d: &Detail, at: u64, k: &Kit) -> El {
     let (sentence, second) = status(d, &t.taker);
     let mut words = col()
         .grow(1.0)
-        .min_w(0.0)
+        .min_w(120.0)
         .gap(2.0)
         .child(text(sentence).font(k.ty.ui_medium).color(k.c.text_base).wrap().key("ticket-status"));
     if let Some(s) = second {
         words = words.child(text(s).font(k.ty.small).color(k.c.text_muted).wrap().key("ticket-since"));
     }
-    let mut block = row().key("ticket-block").w_full().gap(10.0).padding(12.0).radius(8.0);
+    let mut block = row().key("ticket-block").w_full().flex_wrap().gap(10.0).padding(12.0).radius(8.0);
     block = block.child(kind.mark(k)).child(words);
     if kind == Kind::Parked {
         block = block
@@ -424,7 +424,7 @@ fn head(t: &Ticket, d: &Detail, at: u64, k: &Kit) -> El {
             .border_sides([0.0, 0.0, 0.0, 4.0], k.c.warning.fg)
             .child(
                 row()
-                    .gap(6.0)
+                    .w_full().flex_wrap().gap(6.0)
                     .child(
                         Button::new("Unpark")
                             .variant(ButtonVariant::Contrast)
@@ -565,7 +565,12 @@ fn facts(t: &Ticket, d: &Detail, panel: bool, k: &Kit) -> Vec<El> {
         .map(|(label, value)| {
             let label = text(label).font(k.ty.small).color(k.c.text_muted);
             if panel {
-                row().w_full().gap(12.0).child(label.w(96.0)).child(value.grow(1.0).min_w(0.0))
+                row()
+                    .w_full()
+                    .flex_wrap()
+                    .gap(12.0)
+                    .child(label.min_w(96.0))
+                    .child(value.grow(1.0).min_w(0.0))
             } else {
                 col().w_full().gap(2.0).child(label).child(value)
             }
@@ -653,7 +658,7 @@ fn sections(t: &Ticket, d: &Detail, at: u64, k: &Kit) -> El {
                     .w_full()
                     .gap(2.0)
                     .child(text(format!("{}: {}", dec.id, dec.text)).font(k.ty.ui).color(ink).wrap())
-                    .child(text(capital(&by.join(", "))).font(k.ty.small).color(k.c.text_muted)),
+                    .child(text(capital(&by.join(", "))).font(k.ty.small).color(k.c.text_muted).wrap()),
             );
         }
         out = out.child(s);
@@ -787,9 +792,9 @@ fn activity(t: &Ticket, d: &Detail, at: u64, k: &Kit) -> El {
                         .color(k.c.text_muted)
                         .grow(1.0)
                         .min_w(0.0)
-                        .truncate(),
+                        .wrap(),
                 )
-                .child(text(span).font(k.ty.small).color(k.c.text_faint))
+                .child(text(span).font(k.ty.small).color(k.c.text_faint).wrap().min_w(0.0))
                 .child(text(if open { "▾" } else { "▸" }).font(k.ty.ui).color(k.c.text_faint).a11y_hidden()),
         );
         if open {

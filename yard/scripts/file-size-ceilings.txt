@@ -17,7 +17,8 @@
 3030 app/src/ui/thread.rs
 # t-605: every test Device names the new unsaved field
 # t-327 (D-327-2): the drawing leaves out the colours of what the floating bar covers, the bar's glyphs differing with the host's fonts
-1670 app/src/ui_tests.rs
+# t-327: the merge of main left this file one line over; the ticket's drawing-harness change (D-327-2) stays with the shared test helpers
+1671 app/src/ui_tests.rs
 # the Hidden channels row, place and Hide/Show in sidebar controls (t-313)
 # t-618: the park bar and card draw a workflow_edit park from its state (park_offer), as merged with main
 3882 yard/console/app.js

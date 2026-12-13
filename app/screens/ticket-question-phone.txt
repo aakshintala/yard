@@ -2,38 +2,38 @@ back "" 16 12 55 24 bg=#e0e0e0 ink=#202020 label="Back"
 - "Back" 28 14 31 20 bg=#e0e0e0 ink=#202020
 - "t-49" 79 18 295 12 bg=#e0e0e0 ink=#606060
 - "Renamed panes" 16 48 358 21 bg=#e0e0e0 ink=#202020
-ticket-block "" 16 81 358 142 bg=#e0e0e0 ink=#202020
-- "●" 28 93 12 118 bg=#e0e0e0 ink=#806000 label="Parked"
-- "Parked for Surveyor: waiting on answers to its questions." 50 93 117 80 bg=#e0e0e0 ink=#202020
-- "Waiting on answers to its questions. Since 2 Dec 10:40." 50 175 117 36 bg=#e0e0e0 ink=#606060
-- "Unpark" 189 95 45 20 bg=#e0e0e0 ink=#202020
-- "Answer" 264 95 47 20 bg=#e0e0e0 ink=#202020
-- "⋯" 341 95 9 20 bg=#e0e0e0 ink=#202020
-ticket-facts "" 16 239 358 168 bg=#e0e0e0 ink=#202020
-- "State" 28 251 96 20 bg=#e0e0e0 ink=#606060
-- "●" 136 251 12 20 bg=#e0e0e0 ink=#806000 label="Parked"
-- "Parked" 154 251 43 20 bg=#e0e0e0 ink=#202020
-- "Threads" 28 279 96 60 bg=#e0e0e0 ink=#606060
-- "Renamed panes (t-49) is stopped: The builder has questions before it can go on" 136 279 226 60 bg=#e0e0e0 ink=#202020 label="Renamed panes (t-49) is stopped: The builder has questions before it can go on"
-- "Filed" 28 347 96 20 bg=#e0e0e0 ink=#606060
-- "2 Dec 10:40" 136 347 226 20 bg=#e0e0e0 ink=#202020
-- "Issue #5290" 28 375 76 20 bg=#e0e0e0 ink=#202020 label="Issue #5290"
-- "Activity" 16 435 51 21 bg=#e0e0e0 ink=#202020
-- "3 steps, 1 failure" 75 440 299 12 bg=#e0e0e0 ink=#606060
-- "2 Dec 10:40" 16 464 62 20 bg=#e0e0e0 ink=#808080
-- "Claimed on box" 86 464 288 20 bg=#e0e0e0 ink=#606060
-- "2 Dec 10:40" 16 492 62 20 bg=#e0e0e0 ink=#808080
-- "Questions: 1 found" 86 492 288 20 bg=#e0e0e0 ink=#606060
-- "2 Dec 10:40" 16 520 62 20 bg=#e0e0e0 ink=#808080
-- "Parked: waiting on answers to its questions" 86 520 288 20 bg=#e0e0e0 ink=#202020
-- "Sessions" 16 568 60 21 bg=#e0e0e0 ink=#202020
-- "2" 84 573 290 12 bg=#e0e0e0 ink=#606060
-- "Review review" 16 603 88 20 bg=#e0e0e0 ink=#202020
-- "codex/gpt-6-luna · 10 Dec 15:30 · running · 3 events" 112 607 249 12 bg=#e0e0e0 ink=#606060
-- "›" 369 603 5 20 bg=#e0e0e0 ink=#808080
-- "Build" 16 643 30 20 bg=#e0e0e0 ink=#202020
-- "claude-opus-5-5 · 10 Dec 15:20 · ended 10 Dec 15:29 · 6 events" 54 647 307 12 bg=#e0e0e0 ink=#606060
-- "›" 369 643 5 20 bg=#e0e0e0 ink=#808080
+ticket-block "" 16 81 358 112 bg=#e0e0e0 ink=#202020
+- "●" 28 93 12 54 bg=#e0e0e0 ink=#806000 label="Parked"
+- "Parked for Surveyor: waiting on answers to its questions." 50 93 312 40 bg=#e0e0e0 ink=#202020
+- "Waiting on answers to its questions. Since 2 Dec 10:40." 50 135 312 12 bg=#e0e0e0 ink=#606060
+- "Unpark" 40 159 45 20 bg=#e0e0e0 ink=#202020
+- "Answer" 115 159 47 20 bg=#e0e0e0 ink=#202020
+- "⋯" 193 159 9 20 bg=#e0e0e0 ink=#202020
+ticket-facts "" 16 209 358 168 bg=#e0e0e0 ink=#202020
+- "State" 28 221 96 20 bg=#e0e0e0 ink=#606060
+- "●" 136 221 12 20 bg=#e0e0e0 ink=#806000 label="Parked"
+- "Parked" 154 221 43 20 bg=#e0e0e0 ink=#202020
+- "Threads" 28 249 96 60 bg=#e0e0e0 ink=#606060
+- "Renamed panes (t-49) is stopped: The builder has questions before it can go on" 136 249 226 60 bg=#e0e0e0 ink=#202020 label="Renamed panes (t-49) is stopped: The builder has questions before it can go on"
+- "Filed" 28 317 96 20 bg=#e0e0e0 ink=#606060
+- "2 Dec 10:40" 136 317 226 20 bg=#e0e0e0 ink=#202020
+- "Issue #5290" 28 345 76 20 bg=#e0e0e0 ink=#202020 label="Issue #5290"
+- "Activity" 16 405 51 21 bg=#e0e0e0 ink=#202020
+- "3 steps, 1 failure" 75 410 299 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 10:40" 16 434 62 20 bg=#e0e0e0 ink=#808080
+- "Claimed on box" 86 434 288 20 bg=#e0e0e0 ink=#606060
+- "2 Dec 10:40" 16 462 62 20 bg=#e0e0e0 ink=#808080
+- "Questions: 1 found" 86 462 288 20 bg=#e0e0e0 ink=#606060
+- "2 Dec 10:40" 16 490 62 20 bg=#e0e0e0 ink=#808080
+- "Parked: waiting on answers to its questions" 86 490 288 20 bg=#e0e0e0 ink=#202020
+- "Sessions" 16 538 60 21 bg=#e0e0e0 ink=#202020
+- "2" 84 543 290 12 bg=#e0e0e0 ink=#606060
+- "Review review" 16 573 88 20 bg=#e0e0e0 ink=#202020
+- "codex/gpt-6-luna · 10 Dec 15:30 · running · 3 events" 112 577 249 12 bg=#e0e0e0 ink=#606060
+- "›" 369 573 5 20 bg=#e0e0e0 ink=#808080
+- "Build" 16 613 30 20 bg=#e0e0e0 ink=#202020
+- "claude-opus-5-5 · 10 Dec 15:20 · ended 10 Dec 15:29 · 6 events" 54 617 307 12 bg=#e0e0e0 ink=#606060
+- "›" 369 613 5 20 bg=#e0e0e0 ink=#808080
 home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#202020
 bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#202020 label="Home"
 - "⌂" 56 792 9 21 bg=#e0e0e0 ink=#202020
