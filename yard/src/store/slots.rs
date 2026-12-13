@@ -36,7 +36,7 @@ pub struct SlotHold {
 impl Store {
     /// Keep a hold, as the slot is taken. A key already kept stays as it was.
     pub fn keep_slot_hold(&self, hold: &SlotHold) -> Result<(), StoreError> {
-        self.conn.execute(
+        let kept = self.conn.execute(
             "INSERT OR IGNORE INTO slot_holds
                  (key, host, ticket, repo, slot, builds, mem_mb, disk_gb, until_ms, claim_by_ms,
                   guard_pid, started_ms)
@@ -57,6 +57,19 @@ impl Store {
                 self.now().0
             ],
         )?;
+        self.note_start(&hold.host, kept > 0 && hold.claim_by_ms.is_none())?;
+        Ok(())
+    }
+
+    /// Keep `host`'s latest build start at now, when `started`.
+    fn note_start(&self, host: &str, started: bool) -> Result<(), StoreError> {
+        if started {
+            self.conn.execute(
+                "INSERT INTO host_build_starts (host, started_ms) VALUES (?1, ?2)
+                 ON CONFLICT (host) DO UPDATE SET started_ms = MAX(started_ms, ?2)",
+                params![host, self.now().0],
+            )?;
+        }
         Ok(())
     }
 
@@ -69,20 +82,32 @@ impl Store {
              WHERE key = ?1",
             params![key, pid, self.now().0],
         )?;
+        let host: Option<String> = self
+            .conn
+            .query_row("SELECT host FROM slot_holds WHERE key = ?1", [key], |row| {
+                row.get(0)
+            })
+            .optional()?;
+        if let Some(host) = host {
+            self.note_start(&host, true)?;
+        }
         Ok(())
     }
 
-    /// When the latest build still holding a slot on `host` started, in ms
-    /// on the store's clock: a build a check began when its slot was taken,
-    /// and a `yard slot run` when its guard claimed the slot. `None` when
-    /// none holds one. A restart reads it so the next start waits as it
+    /// When the latest build on `host` started, in ms on the store's clock,
+    /// whether or not it still holds its slot: a build a check began when its
+    /// slot was taken, and a `yard slot run` when its guard claimed the slot.
+    /// `None` when none has. A restart reads it so the next start waits as it
     /// would have (repos.md, Amendment 2026-12-12).
     pub fn latest_slot_start(&self, host: &str) -> Result<Option<i64>, StoreError> {
-        Ok(self.conn.query_row(
-            "SELECT MAX(started_ms) FROM slot_holds WHERE host = ?1",
-            [host],
-            |row| row.get(0),
-        )?)
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT started_ms FROM host_build_starts WHERE host = ?1",
+                [host],
+                |row| row.get(0),
+            )
+            .optional()?)
     }
 
     /// Give an unclaimed hold a new deadline, `claim_by_ms`: its guard runs
@@ -192,6 +217,31 @@ impl Store {
 mod tests {
     use super::*;
     use crate::store::testing::store;
+
+    #[test]
+    fn the_latest_start_outlives_the_hold_of_a_finished_build() {
+        let (store, _) = store();
+        assert_eq!(store.latest_slot_start("test-host").unwrap(), None);
+        let hold = SlotHold {
+            key: "k".to_string(),
+            host: "test-host".to_string(),
+            ticket: None,
+            repo: "example/widgets".to_string(),
+            slot: 1,
+            builds: None,
+            mem_mb: 0,
+            disk_gb: 0,
+            until_ms: Some(i64::MAX),
+            claim_by_ms: None,
+            guard_pid: None,
+        };
+        store.keep_slot_hold(&hold).unwrap();
+        let at = store.latest_slot_start("test-host").unwrap();
+        assert!(at.is_some());
+        store.drop_slot_hold("k").unwrap();
+        assert_eq!(store.latest_slot_start("test-host").unwrap(), at);
+        assert_eq!(store.latest_slot_start("other-host").unwrap(), None);
+    }
 
     #[test]
     fn caps_are_kept_per_host_and_can_be_changed() {
