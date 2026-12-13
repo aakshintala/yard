@@ -230,7 +230,17 @@ pub fn lines(
         if let Some(token) = &host.worker_token {
             hosts = true;
             let label = format!("worker token (yardd's copy, host {name})");
-            out.push(check(plain(&label, token, user(YARD), 0o600), accounts));
+            // The file need not exist: the host's worker registers with its
+            // issued token (identities.md, amendment 2026-12-06).
+            out.push(match token.exists() {
+                true => check(plain(&label, token, user(YARD), 0o600), accounts),
+                false => skipped(
+                    &label,
+                    Some(token),
+                    format!("{YARD} 0600"),
+                    "not written: the worker registers with its issued token",
+                ),
+            });
         }
     }
     if !hosts {
@@ -251,6 +261,27 @@ pub fn lines(
             label,
             None,
             format!("{WORKER} 0400"),
+            "no worker config given",
+        ),
+    });
+    // The worker renames a rotated token over its own, so the directory
+    // is the worker's: `/var/lib/yard-worker` in INSTALL.md, 0750 so the
+    // runner, in the worker's group, reads the lease beside the token.
+    let label = "worker token directory";
+    out.push(match worker {
+        Some(worker) => check(
+            plain(
+                label,
+                worker.token_file.parent().unwrap_or(Path::new("/")),
+                user(WORKER),
+                0o750,
+            ),
+            accounts,
+        ),
+        None => skipped(
+            label,
+            None,
+            format!("{WORKER} 0750"),
             "no worker config given",
         ),
     });

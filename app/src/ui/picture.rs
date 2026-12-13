@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use rune::{El, Tx, col, row, text};
+use rune::{El, ScrollSpec, Tx, col, row, text};
 use rune_kit::{Button, ButtonVariant, Kit};
 
 use super::{Device, Screen, State, home, mark, settings};
@@ -45,11 +45,12 @@ fn find(st: &mut State) -> Option<&mut Picture> {
 /// What a write came to: the console's answer, and the picture sent with it decoded for drawing.
 type Sent = (Result<Written, WriteError>, Option<(Vec<u8>, (u32, u32, Vec<u8>))>);
 
-/// Runs `job` off the UI thread with the kept origin, and lands what it gives with `done`.
-fn work(
-    st: &mut State,
-    job: impl FnOnce(&dyn Fetch, &str) -> Result<Sent, String> + Send + 'static,
-) {
+/// A write, which may be made twice: once more after sign-in.
+type Job = Arc<dyn Fn(&dyn Fetch, &str) -> Result<Sent, String> + Send + Sync>;
+
+/// Runs `job` off the UI thread with the kept origin, and lands what it gives. `again` when it
+/// is the one made by itself after sign-in, which is not made a third time.
+fn work(st: &mut State, job: Job, again: bool) {
     let (Some(handle), Some(origin)) = (st.handle.clone(), st.kept()) else {
         return;
     };
@@ -59,16 +60,33 @@ fn work(
     p.busy = true;
     p.line = Some("Sending".into());
     let fetch = Arc::clone(&st.fetch);
+    let retry = (!again).then(|| Arc::clone(&job));
     let spawned = rune::task::spawn("picture", move || {
         let answer = job(&*fetch, &origin);
-        handle.update(move |st, _| landed(st, answer));
+        handle.update(move |st, _| landed(st, answer, retry));
     });
     if spawned.is_err() {
-        landed(st, Ok((Err(WriteError::NoAnswer), None)));
+        landed(st, Ok((Err(WriteError::NoAnswer), None)), None);
     }
 }
 
-fn landed(st: &mut State, answer: Result<Sent, String>) {
+/// Lands a write's answer; a 401 `sign_in` opens the sign-in sheet when `retry` is the write to
+/// make once more.
+fn landed(st: &mut State, answer: Result<Sent, String>, retry: Option<Job>) {
+    if let (Ok((Err(WriteError::SignIn), _)), Some(job)) = (&answer, retry) {
+        super::signin::refused(
+            st,
+            Box::new(move |st, signed| {
+                if signed {
+                    work(st, job, true);
+                } else if let Some(p) = find(st) {
+                    p.busy = false;
+                    p.line = Some(WriteError::SignIn.line());
+                }
+            }),
+        );
+        return;
+    }
     let (line, written) = match answer {
         Err(why) => (why, None),
         Ok((Err(e), _)) => (e.line(), None),
@@ -126,19 +144,24 @@ fn picked(st: &mut State, picked: Picked) {
     if find(st).is_none_or(|p| p.busy) {
         return;
     }
-    work(st, move |fetch, origin| {
-        let fitted = pictures::fit(bytes)?;
+    let job: Job = Arc::new(move |fetch, origin| {
+        let fitted = pictures::fit(bytes.clone())?;
         let drawn = pictures::drawn(&fitted);
         let written = picture::set(fetch, origin, &fitted);
         Ok((written, drawn.map(|d| (fitted, d))))
     });
+    work(st, job, false);
 }
 
 fn remove(st: &mut State) {
     if find(st).is_none_or(|p| p.busy) {
         return;
     }
-    work(st, |fetch, origin| Ok((picture::clear(fetch, origin), None)));
+    work(
+        st,
+        Arc::new(|fetch, origin| Ok((picture::clear(fetch, origin), None))),
+        false,
+    );
 }
 
 pub fn view(p: &Picture, k: &Kit, back: bool, _device: &Device) -> El {
@@ -147,22 +170,22 @@ pub fn view(p: &Picture, k: &Kit, back: bool, _device: &Device) -> El {
     } else {
         "No picture: your mark is shown."
     };
-    let mut buttons = row().gap(8.0).child(
+    let mut buttons = row().w_full().flex_wrap().gap(8.0).child(
         Button::new(if p.busy { "Sending" } else { "Choose a picture" })
             .variant(ButtonVariant::Contrast)
             .disabled(p.busy)
-            .on_press_tx(choose)
+            .on_press(choose)
             .build(k)
             .key("picture-choose"),
     );
     if p.hash.is_some() {
         buttons = buttons.child(
-            Button::new("Remove your picture")
-                .variant(ButtonVariant::Danger)
-                .disabled(p.busy)
-                .on_press(remove)
-                .build(k)
-                .key("picture-remove"),
+            super::wrapping("Remove your picture".into(), k, |b| {
+                b.variant(ButtonVariant::Danger)
+                    .disabled(p.busy)
+                    .on_press(remove)
+            })
+            .key("picture-remove"),
         );
     }
     let mut body = col()
@@ -193,7 +216,15 @@ pub fn view(p: &Picture, k: &Kit, back: bool, _device: &Device) -> El {
         .w_full()
         .h_full()
         .child(settings::head("Your picture", back, k))
-        .child(body)
+        .child(
+            col()
+                .key("picture-body")
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .scroll(ScrollSpec::default())
+                .child(body),
+        )
 }
 
 #[cfg(test)]
@@ -378,7 +409,7 @@ mod tests {
         let mut owner = None;
         rt.update(|st, _| {
             let done = Written { text: String::new(), picture: Some("5e7".into()) };
-            landed(st, Ok((Ok(done), None)));
+            landed(st, Ok((Ok(done), None)), None);
             owner = home::nav(st).and_then(|n| n.picture("owner").map(str::to_owned));
         });
         assert_eq!(owner.as_deref(), Some("5e7"));
@@ -392,11 +423,53 @@ mod tests {
         let fake = Arc::new(Fake::console());
         fake.answer_writes(401, r#"{"ok":false,"error":"sign_in"}"#);
         let mut rt = sheet(&fake);
-        pick(&mut rt, "signin", &picture(100, 100, false));
+        choose_file(&mut rt, "signin", &picture(100, 100, false));
+        // The sign-in sheet opens; Cancel gives the line (app.md, Sign-in).
+        until(&mut rt, |st| st.signin.open);
+        rt.click("signin-cancel");
+        until(&mut rt, idle);
         assert_eq!(
             line(&mut rt).as_deref(),
             Some("Not sent: sign in to Yard first")
         );
         assert!(!has(&rt, "picture-remove"));
+    }
+
+    #[test]
+    fn a_write_refused_for_sign_in_is_made_once_more_after_it() {
+        let fake = Arc::new(Fake::console());
+        fake.answer_auth(
+            "/auth/login/options",
+            200,
+            r#"{"publicKey":{"challenge":"c","rpId":"yard.example.ts.net"}}"#,
+        );
+        fake.answer_auth("/auth/login", 200, r#"{"ok":true,"token":"tok-1"}"#);
+        fake.require_session("tok-1");
+        fake.answer_writes(200, SET);
+        let mut rt = sheet(&fake);
+        rt.update(|st, _| st.passkey = Arc::new(crate::fixtures::Passkeys::signing()));
+        choose_file(&mut rt, "again", &picture(100, 100, false));
+        until(&mut rt, |st| st.signin.open);
+        rt.click("signin-go");
+        until(&mut rt, |st| !st.signin.open);
+        until(&mut rt, idle);
+        let sets = fake
+            .written()
+            .iter()
+            .filter(|(m, url, _)| *m == Method::Post && url.ends_with("/api/picture"))
+            .count();
+        assert_eq!(sets, 2, "the refused write, then the one made after sign-in");
+        assert_eq!(line(&mut rt).as_deref(), Some("Your picture is set"));
+        assert!(has(&rt, "picture-remove"));
+    }
+
+    /// Picks the file in the open panel and leaves the write to land.
+    fn choose_file(rt: &mut Runtime<State>, tag: &str, bytes: &[u8]) {
+        click(rt, "picture-choose");
+        let path = file(tag, bytes);
+        rt.resolve_file_dialog(Some(path.clone())).unwrap();
+        rt.frame(1.0 / 60.0);
+        // The panel's answer carries the bytes: the file is not needed after.
+        let _ = std::fs::remove_file(path);
     }
 }

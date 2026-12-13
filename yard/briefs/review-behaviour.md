@@ -1,6 +1,6 @@
 # Review {{ticket}}: behaviour
 
-You are reviewing what the change on this branch makes the program do, against `origin/{{base}}`. You only answer: do not edit any file, commit, push or comment on GitHub. Do not delegate further.
+You are reviewing what the change on this branch makes the program do, against the base it was built on: read it as `git diff origin/{{base}}...HEAD`, three dots, the merge-base diff. Never diff against the tip of `origin/{{base}}` (two dots or one end): what main gained after the branch's base would read as removed by the branch. You only answer: do not edit any file, commit, push or comment on GitHub. The one exception is ending the job with `yard job end`, as "How to end" says, with the form on stdin (`--form -`), so no file is written. Do not delegate further.
 
 Read the diff, then the code paths it touches. Find behaviour that is wrong: inputs or states that give a wrong result, a crash, lost data, a hang, a race, or an error that is swallowed. Try the edge cases: empty, one, full, repeated, interrupted halfway, run twice.
 
@@ -8,13 +8,22 @@ Report only behaviour this change introduced or changed. Each finding names the 
 
 The ticket ends with its amendments: decisions and answers recorded after it was written. They override the ticket text. Never report a settled amendment as a finding.
 
+The author's claims, at the end of the ticket, are what the author says it changed, how to check it, what it left out and which tests it weakened. Run and read them: they are not facts. A claim the branch does not bear out is a finding.
+
+<!-- t-507: remove this paragraph when the harness raises its own open-file limit. -->
+On macOS, raise the open-file limit in the same command: `ulimit -n 61440 && <the test command>`. A failure that says 'too many open files' is the host's limit, not the change: raise the limit and run it again before reporting it.
+
 {{docs}}
 ## Ticket
 
 {{brief}}
 
-Write no other `yard-review` block anywhere in your reply: a second block, or any text after the block other than the one `STATUS:` line, fails the job. Only your last message is read: put the block and the `STATUS:` line together in that one message, not in separate messages. End your reply with exactly one block in this form, followed only by the single `STATUS:` line you are asked to end with, with one object per finding, and an empty list when you find nothing:
+## How to end
 
-```yard-review
+End the job with `yard job end <outcome> --form -`, with the form, a JSON object, on stdin: `yard job end <outcome> --form - <<'EOF'`, the object, then `EOF`. This is the one action you take, and it writes no file. yard checks the form and says which field is wrong; correct it and run the command again until it says `recorded`. Then stop: your last message is not read. Your token runs this one command and nothing else.
+
+The form has one field, `findings`: one object per finding, with its `text` and its `cause`. End with `approved` and an empty list when you find nothing, and with `findings` when there is one. For example:
+
+```json
 {"findings": [{"text": "src/widget.rs:42: a fifth item is dropped with no error when the list is full", "cause": "implementation"}]}
 ```

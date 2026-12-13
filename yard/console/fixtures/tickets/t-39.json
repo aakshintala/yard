@@ -1,5 +1,13 @@
 {
   "after": null,
+  "blocked_by": [],
+  "blocks": [
+    {
+      "ticket": "t-51",
+      "title": "Blocked",
+      "state": null
+    }
+  ],
   "decisions": [],
   "done_when": [
     "The notice fades after 10 s",
@@ -12,6 +20,17 @@
   "intro": "Why.",
   "issue": null,
   "issue_url": null,
+  "labels": [],
+  "merge_hold": null,
+  "milestone": null,
+  "priority": "normal",
+  "priority_effective": "normal",
+  "priority_by": null,
+  "priority_why": null,
+  "priority_from": null,
+  "fixes_main": false,
+  "fixes_main_by": null,
+  "fixes_main_why": null,
   "note": null,
   "park": null,
   "position": "merged, PR #48",
@@ -113,8 +132,8 @@
       "text": "Closed"
     }
   ],
+  "threads": [],
   "title": "Base-commit check",
   "tone": "good",
-  "labels": [],
   "waiting": null
 }

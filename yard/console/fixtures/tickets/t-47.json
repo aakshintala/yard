@@ -1,6 +1,9 @@
 {
   "after": null,
+  "blocked_by": [],
+  "blocks": [],
   "decisions": [],
+  "threads": [],
   "done_when": [
     "The current match is scrolled into view on next and previous",
     "The match is never hidden under the search bar"
@@ -11,6 +14,7 @@
   "intro": null,
   "issue": 5281,
   "issue_url": "https://github.com/example/fiber/issues/5281",
+  "merge_hold": null,
   "note": null,
   "park": null,
   "position": "building",
@@ -82,5 +86,14 @@
   "findings": [],
   "round_causes": [],
   "labels": [],
+  "milestone": null,
+  "priority": "normal",
+  "priority_effective": "urgent",
+  "priority_by": null,
+  "priority_why": null,
+  "priority_from": "t-52",
+  "fixes_main": false,
+  "fixes_main_by": null,
+  "fixes_main_why": null,
   "waiting": null
 }

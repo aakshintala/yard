@@ -1,5 +1,8 @@
 //! Each screen rendered with no window, from the console's fixtures, and compared with the
 //! drawing kept in `screens/`. `UPDATE_SCREENS=1 cargo test` rewrites the kept drawings.
+//!
+//! A drawing holds each text's place and size, so it measures text with nothing taken from the
+//! host (see [`headless`]): it is the same file on the Mac and on Linux.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -7,7 +10,7 @@ use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use rune::prefs::Prefs;
-use rune::{Env, Key, KeyEvent, Mods, Runtime};
+use rune::{App, Env, Key, KeyEvent, Mods, Runtime};
 
 use crate::bundle::Info;
 use crate::client::{Answer, Fetch, NoAnswer};
@@ -15,6 +18,7 @@ use crate::fixtures::Fake;
 use crate::profile::Profile;
 use crate::ui::home::Read;
 use crate::ui::stub::Stub;
+use crate::ui::thread::Read as ThreadRead;
 use crate::ui::{self, Device, Screen, State};
 
 pub(crate) const PHONE: (f32, f32) = (390.0, 844.0);
@@ -23,7 +27,7 @@ pub(crate) const KEPT: &str = "https://yard.example.ts.net";
 
 pub(crate) const DAY: i64 = 86_400_000;
 /// The tests' clock: 2026-12-02 12:00:00 UTC.
-const NOW: i64 = 1_796_212_800_000;
+pub(crate) const NOW: i64 = 1_796_212_800_000;
 
 /// The tests' time zone, whatever the host's is.
 fn utc(ms: i64) -> rune::LocalTime {
@@ -31,7 +35,7 @@ fn utc(ms: i64) -> rune::LocalTime {
 }
 
 /// The device a size stands for, with `profile` and the tests' clock.
-fn device(size: (f32, f32), profile: Profile) -> Device {
+pub(crate) fn device(size: (f32, f32), profile: Profile) -> Device {
     Device {
         phone: size == PHONE,
         profile,
@@ -41,11 +45,45 @@ fn device(size: (f32, f32), profile: Profile) -> Device {
         },
         now: || NOW,
         zone: utc,
+        pane: [size.0, size.1],
+        controls: 0.0,
+        band: 0.0,
+        unsaved: false,
     }
+}
+
+/// The monospace face the tests measure code with, kept in the repo for tests only
+/// (`tests/fonts/`, with its licence). The app's own code face is the system's monospace.
+const TEST_MONO: &[u8] = include_bytes!("../tests/fonts/IBMPlexMono-Regular.ttf");
+
+/// `app` with no window, measuring text with nothing taken from the host: no system font is
+/// loaded (not for the monospace slot, nor as a fallback for a glyph Inter lacks), the sans slot
+/// is Rune's bundled Inter and the mono slot [`TEST_MONO`], and the scale and languages are
+/// fixed. Every test's runtime is made here, so the switch is off before any text is laid out.
+pub(crate) fn headless(app: App<State>, size: (f32, f32)) -> Runtime<State> {
+    rune::text::set_system_fonts(false);
+    let mut rt = app.headless_runtime(size, Env::new(false, 2.0));
+    let mono = rt.add_font(TEST_MONO);
+    let mono = mono.first().expect("the test monospace font loads");
+    rt.set_font_families("Inter", mono);
+    rt.set_languages(["en-US"]);
+    rt
 }
 
 pub(crate) fn runtime(fake: &Arc<Fake>, prefs: Prefs, size: (f32, f32)) -> Runtime<State> {
     runtime_with(fake, prefs, device(size, Profile::None), size)
+}
+
+/// [`runtime`] with its clock at `now`.
+pub(crate) fn runtime_on(
+    fake: &Arc<Fake>,
+    prefs: Prefs,
+    size: (f32, f32),
+    now: fn() -> i64,
+) -> Runtime<State> {
+    let mut device = device(size, Profile::None);
+    device.now = now;
+    runtime_with(fake, prefs, device, size)
 }
 
 fn runtime_with(
@@ -54,8 +92,7 @@ fn runtime_with(
     device: Device,
     size: (f32, f32),
 ) -> Runtime<State> {
-    let mut rt =
-        ui::app(Arc::clone(fake) as _, prefs, device).headless_runtime(size, Env::new(false, 2.0));
+    let mut rt = headless(ui::app(Arc::clone(fake) as _, prefs, device), size);
     rt.frame(0.0);
     rt
 }
@@ -183,7 +220,6 @@ fn drawing(rt: &mut Runtime<State>) -> String {
         "try-again",
         "change-address",
         "profile-warning",
-        "about-row",
         "about",
         "about-version",
         "about-commit",
@@ -195,15 +231,39 @@ fn drawing(rt: &mut Runtime<State>) -> String {
         "home-status",
         "home-list",
         "home-bar",
+        "bar-home",
+        "bar-home-dot",
+        "bar-inbox",
+        "bar-tickets",
+        "home-new",
+        "home-system",
         "needs-more",
         "needs",
         "main",
         "rail",
         "side-system",
-        "home-settings",
         "side-settings",
         "settings",
         "settings-picture",
+        "settings-list",
+        "settings-foot",
+        "settings-version",
+        "settings-yardd",
+        "settings-address",
+        "section",
+        "setting",
+        "setting-value",
+        "setting-bound",
+        "setting-refused",
+        "setting-why",
+        "setting-set",
+        "setting-clear",
+        "setting-line",
+        "passkey",
+        "act",
+        "act-why",
+        "act-confirm",
+        "act-line",
         "picture",
         "picture-now",
         "picture-choose",
@@ -211,6 +271,20 @@ fn drawing(rt: &mut Runtime<State>) -> String {
         "picture-line",
         "picture-owner",
         "mark-owner",
+        "thread",
+        "thread-bar",
+        "thread-title",
+        "thread-top",
+        "thread-whole-title",
+        "thread-members",
+        "thread-posts",
+        "thread-loading",
+        "thread-error",
+        "thread-try-again",
+        "reply",
+        "send",
+        "send-error",
+        "new-messages",
         "channel",
         "channel-list",
         "compose",
@@ -219,6 +293,37 @@ fn drawing(rt: &mut Runtime<State>) -> String {
         "compose-panel",
         "compose-line",
         "new-replies",
+        "bar-search",
+        "side-search",
+        "search",
+        "search-capsule",
+        "search-field",
+        "chip-kind",
+        "chip-in",
+        "chip-from",
+        "search-list",
+        "search-loading",
+        "search-empty",
+        "search-more",
+        "result-30",
+        "result-50",
+        "result-t-56",
+        "find-bar",
+        "find-count",
+        "needs-recorded",
+        "system",
+        "system-list",
+        "confirm-D-131-1",
+        "confirm-D-131-1-yes",
+        "confirm-D-131-1-no",
+        "confirm-state-D-118-2",
+        "question-18",
+        "question-34",
+        "form-18",
+        "permission-19",
+        "ticket-block",
+        "ticket-rail",
+        "ticket-facts",
     ];
     // The kit's root holds the screen and, over it, any sheet.
     let screen = rt
@@ -234,10 +339,43 @@ fn drawing(rt: &mut Runtime<State>) -> String {
         .expect("the render has pixels");
     let scale = w as f32 / screen[2];
     let mut out = String::new();
-    for e in rt.elements().into_iter().filter(|e| !e.exiting) {
+    let all = rt.elements();
+    // Under 1100 points the rail covers the main column: what is drawn before it and inside it
+    // is hidden, and the pixels at its places are the thread's, which differ with the host's
+    // text measure. Its words are left out; its keyed elements stay.
+    let covered = all
+        .iter()
+        .find(|e| e.key.as_deref() == Some("rail"))
+        .map(|rail| {
+            let [rx, ry, rw, rh] = rail.rect;
+            let at = all
+                .iter()
+                .position(|e| e.key.as_deref() == Some("rail"))
+                .unwrap();
+            (at, [rx, ry, rx + rw, ry + rh])
+        });
+    // The bar floats over the page: an element drawn before it and reaching into it has the
+    // bar's pixels at that place, the bar's glyphs, which differ with the host's fonts.
+    let bar = all
+        .iter()
+        .position(|e| e.key.as_deref() == Some("home-bar"))
+        .map(|at| (at, all[at].rect));
+    for (i, e) in all.into_iter().enumerate().filter(|(_, e)| !e.exiting) {
         let key = e.key.as_deref().filter(|k| KEYS.contains(k));
         let text = e.text.as_deref().filter(|t| !t.is_empty());
         if key.is_none() && text.is_none() {
+            continue;
+        }
+        let under_bar = bar.is_some_and(|(at, [bx, by, bw, bh])| {
+            let [x, y, w, h] = e.rect;
+            i < at && x < bx + bw && x + w > bx && y < by + bh && y + h > by
+        });
+        if key.is_none()
+            && covered.is_some_and(|(at, [x0, y0, x1, y1])| {
+                let [x, y, w, h] = e.rect;
+                i < at && x >= x0 && y >= y0 && x + w <= x1 && y + h <= y1
+            })
+        {
             continue;
         }
         let [x, y, rw, rh] = e.rect.map(f32::round);
@@ -245,7 +383,11 @@ fn drawing(rt: &mut Runtime<State>) -> String {
             "{} {:?} {x} {y} {rw} {rh} {}",
             key.unwrap_or("-"),
             text.unwrap_or(""),
-            colours(w, h, &rgba, scale, e.rect)
+            if under_bar {
+                "under the bar".to_owned()
+            } else {
+                colours(w, h, &rgba, scale, e.rect)
+            }
         );
         if let Some(label) = &e.label {
             out += &format!(" label={label:?}");
@@ -253,6 +395,36 @@ fn drawing(rt: &mut Runtime<State>) -> String {
         out.push('\n');
     }
     out
+}
+
+/// On the Mac, no text or control of any screen but the full-size image (D-430-1) is under the
+/// window's close, minimise and zoom buttons (t-430). Every kept drawing passes through here,
+/// so every screen the drawings cover is checked at the widths they are drawn at.
+fn clear_of_the_window_buttons(rt: &mut Runtime<State>, name: &str) {
+    let phone = rt
+        .elements()
+        .iter()
+        .any(|e| e.key.as_deref() == Some("screen") && e.rect[2] == PHONE.0);
+    if phone || read(rt, |st| matches!(st.top(), ui::Screen::Image(_))) {
+        return;
+    }
+    let lights = rune::Chrome::DEFAULT
+        .traffic_light_rects()
+        .expect("the Mac's buttons");
+    for e in rt.elements().into_iter().filter(|e| !e.exiting) {
+        if !(e.text.is_some() || e.focusable) {
+            continue;
+        }
+        let [x, y, w, h] = e.rect;
+        for [lx, ly, lw, lh] in lights {
+            assert!(
+                !(x < lx + lw && lx < x + w && y < ly + lh && ly < y + h),
+                "{name}: {:?} {:?} is under the window's buttons",
+                e.key,
+                e.rect
+            );
+        }
+    }
 }
 
 pub(crate) fn compare(rt: &mut Runtime<State>, name: &str) {
@@ -265,6 +437,7 @@ pub(crate) fn compare(rt: &mut Runtime<State>, name: &str) {
             break;
         }
     }
+    clear_of_the_window_buttons(rt, name);
     let now = drawing(rt);
     if std::env::var_os("UPDATE_SCREENS").is_some() {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -277,7 +450,57 @@ pub(crate) fn compare(rt: &mut Runtime<State>, name: &str) {
             path.display()
         )
     });
-    assert_eq!(now, kept, "{name} differs from {}", path.display());
+    if let Some(diff) = first_difference(&kept, &now) {
+        panic!(
+            "{name} differs from {}; run with UPDATE_SCREENS=1 if the change is meant\n{diff}",
+            path.display()
+        );
+    }
+    crate::access_tests::check(rt, name);
+}
+
+/// Where `now` first differs from `kept`: the line's number and the two lines, or `None` when
+/// they are the same text.
+fn first_difference(kept: &str, now: &str) -> Option<String> {
+    if kept == now {
+        return None;
+    }
+    let (mut k, mut n) = (kept.lines(), now.lines());
+    let mut line = 1;
+    loop {
+        match (k.next(), n.next()) {
+            (Some(a), Some(b)) if a == b => line += 1,
+            (None, None) => return Some(format!("line {line}: the two differ in line endings")),
+            (a, b) => {
+                let show = |l: Option<&str>| l.map_or("(no line)".to_owned(), |l| l.to_owned());
+                return Some(format!(
+                    "line {line}:\n  kept: {}\n  now:  {}",
+                    show(a),
+                    show(b)
+                ));
+            }
+        }
+    }
+}
+
+#[test]
+fn the_tests_measure_with_the_repo_fonts_alone() {
+    let rt = runtime(&Arc::new(Fake::console()), Prefs::memory(), PHONE);
+    assert_eq!(rt.font_families(), ("Inter", "IBM Plex Mono"));
+    assert!(!rune::text::system_fonts_enabled());
+}
+
+#[test]
+fn a_difference_names_its_first_line_only() {
+    assert_eq!(first_difference("a\nb\n", "a\nb\n"), None);
+    assert_eq!(
+        first_difference("a\nb\nc\n", "a\nB\nC\n").as_deref(),
+        Some("line 2:\n  kept: b\n  now:  B")
+    );
+    assert_eq!(
+        first_difference("a\n", "a\nb\n").as_deref(),
+        Some("line 2:\n  kept: (no line)\n  now:  b")
+    );
 }
 
 #[test]
@@ -459,12 +682,14 @@ impl Fetch for GatedFirst {
 #[test]
 fn an_answer_to_an_older_read_does_not_replace_a_newer_one() {
     let gate = Arc::new(GatedFirst::new());
-    let mut rt = ui::app(
-        Arc::clone(&gate) as _,
-        kept(KEPT),
-        device(PHONE, Profile::None),
-    )
-    .headless_runtime(PHONE, Env::new(false, 2.0));
+    let mut rt = headless(
+        ui::app(
+            Arc::clone(&gate) as _,
+            kept(KEPT),
+            device(PHONE, Profile::None),
+        ),
+        PHONE,
+    );
     rt.frame(0.0);
     // The first read is held at the gate; the second is answered at once.
     rt.update(|st, _| ui::home::refresh(st));
@@ -483,12 +708,14 @@ fn an_answer_to_an_older_read_does_not_replace_a_newer_one() {
 #[test]
 fn an_answer_to_a_read_made_before_the_field_opened_changes_nothing() {
     let gate = Arc::new(GatedFirst::new());
-    let mut rt = ui::app(
-        Arc::clone(&gate) as _,
-        kept(KEPT),
-        device(PHONE, Profile::None),
-    )
-    .headless_runtime(PHONE, Env::new(false, 2.0));
+    let mut rt = headless(
+        ui::app(
+            Arc::clone(&gate) as _,
+            kept(KEPT),
+            device(PHONE, Profile::None),
+        ),
+        PHONE,
+    );
     rt.frame(0.0);
     rt.update(|st, _| ui::home::refresh(st));
     rt.update(|st, _| ui::field::change_address(st));
@@ -567,7 +794,7 @@ fn home_with(profile: Profile, size: (f32, f32)) -> Runtime<State> {
 }
 
 /// Home, read from the fixtures, at the bottom of the stack.
-fn home_ready(size: (f32, f32)) -> Runtime<State> {
+pub(crate) fn home_ready(size: (f32, f32)) -> Runtime<State> {
     let mut rt = runtime(&Arc::new(Fake::console()), kept(KEPT), size);
     rt.update(|st, _| ui::home::refresh(st));
     until(&mut rt, home_settled);
@@ -582,13 +809,31 @@ fn commit_line() -> String {
     "Commit abc123def456".to_owned()
 }
 
-#[test]
-fn about_opens_from_the_foot_of_home_on_the_iphone() {
-    let mut rt = home_with(Profile::Ends(NOW + 200 * DAY), PHONE);
-    assert!(has(&rt, "about-row"));
-    assert!(!has(&rt, "about-version"));
-    rt.click("about-row");
+/// Settings, opened from home's gear, with its reads landed.
+pub(crate) fn settings_open(rt: &mut Runtime<State>) {
+    rt.click("home-settings");
     rt.frame(1.0 / 60.0);
+    until(
+        rt,
+        |st| matches!(st.top(), ui::Screen::Settings(s) if s.read.is_some()),
+    );
+}
+
+/// Opens About from the app's version at the foot of Settings.
+fn about_from_settings(rt: &mut Runtime<State>) {
+    settings_open(rt);
+    rt.click("settings-version");
+    rt.frame(1.0 / 60.0);
+}
+
+#[test]
+fn about_opens_from_the_version_at_the_foot_of_settings_and_not_from_home() {
+    let mut rt = home_with(Profile::Ends(NOW + 200 * DAY), PHONE);
+    assert!(
+        !texts(&rt).contains(&"About".to_owned()),
+        "no About row on Home"
+    );
+    about_from_settings(&mut rt);
     let shown = texts(&rt);
     assert!(shown.contains(&version_line()), "{shown:?}");
     assert!(shown.contains(&commit_line()), "{shown:?}");
@@ -600,42 +845,8 @@ fn about_opens_from_the_foot_of_home_on_the_iphone() {
 }
 
 #[test]
-fn the_about_row_scrolls_with_home_below_the_last_section() {
-    // Short enough that the Roles and Channels run past the bottom of the screen.
-    let short = (PHONE.0, 400.0);
-    let mut rt = runtime_with(
-        &Arc::new(Fake::console()),
-        kept(KEPT),
-        Device {
-            phone: true,
-            ..device(short, Profile::None)
-        },
-        short,
-    );
-    rt.update(|st, _| ui::home::refresh(st));
-    until(&mut rt, home_settled);
-    let list = rect(&rt, "home-list");
-    let about = rect(&rt, "about-row");
-    let last = rt
-        .elements()
-        .into_iter()
-        .filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with("channel-")))
-        .map(|e| e.rect[1] + e.rect[3])
-        .fold(0.0, f32::max);
-    assert!(
-        last > list[1] + list[3],
-        "the sections must overflow the list"
-    );
-    assert!(
-        about[1] >= last,
-        "About at {about:?} is above the last channel's foot {last}"
-    );
-}
-
-#[test]
 fn on_the_mac_about_opens_from_the_menu_not_from_home() {
     let mut rt = home_with(Profile::Ends(NOW + 200 * DAY), MAC);
-    assert!(!has(&rt, "about-row"));
     // The menu item's action.
     rt.update(|st, _| ui::open_about(st));
     rt.frame(1.0 / 60.0);
@@ -647,8 +858,7 @@ fn on_the_mac_about_opens_from_the_menu_not_from_home() {
 fn with_no_profile_about_leaves_the_line_out_and_home_does_not_warn() {
     let mut rt = home_with(Profile::None, PHONE);
     assert!(!has(&rt, "profile-warning"));
-    rt.click("about-row");
-    rt.frame(1.0 / 60.0);
+    about_from_settings(&mut rt);
     assert!(texts(&rt).contains(&version_line()));
     assert!(!has(&rt, "about-profile"));
 }
@@ -657,8 +867,7 @@ fn with_no_profile_about_leaves_the_line_out_and_home_does_not_warn() {
 fn a_profile_that_cannot_be_read_says_so_and_home_does_not_warn() {
     let mut rt = home_with(Profile::Unreadable, PHONE);
     assert!(!has(&rt, "profile-warning"));
-    rt.click("about-row");
-    rt.frame(1.0 / 60.0);
+    about_from_settings(&mut rt);
     assert!(texts(&rt).contains(&"Profile: could not be read".to_owned()));
 }
 
@@ -698,6 +907,10 @@ fn an_open_home_follows_the_clock_when_it_is_drawn_again() {
         info: Info::unbundled(),
         now: || CLOCK.load(std::sync::atomic::Ordering::SeqCst),
         zone: utc,
+        pane: [PHONE.0, PHONE.1],
+        controls: 0.0,
+        band: 0.0,
+        unsaved: false,
     };
     let mut rt = runtime_with(&fake, kept(KEPT), device, PHONE);
     rt.update(|st, _| ui::home::refresh(st));
@@ -715,7 +928,7 @@ fn open_stub(rt: &mut Runtime<State>, name: &'static str) {
     rt.frame(1.0 / 60.0);
 }
 
-fn shown_stub(rt: &mut Runtime<State>) -> Option<String> {
+pub(crate) fn shown_stub(rt: &mut Runtime<State>) -> Option<String> {
     read(rt, |st| match st.top() {
         Screen::Stub(s) => Some(s.name.clone()),
         _ => None,
@@ -780,6 +993,14 @@ struct Owing(usize);
 
 impl Fetch for Owing {
     fn get(&self, url: &str) -> Result<Answer, NoAnswer> {
+        if url.ends_with("/api/nav") {
+            // `n` owed and nothing else: no recorded answer waits either.
+            let mut answer = Fake::console().get(url)?;
+            let mut nav: serde_json::Value = serde_json::from_str(&answer.body).unwrap();
+            nav["pending_answers"] = 0.into();
+            answer.body = nav.to_string();
+            return Ok(answer);
+        }
         if !url.ends_with("/api/needs-you") {
             return Fake::console().get(url);
         }
@@ -801,13 +1022,15 @@ impl Fetch for Owing {
     }
 }
 
-fn home_owing(n: usize, size: (f32, f32)) -> Runtime<State> {
-    let mut rt = ui::app(
-        Arc::new(Owing(n)) as _,
-        kept(KEPT),
-        device(size, Profile::None),
-    )
-    .headless_runtime(size, Env::new(false, 2.0));
+pub(crate) fn home_owing(n: usize, size: (f32, f32)) -> Runtime<State> {
+    let mut rt = headless(
+        ui::app(
+            Arc::new(Owing(n)) as _,
+            kept(KEPT),
+            device(size, Profile::None),
+        ),
+        size,
+    );
     rt.frame(0.0);
     rt.update(|st, _| ui::home::refresh(st));
     until(&mut rt, home_settled);
@@ -889,8 +1112,7 @@ fn a_row_opens_its_channel_role_page_or_thread() {
         ("channel-general", "General", false),
         ("channel-eval", "eval", false),
         ("role-surveyor", "Surveyor", false),
-        ("bar-system", "System", true),
-        ("bar-new", "New thread", true),
+        ("home-new", "New thread", true),
     ] {
         rt.click(key);
         rt.frame(1.0 / 60.0);
@@ -911,7 +1133,7 @@ fn a_row_opens_its_channel_role_page_or_thread() {
     rt.click("owed-2");
     rt.frame(1.0 / 60.0);
     let thread = read(&mut rt, |st| match st.top() {
-        Screen::Stub(s) => s.thread,
+        Screen::Thread(t) => Some(t.id),
         _ => None,
     });
     assert_eq!(thread, Some(2));
@@ -948,7 +1170,7 @@ fn nothing_owed_reads_nothing_needs_you() {
 }
 
 /// The rectangle of the element keyed `key`.
-fn rect(rt: &Runtime<State>, key: &str) -> [f32; 4] {
+pub(crate) fn rect(rt: &Runtime<State>, key: &str) -> [f32; 4] {
     rt.elements()
         .into_iter()
         .find(|e| e.key.as_deref() == Some(key))
@@ -959,8 +1181,11 @@ fn rect(rt: &Runtime<State>, key: &str) -> [f32; 4] {
 #[test]
 fn the_mac_keeps_the_list_beside_the_thread() {
     let mut rt = home_ready(WIDE);
-    rt.click("owed-2");
-    rt.frame(1.0 / 60.0);
+    rt.click("owed-1");
+    until(
+        &mut rt,
+        |st| matches!(st.top(), Screen::Thread(t) if matches!(t.read, ThreadRead::Ready(_))),
+    );
     assert!(has(&rt, "rail") && has(&rt, "home") && has(&rt, "needs"));
     assert_eq!(rect(&rt, "rail")[2], 440.0);
     compare(&mut rt, "home-1200-rail");
@@ -973,7 +1198,7 @@ fn the_mac_keeps_the_list_beside_the_thread() {
     // Another thread takes the rail's place.
     rt.click("needs-you");
     rt.frame(1.0 / 60.0);
-    rt.click("owed-1");
+    rt.click("owed-2");
     rt.frame(1.0 / 60.0);
     let threads = read(&mut rt, |st| st.depth());
     assert_eq!(threads, 3, "Home, Needs you and one thread");
@@ -983,15 +1208,110 @@ fn the_mac_keeps_the_list_beside_the_thread() {
     assert!(!has(&rt, "rail") && has(&rt, "needs"));
 }
 
+/// The colours rendered at each text drawn inside its span of points across, one text each, as
+/// the kept drawings write them: `bg=#… ink=#…`.
+fn inks(rt: &mut Runtime<State>, texts: &[(&str, (f32, f32))]) -> Vec<String> {
+    let screen = rect(rt, "kit-root");
+    let (w, h, rgba) = rt
+        .capture_subtree_pixels("kit-root")
+        .expect("the screen renders with no window")
+        .to_rgba()
+        .expect("the render has pixels");
+    let all = rt.elements();
+    texts
+        .iter()
+        .map(|&(text, (x0, x1))| {
+            let found: Vec<_> = all
+                .iter()
+                .filter(|e| !e.exiting && e.text.as_deref() == Some(text))
+                .filter(|e| e.rect[0] >= x0 && e.rect[0] + e.rect[2] <= x1)
+                .collect();
+            assert_eq!(found.len(), 1, "one {text:?} between {x0} and {x1}");
+            colours(w, h, &rgba, w as f32 / screen[2], found[0].rect)
+        })
+        .collect()
+}
+
+/// The thread on top has had its read land and the owner's newest post told to the console as
+/// seen, and the answer to that tell applied: `fake` recorded the `seen` write with the newest
+/// post, and nothing is out for the thread (D-299-5).
+fn seen_told(fake: &Fake, st: &State) -> bool {
+    let Screen::Thread(t) = st.top() else {
+        return false;
+    };
+    let ThreadRead::Ready(thread) = &t.read else {
+        return false;
+    };
+    let newest = thread.posts.last().map(|p| p.id);
+    let tail = format!("/api/topics/{}/seen", t.id);
+    let told = fake.written().into_iter().any(|(_, url, body)| {
+        url.ends_with(&tail)
+            && serde_json::from_slice::<serde_json::Value>(&body).unwrap()["post"].as_u64()
+                == newest
+    });
+    told && t.idle()
+}
+
 #[test]
 fn under_1100_the_rail_covers_the_main_column() {
-    let mut rt = home_ready((1000.0, 800.0));
-    rt.click("owed-2");
-    rt.frame(1.0 / 60.0);
+    let fake = Arc::new(Fake::console());
+    let mut rt = runtime(&fake, kept(KEPT), (1000.0, 800.0));
+    rt.update(|st, _| ui::home::refresh(st));
+    until(&mut rt, home_settled);
+    // The tell's answer is held, to show the wait does not end before it.
+    fake.hold_writes();
+    rt.click("owed-1");
+    let told = |fake: &Fake| {
+        fake.written()
+            .iter()
+            .any(|(_, url, _)| url.ends_with("/seen"))
+    };
+    let start = Instant::now();
+    while !told(&fake) {
+        rt.frame(1.0 / 60.0);
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "the tell never went"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    for _ in 0..10 {
+        rt.frame(1.0 / 60.0);
+        std::thread::sleep(Duration::from_millis(5));
+        assert!(
+            !read(&mut rt, |st| seen_told(&fake, st)),
+            "the wait ends while the tell's answer is out"
+        );
+    }
+    fake.release_writes();
+    // The drawing is taken once the open's two requests are over: the thread's read, and the
+    // tell of the post it has seen, its write recorded by the console and its answer applied.
+    until(&mut rt, |st| seen_told(&fake, st));
     let [x, _, w, _] = rect(&rt, "rail");
     let main = rect(&rt, "main");
     assert_eq!((x, w), (main[0], main[2]));
     assert!(has(&rt, "home"), "the left column stays");
+    compare(&mut rt, "home-1000-rail");
+    // The drawing leaves out the words under the rail, so the settled ink is checked on text it
+    // keeps: a channel row of the left column, still unread, and two lines of the thread's card
+    // in the rail. The thread opens at its newest end, so its day line is above the view.
+    let left = (0.0, x);
+    let rail = (x, x + w);
+    assert_eq!(
+        inks(
+            &mut rt,
+            &[
+                ("General", left),
+                ("Coordinator recommends this.", rail),
+                ("Create them now", rail)
+            ]
+        ),
+        [
+            "bg=#e0e0e0 ink=#202020",
+            "bg=#e0e0e0 ink=#202020",
+            "bg=#e0e0e0 ink=#202020",
+        ]
+    );
 }
 
 #[test]
@@ -1097,12 +1417,14 @@ fn unedited(_: &str, _: &mut serde_json::Value) {}
 
 /// Home over `fetch`, read once.
 fn home_over(fetch: &Arc<Console>, size: (f32, f32)) -> Runtime<State> {
-    let mut rt = ui::app(
-        Arc::clone(fetch) as _,
-        kept(KEPT),
-        device(size, Profile::None),
-    )
-    .headless_runtime(size, Env::new(false, 2.0));
+    let mut rt = headless(
+        ui::app(
+            Arc::clone(fetch) as _,
+            kept(KEPT),
+            device(size, Profile::None),
+        ),
+        size,
+    );
     rt.frame(0.0);
     rt.update(|st, _| ui::home::refresh(st));
     until(&mut rt, home_settled);
@@ -1234,12 +1556,14 @@ fn a_read_that_has_not_landed_is_not_superseded_by_the_schedule() {
         open: Mutex::new(false),
         opened: Condvar::new(),
     });
-    let mut rt = ui::app(
-        Arc::clone(&slow) as _,
-        kept(KEPT),
-        device(PHONE, Profile::None),
-    )
-    .headless_runtime(PHONE, Env::new(false, 2.0));
+    let mut rt = headless(
+        ui::app(
+            Arc::clone(&slow) as _,
+            kept(KEPT),
+            device(PHONE, Profile::None),
+        ),
+        PHONE,
+    );
     rt.frame(0.0);
     rt.update(|st, _| ui::home::refresh(st));
     while slow.reads.load(Ordering::SeqCst) == 0 {
@@ -1272,17 +1596,15 @@ fn active(path: &str, body: &mut serde_json::Value) {
 }
 
 /// The opacities of the spinner's dots on screen, `d0` to `d24`.
-fn dots(rt: &Runtime<State>) -> Vec<f32> {
-    rt.elements()
-        .into_iter()
-        .filter(|e| {
-            e.key.as_deref().is_some_and(|k| {
-                k.strip_prefix('d')
-                    .is_some_and(|n| n.parse::<u32>().is_ok())
-            })
-        })
-        .map(|e| e.opacity)
-        .collect()
+/// The pixels of the one spinner on screen, a working role's, rendered now; `None` when none.
+fn spinner(rt: &mut Runtime<State>) -> Option<Vec<u8>> {
+    let all = rt.elements();
+    let n = all.iter().filter(|e| e.role == "progressbar").count();
+    assert!(n <= 1, "one spinner");
+    let at = |k: &String| k.starts_with("working-");
+    let key = all.into_iter().find_map(|e| e.key.filter(at))?;
+    let shot = rt.capture_subtree_pixels(&key).expect("renders");
+    (n == 1).then(|| shot.to_rgba().expect("has pixels").2)
 }
 
 #[test]
@@ -1299,10 +1621,9 @@ fn an_active_role_draws_an_indicator_and_no_words() {
     );
     // It moves for the role that is working.
     rt.frame(0.1);
-    let before = dots(&rt);
-    assert_eq!(before.len(), 25, "one spinner");
+    let before = spinner(&mut rt).expect("a spinner");
     rt.frame(0.35);
-    assert_ne!(dots(&rt), before, "the spinner moves");
+    assert_ne!(spinner(&mut rt), Some(before), "the spinner moves");
     // The name the row gives to a reader says the state.
     let labels: Vec<String> = rt.elements().into_iter().filter_map(|e| e.label).collect();
     assert!(
@@ -1317,9 +1638,9 @@ fn an_active_role_draws_an_indicator_and_no_words() {
         }
     }
     let mut rt = home_over(&Console::new(holding), PHONE);
-    assert!(has(&rt, "has-it-flywheel") && dots(&rt).is_empty());
+    assert!(has(&rt, "has-it-flywheel") && spinner(&mut rt).is_none());
     rt.frame(0.35);
-    assert!(dots(&rt).is_empty());
+    assert!(spinner(&mut rt).is_none());
 }
 
 #[test]
@@ -1382,4 +1703,18 @@ fn an_owed_row_names_its_channel_and_a_hidden_one_is_not_listed() {
     assert!(!shown.contains(&"Secret".to_owned()));
     let rt = home_over(&Console::new(placed_and_hidden), WIDE);
     assert!(has(&rt, "channel-eval") && !has(&rt, "channel-secret"));
+}
+
+#[test]
+fn mac_home_title_sits_below_the_window_controls_at_600_and_1200() {
+    for size in [(600.0, 800.0), WIDE] {
+        let mut rt = home_ready(size);
+        rt.set_chrome_insets(rune::ChromeInsets::default().with_top(28.0));
+        rt.frame(0.0);
+        let [_, y, _, _] = rect(&rt, "home-title");
+        assert!(
+            y >= 28.0,
+            "home-title top {y} is under the controls at {size:?}"
+        );
+    }
 }

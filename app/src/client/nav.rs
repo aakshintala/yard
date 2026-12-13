@@ -12,6 +12,9 @@ pub fn get(fetch: &dyn Fetch, origin: &str) -> Result<Nav, ReadError> {
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Nav {
     pub needs_you: u32,
+    /// Answers roles recorded in the owner's name that wait to be confirmed.
+    #[serde(default)]
+    pub pending_answers: u32,
     pub merged_today: u32,
     pub works: Vec<Work>,
     pub general: Counts,
@@ -140,7 +143,7 @@ mod tests {
         let fake = Fake::console();
         let nav = get(&fake, "https://yard.example.ts.net").unwrap();
         assert_eq!(fake.asked(), ["https://yard.example.ts.net/api/nav"]);
-        assert_eq!((nav.needs_you, nav.merged_today), (3, 31));
+        assert_eq!((nav.needs_you, nav.merged_today), (5, 31));
         assert_eq!(nav.works[0].slug, "eval");
         assert_eq!(
             nav.general,

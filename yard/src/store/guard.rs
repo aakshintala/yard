@@ -10,6 +10,10 @@
 //! never counts: "own" is by activation id, so two activations of one role
 //! still guard each other.
 //!
+//! A decision delivered to the activation while it ran (a `sends` row
+//! answered `sent` or `held`, `docs/design/harness.md` section 2) counts as
+//! read, whatever `seen_at` says; delivery never moves `seen_at`.
+//!
 //! Times are milliseconds, so a decision and a `seen_at` can share one. A
 //! decision is therefore stamped after every `seen_at` ([`Store::decision_at`])
 //! and a `seen_at` is never earlier than a decision it covers
@@ -69,6 +73,10 @@ impl Store {
         };
         let mut lines = Vec::new();
         let mut reads = Vec::new();
+        // A decision delivered to this session while it ran was shown to it
+        // (`docs/design/harness.md` section 2).
+        let delivered = self.delivered_to_activation(activation)?;
+        let shown = |name: &str| delivered.iter().any(|item| item == name);
         if let Some(ticket) = ticket {
             let mut statement = self.conn.prepare(
                 "SELECT 'P-' || id, sender, at, body FROM posts
@@ -82,14 +90,22 @@ impl Store {
             )?;
             let found = statement
                 .query_map(params![ticket.0, role, seen, activation], |row| {
-                    Ok(listed(
-                        &row.get::<_, String>(0)?,
-                        &row.get::<_, String>(1)?,
-                        row.get(2)?,
-                        &row.get::<_, String>(3)?,
+                    let name = row.get::<_, String>(0)?;
+                    Ok((
+                        listed(
+                            &name,
+                            &row.get::<_, String>(1)?,
+                            row.get(2)?,
+                            &row.get::<_, String>(3)?,
+                        ),
+                        name,
                     ))
                 })?
-                .collect::<Result<Vec<_>, _>>()?;
+                .collect::<Result<Vec<_>, _>>()?
+                .into_iter()
+                .filter(|(_, name)| !shown(name))
+                .map(|(line, _)| line)
+                .collect::<Vec<_>>();
             if !found.is_empty() {
                 lines.extend(found);
                 reads.push(format!("`yard read --decisions --ticket {ticket}`"));
@@ -99,7 +115,7 @@ impl Store {
             let found: Vec<String> = self
                 .repo_decisions_since(Some(repo), seen)?
                 .iter()
-                .filter(|(_, by)| *by != Some(activation))
+                .filter(|(post, by)| *by != Some(activation) && !shown(&format!("P-{}", post.id)))
                 .map(|(post, _)| {
                     listed(
                         &format!("P-{}", post.id),

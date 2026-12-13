@@ -54,6 +54,7 @@ cat > "$APP/Info.plist" <<PLIST
   <key>UISupportedInterfaceOrientations</key><array><string>UIInterfaceOrientationPortrait</string></array>
 </dict></plist>
 PLIST
+python3 install.py icon simulator "$APP"
 codesign --force --sign - "$APP" >/dev/null
 xcrun simctl boot "$UDID" 2>/dev/null || true
 xcrun simctl bootstatus "$UDID" -b >/dev/null

@@ -399,7 +399,7 @@ pub(super) fn parse_file_stamp(text: &str) -> Option<Timestamp> {
 
 /// Days since 1970-01-01 of a proleptic Gregorian date (H. Hinnant's
 /// algorithm).
-pub(super) fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
+pub fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
     let year = if month <= 2 { year - 1 } else { year };
     let era = year.div_euclid(400);
     let yoe = year - era * 400;
@@ -879,7 +879,9 @@ impl Store {
                 self.fire(&commitment, &format!("post: {}", post.id), post.ticket)?;
             }
         }
-        self.activate_on_post(post)
+        // A post sent to a running activation of its subject is read there
+        // (`docs/design/harness.md` section 2).
+        self.send_and_activate_on_post(post)
     }
 
     /// Fire every open commitment whose time has come, each once, and

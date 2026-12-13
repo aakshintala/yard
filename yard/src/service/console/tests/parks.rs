@@ -250,3 +250,44 @@ fn a_press_on_a_park_topic_that_is_no_longer_open_is_409_and_writes_nothing() {
     let (status, value) = signed(&world, &phone, &unpark, &body);
     assert_eq!(status, "200", "{value}");
 }
+
+/// A `ci_failed` park a role has taken puts nothing in front of the owner:
+/// no entry or alert in `GET /api/needs-you`, nothing added to
+/// `GET /api/nav`'s `needs_you`; the park still shows in System.
+#[test]
+fn a_role_taken_ci_failed_park_shows_the_owner_nothing() {
+    let world = world("ci-failed-no-owner", Duration::from_secs(5));
+    let read =
+        |path: &str| -> Value { serde_json::from_str(body(&get(world.addr, path))).unwrap() };
+    let before = read("/api/nav")["needs_you"].clone();
+    let id = parked(&world, &[]);
+    world
+        .store
+        .move_park(id, "surveyor", "flywheel", "yours", || Ok(()))
+        .unwrap();
+    let needs = read("/api/needs-you");
+    assert_eq!(needs["topics"], json!([]), "{needs}");
+    assert_eq!(needs["alerts"], json!([]), "{needs}");
+    assert_eq!(read("/api/nav")["needs_you"], before);
+    let system = read("/api/system").to_string();
+    assert!(system.contains(&id.to_string()), "{system}");
+}
+
+/// A park thread says what the owner's park bar offers (t-618): `plain`
+/// for most parks, `push` for a `workflow_edit` park on a held push.
+#[test]
+fn a_park_thread_says_what_the_owners_park_bar_offers() {
+    let world = world("park-offer", Duration::from_secs(5));
+    let read =
+        |path: &str| -> Value { serde_json::from_str(body(&get(world.addr, path))).unwrap() };
+    let plain = parked(&world, &[]);
+    let root = world.store.open_park(plain).unwrap().unwrap().id;
+    assert_eq!(read(&format!("/api/topics/{root}"))["park_offer"], "plain");
+    let held = ticket(&world.store, "two", &[]).id;
+    let push = json!({"commit": "c1", "branch": "b", "remote": "c0"});
+    world.store.append_event(held, "push.held", &push).unwrap();
+    let payload = json!({"step": "push", "reason": "workflow_edit", "seen": "ci.yml", "logs": []});
+    world.store.append_event(held, "parked", &payload).unwrap();
+    let root = world.store.open_park(held).unwrap().unwrap().id;
+    assert_eq!(read(&format!("/api/topics/{root}"))["park_offer"], "push");
+}

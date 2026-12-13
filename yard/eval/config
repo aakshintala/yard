@@ -1,6 +1,27 @@
 {
-  "_doc": "Rules of the paired eval (docs/design/eval.md). Written before the run starts and not changed after. No path here: paths are arguments. Fill `prices` (dollars per million tokens, keyed by model) from yard's price list before the run; an unpriced model is named as unfilled.",
+  "_doc": "Rules of the paired eval (docs/design/eval.md). Written before the run starts and not changed after. Paths are arguments, but for the defaults of the pool's two input files. Fill `prices` (dollars per million tokens, keyed by model) from yard's price list before the run; an unpriced model is named as unfilled.",
   "prices": {},
+  "_pins": "The pin of each pair the draw does not give (E2's smoke pair, section 8.2's check pairs): a full commit id of the product's base branch, keyed by pair. The triage role writes it before mirror.py makes the pair.",
+  "pins": {},
+  "pool": {
+    "_doc": "pool.py build (section 4, E7, D-374-1). An issue is left out by each signal below, printed with its `why`. Paths are regular expressions searched in each path the fix touches.",
+    "lanes_file": "eval/lanes.tsv",
+    "left_out_file": "eval/left-out.tsv",
+    "needs_plan_label": "needs-plan",
+    "signals": {
+      "macos": {"why": "it must run on macOS: its fix touches a macOS path", "paths": ["(?i)macos", "(?i)darwin", "(?i)seatbelt", "(?i)\\.swift$"]},
+      "blocked": {"why": "it was blocked or waiting on a decision", "labels": ["blocked", "needs-owner"]},
+      "reopened": {"why": "it was reopened"},
+      "reverted": {"why": "its fix was reverted"},
+      "corrected": {"why": "a later issue names its fix or the issue"},
+      "ci": {"why": "its fix touches CI or the gate", "paths": ["^\\.github/"]},
+      "flake": {"why": "a flake ticket", "branch_prefix": "flake/", "title": "(?i)flak(e|y)"}
+    }
+  },
+  "frozen_check": {
+    "_doc": "draw.py check: strings a frozen text may not hold (section 4). Issue and pull request numbers, commits after the pin and lane branch names are found without a pattern here.",
+    "ruling_id": "\\b(?:RULING|DECISION|D)-\\d+(?:-\\d+)+\\b"
+  },
   "pairs": [
     "01",
     "02",

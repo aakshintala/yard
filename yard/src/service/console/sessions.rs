@@ -94,13 +94,13 @@ impl Console {
     /// The store, as the request's reader: the owner for a live console
     /// session; else the lane or activation a bearer token names.
     fn session_reader(&self, request: &Request<'_>) -> Result<Store, Refusal> {
-        let store = Store::open_configured(&self.config, self.clock.clone())?;
+        let store = Store::open_configured(&self.config.get(), self.clock.clone())?;
         let Some(token) = request.session else {
             return Err(sign_in("sign in, or send a job's token as a bearer"));
         };
         let hash = crate::service::owner::sha256_hex(token.as_bytes());
         if store.session(&hash)?.is_some() {
-            return Ok(store.with_caller("owner"));
+            return Ok(store.with_caller(crate::store::OWNER));
         }
         if !request.bearer {
             return Err(sign_in("sign in with your passkey"));
@@ -172,6 +172,19 @@ impl Console {
                         ..RunFilter::default()
                     },
                 )?;
+                // A hit's row names its ticket by id and title (console-api.md, Amendment 26).
+                let hits = hits
+                    .into_iter()
+                    .map(|hit| {
+                        let title = hit
+                            .ticket
+                            .and_then(|ticket| store.ticket(ticket).ok())
+                            .map(|ticket| ticket.title);
+                        let mut value = json!(hit);
+                        value["title"] = json!(title);
+                        value
+                    })
+                    .collect::<Vec<Value>>();
                 Ok(json!({ "hits": hits }))
             }
         }

@@ -9,6 +9,9 @@
 //! the shortest prefix that fails. A failure prints its seed;
 //! `FOLD_SEED=<n> cargo test --test position_fold` replays one.
 
+#[path = "../src/testing/hermetic.rs"]
+mod hermetic;
+
 use std::cell::{OnceCell, RefCell};
 use std::collections::HashSet;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -22,7 +25,9 @@ use yard::conductor::{
 use yard::dispatcher;
 use yard::ports::clock::fake::FakeClock;
 use yard::ports::git::Worktree;
-use yard::ports::github::{Check, CheckState, PrRead, PrSnapshot, PrState, PrWait, RunAttempt};
+use yard::ports::github::{
+    Check, CheckState, Mergeable, PrRead, PrSnapshot, PrState, PrWait, RunAttempt,
+};
 use yard::ports::job_runner::JobKind;
 use yard::store::{EventRow, NewTicket, ReviewKind, Store, TicketKind};
 use yard::types::{
@@ -472,9 +477,9 @@ impl Failure {
 
 /// The seeds to play: every one, or the one `FOLD_SEED` names.
 fn seeds(count: u64) -> Vec<u64> {
-    match std::env::var("FOLD_SEED") {
-        Ok(seed) => vec![seed.parse().expect("FOLD_SEED is a number")],
-        Err(_) => (0..count).collect(),
+    match hermetic::opt_in("FOLD_SEED") {
+        Some(seed) => vec![seed.parse().expect("FOLD_SEED is a number")],
+        None => (0..count).collect(),
     }
 }
 
@@ -738,7 +743,9 @@ impl World {
         let pushed = facts.pushed.clone().unwrap_or_else(|| sha("c0"));
         let roll = self.rng.below(100);
         if roll < 5 {
-            return Some(PrRead::Wait(PrWait::NoChecks));
+            return Some(PrRead::Wait(PrWait::NoChecks {
+                mergeable: Mergeable::Unknown,
+            }));
         }
         if roll < 8 {
             let seen = sha("c0");
@@ -787,8 +794,12 @@ impl World {
             head: pushed,
             state,
             checks,
-            conflicting: self.rng.chance(8),
+            mergeable: match self.rng.chance(8) {
+                true => Mergeable::Conflicting,
+                false => Mergeable::Mergeable,
+            },
             behind: self.rng.chance(8),
+            draft: false,
             merge_commit: None,
         }))
     }
@@ -806,6 +817,7 @@ impl World {
                     causes: Default::default(),
                     ci_job: None,
                     waive_proof: false,
+                    recheck: false,
                 });
             }
         };
@@ -850,6 +862,7 @@ impl World {
                 causes: Default::default(),
                 ci_job: None,
                 waive_proof: false,
+                recheck: false,
             }),
             8 if self.rng.chance(10) => self.push(Event::CloseRequested {
                 reason: "won't do".to_string(),
@@ -939,6 +952,7 @@ impl World {
                         commit: head,
                         tests: vec!["store::reads".to_string()],
                         log: "logs/check.log".to_string(),
+                        running: None,
                     },
                 }
             }
@@ -948,12 +962,21 @@ impl World {
                 receipt: None,
             },
             Step::Push => Event::Pushed { commit: head },
+            // The default pipeline, which this walks, has no command node.
+            Step::Command => unreachable!("a command step on the default pipeline"),
+            Step::Park => unreachable!("a park step on the default pipeline"),
             Step::OpenPr => Event::PrOpened { pr: PrNumber(5) },
             Step::WaitCi => {
                 if facts.rerun.as_ref() == Some(&pushed) {
                     for test in &facts.rerun_tests {
                         let (test, commit) = (test.clone(), pushed.clone());
-                        self.push(Event::FlakeSeen { test, commit });
+                        self.push(Event::FlakeSeen {
+                            test,
+                            commit,
+                            host: "ci".to_string(),
+                            source: "ci".to_string(),
+                            job: None,
+                        });
                     }
                 }
                 Event::CiPassed { commit: pushed }
@@ -1058,6 +1081,7 @@ impl World {
                     report: Some("logs/fix.log".to_string()),
                     findings: findings.collect(),
                     unclaimed: Vec::new(),
+                    claims: Vec::new(),
                     evidence_notes: Vec::new(),
                 }
             }
@@ -1076,6 +1100,7 @@ impl World {
                 Event::Verified {
                     unquoted: Vec::new(),
                     node: None,
+                    warning: None,
                     reading: None,
                     job: self.job(),
                     commit: head,
@@ -1218,6 +1243,7 @@ fn any_event(rng: &mut Rng) -> Event {
             commit,
             tests: vec!["a".to_string()],
             log: "logs/c.log".to_string(),
+            running: None,
         },
         7 => Event::CheckRepaired { job, commit },
         8 => Event::WorktreeMoved { commit },
@@ -1236,6 +1262,9 @@ fn any_event(rng: &mut Rng) -> Event {
         14 => Event::FlakeSeen {
             test: "a".to_string(),
             commit,
+            host: "box".to_string(),
+            source: "local".to_string(),
+            job: None,
         },
         15 => Event::FlakeFiled {
             test: "a".to_string(),
@@ -1265,11 +1294,13 @@ fn any_event(rng: &mut Rng) -> Event {
             report: rng.chance(50).then(|| "logs/f.log".to_string()),
             findings: rng.chance(50).then_some(finding).into_iter().collect(),
             unclaimed: Vec::new(),
+            claims: Vec::new(),
             evidence_notes: Vec::new(),
         },
         20 => Event::Verified {
             unquoted: Vec::new(),
             node: None,
+            warning: None,
             reading: None,
             job,
             commit,
@@ -1334,6 +1365,7 @@ fn any_event(rng: &mut Rng) -> Event {
             causes: Default::default(),
             ci_job: None,
             waive_proof: false,
+            recheck: false,
         },
         35 => Event::MergeRepairStarted {
             main: commit,
@@ -1347,12 +1379,18 @@ fn any_event(rng: &mut Rng) -> Event {
             files: vec!["a".to_string()],
         },
         37 => Event::MainMergedBeforeRerun { commit },
-        39 => Event::CheckLost { job, commit },
+        39 => Event::CheckLost {
+            job,
+            commit,
+            token_lost: false,
+        },
         40 => Event::HeadAdopted {
             from: sha("c0"),
             commit,
             by: by.clone(),
             note: "adopted".to_string(),
+            rewritten: false,
+            abandoned: None,
         },
         41 => Event::JobStopped {
             job,
@@ -1493,8 +1531,9 @@ fn green(head: &str) -> PrRead {
             platform: None,
             conclusion: CheckState::Passed.conclusion(),
         }],
-        conflicting: false,
+        mergeable: Mergeable::Mergeable,
         behind: false,
+        draft: false,
         merge_commit: None,
     })
 }
@@ -1553,6 +1592,7 @@ fn the_ci_check_fails_on_a_merge_before_ci_on_the_fixed_head() {
         report: None,
         findings: Vec::new(),
         unclaimed: Vec::new(),
+        claims: Vec::new(),
         evidence_notes: Vec::new(),
     });
     events.extend(shipped("f1").into_iter().take(2));
@@ -1574,6 +1614,7 @@ fn the_ci_check_fails_on_a_merge_before_ci_on_the_fixed_head() {
     events.push(Event::Verified {
         unquoted: Vec::new(),
         node: None,
+        warning: None,
         reading: None,
         job: JobId(6),
         commit: sha("f1"),
@@ -1661,6 +1702,7 @@ fn a_job_failure_park_is_held_by_the_dispatcher_not_the_fold() {
         causes: Default::default(),
         ci_job: None,
         waive_proof: false,
+        recheck: false,
     });
     assert!(holds(
         &THE_DISPATCHER_HOLDS_EVERY_PARK,
@@ -1722,6 +1764,7 @@ fn the_owned_park_check_fails_on_a_fold_that_resets_the_count_at_the_park() {
         causes: Default::default(),
         ci_job: None,
         waive_proof: false,
+        recheck: false,
     });
     assert!(holds(
         &AN_OWNED_PARK_HOLDS,
@@ -1786,7 +1829,7 @@ fn a_conflict_park_holds_until_its_unpark() {
     let PrRead::Ready(mut snapshot) = green("c1") else {
         unreachable!()
     };
-    snapshot.conflicting = true;
+    snapshot.mergeable = Mergeable::Conflicting;
     let pr = PrRead::Ready(snapshot);
     assert!(holds(&A_PARK_HOLDS, the_fold, &events, Some(&pr)));
     // After its unpark the next conflict is merged, and repaired, again.
@@ -1798,6 +1841,7 @@ fn a_conflict_park_holds_until_its_unpark() {
         causes: Default::default(),
         ci_job: None,
         waive_proof: false,
+        recheck: false,
     });
     assert_eq!(
         position(TicketKind::Task.into(), &events, Some(&pr)).position,
@@ -1823,6 +1867,7 @@ fn the_terminal_check_fails_on_a_fold_that_moves_after_the_close() {
         causes: Default::default(),
         ci_job: None,
         waive_proof: false,
+        recheck: false,
     });
     assert!(holds(&AFTER_MERGE_IS_TERMINAL, the_fold, &events, None));
     assert!(!holds(
@@ -1882,6 +1927,7 @@ fn the_round_trip_check_fails_on_a_store_that_drops_a_field() {
         report: Some("logs/fix.log".to_string()),
         findings: Vec::new(),
         unclaimed: Vec::new(),
+        claims: Vec::new(),
         evidence_notes: Vec::new(),
     });
     let mut read = events.clone();

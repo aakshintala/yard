@@ -20,6 +20,7 @@ here="$(cd "$(dirname "$0")" && pwd)"
 if command -v node >/dev/null 2>&1; then
   node --check "$here/app.js"
   node "$here/app.test.js"
+  node "$here/chrome_dump.test.js"
   node "$here/browser.test.js"
 else
   echo "check.sh: node not found, skipping the app.js syntax check"
@@ -246,6 +247,12 @@ def selftest(root, doc):
         ("by_cause[].share missing", "rounds.json", lambda d: d["by_cause"][0].pop("share"), "by_cause[].share"),
         ("parks[].p90_secs missing", "rounds.json", lambda d: d["parks"][0].pop("p90_secs"), "parks[].p90_secs"),
         ("waits[].peak_tickets missing", "rounds.json", lambda d: d["waits"][0].pop("peak_tickets"), "waits[].peak_tickets"),
+        ("blocked[].ticket missing", "rounds.json", lambda d: d["blocked"][0].pop("ticket"), "blocked[].ticket"),
+        ("blocked[].title missing", "rounds.json", lambda d: d["blocked"][0].pop("title"), "blocked[].title"),
+        ("blocked[].state missing", "rounds.json", lambda d: d["blocked"][0].pop("state"), "blocked[].state"),
+        ("blocked[].tickets missing", "rounds.json", lambda d: d["blocked"][0].pop("tickets"), "blocked[].tickets"),
+        ("blocked[].total_secs missing", "rounds.json", lambda d: d["blocked"][0].pop("total_secs"), "blocked[].total_secs"),
+        ("blocked[].sole_secs missing", "rounds.json", lambda d: d["blocked"][0].pop("sole_secs"), "blocked[].sole_secs"),
         ("unassisted.total missing", "rounds.json", lambda d: d["unassisted"].pop("total"), "unassisted.total"),
     ]
     for label, fix, mutate, want in cases:

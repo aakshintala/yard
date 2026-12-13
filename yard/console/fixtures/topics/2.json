@@ -3,6 +3,7 @@
   "at": 1796190000000,
   "closed_at": null,
   "closed_by": null,
+  "ci_failed": null,
   "continued_in": [],
   "continues": null,
   "from": "switchyard",
@@ -23,14 +24,15 @@
   "owes": [
     "owner"
   ],
+  "park_offer": null,
   "posts": [
     {
       "answered": null,
       "at": 1796190000000,
-      "cc": [],
-      "files": [],
-      "detail": null,
       "card": false,
+      "cc": [],
+      "detail": null,
+      "files": [],
       "headline": "May I install yardd as a systemd service on the box, so it starts at boot with no login?",
       "id": 2,
       "kind": "question",
@@ -72,6 +74,7 @@
         ],
         "recommendation": "A. The unit is reversible in one step, and the risk it removes (a reboot stopping the factory) is the larger one."
       },
+      "quote": null,
       "reply_to": null,
       "sender": "switchyard",
       "tags": [],
@@ -119,10 +122,18 @@
   "repliers": [],
   "replies": 0,
   "root_more": false,
+  "root_tags": [],
+  "triage_note": false,
   "root_text": "May I install yardd as a systemd service on the box, so it starts at boot with no login?",
   "sightings_7d": null,
   "state": "open",
-  "summary": null,
+  "summary": {
+    "text": null,
+    "upto": null,
+    "at": null,
+    "pending": false,
+    "error": null
+  },
   "ticket": null,
   "title": "May I install yardd as a systemd service on the box, so it starts at boot with no login?",
   "to": "owner",

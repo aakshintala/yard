@@ -728,3 +728,34 @@ fn an_activation_queued_before_the_window_and_ended_in_it_is_listed() {
     assert_eq!(table["days"][0]["activations"], 1);
     assert_eq!(table["rows"].as_array().unwrap().len(), 1);
 }
+
+/// roles.md Amendment 2026-12-09: a role `yard role add` adds is listed
+/// under Direct by the next `GET /api/nav`, the home screen's list, with no
+/// restart; `yard role remove` drops its row.
+#[test]
+fn a_role_added_with_no_restart_is_listed_under_direct_and_a_removed_one_is_not() {
+    let world = world("role-add-direct", Duration::from_secs(5));
+    let path = crate::service::reload::tests::write(&world.dir, |text| text);
+    let (config, file) = Config::load_with_file(&path).unwrap();
+    world.live.replace(config, file);
+    let direct = |world: &World| -> Vec<String> {
+        json_of(world, "/api/nav")["direct"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["role"].as_str().unwrap().to_string())
+            .collect()
+    };
+    assert!(!direct(&world).contains(&"scout".to_string()));
+    let new = crate::service::roles_d::NewRole {
+        name: "scout",
+        charter: "# Scout\n\n## May decide\n\nWhat to scout.\n",
+        model: "model-a",
+        max_tokens_per_day: 1_000,
+    };
+    crate::service::roles_d::add(&world.live, &world.store, &world.shared, "admin", &new).unwrap();
+    assert!(direct(&world).contains(&"scout".to_string()));
+    crate::service::roles_d::remove(&world.live, &world.store, &world.shared, "admin", "scout")
+        .unwrap();
+    assert!(!direct(&world).contains(&"scout".to_string()));
+}

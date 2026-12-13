@@ -18,6 +18,10 @@ pub const CAPTURE_FILED: &str = "capture.filed";
 /// The event a sighting appends on a ticket closed [`QUIET`] that it opens.
 pub const TICKET_REOPENED: &str = "ticket.reopened";
 
+/// The event on a flake ticket whose quiet close is under way: a test of it
+/// was sighted since the close was asked for.
+pub const FLAKE_SIGHTED: &str = "flake.sighted";
+
 /// The event the poll appends once the issue of a reopened ticket is open
 /// on GitHub again.
 pub const ISSUE_REOPENED: &str = "issue.reopened";
@@ -192,9 +196,47 @@ impl Store {
                 params![ticket.0, super::text(&TicketState::Open)?],
             )?;
             self.clear_hold(ticket, None)?;
+            self.open_blocks_of(ticket)?;
             self.append_event(ticket, TICKET_REOPENED, &json!({ "by": by }))?;
             Ok(true)
         })
+    }
+
+    /// Note on a flake ticket that `test` was sighted while its [`QUIET`]
+    /// close was asked for and has not finished: opening it now would do
+    /// nothing, so the close, once it has finished, opens it again
+    /// ([`Store::reopen_if_sighted_in_close`]). Nothing is noted for a ticket
+    /// with no such close under way.
+    pub fn note_sighting_in_close(&self, ticket: TicketId, test: &str) -> Result<(), StoreError> {
+        if self.ticket(ticket)?.state != TicketState::Closed
+            && self.close_requested()?.contains(&ticket)
+            && last_close_reason(&self.events(ticket)?).as_deref() == Some(QUIET)
+        {
+            self.append_event(ticket, FLAKE_SIGHTED, &json!({ "test": test }))?;
+        }
+        Ok(())
+    }
+
+    /// Open `ticket` again when it has just closed [`QUIET`] and a flake was
+    /// sighted after that close was asked for (move.md, section 4a: a
+    /// sighting that arrives while the close is running opens the ticket once
+    /// the close has finished). Returns whether it did.
+    pub fn reopen_if_sighted_in_close(&self, ticket: TicketId) -> Result<bool, StoreError> {
+        if !self.closed_quiet(ticket)? {
+            return Ok(false);
+        }
+        let events = self.events(ticket)?;
+        let asked = events
+            .iter()
+            .rposition(|event| event.name == "close.requested");
+        let sighted = events
+            .iter()
+            .skip(asked.map_or(0, |at| at + 1))
+            .any(|event| event.name == FLAKE_SIGHTED);
+        if !sighted {
+            return Ok(false);
+        }
+        self.reopen_quiet(ticket, super::YARDD)
     }
 
     /// Whether `ticket` was reopened and its issue not yet opened again on

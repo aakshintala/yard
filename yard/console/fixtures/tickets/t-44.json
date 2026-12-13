@@ -1,5 +1,7 @@
 {
   "after": "Every event reaches the store once, oldest first, after an outage.",
+  "blocked_by": [],
+  "blocks": [],
   "decisions": [
     {
       "id": "D-44-2",
@@ -20,6 +22,7 @@
       "replaced_by": null
     }
   ],
+  "threads": [],
   "done_when": [
     "A Mac conductor buffers events while yardd is unreachable",
     "Buffered events replay oldest first when it returns",
@@ -31,6 +34,7 @@
   "intro": null,
   "issue": null,
   "issue_url": null,
+  "merge_hold": null,
   "note": null,
   "park": null,
   "position": "review round 2",
@@ -182,5 +186,14 @@
   "labels": [
     "improve"
   ],
+  "milestone": null,
+  "priority": "normal",
+  "priority_effective": "normal",
+  "priority_by": null,
+  "priority_why": null,
+  "priority_from": null,
+  "fixes_main": false,
+  "fixes_main_by": null,
+  "fixes_main_why": null,
   "waiting": null
 }

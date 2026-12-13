@@ -549,6 +549,7 @@ fn the_bundle_embeds_the_checked_profile_not_a_replacement() {
         &format!(
             "install.APP_DIR = pathlib.Path({dir:?})\n\
              install.info_plist = lambda *a: {{}}\n\
+             install.add_icon = lambda *a: None\n\
              app = install.bundle('mac', {{'bundle_id': 'org.test.yard', 'team': 'T', 'console_host': 'h', \
              'profile': {profile:?}}}, pathlib.Path({binary:?}), 'ID', 'c', b'CHECKED')\n\
              print((app / 'Contents' / 'embedded.provisionprofile').read_bytes().decode())\n",
@@ -633,9 +634,11 @@ fn the_run_scripts_record_the_commit_in_the_bundle() {
         let dir = scratch(&format!("run-{script}"));
         let bin = dir.join("bin");
         std::fs::create_dir_all(&bin).unwrap();
-        for tool in ["cargo", "codesign", "open", "xcrun"] {
+        for tool in ["cargo", "codesign", "open"] {
             std::fs::write(bin.join(tool), "#!/bin/sh\nexit 0\n").unwrap();
         }
+        // actool's stand-in names the icon in the partial Info.plist it is asked for.
+        std::fs::write(bin.join("xcrun"), ACTOOL_STAND_IN).unwrap();
         std::fs::write(
             bin.join("rustup"),
             "#!/bin/sh\necho aarch64-apple-ios-sim\n",
@@ -645,7 +648,10 @@ fn the_run_scripts_record_the_commit_in_the_bundle() {
             let path = tool.unwrap().path();
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
-        std::fs::copy(app_dir().join(script), dir.join(script)).unwrap();
+        for file in [script, "install.py"] {
+            std::fs::copy(app_dir().join(file), dir.join(file)).unwrap();
+        }
+        std::fs::create_dir_all(dir.join("icon/AppIcon.icon")).unwrap();
         std::fs::create_dir_all(dir.join(binary).parent().unwrap()).unwrap();
         std::fs::write(dir.join(binary), "").unwrap();
         let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
@@ -663,9 +669,300 @@ fn the_run_scripts_record_the_commit_in_the_bundle() {
         );
         let info = std::fs::read_to_string(dir.join(plist)).unwrap();
         assert!(
-            info.contains("<key>YardCommit</key><string>unknown</string>"),
+            info.contains("<key>YardCommit</key>\n\t<string>unknown</string>"),
             "{script}: {info}"
+        );
+        assert!(
+            info.contains("<key>CFBundleIconName</key>\n\t<string>AppIcon</string>"),
+            "{script}: {info}"
+        );
+        // actool compiles the Icon Composer file itself, and names the icon after it.
+        let log = std::fs::read_to_string(bin.join("xcrun.log")).unwrap();
+        // The script runs from the resolved path (macOS temp dirs sit behind /var -> /private/var).
+        let icon = dir.canonicalize().unwrap().join("icon/AppIcon.icon");
+        assert!(
+            log.lines().any(
+                |l| l.starts_with(&format!("actool {} --compile", icon.display()))
+                    && l.contains("--app-icon AppIcon ")
+            ),
+            "{script}: {log}"
         );
         std::fs::remove_dir_all(dir).ok();
     }
+}
+
+/// `xcrun actool` as a stand-in: the partial Info.plist it writes names the icon. Each call's
+/// arguments go to xcrun.log beside it.
+const ACTOOL_STAND_IN: &str = r#"#!/bin/sh
+echo "$*" >> "$(dirname "$0")/xcrun.log"
+prev=
+for arg in "$@"; do
+  if [ "$prev" = --output-partial-info-plist ]; then
+    printf '<?xml version="1.0"?><plist version="1.0"><dict><key>CFBundleIconName</key><string>AppIcon</string></dict></plist>' > "$arg"
+  fi
+  prev=$arg
+done
+"#;
+
+/// The Icon Composer file's layers, front first as icon.json lists them (its groups front
+/// first, each group's layers front first): each layer's name and its SVG in each look.
+fn icon_layers() -> Vec<(String, [String; 3])> {
+    let icon = app_dir().join("icon/AppIcon.icon");
+    let doc: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(icon.join("icon.json")).unwrap()).unwrap();
+    let mut out = Vec::new();
+    for group in doc["groups"].as_array().unwrap() {
+        for layer in group["layers"].as_array().unwrap() {
+            // Xcode reads a layer's image only from this list, whose first entry names no
+            // appearance and is the light image; a bare "image-name" key is ignored for the dark
+            // and tinted looks.
+            assert!(
+                layer.get("image-name").is_none(),
+                "{layer}: bare image-name"
+            );
+            let special = |look: Option<&str>| {
+                let found = layer["image-name-specializations"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|s| s["appearance"].as_str() == look)
+                    .unwrap_or_else(|| panic!("{layer}: no {look:?} image"));
+                found["value"].as_str().unwrap().to_string()
+            };
+            out.push((
+                layer["name"].as_str().unwrap().to_string(),
+                [
+                    special(None),
+                    special(Some("dark")),
+                    special(Some("tinted")),
+                ],
+            ));
+        }
+    }
+    out
+}
+
+/// The icon is an Icon Composer file whose layers are flat SVGs: the background, the Y, the inner
+/// Y and the sleepers, each in a light, dark and tinted look, with no blur or shadow drawn in
+/// (the system adds the glass). Stacked, each look reads as the drawing did: a dark Y on a light
+/// ground, a light Y on a dark ground, and greys alone when tinted. No PNG is kept. Needs no Mac.
+#[test]
+fn the_icon_file_holds_each_layer_in_each_look() {
+    use resvg::{tiny_skia, usvg};
+    let layers = icon_layers();
+    let names: Vec<&str> = layers.iter().map(|(n, _)| n.as_str()).collect();
+    assert_eq!(names, ["sleepers", "inner-y", "y", "background"]);
+    let assets = app_dir().join("icon/AppIcon.icon/Assets");
+    for (look, i) in [("light", 0), ("dark", 1), ("tinted", 2)] {
+        let mut pixmap = tiny_skia::Pixmap::new(1024, 1024).unwrap();
+        for (name, files) in layers.iter().rev() {
+            let svg = std::fs::read_to_string(assets.join(&files[i])).unwrap();
+            assert!(
+                !svg.contains("<filter") && !svg.contains("<mask"),
+                "{look} {name}: draws its own glass"
+            );
+            // The Y is stroked in straight segments, one per subpath: Icon Composer fills the
+            // gap between the arms when a light Y is one open path through both arm tops.
+            if name == "y" {
+                assert_eq!(
+                    svg.matches('M').count(),
+                    svg.matches('L').count(),
+                    "{look} {name}: a subpath with more than one segment"
+                );
+            }
+            let tree = usvg::Tree::from_str(&svg, &usvg::Options::default()).unwrap();
+            assert_eq!(tree.size().width(), 1024.0, "{look} {name}");
+            resvg::render(
+                &tree,
+                tiny_skia::Transform::identity(),
+                &mut pixmap.as_mut(),
+            );
+        }
+        // The old drawing of this look, redrawn without its shadow and highlight blur. Its
+        // highlight stays clipped to the Y, so a layer that spills outside the Y, or a missing
+        // sleeper or arm, shows as a difference.
+        let (b0, b1, i0, i1, io, hl, ho, sl) = [
+            (
+                "#f4f8fc", "#cfdff0", "#3a4c60", "#141d27", ".92", "#fff", ".2", "#e6ebf0",
+            ),
+            (
+                "#4a5566", "#262d38", "#ffffff", "#e3eaf2", "1", "#33445a", ".38", "#323a47",
+            ),
+            (
+                "#2b2b2e", "#111113", "#f2f2f2", "#b8b8b8", ".92", "#fff", ".2", "#1a1a1c",
+            ),
+        ][i];
+        let grad = |id: &str, c0: &str, c1: &str| {
+            format!(
+                "<linearGradient id='{id}' gradientUnits='userSpaceOnUse' x1='0' y1='140' x2='0' y2='884'><stop offset='0' stop-color='{c0}'/><stop offset='1' stop-color='{c1}'/></linearGradient>"
+            )
+        };
+        let (g1, g2) = (grad("b", b0, b1), grad("i", i0, i1));
+        let y = "M300 190 L512 560 L724 190 M512 560 L512 860";
+        let stroke = "fill='none' stroke-linecap='round' stroke-linejoin='round'";
+        let reference = format!(
+            "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1024 1024'><defs>{g1}{g2}\
+             <mask id='m' maskUnits='userSpaceOnUse' x='0' y='0' width='1024' height='1024'><path d='{y}' {stroke} stroke='#fff' stroke-width='168'/></mask></defs>\
+             <rect width='1024' height='1024' fill='url(#b)'/>\
+             <path d='{y}' {stroke} stroke='url(#i)' stroke-opacity='{io}' stroke-width='168'/>\
+             <g mask='url(#m)'><path d='{y}' {stroke} stroke='{hl}' stroke-opacity='{ho}' stroke-width='50.4' transform='translate(0,-50.4)'/></g>\
+             <g stroke='{sl}' stroke-opacity='.9' stroke-width='24'><path d='M370 435 L475 375 M328 361 L433 301 M286 287 L391 227 M549 375 L654 435 M591 301 L696 361 M633 227 L738 287 M572 665 L452 665 M572 734 L452 734 M572 803 L452 803'/></g></svg>"
+        );
+        let tree = usvg::Tree::from_str(&reference, &usvg::Options::default()).unwrap();
+        let mut want = tiny_skia::Pixmap::new(1024, 1024).unwrap();
+        resvg::render(&tree, tiny_skia::Transform::identity(), &mut want.as_mut());
+        let off = pixmap
+            .data()
+            .iter()
+            .zip(want.data())
+            .filter(|(a, b)| a.abs_diff(**b) > 6)
+            .count();
+        assert!(
+            off < 200,
+            "{look}: {off} channel values differ from the old drawing"
+        );
+        if look == "tinted" {
+            for p in pixmap.pixels() {
+                let c = p.demultiply();
+                let v = [c.red(), c.green(), c.blue()];
+                assert!(
+                    v.iter().max().unwrap() - v.iter().min().unwrap() <= 4,
+                    "{look}: {v:?}"
+                );
+            }
+        }
+    }
+    let mut stack = vec![app_dir().join("icon")];
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            assert_ne!(
+                path.extension().and_then(|e| e.to_str()),
+                Some("png"),
+                "{}",
+                path.display()
+            );
+            if path.is_dir() {
+                stack.push(path);
+            }
+        }
+    }
+}
+
+/// The icon step on a bundle as each script makes it: its Info.plist names the icon, and the
+/// files it names are in the bundle: the images actool flattens from the Icon Composer file for
+/// systems before 26 (macOS 13, iOS 15). actool is Xcode's, so this runs on a Mac only.
+#[cfg(target_os = "macos")]
+#[test]
+fn the_bundle_names_its_icon_and_holds_it() {
+    for platform in ["mac", "iphone", "simulator"] {
+        let dir = scratch(&format!("bundle-icon-{platform}"));
+        let app = dir.join("Yard.app");
+        let (info, resources) = if platform == "mac" {
+            (
+                app.join("Contents/Info.plist"),
+                app.join("Contents/Resources"),
+            )
+        } else {
+            (app.join("Info.plist"), app.clone())
+        };
+        std::fs::create_dir_all(info.parent().unwrap()).unwrap();
+        std::fs::write(
+            &info,
+            b"<?xml version=\"1.0\"?><plist version=\"1.0\"><dict><key>CFBundleName</key><string>Yard</string></dict></plist>",
+        )
+        .unwrap();
+        let out = python_with(
+            &dir.join("bin"),
+            &format!(
+                "import json, plistlib\n\
+                 install.add_icon({platform:?}, pathlib.Path({app:?}))\n\
+                 print(json.dumps(plistlib.loads(pathlib.Path({info:?}).read_bytes())))\n",
+                app = app.to_str().unwrap(),
+                info = info.to_str().unwrap(),
+            ),
+        );
+        let plist: serde_json::Value = serde_json::from_str(out.lines().last().unwrap()).unwrap();
+        assert_eq!(plist["CFBundleName"], "Yard", "{platform}: {plist}");
+        assert!(
+            resources.join("Assets.car").is_file(),
+            "{platform}: no Assets.car"
+        );
+        if platform == "mac" {
+            assert_eq!(plist["CFBundleIconName"], "AppIcon", "{platform}: {plist}");
+            let file = plist["CFBundleIconFile"].as_str().unwrap();
+            assert!(
+                resources.join(format!("{file}.icns")).is_file(),
+                "{platform}: {file}.icns missing"
+            );
+        } else {
+            let primary = &plist["CFBundleIcons"]["CFBundlePrimaryIcon"];
+            assert_eq!(
+                primary["CFBundleIconName"], "AppIcon",
+                "{platform}: {plist}"
+            );
+            let files = primary["CFBundleIconFiles"].as_array().unwrap();
+            assert!(!files.is_empty(), "{platform}: {plist}");
+            for file in files {
+                let file = file.as_str().unwrap();
+                assert!(
+                    resources.join(format!("{file}@2x.png")).is_file(),
+                    "{platform}: {file}@2x.png missing"
+                );
+            }
+        }
+        std::fs::remove_dir_all(dir).ok();
+    }
+}
+
+/// The Mac bundle's compiled icon has a dark rendition, so the Mac shows the dark icon in dark
+/// mode: `assetutil --info` lists an AppIcon rendition in the dark appearance. macOS only.
+#[cfg(target_os = "macos")]
+#[test]
+fn the_mac_bundle_holds_a_dark_icon() {
+    let dir = scratch("bundle-icon-dark");
+    let app = dir.join("Yard.app");
+    let info = app.join("Contents/Info.plist");
+    std::fs::create_dir_all(info.parent().unwrap()).unwrap();
+    std::fs::write(
+        &info,
+        b"<?xml version=\"1.0\"?><plist version=\"1.0\"><dict></dict></plist>",
+    )
+    .unwrap();
+    python_with(
+        &dir.join("bin"),
+        &format!(
+            "install.add_icon('mac', pathlib.Path({app:?}))\n",
+            app = app.to_str().unwrap()
+        ),
+    );
+    let car = app.join("Contents/Resources/Assets.car");
+    let out = Command::new("xcrun")
+        .args(["assetutil", "--info"])
+        .arg(&car)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let entries: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let dark = entries.as_array().unwrap().iter().any(|e| {
+        e["Name"] == "AppIcon" && e["Appearance"].as_str().is_some_and(|a| a.contains("Dark"))
+    });
+    assert!(dark, "no dark AppIcon rendition in Assets.car: {entries:#}");
+    // The dark looks' own drawings are compiled in, not only the light ones.
+    for layer in ["background", "y", "inner-y", "sleepers"] {
+        let name = format!("AppIcon_Assets/{layer}-dark");
+        assert!(
+            entries
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|e| e["Name"] == name.as_str()),
+            "no {name} in Assets.car: {entries:#}"
+        );
+    }
+    std::fs::remove_dir_all(dir).ok();
 }

@@ -1,6 +1,10 @@
 //! The PR body (descriptions.md, section 4) through the conductor, with the
-//! fakes: the job's `CHANGED:` and `CHECK:` blocks, the body written again
-//! at every push, closing references and the redaction at the GitHub port.
+//! fakes: the newest author handoff's `changed` and `check`, the body
+//! written again at every push, closing references and the redaction at the
+//! GitHub port.
+
+#[path = "../src/testing/hermetic.rs"]
+mod hermetic;
 
 use std::path::Path;
 use std::sync::Arc;
@@ -15,6 +19,7 @@ use yard::ports::github::{CheckState, GitHub};
 use yard::ports::job_runner::fake::FakeJobRunner;
 use yard::ports::job_runner::{JobKind, JobOutput, JobState};
 use yard::store::{Cause, DecisionKind, NewTicket, Store, TicketKind};
+use yard::templates::{PrTemplate, SHIPPED_PR};
 use yard::types::{CommitSha, IssueNumber, PrNumber, TicketId, Tier, Timestamp};
 
 const REPO: &str = "example/widgets";
@@ -28,6 +33,8 @@ struct World {
     github: FakeGitHub,
     jobs: FakeJobRunner,
     git: FakeGit,
+    /// The repo's `pr_template`; the shipped `pr.md` unless a test sets it.
+    pr_template: PrTemplate,
 }
 
 impl Drop for World {
@@ -37,24 +44,45 @@ impl Drop for World {
 }
 
 impl World {
+    /// A world whose build and fix end through `yard job end`; its store is
+    /// a file, so a job's own connection can record its form.
     fn new(name: &str) -> World {
         let clock = Arc::new(FakeClock::new(Timestamp(1_000)));
-        let passes = std::env::temp_dir().join(format!("yard-desc-{name}-{}", std::process::id()));
+        let passes = hermetic::temp_path(&format!("desc-{name}"));
         let _ = std::fs::remove_dir_all(&passes);
+        std::fs::create_dir_all(&passes).unwrap();
+        let jobs = FakeJobRunner::new();
+        jobs.through_tool_for(&[JobKind::Build, JobKind::Fix]);
         World {
+            store: Store::open(&passes.join("yard.db"), clock).unwrap(),
             passes,
-            store: Store::in_memory(clock).unwrap(),
             github: FakeGitHub::new(),
-            jobs: FakeJobRunner::new(),
+            jobs,
             git: FakeGit::new(),
+            pr_template: PrTemplate::default(),
         }
     }
 
+    /// The next job of `kind` on `ticket` ends `done` with `form`.
+    fn hands(&self, kind: JobKind, ticket: TicketId, form: serde_json::Value) {
+        let path = self.passes.join("yard.db");
+        self.jobs.on_start(kind, move |key| {
+            let store = Store::open(&path, Arc::new(FakeClock::new(Timestamp(1_000)))).unwrap();
+            store
+                .end_job_with_form(ticket, Some(key), key, "done", &form.to_string())
+                .unwrap();
+        });
+    }
+
     fn ticket(&self, body: &str, issue: Option<i64>) -> TicketId {
+        self.ticket_titled("A full widget refuses a fourth item", body, issue)
+    }
+
+    fn ticket_titled(&self, title: &str, body: &str, issue: Option<i64>) -> TicketId {
         let new = NewTicket {
             github_issue: issue.map(IssueNumber),
             repo: REPO.to_string(),
-            title: "A full widget refuses a fourth item".to_string(),
+            title: title.to_string(),
             body: body.to_string(),
             kind: TicketKind::Task,
             internal: false,
@@ -66,11 +94,14 @@ impl World {
 
     fn run_with(&self, github: &dyn GitHub, ticket: TicketId) -> Report {
         let conductor = Conductor {
+            fresh: None,
             store: &self.store,
             github,
             jobs: &self.jobs,
             git: &self.git,
             config: Config {
+                merge_check: None,
+                migrations: None,
                 quota: Default::default(),
                 models: Default::default(),
                 holder: "lane-a".to_string(),
@@ -86,6 +117,18 @@ impl World {
                 docs: Default::default(),
                 merge: Default::default(),
                 receipt_days: 0,
+                pipelines: Default::default(),
+                merge_lock_lease: std::time::Duration::from_secs(60),
+                pull_requests: Default::default(),
+                check_timeout: std::time::Duration::from_secs(1800),
+                pr_template: self.pr_template.clone(),
+                briefs: std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                    .join("briefs")
+                    .into(),
+                title_max: 80,
+                dispatch_stop_after: 5,
+                failed_test_pattern: None,
+                second_review: None,
             },
         };
         conductor.run(ticket).unwrap()
@@ -95,9 +138,9 @@ impl World {
         self.run_with(&self.github, ticket)
     }
 
-    fn build_says(&self, text: &str) {
-        let (ok, none) = (JobState::Succeeded, JobOutput::None);
-        self.jobs.script_text(JobKind::Build, ok, none, text);
+    /// The build hands over `changed` and `check`.
+    fn build_says(&self, ticket: TicketId, changed: &str, check: &str) {
+        self.hands(JobKind::Build, ticket, form(changed, check));
     }
 
     /// The PR's body once the ticket has merged.
@@ -105,9 +148,11 @@ impl World {
         self.github.body(PR).unwrap()
     }
 
-    /// A review that finds one thing, so a fix job runs, saying `text`.
-    fn fix_says(&self, text: &str) {
+    /// A review that finds one thing, so a fix job runs, handing over
+    /// `changed` and `check`.
+    fn fix_says(&self, ticket: TicketId, changed: &str, check: &str) {
         let review = JobOutput::Review {
+            blocks_main: Vec::new(),
             findings: vec![(
                 "The widget drops its fourth item.".to_string(),
                 Cause::TestGap,
@@ -115,8 +160,11 @@ impl World {
         };
         self.jobs
             .script(JobKind::Review, JobState::Succeeded, review);
-        let (ok, none) = (JobState::Succeeded, JobOutput::None);
-        self.jobs.script_text(JobKind::Fix, ok, none, text);
+        let mut form = form(changed, check);
+        form["claims"] = serde_json::json!({
+            "F-1": {"claim": "fixed", "line": "src/widget.rs:4 fourth_item_is_refused"}
+        });
+        self.hands(JobKind::Fix, ticket, form);
     }
 
     /// Run a ticket whose review asked for a fix: the first pass waits on
@@ -129,14 +177,19 @@ impl World {
     }
 }
 
-const BOTH: &str = "Done.\n\nCHANGED:\n- A full widget refuses a fourth item with an error.\n\
-                    CHECK:\n- `cargo test widget_full`: 1 test passes\n\nSTATUS: DONE\n";
+/// A build or fix form with `changed` and `check`.
+fn form(changed: &str, check: &str) -> serde_json::Value {
+    serde_json::json!({"changed": changed, "check": check, "left_out": "", "weakened": "none"})
+}
+
+const CHANGED: &str = "- A full widget refuses a fourth item with an error.";
+const CHECK: &str = "- `cargo test widget_full`: 1 test passes";
 
 #[test]
 fn a_build_with_both_blocks_gives_the_body_every_part_in_order() {
     let world = World::new("both");
     let ticket = world.ticket(TICKET, None);
-    world.build_says(BOTH);
+    world.build_says(ticket, CHANGED, CHECK);
 
     world.run(ticket);
 
@@ -156,33 +209,19 @@ fn a_build_with_both_blocks_gives_the_body_every_part_in_order() {
 }
 
 #[test]
-fn a_build_with_no_blocks_leaves_the_two_parts_out_and_is_not_failed() {
-    let world = World::new("none");
-    let ticket = world.ticket(TICKET, None);
-    world.build_says("Done.\n\nSTATUS: DONE\n");
-
-    let report = world.run(ticket);
-
-    assert_eq!(report.outcome, yard::conductor::Outcome::Done, "{report:?}");
-    let body = world.body();
-    assert!(!body.contains("## What changed"), "{body}");
-    assert!(!body.contains("## How to check"), "{body}");
-    assert!(body.contains("## Problem"), "{body}");
-}
-
-#[test]
 fn a_ticket_with_neither_heading_shows_its_text_before_done_when() {
     let world = World::new("noheading");
     let ticket = world.ticket(
         "A full widget drops items.\n\n## Done when\n\n- [ ] a test\n",
         None,
     );
+    world.build_says(ticket, CHANGED, CHECK);
 
     world.run(ticket);
 
     let body = world.body();
     assert!(
-        body.starts_with("A full widget drops items.\n\n## Done when"),
+        body.starts_with("A full widget drops items.\n\n## What changed"),
         "{body}"
     );
 }
@@ -191,11 +230,11 @@ fn a_ticket_with_neither_heading_shows_its_text_before_done_when() {
 fn a_fix_with_blocks_replaces_the_builds_at_its_push_with_no_decision() {
     let world = World::new("fixblocks");
     let ticket = world.ticket(TICKET, None);
-    world.build_says(BOTH);
+    world.build_says(ticket, CHANGED, CHECK);
     world.fix_says(
-        "F-1: FIXED src/widget.rs:4 fourth_item_is_refused\n\nCHANGED:\n\
-         - A fourth item is refused before it is stored.\nCHECK:\n\
-         - `cargo test fourth_item_is_refused`: passes\n\nSTATUS: DONE\n",
+        ticket,
+        "- A fourth item is refused before it is stored.",
+        "- `cargo test fourth_item_is_refused`: passes",
     );
 
     world.run(ticket);
@@ -215,68 +254,14 @@ fn a_fix_with_blocks_replaces_the_builds_at_its_push_with_no_decision() {
 }
 
 #[test]
-fn a_fix_with_no_blocks_keeps_the_builds() {
-    let world = World::new("fixnone");
-    let ticket = world.ticket(TICKET, None);
-    world.build_says(BOTH);
-    world.fix_says("F-1: FIXED src/widget.rs:4 fourth_item_is_refused\nSTATUS: DONE\n");
-
-    world.run_through_fix(ticket);
-
-    let body = world.body();
-    assert!(
-        body.contains("- A full widget refuses a fourth item with an error."),
-        "{body}"
-    );
-    assert!(body.contains("`cargo test widget_full`"), "{body}");
-}
-
-#[test]
-fn a_fix_with_only_changed_keeps_the_builds_check_on_a_ticket_with_no_handoffs() {
-    // A record from before handoffs: the build's blocks are in its text, and
-    // no handoff row holds them. The store is a file so the row can go.
-    let passes = std::env::temp_dir().join(format!("yard-desc-legacy-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&passes);
-    std::fs::create_dir_all(&passes).unwrap();
-    let path = passes.join("yard.db");
-    let clock = Arc::new(FakeClock::new(Timestamp(1_000)));
-    let world = World {
-        passes: passes.clone(),
-        store: Store::open(&path, clock).unwrap(),
-        github: FakeGitHub::new(),
-        jobs: FakeJobRunner::new(),
-        git: FakeGit::new(),
-    };
-    let ticket = world.ticket(TICKET, None);
-    world.build_says(BOTH);
-    world.fix_says(
-        "F-1: FIXED src/widget.rs:4 fourth_item_is_refused\n\nCHANGED:\n\
-         - A fourth item is refused before it is stored.\n\nSTATUS: DONE\n",
-    );
-    world.jobs.on_start(JobKind::Fix, move |_| {
-        let conn = rusqlite::Connection::open(&path).unwrap();
-        conn.execute("DELETE FROM handoffs", []).unwrap();
-    });
-
-    world.run_through_fix(ticket);
-
-    let body = world.body();
-    assert!(
-        body.contains("- A fourth item is refused before it is stored."),
-        "{body}"
-    );
-    assert!(
-        body.contains("## How to check\n\n- `cargo test widget_full`: 1 test passes"),
-        "{body}"
-    );
-}
-
-#[test]
 fn only_the_conductors_link_line_closes_an_issue() {
     let world = World::new("closing");
     let ticket = world.ticket(TICKET, Some(7));
-    world
-        .build_says("CHANGED:\n- This fixes #12 and closes: example/widgets#13. Also fixes #14! and Resolves #15? This fixes #16… and closes #17.\n\nSTATUS: DONE\n");
+    world.build_says(
+        ticket,
+        "- This fixes #12 and closes: example/widgets#13. Also fixes #14! and Resolves #15? This fixes #16… and closes #17.",
+        CHECK,
+    );
 
     world.run(ticket);
 
@@ -290,8 +275,142 @@ fn only_the_conductors_link_line_closes_an_issue() {
 }
 
 #[test]
+fn the_squash_commit_closes_only_through_the_link_line() {
+    let world = World::new("squash");
+    let ticket = world.ticket(TICKET, Some(7));
+    world.build_says(
+        ticket,
+        "- A full widget refuses a fourth item; fixes #12.",
+        "- `cargo test widget_full`: passes, and closes #13",
+    );
+
+    world.run(ticket);
+
+    let squashes = world.github.squashes();
+    assert_eq!(squashes.len(), 1, "{squashes:?}");
+    let (pr, squash) = &squashes[0];
+    assert_eq!(*pr, PR);
+    assert_eq!(squash.title, "A full widget refuses a fourth item (#1)");
+    assert_eq!(
+        squash.message,
+        "Closes #7\n\n\
+         ## What changed\n\n\
+         - A full widget refuses a fourth item; fixes `#12`.\n\n\
+         ## How to check\n\n\
+         - `cargo test widget_full`: passes, and closes `#13`"
+    );
+    // Neither the ticket's problem nor its Done when goes into main's log.
+    assert!(
+        !squash.message.contains("drops items"),
+        "{}",
+        squash.message
+    );
+    assert!(!squash.message.contains("Done when"), "{}", squash.message);
+}
+
+#[test]
+fn a_branch_commit_saying_fixes_never_reaches_the_squash_message() {
+    let world = World::new("branchcommit");
+    // The conductor's own commit of the build carries the ticket's title, so
+    // a title with a closing keyword puts "Fixes #12" in a branch commit.
+    let ticket = world.ticket_titled("Fixes #12 in the widget", TICKET, Some(7));
+    world.build_says(ticket, CHANGED, CHECK);
+
+    world.run(ticket);
+
+    let commits = world.git.commit_messages();
+    assert!(
+        commits.iter().any(|message| message.contains("Fixes #12")),
+        "{commits:?}"
+    );
+    let squashes = world.github.squashes();
+    let (_, squash) = &squashes[0];
+    assert_eq!(squash.title, "Fixes `#12` in the widget (#1)");
+    assert!(squash.message.starts_with("Closes #7\n"), "{squash:?}");
+    assert!(!squash.message.contains("#12"), "{squash:?}");
+}
+
+#[test]
+fn the_squash_title_is_the_title_the_pr_shows_after_a_ticket_edit() {
+    let world = World::new("retitle");
+    let ticket = world.ticket(TICKET, Some(7));
+    world.build_says(ticket, CHANGED, CHECK);
+    world.fix_says(ticket, CHANGED, CHECK);
+
+    // The first pass opens the PR and waits on the fix's head.
+    world.run(ticket);
+    let at = world.store.ticket(ticket).unwrap().revision;
+    world
+        .store
+        .edit_ticket(
+            ticket,
+            &yard::store::TicketEdit {
+                at: Some(at),
+                title: Some("A full widget refuses more"),
+                body: None,
+                by: "owner",
+                running: false,
+            },
+        )
+        .unwrap();
+    let caught_up = FakeGitHub::snapshot(&CommitSha("c2".to_string()), CheckState::Passed);
+    world.github.set_pr(PR, caught_up).unwrap();
+    world.run(ticket);
+
+    let squashes = world.github.squashes();
+    let (_, squash) = &squashes[0];
+    assert_eq!(squash.title, "A full widget refuses more (#1)");
+    let (_, shown) = world.github.titles().pop().unwrap();
+    assert_eq!(shown, "A full widget refuses more");
+}
+
+#[test]
+fn a_ticket_body_edit_while_ci_runs_reaches_the_pr_before_it_merges() {
+    let world = World::new("rebody");
+    let ticket = world.ticket(TICKET, Some(7));
+    world.build_says(ticket, CHANGED, CHECK);
+    world.fix_says(ticket, CHANGED, CHECK);
+
+    // The first pass opens the PR and waits on the fix's head.
+    world.run(ticket);
+    assert!(world.body().contains("- [ ] a test"), "{}", world.body());
+    let at = world.store.ticket(ticket).unwrap().revision;
+    let edited = TICKET.replace("- [ ] a test", "- [ ] a different test");
+    world
+        .store
+        .edit_ticket(
+            ticket,
+            &yard::store::TicketEdit {
+                at: Some(at),
+                title: None,
+                body: Some(&edited),
+                by: "owner",
+                running: false,
+            },
+        )
+        .unwrap();
+    // No push follows: the merge pass alone writes the PR again.
+    let caught_up = FakeGitHub::snapshot(&CommitSha("c2".to_string()), CheckState::Passed);
+    world.github.set_pr(PR, caught_up).unwrap();
+    world.run(ticket);
+
+    let body = world.body();
+    assert!(body.contains("- [ ] a different test"), "{body}");
+    let squashes = world.github.squashes();
+    let (_, squash) = &squashes[0];
+    assert!(squash.message.starts_with("Closes #7\n"), "{squash:?}");
+    assert!(squash.message.contains(CHANGED), "{squash:?}");
+    assert!(!squash.message.contains("different test"), "{squash:?}");
+}
+
+#[test]
 fn job_written_text_reaches_github_with_no_secret_path_or_host() {
-    let world = World::new("redact");
+    let mut world = World::new("redact");
+    // The shipped `pr.md` leaves out `## Decisions` (descriptions.md,
+    // section 4); a repo's own `pr_template` may put it back, and a
+    // decision there is redacted like any other part.
+    world.pr_template =
+        PrTemplate::parse(&format!("{SHIPPED_PR}\n## Decisions\n\n{{decisions}}\n")).unwrap();
     let token = "yard_worker_abcdefghijklmnopqrstuvwxyz234567abcdefghijklmnop";
     let loaded = "ghs_aLoadedInstallationToken";
     let redactor = Redactor::new(
@@ -316,13 +435,17 @@ fn job_written_text_reaches_github_with_no_secret_path_or_host() {
             None,
         )
         .unwrap();
-    world.build_says(&format!(
-        "CHANGED:\n- Used {token} and {loaded} on lane-host and LANE-HOST.\n\
-         - Edited /Users/builder/yard-run/worktrees/example/widgets/t-1/src/widget.rs\n\
-         - Read /home/nobody-yardd-knows/notes.txt on box.tail1234.ts.net\n\
-         - yard serves example/widgets\n\
-         - Also edited /opt/worker/worktrees/example/widgets/t-1/src/other.rs\n\nSTATUS: DONE\n"
-    ));
+    world.build_says(
+        ticket,
+        &format!(
+            "- Used {token} and {loaded} on lane-host and LANE-HOST.\n\
+             - Edited /Users/builder/yard-run/worktrees/example/widgets/t-1/src/widget.rs\n\
+             - Read /home/nobody-yardd-knows/notes.txt on box.tail1234.ts.net\n\
+             - yard serves example/widgets\n\
+             - Also edited /opt/worker/worktrees/example/widgets/t-1/src/other.rs"
+        ),
+        CHECK,
+    );
 
     world.run_with(&github, ticket);
 
@@ -354,6 +477,8 @@ fn a_pr_opened_by_hand_gets_the_conductors_body_when_the_ticket_has_no_decision(
     world
         .github
         .open_pr(&yard::ports::github::OpenPr {
+            draft: false,
+            labels: Vec::new(),
             repo: REPO.to_string(),
             branch: format!("yard/{ticket}"),
             head: CommitSha("c1".to_string()),
@@ -361,7 +486,7 @@ fn a_pr_opened_by_hand_gets_the_conductors_body_when_the_ticket_has_no_decision(
             body: "An old description.".to_string(),
         })
         .unwrap();
-    world.build_says(BOTH);
+    world.build_says(ticket, CHANGED, CHECK);
 
     world.run(ticket);
 

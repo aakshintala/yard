@@ -257,7 +257,7 @@ impl Store {
     /// token may look things up).
     fn lookup_reader(&self, command: &str) -> Result<Option<String>, StoreError> {
         match self.caller.as_deref() {
-            None | Some("owner" | "admin") => Ok(None),
+            None | Some(super::OWNER | "admin") => Ok(None),
             Some(name) if name.contains(':') => Err(StoreError::Lookup(format!(
                 "{name} may not run yard {command}: only a role, the owner or admin may"
             ))),
@@ -595,8 +595,7 @@ mod tests {
     /// A store in a file of its own, which a query's read-only connection
     /// can open; its files are removed when the guard drops.
     fn on_disk(name: &str) -> (Store, Files) {
-        let path =
-            std::env::temp_dir().join(format!("yard-search-{name}-{}.db", std::process::id()));
+        let path = crate::testing::temp_path(&format!("search-{name}.db"));
         let files = Files(path.clone());
         drop(Files(path.clone()));
         let store = Store::open(&path, Arc::new(FakeClock::new(Timestamp(1_000)))).unwrap();
@@ -719,29 +718,6 @@ mod tests {
             lane.search("plan", &SearchFilter::default()),
             Err(StoreError::Lookup(_))
         ));
-    }
-
-    #[test]
-    fn the_migration_indexes_rows_written_before_it() {
-        let (store, _) = store();
-        let a = running(&store, "flywheel", "due:1", None);
-        let store = writing(store, a, "flywheel");
-        store.add_journal("older words", None).unwrap();
-        let sql = include_str!("migrations/202612071602_search.sql");
-        let rebuild = &sql[sql.find("\nINSERT INTO search_text").unwrap()
-            ..sql.find("CREATE TABLE lookups").unwrap()];
-        store
-            .conn
-            .execute_batch(&format!("DELETE FROM search_text; {rebuild}"))
-            .unwrap();
-        let store = store.with_caller("flywheel");
-        assert_eq!(
-            store
-                .search("older", &SearchFilter::default())
-                .unwrap()
-                .len(),
-            1
-        );
     }
 
     #[test]

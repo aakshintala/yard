@@ -12,6 +12,7 @@
 pub mod claude;
 pub mod fiber;
 mod inbox;
+pub mod muse;
 pub mod pricing;
 mod process;
 pub mod status;
@@ -19,7 +20,7 @@ pub mod status;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 pub(crate) use inbox::Inbox;
@@ -131,6 +132,10 @@ pub struct Outcome {
     pub api_error_status: Option<u16>,
     /// This run's own usage.
     pub usage: Usage,
+    /// The newest turn's counts whole, as its message last showed them: its
+    /// input and cache counts are the context the turn read. Zero when the
+    /// stream showed no turn.
+    pub last_turn: Usage,
     /// This run's own cost as the harness reported it.
     pub cost_usd: Option<f64>,
     /// The harness reported the cost as its own estimate, not a charge.
@@ -153,6 +158,9 @@ pub enum Driver {
     /// Sessions run in Fiber's hub, a daemon reached over a socket; they do
     /// not get the job's environment.
     Fiber,
+    /// Muse's own CLI, `muse exec`: it bills the Muse subscription. Its
+    /// runs take no message mid-run, so a send is `held`.
+    Muse,
 }
 
 impl Driver {
@@ -161,11 +169,63 @@ impl Driver {
         match name {
             "claude" => Some(Driver::Claude),
             "fiber" => Some(Driver::Fiber),
+            "muse" => Some(Driver::Muse),
             _ => None,
         }
     }
 
-    pub const NAMES: [&str; 2] = ["claude", "fiber"];
+    pub const NAMES: [&str; 3] = ["claude", "fiber", "muse"];
+
+    /// The variable and value that make this harness compact a session at
+    /// `tokens` of context, set in the job's environment. `None` for a
+    /// harness that takes none: a Fiber session gets no environment, and Muse
+    /// has no such variable.
+    pub fn compact_window(self, tokens: u64) -> Option<(String, String)> {
+        match self {
+            Driver::Claude => Some((claude::COMPACT_WINDOW_VAR.to_string(), tokens.to_string())),
+            Driver::Fiber | Driver::Muse => None,
+        }
+    }
+
+    /// The directory this harness keeps the files of the sessions run in
+    /// `cwd` in, on this host, as the user `var` reads the environment of.
+    /// `None` for a harness whose sessions are kept elsewhere: Fiber's are
+    /// in its hub, and Muse's are found by session id (`muse::session_log`).
+    pub fn sessions_dir(
+        self,
+        cwd: &std::path::Path,
+        var: &dyn Fn(&str) -> Option<String>,
+    ) -> Option<PathBuf> {
+        match self {
+            Driver::Claude => claude::sessions_dir(cwd, var),
+            Driver::Fiber | Driver::Muse => None,
+        }
+    }
+
+    /// Delete what this harness keeps of the sessions run in `cwd` on this
+    /// host, as the user `var` reads the environment of: Claude Code's
+    /// files in [`Driver::sessions_dir`], Fiber's sessions in its hub
+    /// ([`fiber::forget::forget`]). None kept is nothing to delete; the
+    /// error says what could not be deleted.
+    pub fn forget_sessions(
+        self,
+        cwd: &std::path::Path,
+        var: &dyn Fn(&str) -> Option<String>,
+    ) -> Result<(), String> {
+        if self == Driver::Fiber {
+            return fiber::forget::forget(cwd, var);
+        }
+        let Some(dir) = self.sessions_dir(cwd, var) else {
+            return Ok(());
+        };
+        match std::fs::remove_dir_all(&dir) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(format!(
+                "cannot remove the sessions at {}: {error}",
+                dir.display()
+            )),
+            _ => Ok(()),
+        }
+    }
 }
 
 /// What to run.
@@ -181,8 +241,15 @@ pub struct Spec {
     /// `low`, `medium`, `high`, `xhigh` or `max`; the model's default when
     /// absent.
     pub effort: Option<String>,
-    /// The brief. The status instruction is added to it.
+    /// The brief. The status instruction is added to it when `status` is
+    /// set.
     pub prompt: String,
+    /// Whether the run reports through a final `STATUS:` line: the status
+    /// instruction is added to each prompt and the line is read. A job that
+    /// ends through `yard job end` has its form as its result, so it gets no
+    /// instruction and a line it writes anyway is ignored: its status says
+    /// only whether its turn ended well (`docs/design/harness.md`).
+    pub status: bool,
     /// Added to the inherited environment. A Fiber session runs in the
     /// hub and gets none of it; `FIBER_HOME` here names the hub.
     pub env: Vec<(String, String)>,
@@ -193,6 +260,52 @@ pub struct Spec {
     pub deadline: Option<Instant>,
     /// Between the stop signal and the kill.
     pub grace: Duration,
+    /// The MCP tool Claude Code puts a permission prompt to; None for a
+    /// run that gets none (a lane job), and for Fiber.
+    pub prompt_tool: Option<PromptTool>,
+    /// Days the harness keeps this session's file, where it has a setting
+    /// for it (Claude Code's `cleanupPeriodDays`); Fiber's sessions are in
+    /// its hub and take none. None leaves the harness's own.
+    pub keep_days: Option<u64>,
+    /// The context, in tokens, the session compacts at, for a harness that
+    /// takes it in its own settings: a new Fiber session starts with it as
+    /// `compaction.tokens` (`docs/design/pipeline.md`, section 4). Fiber's
+    /// hub resumes a session with no settings, so a resumed one keeps
+    /// Fiber's own. Claude Code takes its window in the environment
+    /// instead ([`Driver::compact_window`]). None leaves the harness's own.
+    pub compact_tokens: Option<u64>,
+}
+
+/// A permission prompt tool (harness.md, H12): Claude Code is started with
+/// `--mcp-config <config> --permission-prompt-tool <name>`, and with
+/// `MCP_TOOL_TIMEOUT` at `timeout`, so a call waiting on the owner ends by
+/// the tool's answer and never by the client's own timeout.
+#[derive(Debug, Clone)]
+pub struct PromptTool {
+    /// The MCP config, JSON, that holds the tool's server.
+    pub mcp_config: String,
+    /// `mcp__<server>__<tool>`.
+    pub name: String,
+    pub timeout: Duration,
+}
+
+impl PromptTool {
+    /// The arguments and environment it adds to a Claude Code run.
+    pub fn args(&self) -> [String; 4] {
+        [
+            "--mcp-config".into(),
+            self.mcp_config.clone(),
+            "--permission-prompt-tool".into(),
+            self.name.clone(),
+        ]
+    }
+
+    pub fn env(&self) -> (String, String) {
+        (
+            "MCP_TOOL_TIMEOUT".into(),
+            self.timeout.as_millis().to_string(),
+        )
+    }
 }
 
 /// Steers a run from another thread: stop it, or give it a message.
@@ -200,6 +313,18 @@ pub struct Spec {
 pub struct Handle {
     stop: Arc<AtomicBool>,
     pub(crate) inbox: Arc<Inbox>,
+    held: Arc<AtomicUsize>,
+}
+
+/// While it lives, the run waits on someone outside it, and the idle and
+/// tool idle windows do not run; the deadline still does. From
+/// [`Handle::hold`].
+pub struct Hold(Arc<AtomicUsize>);
+
+impl Drop for Hold {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 impl std::fmt::Debug for Handle {
@@ -221,11 +346,24 @@ impl Handle {
         self.stop.load(Ordering::SeqCst)
     }
 
+    /// Hold the idle windows while a tool call waits on the owner: the wait
+    /// is not idleness (harness.md, H12). Each hold lasts until dropped.
+    pub fn hold(&self) -> Hold {
+        self.held.fetch_add(1, Ordering::SeqCst);
+        Hold(Arc::clone(&self.held))
+    }
+
+    /// Whether a [`Hold`] is open.
+    pub fn held(&self) -> bool {
+        self.held.load(Ordering::SeqCst) > 0
+    }
+
     /// Give the running session a message, and block until it is answered.
     /// Claude Code takes it on its standard input while a turn runs: `sent`
     /// once the stream shows the model was given it, `held` when the
     /// attempt ends first. Fiber takes it as the hub's steer request while
-    /// its turn runs: `sent` once the hub applies it, else `held`. A held
+    /// its turn runs: `sent` once the hub applies it, else `held`. A Muse
+    /// run takes none mid-run, so its answer is always `held`. A held
     /// message is given in one more turn before the run's end. `ended` once the run was found with nothing waiting, or is over.
     pub fn send(&self, message: &str) -> Sent {
         self.inbox.send(message)
@@ -250,14 +388,15 @@ impl Posted {
 }
 
 /// The prompt of the turn that gives held messages: each as it was sent,
-/// then the status instruction, so the turn's text is the run's result.
-pub fn held_prompt(messages: &[String]) -> String {
+/// then, with `status`, the status instruction, so the turn's text is the
+/// run's result.
+pub fn held_prompt(messages: &[String], status: bool) -> String {
     let mut prompt = messages.join("\n\n");
     prompt.push_str(
         "\n\nThese messages arrived after your last turn began. Act on them, then end as \
          before: your final message is your whole report again.",
     );
-    status::with_instruction(&prompt)
+    status::prompt(&prompt, status)
 }
 
 /// A run's result over all its attempts.
@@ -325,7 +464,7 @@ pub fn run_with_clock(
     on: &mut dyn FnMut(&Event),
 ) -> Finished {
     let mut attempt = spec.clone();
-    attempt.prompt = status::with_instruction(&spec.prompt);
+    attempt.prompt = status::prompt(&spec.prompt, spec.status);
     let mut usage = Usage::default();
     let mut reported = Some(0.0);
     let mut estimated = false;
@@ -344,7 +483,7 @@ pub fn run_with_clock(
             retried_401 |= out.api_error_status == Some(401);
             retries += 1;
             attempt.resume = out.session_id.clone();
-            attempt.prompt = status::with_instruction(RETRY_PROMPT);
+            attempt.prompt = status::prompt(RETRY_PROMPT, spec.status);
             continue;
         }
         // Messages the session has not read are given in one more turn, and
@@ -356,18 +495,26 @@ pub fn run_with_clock(
             && let Some(messages) = handle.inbox.take_waiting()
         {
             attempt.resume = Some(id);
-            attempt.prompt = held_prompt(&messages);
+            attempt.prompt = held_prompt(&messages, spec.status);
             continue;
         }
         break out;
     };
     handle.inbox.close();
+    // A run that reported no usage has no cost to estimate: pricing its zero
+    // counts would record $0 as an estimate.
     let (cost_usd, cost_estimated) = match reported {
         Some(c) => (Some(c), estimated),
+        None if usage == Usage::default() => (None, false),
         None => (pricing::cost(&spec.model, &usage), true),
     };
     let status = if last.ended == Ended::Exited {
-        status::derive(&last.text, last.is_error, last.clean_exit)
+        match spec.status {
+            true => status::derive(&last.text, last.is_error, last.clean_exit),
+            // A run that ends through `yard job end`: its text is never read
+            // for a status, only how its turn ended.
+            false => status::derive("", last.is_error, last.clean_exit),
+        }
     } else {
         "ERROR"
     };

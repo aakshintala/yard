@@ -20,6 +20,12 @@ pub enum Step {
     Build,
     /// The bare local check.
     Check,
+    /// A `command` node's command, run as the check is
+    /// (`docs/design/pipeline.md`, section 1).
+    Command,
+    /// A `park` node: the ticket waits on a role's unpark with the node's
+    /// reason (`docs/design/pipeline.md`, section 1).
+    Park,
     Push,
     OpenPr,
     WaitCi,
@@ -85,15 +91,33 @@ pub enum Wait {
     /// out: each provider out, with when it resets. The ticket holds
     /// `quota:<kind>` (`docs/design/models.md`, section 4).
     Quota(crate::ports::job_runner::JobKind, Vec<String>),
+    /// No entry of the `kind` list may run on this host, and a dispatch stop
+    /// keeps at least one out: each stop's why. The ticket holds no lane,
+    /// and `yard host resume` ends the stop (`docs/design/models.md`,
+    /// amendment 2026-12-11).
+    DispatchStopped(crate::ports::job_runner::JobKind, Vec<String>),
     /// Main of the ticket's repo is red and what failed is main's: the
     /// head's failed checks all fail on main, or a check repair ended
     /// `BLOCKED main_red`. Holds the checks that fail on main. The ticket
     /// goes on once main is green (`docs/design/order.md`, section 4).
     MainRed(String),
+    /// The ticket carries a merge hold: every step before the merge ran,
+    /// and the merge waits until the hold is cleared. Holds who set it and
+    /// why (`docs/design/move.md`, section 3).
+    MergeHeld(String),
+    /// The head's diff touches the repo's `second_review` paths, or changes
+    /// what a required check does, and the review or approval it needs is
+    /// not recorded: holds what it waits for. A merge wait, not a park
+    /// (`docs/design/move.md`, "A second review for named paths").
+    SecondReview(String),
     /// A ruling's merge of main found main already in the branch and the
     /// check passed on it, yet GitHub still reports the PR as conflicting:
     /// its read is stale, so the PR is read again, not parked on.
     StaleConflict,
+    /// `yard review trust-on` ran after this pass read its events and before
+    /// it posted `yard/review` or merged: it did neither, and the next pass
+    /// reads afresh (identities.md, the amendment of 2026-12-06).
+    Fenced,
 }
 
 /// Why the conductor left the common path.
@@ -177,12 +201,33 @@ pub enum ParkReason {
     /// `--waive-proof`, or closes the ticket
     /// (`docs/design/review-rounds.md`, section 2c).
     NoCiJob,
+    /// An author job ended `question`: it cannot go on without an answer no
+    /// doc gives. The role its `kind` names answers with `yard answer`
+    /// (`docs/design/pipeline.md`, section 2).
+    Question,
+    /// The last node the ticket did is not in its pipeline as config now
+    /// gives it: a role puts it at a node with `yard ticket place`
+    /// (`docs/design/pipeline.md`, "How the position is derived").
+    PipelineChanged,
+    /// No entry of a step's list is left on the ticket's host: every one
+    /// was passed over for a harness the host refuses or the ticket's
+    /// `not-harness` marks. Time does not cure it, so the pass parks
+    /// instead of waiting (`docs/design/models.md`, M6). A `host:` mark to
+    /// a host that fits, or a config change after which the host fits,
+    /// ends it at the dispatcher's next tick.
+    HostFit,
+    /// Yard could not mark the draft PR ready after its last review round:
+    /// GitHub refused (403, 404, 422), or an error that may clear failed
+    /// again after one retry. `seen` holds GitHub's status and message; the
+    /// repo's tools role mends the App's access (move.md, "Draft pull
+    /// requests").
+    ReadyFailed,
 }
 
 impl ParkReason {
     /// Every reason, in declaration order. The test
     /// `every_park_reason_is_listed` (store/lessons.rs) fails when a new one is left out.
-    pub const ALL: [ParkReason; 24] = [
+    pub const ALL: [ParkReason; 28] = [
         ParkReason::JobFailed,
         ParkReason::MergeConflict,
         ParkReason::CiFailed,
@@ -207,6 +252,10 @@ impl ParkReason {
         ParkReason::SpecGap,
         ParkReason::CauseNotFound,
         ParkReason::NoCiJob,
+        ParkReason::Question,
+        ParkReason::PipelineChanged,
+        ParkReason::HostFit,
+        ParkReason::ReadyFailed,
     ];
 
     /// Unparking it means a role ruled: `yard unpark` refuses to release it

@@ -8,13 +8,17 @@ use serde_json::{Value, json};
 
 use super::{
     Answer, Console, FILES, FILES_ONE, Request, SEALED_CSP, VIEWER, VIEWER_CSP, VIEWER_SIGN_IN_CSP,
-    passkey, topics, writes,
+    passkey, writes,
 };
-use crate::store::{FileKind, FileRow, Store, StoreError};
+use crate::store::{FileKind, FileRow, OWNER, Store, StoreError};
 
 impl Console {
     /// Whether the request carries a live session.
-    fn signed_in(&self, store: &Store, request: &Request<'_>) -> Result<bool, StoreError> {
+    pub(super) fn signed_in(
+        &self,
+        store: &Store,
+        request: &Request<'_>,
+    ) -> Result<bool, StoreError> {
         let hash = request
             .session
             .map(|value| crate::service::owner::sha256_hex(value.as_bytes()));
@@ -56,12 +60,13 @@ impl Console {
             )
             .answer();
         };
-        let limits = self.config.file_limits();
-        let done = Store::open_configured(&self.config, self.clock.clone())
+        let file = self.config.get();
+        let done = Store::open_configured(&file, self.clock.clone())
             .map_err(writes::Refusal::from)
             .and_then(|store| {
+                let limits = crate::settings::file_limits(&file, &store);
                 by.run(&store, || {
-                    let row = store.add_file(&name, request.body, topics::OWNER, &limits)?;
+                    let row = store.add_file(&name, request.body, OWNER, &limits)?;
                     let value = json!({
                         "id": row.id,
                         "name": row.name,
@@ -82,11 +87,11 @@ impl Console {
         let Ok(id) = id.parse::<i64>() else {
             return Answer::error(404, true);
         };
-        let done = Store::open_configured(&self.config, self.clock.clone())
+        let done = Store::open_configured(&self.config.get(), self.clock.clone())
             .map_err(writes::Refusal::from)
             .and_then(|store| {
                 by.run(&store, || {
-                    let row = store.remove_file(id, topics::OWNER)?;
+                    let row = store.remove_file(id, OWNER)?;
                     let text = format!("{} was removed", row.name);
                     Ok((json!({ "ok": true, "text": text }), None))
                 })
@@ -103,12 +108,12 @@ impl Console {
         let Ok(id) = id.parse::<i64>() else {
             return Err(Box::new(Answer::error(404, true)));
         };
-        let store = Store::open_configured(&self.config, self.clock.clone());
+        let store = Store::open_configured(&self.config.get(), self.clock.clone());
         let found = store.and_then(|store| match self.signed_in(&store, request)? {
             false => Ok(Err(Box::new(
                 passkey::sign_in("sign in with your passkey").answer(),
             ))),
-            true => match store.readable_file(id, topics::OWNER) {
+            true => match store.readable_file(id, OWNER) {
                 Ok(row) => Ok(Ok(row)),
                 Err(StoreError::File { .. }) => Ok(Err(Box::new(Answer::error(404, true)))),
                 Err(error) => Err(error),
@@ -137,7 +142,7 @@ impl Console {
             answer.location = Some(format!("{VIEWER}{}", row.id));
             return answer;
         }
-        let bytes = Store::open_configured(&self.config, self.clock.clone())
+        let bytes = Store::open_configured(&self.config.get(), self.clock.clone())
             .and_then(|store| store.file_bytes(&row));
         let bytes = match bytes {
             Ok(bytes) => bytes,
@@ -156,7 +161,7 @@ impl Console {
         answer.disposition = Some(disposition(how, &row.name));
         match row.kind.is_text() {
             true => {
-                answer.csp = Some(text_csp(&self.config.file_script_hosts()));
+                answer.csp = Some(text_csp(&self.config.get().file_script_hosts()));
                 // Framed by the viewer, on this origin.
                 answer.frame = Some("SAMEORIGIN");
             }
@@ -236,7 +241,7 @@ impl Console {
             return writes::Refusal::new(400, "not a report of a blocked load from a file")
                 .answer();
         };
-        let written = Store::open_configured(&self.config, self.clock.clone())
+        let written = Store::open_configured(&self.config.get(), self.clock.clone())
             .and_then(|store| store.file_blocked(file, &host));
         match written {
             Ok(_) => Answer::json(200, &json!({ "ok": true })),

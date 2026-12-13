@@ -1,6 +1,9 @@
 {
   "after": null,
+  "blocked_by": [],
+  "blocks": [],
   "decisions": [],
+  "threads": [],
   "done_when": [],
   "group": "done",
   "host": "box",
@@ -8,6 +11,7 @@
   "intro": null,
   "issue": null,
   "issue_url": null,
+  "merge_hold": null,
   "note": null,
   "park": null,
   "position": "merged, PR #5291",
@@ -77,5 +81,14 @@
   ],
   "round_causes": [],
   "labels": [],
+  "milestone": null,
+  "priority": "normal",
+  "priority_effective": "normal",
+  "priority_by": null,
+  "priority_why": null,
+  "priority_from": null,
+  "fixes_main": false,
+  "fixes_main_by": null,
+  "fixes_main_why": null,
   "waiting": null
 }

@@ -1,0 +1,120 @@
+//! Where a job's brief files are read from (`docs/design/repos.md`, "A
+//! repo's own briefs"): `[jobs] briefs`, and for a ticket's job in a repo
+//! that names one, `[repos."<owner>/<name>"] briefs`, whose files win file
+//! by file. Each file is read when it is needed, so an edit reaches the next
+//! job without a restart.
+
+use std::io;
+use std::path::{Path, PathBuf};
+
+/// The briefs directories one job reads.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Briefs {
+    /// `[jobs] briefs`.
+    pub shared: PathBuf,
+    /// The repo's own `briefs`, when it names one.
+    pub own: Option<PathBuf>,
+}
+
+impl From<PathBuf> for Briefs {
+    fn from(shared: PathBuf) -> Briefs {
+        Briefs { shared, own: None }
+    }
+}
+
+impl Briefs {
+    /// `[jobs] briefs` with `own` over it.
+    pub fn new(shared: &Path, own: Option<&Path>) -> Briefs {
+        Briefs {
+            shared: shared.to_path_buf(),
+            own: own.map(Path::to_path_buf),
+        }
+    }
+
+    /// The path of brief file `name`: the repo's own when that directory
+    /// has it, else `[jobs] briefs`'. Only a file certainly absent from the
+    /// repo's directory falls through: one there that cannot be read fails
+    /// when it is read, naming it.
+    pub fn path(&self, name: &str) -> PathBuf {
+        match &self.own {
+            Some(own) if own.join(name).try_exists().unwrap_or(true) => own.join(name),
+            _ => self.shared.join(name),
+        }
+    }
+
+    /// Brief file `name`, read now; the error names the path.
+    pub fn read(&self, name: &str) -> Result<String, String> {
+        let path = self.path(name);
+        std::fs::read_to_string(&path)
+            .map_err(|error: io::Error| format!("{}: {error}", path.display()))
+    }
+
+    /// Brief file `name` with each `{{key}}` in `values` filled in.
+    pub fn fill(&self, name: &str, values: &[(&str, &str)]) -> Result<String, String> {
+        Ok(fill(&self.read(name)?, values))
+    }
+}
+
+/// `text` with each `{{key}}` of `values` replaced in one pass: a value is
+/// never searched for placeholders, so one that quotes `{{key}}` arrives as
+/// written. A placeholder not in `values` is left as it is.
+pub fn fill(text: &str, values: &[(&str, &str)]) -> String {
+    let mut filled = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find("{{") {
+        filled.push_str(&rest[..start]);
+        rest = &rest[start..];
+        let found = values
+            .iter()
+            .find(|(key, _)| rest[2..].starts_with(key) && rest[2 + key.len()..].starts_with("}}"));
+        match found {
+            Some((key, value)) => {
+                filled.push_str(value);
+                rest = &rest[key.len() + 4..];
+            }
+            None => {
+                filled.push_str("{{");
+                rest = &rest[2..];
+            }
+        }
+    }
+    filled.push_str(rest);
+    filled
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::TempDir;
+
+    fn dir(name: &str) -> TempDir {
+        TempDir::new("briefs", name)
+    }
+
+    #[test]
+    fn a_repo_file_wins_file_by_file_and_an_edit_is_read_next_time() {
+        let shared = dir("shared");
+        let own = dir("own");
+        std::fs::write(shared.join("build.md"), "shared build").unwrap();
+        std::fs::write(shared.join("fix.md"), "shared fix").unwrap();
+        std::fs::write(own.join("build.md"), "own build").unwrap();
+        let repo = Briefs::new(&shared, Some(&own));
+        let other = Briefs::from(shared.to_path_buf());
+        assert_eq!(repo.read("build.md").unwrap(), "own build");
+        assert_eq!(repo.read("fix.md").unwrap(), "shared fix");
+        assert_eq!(other.read("build.md").unwrap(), "shared build");
+        std::fs::write(own.join("build.md"), "own build, edited").unwrap();
+        assert_eq!(repo.read("build.md").unwrap(), "own build, edited");
+        let error = repo.read("gone.md").unwrap_err();
+        assert!(
+            error.contains(&shared.join("gone.md").display().to_string()),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn fill_replaces_named_placeholders_once_and_leaves_the_rest() {
+        let text = fill("a {{x}} b {{y}} {{z}} {{", &[("x", "{{y}}"), ("y", "2")]);
+        assert_eq!(text, "a {{y}} b 2 {{z}} {{");
+    }
+}

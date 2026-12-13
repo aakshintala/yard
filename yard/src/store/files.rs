@@ -507,6 +507,12 @@ impl Store {
         Ok(())
     }
 
+    /// The bytes `files/` holds now: the figure [`Store::check_room`] counts against the total,
+    /// and what the console's Settings reads as "space used" (console-api.md, Amendment 13).
+    pub fn files_used_bytes(&self) -> Result<u64, StoreError> {
+        Ok(stored(&self.files_dir()?)?.values().sum())
+    }
+
     /// Whether `extra` more bytes fit: with what `files/` holds and what the
     /// open uploads declared, under the total; with what they have still to
     /// write, over the disk's floor. Refused, coded `size`. A chunked upload
@@ -521,7 +527,7 @@ impl Store {
         own: Option<i64>,
     ) -> Result<(), StoreError> {
         let dir = self.files_dir()?;
-        let held: u64 = stored(&dir)?.values().sum();
+        let held = self.files_used_bytes()?;
         let mut declared = 0u64;
         let mut unwritten = 0u64;
         let mut statement = self.conn.prepare("SELECT id, size FROM file_uploads")?;
@@ -681,6 +687,53 @@ impl Store {
                 FILE_ADDED,
                 json!({ "post": post, "file": id, "name": row.name, "kind": row.kind, "size": row.size }),
             )?;
+        }
+        Ok(())
+    }
+
+    /// Drop the waiting uploads `ids` of `by`'s refused post (t-606): their
+    /// rows, and the bytes of each no other row uses. An id that is on a
+    /// post, removed, or another's upload is left as it is.
+    pub fn discard_uploads(&self, ids: &[i64], by: &str) -> Result<(), StoreError> {
+        if ids.is_empty() {
+            return Ok(());
+        }
+        let dir = self.files_dir()?;
+        // Rows go in the transaction; bytes are unlinked only after it
+        // commits, so a rollback or a failed commit never loses bytes a
+        // surviving row needs. Bytes a failed unlink leaves are unused
+        // ones, which `purge_files` removes.
+        let owns_commit = self.conn.is_autocommit();
+        let gone = self.joined(|| {
+            let mut gone: Vec<String> = Vec::new();
+            for id in ids {
+                let Some(row) = self.file(*id)? else { continue };
+                let own = row.by == by || (owns_all(by) && owns_all(&row.by));
+                if !own || row.post.is_some() || row.removed {
+                    continue;
+                }
+                self.conn.execute("DELETE FROM files WHERE id = ?1", [id])?;
+                let used: i64 = self.conn.query_row(
+                    "SELECT COUNT(*) FROM files WHERE hash = ?1 AND removed = 0",
+                    [&row.hash],
+                    |found| found.get(0),
+                )?;
+                if used == 0 && !gone.contains(&row.hash) {
+                    gone.push(row.hash);
+                }
+            }
+            Ok::<_, StoreError>(gone)
+        })?;
+        // Inside a caller's transaction the commit is not ours: the bytes
+        // stay, and `purge_files` removes them if the rows do go.
+        if !owns_commit {
+            return Ok(());
+        }
+        for hash in gone {
+            let path = dir.join(&hash);
+            if path.is_file() {
+                std::fs::remove_file(&path).map_err(|error| io(&path, error))?;
+            }
         }
         Ok(())
     }

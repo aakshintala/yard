@@ -1,16 +1,29 @@
-home "" 0 0 390 844 bg=#e0e0e0 ink=#202020
-home-title "Yard" 16 14 283 21 bg=#e0e0e0 ink=#202020
-home-settings "" 299 12 75 24 bg=#e0e0e0 ink=#202020 label="Settings"
-- "Settings" 311 14 51 20 bg=#e0e0e0 ink=#202020
-home-list "" 0 44 390 747 bg=#e0e0e0 ink=#202020
+home "" 0 0 390 778 bg=#e0e0e0 ink=#202020
+home-title "Yard" 16 14 325 21 bg=#e0e0e0 ink=#202020
+- "⚙" 353 14 9 20 bg=#e0e0e0 ink=#202020
+home-list "" 0 44 390 734 bg=#e0e0e0 ink=#202020
 home-error "Could not reach Yard at https://yard.example.ts.net" 16 52 358 20 bg=#e0e0e0 ink=#202020
 try-again "" 16 84 82 24 bg=#e0e0e0 ink=#202020 label="Try again"
 - "Try again" 28 86 58 20 bg=#e0e0e0 ink=#202020
 change-address "" 106 84 126 24 bg=#e0e0e0 ink=#202020 label="Change address"
 - "Change address" 118 86 102 20 bg=#e0e0e0 ink=#202020
-about-row "" 16 108 61 24 bg=#e0e0e0 ink=#202020 label="About"
-- "About" 28 110 37 20 bg=#e0e0e0 ink=#202020
-home-bar "" 0 792 390 52 bg=#e0e0e0 ink=#202020
-- "Home" 28 808 37 20 bg=#e0e0e0 ink=#202020
-- "System" 154 808 46 20 bg=#e0e0e0 ink=#202020
-- "New thread" 290 808 72 20 bg=#e0e0e0 ink=#202020
+- "Yard" 0 108 390 32 bg=#e0e0e0 ink=#808080
+home-system "" 0 140 390 36 bg=#e0e0e0 ink=#202020 label="System, down"
+- "System" 16 148 301 20 bg=#e0e0e0 ink=#202020
+- "down" 345 152 29 12 bg=#e0e0e0 ink=#a04040
+home-new "" 322 718 52 52 bg=#e0e0e0 ink=#202020 label="New thread"
+- "+" 343 734 9 21 bg=#e0e0e0 ink=#202020
+home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#202020
+bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#202020 label="Home, down"
+- "⌂" 56 792 9 21 bg=#e0e0e0 ink=#202020
+bar-home-dot "" 63 792 8 8 bg=#a04040 ink=#e0e0e0
+- "Home" 45 813 31 12 bg=#e0e0e0 ink=#202020
+bar-inbox "" 106 786 90 44 bg=#e0e0e0 ink=#202020 label="Inbox"
+- "✉" 146 792 9 21 bg=#e0e0e0 ink=#202020
+- "Inbox" 136 813 29 12 bg=#e0e0e0 ink=#606060
+bar-tickets "" 195 786 90 44 bg=#e0e0e0 ink=#202020 label="Tickets"
+- "◇" 232 792 15 21 bg=#e0e0e0 ink=#202020
+- "Tickets" 221 813 38 12 bg=#e0e0e0 ink=#606060
+bar-search "" 285 786 90 44 bg=#e0e0e0 ink=#202020 label="Search"
+- "⌕" 325 792 9 21 bg=#e0e0e0 ink=#202020
+- "Search" 311 813 37 12 bg=#e0e0e0 ink=#606060

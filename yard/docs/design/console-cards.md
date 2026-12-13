@@ -203,7 +203,7 @@ Roles write Markdown, and the page shows it as plain text today. The page draws 
 | Line breaks | A single newline is a line break, not folded into a space: posts are written that way |
 | Fields | A question's context items, an option's For and Against, and the recommendation are Markdown; an option's label is plain. A decision's text is Markdown where it is drawn in full and plain where one line stands for it |
 | Code | A fenced block keeps its spacing, scrolls sideways and is not coloured |
-| Long posts | The headline and "Show the detail" rule is unchanged; the Markdown is drawn inside the detail. A card from `yardd` with a `detail` (console-api.md Amendment 14) draws its text open, in Markdown, below the headline its first line repeats, and its `detail` closed under "Show the detail" in the fixed-width face, as written and never as Markdown |
+| Long posts | The headline and "Show the detail" rule is unchanged; the Markdown is drawn inside the detail. A card from `yardd` with a `detail` (console-api.md (One rule for every card to the owner)) draws its text open, in Markdown, below the headline its first line repeats, and its `detail` closed under "Show the detail" in the fixed-width face, as written and never as Markdown |
 | How | One Markdown parser, vendored: a single pinned file committed under `yard/console/vendor/` with its licence, its version and its SHA-256 in `check.sh`. It is configured with HTML off. No package manager and no build step is added |
 | The owner's posts | Drawn the same way. The reply box stays a plain `<textarea>` |
 
@@ -224,13 +224,13 @@ That rule is replaced. A quote is shown only when the writer chose to quote. `re
 | Who | How a quote is chosen |
 |---|---|
 | The owner | The Reply control on a post, as today: the composer shows the post quoted and the reply is drawn with its quote line |
-| A role | `yard post --quote <post>`, a post of the same thread. Without it a role's reply has no quote line |
+| A role | `yard post --quote <post>`, a post of the same thread; refused without `--reply-to`, as a new thread has none. Without it a role's reply has no quote line |
 
-The quote line is the quoted post's sender and its headline or first line, and a press jumps to that post. A post stores the id of what it quotes. `GET /api/topics/{id}` and `GET /api/direct/{role}` return it per post as `quote`: null, or `{"id", "sender", "line"}`, the quoted post's sender and its headline or first line cut at 140 bytes, filled in by `yardd`. The page therefore draws a quote whose post it has not loaded. A press opens the thread at that post, loading earlier posts until it is on screen. The owner's reply stores a quote only when `POST /api/topics/{id}/reply` names a post in `reply_to`, which the page sends only after the Reply control; a reply written without it stores none. Roles are told to quote only when a reply answers a post that is not the latest in a long thread.
+The quote line is the quoted post's sender and its headline or first line, and a press jumps to that post. A post stores the id of what it quotes. `GET /api/topics/{id}` returns it per post as `quote` (a Direct conversation's posts are read there too: `GET /api/direct/{role}` gives thread rows and no posts, console-api.md (Read endpoints)): null, or `{"id", "sender", "line"}`, the quoted post's sender and its headline or first line cut at 140 bytes, filled in by `yardd`. A question draws a quote its writer chose, as any reply does. The page therefore draws a quote whose post it has not loaded. A press opens the thread at that post, loading earlier posts until it is on screen. The owner's reply stores a quote only when `POST /api/topics/{id}/reply` names a post in `reply_to`, which the page sends after the Reply control and after the passage Quote control; a reply written without either stores none. Roles are told to quote only when a reply answers a post that is not the latest in a long thread.
 
 Rejected: no quote at all. Pointing at an earlier post is useful in a long thread with several writers. Rejected: a quote drawn from `reply_to` whenever the post answered is not adjacent. A role's reply always names a post, so in a busy thread most replies would carry a quote nobody chose.
 
-A quote row is not drawn when the quoted post is the thread's root or the post drawn directly above, skipping events: the reader can already see it, whoever chose the quote. In a Direct conversation only the second test applies, as it has no root everything answers. The post keeps its `reply_to` and `quote`; only the drawing changes. Quoting a selected passage puts `> ` text in the body and is not a quote row (t-363).
+A quote row is not drawn when the quoted post is the thread's root or the post drawn directly above, skipping events: the reader can already see it, whoever chose the quote. In a Direct conversation only the second test applies, as it has no root everything answers. The post keeps its `reply_to` and `quote`; only the drawing changes. Quoting a selected passage puts `> ` text in the body and sends `reply_to`, so the passage is stored as a quote but drawn only as its `> ` text: no quote row is drawn above a reply whose body begins with a `> ` block (t-363).
 
 ## The name
 
@@ -242,8 +242,8 @@ Rejected: a name of its own, such as Signal Box. The service, the CLI, the repo 
 
 | Claim | How it is checked |
 |---|---|
-| A Markdown parser exists as one self-contained browser file, with tables, HTML off by default or by one option, under a licence yard can vendor | Ticket 2 names the file, its version and its licence in its pull request before building on it; if none fits, the ticket stops and says so |
-| A date input, a range and a multi-select built from the browser's controls are usable at 390px on the owner's phone | Screenshots in ticket 3, and the owner's use |
+| A Markdown parser exists as one self-contained browser file, with tables, HTML off by default or by one option, under a licence yard can vendor | The ticket that adds Markdown to the page (#256) names the file, its version and its licence in its pull request before building on it; if none fits, it stops and says so |
+| A date input, a range and a multi-select built from the browser's controls are usable at 390px on the owner's phone | Screenshots in the ticket that adds cards to the page (#257), and the owner's use |
 | An installed app cannot use a passkey against a host that is only on the tailnet | Read in Apple's documentation on 2026-12-05, not tried. The app's design tries it |
 | Each field type maps to the A2UI component the table names with nothing lost | Read against A2UI 1.0's basic catalog on 2026-12-05; no translator is written. The app's design writes one if it adopts A2UI |
 
@@ -255,70 +255,9 @@ Rejected: a name of its own, such as Signal Box. The service, the CLI, the repo 
 - A diff drawn in the client, with coloured code.
 - A card with no button on a role's report: a comparison or a table to read.
 - An approval that names one exact command and runs it once, as approved.
-- Notifications. Since built for the installed page: console-api.md, Amendment 2026-12-05 (9).
+- Notifications. Since built for the installed page: console-api.md (Notifications).
 
 ## Owner's steps
 
 - None. No credential, permission, spend or build tool is added.
 - Use the page, and say what is missing or wrong. That is what decides when the app is designed.
-
-## Tickets
-
-### 1. Board: a card on a question, and its answer
-
-Depends on nothing. Done when:
-- [ ] `yard post --kind question --to owner --card <file>` stores the card with `v`; each refusal in "The format" and "Who may post one" has a test, and the error names the field or key.
-- [ ] `yard card check <file>` gives the same verdict and prints the text form.
-- [ ] `yard read` prints the text form; the reads above carry `card`, `card_text` and `card_answer`, and the fixtures hold them.
-- [ ] `POST /api/questions/{id}/answer` with `source` and `values` writes the answer and `card_answer` by the four steps, `changed` and `signed` included; each 400 has a test: a missing key, an extra key, a value wrong for each field type, and the 24 KB bound. A card with two buttons of one `id` is refused; an answer that leaves a `pick` at `null` is written (tests).
-- [ ] A `keep_list` question with a card takes the same tier as one without. An answer whose request body is 24 KB as sent, its text mostly quote marks and backslashes, gets its challenge and is written; one whose body is over 24 KB is refused with 400 (tests).
-- [ ] A question with a card that a role answers with `yard answer --owner-said` or `yard decision record --owner-said` is answered as now, with `card_answer` null; closing its thread works as for any question.
-
-### 2. Markdown in the page
-
-Depends on nothing. Done when:
-- [ ] The pull request names the vendored parser's file, version, licence and SHA-256; `check.sh` fails when the file's hash differs.
-- [ ] Each place in "Markdown in the page", Where, draws Markdown, and each place it excludes does not (tests over the fixtures, which gain a post with a table, a nested list, a fenced block and a link).
-- [ ] Raw HTML, an image, a `javascript:` link and a `data:` link in a post cause no request and draw no element of their own (test).
-- [ ] No request leaves the origin (test).
-- [ ] A wide table and a long code line scroll inside the post at 390px; the page does not scroll sideways.
-
-### 3. Cards in the page
-
-Depends on 1. Done when:
-- [ ] A question with a card draws it by the rules of "Cards in the page"; a press sends `source` and `values`; a 400 shows its reason.
-- [ ] Each of the six field types, with each of its optional keys, has a test over a fixture card.
-- [ ] An answered card is read-only with the submitted values and the button in `source` marked; one answered without `card_answer` shows its starting values and no mark.
-- [ ] A card of another version shows its text form and the reply box.
-- [ ] A `keep_list` card takes the challenge on the press. A press whose body is over 24 KB is not sent and says why.
-- [ ] A `note` and a label holding `<img>`, `<script>` and a Markdown link cause no request and draw no link (test).
-- [ ] Each input has an accessible name; the card works by keyboard and at 390px, with screenshots at 1440, 900 and 390 from `shots.sh`.
-
-### 4. Roles are told
-
-Depends on 3. Done when:
-- [ ] The preamble section and the three worked cards; a test runs `yard card check` over each.
-
-### 5. Quote line
-
-Depends on nothing. Done when:
-- [ ] A role's reply with no chosen quote shows no quote line, whatever its `reply_to`. The owner's reply written with the Reply control shows its quote line (tests, thread and Direct).
-
-### 6. The name
-
-Depends on nothing. Done when:
-- [ ] The page title, the header, the home-screen name (`apple-mobile-web-app-title` and the manifest, where one exists) and the passkey prompt's relying-party name all read "Yard" (tests on the served page and on the registration options).
-- [ ] No screen text says "Yard console" or "console" as the app's name.
-
-### 7. Changes link
-
-Depends on nothing. Done when:
-- [ ] A ticket's page with a `pr_url` shows "Changes", linking the pull request's files view (test).
-
-### 8. A role quotes a post
-
-Depends on 5. Done when:
-- [ ] `yard post --quote <post>` stores the quote; a post outside the reply's thread is refused (tests).
-- [ ] `posts[].quote`, with `id`, `sender` and `line`, is in `GET /api/topics/{id}` and `GET /api/direct/{role}`. The owner's reply stores a quote when the request names `reply_to` and none when it does not (tests, both cases).
-- [ ] The page draws the quote line from `quote` alone, for a role's post and the owner's. A press jumps to the quoted post, and where that post is not among the loaded ones it loads back to it (tests, with a quote of a post outside the first page of Direct).
-- [ ] The role preamble says when to quote (test on the built preamble).

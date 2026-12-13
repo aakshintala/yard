@@ -1,0 +1,449 @@
+//! A build slot's directories (repos.md section 3): its checkout, the repo's
+//! cache and the slot's own directory in it, and the `check_env`
+//! placeholders that name them.
+
+use std::fs;
+use std::io;
+use std::path::{Component, Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+/// The placeholders a `check_env` value may hold.
+pub const PLACEHOLDERS: [&str; 3] = ["{slot}", "{cache}", "{slot_dir}"];
+
+/// Where a build in slot `slot` of a repo runs and keeps its output.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SlotPaths {
+    pub slot: u32,
+    /// `<worktrees>/.slots/<owner>/<name>/<slot>`: the conductor's check
+    /// runs here.
+    pub checkout: PathBuf,
+    /// `<worktrees>/.cache/<owner>/<name>`: `{cache}`, shared by the
+    /// repo's slots on the host.
+    pub cache: PathBuf,
+    /// `{cache}/slot-<slot>`: `{slot_dir}`, the slot's own directory.
+    pub slot_dir: PathBuf,
+}
+
+/// The repo a lane worktree at `<worktrees>/<owner>/<name>/<ticket>` belongs
+/// to, as `<owner>/<name>`.
+pub fn repo_of(worktrees: &Path, lane: &Path) -> Option<PathBuf> {
+    let relative = lane.strip_prefix(worktrees).ok()?.parent()?;
+    (relative.components().count() == 2).then(|| relative.to_path_buf())
+}
+
+/// The repo `repo`'s cache on a host whose worktrees are under `worktrees`.
+pub fn cache_of(worktrees: &Path, repo: &Path) -> PathBuf {
+    worktrees.join(".cache").join(repo)
+}
+
+impl SlotPaths {
+    /// The paths of slot `slot` for the repo `repo` (`<owner>/<name>`).
+    pub fn new(worktrees: &Path, repo: &Path, slot: u32) -> SlotPaths {
+        let cache = cache_of(worktrees, repo);
+        SlotPaths {
+            slot,
+            checkout: worktrees.join(".slots").join(repo).join(slot.to_string()),
+            slot_dir: cache.join(format!("slot-{slot}")),
+            cache,
+        }
+    }
+
+    /// Make `{cache}` and `{slot_dir}`, first removing a `{slot_dir}` whose
+    /// size is over `cap_gb`, so the build that follows starts cold in an
+    /// empty one. Returns whether it was removed.
+    pub fn make(&self, cap_gb: Option<u64>) -> io::Result<bool> {
+        let over = match cap_gb {
+            Some(cap) if self.slot_dir.exists() => dir_size(&self.slot_dir) > cap * GB,
+            _ => false,
+        };
+        if over {
+            fs::remove_dir_all(&self.slot_dir)?;
+        }
+        fs::create_dir_all(&self.slot_dir)?;
+        Ok(over)
+    }
+}
+
+const GB: u64 = 1 << 30;
+
+/// One slot directory under a repo's cache and its size.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SlotDirSize {
+    /// `<owner>/<name>`.
+    pub repo: String,
+    /// The directory's name: `slot-<n>`.
+    pub dir: String,
+    pub gb: f64,
+}
+
+/// Each slot directory under the caches in `worktrees`.
+pub fn slot_dirs(worktrees: &Path) -> Vec<SlotDirSize> {
+    let read = |path: &Path| -> Vec<PathBuf> {
+        let mut entries: Vec<PathBuf> = fs::read_dir(path)
+            .map(|entries| entries.flatten().map(|entry| entry.path()).collect())
+            .unwrap_or_default();
+        entries.sort();
+        entries
+    };
+    fn name(path: &Path) -> std::borrow::Cow<'_, str> {
+        path.file_name().unwrap_or_default().to_string_lossy()
+    }
+    let mut dirs = Vec::new();
+    for owner in read(&worktrees.join(".cache")) {
+        for repo in read(&owner) {
+            for dir in read(&repo) {
+                if name(&dir).starts_with("slot-") && dir.is_dir() {
+                    dirs.push(SlotDirSize {
+                        repo: format!("{}/{}", name(&owner), name(&repo)),
+                        dir: name(&dir).into_owned(),
+                        gb: size_gb(&dir),
+                    });
+                }
+            }
+        }
+    }
+    dirs
+}
+
+/// Remove `repo`'s whole `{cache}` under `worktrees`; whether there was one.
+/// `repo` is `<owner>/<name>` and nothing else: it names a directory below
+/// the cache root.
+pub fn clear_cache(worktrees: &Path, repo: &Path) -> io::Result<bool> {
+    let plain = repo
+        .components()
+        .all(|part| matches!(part, Component::Normal(_)));
+    if !plain || repo.components().count() != 2 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{} is not <owner>/<name>", repo.display()),
+        ));
+    }
+    match fs::remove_dir_all(cache_of(worktrees, repo)) {
+        Ok(()) => Ok(true),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+/// `<worktrees>/.guards`: a file per running `yard slot-guard`, named by its
+/// slot's key and holding its pids, so the host's worker (or yardd, on its
+/// own host) can say which guards still run after yardd restarts.
+fn guards_dir(worktrees: &Path) -> PathBuf {
+    worktrees.join(".guards")
+}
+
+/// Record that the guard of `key` runs as `pids`: its own pid, then the
+/// command's process group too once it runs.
+pub fn mark_guard(worktrees: &Path, key: &str, pids: &[u32]) -> io::Result<()> {
+    let dir = guards_dir(worktrees);
+    fs::create_dir_all(&dir)?;
+    let text: Vec<String> = pids.iter().map(u32::to_string).collect();
+    let temp = dir.join(format!(".{key}.{}", std::process::id()));
+    fs::write(&temp, text.join("\n"))?;
+    fs::rename(temp, dir.join(key))
+}
+
+/// Remove the guard file of `key`, as its guard frees the slot.
+pub fn unmark_guard(worktrees: &Path, key: &str) {
+    let _ = fs::remove_file(guards_dir(worktrees).join(key));
+}
+
+/// The keys of the guards on this host still running: those of the guard
+/// files under `worktrees` with one pid alive as a process or a process
+/// group, and those of `yard slot-guard` processes found in the host's process
+/// list (a guard the executable before the guard files started has no file).
+/// A file whose pids are all gone is left by a guard that was killed; it is
+/// removed. A file that cannot be read is kept and its guard counted as
+/// running: nothing says its pids are gone. An error is a guard directory
+/// that cannot be listed, or a process list that cannot be read (no `/proc`,
+/// as on a Mac, and no `ps`): neither is the same as holding no guard, and
+/// the caller reports the guards as unknown.
+pub fn running_guards(worktrees: &Path) -> io::Result<Vec<String>> {
+    let mut keys = guard_files_running(worktrees)?;
+    keys.extend(guards_by_command_line()?);
+    keys.sort();
+    keys.dedup();
+    Ok(keys)
+}
+
+fn guard_files_running(worktrees: &Path) -> io::Result<Vec<String>> {
+    let alive = |pid: libc::pid_t| {
+        // SAFETY: signal 0 only asks whether the process or group exists.
+        let sent = unsafe { libc::kill(pid, 0) };
+        sent == 0 || io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+    };
+    let entries = match fs::read_dir(guards_dir(worktrees)) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error),
+    };
+    let mut keys = Vec::new();
+    for entry in entries.flatten() {
+        let key = entry.file_name().to_string_lossy().into_owned();
+        if key.starts_with('.') {
+            continue;
+        }
+        let text = match fs::read_to_string(entry.path()) {
+            Ok(text) => text,
+            // Freed between the listing and the read.
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(_) => {
+                keys.push(key);
+                continue;
+            }
+        };
+        let runs = text
+            .split_whitespace()
+            .filter_map(|pid| pid.parse::<libc::pid_t>().ok())
+            .any(|pid| pid > 0 && (alive(pid) || alive(-pid)));
+        match runs {
+            true => keys.push(key),
+            false => {
+                let _ = fs::remove_file(entry.path());
+            }
+        }
+    }
+    // read_dir has no order; the tests and logs want one.
+    keys.sort();
+    Ok(keys)
+}
+
+/// The slot keys of the `yard slot-guard <key> ...` processes on this host:
+/// from `/proc` where there is one, else from `ps`. Each is a guard, whatever
+/// executable started it.
+fn guards_by_command_line() -> io::Result<Vec<String>> {
+    if let Some(keys) = guards_in_proc(Path::new("/proc")) {
+        return Ok(keys);
+    }
+    let listed = std::process::Command::new("ps")
+        .args(["-Ao", "args="])
+        .env("LC_ALL", "C")
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()?;
+    if !listed.status.success() {
+        return Err(io::Error::other("ps could not list the processes"));
+    }
+    Ok(guards_in_ps(&String::from_utf8_lossy(&listed.stdout)))
+}
+
+/// The guard keys in `ps -o args=` output: a line whose second word is
+/// `slot-guard` and whose third is a key.
+fn guards_in_ps(listed: &str) -> Vec<String> {
+    listed
+        .lines()
+        .filter_map(|line| {
+            let mut words = line.split_whitespace().skip(1);
+            let (verb, key) = (words.next()?, words.next()?);
+            (verb == "slot-guard" && !key.starts_with('-')).then(|| key.to_string())
+        })
+        .collect()
+}
+
+/// The slot keys of the `yard slot-guard <key> ...` processes under `proc`,
+/// a `/proc`; `None` when it cannot be listed.
+fn guards_in_proc(proc: &Path) -> Option<Vec<String>> {
+    let entries = fs::read_dir(proc).ok()?;
+    let keys = entries
+        .flatten()
+        .filter(|entry| entry.file_name().to_string_lossy().parse::<u32>().is_ok())
+        .filter_map(|entry| {
+            let line = fs::read(entry.path().join("cmdline")).ok()?;
+            let mut args = line.split(|byte| *byte == 0);
+            let (_exe, verb, key) = (args.next()?, args.next()?, args.next()?);
+            let key = std::str::from_utf8(key).ok()?;
+            (verb == b"slot-guard" && !key.starts_with('-') && !key.is_empty())
+                .then(|| key.to_string())
+        })
+        .collect();
+    Some(keys)
+}
+
+/// The bytes of the files under `path`, symlinks not followed; 0 when it
+/// cannot be read.
+pub fn dir_size(path: &Path) -> u64 {
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return 0;
+    };
+    if !meta.is_dir() {
+        return meta.len();
+    }
+    fs::read_dir(path)
+        .map(|entries| entries.flatten().map(|entry| dir_size(&entry.path())).sum())
+        .unwrap_or(0)
+}
+
+/// The size of `path` in GB, to one decimal place.
+pub fn size_gb(path: &Path) -> f64 {
+    (dir_size(path) as f64 / GB as f64 * 10.0).round() / 10.0
+}
+
+/// `check_env` with the placeholders filled for `slot`. With `None`, every
+/// entry that uses one is left out: a build that keeps its output in the
+/// lane's worktree (`job_build_dir = "worktree"`) only takes the slot.
+pub fn fill_check_env(entries: &[String], slot: Option<&SlotPaths>) -> Vec<String> {
+    entries
+        .iter()
+        .filter_map(|entry| match slot {
+            Some(paths) => Some(
+                entry
+                    .replace("{slot_dir}", &paths.slot_dir.to_string_lossy())
+                    .replace("{cache}", &paths.cache.to_string_lossy())
+                    .replace("{slot}", &paths.slot.to_string()),
+            ),
+            None => (!PLACEHOLDERS.iter().any(|held| entry.contains(held))).then(|| entry.clone()),
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn placeholders_are_filled_for_a_slot_and_left_out_without_one() {
+        let paths = SlotPaths::new(Path::new("/w"), Path::new("o/r"), 2);
+        let env = [
+            "CARGO_TARGET_DIR={slot_dir}/target".to_string(),
+            "SHARED={cache}/registry".to_string(),
+            "N={slot}".to_string(),
+            "CARGO_INCREMENTAL=0".to_string(),
+            "HOME".to_string(),
+        ];
+        assert_eq!(
+            fill_check_env(&env, Some(&paths)),
+            [
+                "CARGO_TARGET_DIR=/w/.cache/o/r/slot-2/target",
+                "SHARED=/w/.cache/o/r/registry",
+                "N=2",
+                "CARGO_INCREMENTAL=0",
+                "HOME",
+            ]
+        );
+        assert_eq!(fill_check_env(&env, None), ["CARGO_INCREMENTAL=0", "HOME"]);
+        assert_eq!(paths.checkout, Path::new("/w/.slots/o/r/2"));
+    }
+
+    #[test]
+    fn a_guard_file_is_running_while_one_of_its_pids_lives() {
+        let root = crate::testing::TempDir::new("slots", "guards");
+        mark_guard(&root, "job.slot.1-1", &[std::process::id()]).unwrap();
+        // A pid past any real one stands for a guard that was killed.
+        mark_guard(&root, "job.slot.1-2", &[999_999_999]).unwrap();
+        mark_guard(&root, "job.slot.1-3", &[999_999_999, std::process::id()]).unwrap();
+        assert_eq!(
+            guard_files_running(&root).unwrap(),
+            ["job.slot.1-1", "job.slot.1-3"]
+        );
+        // The dead one's file is gone; a freed guard's file is removed.
+        assert!(!root.join(".guards/job.slot.1-2").exists());
+        unmark_guard(&root, "job.slot.1-1");
+        assert_eq!(guard_files_running(&root).unwrap(), ["job.slot.1-3"]);
+    }
+
+    #[test]
+    fn a_guard_file_that_cannot_be_read_counts_as_running_and_is_kept() {
+        let root = crate::testing::TempDir::new("slots", "unreadable");
+        mark_guard(&root, "job.slot.1-1", &[999_999_999]).unwrap();
+        // A directory in a file's place: reading it fails, as a transient
+        // read error does.
+        fs::create_dir_all(root.join(".guards/job.slot.1-4")).unwrap();
+        assert_eq!(guard_files_running(&root).unwrap(), ["job.slot.1-4"]);
+        assert!(root.join(".guards/job.slot.1-4").exists());
+    }
+
+    #[test]
+    fn a_guard_directory_that_cannot_be_listed_is_an_error_and_no_directory_is_none() {
+        let root = crate::testing::TempDir::new("slots", "unlisted");
+        assert_eq!(guard_files_running(&root).unwrap(), Vec::<String>::new());
+        // `.guards` is a file: listing it fails for a reason other than
+        // there being no guards.
+        fs::write(root.join(".guards"), "").unwrap();
+        assert!(guard_files_running(&root).is_err());
+    }
+
+    #[test]
+    fn a_guard_the_old_executable_started_is_found_by_its_command_line() {
+        let proc = crate::testing::TempDir::new("slots", "proc");
+        let process = |pid: &str, args: &[&str]| {
+            fs::create_dir_all(proc.join(pid)).unwrap();
+            fs::write(proc.join(pid).join("cmdline"), args.join("\0")).unwrap();
+        };
+        process(
+            "11",
+            &["/usr/bin/yard", "slot-guard", "job.slot.1-1", "60", "x"],
+        );
+        // The freer is not a guard; nor is anything else.
+        process(
+            "12",
+            &["/usr/bin/yard", "slot-guard", "--free", "job.slot.1-2"],
+        );
+        process("13", &["/usr/bin/yard", "status"]);
+        fs::create_dir_all(proc.join("self")).unwrap();
+        assert_eq!(guards_in_proc(&proc).unwrap(), ["job.slot.1-1"]);
+        // No `/proc` (a Mac): the scan says it could not look.
+        assert_eq!(guards_in_proc(&proc.join("none")), None);
+    }
+
+    #[test]
+    fn a_guard_the_old_executable_started_is_found_in_the_ps_listing() {
+        let listed = "/sbin/launchd\n\
+            /usr/bin/yard slot-guard job.slot.1-1 60 x\n\
+              /usr/bin/yard slot-guard --free job.slot.1-2\n\
+            /usr/bin/yard status\n\
+            vim slot-guard\n";
+        assert_eq!(guards_in_ps(listed), ["job.slot.1-1"]);
+    }
+
+    #[test]
+    fn a_slot_directory_over_the_cap_is_removed_and_the_cache_kept() {
+        let root = crate::testing::TempDir::new("slots", "cap");
+        let paths = SlotPaths::new(&root, Path::new("o/r"), 1);
+        fs::create_dir_all(paths.slot_dir.join("target")).unwrap();
+        fs::write(paths.slot_dir.join("target/big"), vec![0u8; 2048]).unwrap();
+        fs::write(paths.cache.join("shared"), "kept").unwrap();
+        // Under the cap: kept.
+        assert!(!paths.make(Some(1)).unwrap());
+        assert!(paths.slot_dir.join("target/big").exists());
+        // Over a cap of 0 GB: removed whole, and made again empty.
+        assert!(paths.make(Some(0)).unwrap());
+        assert!(paths.slot_dir.is_dir());
+        assert!(!paths.slot_dir.join("target").exists());
+        assert!(paths.cache.join("shared").exists());
+    }
+
+    #[test]
+    fn slot_directories_are_listed_and_a_repo_cache_is_removed_whole() {
+        let root = crate::testing::TempDir::new("slots", "dirs");
+        let repo = Path::new("o/r");
+        let paths = SlotPaths::new(&root, repo, 2);
+        fs::create_dir_all(&paths.slot_dir).unwrap();
+        fs::write(paths.slot_dir.join("big"), vec![0u8; 4096]).unwrap();
+        fs::create_dir_all(paths.cache.join("registry")).unwrap();
+        let dirs = slot_dirs(&root);
+        assert_eq!(dirs.len(), 1, "{dirs:?}");
+        assert_eq!(
+            (dirs[0].repo.as_str(), dirs[0].dir.as_str()),
+            ("o/r", "slot-2")
+        );
+        assert!(clear_cache(&root, repo).unwrap());
+        assert!(!paths.cache.exists());
+        assert!(!clear_cache(&root, repo).unwrap());
+        // A name that leaves the cache root is refused, and nothing goes.
+        fs::create_dir_all(root.join("keep")).unwrap();
+        assert!(clear_cache(&root, Path::new("../keep")).is_err());
+        assert!(clear_cache(&root, Path::new("o")).is_err());
+        assert!(root.join("keep").exists());
+    }
+
+    #[test]
+    fn the_repo_is_read_from_a_lane_path() {
+        let w = Path::new("/w");
+        assert_eq!(
+            repo_of(w, Path::new("/w/o/r/t-1")),
+            Some(PathBuf::from("o/r"))
+        );
+        assert_eq!(repo_of(w, Path::new("/elsewhere/o/r/t-1")), None);
+    }
+}

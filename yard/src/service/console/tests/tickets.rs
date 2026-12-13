@@ -4,6 +4,7 @@
 
 use std::time::Duration;
 
+use super::passkey::request;
 use super::*;
 use crate::conductor::{Event, ParkReason, ParkReport, Step};
 use crate::ports::git::Worktree;
@@ -123,7 +124,7 @@ pub(super) fn fixture(name: &str) -> Value {
 /// The fixture `name` is the reply the seeded store gives. Run with
 /// `YARD_WRITE_FIXTURES=1` to write it; otherwise the file must match.
 pub(super) fn rebuilt(name: &str, reply: &Value) {
-    if std::env::var_os("YARD_WRITE_FIXTURES").is_some() {
+    if crate::testing::opt_in("YARD_WRITE_FIXTURES").is_some() {
         let path = format!("{}/console/fixtures/{name}", env!("CARGO_MANIFEST_DIR"));
         let text = serde_json::to_string_pretty(reply).unwrap();
         std::fs::write(path, text + "\n").unwrap();
@@ -157,6 +158,159 @@ fn pairs(list: &[(&str, &str)]) -> Vec<(String, String)> {
 
 /// The review counts findings across rounds, and stays once a new head
 /// clears the review the conductor judges by.
+/// A ticket's milestone and labels are in its list row and in its read.
+#[test]
+fn a_ticket_gives_its_milestone_and_labels_in_the_list_and_the_read() {
+    let world = world("ticket-milestone", Duration::from_secs(5));
+    let id = ticket(&world, "example/yard", "Carries things", "", None);
+    world.store.set_milestone(id, Some("v0.0.2")).unwrap();
+    world.store.label(id, "area:console", false).unwrap();
+    world.store.label(id, "hot", false).unwrap();
+    let list = json_of(&world, "/api/tickets");
+    let row = list["tickets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == id.to_string())
+        .unwrap();
+    assert_eq!(row["milestone"], "v0.0.2");
+    assert_eq!(row["labels"], json!(["area:console", "hot"]));
+    let one = json_of(&world, &format!("/api/tickets/{id}"));
+    assert_eq!(one["milestone"], "v0.0.2");
+    assert_eq!(one["labels"], json!(["area:console", "hot"]));
+}
+
+/// A ticket's read carries its own priority, the one in effect, who set it
+/// and why, the ticket it inherits from, and the `fixes_main` mark (order.md
+/// O5): in the list and in the detail alike.
+#[test]
+fn a_ticket_read_gives_its_own_inherited_and_marked_priority() {
+    use crate::types::Priority;
+    let world = world("ticket-priority", Duration::from_secs(5));
+    let urgent = ticket(&world, "example/yard", "Urgent itself", "", None);
+    let blocker = ticket(&world, "example/yard", "Blocks it", "", None);
+    let fix = ticket(&world, "example/yard", "Fixes main", "", None);
+    let plain = ticket(&world, "example/yard", "Plain", "", None);
+    world
+        .store
+        .set_priority(urgent, Priority::Urgent, "surveyor", Some("checks fail"))
+        .unwrap();
+    world.store.block(urgent, blocker).unwrap();
+    world
+        .store
+        .set_fixes_main(fix, true, "flywheel", Some("main fails"))
+        .unwrap();
+    world.store.record_main("example/yard", true).unwrap();
+    let list = json_of(&world, "/api/tickets");
+    let row = |id: TicketId| {
+        list["tickets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == id.to_string())
+            .cloned()
+            .unwrap_or_else(|| json_of(&world, &format!("/api/tickets/{id}")))
+    };
+    let fields = |value: &Value| {
+        [
+            "priority",
+            "priority_effective",
+            "priority_by",
+            "priority_why",
+            "priority_from",
+            "fixes_main",
+            "fixes_main_by",
+            "fixes_main_why",
+        ]
+        .map(|name| value[name].clone())
+    };
+    let want = [
+        (
+            urgent,
+            json!([
+                "urgent",
+                "urgent",
+                "surveyor",
+                "checks fail",
+                null,
+                false,
+                null,
+                null
+            ]),
+        ),
+        (
+            blocker,
+            json!([
+                "normal",
+                "urgent",
+                null,
+                null,
+                urgent.to_string(),
+                false,
+                null,
+                null
+            ]),
+        ),
+        (
+            fix,
+            json!([
+                "normal",
+                "urgent",
+                null,
+                null,
+                null,
+                true,
+                "flywheel",
+                "main fails"
+            ]),
+        ),
+        (
+            plain,
+            json!(["normal", "normal", null, null, null, false, null, null]),
+        ),
+    ];
+    for (id, want) in want {
+        assert_eq!(json!(fields(&row(id))), want, "{id} in the list");
+        let one = json_of(&world, &format!("/api/tickets/{id}"));
+        assert_eq!(json!(fields(&one)), want, "{id} in the detail");
+    }
+    // Main green: the mark adds nothing.
+    world.store.record_main("example/yard", false).unwrap();
+    let one = json_of(&world, &format!("/api/tickets/{fix}"));
+    assert_eq!(one["priority_effective"], "normal");
+    assert_eq!(one["fixes_main"], true);
+}
+
+/// The console sets no priority (order.md, Amendment 2026-12-10): no
+/// `POST /api/tickets/{id}/priority`, and `GET /api/system` lists no urgent
+/// or long-waiting tickets.
+#[test]
+fn the_console_has_no_priority_write_and_system_no_urgent_list() {
+    let world = world("ticket-no-priority-write", Duration::from_secs(5));
+    let id = ticket(&world, "example/yard", "A ticket", "", None);
+    assert!(!routed(&format!("/api/tickets/{id}/priority")));
+    assert!(
+        crate::service::console::writes::Target::of(&format!("/api/tickets/{id}/priority"))
+            .is_none()
+    );
+    let answer = request(
+        world.addr,
+        None,
+        "POST",
+        &format!("/api/tickets/{id}/priority"),
+        r#"{"level": "urgent", "why": "now"}"#,
+        None,
+    );
+    assert_eq!(status(&answer), "404", "{answer}");
+    assert_eq!(
+        world.store.ticket(id).unwrap().priority,
+        crate::types::Priority::Normal
+    );
+    let system = json_of(&world, "/api/system");
+    assert!(system.get("urgent").is_none());
+    assert!(system.get("waited_long").is_none());
+}
+
 #[test]
 fn a_review_counts_its_findings_across_fix_rounds_and_survives_a_new_head() {
     use crate::store::Cause;
@@ -208,6 +362,7 @@ fn a_review_counts_its_findings_across_fix_rounds_and_survives_a_new_head() {
         report: None,
         findings: ids[..2].to_vec(),
         unclaimed: Vec::new(),
+        claims: Vec::new(),
         evidence_notes: Vec::new(),
     };
     let (name, payload) = fixed.to_row().unwrap();
@@ -343,7 +498,7 @@ fn ticket_reads_give_each_group_with_the_fixtures_fields() {
         body: String::new(),
         kind: TicketKind::Task,
         internal: false,
-        blocked_by: vec![ready],
+        blocked_by: vec![ready, done],
         tier: Tier::Normal,
     };
     let blocked = world.store.new_ticket(&blocked).unwrap().id;
@@ -442,6 +597,11 @@ fn ticket_reads_give_each_group_with_the_fixtures_fields() {
             Some("flywheel"),
         )
         .unwrap();
+    // Its merge waits on a measured stretch (move.md, section 3).
+    world
+        .store
+        .set_merge_hold(flight, true, "flywheel", Some("wait for a measured week"))
+        .unwrap();
     at(&world, 1_796_219_400_000);
 
     let list = json_of(&world, "/api/tickets");
@@ -528,6 +688,10 @@ fn ticket_reads_give_each_group_with_the_fixtures_fields() {
     assert_eq!(one["problem"], "The notice stays up.");
     assert_eq!(one["after"], "The notice fades.");
     assert_eq!(one["review"], Value::Null);
+    assert_eq!(
+        one["merge_hold"],
+        json!({"by": "flywheel", "why": "wait for a measured week", "since": 1_796_216_280_000_i64})
+    );
 
     let one = json_of(&world, &format!("/api/tickets/{parked}"));
     rebuilt("tickets/t-49.json", &one);
@@ -580,7 +744,16 @@ fn ticket_reads_give_each_group_with_the_fixtures_fields() {
 
     // Blocked and unclaimed: in no group, but it has a detail.
     let one = json_of(&world, &format!("/api/tickets/{blocked}"));
+    rebuilt("tickets/t-51.json", &one);
     assert_eq!(one["group"], Value::Null);
+    // It waits on an open ticket and a closed one: open first.
+    assert_eq!(
+        one["blocked_by"],
+        json!([
+            {"ticket": ready.to_string(), "title": "Copy mode", "state": "ready"},
+            {"ticket": done.to_string(), "title": "Base-commit check", "state": "done"},
+        ])
+    );
     assert_eq!(one["position"], format!("blocked by {ready}"));
     for path in ["/api/tickets/t-999", "/api/tickets/nonsense"] {
         let answer = get(world.addr, path);
@@ -615,6 +788,20 @@ fn a_ticket_waiting_for_a_harness_says_so_and_the_system_lists_the_wait() {
     world.store.condition_release(&name, id).unwrap();
     let one = json_of(&world, &format!("/api/tickets/{id}"));
     assert_ne!(one["position"], "waits for a harness on mac");
+}
+
+/// parks.md, "Tickets no lane works": a ticket marked `run` says so in its
+/// detail as `run: true`; an unmarked one carries no `run` key.
+#[test]
+fn a_ticket_marked_run_says_so_in_its_detail() {
+    let world = world("tickets-run-mark", Duration::from_secs(5));
+    let id = ticket(&world, "example/yard", "By hand", "", None);
+    let path = format!("/api/tickets/{id}");
+    assert!(json_of(&world, &path).get("run").is_none());
+    world.store.set_run_mark(id, false, "surveyor").unwrap();
+    assert_eq!(json_of(&world, &path)["run"], true);
+    world.store.set_run_mark(id, true, "surveyor").unwrap();
+    assert!(json_of(&world, &path).get("run").is_none());
 }
 
 /// worker.md 6b: a ticket's detail gives its open wait row as `waiting`,
@@ -799,4 +986,71 @@ fn done_today_is_a_close_record_of_today_and_every_ticket_has_a_detail() {
         let one = json_of(&world, &format!("/api/tickets/{id}"));
         assert_eq!(one["group"], "done");
     }
+}
+
+fn blocked_on(world: &World, title: &str, blocked_by: Vec<TicketId>) -> TicketId {
+    let new = NewTicket {
+        github_issue: None,
+        repo: "example/yard".to_string(),
+        title: title.to_string(),
+        body: String::new(),
+        kind: TicketKind::Task,
+        internal: false,
+        blocked_by,
+        tier: Tier::Normal,
+    };
+    world.store.new_ticket(&new).unwrap().id
+}
+
+/// D-327-4: a ticket's read lists the tickets it waits on and those that
+/// wait on it, open first then by id, each with its state as the list gives
+/// it.
+#[test]
+fn a_ticket_read_lists_what_it_waits_on_and_what_waits_on_it() {
+    let world = world("tickets-edges", Duration::from_secs(5));
+    let closed = ticket(&world, "example/yard", "Closed blocker", "", None);
+    let open = ticket(&world, "example/yard", "Open blocker", "", None);
+    let lone = blocked_on(&world, "Lone", vec![]);
+    let main = blocked_on(&world, "Main", vec![open, closed]);
+    let later = blocked_on(&world, "Later", vec![main]);
+    world.store.close_ticket(closed).unwrap();
+
+    let one = json_of(&world, &format!("/api/tickets/{main}"));
+    assert_eq!(
+        one["blocked_by"],
+        json!([
+            {"ticket": open.to_string(), "title": "Open blocker", "state": "ready"},
+            {"ticket": closed.to_string(), "title": "Closed blocker", "state": "done"},
+        ])
+    );
+    assert_eq!(
+        one["blocks"],
+        json!([{"ticket": later.to_string(), "title": "Later", "state": null}])
+    );
+    let one = json_of(&world, &format!("/api/tickets/{lone}"));
+    assert_eq!(
+        (&one["blocked_by"], &one["blocks"]),
+        (&json!([]), &json!([]))
+    );
+}
+
+/// A park's `who` is its taker, the addressee of its open park topic: a
+/// `job_failed` park is flywheel's, and a moved park names its new taker.
+#[test]
+fn a_parks_who_is_its_taker_and_follows_a_move() {
+    let world = world("tickets-taker", Duration::from_secs(5));
+    let id = ticket(&world, "example/yard", "Parked", "", None);
+    world.store.claim(id, &holder("box"), LEASE).unwrap();
+    let payload = json!({"step": "build", "reason": "job_failed", "seen": "red", "logs": []});
+    world.store.append_event(id, "parked", &payload).unwrap();
+    let taker = world.store.open_park(id).unwrap().unwrap().addressee;
+    assert_eq!(taker, "flywheel");
+    let one = json_of(&world, &format!("/api/tickets/{id}"));
+    assert_eq!(one["park"]["who"], "flywheel");
+    world
+        .store
+        .move_park(id, "surveyor", "flywheel", "yours now", || Ok(()))
+        .unwrap();
+    let one = json_of(&world, &format!("/api/tickets/{id}"));
+    assert_eq!(one["park"]["who"], "surveyor");
 }

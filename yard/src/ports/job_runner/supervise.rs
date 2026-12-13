@@ -30,9 +30,10 @@
 //! With `--lease <file>`, as a worker starts it, the supervisor holds the job
 //! to the host's lease: the file holds the time, in ms since the epoch, after
 //! which nothing may run (`docs/design/worker.md` section 5). It reads the
-//! file before it starts the command and every [`LEASE_CHECK`] after; once
-//! the time is past, or the file is gone, it stops the command and records
-//! `exit` as `lost`.
+//! file before it starts the command and every [`LEASE_CHECK`] after, or
+//! every `--lease-check-ms <ms>` when given (tests shorten it); once the time
+//! is past, or the file is gone, it stops the command and records `exit` as
+//! `lost`.
 //!
 //! With `--builtin` and no command, it runs a model job in its harness
 //! itself, as [`super::builtin`] describes, and applies the job's limit, the
@@ -111,9 +112,15 @@ struct Args {
     dir: PathBuf,
     cwd: Option<PathBuf>,
     tmp: Option<PathBuf>,
+    /// A check's `test_report`, from `cwd`: removed before the run and
+    /// kept in the job dir after it (`test_report.rs`).
+    test_report: Option<String>,
     timeout: Option<Duration>,
     job_timeout: Option<Duration>,
     lease: Option<PathBuf>,
+    /// How often the lease is read: [`LEASE_CHECK`] unless
+    /// `--lease-check-ms` says otherwise.
+    lease_check: Duration,
     merge_stderr: bool,
     builtin: bool,
     /// A builtin job's `ctl` takes a `send` from the supervisor's own user
@@ -130,9 +137,11 @@ fn parse(args: &[OsString]) -> Result<Args, String> {
         dir: PathBuf::new(),
         cwd: None,
         tmp: None,
+        test_report: None,
         timeout: None,
         job_timeout: None,
         lease: None,
+        lease_check: LEASE_CHECK,
         merge_stderr: false,
         builtin: false,
         own_uid_sends: false,
@@ -146,6 +155,9 @@ fn parse(args: &[OsString]) -> Result<Args, String> {
             Some("--dir") => parsed.dir = value()?.into(),
             Some("--cwd") => parsed.cwd = Some(value()?.into()),
             Some("--tmp") => parsed.tmp = Some(value()?.into()),
+            Some("--test-report") => {
+                parsed.test_report = Some(value()?.into_string().map_err(|_| "bad --test-report")?)
+            }
             Some("--timeout-ms") => {
                 let ms = value()?;
                 let ms = ms.to_str().and_then(|ms| ms.parse().ok());
@@ -158,6 +170,12 @@ fn parse(args: &[OsString]) -> Result<Args, String> {
                 parsed.job_timeout = Some(Duration::from_millis(ms));
             }
             Some("--lease") => parsed.lease = Some(value()?.into()),
+            Some("--lease-check-ms") => {
+                let ms = value()?;
+                let ms = ms.to_str().and_then(|ms| ms.parse().ok());
+                let ms = ms.filter(|ms| *ms > 0).ok_or("bad --lease-check-ms")?;
+                parsed.lease_check = Duration::from_millis(ms);
+            }
             Some("--merge-stderr") => parsed.merge_stderr = true,
             Some("--builtin") => parsed.builtin = true,
             Some("--own-uid-sends") => parsed.own_uid_sends = true,
@@ -170,13 +188,19 @@ fn parse(args: &[OsString]) -> Result<Args, String> {
         }
     }
     if parsed.dir.as_os_str().is_empty() || parsed.command.is_empty() != parsed.builtin {
-        return Err("usage: yard supervise --dir <job dir> [--cwd <dir>] [--tmp <dir>] [--timeout-ms <ms>] [--job-timeout-ms <ms>] [--lease <file>] [--merge-stderr] (-- <command...> | --builtin [--own-uid-sends] [--send-socket <path>])".into());
+        return Err("usage: yard supervise --dir <job dir> [--cwd <dir>] [--tmp <dir>] [--test-report <path>] [--timeout-ms <ms>] [--job-timeout-ms <ms>] [--lease <file> [--lease-check-ms <ms>]] [--merge-stderr] (-- <command...> | --builtin [--own-uid-sends] [--send-socket <path>])".into());
     }
     Ok(parsed)
 }
 
 /// Run `yard supervise <args>` and return its exit code.
 pub fn main(args: &[OsString]) -> i32 {
+    // The permission prompt tool's MCP server (harness.md, H12).
+    if let [flag, socket] = args
+        && flag == "--permission-mcp"
+    {
+        return super::permission::serve_mcp(Path::new(socket));
+    }
     let args = match parse(args) {
         Ok(args) => args,
         Err(message) => {
@@ -215,10 +239,18 @@ pub fn main(args: &[OsString]) -> i32 {
         }
         return 0;
     }
+    // A report an earlier run left is never read as this run's: one that
+    // cannot be removed is not kept after the run either, so it reads as
+    // missing.
+    let cwd = args.cwd.clone().unwrap_or_default();
+    let cleared = args
+        .test_report
+        .as_deref()
+        .map(|report| (report, super::test_report::clear(&cwd, report)));
     let ran = match args.builtin {
         true => super::builtin::run(
             &args.dir,
-            args.lease.as_deref(),
+            args.lease.as_deref().map(|lease| (lease, args.lease_check)),
             args.job_timeout,
             args.own_uid_sends,
             args.send_socket.as_deref(),
@@ -229,6 +261,17 @@ pub fn main(args: &[OsString]) -> i32 {
         let _ = append(&args.dir.join("stderr"), &format!("yard: {error}\n"));
         "exit 127".to_string()
     });
+    let kept = match cleared {
+        Some((report, Ok(()))) => super::test_report::keep(&cwd, report, &args.dir)
+            .map_err(|error| format!("could not keep the test report {report}: {error}")),
+        Some((report, Err(error))) => Err(format!(
+            "could not remove the old test report {report}: {error}"
+        )),
+        None => Ok(()),
+    };
+    if let Err(note) = kept {
+        let _ = append(&args.dir.join(log), &format!("\nyard: {note}\n"));
+    }
     if let Some(tmp) = &args.tmp
         && let Err(error) = remove_tree(tmp)
     {
@@ -342,7 +385,7 @@ fn run(args: &Args) -> io::Result<String> {
             return Ok(ended(status));
         }
         if let Some(lease) = &args.lease
-            && lease_read.elapsed() >= LEASE_CHECK
+            && lease_read.elapsed() >= args.lease_check
         {
             lease_read = Instant::now();
             if lease_past(lease) {
@@ -449,7 +492,7 @@ mod tests {
 
     #[test]
     fn concurrent_write_atomic_calls_on_one_target_both_succeed() {
-        let dir = std::env::temp_dir().join(format!("yard-write-atomic-{}", std::process::id()));
+        let dir = crate::testing::temp_path("write-atomic");
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         let target = dir.join("exit");

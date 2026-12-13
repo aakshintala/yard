@@ -16,7 +16,7 @@ Four things are fixed in code or left to text today.
 - `briefs/build.md`, `fix.md`, `diagnose.md`, `merge.md` and `check-repair.md` each end with a parsed `STATUS:` line. `build.md` and `fix.md` add `CHANGED:` and `CHECK:` blocks of at most 5 lines each, and `fix.md` adds a line and an optional `EVIDENCE F-<id>:` block per finding. Each is a format a model must reproduce exactly.
 - `job.retried` exists partly for a job that "ended done" with a result yard could not use.
 - roles.md section 10 measured resume on Claude Code: a 97,000-token session resumes in 4 to 9 seconds while its cache is warm and in 23 seconds after six minutes idle. Its rejected options include a fresh session whenever the cache has expired: "It loses the session's working state on every late reply to save one cache write."
-- contracts.md, "How the position is derived", is 30 rules in prose. Most are about what the engine does inside one step (a moved worktree, a merge of main, a rerun of CI). Few are about the order of steps. The order is the part a repo wants to change.
+- contracts.md (How the position is derived), is 30 rules in prose. Most are about what the engine does inside one step (a moved worktree, a merge of main, a rerun of CI). Few are about the order of steps. The order is the part a repo wants to change.
 
 ## What this design sets
 
@@ -37,7 +37,7 @@ A pipeline is a set of named nodes. Each node has a type. The type fixes what th
 | `job` | Starts a model job on the author side, in the lane's worktree, with a brief. Section 4 says which session it runs in | `done`, `question`, `blocked` |
 | `review` | Starts a reviewer job: fresh, on a family other than the author's, with no write to the worktree. Its findings are recorded as today. After a fix it runs the scoped verify of that fix (below) | `approved`, `findings` |
 | `check` | Runs the repo's `check` on the worktree's head, with the receipt of section 5 | `pass`, `fail` |
-| `command` | Runs one configured command in the worktree, through the build slot, with the check's environment and timeout. It must leave the worktree as it found it: a run that changes or adds a file is `fail`, naming the files | `pass`, `fail` |
+| `command` | Runs one configured command in the worktree, through the build slot, with the check's environment and timeout. It must leave the worktree as it found it: a run that changes or adds a file is `fail`, naming the files. A file means what `git status` reports: a changed tracked file or an untracked file that is not ignored. Ignored files, where build outputs live, do not count, and a receipt's clean tree means the same | `pass`, `fail` |
 | `publish` | Pushes the head and opens the PR if there is none | `done` |
 | `wait_ci` | Waits for the required checks on the pushed head | `pass`, `fail` |
 | `park` | Parks the ticket with a configured reason. An unpark goes to the node's `then` | `released` |
@@ -45,7 +45,7 @@ A pipeline is a set of named nodes. Each node has a type. The type fixes what th
 
 The claim before the first node and the after-merge work after a `merge` node are not nodes. Every pipeline has them, and they are not configured.
 
-A node of type `job` names its `brief`, its `models` list (models.md), its `form` (section 3) and its `session` (section 4). A `review` node names its brief, its `verify_brief` and its kind (`code`, `behaviour`). A `command` node names its `run` and an optional `timeout_secs`. A command that must change files, a formatter that writes, is an author job's work and not a `command` node; the node runs the formatter's check mode.
+A node of type `job` names its `brief`, its `models` list (models.md), its `form` (section 3) and its `session` (section 4). A `review` node names its brief, its `verify_brief` and its kind (`code`, `behaviour`). A `command` node names its `run`, an optional `timeout_secs` and an optional `receipt`; one without `receipt = true` runs each time the walk reaches it, on a head it has passed too. A `park` node names its `reason` (one of the park reasons) and its `released` edge. A job's `models` names the `[models]` step whose list the job walks (`diagnose`, `build`, `review`, `behaviour`, `questions`, `fix`, `verify`); load refuses any other name. A command that must change files, a formatter that writes, is an author job's work and not a `command` node: a build or fix job runs the repo's `format` command as it ends, before its change is committed (contracts.md, Adapters), and the node runs the formatter's check mode.
 
 ### What stays the engine's
 
@@ -54,9 +54,9 @@ Everything the conductor does today inside a step stays in the type, and is not 
 - `wait_ci`: the rerun of failed jobs once per commit, flake and host tickets, the merge of main into a conflicting branch and its repair, `ci_missing`, `head_moved`.
 - `check`: `check.lost`, a moved worktree, the comparison with the base that tells a repairable failure from a red main.
 - `publish`: `push.held` for a workflow path, and the token it pushes with.
-- `review`: which job it runs. With no review of this node on the ticket, the full review. With findings of its own open and a fix not yet verified, the scoped verify of that fix (review-rounds.md), from the fix's base to the head. Its outcome is `approved` when no finding of the node is open and `findings` when one is. A full review runs again only where today's rules say so: a repaired merge past the limits of conductor-holes.md section 4, or a commit no job made. `finding_stuck` and the `spec_gap` and `environment` parks are raised here.
+- `review`: which job it runs. With no review of this node on the ticket, the full review. With findings of its own open and a fix not yet verified, the scoped verify of that fix (review-rounds.md), from the fix's base to the head. Its outcome is `approved` when no finding of the node is open and `findings` when one is. A full review runs again only where today's rules say so: a repaired merge past the limits of conductor-holes.md section 4, or a commit no job made. `finding_stuck` and the `spec_gap` and `environment` parks are raised here. After every review, behaviour review or verify job, whatever its end (failed and stopped included), a worktree `git status --porcelain` finds dirty is put back at the head the job judged: `git reset --hard <head>` drops a changed tracked file and `git clean -fd` deletes untracked files that are not ignored; ignored files (build output, caches) stay. A reviewer produces findings, not work, so its edits are discarded and the next step finds the tree clean. When there was anything, `worktree.reset` names the stray paths. Unlike every other job's, a reviewer's dirty files are not saved to `refs/yard/wip/<branch>`, and no save follows it: a later build resumes from that ref and would carry the strays into its work; the event's path list is the record (D-640-1).
 - `merge`: the trusted read, `merge.refused`, the hold on a red main, and the merge guard: the node merges only a head on which every required check passed, on a ticket with no open finding, where every `review` node of the pipeline is `approved` for that head. Otherwise it waits or sends the ticket back to the node that is not done. The graph cannot route around it.
-- Every node: the claim and its lease, the wip save after each job, the spend brake, the stop fence, `no_progress`, and every park a failure inside a node raises (`job_failed`, `environment`, `ci_failed`).
+- Every node: the claim and its lease, the wip save after each job but a review's or verify's (above), the spend brake, the stop fence, `no_progress`, and every park a failure inside a node raises (`job_failed`, `environment`, `ci_failed`).
 
 A park raised inside a node is not an outcome. It stops the ticket where it is, as today, and an unpark tries the node again.
 
@@ -77,11 +77,11 @@ limit = { alert = 4, park = 6, reason = "round_limit" }
 done = "check"
 ```
 
-`limit` counts rounds: the node's jobs that ended `done`, plus one for the run about to start. A run that ended `question` or `blocked`, was retried, or was refused before a model ran is not a round, and neither is a verify. The run that follows an answered question is the same round as the run that asked: a round is one fix and its verify (contracts.md), counted by fixes that finished, and the alert is set again at that run's start when the round is `alert` or later. Load refuses a `limit` whose `park` is not above its `alert`. Starting round `alert` or any later one sets the ticket's alert. Starting round `park` or later parks with `reason` before the node runs, unless acknowledged (`yard ack`, as today). The values above are today's round rule (contracts.md). A ticket's `rounds_before` counts toward the limit of the node named in `[pipeline.<name>] rounds_node`.
+`limit` counts rounds: the node's jobs that ended `done`, plus one for the run about to start. A run that ended `question` or `blocked`, was retried, or was refused before a model ran is not a round, and neither is a verify. The run that follows an answered question is the same round as the run that asked: a round is one fix and its verify (contracts.md), counted by fixes that finished, and the alert is set again at that run's start when the round is `alert` or later. Load refuses a `limit` whose `park` is not above its `alert`. Starting round `alert` or any later one sets the ticket's alert. Starting round `park` or later parks with `reason` before the node runs, unless acknowledged (`yard ack`, as today). The values above are today's round rule (contracts.md). A ticket's `rounds_before` counts toward the limit of the node named in `[pipeline.<name>] rounds_node`. Load takes a `limit` only where it is enforced: on a `job` or `command` node (an `alert` only on the `fix` job, whose rounds raise it), with a `repair`'s fixed at `{ park = 2, reason = "job_failed" }`, and `rounds_node` must name the `fix` job; a `limit` on any other node type is refused.
 
 There are no expressions and no variables. An edge depends on one thing, the outcome.
 
-The walk. The position is found by walking from the start. A node that is done is passed through along the edge of its recorded outcome, and the first node that is not done is the position. Whether a node is done is its type's rule, and this is where the state of the ticket enters, not the edges: `check`, `command`, `publish` and `wait_ci` are done only for the branch's newest commit, and a `review` node is done by the rule above. So after a fix the walk passes `build`, finds `check` not done on the new head, and later reaches the `review` node again, which runs its verify. One set of edges gives both the first pass and every fix round.
+The walk. The position is found by walking from the start. A node that is done is passed through along the edge of its recorded outcome, and the first node that is not done is the position. Whether a node is done is its type's rule, and this is where the state of the ticket enters, not the edges: `check`, `command`, `publish` and `wait_ci` are done only for the branch's newest commit, and a `review` node is done by the rule above. So after a fix the walk passes `build`, finds `check` not done on the new head, and later reaches the `review` node again, which runs its verify. One set of edges gives both the first pass and every fix round. In a cycle, a node's k-th visit is done only by its k-th record; a visit with no record left is the position.
 
 One setting covers the one case of a node that some tickets skip: `when = "bug"` or `when = "diagnose_first"` on a `job` node makes it run only for such a ticket. Any other ticket passes through it along its `done` edge. This is how the diagnose step is in the default pipeline for every kind.
 
@@ -129,7 +129,7 @@ Together these fix the order and not only the presence: on every path to a merge
 
 `yard pipeline show [<name>]` prints a pipeline as a table of node, type and edges. `yard pipeline check <file>` runs the load rules on a file and prints each refusal.
 
-A pipeline is a rule for a whole repo. Adding a `command`, a second review or a reordered diagnose to one a repo already runs is a major decision (roles.md, "Minor and major decisions"). Setting `unreviewed`, or taking a `review` or `wait_ci` node off a path, widens what may merge. That is not the team's to decide: it stays the owner's, as widening any guard does.
+A pipeline is a rule for a whole repo. Adding a `command`, a second review or a reordered diagnose to one a repo already runs is a major decision (roles.md (Minor and major decisions)). Setting `unreviewed`, or taking a `review` or `wait_ci` node off a path, widens what may merge. That is not the team's to decide: it stays the owner's, as widening any guard does.
 
 ## 2. A job ends through a tool
 
@@ -156,10 +156,11 @@ The outcomes of an author-side job:
 - `done`: the work is finished. The next node runs.
 - `question`: the job cannot go on without an answer that no doc gives. The form holds `question`, with what the job would do under each answer; `kind`, which routes the park (`design` to surveyor, `process` to flywheel, `tools` to switchyard); and `checked`, the docs and lines the job read before asking, which is required. The ticket parks with reason `question`. A role that finds the question is another's, or the owner's, moves it with `yard park move`. The answer is a decision on the ticket. By default the unpark resumes the same session with it (section 4) and the node runs again; `yard answer --then <node>` sends the ticket to an earlier `job` node of its pipeline instead, as when an answer shows the diagnosis was wrong. Today a job in this position either guesses or ends `BLOCKED`, and a fresh job starts over.
 - `blocked`: the job cannot go on and no answer would help: a guard refused a command, the host failed, main is red. The form's `blocked` field holds the kind (`denied`, `environment`, `main_red`, `other`) and its details, which today are text after `STATUS: BLOCKED`. A `denied` also gives `command`, `cwd` and `refused`, each required, as today's `STATUS: BLOCKED denied:` line does. The park reasons are today's.
+- Both `question` and `blocked` also take `summary`, required: one line of at most 80 bytes saying what stopped the job, which leads the stop's notice (console-api.md, "A stop's notice"). A blank one, one over 80 bytes and one holding a newline are refused with the rule.
 
 A review job ends the same way, `yard job end approved` or `findings`, and so does a verify, whose form lists each finding it was sent as closed or open; both carry their findings in the form in place of the `yard-review` and `yard-verify` blocks. It does not hold the review worker's token, which stays with the worker (identities.md). At a reviewer job's launch `yardd` mints a job token, as it mints a lane token: it permits `job end` for that one job and nothing else, and it dies when the job ends.
 
-What is removed, as each brief moves: the `STATUS:` line and its parser, the `CHANGED:` and `CHECK:` blocks, the per-finding lines, the `EVIDENCE` blocks, and the two review blocks. The retry of a job that "ended done" with an unusable result goes with them.
+What is removed, as each brief moves: the `STATUS:` line and its parser, the `CHANGED:` and `CHECK:` blocks, the per-finding lines, the `EVIDENCE` blocks, and the two review blocks. The retry of a job that "ended done" with an unusable result goes with them. So does the harness's `STATUS:` instruction for a job that ends through `yard job end`: its prompt does not ask for the line, and a line it writes anyway is not read. Its harness exit decides only whether it ended clean; a clean end with no form recorded is `no_result` (parks.md), never done (harness.md section 1, D-642-1).
 
 Reason: a refused form is corrected in the same session in seconds, where a mis-formatted last message costs a job. And a third outcome, the question, needs a structured result to carry it.
 
@@ -169,6 +170,8 @@ Rejected: a schema passed to the harness for its final message. Only some harnes
 
 The form a job submits with `yard job end` is its handoff: what it did, how to check it, and what the next session needs to carry on. It is written at every job end, whatever the outcome, and stored in `handoffs` (`job`, `ticket`, `node`, `outcome`, `form` as JSON, `at`).
 
+Where the form's file may sit is the `job.ended` row of `docs/contracts.md`.
+
 It has three uses, and each field is for one or more of them.
 
 | Field | In the form of | Readers |
@@ -177,10 +180,10 @@ It has three uses, and each field is for one or more of them.
 | `check`: how to check it, each line a command with its expected result, at most 5 lines | `build`, `fix`, `repair` | The PR's description, reviewers |
 | `left_out`: what the ticket asks that the branch does not do, and why | `build`, `fix`, `repair` | The PR's description, reviewers |
 | `weakened`: every test ignored, skipped or removed and every assertion loosened on the branch, with the reason, or `none` | `build`, `fix`, `repair` | The PR's description, reviewers |
-| `symptoms`, `cause`, `verdict`, `reproduce` | `diagnose` | The builder, reviewers, roles |
+| `symptoms`, `cause`, `verdict`, `reproduce`; with them `file` and `line` for a confirmed cause and `ruled_out` for one not found, the checks of review-rounds.md section 2a | `diagnose` | The builder, reviewers, roles |
 | `approach`: how the change works and why this way, at most 20 lines | `build`, `fix` | A fresh author session only |
 | `rejected`: what was tried or considered and dropped, with the reason | `build`, `fix`, `diagnose` | A fresh author session only |
-| `traps`: what the next session would otherwise find out the hard way | every author form | A fresh author session only |
+| `traps`: what the next session would otherwise find out the hard way | every author form; with `state`, all the `merge` form (a merge repair) has | A fresh author session only |
 | `state`: where the work stands, and the next thing to do | every author form | A fresh author session only |
 | `claims`: per finding sent, `fixed`, `not_a_defect` or `cannot`, with one line | `fix` | The verifier, as today's finding lines |
 | `evidence`: per finding that asks for one, at most 20 lines | `fix` | The verifier (review-rounds.md section 3) |
@@ -221,12 +224,13 @@ A `continue` node starts a new session, which then becomes the lane's author ses
 - The lane's host or the worktree's path changed (`worktree.rerooted`). The session's file is on the host that ran it, and a harness finds a session by the directory it ran in.
 - The harness refuses the resume.
 - A role ran `yard session reset` on it (roles.md section 10).
+- The job is the retry of one that was cut short (`job.retried` rule `cut`, parks.md section 1): the retry is a fresh job with the full brief, so it starts new, `why` `cut`.
 
 The new session's prompt is the node's brief in full, with the newest handoff of each earlier author node. `job.model_picked` gains `session` (`resumed`, `new`, `fresh`) and, when a `continue` node started new, `why`.
 
 Model picking changes in one way. For a `continue` node whose list holds the session's model, that model is picked while it has quota, ahead of the list's order. A session is given up for a better-placed model only when its own cannot run.
 
-Session files. A lane's session file must outlast the waits between its jobs, so the harness layer sets each harness's own retention to no less than `[jobs] session_keep_days` (default 60) where the harness has such a setting; a file gone sooner is the third cause above. After-merge deletes the ticket's session files on its host with the worktree. The session log (harness.md section 3) is the record that is kept.
+Session files. A lane's session file must outlast the waits between its jobs, so the harness layer sets each harness's own retention to no less than `[jobs] session_keep_days` (default 60) where the harness has such a setting; a file gone sooner is the third cause above. Claude Code's setting, `cleanupPeriodDays`, is given to each author job with `--settings`. A harness that refuses a resume only after its job started (the session file is gone) fails that job with its text; yard retries it once as a new session from the handoffs, recorded `job.retried` with rule `session_refused`. After-merge deletes the ticket's session files on its host with the worktree; Fiber keeps its sessions in its hub, so after-merge asks the hub on that host for the exited sessions whose workspace is the worktree, archived ones included, and deletes each through it. A cascade that would reach a session of another workspace deletes nothing for that session, and a stopped hub that still holds sessions for the worktree is an error to retry, not a finished cleanup. The session log (harness.md section 3) is the record that is kept.
 
 ### What a resumed node is sent
 
@@ -245,7 +249,12 @@ A long ticket fills the session. roles.md section 10 settled the approach for ro
 
 - `[pipeline.<name>.<node>] compact_window_tokens` sets the window the harness compacts at, as roles.md's does for a role. Default 150,000.
 - After a compaction the harness layer reports `compacted` (harness.md section 3), and yard puts the brief back into the session: the ticket's id, title, body and done-when list, every decision on the ticket, and the open findings. It does not put a handoff back. The summary the compaction wrote already covers what a handoff would say, and the brief is the part a summary may not paraphrase.
-- A node may set `enter_window_tokens`, a smaller window used for the resume that enters the node. A session that built for 140,000 tokens and returns for a two-line fix is compacted at the start of the fix when it is over the value, so that every turn of the fix does not carry the build's reading. UNVERIFIED: that each harness compacts at once when resumed over its window. The ticket tests it per harness; a harness that does not is resumed as it is.
+- A node may set `enter_window_tokens`, a smaller window used for the resume that enters the node. A session that built for 140,000 tokens and returns for a two-line fix is compacted at the start of the fix when it is over the value, so that every turn of the fix does not carry the build's reading. The job that enters the node keeps that window to its end, since a harness takes its window once, when it starts; the next job's resume sets its own. Whether each harness compacts at once when resumed over its window was tested per harness (2026-12-10); a harness that does not is resumed as it is:
+
+| Harness | Result |
+|---|---|
+| Claude Code 2.1.337 | Compacts at once. A session of four turns, 269,613 tokens, resumed with `CLAUDE_CODE_AUTO_COMPACT_WINDOW=100000` compacted before its first turn (`compact_boundary`, trigger `auto`, 269,613 to 6,792 tokens), and that turn read 24,320 tokens. A session that is one message of 269,000 tokens tried and failed (`compact_result: failed`) and the turn ran on the whole context: a compaction keeps the newest exchange, and there was nothing older. Claude Code takes no window under 100,000 |
+| Fiber 0.0.0 (390de50) | Compacts at once. Fiber's window is `compaction.tokens`, a token count (it also compacts at `compaction.window_fraction`, 0.7 of the model's context by default, whichever comes first; yard leaves the fraction at Fiber's default, so a window over what the model holds compacts at 0.7 of it). A session of four turns, about 150,700 tokens on `opencode-go/muse-spark-1.3-contributor`, resumed with `fiber ask --resume -c compaction.tokens=100000` compacted before its first request (`compaction_started`, trigger `auto`; `compaction_completed`, `tokens_before` 140,383), and the turn's two requests then read 757 and 6,039 tokens. yard's Fiber driver gives a new session the window as `compaction.tokens` in the hub's `start` overrides. Fiber's hub resumes a session with no overrides, so a resumed Fiber session, the case `enter_window_tokens` is for, is resumed as it is and compacts at Fiber's own window (400,000 tokens by default) |
 
 Rejected: a fresh session from the handoff at every phase. It is the cheapest prompt and throws away exactly what a fix needs: what the builder tried. Rejected: a fresh session when the cache has expired (roles.md's reason, above). Rejected: no compaction limit short of the model's own. Cost per turn grows with the context, and a fix is many short turns.
 
@@ -279,7 +288,7 @@ A `check` or `command` that exits 75 did not run: the build slot's wait ran out 
 
 `[repos.<name>] check` should be the tests that catch a broken change quickly: the crates the repo's lanes usually touch, without the slow suites. CI is the full gate, and `wait_ci` is where the ticket waits for it. A local check that repeats CI doubles the time to a PR and proves nothing CI does not. The measures of section 6 say when a repo's local check is too narrow.
 
-A job runs only the tests for the code it changed, through `yard slot run`, as evidence it works: a module filter, one test file, one named test, or the one browser test that covers the change in place of all of `console/check.sh`. Those are examples, not the rule. The local check and CI run after the job ends, so the job does not run the whole suite; the build and fix briefs say so. Those runs write no receipt: they are the job's own evidence, and the check yard runs is the record.
+A job runs only the tests for the code it changed, through `yard slot run`, as evidence it works: a module filter, one test file, one named test, or the one browser test that covers the change in place of all of `console/check.sh`. Those are examples, not the rule. The whole suite runs on main after merge, not before, so the tests the job runs are the only tests the change gets before it merges; the job does not run the whole suite. The build and fix briefs say so, and the job names each test it ran, with its command and result, in its handoff's `check`, which becomes the PR body's How to check. New behaviour gets a new or changed test, named there; a test for the change that also fails on main is named as such and not fixed. The reviewer reads the named tests against the diff, and a claim with no test or a weak one is a finding. Those runs write no receipt: they are the job's own evidence, and the check yard runs is the record.
 
 ## 6. Measures
 
@@ -324,60 +333,3 @@ The trial of this design needs these numbers, each from the store:
 5. One author session per lane, resumed by every author node. A new one starts only when the old cannot be resumed. Reviewers and verifiers are always fresh.
 6. After a compaction the brief is put back, not a handoff.
 7. The local check is yard's step. A pass leaves a receipt keyed by tree, command, tools and host, good for a few days; a failure resumes the author; exit 75 is a rerun.
-
-## Tickets
-
-Each ticket's "Done when" is the list under it.
-
-### P1. The step order is one table
-
-- [ ] A `Pipeline` value holds nodes, types and edges; the default is built in code and equals today's order. `position` walks it. Every existing fold test passes unchanged.
-- [ ] Node events carry `node` and `outcome`; a record without them folds as the default pipeline's node. A test folds a ticket's record written before this change to the same position as before.
-- [ ] `limit` on a node gives today's alert at round 4 and every later round and park at round 6, with `rounds_before` counted; a run that ended `question` is not a round. Tests: the existing round tests.
-- [ ] The verify is the `review` node's job after a fix, and the merge guard holds whatever the edges. Tests: a fix round reaches the verify by the same edges as the first review; a merge is not made with an open finding.
-- [ ] `yard pipeline show` prints the default.
-
-### P2. `yard job end` and the handoff store
-
-- [ ] `yard job end <outcome> --form <file>`: validated against the node's form, stored in `handoffs`, refused for another job and after the first `recorded`. `job.ended` is appended. Tests: each refusal names its field; a second call is refused.
-- [ ] The shipped forms of section 3 are built in. Every text field passes the leak scan.
-- [ ] `briefs/build.md` ends through the tool. A turn that ends with no result gets one more turn, then `job_failed`. Test: a job that records `done` with a valid form passes to the check with no `STATUS:` line in its text.
-- [ ] The PR's description is built from the newest author handoff's `changed`, `check`, `left_out` and `weakened`. Test: after a build and a check repair, the description holds the repair's four fields.
-
-### P3. The other author briefs end through the tool (after P2)
-
-- [ ] `fix`, `diagnose`, `questions`, `merge` and the check repair end through the tool; `claims` and `evidence` replace the finding lines and `EVIDENCE` blocks with the same limits.
-- [ ] The `question` outcome parks with reason `question`, routed by `kind`; a form with no `checked` is refused. An answer runs the node again, or the node `--then` names. Test: `--then` naming a later node or one of another pipeline is refused. `blocked` carries its kind and details and raises today's parks.
-- [ ] The `STATUS:`, `CHANGED:`, `CHECK:`, finding-line and `EVIDENCE` parsers are removed, with the `job.retried` rule for an unusable done.
-
-### P4. Reviewers and the handoff (after P2)
-
-- [ ] A review's and a verify's brief carry `changed`, `check`, `left_out` and `weakened` as the author's claims, and for a bug `symptoms`, `cause` and `verdict`. Test: no brief built for a reviewer holds a byte of `approach`, `rejected`, `traps` or `state`.
-- [ ] `yardd` mints a reviewer job's token at launch, good only for `job end` on that job. Tests: it is refused every other command and another job's `job end`; the review worker's token is in no job's environment.
-- [ ] Review and verify end through `yard job end` with their findings in the form; the `yard-review` and `yard-verify` block parsers are removed.
-
-### P5. A lane's session continues (after P2 and harness.md H1)
-
-- [ ] `sessions` kind `lane`. A `continue` node resumes it with the prompt of section 4; a new session starts only for the four causes given, with the earlier handoffs in its brief; a worktree at a new path is one of them. After-merge deletes the ticket's session files. `job.model_picked` records `session` and `why`.
-- [ ] The session's model is preferred for a `continue` node while it has quota.
-- [ ] A failed check resumes the author's session; `briefs/check-repair.md` is removed.
-- [ ] After `compacted`, the brief is put back. `compact_window_tokens` and `enter_window_tokens` are honoured; the test for `enter_window_tokens` is run per harness and its result written in section 4.
-- [ ] Tests: a fix after a build is one session with two jobs; a fix on another model starts new and is sent the build's handoff; a reviewer's job never has a `session_id` another job had.
-
-### P6. Check receipts
-
-- [ ] `check_receipts`; a `check` with a matching receipt is done without a run and `check.done` names the receipt. Tests: a fix that changes no file runs no second check; a changed `check_env` value runs it; a failure writes no receipt; a run that left the worktree dirty writes none; a receipt from another host or older than `receipt_days` is not used.
-- [ ] Exit 75, or a death by a signal that is not yard's timeout, is `check.lost` with no repair, and three in a row park `environment`.
-- [ ] `yard check forget <ticket>`.
-
-### P7. Pipelines load from config (after P1 and P3)
-
-- [ ] `[pipeline.<name>]` and `[forms.<name>]` load, with every refusal of section 1; `[repos.<name>] pipeline`. `yard pipeline check <file>` and `--against-open`.
-- [ ] The `command` node type, with `command.done` and `command.failed`, and `receipt = true` on one. Test: a `command` without it runs again on a tree it has passed.
-- [ ] `when` on a `job` node.
-- [ ] A ticket whose last done node is gone parks `pipeline_changed`; `yardd` refuses to start on a config that would park one, without `--accept-pipeline-parks`. `yard ticket place` puts a ticket at a node, for a role with a decision. Test: a ticket placed at `merge` with an open finding does not merge.
-- [ ] Tests: a pipeline with a formatter's check as a `command` before the check runs it and loops to a repair on `fail`; a pipeline with an unbounded cycle is refused; one with no review is refused without `unreviewed`; one whose `review` `findings` edge leads to `merge` is refused; a formatter that rewrites a file is `fail`.
-
-### P8. Measures (after P5 and P6)
-
-- [ ] `yard stats pipeline` prints the measures of section 6, each from the store alone, with the baseline of the four weeks before a given date.

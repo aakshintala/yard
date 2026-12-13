@@ -1,5 +1,7 @@
 {
   "after": null,
+  "blocked_by": [],
+  "blocks": [],
   "decisions": [
     {
       "id": "D-38-1",
@@ -11,6 +13,7 @@
       "replaced_by": null
     }
   ],
+  "threads": [],
   "done_when": [
     "A ticket with an expired lease is back on the ready list within one minute",
     "The old lane's events stay in the log"
@@ -21,12 +24,13 @@
   "intro": null,
   "issue": null,
   "issue_url": null,
+  "merge_hold": null,
   "note": null,
   "park": {
     "step": "merge",
     "reason": "Merge conflict in 2 files, second time on the same step.",
     "seen": "src/store/claims.rs and src/dispatch.rs conflict with t-42 (PR #50). The one mechanical try did not apply cleanly.",
-    "who": "A lane agent on the box. Alert raised to flywheel."
+    "who": "flywheel"
   },
   "position": "parked: merge conflict in 2 files",
   "pr": 45,
@@ -122,5 +126,14 @@
   "findings": [],
   "round_causes": [],
   "labels": [],
+  "milestone": null,
+  "priority": "normal",
+  "priority_effective": "normal",
+  "priority_by": null,
+  "priority_why": null,
+  "priority_from": null,
+  "fixes_main": false,
+  "fixes_main_by": null,
+  "fixes_main_why": null,
   "waiting": null
 }

@@ -76,6 +76,12 @@ fn spec(quota: QuotaView) -> JobSpec {
         quota,
         head: None,
         token: None,
+        models: None,
+        command: None,
+        builds: None,
+        lane: Default::default(),
+        token_limit: None,
+        slot: None,
     }
 }
 

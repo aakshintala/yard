@@ -196,7 +196,7 @@ impl Store {
         )?;
         self.audit_owner(
             &tx,
-            "owner",
+            super::OWNER,
             "owner.enrolled",
             &format!("passkey {id} {label}"),
         )?;
@@ -235,19 +235,46 @@ impl Store {
     }
 
     /// Revoke passkey `id` and end its sessions, with its audit row. False
-    /// when it is not live.
+    /// when it is not live. Inside the caller's transaction when one is
+    /// open, as a console write's is.
     pub fn revoke_owner_credential(&self, id: i64, actor: &str) -> Result<bool, StoreError> {
-        let tx = self.transaction()?;
-        let changed = tx.execute(
-            "UPDATE owner_credentials SET revoked_at = ?2 WHERE id = ?1 AND revoked_at IS NULL",
-            params![id, self.now().0],
-        )?;
-        tx.execute("DELETE FROM console_sessions WHERE credential = ?1", [id])?;
-        if changed == 1 {
-            self.audit_owner(&tx, actor, "owner.revoke", &format!("passkey {id}"))?;
-        }
-        tx.commit()?;
-        Ok(changed == 1)
+        self.joined(|| {
+            let changed = self.conn.execute(
+                "UPDATE owner_credentials SET revoked_at = ?2 WHERE id = ?1 AND revoked_at IS NULL",
+                params![id, self.now().0],
+            )?;
+            self.conn
+                .execute("DELETE FROM console_sessions WHERE credential = ?1", [id])?;
+            if changed == 1 {
+                self.audit_owner(&self.conn, actor, "owner.revoke", &format!("passkey {id}"))?;
+            }
+            Ok(changed == 1)
+        })
+    }
+
+    /// Rename live passkey `id` to `label`, with its audit row. False when
+    /// it is not live. Its sessions record their writes under the new label.
+    pub fn rename_owner_credential(
+        &self,
+        id: i64,
+        label: &str,
+        actor: &str,
+    ) -> Result<bool, StoreError> {
+        self.joined(|| {
+            let changed = self.conn.execute(
+                "UPDATE owner_credentials SET label = ?2 WHERE id = ?1 AND revoked_at IS NULL",
+                params![id, label],
+            )?;
+            if changed == 1 {
+                self.audit_owner(
+                    &self.conn,
+                    actor,
+                    "owner.rename",
+                    &format!("passkey {id} {label}"),
+                )?;
+            }
+            Ok(changed == 1)
+        })
     }
 
     /// Store a challenge for `session_hash`'s session (`None` for a
@@ -456,11 +483,11 @@ impl Store {
             .join(", ");
         let mut statement = self.conn.prepare(&format!(
             "SELECT {columns} FROM posts p
-             WHERE p.sender = 'owner' AND p.kind = 'answer' AND p.addressee = ?1
+             WHERE p.sender = ?2 AND p.kind = 'answer' AND p.addressee = ?1
              ORDER BY p.id"
         ))?;
         let posts: Vec<super::Post> = statement
-            .query_map([addressee], super::posts::row_post)?
+            .query_map([addressee, super::OWNER], super::posts::row_post)?
             .collect::<Result<_, _>>()?;
         posts
             .into_iter()
@@ -652,50 +679,6 @@ mod tests {
         assert_eq!((now.sign_count, now.passkey.as_str()), (6, "{\"n\":6}"));
         assert_eq!(consume("c", "{\"n\":7}", 7), Consumed::Done);
         assert_eq!(store.owner_credentials().unwrap()[0].sign_count, 7);
-    }
-
-    #[test]
-    fn a_store_from_before_sign_count_gets_it_from_each_stored_passkey() {
-        let added = "202612030053_owner_sign_count";
-        let before: Vec<(&str, &str)> = crate::store::MIGRATIONS
-            .iter()
-            .copied()
-            .filter(|(name, _)| *name != added)
-            .collect();
-        assert_eq!(before.len() + 1, crate::store::MIGRATIONS.len());
-        let (store, _clock) = store();
-        let old = Store {
-            conn: rusqlite::Connection::open_in_memory().unwrap(),
-            clock: store.clock.clone(),
-            ending: Default::default(),
-            runner_up: std::cell::Cell::new(true),
-            routing: Default::default(),
-            hints: Default::default(),
-            redactor: None,
-            held: None,
-            only_marked: Default::default(),
-            branch_heads: None,
-            tools_repo: None,
-            activation: None,
-            caller: None,
-            caller_job: None,
-            quota: Default::default(),
-        };
-        old.migrate_with(&before).unwrap();
-        old.conn
-            .execute_batch(
-                "INSERT INTO owner_credentials (credential_id, passkey, label, created_at)
-                 VALUES ('a', '{\"cred\":{\"counter\":9}}', 'phone', 1), ('b', '{}', 'mac', 1);",
-            )
-            .unwrap();
-        old.migrate().unwrap();
-        let counts: Vec<u32> = old
-            .owner_credentials()
-            .unwrap()
-            .iter()
-            .map(|credential| credential.sign_count)
-            .collect();
-        assert_eq!(counts, [9, 0]);
     }
 
     #[test]

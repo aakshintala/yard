@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 
 use super::{
     BaseCi, Check, FailedLog, GitHub, IssueClose, OpenPr, PrSnapshot, Rerun, Reruns, ReviewStatus,
+    Squash,
 };
 use crate::config::Config;
 use crate::ports::PortError;
@@ -128,6 +129,18 @@ impl Known {
     /// `text` with every secret, every value in `held`, each yard token
     /// `issued` accepts, worktree root, home path and host name replaced.
     pub fn redact(&self, text: &str, held: &[String], issued: &dyn Fn(&str) -> bool) -> String {
+        self.redact_hosts(text, held, issued, true)
+    }
+
+    /// [`Known::redact`], and with `mask` false a configured host name
+    /// stays: for a post whose subject is the hosts (models.md M6's alert).
+    pub fn redact_hosts(
+        &self,
+        text: &str,
+        held: &[String],
+        issued: &dyn Fn(&str) -> bool,
+        mask: bool,
+    ) -> String {
         let mut text = text.to_string();
         let mut held: Vec<&String> = held.iter().filter(|secret| secret.len() >= 8).collect();
         held.sort_by_key(|secret| std::cmp::Reverse(secret.len()));
@@ -145,7 +158,10 @@ impl Known {
         };
         let text = worker_worktrees(&text);
         let text = home_paths(&text);
-        let text = mask_hosts(&text, &self.hosts);
+        let text = match mask {
+            true => mask_hosts(&text, &self.hosts),
+            false => text,
+        };
         let host_char = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '.';
         self.words(&text, host_char, |word| {
             let name = word.trim_end_matches('.');
@@ -381,6 +397,14 @@ impl Redacting<'_> {
     pub fn clean(&self, text: &str) -> String {
         self.redactor.redact_with(text, &self.github.held_tokens())
     }
+
+    /// The squash commit's title and message, each redacted.
+    fn squash(&self, squash: &Squash) -> Squash {
+        Squash {
+            title: self.clean(&squash.title),
+            message: self.clean(&squash.message),
+        }
+    }
 }
 
 impl GitHub for Redacting<'_> {
@@ -401,6 +425,15 @@ impl GitHub for Redacting<'_> {
         self.github.fetch_pr(repo, pr)
     }
 
+    fn fetch_pr_within(
+        &self,
+        repo: &str,
+        pr: PrNumber,
+        within: std::time::Duration,
+    ) -> Result<PrSnapshot, PortError> {
+        self.github.fetch_pr_within(repo, pr, within)
+    }
+
     fn post_status(
         &self,
         repo: &str,
@@ -418,8 +451,30 @@ impl GitHub for Redacting<'_> {
         self.github.set_pr_title(repo, pr, &self.clean(title))
     }
 
-    fn merge(&self, repo: &str, pr: PrNumber, head: &CommitSha) -> Result<CommitSha, PortError> {
-        self.github.merge(repo, pr, head)
+    fn merge(
+        &self,
+        repo: &str,
+        pr: PrNumber,
+        head: &CommitSha,
+        squash: &Squash,
+    ) -> Result<CommitSha, PortError> {
+        self.github.merge(repo, pr, head, &self.squash(squash))
+    }
+
+    fn mark_ready(&self, repo: &str, pr: PrNumber) -> Result<(), PortError> {
+        self.github.mark_ready(repo, pr)
+    }
+
+    fn merge_unless_lost(
+        &self,
+        repo: &str,
+        pr: PrNumber,
+        head: &CommitSha,
+        squash: &Squash,
+        watch: &std::sync::Arc<crate::types::LockWatch>,
+    ) -> Result<CommitSha, PortError> {
+        self.github
+            .merge_unless_lost(repo, pr, head, &self.squash(squash), watch)
     }
 
     fn post_resolution(
@@ -577,6 +632,10 @@ impl GitHub for Redacting<'_> {
         self.github.base_head(repo)
     }
 
+    fn allows_auto_merge(&self, repo: &str) -> Result<bool, PortError> {
+        self.github.allows_auto_merge(repo)
+    }
+
     fn merged_pr(
         &self,
         repo: &str,
@@ -588,6 +647,23 @@ impl GitHub for Redacting<'_> {
 
     fn pending_runs(&self, repo: &str, reference: &str) -> Result<Vec<Check>, PortError> {
         self.github.pending_runs(repo, reference)
+    }
+
+    fn workflow_runs(
+        &self,
+        repo: &str,
+        workflow: &str,
+        branch: &str,
+    ) -> Result<Vec<crate::ports::github::WorkflowRun>, PortError> {
+        self.github.workflow_runs(repo, workflow, branch)
+    }
+
+    fn run_jobs(
+        &self,
+        repo: &str,
+        run: crate::ports::github::RunAttempt,
+    ) -> Result<Vec<crate::ports::github::RunJob>, PortError> {
+        self.github.run_jobs(repo, run)
     }
 
     fn set_ticket(&self, ticket: Option<TicketId>) {

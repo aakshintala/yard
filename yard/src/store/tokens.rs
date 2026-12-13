@@ -322,10 +322,43 @@ impl Store {
         Ok(true)
     }
 
+    /// Tests: end token `id`'s life now, as its expiry passing does, with no
+    /// wait for the clock.
+    #[cfg(test)]
+    pub fn expire_now(&self, id: i64) -> Result<(), StoreError> {
+        let past = self.now().0 - 1;
+        self.conn.execute(
+            "UPDATE tokens SET expires_at = ?2 WHERE id = ?1",
+            params![id, past],
+        )?;
+        Ok(())
+    }
+
+    /// Every row of `identity`, live or not, oldest first.
+    pub fn tokens_of(&self, identity: &str) -> Result<Vec<Token>, StoreError> {
+        let mut statement = self.conn.prepare(&format!(
+            "SELECT {COLUMNS} FROM tokens WHERE identity = ?1 ORDER BY id"
+        ))?;
+        let tokens = statement
+            .query_map([identity], token_from)?
+            .collect::<Result<_, _>>()?;
+        Ok(tokens)
+    }
+
     /// Every live token, oldest first. A lane token is live only while its
     /// claim lives.
     pub fn live_tokens(&self) -> Result<Vec<Token>, StoreError> {
         self.live_tokens_in(&self.conn)
+    }
+
+    /// Whether `role` has a live token bound to a uid other than `own`, so
+    /// its sessions reach the socket as the role and not as `admin`.
+    pub fn role_has_own_uid(&self, role: &str, own: u32) -> Result<bool, StoreError> {
+        let identity = format!("role:{role}");
+        Ok(self.live_tokens()?.iter().any(|token| {
+            (token.identity == identity || token.identity == role)
+                && token.bind_uid.is_some_and(|uid| uid != own)
+        }))
     }
 
     /// [`Store::live_tokens`], with a `token.list` audit row in the same
@@ -354,7 +387,7 @@ impl Store {
     /// Revoke the live tokens `which` names, each with a `token.revoke` audit
     /// row, in one transaction. Returns the tokens revoked.
     pub fn revoke_tokens(&self, which: &Revoke<'_>, actor: &str) -> Result<Vec<Token>, StoreError> {
-        let tx = self.transaction()?;
+        let tx = self.join()?;
         let now = self.now();
         let (filter, value): (&str, Option<rusqlite::types::Value>) = match which {
             Revoke::Id(id) => ("AND id = ?3 AND ?4 IS NULL", Some((*id).into())),
@@ -375,7 +408,7 @@ impl Store {
             },
             _ => None,
         };
-        let mut statement = tx.prepare(&format!(
+        let mut statement = self.conn.prepare(&format!(
             "UPDATE tokens SET revoked_at = ?1, revoked_by = ?2
              WHERE revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?1) {filter}
              RETURNING {COLUMNS}"
@@ -385,9 +418,11 @@ impl Store {
             .collect::<Result<_, _>>()?;
         drop(statement);
         for token in &revoked {
-            audit(&tx, actor, "token.revoke", &subject(token), now)?;
+            audit(&self.conn, actor, "token.revoke", &subject(token), now)?;
         }
-        tx.commit()?;
+        if let Some(tx) = tx {
+            tx.commit()?;
+        }
         Ok(revoked)
     }
 
@@ -418,12 +453,41 @@ impl Store {
         self.issue_lane_token_scoped(ticket, holder, hash, serde_json::json!({ "job": job }))
     }
 
+    /// A reviewer job's token, minted as its launch goes out
+    /// (`docs/design/pipeline.md`, section 2): identity `reviewer:<ticket>`,
+    /// bound to the claim as a lane token is, its scope naming the job
+    /// started under `job`. It permits `yard job end` on that one job and
+    /// nothing else, and dies when the job ends.
+    pub fn issue_reviewer_token(
+        &self,
+        ticket: TicketId,
+        holder: &str,
+        hash: &str,
+        job: &str,
+    ) -> Result<Token, StoreError> {
+        let scope = serde_json::json!({ "job": job });
+        self.issue_claim_token(ticket, holder, hash, scope, &format!("reviewer:{ticket}"))
+    }
+
     fn issue_lane_token_scoped(
         &self,
         ticket: TicketId,
         holder: &str,
         hash: &str,
         scope: Value,
+    ) -> Result<Token, StoreError> {
+        self.issue_claim_token(ticket, holder, hash, scope, &format!("lane:{ticket}"))
+    }
+
+    /// A token for `identity`, bound to the `gen` of `holder`'s live claim
+    /// on `ticket`.
+    fn issue_claim_token(
+        &self,
+        ticket: TicketId,
+        holder: &str,
+        hash: &str,
+        scope: Value,
+        identity: &str,
     ) -> Result<Token, StoreError> {
         let tx = self.join()?;
         let now = self.now();
@@ -442,7 +506,7 @@ impl Store {
             });
         };
         let new = NewToken {
-            identity: format!("lane:{ticket}"),
+            identity: identity.to_string(),
             hash: hash.to_string(),
             scope,
             bind_uid: None,

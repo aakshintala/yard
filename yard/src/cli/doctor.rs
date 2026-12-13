@@ -3,6 +3,7 @@
 //! checks those and the rest: the App keys, each repo's clone, and the
 //! programs jobs run.
 
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -16,7 +17,8 @@ use crate::config::{Config, Harness};
 use crate::ports::git::live::LiveGit;
 use crate::ports::job_runner::JobKind;
 use crate::ports::job_runner::live::{
-    MERGE_BRIEF, MERGE_REVIEW_BRIEF, REPAIR_BRIEF, TASK_QUESTIONS_BRIEF,
+    ENDING_BRIEF, MERGE_BRIEF, MERGE_REVIEW_BRIEF, REPAIR_BRIEF, RESUMED_BRIEF,
+    TASK_QUESTIONS_BRIEF,
 };
 
 /// One thing checked and what is wrong with it, if anything.
@@ -59,9 +61,9 @@ fn job_api_check(config: &Config) -> Check {
     }
 }
 
-/// The brief files `prepare` reads: one per model job kind, the check
-/// repair section and the merge repair brief, and the activation preamble
-/// `yard activation brief` reads.
+/// The brief files `prepare` reads: one per model job kind, the merge
+/// repair brief, the sections the runner and the conductor add, and the
+/// activation and stand-up files `yard activation brief` reads.
 pub fn brief_files() -> Vec<String> {
     let kinds = [
         JobKind::Diagnose,
@@ -71,18 +73,24 @@ pub fn brief_files() -> Vec<String> {
         JobKind::Behaviour,
         JobKind::Fix,
         JobKind::Verify,
+        JobKind::Summarise,
     ];
     let mut files: Vec<String> = kinds.iter().map(|kind| format!("{kind}.md")).collect();
     files.extend(
         [
-            REPAIR_BRIEF,
             MERGE_BRIEF,
             MERGE_REVIEW_BRIEF,
             TASK_QUESTIONS_BRIEF,
+            REPAIR_BRIEF,
+            RESUMED_BRIEF,
+            ENDING_BRIEF,
+            crate::conductor::EXISTING_WORK_BRIEF,
             crate::brief::PREAMBLE_FILE,
             crate::brief::TRIAGE_FILE,
             crate::improve::PREAMBLE_FILE,
             crate::standup::BRIEF_FILE,
+            crate::standup::CHAIR_FILE,
+            crate::standup::READ_FILE,
         ]
         .map(str::to_string),
     );
@@ -155,6 +163,63 @@ fn files_check(database: &Path) -> Check {
     }
 }
 
+/// The note for a host whose `clear_below_gb` is under its lanes disk's
+/// `min_free_gb`: it clears at the floor instead, so the lower value has no
+/// effect (repos.md section 5; D-438-2).
+fn clear_below_check(
+    name: String,
+    disks: &[crate::gauges::DiskFloor],
+    worktrees: &Path,
+    clear_below_gb: u64,
+) -> Check {
+    let floor = disks
+        .iter()
+        .find(|disk| disk.path == worktrees)
+        .map_or(crate::gauges::LANES_DISK_MIN_FREE_GB, |disk| {
+            disk.min_free_gb
+        });
+    let note = (clear_below_gb < floor).then(|| {
+        format!(
+            "clear_below_gb of {clear_below_gb} GB is below the lanes disk's {floor} GB floor, \
+             so it has no effect: the host clears below {floor} GB"
+        )
+    });
+    Check {
+        name,
+        problem: None,
+        note,
+    }
+}
+
+/// [`clear_below_check`] for each host that runs in process, from its
+/// `[hosts.<name>]`. A worker's host takes its values from `worker.toml`,
+/// which `yard doctor --worker` reads ([`worker_checks`]).
+fn clear_below_checks(config: &Config) -> Vec<Check> {
+    config
+        .hosts
+        .iter()
+        .filter(|(name, _)| !config.remote(name))
+        .map(|(name, host)| {
+            clear_below_check(
+                format!("[hosts.{name}] clear_below_gb"),
+                &host.disks,
+                &config.worktrees,
+                host.clear_below_gb,
+            )
+        })
+        .collect()
+}
+
+/// The `clear_below_gb` check for a worker's `worker.toml`.
+pub fn worker_checks(worker: &crate::worker::WorkerConfig) -> Vec<Check> {
+    vec![clear_below_check(
+        format!("[worker {}] clear_below_gb", worker.host),
+        &worker.disks,
+        &worker.worktrees,
+        worker.clear_below_gb,
+    )]
+}
+
 /// Every check: [`start_checks`], the App key files, each repo's clone and
 /// the programs each harness and the check start, looked up on the jobs'
 /// `PATH`.
@@ -173,6 +238,7 @@ pub fn all_checks(config: &Config) -> Vec<Check> {
         Ok(()),
     ));
     checks.push(job_api_check(config));
+    checks.extend(clear_below_checks(config));
     let mut git = LiveGit::new(&config.clones, &config.worktrees);
     git.credential_config = config.source.clone();
     git.credential_socket = true;
@@ -184,7 +250,18 @@ pub fn all_checks(config: &Config) -> Vec<Check> {
     if config.database.exists() {
         checks.push(files_check(&config.database));
     }
+    checks.extend(auto_merge_live(config));
     for (name, repo) in &config.repos {
+        if !repo.milestones.is_empty() {
+            checks.push(milestones_check(name));
+        }
+        if repo.pull_requests.draft {
+            checks.push(ready_access_check(
+                name,
+                installation_permissions(config, name),
+            ));
+        }
+        git.main = repo.base_branch.clone();
         let clone = git.check_clone(name).map_err(|error| error.to_string());
         checks.push(Check::new(format!("clone {name}"), clone));
         let mut commands = vec![("check", &repo.check)];
@@ -201,6 +278,159 @@ pub fn all_checks(config: &Config) -> Vec<Check> {
         }
     }
     checks
+}
+
+/// Whether the agents App's installation on `repo` may mark its draft PRs
+/// ready: GitHub asks for `pull_requests: write`. Yard reports a missing
+/// grant and never widens the installation (move.md, "Draft pull
+/// requests"). `permissions` is the installation's grant, or why it could
+/// not be read: that is a note, not a failure.
+fn ready_access_check(
+    repo: &str,
+    permissions: Result<std::collections::BTreeMap<String, String>, String>,
+) -> Check {
+    let name = format!("[repos.{repo:?}.pull_requests] draft: marking PRs ready");
+    match permissions {
+        Ok(permissions) => {
+            let granted = permissions.get("pull_requests").map(String::as_str);
+            let result = match granted {
+                Some("write" | "admin") => Ok(()),
+                other => Err(format!(
+                    "the agents App's installation has pull_requests: {}; marking a draft                      ready needs write, granted on the App's installation",
+                    other.unwrap_or("none")
+                )),
+            };
+            Check::new(name, result)
+        }
+        Err(why) => Check {
+            note: Some(format!("cannot check: {why}")),
+            ..Check::new(name, Ok(()))
+        },
+    }
+}
+
+/// The auto-merge check of each configured repo, read through `yardd`,
+/// which holds the agents App's key (the CLI need not); with `yardd` not
+/// answering, each repo's line says it cannot check.
+fn auto_merge_live(config: &Config) -> Vec<Check> {
+    let asked = ask_auto_merge(config);
+    config
+        .repos
+        .keys()
+        .map(|name| {
+            let answer = match &asked {
+                Ok(answers) => answers
+                    .get(name)
+                    .cloned()
+                    .unwrap_or_else(|| Err("yardd gave no answer for it".to_string())),
+                Err(why) => Err(why.clone()),
+            };
+            auto_merge_check(name, answer)
+        })
+        .collect()
+}
+
+/// `yardd`'s answer, per configured repo, to whether it allows auto-merge.
+fn ask_auto_merge(config: &Config) -> Result<BTreeMap<String, Result<bool, String>>, String> {
+    let request = crate::service::server::Request {
+        command: crate::cli::Command::Review {
+            command: crate::cli::ReviewCommand::AutoMerge,
+        },
+        stdin: String::new(),
+        token: None,
+    };
+    let output = crate::service::server::ask(&config.service.socket, &request)
+        .map_err(|_| "yardd is not answering".to_string())?;
+    let repos = output.value["repos"]
+        .as_object()
+        .ok_or_else(|| "yardd's answer names no repos".to_string())?;
+    Ok(repos
+        .iter()
+        .map(|(name, answer)| {
+            let answer = match answer["allows"].as_bool() {
+                Some(allows) => Ok(allows),
+                None => Err(answer["error"].as_str().unwrap_or("no answer").to_string()),
+            };
+            (name.clone(), answer)
+        })
+        .collect())
+}
+
+fn auto_merge_name(repo: &str) -> String {
+    format!("{repo} auto-merge off")
+}
+
+/// One line per repo: a repo that allows GitHub's auto-merge fails, since
+/// GitHub could merge on a `yard/review` status `yardd` did not act on, and
+/// `yard review trust-on` is refused while one does (identities.md, the
+/// amendment of 2026-12-06). A repo whose setting cannot be read says so.
+pub fn auto_merge_checks(repos: &[(String, &dyn crate::ports::github::GitHub)]) -> Vec<Check> {
+    repos
+        .iter()
+        .map(|(repo, github)| {
+            auto_merge_check(
+                repo,
+                github.allows_auto_merge(repo).map_err(|e| e.to_string()),
+            )
+        })
+        .collect()
+}
+
+/// The check line for `repo`, given what was read of its setting.
+pub fn auto_merge_check(repo: &str, read: Result<bool, String>) -> Check {
+    match read {
+        Ok(false) => Check::new(auto_merge_name(repo), Ok(())),
+        Ok(true) => Check::new(
+            auto_merge_name(repo),
+            Err(format!(
+                "{repo} allows auto-merge: GitHub could merge on a yard/review status \
+                 yardd did not act on, and `yard review trust-on` is refused; turn it \
+                 off in the repo's settings"
+            )),
+        ),
+        Err(error) => Check {
+            note: Some(format!("cannot check: {error}")),
+            ..Check::new(auto_merge_name(repo), Ok(()))
+        },
+    }
+}
+
+/// The agents App's installation grant on `repo`, read with the App's key.
+fn installation_permissions(
+    config: &Config,
+    repo: &str,
+) -> Result<std::collections::BTreeMap<String, String>, String> {
+    use crate::ports::github::live::{AppConfig, LiveConfig, LiveGitHub, TokenSource};
+    let app = |app: &crate::config::App| AppConfig {
+        app_id: app.app_id,
+        key_path: app.key_file(),
+    };
+    let github = LiveGitHub::new(
+        LiveConfig {
+            api: config.github.api.clone(),
+            base_branch: String::new(),
+            agents: TokenSource::Key(app(&config.github.agents)),
+            reviewer: app(&config.github.reviewer),
+        },
+        std::sync::Arc::new(crate::ports::clock::SystemClock),
+        Box::new(|_| Ok(())),
+    );
+    github
+        .installation_permissions(repo)
+        .map_err(|error| error.to_string())
+}
+
+/// `[repos.<repo>] milestones` is set: it is no longer read. The store's
+/// `milestones` table took it once and orders work now.
+fn milestones_check(repo: &str) -> Check {
+    Check {
+        note: Some(
+            "no longer read: the store's milestones table orders work \
+             (`yard milestone list`, `yard milestone rank`); remove the key"
+                .to_string(),
+        ),
+        ..Check::new(format!("[repos.{repo:?}] milestones"), Ok(()))
+    }
 }
 
 /// A harness's program on the jobs' `PATH` and the version it reports. It
@@ -228,12 +458,9 @@ fn harness_check(name: &str, harness: &Harness, path: &OsString) -> Check {
     }
 }
 
-/// The `PATH` jobs run with: `[jobs] path`, else this process's own.
+/// The `PATH` jobs run with: `[jobs] path`, never this process's own.
 fn jobs_path(config: &Config) -> OsString {
-    match &config.jobs.path {
-        Some(path) => path.into(),
-        None => std::env::var_os("PATH").unwrap_or_default(),
-    }
+    OsString::from(&config.jobs.path)
 }
 
 /// A shell word with its quoting removed, and whether any of it was quoted
@@ -349,9 +576,148 @@ fn executable(program: &Path, path: &OsString) -> Result<(), String> {
     }
 }
 
+/// Each worker host's token, as the store holds it, and with `worker`, the
+/// worker config of this host: whether its jobs can read the worker's
+/// token, and whether the worker can rotate it (identities.md, amendment
+/// 2026-12-06).
+pub fn token_checks(config: &Config, worker: Option<&crate::worker::WorkerConfig>) -> Vec<Check> {
+    use crate::service::workers::{TokenState, token_state};
+    let mut checks = Vec::new();
+    // Opened only once yardd has made it: doctor writes no store.
+    let store = match config.database.exists() {
+        true => crate::store::Store::open_configured(
+            config,
+            std::sync::Arc::new(crate::ports::clock::SystemClock),
+        )
+        .map_err(|e| e.to_string()),
+        false => Err("yardd has made no store yet".to_string()),
+    };
+    for name in config.hosts.keys().filter(|name| config.remote(name)) {
+        let check = format!("worker token (host {name})");
+        let state = store
+            .as_ref()
+            .map_err(Clone::clone)
+            .and_then(|store| token_state(store, name).map_err(|e| e.to_string()));
+        checks.push(match state {
+            Ok(None) => Check::new(check, Ok(())),
+            Ok(Some(state @ TokenState::ExpiresSoon { .. })) => Check {
+                note: Some(state.line(name)),
+                ..Check::new(check, Ok(()))
+            },
+            Ok(Some(state)) => Check::new(check, Err(state.line(name))),
+            Err(error) => Check {
+                note: Some(format!("cannot check: {error}")),
+                ..Check::new(check, Ok(()))
+            },
+        });
+    }
+    let Some(worker) = worker else {
+        return checks;
+    };
+    use std::os::unix::fs::MetadataExt;
+    let owner = |path: &Path| fs::metadata(path).map(|meta| meta.uid());
+    let token = &worker.token_file;
+    let dir = token.parent().unwrap_or(Path::new("/"));
+    let shared = match (owner(token), owner(&worker.runner)) {
+        (Ok(worker_uid), Ok(runner_uid)) if worker_uid == runner_uid => Err(
+            "jobs on this host can read the worker's token: the worker and the runner \
+                 share a user"
+                .to_string(),
+        ),
+        _ => Ok(()),
+    };
+    checks.push(Check::new("worker and runner users", shared));
+    // The worker is the token file's owner (INSTALL.md): it can rotate when
+    // that user can create and rename files in the directory, whether it
+    // owns the directory or has the mode through the directory's group or
+    // everyone.
+    let rotates = match owner(token) {
+        Ok(worker_uid) if !can_write_dir(dir, worker_uid) => Err(format!(
+            "cannot rotate: {} is not the worker's to write",
+            dir.display()
+        )),
+        _ => Ok(()),
+    };
+    checks.push(Check::new(
+        format!("worker token directory {}", dir.display()),
+        rotates,
+    ));
+    checks
+}
+
 /// Whether an App key file is a regular file this process can open and no
 /// other user can read or write. Opened, never read: yardd reads it only to
 /// sign.
+/// Where INSTALL.md puts a lane host's worker config.
+const INSTALLED_WORKER_CONFIG: &str = "/etc/yard/worker.toml";
+
+/// The worker config the doctor reads: the one named, else the installed one
+/// when there is one.
+fn worker_config_path<'a>(named: Option<&'a Path>, installed: &'a Path) -> Option<&'a Path> {
+    named.or_else(|| installed.exists().then_some(installed))
+}
+
+/// Whether the user `uid` can create, rename and remove files in `dir`: write
+/// and search permission through the directory's owner, group or others.
+pub fn can_write_dir(dir: &Path, uid: u32) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let Ok(meta) = fs::metadata(dir) else {
+        return false;
+    };
+    if !meta.is_dir() {
+        return false;
+    }
+    let mode = meta.mode();
+    match uid {
+        0 => true,
+        _ if meta.uid() == uid => mode & 0o300 == 0o300,
+        _ if groups_of(uid).contains(&meta.gid()) => mode & 0o030 == 0o030,
+        _ => mode & 0o003 == 0o003,
+    }
+}
+
+/// The groups `uid` is in: its primary group and the others the system
+/// lists for it. Empty when the user is unknown.
+fn groups_of(uid: u32) -> Vec<u32> {
+    // SAFETY: getpwuid returns null or a pointer to a passwd entry that
+    // stays valid until the next getpw call; it is read at once, and no
+    // other thread of this process calls getpw meanwhile in doctor.
+    let (name, primary) = unsafe {
+        let entry = libc::getpwuid(uid);
+        if entry.is_null() {
+            return Vec::new();
+        }
+        ((*entry).pw_name, (*entry).pw_gid)
+    };
+    let mut count: libc::c_int = 64;
+    let mut groups: Vec<libc::gid_t> = vec![0; count as usize];
+    // SAFETY: `groups` holds `count` entries, which getgrouplist fills and
+    // sets `count` to the number it needs; `name` is a valid C string.
+    let found = unsafe {
+        libc::getgrouplist(
+            name,
+            primary as _,
+            groups.as_mut_ptr() as *mut _,
+            &mut count,
+        )
+    };
+    if found < 0 {
+        groups = vec![0; count.max(0) as usize];
+        // SAFETY: as above, with the size it asked for.
+        unsafe {
+            libc::getgrouplist(
+                name,
+                primary as _,
+                groups.as_mut_ptr() as *mut _,
+                &mut count,
+            )
+        };
+    }
+    groups.truncate(count.max(0) as usize);
+    groups.push(primary);
+    groups
+}
+
 /// The check of one App's key. A `key_path` is checked here. A
 /// `key_credential` is readable only by `yardd`'s unit, so `yardd` is asked
 /// which keys it loaded; `loaded` answers that, or why it cannot.
@@ -488,6 +854,15 @@ struct Args {
     /// The config file.
     #[arg(long, env = "YARD_CONFIG")]
     config: PathBuf,
+    /// A worker's `worker.toml`, to check its guards too; repeat for each
+    /// worker. Run on the host that has the file.
+    #[arg(long)]
+    worker: Vec<PathBuf>,
+    /// This host's worker config, for the worker token's lines. Absent, the
+    /// installed `/etc/yard/worker.toml` when there is one; else they are
+    /// left out.
+    #[arg(long, env = "YARD_WORKER_CONFIG")]
+    worker_config: Option<PathBuf>,
 }
 
 /// `yard doctor`: print every check, `ok` or `FAIL` with its reason, and
@@ -502,7 +877,28 @@ pub fn cli(args: impl IntoIterator<Item = OsString>) -> u8 {
             return 1;
         }
     };
-    let checks = all_checks(&config);
+    // A lane host's unit sets `YARD_WORKER_CONFIG`; a plain `yard doctor`
+    // there reads the config the install puts at the same place.
+    let worker_path = worker_config_path(
+        args.worker_config.as_deref(),
+        Path::new(INSTALLED_WORKER_CONFIG),
+    );
+    let worker = match worker_path.map(crate::worker::WorkerConfig::load) {
+        None => None,
+        Some(Ok(worker)) => Some(worker),
+        Some(Err(error)) => {
+            let _ = writeln!(out, "FAIL worker config: {error}");
+            return 1;
+        }
+    };
+    let mut checks = all_checks(&config);
+    checks.extend(token_checks(&config, worker.as_ref()));
+    for file in &args.worker {
+        match crate::worker::WorkerConfig::load(file) {
+            Ok(worker) => checks.extend(worker_checks(&worker)),
+            Err(error) => checks.push(Check::new("worker.toml", Err(error.to_string()))),
+        }
+    }
     for check in &checks {
         let _ = match &check.problem {
             None => match &check.note {

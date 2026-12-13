@@ -7,9 +7,10 @@
 //! moves with the text around it and is lost when its name is deleted or changed. A name typed
 //! after Escape, or pasted, is plain text: the text is never read again for names.
 
+use crate::ui::Fit as _;
 use std::ops::Range;
 
-use rune::{El, Key, KeyEvent, TextEdit, col, row, text};
+use rune::{ClipboardContent, El, Key, KeyEvent, TextEdit, Tx, col, row, text};
 use rune_kit::{Button, ButtonVariant, Kit, TextArea};
 use serde::{Deserialize, Serialize};
 
@@ -181,6 +182,41 @@ impl Draft {
 
     pub fn text(&self) -> &str {
         &self.edit.text
+    }
+
+    /// Adds `words` at the end, the caret after them, as if typed.
+    pub fn append(&mut self, words: &str) {
+        self.edit.text.push_str(words);
+        self.edit.anchor = self.edit.text.len();
+        self.edit.focus = self.edit.text.len();
+        self.last = self.edit.text.clone();
+    }
+
+    /// Makes the text lead with `reference` (such as `t-38:`), keeping the rest: right after a
+    /// leading `@role` mention, else at the start. Left alone when it already leads with it.
+    pub fn lead_with(&mut self, reference: &str) {
+        let t = &self.edit.text;
+        let start = t.len() - t.trim_start().len();
+        let mut at = start;
+        let mut words = format!("{reference} ");
+        if let Some(name) = t[start..].strip_prefix('@') {
+            let name_end = start + 1 + name.find(|c: char| !word(c)).unwrap_or(name.len());
+            let rest = &t[name_end..];
+            at = name_end + (rest.len() - rest.trim_start().len());
+            if at == name_end {
+                words.insert(0, ' ');
+            }
+        }
+        if t[at..].starts_with(reference) {
+            return;
+        }
+        self.edit.text.insert_str(at, &words);
+        for p in self.picks.iter_mut().filter(|p| p.at >= at) {
+            p.at += words.len();
+        }
+        self.edit.anchor = self.edit.text.len();
+        self.edit.focus = self.edit.text.len();
+        self.last = self.edit.text.clone();
     }
 
     /// Nothing is written but the names picked: Send has no message to send.
@@ -498,6 +534,7 @@ impl Draft {
                 to: None,
                 tags,
                 cc,
+                files: Vec::new(),
             },
             _ => {
                 let to = match tags.len() {
@@ -511,6 +548,7 @@ impl Draft {
                     to,
                     tags,
                     cc,
+                    files: Vec::new(),
                 }
             }
         }
@@ -604,7 +642,7 @@ pub fn panel<S: 'static>(
                     .font(k.ty.ui)
                     .color(k.c.text_base)
                     .grow(1.0)
-                    .truncate(),
+                    .fit(k),
             );
         if i == marked {
             line = line.fill(k.c.bg_base);
@@ -616,7 +654,11 @@ pub fn panel<S: 'static>(
                     .variant(ButtonVariant::Ghost)
                     .on_press(move |st: &mut S| pick(st, copy.clone()))
                     .build(k)
-                    .key(format!("copy-{role}")),
+                    .key(format!("copy-{role}"))
+                    // The panel closes when this is pressed, and focus falls to the first thing
+                    // that can take it: with the attach buttons ahead of the box, one of them
+                    // and not the box. Pressed by a click, it leaves the caret where it was.
+                    .keyboard_focus_only(),
             );
         }
         out = out.child(line);
@@ -624,54 +666,85 @@ pub fn panel<S: 'static>(
     Some(out)
 }
 
-/// The text box and Send.
-#[allow(clippy::too_many_arguments)]
+/// What the box does: each edit, key, send and paste, and the buttons that attach files.
+pub struct Hooks<S> {
+    pub edit: fn(&mut S) -> &mut TextEdit,
+    pub changed: fn(&mut S),
+    pub key: fn(&mut S, &KeyEvent) -> bool,
+    pub send: fn(&mut S),
+    /// A paste the box hands over first: it returns whether it took it.
+    pub paste: fn(&mut S, &ClipboardContent, &mut Tx) -> bool,
+}
+
+/// The buttons that attach, the text box and Send.
 pub fn view<S: 'static>(
     draft: &Draft,
     sending: bool,
     checking: bool,
-    edit: fn(&mut S) -> &mut TextEdit,
-    changed: fn(&mut S),
-    key: fn(&mut S, &KeyEvent) -> bool,
-    send: fn(&mut S),
+    attach: El,
+    hooks: Hooks<S>,
     k: &Kit,
 ) -> El {
+    let Hooks {
+        edit,
+        changed,
+        key,
+        send,
+        paste,
+    } = hooks;
     let empty = draft.blank();
-    row()
-        .key("compose")
-        .w_full()
-        .gap(8.0)
-        .center_y()
-        .child(el_grow(
-            TextArea::new(&draft.edit)
-                .placeholder(PLACEHOLDER)
-                .label("New thread")
-                .width(None)
-                .auto_grow(1, 8)
-                .read_only(sending)
-                .on_edit(edit)
-                .on_change(move |st: &mut S, _| changed(st))
-                .on_key_preview(move |st: &mut S, ev: &KeyEvent, _| key(st, ev))
-                .on_submit(move |st: &mut S, _| send(st))
-                .build(k)
-                .key("compose-text"),
-        ))
-        .child(
-            Button::new(match (sending, checking) {
-                (true, _) => "Sending",
-                (_, true) => "Checking",
-                _ => "Send",
-            })
-            .variant(ButtonVariant::Contrast)
-            .disabled(sending || checking || empty)
-            .on_press(move |st: &mut S| send(st))
-            .build(k)
-            .key("compose-send"),
-        )
+    let field = TextArea::new(&draft.edit)
+        .placeholder(PLACEHOLDER)
+        .label("New thread")
+        .width(None)
+        .auto_grow(1, 8)
+        .read_only(sending)
+        .on_edit(edit)
+        .on_change(move |st: &mut S, _| changed(st))
+        .on_key_preview(move |st: &mut S, ev: &KeyEvent, _| key(st, ev))
+        .on_submit(move |st: &mut S, _| send(st))
+        .on_input_paste(paste)
+        .build(k)
+        .key("compose-text");
+    let send = Button::new(match (sending, checking) {
+        (true, _) => "Sending",
+        (_, true) => "Checking",
+        _ => "Send",
+    })
+    .variant(ButtonVariant::Contrast)
+    .disabled(sending || checking || empty)
+    .on_press(move |st: &mut S| send(st))
+    .build(k)
+    .key("compose-send");
+    line(attach, field, send, k).center_y().key("compose")
 }
 
-fn el_grow(e: El) -> El {
-    rune::el().grow(1.0).min_w(0.0).child(e)
+/// The buttons that attach, the text box and Send on one line. At the largest text sizes the box
+/// takes a line of its own above the buttons, which would leave it no width beside them, and Send
+/// goes under the buttons when they leave it no room.
+pub(crate) fn line(attach: El, field: El, send: El, k: &Kit) -> El {
+    if k.text_scale() > 1.5 {
+        return col()
+            .w_full()
+            .gap(8.0)
+            .child(rune::el().w_full().child(field))
+            .child(
+                row()
+                    .w_full()
+                    .flex_wrap()
+                    .gap(8.0)
+                    .center_y()
+                    .child(attach)
+                    .child(rune::el().grow(1.0))
+                    .child(send),
+            );
+    }
+    row()
+        .w_full()
+        .gap(8.0)
+        .child(attach)
+        .child(rune::el().grow(1.0).min_w(0.0).child(field))
+        .child(send)
 }
 
 #[cfg(test)]

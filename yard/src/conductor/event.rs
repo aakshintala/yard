@@ -39,6 +39,16 @@ pub enum Event {
     /// Surveyor settled the question pass's questions.
     #[serde(rename = "questions.answered")]
     QuestionsAnswered { by: String },
+    /// A role answered the question an author job ended with (a `question`
+    /// park). The node that asked runs again, or `then`, an earlier job node
+    /// of the ticket's pipeline, when the answer names one
+    /// (`docs/design/pipeline.md`, section 2).
+    #[serde(rename = "question.answered")]
+    QuestionAnswered {
+        by: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        then: Option<String>,
+    },
     /// The diagnosis ran; `report` is where its text is. `verdict` and its
     /// fields are absent on a record from before verdicts, which reads as
     /// a confirmed cause (`docs/design/review-rounds.md`, section 2a).
@@ -83,26 +93,81 @@ pub enum Event {
     },
     /// The local check on `commit` failed in a way the lane can repair: a
     /// failed test the base does not share, or no test named. `tests` are the
-    /// failed tests, `log` the check's full output. The job that made
-    /// `commit` runs again next, once, to repair it.
+    /// failed tests, `log` the check's full output. `running`: for a check
+    /// killed at `check_timeout_secs`, the tests still running at the kill;
+    /// absent for one that ended on its own. The job that made `commit` runs
+    /// again next, once, to repair it.
     #[serde(rename = "check.failed")]
     CheckFailed {
         job: JobId,
         commit: CommitSha,
         tests: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        running: Option<Vec<String>>,
         log: String,
+    },
+    /// The `command` node `node` passed on `commit`: its command exited 0
+    /// and left the worktree as it found it. With `receipt`, nothing ran:
+    /// the receipt command `job` left on the same tree answered it
+    /// (`docs/design/pipeline.md`, sections 1 and 5).
+    #[serde(rename = "command.done")]
+    CommandPassed {
+        job: JobId,
+        commit: CommitSha,
+        node: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        receipt: Option<JobId>,
+    },
+    /// The `command` node `node` failed on `commit`: its command exited
+    /// other than 0, or changed or added `files` in the worktree. `log` is
+    /// its output. The node's `fail` edge leads to the repair, which is
+    /// sent the log as a failed check's.
+    #[serde(rename = "command.failed")]
+    CommandFailed {
+        job: JobId,
+        commit: CommitSha,
+        node: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        files: Vec<String>,
+        log: String,
+    },
+    /// A role put the ticket at `node` of its pipeline (`yard ticket
+    /// place`), under the decision `decision`: the walk starts there from
+    /// now on. The merge guard still reads the head, so it makes no
+    /// unreviewed head merge.
+    #[serde(rename = "ticket.placed")]
+    TicketPlaced {
+        node: String,
+        by: String,
+        decision: String,
     },
     /// The check `job` on `commit` was lost: its supervisor ended with no
     /// exit, as when the service stops. The check runs again on `commit`, up
     /// to [`LOST_CHECKS`] times since the last `unparked`.
     ///
+    /// `token_lost`: the check failed, but ran with a lane token its runner
+    /// lost in a restart, so it had no base run. It runs again once as a new
+    /// job with a fresh token, and does not count toward [`LOST_CHECKS`]
+    /// (D-497-1).
+    ///
     /// [`LOST_CHECKS`]: super::position::LOST_CHECKS
     #[serde(rename = "check.lost")]
-    CheckLost { job: JobId, commit: CommitSha },
+    CheckLost {
+        job: JobId,
+        commit: CommitSha,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        token_lost: bool,
+    },
     /// The repair job `job` made `commit`, the head from here on, not yet
     /// checked.
     #[serde(rename = "check.repaired")]
     CheckRepaired { job: JobId, commit: CommitSha },
+    /// The repair job `job` sent back to repair the failed local check on
+    /// `commit` left the head where it was. The check runs again on
+    /// `commit` before anything parks: a pass goes on, and a failure parks
+    /// `job_failed` with no second repair (parks.md section 3a).
+    #[serde(rename = "check.unchanged")]
+    CheckUnchanged { job: JobId, commit: CommitSha },
     /// The job sent back to repair the failed local check on `commit` ended
     /// `STATUS: BLOCKED main_red: <what>` while main was red: the failure is
     /// main's. The repair is not spent and no round counts; once main is
@@ -132,9 +197,11 @@ pub enum Event {
     #[serde(rename = "push.done")]
     Pushed { commit: CommitSha },
     /// `by` adopted `commit`, a head pushed by hand after a `head_moved`
-    /// park, with `note` saying why. `commit` descends from `from`, the last
-    /// commit the record pushed, and is the PR's head on GitHub. It is the
-    /// pushed head from here on, made by no job: the local check, the CI
+    /// park, with `note` saying why. `commit` is the PR's head on GitHub and
+    /// descends from `from`, the last commit the record pushed, unless
+    /// `rewritten`: then `yard adopt --rewritten` took a head that does not,
+    /// and `abandoned` is `from`, the commit the rewrite left behind. It is
+    /// the pushed head from here on, made by no job: the local check, the CI
     /// wait and the first review run on it again.
     #[serde(rename = "head.adopted")]
     HeadAdopted {
@@ -142,9 +209,23 @@ pub enum Event {
         commit: CommitSha,
         by: String,
         note: String,
+        #[serde(default)]
+        rewritten: bool,
+        #[serde(default)]
+        abandoned: Option<CommitSha>,
     },
     #[serde(rename = "open_pr.done")]
     PrOpened { pr: PrNumber },
+    /// Yard marked the draft PR `pr` ready after its last review round.
+    /// From here on its heads wait for `required_checks`, not
+    /// `draft_checks`, a later push included.
+    #[serde(rename = "pr.ready")]
+    PrMarkedReady { pr: PrNumber },
+    /// Marking `pr` ready failed on an error that may clear (a 5xx, a
+    /// timeout, a rate limit), saying `message`. The next pass tries once
+    /// more; a second failure parks `ready_failed`.
+    #[serde(rename = "pr.ready_retry")]
+    PrReadyRetry { pr: PrNumber, message: String },
     #[serde(rename = "wait_ci.done")]
     CiPassed { commit: CommitSha },
     /// GitHub accepted a rerun of the failed jobs on `commit`. `runs` are
@@ -205,6 +286,18 @@ pub enum Event {
         #[serde(default)]
         full: Option<Full>,
     },
+    /// Yard renumbered the branch's migration `from` to `to`, both entry
+    /// names in the repo's `migrations` directory, in `commit`, the merge of
+    /// main recorded with it: `from` took a version main's newest migration
+    /// has or sorts after. `files` are the files whose references to it were
+    /// updated. The reviews before it still count: only the version changed.
+    #[serde(rename = "migration.renumbered")]
+    MigrationRenumbered {
+        commit: CommitSha,
+        from: String,
+        to: String,
+        files: Vec<String>,
+    },
     /// CI failed on the pushed head and main had commits the branch lacked,
     /// so main was merged before any rerun was asked, or a repair blocked by
     /// a red main (`check.main_red`) waited for main to be green and main
@@ -212,9 +305,24 @@ pub enum Event {
     /// fix as the head's job, with a check repair of its own.
     #[serde(rename = "wait_ci.merged_main_before_rerun")]
     MainMergedBeforeRerun { commit: CommitSha },
-    /// `test` failed in CI on `commit` and passed when rerun.
+    /// `test` failed on `commit` and passed when rerun: in CI (`source`
+    /// `ci`, `host` `ci`) or in the local check on the worker `host`
+    /// (`source` `local`). A sighting written before these two fields was
+    /// CI's.
     #[serde(rename = "flake.seen")]
-    FlakeSeen { test: String, commit: CommitSha },
+    FlakeSeen {
+        test: String,
+        commit: CommitSha,
+        #[serde(default = "ci")]
+        host: String,
+        #[serde(default = "ci")]
+        source: String,
+        /// The local check job that showed it, so a pass that reads the same
+        /// job's result again does not count it twice, and one that reads
+        /// another job's counts it. Absent for CI's.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        job: Option<JobId>,
+    },
     /// A flake ticket was filed for `test`: it was seen a second time.
     #[serde(rename = "flake.filed")]
     FlakeFiled { test: String, ticket: TicketId },
@@ -226,6 +334,14 @@ pub enum Event {
     /// this change did not introduce, so it closed here.
     #[serde(rename = "finding.filed")]
     FindingFiled {
+        finding: FindingId,
+        ticket: TicketId,
+    },
+    /// `finding` closed as deferred, filed as the follow-up `ticket`: its
+    /// ticket fixes a red main and the finding did not say the change
+    /// leaves main red (order.md, Amendment 2026-12-12).
+    #[serde(rename = "finding.deferred")]
+    FindingDeferred {
         finding: FindingId,
         ticket: TicketId,
     },
@@ -275,6 +391,11 @@ pub enum Event {
         unclaimed: Vec<FindingId>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         evidence_notes: Vec<EvidenceNote>,
+        /// The fix's claim on each finding it named in its form's `claims`:
+        /// `fixed`, `not_a_defect` or `cannot`, and its line. Absent on a
+        /// record from before forms, whose claims are lines in `report`.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        claims: Vec<(FindingId, String)>,
     },
     /// A fix job's `EVIDENCE` block for `finding`: what it measured or
     /// found, at most 20 lines. Appended with the job's `fix.done`, whether
@@ -285,6 +406,19 @@ pub enum Event {
         job: JobId,
         finding: FindingId,
         text: String,
+    },
+    /// A sign the pipeline is going round in a circle, recorded for a reader
+    /// and read by no step. `smell` `why_not_quoted` (t-292): fix job `job`
+    /// answered `finding`, which a verify kept open with the reason `why`,
+    /// as not fixed or already fixed, with the claim line `line`, which
+    /// quotes none of `why` (D-292-1). Appended with the job's `fix.done`.
+    #[serde(rename = "pipeline.smell")]
+    PipelineSmell {
+        job: JobId,
+        finding: FindingId,
+        smell: String,
+        line: String,
+        why: String,
     },
     #[serde(rename = "verify.done")]
     Verified {
@@ -315,6 +449,13 @@ pub enum Event {
         /// pipeline's first review node.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         node: Option<String>,
+        /// What the verify's form gave that was ignored: a `titles` key that
+        /// names no pre-existing finding and no `elsewhere` string, and a
+        /// pre-existing finding or `elsewhere` string not found on main as
+        /// cited, with the `elsewhere` text, so no ticket was filed (t-506).
+        /// Absent when nothing was.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        warning: Option<String>,
     },
     /// A role settled open findings, held for surveyor or not; they are
     /// closed.
@@ -337,6 +478,17 @@ pub enum Event {
         commit: CommitSha,
         message: String,
         count: u32,
+    },
+    /// The repo's `merge_check` failed at the merge step on `commit`, the
+    /// pushed head merged with the base branch's `base` (`None` when the
+    /// branch already held the base's head). `output` is the tail of its
+    /// log, as a failed check's repair is given. A failed check on the merge
+    /// with main: a `check.failed` or a park follows.
+    #[serde(rename = "merge_check.failed")]
+    MergeCheckFailed {
+        commit: CommitSha,
+        base: Option<CommitSha>,
+        output: String,
     },
     /// Close the ticket with no merge: won't-do, duplicate, split, a cause
     /// that changed, an abandoned lane. Appended by whoever decides it; the
@@ -369,6 +521,27 @@ pub enum Event {
     /// tier and this raise.
     #[serde(rename = "tier.raised")]
     TierRaised { to: Tier, paths: Vec<String> },
+    /// The conductor found the pushed head `head` touches the repo's
+    /// `second_review` prefixes (`paths`) or files that change what a
+    /// required check does (`check`): the merge waits for a review by a
+    /// third model family or for the role's approval, and with `check` for
+    /// the approval alone (move.md, "A second review for named paths").
+    #[serde(rename = "second_review.due")]
+    SecondReviewDue {
+        head: CommitSha,
+        paths: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        check: Vec<String>,
+        /// The repo's `second_review.role` when the head was found due. An
+        /// approval by another role does not stand in for the review.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        role: String,
+    },
+    /// `role` approved the head `head` for merge (`yard approve`). It counts
+    /// only while `head` is the head being merged and `role` is the repo's
+    /// `second_review.role`.
+    #[serde(rename = "second_review.approved")]
+    SecondReviewApproved { role: String, head: CommitSha },
     /// The `kind` job `job` failed without reaching a model, as `rule` shows,
     /// and the conductor starts it once more. `commit` is the head when it
     /// ran, absent before the build: one retry per kind and commit.
@@ -385,6 +558,11 @@ pub enum Event {
     /// appends this.
     #[serde(rename = "job.started")]
     JobStarted { job: JobId, revision: i64 },
+    /// The check `job` holds build slot `slot`, numbered from 1, and runs
+    /// in that slot's checkout (repos.md section 3). Appended once the check
+    /// has started, after its `job.started`.
+    #[serde(rename = "check.started")]
+    CheckStarted { job: JobId, slot: u32 },
     /// The entry the job `job` starts on, and each entry of its list passed
     /// over before it with why (`docs/design/models.md`, section 3): the
     /// job's start. `revision` is the ticket revision its brief was built
@@ -404,6 +582,16 @@ pub enum Event {
         /// a record from before it was kept.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         list: Vec<Listed>,
+        /// The session the job runs in (`docs/design/pipeline.md`, section
+        /// 4): `resumed`, the lane's author session; `new`, a new author
+        /// session; `fresh`, one that ends with the job. Absent from a
+        /// record from before it was kept.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session: Option<String>,
+        /// Why a `continue` node started a new session: `first`, `model`,
+        /// `harness`, `worktree`, `refused` or `reset`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        why: Option<String>,
     },
     /// `yard job stop` stopped the job `job`, which had not ended: when it
     /// ends, failed or not, the conductor parks with `stopped` and no retry
@@ -477,6 +665,12 @@ pub enum Event {
         /// merge with no CI job proving it.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         waive_proof: bool,
+        /// `yard unpark --recheck` on a `job_failed` park at the check step:
+        /// the host, not the change, failed the check, so it runs again
+        /// before any repair. A pass goes on; a failure goes to the repair
+        /// (parks.md section 3a).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        recheck: bool,
     },
     /// A name this build does not know, with its stored payload.
     #[serde(skip)]
@@ -557,6 +751,8 @@ impl Event {
             ),
             Event::Fixed { .. } => mark("fix", "done"),
             Event::Merged { .. } => mark("merge", "merged"),
+            Event::CommandPassed { node, .. } => mark(node, "pass"),
+            Event::CommandFailed { node, .. } => mark(node, "fail"),
             _ => None,
         }
     }
@@ -602,8 +798,16 @@ impl Event {
         let mut payload = row.payload.clone();
         let outcome = match &mut payload {
             Value::Object(fields) => {
-                // A review's and a verify's `node` is a field of the event.
-                if !matches!(row.name.as_str(), "review.done" | "verify.done") {
+                // A review's, a verify's and a command's `node` is a field
+                // of the event, as is a placement's.
+                if !matches!(
+                    row.name.as_str(),
+                    "review.done"
+                        | "verify.done"
+                        | "command.done"
+                        | "command.failed"
+                        | "ticket.placed"
+                ) {
                     fields.remove("node");
                 }
                 // `job.ended` carries its own `outcome` as a field.
@@ -636,6 +840,12 @@ impl Event {
     }
 }
 
+/// The host and source of a sighting CI made, and of one recorded before
+/// `flake.seen` named either.
+fn ci() -> String {
+    "ci".to_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -662,6 +872,7 @@ mod tests {
             findings: Vec::new(),
             unclaimed: Vec::new(),
             evidence_notes: Vec::new(),
+            claims: Vec::new(),
         };
         let (name, payload) = event.to_row().unwrap();
         assert_eq!(name, "fix.done");
@@ -727,6 +938,7 @@ mod tests {
             reading: None,
             unquoted: Vec::new(),
             node: Some("behaviour_review".to_string()),
+            warning: None,
         };
         let (name, payload) = verify.to_record().unwrap();
         assert_eq!(payload["node"], "behaviour_review");
@@ -788,6 +1000,7 @@ mod tests {
                 causes: Causes::new(),
                 ci_job: None,
                 waive_proof: false,
+                recheck: false,
             }
         );
         let bare = Event::from_row(&row("unparked", json!({}))).unwrap();
@@ -801,6 +1014,7 @@ mod tests {
                 causes: Causes::new(),
                 ci_job: None,
                 waive_proof: false,
+                recheck: false,
             }
         );
     }

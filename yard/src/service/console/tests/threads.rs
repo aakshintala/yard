@@ -8,7 +8,9 @@ use std::collections::BTreeSet;
 use super::passkey::{Authenticator, enrolled_with, request, send_with};
 use super::tickets::{fixture, json_of};
 use super::*;
-use crate::store::{NewPost, NewWork, PostKind};
+use crate::ports::job_runner::fake::FakeJobRunner;
+use crate::ports::job_runner::{JobKind, JobOutput, JobState};
+use crate::store::{NewPost, NewWork, PostKind, Pressed, SummaryEnd};
 
 /// `body` posted as JSON to `path` in `phone`'s session: the status and the
 /// JSON reply.
@@ -274,7 +276,14 @@ fn thread_reads_have_every_field_of_the_screens_fixtures() {
     )["topic"]
         .as_i64()
         .unwrap();
-    reply(&world, "flywheel", direct, "Yes.");
+    let yes = reply(&world, "flywheel", direct, "Yes.");
+    // The owner's reply quotes flywheel's, chosen with the Reply control.
+    ok(
+        &world,
+        &phone,
+        &format!("/api/topics/{direct}/reply"),
+        json!({"text": "Good.", "reply_to": yes}),
+    );
     ok(
         &world,
         &phone,
@@ -345,38 +354,48 @@ fn thread_reads_have_every_field_of_the_screens_fixtures() {
     theirs.remove("topics.[].closed_post");
     assert_eq!(paths_of([&list]), theirs, "the thread list");
 
+    // A permission request, so a thread with its card is among the reads.
+    let activation =
+        crate::store::journal_tests::running(&world.store, "flywheel", "topic:1", None);
+    let crate::store::Asked::Waiting(request) = world
+        .store
+        .ask_permission(
+            &crate::store::PermissionAsk {
+                activation,
+                tool: "Bash".to_string(),
+                input: "git push origin v1.2".to_string(),
+                removed: 1,
+                reason: "The release needs the tag pushed.".to_string(),
+                session: None,
+                input_hash: "h".to_string(),
+            },
+            600_000,
+            5,
+        )
+        .unwrap()
+    else {
+        panic!("over the limit");
+    };
+    let list = json_of(&world, "/api/topics?all=1&state=any");
+    assert!(
+        ids(&list).contains(&request.post.unwrap()),
+        "the card's thread is listed"
+    );
+
     let threads: Vec<Value> = ids(&list)
         .iter()
         .map(|id| json_of(&world, &format!("/api/topics/{id}")))
         .collect();
-    // `summary` is null and `reading[]` empty until the tickets that build
-    // them land (D-118-1), so their inner fields are the fixture's alone.
+    // `reading[]` is empty until the ticket that builds it lands (D-118-1),
+    // so its inner fields are the fixture's alone.
     let theirs: BTreeSet<String> = paths_of(&fixtures("threads"))
         .into_iter()
-        .filter(|path| !path.starts_with("summary.") && !path.starts_with("reading.[]."))
+        .filter(|path| !path.starts_with("reading.[]."))
         .collect();
     assert_eq!(paths_of(&threads), theirs, "a thread");
 
     let direct = json_of(&world, "/api/direct/flywheel");
     assert_eq!(paths_of([&direct]), paths_of(&fixtures("direct")), "Direct");
-}
-
-#[test]
-fn a_finished_piece_of_work_is_a_hidden_row_of_nav_with_no_unread() {
-    let (world, _phone) = enrolled_with("threads-nav-hidden", false);
-    open_work(&world, "eval", None);
-    let nav = json_of(&world, "/api/nav");
-    assert_eq!(nav["works"][0]["hidden"], false);
-    world
-        .clock
-        .advance(std::time::Duration::from_secs(8 * 24 * 3600));
-    let nav = json_of(&world, "/api/nav");
-    let eval = &nav["works"][0];
-    assert_eq!(
-        (&eval["slug"], &eval["hidden"], &eval["unread"]),
-        (&json!("eval"), &json!(true), &json!(0)),
-        "finished: in nav, hidden, no unread"
-    );
 }
 
 #[test]
@@ -644,7 +663,10 @@ fn the_list_queries_select_by_work_general_needs_and_all() {
     let read = json_of(&world, &format!("/api/topics/{between}"));
     assert_eq!(read["members"], json!(["flywheel", "surveyor"]));
     assert_eq!(read["reading"], json!([]));
-    assert_eq!(read["summary"], Value::Null);
+    assert_eq!(
+        read["summary"],
+        json!({"text": null, "upto": null, "at": null, "pending": false, "error": null})
+    );
     assert_eq!(
         json_of(&world, &format!("/api/topics/{keyed}"))["sightings_7d"],
         1
@@ -1363,6 +1385,78 @@ fn starting_a_thread_refuses_what_its_row_refuses_and_continues_both_ways() {
 }
 
 #[test]
+fn the_owners_reply_quotes_only_what_reply_to_names_and_each_read_post_carries_its_quote() {
+    let (world, phone) = enrolled_with("threads-quote", false);
+    // A Direct thread with flywheel: its posts are read with GET /api/topics/{id}.
+    let root = ok(
+        &world,
+        &phone,
+        "/api/topics",
+        json!({"text": "Where is the queue?", "to": "flywheel"}),
+    )["topic"]
+        .as_i64()
+        .unwrap();
+    let theirs = reply(&world, "flywheel", root, "The box.");
+    let quoting = |text: &str, reply_to: Option<i64>| {
+        let mut body = json!({"text": text});
+        if let Some(id) = reply_to {
+            body["reply_to"] = json!(id);
+        }
+        ok(&world, &phone, &format!("/api/topics/{root}/reply"), body)["post"]
+            .as_i64()
+            .unwrap()
+    };
+    let long = format!("{}\nThe rest.", "é".repeat(80));
+    let chosen = quoting(&long, Some(theirs));
+    let plain = quoting("And when?", None);
+    // A role quotes with `yard post --quote`; here through the store, as the
+    // command does.
+    let role_post = world
+        .store
+        .joined(|| -> Result<_, crate::store::StoreError> {
+            let post = world.store.new_post(&NewPost {
+                addressee: None,
+                ..post(
+                    "flywheel",
+                    "all",
+                    PostKind::Reply,
+                    Some(plain),
+                    "The box, today.",
+                )
+            })?;
+            world.store.quote_post(&post, chosen)?;
+            Ok(post.id)
+        })
+        .unwrap();
+
+    let read = json_of(&world, &format!("/api/topics/{root}"));
+    let of = |id: i64| {
+        read["posts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|post| post["id"] == id)
+            .unwrap()["quote"]
+            .clone()
+    };
+    assert_eq!(
+        of(chosen),
+        json!({"id": theirs, "sender": "flywheel", "line": "The box."})
+    );
+    assert_eq!(of(plain), Value::Null, "no reply_to, no quote");
+    // The owner's post has no headline: its first line, cut at 140 bytes on
+    // a character boundary.
+    let line = "é".repeat(70);
+    assert_eq!(line.len(), 140);
+    assert_eq!(
+        of(role_post),
+        json!({"id": chosen, "sender": "owner", "line": line})
+    );
+    assert_eq!(of(root), Value::Null);
+    assert_eq!(of(theirs), Value::Null);
+}
+
+#[test]
 fn place_moves_a_thread_and_refuses_what_its_row_refuses() {
     let (world, phone) = enrolled_with("threads-place", false);
     open_work(&world, "eval", None);
@@ -1790,6 +1884,124 @@ fn works_refuses_a_field_the_trim_would_have_let_through() {
     }
 }
 
+/// A thread from flywheel to the owner: its root's id.
+fn thread(world: &World, body: &str) -> i64 {
+    let new = post("flywheel", "owner", PostKind::Note, None, body);
+    world.store.new_post(&new).unwrap().id
+}
+
+#[test]
+fn two_presses_at_once_share_one_summary_job() {
+    let (world, phone) = enrolled_with("summary-shared", false);
+    let topic = thread(&world, "Where does the cap stand?");
+    reply(&world, "owner", topic, "Daily, I think.");
+    let path = format!("/api/topics/{topic}/summary");
+    let presses: Vec<_> = (0..2)
+        .map(|_| {
+            let (addr, session, path) = (world.addr, phone.session.clone(), path.clone());
+            std::thread::spawn(move || {
+                let answer = request(addr, Some(&session), "POST", &path, "{}", None);
+                (status(&answer).to_string(), body(&answer).to_string())
+            })
+        })
+        .collect();
+    let mut jobs = Vec::new();
+    for press in presses {
+        let (code, reply) = press.join().unwrap();
+        assert_eq!(code, "200", "{reply}");
+        let reply: Value = serde_json::from_str(&reply).unwrap();
+        assert_eq!(reply["ok"], true);
+        assert_eq!(reply["summary"]["pending"], true, "{reply}");
+        assert_eq!(reply["summary"]["text"], Value::Null);
+        jobs.push(reply["job"].as_i64().unwrap());
+    }
+    assert_eq!(jobs[0], jobs[1]);
+    assert_eq!(world.store.live_summary_jobs().unwrap().len(), 1);
+    let read = json_of(&world, &format!("/api/topics/{topic}"));
+    assert_eq!(read["summary"]["pending"], true);
+}
+
+#[test]
+fn a_press_over_the_days_cap_answers_429_while_the_first_job_runs() {
+    let (world, phone) = enrolled_with("summary-cap", false);
+    let limits = world.config.summary_limits();
+    // Spend all but two reserves of the day on another thread.
+    let filler = thread(&world, "Filler");
+    for _ in 0..(limits.per_day / limits.reserve - 2) {
+        let Pressed::Started(view) = world.store.press_summary(filler, limits).unwrap() else {
+            panic!("the filler press started nothing");
+        };
+        let failed = SummaryEnd::Failed("spent".into());
+        world
+            .store
+            .end_summary_job(view.pending.unwrap(), &failed, Some(limits.reserve))
+            .unwrap();
+    }
+    let first = thread(&world, "First");
+    let second = thread(&world, "Second");
+    let third = thread(&world, "Third");
+    // One reserve left after the first press: the second takes it.
+    let started = ok(
+        &world,
+        &phone,
+        &format!("/api/topics/{first}/summary"),
+        json!({}),
+    );
+    let jobs = FakeJobRunner::new();
+    jobs.hold(true);
+    crate::summaries::tick(&world.store, &world.config, &jobs).unwrap();
+    assert_eq!(jobs.started().len(), 1);
+    ok(
+        &world,
+        &phone,
+        &format!("/api/topics/{second}/summary"),
+        json!({}),
+    );
+    let (code, value) = write(
+        &world,
+        &phone,
+        &format!("/api/topics/{third}/summary"),
+        &json!({}),
+    );
+    assert_eq!(code, "429", "{value}");
+    assert_eq!(value["error"], "summary_cap");
+    assert!(value["detail"].as_str().unwrap().contains("00:00 UTC"));
+    // The first job still runs; pressing again joins it.
+    let joined = ok(
+        &world,
+        &phone,
+        &format!("/api/topics/{first}/summary"),
+        json!({}),
+    );
+    assert_eq!(joined["job"], started["job"]);
+}
+
+#[test]
+fn a_press_on_a_current_summary_starts_nothing_and_on_no_topic_answers_404() {
+    let (world, phone) = enrolled_with("summary-current", false);
+    let topic = thread(&world, "A short thread");
+    let path = format!("/api/topics/{topic}/summary");
+    ok(&world, &phone, &path, json!({}));
+    let jobs = FakeJobRunner::new();
+    jobs.script_text(
+        JobKind::Summarise,
+        JobState::Succeeded,
+        JobOutput::None,
+        "The thread asks one thing.\nSTATUS: DONE",
+    );
+    crate::summaries::tick(&world.store, &world.config, &jobs).unwrap();
+    crate::summaries::tick(&world.store, &world.config, &jobs).unwrap();
+    let current = ok(&world, &phone, &path, json!({}));
+    assert_eq!(current["job"], Value::Null);
+    assert_eq!(current["summary"]["pending"], false);
+    assert_eq!(current["summary"]["text"], "The thread asks one thing.");
+    assert_eq!(current["summary"]["upto"], topic);
+    assert_eq!(current["summary"]["error"], Value::Null);
+    assert_eq!(jobs.started().len(), 1);
+    refused(&world, &phone, "/api/topics/9999/summary", json!({}), "404");
+    refused(&world, &phone, &path, json!({"x": 1}), "400");
+}
+
 #[test]
 fn direct_names_no_standing_topic_yet() {
     let (world, _phone) = enrolled_with("threads-standing", false);
@@ -1893,7 +2105,7 @@ fn a_roles_plain_reply_asks_the_owner_nothing_and_a_question_or_an_alert_does() 
 }
 
 #[test]
-fn unarchive_reopens_a_thread_into_the_lists_it_was_in_and_refuses_an_open_one() {
+fn reopen_puts_a_thread_back_in_the_lists_it_was_in_and_refuses_an_open_one() {
     let (world, phone) = enrolled_with("threads-reopen", false);
     open_work(&world, "eval", None);
     let id = placed(&world, "owner", "surveyor", "eval", None, "Is eval green?");
@@ -1919,7 +2131,7 @@ fn unarchive_reopens_a_thread_into_the_lists_it_was_in_and_refuses_an_open_one()
     refused(&world, &phone, &reopen, json!({"why": "x"}), "400");
     refused(&world, &phone, "/api/topics/9999/reopen", json!({}), "404");
     let done = ok(&world, &phone, &reopen, json!({}));
-    assert_eq!(done["text"], "Unarchived");
+    assert_eq!(done["text"], "Reopened");
     // Back in its list, muted, with nothing owed.
     let list = json_of(&world, "/api/topics?work=eval");
     assert_eq!(ids(&list), [id]);
@@ -1938,9 +2150,224 @@ fn unarchive_reopens_a_thread_into_the_lists_it_was_in_and_refuses_an_open_one()
     assert_eq!(&kinds[kinds.len() - 2..], ["closed", "event"]);
     assert_eq!(
         thread["posts"].as_array().unwrap().last().unwrap()["text"],
-        "The owner unarchived this thread"
+        "The owner reopened this thread"
     );
     refused(&world, &phone, &reopen, json!({}), "409");
+}
+
+/// Done is the board's close; the owner's reply to a done thread reopens it
+/// and posts in one write, the event before the reply. A role's reply to a
+/// closed thread is still refused (Amendment 2026-12-06 (10)).
+#[test]
+fn the_owners_reply_to_a_done_thread_reopens_it_and_a_roles_is_refused() {
+    let (world, phone) = enrolled_with("threads-done-reply", false);
+    let id = ok(
+        &world,
+        &phone,
+        "/api/topics",
+        json!({"text": "Is eval green?", "to": "flywheel"}),
+    )["topic"]
+        .as_i64()
+        .unwrap();
+    reply(&world, "flywheel", id, "Yes.");
+    ok(
+        &world,
+        &phone,
+        &format!("/api/topics/{id}/close"),
+        json!({}),
+    );
+
+    let role = NewPost {
+        addressee: None,
+        ..post(
+            "flywheel",
+            "all",
+            PostKind::Reply,
+            Some(id),
+            "One more thing.",
+        )
+    };
+    assert!(matches!(
+        world.store.new_post(&role),
+        Err(crate::store::StoreError::TopicClosed(_))
+    ));
+    // A refused reply rolls the reopen back with it.
+    refused(
+        &world,
+        &phone,
+        &format!("/api/topics/{id}/reply"),
+        json!({"text": "  "}),
+        "400",
+    );
+    assert_eq!(
+        json_of(&world, &format!("/api/topics/{id}"))["state"],
+        "closed"
+    );
+
+    let sent = ok(
+        &world,
+        &phone,
+        &format!("/api/topics/{id}/reply"),
+        json!({"text": "Then run it again."}),
+    );
+    let thread = json_of(&world, &format!("/api/topics/{id}"));
+    assert_eq!(thread["state"], "open");
+    let posts = thread["posts"].as_array().unwrap();
+    let tail: Vec<(&str, &str)> = posts[posts.len() - 3..]
+        .iter()
+        .map(|post| {
+            (
+                post["kind"].as_str().unwrap(),
+                post["text"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        tail,
+        [
+            ("closed", ""),
+            ("event", "The owner reopened this thread"),
+            ("reply", "Then run it again."),
+        ]
+    );
+    assert_eq!(posts.last().unwrap()["id"], sent["post"]);
+    // The role may write again now the thread is open.
+    world.store.new_post(&role).unwrap();
+}
+
+/// A channel and a role's page draw every thread, open or done: their reads
+/// carry closed threads with `state`, 30 to a page by the root's id.
+#[test]
+fn a_channel_and_a_roles_page_read_45_threads_open_and_closed_in_pages() {
+    let (world, phone) = enrolled_with("threads-done-pages", false);
+    open_work(&world, "eval", None);
+    let mut work = Vec::new();
+    let mut direct = Vec::new();
+    for n in 0..45 {
+        let start = |body: Value| {
+            ok(&world, &phone, "/api/topics", body)["topic"]
+                .as_i64()
+                .unwrap()
+        };
+        let w = start(json!({"text": format!("Eval {n}."), "work": "eval"}));
+        let d = start(json!({"text": format!("Direct {n}."), "to": "flywheel"}));
+        if n % 3 == 0 {
+            for id in [w, d] {
+                ok(
+                    &world,
+                    &phone,
+                    &format!("/api/topics/{id}/close"),
+                    json!({}),
+                );
+            }
+        }
+        work.push(w);
+        direct.push(d);
+    }
+    let state_of = |n: usize| {
+        if n.is_multiple_of(3) {
+            "closed"
+        } else {
+            "open"
+        }
+    };
+    let states = |page: &Value| -> Vec<String> {
+        page["topics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["state"].as_str().unwrap().to_string())
+            .collect()
+    };
+    let want = |range: std::ops::Range<usize>| -> Vec<String> {
+        range.map(|n| state_of(n).to_string()).collect()
+    };
+    for (first, made, more) in [
+        (
+            "/api/topics?work=eval&state=any&order=started".to_string(),
+            &work,
+            "/api/topics?work=eval&state=any&order=started&before=",
+        ),
+        (
+            "/api/direct/flywheel".to_string(),
+            &direct,
+            "/api/direct/flywheel?before=",
+        ),
+    ] {
+        let page = json_of(&world, &first);
+        assert_eq!(ids(&page), made[15..].to_vec(), "{first}");
+        assert_eq!(states(&page), want(15..45), "{first}");
+        assert_eq!(page["next_before"], made[15]);
+        let older = json_of(&world, &format!("{more}{}", made[15]));
+        assert_eq!(ids(&older), made[..15].to_vec(), "{more}");
+        assert_eq!(states(&older), want(0..15), "{more}");
+        assert_eq!(older["next_before"], Value::Null);
+    }
+}
+
+/// A done thread is never unread, even with a role's post the owner has not
+/// seen: it is unread while open, and not once closed, in a channel's read,
+/// a role's read and the thread's own.
+#[test]
+fn a_done_thread_with_an_unseen_role_post_is_never_unread() {
+    let (world, phone) = enrolled_with("threads-done-unread", false);
+    open_work(&world, "eval", None);
+    let in_channel = placed(&world, "owner", "surveyor", "eval", None, "Is eval green?");
+    let direct = ok(
+        &world,
+        &phone,
+        "/api/topics",
+        json!({"text": "Run it.", "to": "flywheel"}),
+    )["topic"]
+        .as_i64()
+        .unwrap();
+    reply(&world, "surveyor", in_channel, "Green.");
+    reply(&world, "flywheel", direct, "On it.");
+    let row = |world: &World, url: &str, id: i64| {
+        json_of(world, url)["topics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == id)
+            .unwrap()["unread"]
+            .clone()
+    };
+    let channel_row = |world: &World| {
+        row(
+            world,
+            "/api/topics?work=eval&state=any&order=started",
+            in_channel,
+        )
+    };
+    let direct_row = |world: &World| row(world, "/api/direct/flywheel", direct);
+    let own =
+        |world: &World, id: i64| json_of(world, &format!("/api/topics/{id}"))["unread"].clone();
+    assert_eq!(channel_row(&world), true, "open with an unseen role post");
+    assert_eq!(direct_row(&world), true, "open with an unseen role post");
+    assert_eq!(own(&world, in_channel), true);
+    assert_eq!(own(&world, direct), true);
+    for id in [in_channel, direct] {
+        ok(
+            &world,
+            &phone,
+            &format!("/api/topics/{id}/close"),
+            json!({}),
+        );
+    }
+    assert_eq!(channel_row(&world), false);
+    assert_eq!(direct_row(&world), false);
+    assert_eq!(own(&world, in_channel), false);
+    assert_eq!(own(&world, direct), false);
+    // The count the lists carry agrees.
+    let nav = json_of(&world, "/api/nav");
+    assert_eq!(nav["works"][0]["unread"], 0);
+    let flywheel = nav["direct"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["role"] == "flywheel")
+        .unwrap();
+    assert_eq!(flywheel["unread"], 0);
 }
 
 #[test]
@@ -2185,4 +2612,165 @@ fn needs_you_rows_name_their_work_and_direct_rows_their_last_post() {
     let direct = json_of(&world, "/api/direct/surveyor");
     let newest = direct["topics"][0]["last_at"].clone();
     assert_eq!(last_at("surveyor"), newest, "{direct}");
+}
+
+/// Amendment 22, "Channels are not tied to tickets": a ticket read lists
+/// each thread with a post naming `t-<n>`, once, with its title and place.
+#[test]
+fn a_ticket_read_lists_the_threads_that_name_it() {
+    let world = world("ticket-threads", Duration::from_secs(5));
+    let ticket = super::tickets::ticket_n(&world, 45, "example/yard", "A ticket", "", None);
+    open_work(&world, "eval", None);
+    let channel = placed(
+        &world,
+        "surveyor",
+        "all",
+        "eval",
+        None,
+        "About t-45: the fix",
+    );
+    let direct = world
+        .store
+        .new_post(&post(
+            "flywheel",
+            "owner",
+            PostKind::Note,
+            None,
+            "A look at (t-45).",
+        ))
+        .unwrap()
+        .id;
+    reply(&world, "owner", direct, "Still t-45.");
+    // A longer number, or the name inside a word, is not the ticket.
+    placed(
+        &world,
+        "surveyor",
+        "all",
+        "eval",
+        None,
+        "About t-451 and xt-45",
+    );
+    let general = world
+        .store
+        .new_post(&post(
+            "surveyor",
+            "all",
+            PostKind::Note,
+            None,
+            "t-45, then t-46",
+        ))
+        .unwrap()
+        .id;
+    let read = json_of(&world, &format!("/api/tickets/{ticket}"));
+    assert_eq!(
+        read["threads"],
+        json!([
+            {"topic": channel, "title": "About t-45: the fix", "place": "#eval"},
+            {"topic": direct, "title": "A look at (t-45).", "place": "flywheel"},
+            {"topic": general, "title": "t-45, then t-46", "place": "General"},
+        ])
+    );
+}
+
+/// An action ("Stopped t-45") and a standalone report naming the ticket are
+/// in no thread: a ticket read skips them and still answers.
+#[test]
+fn a_ticket_read_skips_an_action_and_a_standalone_report_that_name_it() {
+    let world = world("ticket-threads-loose", Duration::from_secs(5));
+    let ticket = super::tickets::ticket_n(&world, 45, "example/yard", "A ticket", "", None);
+    world
+        .store
+        .action_post("owner", Some(ticket), "Stopped t-45")
+        .unwrap();
+    world
+        .store
+        .new_post(&post(
+            "surveyor",
+            "owner",
+            PostKind::Report,
+            None,
+            "Done with t-45",
+        ))
+        .unwrap();
+    let general = world
+        .store
+        .new_post(&post(
+            "surveyor",
+            "all",
+            PostKind::Note,
+            None,
+            "Thread on t-45",
+        ))
+        .unwrap()
+        .id;
+    let read = json_of(&world, &format!("/api/tickets/{ticket}"));
+    assert_eq!(
+        read["threads"],
+        json!([{"topic": general, "title": "Thread on t-45", "place": "General"}])
+    );
+}
+
+/// A General thread the owner tagged to the triage role has two members but
+/// is not Direct, so a ticket read places it in General as the topic
+/// endpoints do.
+#[test]
+fn a_ticket_read_places_a_triage_tagged_general_thread_in_general() {
+    let (world, phone) = enrolled_with("ticket-threads-tag", false);
+    let ticket = super::tickets::ticket_n(&world, 45, "example/yard", "A ticket", "", None);
+    let tagged = ok(
+        &world,
+        &phone,
+        "/api/topics",
+        json!({"text": "Surveyor, about t-45?", "work": null, "to": null, "tags": ["surveyor"]}),
+    )["topic"]
+        .as_i64()
+        .unwrap();
+    let direct = ok(
+        &world,
+        &phone,
+        "/api/topics",
+        json!({"text": "Hi, t-45", "to": "surveyor", "tags": ["surveyor"]}),
+    )["topic"]
+        .as_i64()
+        .unwrap();
+    let read = json_of(&world, &format!("/api/tickets/{ticket}"));
+    assert_eq!(
+        read["threads"],
+        json!([
+            {"topic": tagged, "title": "Surveyor, about t-45?", "place": "General"},
+            {"topic": direct, "title": "Hi, t-45", "place": "surveyor"},
+        ])
+    );
+}
+
+/// t-439: a General thread whose one tag is the triage role adds no member,
+/// since the triage role is already its addressee; the root's tag still keeps
+/// it in General and out of Direct.
+#[test]
+fn a_general_thread_tagging_only_the_triage_role_stays_in_general() {
+    let (world, phone) = enrolled_with("threads-tag-triage", false);
+    let start = |body: Value| {
+        ok(&world, &phone, "/api/topics", body)["topic"]
+            .as_i64()
+            .unwrap()
+    };
+    let tagged =
+        start(json!({"text": "Surveyor, a look?", "work": null, "to": null, "tags": ["surveyor"]}));
+    let untagged = start(json!({"text": "Where does this go?"}));
+    // Sent `to` the role and tagging it, as the Direct composer does when the
+    // owner picks its own role: not a triage note, so still Direct.
+    let explicit = start(json!({"text": "Hi", "to": "surveyor", "tags": ["surveyor"]}));
+    let read = json_of(&world, &format!("/api/topics/{tagged}"));
+    assert_eq!(read["members"], json!(["owner", "surveyor"]));
+    assert_eq!(read["root_tags"], json!(["surveyor"]));
+    assert_eq!(read["triage_note"], true);
+    assert_eq!(ids(&json_of(&world, "/api/topics?general=1")), [tagged]);
+    let mut direct = ids(&json_of(&world, "/api/direct/surveyor"));
+    direct.sort();
+    assert_eq!(
+        direct,
+        [untagged, explicit],
+        "the untagged and the explicitly addressed threads are still Direct"
+    );
+    assert_eq!(json_of(&world, "/api/nav")["general"]["open"], 1);
 }

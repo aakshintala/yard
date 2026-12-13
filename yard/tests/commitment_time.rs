@@ -1,5 +1,8 @@
 //! Time triggers fire on the dispatcher's tick, each once, by the fake clock.
 
+#[path = "../src/testing/hermetic.rs"]
+mod hermetic;
+
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -29,6 +32,7 @@ impl Lanes for NoPasses {
         _: TicketId,
         _: &str,
         _: &str,
+        _: bool,
     ) -> Result<Vec<yard::store::EventRow>, ConductorError> {
         unreachable!("no ticket to adopt")
     }
@@ -36,7 +40,7 @@ impl Lanes for NoPasses {
 
 #[test]
 fn a_time_trigger_fires_once_on_the_first_tick_at_or_after_its_time() {
-    let dir = std::env::temp_dir().join(format!("yard-ctime-{}", std::process::id()));
+    let dir = hermetic::temp_path("ctime");
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("yard.toml");
@@ -102,7 +106,7 @@ fn a_time_trigger_fires_once_on_the_first_tick_at_or_after_its_time() {
 /// tick after the restart, and not again.
 #[test]
 fn an_every_commitment_fires_each_hour_and_once_after_a_restart_across_a_tick() {
-    let dir = std::env::temp_dir().join(format!("yard-cevery-{}", std::process::id()));
+    let dir = hermetic::temp_path("cevery");
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("yard.toml");

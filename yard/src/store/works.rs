@@ -10,11 +10,15 @@ use super::commitments::YARDD;
 use super::posts::{CLOSES, NewPost, OWNER, Post, PostKind, Topic, check_name};
 use super::triage::{MOVED_PREFIX, PLACED_PREFIX};
 use super::{Store, StoreError};
-use crate::types::Timestamp;
+use crate::types::{TicketId, Timestamp};
 
 /// How long a piece of work with no open thread stays current after a
 /// thread was last started in or placed into it.
 pub const CURRENT_MS: i64 = 7 * 24 * 60 * 60 * 1000;
+
+/// The name the console gives the channel of threads with no work; no work
+/// it names can be hidden.
+const GENERAL: &str = "general";
 
 /// The most bytes a name or scope may have.
 pub const LINE_MAX_BYTES: usize = 140;
@@ -56,6 +60,10 @@ pub struct Work {
     /// A stream always; a piece of work while it holds an open thread or
     /// `last_at` is under 7 days old. Otherwise it is listed as finished.
     pub current: bool,
+    /// Its channel is hidden (console-api.md, Amendment 2026-12-06 (10)):
+    /// out of the Channels list and every count, every read of it working
+    /// as before.
+    pub hidden: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -71,7 +79,7 @@ pub struct NewWork {
 
 const COLUMNS: &str = "w.id, w.slug, w.name, w.kind, w.scope, w.opened_by, w.keeper, w.at, \
      w.last_at, (SELECT COUNT(*) FROM posts r WHERE r.work = w.id AND r.topic IS NULL \
-       AND NOT EXISTS (SELECT 1 FROM posts c WHERE c.topic = r.id AND {CLOSES}))";
+       AND NOT EXISTS (SELECT 1 FROM posts c WHERE c.topic = r.id AND {CLOSES})), w.hidden";
 
 fn columns() -> String {
     COLUMNS.replace("{CLOSES}", CLOSES)
@@ -96,6 +104,7 @@ fn row_work(row: &Row<'_>, now: Timestamp) -> rusqlite::Result<Work> {
         last_at,
         open,
         current: kind == WorkKind::Stream || open > 0 || now.0 - last_at.0 < CURRENT_MS,
+        hidden: row.get(10)?,
     })
 }
 
@@ -288,6 +297,70 @@ impl Store {
             params![id, self.now().0],
         )?;
         Ok(())
+    }
+
+    /// Hide or show the channel of the piece of work or stream `slug`
+    /// (console-api.md, Amendment 2026-12-06 (10)): `yard work hide` and
+    /// `show`, and the console's `POST /api/works/{slug}/hidden`. Only the
+    /// owner, or admin, the owner over SSH, may. General is no work and
+    /// cannot be hidden. Refused, writing nothing, for a slug no work has.
+    pub fn set_hidden(&self, slug: &str, hidden: bool, by: &str) -> Result<Work, StoreError> {
+        if by != OWNER && by != super::ADMIN {
+            return Err(StoreError::Board(format!(
+                "{by} may not hide or show a channel: only the owner may"
+            )));
+        }
+        if slug == GENERAL {
+            return Err(StoreError::Board("General cannot be hidden".into()));
+        }
+        let work = self.work(slug)?;
+        self.conn.execute(
+            "UPDATE works SET hidden = ?2 WHERE id = ?1",
+            params![work.id, hidden],
+        )?;
+        self.work(slug)
+    }
+
+    /// Put `ticket` in the piece of work `slug` (console-api.md, Amendment
+    /// 13): `yard ticket new --work` and `yard ticket edit --work`. Refused,
+    /// writing nothing, for a slug no piece of work has, for a stream, and
+    /// for a ticket the store does not hold.
+    pub fn set_ticket_work(&self, ticket: TicketId, slug: &str) -> Result<Work, StoreError> {
+        self.ticket(ticket)?;
+        let work = self.work_for_ticket(slug)?;
+        self.conn.execute(
+            "UPDATE tickets SET work = ?1 WHERE id = ?2",
+            params![work.id, ticket.0],
+        )?;
+        Ok(work)
+    }
+
+    /// The piece of work `slug` names, for a ticket to go in; refused for
+    /// a slug no piece of work has and for a stream.
+    pub fn work_for_ticket(&self, slug: &str) -> Result<Work, StoreError> {
+        let work = self.work(slug).map_err(|_| {
+            StoreError::Board(format!("--work {slug}: no piece of work has that slug"))
+        })?;
+        if work.kind == WorkKind::Stream {
+            return Err(StoreError::Board(format!(
+                "--work {slug} is a stream: a ticket goes in a piece of work"
+            )));
+        }
+        Ok(work)
+    }
+
+    /// The piece of work `ticket` is in, if any.
+    pub fn ticket_work(&self, ticket: TicketId) -> Result<Option<Work>, StoreError> {
+        let id: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT work FROM tickets WHERE id = ?1",
+                [ticket.0],
+                |row| row.get(0),
+            )
+            .optional()?
+            .flatten();
+        id.map(|id| self.work_by_id(id)).transpose()
     }
 
     /// The piece of work or stream the topic of root `root` is in.
@@ -597,7 +670,7 @@ mod tests {
         // in a stream does not count.
         thread_in(placed, "design");
         let newest = thread_in(placed, "other");
-        store.close_topic(newest.id, "flywheel", None).unwrap();
+        store.close_topic(newest.id, "owner", None).unwrap();
         thread_in(placed, "flakes");
         store.new_post(&about(placed)).unwrap();
         assert_eq!(alert(Some(placed)).as_deref(), Some("other"));
@@ -852,5 +925,68 @@ mod tests {
             store.open_topics_in("nope"),
             "no piece of work or stream has slug nope",
         );
+    }
+    #[test]
+    fn the_owner_hides_and_shows_a_channel_and_nobody_else_and_not_general() {
+        let (store, _) = store();
+        store.open_work(&work("design", "flywheel")).unwrap();
+        store
+            .open_work(&stream("flakes", "flywheel", "owner"))
+            .unwrap();
+        assert!(!store.work("design").unwrap().hidden);
+        assert!(store.set_hidden("design", true, "owner").unwrap().hidden);
+        assert!(store.work("design").unwrap().hidden, "stored on the work");
+        assert!(
+            store.set_hidden("flakes", true, "admin").unwrap().hidden,
+            "a stream too"
+        );
+        assert!(!store.set_hidden("design", false, "owner").unwrap().hidden);
+        refused(
+            store.set_hidden("flakes", false, "flywheel"),
+            "only the owner",
+        );
+        assert!(
+            store.work("flakes").unwrap().hidden,
+            "a refusal writes nothing"
+        );
+        refused(
+            store.set_hidden("general", true, "owner"),
+            "General cannot be hidden",
+        );
+        refused(
+            store.set_hidden("nope", true, "owner"),
+            "no piece of work or stream has slug nope",
+        );
+    }
+
+    #[test]
+    fn general_is_refused_even_when_a_work_has_that_slug_and_a_role_is_no_channel() {
+        let (store, _clock) = store();
+        store.open_work(&work("general", "flywheel")).unwrap();
+        for hide in [true, false] {
+            refused(
+                store.set_hidden("general", hide, "owner"),
+                "General cannot be hidden",
+            );
+        }
+        assert!(!store.work("general").unwrap().hidden);
+        refused(
+            store.set_hidden("flywheel", true, "owner"),
+            "no piece of work or stream has slug flywheel",
+        );
+    }
+
+    #[test]
+    fn a_finished_piece_of_work_is_not_hidden_by_finishing_and_a_new_post_does_not_show_it() {
+        let (store, clock) = store();
+        store.open_work(&work("design", "flywheel")).unwrap();
+        clock.advance(DAY * 8);
+        assert!(
+            !store.work("design").unwrap().hidden,
+            "finished hides nothing"
+        );
+        store.set_hidden("design", true, "owner").unwrap();
+        post_in(&store, "flywheel", "design", None).unwrap();
+        assert!(store.work("design").unwrap().hidden);
     }
 }

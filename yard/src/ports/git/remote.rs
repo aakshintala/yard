@@ -8,8 +8,8 @@ use std::sync::Arc;
 use serde::de::DeserializeOwned;
 
 use super::{
-    ClosedWorkflows, Git, Located, MergeMain, MergeTree, Resolution, WorkflowFiles, Worktree,
-    WorktreeState,
+    ClosedWorkflows, Git, Located, MergeMain, MergeTree, Migrations, Renumbered, Resolution, Start,
+    WorkflowFiles, Worktree, WorktreeState,
 };
 use crate::ports::PortError;
 use crate::ports::job_runner::remote::{LaneToken, Workers};
@@ -86,7 +86,7 @@ impl Git for RemoteGit {
         ticket: TicketId,
         recorded: &Worktree,
         branch: Option<&str>,
-        from_saved: bool,
+        start: &Start,
     ) -> Result<Located, PortError> {
         let repo = repo.to_string();
         let recorded = recorded.clone();
@@ -97,7 +97,8 @@ impl Git for RemoteGit {
                 repo,
                 recorded,
                 branch,
-                given_up: !from_saved,
+                given_up: *start != Start::Wip,
+                start: Some(start.clone()),
             },
         )
     }
@@ -105,6 +106,11 @@ impl Git for RemoteGit {
     fn worktree(&self, repo: &str, ticket: TicketId) -> Result<Worktree, PortError> {
         let repo = repo.to_string();
         self.call(ticket, GitCall::Worktree { repo })
+    }
+
+    fn fresh_worktree(&self, repo: &str, ticket: TicketId) -> Result<Worktree, PortError> {
+        let repo = repo.to_string();
+        self.call(ticket, GitCall::FreshWorktree { repo })
     }
 
     fn worktree_on(
@@ -143,6 +149,18 @@ impl Git for RemoteGit {
         self.in_worktree(worktree, |worktree| GitCall::MergeMain { worktree })
     }
 
+    fn renumber_migrations(
+        &self,
+        worktree: &Worktree,
+        migrations: &Migrations,
+    ) -> Result<Option<Renumbered>, PortError> {
+        let migrations = migrations.clone();
+        self.in_worktree(worktree, |worktree| GitCall::RenumberMigrations {
+            worktree,
+            migrations,
+        })
+    }
+
     fn abort_merge(&self, worktree: &Worktree) -> Result<(), PortError> {
         self.in_worktree(worktree, |worktree| GitCall::AbortMerge { worktree })
     }
@@ -150,6 +168,19 @@ impl Git for RemoteGit {
     fn reset(&self, worktree: &Worktree, to: &CommitSha) -> Result<(), PortError> {
         let to = to.clone();
         self.in_worktree(worktree, |worktree| GitCall::Reset { worktree, to })
+    }
+
+    fn stray_paths(&self, worktree: &Worktree) -> Result<Vec<String>, PortError> {
+        self.in_worktree(worktree, |worktree| GitCall::StrayPaths { worktree })
+    }
+
+    fn discard_strays(
+        &self,
+        worktree: &Worktree,
+        to: &CommitSha,
+    ) -> Result<Vec<String>, PortError> {
+        let to = to.clone();
+        self.in_worktree(worktree, |worktree| GitCall::DiscardStrays { worktree, to })
     }
 
     fn tree(&self, worktree: &Worktree, commit: &CommitSha) -> Result<String, PortError> {
@@ -254,6 +285,10 @@ impl Git for RemoteGit {
         self.in_worktree(worktree, |worktree| GitCall::Uncommitted { worktree })
     }
 
+    fn worktree_diff(&self, worktree: &Worktree) -> Result<String, PortError> {
+        self.in_worktree(worktree, |worktree| GitCall::WorktreeDiff { worktree })
+    }
+
     fn on_main(&self, worktree: &Worktree, paths: &[String]) -> Result<Vec<String>, PortError> {
         let paths = paths.to_vec();
         self.in_worktree(worktree, |worktree| GitCall::OnMain { worktree, paths })
@@ -272,6 +307,20 @@ impl Git for RemoteGit {
             commit,
             path,
             line,
+        })
+    }
+
+    fn main_holds(
+        &self,
+        worktree: &Worktree,
+        path: &str,
+        quotes: &[String],
+    ) -> Result<bool, PortError> {
+        let (path, quotes) = (path.to_string(), quotes.to_vec());
+        self.in_worktree(worktree, |worktree| GitCall::MainHolds {
+            worktree,
+            path,
+            quotes,
         })
     }
 

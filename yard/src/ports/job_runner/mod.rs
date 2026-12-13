@@ -2,11 +2,16 @@
 //! job's harness through `yard supervise` and the `harness` crate.
 
 pub mod builtin;
+pub mod compactions;
 pub mod fake;
+pub mod format;
 pub mod live;
+pub mod permission;
 pub mod reading;
 pub mod remote;
+pub mod slots;
 pub mod supervise;
+pub mod test_report;
 
 use std::fmt;
 use std::path::PathBuf;
@@ -39,9 +44,15 @@ pub enum JobKind {
     /// on one subject, its prompt the brief `yardd` built. Not a row in
     /// `jobs`.
     Activation,
+    /// A job an activation starts with `yard job run`
+    /// (`docs/design/harness.md`, section 1): it reads and computes for
+    /// the activation, its parent, and writes nothing to the store. A row
+    /// in `jobs` with no run.
+    Helper,
     /// The console's summary of a topic (`console-api.md`, "Summarise"): one
-    /// short model session the owner waits for. It is outside the job cap
-    /// (D-340-1): it takes no job slot and no build slot.
+    /// short model session the owner waits for, its prompt the thread's
+    /// posts. A row in `summary_jobs`, not in `jobs`. It is outside the job
+    /// cap (D-340-1): it takes no job slot and no build slot.
     Summarise,
 }
 
@@ -57,8 +68,15 @@ pub struct ActivationJob {
     pub timeout_ms: u64,
     /// The role's token for this activation, set in the job's environment
     /// as `YARD_TOKEN`: valid while the activation runs (roles.md
-    /// section 7).
+    /// section 7). Empty for a helper job, which runs with no token.
     pub token: String,
+    /// The role's `compact_window_tokens`, set in the job's environment as
+    /// `CLAUDE_CODE_AUTO_COMPACT_WINDOW` (roles.md section 10).
+    pub compact_window_tokens: u64,
+    /// `[owner] permission_wait_secs`: the session gets yard's permission
+    /// prompt tool, and a prompt waits this long for the owner (harness.md,
+    /// H12). `None`: no prompt tool.
+    pub permission_wait_secs: Option<u64>,
 }
 
 // The token is a credential: it is never printed.
@@ -69,6 +87,7 @@ impl fmt::Debug for ActivationJob {
             .field("model", &self.model)
             .field("timeout_ms", &self.timeout_ms)
             .field("token", &"<redacted>")
+            .field("compact_window_tokens", &self.compact_window_tokens)
             .finish()
     }
 }
@@ -76,6 +95,25 @@ impl fmt::Debug for ActivationJob {
 impl fmt::Display for JobKind {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.serialize(f)
+    }
+}
+
+/// A command a check job runs in place of the repo's check, under the
+/// check's environment, with no base run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CheckCommand {
+    pub run: String,
+    /// In place of the repo's `check_timeout_secs`; `None` keeps it.
+    pub timeout: Option<std::time::Duration>,
+}
+
+impl CheckCommand {
+    /// `run` under the check's own timeout.
+    pub fn new(run: &str) -> CheckCommand {
+        CheckCommand {
+            run: run.to_string(),
+            timeout: None,
+        }
     }
 }
 
@@ -136,10 +174,53 @@ pub struct JobSpec {
     /// (`docs/design/models.md`, section 3). Empty when no reading is
     /// stored.
     pub quota: QuotaView,
+    /// The step whose model list the job takes, when its pipeline node
+    /// names one (`models = "fix"`); `None` takes the list of `kind`.
+    pub models: Option<JobKind>,
     /// The commit the job is for, when the step names one: the head a
     /// review or verify judges. The review worker fetches it into a
     /// checkout of its own (identities.md ticket 6). `None` otherwise.
     pub head: Option<crate::types::CommitSha>,
+    /// The build slot a check holds, numbered from 1 (repos.md section 3):
+    /// it runs in that slot's checkout with `check_env` filled for it. Set
+    /// by the gate as it takes the slot; `None` before, and for every job
+    /// that takes none.
+    pub slot: Option<u32>,
+    /// For a check run at the merge step: the repo's `merge_check`, run in
+    /// place of its check, with no base run; for a `command` node's run, its
+    /// command. `None` for every other job, the local check included.
+    pub command: Option<CheckCommand>,
+    /// The host's build cap in effect as the job starts, which the gate
+    /// fills for a job that takes a build slot: a check's runner divides the
+    /// host's cores by it for `RUST_TEST_THREADS` and `CARGO_BUILD_JOBS`
+    /// (repos.md section 5). `None` before then, and where no gate runs.
+    pub builds: Option<u32>,
+    /// What an author's job of the lane's session carries
+    /// (`docs/design/pipeline.md`, section 4). Empty for every other job.
+    pub lane: LaneJob,
+    /// The most input plus output tokens the job may use: its supervisor
+    /// stops it once its turns reach this (a summary job's reserve,
+    /// `console-api.md`, Summarise). `None`: no limit.
+    pub token_limit: Option<u64>,
+}
+
+/// What an author's job carries for the lane's session.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LaneJob {
+    /// The entry the lane's session runs on: a `continue` node's pick takes
+    /// it ahead of the list's order while it may run.
+    pub session_model: Option<String>,
+    /// For a job that resumes the session: the key of the job it continues,
+    /// and what is new on the ticket since the session's last prompt. Its
+    /// prompt is then the node's ask, this, the node's own input and how to
+    /// end, in place of the full brief.
+    pub resume: Option<String>,
+    pub news: Option<String>,
+    /// What the session is given again when the harness compacts it: the
+    /// ticket, every decision on it and the open findings.
+    pub restore: Option<String>,
+    /// The context size the harness compacts the session at.
+    pub compact_window_tokens: Option<u64>,
 }
 
 /// The quota readings as a pick reads them. A reading is keyed by its
@@ -169,6 +250,11 @@ pub struct QuotaView {
     /// reached a model and this is its one retry: the retry starts on the
     /// same entry, whatever the readings say now (section 3).
     pub same: Option<String>,
+    /// The entries (`<model>[:<effort>]`) of this step stopped on the host
+    /// the job runs on, each with why: repeated instant failures stopped
+    /// dispatch there until a resume (models.md, amendment 2026-12-11). A
+    /// pick passes them over, a retry's `same` too.
+    pub stopped: std::collections::BTreeMap<String, String>,
 }
 
 impl QuotaView {
@@ -210,6 +296,12 @@ impl QuotaView {
     /// Whether no reading keeps any entry out.
     pub fn is_clear(&self) -> bool {
         self.held.is_empty() && self.out.is_empty()
+    }
+
+    /// Whether `why`, the reason an entry was passed over, is a dispatch
+    /// stop's.
+    pub fn stops(&self, why: &str) -> bool {
+        self.stopped.values().any(|stopped| stopped == why)
     }
 
     /// Why a quota retry passes over `entry`.
@@ -254,6 +346,9 @@ pub struct CheckFailure {
     /// The failed tests the check named; empty for a compile, format or lint
     /// error.
     pub tests: Vec<String>,
+    /// For a check killed at `check_timeout_secs`, the tests still running
+    /// at the kill; `None` for a check that ended on its own.
+    pub running: Option<Vec<String>>,
     /// Where the check's full output is.
     pub log: String,
 }
@@ -329,6 +424,11 @@ pub struct JobResult {
     /// section 2), never shown as the job's text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub errors: Option<String>,
+    /// The job was cut short: its supervisor, or the host it ran on, went
+    /// with no end recorded (`exit` is `lost`: a restart, a kill, a lost
+    /// worker). A timeout, a stop or a harness that failed is not a cut.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cut: bool,
 }
 
 /// What a question pass's `DESCRIPTION:` line says of a ticket's two
@@ -411,10 +511,31 @@ pub struct Usage {
     /// The job's wall time as its record gives it.
     #[serde(default)]
     pub duration_ms: Option<u64>,
+    /// How many times the harness compacted the session in this run, and
+    /// the context in tokens its newest turn read (`docs/design/roles.md`,
+    /// section 10). Set for a `builtin` harness only.
+    #[serde(default)]
+    pub compactions: Option<u32>,
+    #[serde(default)]
+    pub last_context: Option<u64>,
 }
 
 // A cost is read from JSON, which has no NaN.
 impl Eq for Usage {}
+
+impl Usage {
+    /// Where the cost came from, as the job's row keeps it in
+    /// `cost_source`: `none` when there is no cost, so a job with no cost
+    /// says so, `estimated` when the runner estimated it, `reported`
+    /// otherwise.
+    pub fn cost_source(&self) -> &'static str {
+        match (self.cost_usd, self.cost_estimated) {
+            (None, _) => "none",
+            (Some(_), Some(true)) => "estimated",
+            (Some(_), _) => "reported",
+        }
+    }
+}
 
 /// A Verifier's evidence that a finding it keeps open still stands: `line`,
 /// quoted from `file` at the commit it verified, still shows the defect, and
@@ -436,6 +557,11 @@ pub enum JobOutput {
     /// means it approves.
     Review {
         findings: Vec<(String, Cause)>,
+        /// The places in `findings` of those the reviewer marked
+        /// `blocks_main`: the change does not fix its repo's red main
+        /// (order.md, Amendment 2026-12-12).
+        #[serde(default)]
+        blocks_main: Vec<usize>,
     },
     /// A verify: the findings that are still open; new findings on lines
     /// the fix diff changed; of the open ones, the `UNDECIDED` ones whose
@@ -445,6 +571,10 @@ pub enum JobOutput {
     Verify {
         open: Vec<FindingId>,
         new: Vec<String>,
+        /// The places in `new` of those the verify marked `blocks_main`:
+        /// on a red main's fix, the new defect leaves main red (t-683).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        blocks_main: Vec<usize>,
         surveyor: Vec<FindingId>,
         preexisting: Vec<FindingId>,
         /// Findings whose cause the verify changed, with the new cause.
@@ -465,6 +595,12 @@ pub enum JobOutput {
         /// commit does not hold, is unverified (D-203-1).
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         quotes: Vec<(FindingId, Quote)>,
+        /// The title for each ticket filed from this verify: `"<finding
+        /// id>"` for a finding in `preexisting`, `"elsewhere:<index>"` for an
+        /// `elsewhere` string, counted from 0 (descriptions.md, section 7).
+        /// A title missing, empty or too long falls back when filed.
+        #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+        titles: std::collections::BTreeMap<String, String>,
     },
     /// A question pass: one entry per question no doc answers, and its
     /// `DESCRIPTION:` line: which of the ticket's two opening parts it found
@@ -477,37 +613,67 @@ pub enum JobOutput {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         warning: Option<String>,
     },
-    /// A local check: the tests that failed, and of those the ones that fail
-    /// on the base commit too. Both empty when the log names none. `exit` is
-    /// how the check ended, as its supervisor recorded it (see
-    /// [`CheckEnd::of`]); empty from a worker that predates it.
+    /// A local check: the tests that failed, and of those and `running` the
+    /// ones that fail on the base commit too. Both empty when the log names
+    /// none. `exit` is how the check ended, as its supervisor recorded it
+    /// (see [`CheckEnd::of`]); empty from a worker that predates it.
+    /// `running`: for a check killed at its timeout, the tests its log says
+    /// were still running (`running_test_pattern`); empty otherwise.
+    /// `base_timed_out`: the base run was killed at `base_timeout_secs`, so
+    /// the tests it names as failed or still running fail on the base.
+    ///
+    /// A check that failed as a run ([`CheckEnd::Failed`]) was run again
+    /// once on the same head before this result (D-424-1): its failed tests
+    /// with the repo's `check_tests`, or the whole check when it names none
+    /// or has no `check_tests`. `failed` holds only the tests that failed
+    /// again, and `flaky` those that passed on the rerun. A rerun that passed
+    /// leaves the job succeeded with `exit` still the first run's failure:
+    /// that is how a check that passed on its rerun is told from one that
+    /// passed at once.
+    ///
+    /// `token_lost`: the check ran with a lane token its runner lost in a
+    /// restart (tokens are never on disk), so it got no base run and
+    /// `failed_on_base` is empty. The conductor runs the check again as a new
+    /// job with a fresh token (D-497-1).
     Check {
         failed: Vec<String>,
         failed_on_base: Vec<String>,
         #[serde(default)]
         exit: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        flaky: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        running: Vec<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        base_timed_out: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        token_lost: bool,
+        /// For a repo that sets `test_report`, what was wrong with the
+        /// report its run (or rerun) left: `test report missing` or `test
+        /// report unreadable: <reason>`. Such a run names no test, so none
+        /// is flaky. `None` when the report was read, or none is set.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        test_report: Option<String>,
     },
     /// A diagnosis: the cause confirmed, or what was ruled out
     /// (`docs/design/review-rounds.md`, section 2a).
     Diagnosis(Diagnosis),
-    /// A job whose kind answers with a block, that ended done but whose last
-    /// message holds no block, or one that does not parse: `error` says
-    /// which. Its work may be done and only its delivery failed, so the
-    /// conductor runs it once more (rule `no_block`). A block that parses but
-    /// names a finding the job was not sent, or names one twice, is not this:
-    /// it is [`JobOutput::None`].
-    NoBlock {
-        error: String,
+    /// A verify that ended well, as the host that ran it read its memory,
+    /// swap and disk at the end. Its findings are in its `yard job end`
+    /// form, which the conductor reads; the reading goes with them when the
+    /// form keeps a finding open.
+    Reading {
+        reading: String,
     },
     /// A build or fix job sent back to repair a failed local check that
-    /// ended `STATUS: BLOCKED main_red: <what>`: the failure is main's, which
-    /// is red. `what` is the job's text after the colon. The job failed.
+    /// ended `blocked` with kind `main_red`: the failure is main's, which is
+    /// red. `what` is the form's `details`. The job failed.
     MainRed {
         what: String,
     },
-    /// A job that ended with one of the two `STATUS: BLOCKED` forms the
-    /// briefs give: the host or a tool stopped it, or a guard refused a
-    /// command it needs (`docs/design/parks.md`, section 2). It parks.
+    /// A job that ended `blocked` with kind `environment` or `denied`: the
+    /// host or a tool stopped it, or a guard refused a command it needs
+    /// (`docs/design/parks.md`, section 2). It parks.
     Blocked(Blocked),
 }
 
@@ -520,6 +686,9 @@ pub enum Diagnosis {
     /// The cause, where it is, and a reproduction that fails now: a test,
     /// a command, or both. `local` says whether it fails where the repo's
     /// local check runs; `ci_job` names the CI job that runs where it does.
+    /// `written`: the diagnosis wrote the test itself; `test_patch` is the
+    /// worktree's diff that holds it, which the conductor reads after the
+    /// job (review-rounds.md, section 2e).
     Confirmed {
         file: String,
         line: u64,
@@ -530,6 +699,10 @@ pub enum Diagnosis {
         local: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         ci_job: Option<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        written: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        test_patch: Option<String>,
     },
     /// No cause found: what was ruled out, and how. Never empty.
     NotFound { ruled_out: Vec<String> },
@@ -555,9 +728,9 @@ impl BlockedKind {
     }
 }
 
-/// A job's `STATUS: BLOCKED environment: ...` or `STATUS: BLOCKED denied:
-/// ...` line, read. `text` is the line after the kind's word; a `denied`
-/// line also gives the parts it holds of `command`, `cwd` and `refused`.
+/// A job's `blocked` result, of kind `environment` or `denied`, from the
+/// form it ended with through `yard job end`. `text` is its `details`; a
+/// `denied` also gives `command`, `cwd` and `refused`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Blocked {
     pub kind: BlockedKind,
@@ -574,63 +747,6 @@ pub struct Blocked {
     /// predates it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reading: Option<String>,
-}
-
-/// The marker before a `denied` line's directory.
-const CWD_MARK: &str = " | cwd: ";
-/// The marker before a `denied` line's refusal.
-const REFUSED_MARK: &str = " | refused by: ";
-
-impl Blocked {
-    /// The `blocked` the last `STATUS:` line of `text` gives, when it is
-    /// `STATUS: BLOCKED environment: ...` or `STATUS: BLOCKED denied: ...`.
-    /// Any other last `STATUS:` line, `STATUS: BLOCKED <reason>` included,
-    /// gives none: a failed job, as before. A `denied` line is split on the
-    /// last ` | cwd: ` and the last ` | refused by: `, so a pipe inside the
-    /// command survives; a part the line lacks is left out, and the line
-    /// still parks `denied`.
-    pub fn parse(text: &str) -> Option<Blocked> {
-        let line = text
-            .lines()
-            .map(str::trim)
-            .rfind(|line| line.starts_with("STATUS:"))?;
-        let rest = line
-            .strip_prefix("STATUS:")?
-            .trim_start()
-            .strip_prefix("BLOCKED")?;
-        let rest = rest.trim_start();
-        if let Some(text) = rest.strip_prefix("environment:") {
-            return Some(Blocked {
-                kind: BlockedKind::Environment,
-                text: text.trim().to_string(),
-                command: None,
-                cwd: None,
-                refused: None,
-                reading: None,
-            });
-        }
-        let text = rest.strip_prefix("denied:")?.trim();
-        let cwd_at = text.rfind(CWD_MARK);
-        let refused_at = text.rfind(REFUSED_MARK);
-        // Each part runs from its marker to the other marker after it, or
-        // to the end.
-        let part = |at: Option<usize>, mark: &str, other: Option<usize>| {
-            at.map(|at| {
-                let end = other.filter(|other| *other > at).unwrap_or(text.len());
-                text[at + mark.len()..end].trim().to_string()
-            })
-        };
-        let first = [cwd_at, refused_at].into_iter().flatten().min();
-        let command = text[..first.unwrap_or(text.len())].trim();
-        Some(Blocked {
-            kind: BlockedKind::Denied,
-            text: text.to_string(),
-            command: (!command.is_empty()).then(|| command.to_string()),
-            cwd: part(cwd_at, CWD_MARK, refused_at).filter(|cwd| !cwd.is_empty()),
-            refused: part(refused_at, REFUSED_MARK, cwd_at).filter(|r| !r.is_empty()),
-            reading: None,
-        })
-    }
 }
 
 /// How a local check ended, read from its `exit`.
@@ -666,6 +782,131 @@ impl CheckEnd {
                 Some(Ok(_)) => CheckEnd::Failed,
             },
         }
+    }
+}
+
+/// Runs a closure with a runner built from the values in force now.
+pub type FreshBuilder<'a> = dyn Fn(&mut dyn FnMut(&dyn JobRunner)) -> bool + 'a;
+
+/// A pass's jobs, with each launch built again from the values in force
+/// then: a model list or timeout `yard set` stored while the pass runs is
+/// the next job's, and a job already started keeps the one it started with
+/// (`docs/design/settings.md`). Every other call goes to `held`, the runner
+/// the pass began with, which finds, waits on and stops the jobs it started.
+pub struct FreshJobs<'a> {
+    pub held: &'a dyn JobRunner,
+    /// Runs the closure it is given with a runner built from the values in
+    /// force now; `false`, with the closure not run, when they cannot be
+    /// read or the runner cannot be built: the launch then goes to `held`.
+    pub fresh: &'a FreshBuilder<'a>,
+}
+
+impl FreshJobs<'_> {
+    fn launching<R>(&self, call: impl FnOnce(&dyn JobRunner) -> R) -> R {
+        let mut call = Some(call);
+        let mut out = None;
+        let ran = (self.fresh)(&mut |runner| {
+            if let Some(call) = call.take() {
+                out = Some(call(runner));
+            }
+        });
+        match (ran, out, call) {
+            (_, Some(out), _) => out,
+            (_, None, Some(call)) => call(self.held),
+            (_, None, None) => unreachable!("a launch ran twice"),
+        }
+    }
+}
+
+impl JobRunner for FreshJobs<'_> {
+    fn pick(&self, spec: &JobSpec) -> Option<Pick> {
+        self.launching(|runner| runner.pick(spec))
+    }
+
+    fn start(&self, key: &str, spec: &JobSpec) -> Result<JobHandle, PortError> {
+        self.launching(|runner| runner.start(key, spec))
+    }
+
+    fn start_routed(
+        &self,
+        key: &str,
+        spec: &JobSpec,
+        review: Option<bool>,
+    ) -> Result<JobHandle, PortError> {
+        self.launching(|runner| runner.start_routed(key, spec, review))
+    }
+
+    fn resume(
+        &self,
+        key: &str,
+        from: &JobHandle,
+        spec: &JobSpec,
+        prompt: &str,
+    ) -> Result<JobHandle, PortError> {
+        self.launching(|runner| runner.resume(key, from, spec, prompt))
+    }
+
+    fn resume_routed(
+        &self,
+        key: &str,
+        from: &JobHandle,
+        spec: &JobSpec,
+        prompt: &str,
+        review: Option<bool>,
+    ) -> Result<JobHandle, PortError> {
+        self.launching(|runner| runner.resume_routed(key, from, spec, prompt, review))
+    }
+
+    fn find(&self, key: &str) -> Result<Option<JobHandle>, PortError> {
+        self.held.find(key)
+    }
+
+    fn stop(&self, key: &str) -> Result<(), PortError> {
+        self.held.stop(key)
+    }
+
+    fn wait(&self, job: &JobHandle) -> Result<JobState, PortError> {
+        self.held.wait(job)
+    }
+
+    fn wait_for(&self, job: &JobHandle, timeout: Duration) -> Result<Option<JobState>, PortError> {
+        self.held.wait_for(job, timeout)
+    }
+
+    fn result(&self, job: &JobHandle) -> Result<JobResult, PortError> {
+        self.held.result(job)
+    }
+
+    fn reported_tokens(&self, job: &JobHandle) -> Result<Option<u64>, PortError> {
+        self.held.reported_tokens(job)
+    }
+
+    fn send(&self, job: &JobHandle, text: &str) -> Result<harness::Sent, PortError> {
+        self.held.send(job, text)
+    }
+
+    fn tools(&self, job: &JobHandle) -> Option<crate::worker::protocol::JobTools> {
+        self.held.tools(job)
+    }
+
+    fn check_command(&self) -> Option<Vec<String>> {
+        self.held.check_command()
+    }
+
+    fn ends_through_tool(&self, kind: JobKind) -> bool {
+        self.held.ends_through_tool(kind)
+    }
+
+    fn can_resume(&self, job: &JobHandle) -> bool {
+        self.held.can_resume(job)
+    }
+
+    fn same_harness(&self, job: &JobHandle, model: &str) -> bool {
+        self.held.same_harness(job, model)
+    }
+
+    fn recorded_by(&self, kind: JobKind) -> Option<String> {
+        self.held.recorded_by(kind)
     }
 }
 
@@ -714,6 +955,20 @@ pub trait JobRunner {
         Ok(None)
     }
 
+    /// How many times the harness has compacted the session of `job`, with a
+    /// later turn showing it ran on: the transcript is read, not the job's
+    /// record. When `ended`, the job runs no more, so a compaction it ended
+    /// right after counts too. `None` when its runner cannot tell (roles.md
+    /// section 10).
+    fn compactions_confirmed(
+        &self,
+        job: &JobHandle,
+        ended: bool,
+    ) -> Result<Option<u32>, PortError> {
+        let _ = (job, ended);
+        Ok(None)
+    }
+
     /// Give the running session of `job` the message `text`
     /// (`docs/design/harness.md` section 2) and return the answer once its
     /// supervisor gives one: `Sent` when the model was given it mid-run,
@@ -744,11 +999,31 @@ pub trait JobRunner {
         None
     }
 
-    /// Whether this runner's model jobs can run `yard job end`, as a job on
-    /// a host with the CLI and a lane token can. The conductor requires a
-    /// build to record its result through the tool only when they can.
-    fn ends_through_tool(&self) -> bool {
+    /// The number of the build slot the job started under `key` holds, from
+    /// 1, when its runner gives slots numbers: the check's `check.started`
+    /// records it. `None` otherwise.
+    fn slot(&self, key: &str) -> Option<u32> {
+        let _ = key;
+        None
+    }
+
+    /// Whether this runner's model jobs of `kind` can run `yard job end`, as
+    /// a job on a host with the CLI and a lane token can. The conductor
+    /// requires an author's job to record its result through the tool only
+    /// when they can. A live runner answers alike for every kind.
+    fn ends_through_tool(&self, kind: JobKind) -> bool {
+        let _ = kind;
         false
+    }
+
+    /// Whether the conductor can learn the result of a `kind` job this runner
+    /// starts, through `yard job end` or through [`JobRunner::result`]. A
+    /// review, verify or diagnose job gives its result only through the
+    /// tool, so a runner whose jobs cannot run it (a `--direct` run's)
+    /// cannot give one, and the conductor starts none (D-474-1).
+    fn reads_result(&self, kind: JobKind) -> bool {
+        let _ = kind;
+        true
     }
 
     /// Whether the ended job `job` can be resumed: its session kept, so a
@@ -756,6 +1031,14 @@ pub trait JobRunner {
     fn can_resume(&self, job: &JobHandle) -> bool {
         let _ = job;
         false
+    }
+
+    /// Whether the harness that serves `model` now is the one the ended job
+    /// `job` ran in: a session id is the harness's own, so another harness
+    /// cannot resume it. A runner that keeps one harness says so.
+    fn same_harness(&self, job: &JobHandle, model: &str) -> bool {
+        let _ = (job, model);
+        true
     }
 
     /// The actor the record of a `kind` job's result carries: the identity
@@ -815,56 +1098,5 @@ pub trait JobRunner {
     ) -> Result<JobHandle, PortError> {
         let _ = review;
         self.resume(key, from, spec, prompt)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{Blocked, BlockedKind};
-
-    #[test]
-    fn an_environment_line_gives_its_text() {
-        let text = "Ran the build.\nSTATUS: BLOCKED environment: cargo test killed: signal 9\n";
-        let blocked = Blocked::parse(text).unwrap();
-        assert_eq!(blocked.kind, BlockedKind::Environment);
-        assert_eq!(blocked.text, "cargo test killed: signal 9");
-        assert_eq!(blocked.command, None);
-    }
-
-    #[test]
-    fn a_denied_line_splits_on_the_last_markers_and_keeps_a_pipe_in_the_command() {
-        let text = "STATUS: BLOCKED denied: ps aux | grep yard | cwd: /lanes/t-1 | refused by: Bash(ps:*) is not allowed";
-        let blocked = Blocked::parse(text).unwrap();
-        assert_eq!(blocked.kind, BlockedKind::Denied);
-        assert_eq!(blocked.command.as_deref(), Some("ps aux | grep yard"));
-        assert_eq!(blocked.cwd.as_deref(), Some("/lanes/t-1"));
-        assert_eq!(
-            blocked.refused.as_deref(),
-            Some("Bash(ps:*) is not allowed")
-        );
-    }
-
-    #[test]
-    fn a_denied_line_missing_a_part_still_parks_denied_with_the_parts_it_gave() {
-        let blocked =
-            Blocked::parse("STATUS: BLOCKED denied: rm -rf target | refused by: no").unwrap();
-        assert_eq!(blocked.kind, BlockedKind::Denied);
-        assert_eq!(blocked.text, "rm -rf target | refused by: no");
-        assert_eq!(blocked.command.as_deref(), Some("rm -rf target"));
-        assert_eq!(blocked.cwd, None);
-        assert_eq!(blocked.refused.as_deref(), Some("no"));
-    }
-
-    #[test]
-    fn any_other_blocked_line_or_an_earlier_one_is_no_block() {
-        assert_eq!(
-            Blocked::parse("STATUS: BLOCKED the tests need a database"),
-            None
-        );
-        assert_eq!(Blocked::parse("STATUS: DONE"), None);
-        assert_eq!(
-            Blocked::parse("STATUS: BLOCKED environment: disk full\nSTATUS: DONE"),
-            None
-        );
     }
 }

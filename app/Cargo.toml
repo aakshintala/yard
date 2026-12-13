@@ -5,6 +5,7 @@ edition = "2024"
 description = "The Yard app for the Mac and the iPhone"
 license = "MIT"
 publish = false
+default-run = "yard-app"
 
 # Its own workspace: building yardd never builds Rune.
 [workspace]
@@ -15,8 +16,8 @@ path = "src/main.rs"
 
 [dependencies]
 # Rune has no release. Pinned to one commit of its dev branch; a bump is its own pull request.
-rune = { git = "https://github.com/anomalyco/rune", rev = "3884ddc3da28702fd2fb3eb5b737c866e07c69f8" }
-rune-kit = { git = "https://github.com/anomalyco/rune", rev = "3884ddc3da28702fd2fb3eb5b737c866e07c69f8", default-features = false }
+rune = { git = "https://github.com/anomalyco/rune", rev = "208e42b8fc03918161c3895614c952bd644e22b5" }
+rune-kit = { git = "https://github.com/anomalyco/rune", rev = "208e42b8fc03918161c3895614c952bd644e22b5", default-features = false, features = ["markdown", "syntax"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 ureq = "3"
@@ -25,25 +26,29 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 # The content hash `yardd` names a picture by is the SHA-256 of its bytes; a picture is checked
 # against it before it is kept. ureq's TLS already builds it.
 ring = "0.17"
+# A passkey's fields are base64url, and a signed write's assertion header base64 (console-api.md,
+# Passkey). ureq already builds it.
+base64 = "0.23"
 
-# The Mac's open panel and the iPhone's photo library (`src/platform/`), through the Objective-C
+# The Mac's open panel, the iPhone's photo library and the passkey (`src/platform/`), through the Objective-C
 # runtime. Rune's own open panel (`native-file-dialog`) does not build at this pin.
 [target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
 objc2 = "0.6"
-objc2-foundation = { version = "0.3", features = ["std", "NSString", "NSURL", "NSError", "NSArray", "NSItemProvider", "block2"] }
+objc2-foundation = { version = "0.3", features = ["std", "NSString", "NSURL", "NSError", "NSArray", "NSItemProvider", "NSData", "block2"] }
 block2 = "0.6"
+
+[dev-dependencies]
+# The icon test renders each of the Icon Composer file's layers (tests/install.rs). Rune already
+# builds it.
+resvg = { version = "0.50", default-features = false }
 
 # Cargo does not inherit a dependency's patches: Rune's README lists these, at the same commit.
 [patch.crates-io]
-winit = { git = "https://github.com/anomalyco/rune", rev = "3884ddc3da28702fd2fb3eb5b737c866e07c69f8" }
-sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "3884ddc3da28702fd2fb3eb5b737c866e07c69f8" }
-parley_engine = { git = "https://github.com/anomalyco/rune", rev = "3884ddc3da28702fd2fb3eb5b737c866e07c69f8" }
-wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "3884ddc3da28702fd2fb3eb5b737c866e07c69f8" }
-naga = { git = "https://github.com/anomalyco/rune", rev = "3884ddc3da28702fd2fb3eb5b737c866e07c69f8" }
-accesskit_windows = { git = "https://github.com/anomalyco/rune", rev = "3884ddc3da28702fd2fb3eb5b737c866e07c69f8" }
-accesskit_macos = { git = "https://github.com/anomalyco/rune", rev = "3884ddc3da28702fd2fb3eb5b737c866e07c69f8" }
-accesskit_atspi_common = { git = "https://github.com/anomalyco/rune", rev = "3884ddc3da28702fd2fb3eb5b737c866e07c69f8" }
-accesskit_unix = { git = "https://github.com/anomalyco/rune", rev = "3884ddc3da28702fd2fb3eb5b737c866e07c69f8" }
+winit = { git = "https://github.com/anomalyco/rune", rev = "208e42b8fc03918161c3895614c952bd644e22b5" }
+sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "208e42b8fc03918161c3895614c952bd644e22b5" }
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "208e42b8fc03918161c3895614c952bd644e22b5" }
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "208e42b8fc03918161c3895614c952bd644e22b5" }
+naga = { git = "https://github.com/anomalyco/rune", rev = "208e42b8fc03918161c3895614c952bd644e22b5" }
 
 # As Rune's own workspace: no debug info for dependencies, line tables for the app.
 [profile.dev]
@@ -64,4 +69,9 @@ opt-level = 3
 [profile.dev.package.miniz_oxide]
 opt-level = 3
 [profile.dev.package.image-webp]
+opt-level = 3
+# Rendering the app icon's layers unoptimised takes seconds an image (tests/install.rs).
+[profile.dev.package.resvg]
+opt-level = 3
+[profile.dev.package.tiny-skia]
 opt-level = 3

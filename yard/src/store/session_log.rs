@@ -81,7 +81,7 @@ pub(super) fn side(kind: Option<JobKind>) -> Option<&'static str> {
     match kind? {
         JobKind::Build | JobKind::Fix | JobKind::Diagnose | JobKind::Questions => Some("author"),
         JobKind::Review | JobKind::Behaviour | JobKind::Verify => Some("review"),
-        JobKind::Check | JobKind::Activation | JobKind::Summarise => None,
+        JobKind::Check | JobKind::Activation | JobKind::Summarise | JobKind::Helper => None,
     }
 }
 
@@ -183,7 +183,9 @@ impl Store {
         let activation: Option<(String, Option<String>, Option<i64>)> = self
             .conn
             .query_row(
-                "SELECT role, model, ticket FROM activations WHERE key = ?1",
+                // A helper job is read as its parent activation is.
+                "SELECT role, model, ticket FROM activations
+                 WHERE key = ?1 OR id = (SELECT parent FROM jobs WHERE key = ?1)",
                 [job],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
@@ -250,6 +252,23 @@ impl Store {
                 |row| row.get(0),
             )
             .optional()?)
+    }
+
+    /// Whether the job keyed `job` is of a closed ticket, merged or not. A
+    /// parked ticket is open, and a key that names no ticket is not closed.
+    pub fn job_ticket_closed(&self, job: &str) -> Result<bool, StoreError> {
+        let id =
+            crate::worker::key_ticket(job).and_then(|t| t.strip_prefix("t-")?.parse::<i64>().ok());
+        let Some(id) = id else {
+            return Ok(false);
+        };
+        let state: Option<String> = self
+            .conn
+            .query_row("SELECT state FROM tickets WHERE id = ?1", [id], |row| {
+                row.get(0)
+            })
+            .optional()?;
+        Ok(state == Some(text(&TicketState::Closed)?))
     }
 
     /// The number the next event of the job keyed `job` gets: 0 before any.

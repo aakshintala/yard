@@ -54,6 +54,18 @@ const CORRECTION_MAX: usize = 400;
 /// The part of the full brief and of a boundary prompt that holds the
 /// headlines.
 pub const HEADLINES: &str = "What your other sessions wrote";
+/// The lines the fixed part sits between, at a session's start and after
+/// each compaction (section 10, Two kinds of state).
+pub const FIXED_OPEN: &str = "<yard-fixed>\n";
+pub const FIXED_CLOSE: &str = "</yard-fixed>\n\n";
+/// The subject header `restore` puts in place of part 6 (section 10).
+pub const SUBJECT_HEADER_MAX: usize = 4000;
+/// What `yard activation compact-note` prints: the harness's instruction
+/// for the summary (section 10, After a compaction).
+pub const COMPACT_NOTE: &str = "When you summarise this session: leave out everything between \
+the lines <yard-fixed> and </yard-fixed>, which is put back whole after the compaction. Keep the \
+id of every record named (P-, D-, J-, C-, L-, E-, A- and S- ids, and ticket ids). Keep every \
+item the session said it is holding.\n";
 
 #[derive(Debug, thiserror::Error)]
 pub enum BriefError {
@@ -109,6 +121,17 @@ pub struct Brief {
 impl Brief {
     pub fn text(&self) -> String {
         self.parts.iter().map(|part| part.text.as_str()).collect()
+    }
+
+    /// The brief as a session gets it: the fixed part, parts 1 to 3,
+    /// between [`FIXED_OPEN`] and [`FIXED_CLOSE`], then the rest.
+    pub fn framed(&self) -> String {
+        let text = self.text();
+        format!(
+            "{FIXED_OPEN}{}{FIXED_CLOSE}{}",
+            &text[..self.stable_bytes],
+            &text[self.stable_bytes..]
+        )
     }
 
     /// SHA-256 of the stable part (parts 1 to 3), in hex.
@@ -286,6 +309,159 @@ pub fn build(
     })
 }
 
+/// What `yard activation restore` prints after a compaction (section 10,
+/// After a compaction): `brief`, built now for `subject`, framed, with a
+/// subject header in place of part 6, then the subject's newest posts,
+/// whole, within `restore_posts_max_bytes`. The header is the ticket's id,
+/// title, state and done-when list, or a topic's root post, within
+/// [`SUBJECT_HEADER_MAX`] bytes with the command for the rest; a subject
+/// with neither has its part 6 cut to that size.
+pub fn restore(
+    store: &Store,
+    role: &Role,
+    brief: &Brief,
+    subject: Subject,
+) -> Result<String, BriefError> {
+    // The self-improvement run has no subject: its brief as built now is
+    // what is put back.
+    if subject.kind == SubjectKind::Improve {
+        return Ok(brief.framed());
+    }
+    let about = about(store, subject)?;
+    let part = restore_subject(store, role, brief, subject, &about)?;
+    let mut brief = brief.clone();
+    if let Some(slot) = brief.parts.iter_mut().find(|part| part.name == "Subject") {
+        *slot = part;
+    }
+    Ok(brief.framed())
+}
+
+/// Part 6 as `restore` gives it: the subject header, then the newest posts.
+fn restore_subject(
+    store: &Store,
+    role: &Role,
+    brief: &Brief,
+    subject: Subject,
+    about: &About,
+) -> Result<Part, BriefError> {
+    let id = subject.id.unwrap_or_default();
+    // The topic whose posts are the subject's, besides its ticket's.
+    let topic = match subject.kind {
+        SubjectKind::Topic => about.topic,
+        SubjectKind::Post => {
+            let post = store.post(id)?;
+            Some(post.topic.unwrap_or(post.id))
+        }
+        SubjectKind::Park => store.park_topic(&park_event(store, id)?)?,
+        SubjectKind::Due if subject.wake.is_none() => store.commitment(id)?.fired_post,
+        _ => None,
+    };
+    let mut root = None;
+    let header = match (about.ticket, about.topic) {
+        (Some(ticket), _) => {
+            let ticket = store.ticket(ticket)?;
+            let done_when: Vec<&str> = ticket
+                .body
+                .lines()
+                .filter(|line| line.trim_start().starts_with("- ["))
+                .collect();
+            let done_when = match done_when.is_empty() {
+                true => "(none listed)".to_string(),
+                false => done_when.join("\n"),
+            };
+            let rest = format!("\n\nThe rest: `yard ticket show {}`.\n\n", ticket.id);
+            let head = format!(
+                "Ticket {} ({}, {}): {}\n\nDone when:\n{done_when}",
+                ticket.id,
+                ticket.repo,
+                crate::cli::word(&ticket.state).unwrap_or_default(),
+                plain(&ticket.title)
+            );
+            cut(&head, SUBJECT_HEADER_MAX - rest.len()) + &rest
+        }
+        (None, Some(topic)) => {
+            let topic = store.topic(topic)?;
+            root = Some(topic.root.id);
+            let rest = format!("The rest: `yard read --topic {}`.\n\n", topic.root.id);
+            cut_entry(
+                &post_entry(&topic.root, None),
+                SUBJECT_HEADER_MAX - rest.len(),
+            ) + &rest
+        }
+        (None, None) => {
+            let part = brief
+                .parts
+                .iter()
+                .find(|part| part.name == "Subject")
+                .map_or("", |part| part.text.as_str());
+            let body = part.strip_prefix(&heading("Subject")).unwrap_or(part);
+            cut_entry(body, SUBJECT_HEADER_MAX)
+        }
+    };
+    let budget = role.restore_posts_max_bytes;
+    let posts: Vec<Post> = store
+        .subject_posts(about.ticket, topic)?
+        .into_iter()
+        .filter(|post| Some(post.id) != root)
+        .collect();
+    let head = "### The newest posts on the subject\n".to_string();
+    let left_out = |n: usize, newest: Option<i64>| {
+        let older = match (n, topic) {
+            (0, _) => String::new(),
+            (n, Some(topic)) => {
+                format!("{n} older posts left out; `yard read --topic {topic}`\n\n")
+            }
+            (n, None) => format!("{n} older posts left out\n\n"),
+        };
+        // Posts are kept whole or not at all: a cut post could lose the
+        // words the session was answering.
+        match newest {
+            Some(id) => format!(
+                "The newest post, P-{id}, is larger than the budget and is left out; \
+                 `yard read --id {id}`\n\n{older}"
+            ),
+            None => older,
+        }
+    };
+    let mut kept: Vec<String> = Vec::new();
+    let mut used = head.len();
+    let mut newest_left = None;
+    for (at, post) in posts.iter().enumerate() {
+        let entry = post_entry(post, None);
+        // Room for the post and for the note of the older ones it leaves
+        // out; the newest post's own omission note is only printed when it
+        // does not fit, so it takes no room here.
+        let after = left_out(posts.len() - kept.len() - 1, None).len();
+        if used + entry.len() + after > budget {
+            // A post that does not fit is passed over, not the end of the
+            // list: a smaller older one may still fit beside it. The newest
+            // one's note takes the room it needs from then on.
+            if at == 0 {
+                newest_left = Some(post.id);
+                used += left_out(0, newest_left).len();
+            }
+            continue;
+        }
+        used += entry.len();
+        kept.push(entry);
+    }
+    let mut text = heading("Subject") + &header;
+    if !kept.is_empty() || newest_left.is_some() {
+        text += &head;
+        text += &left_out(
+            posts.len() - kept.len() - usize::from(newest_left.is_some()),
+            newest_left,
+        );
+        kept.iter().rev().for_each(|entry| text += entry);
+    }
+    let text = format!("{}\n\n", text.trim_end());
+    Ok(Part {
+        name: "Subject",
+        budget: SUBJECT_HEADER_MAX + budget + heading("Subject").len(),
+        text,
+    })
+}
+
 /// The session a resumed activation goes on from (roles.md section 10,
 /// "Boundaries").
 pub struct Resuming {
@@ -348,18 +524,32 @@ pub fn resume_prompt(
         .is_some_and(|hash| hash != brief.stable_hash())
     {
         text += "The fixed part of your brief changed. It replaces the earlier one:\n\n";
-        text += "<yard-fixed>\n";
+        text += FIXED_OPEN;
         text += &brief.text()[..brief.stable_bytes];
-        text += "</yard-fixed>\n\n";
+        text += FIXED_CLOSE;
     }
+    // A post delivered to the session while it ran is not repeated
+    // (`docs/design/harness.md` section 2): in no subject, and not by the
+    // subject part standing in for what is new.
+    let delivered = store.delivered_to_activation(last.id)?;
     let written = store.written_after(last.shown_seq)?;
-    let new_posts: std::collections::BTreeSet<i64> = written
+    let is_delivered = |id: i64| delivered.contains(&format!("P-{id}"));
+    let written_posts: std::collections::BTreeSet<i64> = written
         .iter()
         .filter(|(kind, _, _)| kind == "post")
         .map(|(_, id, _)| *id)
         .collect();
-    match new_on_topic(store, name, role, subject, &new_posts)? {
+    let new_posts: std::collections::BTreeSet<i64> = written_posts
+        .iter()
+        .copied()
+        .filter(|id| !is_delivered(*id))
+        .collect();
+    let all_delivered = new_posts.is_empty() && !written_posts.is_empty();
+    let delivered_posts: std::collections::BTreeSet<i64> =
+        written_posts.difference(&new_posts).copied().collect();
+    match new_on_topic(store, name, role, subject, &new_posts, &delivered_posts)? {
         Some(posts) => text += &posts,
+        None if all_delivered => {}
         None => text += part("Subject"),
     }
     let about = about(store, subject)?;
@@ -369,6 +559,11 @@ pub fn resume_prompt(
     let corrected: std::collections::BTreeSet<String> = corrections
         .iter()
         .map(|correction| format!("P-{}", correction.post))
+        .collect();
+    // One delivered mid-run was shown already: not repeated.
+    let corrections: Vec<_> = corrections
+        .into_iter()
+        .filter(|correction| !is_delivered(correction.post))
         .collect();
     if !corrections.is_empty() {
         text += &heading("Corrections to your decisions");
@@ -397,7 +592,7 @@ pub fn resume_prompt(
     let new_decisions: std::collections::BTreeSet<(u8, i64)> = written
         .iter()
         .filter_map(|(kind, id, _)| match kind.as_str() {
-            "post" => Some((0, *id)),
+            "post" if !is_delivered(*id) => Some((0, *id)),
             "decision" => Some((1, *id)),
             _ => None,
         })
@@ -421,12 +616,30 @@ fn new_on_topic(
     role: &Role,
     subject: Subject,
     new_posts: &std::collections::BTreeSet<i64>,
+    delivered: &std::collections::BTreeSet<i64>,
 ) -> Result<Option<String>, BriefError> {
-    let (SubjectKind::Topic, Some(id)) = (subject.kind, subject.id) else {
-        return Ok(None);
+    let id = match (subject.kind, subject.id) {
+        (SubjectKind::Topic, Some(id)) => id,
+        // A park's topic is where its posts are.
+        (SubjectKind::Park, Some(id)) => match store.park_topic(&park_event(store, id)?)? {
+            Some(root) => root,
+            None => return Ok(None),
+        },
+        // A post's subject is the topic it is in.
+        (SubjectKind::Post, Some(id)) => {
+            let post = store.post(id)?;
+            post.topic.unwrap_or(post.id)
+        }
+        _ => return Ok(None),
     };
     let topic = store.topic(id)?;
     let posts: Vec<&Post> = std::iter::once(&topic.root).chain(&topic.replies).collect();
+    let has_delivered = posts.iter().any(|post| delivered.contains(&post.id));
+    // A park's or a post's subject part stands unless the session was
+    // delivered a post of its topic: then what is new replaces it.
+    if subject.kind != SubjectKind::Topic && !has_delivered {
+        return Ok(None);
+    }
     let own: std::collections::BTreeSet<i64> = posts
         .iter()
         .filter(|post| post.sender == name)
@@ -459,7 +672,9 @@ fn new_on_topic(
         .collect();
     let lines = entries.len();
     if entries.is_empty() && whole_entries.is_empty() {
-        return Ok(None);
+        // Nothing new, but a post was delivered: the subject part would
+        // give it again, so it is left out, not put back.
+        return Ok(has_delivered.then(String::new));
     }
     let head = heading("What is new");
     let footer = match lines {
@@ -1345,7 +1560,7 @@ fn decision_entry(
     decision: &Decision,
     ticket: TicketId,
     (recorded, row): (Timestamp, i64),
-    holds: Option<bool>,
+    answer: Option<&crate::store::SessionAnswer>,
 ) -> Entry {
     let (said, by) = match decision.kind {
         DecisionKind::OwnerSession => (
@@ -1365,17 +1580,28 @@ fn decision_entry(
         .as_deref()
         .map(|doc| format!(" ({doc})"))
         .unwrap_or_default();
-    let held = holds.map(|holds| format!(" ({})", mark(holds)));
+    // A reader's list gives a record's state, what was asked, what it
+    // covers and its life.
+    let held = answer.map(|answer| format!(" ({})", answer.state.word()));
+    let life = answer.map(|answer| {
+        format!(
+            " [asked: {}; covers: {}; life: {}]",
+            answer.record.asked_line(),
+            answer.record.covers_line(),
+            answer.record.life_line()
+        )
+    });
     Entry {
         at: recorded,
         rank: (1, row),
         ticket,
         text: format!(
-            "- {} by {by}, {}{}: {}{doc}",
+            "- {} by {by}, {}{}: {}{doc}{}",
             decision.name(),
             when(said),
             held.unwrap_or_default(),
-            decision.text
+            decision.text,
+            life.unwrap_or_default()
         ),
     }
 }
@@ -1450,7 +1676,7 @@ fn ticket_entries(store: &Store, ticket: TicketId, all: bool) -> Result<Vec<Entr
                 &answer.decision,
                 ticket,
                 recorded(&answer.decision),
-                Some(answer.holds),
+                Some(answer),
             )
         }));
         for decision in store.decisions(ticket)? {
@@ -1549,7 +1775,7 @@ pub fn topic_decision_lines(store: &Store, post: i64) -> Result<Vec<String>, Sto
         .collect();
     entries.extend(session.iter().map(|(answer, recorded)| {
         let ticket = answer.decision.ticket.unwrap_or(none);
-        decision_entry(&answer.decision, ticket, *recorded, Some(answer.holds))
+        decision_entry(&answer.decision, ticket, *recorded, Some(answer))
     }));
     Entry::newest_first(&mut entries);
     Ok(entries.into_iter().map(|entry| entry.text).collect())
@@ -2150,6 +2376,14 @@ fn triage_ask(subject: Subject) -> Part {
          other open threads, reply in this thread saying which; tag who should answer in one \
          line; do not answer for them. Stop once you have posted."
     );
+    // The posts of these subjects reach a running session
+    // (`docs/design/harness.md` section 2, "How it arrives").
+    let body = match subject.kind {
+        SubjectKind::Topic | SubjectKind::Post | SubjectKind::Park => {
+            format!("{body}\n\n{}", crate::sends::HOW_IT_ARRIVES_ACTIVATION)
+        }
+        _ => body,
+    };
     let mut part = whole("The ask", &body, ASK_MAX_BYTES);
     part.text = format!("{}\n", part.text.trim_end());
     part
@@ -2645,6 +2879,64 @@ mod tests {
         }
     }
 
+    /// t-364: the rendered preamble says a reply in a shared thread
+    /// carries `--seen`, in one sentence.
+    #[test]
+    fn the_rendered_preamble_says_a_reply_in_a_shared_thread_carries_seen() {
+        let (store, _) = store();
+        let note = write(&store, PostKind::Note, None, "Look.");
+        let brief = brief_with(&store, &Role::default(), &format!("post:{}", note.id));
+        let preamble = part(&brief, "How an activation works");
+        let rule = "In a shared thread add `--seen <id>` (`seen:` of `yard read`).";
+        assert!(preamble.contains(rule), "{preamble}");
+        // D-364-2: a question's options argue what each gains and costs, and
+        // the example's first option states its cost.
+        for kept in [
+            "what it gains and what it costs",
+            "No failed builds, for $4 a month.",
+        ] {
+            assert!(preamble.contains(kept), "{kept}");
+        }
+    }
+
+    /// Where a role's thread goes (console-api.md, Amendment 2026-12-08
+    /// (22), "Channels are not tied to tickets"): the thread it is in; else
+    /// the channel whose subject fits; else a new channel, not General.
+    #[test]
+    fn the_preamble_says_where_a_roles_thread_goes() {
+        let rule = PREAMBLE
+            .lines()
+            .find(|line| line.contains("`yard work open`"))
+            .unwrap();
+        let order = [
+            "stays in its thread",
+            "channel whose subject fits",
+            "else a new channel with `yard work open`, not General",
+        ];
+        let at: Vec<usize> = order
+            .iter()
+            .map(|said| rule.find(said).unwrap_or_else(|| panic!("{said}: {rule}")))
+            .collect();
+        assert!(at.is_sorted(), "{rule}");
+        // A role closes a thread it finished.
+        let close = PREAMBLE
+            .lines()
+            .find(|line| line.starts_with("- `yard close "))
+            .unwrap();
+        assert!(close.contains("close a thread you have finished"));
+    }
+
+    /// A role is told a post's body is Markdown before it writes (t-361).
+    #[test]
+    fn the_rendered_preamble_says_a_body_is_markdown_and_to_fence_a_diagram() {
+        let (store, _) = store();
+        let post = write(&store, PostKind::Note, None, "Look.");
+        let brief = brief_with(&store, &Role::default(), &format!("topic:{}", post.id));
+        assert!(brief.text().contains(
+            "The body is Markdown: a diagram, a space-aligned table or a command goes in a ``` fence."
+        ));
+    }
+
     /// Section 10, Looking things up: the three layers, and an example of
     /// each command.
     #[test]
@@ -2663,6 +2955,22 @@ mod tests {
         ] {
             assert!(layers.contains(said), "{said}");
         }
+    }
+
+    #[test]
+    fn the_built_preamble_says_when_to_quote_a_post() {
+        let (store, _) = store();
+        let topic = write(&store, PostKind::Note, None, "Look at the panes.");
+        let text = brief(&store, &format!("topic:{}", topic.id)).text();
+        let preamble = text.split("## How an activation works\n\n").nth(1).unwrap();
+        let quote = preamble
+            .lines()
+            .find(|line| line.contains("`--quote <id>`"))
+            .unwrap();
+        assert!(
+            quote.contains("only when the post you answer is not the latest in a long thread"),
+            "{quote}"
+        );
     }
 
     #[test]
@@ -3779,7 +4087,7 @@ mod tests {
             .unwrap();
         let run = store.start_run(t1, "mac").unwrap();
         store
-            .new_job(run, t1, crate::ports::job_runner::JobKind::Build)
+            .new_job(run, t1, crate::ports::job_runner::JobKind::Check)
             .unwrap();
         let text = store.factory_lines(None).unwrap().join("\n");
         assert!(
@@ -4094,6 +4402,13 @@ mod tests {
     /// item, a long `seen` in the park report and 50 events before the park,
     /// so 40 are candidates: the subject, the park's seq and the ticket.
     fn long_park(budget: usize) -> (String, i64, TicketId) {
+        let (store, seq, t1) = long_park_store();
+        (long_park_subject(&store, seq, budget), seq, t1)
+    }
+
+    /// The store `long_park` briefs: the ticket, its events and the park,
+    /// with the park's seq and the ticket.
+    fn long_park_store() -> (Store, i64, TicketId) {
         let (store, _) = store();
         let new = NewTicket {
             body: format!("Body.\n\nDone when:\n- [ ] {}\n", "d".repeat(2_000)),
@@ -4112,12 +4427,17 @@ mod tests {
                 &json!({"reason": "questions", "seen": "s".repeat(3_000)}),
             )
             .unwrap();
+        (store, park.seq, t1)
+    }
+
+    /// The subject part of the brief for the park at `seq` at `budget`.
+    fn long_park_subject(store: &Store, seq: i64, budget: usize) -> String {
         let role = Role {
             subject_max_bytes: budget,
             ..Role::default()
         };
-        let built = brief_with(&store, &role, &format!("park:{}", park.seq));
-        (part(&built, "Subject").to_string(), park.seq, t1)
+        let built = brief_with(store, &role, &format!("park:{seq}"));
+        part(&built, "Subject").to_string()
     }
 
     /// The event lines shown, and the footer's whole line, which must count
@@ -4153,8 +4473,11 @@ mod tests {
 
     #[test]
     fn a_budget_too_tight_for_the_newest_event_cuts_it_and_keeps_the_footer_whole() {
+        // One store for every budget: a brief reads it and writes nothing
+        // the next brief reads.
+        let (store, newest, t1) = long_park_store();
         for budget in 70..crate::config::MIN_PART_BYTES {
-            let (subject, newest, t1) = long_park(budget);
+            let subject = long_park_subject(&store, newest, budget);
             let shown = park_footer(&subject, budget, t1);
             let last = shown
                 .last()
@@ -4454,7 +4777,7 @@ mod tests {
             .unwrap();
         // The note that fires `post:note` is about `t1`.
         write(&store, PostKind::Note, Some(t1), "Another note.");
-        store.close_topic(root.id, "surveyor", None).unwrap();
+        store.close_topic(root.id, "owner", None).unwrap();
         assert_eq!(store.commitment(on_topic.id).unwrap().ticket, None);
         assert_eq!(store.commitment(on_post.id).unwrap().ticket, None);
         for commitment in [on_post.id, on_topic.id] {

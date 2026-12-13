@@ -44,6 +44,42 @@ pub fn argv(model: &str, effort: Option<&str>, session: Session<'_>) -> Vec<Stri
     args
 }
 
+/// The variable Claude Code reads the context size it compacts a session at
+/// from.
+pub const COMPACT_WINDOW_VAR: &str = "CLAUDE_CODE_AUTO_COMPACT_WINDOW";
+
+/// The arguments that make Claude Code keep a session's file `days` days:
+/// its `cleanupPeriodDays` setting, given for this run only.
+pub fn keep_args(days: u64) -> Vec<String> {
+    vec![
+        "--settings".into(),
+        format!("{{\"cleanupPeriodDays\":{days}}}"),
+    ]
+}
+
+/// The directory Claude Code keeps the session files of the sessions run in
+/// `cwd` in: `projects/<cwd>` under its config directory
+/// (`$CLAUDE_CONFIG_DIR`, else `$HOME/.claude`), each character of the path
+/// that is not an ASCII letter or digit written as `-`. `var` reads the
+/// environment. `None` with neither variable set.
+pub fn sessions_dir(
+    cwd: &std::path::Path,
+    var: &dyn Fn(&str) -> Option<String>,
+) -> Option<std::path::PathBuf> {
+    let config = match var("CLAUDE_CONFIG_DIR").filter(|dir| !dir.is_empty()) {
+        Some(dir) => std::path::PathBuf::from(dir),
+        None => {
+            std::path::PathBuf::from(var("HOME").filter(|home| !home.is_empty())?).join(".claude")
+        }
+    };
+    let name: String = cwd
+        .to_string_lossy()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    Some(config.join("projects").join(name))
+}
+
 /// One user message as a line of the harness's stream-json input.
 pub fn user_line(text: &str) -> String {
     let line = serde_json::json!({
@@ -290,6 +326,11 @@ impl Parser {
             version: self.version,
             model: self.model,
             usage: turns,
+            last_turn: self
+                .turns
+                .last()
+                .map(|(_, usage)| *usage)
+                .unwrap_or_default(),
             clean_exit,
             ..Outcome::default()
         };
@@ -454,6 +495,22 @@ mod tests {
     }
 
     #[test]
+    fn the_last_turn_is_kept_whole_though_its_repeat_adds_only_the_growth() {
+        let mut p = Parser::new(false);
+        let turn = |out: u64, read: u64| {
+            format!(
+                r#"{{"type":"assistant","message":{{"id":"m1","usage":{{"input_tokens":3,"cache_read_input_tokens":{read},"output_tokens":{out}}}}}}}"#
+            )
+        };
+        p.line(&turn(1, 90_000));
+        // The repeat's event holds only what grew, a context count of nil.
+        let repeat = p.line(&turn(9, 90_000));
+        assert!(matches!(&repeat[..], [Event::Usage(u)] if u.cache_read == 0 && u.output == 8));
+        let out = p.finish(false, String::new(), None);
+        assert_eq!((out.last_turn.input, out.last_turn.cache_read), (3, 90_000));
+    }
+
+    #[test]
     fn a_tool_result_ends_the_tool_window() {
         let mut p = Parser::new(false);
         p.line(r#"{"type":"assistant","message":{"id":"m","content":[{"type":"tool_use","id":"t1"}]}}"#);
@@ -503,5 +560,35 @@ mod tests {
         assert!(is_limit("You've hit your limit · resets 5pm"));
         assert!(is_limit("Claude AI usage limit reached|1765000000"));
         assert!(!is_limit("There's an issue with the selected model"));
+    }
+
+    #[test]
+    fn retention_is_given_as_a_settings_argument() {
+        assert_eq!(
+            keep_args(60),
+            ["--settings", "{\"cleanupPeriodDays\":60}"].map(String::from)
+        );
+    }
+
+    #[test]
+    fn a_directorys_sessions_are_kept_under_its_path_with_dashes() {
+        let var = |name: &str| match name {
+            "HOME" => Some("/home/lane".to_string()),
+            _ => None,
+        };
+        let dir = sessions_dir(std::path::Path::new("/srv/work/t-230.x"), &var);
+        assert_eq!(
+            dir,
+            Some(std::path::PathBuf::from(
+                "/home/lane/.claude/projects/-srv-work-t-230-x"
+            ))
+        );
+        let config = |name: &str| match name {
+            "CLAUDE_CONFIG_DIR" => Some("/etc/cc".to_string()),
+            _ => None,
+        };
+        let dir = sessions_dir(std::path::Path::new("/w"), &config);
+        assert_eq!(dir, Some(std::path::PathBuf::from("/etc/cc/projects/-w")));
+        assert_eq!(sessions_dir(std::path::Path::new("/w"), &|_| None), None);
     }
 }

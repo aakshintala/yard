@@ -6,7 +6,7 @@ use serde_json::Value;
 
 use super::{EventRow, Store, StoreError, text};
 use crate::conductor::{Event, ParkReason};
-use crate::types::{TicketId, Timestamp};
+use crate::types::{FindingId, TicketId, Timestamp};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -45,6 +45,11 @@ pub fn round_limit_acknowledgement(
 /// The reason of the park an unpark would release: the last `parked` after
 /// the last release.
 fn open_park(rows: &[EventRow]) -> Option<ParkReason> {
+    open_park_report(rows).map(|report| report.reason)
+}
+
+/// The park an unpark would release, as [`open_park`] finds it.
+fn open_park_report(rows: &[EventRow]) -> Option<crate::conductor::ParkReport> {
     let open = rows
         .iter()
         .rposition(|row| crate::dispatcher::RELEASES.contains(&row.name.as_str()))
@@ -56,10 +61,37 @@ fn open_park(rows: &[EventRow]) -> Option<ParkReason> {
         .find(|row| row.name == "parked")
         .map(Event::from_row)
     {
-        Some(Ok(Event::Parked(report))) => Some(report.reason),
+        Some(Ok(Event::Parked(report))) => Some(report),
         _ => None,
     }
 }
+
+/// Refuse `--recheck` on any park but `job_failed` at the check step: it
+/// says the host, not the change, failed the check, so it answers only a
+/// park the check made (parks.md section 3a).
+fn recheck_refusal(ticket: TicketId, rows: &[EventRow]) -> Result<(), StoreError> {
+    let reason = match open_park_report(rows) {
+        Some(report)
+            if report.reason == ParkReason::JobFailed
+                && report.step == crate::conductor::Step::Check =>
+        {
+            return Ok(());
+        }
+        Some(report) => format!(
+            "--recheck runs a failed check again, and {ticket} is parked {} at step {}, \
+             not job_failed at step check",
+            text(&report.reason)?,
+            text(&report.step)?
+        ),
+        None => format!("--recheck runs a failed check again, and {ticket} has no park open"),
+    };
+    Err(StoreError::Refused { ticket, reason })
+}
+
+/// The prefix that makes a finding `UNDECIDED`, for findings recorded
+/// before finding causes: one a ruling on the park that holds it for
+/// surveyor closes (contracts.md, Reviews; t-263).
+const UNDECIDED: &str = "UNDECIDED:";
 
 /// Refuse a bare unpark of a park that only a ruling releases.
 fn ruling_needed(ticket: TicketId, rows: &[EventRow]) -> Result<(), StoreError> {
@@ -99,6 +131,18 @@ fn refuse_spent_retry(ticket: TicketId, by: &str, rows: &[EventRow]) -> Result<(
 pub enum Proof<'a> {
     CiJob(&'a str),
     Waived,
+}
+
+/// What a ruling's unpark records besides the ticket and who unparks it:
+/// the arguments of [`Store::unpark_with_ruling`], as one value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Ruled<'a> {
+    pub kind: DecisionKind,
+    pub ruling: &'a str,
+    pub doc: Option<&'a str>,
+    pub body: Option<&'a str>,
+    pub not_a_gap: bool,
+    pub proof: Option<Proof<'a>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -215,6 +259,38 @@ impl Store {
         Ok(decision)
     }
 
+    /// `yard ticket place`: append `ticket.placed` with `node`, `by` and
+    /// `decision`, after `check` reads the record, in one transaction. When
+    /// the open park is a `pipeline_changed` one the placement is its
+    /// remedy, and it is released in the same transaction, as a bare
+    /// unpark by `by` releases it.
+    pub fn place_ticket(
+        &self,
+        ticket: TicketId,
+        node: &str,
+        by: &str,
+        decision: &str,
+        check: impl FnOnce(&[EventRow]) -> Result<(), String>,
+    ) -> Result<Vec<EventRow>, StoreError> {
+        let tx = self.join()?;
+        let rows = self.events(ticket)?;
+        check(&rows).map_err(|reason| StoreError::Refused { ticket, reason })?;
+        let placed = Event::TicketPlaced {
+            node: node.to_string(),
+            by: by.to_string(),
+            decision: decision.to_string(),
+        };
+        let (name, payload) = placed.to_record()?;
+        let mut written = vec![self.append_event(ticket, &name, &payload)?];
+        if open_park(&rows) == Some(ParkReason::PipelineChanged) {
+            written.push(self.unpark(ticket, by, || Ok(()))?);
+        }
+        if let Some(tx) = tx {
+            tx.commit()?;
+        }
+        Ok(written)
+    }
+
     /// A bare `yard unpark`: append `unparked` by `by` (after
     /// `rounds.acknowledged` by `by` when the park it releases is a `round_limit`
     /// park, see [`round_limit_acknowledgement`]), with `ruling` the
@@ -231,10 +307,26 @@ impl Store {
         by: &str,
         check: impl FnOnce() -> Result<(), String>,
     ) -> Result<EventRow, StoreError> {
+        self.unpark_rechecking(ticket, by, false, check)
+    }
+
+    /// [`Store::unpark`], with `recheck` for `yard unpark --recheck`: the
+    /// `unparked` carries `recheck`, so the failed check runs again before
+    /// any repair. Refused on any park but `job_failed` at the check step.
+    pub fn unpark_rechecking(
+        &self,
+        ticket: TicketId,
+        by: &str,
+        recheck: bool,
+        check: impl FnOnce() -> Result<(), String>,
+    ) -> Result<EventRow, StoreError> {
         let tx = self.join()?;
         check().map_err(|reason| StoreError::Refused { ticket, reason })?;
         let rows = self.events(ticket)?;
         refuse_spent_retry(ticket, by, &rows)?;
+        if recheck {
+            recheck_refusal(ticket, &rows)?;
+        }
         ruling_needed(ticket, &rows)?;
         let pushed = self
             .release_workflow_edit(ticket, &rows, false)
@@ -277,6 +369,9 @@ impl Store {
         if let Some(ruling) = ruling {
             payload["ruling"] = Value::String(ruling);
         }
+        if recheck {
+            payload["recheck"] = Value::Bool(true);
+        }
         for (name, payload) in pushed.iter().chain(&acknowledged) {
             self.append_event(ticket, name, payload)?;
         }
@@ -306,8 +401,14 @@ impl Store {
     /// finding takes cause `implementation`, `unparked` carries `not_a_gap`
     /// and `causes`, and the one miss per finding is against `review`.
     ///
-    /// On a `surveyor` park `unparked` names, as `findings`, the findings
-    /// held for surveyor: they leave the hold and one fix round runs with
+    /// On a `surveyor` park the open findings held for
+    /// surveyor whose stored text starts `UNDECIDED:` are closed with the
+    /// ruling as `yard settle` closes them: `findings.settled` by `by` with
+    /// cause `disputed`, before `unparked`, which does not name them. No fix
+    /// round runs for them and no miss is written for them, so the next pass
+    /// does not park on them again (t-263). A `spec_gap` park closes none,
+    /// and `not_a_gap` is refused on a `surveyor` park. On a `surveyor` park `unparked` names, as `findings`, the held
+    /// findings left open: they leave the hold and one fix round runs with
     /// the ruling in its brief (D-239-4).
     ///
     /// On a `no_ci_job` park `proof` is required, and `unparked` carries
@@ -326,14 +427,58 @@ impl Store {
         proof: Option<Proof<'_>>,
         check: impl FnOnce() -> Result<(), String>,
     ) -> Result<Decision, StoreError> {
+        let ruled = Ruled {
+            kind,
+            ruling,
+            doc,
+            body,
+            not_a_gap,
+            proof,
+        };
+        self.unpark_with_ruling_rechecking(ticket, by, ruled, false, check)
+    }
+
+    /// [`Store::unpark_with_ruling`], with `recheck` for `yard unpark
+    /// --recheck --ruling`: the failed check runs again first; a pass goes
+    /// on and leaves the ruling unused, and a failure starts the repair with
+    /// the ruling in its brief. Refused on any park but `job_failed` at the
+    /// check step.
+    pub fn unpark_with_ruling_rechecking(
+        &self,
+        ticket: TicketId,
+        by: &str,
+        ruled: Ruled<'_>,
+        recheck: bool,
+        check: impl FnOnce() -> Result<(), String>,
+    ) -> Result<Decision, StoreError> {
+        let Ruled {
+            kind,
+            ruling,
+            doc,
+            body,
+            not_a_gap,
+            proof,
+        } = ruled;
         let tx = self.join()?;
         check().map_err(|reason| StoreError::Refused { ticket, reason })?;
         let rows = self.events(ticket)?;
+        if recheck {
+            recheck_refusal(ticket, &rows)?;
+        }
         let pushed = self
             .release_workflow_edit(ticket, &rows, true)
             .map_err(|reason| StoreError::Refused { ticket, reason })?;
         refuse_spent_retry(ticket, by, &rows)?;
         let spec_gap = open_park(&rows) == Some(ParkReason::SpecGap);
+        if not_a_gap && open_park(&rows) == Some(ParkReason::Surveyor) {
+            return Err(StoreError::Refused {
+                ticket,
+                reason: format!(
+                    "--not-a-gap answers a spec_gap park, and {ticket} is parked surveyor: \
+                     rule with `yard unpark --ruling`, without --not-a-gap"
+                ),
+            });
+        }
         if not_a_gap && !spec_gap {
             return Err(StoreError::Refused {
                 ticket,
@@ -379,11 +524,37 @@ impl Store {
         // ahead of a spec gap, answers the repair of the host: the verify
         // that runs after it decides whether a gap still stands and asks its
         // taker then (review-rounds.md, section 1d).
-        // A ruling on a `surveyor` park names the findings held for surveyor:
-        // they leave the hold and one fix round runs (D-239-4).
-        let findings = match open_park(&rows) {
-            Some(ParkReason::Surveyor) => facts.surveyor.clone(),
-            _ if facts.environment_findings().is_empty() => facts.spec_gaps(),
+        // On a `surveyor` park the ruling closes the open findings held for
+        // surveyor whose stored text starts `UNDECIDED:`, as `yard settle`
+        // closes them: the ruling is in hand, so the ticket goes on with no
+        // second round trip and no fix round (t-263). A `spec_gap` park asks
+        // only about its gaps, which their fix job closes (review-rounds.md,
+        // section 1f), so it closes none; a plain held finding goes to the
+        // fix round below.
+        let gaps = facts.spec_gaps();
+        let undecided: Vec<FindingId> = match open_park(&rows) {
+            Some(ParkReason::Surveyor) => self
+                .open_findings(ticket)?
+                .into_iter()
+                .filter(|finding| {
+                    facts.surveyor.contains(&finding.id)
+                        && !gaps.contains(&finding.id)
+                        && finding.body.starts_with(UNDECIDED)
+                })
+                .map(|finding| finding.id)
+                .collect(),
+            _ => Vec::new(),
+        };
+        // A ruling on a `surveyor` park names the findings held for surveyor
+        // it left open: they leave the hold and one fix round runs (D-239-4).
+        let findings: Vec<FindingId> = match open_park(&rows) {
+            Some(ParkReason::Surveyor) => facts
+                .surveyor
+                .iter()
+                .copied()
+                .filter(|id| !undecided.contains(id))
+                .collect(),
+            _ if facts.environment_findings().is_empty() => gaps,
             _ => Vec::new(),
         };
         let decision = self.insert_decision(ticket, kind, ruling, doc, Some(by), None)?;
@@ -433,6 +604,15 @@ impl Store {
                 }
             }
         }
+        if !undecided.is_empty() {
+            let (name, payload) = Event::FindingsSettled {
+                findings: undecided.clone(),
+                by: by.to_string(),
+                cause: Some(super::Cause::Disputed),
+            }
+            .to_row()?;
+            self.settle(ticket, &undecided, &name, &payload)?;
+        }
         let unparked = Event::Unparked {
             by: by.to_string(),
             ruling: Some(decision.name()),
@@ -444,6 +624,7 @@ impl Store {
                 _ => None,
             },
             waive_proof: proof == Some(Proof::Waived),
+            recheck,
         };
         let (name, payload) = unparked.to_row()?;
         self.append_event(ticket, &name, &payload)?;
@@ -530,7 +711,7 @@ impl Store {
             ],
             |row| row.get(0),
         )?;
-        Ok(Decision {
+        let decision = Decision {
             ticket: Some(ticket),
             topic: None,
             n,
@@ -546,7 +727,9 @@ impl Store {
             retracted_at: None,
             reference: None,
             url: None,
-        })
+        };
+        self.send_decision_row(&decision)?;
+        Ok(decision)
     }
 
     /// A ticket's decisions, in the order they were made.
@@ -664,6 +847,74 @@ pub struct RoleDecision {
 mod tests {
     use super::*;
     use crate::store::testing::{store, ticket};
+
+    /// `--recheck` says the host failed the check: it answers a `job_failed`
+    /// park at the check step and is refused, naming the park, on any
+    /// other, with or without a ruling (parks.md section 3a).
+    #[test]
+    fn a_recheck_answers_only_a_job_failed_park_at_the_check_step() {
+        use crate::conductor::{ParkReport, Step};
+        let (store, _) = store();
+        let id = ticket(&store, "one", &[]).id;
+        let park = |reason, step| {
+            let report = ParkReport {
+                step,
+                reason,
+                seen: "the check job failed".to_string(),
+                logs: Vec::new(),
+            };
+            let (name, payload) = Event::Parked(report).to_row().unwrap();
+            store.append_event(id, &name, &payload).unwrap();
+        };
+        fn refusal<T: std::fmt::Debug>(result: Result<T, StoreError>) -> String {
+            match result {
+                Err(StoreError::Refused { reason, .. }) => reason,
+                other => panic!("expected a refusal, got {other:?}"),
+            }
+        }
+        let bare = |store: &Store| store.unpark_rechecking(id, "flywheel", true, || Ok(()));
+        let ruled = |store: &Store| {
+            let ruled = Ruled {
+                kind: DecisionKind::Role,
+                ruling: "the host is fixed",
+                doc: None,
+                body: None,
+                not_a_gap: false,
+                proof: None,
+            };
+            store.unpark_with_ruling_rechecking(id, "flywheel", ruled, true, || Ok(()))
+        };
+
+        let none = refusal(bare(&store));
+        assert!(none.contains("has no park open"), "{none}");
+        park(ParkReason::JobFailed, Step::Build);
+        let build = refusal(bare(&store));
+        assert!(build.contains("parked job_failed at step build"), "{build}");
+        park(ParkReason::MergeConflict, Step::Check);
+        let conflict = refusal(ruled(&store));
+        assert!(
+            conflict.contains("parked merge_conflict at step check"),
+            "{conflict}"
+        );
+        assert!(
+            store.decisions(id).unwrap().is_empty(),
+            "a refusal records no ruling"
+        );
+
+        park(ParkReason::JobFailed, Step::Check);
+        let row = bare(&store).unwrap();
+        assert_eq!(row.payload["recheck"], true);
+        park(ParkReason::JobFailed, Step::Check);
+        let decision = ruled(&store).unwrap();
+        let events = store.events(id).unwrap();
+        let unparked = events.last().unwrap();
+        assert_eq!(unparked.payload["recheck"], true);
+        assert_eq!(unparked.payload["ruling"], decision.name());
+        // A plain unpark carries no `recheck`.
+        park(ParkReason::JobFailed, Step::Check);
+        let row = store.unpark(id, "flywheel", || Ok(())).unwrap();
+        assert!(row.payload.get("recheck").is_none());
+    }
 
     #[test]
     fn decisions_are_numbered_per_ticket_and_read_back_in_order() {
@@ -941,6 +1192,199 @@ mod tests {
         assert!(store.decisions(other).unwrap().is_empty());
         rule(&store, other, "flywheel");
         assert!(misses(&store).is_empty());
+    }
+
+    /// [`spec_gap_park`], then a verify that makes the second finding
+    /// `implementation` and holds both for surveyor, with each finding's
+    /// stored text `bodies`, and a park with `reason` after it.
+    fn held_park(
+        bodies: [&str; 2],
+        reason: &str,
+    ) -> (Store, TicketId, Vec<crate::types::FindingId>) {
+        use crate::store::Cause;
+        use crate::types::{CommitSha, JobId};
+
+        let (store, id, findings) = spec_gap_park(Some("flywheel"), true);
+        for (finding, body) in findings.iter().zip(bodies) {
+            store
+                .conn
+                .execute(
+                    "UPDATE findings SET body = ?2 WHERE id = ?1",
+                    params![finding.0, body],
+                )
+                .unwrap();
+        }
+        let verified = Event::Verified {
+            unquoted: Vec::new(),
+            warning: None,
+            node: None,
+            reading: None,
+            job: JobId(9),
+            commit: CommitSha("c1".to_string()),
+            open: findings.clone(),
+            surveyor: findings.clone(),
+            causes: [(findings[1], Cause::Implementation)].into_iter().collect(),
+        };
+        let (name, payload) = verified.to_row().unwrap();
+        store.append_event(id, &name, &payload).unwrap();
+        let park = serde_json::json!({"step": "fix", "reason": reason, "seen": "", "logs": []});
+        store.append_event(id, "parked", &park).unwrap();
+        (store, id, findings)
+    }
+
+    fn open_ids(store: &Store, id: TicketId) -> Vec<crate::types::FindingId> {
+        store
+            .open_findings(id)
+            .unwrap()
+            .into_iter()
+            .map(|finding| finding.id)
+            .collect()
+    }
+
+    /// On a `spec_gap` park a ruling closes no finding by the unpark: the
+    /// park asks about its gap, and the other held `UNDECIDED:` finding,
+    /// which it does not ask about, stays open too (t-263, review 2206).
+    #[test]
+    fn a_ruling_on_a_spec_gap_park_closes_no_undecided_finding() {
+        let (store, id, findings) =
+            held_park(["UNDECIDED: which unit?", "UNDECIDED: warn?"], "spec_gap");
+        let decision = rule(&store, id, "flywheel");
+
+        assert_eq!(open_ids(&store, id), findings);
+        let rows = store.events(id).unwrap();
+        assert!(rows.iter().all(|row| row.name != "findings.settled"));
+        let last = rows.last().unwrap();
+        assert_eq!(last.name, "unparked");
+        assert_eq!(last.payload["ruling"], decision.name());
+        assert_eq!(last.payload["findings"], serde_json::json!([findings[0].0]));
+        let against: Vec<(i64, String)> = misses(&store)
+            .into_iter()
+            .map(|row| (row.0, row.1))
+            .collect();
+        assert_eq!(
+            against,
+            [
+                (findings[0].0, "questions".to_string()),
+                (findings[0].0, "flywheel".to_string()),
+            ]
+        );
+    }
+
+    /// A legacy `UNDECIDED:` finding the surveyor park does not hold is not
+    /// closed by the ruling; the held one is (t-263, review 2205).
+    #[test]
+    fn a_ruling_closes_only_the_held_undecided_finding() {
+        use crate::store::Cause;
+        let (store, id, findings) = held_park(["UNDECIDED: a?", "UNDECIDED: b?"], "surveyor");
+        let verified = Event::Verified {
+            unquoted: Vec::new(),
+            warning: None,
+            node: None,
+            reading: None,
+            job: crate::types::JobId(10),
+            commit: crate::types::CommitSha("c1".to_string()),
+            open: findings.clone(),
+            surveyor: vec![findings[0]],
+            causes: findings
+                .iter()
+                .map(|id| (*id, Cause::Implementation))
+                .collect(),
+        };
+        let (name, payload) = verified.to_row().unwrap();
+        store.append_event(id, &name, &payload).unwrap();
+        let park = serde_json::json!({"step": "fix", "reason": "surveyor", "seen": "", "logs": []});
+        store.append_event(id, "parked", &park).unwrap();
+        rule(&store, id, "flywheel");
+
+        assert_eq!(open_ids(&store, id), [findings[1]]);
+        let rows = store.events(id).unwrap();
+        let settled: Vec<_> = rows
+            .iter()
+            .filter(|r| r.name == "findings.settled")
+            .collect();
+        assert_eq!(settled.len(), 1);
+        assert_eq!(
+            settled[0].payload["findings"],
+            serde_json::json!([findings[0].0])
+        );
+        let last = rows.last().unwrap();
+        assert_eq!(last.name, "unparked");
+        assert!(last.payload["findings"].is_null());
+    }
+
+    /// On a `surveyor` park a ruling closes the held finding whose stored
+    /// text starts `UNDECIDED:` and leaves the plain one open, named in
+    /// `unparked` for its fix round (D-239-4); no miss is written. A text
+    /// that starts `UNDECIDED:` only after a space is a plain one (t-263).
+    #[test]
+    fn a_ruling_on_a_surveyor_park_closes_only_the_undecided_findings() {
+        let (store, id, findings) = held_park(["UNDECIDED: warn?", " UNDECIDED: log?"], "surveyor");
+        // Findings from before causes: the verify makes both
+        // `implementation`.
+        let causes = Event::Verified {
+            unquoted: Vec::new(),
+            warning: None,
+            node: None,
+            reading: None,
+            job: crate::types::JobId(10),
+            commit: crate::types::CommitSha("c1".to_string()),
+            open: findings.clone(),
+            surveyor: findings.clone(),
+            causes: findings
+                .iter()
+                .map(|id| (*id, crate::store::Cause::Implementation))
+                .collect(),
+        };
+        let (name, payload) = causes.to_row().unwrap();
+        store.append_event(id, &name, &payload).unwrap();
+        let park = serde_json::json!({"step": "fix", "reason": "surveyor", "seen": "", "logs": []});
+        store.append_event(id, "parked", &park).unwrap();
+        rule(&store, id, "flywheel");
+
+        assert_eq!(open_ids(&store, id), [findings[1]]);
+        let rows = store.events(id).unwrap();
+        let tail = &rows[rows.len() - 2..];
+        assert_eq!(tail[0].name, "findings.settled");
+        assert_eq!(
+            tail[0].payload["findings"],
+            serde_json::json!([findings[0].0])
+        );
+        assert_eq!(tail[1].name, "unparked");
+        assert_eq!(
+            tail[1].payload["findings"],
+            serde_json::json!([findings[1].0])
+        );
+        assert!(misses(&store).is_empty());
+    }
+
+    /// `--not-a-gap` is refused, writing nothing, on a `surveyor` park; the
+    /// refusal names `yard unpark --ruling` (t-263).
+    #[test]
+    fn not_a_gap_is_refused_where_a_ruling_closes_undecided_findings() {
+        {
+            let reason = "surveyor";
+            let (store, id, _) = held_park(["which unit?", "UNDECIDED: warn?"], reason);
+            let before = store.events(id).unwrap().len();
+            let refused = store.unpark_with_ruling(
+                id,
+                DecisionKind::Role,
+                "flywheel",
+                "See the doc.",
+                Some("docs/units.md"),
+                None,
+                true,
+                None,
+                || Ok(()),
+            );
+            let Err(StoreError::Refused { reason: why, .. }) = refused else {
+                panic!("{reason}: {refused:?}");
+            };
+            assert!(why.contains("`yard unpark --ruling`"), "{reason}: {why}");
+            assert_eq!(store.events(id).unwrap().len(), before, "{reason}");
+            assert!(store.decisions(id).unwrap().is_empty(), "{reason}");
+            assert_eq!(open_ids(&store, id).len(), 2, "{reason}");
+            assert!(misses(&store).is_empty(), "{reason}");
+        }
     }
 
     /// `--not-a-gap`: one miss per finding against the review and none

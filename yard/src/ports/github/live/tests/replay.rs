@@ -10,7 +10,7 @@ use std::path::Path;
 use serde::Deserialize;
 
 use super::*;
-use crate::ports::github::{PrRead, PrWait};
+use crate::ports::github::{Mergeable, PrRead, PrWait};
 
 #[derive(Deserialize)]
 struct Fixture {
@@ -188,7 +188,7 @@ fn find_pr_returns_a_merged_pr_when_the_branch_has_no_open_one() {
 }
 
 #[test]
-fn an_open_pr_whose_mergeable_is_still_null_reads_open_not_conflicting() {
+fn an_open_pr_whose_mergeable_is_still_null_reads_open_and_unknown() {
     let (r, snapshot) = fetch(
         "read-open",
         84,
@@ -203,9 +203,10 @@ fn an_open_pr_whose_mergeable_is_still_null_reads_open_not_conflicting() {
             head: CommitSha(OPEN_HEAD.to_string()),
             state: PrState::Open,
             checks: vec![passed("check")],
-            conflicting: false,
+            mergeable: Mergeable::Unknown,
             merge_commit: None,
             behind: false,
+            draft: false,
         }
     );
     r.done();
@@ -240,7 +241,9 @@ fn an_empty_check_list_just_after_a_push_means_wait() {
     assert!(snapshot.checks.is_empty());
     assert_eq!(
         PrRead::judge(snapshot, &CommitSha(OPEN_HEAD.to_string())),
-        PrRead::Wait(PrWait::NoChecks)
+        PrRead::Wait(PrWait::NoChecks {
+            mergeable: Mergeable::Unknown
+        })
     );
     r.done();
 }
@@ -299,10 +302,26 @@ fn a_failed_check_whose_job_github_cannot_find_has_no_run() {
     r.done();
 }
 
+/// The head of main in the recorded reads of it.
+const MAIN_HEAD: &str = "2765cacc2b7178e19ec4ae03cc8393e43c60a9db";
+
 #[test]
 fn base_ci_is_green_with_a_passed_check_and_the_review_status() {
-    let checks = checks_on("main", "check_runs_passed.json", "status_reviewed.json");
-    let script: Vec<(&str, &str)> = checks.iter().map(|(l, n)| (l.as_str(), *n)).collect();
+    let checks = checks_on(MAIN_HEAD, "check_runs_passed.json", "status_reviewed.json");
+    let mut script: Vec<(&str, &str)> = Vec::new();
+    // Every push run on the head has finished (t-717), read before its checks.
+    let runs = format!(
+        "GET /repos/example/widgets/actions/runs?branch=main&event=push&head_sha={MAIN_HEAD}\
+         &per_page=100&page=1"
+    );
+    script.extend([
+        (
+            "GET /repos/example/widgets/commits/main/status?per_page=1",
+            "status_main_head.json",
+        ),
+        (runs.as_str(), "runs_main_head_finished.json"),
+    ]);
+    script.extend(checks.iter().map(|(l, n)| (l.as_str(), *n)));
     let r = replay("base-green", &script);
     assert_eq!(r.h.github.base_ci(REPO).unwrap(), BaseCi::Green);
     r.done();
@@ -310,8 +329,19 @@ fn base_ci_is_green_with_a_passed_check_and_the_review_status() {
 
 #[test]
 fn base_ci_is_pending_while_github_lists_no_checks() {
-    let checks = checks_on("main", "check_runs_empty.json", "status_none.json");
-    let script: Vec<(&str, &str)> = checks.iter().map(|(l, n)| (l.as_str(), *n)).collect();
+    let checks = checks_on(MAIN_HEAD, "check_runs_empty.json", "status_none.json");
+    let runs = format!(
+        "GET /repos/example/widgets/actions/runs?branch=main&event=push&head_sha={MAIN_HEAD}\
+         &per_page=100&page=1"
+    );
+    let mut script: Vec<(&str, &str)> = vec![
+        (
+            "GET /repos/example/widgets/commits/main/status?per_page=1",
+            "status_main_head.json",
+        ),
+        (runs.as_str(), "runs_main_head_finished.json"),
+    ];
+    script.extend(checks.iter().map(|(l, n)| (l.as_str(), *n)));
     let r = replay("base-empty", &script);
     assert_eq!(r.h.github.base_ci(REPO).unwrap(), BaseCi::Pending);
     r.done();
@@ -389,9 +419,12 @@ const MERGE_HEAD: &str = "550c163ddf842297ef7c7acb8507c1bb90b2d9de";
 
 fn merge(test: &str, answer: &str) -> Result<CommitSha, PortError> {
     let r = replay(test, &[(MERGE, answer)]);
-    let merged =
-        r.h.github
-            .merge(REPO, PrNumber(72), &CommitSha(MERGE_HEAD.to_string()));
+    let merged = r.h.github.merge(
+        REPO,
+        PrNumber(72),
+        &CommitSha(MERGE_HEAD.to_string()),
+        &crate::ports::github::Squash::default(),
+    );
     r.done();
     merged
 }

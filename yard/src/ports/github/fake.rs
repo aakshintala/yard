@@ -2,8 +2,8 @@ use std::cell::{Cell, RefCell};
 
 use super::{
     BaseCi, Check, CheckState, CommentWrite, FailedLog, GitHub, Issue, IssueClose, IssueComment,
-    IssueState, IssueWrite, NewIssue, OpenPr, PolledIssue, PrSnapshot, PrState, Rerun, Reruns,
-    ReviewStatus, RunAttempt,
+    IssueState, IssueWrite, Mergeable, NewIssue, OpenPr, PolledIssue, PrSnapshot, PrState, Rerun,
+    Reruns, ReviewStatus, RunAttempt, RunJob, Squash, WorkflowRun,
 };
 use crate::ports::PortError;
 use crate::types::{CommitSha, IssueNumber, PrNumber, Timestamp};
@@ -23,6 +23,10 @@ pub struct FakeGitHub {
     opened: RefCell<Vec<OpenPr>>,
     bodies: RefCell<Vec<(PrNumber, String)>>,
     titles: RefCell<Vec<(PrNumber, String)>>,
+    squashes: RefCell<Vec<(PrNumber, Squash)>>,
+    /// `"write"` for each PR title or body set and `"base"` for each base
+    /// read, in call order.
+    order: RefCell<Vec<&'static str>>,
     prs: RefCell<Vec<PrSnapshot>>,
     statuses: RefCell<Vec<(CommitSha, ReviewStatus)>>,
     comments: RefCell<Vec<(IssueNumber, String)>>,
@@ -32,8 +36,26 @@ pub struct FakeGitHub {
     fail_body: Cell<bool>,
     fail_remove_label: Cell<bool>,
     before_open: RefCell<Option<Box<dyn FnOnce() + Send>>>,
+    before_merge: RefCell<Option<Box<dyn FnOnce() + Send>>>,
+    /// Whether the merge call that runs `before_merge` waits for the merge
+    /// lock's keeper to give up the lock.
+    await_loss: Cell<bool>,
     merge_on_close: Cell<bool>,
     die_after_merge: Cell<bool>,
+    /// How the next merge call times out: the state it leaves the PR in,
+    /// and how many PR reads after it fail.
+    merge_times_out: Cell<Option<(PrState, u32)>>,
+    /// Run before every PR read, answered or not.
+    on_read: RefCell<Option<Box<dyn FnMut() + Send>>>,
+    /// How many of the next PR reads fail, as GitHub not answering does.
+    read_failures: Cell<u32>,
+    /// How many PR reads were asked, answered or not.
+    pr_reads: Cell<u32>,
+    /// What each PR read costs on `read_clock`, set by `reads_take`.
+    read_cost: Cell<std::time::Duration>,
+    read_clock: RefCell<Option<std::sync::Arc<dyn crate::ports::clock::Clock>>>,
+    /// The `within` of each bounded PR read, oldest first.
+    read_limits: RefCell<Vec<std::time::Duration>>,
     die_after_rerun: Cell<bool>,
     die_after_create: Cell<bool>,
     failed_tests: RefCell<Vec<(CommitSha, Vec<String>)>>,
@@ -44,6 +66,9 @@ pub struct FakeGitHub {
     base: Cell<BaseCi>,
     /// What [`GitHub::base_failed`] and [`GitHub::base_head`] answer.
     base_failed: RefCell<(Option<CommitSha>, Vec<Check>)>,
+    /// Heads [`GitHub::base_head`] answers first, one per call, before the
+    /// one `set_main_red` gave.
+    base_heads: RefCell<std::collections::VecDeque<Option<CommitSha>>>,
     opens_with: Cell<CheckState>,
     required: RefCell<Vec<String>>,
     issues: RefCell<Vec<Issue>>,
@@ -57,12 +82,36 @@ pub struct FakeGitHub {
     issue_writes: RefCell<Vec<(IssueNumber, IssueWrite)>>,
     /// What [`GitHub::held_tokens`] answers.
     held: RefCell<Vec<String>>,
+    /// The repos that allow auto-merge, as [`GitHub::allows_auto_merge`]
+    /// answers.
+    auto_merge: RefCell<Vec<String>>,
     /// The issues [`GitHub::reopen_issue`] opened, in order.
     reopened: RefCell<Vec<IssueNumber>>,
     /// What [`GitHub::base_runs_since`] answers; `None` fails.
     base_runs: Cell<Option<u32>>,
     /// Each `since` [`GitHub::base_runs_since`] was asked with.
     base_runs_asked: RefCell<Vec<Timestamp>>,
+    /// The runs [`GitHub::workflow_runs`] lists, each with its workflow.
+    workflow_runs: RefCell<Vec<(String, WorkflowRun)>>,
+    /// The jobs [`GitHub::run_jobs`] answers, by run and attempt.
+    run_jobs: RefCell<Vec<(RunAttempt, Vec<RunJob>)>>,
+    /// Whether both reads fail, as GitHub not answering does.
+    fail_workflow_reads: Cell<bool>,
+    /// How many times either read was asked.
+    workflow_reads: Cell<u32>,
+    /// The PRs [`GitHub::mark_ready`] marked ready, in order.
+    marked_ready: RefCell<Vec<PrNumber>>,
+    /// How the next [`GitHub::mark_ready`] calls fail, one per call.
+    ready_failures: RefCell<std::collections::VecDeque<ReadyFailure>>,
+}
+
+/// How [`FakeGitHub::fail_next_ready`] makes a `mark_ready` call fail.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReadyFailure {
+    /// GitHub did not answer, as a 5xx or a timeout.
+    Transient,
+    /// GitHub refused, as a 403 does.
+    Refused,
 }
 
 fn failed(message: String) -> PortError {
@@ -78,6 +127,8 @@ impl FakeGitHub {
             opened: RefCell::new(Vec::new()),
             bodies: RefCell::new(Vec::new()),
             titles: RefCell::new(Vec::new()),
+            squashes: RefCell::new(Vec::new()),
+            order: RefCell::new(Vec::new()),
             prs: RefCell::new(Vec::new()),
             statuses: RefCell::new(Vec::new()),
             comments: RefCell::new(Vec::new()),
@@ -87,8 +138,17 @@ impl FakeGitHub {
             fail_body: Cell::new(false),
             fail_remove_label: Cell::new(false),
             before_open: RefCell::new(None),
+            before_merge: RefCell::new(None),
+            await_loss: Cell::new(false),
             merge_on_close: Cell::new(false),
             die_after_merge: Cell::new(false),
+            merge_times_out: Cell::new(None),
+            on_read: RefCell::new(None),
+            read_failures: Cell::new(0),
+            pr_reads: Cell::new(0),
+            read_cost: Cell::new(std::time::Duration::ZERO),
+            read_clock: RefCell::new(None),
+            read_limits: RefCell::new(Vec::new()),
             die_after_rerun: Cell::new(false),
             die_after_create: Cell::new(false),
             failed_tests: RefCell::new(Vec::new()),
@@ -98,6 +158,7 @@ impl FakeGitHub {
             next_rerun: RefCell::new(None),
             base: Cell::new(BaseCi::Green),
             base_failed: RefCell::new((None, Vec::new())),
+            base_heads: RefCell::new(Default::default()),
             opens_with: Cell::new(CheckState::Passed),
             required: RefCell::new(Vec::new()),
             issues: RefCell::new(Vec::new()),
@@ -108,10 +169,72 @@ impl FakeGitHub {
             changes: Cell::new(0),
             issue_writes: RefCell::new(Vec::new()),
             held: RefCell::new(Vec::new()),
+            auto_merge: RefCell::new(Vec::new()),
             reopened: RefCell::new(Vec::new()),
             base_runs: Cell::new(Some(0)),
             base_runs_asked: RefCell::new(Vec::new()),
+            workflow_runs: RefCell::new(Vec::new()),
+            run_jobs: RefCell::new(Vec::new()),
+            fail_workflow_reads: Cell::new(false),
+            workflow_reads: Cell::new(0),
+            marked_ready: RefCell::new(Vec::new()),
+            ready_failures: RefCell::new(Default::default()),
         }
+    }
+
+    /// Make the next `mark_ready` call fail as `failure`; queued calls fail
+    /// in order.
+    pub fn fail_next_ready(&self, failure: ReadyFailure) {
+        self.ready_failures.borrow_mut().push_back(failure);
+    }
+
+    /// Every PR marked ready so far, in order.
+    pub fn marked_ready(&self) -> Vec<PrNumber> {
+        self.marked_ready.borrow().clone()
+    }
+
+    /// Whether `pr` is a draft now: opened as one and not marked ready.
+    pub fn is_draft(&self, pr: PrNumber) -> bool {
+        let opened = self.opened.borrow();
+        let opened_draft = usize::try_from(pr.0 - 1)
+            .ok()
+            .and_then(|index| opened.get(index))
+            .is_some_and(|request| request.draft);
+        opened_draft && !self.marked_ready.borrow().contains(&pr)
+    }
+
+    /// Add run `run` of `workflow`, or replace the one with its id: a run
+    /// that completes or is rerun is the same run, changed.
+    pub fn put_workflow_run(&self, workflow: &str, run: WorkflowRun) {
+        let mut runs = self.workflow_runs.borrow_mut();
+        runs.retain(|(_, listed)| listed.id != run.id);
+        runs.push((workflow.to_string(), run));
+    }
+
+    /// What [`GitHub::run_jobs`] answers for `run`.
+    pub fn set_run_jobs(&self, run: RunAttempt, jobs: &[(&str, &str)]) {
+        let jobs = jobs
+            .iter()
+            .map(|(name, conclusion)| RunJob {
+                name: name.to_string(),
+                conclusion: Some(conclusion.to_string()),
+            })
+            .collect();
+        let mut all = self.run_jobs.borrow_mut();
+        all.retain(|(listed, _)| *listed != run);
+        all.push((run, jobs));
+    }
+
+    /// Make [`GitHub::workflow_runs`] and [`GitHub::run_jobs`] fail, or
+    /// answer again.
+    pub fn fail_workflow_reads(&self, fail: bool) {
+        self.fail_workflow_reads.set(fail);
+    }
+
+    /// How many times [`GitHub::workflow_runs`] or [`GitHub::run_jobs`] was
+    /// asked.
+    pub fn workflow_reads(&self) -> u32 {
+        self.workflow_reads.get()
     }
 
     /// The issues yard opened again, in order.
@@ -234,9 +357,10 @@ impl FakeGitHub {
                 platform: None,
                 conclusion: state.conclusion(),
             }],
-            conflicting: false,
+            mergeable: Mergeable::Mergeable,
             merge_commit: None,
             behind: false,
+            draft: false,
         }
     }
 
@@ -276,6 +400,18 @@ impl FakeGitHub {
     /// Every title set on a PR after it opened, oldest first.
     pub fn titles(&self) -> Vec<(PrNumber, String)> {
         self.titles.borrow().clone()
+    }
+
+    /// The PR title and body writes and the base reads, in call order, as
+    /// `"write"` and `"base"`.
+    pub fn write_and_base_order(&self) -> Vec<&'static str> {
+        self.order.borrow().clone()
+    }
+
+    /// The squash title and message of every merge that went through,
+    /// oldest first.
+    pub fn squashes(&self) -> Vec<(PrNumber, Squash)> {
+        self.squashes.borrow().clone()
     }
 
     /// The PR's body as GitHub shows it now: the last one set, else the one
@@ -380,6 +516,47 @@ impl FakeGitHub {
         self.die_after_merge.set(true);
     }
 
+    /// Make the next `merge` time out with no answer, leaving the PR
+    /// `state`: merged (GitHub took it), open (it never arrived) or closed
+    /// (closed by hand meanwhile). The `failed_reads` PR reads after it
+    /// fail, as [`FakeGitHub::fail_next_reads`].
+    pub fn time_out_next_merge(&self, state: PrState, failed_reads: u32) {
+        self.merge_times_out.set(Some((state, failed_reads)));
+    }
+
+    /// Run `act` before every PR read from now on.
+    pub fn on_read(&self, act: impl FnMut() + Send + 'static) {
+        *self.on_read.borrow_mut() = Some(Box::new(act));
+    }
+
+    /// Make the next `reads` PR reads fail, as GitHub not answering does;
+    /// `u32::MAX` for every one.
+    pub fn fail_next_reads(&self, reads: u32) {
+        self.read_failures.set(reads);
+    }
+
+    /// Make each PR read take `each` on `clock`, which moves on by it. A
+    /// bounded read (`fetch_pr_within`) that would take longer than its
+    /// limit takes the limit and then times out.
+    pub fn reads_take(
+        &self,
+        clock: std::sync::Arc<dyn crate::ports::clock::Clock>,
+        each: std::time::Duration,
+    ) {
+        *self.read_clock.borrow_mut() = Some(clock);
+        self.read_cost.set(each);
+    }
+
+    /// The limit of each bounded PR read so far, oldest first.
+    pub fn read_limits(&self) -> Vec<std::time::Duration> {
+        self.read_limits.borrow().clone()
+    }
+
+    /// How many PR reads were asked so far, answered or not.
+    pub fn pr_reads(&self) -> u32 {
+        self.pr_reads.get()
+    }
+
     /// Make the next `rerun_failed` ask for the rerun and then fail, as a
     /// pass that died after GitHub accepted it and before it was recorded.
     pub fn die_after_next_rerun(&self) {
@@ -416,6 +593,21 @@ impl FakeGitHub {
         self.before_open.replace(Some(Box::new(act)));
     }
 
+    /// Run `act` as the next `merge` call begins and hold it there until
+    /// `act` returns: a merge call that is slow, with the caller inside it.
+    pub fn before_next_merge(&self, act: impl FnOnce() + Send + 'static) {
+        self.before_merge.replace(Some(Box::new(act)));
+    }
+
+    /// [`FakeGitHub::before_next_merge`] for a merge call that holds a lock:
+    /// after `act` the call waits until the lock's keeper has given up on the
+    /// lock, as a real request takes the time the keeper needs, then answers
+    /// that the lock was lost.
+    pub fn lose_lock_in_next_merge(&self, act: impl FnOnce() + Send + 'static) {
+        self.before_next_merge(act);
+        self.await_loss.set(true);
+    }
+
     pub fn fail_next_close_issue(&self) {
         self.fail_close.set(true);
     }
@@ -450,6 +642,14 @@ impl FakeGitHub {
         self.base.set(ci);
     }
 
+    /// Make the next `base_head` calls answer `heads`, one each.
+    pub fn queue_base_heads(&self, heads: &[&str]) {
+        *self.base_heads.borrow_mut() = heads
+            .iter()
+            .map(|head| Some(CommitSha(head.to_string())))
+            .collect();
+    }
+
     /// Make main red at `head`, with the checks named failed on it, each on
     /// Actions run 9. [`FakeGitHub::set_base`] turns it green again.
     pub fn set_main_red(&self, head: &str, failed: &[&str]) {
@@ -477,6 +677,17 @@ impl FakeGitHub {
             .ok()
             .filter(|index| *index < self.prs.borrow().len())
             .ok_or_else(|| failed(format!("no pull request #{pr}")))
+    }
+}
+
+impl FakeGitHub {
+    /// Make `repo` allow auto-merge, or not.
+    pub fn set_allows_auto_merge(&self, repo: &str, allows: bool) {
+        let mut repos = self.auto_merge.borrow_mut();
+        repos.retain(|allowed| allowed != repo);
+        if allows {
+            repos.push(repo.to_string());
+        }
     }
 }
 
@@ -530,8 +741,45 @@ impl GitHub for FakeGitHub {
         Ok(found.map(|index| PrNumber(index as i64 + 1)))
     }
 
+    fn fetch_pr_within(
+        &self,
+        repo: &str,
+        pr: PrNumber,
+        within: std::time::Duration,
+    ) -> Result<PrSnapshot, PortError> {
+        self.read_limits.borrow_mut().push(within);
+        let cost = self.read_cost.get();
+        if cost > within {
+            self.pr_reads.set(self.pr_reads.get() + 1);
+            if let Some(act) = self.on_read.borrow_mut().as_mut() {
+                act();
+            }
+            if let Some(clock) = self.read_clock.borrow().as_ref() {
+                clock.sleep(within);
+            }
+            return Err(failed(format!("reading #{pr} timed out")));
+        }
+        self.fetch_pr(repo, pr)
+    }
+
     fn fetch_pr(&self, _repo: &str, pr: PrNumber) -> Result<PrSnapshot, PortError> {
-        Ok(self.prs.borrow()[self.index(pr)?].clone())
+        self.pr_reads.set(self.pr_reads.get() + 1);
+        if let Some(act) = self.on_read.borrow_mut().as_mut() {
+            act();
+        }
+        if let Some(clock) = self.read_clock.borrow().as_ref() {
+            clock.sleep(self.read_cost.get());
+        }
+        let failures = self.read_failures.get();
+        if failures > 0 {
+            if failures != u32::MAX {
+                self.read_failures.set(failures - 1);
+            }
+            return Err(failed(format!("reading #{pr} timed out")));
+        }
+        let mut snapshot = self.prs.borrow()[self.index(pr)?].clone();
+        snapshot.draft = self.is_draft(pr);
+        Ok(snapshot)
     }
 
     fn set_pr_body(&self, _repo: &str, pr: PrNumber, body: &str) -> Result<(), PortError> {
@@ -539,13 +787,39 @@ impl GitHub for FakeGitHub {
         if self.fail_body.replace(false) {
             return Err(failed("rate limited".to_string()));
         }
+        self.order.borrow_mut().push("write");
         self.bodies.borrow_mut().push((pr, body.to_string()));
         Ok(())
     }
 
     fn set_pr_title(&self, _repo: &str, pr: PrNumber, title: &str) -> Result<(), PortError> {
         self.index(pr)?;
+        self.order.borrow_mut().push("write");
         self.titles.borrow_mut().push((pr, title.to_string()));
+        Ok(())
+    }
+
+    fn mark_ready(&self, _repo: &str, pr: PrNumber) -> Result<(), PortError> {
+        self.index(pr)?;
+        match self.ready_failures.borrow_mut().pop_front() {
+            Some(ReadyFailure::Transient) => {
+                return Err(PortError::RateLimited {
+                    port: "github",
+                    wait: std::time::Duration::from_secs(60),
+                    message: format!("mark #{pr} ready: GitHub answered 502: Bad Gateway"),
+                    held_by: crate::ports::HeldBy::Port,
+                });
+            }
+            Some(ReadyFailure::Refused) => {
+                return Err(failed(format!(
+                    "mark #{pr} ready: GitHub answered 403: Resource not accessible by integration"
+                )));
+            }
+            None => {}
+        }
+        if self.is_draft(pr) {
+            self.marked_ready.borrow_mut().push(pr);
+        }
         Ok(())
     }
 
@@ -559,10 +833,64 @@ impl GitHub for FakeGitHub {
         Ok(())
     }
 
-    fn merge(&self, _repo: &str, pr: PrNumber, head: &CommitSha) -> Result<CommitSha, PortError> {
+    /// The hook of [`FakeGitHub::before_next_merge`] runs first, as time
+    /// passes inside a real call, and the flag is read after it.
+    fn merge_unless_lost(
+        &self,
+        repo: &str,
+        pr: PrNumber,
+        head: &CommitSha,
+        squash: &Squash,
+        lost: &std::sync::Arc<crate::types::LockWatch>,
+    ) -> Result<CommitSha, PortError> {
+        if let Some(act) = self.before_merge.take() {
+            act();
+            if self.await_loss.take() {
+                // The keeper's thread is not ours to step: wait on its flag.
+                let start = std::time::Instant::now();
+                while !lost.lost() {
+                    assert!(
+                        start.elapsed() < std::time::Duration::from_secs(10),
+                        "the merge lock's keeper never gave up the lock"
+                    );
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+            }
+        }
+        if lost.lost() {
+            return Err(PortError::LockLost { port: "github" });
+        }
+        self.merge(repo, pr, head, squash)
+    }
+
+    fn merge(
+        &self,
+        _repo: &str,
+        pr: PrNumber,
+        head: &CommitSha,
+        squash: &Squash,
+    ) -> Result<CommitSha, PortError> {
+        if let Some(act) = self.before_merge.take() {
+            act();
+        }
         let index = self.index(pr)?;
         let mut prs = self.prs.borrow_mut();
         let snapshot = &mut prs[index];
+        let timed_out = || failed(format!("merging #{pr} timed out after 30s"));
+        match self.merge_times_out.get() {
+            Some((PrState::Open, reads)) => {
+                self.merge_times_out.set(None);
+                self.read_failures.set(reads);
+                return Err(timed_out());
+            }
+            Some((PrState::Closed, reads)) => {
+                self.merge_times_out.set(None);
+                self.read_failures.set(reads);
+                snapshot.state = PrState::Closed;
+                return Err(timed_out());
+            }
+            _ => {}
+        }
         let approved = self
             .statuses
             .borrow()
@@ -579,7 +907,7 @@ impl GitHub for FakeGitHub {
                 message: format!("#{pr} is at {}, not {head}", snapshot.head),
             });
         }
-        if snapshot.state != PrState::Open || !green || !approved || snapshot.conflicting {
+        if snapshot.state != PrState::Open || !green || !approved || snapshot.conflicting() {
             return Err(PortError::NotMergeable {
                 port: "github",
                 message: format!(
@@ -591,8 +919,13 @@ impl GitHub for FakeGitHub {
         let commit = CommitSha(format!("merge-{head}"));
         snapshot.state = PrState::Merged;
         snapshot.merge_commit = Some(commit.clone());
+        self.squashes.borrow_mut().push((pr, squash.clone()));
         if self.die_after_merge.replace(false) {
             return Err(failed(format!("the pass died after merging #{pr}")));
+        }
+        if let Some((_, reads)) = self.merge_times_out.take() {
+            self.read_failures.set(reads);
+            return Err(timed_out());
         }
         Ok(commit)
     }
@@ -749,6 +1082,42 @@ impl GitHub for FakeGitHub {
         Ok(on.map(|(_, log)| log.clone()).collect())
     }
 
+    fn workflow_runs(
+        &self,
+        _repo: &str,
+        workflow: &str,
+        branch: &str,
+    ) -> Result<Vec<WorkflowRun>, PortError> {
+        self.workflow_reads.set(self.workflow_reads.get() + 1);
+        if self.fail_workflow_reads.get() {
+            return Err(failed("GitHub did not answer".to_string()));
+        }
+        let mut runs: Vec<WorkflowRun> = self
+            .workflow_runs
+            .borrow()
+            .iter()
+            .filter(|(named, run)| named == workflow && run.branch == branch)
+            .map(|(_, run)| run.clone())
+            .collect();
+        runs.sort_by_key(|run| std::cmp::Reverse((run.created_at, run.id)));
+        runs.truncate(super::WORKFLOW_RUNS);
+        Ok(runs)
+    }
+
+    fn run_jobs(&self, _repo: &str, run: RunAttempt) -> Result<Vec<RunJob>, PortError> {
+        self.workflow_reads.set(self.workflow_reads.get() + 1);
+        if self.fail_workflow_reads.get() {
+            return Err(failed("GitHub did not answer".to_string()));
+        }
+        Ok(self
+            .run_jobs
+            .borrow()
+            .iter()
+            .find(|(listed, _)| *listed == run)
+            .map(|(_, jobs)| jobs.clone())
+            .unwrap_or_default())
+    }
+
     fn base_ci(&self, _repo: &str) -> Result<BaseCi, PortError> {
         Ok(self.base.get())
     }
@@ -758,8 +1127,20 @@ impl GitHub for FakeGitHub {
         Ok(self.base_failed.borrow().1.clone())
     }
 
+    fn allows_auto_merge(&self, repo: &str) -> Result<bool, PortError> {
+        Ok(self
+            .auto_merge
+            .borrow()
+            .iter()
+            .any(|allowed| allowed == repo))
+    }
+
     /// The head [`FakeGitHub::set_main_red`] gave.
     fn base_head(&self, _repo: &str) -> Result<Option<CommitSha>, PortError> {
+        self.order.borrow_mut().push("base");
+        if let Some(head) = self.base_heads.borrow_mut().pop_front() {
+            return Ok(head);
+        }
         Ok(self.base_failed.borrow().0.clone())
     }
 
@@ -1010,6 +1391,8 @@ mod tests {
         let head = CommitSha("c1".to_string());
         let pr = github
             .open_pr(&OpenPr {
+                draft: false,
+                labels: Vec::new(),
                 repo: "example/widgets".to_string(),
                 branch: "yard/t-1".to_string(),
                 head: head.clone(),
@@ -1030,7 +1413,9 @@ mod tests {
     fn a_red_check_nobody_requires_does_not_stop_a_merge() {
         let github = FakeGitHub::new();
         let (pr, head) = approved(&github, CheckState::Failed);
-        github.merge("example/widgets", pr, &head).unwrap();
+        github
+            .merge("example/widgets", pr, &head, &Squash::default())
+            .unwrap();
     }
 
     #[test]
@@ -1038,7 +1423,9 @@ mod tests {
         let github = FakeGitHub::new();
         let (pr, head) = approved(&github, CheckState::Failed);
         github.require_check("lint");
-        let refused = github.merge("example/widgets", pr, &head).unwrap_err();
+        let refused = github
+            .merge("example/widgets", pr, &head, &Squash::default())
+            .unwrap_err();
         assert!(
             matches!(refused, PortError::NotMergeable { .. }),
             "{refused}"
@@ -1046,7 +1433,9 @@ mod tests {
         github
             .set_pr(pr, FakeGitHub::snapshot(&head, CheckState::Passed))
             .unwrap();
-        let refused = github.merge("example/widgets", pr, &head).unwrap_err();
+        let refused = github
+            .merge("example/widgets", pr, &head, &Squash::default())
+            .unwrap_err();
         assert!(
             matches!(refused, PortError::NotMergeable { .. }),
             "{refused}"

@@ -16,6 +16,11 @@ use crate::types::{CommitSha, FindingId, JobId, PrNumber, Tier};
 /// What the event record says, folded into one value.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Facts {
+    /// The review trust counter, read with the events (identities.md, the
+    /// amendment of 2026-12-06): an act that posts `yard/review` or merges
+    /// reads it again under the review gate and does neither if it moved.
+    /// Set by the pass, not by the fold.
+    pub review_epoch: i64,
     pub worktree: Option<Worktree>,
     /// The question pass ran.
     pub questions_asked: bool,
@@ -71,6 +76,9 @@ pub struct Facts {
     /// The commits a check was lost on in a row: one entry per loss, cleared by
     /// an `unparked`, a new head and any check result that is not a loss.
     pub lost: Vec<CommitSha>,
+    /// The commits a check lost its lane token on in a row (`check.lost`
+    /// with `token_lost`), cleared as `lost` is.
+    pub token_lost: Vec<CommitSha>,
     /// The commit last pushed.
     pub pushed: Option<CommitSha>,
     /// Every commit the record shows pushed, oldest first.
@@ -94,6 +102,8 @@ pub struct Facts {
     /// The `review` node each finding was raised under, with a verify's new
     /// findings under the node it was the job of.
     pub raised_under: Vec<(String, FindingId)>,
+    /// The newest review of each kind and node (review-rounds.md, 1i).
+    pub last_reviews: Vec<super::supersede::LastReview>,
     pub open_findings: Vec<FindingId>,
     /// Of the open findings, the `UNDECIDED` ones the last verify held for
     /// surveyor. The merge waits on them.
@@ -108,6 +118,13 @@ pub struct Facts {
     pub fix_unclaimed: Vec<FindingId>,
     /// The notes on the last fix's `EVIDENCE` blocks.
     pub fix_evidence_notes: Vec<EvidenceNote>,
+    /// The last fix's claims from its form: each finding it named, with
+    /// its claim and line. Empty for a fix recorded before forms.
+    pub fix_claims: Vec<(FindingId, String)>,
+    /// The earlier job node a role's answer to a `question` park sent the
+    /// ticket back to (`yard answer --then`): it runs again before the walk
+    /// goes on, until a job of it ends done.
+    pub sent_back: Option<String>,
     /// Each finding's latest evidence, with the fix job that gave it, in
     /// the order the findings first got one.
     pub evidence: Vec<(FindingId, JobId, String)>,
@@ -117,6 +134,9 @@ pub struct Facts {
     /// The findings an `unparked` ruling answered as `spec_gap`: they park
     /// the ticket no more.
     pub ruled: Vec<FindingId>,
+    /// Of `ruled`, the findings a ruling on a `spec_gap` park named: decided,
+    /// so no verify holds them for surveyor again (t-616).
+    pub gap_ruled: Vec<FindingId>,
     /// The last verify's job, and the host reading its runner took when it
     /// gave a finding the cause `environment`.
     pub verify_job: Option<JobId>,
@@ -147,6 +167,12 @@ pub struct Facts {
     /// How many times GitHub refused the merge since the last
     /// `merge_refused` park.
     pub merge_refusals: u32,
+    /// Yard marked the draft PR ready (`pr.ready`): heads wait for
+    /// `required_checks` from here on.
+    pub marked_ready: bool,
+    /// Marking the PR ready failed once on an error that may clear, since
+    /// the last `pr.ready` or `unparked`.
+    pub ready_retried: bool,
     /// The pushed commit and GitHub's message of the last refusal.
     pub refused: Option<(CommitSha, String)>,
     /// A merge of main that conflicted and was sent to a fix job, not yet
@@ -183,6 +209,12 @@ pub struct Facts {
     /// The tier the conductor raised the ticket to, when the diff first
     /// touched a deep path. See [`Facts::tier`].
     pub raised: Option<Tier>,
+    /// The newest `second_review.due`: the pushed head it found, the
+    /// `second_review` paths its diff touches, and the files that change
+    /// what a required check does.
+    pub second_review: Option<SecondReviewDue>,
+    /// Each `second_review.approved`: the role and the head it approved.
+    pub approvals: Vec<(String, CommitSha)>,
     /// The newest event that counts toward [`NO_PROGRESS`], and how many
     /// times in a row the record shows it. Every event counts, known to the
     /// fold or not, but `parked` and `job.model_picked`, which neither join
@@ -222,6 +254,15 @@ pub struct Facts {
     /// The failure a plain unpark dropped to rerun the check; the rerun's
     /// failure parks with its log, so a later ruling can start the repair.
     pub rerun_failure: Option<CheckFailed>,
+    /// `yard unpark --recheck` released a check-step `job_failed` park and
+    /// no check has ended since: the check runs again, and a failure goes to
+    /// the repair, as a first failure does (parks.md section 3a).
+    pub recheck: bool,
+    /// The repair job sent back to repair the failed check left the head
+    /// where it was (`check.unchanged`), and no check has ended since: the
+    /// check runs again, and a failure parks `job_failed` saying the repair
+    /// changed nothing, with no second repair.
+    pub repair_unchanged: Option<JobKind>,
     /// With `merge_owed`: the failed check on the head the ruled park
     /// reported. Main already in the branch sends it to the check repair.
     pub owed_failure: Option<CheckFailed>,
@@ -233,6 +274,32 @@ pub struct Facts {
     /// no park has followed: the save is pushed with no compare, since the
     /// taker pushed the change to the saved ref (parks.md section 3b).
     pub close_save_released: bool,
+    /// Each `command` node's passes, by node, with the commit each passed
+    /// on: the node is done only on the head.
+    pub commands: Vec<(String, CommitSha)>,
+    /// How many of `commands` came before the last fix: a command with no
+    /// receipt does not count those, since a fix that changed no file
+    /// leaves the head as it was and the walk's laps are not kept.
+    pub commands_before_fix: usize,
+    /// The `command` node whose failure `check_failed` holds; `None` when it
+    /// is the check's own.
+    pub command_failed: Option<String>,
+    /// The node a role last put the ticket at (`yard ticket place`): the
+    /// walk starts there.
+    pub placed: Option<String>,
+    /// The unparks of a park at a `park` node since the last placement: each releases one `park` node of the walk.
+    pub park_releases: u32,
+    /// The last event that is a node's result since the last placement:
+    /// what tells a node that went with a pipeline change.
+    pub last_done: Option<Event>,
+    /// How many times each node's work ended, for a node's `limit`: a job
+    /// node by its brief's name (`build`, `diagnose`, `questions`), a
+    /// `command` node by its own name, counted when its command passed or failed.
+    pub node_runs: std::collections::BTreeMap<String, u32>,
+    /// The checks that ended on the head since the last unpark or
+    /// placement, in order, `true` for a pass: each visit of a `check` node
+    /// in a cycle is the outcome of its own.
+    pub check_results: Vec<bool>,
 }
 
 /// The end of the `seen` of the `merge_conflict` park of a repaired merge
@@ -275,6 +342,7 @@ impl Facts {
                     job: JobId(0),
                     commit: self.head.clone()?,
                     tests: Vec::new(),
+                    running: None,
                     log: report.logs.first()?.clone(),
                 })
             }
@@ -291,6 +359,8 @@ pub struct CheckFailed {
     pub job: JobId,
     pub commit: CommitSha,
     pub tests: Vec<String>,
+    /// For a check killed at its timeout, the tests still running then.
+    pub running: Option<Vec<String>>,
     pub log: String,
 }
 
@@ -338,11 +408,53 @@ pub const STUCK: u32 = 2;
 /// How many equal events in a row park a ticket with `no_progress`.
 pub const NO_PROGRESS: u32 = 3;
 
+/// What a `second_review.due` found of a pushed head.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SecondReviewDue {
+    pub head: CommitSha,
+    pub paths: Vec<String>,
+    pub check: Vec<String>,
+    /// The repo's `second_review.role` when it was found: only its approval
+    /// of the head counts.
+    pub role: String,
+}
+
 impl Facts {
+    /// Whether the `second_review` node runs: the merge found the head due a
+    /// second review, not for a check change (which only `role`'s approval
+    /// takes), and no approval of the head by the role the due head names is
+    /// recorded: an approval by a role the repo no longer names does not
+    /// count, so the review runs.
+    pub fn second_review_runs(&self) -> bool {
+        self.second_review.as_ref().is_some_and(|due| {
+            Some(&due.head) == self.head.as_ref()
+                && due.check.is_empty()
+                && !self
+                    .approvals
+                    .iter()
+                    .any(|(role, head)| *role == due.role && *head == due.head)
+        })
+    }
+
     /// The effective review tier: the set tier, or the conductor's raise when
     /// that is higher. A raise never lowers the tier.
     pub fn tier(&self, set: Tier) -> Tier {
         self.raised.map_or(set, |raised| raised.max(set))
+    }
+
+    /// Whether an answer sent the ticket back to the job node `node`, which
+    /// has not ended done since (`yard answer --then`).
+    pub fn rerunning(&self, node: &str) -> bool {
+        self.sent_back.as_deref() == Some(node)
+    }
+
+    /// Whether the failure `check_failed` holds is on the head and is the
+    /// check's (`node` `None`) or that `command` node's.
+    pub fn failed_here(&self, node: Option<&str>) -> bool {
+        self.check_failed
+            .as_ref()
+            .is_some_and(|failed| Some(&failed.commit) == self.head.as_ref())
+            && self.command_failed.as_deref() == node
     }
 
     /// What the last diagnosis ruled out, when it found no cause and no
@@ -450,23 +562,48 @@ impl Facts {
                 Event::Other { .. }
                 | Event::Unknown
                 | Event::QuestionsAnswered { .. }
+                | Event::QuestionAnswered { .. }
                 | Event::FindingsSettled { .. }
                 | Event::CloseRequested { .. }
                 | Event::RoundsAcknowledged { .. }
+                | Event::SecondReviewApproved { .. }
                 | Event::JobStopped { .. }
-                | Event::JobEnded { .. } => facts.unparked,
+                | Event::JobEnded { .. }
+                | Event::TicketPlaced { .. } => facts.unparked,
                 _ => false,
             };
+            if event.mark().is_some() {
+                facts.last_done = Some(event.clone());
+            }
+            let ran = match event {
+                Event::Built { .. } => Some("build"),
+                Event::Diagnosed { .. } => Some("diagnose"),
+                Event::QuestionsAsked { .. } => Some("questions"),
+                Event::CommandFailed { node, .. } | Event::CommandPassed { node, .. } => {
+                    Some(node.as_str())
+                }
+                _ => None,
+            };
+            if let Some(ran) = ran {
+                *facts.node_runs.entry(ran.to_string()).or_default() += 1;
+            }
             let head = facts.head.clone();
             match event {
                 // A pick comes before every model job, so it would break any run.
                 // A wip save follows every job, so it would break any run too,
                 // and so would the end a job records through `yard job end`.
                 // A clear of the build output is yardd's, not the ticket's.
+                // The review worker's receipts and the fence's notes are
+                // yardd's too.
                 Event::Other { name, .. }
-                    if crate::store::is_wip(name) || name == crate::store::BUILD_CLEARED => {}
+                    if crate::store::is_wip(name)
+                        || name == crate::store::BUILD_CLEARED
+                        || crate::store::is_review_note(name) => {}
                 Event::JobEnded { .. } => {}
-                Event::Parked(_) | Event::JobModelPicked { .. } | Event::JobStarted { .. } => {
+                Event::Parked(_)
+                | Event::JobModelPicked { .. }
+                | Event::JobStarted { .. }
+                | Event::CheckStarted { .. } => {
                     if matches!(event, Event::Parked(_)) {
                         facts.stop_pending = None;
                     }
@@ -480,6 +617,18 @@ impl Facts {
                     _ => repeated = Some((event, 1)),
                 },
             }
+            // The node an answer sent the ticket back to is done again once
+            // a job of it ends done.
+            let done_node = match event {
+                Event::QuestionsAsked { .. } => Some("questions"),
+                Event::Diagnosed { .. } => Some("diagnose"),
+                Event::Built { .. } => Some("build"),
+                Event::Fixed { .. } => Some("fix"),
+                _ => None,
+            };
+            if done_node.is_some() && facts.sent_back.as_deref() == done_node {
+                facts.sent_back = None;
+            }
             match event {
                 Event::Claimed { worktree, .. } | Event::WorktreeRerooted { worktree, .. } => {
                     facts.worktree = Some(worktree.clone())
@@ -489,7 +638,35 @@ impl Facts {
                     facts.questions = questions.clone();
                 }
                 Event::QuestionsAnswered { .. } => facts.questions_answered = true,
+                // A default answer runs the node that asked again: the step
+                // of the question's park names it, so a head an earlier
+                // send-back left standing cannot read the node as done.
+                Event::QuestionAnswered { then, .. } => {
+                    facts.sent_back = then.clone().or_else(|| match park_step {
+                        Some(Step::Questions) => Some("questions".to_string()),
+                        Some(Step::Diagnose) => Some("diagnose".to_string()),
+                        Some(Step::Build) => Some("build".to_string()),
+                        Some(Step::Fix) => Some("fix".to_string()),
+                        _ => None,
+                    })
+                }
                 Event::TierRaised { to, .. } => facts.raised = Some(*to),
+                Event::SecondReviewDue {
+                    head,
+                    paths,
+                    check,
+                    role,
+                } => {
+                    facts.second_review = Some(SecondReviewDue {
+                        head: head.clone(),
+                        paths: paths.clone(),
+                        check: check.clone(),
+                        role: role.clone(),
+                    });
+                }
+                Event::SecondReviewApproved { role, head } => {
+                    facts.approvals.push((role.clone(), head.clone()));
+                }
                 Event::Diagnosed {
                     report, verdict, ..
                 } => {
@@ -558,6 +735,8 @@ impl Facts {
                 Event::Built { commit, .. } => {
                     facts.answering = None;
                     facts.rerun_unchanged = false;
+                    facts.recheck = false;
+                    facts.repair_unchanged = None;
                     facts.head = Some(commit.clone());
                     facts.repaired_merge = None;
                     facts.merge_grant = false;
@@ -572,6 +751,8 @@ impl Facts {
                     }
                     facts.settle_owed();
                     facts.rerun_unchanged = false;
+                    facts.recheck = false;
+                    facts.repair_unchanged = None;
                     facts.checked = Some(commit.clone());
                     facts.check_failed = None;
                 }
@@ -579,6 +760,7 @@ impl Facts {
                     job,
                     commit,
                     tests,
+                    running,
                     log,
                 } => {
                     // A ruled check that failed goes to the repair the
@@ -591,16 +773,69 @@ impl Facts {
                     facts.merge_owed = false;
                     facts.owed_failure = None;
                     facts.check_main_red = None;
+                    facts.recheck = false;
+                    facts.repair_unchanged = None;
+                    facts.command_failed = None;
                     facts.check_failed = Some(CheckFailed {
                         job: *job,
                         commit: commit.clone(),
                         tests: tests.clone(),
+                        running: running.clone(),
                         log: log.clone(),
                     });
                 }
-                Event::CheckLost { commit, .. } => {
+                Event::CommandPassed { commit, node, .. } => {
+                    facts.commands.push((node.clone(), commit.clone()));
+                    if facts.command_failed.as_ref() == Some(node) {
+                        facts.check_failed = None;
+                        facts.command_failed = None;
+                    }
+                }
+                // Repaired as a failed check is: the repair is sent its log,
+                // and its files named.
+                Event::CommandFailed {
+                    job,
+                    commit,
+                    node,
+                    files,
+                    log,
+                } => {
+                    facts.recheck = false;
+                    facts.repair_unchanged = None;
+                    facts.command_failed = Some(node.clone());
+                    let mut log = log.clone();
+                    if !files.is_empty() {
+                        log = format!(
+                            "the command changed or added files, and must leave the worktree as \
+                             it found it: {}\n{log}",
+                            files.join(", ")
+                        );
+                    }
+                    facts.check_failed = Some(CheckFailed {
+                        job: *job,
+                        commit: commit.clone(),
+                        tests: Vec::new(),
+                        running: None,
+                        log,
+                    });
+                }
+                Event::TicketPlaced { node, .. } => {
+                    facts.placed = Some(node.clone());
+                    facts.last_done = None;
+                    // A placement starts the walk afresh: a command it
+                    // reaches runs again.
+                    facts.commands.clear();
+                    facts.commands_before_fix = 0;
+                    facts.park_releases = 0;
+                }
+                Event::CheckLost {
+                    commit, token_lost, ..
+                } => {
                     facts.check_main_red = None;
-                    facts.lost.push(commit.clone());
+                    match token_lost {
+                        true => facts.token_lost.push(commit.clone()),
+                        false => facts.lost.push(commit.clone()),
+                    }
                 }
                 // The repair is not spent: the check runs again once main
                 // is green and merged in.
@@ -608,12 +843,23 @@ impl Facts {
                     facts.check_failed = None;
                     facts.check_main_red = Some(commit.clone());
                 }
+                // A repair that left the head as it was: the check runs
+                // again on it, and a failure parks with no second repair.
+                // The ruling, if one started it, was the repair's.
+                Event::CheckUnchanged { .. } => {
+                    facts.answering = None;
+                    facts.settle_owed();
+                    facts.repair_unchanged = Some(facts.head_job.unwrap_or(JobKind::Fix));
+                    facts.rerun_failure = facts.check_failed.take();
+                    facts.repaired = true;
+                }
                 // A repair of a repaired merge's check is that merge's one
                 // grant: a failure after it parks as the merge's (D-241-1).
                 Event::CheckRepaired { commit, .. } => {
                     facts.answering = None;
                     facts.settle_owed();
                     facts.rerun_unchanged = false;
+                    facts.repair_unchanged = None;
                     facts.head = Some(commit.clone());
                     facts.repaired = true;
                     facts.check_failed = None;
@@ -627,6 +873,8 @@ impl Facts {
                 Event::WorktreeMoved { commit } => {
                     facts.settle_owed();
                     facts.rerun_unchanged = false;
+                    facts.recheck = false;
+                    facts.repair_unchanged = None;
                     facts.head = Some(commit.clone());
                     facts.repaired_merge = None;
                     facts.merge_grant = false;
@@ -661,6 +909,11 @@ impl Facts {
                     facts.clear_reviews();
                 }
                 Event::PrOpened { pr } => facts.pr = Some(*pr),
+                Event::PrMarkedReady { .. } => {
+                    facts.marked_ready = true;
+                    facts.ready_retried = false;
+                }
+                Event::PrReadyRetry { .. } => facts.ready_retried = true,
                 Event::CiPassed { commit } => {
                     facts.ci_passed = Some(commit.clone());
                     if facts.fix_owed == Some(ParkReason::CiFailed) {
@@ -670,6 +923,8 @@ impl Facts {
                 Event::MainMerged { commit } => {
                     facts.answering = None;
                     facts.settle_owed();
+                    facts.recheck = false;
+                    facts.repair_unchanged = None;
                     facts.head = Some(commit.clone());
                     facts.repaired_merge = None;
                     facts.merge_grant = false;
@@ -756,6 +1011,8 @@ impl Facts {
                     facts.answering = None;
                     facts.settle_owed();
                     facts.rerun_unchanged = false;
+                    facts.recheck = false;
+                    facts.repair_unchanged = None;
                     facts.head = Some(commit.clone());
                     facts.repaired_merge = None;
                     facts.merge_grant = true;
@@ -798,6 +1055,7 @@ impl Facts {
                     kind,
                     causes,
                     node,
+                    commit,
                     ..
                 } => {
                     if *kind == ReviewKind::Merge {
@@ -812,6 +1070,7 @@ impl Facts {
                         facts.reviewed_nodes.push(node.to_string());
                     }
                     facts.raise(node, findings);
+                    facts.supersede(*kind, node, commit, findings);
                     facts.open_findings.extend(findings.iter().copied());
                 }
                 Event::Fixed {
@@ -820,6 +1079,7 @@ impl Facts {
                     findings,
                     unclaimed,
                     evidence_notes,
+                    claims,
                     ..
                 } => {
                     // A CI fix sent no findings: on a fix still waiting on its
@@ -831,6 +1091,7 @@ impl Facts {
                         facts.fix_findings = findings.clone();
                         facts.fix_unclaimed = unclaimed.clone();
                         facts.fix_evidence_notes = evidence_notes.clone();
+                        facts.fix_claims = claims.clone();
                         facts.fix_base = before;
                         facts.fix_report = report.clone();
                     }
@@ -849,6 +1110,7 @@ impl Facts {
                     facts.check_failed = None;
                     facts.fix_unverified = true;
                     facts.unquoted.clear();
+                    facts.commands_before_fix = facts.commands.len();
                 }
                 Event::FindingEvidence { job, finding, text } => {
                     match facts.evidence.iter_mut().find(|(of, ..)| of == finding) {
@@ -880,7 +1142,12 @@ impl Facts {
                             .collect()
                     };
                     facts.open_findings = live(open);
-                    facts.surveyor = live(surveyor);
+                    // A gap a `spec_gap` ruling decided is held for no
+                    // surveyor again (t-616).
+                    facts.surveyor = live(surveyor)
+                        .into_iter()
+                        .filter(|id| !facts.gap_ruled.contains(id))
+                        .collect();
                     // A finding this verify kept open with no quoted line is
                     // unverified, for that finding alone: the fix is verified
                     // once more, and this verify does not count it toward
@@ -906,6 +1173,14 @@ impl Facts {
                         .collect();
                     facts.fix_unverified = !unquoted.is_empty();
                     facts.unquoted = unquoted;
+                }
+                // A deferred finding is closed for good, as a settled one
+                // is: a later verify that names it does not open it again.
+                Event::FindingDeferred { finding, .. } => {
+                    facts.settled.push(*finding);
+                    facts.open_findings.retain(|id| id != finding);
+                    facts.surveyor.retain(|id| id != finding);
+                    facts.left_open.retain(|(id, _)| id != finding);
                 }
                 Event::FindingsSettled { findings, .. } => {
                     facts.settled.extend(findings.iter().copied());
@@ -941,6 +1216,7 @@ impl Facts {
                 } => facts.retried.push((*kind, commit.clone(), rule.clone())),
                 Event::JobModelPicked { .. }
                 | Event::JobStarted { .. }
+                | Event::CheckStarted { .. }
                 | Event::JobEnded { .. } => {}
                 Event::JobStopped { job, by, .. } => {
                     facts.stopped.push((*job, by.clone()));
@@ -983,9 +1259,11 @@ impl Facts {
                     causes,
                     ci_job,
                     waive_proof,
+                    recheck,
                     ..
                 } => {
                     facts.lost.clear();
+                    facts.token_lost.clear();
                     // A role named the CI job that proves the fix, or
                     // waived the proof (review-rounds.md, section 2c).
                     if let Some(job) = ci_job {
@@ -1014,6 +1292,14 @@ impl Facts {
                         facts.ruled.extend(findings.iter().copied());
                         facts.cause_ruled = true;
                     }
+                    // A ruling on a `spec_gap` park decides the gaps it
+                    // names: a surveyor hold on one is answered too, so the
+                    // fix step fixes it and asks for no second ruling
+                    // (t-616).
+                    if ruling.is_some() && last_park == Some(ParkReason::SpecGap) {
+                        facts.gap_ruled.extend(findings.iter().copied());
+                        facts.surveyor.retain(|id| !findings.contains(id));
+                    }
                     // A `--not-a-gap` ruling gave its findings another cause.
                     for (finding, cause) in causes {
                         facts.set_cause(*finding, *cause);
@@ -1041,6 +1327,9 @@ impl Facts {
                     // brief (D-239-1).
                     let failure = facts.parked_failure.take();
                     let step = park_step.take();
+                    if step == Some(Step::Park) {
+                        facts.park_releases += 1;
+                    }
                     let check_park = step == Some(Step::Check)
                         && last_park == Some(ParkReason::JobFailed)
                         && failure.is_some();
@@ -1050,7 +1339,21 @@ impl Facts {
                         .then(|| facts.answering.take())
                         .flatten();
                     facts.answering = None;
+                    facts.recheck = false;
+                    facts.repair_unchanged = None;
+                    // `--recheck`: the host failed the check, not the
+                    // change. The check runs again first; a failure goes to
+                    // the repair, with the ruling when one was given.
+                    let recheck = *recheck
+                        && step == Some(Step::Check)
+                        && last_park == Some(ParkReason::JobFailed);
                     match (ruling, check_park) {
+                        _ if recheck => {
+                            facts.check_failed = None;
+                            facts.rerun_unchanged = false;
+                            facts.recheck = true;
+                            facts.answering = ruling.clone();
+                        }
                         (None, true) => {
                             facts.check_failed = None;
                             facts.repaired = true;
@@ -1090,8 +1393,13 @@ impl Facts {
                         }
                         // A ruling on a `surveyor` park releases the held
                         // findings it names from the hold: one fix round
-                        // runs, with the ruling in its brief (D-239-4).
-                        (Some(ruling), false) if last_park == Some(ParkReason::Surveyor) => {
+                        // runs, with the ruling in its brief (D-239-4). The
+                        // `UNDECIDED:` ones it closed with `findings.settled`
+                        // just before are not named, and buy no fix round
+                        // (t-263).
+                        (Some(ruling), false)
+                            if last_park == Some(ParkReason::Surveyor) && !findings.is_empty() =>
+                        {
                             facts.surveyor.retain(|id| !findings.contains(id));
                             facts.fix_owed = Some(ParkReason::Surveyor);
                             facts.answering = Some(ruling.clone());
@@ -1115,17 +1423,24 @@ impl Facts {
                     if facts.fix_owed == Some(ParkReason::Surveyor) && facts.answering.is_none() {
                         facts.answering = ruling.clone().or(surveyor_fix);
                     }
+                    facts.ready_retried = false;
                     match facts.held_park.take() {
                         Some(ParkReason::MergeRefused) => facts.merge_refusals = 0,
                         Some(ParkReason::FindingStuck) => facts.left_open.clear(),
                         _ => {}
                     }
                 }
-                Event::FlakeSeen { .. }
+                // The `check.failed` or park that follows it decides.
+                Event::MergeCheckFailed { .. }
+                // The merge recorded with it moved the head.
+                | Event::MigrationRenumbered { .. }
+                | Event::FlakeSeen { .. }
                 | Event::FlakeFiled { .. }
                 | Event::HostFiled { .. }
                 | Event::FindingFiled { .. }
                 | Event::SightingFiled { .. }
+                // A smell is for a reader: no step reads it.
+                | Event::PipelineSmell { .. }
                 | Event::Other { .. }
                 | Event::Unknown => {}
             }
@@ -1134,10 +1449,36 @@ impl Facts {
             if facts.head != head
                 || matches!(
                     event,
-                    Event::Checked { .. } | Event::CheckFailed { .. } | Event::CheckMainRed { .. }
+                    Event::Checked { .. }
+                        | Event::CheckFailed { .. }
+                        | Event::CheckMainRed { .. }
+                        | Event::CommandPassed { .. }
+                        | Event::CommandFailed { .. }
                 )
             {
                 facts.lost.clear();
+                facts.token_lost.clear();
+            }
+            if facts.head != head
+                || matches!(&event, Event::Unparked { .. } | Event::TicketPlaced { .. })
+            {
+                facts.check_results.clear();
+            }
+            match &event {
+                Event::Checked { commit, .. } if Some(commit) == facts.head.as_ref() => {
+                    facts.check_results.push(true);
+                }
+                Event::CheckFailed { commit, .. } if Some(commit) == facts.head.as_ref() => {
+                    facts.check_results.push(false);
+                }
+                _ => {}
+            }
+            // A record the fold no longer holds (a head adopted again, a
+            // failure dropped by an unpark) is not one.
+            match facts.check_results.last() {
+                Some(true) if facts.checked != facts.head => facts.check_results.clear(),
+                Some(false) if !facts.failed_here(None) => facts.check_results.clear(),
+                _ => {}
             }
         }
         facts.repeated = repeated.map(|(event, count)| (event.clone(), count));
@@ -1172,11 +1513,13 @@ pub struct Shape {
     pub kind: TicketKind,
     pub diagnose_first: bool,
     pub rounds_before: u32,
+    /// The pipeline the ticket runs: its repo's for its kind.
+    pub pipeline: &'static Pipeline,
 }
 
 impl Shape {
     /// Whether the ticket gets the diagnose step before its build.
-    pub(super) fn diagnoses(self) -> bool {
+    pub(crate) fn diagnoses(self) -> bool {
         self.kind == TicketKind::Bug || self.diagnose_first
     }
 
@@ -1188,7 +1531,7 @@ impl Shape {
     /// The next round, about to start, under the limit of the pipeline's
     /// rounds node.
     fn starting(self, facts: &Facts) -> Rounds {
-        Pipeline::default_pipeline()
+        self.pipeline
             .rounds_limit()
             .starting(self.round(facts) + 1, facts.acknowledged)
     }
@@ -1200,6 +1543,7 @@ impl From<TicketKind> for Shape {
             kind,
             diagnose_first: false,
             rounds_before: 0,
+            pipeline: Pipeline::default_pipeline(),
         }
     }
 }
@@ -1210,7 +1554,15 @@ impl From<&Ticket> for Shape {
             kind: ticket.kind,
             diagnose_first: ticket.diagnose_first,
             rounds_before: ticket.rounds_before,
+            pipeline: Pipeline::default_pipeline(),
         }
+    }
+}
+
+impl Shape {
+    /// The same ticket on `pipeline`.
+    pub fn on(self, pipeline: &'static Pipeline) -> Shape {
+        Shape { pipeline, ..self }
     }
 }
 
@@ -1240,6 +1592,16 @@ pub fn place(shape: Shape, facts: &Facts, pr: Option<&PrRead>) -> Derived {
         )
     } else if facts.merged || state == Some(PrState::Merged) || facts.close_reason.is_some() {
         Position::Run(Step::AfterMerge)
+    } else if let Some(node) = shape.pipeline.gone(facts) {
+        park(
+            next_step(shape, facts),
+            ParkReason::PipelineChanged,
+            format!(
+                "the ticket's last node, {node}, is not in pipeline {}: a role puts it at a \
+                 node with `yard ticket place`",
+                shape.pipeline.name
+            ),
+        )
     } else if let Some(by) = &facts.stop_pending {
         park(
             next_step(shape, facts),
@@ -1294,7 +1656,7 @@ pub fn place(shape: Shape, facts: &Facts, pr: Option<&PrRead>) -> Derived {
                 ),
             ),
             Step::Merge => match trusted(Step::Merge, pr) {
-                Ok(snapshot) if snapshot.conflicting => Position::Run(Step::MergeMain),
+                Ok(snapshot) if snapshot.conflicting() => Position::Run(Step::MergeMain),
                 // Checks can go red, or be created, after `wait_ci.done`:
                 // the merge judges them again as the CI wait does, before a
                 // branch behind main merges it, since a stale `behind` goes
@@ -1311,7 +1673,8 @@ pub fn place(shape: Shape, facts: &Facts, pr: Option<&PrRead>) -> Derived {
                 },
                 Err(wait) => wait,
             },
-            Step::Questions if facts.questions_asked => park(
+            // An answer that sent the ticket back to a node runs it again.
+            Step::Questions if facts.questions_asked && !facts.rerunning("questions") => park(
                 Step::Questions,
                 ParkReason::Questions,
                 format!(
@@ -1321,15 +1684,20 @@ pub fn place(shape: Shape, facts: &Facts, pr: Option<&PrRead>) -> Derived {
             ),
             // A bug builds only on a confirmed cause: a role gives one, runs
             // the diagnosis again, or closes the ticket.
-            Step::Diagnose if let Some(ruled_out) = facts.cause_not_found() => park(
-                Step::Diagnose,
-                ParkReason::CauseNotFound,
-                format!("no cause found; ruled out: {}", ruled_out.join(" | ")),
-            ),
+            Step::Diagnose
+                if !facts.rerunning("diagnose")
+                    && let Some(ruled_out) = facts.cause_not_found() =>
+            {
+                park(
+                    Step::Diagnose,
+                    ParkReason::CauseNotFound,
+                    format!("no cause found; ruled out: {}", ruled_out.join(" | ")),
+                )
+            }
             // A bug that shows only where the local check does not run
             // builds once a CI job can prove its fix there, or a role
             // waives the proof.
-            Step::Diagnose if facts.no_ci_job() => park(
+            Step::Diagnose if facts.no_ci_job() && !facts.rerunning("diagnose") => park(
                 Step::Diagnose,
                 ParkReason::NoCiJob,
                 "reproduces only where the local check does not run; no CI job runs there"
@@ -1363,10 +1731,11 @@ pub fn place(shape: Shape, facts: &Facts, pr: Option<&PrRead>) -> Derived {
                 )
             }
             Step::Fix
-                if facts
-                    .open_findings
-                    .iter()
-                    .all(|id| facts.surveyor.contains(id)) =>
+                if !facts.open_findings.is_empty()
+                    && facts
+                        .open_findings
+                        .iter()
+                        .all(|id| facts.surveyor.contains(id)) =>
             {
                 park(
                     Step::Fix,
@@ -1383,7 +1752,7 @@ pub fn place(shape: Shape, facts: &Facts, pr: Option<&PrRead>) -> Derived {
                 if rounds.stop {
                     park(
                         Step::Fix,
-                        Pipeline::default_pipeline().rounds_limit().reason,
+                        shape.pipeline.rounds_limit().reason,
                         format!(
                             "round {} would start and no role has acknowledged; open findings: {}",
                             rounds.round,
@@ -1394,7 +1763,24 @@ pub fn place(shape: Shape, facts: &Facts, pr: Option<&PrRead>) -> Derived {
                     Position::Run(Step::Fix)
                 }
             }
-            step => Position::Run(step),
+            // A `park` node parks the ticket with its reason.
+            Step::Park => match shape.pipeline.park_due(shape, facts) {
+                Some(node) => park(
+                    Step::Park,
+                    node.reason.unwrap_or(ParkReason::JobFailed),
+                    format!(
+                        "the {} node of pipeline {} parks the ticket; an unpark continues it",
+                        node.name, shape.pipeline.name
+                    ),
+                ),
+                None => Position::Run(Step::Park),
+            },
+            // A node's own `limit` parks the ticket when its work has run
+            // as often as it allows, and no role has acknowledged.
+            step => match shape.pipeline.limit_hit(shape, facts, step) {
+                Some((reason, seen)) => park(step, reason, seen),
+                None => Position::Run(step),
+            },
         }
     };
     Derived { position, rounds }
@@ -1404,7 +1790,7 @@ pub fn place(shape: Shape, facts: &Facts, pr: Option<&PrRead>) -> Derived {
 /// pipeline. Check, push and wait-CI are keyed on the head commit, so each
 /// new commit goes through them again.
 pub(super) fn next_step(shape: Shape, facts: &Facts) -> Step {
-    Pipeline::default_pipeline().walk(shape, facts)
+    shape.pipeline.walk(shape, facts)
 }
 
 /// The PR as read, or the wait at `step` when the read is absent or says
@@ -1435,7 +1821,7 @@ pub const MERGE_REFUSALS: u32 = 5;
 /// cannot be rerun: the rerun step parks on it once main is in the branch.
 fn judge_ci(facts: &Facts, pr: Option<&PrRead>) -> Position {
     match trusted(Step::WaitCi, pr) {
-        Ok(snapshot) if snapshot.conflicting => Position::Run(Step::MergeMain),
+        Ok(snapshot) if snapshot.conflicting() => Position::Run(Step::MergeMain),
         Ok(snapshot) => match judge_checks(Step::WaitCi, facts, snapshot) {
             Position::Run(Step::WaitCi) => proven(facts, snapshot),
             position => position,
@@ -1546,9 +1932,6 @@ pub(super) fn failed_checks(facts: &Facts, checks: &[Check]) -> (Option<String>,
     (seen, fresh, stale)
 }
 
-/// The reviews every PR gets before its first fix.
-pub(super) const REVIEWS: [ReviewKind; 2] = [ReviewKind::Code, ReviewKind::Behaviour];
-
 /// The `seen` of a `finding_stuck` park: one line per stuck finding, its id
 /// and then the first line of its text when `first_line` gives one, and a
 /// line saying so when the round limit is reached too. The conductor places
@@ -1658,8 +2041,10 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
+    mod empty_surveyor;
+    mod gap_ruling;
     use crate::conductor::pipeline::Pipeline;
-    use crate::ports::github::{Check, PrWait};
+    use crate::ports::github::{Check, Mergeable, PrWait};
     use crate::store::Cause;
     use crate::types::{JobId, ReviewId, TicketId};
 
@@ -1698,6 +2083,7 @@ mod tests {
         Event::CheckLost {
             job: JobId(2),
             commit: sha(commit),
+            token_lost: false,
         }
     }
 
@@ -1706,6 +2092,31 @@ mod tests {
             job: JobId(1),
             commit: sha(commit),
         }
+    }
+
+    /// A default answer (no `--then`) sends the ticket back to the node
+    /// that asked, even when an earlier build left a head standing.
+    #[test]
+    fn a_default_answer_runs_the_asking_node_again() {
+        let events = vec![
+            claimed(),
+            built("c1"),
+            Event::Parked(ParkReport {
+                step: Step::Build,
+                reason: ParkReason::Question,
+                seen: "the build job asks".to_string(),
+                logs: Vec::new(),
+            }),
+            Event::QuestionAnswered {
+                by: "surveyor".to_string(),
+                then: None,
+            },
+        ];
+        let facts = Facts::fold(&events);
+        assert!(facts.rerunning("build"), "{:?}", facts.sent_back);
+        let mut done = events;
+        done.push(built("c2"));
+        assert_eq!(Facts::fold(&done).sent_back, None);
     }
 
     #[test]
@@ -1720,6 +2131,7 @@ mod tests {
             commit: sha("c1"),
             tests: Vec::new(),
             log: String::new(),
+            running: None,
         };
         for between in [main_red, failed] {
             let events = [built("c1"), lost("c1"), lost("c1"), between, lost("c1")];
@@ -1728,6 +2140,29 @@ mod tests {
         let passed = shipped("c1")[0].clone();
         let events = [built("c1"), lost("c1"), lost("c1"), passed, lost("c1")];
         assert_eq!(Facts::fold(&events).lost.len(), 1);
+    }
+
+    /// A command's result ends the streak of lost runs on one head, as a
+    /// check's does.
+    #[test]
+    fn a_command_result_ends_the_streak_of_lost_checks() {
+        let passed = Event::CommandPassed {
+            job: JobId(3),
+            commit: sha("c1"),
+            node: "format".to_string(),
+            receipt: None,
+        };
+        let failed = Event::CommandFailed {
+            job: JobId(3),
+            commit: sha("c1"),
+            node: "format".to_string(),
+            files: Vec::new(),
+            log: String::new(),
+        };
+        for between in [passed, failed] {
+            let events = [built("c1"), lost("c1"), lost("c1"), between, lost("c1")];
+            assert_eq!(Facts::fold(&events).lost.len(), 1);
+        }
     }
 
     #[test]
@@ -1803,12 +2238,14 @@ mod tests {
             report: None,
             findings: Vec::new(),
             unclaimed: Vec::new(),
+            claims: Vec::new(),
             evidence_notes: Vec::new(),
         }];
         events.extend(shipped(&commit));
         events.push(Event::Verified {
             unquoted: Vec::new(),
             node: None,
+            warning: None,
             reading: None,
             job: JobId(5),
             commit: sha(&commit),
@@ -1840,9 +2277,10 @@ mod tests {
             head: sha(head),
             state,
             checks: checks.collect(),
-            conflicting: false,
+            mergeable: Mergeable::Mergeable,
             merge_commit: None,
             behind: false,
+            draft: false,
         })
     }
 
@@ -1907,6 +2345,8 @@ mod tests {
             commit: sha("c1"),
             by: "flywheel".to_string(),
             note: "back on c1".to_string(),
+            rewritten: false,
+            abandoned: None,
         });
         assert_eq!(at(&events, Some(&green)), Position::Run(Step::Check));
         events.push(Event::Checked {
@@ -1975,6 +2415,8 @@ mod tests {
                 command: Some("cargo test a".to_string()),
                 local: false,
                 ci_job: Some("check-macos".to_string()),
+                written: false,
+                test_patch: None,
             },
         );
         let (_, payload) = confirmed.to_row().unwrap();
@@ -2022,6 +2464,7 @@ mod tests {
             causes: crate::store::Causes::new(),
             ci_job: None,
             waive_proof: false,
+            recheck: false,
         });
         assert_eq!(bug(&ruled), Position::Run(Step::Build));
 
@@ -2037,6 +2480,7 @@ mod tests {
             causes: crate::store::Causes::new(),
             ci_job: None,
             waive_proof: false,
+            recheck: false,
         });
         assert_eq!(bug(&events), Position::Run(Step::Diagnose));
         assert!(Facts::fold(&events).diagnosed_again);
@@ -2123,6 +2567,8 @@ mod tests {
                 command: None,
                 local: false,
                 ci_job: ci_job.map(str::to_string),
+                written: false,
+                test_patch: None,
             },
         )
     }
@@ -2137,6 +2583,7 @@ mod tests {
             causes: crate::store::Causes::new(),
             ci_job: ci_job.map(str::to_string),
             waive_proof,
+            recheck: false,
         }
     }
 
@@ -2309,6 +2756,8 @@ mod tests {
                 command: None,
                 local: true,
                 ci_job: None,
+                written: false,
+                test_patch: None,
             },
         );
         events.truncate(7);
@@ -2327,6 +2776,7 @@ mod tests {
             round: 1,
             findings: Vec::new(),
             unclaimed: Vec::new(),
+            claims: Vec::new(),
             evidence_notes: Vec::new(),
         });
         assert_eq!(at(&events, None), Position::Run(Step::Check));
@@ -2336,6 +2786,7 @@ mod tests {
         events.push(Event::Verified {
             unquoted: Vec::new(),
             node: None,
+            warning: None,
             reading: None,
             job: JobId(5),
             commit: sha("c2"),
@@ -2357,6 +2808,7 @@ mod tests {
             round: 1,
             findings: Vec::new(),
             unclaimed: Vec::new(),
+            claims: Vec::new(),
             evidence_notes: Vec::new(),
         });
         events.extend(shipped("c2"));
@@ -2379,8 +2831,12 @@ mod tests {
             (None, Wait::PrNotRead),
             (Some(PrRead::Wait(stale.clone())), Wait::Pr(stale)),
             (
-                Some(PrRead::Wait(PrWait::NoChecks)),
-                Wait::Pr(PrWait::NoChecks),
+                Some(PrRead::Wait(PrWait::NoChecks {
+                    mergeable: Mergeable::Unknown,
+                })),
+                Wait::Pr(PrWait::NoChecks {
+                    mergeable: Mergeable::Unknown,
+                }),
             ),
         ];
         for (pr, on) in cases {
@@ -2521,6 +2977,7 @@ mod tests {
             causes: Default::default(),
             ci_job: None,
             waive_proof: false,
+            recheck: false,
         }
     }
 
@@ -2576,6 +3033,7 @@ mod tests {
         Event::Verified {
             unquoted: Vec::new(),
             node: None,
+            warning: None,
             reading: None,
             job: JobId(6),
             commit: sha(&format!("f{round}")),
@@ -2703,6 +3161,7 @@ mod tests {
             causes: Default::default(),
             ci_job: None,
             waive_proof: false,
+            recheck: false,
         });
         assert_eq!(at(&events, None), Position::Run(Step::Fix));
         events.extend(round_open(3, &[1], &[]));
@@ -2718,6 +3177,7 @@ mod tests {
         Event::Verified {
             unquoted: ids(unquoted),
             node: None,
+            warning: None,
             reading: None,
             job: JobId(5),
             commit: sha(&format!("f{round}")),
@@ -2883,6 +3343,7 @@ mod tests {
             causes: Default::default(),
             ci_job: None,
             waive_proof: false,
+            recheck: false,
         }
     }
 
@@ -2975,6 +3436,7 @@ mod tests {
             report: None,
             findings: Vec::new(),
             unclaimed: Vec::new(),
+            claims: Vec::new(),
             evidence_notes: Vec::new(),
         });
         let facts = Facts::fold(&events);
@@ -3003,6 +3465,7 @@ mod tests {
             kind: TicketKind::Task,
             diagnose_first: false,
             rounds_before,
+            pipeline: Pipeline::default_pipeline(),
         };
 
         let derived = position(shape(3), &events, Some(&failed));
@@ -3028,6 +3491,7 @@ mod tests {
             report: Some("fix-1.log".to_string()),
             findings: vec![FindingId(1)],
             unclaimed: Vec::new(),
+            claims: Vec::new(),
             evidence_notes: Vec::new(),
         });
         events.extend(shipped("f1"));
@@ -3043,6 +3507,7 @@ mod tests {
             report: Some("fix-2.log".to_string()),
             findings: Vec::new(),
             unclaimed: Vec::new(),
+            claims: Vec::new(),
             evidence_notes: Vec::new(),
         });
         let facts = Facts::fold(&events);
@@ -3064,6 +3529,7 @@ mod tests {
             round: 5,
             findings: Vec::new(),
             unclaimed: Vec::new(),
+            claims: Vec::new(),
             evidence_notes: Vec::new(),
         });
         let derived = position(TicketKind::Task.into(), &events, None);
@@ -3089,8 +3555,12 @@ mod tests {
             (None, Wait::PrNotRead),
             (Some(PrRead::Wait(stale.clone())), Wait::Pr(stale)),
             (
-                Some(PrRead::Wait(PrWait::NoChecks)),
-                Wait::Pr(PrWait::NoChecks),
+                Some(PrRead::Wait(PrWait::NoChecks {
+                    mergeable: Mergeable::Unknown,
+                })),
+                Wait::Pr(PrWait::NoChecks {
+                    mergeable: Mergeable::Unknown,
+                }),
             ),
             (
                 Some(pr_read("c1", PrState::Open, &pending)),
@@ -3297,6 +3767,7 @@ mod tests {
             causes: Default::default(),
             ci_job: None,
             waive_proof: false,
+            recheck: false,
         });
         assert_eq!(at(&events, Some(&green)), Position::Run(Step::Merge));
     }
@@ -3309,6 +3780,7 @@ mod tests {
         let behind = match pr_read("c1", PrState::Open, &[CheckState::Passed]) {
             PrRead::Ready(snapshot) => PrRead::Ready(PrSnapshot {
                 behind: true,
+                draft: false,
                 ..snapshot
             }),
             other => other,
@@ -3326,6 +3798,7 @@ mod tests {
         let behind_with = |state| match pr_read("c1", PrState::Open, &[state]) {
             PrRead::Ready(snapshot) => PrRead::Ready(PrSnapshot {
                 behind: true,
+                draft: false,
                 ..snapshot
             }),
             other => other,
@@ -3345,9 +3818,10 @@ mod tests {
             head: sha("c1"),
             state: PrState::Open,
             checks: Vec::new(),
-            conflicting: true,
+            mergeable: Mergeable::Conflicting,
             merge_commit: None,
             behind: false,
+            draft: false,
         })
     }
 
@@ -3535,6 +4009,7 @@ mod tests {
             causes: Default::default(),
             ci_job: None,
             waive_proof: false,
+            recheck: false,
         });
         assert_eq!(
             at(&events, Some(&conflicting())),
@@ -3556,6 +4031,7 @@ mod tests {
                 commit: sha("c1"),
                 tests: vec!["t".to_string()],
                 log: "log-1".to_string(),
+                running: None,
             },
             Event::Parked(ParkReport {
                 step: Step::Check,
@@ -3754,6 +4230,7 @@ mod tests {
         events.push(Event::Verified {
             unquoted: Vec::new(),
             node: None,
+            warning: None,
             reading: None,
             job: JobId(6),
             commit: sha("f1"),
@@ -3767,6 +4244,7 @@ mod tests {
             commit: sha("m1"),
             tests: Vec::new(),
             log: "logs/check.log".to_string(),
+            running: None,
         });
         events.push(Event::CheckRepaired {
             job: JobId(8),
@@ -3783,7 +4261,7 @@ mod tests {
         else {
             unreachable!()
         };
-        snapshot.conflicting = true;
+        snapshot.mergeable = Mergeable::Conflicting;
         PrRead::Ready(snapshot)
     }
 
@@ -3896,6 +4374,7 @@ mod tests {
             round: 1,
             findings: Vec::new(),
             unclaimed: Vec::new(),
+            claims: Vec::new(),
             evidence_notes: Vec::new(),
         });
         events.extend(shipped("c2"));
@@ -3904,6 +4383,7 @@ mod tests {
         events.push(Event::Verified {
             unquoted: Vec::new(),
             node: None,
+            warning: None,
             reading: None,
             job: JobId(5),
             commit: sha("c2"),
@@ -3937,12 +4417,14 @@ mod tests {
             round: 1,
             findings: Vec::new(),
             unclaimed: Vec::new(),
+            claims: Vec::new(),
             evidence_notes: Vec::new(),
         });
         events.extend(shipped("c2"));
         events.push(Event::Verified {
             unquoted: Vec::new(),
             node: None,
+            warning: None,
             reading: None,
             job: JobId(5),
             commit: sha("c2"),
@@ -3969,6 +4451,7 @@ mod tests {
             causes: Default::default(),
             ci_job: None,
             waive_proof: false,
+            recheck: false,
         });
         assert_eq!(at(&events, None), Position::Run(Step::Fix));
         let facts = Facts::fold(&events);
@@ -4015,6 +4498,7 @@ mod tests {
             round: 1,
             findings: Vec::new(),
             unclaimed: Vec::new(),
+            claims: Vec::new(),
             evidence_notes: Vec::new(),
         });
         events.extend(shipped("c2"));
@@ -4026,6 +4510,7 @@ mod tests {
         events.push(Event::Verified {
             unquoted: Vec::new(),
             node: None,
+            warning: None,
             reading: None,
             job: JobId(5),
             commit: sha("c2"),
@@ -4121,6 +4606,7 @@ mod tests {
             round: 1,
             findings: Vec::new(),
             unclaimed: Vec::new(),
+            claims: Vec::new(),
             evidence_notes: Vec::new(),
         });
         events.push(Event::WorktreeMoved { commit: sha("x9") });
@@ -4162,6 +4648,7 @@ mod tests {
             causes: Default::default(),
             ci_job: None,
             waive_proof: false,
+            recheck: false,
         });
         assert_eq!(at(&events, None), Position::Run(Step::OpenPr));
     }
@@ -4193,6 +4680,7 @@ mod tests {
             causes: Default::default(),
             ci_job: None,
             waive_proof: false,
+            recheck: false,
         });
         assert_eq!(at(&events, None), Position::Run(Step::Push));
         // A fourth push after the unpark starts a new run of one.
@@ -4391,6 +4879,7 @@ mod tests {
             kind: TicketKind::Task,
             diagnose_first: false,
             rounds_before: 3,
+            pipeline: Pipeline::default_pipeline(),
         };
         let derived = position(shape, &up_to_review(&[1]), None);
         assert_eq!(derived.position, Position::Run(Step::Fix));
@@ -4438,11 +4927,11 @@ mod tests {
         for node in &mut renamed.nodes {
             for (_, to) in &mut node.edges {
                 if to == "code_review" {
-                    *to = "second_review".to_string();
+                    *to = "renamed_review".to_string();
                 }
             }
             if node.name == "code_review" {
-                node.name = "second_review".to_string();
+                node.name = "renamed_review".to_string();
             }
         }
         // A record of that pipeline names its node.
@@ -4454,7 +4943,7 @@ mod tests {
                 ..
             } = event
             {
-                *node = Some("second_review".to_string());
+                *node = Some("renamed_review".to_string());
             }
         }
         assert_eq!(walked(&renamed, &written), Step::Verify);
@@ -4489,5 +4978,580 @@ mod tests {
         let mut green = up_to_review(&[]);
         green.truncate(green.len() - 2);
         assert_eq!(walked(&rushed, &green), Step::Review);
+    }
+
+    /// The default with a formatter's check, `format`, as a `command` node
+    /// between the build and the check, its `fail` to the repair.
+    fn with_format() -> Pipeline {
+        use super::super::pipeline::{Command, Node, NodeType};
+        let mut pipeline = edited("build", &[("done", "format")]);
+        let mut format = Node::new(
+            "format",
+            NodeType::Command,
+            &[("pass", "check"), ("fail", "repair")],
+        );
+        format.command = Some(Command {
+            run: "cargo fmt --check".to_string(),
+            timeout_secs: None,
+            receipt: false,
+        });
+        let at = pipeline
+            .nodes
+            .iter()
+            .position(|n| n.name == "check")
+            .unwrap();
+        pipeline.nodes.insert(at, format);
+        pipeline
+    }
+
+    fn built_to(commit: &str) -> Vec<Event> {
+        vec![
+            claimed(),
+            asked(&[]),
+            Event::Built {
+                job: JobId(1),
+                commit: sha(commit),
+            },
+        ]
+    }
+
+    /// A `command` node runs on each new head, before the check; its
+    /// failure goes to the repair (the check step runs it), and a pass on
+    /// an older head is not one on this.
+    #[test]
+    fn a_command_node_runs_on_the_head_and_its_failure_goes_to_the_repair() {
+        let pipeline = with_format();
+        let mut events = built_to("c1");
+        assert_eq!(walked(&pipeline, &events), Step::Command);
+        let task: Shape = TicketKind::Task.into();
+        let due = pipeline.command_due(task, &Facts::fold(&events)).unwrap();
+        assert_eq!(due.name, "format");
+        let failed = Event::CommandFailed {
+            job: JobId(2),
+            commit: sha("c1"),
+            node: "format".to_string(),
+            files: vec!["src/lib.rs".to_string()],
+            log: "Diff in src/lib.rs".to_string(),
+        };
+        events.push(failed.clone());
+        // The repair is the check step's job, sent the command's log.
+        assert_eq!(walked(&pipeline, &events), Step::Check);
+        let facts = Facts::fold(&events);
+        let failure = facts.check_failed.as_ref().unwrap();
+        assert!(failure.log.contains("src/lib.rs"), "{}", failure.log);
+        // A command's failure is not the check's: on the default, which
+        // has no such node, the check still runs.
+        assert!(!facts.failed_here(None));
+        events.push(Event::CheckRepaired {
+            job: JobId(3),
+            commit: sha("c2"),
+        });
+        assert_eq!(walked(&pipeline, &events), Step::Command);
+        events.push(Event::CommandPassed {
+            job: JobId(4),
+            commit: sha("c2"),
+            node: "format".to_string(),
+            receipt: None,
+        });
+        assert_eq!(walked(&pipeline, &events), Step::Check);
+        // The events keep their node through the store.
+        assert_eq!(read(&rows(std::slice::from_ref(&failed))), vec![failed]);
+    }
+
+    /// A cycle through a `park` node released twice holds at the park on
+    /// the third lap: the walk goes round the cycle without a cap, each lap
+    /// using up one release.
+    #[test]
+    fn a_cycle_through_a_park_node_released_twice_holds_at_the_park_on_the_third_lap() {
+        use super::super::pipeline::{Node, NodeType};
+        let mut pipeline = edited("build", &[("done", "hold")]);
+        let mut hold = Node::new("hold", NodeType::Park, &[("released", "hold_two")]);
+        hold.reason = Some(ParkReason::Environment);
+        let mut hold_two = Node::new("hold_two", NodeType::Park, &[("released", "hold")]);
+        hold_two.reason = Some(ParkReason::Environment);
+        pipeline.nodes.insert(3, hold);
+        pipeline.nodes.insert(4, hold_two);
+        let pipeline: &'static Pipeline = Pipeline::keep(pipeline);
+        let mut events = built_to("c1");
+        let release = |events: &mut Vec<Event>| {
+            events.push(Event::Parked(ParkReport {
+                step: Step::Park,
+                reason: ParkReason::Environment,
+                seen: "hold".to_string(),
+                logs: Vec::new(),
+            }));
+            events.push(unparked(None));
+        };
+        release(&mut events);
+        // One release: the second park holds.
+        assert_eq!(walked(pipeline, &events), Step::Park);
+        release(&mut events);
+        // Two: the first park, come to again on the next lap, does.
+        assert_eq!(walked(pipeline, &events), Step::Park);
+        let at = pipeline.park_due(TicketKind::Task.into(), &Facts::fold(&events));
+        assert_eq!(at.map(|node| node.name.as_str()), Some("hold"));
+    }
+
+    /// With `limit = { park = 6 }` on the fix node, review and fix rounds 3
+    /// to 5 each run a configured command node in the cycle, round 6 parks
+    /// `round_limit`, and no head goes on to the merge without that
+    /// command's pass on it.
+    #[test]
+    fn a_command_in_a_review_and_fix_cycle_runs_each_round_and_the_limit_parks_round_six() {
+        let mut pipeline = with_format();
+        pipeline
+            .nodes
+            .iter_mut()
+            .find(|n| n.name == "fix")
+            .unwrap()
+            .edges = vec![("done".to_string(), "format".to_string())];
+        let task: Shape = TicketKind::Task.into();
+        let mut events = up_to_review(&[1]);
+        events.insert(
+            3,
+            Event::CommandPassed {
+                job: JobId(9),
+                commit: sha("c1"),
+                node: "format".to_string(),
+                receipt: None,
+            },
+        );
+        for n in 1..=5u32 {
+            let mut next = round(n);
+            let fixed = next.remove(0);
+            events.push(fixed);
+            // The new head has no pass of the command yet: it runs, and
+            // nothing goes on to the check, the review or the merge.
+            let facts = Facts::fold(&events);
+            assert_eq!(pipeline.walk(task, &facts), Step::Command, "round {n}");
+            assert_eq!(
+                pipeline.command_due(task, &facts).map(|n| n.name.as_str()),
+                Some("format"),
+                "round {n}"
+            );
+            events.push(Event::CommandPassed {
+                job: JobId(10 + i64::from(n)),
+                commit: sha(&format!("f{n}")),
+                node: "format".to_string(),
+                receipt: None,
+            });
+            events.extend(next);
+            let facts = Facts::fold(&events);
+            assert_ne!(pipeline.walk(task, &facts), Step::Merge, "round {n}");
+        }
+        let pipeline: &'static Pipeline = Pipeline::keep(pipeline);
+        match position(task.on(pipeline), &events, None).position {
+            Position::Park(report) => {
+                assert_eq!(report.step, Step::Fix);
+                assert_eq!(report.reason, ParkReason::RoundLimit);
+            }
+            other => panic!("expected the round limit's park, got {other:?}"),
+        }
+    }
+
+    /// A `command` with no `receipt` runs each time the walk reaches it,
+    /// on a head it has passed too: by a loop back to it, or a placement.
+    #[test]
+    fn a_command_without_a_receipt_runs_again_when_reached_again_on_a_head_it_passed() {
+        let mut pipeline = with_format();
+        let check = pipeline
+            .nodes
+            .iter_mut()
+            .find(|n| n.name == "check")
+            .unwrap();
+        check.edges = vec![
+            ("pass".to_string(), "publish".to_string()),
+            ("fail".to_string(), "format".to_string()),
+        ];
+        let mut events = built_to("c1");
+        events.push(Event::CommandPassed {
+            job: JobId(4),
+            commit: sha("c1"),
+            node: "format".to_string(),
+            receipt: None,
+        });
+        assert_eq!(walked(&pipeline, &events), Step::Check);
+        // The check fails on that head and the loop comes back to the
+        // command, which has not run since.
+        events.push(Event::CheckFailed {
+            job: JobId(5),
+            commit: sha("c1"),
+            tests: Vec::new(),
+            running: None,
+            log: "failed".to_string(),
+        });
+        assert_eq!(walked(&pipeline, &events), Step::Command);
+        // Its second pass answers the second visit.
+        events.push(Event::CommandPassed {
+            job: JobId(6),
+            commit: sha("c1"),
+            node: "format".to_string(),
+            receipt: None,
+        });
+        assert_ne!(walked(&pipeline, &events), Step::Command);
+        // A placement at it runs it again.
+        let mut placed = built_to("c1");
+        placed.push(Event::CommandPassed {
+            job: JobId(4),
+            commit: sha("c1"),
+            node: "format".to_string(),
+            receipt: None,
+        });
+        placed.push(Event::TicketPlaced {
+            node: "format".to_string(),
+            by: "flywheel".to_string(),
+            decision: "D-1-1".to_string(),
+        });
+        assert_eq!(walked(&pipeline, &placed), Step::Command);
+        // With a receipt, a pass on the head answers any visit.
+        pipeline
+            .nodes
+            .iter_mut()
+            .find(|n| n.name == "format")
+            .unwrap()
+            .command
+            .as_mut()
+            .unwrap()
+            .receipt = true;
+        assert_ne!(walked(&pipeline, &events[..4]), Step::Command);
+    }
+
+    /// A fix that changes no file leaves the head as it was; a command with
+    /// no `receipt` that the walk comes to after it runs again, and one
+    /// with a receipt does not.
+    #[test]
+    fn a_fix_that_changes_no_file_makes_a_command_without_a_receipt_run_again() {
+        let mut pipeline = with_format();
+        let mut events = built_to("c1");
+        events.push(Event::CommandPassed {
+            job: JobId(4),
+            commit: sha("c1"),
+            node: "format".to_string(),
+            receipt: None,
+        });
+        assert_eq!(walked(&pipeline, &events), Step::Check);
+        events.push(Event::Fixed {
+            job: JobId(5),
+            commit: sha("c1"),
+            round: 1,
+            report: None,
+            findings: Vec::new(),
+            unclaimed: Vec::new(),
+            claims: Vec::new(),
+            evidence_notes: Vec::new(),
+        });
+        assert_eq!(walked(&pipeline, &events), Step::Command);
+        pipeline
+            .nodes
+            .iter_mut()
+            .find(|n| n.name == "format")
+            .unwrap()
+            .command
+            .as_mut()
+            .unwrap()
+            .receipt = true;
+        assert_ne!(walked(&pipeline, &events), Step::Command);
+    }
+
+    /// A `park` node parks the ticket with its reason; an unpark of that
+    /// park continues the walk by its `released` edge, and an unpark of
+    /// another park does not release it.
+    #[test]
+    fn a_park_node_parks_the_ticket_and_an_unpark_releases_it() {
+        use super::super::pipeline::{Node, NodeType};
+        let mut pipeline = edited("build", &[("done", "hold")]);
+        let mut hold = Node::new("hold", NodeType::Park, &[("released", "check")]);
+        hold.reason = Some(ParkReason::Environment);
+        pipeline.nodes.insert(3, hold);
+        let pipeline: &'static Pipeline = Pipeline::keep(pipeline);
+        let shape = Shape::from(TicketKind::Task).on(pipeline);
+        let mut events = built_to("c1");
+        match position(shape, &events, None).position {
+            Position::Park(report) => {
+                assert_eq!(report.reason, ParkReason::Environment);
+                assert_eq!(report.step, Step::Park);
+            }
+            other => panic!("{other:?}"),
+        }
+        events.push(Event::Parked(ParkReport {
+            step: Step::Park,
+            reason: ParkReason::Environment,
+            seen: "hold".to_string(),
+            logs: Vec::new(),
+        }));
+        events.push(unparked(None));
+        assert_eq!(walked(pipeline, &events), Step::Check);
+    }
+
+    /// A park visited a third time in a cycle still waits for its own
+    /// release: the walk does not leave it for the merge guard.
+    #[test]
+    fn a_park_node_on_a_third_visit_still_waits_for_its_release() {
+        use super::super::pipeline::{Node, NodeType};
+        let mut pipeline = edited("build", &[("done", "hold")]);
+        let mut hold = Node::new("hold", NodeType::Park, &[("released", "hold")]);
+        hold.reason = Some(ParkReason::Environment);
+        pipeline.nodes.insert(3, hold);
+        let pipeline: &'static Pipeline = Pipeline::keep(pipeline);
+        let mut events = built_to("c1");
+        for _ in 0..2 {
+            events.push(Event::Parked(ParkReport {
+                step: Step::Park,
+                reason: ParkReason::Environment,
+                seen: "hold".to_string(),
+                logs: Vec::new(),
+            }));
+            events.push(unparked(None));
+        }
+        assert_eq!(walked(pipeline, &events), Step::Park);
+    }
+
+    /// An unpark's release of a `park` node survives the results of the
+    /// nodes after it: the next walk passes the park again.
+    #[test]
+    fn a_park_release_is_kept_across_downstream_results() {
+        use super::super::pipeline::{Node, NodeType};
+        let mut pipeline = edited("build", &[("done", "hold")]);
+        let mut hold = Node::new("hold", NodeType::Park, &[("released", "check")]);
+        hold.reason = Some(ParkReason::Environment);
+        pipeline.nodes.insert(3, hold);
+        let pipeline: &'static Pipeline = Pipeline::keep(pipeline);
+        let mut events = built_to("c1");
+        events.push(Event::Parked(ParkReport {
+            step: Step::Park,
+            reason: ParkReason::Environment,
+            seen: "hold".to_string(),
+            logs: Vec::new(),
+        }));
+        events.push(unparked(None));
+        events.push(Event::Checked {
+            job: JobId(2),
+            commit: sha("c1"),
+            receipt: None,
+        });
+        assert_ne!(walked(pipeline, &events), Step::Park);
+    }
+
+    /// A passed command run counts against the node's `limit`, as a
+    /// failed one does.
+    #[test]
+    fn a_passed_command_run_counts_against_its_limit() {
+        let mut events = built_to("c1");
+        for job in [4, 5] {
+            events.push(Event::CommandPassed {
+                job: JobId(job),
+                commit: sha("c1"),
+                node: "format".to_string(),
+                receipt: None,
+            });
+        }
+        assert_eq!(Facts::fold(&events).node_runs.get("format"), Some(&2));
+    }
+
+    /// A command with a pass edge to itself and a park limit: two passes
+    /// are two runs against the limit, and the walk stays at the node so the
+    /// limit is enforced, not left through the merge guard.
+    #[test]
+    fn a_command_cycle_on_pass_reaches_its_limit() {
+        use super::super::rounds::Limit;
+        let mut pipeline = with_format();
+        let format = pipeline
+            .nodes
+            .iter_mut()
+            .find(|n| n.name == "format")
+            .unwrap();
+        format.edges = vec![
+            ("pass".to_string(), "format".to_string()),
+            ("fail".to_string(), "repair".to_string()),
+        ];
+        format.limit = Some(Limit {
+            alert: None,
+            park: 3,
+            reason: ParkReason::RoundLimit,
+        });
+        let mut events = built_to("c1");
+        for job in [4, 5] {
+            events.push(Event::CommandPassed {
+                job: JobId(job),
+                commit: sha("c1"),
+                node: "format".to_string(),
+                receipt: None,
+            });
+        }
+        assert_eq!(walked(&pipeline, &events), Step::Command);
+        let facts = Facts::fold(&events);
+        let hit = pipeline.limit_hit(TicketKind::Task.into(), &facts, Step::Command);
+        assert_eq!(hit.map(|(reason, _)| reason), Some(ParkReason::RoundLimit));
+    }
+
+    /// A receipted command in a cycle still uses up one record per visit:
+    /// its first pass does not answer the later laps, so the walk comes to
+    /// it again and its limit is enforced; no walk leaves the graph.
+    #[test]
+    fn a_receipted_command_cycle_on_pass_reaches_its_limit() {
+        use super::super::rounds::Limit;
+        let mut pipeline = with_format();
+        let format = pipeline
+            .nodes
+            .iter_mut()
+            .find(|n| n.name == "format")
+            .unwrap();
+        format.edges = vec![
+            ("pass".to_string(), "format".to_string()),
+            ("fail".to_string(), "repair".to_string()),
+        ];
+        format.command.as_mut().unwrap().receipt = true;
+        format.limit = Some(Limit {
+            alert: None,
+            park: 3,
+            reason: ParkReason::RoundLimit,
+        });
+        let mut events = built_to("c1");
+        for job in [4, 5] {
+            events.push(Event::CommandPassed {
+                job: JobId(job),
+                commit: sha("c1"),
+                node: "format".to_string(),
+                receipt: (job == 5).then_some(JobId(4)),
+            });
+        }
+        assert_eq!(walked(&pipeline, &events), Step::Command);
+        let facts = Facts::fold(&events);
+        let hit = pipeline.limit_hit(TicketKind::Task.into(), &facts, Step::Command);
+        assert_eq!(hit.map(|(reason, _)| reason), Some(ParkReason::RoundLimit));
+    }
+
+    /// Two checks on one head, a failure and then a pass, are two visits of
+    /// the `check` node: the first follows its `fail` edge, so the command
+    /// it leads to runs again before the pass is reached.
+    #[test]
+    fn a_check_visit_follows_its_own_result_when_a_head_was_checked_twice() {
+        let mut pipeline = with_format();
+        pipeline
+            .nodes
+            .iter_mut()
+            .find(|n| n.name == "check")
+            .unwrap()
+            .edges = vec![
+            ("pass".to_string(), "publish".to_string()),
+            ("fail".to_string(), "format".to_string()),
+        ];
+        let mut events = built_to("c1");
+        events.push(Event::CommandPassed {
+            job: JobId(4),
+            commit: sha("c1"),
+            node: "format".to_string(),
+            receipt: None,
+        });
+        events.push(Event::CheckFailed {
+            job: JobId(5),
+            commit: sha("c1"),
+            tests: Vec::new(),
+            running: None,
+            log: "failed".to_string(),
+        });
+        events.push(Event::Checked {
+            job: JobId(6),
+            commit: sha("c1"),
+            receipt: None,
+        });
+        // The failure's edge leads back to the command, which has passed
+        // once and is owed a second pass before the second check counts.
+        assert_eq!(walked(&pipeline, &events), Step::Command);
+    }
+
+    /// `when = "bug"` runs a node for a bug only; the default's
+    /// `diagnose_first` for a bug or a ticket marked so.
+    #[test]
+    fn when_bug_runs_a_job_node_only_for_a_bug() {
+        use super::super::pipeline::When;
+        let mut pipeline = Pipeline::default_pipeline().clone();
+        pipeline
+            .nodes
+            .iter_mut()
+            .find(|n| n.name == "diagnose")
+            .unwrap()
+            .when = Some(When::Bug);
+        let events = vec![claimed(), asked(&[])];
+        let facts = Facts::fold(&events);
+        let marked = Shape {
+            diagnose_first: true,
+            ..Shape::from(TicketKind::Task)
+        };
+        assert_eq!(pipeline.walk(marked, &facts), Step::Build);
+        assert_eq!(
+            pipeline.walk(TicketKind::Bug.into(), &facts),
+            Step::Diagnose
+        );
+        let default = Pipeline::default_pipeline();
+        assert_eq!(default.walk(marked, &facts), Step::Diagnose);
+    }
+
+    /// `yard ticket place` at the merge: the walk starts there, and the
+    /// merge guard, which reads the head, sends a ticket with an open
+    /// finding to its fix.
+    #[test]
+    fn a_ticket_placed_at_merge_with_an_open_finding_does_not_merge() {
+        let mut events = up_to_review(&[3]);
+        events.push(Event::TicketPlaced {
+            node: "merge".to_string(),
+            by: "flywheel".to_string(),
+            decision: "D-1-1".to_string(),
+        });
+        let facts = Facts::fold(&events);
+        assert_eq!(facts.placed.as_deref(), Some("merge"));
+        let derived = position(TicketKind::Task.into(), &events, None);
+        assert_eq!(derived.position, Position::Run(Step::Fix));
+        // With nothing open and every review read, it merges.
+        let mut clean = up_to_review(&[]);
+        clean.push(events.last().unwrap().clone());
+        assert_eq!(walked(Pipeline::default_pipeline(), &clean), Step::Merge);
+    }
+
+    /// A ticket whose last node done is gone from its pipeline parks
+    /// `pipeline_changed`, naming it; a placement is the remedy.
+    #[test]
+    fn a_ticket_whose_last_node_is_gone_parks_pipeline_changed() {
+        let kept = edited("code_review", &[("approved", "merge"), ("findings", "fix")]);
+        let mut pipeline = kept.clone();
+        pipeline.nodes.retain(|n| n.name != "behaviour_review");
+        let pipeline: &'static Pipeline = Pipeline::keep(pipeline);
+        let shape = Shape::from(TicketKind::Task).on(pipeline);
+        let mut events = up_to_review(&[]);
+        match position(shape, &events, None).position {
+            Position::Park(report) => {
+                assert_eq!(report.reason, ParkReason::PipelineChanged);
+                assert!(report.seen.contains("behaviour_review"), "{}", report.seen);
+            }
+            other => panic!("{other:?}"),
+        }
+        // On the default it is where it was.
+        assert_eq!(
+            position(TicketKind::Task.into(), &events, None).position,
+            Position::Wait {
+                step: Step::Merge,
+                on: Wait::PrNotRead
+            }
+        );
+        events.push(Event::TicketPlaced {
+            node: "code_review".to_string(),
+            by: "flywheel".to_string(),
+            decision: "D-1-1".to_string(),
+        });
+        assert!(pipeline.gone(&Facts::fold(&events)).is_none());
+        assert!(!matches!(
+            position(shape, &events, None).position,
+            Position::Park(_)
+        ));
+        // A placement at a node the pipeline lost is gone too.
+        events.push(Event::TicketPlaced {
+            node: "behaviour_review".to_string(),
+            by: "flywheel".to_string(),
+            decision: "D-1-2".to_string(),
+        });
+        assert_eq!(
+            pipeline.gone(&Facts::fold(&events)).as_deref(),
+            Some("behaviour_review")
+        );
     }
 }

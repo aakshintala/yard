@@ -1,4 +1,15 @@
 {
+  "blocked": [
+    {
+      "sole_secs": 1800,
+      "state": "open",
+      "ticket": "t-5",
+      "tickets": 1,
+      "title": "Stuck",
+      "total_secs": 1800
+    }
+  ],
+  "blocked_from": 90400000,
   "by_cause": [
     {
       "cause": "spec_gap",
@@ -82,6 +93,36 @@
     {
       "rounds": "4+",
       "tickets": 0
+    }
+  ],
+  "round_models": [
+    {
+      "fallback": false,
+      "model": null,
+      "provider": null,
+      "round": 1,
+      "ticket": "t-3"
+    },
+    {
+      "fallback": false,
+      "model": null,
+      "provider": null,
+      "round": 1,
+      "ticket": "t-4"
+    },
+    {
+      "fallback": false,
+      "model": null,
+      "provider": null,
+      "round": 2,
+      "ticket": "t-4"
+    },
+    {
+      "fallback": false,
+      "model": null,
+      "provider": null,
+      "round": 3,
+      "ticket": "t-4"
     }
   ],
   "tickets": 3,
