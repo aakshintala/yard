@@ -640,7 +640,20 @@ mod tests {
         let s2 = stop.clone();
         let churn = std::thread::spawn(move || {
             while !s2.load(std::sync::atomic::Ordering::Relaxed) {
-                let _ = serve(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\n{}".to_vec());
+                // A short-lived server: binds where the test servers bind, answers
+                // whatever connects in the next few milliseconds, then closes.
+                use std::io::{Read, Write};
+                let listener = std::net::TcpListener::bind(SERVE_ON).unwrap();
+                listener.set_nonblocking(true).unwrap();
+                let until = std::time::Instant::now() + std::time::Duration::from_millis(2);
+                while std::time::Instant::now() < until {
+                    if let Ok((mut conn, _)) = listener.accept() {
+                        let _ = conn.set_nonblocking(false);
+                        let mut buf = [0; 4096];
+                        let _ = conn.read(&mut buf);
+                        let _ = conn.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\n{}");
+                    }
+                }
             }
         });
         let mut wrong = 0;
