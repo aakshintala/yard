@@ -177,6 +177,8 @@ fn no_screen_draws_text_or_a_control_under_the_buttons_at_600_and_1200() {
                 Screen::Stub(_) => "stub",
                 Screen::System(_) => "system",
                 Screen::Thread(_) => "thread",
+                Screen::Hidden(_) => "hidden",
+                Screen::Sheet(_) => "sheet",
             });
             assert_eq!(top, name, "the screen opened at {size:?}");
             assert!(has(&rt, "window-band"), "{name} at {size:?}");

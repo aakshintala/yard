@@ -1204,7 +1204,7 @@ Inbox is a page at every width. Its route is `#inbox`, and `#needs` opens it. It
 | The tick | On the owner's posts, beside the time (under "Pick-ups") |
 | Days | A line for each day between posts |
 | Activity | The activity line (under "Pick-ups") sits after the last post |
-| Where the thread stands | A thread opens at its newest post. While the newest post is in view, a new one is scrolled to. When the owner has scrolled up, nothing moves, and a "New messages" button at the foot goes to the newest |
+| Where the thread stands | A thread opens at its newest post. While the newest post is in view, a new one is scrolled to. When the owner has scrolled up, nothing moves, and a "New messages" button at the foot goes to the newest. A thread or channel whose posts do not fill the screen draws them at the foot, against the box, on the page and in the app |
 | Posts that arrive while typing | A new post is added to the thread without redrawing the box: the draft, the cursor, the selection and a half-typed character of an input method are untouched |
 | Unread | Unread is `yardd`'s: a row shows it when `unread` is true. The page sends `POST /api/topics/{id}/seen` with the newest post it shows when a thread opens and when a post arrives in the open thread, and the open thread's row shows no mark meanwhile. Nothing about it is kept in the browser |
 | The root | A thread's root carries no Reply, in the hover bar, the menu or the sheet, since replying to the thread is the box itself. Quote on text selected in the root stays. In a Direct conversation every message keeps Reply |
@@ -1621,8 +1621,8 @@ Each row opens a screen of its own.
 | Group | Rows |
 |---|---|
 | This device and your others | One row per passkey: its label and when it was last used. "Add a device", the "Add another passkey" flow. A passkey's screen renames it and removes it; the last one cannot be removed. A kind that is `unknown` is not drawn |
-| What you see | "Notifications": the notification sheet. "Hidden channels": the list of hidden channels, which also stays reachable at the foot of Channels. "Your picture": the picture sheet |
-| How Yard runs | "Models", "Limits and timeouts": the operating settings (settings.md), each with its value, its default, who set it and why. "Files": space used of `files_max_total_bytes`, read as "<used> of <limit> used", the kinds and the script hosts. "Roles": each role, opening its sheet |
+| What you see | "Notifications": the notification sheet. "Hidden channels": the list of hidden channels by latest post, each opening its channel, or "No hidden channels" (a list still being read says "Loading", and one that cannot be read says "Could not read it", never "No hidden channels"); it also stays reachable at the foot of Channels. "Your picture": the picture sheet |
+| How Yard runs | "Models", "Limits and timeouts": the operating settings (settings.md), each with its value, its default, who set it and why. "Files": space used of `files_max_total_bytes`, read as "<used> of <limit> used", the kinds and the script hosts. "Roles": each role, opening its sheet ([A role's sheet](#a-roles-sheet)) |
 | The record | "Answers recorded for you": the list, with "Not what I said". "Backups": the last one, the nightly one, and where they go |
 | Stopping things | "Restart a role", "Stop a lane", "Restart the workers", each with its sheet. The last two are drawn in red |
 | Foot | The version of `yardd` and the console's address |
@@ -1638,6 +1638,25 @@ Each row opens a screen of its own.
 | `GET /api/settings` | `operating[]`: `{key, value, default, bound, set_by, why, at, ignored}`; `kept[]`: `{key, value}` for the kept settings the rows name, exactly `console.file_script_hosts`, `console.push_hosts` and `service.backup_dir` as `{host, directory}`; `files`: `{used_bytes}`, the bytes `files/` holds now, by the same count the upload check uses. With no `[console]` table, `operating[]` still lists `console.file_max_bytes`, `console.files_max_total_bytes` and `console.file_kinds` with their built-in defaults as both `value` and `default`, the ones the upload check uses (D-583-1); `yard set` refuses them until the table is there. No secret is in it |
 | `POST /api/settings` | A session write: `{"key", "value", "why"}`, or `{"key", "clear": true, "why"}`. `why` is required in both, as `yard set` requires it. Refused as `yard set` refuses, with the same words |
 | `POST /api/passkeys/{id}` | A session write: `{"label"}` renames; `{"remove": true}` removes, refused for the last one |
+
+### A role's sheet
+
+Opened from a role under "Roles". It shows everything `GET /api/roles/{name}` returns, and nothing on it is editable: the owner changes a lesson or a commitment only by a note to the role (roles.md, "What the owner sees"). Its parts, in this order (D-584-1):
+
+| Part | What it shows |
+|---|---|
+| Head | The role's mark and name; then "Doing: <doing>" and "since <how long ago>"; then "Waiting on", one line per entry of `waiting` |
+| Threads with you | `GET /api/topics?role=<name>`, newest first, each opening its thread |
+| Today | Today's decision and alert posts, newest first. A decision shows its id, and "ratified by <role>" when ratified |
+| Commitments | Trigger and text; "fired <how long ago>" when fired; for a repeating one its fire count and tokens |
+| Repo decisions | Text, repo and doc, with "lapsed" marked |
+| Lessons (<n> changed this week) | Kind, scopes and text, oldest first; `<n>` is `lessons_changed_7d` |
+
+| Item | Rule |
+|---|---|
+| An empty part | Keeps its heading and reads "None" |
+| A time | "since" and "fired" read as how long ago, never as a date: "just now" under a minute, then whole minutes, hours and days ("2 hours ago", "1 day ago") (D-584-1). Any other time on the sheet is as "Times" says |
+| The foot | "Message <role>" opens the role's Direct conversation |
 
 ## Reports
 
