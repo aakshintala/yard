@@ -414,6 +414,20 @@ const SEEDS: &[(&str, &str)] = &[
              VALUES ((SELECT MIN(id) FROM posts), (SELECT MIN(id) FROM posts), 'queued', 1, 1);",
     ),
     (
+        // `recorded_by` and `said_at` are set exactly for an `owner_session`
+        // decision: the generic seed sets both with another kind.
+        "decisions",
+        "INSERT INTO decisions (ticket_id, n, kind, text, at, recorded_by, said_at)
+             VALUES ((SELECT MIN(id) FROM tickets), 1, 'owner_session', 'x', 1, 'x', 1);",
+    ),
+    (
+        // A `spec_gap` miss names a ticket, a finding and what it was against
+        // and no post; any other names a post and none of those.
+        "misses",
+        "INSERT INTO misses (post_id, kind, by, why, at)
+             VALUES ((SELECT MIN(id) FROM posts), 'context', 'x', 'x', 1);",
+    ),
+    (
         // `issue` is 0 unless the kind is `issue`.
         "holds",
         "INSERT INTO holds (ticket_id, kind, issue, until, set_at)
