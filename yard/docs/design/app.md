@@ -13,7 +13,7 @@ This replaces two lines of `console-cards.md`: that the app waits until the scre
 | The app is built screen by screen, the conversation core first. The owner starts using it once Home, a channel, a thread and a card draw what the running `yardd` holds | Building everything before any use: weeks on screens opened rarely, with no use to steer them |
 | Installed directly from the Mac, signed for development. No store, no TestFlight | TestFlight: an upload for each build, and a store-signed build cannot use a passkey for a console that only the tailnet reaches (Sign-in) |
 | Signs in with the console's passkey | A pairing scheme with a key per device: more to build, and needed only if the app is ever handed to someone through a store |
-| A native notification names the role and nothing else, and has no buttons | The thread's title in it: the push service reads what a native notification says. Encrypting it (#311) brings the title and the buttons |
+| A native notification names the role and nothing else, and has no buttons, unless it is encrypted (Notifications) | The thread's title in it: the push service reads what a native notification says. Encrypting it to the device brings the title and the buttons |
 | App tickets are normal priority and never queue ahead of other work | |
 
 The Mac is the owner's main device: several threads in view, the keyboard, long replies. The iPhone is for what needs the owner, short replies and notifications. Both are built from the same parts, and each ticket covers both unless it says otherwise.
@@ -46,12 +46,36 @@ The pin moves forward every week, and at once when a Rune issue the app raised i
 
 On iPhone the app takes its push address through Rune's hook and changes nothing of Rune's. Rune has no such hook on the Mac, and the Mac delivers the address only to the application's delegate, which is Rune's: there the app adds the two methods to that class, the one place it changes Rune from outside. It breaks if Rune renames the class or implements either method. On the Mac the app checks for both at start and says so in its log and on its Notifications sheet, and the bump of a pin runs the check. The check is `yard-app --start-check`, which exits 0 when Rune's delegate can take both methods and 1 when it cannot; `app/bump-rune.py` runs it once any file under `app/src/` names the flag, and only after a host build of that bump passed. A bump is complete only when run on a Mac, since the two iPhone builds and this check need one; elsewhere the script exits 3. Rejected: keeping the app's own methods on iPhone beside Rune's hook, which Rune's delegate now implements itself.
 
+## Thread and post controls
+
+What each control does is `console-api.md`'s: The thread's bar, A post's actions and Quoting a part of a post. This section says how the app reaches them on each platform. The sheet is Rune's `Sheet`, the swipe Rune's `SwipeRow` and the long press and right click its context menu; the app builds none of them.
+
+- A thread's actions are Rename, Move, Summarise and Unsubscribe, in ⋯: a sheet on iPhone and a menu on the Mac. Threads never close and are never muted, so the app has no Done, Reopen or Mute, and no swipe on a row.
+- A row in a list opens that thread's ⋯ actions on a long press, and on the Mac on a right click too.
+- On iPhone a post has no visible Reply control. A swipe right on it replies. A long press opens the reaction row and the sheet that `console-api.md` gives, Reply and Copy text among its rows.
+- On the Mac, Reply shows on a post while the pointer is over it or it has focus. A right click or the menu key opens the post's menu, Reply and Copy text among its rows.
+- Reply quotes the post, and the reply carries `reply_to`.
+- Selecting text in one post offers Quote: on iPhone just below the selection, on the Mac above it and in the right-click menu.
+- Each write and each platform's way in has a test.
+
+## On the Mac
+
+- The menu bar is Rune's `native_menu`, with the standard items and a shortcut for each of: new thread, next and previous thread, next thread that needs the owner, reply, and find in thread.
+- The window remembers its size and place.
+- The app keeps running with its window closed, and shows the Needs you count on its Dock icon (`rune::taskbar::set_app_badge`).
+
+## Accessibility
+
+- Every control has a name and a role in the accessibility tree. A test walks the tree of each screen and fails on an unnamed control.
+- Text follows the device's text size at each step up to the largest, with no clipped control. The app builds its kit with `Kit::with_text_scale` from the system's setting, and rendered tests at three sizes use the headless `--text-scale` flag.
+- One pass with VoiceOver on each device is an owner step.
+
 ## Where the code lives
 
 - `app/` at the root of the repository, a Cargo workspace of its own, so building `yardd` never builds Rune.
 - `app/src/platform/` holds every call to an Apple API. The rest of the app is plain Rust and builds on Linux and on the Mac, so an app ticket runs on any lane host.
 - The app speaks JSON to `yardd` and shares no crate with it. The contract is the document.
-- Nothing that names a person, a team, a device or a host is committed. The console's address is typed at first launch. Signing settings are a file outside the repository (Install).
+- Nothing that names a person, a team, a device or a host is committed. The console's address is typed at first launch (Setting up the address). Signing settings are a file outside the repository (Install).
 
 ## How it is checked
 
@@ -59,6 +83,16 @@ On iPhone the app takes its push address through Rune's hook and changes nothing
 - No done-when line needs a real window from a lane: a lane's shell may have no screen to open one on. A real window is looked at in an owner step, or by a role in its own session.
 - The repository's check command covers `app/` as well as `yard/`, so a lane's gate compiles and tests the app. The CI job for `app/` runs on every pull request, ends early when nothing under `app/` changed, and is a required check.
 - Nothing can press a control on an iPhone or in its simulator from a script. Each ticket that needs a hand on the phone names an owner step, and parks for it.
+
+## Setting up the address
+
+At first launch the app shows one field: the console's address.
+
+- A bare host is read as `https://`, and only the origin is kept.
+- An address the field cannot use stays in the field with one line: "Type the console's address" when it is empty, "The address must start with https" for `http://` or any other scheme, and "That is not an address" when no host is left.
+- The address is kept once `GET <origin>/api/nav` answers 200 with the nav read within 10 seconds. Otherwise the field stays, with "Could not reach Yard at <origin>" or "That address did not answer as Yard".
+- When the address passes but cannot be saved, the field stays with "Could not save the address", and the address kept before, if any, is kept.
+- On a later launch Home opens at once. When its read fails it shows "Try again" and "Change address". A kept address is replaced only by one that passes. "Change address" is also at the foot of Settings.
 
 ## Sign-in
 
@@ -113,13 +147,21 @@ Rejected: opening the console's sign-in page inside the app. A passkey prompt in
 
 `console-api.md` (Notifications) decides what is sent and when. The app is one more kind of device under it.
 
+The table is the unencrypted notification. An encrypted one adds the title and the buttons (Encrypted notifications, below).
+
 | Item | In the app |
 |---|---|
-| Words | The role's name, and "needs you" or "wants to run a command". Never the thread's title, the post's text or the command |
+| Words | The role's name, and "needs you" or "wants to run a command". Unencrypted, never the thread's title. Never the post's text or the command |
 | Opening | A press opens the thread |
-| Buttons | None. Allow and Deny are pressed on the card, in the app |
+| Buttons | Unencrypted, none: Allow and Deny are pressed on the card, in the app |
 | Badge | The Needs you count, on the icon |
 | On the Mac | The same, through the Mac's notification centre |
+
+### Encrypted notifications
+
+- They need a notification extension for the app, in Rust or as the Swift fallback. Until one is built, every notification is the unencrypted one.
+- `yardd` encrypts the thread's title to a key the device registered, and the extension shows it. Where it cannot, the role-only line shows.
+- A permission card's notification has "Allow once" and "Deny". Each needs the device unlocked, and each writes the answer as the card does.
 
 `yardd` sends to Apple's push service with a key the owner places in its key directory: `[console] apns_key_file`, `apns_key_id`, `apns_team_id` and `apns_topic`, kept settings with no default. Apple's two push hosts join `[console] push_hosts`.
 
@@ -150,6 +192,17 @@ A device that holds both the installed page and the app would be sent each notif
 - The confirm card is one component, drawn on System under "Answers recorded for you"; Needs you opens it there. The thread shows the recorded answer's event as the page does, with no card. A confirm card that is not pending stays drawn, with no buttons and one line for its state: `holds` "Holds", `used` "Confirmed", `retracted` "Not what I said", `expired` "Expired <time>", `ended` "Ended", `replaced` "Replaced by a later answer".
 - How the cards write: an answer to a question goes out as a session write, and when the console refuses it as needing a challenge (a `keep_list` question: `challenge_required` or `assertion_required`) the app asks `POST /auth/challenge` for that request's method, path and body, then sends the same body again with `X-Yard-Challenge`, or with `X-Yard-Assertion` when the challenge asks for one. Confirm is always signed that way; "Not what I said" and a permission answer are session writes. The assertion is the device's passkey, the call sign-in uses: the app has it sign the challenge and sends the credential as `X-Yard-Assertion`. A card's write answered 401 `sign_in` (a form answer, a permission answer, a Confirm or a "Not what I said") opens the sign-in sheet and, once the owner has signed in, sends the same submission once more, as an option answer and a reply do; a second 401 shows "Not sent". A permission's input is cut at 2,000 bytes with `input_more`: "Show all" reads the rest from `GET /api/permissions/{id}` and, until it has, the card says so. A number or a date is checked against its `min` and `max`, and a date against the calendar, before it is sent. An option answer carries the files attached in the reply box, as a reply does. An answer that gets no reply reads "Not sent" only once the next read shows its card still waiting, and a read that shows it taken clears the note and files it sent from the reply box, keeping what the owner wrote since; an option answer with no reply is kept with the app's settings until a read says, so leaving the thread or the app does not turn its note and files into a reply to send again; a Confirm or "Not what I said" is checked the same way against System, which reads again on Home's schedule while it is open, and a check whose read fails stays uncertain (never "Not sent") until a read lands; a card the read shows answered, expired or closed loses its pick and its error.
 - While the server sends `card` as a boolean, with no form card's read (`card`, `card_text`, `card_answer`), the app draws the post's text.
+
+## Files on a post in the app
+
+`console-api.md` (Files on a post) decides what a file may be and how it is served. The app draws and attaches files as follows.
+
+- An image draws within the console's bounds and reserves its space. A press opens it at full size: a screen pushed on the stack, the image fitted, closed by Back and the back swipe. On iPhone a pinch zooms and a drag pans; on the Mac a trackpad pinch zooms.
+- Another kind draws as a row. A press opens the viewer's address in the system's browser.
+- The reply box and the new-thread box attach a photo, a file and a pasted image. On iPhone they come from the photo library, the Files picker and the system's paste control in the box. On the Mac they come from a picker, a paste (image data or copied files) and a drop on the window. A pasted image is named `pasted-<n>.png`.
+- A drop on the Mac goes to the box under the pointer. A drop elsewhere in the window goes to the open thread's reply box, else to the new-thread box, when one is on screen. With neither, nothing is attached, and a notice reads "Open a thread or a channel to attach files." for 4 seconds.
+- Attached files belong to the draft. They are kept on the device with its text and picks through leaving the thread and a restart, and uploaded only on Send, each chip showing progress. The post is written once every upload succeeds. A failed upload keeps the post unsent, with Retry on its chip.
+- The page uploads a file when it is picked; the app waits for Send. `yardd` drops an upload not put on a post within an hour, and a draft on the device can wait longer than that.
 
 ## Search in the app
 

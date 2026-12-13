@@ -105,7 +105,7 @@ The build, fix and repair jobs give the fields in the form each ends with throug
 |---|---|
 | A job gives neither block | It writes no handoff, so the parts come from the handoff before it, or are absent from the PR body. The job is not failed |
 | A block longer than 5 lines | Cut at 5, with a last line saying how many were left out. Not refused |
-| A host path, user name or token in a block | Removed by the redaction below before the body is sent |
+| A path, host name or token in a block | Removed by the redaction above before the body is sent, as far as its rules reach: a home path becomes `~`, a configured host name `[host]`, a token yardd holds `[redacted]`. A user name outside a path stays |
 | A closing keyword before an issue reference ("fixes #12") | The reference is written as plain text, not a link GitHub acts on. A lane's prose must not close an issue; only the conductor's link line does |
 
 The GitHub issue of an imported ticket is not rewritten by yard. The triage role edits it when it triages, by that repo's own workflow.

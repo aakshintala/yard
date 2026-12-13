@@ -125,7 +125,7 @@ The result is named before the run, so the report cannot move it.
 | Keep | Anything else | Anything else |
 | Not settled | Fewer than 6 tickets ran to an end in every configuration, or the run stopped at its quota cap | Fewer than 10 diffs ran in every configuration |
 
-Replace means the candidate may become the first entry for that step and tier. Fallback means it may sit behind the incumbent on the list. Keep means the list stays as it is. A role changing `[models]` links the report in the PR that changes it. The design role writes the report from the collected measures, in `bench/<suite>/results/`.
+Replace means the candidate may become the first entry for that step and tier. Fallback means it may sit behind the incumbent on the list. Keep means the list stays as it is. A role changing `[models]` links the report in the PR that changes it, or says in that PR why no bench was run. The design role writes the report from the collected measures, in `bench/<suite>/results/`.
 
 8 tickets show a large difference and hide a small one. The report says so, and gives no significance figure.
 

@@ -56,6 +56,7 @@ deep   = [{ model = "<large-model>",  family = "a", provider = "p1" }]
 | The default config | `build` and `fix` by tier, a small, a medium and a large model of one family; `questions`, `diagnose`, `merge` and `check-repair` stay single lists |
 | Reviews | The rule that a review list holds a family outside the author's is checked against the build and fix lists of every tier |
 | The `summarise` step | Optional (console-api.md (Summarise)). A thread's summary job takes its `small` list, as a small job. With no `summarise` key it takes the `fix` step's, since the default config gives the review steps no tiers to take the lowest from |
+| Changing a list | A PR that changes a step's list links a bench report (bench.md section 7), or says why none was run |
 
 Quota never falls through to a cheaper tier: a deep ticket built on the small model fails review rounds that cost more than the wait.
 
