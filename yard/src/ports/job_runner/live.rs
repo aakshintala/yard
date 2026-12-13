@@ -1214,7 +1214,7 @@ impl LiveJobRunner {
         // group, which a stop kills, and with this run's `TMPDIR`, which is
         // removed when it ends: so the shared server is started first,
         // outside the run (`sccache.rs`).
-        self.start_sccache(cwd, &check.check_env)?;
+        self.start_sccache(cwd, &self.check_job_env(&check.check_env))?;
         command.args(shell);
         Ok(command)
     }
@@ -2042,7 +2042,7 @@ impl LiveJobRunner {
             _ => {
                 // A model job's tool runs build too: the shared sccache server
                 // is started outside its group first, as for a check.
-                self.start_sccache(&order.worktree, &self.config.check_env)?;
+                self.start_sccache(&order.worktree, &self.model_job_env(&order.env))?;
                 self.model_command(kind, &dir, order)?
             }
         };

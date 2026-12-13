@@ -12,11 +12,17 @@ use super::*;
 /// as sccache's does, and otherwise leaves a background `sleep` as the
 /// server and writes its pid to `server.pid` under the root.
 fn server_stub(setup: &Setup) {
+    stub_with(setup, "[ \"$1\" = --start-server ] || exit 0\n");
+}
+
+/// The stub with `gate` ahead of its server start, to say which arguments
+/// reach it.
+fn stub_with(setup: &Setup, gate: &str) {
     let pid = setup.root.join("server.pid");
     let pid = p(&pid);
     let body = format!(
         "#!/bin/sh\n\
-         [ \"$1\" = --start-server ] || exit 0\n\
+         {gate}\
          if [ -f {pid} ] && kill -0 \"$(cat {pid})\" 2>/dev/null; then exit 2; fi\n\
          sleep 600 </dev/null >/dev/null 2>&1 &\n\
          echo $! > {pid}.tmp && mv {pid}.tmp {pid}\n"
@@ -122,4 +128,95 @@ fn a_stopped_model_job_leaves_the_shared_sccache_server_running() {
     );
     assert!(server.answers(), "the server died with the job");
     assert_eq!(server.pid(), before, "the job started a server of its own");
+}
+
+/// A check that outlasts its timeout: the supervisor kills the check's group,
+/// and the server yard started before the run still answers, as the same one.
+#[test]
+fn a_timed_out_check_leaves_the_shared_sccache_server_running() {
+    let setup = Setup::new("sccache-timeout-check");
+    server_stub(&setup);
+    let server = Server(setup.root.join("server.pid"));
+    let started = setup.root.join("started");
+    let mut config = setup.config();
+    config.check = format!(
+        "sccache --start-server; touch {}; sleep 30 & wait",
+        p(&started)
+    );
+    config.check_timeout = Duration::from_millis(1500);
+    let runner = LiveJobRunner::new(config);
+    let key = "t-3-check-1-1";
+    let job = runner.start(key, &setup.spec(JobKind::Check)).unwrap();
+    let before = server.pid();
+    assert!(server.answers(), "yard started the server before the run");
+
+    assert_eq!(
+        runner.wait_for(&job, wait::bound()).unwrap(),
+        Some(JobState::Failed)
+    );
+    let exit = fs::read_to_string(setup.root.join(format!("state/{key}/exit"))).unwrap();
+    assert_eq!(exit, "timeout");
+    assert!(server.answers(), "the server died with the timed out check");
+    assert_eq!(server.pid(), before);
+}
+
+/// A model job whose wrapper comes from its order's environment alone, in no
+/// cargo config and not in the host's `check_env`: yard still starts the
+/// server, detached, with the job's environment.
+#[test]
+fn a_model_jobs_order_env_naming_the_wrapper_has_the_server_started() {
+    let setup = Setup::new("sccache-order-env");
+    server_stub(&setup);
+    // No wrapper from a config file: only the order's variable names one.
+    let _ = fs::remove_dir_all(setup.root.join("worktree/.cargo"));
+    let server = Server(setup.root.join("server.pid"));
+    let runner = setup.runner();
+    let env = runner.model_job_env(&[("RUSTC_WRAPPER".to_string(), "sccache".to_string())]);
+    runner
+        .start_sccache(&setup.root.join("worktree"), &env)
+        .unwrap();
+    assert!(server.answers(), "yard did not start the server");
+}
+
+/// The wrapper a config names relative to the check's directory is run from
+/// there, not from yardd's own.
+#[test]
+fn a_relative_wrapper_is_started_from_the_checks_directory() {
+    let setup = Setup::new("sccache-relative");
+    let pid_file = setup.root.join("server.pid");
+    let pid = p(&pid_file);
+    let body = format!(
+        "#!/bin/sh\n[ \"$1\" = --start-server ] || exit 0\n\
+         sleep 600 </dev/null >/dev/null 2>&1 &\necho $! > {pid}\n"
+    );
+    let worktree = setup.root.join("worktree");
+    fs::create_dir_all(worktree.join("tools")).unwrap();
+    let path = worktree.join("tools/sccache");
+    fs::write(&path, body).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    setup.cargo_config("worktree", "config.toml", "tools/sccache");
+    let server = Server(setup.root.join("server.pid"));
+    let runner = setup.runner();
+    let job = runner
+        .start("t-3-check-1-1", &setup.spec(JobKind::Check))
+        .unwrap();
+    assert!(server.answers(), "the relative wrapper was not run");
+    let _ = runner.wait(&job);
+}
+
+/// A `--start-server` that fails leaves the starting to `--show-stats`,
+/// which starts a server as sccache's client does; yard runs it detached too.
+#[test]
+fn a_failed_start_is_followed_by_a_detached_probe_that_starts_the_server() {
+    let setup = Setup::new("sccache-probe");
+    stub_with(
+        &setup,
+        "[ \"$1\" = --start-server ] && exit 1\n[ \"$1\" = --show-stats ] || exit 0\n",
+    );
+    let server = Server(setup.root.join("server.pid"));
+    let runner = LiveJobRunner::new(setup.config());
+    let key = "t-3-check-1-1";
+    let job = runner.start(key, &setup.spec(JobKind::Check)).unwrap();
+    assert!(server.answers(), "no server after a failed start");
+    let _ = runner.wait(&job);
 }

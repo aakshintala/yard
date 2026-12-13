@@ -9,7 +9,7 @@
 //! own; the job's cargo finds it running and starts none.
 
 use std::collections::HashMap;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io;
 use std::os::unix::process::CommandExt;
@@ -27,43 +27,73 @@ use super::{CHECK_ENV, LiveJobRunner, POLL, check_env_values, sccache_wrapper};
 /// the bound should it hang.
 const START_WAIT: Duration = Duration::from_secs(30);
 
+/// The environment a job's cargo runs with, by name.
+pub(super) type JobEnv = HashMap<OsString, OsString>;
+
 impl LiveJobRunner {
-    /// Make sure the shared sccache server is running when a build in `cwd`,
-    /// with the host's check environment plus `check_env`, uses sccache:
-    /// start it, outside every job's group. Its `TMPDIR` is the parent of
-    /// every check run's own, which no run removes. A server already running
-    /// refuses to start again, and that is fine. Nothing here fails a job: a
-    /// server that does not start leaves the job's cargo to build as before.
+    /// A check's environment: the host's `CHECK_ENV` names plus `check_env`.
+    pub(super) fn check_job_env(&self, check_env: &[String]) -> JobEnv {
+        let names = CHECK_ENV
+            .into_iter()
+            .chain(check_env.iter().map(String::as_str));
+        check_env_values(names, &self.config.path)
+            .into_iter()
+            .map(|(name, value)| (name.into(), value))
+            .collect()
+    }
+
+    /// A model job's environment as its cargo sees it: the worker's own, its
+    /// `PATH` the host's `[jobs] path`, then the order's variables over it.
+    pub(super) fn model_job_env(&self, order_env: &[(String, String)]) -> JobEnv {
+        let mut env: JobEnv = std::env::vars_os()
+            // The server outlives the job: it gets none of yard's own.
+            .filter(|(name, _)| !name.to_string_lossy().starts_with("YARD_"))
+            .collect();
+        env.insert("PATH".into(), self.config.path.clone());
+        for (name, value) in order_env {
+            env.insert(name.into(), value.into());
+        }
+        env
+    }
+
+    /// Make sure the shared sccache server is running when a build in `cwd`
+    /// with the environment `env` uses sccache: start it, outside every job's
+    /// group, with that environment, from `cwd`. Its `TMPDIR` is the parent
+    /// of every check run's own, which no run removes. A server already
+    /// running refuses to start again, and that is fine. Nothing here fails a
+    /// job: a server that does not start leaves the job's cargo to build as
+    /// before.
     ///
     /// Tests must not reach the real wrapper: a test's `check_tmp` is inside
     /// a temp dir it deletes, so a server started here would break every
     /// later build on the machine. Each test that runs a job puts
     /// `no_rustc_wrapper` at the root of its temp dir.
-    pub(super) fn start_sccache(&self, cwd: &Path, check_env: &[String]) -> Result<(), PortError> {
-        let names = CHECK_ENV
-            .into_iter()
-            .chain(check_env.iter().map(String::as_str));
-        let env: HashMap<&str, OsString> = check_env_values(names, &self.config.path)
-            .into_iter()
-            .collect();
-        if let Some(wrapper) = sccache_wrapper(cwd, &|name| env.get(name).cloned()) {
+    pub(super) fn start_sccache(&self, cwd: &Path, env: &JobEnv) -> Result<(), PortError> {
+        let lookup = |name: &str| env.get(OsStr::new(name)).cloned();
+        if let Some(wrapper) = sccache_wrapper(cwd, &lookup) {
             // A test build refuses the machine's own wrapper outright.
             #[cfg(test)]
-            super::machine_sccache::refuse(&wrapper, cwd, env.get("PATH"))?;
-            start_server(&wrapper, &self.config.check_tmp, &env);
+            super::machine_sccache::refuse(&wrapper, cwd, env.get(OsStr::new("PATH")))?;
+            // `--start-server` is refused when a server runs, and may fail
+            // for other reasons; `--show-stats` then connects to the server,
+            // or starts one itself. Both run detached, so whichever starts
+            // the server leaves it outside the job's group.
+            start_detached(&wrapper, "--start-server", cwd, &self.config.check_tmp, env);
+            start_detached(&wrapper, "--show-stats", cwd, &self.config.check_tmp, env);
         }
         Ok(())
     }
 }
 
-/// Run `wrapper --start-server` with `env` and `TMPDIR` at `tmp`, as the
-/// leader of a new session, and wait for it. The server it spawns inherits
+/// Run `wrapper <arg>` from `cwd` with `env` and `TMPDIR` at `tmp`, as the
+/// leader of a new session, and wait for it. A server it spawns inherits
 /// that session and group, which no job's stop reaches.
-fn start_server(wrapper: &str, tmp: &Path, env: &HashMap<&str, OsString>) {
+fn start_detached(wrapper: &str, arg: &str, cwd: &Path, tmp: &Path, env: &JobEnv) {
     let _ = fs::create_dir_all(tmp);
     let mut command = Command::new(wrapper);
     command
-        .arg("--start-server")
+        .arg(arg)
+        .current_dir(cwd)
         .env_clear()
         .envs(env)
         .env("TMPDIR", tmp)
