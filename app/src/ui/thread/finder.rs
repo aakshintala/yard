@@ -7,6 +7,7 @@ use rune::{El, LiveRegion, TextEdit, Tx, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, Kit, TextInput};
 
 use super::{Read, Thread, find, refresh, show, title_hit};
+use crate::client::search::LONGEST;
 use crate::ui::{Screen, State};
 
 /// The find bar's words: the posts that hold them, oldest first, and the one stepped to. Close
@@ -19,6 +20,9 @@ pub struct Find {
     pub(super) placed: bool,
     /// The field, as typed: `words` is what it holds, trimmed.
     field: TextEdit,
+    /// The field holds more than search takes: nothing was asked (console-api.md, What is
+    /// searched and how: over 200 bytes is a 400).
+    too_long: bool,
 }
 
 impl Find {
@@ -30,6 +34,7 @@ impl Find {
             matches: Vec::new(),
             at: 0,
             placed: false,
+            too_long: false,
         }
     }
 }
@@ -60,6 +65,10 @@ fn submit(st: &mut State, id: u64, tx: &mut Tx) {
         return;
     };
     let words = f.field.text.trim().to_owned();
+    f.too_long = words.len() > LONGEST;
+    if f.too_long {
+        return;
+    }
     if words == f.words {
         return step(st, id, 1, tx);
     }
@@ -110,6 +119,7 @@ pub(super) fn bar(t: &Thread, k: &Kit) -> Option<El> {
     let f = t.find.as_ref()?;
     let id = t.id;
     let count = match f.matches.len() {
+        _ if f.too_long => "Find is limited to 200 bytes".to_owned(),
         _ if f.words.is_empty() => String::new(),
         0 if !f.placed && matches!(t.read, Read::Loading) => "Finding".to_owned(),
         // A hit on the title alone: no post to step to (D-317-3).
@@ -253,6 +263,22 @@ mod tests {
         assert!(focused_in(&rt, "find-field"));
         press(&mut rt, Key::Text("x".into()));
         assert_eq!(field_text(&mut rt), "x");
+    }
+
+    #[test]
+    fn a_query_over_200_bytes_is_not_sent_and_the_bar_says_why() {
+        let mut rt = opened(|st| thread::open(st, KEPT.into(), 30, "Title".into()));
+        command_f(&mut rt);
+        for _ in 0..201 {
+            press(&mut rt, Key::Text("a".into()));
+        }
+        assert_eq!(field_text(&mut rt).len(), 201);
+        let before = read(&mut rt, |st| st.attempt);
+        press(&mut rt, Key::Enter);
+        rt.frame(1.0 / 60.0);
+        assert_eq!(count(&rt), "Find is limited to 200 bytes");
+        assert_eq!(read(&mut rt, |st| st.attempt), before);
+        assert!(read(&mut rt, |st| matches!(st.top(), Screen::Thread(t) if !t.reading)));
     }
 
     #[test]

@@ -167,6 +167,35 @@ pub(super) fn tick(st: &mut State) -> bool {
     true
 }
 
+/// The read while the window is closed (D-307-1, point 6): the nav alone, for the Dock count.
+/// Needs you and System are not asked. Like [`tick`], it waits while a read has not landed.
+/// Returns whether a read started.
+pub(super) fn tick_nav(st: &mut State) -> bool {
+    let attempt = st.attempt;
+    let Some(home) = find(st) else {
+        return false;
+    };
+    if home.reading == Some(attempt) {
+        return false;
+    }
+    let origin = home.origin.clone();
+    home.reading = Some(attempt + 1);
+    super::read(st, origin, nav::get, |st, _, answer| {
+        let Some(home) = find(st) else {
+            return;
+        };
+        home.reading = None;
+        if let Ok(nav) = answer {
+            let count = super::mac::count(&nav);
+            if let Read::Ready(lists) = &mut home.read {
+                lists.nav = nav;
+            }
+            super::mac::badge(st, count);
+        }
+    });
+    true
+}
+
 /// Reads the lists again and changes nothing drawn until the answer lands. The nav is the read
 /// that must answer; Needs you and System keep what they showed when theirs fails.
 fn reread(st: &mut State) {

@@ -57,7 +57,20 @@ pub fn passkey<S: 'static>(handle: Option<&AppHandle<S>>) -> Arc<dyn Passkey> {
 pub fn set_badge(n: u32) {
     #[cfg(all(target_os = "macos", not(test)))]
     let _ = rune::taskbar::set_app_badge((n > 0).then_some(n));
+    #[cfg(test)]
+    BADGES.with(|b| b.borrow_mut().push(n));
     let _ = n;
+}
+
+#[cfg(test)]
+thread_local! {
+    static BADGES: std::cell::RefCell<Vec<u32>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Test only: each count [`set_badge`] was given on this thread, in turn.
+#[cfg(test)]
+pub fn badges() -> Vec<u32> {
+    BADGES.with(|b| b.borrow().clone())
 }
 
 /// What the picker gave: the file's bytes, `None` when the owner cancelled, or why none came.

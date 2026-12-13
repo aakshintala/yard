@@ -2,6 +2,9 @@
 //! window's kept size and place, and the Needs you count on the Dock icon, kept current while
 //! the window is closed.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use rune::prefs::Prefs;
 use rune::{AppHandle, LiveRegion, MenuItem, Tx, WindowPlacement};
 use serde::{Deserialize, Serialize};
@@ -39,7 +42,7 @@ fn key(shortcut: &str) -> rune::Shortcut {
 }
 
 /// The menu bar's items: About and Settings in the app's menu, then a command for each key of
-/// D-307-1, point 5. Command-K (search) is the window's own key.
+/// D-307-1, point 5.
 pub fn items(on: Enabled) -> Vec<MenuItem<State>> {
     vec![
         MenuItem::about("About Yard", |st: &mut State, _| super::open_about(st)),
@@ -50,6 +53,10 @@ pub fn items(on: Enabled) -> Vec<MenuItem<State>> {
             .id("new-thread")
             .menu("File")
             .key_equivalent(key("cmd+n")),
+        MenuItem::new("Search", |st: &mut State, _| super::search::open(st))
+            .id("search")
+            .menu("Edit")
+            .key_equivalent(key("cmd+k")),
         MenuItem::new("Find in Thread", |st: &mut State, tx| {
             thread::find_in(st, tx)
         })
@@ -199,11 +206,9 @@ fn new_thread(st: &mut State, tx: &mut Tx) {
     tx.focus_when_shown("compose-text", true);
 }
 
-/// Reply: the open thread's reply box. Replies quote no post, so it answers the thread.
+/// Reply: the reply box of the open thread, quoting the last post.
 fn reply(st: &mut State, tx: &mut Tx) {
-    if open_thread(st).is_some() {
-        tx.focus("reply", true);
-    }
+    thread::quote_last(st, tx);
 }
 
 /// The count the Dock icon shows: what needs the owner, with the answers on their way.
@@ -220,17 +225,22 @@ pub(super) fn badge(st: &mut State, n: u32) {
     platform::set_badge(n);
 }
 
-/// While the window is closed, Home reads on its schedule all the same, so the count stays
-/// current (D-307-1, point 6). Nothing else reads. Returns whether a read started.
+/// While the window is closed, the nav is read on Home's schedule all the same, so the count
+/// stays current (D-307-1, point 6). Nothing else reads. Returns whether a read started.
 pub(super) fn tick_closed(st: &mut State) -> bool {
-    st.closed && home::tick(st)
+    st.closed && home::tick_nav(st)
 }
 
 /// Ticks [`tick_closed`] on Home's interval until the app quits.
 pub(super) fn keep_count_fresh(handle: AppHandle<State>) {
+    tick_every(handle, home::EVERY, Arc::default());
+}
+
+/// Ticks [`tick_closed`] every `secs` until `stop` is set.
+fn tick_every(handle: AppHandle<State>, secs: f64, stop: Arc<AtomicBool>) {
     std::thread::spawn(move || {
-        loop {
-            std::thread::sleep(std::time::Duration::from_secs_f64(home::EVERY));
+        while !stop.load(Ordering::Relaxed) {
+            std::thread::sleep(std::time::Duration::from_secs_f64(secs));
             handle.update(|st, _| {
                 tick_closed(st);
             });
@@ -362,8 +372,9 @@ mod tests {
                 (i.item_id().to_owned(), shortcut)
             })
             .collect();
-        for (item, _) in [
+        for (item, shortcut) in [
             ("settings", "cmd+comma"),
+            ("search", "cmd+k"),
             ("new-thread", "cmd+n"),
             ("find-in-thread", "cmd+f"),
             ("back", "cmd+bracketleft"),
@@ -373,7 +384,12 @@ mod tests {
             ("reply", "cmd+r"),
         ] {
             let found = keys.iter().find(|(i, _)| i == item);
-            assert!(found.is_some_and(|(_, k)| k.is_some()), "{item}: {keys:?}");
+            let want = format!("{:?}", key(shortcut));
+            assert_eq!(
+                found.and_then(|(_, k)| k.as_deref()),
+                Some(want.as_str()),
+                "{item}: {keys:?}"
+            );
         }
         let on = |e: Enabled, item: &str| {
             items(e)
@@ -428,9 +444,44 @@ mod tests {
         let asked = fake.asked().len();
         rt.update(|st, _| assert!(tick_closed(st)));
         until(&mut rt, home_settled);
-        assert!(fake.asked().len() > asked, "closed, Home reads again");
+        let more = fake.asked()[asked..].to_vec();
+        assert!(
+            !more.is_empty() && more.iter().all(|u| u.ends_with("/api/nav")),
+            "{more:?}"
+        );
         rt.update(|st, tx| shown(st, true, tx));
         rt.update(|st, _| assert!(!tick_closed(st)));
+    }
+
+    #[test]
+    fn the_scheduled_read_while_closed_shows_a_changed_count_from_the_nav_alone() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = home(&fake);
+        assert_eq!(platform::badges().last(), Some(&6), "Home set the count");
+        rt.update(closed);
+        // The nav now says 2 need the owner and none are on their way.
+        let nav = crate::fixtures::nav::NAV
+            .replacen("\"needs_you\": 5", "\"needs_you\": 2", 1)
+            .replacen("\"pending_answers\": 1", "\"pending_answers\": 0", 1);
+        assert_ne!(nav, crate::fixtures::nav::NAV);
+        fake.serve("/api/nav", nav);
+        let asked = fake.asked().len();
+        let stop = Arc::new(AtomicBool::new(false));
+        let (handle, every) = (read(&mut rt, |st| st.handle.clone().unwrap()), stop.clone());
+        tick_every(handle, 0.05, every);
+        until(&mut rt, |st| st.badge == Some(2));
+        stop.store(true, Ordering::Relaxed);
+        assert_eq!(
+            platform::badges().last(),
+            Some(&2),
+            "the Dock icon was given it"
+        );
+        let more = fake.asked()[asked..].to_vec();
+        assert!(!more.is_empty(), "the worker read");
+        assert!(
+            more.iter().all(|u| u.ends_with("/api/nav")),
+            "nav alone: {more:?}"
+        );
     }
 
     #[test]

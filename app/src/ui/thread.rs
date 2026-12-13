@@ -90,6 +90,8 @@ pub struct Thread {
     detail: HashSet<u64>,
     /// The find bar's words, while it is open.
     find: Option<Find>,
+    /// The post the reply in the box quotes (Command-R): the reply carries it as `reply_to`.
+    quoting: Option<u64>,
     /// What the owner has done to the thread's question, form and permission cards.
     pub(super) cards: super::cards::Cards,
 }
@@ -313,10 +315,69 @@ fn open_with(st: &mut State, origin: String, id: u64, title: String, find: Optio
         more: HashSet::new(),
         detail: HashSet::new(),
         find,
+        quoting: None,
         cards,
     };
     super::open_thread(st, Screen::Thread(thread));
     refresh(st, id);
+}
+
+/// Command-R (D-307-1, point 5): the reply box quotes the thread's last post, and takes focus.
+/// The root is no post to quote (console-api.md, The root), so a thread of one post is answered
+/// whole. A post selected by the owner is not offered yet: the app has no selection.
+pub(super) fn quote_last(st: &mut State, tx: &mut Tx) {
+    let Screen::Thread(t) = st.top_mut() else {
+        return;
+    };
+    if let Read::Ready(thread) = &t.read {
+        let root = thread.posts.first().map(|p| p.id);
+        t.quoting = thread
+            .posts
+            .iter()
+            .rev()
+            .find(|p| p.kind != "event")
+            .map(|p| p.id)
+            .filter(|id| Some(*id) != root);
+    }
+    tx.focus("reply", true);
+}
+
+/// The line above the reply box that says whom the reply answers, with Clear.
+fn quoted(t: &Thread, k: &Kit) -> Option<El> {
+    let Read::Ready(thread) = &t.read else {
+        return None;
+    };
+    let post = thread.posts.iter().find(|p| Some(p.id) == t.quoting)?;
+    let id = t.id;
+    let first = post.text.lines().next().unwrap_or_default();
+    let line = format!("Replying to {}: {first}", home::name(&post.sender));
+    Some(
+        row()
+            .key("quoting")
+            .w_full()
+            .gap(8.0)
+            .center_y()
+            .child(
+                text(line)
+                    .font(k.ty.small)
+                    .color(k.c.text_muted)
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .truncate()
+                    .key("quoting-line"),
+            )
+            .child(
+                Button::new("Clear")
+                    .variant(ButtonVariant::Ghost)
+                    .on_press(move |st: &mut State| {
+                        if let Some(t) = find(st, id) {
+                            t.quoting = None;
+                        }
+                    })
+                    .build(k)
+                    .key("quoting-clear"),
+            ),
+    )
 }
 
 /// Reads the thread again. What is drawn stays until the answer lands.
@@ -666,6 +727,7 @@ fn send_as(st: &mut State, id: u64, again: bool) {
     let Some(t) = find(st, id) else { return };
     let (uid, origin) = (t.uid, t.origin.clone());
     let files = t.files.clone();
+    let quoting = t.quoting;
     let kept = origin.clone();
     let key = unsure_key(&origin, id);
     let thread = (origin.clone(), id);
@@ -710,7 +772,7 @@ fn send_as(st: &mut State, id: u64, again: bool) {
                 &sent,
                 &up.all(),
             )),
-            (None, None) => Some(client::reply(fetch, &origin, id, &sent, &up.all())),
+            (None, None) => Some(client::reply(fetch, &origin, id, &sent, &up.all(), quoting)),
         };
         (up, wrote)
     };
@@ -834,6 +896,7 @@ pub(super) fn taken(st: &mut State, id: u64, sent: &str, files: &[u64], tx: &mut
         if t.draft.text == sent {
             t.draft = TextEdit::default();
         }
+        t.quoting = None;
         attach::sent(st, Target::Reply(id), files);
         newest(st, id, tx);
         refresh(st, id);
@@ -1310,6 +1373,9 @@ fn reply(t: &Thread, k: &Kit, device: &Device) -> El {
                 .key("send-error"),
         );
     }
+    if let Some(line) = quoted(t, k) {
+        out = out.child(line);
+    }
     if let Some(chips) = attach::chips(&t.files, to, t.sending, k) {
         out = out.child(chips);
     }
@@ -1765,6 +1831,33 @@ mod tests {
         assert_eq!(replies.len(), 1);
         assert_eq!(replies[0].0, Method::Json);
         assert_eq!(kept_draft(&mut rt, 10), None);
+    }
+
+    #[test]
+    fn command_r_quotes_the_last_post_and_the_reply_carries_it() {
+        let fake = Arc::new(Fake::console());
+        fake.answer_writes(200, r#"{"ok":true,"text":"Sent","post":99}"#);
+        let mut rt = opened(&fake, PHONE, 10);
+        let last = read(&mut rt, |st| match shown(st).map(|t| &t.read) {
+            Some(Read::Ready(th)) => th.posts.iter().rev().find(|p| p.kind != "event").map(|p| p.id),
+            _ => None,
+        })
+        .expect("a post to quote");
+        assert!(!has(&rt, "quoting"));
+        rt.update(quote_last);
+        rt.frame(1.0 / 60.0);
+        assert!(has(&rt, "quoting"), "the box shows what it answers");
+        assert_eq!(read(&mut rt, |st| shown(st).and_then(|t| t.quoting)), Some(last));
+        type_reply(&mut rt, "Yes");
+        rt.click("send");
+        until(&mut rt, |st| shown(st).is_some_and(|t| !t.sending && t.draft.text.is_empty()));
+        assert_eq!(writes(&fake, 10, "reply")[0]["reply_to"], last);
+        assert_eq!(read(&mut rt, |st| shown(st).and_then(|t| t.quoting)), None, "sent: no longer quoted");
+        // Clear drops the quote and the reply answers the thread.
+        rt.update(quote_last);
+        rt.frame(1.0 / 60.0);
+        rt.click("quoting-clear");
+        assert_eq!(read(&mut rt, |st| shown(st).and_then(|t| t.quoting)), None);
     }
 
     #[test]
