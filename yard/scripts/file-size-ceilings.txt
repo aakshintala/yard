@@ -406,6 +406,6 @@
 # t-565: after merging main (main grew it again after this ticket's read-back change)
 9776 yard/src/conductor/drive.rs
 # t-565: after merging main (main grew it again after this ticket's read-back change)
-1699 yard/src/store/mod.rs
+1697 yard/src/store/mod.rs
 # t-565: after merging main (main's new tests joined this ticket's read-back tests)
 18364 yard/tests/end_to_end.rs
