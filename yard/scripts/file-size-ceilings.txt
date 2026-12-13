@@ -476,8 +476,8 @@
 12638 yard/tests/service.rs
 # t-535: names the new token_limit field in JobSpec literals, and merges of main
 5848 yard/src/activations.rs
-# t-683: each JobOutput::Verify literal names the new blocks_main field; the new test lives in src/cli/tests/red_main_verify.rs
-18572 yard/src/cli.rs
+# t-683: each JobOutput::Verify literal names the new blocks_main field (the new test lives in src/cli/tests/red_main_verify.rs), and a merge of main
+18574 yard/src/cli.rs
 # t-535: names the new token_limit field in JobSpec literals, and merges of main
 9775 yard/src/conductor/drive.rs
 # t-535: names the new token_limit field in JobSpec literals, and merges of main
@@ -496,8 +496,8 @@
 9365 yard/src/worker/tests.rs
 # t-535: names the new token_limit field in JobSpec literals, and merges of main
 18217 yard/tests/end_to_end.rs
-# t-535: names the new token_limit field in JobSpec literals, and merges of main
-12641 yard/tests/service.rs
+# t-683: each JobOutput::Verify literal names the new blocks_main field
+12644 yard/tests/service.rs
 # t-638: test_report setting and its fields, on top of merges of main
 18557 yard/src/cli.rs
 # t-638: test_report setting and its fields, on top of merges of main
@@ -510,5 +510,5 @@
 3030 yard/src/service/workers.rs
 # t-638: test_report setting and its fields, on top of merges of main
 9370 yard/src/worker/tests.rs
-# t-638: test_report setting and its fields, on top of merges of main
-18221 yard/tests/end_to_end.rs
+# t-683: each JobOutput::Verify literal names the new blocks_main field
+18234 yard/tests/end_to_end.rs
