@@ -260,8 +260,9 @@ pub enum Command {
     },
     /// Adopt a head pushed by hand to a ticket parked `head_moved`: the
     /// worktree must be clean and its head the PR's head on GitHub,
-    /// descending from the last pushed commit. The ticket runs again, with
-    /// the check, the CI wait and the first review on that head.
+    /// descending from the last pushed commit unless `--rewritten`. The
+    /// ticket runs again, with the check, the CI wait and the first review
+    /// on that head.
     Adopt {
         #[arg(value_parser = parse_ticket)]
         ticket: TicketId,
@@ -272,6 +273,12 @@ pub enum Command {
         /// Why the head was pushed by hand.
         #[arg(long)]
         note: String,
+        /// Permit a head that does not descend from the last pushed commit:
+        /// a branch whose history was rewritten (rebased, squashed) after
+        /// review. The head is taken as new and unreviewed, and both reviews
+        /// run on it again. A head that descends adopts as without it.
+        #[arg(long)]
+        rewritten: bool,
     },
     /// Answer the questions a ticket parked on: record the answer as a
     /// decision its briefs carry, and let it run again.
@@ -3982,10 +3989,17 @@ pub fn execute(command: &Command, env: &Env<'_>, stdin: &mut dyn Read) -> Result
             host,
             holder,
         } => run_pass(*ticket, host.as_deref(), holder.as_deref(), env),
-        Command::Adopt { ticket, by, note } => {
+        Command::Adopt {
+            ticket,
+            by,
+            note,
+            rewritten,
+        } => {
             let by = named(by)?;
-            let rows = conductor::adopt(env.store, env.git, env.github, *ticket, by, note)?;
-            adopted(&rows)
+            let rows = conductor::adopt(
+                env.store, env.git, env.github, *ticket, by, note, *rewritten,
+            )?;
+            adopted(&rows, *rewritten)
         }
         Command::Import { command } => {
             import_command(command, env.store, env.config, env.github, stdin)
@@ -5616,9 +5630,23 @@ fn doc_path(doc: &str) -> Result<(), CliError> {
 pub(crate) const NOTE_MAX: usize = 2_000;
 
 /// What `yard adopt` prints: the rows it appended.
-pub(crate) fn adopted(rows: &[EventRow]) -> Result<Output, CliError> {
-    let text = rows.iter().map(event_line).collect::<Vec<_>>().join("\n");
-    Output::new(rows, text)
+/// The rows `yard adopt` appended, one line each. When `--rewritten` was
+/// given and the head descends from the last pushed commit, one line more
+/// says so: no rewrite was needed, and the head adopted as without the flag.
+pub(crate) fn adopted(rows: &[EventRow], rewritten: bool) -> Result<Output, CliError> {
+    let mut lines = rows.iter().map(event_line).collect::<Vec<_>>();
+    let descends = rows
+        .iter()
+        .find(|row| row.name == "head.adopted")
+        .filter(|row| row.payload["rewritten"] != Value::Bool(true));
+    if let (true, Some(row)) = (rewritten, descends) {
+        lines.push(format!(
+            "the head {} descends from the last pushed commit {}: no rewrite was needed",
+            row.payload["commit"].as_str().unwrap_or_default(),
+            row.payload["from"].as_str().unwrap_or_default(),
+        ));
+    }
+    Output::new(rows, lines.join("\n"))
 }
 
 /// The name a record carries as `by`. yardd and `--direct` set it with
@@ -7780,6 +7808,7 @@ mod tests {
     use crate::store::Cause;
     use crate::testing::TempDir;
     use crate::types::Timestamp;
+    mod adopted_output;
     mod spec_gap_ruling;
 
     /// Clap builds the whole command tree on every parse, and a debug build

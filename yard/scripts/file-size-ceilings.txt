@@ -604,3 +604,21 @@
 3662 yard/src/ports/job_runner/live.rs
 # t-714: the diagnosis's reproduction test for a root behind a link sits beside the_check_is_told_its_worktree, which it mirrors
 7174 yard/src/ports/job_runner/live/tests.rs
+# t-639: yard adopt --rewritten: the flag on Command::Adopt, its dispatch, and the "no rewrite was needed" line in adopted(); its tests live in cli/tests/adopted_output.rs
+18595 yard/src/cli.rs
+# t-639: head.adopted gains rewritten and abandoned, named in the fold test's HeadAdopted fixture
+5555 yard/src/conductor/position.rs
+# t-639: Lanes::adopt gains a rewritten parameter, one line in each of the 20 test fakes here
+7428 yard/src/dispatcher.rs
+# t-639: Lanes::adopt gains a rewritten parameter, passed through to the conductor and its two tests' calls
+2762 yard/src/service/mod.rs
+# t-639: Command::Adopt's rewritten flag reaches Lanes::adopt and the output, and the test fake takes it
+3390 yard/src/service/server.rs
+# t-639: Lanes::adopt gains a rewritten parameter, one line in the test fake here
+1582 yard/src/service/tools.rs
+# t-639: Lanes::adopt gains a rewritten parameter, one line in each test fake here
+9423 yard/src/worker/tests.rs
+# t-639: head.adopted gains rewritten and abandoned, named in the fold fixture's HeadAdopted
+1943 yard/tests/position_fold.rs
+# t-639: Lanes::adopt gains a rewritten parameter, passed through by the test fake
+12644 yard/tests/service.rs
