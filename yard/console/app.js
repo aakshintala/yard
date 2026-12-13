@@ -1787,14 +1787,16 @@ function composerCtx() {
 const BACK = `<button type="button" class="back" data-back aria-label="Back">Back</button>`;
 /* The owner's part in an open park thread they owe: end the park or hand it to a role. Redrawn on each poll, so it goes
    when the park is moved or ended elsewhere. A workflow_edit park offers no bare continue, which yardd would refuse
-   (park_offer, t-618): one on a held push sends it back with a ruling; one a close opened is only handed on (D-618-1). */
+   (park_offer, t-618): one on a held push sends it back with a ruling; one a close opened is only handed on (D-618-1); one recorded before the remote head was kept is only handed on too. */
 function parkBar(t) {
   if (t.kind !== "park" || !t.ticket || t.state !== "open" || !t.owes.includes(OWNER)) return "";
   const id = esc(t.id), k = esc(t.ticket), hand = "Hand to a role: the stop and this thread go to the role you pick, with your reason.";
   const button = (label, data) => ` <button type="button" class="send" data-unpark="${id}"${data}>${label}</button>`;
   const [say, more] = t.park_offer === "push"
     ? [`${k} cannot simply continue: the push changes a workflow, which needs the workflows permission, and no push of it is recorded yet. Send back without the workflow change: it runs again with your ruling, to make the change without editing the workflow. ${hand}`, button("Send back without the workflow change", ` data-ruling="1"`)]
-    : t.park_offer === "close"
+    : t.park_offer === "unknown"
+      ? [`${k} cannot simply continue: the push changes a workflow, which needs the workflows permission. The park was recorded before yardd kept the remote branch's head, so it cannot be sent back either: a holder of the permission pushes the held head and then unparks. ${hand}`, ""]
+      : t.park_offer === "close"
       ? [`${k} cannot simply continue: the close's save changes a workflow, which needs the workflows permission. A holder of it pushes the commit to refs/yard/closed/${k} and then unparks. ${hand}`, ""]
       : [`${k} is stopped. Let it continue: it runs again from where it stopped, with your note if you give one. ${hand}`, button("Let it continue", "")];
   return `<div class="archbar"><p>${say}</p>

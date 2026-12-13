@@ -202,6 +202,9 @@ test("a workflow_edit park offers no bare continue: a held push is sent back wit
   assert.doesNotMatch(close, /Let it continue|Send back|data-unpark/);
   assert.match(close, /refs\/yard\/closed\/t-5/);
   assert.match(close, /data-parkmove="7">Hand to a role</);
+  const unknown = page.run(`topicView(${park("unknown")})`);
+  assert.doesNotMatch(unknown, /Let it continue|Send back|data-unpark/);
+  assert.match(unknown, /data-parkmove="7">Hand to a role</);
   assert.match(page.run(`topicView(${park("plain")})`), /data-unpark="7">Let it continue</);
   page.run(`data["topics/7"] = ${park("push")}`);
   await page.click({ dataset: { unpark: "7", ruling: "1" }, disabled: false });

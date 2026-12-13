@@ -11,10 +11,10 @@
 1654 app/src/ui_tests.rs
 # the Settings screen (t-324): five groups, the foot, passkey rename/remove and the stopping controls
 # t-618: the park bar draws a workflow_edit park's own controls, with no bare continue, and the send-back sheet asks for a ruling
-3818 yard/console/app.js
+3820 yard/console/app.js
 # tests for the Settings screen (t-324) beside the screens they share helpers with
 # t-618: a test that a workflow_edit park's bar offers no bare continue and its send-back sends a ruling
-6131 yard/console/app.test.js
+6134 yard/console/app.test.js
 # rendered Settings tests at 390px and 1280px (t-324)
 2114 yard/console/browser.test.js
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
