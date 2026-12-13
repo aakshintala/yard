@@ -26,7 +26,7 @@ Setting it:
 
 | Who | May set |
 |---|---|
-| The owner | Any level on any ticket. A level the owner set is changed only by the owner: a role's change is refused, naming who set it |
+| The owner | Raises a level with a role, which sets it; the console sets none. A level recorded as the owner's is changed only by the owner: a role's change is refused, naming who set it |
 | Any role | Any level on any ticket, with `--why` required for `urgent` |
 | A lane | Nothing |
 
@@ -63,7 +63,7 @@ Example: t-59 (normal) is ready. t-132 (urgent) waits on t-140 (normal), which i
 What the order does not touch:
 
 - A running ticket is never stopped or held for another. Once a ticket holds a claim it keeps its lane, its place at a build slot, its model entries and its turn to merge, whatever starts after it.
-- Pause holds every ticket. A red main holds the merges of its repo, but the one of section 4; it holds no start.
+- Pause holds every ticket. A red main holds the merges of its repo, but the one of section 4, unless the repo sets `red_main_holds_merges = false`; it holds no start.
 - A hold (move.md section 3) and a blocker keep a ticket off the ready list. Priority orders the list; it puts nothing on it.
 - Placement. A ticket still starts only on a connected host that serves its repo and has a free lane (worker.md section 6). The first ticket in order that can be placed on a host with a free lane takes it; a ticket that cannot be placed does not keep those behind it from starting.
 - Build slots, model quota and merges are not ordered by priority, with the one exception of a red main's fix at a build slot (section 4, The fix of a red main goes first for a build slot).
@@ -101,9 +101,9 @@ It is a file key, so it changes with `yard config reload` and no release (settin
 
 ### Work goes on while main is red
 
-A red main holds merges and nothing else. Tickets start, build, are reviewed and run their checks as on any day; a ticket that reaches its merge waits there, and merges when main is green again.
+A red main holds merges and nothing else. Tickets start, build, are reviewed and run their checks as on any day; a ticket that reaches its merge waits there, and merges when main is green again. With `red_main_holds_merges = false` it merges when its own head is green.
 
-`yard status` and the console say that main is red and merges are held, not that work is held. `yardd`'s headline for a main turning red reads "Main is red, so merges are held".
+`yard status` and the console say that main is red and merges are held, not that work is held. `yardd`'s headline for a main turning red reads "Main is red, so merges are held". With `red_main_holds_merges = false` both say only that main is red, and the headline reads "Main is red".
 
 Two things keep a broken main from costing those tickets fix rounds that are not theirs:
 

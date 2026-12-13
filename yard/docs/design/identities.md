@@ -45,7 +45,7 @@ The keep list has these names and no others. `--keep-list` refuses any other nam
 | `ticket close` | | yes | yes | yes | yes | | held (after merge only) | |
 | `ticket tier` | | yes | yes | yes | yes | | | |
 | `ticket edit` (descriptions.md D3) | | yes | yes, any ticket | yes, any ticket | yes, any ticket | | | |
-| `ticket priority`, `ticket new --priority` (order.md) | yes | yes | yes | yes | yes | | | |
+| `ticket priority`, `ticket new --priority` (order.md) | | yes | yes | yes | yes | | | |
 | `ticket fixes-main`, `ticket new --fixes-main` (order.md) | yes | yes | yes | yes | yes | | | |
 | `ticket block`, `unblock` | | yes | yes | yes | yes | | | |
 | `ticket mark` | | yes | yes | yes | yes | | | |
