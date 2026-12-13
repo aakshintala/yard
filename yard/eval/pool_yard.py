@@ -14,7 +14,7 @@ ticket left out is written with every rule that left it out: eval.md section 4's
 list) and bench.md's (touched `[models]`, a brief or the review rubric, or the gate's
 scripts; an open blocker or a park for an owner answer at its first `claim.done`; a
 tier at start that cannot be told; a merge commit that closes another issue, or
-another commit on the base branch that names the ticket or its PR).
+another commit on the base branch, or another merged ticket's text, that names the ticket or its PR).
 
 The hand list is tab-separated `ticket` (the number), `rule`, `why`. Standard
 library only.
@@ -248,6 +248,7 @@ def build(query, repo, repo_dir, branch, cfg, hand=()):
     tickets, events, decisions = read_store(query, repo)
     commits = commit_messages(repo_dir, branch)
     messages = dict(commits)
+    merged = {i for i, ev in events.items() if any(e["name"] == "merge.done" for e in ev)}
     prs = {}
     for t in tickets:
         for e in events.get(t["id"], []):
@@ -279,6 +280,10 @@ def build(query, repo, repo_dir, branch, cfg, hand=()):
                 out("shared", "its merge commit also closes another issue or ticket")
             if any(sha != commit and names_ticket(m, t["id"], pr, t["github_issue"]) for sha, m in commits):
                 out("shared", "another commit on %s names it or its PR" % branch)
+            # A PR's body is written from its ticket's text, so a merged ticket's text that
+            # names this one stands for a PR's description that does (descriptions.md, 4).
+            if any(o["id"] != t["id"] and o["id"] in merged and names_ticket("%s\n%s" % (o["title"], o["body"]), t["id"], pr, t["github_issue"]) for o in tickets):
+                out("shared", "another merged ticket's text names it or its PR")
         if t["kind"] not in KINDS:
             out("kind", "its kind %r is not one of %s" % (t["kind"], ", ".join(KINDS)))
         parents = git(repo_dir, "rev-list", "--parents", "-n", "1", commit)
