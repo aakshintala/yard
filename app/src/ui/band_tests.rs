@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use rune::{Chrome, Runtime};
+use rune::{Chrome, ElementInfo, Runtime};
 
 use crate::ui::State;
 
@@ -185,13 +185,55 @@ fn mac_window(rt: &mut Runtime<State>, top: f32) {
     }
 }
 
-/// The element paths that hold the screen: they run under the band by design, since the screen
-/// is padded below it.
-fn holds_the_screen(rt: &Runtime<State>, path: &str) -> bool {
-    rt.elements()
+/// Every element of the whole laid-out tree, the screen's own content included, that draws text
+/// or takes focus and lies in the band at the top of the window, `width` wide and `band` high
+/// (D-430-3, D-430-4). The window-band itself is empty. The image's page, which holds the
+/// picture that draws under the band by design (D-430-1), is named and left out; the controls
+/// and text on it are not.
+fn in_the_band(elements: &[ElementInfo], width: f32, band: f32) -> Vec<String> {
+    elements
+        .iter()
+        .filter(|e| !e.exiting && (e.text.is_some() || e.focusable))
+        .filter(|e| {
+            let key = e.key.as_deref().unwrap_or("");
+            key != "window-band" && !key.starts_with("stack-page-")
+        })
+        .filter(|e| overlap(e.rect, [0.0, 0.0, width, band]))
+        .map(|e| format!("{:?} {:?} at {}", e.key, e.rect, e.path))
+        .collect()
+}
+
+#[test]
+fn the_band_check_reaches_a_focusable_element_inside_a_screens_content() {
+    let rt = home_ready(WIDE);
+    let mut all = rt.elements();
+    assert!(
+        in_the_band(&all, WIDE.0, 28.0).is_empty(),
+        "a real Home is clear"
+    );
+    let inside = all
+        .iter()
+        .find(|e| e.key.as_deref() == Some("home-list"))
+        .expect("Home's list, a descendant of the screen")
+        .clone();
+    let screen = all
         .iter()
         .find(|e| e.key.as_deref() == Some("screen"))
-        .is_some_and(|s| s.path == path || s.path.starts_with(&format!("{path}/")))
+        .expect("the screen")
+        .path
+        .clone();
+    assert!(
+        inside.path.starts_with(&format!("{screen}/")),
+        "inside the screen"
+    );
+    let mut stray = inside;
+    stray.key = Some("stray".into());
+    stray.focusable = true;
+    stray.rect = [100.0, 10.0, 50.0, 20.0];
+    all.push(stray);
+    let found = in_the_band(&all, WIDE.0, 28.0);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0].contains("stray"), "{found:?}");
 }
 
 #[test]
@@ -232,25 +274,16 @@ fn no_screen_draws_anything_in_the_band() {
                 // The image covers the window with the buttons over it (D-430-1): it has no
                 // band, and only what it draws on top of the picture stays clear of them.
                 assert_eq!(has(&rt, "window-band"), !image, "{name} at {size:?}");
-                let mut seen = 0;
-                for e in rt.elements().into_iter().filter(|e| !e.exiting) {
-                    let key = e.key.clone().unwrap_or_default();
-                    if key == "window-band" || holds_the_screen(&rt, &e.path) {
-                        continue;
-                    }
-                    // What draws text or takes focus stays out of the whole band, full width
-                    // (D-430-3). The image's page holds the picture that draws under the band
-                    // by design (D-430-1), so it is named and left out; its controls are not.
-                    if !(e.text.is_some() || e.focusable) || key.starts_with("stack-page-") {
-                        continue;
-                    }
-                    seen += 1;
-                    assert!(
-                        !overlap(e.rect, [0.0, 0.0, size.0, band]),
-                        "{name} {key:?} {:?} is in the band at {size:?}, top {top}",
-                        e.rect
-                    );
-                }
+                let all = rt.elements();
+                let seen = all
+                    .iter()
+                    .filter(|e| e.text.is_some() || e.focusable)
+                    .count();
+                let found = in_the_band(&all, size.0, band);
+                assert!(
+                    found.is_empty(),
+                    "{name} at {size:?}, top {top}: in the band: {found:?}"
+                );
                 assert!(seen > 0, "{name} at {size:?} drew nothing");
             }
         }
