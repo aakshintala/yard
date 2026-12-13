@@ -202,6 +202,7 @@ fn reread(st: &mut State) {
                     lists.needs = lists.needs.or_else(|| last.needs.clone());
                     lists.system = lists.system.or_else(|| last.system.clone());
                 }
+                let count = super::mac::count(&lists.nav);
                 if let Some(n) = &lists.needs {
                     let (owed, nav) = (n.topics.clone(), lists.nav.clone());
                     home.read = Read::Ready(lists);
@@ -209,6 +210,7 @@ fn reread(st: &mut State) {
                 } else {
                     home.read = Read::Ready(lists);
                 }
+                super::mac::badge(st, count);
             }
             // A read that fails after one that landed keeps what is drawn.
             Err(_) if matches!(home.read, Read::Ready(_)) => {}

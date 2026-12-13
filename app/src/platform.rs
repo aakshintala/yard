@@ -53,6 +53,13 @@ pub fn passkey<S: 'static>(handle: Option<&AppHandle<S>>) -> Arc<dyn Passkey> {
     Arc::new(NoPasskey)
 }
 
+/// Shows `n` on the app's Dock icon, or nothing for 0. A no-op off the Mac and under test.
+pub fn set_badge(n: u32) {
+    #[cfg(all(target_os = "macos", not(test)))]
+    let _ = rune::taskbar::set_app_badge((n > 0).then_some(n));
+    let _ = n;
+}
+
 /// What the picker gave: the file's bytes, `None` when the owner cancelled, or why none came.
 pub type Picked = Result<Option<Vec<u8>>, String>;
 

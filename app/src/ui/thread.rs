@@ -13,13 +13,18 @@ use std::collections::HashSet;
 use std::rc::Rc;
 
 use rune::{
-    Align, El, LiveRegion, LocalTime, ScrollPos, ScrollSpec, Span, TextEdit, Tx, col, el, row,
+    Align, El, LocalTime, ScrollPos, ScrollSpec, Span, TextEdit, Tx, col, el, row,
     text,
 };
 use rune_kit::markdown::{Case, Dialect, Highlight, MissingImage};
 use rune_kit::search::Fold;
 use serde::{Deserialize, Serialize};
 use rune_kit::{Button, ButtonVariant, Kit, Markdown, TextArea};
+
+mod finder;
+
+pub use finder::Find;
+pub(super) use finder::open as find_in;
 
 use super::attach::{self, Attached, Target};
 use super::{Device, Screen, State, cards, home, image, mark};
@@ -83,20 +88,10 @@ pub struct Thread {
     more: HashSet<u64>,
     /// Cards whose detail is open.
     detail: HashSet<u64>,
-    /// Search's words, while the find bar is open.
+    /// The find bar's words, while it is open.
     find: Option<Find>,
     /// What the owner has done to the thread's question, form and permission cards.
     pub(super) cards: super::cards::Cards,
-}
-
-/// The words a thread was opened from search with (D-317-1, point 3): the posts that hold them,
-/// oldest first, and the one stepped to. Close drops it, and so does leaving the thread.
-pub struct Find {
-    words: String,
-    matches: Vec<u64>,
-    at: usize,
-    /// Whether the first match has been scrolled to: once, when the first read lands.
-    placed: bool,
 }
 
 pub enum Read {
@@ -248,13 +243,7 @@ pub fn open(st: &mut State, origin: String, id: u64, title: String) {
 
 /// Opens thread `id` from search: at the first post that holds `words`, with them marked.
 pub fn open_found(st: &mut State, origin: String, id: u64, title: String, words: &str) {
-    let find = Find {
-        words: words.trim().to_owned(),
-        matches: Vec::new(),
-        at: 0,
-        placed: false,
-    };
-    open_with(st, origin, id, title, Some(find));
+    open_with(st, origin, id, title, Some(Find::new(words)));
 }
 
 fn open_with(st: &mut State, origin: String, id: u64, title: String, find: Option<Find>) {
@@ -326,7 +315,7 @@ pub fn refresh(st: &mut State, id: u64) {
         u.read = Some(t.seq);
     }
     let (uid, seq, origin) = (t.uid, t.seq, t.origin.clone());
-    let words = t.find.as_ref().map(|f| f.words.clone());
+    let words = t.find.as_ref().map(|f| f.words.clone()).filter(|w| !w.is_empty());
     let work = move |fetch: &dyn crate::client::Fetch| match words {
         Some(words) => client::find(fetch, &origin, id, &words),
         None => client::get(fetch, &origin, id),
@@ -504,28 +493,6 @@ fn titled(t: &Thread, k: &Kit) -> El {
         })
         .collect();
     text(t.title.clone()).spans(spans)
-}
-
-/// Steps the find bar by `by` matches, round from the last to the first, and goes to the post.
-fn step(st: &mut State, id: u64, by: isize, tx: &mut Tx) {
-    let Some(t) = find(st, id) else {
-        return;
-    };
-    let Some(f) = t.find.as_mut().filter(|f| !f.matches.is_empty()) else {
-        return;
-    };
-    let n = f.matches.len() as isize;
-    f.at = (f.at as isize + by).rem_euclid(n) as usize;
-    let post = f.matches[f.at];
-    show(t, post);
-    tx.scroll_into_view(format!("post-{post}"));
-}
-
-/// Close on the find bar: the bar and the marks go.
-fn close_find(st: &mut State, id: u64) {
-    if let Some(t) = find(st, id) {
-        t.find = None;
-    }
 }
 
 /// Reads every open thread again every [`EVERY`] seconds, unless its last read has not landed.
@@ -1345,60 +1312,6 @@ fn reply(t: &Thread, k: &Kit, phone: bool) -> El {
     )
 }
 
-/// The find bar (D-317-1, point 3): "2 of 4", Previous, Next and Close, pinned above the reply
-/// box. The count is a live region, so a screen reader says it when it changes.
-fn find_bar(t: &Thread, k: &Kit) -> Option<El> {
-    let f = t.find.as_ref()?;
-    let id = t.id;
-    let count = match f.matches.len() {
-        0 if !f.placed && matches!(t.read, Read::Loading) => "Finding".to_owned(),
-        // A hit on the title alone: no post to step to (D-317-3).
-        0 if title_hit(t) => "Matched the title".to_owned(),
-        0 => "No matches".to_owned(),
-        n => format!("{} of {n}", f.at + 1),
-    };
-    let none = f.matches.is_empty();
-    let button = |label: &str, key: &str, by: isize| {
-        Button::new(label)
-            .variant(ButtonVariant::Ghost)
-            .disabled(none)
-            .on_press(move |st: &mut State, tx: &mut Tx| step(st, id, by, tx))
-            .build(k)
-            .key(key.to_owned())
-    };
-    Some(
-        col()
-            .key("find-bar")
-            .w_full()
-            .child(el().w_full().h(1.0).fill(k.c.border_muted).a11y_hidden())
-            .child(
-                row()
-                    .w_full()
-                    .px(16.0)
-                    .py(4.0)
-                    .gap(4.0)
-                    .center_y()
-                    .child(
-                        text(count)
-                            .font(k.ty.small_medium)
-                            .color(k.c.text_base)
-                            .grow(1.0)
-                            .live_region(LiveRegion::Polite)
-                            .key("find-count"),
-                    )
-                    .child(button("Previous", "find-previous", -1))
-                    .child(button("Next", "find-next", 1))
-                    .child(
-                        Button::new("Close")
-                            .variant(ButtonVariant::Ghost)
-                            .on_press(move |st: &mut State| close_find(st, id))
-                            .build(k)
-                            .key("find-close"),
-                    ),
-            ),
-    )
-}
-
 pub fn view(t: &Thread, k: &Kit, back: bool, device: &Device) -> El {
     let id = t.id;
     let ready = match &t.read {
@@ -1470,7 +1383,7 @@ pub fn view(t: &Thread, k: &Kit, back: bool, device: &Device) -> El {
         .h_full()
         .child(bar(t, back, k))
         .child(middle)
-        .children(find_bar(t, k))
+        .children(finder::bar(t, k))
         .child(reply(t, k, device.phone))
 }
 

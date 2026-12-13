@@ -1,0 +1,546 @@
+//! The Mac's own (app.md, On the Mac; D-307-1): the menu bar's commands and their keys, the
+//! window's kept size and place, and the Needs you count on the Dock icon, kept current while
+//! the window is closed.
+
+use rune::prefs::Prefs;
+use rune::{AppHandle, LiveRegion, MenuItem, Tx, WindowPlacement};
+use serde::{Deserialize, Serialize};
+
+use super::channel::Place;
+use super::{Screen, State, channel, home, thread};
+use crate::client::nav::Nav;
+use crate::client::topics::Channel;
+use crate::platform;
+
+/// The settings key of the window's last place.
+const WINDOW: &str = "window";
+
+/// Which of the menu's commands can run now. The menu is set again when it changes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Enabled {
+    /// Next and previous thread: the screen holds a list of threads.
+    pub walk: bool,
+    /// Reply and Find in thread: a thread is open.
+    pub thread: bool,
+    pub back: bool,
+}
+
+/// What can run on the screens open in `st`.
+pub fn enabled(st: &State) -> Enabled {
+    Enabled {
+        walk: list(st).is_some(),
+        thread: open_thread(st).is_some(),
+        back: st.depth() > 1,
+    }
+}
+
+fn key(shortcut: &str) -> rune::Shortcut {
+    shortcut.parse().expect("a shortcut Rune knows")
+}
+
+/// The menu bar's items: About and Settings in the app's menu, then a command for each key of
+/// D-307-1, point 5. Command-K (search) is the window's own key.
+pub fn items(on: Enabled) -> Vec<MenuItem<State>> {
+    vec![
+        MenuItem::about("About Yard", |st: &mut State, _| super::open_about(st)),
+        MenuItem::new("Settings…", super::settings::open_from_menu)
+            .id("settings")
+            .key_equivalent(key("cmd+comma")),
+        MenuItem::new("New Thread", new_thread)
+            .id("new-thread")
+            .menu("File")
+            .key_equivalent(key("cmd+n")),
+        MenuItem::new("Find in Thread", |st: &mut State, tx| {
+            thread::find_in(st, tx)
+        })
+        .id("find-in-thread")
+        .menu("Edit")
+        .key_equivalent(key("cmd+f"))
+        .enabled(on.thread),
+        MenuItem::new("Back", |st: &mut State, _| super::back(st))
+            .id("back")
+            .menu("Go")
+            .key_equivalent(key("cmd+bracketleft"))
+            .enabled(on.back),
+        MenuItem::new("Previous Thread", |st: &mut State, _| walk(st, -1))
+            .id("previous-thread")
+            .menu("Go")
+            .key_equivalent(key("alt+up"))
+            .enabled(on.walk),
+        MenuItem::new("Next Thread", |st: &mut State, _| walk(st, 1))
+            .id("next-thread")
+            .menu("Go")
+            .key_equivalent(key("alt+down"))
+            .enabled(on.walk),
+        MenuItem::new("Next Thread That Needs You", next_needing)
+            .id("next-needs-you")
+            .menu("Go")
+            .key_equivalent(key("alt+shift+down")),
+        MenuItem::new("Reply", reply)
+            .id("reply")
+            .menu("Thread")
+            .key_equivalent(key("cmd+r"))
+            .enabled(on.thread),
+    ]
+}
+
+/// Sets the menu again when what can run has changed. Runs each frame.
+pub(super) fn sync(st: &mut State) {
+    let on = enabled(st);
+    if st.menu == Some(on) {
+        return;
+    }
+    st.menu = Some(on);
+    if cfg!(target_os = "macos")
+        && let Some(handle) = &st.handle
+    {
+        let _ = handle.set_menu(items(on));
+    }
+}
+
+/// The open thread's id.
+fn open_thread(st: &State) -> Option<u64> {
+    match st.top() {
+        Screen::Thread(t) => Some(t.id),
+        _ => None,
+    }
+}
+
+/// The screen the open thread was reached from, or the one drawn when none is open.
+fn base(st: &State) -> &Screen {
+    let entries = st.nav.entries();
+    match entries {
+        [.., below, _] if open_thread(st).is_some() => st.screen(*below),
+        _ => st.top(),
+    }
+}
+
+/// The threads of the list the open thread was reached from, as drawn: a channel's or a role's
+/// page, or Needs you. None on Home, System and every other screen.
+fn list(st: &State) -> Option<Vec<(u64, String)>> {
+    match base(st) {
+        Screen::Channel(c) => Some(c.rows.iter().map(|r| (r.id, r.title.clone())).collect()),
+        Screen::Needs(n) => Some(n.owed.iter().map(|o| (o.id, o.title.clone())).collect()),
+        _ => None,
+    }
+}
+
+/// The thread `by` places from `open` in `list`, which does not wrap; the first when no thread
+/// is open.
+pub fn walked(list: &[(u64, String)], open: Option<u64>, by: isize) -> Option<&(u64, String)> {
+    let at = match open {
+        Some(id) => list.iter().position(|(i, _)| *i == id)? as isize + by,
+        None => 0,
+    };
+    usize::try_from(at).ok().and_then(|at| list.get(at))
+}
+
+/// Next and previous thread (D-307-1, point 1).
+fn walk(st: &mut State, by: isize) {
+    let Some(list) = list(st) else {
+        return;
+    };
+    let Some((id, title)) = walked(&list, open_thread(st), by).cloned() else {
+        return;
+    };
+    if let Some(origin) = st.kept() {
+        thread::open(st, origin, id, title);
+    }
+}
+
+/// The Needs you entry after `open` in `owed`, wrapping at the end, never `open` itself. Every
+/// entry opens a thread: Needs you lists no ticket pages.
+pub fn after(owed: &[(u64, String)], open: Option<u64>) -> Option<&(u64, String)> {
+    let at = open.and_then(|id| owed.iter().position(|(i, _)| *i == id));
+    let from = at.map_or(0, |i| i + 1);
+    (0..owed.len())
+        .map(|k| (from + k) % owed.len())
+        .find(|i| Some(*i) != at)
+        .map(|i| &owed[i])
+}
+
+/// What Needs you lists, as Home last read it.
+fn owed(st: &State) -> Vec<(u64, String)> {
+    st.screens
+        .iter()
+        .find_map(|(_, s)| match s {
+            Screen::Home(home::Home {
+                read: home::Read::Ready(lists),
+                ..
+            }) => lists.needs.as_ref(),
+            _ => None,
+        })
+        .map(|n| n.topics.iter().map(|o| (o.id, o.title.clone())).collect())
+        .unwrap_or_default()
+}
+
+/// Next thread that needs you (D-307-1, point 2).
+fn next_needing(st: &mut State, tx: &mut Tx) {
+    let owed = owed(st);
+    let Some((id, title)) = after(&owed, open_thread(st)).cloned() else {
+        tx.announce("Nothing needs you", LiveRegion::Polite);
+        return;
+    };
+    if let Some(origin) = st.kept() {
+        thread::open(st, origin, id, title);
+    }
+}
+
+/// New thread (D-307-1, point 3): in a channel or a role's page, its box; anywhere else, the
+/// box of General.
+fn new_thread(st: &mut State, tx: &mut Tx) {
+    if !matches!(base(st), Screen::Channel(_)) {
+        channel::open(st, Place::Channel(Channel::General, "General".into()));
+    }
+    // A thread drawn over the channel goes, so its box shows.
+    if super::rail_covers(st) {
+        super::back(st);
+    }
+    tx.focus_when_shown("compose-text", true);
+}
+
+/// Reply: the open thread's reply box. Replies quote no post, so it answers the thread.
+fn reply(st: &mut State, tx: &mut Tx) {
+    if open_thread(st).is_some() {
+        tx.focus("reply", true);
+    }
+}
+
+/// The count the Dock icon shows: what needs the owner, with the answers on their way.
+pub fn count(nav: &Nav) -> u32 {
+    nav.needs_you + nav.pending_answers
+}
+
+/// Shows `n` on the Dock icon, when it is not shown already.
+pub(super) fn badge(st: &mut State, n: u32) {
+    if st.badge == Some(n) {
+        return;
+    }
+    st.badge = Some(n);
+    platform::set_badge(n);
+}
+
+/// While the window is closed, Home reads on its schedule all the same, so the count stays
+/// current (D-307-1, point 6). Nothing else reads. Returns whether a read started.
+pub(super) fn tick_closed(st: &mut State) -> bool {
+    st.closed && home::tick(st)
+}
+
+/// Ticks [`tick_closed`] on Home's interval until the app quits.
+pub(super) fn keep_count_fresh(handle: AppHandle<State>) {
+    std::thread::spawn(move || {
+        loop {
+            std::thread::sleep(std::time::Duration::from_secs_f64(home::EVERY));
+            handle.update(|st, _| {
+                tick_closed(st);
+            });
+        }
+    });
+}
+
+/// The window's place as kept between launches.
+#[derive(Serialize, Deserialize)]
+struct Placed {
+    position: (i32, i32),
+    size: (u32, u32),
+    scale: f64,
+    maximized: bool,
+    full_screen: bool,
+}
+
+/// Hears the window move or change size. A minimised window keeps the place it had.
+pub(super) fn placed(st: &mut State, p: WindowPlacement, _: &mut Tx) -> bool {
+    if !p.minimized {
+        st.placed = Some(p);
+    }
+    false
+}
+
+/// Keeps the window's place for the next launch.
+fn keep_place(st: &mut State) {
+    if let Some(p) = st.placed {
+        let placed = Placed {
+            position: p.position,
+            size: p.content_size,
+            scale: p.scale,
+            maximized: p.maximized,
+            full_screen: p.full_screen,
+        };
+        let _ = st.prefs.set(WINDOW, &placed);
+    }
+}
+
+/// The place the window was kept at, if any.
+pub(super) fn kept_place(prefs: &Prefs) -> Option<WindowPlacement> {
+    prefs.get::<Placed>(WINDOW).map(|p| WindowPlacement {
+        position: p.position,
+        content_size: p.size,
+        scale: p.scale,
+        maximized: p.maximized,
+        full_screen: p.full_screen,
+        ..WindowPlacement::default()
+    })
+}
+
+/// The window closed: the app keeps running, and its place is kept.
+pub(super) fn closed(st: &mut State, _: &mut Tx) {
+    keep_place(st);
+    st.closed = true;
+}
+
+pub(super) fn quit(st: &mut State, _: &mut Tx) {
+    keep_place(st);
+}
+
+pub(super) fn shown(st: &mut State, visible: bool, _: &mut Tx) {
+    if visible {
+        st.closed = false;
+    }
+}
+
+/// The Dock icon clicked: Rune shows the window again.
+pub(super) fn reopened(st: &mut State, _: bool, _: &mut Tx) -> bool {
+    st.closed = false;
+    false
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use rune::Runtime;
+
+    use super::*;
+    use crate::fixtures::Fake;
+    use crate::ui_tests::{KEPT, PHONE, home_settled, kept, read, runtime, until};
+
+    fn rows(ids: &[u64]) -> Vec<(u64, String)> {
+        ids.iter().map(|i| (*i, format!("t{i}"))).collect()
+    }
+
+    fn id(found: Option<&(u64, String)>) -> Option<u64> {
+        found.map(|(i, _)| *i)
+    }
+
+    #[test]
+    fn next_and_previous_walk_the_list_and_stop_at_its_ends() {
+        let list = rows(&[10, 75, 80]);
+        assert_eq!(id(walked(&list, None, 1)), Some(10), "none open: the first");
+        assert_eq!(id(walked(&list, None, -1)), Some(10));
+        assert_eq!(id(walked(&list, Some(10), 1)), Some(75));
+        assert_eq!(id(walked(&list, Some(75), -1)), Some(10));
+        assert_eq!(id(walked(&list, Some(80), 1)), None, "no wrap at the end");
+        assert_eq!(id(walked(&list, Some(10), -1)), None, "nor at the start");
+        assert_eq!(
+            id(walked(&list, Some(5), 1)),
+            None,
+            "a thread not in the list"
+        );
+    }
+
+    #[test]
+    fn next_that_needs_you_wraps_and_skips_the_open_thread() {
+        let owed = rows(&[2, 1, 215]);
+        assert_eq!(id(after(&owed, None)), Some(2));
+        assert_eq!(id(after(&owed, Some(2))), Some(1));
+        assert_eq!(id(after(&owed, Some(215))), Some(2), "wraps at the end");
+        assert_eq!(
+            id(after(&owed, Some(30))),
+            Some(2),
+            "from a thread not owed"
+        );
+        assert_eq!(id(after(&rows(&[2]), Some(2))), None, "only the open one");
+        assert_eq!(id(after(&[], None)), None);
+    }
+
+    #[test]
+    fn the_menu_shows_each_key_and_disables_what_cannot_run() {
+        let keys: Vec<(String, Option<String>)> = items(Enabled::default())
+            .iter()
+            .map(|i| {
+                let shortcut = i.key_equivalent_shortcut().map(|s| format!("{s:?}"));
+                (i.item_id().to_owned(), shortcut)
+            })
+            .collect();
+        for (item, _) in [
+            ("settings", "cmd+comma"),
+            ("new-thread", "cmd+n"),
+            ("find-in-thread", "cmd+f"),
+            ("back", "cmd+bracketleft"),
+            ("previous-thread", "alt+up"),
+            ("next-thread", "alt+down"),
+            ("next-needs-you", "alt+shift+down"),
+            ("reply", "cmd+r"),
+        ] {
+            let found = keys.iter().find(|(i, _)| i == item);
+            assert!(found.is_some_and(|(_, k)| k.is_some()), "{item}: {keys:?}");
+        }
+        let on = |e: Enabled, item: &str| {
+            items(e)
+                .iter()
+                .find(|i| i.item_id() == item)
+                .is_some_and(|i| i.is_enabled())
+        };
+        let none = Enabled::default();
+        assert!(on(none, "new-thread") && on(none, "next-needs-you") && on(none, "settings"));
+        assert!(!on(none, "next-thread") && !on(none, "reply") && !on(none, "back"));
+        let all = Enabled {
+            walk: true,
+            thread: true,
+            back: true,
+        };
+        assert!(on(all, "next-thread") && on(all, "find-in-thread") && on(all, "back"));
+    }
+
+    #[test]
+    fn the_dock_count_is_needs_you_with_the_answers_on_their_way() {
+        let mut nav: Nav = serde_json::from_str(crate::fixtures::nav::NAV).unwrap();
+        assert_eq!(
+            count(&nav),
+            6,
+            "nav.json: 5 need the owner, 1 answer on its way"
+        );
+        nav.pending_answers = 0;
+        assert_eq!(count(&nav), 5);
+    }
+
+    fn home(fake: &Arc<Fake>) -> Runtime<State> {
+        let mut rt = runtime(fake, kept(KEPT), PHONE);
+        rt.update(|st, _| home::refresh(st));
+        until(&mut rt, home_settled);
+        rt
+    }
+
+    fn open_id(st: &State) -> Option<u64> {
+        open_thread(st)
+    }
+
+    #[test]
+    fn home_sets_the_dock_count_and_reads_on_while_the_window_is_closed() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = home(&fake);
+        // nav.json: 5 need the owner, 1 answer on its way.
+        assert_eq!(read(&mut rt, |st| st.badge), Some(6));
+        let started = read(&mut rt, |st| (st.closed, enabled(st)));
+        assert_eq!(started, (false, Enabled::default()), "Home holds no list");
+        rt.update(|st, _| assert!(!tick_closed(st), "open, the window reads on its own"));
+        rt.update(closed);
+        let asked = fake.asked().len();
+        rt.update(|st, _| assert!(tick_closed(st)));
+        until(&mut rt, home_settled);
+        assert!(fake.asked().len() > asked, "closed, Home reads again");
+        rt.update(|st, tx| shown(st, true, tx));
+        rt.update(|st, _| assert!(!tick_closed(st)));
+    }
+
+    #[test]
+    fn next_and_previous_walk_a_channel_and_next_needs_you_walks_needs_you() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = home(&fake);
+        rt.update(|st, _| {
+            channel::open(
+                st,
+                Place::Channel(Channel::Work("identities".into()), "identities".into()),
+            )
+        });
+        until(
+            &mut rt,
+            |st| matches!(st.top(), Screen::Channel(c) if !matches!(c.read, channel::Read::Loading)),
+        );
+        assert!(read(&mut rt, |st| enabled(st).walk));
+        let ids = read(&mut rt, |st| {
+            list(st)
+                .unwrap()
+                .iter()
+                .map(|(i, _)| *i)
+                .collect::<Vec<_>>()
+        });
+        assert!(ids.len() >= 2, "{ids:?}");
+        rt.update(|st, _| walk(st, 1));
+        assert_eq!(read(&mut rt, open_id), Some(ids[0]), "none open: the first");
+        rt.update(|st, _| walk(st, 1));
+        assert_eq!(read(&mut rt, open_id), Some(ids[1]));
+        assert_eq!(
+            read(&mut rt, |st| st.depth()),
+            3,
+            "in place of the last thread"
+        );
+        rt.update(|st, _| walk(st, -1));
+        rt.update(|st, _| walk(st, -1));
+        assert_eq!(read(&mut rt, open_id), Some(ids[0]), "no wrap");
+        let on = read(&mut rt, enabled);
+        assert!(on.walk && on.thread && on.back);
+
+        rt.update(next_needing);
+        assert_eq!(read(&mut rt, open_id), Some(2));
+        rt.update(next_needing);
+        assert_eq!(read(&mut rt, open_id), Some(1));
+        rt.update(next_needing);
+        rt.update(next_needing);
+        assert_eq!(read(&mut rt, open_id), Some(2), "wraps at the end");
+    }
+
+    #[test]
+    fn with_nothing_owed_next_needs_you_stays_and_says_so() {
+        let fake = Arc::new(Fake::console());
+        fake.serve("/api/needs-you", r#"{"topics":[]}"#);
+        let mut rt = home(&fake);
+        rt.update(next_needing);
+        rt.frame(1.0 / 60.0);
+        assert_eq!(read(&mut rt, open_id), None);
+        assert!(
+            rt.accessibility_json()
+                .to_string()
+                .contains("Nothing needs you"),
+            "VoiceOver hears it"
+        );
+    }
+
+    #[test]
+    fn new_thread_on_home_opens_general_with_its_box_focused() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = home(&fake);
+        rt.update(new_thread);
+        for _ in 0..3 {
+            rt.frame(1.0 / 60.0);
+        }
+        let general = read(
+            &mut rt,
+            |st| matches!(st.top(), Screen::Channel(c) if c.place == Place::Channel(Channel::General, "General".into())),
+        );
+        assert!(general);
+        let focused = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.focused)
+            .map(|e| e.path);
+        assert!(focused.is_some_and(|p| p.contains("compose-text")));
+    }
+
+    #[test]
+    fn the_window_place_is_kept_on_close_but_not_while_minimised() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = runtime(&fake, kept(KEPT), PHONE);
+        let place = WindowPlacement {
+            position: (40, 60),
+            content_size: (1200, 800),
+            scale: 2.0,
+            ..WindowPlacement::default()
+        };
+        rt.update(move |st, tx| {
+            placed(st, place, tx);
+            let small = WindowPlacement {
+                minimized: true,
+                ..WindowPlacement::default()
+            };
+            placed(st, small, tx);
+            closed(st, tx);
+        });
+        let back = read(&mut rt, |st| kept_place(&st.prefs)).expect("kept");
+        assert_eq!(
+            (back.position, back.content_size, back.scale),
+            ((40, 60), (1200, 800), 2.0)
+        );
+        assert!(read(&mut rt, |st| st.closed));
+    }
+}
