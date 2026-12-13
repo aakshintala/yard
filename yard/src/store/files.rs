@@ -699,7 +699,13 @@ impl Store {
             return Ok(());
         }
         let dir = self.files_dir()?;
-        self.joined(|| {
+        // Rows go in the transaction; bytes are unlinked only after it
+        // commits, so a rollback or a failed commit never loses bytes a
+        // surviving row needs. Bytes a failed unlink leaves are unused
+        // ones, which `purge_files` removes.
+        let owns_commit = self.conn.is_autocommit();
+        let gone = self.joined(|| {
+            let mut gone: Vec<String> = Vec::new();
             for id in ids {
                 let Some(row) = self.file(*id)? else { continue };
                 let own = row.by == by || (owns_all(by) && owns_all(&row.by));
@@ -712,13 +718,24 @@ impl Store {
                     [&row.hash],
                     |found| found.get(0),
                 )?;
-                let path = dir.join(&row.hash);
-                if used == 0 && path.is_file() {
-                    std::fs::remove_file(&path).map_err(|error| io(&path, error))?;
+                if used == 0 && !gone.contains(&row.hash) {
+                    gone.push(row.hash);
                 }
             }
-            Ok(())
-        })
+            Ok::<_, StoreError>(gone)
+        })?;
+        // Inside a caller's transaction the commit is not ours: the bytes
+        // stay, and `purge_files` removes them if the rows do go.
+        if !owns_commit {
+            return Ok(());
+        }
+        for hash in gone {
+            let path = dir.join(&hash);
+            if path.is_file() {
+                std::fs::remove_file(&path).map_err(|error| io(&path, error))?;
+            }
+        }
+        Ok(())
     }
 
     fn audit_file(

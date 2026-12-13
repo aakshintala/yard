@@ -792,3 +792,22 @@ fn discard_uploads_drops_only_the_posts_own_waiting_uploads() {
     assert!(store.file(theirs.id).unwrap().is_some());
     assert!(store.file(posted.id).unwrap().unwrap().post.is_some());
 }
+
+/// t-606: discarding inside a transaction that then rolls back loses
+/// nothing: the rows are back and the bytes are still on disk.
+#[test]
+fn discard_uploads_keeps_the_bytes_when_the_transaction_rolls_back() {
+    let world = world("discard-rollback");
+    let store = &world.store;
+    let upload = store
+        .add_file("a.txt", b"waiting", "flywheel", &limits())
+        .unwrap();
+    let refused: Result<(), StoreError> = store.joined(|| {
+        store.discard_uploads(&[upload.id], "flywheel")?;
+        Err(StoreError::BadSeen("rolled back".into()))
+    });
+    assert!(refused.is_err());
+    assert!(store.file(upload.id).unwrap().is_some(), "row lost");
+    let dir = store.files_dir().unwrap();
+    assert!(dir.join(&upload.hash).is_file(), "bytes lost");
+}

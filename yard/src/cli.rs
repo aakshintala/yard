@@ -14544,6 +14544,62 @@ printf '%s\n' "{\"type\":\"result\",\"is_error\":false,\"session_id\":\"s-$$\",\
         assert!(world.store.file(1).unwrap().is_none(), "file row stored");
     }
 
+    /// t-606: a valid but stale `--seen` is refused with its newer post and
+    /// stores no file row and no bytes, with `--file` and with an upload
+    /// yardd was sent (`--file-id`).
+    #[test]
+    fn a_stale_seen_with_a_file_or_an_upload_stores_no_file() {
+        let mut world = World::new("seen-stale-file");
+        for host in world.config.hosts.values_mut() {
+            host.disks.push(crate::gauges::DiskFloor {
+                path: world.dir.to_path_buf(),
+                min_free_gb: 0,
+            });
+        }
+        let page = world.dir.join("page.html");
+        std::fs::write(&page, "<p>hi</p>").unwrap();
+        let post = |args: &[&str]| world.yard(&[&["post"][..], args].concat());
+        let note = ["--to", "all", "--kind", "note", "--text", "n"];
+        let root = post(&[&["--from", "owner"][..], &note].concat())
+            .unwrap()
+            .text;
+        let reply = |who: &str, extra: &[&str]| {
+            post(
+                &[
+                    &["--from", who, "--kind", "reply", "--reply-to", &root][..],
+                    &["--text", "B", "--headline", "Pick B"],
+                    extra,
+                ]
+                .concat(),
+            )
+        };
+        // The surveyor answers after the root: a later --seen root is stale.
+        assert_eq!(reply("surveyor", &[]).unwrap().code, 0);
+        let direct = reply(
+            "flywheel",
+            &["--seen", &root, "--file", page.to_str().unwrap()],
+        )
+        .unwrap();
+        assert_eq!(direct.code, 3, "{}", direct.text);
+        assert_eq!(world.store.files_used_bytes().unwrap(), 0, "bytes stored");
+        assert!(world.store.file(1).unwrap().is_none(), "file row stored");
+        // Through yardd the upload is stored before the post is sent.
+        let upload = world
+            .store
+            .add_file(
+                "page.html",
+                b"<p>hi</p>",
+                "flywheel",
+                &crate::settings::file_limits(&world.config, &world.store),
+            )
+            .unwrap();
+        let id = upload.id.to_string();
+        let sent = reply("flywheel", &["--seen", &root, "--file-id", &id]).unwrap();
+        assert_eq!(sent.code, 3, "{}", sent.text);
+        assert!(world.store.file(upload.id).unwrap().is_none(), "row kept");
+        assert_eq!(world.store.files_used_bytes().unwrap(), 0, "bytes kept");
+    }
+
     /// A bad `--seen` on a closed topic is the usage error, not `closed`
     /// (D-364-1, 4); a good one still gets `closed`.
     #[test]
