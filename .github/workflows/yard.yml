@@ -61,6 +61,11 @@ jobs:
       # The file-size ratchet over yard/ and app/ (its rule is in the script's
       # header). Markdown counts too, so it runs on a docs-only PR as well.
       - run: bash scripts/file-size.sh
+      # The hermetic test lint (its rule is in the script's header): perl, no
+      # build, so a PR that breaks the rule fails here though its tests run
+      # only on main.
+      - if: steps.scope.outputs.docs_only != 'true'
+        run: bash scripts/hermetic.sh
       # Installs the toolchain pinned in yard/rust-toolchain.toml.
       - if: steps.scope.outputs.docs_only != 'true'
         run: rustup toolchain install && cargo --version

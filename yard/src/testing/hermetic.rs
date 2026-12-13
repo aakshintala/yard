@@ -12,8 +12,9 @@
 //! test names. A test makes scratch paths with [`TempDir`] or [`temp_path`],
 //! never under `std::env::temp_dir()`: those sit under one short root per
 //! test process, so a Unix socket in them fits the 104 bytes macOS allows
-//! whatever the host's `TMPDIR` is. `crate::testing`'s own tests fail on test
-//! code that goes around these.
+//! whatever the host's `TMPDIR` is. `scripts/hermetic.sh` fails on test code
+//! that goes around these, and its header has the rule; the lane check, PR
+//! CI and `crate::testing`'s own tests run it.
 //!
 //! This file is the one place test code reads the host's environment: to find
 //! a tool a test names ([`path_with`]), to read a switch a host opts into
