@@ -1,0 +1,95 @@
+{
+  "groups": [
+    {
+      "name": "Y",
+      "layers": [
+        {
+          "name": "sleepers",
+          "image-name": "sleepers-light.svg",
+          "image-name-specializations": [
+            {
+              "appearance": "dark",
+              "value": "sleepers-dark.svg"
+            },
+            {
+              "appearance": "tinted",
+              "value": "sleepers-tinted.svg"
+            }
+          ],
+          "glass": false
+        },
+        {
+          "name": "inner-y",
+          "image-name": "inner-y-light.svg",
+          "image-name-specializations": [
+            {
+              "appearance": "dark",
+              "value": "inner-y-dark.svg"
+            },
+            {
+              "appearance": "tinted",
+              "value": "inner-y-tinted.svg"
+            }
+          ],
+          "glass": false
+        },
+        {
+          "name": "y",
+          "image-name": "y-light.svg",
+          "image-name-specializations": [
+            {
+              "appearance": "dark",
+              "value": "y-dark.svg"
+            },
+            {
+              "appearance": "tinted",
+              "value": "y-tinted.svg"
+            }
+          ],
+          "glass": true
+        }
+      ],
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.5
+      },
+      "translucency": {
+        "enabled": true,
+        "value": 0.5
+      },
+      "specular": true
+    },
+    {
+      "name": "Background",
+      "layers": [
+        {
+          "name": "background",
+          "image-name": "background-light.svg",
+          "image-name-specializations": [
+            {
+              "appearance": "dark",
+              "value": "background-dark.svg"
+            },
+            {
+              "appearance": "tinted",
+              "value": "background-tinted.svg"
+            }
+          ],
+          "glass": false
+        }
+      ],
+      "shadow": {
+        "kind": "none",
+        "opacity": 0.5
+      },
+      "translucency": {
+        "enabled": false,
+        "value": 0.5
+      },
+      "specular": false
+    }
+  ],
+  "supported-platforms": {
+    "squares": "shared"
+  }
+}

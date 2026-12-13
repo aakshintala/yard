@@ -14,11 +14,6 @@ default-run = "yard-app"
 name = "yard-app"
 path = "src/main.rs"
 
-# Makes the app icon's images for the install scripts (`install.py`, `add_icon`).
-[[bin]]
-name = "render-icon"
-path = "src/bin/render_icon.rs"
-
 [dependencies]
 # Rune has no release. Pinned to one commit of its dev branch; a bump is its own pull request.
 rune = { git = "https://github.com/anomalyco/rune", rev = "3884ddc3da28702fd2fb3eb5b737c866e07c69f8" }
@@ -34,9 +29,6 @@ ring = "0.17"
 # A passkey's fields are base64url, and a signed write's assertion header base64 (console-api.md,
 # Passkey). ureq already builds it.
 base64 = "0.23"
-# Renders the app icon from app/icon/*.svg when a bundle is made (`render-icon`). Rune already
-# builds it.
-resvg = { version = "0.50", default-features = false }
 
 # The Mac's open panel, the iPhone's photo library and the passkey (`src/platform/`), through the Objective-C
 # runtime. Rune's own open panel (`native-file-dialog`) does not build at this pin.
@@ -44,6 +36,11 @@ resvg = { version = "0.50", default-features = false }
 objc2 = "0.6"
 objc2-foundation = { version = "0.3", features = ["std", "NSString", "NSURL", "NSError", "NSArray", "NSItemProvider", "NSData", "block2"] }
 block2 = "0.6"
+
+[dev-dependencies]
+# The icon test renders each of the Icon Composer file's layers (tests/install.rs). Rune already
+# builds it.
+resvg = { version = "0.50", default-features = false }
 
 # Cargo does not inherit a dependency's patches: Rune's README lists these, at the same commit.
 [patch.crates-io]
@@ -77,7 +74,7 @@ opt-level = 3
 opt-level = 3
 [profile.dev.package.image-webp]
 opt-level = 3
-# Rendering the app icon unoptimised takes seconds an image.
+# Rendering the app icon's layers unoptimised takes seconds an image (tests/install.rs).
 [profile.dev.package.resvg]
 opt-level = 3
 [profile.dev.package.tiny-skia]
