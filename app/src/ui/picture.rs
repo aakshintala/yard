@@ -174,7 +174,7 @@ pub fn view(p: &Picture, k: &Kit, back: bool, _device: &Device) -> El {
         Button::new(if p.busy { "Sending" } else { "Choose a picture" })
             .variant(ButtonVariant::Contrast)
             .disabled(p.busy)
-            .on_press_tx(choose)
+            .on_press(choose)
             .build(k)
             .key("picture-choose"),
     );
