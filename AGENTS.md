@@ -9,7 +9,7 @@ Nothing committed may hold home-directory paths, host names, user names, email a
 ## How a change lands
 
 1. Work is cut into tickets in yard's store. A ticket's checklist is the work.
-2. Work on a branch and open a pull request. Merging main into the branch updates it; never rebase a pushed branch.
+2. Each ticket gets a branch. A job commits in its worktree and stops there: yard pushes the branch, opens the pull request and merges main into it when main moves. Never rebase a pushed branch.
 3. CI on the exact head commit, plus a review from a different model family, gates the merge.
 4. Pull requests are squash merged, so a branch's own history is disposable.
 
