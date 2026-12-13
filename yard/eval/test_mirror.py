@@ -38,7 +38,7 @@ def repo(name):
         fail("no repo " + name)
     return st["repos"][name]
 if args[:2] == ["repo", "view"]:
-    repo(args[2]); out = {"name": args[2]}
+    out = {"name": args[2], "isArchived": repo(args[2])["archived"]}
 elif args[:2] == ["repo", "create"]:
     if args[2] in st["repos"]:
         fail("exists")
@@ -51,6 +51,9 @@ elif args[:2] == ["repo", "create"]:
         f.write("#!%s\nimport json, os, sys\nst = json.load(open(os.environ['FAKE_GH_STATE']))['repos'][%r]\nrefs = [l.split()[2] for l in sys.stdin]\nopen(os.environ['FAKE_GH_STATE'] + '.pushes', 'a').write(json.dumps({'refs': refs, 'actions': st.get('actions', {}).get('enabled'), 'disabled': st['disabled'], 'default': st.get('default_branch')}) + '\\n')\n" % (sys.executable, args[2]))
     os.chmod(hook, 0o755)
     print("https://github.com/" + args[2]); sys.exit(save() or 0)
+elif args[:2] == ["repo", "unarchive"]:
+    repo(args[2])["archived"] = False
+    sys.exit(save() or 0)
 elif args[:2] == ["repo", "archive"]:
     repo(args[2])["archived"] = True
     print("Archived repository " + args[2]); sys.exit(save() or 0)
@@ -67,6 +70,14 @@ elif args[0] == "api":
     slurp = "--slurp" in args
     if tail == [] and method == "PATCH":
         r.update(data)
+    elif tail == ["git", "refs"] and method == "POST":
+        subprocess.run(["git", "-C", os.path.join(os.environ["FAKE_GH_GIT"], name + ".git"), "update-ref", data["ref"], data["sha"]], check=True)
+    elif tail == ["pulls"]:
+        out = [[p for p in r.get("pulls", []) if p["state"] == "open"]]
+    elif tail[:1] == ["pulls"] and method == "PATCH":
+        next(p for p in r["pulls"] if p["number"] == int(tail[1])).update(data)
+    elif tail[:1] == ["issues"] and tail[2:] == ["comments"] and method == "POST":
+        r.setdefault("comments", []).append({"issue": int(tail[1]), "body": data["body"]})
     elif tail == ["actions", "permissions"]:
         r["actions"] = data
     elif tail[:2] == ["actions", "workflows"]:
@@ -432,34 +443,87 @@ class Mirrors(unittest.TestCase):
     def bench(self, *argv):
         return self.run_cmd(*argv, "--product", PRODUCT, "--suite", "s1", "--ticket", "t-5", "--configuration", "inc")
 
-    def test_a_bench_mirror_is_named_by_suite_ticket_and_configuration_and_holds_the_pin_alone(self):
-        code, out, err = self.bench("bench-make", "--commit", self.pinned, "--clone", self.clone, "--git-base", self.gitdir)
+    REPO = "acme/widget-bench-s1-t-5-inc"
+
+    def make_bench(self, run="r1"):
+        return self.bench("bench-make", "--run", run, "--commit", self.pinned, "--clone", self.clone, "--git-base", self.gitdir)
+
+    def branches(self):
+        return sh(self.gitdir + self.REPO + ".git", "git", "for-each-ref", "--format=%(refname)").split("\n")
+
+    def test_a_bench_mirror_is_named_by_suite_ticket_and_configuration_and_holds_the_pin_on_the_run_branch(self):
+        code, out, err = self.make_bench()
         self.assertEqual(code, 0, err)
-        repo = "acme/widget-bench-s1-t-5-inc"
-        self.assertEqual(json.loads(out)["repo"], repo)
-        bare = self.gitdir + repo + ".git"
-        self.assertEqual(sh(bare, "git", "for-each-ref", "--format=%(refname)"), "refs/heads/main")
+        self.assertEqual(json.loads(out)["repo"], self.REPO)
+        bare = self.gitdir + self.REPO + ".git"
+        self.assertEqual(sorted(self.branches()), ["refs/heads/bench/r1", "refs/heads/main"])
         self.assertEqual(sh(bare, "git", "rev-parse", "refs/heads/main"), self.pinned)
-        st = self.read()["repos"][repo]
-        self.assertEqual(st["issues"], [])  # no placeholders: the ticket is issue 1
+        self.assertEqual(sh(bare, "git", "rev-parse", "refs/heads/bench/r1"), self.pinned)
+        st = self.read()["repos"][self.REPO]
+        self.assertEqual(st["default_branch"], "bench/r1")
+        self.assertEqual(st["issues"], [])  # no placeholders
         self.assertEqual([r["name"] for r in st["rulesets"]], ["main"])
         with self.assertRaises(SystemExit):
             m.bench_mirror(PRODUCT, "s 1", "t-5", "inc")
 
-    def test_filing_a_bench_ticket_makes_it_issue_1_once_and_refuses_another_issue_1(self):
-        self.bench("bench-make", "--commit", self.pinned, "--clone", self.clone, "--git-base", self.gitdir)
-        repo = "acme/widget-bench-s1-t-5-inc"
-        self.assertEqual(m.file_bench(repo, "Fix it", "body\n"), 1)
-        self.assertEqual(m.file_bench(repo, "Fix it", "body\n"), 1)
-        self.assertEqual(len(self.read()["repos"][repo]["issues"]), 1)
+    def test_a_second_run_reuses_the_archived_mirror_and_leaves_the_first_runs_branch_and_pulls_alone(self):
+        self.make_bench("r1")
+        bare = self.gitdir + self.REPO + ".git"
+        sh(bare, "git", "fetch", "-q", self.clone, self.later)
+        sh(bare, "git", "update-ref", "refs/heads/bench/r1", self.later)  # the first run's merge landed
+        st = self.read()
+        st["repos"][self.REPO]["archived"] = True
+        st["repos"][self.REPO]["pulls"] = [{"number": 3, "state": "open"}, {"number": 4, "state": "closed"}]
+        self.write(st)
+        code, out, err = self.make_bench("r2")
+        self.assertEqual(code, 0, err)
+        st = self.read()
+        r = st["repos"][self.REPO]
+        self.assertFalse(r["archived"])
+        self.assertEqual(r["default_branch"], "bench/r2")
+        self.assertEqual(sorted(self.branches()), ["refs/heads/bench/r1", "refs/heads/bench/r2", "refs/heads/main"])
+        self.assertEqual(sh(bare, "git", "rev-parse", "refs/heads/bench/r1"), self.later)
+        self.assertEqual(sh(bare, "git", "rev-parse", "refs/heads/bench/r2"), self.pinned)
+        self.assertEqual([p["state"] for p in r["pulls"]], ["closed", "closed"])
+        self.assertEqual([(c["issue"], "r2" in c["body"]) for c in r["comments"]], [(3, True)])
+        self.assertEqual(len(r["rulesets"]), 1)
+        self.assertEqual(json.loads(out)["closed_pulls"], [3])
+        self.assertFalse(any("delete" in a.lower() or "--force" in a or a == "-f" for call in st["calls"] for a in call))
+
+    def test_a_run_whose_branch_exists_is_refused_and_a_mirror_at_another_commit_is_a_setup_fault(self):
+        self.make_bench("r1")
+        self.assertTrue(m.branch_exists(self.REPO, "r1", self.gitdir))
+        self.assertFalse(m.branch_exists(self.REPO, "r2", self.gitdir))
+        self.assertFalse(m.branch_exists("acme/nothing", "r1", self.gitdir))
+        code, _, err = self.make_bench("r1")
+        self.assertEqual(code, m.SETUP_FAULT)
+        self.assertIn("already has the branch bench/r1", err)
+        code, _, err = self.run_cmd("bench-make", "--run", "r3", "--commit", self.later, "--clone", self.clone, "--git-base", self.gitdir, "--product", PRODUCT, "--suite", "s1", "--ticket", "t-5", "--configuration", "inc")
+        self.assertEqual(code, m.SETUP_FAULT)
+        self.assertIn("not the suite's pin", err)
+
+    def test_a_run_id_that_cannot_be_a_branch_name_is_refused(self):
+        for bad in ("../x", "a/b", ".hidden", "a..b", ""):
+            with self.assertRaises(SystemExit, msg=bad):
+                m.run_branch(bad)
+
+    def test_filing_a_bench_ticket_files_a_new_issue_each_run_and_once_within_a_run(self):
+        self.make_bench("r1")
+        first = m.file_bench(self.REPO, "Fix it", "body\n", "r1")
+        self.assertEqual(m.file_bench(self.REPO, "Fix it", "body\n", "r1"), first)
+        second = m.file_bench(self.REPO, "Fix it", "body\n", "r2")
+        self.assertNotEqual(first, second)
+        issues = self.read()["repos"][self.REPO]["issues"]
+        self.assertEqual(len(issues), 2)
+        self.assertIn("bench run: r1", issues[0]["body"])
         with self.assertRaises(m.SetupFault):
-            m.file_bench(repo, "Another title", "body\n")
+            m.file_bench(self.REPO, "Another title", "body\n", "r1")
 
     def test_bench_archive_archives_the_mirror(self):
-        self.bench("bench-make", "--commit", self.pinned, "--clone", self.clone, "--git-base", self.gitdir)
+        self.make_bench()
         code, _, err = self.bench("bench-archive")
         self.assertEqual(code, 0, err)
-        self.assertTrue(self.read()["repos"]["acme/widget-bench-s1-t-5-inc"]["archived"])
+        self.assertTrue(self.read()["repos"][self.REPO]["archived"])
 
 
 if __name__ == "__main__":

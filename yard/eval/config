@@ -29,7 +29,11 @@
       "tier_unknown": {"why": "its tier at its first claim.done cannot be told from the record"}
     },
     "_subscriptions": "bench_run.py (section 5): the providers yard has a subscription on, by the names the quota feed and [models] entries use. A configuration on any other provider is refused when the suite loads.",
-    "subscriptions": ["claude", "codex", "cursor", "opencode-go"]
+    "subscriptions": ["claude", "codex", "cursor", "opencode-go"],
+    "_stop": "bench_run.py, bench.md section 5's stopping rule: a ticket stops when its cost passes median_factor times the median cost of the tickets ended so far, or passes initial_cost_usd until three have ended, or when it has waited wait_hours on a reason not in wait_exempt. The exempt reasons are the quota-like waits of src/store/waits.rs: a limit of the model's own, spend and backoff.",
+    "stop": {"initial_cost_usd": 40, "median_factor": 3, "wait_hours": 24, "wait_exempt": ["own_limit", "spend", "backoff"]},
+    "_run": "bench_run.py: what `yard bench run <suite> --commit <sha>` takes when a flag is not given (a flag wins). base_config is an instance's config without [hosts] or [repos], with relative paths; it is the one setting with no default, so set it here or give --base-config. Left out, the run takes product from the clone's origin, clone from this checkout, quota_feed from the real yardd's quota.feed, and both Apps from the base config's [github.agents] and [github.reviewer]. Keys: product, owner, clone, branch, run_dir, base_config, repo_template, agents_app, reviewer_app, quota_feed, rulings_log, coordinator, poll_secs, from.",
+    "run": {"run_dir": "~/yard-bench", "repo_template": "bench-repo.toml", "branch": "main", "coordinator": "coordinator", "poll_secs": 60, "from": "bench"}
   },
   "frozen_check": {
     "_doc": "draw.py check: strings a frozen text may not hold (section 4). Issue and pull request numbers, commits after the pin and lane branch names are found without a pattern here.",

@@ -99,6 +99,9 @@ def actions(repo, enabled):
     gh("api", "-X", "PUT", "repos/%s/actions/permissions" % repo, data={"enabled": True, "allowed_actions": "all"} if enabled else {"enabled": False})
 
 
+RUN_BRANCHES = "refs/heads/bench/"
+
+
 def remote_refs(url):
     out = subprocess.run(["git", "ls-remote", url], capture_output=True, text=True, check=True).stdout.split("\n")
     return {line.split("\t")[1]: line.split("\t")[0] for line in out if line}
@@ -117,7 +120,8 @@ def fill(repo, clone, commit, branch, stage, git_base, pair):
     url = "%s%s.git" % (git_base, repo)
     head, base, st = "refs/heads/", "refs/heads/" + branch, "refs/heads/" + stage
     refs = remote_refs(url)
-    if set(refs) - {base, st, "HEAD"} or set(refs.values()) - {commit}:
+    ours = {r: v for r, v in refs.items() if not r.startswith(RUN_BRANCHES)}  # earlier runs' branches are their record
+    if set(ours) - {base, st, "HEAD"} or set(ours.values()) - {commit}:
         raise SetupFault("%s already holds refs other than %s at %s: %s" % (repo, branch, commit, sorted(refs)))
     disabled = []
     with tempfile.TemporaryDirectory() as tmp:
@@ -331,32 +335,74 @@ def bench_mirror(product, suite, ticket, configuration, owner=None):
     return "%s/%s-bench-%s-%s-%s" % (owner or p_owner, name, suite, ticket, configuration)
 
 
-def make_bench(product, repo, clone, commit, branch="main", git_base="https://github.com/"):
-    """Makes a bench mirror as `make` makes an arm's, without placeholders: the ticket
-    is the mirror's issue 1. Resumes over a mirror made before."""
+def run_branch(run):
+    """The branch a bench run works on in every mirror."""
+    if not BENCH_NAME.fullmatch(run) or ".." in run or run.startswith("."):
+        raise SystemExit("%r cannot be part of a branch name" % run)
+    return "bench/" + run
+
+
+def branch_exists(repo, run, git_base="https://github.com/"):
+    """Whether the mirror already holds the run's branch; a mirror not made yet holds none."""
+    try:
+        return RUN_BRANCHES + run in remote_refs("%s%s.git" % (git_base, repo))
+    except subprocess.CalledProcessError:
+        return False
+
+
+def close_old_pulls(repo, run):
+    """Closes the open pull requests an earlier run left, each with a comment naming this run."""
+    closed = []
+    for page in gh("api", "--paginate", "--slurp", "repos/%s/pulls?state=open&per_page=100" % repo):
+        for pr in page:
+            n = pr["number"]
+            gh("api", "-X", "POST", "repos/%s/issues/%d/comments" % (repo, n), data={"body": "Closed: bench run %s started on this mirror." % run})
+            gh("api", "-X", "PATCH", "repos/%s/pulls/%d" % (repo, n), data={"state": "closed"})
+            closed.append(n)
+    return closed
+
+
+def make_bench(product, repo, clone, commit, run, branch="main", git_base="https://github.com/"):
+    """Makes a bench mirror as `make` makes an arm's, without placeholders, or reuses the one
+    an earlier run left (D-568-3): unarchives it, branches `bench/<run>` at the pin without
+    touching any earlier branch, makes that the default branch and closes the pull requests
+    of earlier runs. Nothing is force-pushed or deleted. A run that already has its branch
+    here is refused."""
+    work = run_branch(run)
     rulesets = base_rulesets(product, branch)
     create(repo)
-    disabled = fill(repo, clone, commit, branch, "bench-stage", git_base, None)
+    if gh("repo", "view", repo, "--json", "isArchived")["isArchived"]:
+        gh("repo", "unarchive", repo, "--yes")
+    refs = remote_refs("%s%s.git" % (git_base, repo))
+    if "refs/heads/" + work in refs:
+        raise SetupFault("%s already has the branch %s: use another run id" % (repo, work))
+    have = refs.get("refs/heads/" + branch)
+    if have and have != commit:
+        raise SetupFault("%s holds %s at %s, not the suite's pin %s" % (repo, branch, have, commit))
+    disabled = [] if have else fill(repo, clone, commit, branch, "bench-stage", git_base, None)
     ids = copy_rulesets(repo, rulesets)
-    return {"repo": repo, "commit": commit, "rulesets": ids, "disabled": disabled}
+    gh("api", "-X", "POST", "repos/%s/git/refs" % repo, data={"ref": "refs/heads/" + work, "sha": commit})
+    gh("api", "-X", "PATCH", "repos/%s" % repo, data={"default_branch": work})
+    closed = close_old_pulls(repo, run)
+    return {"repo": repo, "commit": commit, "branch": work, "rulesets": ids, "disabled": disabled, "closed_pulls": closed}
 
 
-def file_bench(repo, title, body):
-    """Files the ticket as the mirror's issue 1, then holds only if issue 1 is open with
-    its title. Filing again is a no-op. The number, which the collection script reads."""
-    have = issues(repo)
-    if not have:
-        gh("api", "-X", "POST", "repos/%s/issues" % repo, data={"title": title, "body": body})
-        have = issues(repo)
-    got = have.get(1)
-    if not got or "pull_request" in got or got["state"] != "open" or got["title"] != title:
-        raise SetupFault("%s: issue #1 is %s, not the open ticket %r" % (repo, got and (got["state"], got["title"]), title))
-    return 1
+def file_bench(repo, title, body, run):
+    """Files the run's ticket as a new issue of the mirror, once: filing again finds it by the
+    run's marker in its body. Returns the issue's number, which the collection script reads."""
+    marker = "<!-- bench run: %s -->" % run
+    text = body.rstrip("\n") + "\n\n" + marker + "\n"
+    for n, i in sorted(issues(repo).items()):
+        if marker in (i.get("body") or ""):
+            if "pull_request" in i or i["state"] != "open" or i["title"] != title:
+                raise SetupFault("%s: issue #%d is not the open ticket %r" % (repo, n, title))
+            return n
+    return gh("api", "-X", "POST", "repos/%s/issues" % repo, data={"title": title, "body": text})["number"]
 
 
 def cmd_bench_make(cfg, args):
     repo = bench_mirror(args.product, args.suite, args.ticket, args.configuration, args.owner)
-    print(json.dumps(make_bench(args.product, repo, args.clone, args.commit, args.branch, args.git_base), indent=2))
+    print(json.dumps(make_bench(args.product, repo, args.clone, args.commit, args.run, args.branch, args.git_base), indent=2))
 
 
 def cmd_bench_archive(cfg, args):
@@ -400,6 +446,7 @@ def main(argv=None):
         s.add_argument("--owner", help="the mirror's owner; the product's by default")
         if name == "bench-make":
             s.add_argument("--commit", required=True, help="the ticket's pin, in full")
+            s.add_argument("--run", required=True, help="the run's id: its branch is bench/<run>")
             s.add_argument("--clone", required=True, help="a clone of yard's repo holding the commit")
             s.add_argument("--branch", default="main", help="the base branch")
             s.add_argument("--git-base", default="https://github.com/")
