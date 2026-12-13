@@ -761,23 +761,45 @@ fn the_icon_file_holds_each_layer_in_each_look() {
                 &mut pixmap.as_mut(),
             );
         }
-        let at = |x: u32, y: u32| {
-            let c = pixmap.pixel(x, y).unwrap().demultiply();
-            [c.red(), c.green(), c.blue()].map(i32::from)
+        // The old drawing of this look, redrawn without its shadow and highlight blur. Its
+        // highlight stays clipped to the Y, so a layer that spills outside the Y, or a missing
+        // sleeper or arm, shows as a difference.
+        let (b0, b1, i0, i1, io, hl, ho, sl) = [
+            ("#f4f8fc", "#cfdff0", "#3a4c60", "#141d27", ".92", "#fff", ".2", "#e6ebf0"),
+            ("#4a5566", "#262d38", "#ffffff", "#e3eaf2", "1", "#33445a", ".38", "#323a47"),
+            ("#2b2b2e", "#111113", "#f2f2f2", "#b8b8b8", ".92", "#fff", ".2", "#1a1a1c"),
+        ][i];
+        let grad = |id: &str, c0: &str, c1: &str| {
+            format!(
+                "<linearGradient id='{id}' gradientUnits='userSpaceOnUse' x1='0' y1='140' x2='0' y2='884'><stop offset='0' stop-color='{c0}'/><stop offset='1' stop-color='{c1}'/></linearGradient>"
+            )
         };
-        let lum = |c: [i32; 3]| c.iter().sum::<i32>();
-        // The ground in a corner; the Y's stem between two sleepers, beside the inner Y.
-        let (ground, ink) = (at(60, 60), at(570, 700));
-        match look {
-            "light" => assert!(lum(ground) > lum(ink) + 300, "{look}: {ground:?} {ink:?}"),
-            _ => assert!(lum(ink) > lum(ground) + 300, "{look}: {ground:?} {ink:?}"),
-        }
+        let (g1, g2) = (grad("b", b0, b1), grad("i", i0, i1));
+        let y = "M300 190 L512 560 L724 190 M512 560 L512 860";
+        let stroke = "fill='none' stroke-linecap='round' stroke-linejoin='round'";
+        let reference = format!(
+            "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1024 1024'><defs>{g1}{g2}\
+             <mask id='m' maskUnits='userSpaceOnUse' x='0' y='0' width='1024' height='1024'><path d='{y}' {stroke} stroke='#fff' stroke-width='168'/></mask></defs>\
+             <rect width='1024' height='1024' fill='url(#b)'/>\
+             <path d='{y}' {stroke} stroke='url(#i)' stroke-opacity='{io}' stroke-width='168'/>\
+             <g mask='url(#m)'><path d='{y}' {stroke} stroke='{hl}' stroke-opacity='{ho}' stroke-width='50.4' transform='translate(0,-50.4)'/></g>\
+             <g stroke='{sl}' stroke-opacity='.9' stroke-width='24'><path d='M370 435 L475 375 M328 361 L433 301 M286 287 L391 227 M549 375 L654 435 M591 301 L696 361 M633 227 L738 287 M572 665 L452 665 M572 734 L452 734 M572 803 L452 803'/></g></svg>"
+        );
+        let tree = usvg::Tree::from_str(&reference, &usvg::Options::default()).unwrap();
+        let mut want = tiny_skia::Pixmap::new(1024, 1024).unwrap();
+        resvg::render(&tree, tiny_skia::Transform::identity(), &mut want.as_mut());
+        let off = pixmap
+            .data()
+            .iter()
+            .zip(want.data())
+            .filter(|(a, b)| a.abs_diff(**b) > 6)
+            .count();
+        assert!(off < 200, "{look}: {off} channel values differ from the old drawing");
         if look == "tinted" {
-            for c in [ground, ink, at(512, 734)] {
-                assert!(
-                    c.iter().max().unwrap() - c.iter().min().unwrap() <= 4,
-                    "{look}: {c:?}"
-                );
+            for p in pixmap.pixels() {
+                let c = p.demultiply();
+                let v = [c.red(), c.green(), c.blue()];
+                assert!(v.iter().max().unwrap() - v.iter().min().unwrap() <= 4, "{look}: {v:?}");
             }
         }
     }
