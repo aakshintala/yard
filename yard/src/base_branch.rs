@@ -104,8 +104,8 @@ mod tests {
             );
         let config = Config::parse(&text, Path::new("/tmp")).unwrap();
         assert_eq!(config.github.api, stub.url);
-        let port = import_port(&config, &github("example/widgets"), &TokenCache::default())
-            .unwrap();
+        let port =
+            import_port(&config, &github("example/widgets"), &TokenCache::default()).unwrap();
         let head = port.base_head("example/widgets").unwrap().unwrap();
         assert_eq!(head.0, "d1", "{:?}", stub.lines());
         assert!(
