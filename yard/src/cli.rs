@@ -3645,6 +3645,7 @@ pub fn live_ports(
         import: crate::config::Import::default(),
         export: crate::config::Export::default(),
         release_hold: None,
+        red_main_holds_merges: true,
         pull_requests: Default::default(),
         second_review: None,
         lanes: None,

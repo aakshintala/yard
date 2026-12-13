@@ -151,6 +151,7 @@ UNVERIFIED, each measured by S0 on the large repo before S3 is built:
 | At the merge step | The checks are read and judged again; a pending one waits and a failed one goes to the rerun path (#171) |
 | When is main red | A check named in `main_checks` failed on main's head. A check that is still running is not red (#164). A failed check outside the list is not red. With `main_checks` empty, which needs `required_checks` empty too, any failed check on main's head is red, as today |
 | A red check outside a `main_checks` that names at least one | One `alert` to flywheel per check name per day, naming the run. Main is not held |
+| What a red main holds | Every merge but a `fixes_main` ticket's (order.md section 4), while `red_main_holds_merges` is `true`, the default. With `red_main_holds_merges = false` a red main holds no merge; it is red still, so its alert, the `main_red` wait and its fix's place first in the order stay (order.md, Amendment 2026-12-12). The key changes with `yard config reload` |
 
 A repo that runs only some jobs on the pull request and the rest after merge lists the pull-request jobs in both keys. Its after-merge jobs then alert a role and do not stop the factory; a role that judges one serious pauses launching itself.
 
