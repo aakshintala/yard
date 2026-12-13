@@ -324,3 +324,82 @@ fn a_stop_headline_names_the_step_and_cuts_only_the_cause() {
         "{long}"
     );
 }
+
+#[test]
+fn what_happened_holds_at_most_three_sentences() {
+    let four = "One failed. Two failed. Three failed. Four failed.";
+    assert_eq!(
+        to_sentence_end(four, 400),
+        "One failed. Two failed. Three failed."
+    );
+    assert_eq!(to_sentence_end("One. Two.", 400), "One. Two.");
+}
+
+#[test]
+fn the_parks_no_job_wrote_get_the_cause_the_console_api_table_gives() {
+    let cases = [
+        (
+            "ci_failed",
+            "CI failed on lint, test; rerun refused: x",
+            "lint failed after a fix",
+        ),
+        (
+            "ci_missing",
+            "no check started on abc1234 in 31 minutes",
+            "no check started on abc1234",
+        ),
+        (
+            "merge_refused",
+            "Required review missing.\nmore",
+            "GitHub refused the merge: Required review missing",
+        ),
+        (
+            "finding_stuck",
+            "the cast is wrong\nmore",
+            "still open after two fixes: the cast is wrong",
+        ),
+        (
+            "workflow_edit",
+            "The push of abc edits .github/ci.yml. Push it.",
+            "it edits .github/ci.yml",
+        ),
+        (
+            "pass_failed",
+            "3 passes in a row ended in an error; the last: disk full",
+            "yard failed three times on this: disk full",
+        ),
+    ];
+    for (reason, seen, cause) in cases {
+        let (store, _) = store();
+        let id = ticket(&store, "Fix it", &[]).id;
+        park(&store, id, reason, seen);
+        let post = notice(&store, id);
+        assert_eq!(
+            post.headline.as_deref(),
+            Some(format!("{id} stopped in build: {cause}").as_str()),
+            "{reason}"
+        );
+        assert!(
+            post.body.contains(seen.lines().next().unwrap()),
+            "{reason}: {}",
+            post.body
+        );
+    }
+}
+
+#[test]
+fn the_next_lines_are_commands_the_cli_accepts() {
+    let id = TicketId(5);
+    for reason in [
+        "ci_failed",
+        "round_limit",
+        "nothing_built",
+        "finding_stuck",
+        "spec_gap",
+    ] {
+        let next = next_line(reason, id);
+        assert!(next.contains("--ruling <text>"), "{reason}: {next}");
+    }
+    assert!(!next_line("spec_gap", id).contains("yard answer"));
+    assert!(next_line("questions", id).contains("yard answer t-5 --text <text>"));
+}

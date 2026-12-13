@@ -606,13 +606,18 @@ impl Dispatcher {
         for check in outside {
             // The news first (console-api.md, "First line"); the first line
             // up to the comma is the key that sends it once a day.
+            // The names are cut so the first line stays within 140 bytes; the
+            // body holds them whole.
             let key = format!(
-                "The check `{}` failed on main of {repo} on {day} (UTC)",
-                check.name
+                "The check `{}` failed on main of {} on {day} (UTC)",
+                cut_name(&check.name, 30),
+                cut_name(repo, 25)
             );
             let body = format!(
-                "{key}, but it does not make main red\n\nThe run: {}. It is not in the \
-                 repo's main_checks, so merges are not held for it.",
+                "{key}, but it does not make main red\n\nThe check `{}` failed on main of \
+                 {repo}. The run: {}. It is not in the repo's main_checks, so merges are not \
+                 held for it.",
+                check.name,
                 check.named()
             );
             if let Err(error) = self.store.alert_once(FLYWHEEL, None, &key, &body) {
@@ -3361,6 +3366,19 @@ fn median(spends: &[BrakeSpend]) -> Option<BrakeSpend> {
     })
 }
 
+/// `name` cut at a character boundary to at most `max` bytes, with "…"
+/// appended when it was cut.
+fn cut_name(name: &str, max: usize) -> String {
+    if name.len() <= max {
+        return name.to_string();
+    }
+    let mut end = max - "…".len();
+    while !name.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}…", &name[..end])
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Mutex;
@@ -5335,6 +5353,19 @@ mod tests {
         );
         assert!(alerts[0].contains("run 9"), "{alerts:?}");
         assert!(alerts[1].contains("1970-01-02"), "{alerts:?}");
+    }
+
+    /// console-api.md, "First line": the alert's first line is at most 140
+    /// bytes whatever the check's name, and the body holds the name whole.
+    #[test]
+    fn the_main_check_alert_first_line_is_bounded_for_a_long_name() {
+        let (config, _dir) = config("main-outside");
+        let config = with_main_checks(config, &["test"]);
+        let long: &'static str = Box::leak("n".repeat(300).into_boxed_str());
+        let (_, alerts) = main_failing(&config, vec![long]);
+        let first = alerts[0].lines().next().unwrap();
+        assert!(first.len() <= 140, "{} bytes: {first}", first.len());
+        assert!(alerts[0].contains(long), "{alerts:?}");
     }
 
     /// repos.md section 4: a failed check named in `main_checks` makes main

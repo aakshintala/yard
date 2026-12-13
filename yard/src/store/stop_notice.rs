@@ -102,9 +102,22 @@ impl Store {
     }
 }
 
-/// `text` cut to at most `max` bytes at the end of a sentence, or at a
+/// `text` up to the end of its third sentence: the most the notice's first
+/// paragraph says.
+fn at_third_sentence(text: &str) -> &str {
+    let mut ends = text.char_indices().filter(|(i, c)| {
+        matches!(c, '.' | '?' | '!') && text[i + 1..].starts_with(char::is_whitespace)
+    });
+    match ends.nth(2) {
+        Some((i, _)) => &text[..i + 1],
+        None => text,
+    }
+}
+
+/// `text` cut to at most three sentences and `max` bytes at the end of a sentence, or at a
 /// character with "…" when no sentence ends in it.
 fn to_sentence_end(text: &str, max: usize) -> String {
+    let text = at_third_sentence(text);
     if text.len() <= max {
         return text.to_string();
     }
@@ -179,8 +192,64 @@ fn reason_cause(reason: &str, row: &EventRow, before: &[&EventRow]) -> Option<(S
                 ),
             })
         }
-        _ => None,
+        _ => other_cause(reason, row, seen),
     }
+}
+
+/// The causes built from the park's `seen` for the reasons no job writes.
+fn other_cause(reason: &str, row: &EventRow, seen: &str) -> Option<(String, String)> {
+    let seen = seen.trim();
+    let first = seen.lines().map(str::trim).find(|line| !line.is_empty())?;
+    let first = first.trim_end_matches('.');
+    let cause = match reason {
+        "ci_failed" => {
+            let names = match seen.strip_prefix("CI failed on ") {
+                Some(rest) => rest.split(';').next(),
+                None => seen
+                    .strip_prefix("failed checks: ")
+                    .map(|rest| rest.lines().next().unwrap_or_default()),
+            };
+            let name = names?.split(',').next()?.trim();
+            format!("{name} failed after a fix")
+        }
+        "ci_missing" => {
+            let sha = seen
+                .strip_prefix("no check started on ")?
+                .split(' ')
+                .next()?;
+            match seen.contains("conflicts with main") {
+                true => format!("no check started on {sha}: the PR conflicts with main"),
+                false => format!("no check started on {sha}"),
+            }
+        }
+        "merge_refused" => format!("GitHub refused the merge: {first}"),
+        "head_moved" => match row.payload["branch"].as_str() {
+            Some(branch) => format!("someone else pushed to {branch}"),
+            None => first.to_string(),
+        },
+        "finding_stuck" => format!("still open after two fixes: {first}"),
+        "round_limit" | "no_progress" => match row.payload["rounds"].as_u64() {
+            Some(n) => format!("{n} rounds without progress"),
+            None => first.to_string(),
+        },
+        "spend.stopped" => match row.payload["limit"].as_str() {
+            Some(limit) => format!("reached its spending limit of {limit}"),
+            None => first.to_string(),
+        },
+        "workflow_edit" => {
+            let (_, rest) = seen.split_once(" edits ")?;
+            let line = rest.lines().next()?;
+            let paths = line.split(". ").next()?.trim_end_matches('.').trim();
+            format!("it edits {paths}")
+        }
+        "pass_failed" => {
+            let last = seen.split_once("the last: ")?.1.lines().next()?.trim();
+            format!("yard failed three times on this: {last}")
+        }
+        "host_lost" => first.to_string(),
+        _ => return None,
+    };
+    Some((cause, seen.to_string()))
 }
 
 /// The `Next:` line of a stop, by its reason: what ends it, and the
@@ -191,16 +260,18 @@ pub fn next_line(reason: &str, id: TicketId) -> String {
             format!("Next: repair the conflict, or unpark to let a fix job try (yard unpark {id}).")
         }
         "ci_failed" => format!(
-            "Next: read the failing check, then unpark with a ruling (yard unpark {id} --ruling)."
+            "Next: read the failing check, then unpark with a ruling (yard unpark {id} --ruling <text>)."
         ),
         "ci_missing" => format!("Next: unpark once checks can run (yard unpark {id})."),
         "merge_refused" => format!("Next: fix what GitHub names, then unpark (yard unpark {id})."),
         "head_moved" => format!("Next: decide whose commits stay, then unpark (yard unpark {id})."),
         "finding_stuck" => {
-            format!("Next: settle the finding (yard settle {id}) or unpark with a ruling.")
+            format!(
+                "Next: settle the finding (yard settle {id}) or unpark with a ruling (yard unpark {id} --ruling <text>)."
+            )
         }
         "round_limit" | "no_progress" | "nothing_built" => format!(
-            "Next: rule on what {}, then unpark (yard unpark {id} --ruling).",
+            "Next: rule on what {}, then unpark (yard unpark {id} --ruling <text>).",
             match reason {
                 "nothing_built" => "to build",
                 _ => "is left",
@@ -215,7 +286,8 @@ pub fn next_line(reason: &str, id: TicketId) -> String {
             "Next: unpark once the host reconnects, or it runs on another host when one fits \
              (yard unpark {id})."
         ),
-        "questions" | "question" | "spec_gap" => format!("Next: answer it (yard answer {id})."),
+        "spec_gap" => format!("Next: decide it (yard unpark {id} --ruling <text>)."),
+        "questions" | "question" => format!("Next: answer it (yard answer {id} --text <text>)."),
         "environment" => {
             format!("Next: unpark when the host is fixed or quieter (yard unpark {id}).")
         }

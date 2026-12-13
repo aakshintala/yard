@@ -1236,7 +1236,7 @@ mod tests {
         assert_eq!(
             card.act,
             vec![
-                "Next: read the failing check, then unpark with a ruling (yard unpark t-5 --ruling).".to_string(),
+                "Next: read the failing check, then unpark with a ruling (yard unpark t-5 --ruling <text>).".to_string(),
                 "Let it continue: the ticket runs again from where it stopped, with your note if you give one".to_string(),
                 "Hand to a role: the stop and this thread go to the role you pick, with your reason".to_string(),
                 "Ticket: Fix it".to_string(),
