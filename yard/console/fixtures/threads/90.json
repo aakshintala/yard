@@ -93,6 +93,7 @@
   },
   "continues": null,
   "ci_failed": null,
+  "park_offer": null,
   "continued_in": [],
   "reading": [],
   "root_text": "How long until the Touch ID prompt is gone?",
