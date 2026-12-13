@@ -529,13 +529,14 @@ impl Server {
                 park_bundle(&store, &*self.lanes, *ticket, &caller.actor)
             }
             Command::Import { command } => {
-                let store = Store::open_configured(&self.config.get(), self.clock.clone())?;
+                let config = self.config.get();
+                let store = Store::open_configured(&config, self.clock.clone())?;
                 let github =
-                    crate::cli::live_github(&self.config.get(), "main", &self.shared.tokens)?;
+                    crate::base_branch::import_port(&config, command, &self.shared.tokens)?;
                 crate::cli::import_command(
                     command,
                     &store,
-                    &self.config.get(),
+                    &config,
                     &github,
                     &mut request.stdin.as_bytes(),
                 )
@@ -2240,6 +2241,11 @@ fn refuse_reserved(command: &Command) -> Result<(), CliError> {
 /// carries a path is decided here.
 fn names_a_path(command: &Command) -> Option<&'static str> {
     match command {
+        // The client sends the file's text; with none, yardd would open it.
+        Command::Pipeline {
+            command: crate::cli::PipelineCommand::Check { text: None, .. },
+        } => Some("file"),
+        Command::Pipeline { .. } => None,
         Command::Role {
             command: crate::cli::RoleCommand::Picture { file, .. },
         } => file
@@ -2267,6 +2273,7 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
             | TicketCommand::Milestone { .. }
             | TicketCommand::Hold(crate::cli::HoldArgs { .. })
             | TicketCommand::Ready
+            | TicketCommand::Place { .. }
             | TicketCommand::Close { .. }
             | TicketCommand::Return { .. }
             | TicketCommand::Tier { .. }
@@ -2366,7 +2373,6 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
         | Command::Lane { .. }
         | Command::GhToken { .. }
         | Command::Credential { .. }
-        | Command::Pipeline { .. }
         | Command::Waits { .. }
         | Command::Flake { .. }
         | Command::Check { .. } => None,
@@ -2497,6 +2503,7 @@ fn claimed_name(command: &Command) -> Option<&str> {
                 | TicketCommand::Tier { by, .. }
                 | TicketCommand::Edit(crate::cli::EditArgs { by, .. })
                 | TicketCommand::Capture { by, .. }
+                | TicketCommand::Place { by, .. }
                 | TicketCommand::Priority { by, .. }
                 | TicketCommand::FixesMain { by, .. }
                 | TicketCommand::Hold(crate::cli::HoldArgs { by, .. })
@@ -2510,7 +2517,10 @@ fn claimed_name(command: &Command) -> Option<&str> {
         }
         | Command::Note { by, .. }
         | Command::Work {
-            command: WorkCommand::Open { by, .. },
+            command:
+                WorkCommand::Open { by, .. }
+                | WorkCommand::Hide { by, .. }
+                | WorkCommand::Show { by, .. },
         }
         | Command::Topic {
             command:

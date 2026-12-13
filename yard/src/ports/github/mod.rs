@@ -29,6 +29,15 @@ pub struct OpenPr {
     pub labels: Vec<String>,
 }
 
+/// The squash commit's title and message (descriptions.md, section 4a):
+/// `<PR title> (#N)`, and the link line with what changed and how to check
+/// it, so a branch commit's "fixes #N" never reaches main's log.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Squash {
+    pub title: String,
+    pub message: String,
+}
+
 /// CI on the head of a repo's base branch. `Pending` while a check is
 /// queued or running, or none has been reported: the commit has no verdict
 /// yet.
@@ -449,6 +458,18 @@ pub trait GitHub {
     /// The PR as GitHub returns it, unjudged. Callers use [`GitHub::read_pr`].
     fn fetch_pr(&self, repo: &str, pr: PrNumber) -> Result<PrSnapshot, PortError>;
 
+    /// [`GitHub::fetch_pr`] that takes no longer than `within` in all: an
+    /// adapter cuts each request to what is left of it, and fails the read
+    /// once it is used up. An adapter with no such bound reads as `fetch_pr`.
+    fn fetch_pr_within(
+        &self,
+        repo: &str,
+        pr: PrNumber,
+        _within: std::time::Duration,
+    ) -> Result<PrSnapshot, PortError> {
+        self.fetch_pr(repo, pr)
+    }
+
     /// Read the PR's head and checks and apply [`PrRead::judge`]. Adapters
     /// implement `fetch_pr` and leave this as it is.
     fn read_pr(&self, repo: &str, pr: PrNumber, pushed: &CommitSha) -> Result<PrRead, PortError> {
@@ -476,8 +497,15 @@ pub trait GitHub {
     /// [`PortError::Failed`] naming GitHub's status and message.
     fn mark_ready(&self, repo: &str, pr: PrNumber) -> Result<(), PortError>;
 
-    /// Merge the PR if its head is still `head`. Returns the merge commit.
-    fn merge(&self, repo: &str, pr: PrNumber, head: &CommitSha) -> Result<CommitSha, PortError>;
+    /// Squash-merge the PR, as `squash` says, if its head is still `head`.
+    /// Returns the merge commit.
+    fn merge(
+        &self,
+        repo: &str,
+        pr: PrNumber,
+        head: &CommitSha,
+        squash: &Squash,
+    ) -> Result<CommitSha, PortError>;
 
     /// [`GitHub::merge`] for a caller that holds a lock a keeper renews:
     /// `watch` is that keeper's. A request is not sent, nor is a retry after
@@ -492,12 +520,13 @@ pub trait GitHub {
         repo: &str,
         pr: PrNumber,
         head: &CommitSha,
+        squash: &Squash,
         watch: &Arc<LockWatch>,
     ) -> Result<CommitSha, PortError> {
         if watch.lost() {
             return Err(PortError::LockLost { port: "github" });
         }
-        self.merge(repo, pr, head)
+        self.merge(repo, pr, head, squash)
     }
 
     /// Comment `body` on the issue, after `marker` on the first line, unless
@@ -783,6 +812,15 @@ impl GitHub for ForTicket<'_> {
         self.scoped(|github| github.fetch_pr(repo, pr))
     }
 
+    fn fetch_pr_within(
+        &self,
+        repo: &str,
+        pr: PrNumber,
+        within: std::time::Duration,
+    ) -> Result<PrSnapshot, PortError> {
+        self.scoped(|github| github.fetch_pr_within(repo, pr, within))
+    }
+
     fn post_status(
         &self,
         repo: &str,
@@ -804,8 +842,14 @@ impl GitHub for ForTicket<'_> {
         self.scoped(|github| github.mark_ready(repo, pr))
     }
 
-    fn merge(&self, repo: &str, pr: PrNumber, head: &CommitSha) -> Result<CommitSha, PortError> {
-        self.scoped(|github| github.merge(repo, pr, head))
+    fn merge(
+        &self,
+        repo: &str,
+        pr: PrNumber,
+        head: &CommitSha,
+        squash: &Squash,
+    ) -> Result<CommitSha, PortError> {
+        self.scoped(|github| github.merge(repo, pr, head, squash))
     }
 
     fn merge_unless_lost(
@@ -813,9 +857,10 @@ impl GitHub for ForTicket<'_> {
         repo: &str,
         pr: PrNumber,
         head: &CommitSha,
+        squash: &Squash,
         watch: &Arc<LockWatch>,
     ) -> Result<CommitSha, PortError> {
-        self.scoped(|github| github.merge_unless_lost(repo, pr, head, watch))
+        self.scoped(|github| github.merge_unless_lost(repo, pr, head, squash, watch))
     }
 
     fn post_resolution(

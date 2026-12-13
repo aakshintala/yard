@@ -188,7 +188,7 @@ pub fn sheet(st: &State, k: &Kit, width: f32, layer: &mut Vec<El>) {
             Button::new("Sign in")
                 .variant(ButtonVariant::Contrast)
                 .disabled(s.busy)
-                .on_press_tx(sign_in)
+                .on_press(sign_in)
                 .build(k)
                 .key("signin-go"),
         );

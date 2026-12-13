@@ -10,11 +10,11 @@ use std::sync::Arc;
 use rune::credentials::Credentials;
 use rune::prefs::Prefs;
 use rune::{
-    App, AppHandle, AppSpec, Cx, El, Key, KeyEvent, LocalTime, MenuItem, TextEdit, Tx, col, el,
-    row, text,
+    App, AppHandle, AppSpec, Cx, El, Key, KeyEvent, LocalTime, TextEdit, Tx, WindowPlacement, col,
+    el, row, text,
 };
 use rune_kit::shell::{DEFAULT_TRANSITION_SECS, NavigationPage};
-use rune_kit::{Dialog, Kit, NavigationStack, NavigationStackState, StageZoom};
+use rune_kit::{Button, Checkbox, Dialog, Kit, NavigationStack, NavigationStackState, StageZoom};
 
 use crate::bundle::{self, Info};
 use crate::client::{Fetch, Http, ReadError};
@@ -46,6 +46,7 @@ screens! {
     Act: act,
     Channel: channel,
     Field: field,
+    Hidden: hidden,
     Home: home,
     Image: image,
     Needs: needs,
@@ -55,6 +56,7 @@ screens! {
     Section: section,
     Setting: setting,
     Settings: settings,
+    Sheet: sheet,
     Stub: stub,
     System: system,
     Thread: thread,
@@ -64,8 +66,12 @@ pub mod attach;
 pub mod bar;
 pub mod cards;
 pub mod compose;
+pub mod mac;
 pub mod mark;
 pub mod signin;
+
+#[cfg(test)]
+mod foot_tests;
 
 /// The app's identifier: where its settings are kept.
 pub const APP_ID: &str = "dev.yard.app";
@@ -96,6 +102,9 @@ pub struct Device {
     pub zone: profile::Zone,
     /// The size of the window inside its safe area, in points, as it was last drawn.
     pub pane: [f32; 2],
+    /// The last write to the app's settings failed: what they keep lasts only until the app
+    /// quits (D-605-1). Set from the state when drawn.
+    pub unsaved: bool,
 }
 
 impl Device {
@@ -108,6 +117,7 @@ impl Device {
             now: profile::now_ms,
             zone: profile::local,
             pane: [0.0, 0.0],
+            unsaved: false,
         }
     }
 }
@@ -176,6 +186,16 @@ pub struct State {
     /// The width the screens were last drawn in, inside the safe area: whether a thread in the
     /// rail covers the main column ([`RAIL_BESIDE`]) is a question of it.
     width: Cell<f32>,
+    /// What the menu's commands could run on when it was last set (`mac::sync`).
+    menu: Option<mac::Enabled>,
+    /// The window is closed and the app runs on: Home reads all the same, for the Dock count.
+    closed: bool,
+    /// The count on the Dock icon.
+    badge: Option<u32>,
+    /// The window's place, kept when it closes.
+    placed: Option<WindowPlacement>,
+    /// The last write to the app's settings failed; the value stays in memory for this run.
+    unsaved: bool,
 }
 
 /// A stack holding `root` alone. Under test a push and a pop finish at once, so a test sees
@@ -218,6 +238,11 @@ impl State {
             paste: None,
             pasting: None,
             width: Cell::new(0.0),
+            menu: None,
+            closed: false,
+            badge: None,
+            placed: None,
+            unsaved: false,
             spare_zoom: StageZoom::default(),
             asked: HashSet::new(),
             #[cfg(test)]
@@ -388,6 +413,7 @@ fn poll(st: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed |= st.screens.len() != held;
     changed |= thread::reveal(st, tx);
     changed |= search::tick(st, now, tx);
+    mac::sync(st);
     let on_screen = narrow_target(st);
     attach::sync_paste(st, on_screen);
     if home::pulled(st) {
@@ -448,6 +474,53 @@ pub(crate) fn local(at: i64) -> LocalTime {
 /// A row's time, "2 Dec 12:10", in the device's zone.
 pub(crate) fn when(at: i64) -> String {
     crate::time::format_local(local(at))
+}
+
+/// A text that is cut with "…" to one line at the device's own text size, and wraps at a larger
+/// one, so large text loses no words.
+pub(crate) trait Fit {
+    fn fit(self, k: &Kit) -> Self;
+}
+
+impl Fit for El {
+    fn fit(self, k: &Kit) -> Self {
+        if k.text_scale() > 1.0 {
+            self.wrap()
+        } else {
+            self.truncate()
+        }
+    }
+}
+
+/// A button reading `label`, made by `make`, with the label free to wrap: a long label at a large
+/// text size grows the button taller instead of running past the screen's side.
+pub(crate) fn wrapping(label: String, k: &Kit, make: impl FnOnce(Button) -> Button) -> El {
+    make(Button::new(label.clone()))
+        .label_with(move |font, ink| text(label).font(font).color(ink).wrap().min_w(0.0))
+        .build(k)
+        .h_fit()
+        .min_h(k.text_size(24.0))
+        .min_w(0.0)
+        .shrink()
+}
+
+/// A checkbox whose label wraps: the kit's label stays on one line, which runs past a phone's
+/// side at a large text size. The box keeps `label` as its name; the words are drawn only, as a
+/// child of the checkbox's own press target, so pressing them toggles it as pressing the box does.
+pub(crate) fn check(c: Checkbox, label: String, k: &Kit) -> El {
+    let words = text(label.clone())
+        .font(k.ty.text_small.lh(k.text_size(24.0)))
+        .color(k.c.std_text)
+        .wrap()
+        .min_w(0.0)
+        .shrink()
+        .a11y_hidden();
+    c.label(label)
+        .hide_label()
+        .build(k)
+        .w_full()
+        .gap(12.0)
+        .child(words)
 }
 
 /// Runs `work` off the UI thread and lands what it gives with `done`. Returns false when it
@@ -513,7 +586,7 @@ fn read<T: Send + 'static>(
 /// The About sheet: the app's version, the commit it was built from, and the day its profile
 /// ends.
 fn about_sheet(st: &State, k: &Kit, width: f32, layer: &mut Vec<El>) {
-    let line = |s: String, key: &str| text(s).font(k.ty.ui).color(k.c.text_base).key(key);
+    let line = |s: String, key: &str| text(s).font(k.ty.ui).color(k.c.text_base).wrap().key(key);
     let mut body = col().gap(8.0).px(16.0).pb(16.0).child(line(
         format!("Version {}", st.device.info.version),
         "about-version",
@@ -538,13 +611,15 @@ fn about_sheet(st: &State, k: &Kit, width: f32, layer: &mut Vec<El>) {
 }
 
 pub fn view(st: &State, cx: &mut Cx<State>) -> El {
-    let k = Kit::neutral(cx.system_dark());
+    // Text follows the device's text size (app.md, Accessibility).
+    let k = Kit::neutral(cx.system_dark()).with_text_scale(cx.system_text_scale());
     let [top, right, bottom, left] = cx.safe_area();
     let width = cx.window_size().0 - left - right;
     st.width.set(width);
     let height = cx.window_size().1 - top - bottom.max(cx.keyboard_inset());
     let device = Device {
         pane: [width, height],
+        unsaved: st.unsaved,
         ..st.device.clone()
     };
     // An image opened at full size covers the window, on Rune's stack, at any width.
@@ -722,19 +797,25 @@ pub fn app(fetch: Arc<dyn Fetch>, prefs: Prefs, device: Device) -> App<State> {
     };
     let mut app = App::new(spec).on_key_capture(keys);
     if cfg!(target_os = "macos") {
-        app = app.menu_item(MenuItem::about("About Yard", |st: &mut State, _| {
-            open_about(st)
-        }));
-        let comma = "cmd+comma".parse().expect("a shortcut Rune knows");
-        app = app.menu_item(
-            MenuItem::new("Settings…", settings::open_from_menu)
-                .id("settings")
-                .key_equivalent(comma),
-        );
+        for item in mac::items(mac::Enabled::default()) {
+            app = app.menu_item(item);
+        }
+        // Closed, the window hides and the app runs on, its count on the Dock icon.
+        app = app
+            .keep_running()
+            .on_close(mac::closed)
+            .on_quit(mac::quit)
+            .on_visibility(mac::shown)
+            .on_reopen(mac::reopened)
+            .on_placement(mac::placed);
+        if let Some(placed) = mac::kept_place(&prefs) {
+            app = app.window_placement(placed);
+        }
     }
     let handle = app.handle();
     let ready = handle.clone();
     let clock = handle.clone();
+    let count = handle.clone();
     app.init(move || State::new(fetch, prefs, device, Some(handle)))
         // A kept origin goes straight to Home, which reads once the first frame is up.
         .on_ready(move |_| {
@@ -743,6 +824,9 @@ pub fn app(fetch: Arc<dyn Fetch>, prefs: Prefs, device: Device) -> App<State> {
                 home::refresh(st);
             });
             keep_clock_fresh(clock.clone());
+            if cfg!(target_os = "macos") {
+                mac::keep_count_fresh(count.clone());
+            }
         })
 }
 

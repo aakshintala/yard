@@ -53,20 +53,24 @@ pub(crate) const BASE_ENV: &[&str] = &[
 /// A child process for a test: `program` with an empty environment but for
 /// [`BASE_ENV`]. `PATH` is [`SYSTEM_PATH`], so a tool from elsewhere, such
 /// as `node` or `cargo`, runs only when the test passes
-/// `.env("PATH", path_with(&["node"]))`. `HOME` and `TMPDIR` are new, empty
-/// dirs of this child alone under [`temp_root`]: what one child writes there,
-/// no other child, in this test or another, sees. git reads no system or
-/// global config, never
-/// prompts, and commits as a fixed test identity. A test sets anything else
-/// the child needs with `.env`, such as a token or a git setting.
+/// `.env("PATH", path_with(&["node"]))`. `HOME` is a new, empty dir of this
+/// child alone under [`temp_root`]: what one child writes there, no other
+/// child, in this test or another, sees. `TMPDIR` is [`child_tmp`], one dir
+/// every child of this test process shares: on macOS `/usr/bin/git` is the
+/// `xcrun` shim, which takes about 59 ms a call with a new `TMPDIR` and about
+/// 12 ms with one it has seen. Nothing a test relies on is written there; a
+/// test whose child needs a private temp dir makes its own [`TempDir`] and
+/// passes it with `.env("TMPDIR", &dir)`. git reads no system or global
+/// config, never prompts, and commits as a fixed test identity. A test sets
+/// anything else the child needs with `.env`, such as a token or a git
+/// setting.
 pub(crate) fn command(program: impl AsRef<OsStr>) -> Command {
-    let scratch = temp_path("child");
     let mut command = Command::new(program);
     command
         .env_clear()
         .env("PATH", SYSTEM_PATH)
-        .env("HOME", made(scratch.join("home")))
-        .env("TMPDIR", made(scratch.join("tmp")))
+        .env("HOME", made(temp_path("child-home")))
+        .env("TMPDIR", child_tmp())
         .env("LC_ALL", "C")
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
@@ -76,6 +80,13 @@ pub(crate) fn command(program: impl AsRef<OsStr>) -> Command {
         .env("GIT_COMMITTER_NAME", "yard test")
         .env("GIT_COMMITTER_EMAIL", "test@example.invalid");
     command
+}
+
+/// The `TMPDIR` every [`command`] child of this test process shares, made
+/// once under [`temp_root`] and removed with it.
+pub(crate) fn child_tmp() -> &'static Path {
+    static TMP: OnceLock<PathBuf> = OnceLock::new();
+    TMP.get_or_init(|| made(temp_path("child-tmp")))
 }
 
 /// [`SYSTEM_PATH`] after the dir of each of `tools` on the host's `PATH`.
@@ -173,6 +184,19 @@ fn set_mode(path: &Path, mode: u32) {
 /// gone sooner removes it, or holds a [`TempDir`] instead.
 pub(crate) fn temp_path(name: &str) -> PathBuf {
     unique_path(temp_root(), name)
+}
+
+/// Write a cargo config with an empty rustc wrapper into `root`. Every cargo
+/// config search from a directory under `root` stops there, so no job a test
+/// runs there finds the machine's sccache and starts the shared server under
+/// a `TMPDIR` the test deletes.
+pub(crate) fn no_rustc_wrapper(root: &Path) {
+    std::fs::create_dir_all(root.join(".cargo")).unwrap();
+    std::fs::write(
+        root.join(".cargo/config.toml"),
+        "[build]\nrustc-wrapper = \"\"\n",
+    )
+    .unwrap();
 }
 
 /// [`temp_path`] under [`shared_root`], for the fixtures of a test that runs
