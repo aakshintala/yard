@@ -1253,8 +1253,11 @@ impl LiveJobRunner {
         }
         command.env("TMPDIR", &tmp);
         // The checkout the check runs in (a slot's, not the lane's), for
-        // the form check of a `yard job end` it runs.
-        command.env("YARD_WORKTREE", cwd);
+        // the form check of a `yard job end` it runs. Canonical, so it is
+        // the path `pwd` prints there even with a link above it (`/tmp` on
+        // macOS).
+        let worktree = fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
+        command.env("YARD_WORKTREE", worktree);
         self.git_env(&mut command)?;
         command.args(["--", "/bin/sh"]);
         // A cargo that finds no sccache server starts one inside this run's

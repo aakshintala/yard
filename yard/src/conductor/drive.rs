@@ -43,6 +43,7 @@ use crate::types::{
 };
 use serde_json::json;
 
+mod merge_readback;
 mod strays;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -240,6 +241,10 @@ impl<E: Into<ConductorError>> From<E> for Halt {
     }
 }
 
+/// How long a merge lock is kept when the merge's outcome is unknown and
+/// no park recorded it.
+const KEPT_UNKNOWN: Duration = Duration::from_secs(24 * 60 * 60);
+
 /// A repo's merge lock, held by this pass from before the merge check until
 /// the merge call returns or fails (contracts.md, the merge step; t-473).
 /// Its keeper renews the lease from the take until the drop, whatever the
@@ -253,9 +258,17 @@ struct MergeLock<'a> {
     holder: &'a str,
     lease: Duration,
     keeper: Option<crate::store::MergeLockKeeper>,
+    /// Set when the merge's outcome is unknown and could not be recorded:
+    /// the drop leaves the lock to its lease, so no other ticket merges first.
+    keep_to_lease: std::cell::Cell<bool>,
 }
 
 impl MergeLock<'_> {
+    /// Leave the lock to its lease when dropped (t-565).
+    fn keep_to_lease(&self) {
+        self.keep_to_lease.set(true);
+    }
+
     /// Renew the lease. False when it ran out, another ticket took it, or
     /// the keeper could not renew it for a lease (then the lock may run out
     /// during the merge call, so the pass does not make it).
@@ -290,6 +303,21 @@ impl Drop for MergeLock<'_> {
     fn drop(&mut self) {
         // The keeper stops first, so no renewal follows the release.
         drop(self.keeper.take());
+        if self.keep_to_lease.get() {
+            // The outcome is unknown and unrecorded: the lock is not
+            // released but kept for a day, for a role to look at (t-565).
+            match self
+                .store
+                .renew_merge_lock(self.repo, self.ticket, self.holder, KEPT_UNKNOWN)
+            {
+                Ok(true) => {}
+                other => eprintln!(
+                    "yardd: keeping {}'s merge lock on {}: {other:?}",
+                    self.ticket, self.repo
+                ),
+            }
+            return;
+        }
         if let Err(error) = self
             .store
             .release_merge_lock(self.repo, self.ticket, self.holder)
@@ -1597,6 +1625,7 @@ impl Conductor<'_> {
             .store
             .keep_merge_lock(&ticket.repo, ticket.id, holder, lease);
         Ok(MergeLock {
+            keep_to_lease: std::cell::Cell::new(false),
             store: self.store,
             repo: &ticket.repo,
             ticket: ticket.id,
@@ -2503,24 +2532,11 @@ impl Conductor<'_> {
                     // The record is cleared by the ticket's next claim.
                     eprintln!("yardd: ending {}'s merge record: {error}", ticket.id);
                 }
-                let commit = match merged {
-                    Err(PortError::LockLost { .. }) => {
-                        let lease = self.config().merge_lock_lease;
-                        return Err(merge_lock_wait(&ticket.repo, ticket.id, lease));
-                    }
-                    Err(PortError::NotMergeable { message, .. }) => {
-                        let event = Event::MergeRefused {
-                            commit: head.clone(),
-                            message: message.clone(),
-                            count: facts.merge_refusals + 1,
-                        };
-                        self.append(ticket.id, &event)?;
-                        return Err(Halt::Wait(Step::Merge, Wait::MergeRefused(message)));
-                    }
-                    merged => merged?,
-                };
+                let commit = self.merge_result(ticket, pr, head, facts, lock.as_ref(), merged)?;
+                // Recorded before the lock goes (t-565).
+                self.append(ticket.id, &Event::Merged { pr, commit })?;
                 drop(lock);
-                Event::Merged { pr, commit }
+                return Ok(());
             }
             Step::AfterMerge => return self.after_merge(ticket, facts),
         };

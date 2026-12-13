@@ -219,6 +219,9 @@ pub struct LiveGitHub {
     /// While a post or merge under the review gate is made: when it began,
     /// and the rate-limit time slept so far. See [`GITHUB_TIMEOUT`].
     gated: Cell<Option<(Timestamp, Duration)>>,
+    /// While a bounded read is made ([`GitHub::fetch_pr_within`]): when it
+    /// began, and how long it may take in all.
+    within: Cell<Option<(Timestamp, Duration)>>,
     clock: Arc<dyn Clock>,
     log: CallLog,
     /// Whether a failure to write the call log has been reported yet.
@@ -350,6 +353,7 @@ impl LiveGitHub {
             http,
             gated_http,
             gated: Cell::new(None),
+            within: Cell::new(None),
             clock,
             log,
             log_failed: Cell::new(false),
@@ -1082,6 +1086,11 @@ impl LiveGitHub {
             {
                 return Err(PortError::LockLost { port: "github" });
             }
+            if self.within_left().is_some_and(|left| left.is_zero()) {
+                return Err(unavailable(format!(
+                    "{method} {route}: the read used the time it was given"
+                )));
+            }
             if self.gated_spent() >= GATED_START_BEFORE {
                 return Err(unavailable(format!(
                     "{method} {route}: the call under the review gate used its time"
@@ -1110,6 +1119,7 @@ impl LiveGitHub {
                 Some(wait)
                     if attempt < RETRIES
                         && slept + wait <= LONGEST_WAIT
+                        && self.within_left().is_none_or(|left| wait < left)
                         && (self.gated.get().is_none()
                             || self.gated_spent() + wait < GATED_START_BEFORE) =>
                 {
@@ -1158,11 +1168,28 @@ impl LiveGitHub {
     /// no other merge lands before it. The request ends at the timeout, and
     /// `send` sent it only with more than the timeout left on the lease.
     fn send_once(&self, bearer: &str, method: &str, url: &str, body: Option<&Value>) -> Attempt {
+        if let Some(left) = self.within_left() {
+            let bounded: ureq::Agent = ureq::Agent::config_builder()
+                .http_status_as_error(false)
+                .timeout_global(Some(left.min(REQUEST_TIMEOUT)))
+                .user_agent("yard")
+                .build()
+                .into();
+            return attempt(&bounded, &*self.clock, bearer, method, url, body);
+        }
         let http = match self.gated.get() {
             Some(_) => &self.gated_http,
             None => &self.http,
         };
         attempt(http, &*self.clock, bearer, method, url, body)
+    }
+
+    /// What is left of the time a bounded read was given; `None` for any
+    /// other call.
+    fn within_left(&self) -> Option<Duration> {
+        let (began, within) = self.within.get()?;
+        let passed = u64::try_from(self.clock.now().0.saturating_sub(began.0)).unwrap_or(0);
+        Some(within.saturating_sub(Duration::from_millis(passed)))
     }
 
     /// Time a call under the review gate has used so far; zero for any other.
@@ -1798,6 +1825,18 @@ impl GitHub for LiveGitHub {
             behind: pull.mergeable_state.as_deref() == Some("behind"),
             draft: pull.draft,
         })
+    }
+
+    fn fetch_pr_within(
+        &self,
+        repo: &str,
+        pr: PrNumber,
+        within: Duration,
+    ) -> Result<PrSnapshot, PortError> {
+        self.within.set(Some((self.clock.now(), within)));
+        let result = self.fetch_pr(repo, pr);
+        self.within.set(None);
+        result
     }
 
     fn post_status(

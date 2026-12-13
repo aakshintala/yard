@@ -458,6 +458,18 @@ pub trait GitHub {
     /// The PR as GitHub returns it, unjudged. Callers use [`GitHub::read_pr`].
     fn fetch_pr(&self, repo: &str, pr: PrNumber) -> Result<PrSnapshot, PortError>;
 
+    /// [`GitHub::fetch_pr`] that takes no longer than `within` in all: an
+    /// adapter cuts each request to what is left of it, and fails the read
+    /// once it is used up. An adapter with no such bound reads as `fetch_pr`.
+    fn fetch_pr_within(
+        &self,
+        repo: &str,
+        pr: PrNumber,
+        _within: std::time::Duration,
+    ) -> Result<PrSnapshot, PortError> {
+        self.fetch_pr(repo, pr)
+    }
+
     /// Read the PR's head and checks and apply [`PrRead::judge`]. Adapters
     /// implement `fetch_pr` and leave this as it is.
     fn read_pr(&self, repo: &str, pr: PrNumber, pushed: &CommitSha) -> Result<PrRead, PortError> {
@@ -799,6 +811,15 @@ impl GitHub for ForTicket<'_> {
 
     fn fetch_pr(&self, repo: &str, pr: PrNumber) -> Result<PrSnapshot, PortError> {
         self.scoped(|github| github.fetch_pr(repo, pr))
+    }
+
+    fn fetch_pr_within(
+        &self,
+        repo: &str,
+        pr: PrNumber,
+        within: std::time::Duration,
+    ) -> Result<PrSnapshot, PortError> {
+        self.scoped(|github| github.fetch_pr_within(repo, pr, within))
     }
 
     fn post_status(
