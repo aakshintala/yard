@@ -4604,8 +4604,8 @@ fn the_supervisor_cancels_a_model_job_past_its_limit_with_nobody_waiting() {
     assert!(log.contains("ran past its timeout of 10 s"), "{log}");
 }
 
-/// H2: the `no_block` retry resumes the first job's harness session with
-/// the short ask, as a new job under its own key. A job with no session to
+/// H2: a resume continues the first job's harness session with the prompt
+/// it is given, as a new job under its own key. A job with no session to
 /// resume fails the resume before any job dir exists, so the fresh start under
 /// that key starts a new session.
 #[test]
