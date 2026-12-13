@@ -238,7 +238,10 @@ const MIGRATIONS: &[(&str, &str)] = include!(concat!(env!("OUT_DIR"), "/migratio
 /// after its SQL: by the migration's name.
 fn data_step(tx: &Transaction<'_>, name: &str, now: Timestamp) -> Result<(), StoreError> {
     match name {
-        baseline::BASELINE => blocks::start_record(tx, now),
+        baseline::BASELINE => {
+            baseline::set_generation(tx, baseline::squashes().len())?;
+            blocks::start_record(tx, now)
+        }
         _ => Ok(()),
     }
 }
@@ -582,7 +585,7 @@ impl Store {
         backup_dir: &Path,
     ) -> Result<Store, StoreError> {
         let conn = Store::connect(path)?;
-        if copy_name(&conn, MIGRATIONS)?.is_none() {
+        if copy_name(&conn, MIGRATIONS, &baseline::squashes())?.is_none() {
             return Store::prepare(conn, clock);
         }
         // Two openers can both see the migration pending. One lock covers the
@@ -704,7 +707,7 @@ impl Store {
         if self.migrated(migrations)? {
             return Ok(());
         }
-        self.fold(&baseline::squashes())?;
+        self.fold(migrations, &baseline::squashes())?;
         for (name, sql) in migrations {
             let tx = self.transaction()?;
             // Checked under the write lock in every transaction, so a newer
@@ -744,9 +747,16 @@ impl Store {
         let recorded: i64 =
             tx.query_row("SELECT COUNT(*) FROM migrations", [], |row| row.get(0))?;
         // Equal counts with none unknown means each known name is recorded.
+        // A baseline of an earlier squash still has folding to do.
+        let squashed: bool = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM migrations WHERE name = ?1)",
+            [baseline::BASELINE],
+            |row| row.get(0),
+        )?;
         Ok(
             usize::try_from(recorded).is_ok_and(|count| count == migrations.len())
-                && refuse_unknown(&tx, migrations).is_ok(),
+                && refuse_unknown(&tx, migrations).is_ok()
+                && (!squashed || baseline::generation(&tx)? >= baseline::squashes().len()),
         )
     }
 
@@ -754,7 +764,7 @@ impl Store {
     /// of the migrations `squashes` replaced into one of the baseline. A store
     /// with tables and no `migrations` table predates recording migrations by
     /// name, so is older than the baseline: refused.
-    fn fold(&self, squashes: &[Vec<&str>]) -> Result<(), StoreError> {
+    fn fold(&self, migrations: &[(&str, &str)], squashes: &[Vec<&str>]) -> Result<(), StoreError> {
         let tx = self.transaction()?;
         let tracked: bool = tx.query_row(
             "SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'migrations')",
@@ -775,6 +785,21 @@ impl Store {
                      applied_at INTEGER NOT NULL
                  ) STRICT",
             )?;
+        }
+        // A store from a newer build is refused before anything is folded.
+        let known = |name: &str| {
+            migrations.iter().any(|(known, _)| *known == name)
+                || squashes.iter().flatten().any(|replaced| *replaced == name)
+        };
+        let unknown = {
+            let mut statement = tx.prepare("SELECT name FROM migrations ORDER BY name")?;
+            let recorded: Vec<String> = statement
+                .query_map([], |row| row.get(0))?
+                .collect::<Result<_, _>>()?;
+            recorded.into_iter().find(|name| !known(name))
+        };
+        if let Some(unknown) = unknown {
+            return Err(StoreError::UnknownMigration(unknown));
         }
         baseline::fold(&tx, squashes)?;
         tx.commit()?;
@@ -863,7 +888,11 @@ fn routed(config: &crate::config::Config, store: &Store) -> Result<ParkRouting, 
 /// The name of the last applied migration when opening would change the
 /// stored schema, else `None`: a fresh store has nothing to copy, and one
 /// with no `migrations` table is refused unchanged.
-fn copy_name(conn: &Connection, migrations: &[(&str, &str)]) -> Result<Option<String>, StoreError> {
+fn copy_name(
+    conn: &Connection,
+    migrations: &[(&str, &str)],
+    squashes: &[Vec<&str>],
+) -> Result<Option<String>, StoreError> {
     let tracked: bool = conn.query_row(
         "SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'migrations')",
         [],
@@ -877,9 +906,17 @@ fn copy_name(conn: &Connection, migrations: &[(&str, &str)]) -> Result<Option<St
         let recorded: Vec<String> = statement
             .query_map([], |row| row.get(0))?
             .collect::<Result<_, _>>()?;
-        let pending = migrations
+        // Folding is a change too: a recorded replaced name, or the baseline
+        // of an earlier squash, is pending work.
+        let folding = recorded
             .iter()
-            .any(|(name, _)| !recorded.iter().any(|done| done == name));
+            .any(|done| squashes.iter().flatten().any(|name| name == done))
+            || (recorded.iter().any(|done| done == baseline::BASELINE)
+                && baseline::generation(conn)? < squashes.len());
+        let pending = folding
+            || migrations
+                .iter()
+                .any(|(name, _)| !recorded.iter().any(|done| done == name));
         match recorded.last() {
             Some(last) if pending => last.clone(),
             _ => return Ok(None),
@@ -909,7 +946,18 @@ fn back_up_before_migrating(
     dir: &Path,
     now: Timestamp,
 ) -> Result<(), StoreError> {
-    let Some(last) = copy_name(conn, migrations)? else {
+    back_up_before_folding(conn, migrations, &baseline::squashes(), dir, now)
+}
+
+/// [`back_up_before_migrating`] for the squashes `squashes` lists.
+fn back_up_before_folding(
+    conn: &Connection,
+    migrations: &[(&str, &str)],
+    squashes: &[Vec<&str>],
+    dir: &Path,
+    now: Timestamp,
+) -> Result<(), StoreError> {
+    let Some(last) = copy_name(conn, migrations, squashes)? else {
         return Ok(());
     };
     let error = |source| StoreError::PreMigrationBackup {

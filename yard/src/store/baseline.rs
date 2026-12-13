@@ -4,7 +4,7 @@
 
 use std::collections::BTreeSet;
 
-use rusqlite::{OptionalExtension, Transaction};
+use rusqlite::{Connection, OptionalExtension, Transaction};
 
 use super::StoreError;
 
@@ -54,10 +54,15 @@ pub(super) fn fold(tx: &Transaction<'_>, squashes: &[Vec<&str>]) -> Result<(), S
             .collect::<Result<_, _>>()?
     };
     let replaced: Vec<&str> = squashes.iter().flatten().copied().collect();
-    if !replaced.iter().any(|name| recorded.contains(*name)) {
+    let folded = recorded.contains(BASELINE);
+    if folded && generation(tx)? >= squashes.len() {
         return Ok(());
     }
-    let folded = recorded.contains(BASELINE);
+    if !folded && !replaced.iter().any(|name| recorded.contains(*name)) {
+        return Ok(());
+    }
+    // A store that has the baseline of an earlier squash must record every
+    // name the newest one replaced, though none is also a way to be older.
     let needed = match squashes.split_last() {
         Some((newest, _)) if folded => newest.clone(),
         _ => replaced.clone(),
@@ -95,6 +100,21 @@ pub(super) fn fold(tx: &Transaction<'_>, squashes: &[Vec<&str>]) -> Result<(), S
         "INSERT OR IGNORE INTO migrations (name, applied_at) VALUES (?1, ?2)",
         rusqlite::params![BASELINE, first],
     )?;
+    set_generation(tx, squashes.len())?;
+    Ok(())
+}
+
+/// How many squashes the baseline recorded in the store holds, kept in the
+/// file's `application_id`: the baseline's name is the same in every squash,
+/// so the records alone cannot say which one a store has.
+pub(super) fn generation(conn: &Connection) -> Result<usize, StoreError> {
+    let id: i64 = conn.query_row("PRAGMA application_id", [], |row| row.get(0))?;
+    Ok(usize::try_from(id).unwrap_or(0))
+}
+
+/// Record that the store holds the baseline of the newest squash.
+pub(super) fn set_generation(conn: &Connection, squashes: usize) -> Result<(), StoreError> {
+    conn.execute_batch(&format!("PRAGMA application_id = {squashes}"))?;
     Ok(())
 }
 

@@ -218,8 +218,16 @@ fn a_later_squash_folds_a_folded_store_by_the_names_it_replaced() {
         folded(&conn, &squashes),
         Err(StoreError::BeforeBaseline(_))
     ));
-    // Nothing replaced is recorded: nothing to do.
+    // The previous baseline and none of the second squash's names: older
+    // than the new baseline, refused.
     let conn = records(&[(BASELINE, 5)]);
+    assert!(matches!(
+        folded(&conn, &squashes),
+        Err(StoreError::BeforeBaseline(_))
+    ));
+    // Nothing replaced is recorded and the store holds this baseline.
+    let conn = records(&[(BASELINE, 5)]);
+    set_generation(&conn, 2).unwrap();
     assert_eq!(folded(&conn, &squashes).unwrap(), owned(&[(BASELINE, 5)]));
 }
 
@@ -230,4 +238,43 @@ fn the_list_reads_squashes_and_skips_comments() {
         read(text),
         [vec!["0001_a", "0002_a"], vec!["202701010000_b"]]
     );
+}
+
+#[test]
+fn a_second_squash_backs_the_store_up_before_folding() {
+    let dir = crate::testing::temp_path("fold-second-backup");
+    let _ = std::fs::remove_dir_all(&dir);
+    let squashes = [vec!["0001_a"], vec!["202701010000_b"]];
+    // Folded by the first squash, then given one the second replaced.
+    let conn = records(&[(BASELINE, 5), ("202701010000_b", 7)]);
+    set_generation(&conn, 1).unwrap();
+    let list = [(BASELINE, "")];
+    crate::store::back_up_before_folding(&conn, &list, &squashes, &dir, Timestamp(1_000)).unwrap();
+    assert_eq!(backups(&dir).len(), 1);
+    // The store the baseline of the newest squash holds needs none.
+    let dir = crate::testing::temp_path("fold-second-none");
+    let _ = std::fs::remove_dir_all(&dir);
+    let conn = records(&[(BASELINE, 5)]);
+    set_generation(&conn, 2).unwrap();
+    crate::store::back_up_before_folding(&conn, &list, &squashes, &dir, Timestamp(1_000)).unwrap();
+    assert!(!dir.exists() || backups(&dir).is_empty());
+}
+
+#[test]
+fn a_pre_squash_store_that_records_a_newer_migration_is_left_unfolded() {
+    let dir = crate::testing::temp_path("fold-newer");
+    let path = store_from_before(&dir);
+    Connection::open(&path)
+        .unwrap()
+        .execute(
+            "INSERT INTO migrations (name, applied_at) VALUES ('209901010000_future', 1)",
+            [],
+        )
+        .unwrap();
+    let error = Store::open(&path, Arc::new(SystemClock)).err().unwrap();
+    assert!(matches!(error, StoreError::UnknownMigration(_)), "{error}");
+    let conn = Connection::open(&path).unwrap();
+    assert_eq!(recorded(&conn).len(), 120);
+    assert!(!recorded(&conn).contains(&BASELINE.to_string()));
+    let _ = std::fs::remove_dir_all(&dir);
 }
