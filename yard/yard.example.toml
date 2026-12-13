@@ -117,6 +117,14 @@ merge_uncounted = ["Cargo.lock"]
 # the same tree, command and tools on the same host, which then does not
 # run. 0 turns receipts off. Default 3.
 # receipt_days = 3
+# Optional: the build directories, relative to the worktree root, an idle
+# worktree loses when its ticket closes, after a park of park_clean_after
+# (<n>h or <n>d), or on a low disk. Each must be a real directory holding
+# cargo's CACHEDIR.TAG with no tracked file under it. An absolute path, or one
+# with `..`, fails config load. Default ["target"] and "24h". Yard's own repo:
+#   park_clean = ["yard/target", "app/target"]
+# park_clean = ["target"]
+# park_clean_after = "24h"
 # Optional: the pipeline this repo's tickets run, a `[pipeline.<name>]`
 # below, or one per kind: `{ task = "default", bug = "default", sweep =
 # "sweep" }`. Unset: the built-in `default`, today's order

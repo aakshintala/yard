@@ -1301,9 +1301,14 @@ impl Git for FakeGit {
         Ok(worktree)
     }
 
-    fn clear_build(&self, _repo: &str, ticket: TicketId) -> Result<u64, PortError> {
+    fn clear_build(
+        &self,
+        _repo: &str,
+        ticket: TicketId,
+        _paths: &[String],
+    ) -> Result<Vec<super::ClearedPath>, PortError> {
         self.cleared.borrow_mut().push(ticket);
-        Ok(0)
+        Ok(Vec::new())
     }
 
     fn delete_branch(

@@ -15,6 +15,7 @@ use crate::types::Tier;
 
 pub mod glob;
 pub mod live;
+pub mod park_clean;
 
 pub use glob::Glob;
 pub use live::Live;
@@ -1863,6 +1864,13 @@ pub struct Repo {
     /// is removed before the next build in it. Unset: no cap.
     #[serde(default)]
     pub cache_max_gb: Option<u64>,
+    /// The build directories, relative to the worktree, an idle worktree
+    /// loses (repos.md section 5). Default `["target"]`.
+    #[serde(default = "park_clean::default_park_clean")]
+    pub park_clean: Vec<String>,
+    /// How long a park keeps them. Default 24 hours.
+    #[serde(default)]
+    pub park_clean_after: park_clean::ParkCleanAfter,
 }
 
 /// `[repos.<name>] job_build_dir`.
@@ -3667,6 +3675,8 @@ impl Config {
                     serde::de::Error::custom(format!("[repos.{name:?}.second_review] {error}"))
                 })?;
             }
+            park_clean::check_park_clean(&repo.park_clean)
+                .map_err(|error| serde::de::Error::custom(format!("[repos.{name:?}] {error}")))?;
             if let Some(patterns) = &repo.failed_test_pattern {
                 patterns.compile().map_err(|error| {
                     serde::de::Error::custom(format!("[repos.{name:?}] {error}"))
@@ -5249,6 +5259,8 @@ type = "merge"
             briefs: None,
             job_build_dir: JobBuildDir::Slot,
             cache_max_gb: None,
+            park_clean: park_clean::default_park_clean(),
+            park_clean_after: Default::default(),
         };
         let touches = |paths: &[&str]| {
             let paths: Vec<String> = paths.iter().map(|path| path.to_string()).collect();

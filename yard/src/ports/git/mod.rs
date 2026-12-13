@@ -173,6 +173,19 @@ pub struct ClosedWorkflows {
     pub files: Vec<WorkflowFile>,
 }
 
+/// One `park_clean` path a [`Git::clear_build`] looked at, present in the
+/// worktree: deleted, with the bytes freed, or left whole, saying why.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClearedPath {
+    /// As listed, relative to the worktree.
+    pub path: String,
+    /// The bytes the worktree's disk gained; 0 when skipped.
+    pub bytes: u64,
+    /// Why it was left whole, when it was.
+    #[serde(default)]
+    pub skipped: Option<String>,
+}
+
 /// What a ticket's worktree holds now, read before a job is stopped.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorktreeState {
@@ -524,11 +537,19 @@ pub trait Git {
     fn remove_worktree(&self, repo: &str, ticket: TicketId) -> Result<Worktree, PortError>;
 
     /// Delete the build output in the ticket's worktree, found by repo and
-    /// ticket: every directory named `target` that holds a `CACHEDIR.TAG`,
-    /// as cargo's do, so a source directory of that name is kept. The
-    /// worktree, its other files and its branch stay. Returns the bytes the
-    /// worktree's disk gained. A worktree that does not exist frees nothing.
-    fn clear_build(&self, repo: &str, ticket: TicketId) -> Result<u64, PortError>;
+    /// ticket: each of `paths` (the repo's `park_clean`, relative to the
+    /// worktree) that is a real directory, not a symlink, resolves inside
+    /// the worktree, holds cargo's `CACHEDIR.TAG` at its top and has no
+    /// tracked file under it. One that fails any of these is left whole and
+    /// returned with why; one that does not exist is left out. The worktree,
+    /// its other files, its git data and its branch stay. A worktree that
+    /// does not exist clears nothing.
+    fn clear_build(
+        &self,
+        repo: &str,
+        ticket: TicketId,
+        paths: &[String],
+    ) -> Result<Vec<ClearedPath>, PortError>;
 
     /// Delete the ticket's branch on the remote and return its name. Found by
     /// repo and ticket, like [`Git::remove_worktree`]. A moved ticket's work

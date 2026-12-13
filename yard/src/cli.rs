@@ -3854,6 +3854,8 @@ pub fn live_ports(
         briefs: None,
         job_build_dir: crate::config::JobBuildDir::Slot,
         cache_max_gb: None,
+        park_clean: crate::config::park_clean::default_park_clean(),
+        park_clean_after: Default::default(),
     });
     let mut git = LiveGit::new(&config.clones, &config.worktrees);
     git.main = repo.base_branch.clone();

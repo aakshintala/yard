@@ -591,9 +591,13 @@ pub trait Lanes: Send + Sync {
         }))
     }
 
-    /// Delete the build output in the ticket's worktree through the git of
-    /// the ticket's host ([`Git::clear_build`]); the bytes freed.
-    fn clear_build(&self, ticket: TicketId) -> Result<u64, ConductorError> {
+    /// Delete the build output at `paths` in the ticket's worktree through
+    /// the git of the ticket's host ([`Git::clear_build`]).
+    fn clear_build(
+        &self,
+        ticket: TicketId,
+        _paths: &[String],
+    ) -> Result<Vec<crate::ports::git::ClearedPath>, ConductorError> {
         Err(ConductorError::Port(PortError::Failed {
             port: "git",
             message: format!("this yardd has no git, so cannot clear {ticket}'s build"),
@@ -727,11 +731,11 @@ pub fn run_pass_on(
         let now = live.map(crate::config::Live::get);
         gate::Need::of_ticket(now.as_deref().unwrap_or(config), ports.store, &repo, id)
     };
-    let clear_one = |ticket: TicketId| {
+    let clear_one = |ticket: TicketId, paths: &[String]| {
         let repo = ports.store.ticket(ticket).map_err(|e| e.to_string())?.repo;
         ports
             .git
-            .clear_build(&repo, ticket)
+            .clear_build(&repo, ticket, paths)
             .map_err(|e| e.to_string())
     };
     let clear = || {
@@ -1567,12 +1571,18 @@ impl Lanes for LiveLanes {
         routed.send(job, text)
     }
 
-    fn clear_build(&self, ticket: TicketId) -> Result<u64, ConductorError> {
+    fn clear_build(
+        &self,
+        ticket: TicketId,
+        paths: &[String],
+    ) -> Result<Vec<crate::ports::git::ClearedPath>, ConductorError> {
         let store = Store::open_configured(&self.config.get(), Arc::new(SystemClock))?;
         let repo = store.ticket(ticket)?.repo;
         let live = live_ports(&self.config.get(), &self.yard, Some(&repo), &self.tokens)?;
         let host = ticket_host(&store, &self.config.get(), ticket)?;
-        Ok(self.git(&host, live.git)?.clear_build(&repo, ticket)?)
+        Ok(self
+            .git(&host, live.git)?
+            .clear_build(&repo, ticket, paths)?)
     }
 
     fn park_bundle(

@@ -1,8 +1,9 @@
 //! Build output does not outlive the need for it (repos.md section 3,
 //! "Keeping the directories small", and section 5, `clear_below_gb`).
 //!
-//! A worktree with no job running is idle. Its build output goes at once
-//! when its ticket is closing or closed, and a day after the ticket parked.
+//! A worktree with no job running is idle. Its build output, the repo's
+//! `park_clean` directories, goes at once when its ticket is closing or
+//! closed, and `park_clean_after` after the ticket parked.
 //! Each tick, before its launches, and again before a build takes its
 //! slot, a host whose lanes disk is under the higher of `clear_below_gb`
 //! and its `min_free_gb` clears idle worktrees, closing first, then
@@ -19,14 +20,14 @@ use std::time::Duration;
 
 use serde_json::json;
 
+use crate::config::park_clean::{ParkCleanAfter, default_park_clean};
+use crate::ports::git::ClearedPath;
+
 use super::{Dispatcher, PLACED, RELEASES, STOPS, connected, forgotten, pinned, running_jobs};
 use crate::config::Config;
 use crate::service::Shared;
 use crate::store::{BUILD_CLEARED, EventRow, Store, StoreError, Ticket, TicketState};
 use crate::types::{TicketId, Timestamp};
-
-/// How long a parked ticket keeps its build output (D-435-1): fixed.
-pub const PARK_KEEPS_BUILD: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// What an idle worktree's ticket is doing, in the order a low disk clears
 /// them.
@@ -49,6 +50,10 @@ pub(super) struct IdleWorktree {
     pub since: Timestamp,
     /// When its last job ended, or the worktree was made if none has.
     pub last_end: Timestamp,
+    /// Its repo's `park_clean`: the directories a clear deletes.
+    pub paths: Vec<String>,
+    /// Its repo's `park_clean_after`: how long a park keeps them.
+    pub after: Duration,
 }
 
 impl IdleWorktree {
@@ -56,9 +61,7 @@ impl IdleWorktree {
     fn due(&self, now: Timestamp) -> Option<&'static str> {
         match self.idle {
             Idle::Closing => Some("closed"),
-            Idle::Parked if now.0 - self.since.0 >= PARK_KEEPS_BUILD.as_millis() as i64 => {
-                Some("parked a day")
-            }
+            Idle::Parked if now.0 - self.since.0 >= self.after.as_millis() as i64 => Some("park"),
             _ => None,
         }
     }
@@ -123,12 +126,17 @@ fn idle_worktree(
         return Ok(None);
     }
     let (idle, since) = standing(&events, last_end, ticket.state == TicketState::Closed);
+    let repo = config.repos.get(&ticket.repo);
     Ok(Some(IdleWorktree {
         ticket: ticket.id,
         host,
         idle,
         since,
         last_end,
+        paths: repo.map_or_else(default_park_clean, |repo| repo.park_clean.clone()),
+        after: repo
+            .map_or_else(ParkCleanAfter::default, |repo| repo.park_clean_after)
+            .0,
     }))
 }
 
@@ -167,13 +175,17 @@ fn standing(events: &[EventRow], last_end: Timestamp, closed: bool) -> (Idle, Ti
     (Idle::Waiting, last_end)
 }
 
-/// Deletes idle worktrees' build output, through `clear` (the bytes freed),
-/// and records each clear.
+/// Deletes the build output at the given paths in a ticket's worktree:
+/// each path cleared or skipped.
+pub type ClearFn<'a> = dyn Fn(TicketId, &[String]) -> Result<Vec<ClearedPath>, String> + 'a;
+
+/// Deletes idle worktrees' build output at the paths given, through
+/// `clear` (each path cleared or skipped), and records each clear.
 pub struct Clearing<'a> {
     pub store: &'a Store,
     pub config: &'a Config,
     pub shared: &'a Shared,
-    pub clear: &'a dyn Fn(TicketId) -> Result<u64, String>,
+    pub clear: &'a ClearFn<'a>,
 }
 
 impl Clearing<'_> {
@@ -254,11 +266,8 @@ impl Clearing<'_> {
                 return;
             }
         };
-        let cleared = (self.clear)(ticket).and_then(|bytes| {
-            let payload = json!({ "bytes": bytes, "why": why });
-            self.store
-                .append_event(ticket, BUILD_CLEARED, &payload)
-                .map(|_| bytes)
+        let cleared = (self.clear)(ticket, &worktree.paths).and_then(|paths| {
+            self.record(ticket, why, &paths)
                 .map_err(|error| error.to_string())
         });
         match cleared {
@@ -269,6 +278,34 @@ impl Clearing<'_> {
             }
             Err(error) => eprintln!("yardd: clearing {ticket}'s build output: {error}"),
         }
+    }
+
+    /// One `build.cleared` per path deleted, or one with no path when none
+    /// was, so the worktree is not cleared again until its next job; one
+    /// log line per path skipped. The bytes freed in all.
+    fn record(
+        &self,
+        ticket: TicketId,
+        why: &str,
+        paths: &[ClearedPath],
+    ) -> Result<u64, StoreError> {
+        let mut bytes = 0;
+        for path in paths {
+            if let Some(skipped) = &path.skipped {
+                eprintln!("yardd: {ticket}: left {} whole: {skipped}", path.path);
+            }
+        }
+        let deleted: Vec<&ClearedPath> = paths.iter().filter(|p| p.skipped.is_none()).collect();
+        if deleted.is_empty() {
+            let payload = json!({ "bytes": 0, "why": why, "path": null });
+            self.store.append_event(ticket, BUILD_CLEARED, &payload)?;
+        }
+        for path in deleted {
+            let payload = json!({ "bytes": path.bytes, "why": why, "path": path.path });
+            self.store.append_event(ticket, BUILD_CLEARED, &payload)?;
+            bytes += path.bytes;
+        }
+        Ok(bytes)
     }
 }
 
@@ -298,9 +335,9 @@ impl Dispatcher {
     /// no build would reach the clear that also runs before each build
     /// takes its slot.
     pub(super) fn clear_builds(&self, now: Timestamp) {
-        let clear = |ticket| {
+        let clear = |ticket, paths: &[String]| {
             self.lanes
-                .clear_build(ticket)
+                .clear_build(ticket, paths)
                 .map_err(|error| error.to_string())
         };
         let clearing = Clearing {

@@ -357,9 +357,15 @@ impl Git for RemoteGit {
         self.call(ticket, GitCall::RemoveWorktree { repo })
     }
 
-    fn clear_build(&self, repo: &str, ticket: TicketId) -> Result<u64, PortError> {
+    fn clear_build(
+        &self,
+        repo: &str,
+        ticket: TicketId,
+        paths: &[String],
+    ) -> Result<Vec<crate::ports::git::ClearedPath>, PortError> {
         let repo = repo.to_string();
-        self.call(ticket, GitCall::ClearBuild { repo })
+        let paths = paths.to_vec();
+        self.call(ticket, GitCall::ClearBuild { repo, paths })
     }
 
     fn delete_branch(

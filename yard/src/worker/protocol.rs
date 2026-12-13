@@ -310,10 +310,13 @@ pub enum GitCall {
     RemoveWorktree {
         repo: String,
     },
-    /// Delete the build output in the ticket's worktree; the reply is the
-    /// bytes freed ([`crate::ports::git::Git::clear_build`]).
+    /// Delete the build output in the ticket's worktree at `paths`; the
+    /// reply is each path cleared or skipped
+    /// ([`crate::ports::git::Git::clear_build`]).
     ClearBuild {
         repo: String,
+        #[serde(default = "crate::config::park_clean::default_park_clean")]
+        paths: Vec<String>,
     },
     DeleteBranch {
         repo: String,

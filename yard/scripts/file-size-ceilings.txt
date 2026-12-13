@@ -394,3 +394,11 @@
 # t-640: a move after a review needs only the save after the build
 # t-232 pipelines load from config: this file grew with the pipeline work and merges of main
 12638 yard/tests/service.rs
+# t-659: the test Repo literal names park_clean and park_clean_after
+18555 yard/src/cli.rs
+# t-659: Repo gains park_clean and park_clean_after (parsing in config/park_clean.rs) and load checks the paths
+7040 yard/src/config.rs
+# t-659: clear_build takes the park_clean paths (body in live/clear.rs); its test covers skipped tracked, untagged and symlinked paths
+6711 yard/src/ports/git/live.rs
+# t-659: Lanes::clear_build takes the park_clean paths and returns each path cleared or skipped
+2750 yard/src/service/mod.rs
