@@ -569,3 +569,13 @@
 9370 yard/src/worker/tests.rs
 # t-638: test_report setting and its fields, on top of merges of main
 18221 yard/tests/end_to_end.rs
+# t-682: merged with main; the conflict-repair report's whole title and the main_red note's summary add these lines on top of main
+9811 yard/src/conductor/drive.rs
+# t-682: merged with main; the news-first main-check alert and its pinned first line add these lines on top of main
+7418 yard/src/dispatcher.rs
+# t-682: merged with main; the stop_notice module declaration adds this line on top of main
+1587 yard/src/store/mod.rs
+# t-682: merged with main; the conflict-repair report test's first-line and title checks add these lines on top of main
+18292 yard/tests/end_to_end.rs
+# t-682: merged with main; the required summary in these tests' blocked and question forms adds these lines on top of main
+2791 yard/tests/job_end.rs
