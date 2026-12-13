@@ -1,0 +1,326 @@
+use serde_json::{Value, json};
+
+use super::*;
+use crate::ports::job_runner::JobKind;
+use crate::store::cards::{park_card, park_controls, stop_headline};
+use crate::store::handoffs::validate;
+use crate::store::testing::{store, ticket};
+use crate::store::{HEADLINE_MAX, OWNER, Post};
+use crate::types::Timestamp;
+
+const BRANCH: &str = r#""changed": "x", "check": "x", "left_out": "", "weakened": "none""#;
+
+fn blocked(summary: Option<&str>) -> Value {
+    let mut form = json!({"blocked": {"kind": "environment", "details": "cargo was killed."}});
+    if let Some(summary) = summary {
+        form["summary"] = json!(summary);
+    }
+    form
+}
+
+fn question(summary: Option<&str>) -> Value {
+    let mut form = json!({"question": "A or B?", "kind": "design", "checked": "docs/a.md"});
+    if let Some(summary) = summary {
+        form["summary"] = json!(summary);
+    }
+    form
+}
+
+#[test]
+fn job_end_takes_a_summary_on_blocked_and_question_and_refuses_a_bad_one_with_the_rule() {
+    for node in ["build", "fix", "diagnose", "questions", "merge"] {
+        assert!(
+            validate(
+                node,
+                "blocked",
+                &blocked(Some("the box was overloaded")).to_string()
+            )
+            .is_ok()
+        );
+        assert!(
+            validate(
+                node,
+                "question",
+                &question(Some("which of two fields")).to_string()
+            )
+            .is_ok()
+        );
+    }
+    let long = "x".repeat(SUMMARY_MAX_BYTES + 1);
+    let cases = [
+        (None, "`summary`: required with outcome"),
+        (
+            Some("  "),
+            "`summary`: is blank; it must be one line of at most 80 bytes",
+        ),
+        (
+            Some("two\nlines"),
+            "`summary`: holds a newline; it must be one line of at most 80 bytes",
+        ),
+        (
+            Some(long.as_str()),
+            "`summary`: is 81 bytes; it must be one line of at most 80 bytes",
+        ),
+    ];
+    for (summary, fault) in cases {
+        for (outcome, form) in [
+            ("blocked", blocked(summary)),
+            ("question", question(summary)),
+        ] {
+            let faults = validate("build", outcome, &form.to_string()).unwrap_err();
+            assert!(
+                faults.iter().any(|line| line.starts_with(fault)),
+                "{outcome} {summary:?}: {faults:?}"
+            );
+        }
+    }
+    // Exactly 80 bytes passes; a `done` needs none.
+    let full = "y".repeat(SUMMARY_MAX_BYTES);
+    assert!(validate("build", "blocked", &blocked(Some(&full)).to_string()).is_ok());
+    assert!(validate("build", "done", &format!("{{{BRANCH}}}")).is_ok());
+}
+
+/// A ticket whose build job ended `blocked` with `form`, then parked in
+/// build with `reason`.
+fn parked_after_job(store: &Store, title: &str, form: &Value, reason: &str) -> TicketId {
+    let id = ticket(store, title, &[]).id;
+    let run = store.start_run(id, "test-host").unwrap();
+    let job = store.new_job(run, id, JobKind::Build).unwrap();
+    store
+        .end_job_with_form(id, Some(&job.key), &job.key, "blocked", &form.to_string())
+        .unwrap();
+    park(store, id, reason, "seen text");
+    id
+}
+
+fn park(store: &Store, id: TicketId, reason: &str, seen: &str) {
+    let payload = json!({"step": "build", "reason": reason, "seen": seen, "logs": []});
+    store.append_event(id, "parked", &payload).unwrap();
+}
+
+fn notice(store: &Store, id: TicketId) -> Post {
+    store.open_park(id).unwrap().expect("an open park")
+}
+
+#[test]
+fn an_environment_park_leads_with_the_job_s_summary_and_ends_with_the_whole_title() {
+    let (store, _) = store();
+    let title = format!(
+        "Make the widget refuse a fourth item {}",
+        "and more ".repeat(20)
+    );
+    let form = json!({
+        "blocked": {"kind": "environment", "details": "The box load was above 100. cargo test was killed."},
+        "summary": "the box was overloaded",
+    });
+    let id = parked_after_job(&store, &title, &form, "environment");
+    let post = notice(&store, id);
+    let head = format!("{id} stopped in build: the box was overloaded");
+    assert_eq!(post.headline.as_deref(), Some(head.as_str()));
+    assert_eq!(
+        post.body,
+        format!(
+            "{head}\n\nThe box load was above 100. cargo test was killed.\n\n\
+             Next: unpark when the host is fixed or quieter (yard unpark {id}).\n\n\
+             Ticket: {}",
+            title.trim()
+        )
+    );
+    assert_ne!(post.addressee, OWNER, "a role takes an environment park");
+    assert!(!post.body.contains("waits on") && !post.body.contains("has it"));
+}
+
+#[test]
+fn a_merge_conflict_park_names_the_first_file_and_how_many_more() {
+    let (store, _) = store();
+    let id = ticket(&store, "Fix it", &[]).id;
+    park(
+        &store,
+        id,
+        "merge_conflict",
+        "merging main abc1234 conflicts in src/a.rs, src/b.rs, src/c.rs, and the repair failed",
+    );
+    let post = notice(&store, id);
+    assert_eq!(
+        post.headline.as_deref(),
+        Some(
+            format!("{id} stopped in build: conflicts with main in src/a.rs and 2 more files")
+                .as_str()
+        )
+    );
+    let paragraphs: Vec<&str> = post.body.split("\n\n").collect();
+    assert_eq!(
+        &paragraphs[1..],
+        [
+            "Merging main conflicts in src/a.rs, src/b.rs, src/c.rs.",
+            &format!(
+                "Next: repair the conflict, or unpark to let a fix job try (yard unpark {id})."
+            ),
+            "Ticket: Fix it",
+        ]
+    );
+}
+
+#[test]
+fn an_unknown_reason_leads_with_the_reason_s_headline() {
+    let (store, _) = store();
+    let id = ticket(&store, "Fix it", &[]).id;
+    park(&store, id, "something_new", "it happened");
+    let post = notice(&store, id);
+    let head = format!("{id} stopped in build: Work stopped and needs a decision");
+    assert_eq!(post.headline.as_deref(), Some(head.as_str()));
+    assert_eq!(
+        post.body,
+        format!(
+            "{head}\n\nNext: read the detail, then unpark or close (yard unpark {id}).\n\n\
+             Ticket: Fix it"
+        )
+    );
+}
+
+#[test]
+fn a_summary_from_an_earlier_job_is_not_the_cause_of_a_later_stop() {
+    let (store, _) = store();
+    let form = blocked(Some("the box was overloaded"));
+    let id = parked_after_job(&store, "Fix it", &form, "environment");
+    store
+        .append_event(id, "unparked", &json!({"by": "flywheel"}))
+        .unwrap();
+    let run = store.start_run(id, "test-host").unwrap();
+    let job = store.new_job(run, id, JobKind::Build).unwrap();
+    store
+        .append_event(id, "job.started", &json!({"job": job.id.0, "revision": 1}))
+        .unwrap();
+    park(&store, id, "job_failed", "it crashed");
+    let post = notice(&store, id);
+    assert_eq!(
+        post.headline.as_deref(),
+        Some(format!("{id} stopped in build: The build job failed").as_str())
+    );
+}
+
+#[test]
+fn a_stop_moved_to_the_owner_gives_next_then_the_two_controls_then_the_title() {
+    let (store, _) = store();
+    let form = json!({
+        "blocked": {"kind": "environment", "details": "The box load was above 100."},
+        "summary": "the box was overloaded",
+    });
+    let id = parked_after_job(&store, "Fix it", &form, "environment");
+    store
+        .move_park(id, OWNER, "switchyard", "the box is yours", || Ok(()))
+        .unwrap();
+    let post = notice(&store, id);
+    assert_eq!(post.addressee, OWNER);
+    let head = format!("{id} stopped in build: the box was overloaded");
+    assert_eq!(post.headline.as_deref(), Some(head.as_str()));
+    let paragraphs: Vec<&str> = post.body.split("\n\n").collect();
+    let [_, happened, moved, next, cont, hand, last] = paragraphs[..] else {
+        panic!("{}", post.body);
+    };
+    assert_eq!(happened, "The box load was above 100.");
+    assert!(
+        moved.starts_with("Switchyard handed it to you at "),
+        "{moved}"
+    );
+    assert!(moved.ends_with(": the box is yours"), "{moved}");
+    assert_eq!(
+        next,
+        format!("Next: unpark when the host is fixed or quieter (yard unpark {id}).")
+    );
+    let controls = crate::store::cards::park_controls();
+    assert_eq!([cont, hand], [controls[0].as_str(), controls[1].as_str()]);
+    assert_eq!(last, "Ticket: Fix it");
+    assert!(!post.body.contains("waits on"), "{}", post.body);
+}
+
+#[test]
+fn what_happened_is_cut_at_a_sentence_end_within_400_bytes() {
+    let sentence = "The box load was above one hundred for an hour. ";
+    let long = sentence.repeat(20);
+    let cut = to_sentence_end(long.trim(), 400);
+    assert!(cut.len() <= 400 && cut.ends_with('.'), "{cut}");
+    let words = "word ".repeat(200);
+    let cut = to_sentence_end(words.trim(), 400);
+    assert!(cut.len() <= 400 && cut.ends_with('…'), "{cut}");
+}
+
+/// A `ci_failed` stop of t-5 in the ci step, as a notice holds it.
+fn stop() -> Stop {
+    Stop {
+        id: TicketId(5),
+        title: "Fix it".into(),
+        step: Some("ci".into()),
+        cause: "ci-tests failed after a fix".into(),
+        happened: String::new(),
+        next: next_line("ci_failed", TicketId(5)),
+    }
+}
+
+#[test]
+fn a_stop_to_the_owner_as_taker_gives_next_then_both_controls_then_the_title() {
+    let stop = Stop {
+        happened: "The check ci-tests failed on the fix's head.".into(),
+        ..stop()
+    };
+    let card = park_card(&stop, OWNER, None, None, Timestamp(0), String::new());
+    assert_eq!(card.means, "The check ci-tests failed on the fix's head.");
+    let mut act = vec![stop.next.clone()];
+    act.extend(park_controls());
+    act.push("Ticket: Fix it".into());
+    assert_eq!(card.act, act);
+    let body = card.body();
+    assert!(!body.contains("waits on"), "{body}");
+    assert!(body.ends_with("\n\nTicket: Fix it"), "{body}");
+}
+
+#[test]
+fn a_stop_to_a_role_names_no_one_it_waits_on_and_ends_with_the_whole_title() {
+    let title = format!("A very long title {}", "word ".repeat(40));
+    let stop = Stop {
+        title: title.clone(),
+        ..stop()
+    };
+    let card = park_card(&stop, "switchyard", None, None, Timestamp(0), String::new());
+    assert_eq!(card.first, "t-5 stopped in ci: ci-tests failed after a fix");
+    assert_eq!(card.means, "");
+    assert_eq!(
+        card.act,
+        vec![stop.next.clone(), format!("Ticket: {}", title.trim())]
+    );
+    let body = card.body();
+    assert!(
+        !body.contains("waits on") && !body.contains("has it"),
+        "{body}"
+    );
+    assert!(!body.contains("Nothing is needed"), "{body}");
+}
+
+#[test]
+fn a_stop_headline_names_the_step_and_cuts_only_the_cause() {
+    let at = |step: Option<&str>| {
+        stop_headline(&Stop {
+            step: step.map(str::to_string),
+            cause: "the box was overloaded".into(),
+            ..stop()
+        })
+    };
+    assert_eq!(
+        at(Some("diagnose")),
+        "t-5 stopped in diagnose: the box was overloaded"
+    );
+    assert_eq!(
+        at(Some("merge")),
+        "t-5 stopped before merge: the box was overloaded"
+    );
+    assert_eq!(at(None), "t-5 stopped: the box was overloaded");
+    let long = stop_headline(&Stop {
+        cause: "é".repeat(200),
+        ..stop()
+    });
+    assert!(long.len() <= HEADLINE_MAX, "{long}");
+    assert!(
+        long.starts_with("t-5 stopped in ci: é") && long.ends_with('…'),
+        "{long}"
+    );
+}

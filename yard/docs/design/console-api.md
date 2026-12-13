@@ -713,6 +713,8 @@ A post's first line is its headline: at most 140 bytes, and a post whose first l
 | `alert` to a role: the owner retracted an answer it recorded | The owner took back an answer you recorded |
 | A post to the owner: a role recorded the owner's answer in session | {Role} recorded an answer as yours |
 | The notice to the `stopped` park's taker: `yard job stop` or `yard lane stop` stopped a job | `<ticket> was stopped by <actor>: <reason>`, such as `t-312 was stopped by admin: duplicate of t-318`. A role's notice, so the id stays. `<reason>` is the first non-empty line of `--why`, trimmed; a first line over 140 bytes has the reason cut at a character boundary and ended with "…", so the whole is at most 140 bytes. The body holds the full `--why`, every line. A stop by the owner (the console's Stop) carries no `--why` |
+| A report to a role: a ticket has had a number of conflicts with main repaired | `<ticket> has had <n> conflicts with main repaired`. A role's report, so the id stays. The body gives the diff against main and the files per repair, and ends with `Ticket: <full title>`, never cut |
+| `alert` to a role: a failed check outside the repo's `main_checks` | ``The check `<name>` failed on main of <repo> on <day> (UTC), but it does not make main red``. The body names the run. The words before the comma are the key that sends it at most once a check a day |
 | `event` | The event's one-line text, which the console shows as the quiet line |
 
 ### Subscriptions

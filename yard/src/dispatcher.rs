@@ -603,10 +603,15 @@ impl Dispatcher {
         let day = crate::store::format_at(Timestamp(now - now.rem_euclid(DAY_MS)));
         let day = &day[..10];
         for check in outside {
-            let key = format!("main of {repo}: check `{}` on {day}", check.name);
+            // The news first (console-api.md, "First line"); the first line
+            // up to the comma is the key that sends it once a day.
+            let key = format!(
+                "The check `{}` failed on main of {repo} on {day} (UTC)",
+                check.name
+            );
             let body = format!(
-                "{key} (UTC) failed: {}. It is not in the repo's main_checks, so this check \
-                 does not make main red.",
+                "{key}, but it does not make main red\n\nThe run: {}. It is not in the \
+                 repo's main_checks, so merges are not held for it.",
                 check.named()
             );
             if let Err(error) = self.store.alert_once(FLYWHEEL, None, &key, &body) {
@@ -5316,9 +5321,15 @@ mod tests {
         let (red, alerts) = main_failing(&config, vec!["nightly", "nightly"]);
         assert_eq!(red, [false, false, false]);
         assert_eq!(alerts.len(), 2, "one a day: {alerts:?}");
-        assert!(alerts[0].contains("`nightly`"), "{alerts:?}");
+        assert_eq!(
+            alerts[0].lines().next(),
+            Some(
+                "The check `nightly` failed on main of example/widgets on 1970-01-01 (UTC), \
+                 but it does not make main red"
+            ),
+            "the news first: {alerts:?}"
+        );
         assert!(alerts[0].contains("run 9"), "{alerts:?}");
-        assert!(alerts[0].contains("1970-01-01"), "{alerts:?}");
         assert!(alerts[1].contains("1970-01-02"), "{alerts:?}");
     }
 

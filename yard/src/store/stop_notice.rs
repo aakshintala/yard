@@ -1,0 +1,230 @@
+//! A stop's notice (console-api.md, What `yardd` posts, "A stop's notice"):
+//! what a park's post says. Its headline is `<id> stopped in <step>:
+//! <cause>`, the cause being the stopping job's `summary`, else the cause
+//! built for the reason, else the reason's headline; its body says what
+//! happened, the `Next:` line for the reason and the ticket's full title.
+
+use serde_json::Value;
+
+use super::cards::Stop;
+use super::events::EventRow;
+use super::handoffs::Handoff;
+use super::parks::park_headline;
+use super::{Store, StoreError};
+use crate::types::{JobId, TicketId};
+
+/// The most bytes a `blocked` or `question` form's `summary` holds.
+pub const SUMMARY_MAX_BYTES: usize = 80;
+
+/// The most bytes of the job's `details` or `question` the notice quotes.
+const HAPPENED_MAX_BYTES: usize = 400;
+
+/// What is wrong with a `summary`: it must be one line of at most
+/// [`SUMMARY_MAX_BYTES`] saying what stopped the job, and not blank when
+/// `required`. The fault states the rule.
+pub(super) fn summary_fault(value: &Value, required: bool) -> Option<String> {
+    const RULE: &str = "one line of at most 80 bytes saying what stopped you, for a reader who \
+                        has not seen the ticket, such as \"the box was overloaded\"";
+    let Some(text) = value.as_str() else {
+        return Some(format!("`summary`: must be a string, {RULE}"));
+    };
+    let fault = if required && text.trim().is_empty() {
+        "is blank".to_string()
+    } else if text.contains(['\n', '\r']) {
+        "holds a newline".to_string()
+    } else if text.len() > SUMMARY_MAX_BYTES {
+        format!("is {} bytes", text.len())
+    } else {
+        return None;
+    };
+    Some(format!("`summary`: {fault}; it must be {RULE}"))
+}
+
+impl Store {
+    /// The notice of the stop `row`, a park with `reason`.
+    pub(super) fn stop_notice(&self, row: &EventRow, reason: &str) -> Result<Stop, StoreError> {
+        let title = self.ticket(row.ticket)?.title;
+        let events = self.events(row.ticket)?;
+        let before: Vec<&EventRow> = events.iter().filter(|e| e.seq < row.seq).collect();
+        let job = self.stopping_handoff(&before)?;
+        let built = reason_cause(reason, row, &before);
+        let summary = job
+            .as_ref()
+            .map(|job| job.text("summary").trim().to_string())
+            .filter(|summary| !summary.is_empty());
+        let cause = summary
+            .or_else(|| built.as_ref().map(|(cause, _)| cause.clone()))
+            .unwrap_or_else(|| park_headline(reason).to_string());
+        let happened = match &job {
+            Some(job) => {
+                let said = match job.outcome.as_str() {
+                    "question" => job.text("question"),
+                    _ => job.form["blocked"]["details"].as_str().unwrap_or_default(),
+                };
+                to_sentence_end(said.trim(), HAPPENED_MAX_BYTES)
+            }
+            None => built.map(|(_, facts)| facts).unwrap_or_default(),
+        };
+        Ok(Stop {
+            id: row.ticket,
+            title,
+            step: row.payload["step"].as_str().map(str::to_string),
+            cause,
+            happened,
+            next: next_line(reason, row.ticket),
+        })
+    }
+
+    /// The form of the job whose end stopped the ticket: the newest job
+    /// record before the stop is that job's `job.ended`, with outcome
+    /// `blocked` or `question`. A job started after it means a later job
+    /// stopped, which wrote no form.
+    fn stopping_handoff(&self, before: &[&EventRow]) -> Result<Option<Handoff>, StoreError> {
+        let last = before.iter().rev().find(|event| {
+            matches!(
+                event.name.as_str(),
+                super::handoffs::JOB_ENDED | "job.started" | "job.model_picked"
+            )
+        });
+        let Some(ended) = last.filter(|event| event.name == super::handoffs::JOB_ENDED) else {
+            return Ok(None);
+        };
+        if !matches!(
+            ended.payload["outcome"].as_str(),
+            Some("blocked" | "question")
+        ) {
+            return Ok(None);
+        }
+        match ended.payload["job"].as_i64() {
+            Some(job) => self.handoff(JobId(job)),
+            None => Ok(None),
+        }
+    }
+}
+
+/// `text` cut to at most `max` bytes at the end of a sentence, or at a
+/// character with "…" when no sentence ends in it.
+fn to_sentence_end(text: &str, max: usize) -> String {
+    if text.len() <= max {
+        return text.to_string();
+    }
+    let mut end = max;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    let head = &text[..end];
+    let sentence = head
+        .char_indices()
+        .rev()
+        .find(|(i, c)| {
+            matches!(c, '.' | '?' | '!') && text[i + 1..].starts_with(char::is_whitespace)
+        })
+        .map(|(i, _)| i + 1);
+    match sentence {
+        Some(cut) => head[..cut].to_string(),
+        None => {
+            let mut end = max.saturating_sub("…".len());
+            while !text.is_char_boundary(end) {
+                end -= 1;
+            }
+            format!("{}…", text[..end].trim_end())
+        }
+    }
+}
+
+/// The cause built for a park no job wrote, which names the thing yard
+/// holds, and the facts it is built from as the notice's first paragraph;
+/// `None` where the record does not hold them.
+fn reason_cause(reason: &str, row: &EventRow, before: &[&EventRow]) -> Option<(String, String)> {
+    let seen = row.payload["seen"].as_str().unwrap_or_default();
+    let fixed = |cause: &str| Some((cause.to_string(), String::new()));
+    match reason {
+        "merge_conflict" => {
+            let (_, files) = seen.split_once("conflicts in ")?;
+            let files = files.split(", and ").next().unwrap_or_default();
+            let files: Vec<&str> = files
+                .split(", ")
+                .map(str::trim)
+                .filter(|file| !file.is_empty())
+                .collect();
+            let first = files.first()?;
+            let cause = match files.len() - 1 {
+                0 => format!("conflicts with main in {first}"),
+                1 => format!("conflicts with main in {first} and 1 more file"),
+                n => format!("conflicts with main in {first} and {n} more files"),
+            };
+            Some((
+                cause,
+                format!("Merging main conflicts in {}.", files.join(", ")),
+            ))
+        }
+        "pr_closed" => fixed("its pull request was closed without merging"),
+        "nothing_built" => fixed("the builder made no change"),
+        "stopped" => {
+            let stop = before
+                .iter()
+                .rev()
+                .find(|event| event.name == "job.stopped")?;
+            let by = stop.payload["by"].as_str()?;
+            let why = stop.payload["why"].as_str().unwrap_or_default().trim();
+            let first = why.lines().map(str::trim).find(|line| !line.is_empty());
+            Some(match first {
+                Some(first) => (
+                    format!("stopped by {by}: {first}"),
+                    format!("{} stopped its job: {why}", super::cards::cap(by)),
+                ),
+                None => (
+                    format!("stopped by {by}"),
+                    format!("{} stopped its job.", super::cards::cap(by)),
+                ),
+            })
+        }
+        _ => None,
+    }
+}
+
+/// The `Next:` line of a stop, by its reason: what ends it, and the
+/// command.
+pub fn next_line(reason: &str, id: TicketId) -> String {
+    match reason {
+        "merge_conflict" => {
+            format!("Next: repair the conflict, or unpark to let a fix job try (yard unpark {id}).")
+        }
+        "ci_failed" => format!(
+            "Next: read the failing check, then unpark with a ruling (yard unpark {id} --ruling)."
+        ),
+        "ci_missing" => format!("Next: unpark once checks can run (yard unpark {id})."),
+        "merge_refused" => format!("Next: fix what GitHub names, then unpark (yard unpark {id})."),
+        "head_moved" => format!("Next: decide whose commits stay, then unpark (yard unpark {id})."),
+        "finding_stuck" => {
+            format!("Next: settle the finding (yard settle {id}) or unpark with a ruling.")
+        }
+        "round_limit" | "no_progress" | "nothing_built" => format!(
+            "Next: rule on what {}, then unpark (yard unpark {id} --ruling).",
+            match reason {
+                "nothing_built" => "to build",
+                _ => "is left",
+            }
+        ),
+        "spend.stopped" => format!("Next: unpark if the rest is worth it (yard unpark {id})."),
+        "workflow_edit" => "Next: the owner approves the workflow change.".to_string(),
+        "pr_closed" => "Next: reopen it and unpark, or close the ticket.".to_string(),
+        "stopped" => format!("Next: unpark when it should run again (yard unpark {id})."),
+        "pass_failed" => format!("Next: fix yard, then unpark (yard unpark {id})."),
+        "host_lost" => format!(
+            "Next: unpark once the host reconnects, or it runs on another host when one fits \
+             (yard unpark {id})."
+        ),
+        "questions" | "question" | "spec_gap" => format!("Next: answer it (yard answer {id})."),
+        "environment" => {
+            format!("Next: unpark when the host is fixed or quieter (yard unpark {id}).")
+        }
+        "denied" => "Next: rule on the command (parks.md, denied).".to_string(),
+        "job_failed" => format!("Next: read the log, then unpark or close (yard unpark {id})."),
+        _ => format!("Next: read the detail, then unpark or close (yard unpark {id})."),
+    }
+}
+
+#[cfg(test)]
+#[path = "stop_notice/tests.rs"]
+mod tests;

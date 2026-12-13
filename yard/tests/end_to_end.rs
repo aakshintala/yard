@@ -4696,6 +4696,28 @@ fn a_conflict_merging_main_after_a_ci_failure_is_repaired_every_time() {
     assert_eq!(times(&world, ticket, "parked"), 0);
     assert_eq!(jobs_of(&world, JobKind::Fix).len(), 3);
     assert!(world.github.reruns().is_empty());
+    // The third repair is reported to a role: the news first, the title last
+    // and whole (console-api.md, "First line").
+    let reports: Vec<_> = world
+        .store
+        .posts_after(0)
+        .unwrap()
+        .into_iter()
+        .filter(|post| post.kind == PostKind::Report && post.ticket == Some(ticket))
+        .collect();
+    let [report] = &reports[..] else {
+        panic!("one report: {reports:?}");
+    };
+    let title = world.store.ticket(ticket).unwrap().title;
+    assert_eq!(
+        report.body.lines().next(),
+        Some(format!("{ticket} has had 3 conflicts with main repaired").as_str())
+    );
+    assert!(
+        report.body.ends_with(&format!("\n\nTicket: {title}")),
+        "{}",
+        report.body
+    );
 }
 
 #[test]

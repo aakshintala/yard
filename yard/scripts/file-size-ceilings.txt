@@ -482,3 +482,15 @@
 18217 yard/tests/end_to_end.rs
 # t-535: names the new token_limit field in JobSpec literals, and merges of main
 12641 yard/tests/service.rs
+# t-682: the conflict-repair report ends with the ticket's whole title, and the main_red brief note asks for a summary
+9780 yard/src/conductor/drive.rs
+# t-682: the main-check alert leads with the news, and its test pins the first line
+7414 yard/src/dispatcher.rs
+# t-682: blocked and question forms take a required one-line summary; the rule itself lives in stop_notice.rs
+1771 yard/src/store/handoffs.rs
+# t-682: declares the stop_notice module
+1585 yard/src/store/mod.rs
+# t-682: the conflict-repair report test checks the news-first line and the whole title last
+18239 yard/tests/end_to_end.rs
+# t-682: blocked and question forms in these tests carry the now-required summary
+2786 yard/tests/job_end.rs
