@@ -247,10 +247,10 @@
 # t-448: tests for reactions on thread reads, the owner mark and opening clearing it
 2923 yard/src/service/console/tests/threads.rs
 # t-448: the unread rule counts a reaction to the owner's post, and thread reads draw each post's reactions
-1885 yard/src/service/console/topics.rs
+1890 yard/src/service/console/topics.rs
 # t-448: the two reaction routes (POST and DELETE /api/posts/{id}/reactions)
 3379 yard/src/service/server.rs
 # t-448: the reactions module and its public items are declared and re-exported here
-1688 yard/src/store/mod.rs
+1689 yard/src/store/mod.rs
 # t-640: a move after a review needs only the save after the build
 12635 yard/tests/service.rs
