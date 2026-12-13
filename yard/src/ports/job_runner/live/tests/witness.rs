@@ -1,6 +1,6 @@
 //! What a failed live test leaves behind: the job dir's files in the order
 //! they were last written, with the time each was written, the session's
-//! standard error, the supervisor's log and the last job_runner events. A
+//! standard error, the supervisor's log (the job_runner's own errors) and the last session events. A
 //! test that waits on a job holds a [`Witness`] for its dir, so a failure
 //! shows why the job did not get where the test waited for it, not only
 //! that the wait ran out.
@@ -84,7 +84,7 @@ pub(super) fn report(dir: &Path) -> String {
         let lines: Vec<&str> = text.lines().collect();
         let from = lines.len().saturating_sub(LAST_EVENTS);
         out.push_str(&format!(
-            "--- last {} of {} job_runner events\n{}\n",
+            "--- last {} of {} session events (events.jsonl)\n{}\n",
             lines.len() - from,
             lines.len(),
             lines[from..].join("\n")
@@ -112,7 +112,7 @@ fn a_report_lists_the_files_and_shows_the_stderr_and_the_last_events() {
         "{report}"
     );
     assert!(
-        report.contains("last 20 of 30 job_runner events"),
+        report.contains("last 20 of 30 session events (events.jsonl)"),
         "{report}"
     );
     assert!(
