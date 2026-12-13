@@ -1530,6 +1530,13 @@ impl Conductor<'_> {
         Ok(fix_quotes::latest_quotes(&verifies, open))
     }
 
+    /// The jobs `yard job stop` stopped on a ticket. Its own frame keeps the
+    /// folded facts off `run_job`'s stack.
+    #[inline(never)]
+    fn stopped_jobs(&self, ticket: TicketId) -> Result<Vec<(JobId, String)>, ConductorError> {
+        Ok(Facts::fold(&self.events(ticket)?).stopped)
+    }
+
     fn events(&self, ticket: TicketId) -> Result<Vec<Event>, ConductorError> {
         let rows = self.store.counting(self.store.events(ticket)?)?;
         let read = |row| {
@@ -6775,7 +6782,7 @@ impl Conductor<'_> {
             && self.store.handoff(job)?.is_none();
         // A job `yard job stop` stopped parks, with no retry or check repair,
         // also when it ended well before the stop reached it.
-        let stopped = Facts::fold(&self.events(spec.ticket)?).stopped;
+        let stopped = self.stopped_jobs(spec.ticket)?;
         let stopped = stopped.into_iter().find(|(stopped, _)| *stopped == job);
         // A build or fix that succeeded is saved once the conductor has
         // committed what it left, so the saved head is the one `build.done`
