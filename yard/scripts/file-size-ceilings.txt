@@ -48,6 +48,8 @@
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # t-644: main was already past this ceiling; plus this ticket's lines (squash commit_title/commit_message)
 2623 yard/src/ports/github/live.rs
+# t-664: #1161 grew it before the ratchet saw it; rate-limit guard fix
+2612 yard/src/ports/github/live.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # t-649: briefs per repo; raised to the size after the change
 # t-644: main was already past this ceiling; plus this ticket's lines (squash commit_title/commit_message)
