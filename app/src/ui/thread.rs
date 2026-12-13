@@ -1206,7 +1206,7 @@ fn newer(t: &Thread, k: &Kit) -> Option<El> {
             .child(
                 Button::new("Newest")
                     .variant(ButtonVariant::Ghost)
-                    .on_press_tx(move |st: &mut State, tx: &mut Tx| newest(st, id, tx))
+                    .on_press(move |st: &mut State, tx: &mut Tx| newest(st, id, tx))
                     .build(k)
                     .key("newest-posts"),
             ),
@@ -1279,7 +1279,7 @@ fn bar(t: &Thread, back: bool, k: &Kit) -> El {
             .truncate()
             .key("thread-title")
             .role("button")
-            .on_press_tx(|_: &mut State, tx: &mut Tx| tx.scroll_into_view("thread-top")),
+            .on_press(|_: &mut State, tx: &mut Tx| tx.scroll_into_view("thread-top")),
     )
 }
 
@@ -1362,7 +1362,7 @@ fn find_bar(t: &Thread, k: &Kit) -> Option<El> {
         Button::new(label)
             .variant(ButtonVariant::Ghost)
             .disabled(none)
-            .on_press_tx(move |st: &mut State, tx: &mut Tx| step(st, id, by, tx))
+            .on_press(move |st: &mut State, tx: &mut Tx| step(st, id, by, tx))
             .build(k)
             .key(key.to_owned())
     };
@@ -1457,7 +1457,7 @@ pub fn view(t: &Thread, k: &Kit, back: bool, device: &Device) -> El {
                 .child(el().grow(1.0))
                 .child(
                     Button::new("New messages")
-                        .on_press_tx(move |st: &mut State, tx: &mut Tx| newest(st, id, tx))
+                        .on_press(move |st: &mut State, tx: &mut Tx| newest(st, id, tx))
                         .build(k)
                         .key("new-messages"),
                 )

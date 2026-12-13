@@ -631,7 +631,7 @@ pub fn buttons(to: Target, phone: bool, sending: bool, k: &Kit) -> El {
         Button::new(label)
             .variant(ButtonVariant::Ghost)
             .disabled(sending)
-            .on_press_tx(move |st: &mut State, tx: &mut Tx| pick(st, to, from, tx))
+            .on_press(move |st: &mut State, tx: &mut Tx| pick(st, to, from, tx))
             .build(k)
             .key(key)
     };
