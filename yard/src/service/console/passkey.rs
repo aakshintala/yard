@@ -343,6 +343,8 @@ impl Console {
                 | Target::Open
                 | Target::Place(_)
                 | Target::Mute(_)
+                // Hiding a channel changes what the owner sees, like a mute.
+                | Target::Hidden(_)
                 | Target::Summary(_)
                 | Target::Seen(_)
                 | Target::Title(_)

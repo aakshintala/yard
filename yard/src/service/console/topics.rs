@@ -1216,10 +1216,10 @@ pub fn nav(store: &Store, roles: &[&str], paused: bool) -> Result<Value, StoreEr
                 "open": held.iter().filter(|thread| thread.counted()).count(),
                 "needs_you": held.iter().filter(|thread| thread.owed()).count(),
                 "waiting": waiting,
-                // A finished piece of work is a hidden channel (Amendment 2026-12-06 (10)): its row is
-                // here, with no unread, for the box's # panel and for a slug to resolve against.
-                "unread": if work.current { unread } else { 0 },
-                "hidden": !work.current,
+                // A hidden channel's row is here, with no unread, for "Hidden channels", the box's
+                // # panel and a slug to resolve against (Amendment 2026-12-06 (10)).
+                "unread": if work.hidden { 0 } else { unread },
+                "hidden": work.hidden,
                 "last_at": last_at,
             })
         })

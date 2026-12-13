@@ -2512,7 +2512,10 @@ fn claimed_name(command: &Command) -> Option<&str> {
         }
         | Command::Note { by, .. }
         | Command::Work {
-            command: WorkCommand::Open { by, .. },
+            command:
+                WorkCommand::Open { by, .. }
+                | WorkCommand::Hide { by, .. }
+                | WorkCommand::Show { by, .. },
         }
         | Command::Topic {
             command:

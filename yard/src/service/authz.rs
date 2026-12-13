@@ -940,6 +940,8 @@ pub fn always_applied(command: &Command) -> bool {
             | Command::Archive { .. }
             | Command::Work {
                 command: WorkCommand::Open { .. }
+                    | WorkCommand::Hide { .. }
+                    | WorkCommand::Show { .. }
             }
             // New with marks: its row holds under every `enforce` value.
             | Command::Role { .. }
