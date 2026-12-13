@@ -130,7 +130,7 @@ fn answer(repo: &str, phase: Phase, line: &str) -> Reply {
     if line
         == format!(
             "GET {}",
-            path("/commits/main/check-runs?per_page=100&page=1")
+            path(&format!("/commits/{head}/check-runs?per_page=100&page=1"))
         )
     {
         let body = format!(
@@ -140,7 +140,7 @@ fn answer(repo: &str, phase: Phase, line: &str) -> Reply {
         );
         return reply("", 200, &body);
     }
-    if line == format!("GET {}", path("/commits/main/status?per_page=100&page=1")) {
+    if line == format!("GET {}", path(&format!("/commits/{head}/status?per_page=100&page=1"))) {
         return reply("", 200, r#"{"state": "pending", "statuses": []}"#);
     }
     if line == format!("GET {}", path("/commits/main/status?per_page=1")) {

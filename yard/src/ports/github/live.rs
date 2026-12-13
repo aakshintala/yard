@@ -2376,11 +2376,7 @@ impl GitHub for LiveGitHub {
     }
 
     fn base_failed(&self, repo: &str) -> Result<Vec<Check>, PortError> {
-        let checks = self.checks(repo, &self.config.base_branch)?;
-        Ok(checks
-            .into_iter()
-            .filter(|check| check.state == CheckState::Failed)
-            .collect())
+        self.read_base_failed(repo)
     }
 
     /// The base branch's head, from its combined status, which names the

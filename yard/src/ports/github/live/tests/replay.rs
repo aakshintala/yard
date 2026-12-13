@@ -307,9 +307,9 @@ const MAIN_HEAD: &str = "2765cacc2b7178e19ec4ae03cc8393e43c60a9db";
 
 #[test]
 fn base_ci_is_green_with_a_passed_check_and_the_review_status() {
-    let checks = checks_on("main", "check_runs_passed.json", "status_reviewed.json");
-    let mut script: Vec<(&str, &str)> = checks.iter().map(|(l, n)| (l.as_str(), *n)).collect();
-    // Every push run on the head has finished (t-717).
+    let checks = checks_on(MAIN_HEAD, "check_runs_passed.json", "status_reviewed.json");
+    let mut script: Vec<(&str, &str)> = Vec::new();
+    // Every push run on the head has finished (t-717), read before its checks.
     let runs = format!(
         "GET /repos/example/widgets/actions/runs?branch=main&event=push&head_sha={MAIN_HEAD}\
          &per_page=100&page=1"
@@ -321,6 +321,7 @@ fn base_ci_is_green_with_a_passed_check_and_the_review_status() {
         ),
         (runs.as_str(), "runs_main_head_finished.json"),
     ]);
+    script.extend(checks.iter().map(|(l, n)| (l.as_str(), *n)));
     let r = replay("base-green", &script);
     assert_eq!(r.h.github.base_ci(REPO).unwrap(), BaseCi::Green);
     r.done();
@@ -328,8 +329,19 @@ fn base_ci_is_green_with_a_passed_check_and_the_review_status() {
 
 #[test]
 fn base_ci_is_pending_while_github_lists_no_checks() {
-    let checks = checks_on("main", "check_runs_empty.json", "status_none.json");
-    let script: Vec<(&str, &str)> = checks.iter().map(|(l, n)| (l.as_str(), *n)).collect();
+    let checks = checks_on(MAIN_HEAD, "check_runs_empty.json", "status_none.json");
+    let runs = format!(
+        "GET /repos/example/widgets/actions/runs?branch=main&event=push&head_sha={MAIN_HEAD}\
+         &per_page=100&page=1"
+    );
+    let mut script: Vec<(&str, &str)> = vec![
+        (
+            "GET /repos/example/widgets/commits/main/status?per_page=1",
+            "status_main_head.json",
+        ),
+        (runs.as_str(), "runs_main_head_finished.json"),
+    ];
+    script.extend(checks.iter().map(|(l, n)| (l.as_str(), *n)));
     let r = replay("base-empty", &script);
     assert_eq!(r.h.github.base_ci(REPO).unwrap(), BaseCi::Pending);
     r.done();
