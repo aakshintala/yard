@@ -80,6 +80,7 @@ mod settings;
 pub use sessions::{Compaction, Correction, RoleSession, Write, WriteKind};
 pub use settings::{ADMIN, SettingEvent, SettingRow};
 mod slots;
+mod stale_parks;
 mod standup;
 mod summaries;
 pub use standup::{
