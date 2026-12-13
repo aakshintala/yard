@@ -6698,10 +6698,13 @@ impl Conductor<'_> {
                 let text = std::fs::read_to_string(&result.log).unwrap_or_default();
                 // Claude prints its refusal to resume on stderr, with an
                 // empty final text: the harness's error output counts too.
+                // Read lossily, as `hit_limit` does: a stray invalid byte
+                // beside the refusal must not hide it.
                 let errors = result
                     .errors
                     .as_ref()
-                    .and_then(|path| std::fs::read_to_string(path).ok())
+                    .and_then(|path| std::fs::read(path).ok())
+                    .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
                     .unwrap_or_default();
                 let refused = session_refused(&text) || session_refused(&errors);
                 if refused && self.resumed_lane_job(spec.ticket, job)? {
