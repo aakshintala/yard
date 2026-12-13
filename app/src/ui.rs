@@ -89,7 +89,7 @@ pub const WIDE: f32 = 900.0;
 const RAIL: f32 = 440.0;
 const RAIL_BESIDE: f32 = 1100.0;
 /// The left column's width.
-const LEFT: f32 = 300.0;
+pub(crate) const LEFT: f32 = 300.0;
 
 /// What the app knows of the device it runs on.
 #[derive(Clone)]

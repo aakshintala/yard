@@ -31,7 +31,7 @@ system-list "" 0 48 390 730 bg=#202020 ink=#e0e0e0
 - "Last night's backup failed" 52 363 310 20 bg=#202020 ink=#e0e0e0
 - "The last good one to second disk is 38 h old." 52 385 310 12 bg=#202020 ink=#a0a0a0
 - "!" 33 414 3 12 bg=#e0a020 ink=#202020
-- "A job is running longer than it should" 52 413 310 20 bg=#202020 ink=#e0e0e0
+- "t-49 is running longer than it should" 52 413 310 20 bg=#202020 ink=#e0e0e0
 - "It holds its lane until it ends." 52 435 310 12 bg=#202020 ink=#a0a0a0
 - "!" 33 464 3 12 bg=#e0a020 ink=#202020
 - "3 tickets wait for Design to start them" 52 463 310 20 bg=#202020 ink=#e0e0e0

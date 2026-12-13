@@ -334,10 +334,19 @@ fn title_group(title: &str) -> Option<&str> {
 /// running or a lane held and not parked. `step` is where it is in words;
 /// `since` is when its newest job still running started, else its newest
 /// run, else its last record.
-pub fn running(store: &Store, ticket: TicketId, host: &str) -> Result<Value, StoreError> {
+pub fn running(
+    store: &Store,
+    ticket: TicketId,
+    host: &str,
+    stuck_before: Timestamp,
+) -> Result<Value, StoreError> {
     let today = start_of_day(store);
     let read = read(store, store.ticket(ticket)?, &[], today)?;
-    let since = match store.unfinished_jobs(ticket)?.last() {
+    let jobs = store.unfinished_jobs(ticket)?;
+    // A job started before `stuck_before` is one `stuck` counts: the page
+    // names its ticket.
+    let stuck = jobs.iter().any(|job| job.started_at < stuck_before);
+    let since = match jobs.last() {
         Some(job) => job.started_at,
         None => match store.runs(ticket)?.last() {
             Some(run) => run.started_at,
@@ -354,6 +363,7 @@ pub fn running(store: &Store, ticket: TicketId, host: &str) -> Result<Value, Sto
         "step": doing(&read),
         "host": host,
         "since": since.0,
+        "stuck": stuck,
     }))
 }
 

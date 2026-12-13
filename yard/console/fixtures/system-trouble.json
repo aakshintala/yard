@@ -232,7 +232,8 @@
       "group": "Console",
       "step": "in review",
       "host": "box",
-      "since": 1796214300000
+      "since": 1796214300000,
+      "stuck": true
     },
     {
       "ticket": "t-41",
@@ -240,7 +241,8 @@
       "group": "Console",
       "step": "building",
       "host": "box",
-      "since": 1796218500000
+      "since": 1796218500000,
+      "stuck": false
     },
     {
       "ticket": "t-39",
@@ -248,7 +250,8 @@
       "group": "Release notes",
       "step": "waiting on CI",
       "host": "box",
-      "since": 1796219280000
+      "since": 1796219280000,
+      "stuck": false
     }
   ],
   "roles_running": [

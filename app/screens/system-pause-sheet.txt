@@ -20,7 +20,7 @@ system-list "" 0 48 390 730 bg=#c0c0c0 ink=#202020
 - "mac is past its disk guard" 52 177 310 20 bg=#c0c0c0 ink=#202020
 - "No new lane starts there until it is back under." 52 199 310 12 bg=#c0c0c0 ink=#404040
 - "!" 33 228 3 12 bg=#604000 ink=#c0c0c0
-- "A job is running longer than it should" 52 227 310 20 bg=#c0c0c0 ink=#202020
+- "t-49 is running longer than it should" 52 227 310 20 bg=#c0c0c0 ink=#202020
 - "It holds its lane until it ends." 52 249 310 12 bg=#c0c0c0 ink=#404040
 - "!" 33 278 3 12 bg=#604000 ink=#c0c0c0
 - "github" 52 277 310 20 bg=#c0c0c0 ink=#202020

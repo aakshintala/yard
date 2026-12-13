@@ -98,6 +98,9 @@ pub struct Park {
 pub struct Why {
     #[serde(default)]
     pub reason: String,
+    /// The host its wait names.
+    #[serde(default)]
+    pub host: Option<String>,
     #[serde(default)]
     pub detail: Option<String>,
 }
@@ -171,6 +174,9 @@ pub struct Running {
     pub host: Option<String>,
     #[serde(default)]
     pub since: Option<i64>,
+    /// A job of it has run longer than the stuck threshold.
+    #[serde(default)]
+    pub stuck: bool,
 }
 
 /// `POST <origin>/api/actions/pause`, with the owner's reason when there is one. Signed, as each

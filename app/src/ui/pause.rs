@@ -8,7 +8,7 @@ use rune::{El, TextEdit, Tx, col, row, text};
 use rune_kit::{Button, ButtonVariant, Dialog, Kit, Menu, MenuItem, TextInput};
 
 use super::State;
-use super::system::{self, Read, find, shown};
+use super::system::{self, Read, System, find, find_with_id, shown};
 use super::system_page::paused;
 use crate::client::picture::WriteError;
 use crate::client::system::{self as client, Resumed};
@@ -114,7 +114,7 @@ fn sheet(
                         .and_then(|s| s.pause.as_mut())
                         .expect("the field is drawn only while the sheet is open")
                 })
-                .on_action(|st: &mut State, _: &mut Tx| pause(st, false))
+                .on_action(|st: &mut State, _: &mut Tx| pause(st))
                 .build(k)
                 .key("pause-why"),
         );
@@ -162,7 +162,7 @@ fn sheet(
                 Button::new("Pause")
                     .variant(ButtonVariant::Contrast)
                     .disabled(over || acting)
-                    .on_press(|st: &mut State| pause(st, false))
+                    .on_press(pause)
                     .build(k)
                     .key("pause-go"),
             ),
@@ -237,9 +237,33 @@ fn confirm(
         .build(k, layer);
 }
 
-/// Sends the pause with the sheet's reason, or none when the field is empty; `again` when it is
-/// the one sent by itself after sign-in, which is not sent a third time.
-fn pause(st: &mut State, again: bool) {
+/// What a pause or resume was pressed on: the screen, its console and which press it was.
+#[derive(Clone)]
+struct Sent {
+    screen: u64,
+    origin: String,
+    write: u64,
+}
+
+/// What is sent.
+#[derive(Clone)]
+enum Write {
+    /// The reason, or none.
+    Pause(Option<String>),
+    /// Whether the owner confirmed what the console asked about.
+    Resume(bool),
+}
+
+/// The System that `sent` was pressed on, while it is still open, still on that console and not
+/// pressed again since: an answer to anything else is not its to act on.
+fn pressed<'a>(st: &'a mut State, sent: &Sent) -> Option<&'a mut System> {
+    find_with_id(st)
+        .filter(|(id, s)| *id == sent.screen && s.origin == sent.origin && s.write == sent.write)
+        .map(|(_, s)| s)
+}
+
+/// Sends the pause with the sheet's reason, or none when the field is empty.
+fn pause(st: &mut State) {
     let Some(s) = find(st) else { return };
     let Some(why) = &s.pause else { return };
     let reason = why.text.trim().to_owned();
@@ -247,53 +271,70 @@ fn pause(st: &mut State, again: bool) {
     if s.acting || why.text.len() > MOST {
         return;
     }
-    s.acting = true;
-    s.note = None;
-    let origin = s.origin.clone();
-    let passkey = Arc::clone(&st.passkey);
-    let work = move |fetch: &dyn crate::client::Fetch| {
-        client::pause(
-            fetch,
-            &*passkey,
-            &origin,
-            Some(reason.as_str()).filter(|r| !r.is_empty()),
-        )
-    };
-    let started = super::run(st, work, move |st, answer, _: &mut Tx| {
-        done(st, answer.map(|()| Resumed::Done), again, None)
-    });
-    if !started {
-        done(st, Err(WriteError::NoAnswer), again, None);
-    }
+    send(
+        st,
+        Write::Pause(Some(reason).filter(|r| !r.is_empty())),
+        None,
+    );
 }
 
 /// Sends the resume; `confirm` when the owner confirmed what the console asked about.
 pub(super) fn resume(st: &mut State, confirm: bool) {
-    resume_once(st, confirm, false);
-}
-
-fn resume_once(st: &mut State, confirm: bool, again: bool) {
     let Some(s) = find(st) else { return };
     if s.acting {
         return;
     }
-    s.acting = true;
-    s.note = None;
-    let origin = s.origin.clone();
+    send(st, Write::Resume(confirm), None);
+}
+
+/// Sends `what`. `again` is the press it repeats after sign-in: it goes out only while that press
+/// is still the page's latest, and not a third time.
+fn send(st: &mut State, what: Write, again: Option<Sent>) {
+    let sent = match &again {
+        Some(sent) => {
+            let Some(s) = pressed(st, sent).filter(|s| !s.acting) else {
+                return;
+            };
+            s.acting = true;
+            s.note = None;
+            sent.clone()
+        }
+        None => {
+            let Some((screen, s)) = find_with_id(st) else {
+                return;
+            };
+            s.acting = true;
+            s.note = None;
+            s.write += 1;
+            Sent {
+                screen,
+                origin: s.origin.clone(),
+                write: s.write,
+            }
+        }
+    };
+    let again = again.is_some();
+    let origin = sent.origin.clone();
     let passkey = Arc::clone(&st.passkey);
-    let work =
-        move |fetch: &dyn crate::client::Fetch| client::resume(fetch, &*passkey, &origin, confirm);
+    let body = what.clone();
+    let work = move |fetch: &dyn crate::client::Fetch| match body {
+        Write::Pause(reason) => {
+            client::pause(fetch, &*passkey, &origin, reason.as_deref()).map(|()| Resumed::Done)
+        }
+        Write::Resume(confirm) => client::resume(fetch, &*passkey, &origin, confirm),
+    };
+    let (then, to) = (what.clone(), sent.clone());
     let started = super::run(st, work, move |st, answer, _: &mut Tx| {
-        done(st, answer, again, Some(confirm))
+        done(st, to, then, answer, again)
     });
     if !started {
-        done(st, Err(WriteError::NoAnswer), again, Some(confirm));
+        done(st, sent, what, Err(WriteError::NoAnswer), again);
     }
 }
 
-/// A pause (`resume` None) or a resume came back.
-fn done(st: &mut State, answer: Result<Resumed, WriteError>, again: bool, resume: Option<bool>) {
-    let Some(s) = find(st) else { return };
+/// The answer to `what`, sent as `sent`, came back.
+fn done(st: &mut State, sent: Sent, what: Write, answer: Result<Resumed, WriteError>, again: bool) {
+    let Some(s) = pressed(st, &sent) else { return };
     s.acting = false;
     match answer {
         Ok(Resumed::Done) => {
@@ -304,13 +345,11 @@ fn done(st: &mut State, answer: Result<Resumed, WriteError>, again: bool, resume
         }
         Ok(Resumed::Confirm(reasons)) => s.resume = Some(reasons),
         Err(WriteError::SignIn) if !again => {
-            let then: super::signin::Again = Box::new(move |st, signed| match (signed, resume) {
-                (true, None) => pause(st, true),
-                (true, Some(confirm)) => resume_once(st, confirm, true),
-                (false, _) => {
-                    if let Some(s) = find(st) {
-                        s.note = Some(WriteError::SignIn.line());
-                    }
+            let then: super::signin::Again = Box::new(move |st, signed| {
+                if signed {
+                    send(st, what, Some(sent));
+                } else if let Some(s) = pressed(st, &sent) {
+                    s.note = Some(WriteError::SignIn.line());
                 }
             });
             super::signin::refused(st, then);

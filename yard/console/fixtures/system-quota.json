@@ -188,7 +188,8 @@
       "group": "Console",
       "step": "building",
       "host": "box",
-      "since": 1796218500000
+      "since": 1796218500000,
+      "stuck": false
     },
     {
       "ticket": "t-49",
@@ -196,7 +197,8 @@
       "group": "Console",
       "step": "in review",
       "host": "box",
-      "since": 1796217000000
+      "since": 1796217000000,
+      "stuck": false
     }
   ],
   "roles_running": [],

@@ -31,6 +31,9 @@ pub struct System {
     pub(super) resume: Option<Vec<String>>,
     /// A pause or resume is on its way.
     pub(super) acting: bool,
+    /// Counts the pauses and resumes pressed on this screen; an answer to an older one is not
+    /// this screen's to act on.
+    pub(super) write: u64,
     /// Why the last pause or resume was not taken.
     pub(super) note: Option<String>,
     /// A Confirm or "Not what I said" pressed and waiting for its second press, as the page's
@@ -83,12 +86,17 @@ impl System {
 }
 
 pub(super) fn find(st: &mut State) -> Option<&mut System> {
+    find_with_id(st).map(|(_, s)| s)
+}
+
+/// The open System and the id of its screen.
+pub(super) fn find_with_id(st: &mut State) -> Option<(u64, &mut System)> {
     let open = st.nav.entries().to_vec();
     st.screens
         .iter_mut()
         .filter(|(i, _)| open.contains(i))
-        .find_map(|(_, s)| match s {
-            Screen::System(s) => Some(s),
+        .find_map(|(i, s)| match s {
+            Screen::System(s) => Some((*i, s)),
             _ => None,
         })
 }
@@ -108,6 +116,7 @@ pub fn open(st: &mut State) {
             pause: None,
             resume: None,
             acting: false,
+            write: 0,
             note: None,
             asking: None,
             to_answers: false,
@@ -489,8 +498,11 @@ fn head(s: &System, k: &Kit, back: bool) -> El {
     bar
 }
 
+/// The widest the page draws, in points.
+pub(super) const MOST_WIDE: f32 = 860.0;
+
 pub fn view(s: &System, k: &Kit, back: bool, device: &Device) -> El {
-    let mut body = col().w_full().max_w(860.0).px(16.0).pb(16.0).gap(16.0);
+    let mut body = col().w_full().max_w(MOST_WIDE).px(16.0).pb(16.0).gap(16.0);
     match &s.read {
         Read::Loading => body = body.child(text("Loading").font(k.ty.ui).color(k.c.text_muted)),
         Read::Failed => {

@@ -1118,7 +1118,12 @@ impl Console {
             let lanes = host_lanes(&store, &config, &self.shared, name)?;
             // What runs: each ticket taking a lane here, parked ones left out.
             for ticket in &lanes.taking {
-                running.push(tickets::running(&store, *ticket, name)?);
+                running.push(tickets::running(
+                    &store,
+                    *ticket,
+                    name,
+                    Timestamp(self.clock.now().0 - STUCK_MS),
+                )?);
             }
             hosts.push(json!({
                 "name": name,

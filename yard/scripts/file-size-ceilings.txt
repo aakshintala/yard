@@ -493,3 +493,7 @@
 18217 yard/tests/end_to_end.rs
 # t-535: names the new token_limit field in JobSpec literals, and merges of main
 12641 yard/tests/service.rs
+# t-304: GET /api/system serves running[].stuck beside the ticket row it already builds
+1711 yard/src/service/console.rs
+# t-304: the park cause tests drive real server-written stops, one end-to-end test for the cause order
+18277 yard/tests/end_to_end.rs

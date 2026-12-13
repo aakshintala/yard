@@ -503,6 +503,7 @@ Fixture: `fixtures/system*.json`: `system.json` a busy day, with a host whose ti
 | `running[].step` | string | Where it is, in a few words, as `tickets[].position` says it for a ticket in flight | `position()` |
 | `running[].host` | string | The host it runs on | slots.host |
 | `running[].since` | ms | When its newest job still running started; else its newest run; else its last record | jobs.started_at, runs.started_at, events.at |
+| `running[].stuck` | bool | A job of the ticket that has not ended started over an hour ago: the ticket `stuck` counts. The page names it in Needs attention and opens it | jobs: no `state` yet, `started_at` over an hour before now |
 | `roles_running[].role` | string | A role with an activation running: one entry per running activation, oldest first | activations |
 | `roles_running[].topic` | integer or null | The thread it works in, as its root post: its subject's topic or the topic of its subject post; `null` for an activation no thread started | activations.subject |
 | `roles_running[].title` | string or null | That thread's title; `null` with no thread | posts |
@@ -978,6 +979,8 @@ Parks no job wrote:
 | `pass_failed` | `yard failed three times on this: <last error, first line>` | `Next: fix yard, then unpark (yard unpark <id>).` |
 | `host_lost` | `lost <host> at <clock time>: <the worker's last error or "no word from it">` | `Next: unpark once <host> reconnects, or it runs on another host when one fits (yard unpark <id>).` |
 | `host_fit`, `ready_failed`, `imported`, any other | The reason's headline in the Headlines table | `Next: read the detail, then unpark or close (yard unpark <id>).` |
+
+A cause names a fact only where the stop records it: `merge_conflict`, `ci_missing`, `merge_refused`, `workflow_edit`, `pr_closed` and `nothing_built` read theirs from the stop's `seen` (and `GET /api/system`'s `waiting[].park.cause` and this notice use the same words). For every other reason of this table, and a job-written park whose job wrote no `summary`, the reason's headline in the Headlines table is the cause.
 
 A job-written park (`questions`, `question`, `spec_gap`, `environment`, `denied`, `main_red`, `job_failed`) uses the job's `summary` and these next steps: questions `Next: answer it (yard answer <id>).`; environment `Next: unpark when the host is fixed or quieter (yard unpark <id>).`; denied `Next: rule on the command (parks.md, denied).`; job_failed `Next: read the log, then unpark or close (yard unpark <id>).`
 

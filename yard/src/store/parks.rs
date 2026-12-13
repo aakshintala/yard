@@ -1113,6 +1113,41 @@ impl Store {
         Ok(open_stop(&events).is_some() && self.open_park(ticket)?.is_some())
     }
 
+    /// The `summary` of the form the job that stopped `ticket` at `last`
+    /// stored: the newest handoff recorded after the latest release before
+    /// `last` and by `last`, whose form has a summary.
+    fn stopping_summary(
+        &self,
+        ticket: TicketId,
+        events: &[EventRow],
+        last: &EventRow,
+    ) -> Result<Option<String>, StoreError> {
+        let since = events
+            .iter()
+            .filter(|event| {
+                event.seq < last.seq && crate::dispatcher::RELEASES.contains(&event.name.as_str())
+            })
+            .map(|event| event.at.0)
+            .max()
+            .unwrap_or(0);
+        let mut statement = self.conn.prepare(
+            "SELECT form FROM handoffs WHERE ticket = ?1 AND at >= ?2 AND at <= ?3
+             ORDER BY id DESC",
+        )?;
+        let forms = statement.query_map(params![ticket.0, since, last.at.0], |row| {
+            row.get::<_, String>(0)
+        })?;
+        for form in forms {
+            let form: Value = serde_json::from_str(&form?).unwrap_or_default();
+            if let Some(summary) = form["summary"].as_str().map(str::trim)
+                && !summary.is_empty()
+            {
+                return Ok(Some(summary.to_string()));
+            }
+        }
+        Ok(None)
+    }
+
     /// Every parked ticket: one per open `park` topic, with the reason and
     /// time of the ticket's last park and the topic's addressee as taker.
     pub fn parks(&self) -> Result<Vec<Park>, StoreError> {
@@ -1139,7 +1174,11 @@ impl Store {
                 continue;
             };
             let since = run_since(&events, last, &reason);
-            let cause = park_cause(&reason, &last.payload);
+            let summary = match JOB_WRITTEN.contains(&reason.as_str()) {
+                true => self.stopping_summary(ticket, &events, last)?,
+                false => None,
+            };
+            let cause = park_cause(&reason, &last.payload, summary.as_deref());
             parks.push(Park {
                 ticket,
                 reason,
@@ -1177,14 +1216,72 @@ pub(super) enum AfterAppend {
 /// saw has changed.
 pub const PARK_SEEN_HEADLINE: &str = "There is news on why this stopped";
 
-/// The park alert's Cause: the `summary` of the stopping job's form when the
-/// stop recorded one, else the reason's headline. The per-reason causes that
-/// name facts the stop does not record (console-api.md, "Parks no job wrote")
-/// go between the two, here, when the stop carries those facts.
-pub fn park_cause(reason: &str, payload: &Value) -> String {
-    match payload["summary"].as_str().map(str::trim) {
-        Some(summary) if !summary.is_empty() => summary.to_string(),
-        _ => park_headline(reason).to_string(),
+/// The park alert's Cause (console-api.md, "A stop's notice"): the `summary`
+/// of the stopping job's stored handoff when the job that stopped wrote one,
+/// else the per-reason cause that [`reason_cause`] reads from the facts the
+/// stop recorded, else the reason's headline.
+pub fn park_cause(reason: &str, payload: &Value, summary: Option<&str>) -> String {
+    summary
+        .map(str::trim)
+        .filter(|summary| !summary.is_empty())
+        .map(str::to_string)
+        .or_else(|| reason_cause(reason, payload["seen"].as_str().unwrap_or_default()))
+        .unwrap_or_else(|| park_headline(reason).to_string())
+}
+
+/// The reasons a job writes: only their stops can carry a job's summary.
+const JOB_WRITTEN: [&str; 7] = [
+    "questions",
+    "question",
+    "spec_gap",
+    "environment",
+    "denied",
+    "main_red",
+    "job_failed",
+];
+
+/// The per-reason cause of a park no job wrote (console-api.md, "Parks no
+/// job wrote"), built from what the stop's `seen` records. None when `seen`
+/// does not carry the fact, or the reason has no recorded fact to name: the
+/// reason's headline stands then.
+fn reason_cause(reason: &str, seen: &str) -> Option<String> {
+    let first_line = |text: &str| text.lines().next().unwrap_or_default().trim().to_string();
+    match reason {
+        "ci_missing" => {
+            let rest = &seen[seen.find("no check started on ")?..];
+            let commit = rest
+                .strip_prefix("no check started on ")?
+                .split_whitespace()
+                .next()?;
+            Some(format!("no check started on {commit}"))
+        }
+        "workflow_edit" => {
+            let rest = &seen[seen.find(" edits ")? + " edits ".len()..];
+            let end = [". Push", ", which no"]
+                .iter()
+                .filter_map(|stop| rest.find(stop))
+                .min()?;
+            Some(format!("it edits {}", &rest[..end]))
+        }
+        "merge_conflict" => {
+            let files = seen.strip_prefix("merging main conflicts in ")?;
+            let files: Vec<&str> = files.lines().next()?.split(", ").collect();
+            Some(match files.len() {
+                1 => format!("conflicts with main in {}", files[0]),
+                more => format!(
+                    "conflicts with main in {} and {} more files",
+                    files[0],
+                    more - 1
+                ),
+            })
+        }
+        "merge_refused" => {
+            let message = first_line(&seen[seen.find("last: ")? + "last: ".len()..]);
+            (!message.is_empty()).then(|| format!("GitHub refused the merge: {message}"))
+        }
+        "pr_closed" => Some("its pull request was closed without merging".to_string()),
+        "nothing_built" => Some("the builder made no change".to_string()),
+        _ => None,
     }
 }
 

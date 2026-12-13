@@ -67,7 +67,7 @@ system-list "" 300 48 900 752 bg=#e0e0e0 ink=#202020
 - "Last night's backup failed" 372 301 780 20 bg=#e0e0e0 ink=#202020
 - "The last good one to second disk is 38 h old." 372 323 780 12 bg=#e0e0e0 ink=#606060
 - "!" 353 352 3 12 bg=#806000 ink=#e0e0e0
-- "A job is running longer than it should" 372 351 780 20 bg=#e0e0e0 ink=#202020
+- "t-49 is running longer than it should" 372 351 780 20 bg=#e0e0e0 ink=#202020
 - "It holds its lane until it ends." 372 373 780 12 bg=#e0e0e0 ink=#606060
 - "!" 353 402 3 12 bg=#806000 ink=#e0e0e0
 - "3 tickets wait for Design to start them" 372 401 780 20 bg=#e0e0e0 ink=#202020

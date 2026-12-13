@@ -156,9 +156,20 @@ fn trouble(sys: &client::System, now: i64) -> Vec<Row> {
             opens: Opens::Nothing,
         });
     }
-    if sys.stuck > 0 {
-        let n = sys.stuck;
+    // Each stuck job's ticket has its row and opens it; a stuck job the read names no ticket for
+    // (its ticket is parked, or holds no lane) is counted in one row for the rest.
+    let stuck: Vec<&client::Running> = sys.running.iter().filter(|r| r.stuck).collect();
+    for r in &stuck {
         out.push(Row {
+            mark: Mark::Watch,
+            says: format!("{} is running longer than it should", r.ticket),
+            line: "It holds its lane until it ends.".into(),
+            opens: Opens::Ticket(r.ticket.clone()),
+        });
+    }
+    match (sys.stuck as usize).saturating_sub(stuck.len()) {
+        0 => {}
+        n => out.push(Row {
             mark: Mark::Watch,
             says: match n {
                 1 => "A job is running longer than it should".into(),
@@ -166,7 +177,7 @@ fn trouble(sys: &client::System, now: i64) -> Vec<Row> {
             },
             line: "It holds its lane until it ends.".into(),
             opens: Opens::Nothing,
-        });
+        }),
     }
     for h in &sys.hosts {
         if !h.connected {
@@ -349,7 +360,12 @@ fn attention(sys: &client::System, now: i64) -> Vec<Row> {
             let waits: Vec<&str> = sys
                 .waiting
                 .iter()
-                .filter(|w| w.kind == "ready")
+                .filter(|w| {
+                    w.kind == "ready"
+                        && w.why.as_ref().is_some_and(|y| {
+                            y.reason == "lane_cap" && y.host.as_deref() == Some(h.name.as_str())
+                        })
+                })
                 .map(|w| w.ticket.as_str())
                 .collect();
             out.push(Row {
@@ -655,7 +671,7 @@ fn section(
 }
 
 /// A dot per slot, filled when in use and a ring when free; the watch colour while tickets wait.
-fn dots(used: u32, slots: u32, waiting: u32, what: &str, k: &Kit) -> El {
+fn dots(key: String, used: u32, slots: u32, waiting: u32, what: &str, k: &Kit) -> El {
     let ink = if waiting > 0 {
         k.c.warning.fg
     } else {
@@ -668,7 +684,15 @@ fn dots(used: u32, slots: u32, waiting: u32, what: &str, k: &Kit) -> El {
     if waiting > 0 {
         say += &format!(", {} waiting", tickets(waiting));
     }
-    let mut out = row().gap(3.0).center_y().flex_wrap().role("img").label(say);
+    // The words are the accessible name and, on hover, the tooltip.
+    let mut out = row()
+        .key(key)
+        .gap(3.0)
+        .center_y()
+        .flex_wrap()
+        .role("img")
+        .help(say.clone())
+        .label(say);
     for i in 0..slots {
         let d = el().w(8.0).h(8.0).radius(4.0);
         out = out.child(if i < used {
@@ -748,21 +772,42 @@ fn worker(h: &Host, k: &Kit) -> El {
     out
 }
 
-/// Machines: one row per host. From 600 points a table; under it each host's cells wrap under its
-/// name.
+/// Machines' table columns: each one's name and width.
+const COLS: [(&str, f32); 7] = [
+    ("Machine", 80.0),
+    ("Lanes", 110.0),
+    ("Builds", 80.0),
+    ("Jobs", 90.0),
+    ("Disk", 100.0),
+    ("Memory", 100.0),
+    ("Worker", 150.0),
+];
+/// The gap between the table's columns.
+const COL_GAP: f32 = 8.0;
+
+/// The table's width: its columns and the gaps between them.
+pub(super) fn table() -> f32 {
+    COLS.iter().map(|(_, w)| w).sum::<f32>() + COL_GAP * (COLS.len() - 1) as f32
+}
+
+/// The page's own width, in points: the main column's, at most `view`'s 860 wide, less its
+/// 16-point padding on each side. Beside the left column (from `WIDE`) the main column is what
+/// the window leaves of it.
+pub(super) fn content(pane: f32) -> f32 {
+    let main = if pane >= super::WIDE {
+        pane - super::LEFT
+    } else {
+        pane
+    };
+    main.min(super::system::MOST_WIDE) - 32.0
+}
+
+/// Machines: one row per host. A table when the page is wide enough for all its columns; under
+/// that each host's cells wrap under its name.
 fn machines(sys: &client::System, wide: bool, down: Option<i64>, at: i64, k: &Kit) -> El {
-    const COLS: [(&str, f32); 7] = [
-        ("Machine", 80.0),
-        ("Lanes", 110.0),
-        ("Builds", 80.0),
-        ("Jobs", 90.0),
-        ("Disk", 100.0),
-        ("Memory", 100.0),
-        ("Worker", 150.0),
-    ];
     let mut body = col().w_full().gap(6.0);
     if wide {
-        let mut head = row().w_full().gap(8.0);
+        let mut head = row().w_full().gap(COL_GAP);
         for (name, w) in COLS {
             head = head.child(
                 text(name)
@@ -801,10 +846,31 @@ fn machines(sys: &client::System, wide: bool, down: Option<i64>, at: i64, k: &Ki
             continue;
         }
         let cells = [
-            dots(h.lanes_busy, h.lanes, h.waiting.lanes, "lane", k),
-            dots(h.builds_busy, h.builds, h.waiting.builds, "build", k),
+            dots(
+                format!("{key}-lanes"),
+                h.lanes_busy,
+                h.lanes,
+                h.waiting.lanes,
+                "lane",
+                k,
+            ),
+            dots(
+                format!("{key}-builds"),
+                h.builds_busy,
+                h.builds,
+                h.waiting.builds,
+                "build",
+                k,
+            ),
             match h.jobs {
-                Some(cap) => dots(h.jobs_busy, cap, h.waiting.jobs, "job slot", k),
+                Some(cap) => dots(
+                    format!("{key}-jobs"),
+                    h.jobs_busy,
+                    cap,
+                    h.waiting.jobs,
+                    "job slot",
+                    k,
+                ),
                 None => text(format!("{} running, no cap", h.jobs_busy))
                     .font(k.ty.small)
                     .color(k.c.text_muted),
@@ -817,7 +883,7 @@ fn machines(sys: &client::System, wide: bool, down: Option<i64>, at: i64, k: &Ki
             let mut r = row()
                 .key(key)
                 .w_full()
-                .gap(8.0)
+                .gap(COL_GAP)
                 .center_y()
                 .child(name.w(COLS[0].1));
             for (cell, (_, w)) in cells.into_iter().zip(COLS.iter().skip(1)) {
@@ -1084,7 +1150,7 @@ fn fuel(sys: &client::System, now: i64, wide: bool, down: Option<i64>, at: i64, 
                 .w(k.text_size(64.0)),
         ];
         if r != Runway::Unknown {
-            cells.push(bar(&r, first, k));
+            cells.push(bar(&r, first, k).key(format!("fuel-{}-runway", q.name)));
             first = false;
         }
         match r {
@@ -1101,9 +1167,10 @@ fn fuel(sys: &client::System, now: i64, wide: bool, down: Option<i64>, at: i64, 
             Runway::Unknown => {}
         }
         cells.push(text(q.reset.clone()).font(k.ty.small).color(k.c.text_muted));
-        let rate = q.rate.map_or(String::new(), |r| {
-            format!(", {r:.1}% a day over the last 24 hours")
-        });
+        let burn = q
+            .rate
+            .map(|r| format!("{r:.1}% a day over the last 24 hours"));
+        let rate = burn.as_ref().map_or(String::new(), |b| format!(", {b}"));
         let mut line = row()
             .key(format!("fuel-{}", q.name))
             .w_full()
@@ -1111,6 +1178,10 @@ fn fuel(sys: &client::System, now: i64, wide: bool, down: Option<i64>, at: i64, 
             .center_y()
             .label(format!("{}, {}% left{rate}", q.name, q.left))
             .children(cells);
+        // Hover shows the burn rate, as the accessible name says it.
+        if let Some(burn) = burn {
+            line = line.help(burn);
+        }
         if !wide {
             line = line.flex_wrap();
         }
@@ -1141,7 +1212,7 @@ pub(super) fn page(
     // While `yardd` does not answer the page is as of its last read: its ages and runways do not
     // run on.
     let now = if down.is_some() { at } else { (device.now)() };
-    let wide = device.pane[0] >= 600.0 && k.text_scale() <= 1.0;
+    let wide = content(device.pane[0]) >= table() && k.text_scale() <= 1.0;
     let mut out = vec![status(s, sys, down, now, k)];
     if let Some(note) = &s.note {
         out.push(
