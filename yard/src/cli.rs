@@ -13931,6 +13931,46 @@ printf '%s\n' "{\"type\":\"result\",\"is_error\":false,\"session_id\":\"s-$$\",\
         assert_eq!(world.store.works().unwrap()[0].open, 0);
     }
 
+    #[test]
+    fn work_hide_and_show_store_the_flag_for_the_owner_and_refuse_general_a_role_and_others() {
+        let world = World::new("work-hide");
+        world
+            .yard(&[
+                "work",
+                "open",
+                "--name",
+                "Design",
+                "--slug",
+                "design",
+                "--scope",
+                "All of it",
+                "--by",
+                "surveyor",
+            ])
+            .unwrap();
+        let hide = |verb: &str, slug: &str, by: &str| {
+            world
+                .yard(&["work", verb, slug, "--by", by])
+                .map(|o| o.text)
+        };
+        assert_eq!(hide("hide", "design", "owner").unwrap(), "design hidden");
+        assert!(world.store.work("design").unwrap().hidden);
+        assert_eq!(hide("show", "design", "owner").unwrap(), "design shown");
+        assert!(!world.store.work("design").unwrap().hidden);
+        assert_eq!(hide("hide", "design", "admin").unwrap(), "design hidden");
+        assert!(hide("show", "design", "flywheel").is_err());
+        assert!(
+            world.store.work("design").unwrap().hidden,
+            "a refusal writes nothing"
+        );
+        let general = hide("hide", "general", "owner").unwrap_err().to_string();
+        assert!(general.contains("General"), "{general}");
+        assert!(
+            hide("hide", "flywheel", "owner").is_err(),
+            "a role's page is no channel"
+        );
+    }
+
     fn board_post(sender: &str, addressee: &str, body: &str) -> NewPost {
         NewPost {
             sender: sender.to_string(),

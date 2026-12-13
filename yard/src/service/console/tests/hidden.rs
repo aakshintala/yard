@@ -145,7 +145,7 @@ fn a_hidden_channel_adds_to_no_unread_count_and_what_the_owner_owes_is_still_in_
 }
 
 #[test]
-fn a_finished_piece_of_work_is_a_hidden_row_of_nav_once_yardd_hides_it() {
+fn a_finished_piece_of_work_is_hidden_only_when_the_owner_hides_it() {
     let (world, _phone) = enrolled_with("hidden-finished", false);
     open_work(&world, "eval");
     world
@@ -156,11 +156,20 @@ fn a_finished_piece_of_work_is_a_hidden_row_of_nav_once_yardd_hides_it() {
         false,
         "finished alone hides nothing"
     );
-    world.store.hide_finished().unwrap();
+    world.store.set_hidden("eval", true, "owner").unwrap();
     let nav = json_of(&world, "/api/nav");
     let eval = row(&nav, "eval");
     assert_eq!(
         (&eval["hidden"], &eval["unread"]),
         (&json!(true), &json!(0))
     );
+}
+
+#[test]
+fn general_is_refused_by_the_write_even_when_a_work_has_that_slug() {
+    let (world, phone) = enrolled_with("hidden-general", false);
+    open_work(&world, "general");
+    let (code, value) = hidden(&world, &phone, "general", r#"{"hidden":true}"#);
+    assert_eq!((code.as_str(), &value["error"]), ("400", &json!("general")));
+    assert!(!world.store.work("general").unwrap().hidden);
 }

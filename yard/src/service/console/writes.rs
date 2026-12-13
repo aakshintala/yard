@@ -341,11 +341,14 @@ struct Hidden {
 /// 400 `general` for General.
 fn hidden_write(store: &Store, slug: &str, body: &[u8]) -> Result<(Value, Option<i64>), Refusal> {
     let Hidden { hidden } = parse(body)?;
+    if slug == "general" {
+        return Err(Refusal::coded(400, "general", "General cannot be hidden"));
+    }
     if store.work(slug).is_err() {
-        return Err(match slug {
-            "general" => Refusal::coded(400, "general", "General cannot be hidden"),
-            _ => Refusal::new(404, format!("no piece of work or stream has slug {slug}")),
-        });
+        return Err(Refusal::new(
+            404,
+            format!("no piece of work or stream has slug {slug}"),
+        ));
     }
     let work = store.set_hidden(slug, hidden, OWNER)?;
     let text = match hidden {

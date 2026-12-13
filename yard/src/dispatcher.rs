@@ -235,9 +235,6 @@ impl Dispatcher {
         if let Err(error) = self.store.expire_due_permissions() {
             eprintln!("yardd: expiring permission requests past their wait: {error}");
         }
-        if let Err(error) = self.store.hide_finished() {
-            eprintln!("yardd: hiding the channels of finished pieces of work: {error}");
-        }
         if let Err(error) = self.store.sweep_uploads() {
             eprintln!("yardd: dropping uploads left an hour: {error}");
         }
@@ -3352,7 +3349,6 @@ mod tests {
     use std::sync::Mutex;
 
     mod builds;
-    mod hide_finished;
     mod wait_rows;
 
     use super::*;

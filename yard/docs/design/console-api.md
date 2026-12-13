@@ -1626,9 +1626,9 @@ Rejected: keeping Archive with its list. It is the habit of a list of threads ca
 | Hide | A channel's header has "Hide" under More. The channel leaves the Channels list and its threads leave every count. It stays stored, and every read of it works as before |
 | What still reaches the owner | A thread in a hidden channel that the owner owes is in Needs you and sends its notification, as from any channel. Nothing else brings the channel back: a new post in it does not |
 | Finding it | "Hidden channels" is a row at the foot of Channels while any is hidden. It lists them by latest post; a press opens the channel, whose header then offers "Show in sidebar". Search, when it is built, finds a hidden channel and its threads |
-| A finished piece of work | `yardd` hides its channel when the work finishes. This replaces "it is under Archived" |
+| A finished piece of work | Nothing hides it: only the owner hides a channel |
 | Which | A piece of work or a stream. General and a role's page cannot be hidden |
-| Stored | On the work, by `yardd`, so every device agrees |
+| Stored | On the work, so every device agrees |
 
 Rejected: a hidden channel that returns on any new post. A channel that keeps coming back is not hidden, and Needs you already carries what asks for the owner. Rejected: hiding kept on the device, because the page and the app would disagree.
 
@@ -1658,7 +1658,7 @@ Rejected: a middle column of threads with the thread beside it. It scans well, a
 | Reads | The topics of a channel and of `GET /api/direct/{role}` include closed ones, each with `state`; they page 30 at a time by the root's id |
 | Events | The reopen event's text for the owner is "The owner reopened this thread" |
 | Config | `[console] idle_close_days` defaults to 0 |
-| Board | A work gains `hidden`; `yardd` sets it when the work finishes |
+| Board | A work gains `hidden`, set by the owner |
 | `yard work` | `hide <slug>` and `show <slug>`, by `owner` |
 
 ### 38. Done in place of Archive
