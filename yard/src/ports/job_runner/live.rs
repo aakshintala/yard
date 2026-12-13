@@ -3192,7 +3192,14 @@ pub fn pick_refused(
     pick.harness_gap = pick.chosen.is_none()
         && !list.is_empty()
         && usable.iter().all(|entry| marked_off(entry, spec));
-    for entry in list {
+    // Only an entry before the one chosen was passed over: a refused entry
+    // after it is no fallback (models.md, section 3).
+    let before = pick
+        .chosen
+        .as_ref()
+        .and_then(|chosen| list.iter().position(|entry| entry.name() == chosen.model))
+        .unwrap_or(list.len());
+    for entry in &list[..before] {
         if let Some(name) = refuses(entry) {
             let why = format!("this host refuses harness {name}");
             pick.skipped.push((entry.name(), why));
