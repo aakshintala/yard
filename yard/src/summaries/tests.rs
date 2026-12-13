@@ -331,7 +331,9 @@ fn an_interrupted_launch_on_a_host_gone_past_its_lease_and_60_s_releases_the_fen
     // yardd marked it running, then was interrupted before any handle or
     // stopping mark was stored.
     let job = h.store.live_summary_jobs().unwrap().remove(0);
-    h.store.mark_summary_running(job.id, &job.job_key()).unwrap();
+    h.store
+        .mark_summary_running(job.id, &job.job_key())
+        .unwrap();
     let mut config = h.config.clone();
     let host = config.service.host.clone();
     config.hosts.get_mut(&host).unwrap().worker_token = Some("token".into());
