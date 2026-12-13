@@ -7778,6 +7778,7 @@ mod tests {
     use crate::store::Cause;
     use crate::testing::TempDir;
     use crate::types::Timestamp;
+    mod red_main_verify;
     mod spec_gap_ruling;
 
     /// Clap builds the whole command tree on every parse, and a debug build
@@ -8674,6 +8675,7 @@ mod tests {
                 quotes: Vec::new(),
                 reading: None,
                 open: Vec::new(),
+                blocks_main: Vec::new(),
                 new: findings.clone(),
                 surveyor: Vec::new(),
                 preexisting: Vec::new(),
@@ -8711,6 +8713,7 @@ mod tests {
                 quotes: quoted(&[FindingId(1)]),
                 reading: None,
                 open: vec![FindingId(1)],
+                blocks_main: Vec::new(),
                 new: Vec::new(),
                 surveyor: Vec::new(),
                 preexisting: Vec::new(),
@@ -8751,6 +8754,7 @@ mod tests {
             quotes: quoted(&[FindingId(1)]),
             reading: None,
             open: vec![FindingId(1)],
+            blocks_main: Vec::new(),
             new: Vec::new(),
             surveyor: vec![FindingId(1)],
             preexisting: Vec::new(),
@@ -8891,7 +8895,8 @@ mod tests {
 
     /// A finding marked `blocks_main` still gets a fix round, and is the only
     /// one sent to it; the others are deferred. The verify after the fix
-    /// splits its findings the same way: a new finding it adds is deferred.
+    /// splits its findings the same way: a new finding it adds without
+    /// `blocks_main` is deferred.
     #[test]
     fn a_finding_that_leaves_main_red_gets_a_fix_round() {
         let world = red_main_fix(
@@ -8906,6 +8911,7 @@ mod tests {
             quotes: Vec::new(),
             reading: None,
             open: Vec::new(),
+            blocks_main: Vec::new(),
             new: vec!["src/b.rs:10: the fix leaks a handle".to_string()],
             surveyor: Vec::new(),
             preexisting: Vec::new(),
@@ -8955,6 +8961,7 @@ mod tests {
                 quotes: Vec::new(),
                 reading: None,
                 open: Vec::new(),
+                blocks_main: Vec::new(),
                 new: Vec::new(),
                 surveyor: Vec::new(),
                 preexisting: Vec::new(),
@@ -9265,6 +9272,7 @@ mod tests {
                 quotes: quoted(&[FindingId(1), FindingId(2)]),
                 reading: None,
                 open: vec![FindingId(1), FindingId(2)],
+                blocks_main: Vec::new(),
                 new: Vec::new(),
                 surveyor: Vec::new(),
                 preexisting: Vec::new(),
@@ -9318,6 +9326,7 @@ mod tests {
                 quotes: quoted(&[FindingId(1)]),
                 reading: None,
                 open: vec![FindingId(1)],
+                blocks_main: Vec::new(),
                 new: Vec::new(),
                 surveyor: Vec::new(),
                 preexisting: Vec::new(),
@@ -9381,6 +9390,7 @@ mod tests {
                 quotes: quoted(&open),
                 reading: None,
                 open,
+                blocks_main: Vec::new(),
                 new,
                 surveyor: Vec::new(),
                 preexisting: Vec::new(),
@@ -9448,6 +9458,7 @@ mod tests {
             quotes: Vec::new(),
             reading: None,
             open: Vec::new(),
+            blocks_main: Vec::new(),
             new: Vec::new(),
             surveyor: Vec::new(),
             preexisting: Vec::new(),
@@ -10254,6 +10265,7 @@ mod tests {
             quotes: Vec::new(),
             reading: None,
             open: Vec::new(),
+            blocks_main: Vec::new(),
             new: Vec::new(),
             surveyor: Vec::new(),
             preexisting: Vec::new(),
@@ -10297,6 +10309,7 @@ mod tests {
             quotes: quoted(&open),
             reading,
             open,
+            blocks_main: Vec::new(),
             new: Vec::new(),
             surveyor: Vec::new(),
             preexisting: Vec::new(),
@@ -10378,6 +10391,7 @@ mod tests {
             quotes: quoted(&open),
             reading: None,
             open,
+            blocks_main: Vec::new(),
             new: Vec::new(),
             surveyor: Vec::new(),
             preexisting: Vec::new(),
@@ -10605,6 +10619,7 @@ mod tests {
             quotes: Vec::new(),
             reading: None,
             open: Vec::new(),
+            blocks_main: Vec::new(),
             new: Vec::new(),
             surveyor: Vec::new(),
             preexisting: Vec::new(),
@@ -10688,6 +10703,7 @@ mod tests {
                 quotes: Vec::new(),
                 reading: None,
                 open: Vec::new(),
+                blocks_main: Vec::new(),
                 new: vec!["off by one".to_string()],
                 surveyor: Vec::new(),
                 preexisting: Vec::new(),
@@ -10703,6 +10719,7 @@ mod tests {
             quotes: Vec::new(),
             reading: None,
             open: Vec::new(),
+            blocks_main: Vec::new(),
             new: Vec::new(),
             surveyor: Vec::new(),
             preexisting: Vec::new(),
