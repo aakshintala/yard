@@ -11090,16 +11090,11 @@ fn parked_head_moved(world: &World, head: &CommitSha) -> TicketId {
 }
 
 fn adopt(world: &World, ticket: TicketId) -> Result<Vec<String>, ConductorError> {
-    let rows = yard::conductor::adopt(
-        &world.store,
-        &world.git,
-        &world.github,
-        ticket,
-        "flywheel",
-        "repaired the lane by hand",
-    )?;
-    Ok(rows.into_iter().map(|row| row.name).collect())
+    rewritten::adopt_as(world, ticket, false)
 }
+
+#[path = "end_to_end/rewritten.rs"]
+mod rewritten;
 
 /// The adoption is refused, saying `why`, and the record is as it was.
 fn adoption_refused(world: &World, ticket: TicketId, why: &str) {

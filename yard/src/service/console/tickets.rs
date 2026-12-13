@@ -922,6 +922,11 @@ fn milestone(step: Step) -> usize {
         .unwrap_or(MILESTONES.len())
 }
 
+/// A commit as a reader sees it: its first seven characters.
+fn short(commit: &crate::types::CommitSha) -> &str {
+    commit.0.get(..7).unwrap_or(&commit.0)
+}
+
 /// One line for an event, or `None` for one the steps leave out.
 fn step_text(event: &Event) -> Option<String> {
     Some(match event {
@@ -980,6 +985,15 @@ fn step_text(event: &Event) -> Option<String> {
             "Worktree made again on this host from the pushed branch".to_string()
         }
         Event::Pushed { .. } => "Pushed".to_string(),
+        Event::HeadAdopted {
+            commit,
+            abandoned: Some(old),
+            ..
+        } => format!(
+            "Adopted a rewritten branch at {}; {} abandoned",
+            short(commit),
+            short(old)
+        ),
         Event::HeadAdopted { by, .. } => format!("Head pushed by hand adopted by {by}"),
         Event::PrOpened { pr } => format!("PR #{} opened", pr.0),
         Event::PrMarkedReady { pr } => format!("PR #{} marked ready", pr.0),
@@ -1205,6 +1219,29 @@ mod tests {
             .unwrap(),
             "Verified. finding 3 not found on main as cited; no ticket filed; \
              elsewhere:0 not found on main as cited; no ticket filed: src/gone.rs:3: leaks"
+        );
+    }
+
+    /// t-639: a rewritten adoption names the new head and the commit it
+    /// abandoned; one that descends reads as before.
+    #[test]
+    fn a_rewritten_adoption_names_the_abandoned_commit() {
+        let sha = |s: &str| crate::types::CommitSha(s.to_string());
+        let adopted = |rewritten: bool| Event::HeadAdopted {
+            from: sha("0123456789abcdef"),
+            commit: sha("fedcba9876543210"),
+            by: "flywheel".to_string(),
+            note: "rebased on main".to_string(),
+            rewritten,
+            abandoned: rewritten.then(|| sha("0123456789abcdef")),
+        };
+        assert_eq!(
+            step_text(&adopted(true)).unwrap(),
+            "Adopted a rewritten branch at fedcba9; 0123456 abandoned"
+        );
+        assert_eq!(
+            step_text(&adopted(false)).unwrap(),
+            "Head pushed by hand adopted by flywheel"
         );
     }
 
