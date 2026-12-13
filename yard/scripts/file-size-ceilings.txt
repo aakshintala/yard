@@ -304,7 +304,8 @@
 1872 yard/src/service/console/topics.rs
 # raised for t-623 (DECISION-trial-1): red-main fix gets one review round and first claim on build slots
 # t-667 (repos.md S7): the 30-second build start spacing, its start rule (a check at its slot, a slot run at its claim) and the CPU guard live in the build slots; the first claim rechecks the CPU guard and each claim restamps the start; a refused claim records its ticket for the CPU condition; a CPU-held claim keeps its slot and says so (CPU_HELD)
-4369 yard/src/service/gate.rs
+# t-686: the stale-refresh race test sits in gate::tests beside the build-slot tests it extends, and take_refreshing re-reads the fix mark once the slot frees
+4571 yard/src/service/gate.rs
 4184 yard/src/service/gate.rs
 # t-535: each JobSpec literal names the new token_limit field (a summary job's hard token limit)
 4185 yard/src/service/gate.rs
@@ -415,17 +416,24 @@
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 1734 yard/src/worker/runner.rs
 # t-608: the worker config's lease_check, a field tests shorten and no file sets
-2750 yard/src/worker/mod.rs
+# t-694: delete_branch tells the runner to record the close before the branch goes
+2759 yard/src/worker/mod.rs
 # t-620: the runner's call table gains `remove` (body in runner/remove.rs) and its `events` reports a trailing partial event
 # t-614: the unread-bytes peer test polls with a bound for the peer's end, which macOS kqueue may not show at once
 1749 yard/src/worker/runner.rs
 # t-640: the worker runs the new stray_paths and discard_strays git calls
-1755 yard/src/worker/runner.rs
+# t-694: the tombstone tells a close from a removal, which a ticket placed here again clears
+1785 yard/src/worker/runner.rs
+# t-694: a removal's tombstone says `removed`, so an older worker's empty one is read as a close
+1790 yard/src/worker/runner.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # t-232 pipelines load from config: this file grew with the pipeline loader, command node, placement and their tests
 # t-649: the Order literal gains the order's ending brief field
 # t-667 (repos.md S7): CheckOrder and WorkerConfig fixtures name the new fields; the new tests are in tests/cpu.rs
-9376 yard/src/worker/tests.rs
+# t-694: a test that a ticket placed on the host again after its worktree was removed takes git calls
+9397 yard/src/worker/tests.rs
+# t-694: a test that an older worker's empty tombstone still refuses a worktree call
+9420 yard/src/worker/tests.rs
 # t-232 pipelines load from config: this file grew with the pipeline work and merges of main
 # t-638: test_report fields in its check orders and results (one line each)
 9361 yard/src/worker/tests.rs
@@ -539,8 +547,8 @@
 12638 yard/tests/service.rs
 # t-535: names the new token_limit field in JobSpec literals, and merges of main
 5848 yard/src/activations.rs
-# t-535: names the new token_limit field in JobSpec literals, and merges of main
-18555 yard/src/cli.rs
+# t-683: each JobOutput::Verify literal names the new blocks_main field (the new test lives in src/cli/tests/red_main_verify.rs), and a merge of main
+18574 yard/src/cli.rs
 # t-535: names the new token_limit field in JobSpec literals, and merges of main
 9775 yard/src/conductor/drive.rs
 # t-535: names the new token_limit field in JobSpec literals, and merges of main
@@ -559,8 +567,22 @@
 9365 yard/src/worker/tests.rs
 # t-535: names the new token_limit field in JobSpec literals, and merges of main
 18217 yard/tests/end_to_end.rs
+# t-683: each JobOutput::Verify literal names the new blocks_main field
+12644 yard/tests/service.rs
 # t-535: names the new token_limit field in JobSpec literals, and merges of main
 12641 yard/tests/service.rs
+# t-682: the conflict-repair report ends with the ticket's whole title, and the main_red brief note asks for a summary
+9780 yard/src/conductor/drive.rs
+# t-682: the main-check alert leads with the news, and its test pins the first line
+7414 yard/src/dispatcher.rs
+# t-682: blocked and question forms take a required one-line summary; the rule itself lives in stop_notice.rs
+1771 yard/src/store/handoffs.rs
+# t-682: declares the stop_notice module
+1585 yard/src/store/mod.rs
+# t-682: the conflict-repair report test checks the news-first line and the whole title last
+18239 yard/tests/end_to_end.rs
+# t-682: blocked and question forms in these tests carry the now-required summary
+2786 yard/tests/job_end.rs
 # t-565: the merge lock is kept a day when the unknown-outcome park cannot be recorded
 9791 yard/src/conductor/drive.rs
 # t-565: a bounded PR read (fetch_pr_within) cuts each request to the time left
@@ -584,14 +606,36 @@
 3030 yard/src/service/workers.rs
 # t-638: test_report setting and its fields, on top of merges of main
 9370 yard/src/worker/tests.rs
+# t-683: each JobOutput::Verify literal names the new blocks_main field
+18234 yard/tests/end_to_end.rs
+# t-683: each JobOutput::Verify literal names the new blocks_main field, on top of merges of main
+18283 yard/tests/end_to_end.rs
+# t-683: each JobOutput::Verify literal names the new blocks_main field, on top of merges of main
+12646 yard/tests/service.rs
 # t-638: test_report setting and its fields, on top of merges of main
 18221 yard/tests/end_to_end.rs
+# t-682: merged with main; the conflict-repair report's whole title and the main_red note's summary add these lines on top of main
+9811 yard/src/conductor/drive.rs
+# t-682: merged with main; the news-first main-check alert and its pinned first line add these lines on top of main; the bounded check name and its test (F-3158)
+7450 yard/src/dispatcher.rs
+# t-682: merged with main; the stop_notice module declaration adds this line on top of main
+1587 yard/src/store/mod.rs
+# t-682: merged with main; the conflict-repair report test's first-line and title checks add these lines on top of main
+18292 yard/tests/end_to_end.rs
+# t-682: merged with main; the required summary in these tests' blocked and question forms adds these lines on top of main
+2791 yard/tests/job_end.rs
+# t-565: after merging main, this ticket's read-back changes sit on top of main's growth; t-682 raised to the head count (D-682-3)
+9813 yard/src/conductor/drive.rs
+# t-565: after merging main, Store::sleep sits on top of main's growth; t-682 raised to the head count (D-682-3)
+1592 yard/src/store/mod.rs
+# t-565: after merging main, the read-back tests sit on top of main's new tests; t-682 raised to the head count (D-682-3)
+18610 yard/tests/end_to_end.rs
 # t-565: after merging main, this ticket's read-back changes sit on top of main's growth
-9822 yard/src/conductor/drive.rs
+9813 yard/src/conductor/drive.rs
 # t-565: after merging main, Store::sleep sits on top of main's growth
 1591 yard/src/store/mod.rs
-# t-565: after merging main, the read-back tests sit on top of main's new tests
-18588 yard/tests/end_to_end.rs
+# t-682: merged with main; the head count after the merge (t-683 verify literals sit on top of main's read-back tests)
+18623 yard/tests/end_to_end.rs
 # t-714: the check's YARD_WORKTREE is made canonical where it is set, beside the other check env
 3662 yard/src/ports/job_runner/live.rs
 # t-714: the diagnosis's reproduction test for a root behind a link sits beside the_check_is_told_its_worktree, which it mirrors
@@ -604,3 +648,5 @@
 3272 yard/src/service/workers.rs
 # t-719: each Register literal names protocol and build
 9380 yard/src/worker/tests.rs
+# t-683: each JobOutput::Verify literal names the new blocks_main field, on top of merges of main
+18583 yard/src/cli.rs
