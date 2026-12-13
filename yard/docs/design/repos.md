@@ -125,7 +125,7 @@ A build or fix job runs the narrowest tests for its change, and a merge-repair j
 | Its build directory | The repo's `job_build_dir`: `slot` (default) uses the slot's directory through `check_env`, every entry filled; `worktree` leaves the build in the lane's worktree and only takes the slot, setting every `check_env` entry that uses no placeholder and leaving out those that use `{slot}`, `{cache}` or `{slot_dir}`. A check always fills every entry |
 | Without it | A job that runs its build tool directly still works, in its worktree, outside the cap. `yard slot run` is the fast path, not a fence. Yard cannot see a build it did not start. What shows an ignored brief is indirect: `job_builds` near zero for a repo whose jobs must build, and lane worktrees that hold build output (`worktree_build_gb`, section 6) under `job_build_dir = "slot"` |
 
-A job's build runs from the lane's worktree, a different path each ticket, so with `slot` it may rebuild the workspace's own crates every time while keeping its dependencies warm. With `worktree` it is warm after the first build and costs a build directory per lane. Which is cheaper depends on the repo, so it is a key, and S0 measures it before the default is trusted.
+A job's build runs from the lane's worktree, a different path each ticket, so with `slot` it may rebuild the workspace's own crates every time while keeping its dependencies warm. With `worktree` it is warm after the first build and costs a build directory per lane. Which is cheaper depends on the repo, so it is a key, measured on the large repo (#175) before the default is trusted.
 
 ### Keeping the directories small
 
@@ -136,7 +136,7 @@ A job's build runs from the lane's worktree, a different path each ticket, so wi
 | By hand | `yard cache clear --repo <r> [--host <h>]` removes the repo's whole `{cache}` on that host, and is refused while a build of the repo runs there. On a worker host the worker's runner removes it, while yardd lets no build of the repo take a slot |
 | Shown | `yard status` reports free space on each guarded disk (section 5) and each `{slot_dir}`'s size, read from the worker's runner on a worker host |
 
-UNVERIFIED, each to be measured on the large repo (S0):
+UNVERIFIED, each to be measured on the large repo (#175):
 - That a check in the slot's checkout, after a checkout of another branch, recompiles only what differs.
 - What a job's build costs from a new worktree path against a warm slot directory: everything, or the workspace's own crates only.
 - That a reused directory gives the same result as a clean build. CI on the pushed head is the clean build: a check that passes locally and fails the same test in CI with no flake record counts as `cache_suspect` on the System tab, and the first one is investigated before the count is trusted.

@@ -228,7 +228,7 @@ A later milestone's tickets are not imported as `low`: the milestone key of sect
 
 - The console sets no priority. A role sets it with `yard ticket priority`, after the owner raises it with the role, because the role may know why the ticket stands where it does.
 - A ticket in the console's reads carries `priority`, `priority_effective`, `priority_by`, `priority_why`, `priority_from` (a ticket id or null) and `fixes_main`.
-- A Tickets row shows the "urgent" chip while its effective priority is `urgent` (console-api.md (Tickets page)).
+- A Tickets row shows the "urgent" chip while its effective priority is `urgent` (console-api.md (The Tickets place)).
 
 ## 7. Every bug leaves triage with a milestone
 

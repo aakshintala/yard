@@ -239,7 +239,7 @@ A ruling that changes what the ticket asks changes the ticket. Rulings left besi
 
 ### 2a. The diagnosis verdict
 
-The diagnosis gives its verdict in its form through `yard job end` (pipeline.md, P3): `verdict` `confirmed` or `not_found`, `symptoms`, and `cause`, `file`, `line` and `reproduce` or `ruled_out`, with the checks below. The brief text and block below give the fields in block form.
+The diagnosis gives its verdict in its form through `yard job end` (pipeline.md (The handoff form)): `verdict` `confirmed` or `not_found`, `symptoms`, and `cause`, `file`, `line` and `reproduce` or `ruled_out`, with the checks below. The brief text and block below give the fields in block form.
 
 `briefs/diagnose.md` ends:
 
@@ -339,7 +339,7 @@ A cause found by reading, such as a restart window, a GC race or a fallback path
 
 > Do not commit. Edit no file, with one exception: when you found the cause and no existing test or command fails because of it, you may add one test that does, and change nothing else. Run it and see it fail before you report it. Name it in `reproduce.test`, and set `reproduce.written` to `true`.
 
-The form (pipeline.md P3, which holds the reproduction as a `reproduce` object) gains `reproduce.written`, `true` or absent. With `written`, `test` is required and `command` must be `null`.
+The form (pipeline.md (The handoff form), which holds the reproduction as a `reproduce` object) gains `reproduce.written`, `true` or absent. With `written`, `test` is required and `command` must be `null`.
 
 What the conductor does with it. After a `confirmed` verdict with `written`, the conductor reads the worktree's diff against the branch head, untracked files included (it marks them with `git add -N` first), since the test is often a new file:
 - An empty diff fails the parse: the job said it wrote a test and did not.
@@ -355,7 +355,7 @@ What it does not check. The conductor does not check that the diff touches only 
 
 A finding can ask for a measurement or an explanation and not a change: a cause, a count of runs. A fix job that measures changes no file and makes no commit, and the PR body is built from commits, decisions and notes, so without a block its evidence would reach nothing. The fix brief asks for a block per such finding, after the `F-<id>:` lines:
 
-The fix gives its claims and its evidence in its form through `yard job end` (pipeline.md, P3): `claims`, one per finding, `fixed`, `not_a_defect` or `cannot` with one line, and `evidence`, keyed `F-<id>`, at most 20 lines each, which `yard job end` refuses past that. The block below gives the evidence in block form.
+The fix gives its claims and its evidence in its form through `yard job end` (pipeline.md (The handoff form)): `claims`, one per finding, `fixed`, `not_a_defect` or `cannot` with one line, and `evidence`, keyed `F-<id>`, at most 20 lines each, which `yard job end` refuses past that. The block below gives the evidence in block form.
 
 ```
 EVIDENCE F-<id>:

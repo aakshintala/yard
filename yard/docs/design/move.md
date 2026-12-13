@@ -245,11 +245,11 @@ Preconditions:
 | Needed | From |
 |---|---|
 | The box install | The owner's step list |
-| Per-repo settings, slots, required checks, caps and guards | repos.md S1 to S5 |
-| A list of models per step, and readings from jobs | models.md M1, M2 |
-| Parks with takers and topics; `environment` and `denied` | parks.md P1, P5 |
-| Review causes and rulings | review-rounds.md RR1 onward |
-| Identities enforced, roles from config | identities.md tickets 1 to 10 |
+| Per-repo settings, slots, required checks, caps and guards | repos.md sections 2 to 5 |
+| A list of models per step, and readings from jobs | models.md (A list per step) and models.md (The quota reading) |
+| Parks with takers and topics; `environment` and `denied` | parks.md (Every park has one taker) |
+| Review causes and rulings | review-rounds.md section 1 |
+| Identities enforced, roles from config | identities.md sections 1 to 5 |
 | The three roles' charters for yard | Section 9 |
 | The old tools' fence, merged | Section 6 |
 | The trial's bars | Section 6 |
