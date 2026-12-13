@@ -2480,7 +2480,7 @@ const ALL_SUB_STEPS: [&str; 5] = [
 ];
 
 #[test]
-fn a_merged_ticket_gets_one_note_with_its_decisions_its_issue_closed_and_its_worktree_removed() {
+fn a_merged_ticket_gets_one_note_without_its_decisions_its_issue_closed_and_its_worktree_removed() {
     use yard::store::DecisionKind::{Owner, Team};
 
     let world = World::new();
@@ -2504,11 +2504,9 @@ fn a_merged_ticket_gets_one_note_with_its_decisions_its_issue_closed_and_its_wor
     assert_eq!(world.run(ticket), done());
 
     assert_eq!(after_merge(&world, ticket), ALL_SUB_STEPS);
-    let note = "<!-- yard:resolution t-1 -->\n\n\
-        Resolved by #1, merged as merge-c1.\n\nDecisions:\n\
-        - Abandoned extensions get a notice that fades after 10 s \
-        (owner, yard D-1-1; docs/tui.md).\n\
-        - Keep one note per ticket (team, yard D-1-3).";
+    // The decisions stay in yard: the issue is public (descriptions.md,
+    // amendment 2).
+    let note = "<!-- yard:resolution t-1 -->\n\nResolved by #1, merged as merge-c1.";
     assert_eq!(world.github.comments(), [(ISSUE, note.to_string())]);
     assert_eq!(
         world.github.closed_issues(),
@@ -2545,7 +2543,7 @@ fn a_ticket_closed_without_a_pr_gets_the_note_and_its_worktree_is_removed() {
 
     assert!(world.jobs.started().is_empty());
     assert!(world.github.opened().is_empty());
-    let note = "<!-- yard:resolution t-1 -->\n\nClosed without a merge: duplicate of t-4.";
+    let note = "<!-- yard:resolution t-1 -->\n\nClosed without a merge.";
     assert_eq!(world.github.comments(), [(ISSUE, note.to_string())]);
     assert_eq!(
         world.github.closed_issues(),
@@ -2696,7 +2694,7 @@ fn a_close_request_finds_a_pr_whose_opening_the_record_lost_and_closes_it() {
 
     assert_eq!(world.run(ticket), done());
 
-    let body = "<!-- yard:pr-closed t-1 -->\n\nClosed without a merge: won't do.";
+    let body = "<!-- yard:pr-closed t-1 -->\n\nClosed without a merge.";
     assert_eq!(
         world.github.pr_comments(),
         [(PrNumber(1), body.to_string())]
@@ -2742,26 +2740,33 @@ fn a_merge_that_wins_the_race_with_a_close_request_makes_the_ticket_merged() {
     assert_eq!(world.git.deleted_branches(), ["yard/t-1"]);
 }
 
-/// The resolution lists the owner answer that holds at merge: a session
-/// answer a later one replaced is not listed, and one a later console
-/// answer replaced gives way to the console answer.
-#[test]
-fn the_resolution_lists_only_the_owner_answer_that_holds() {
+/// Console posts, settled decisions and a close reason, for a ticket closed
+/// with its PR merged or not: none of them reaches the issue or the PR
+/// (descriptions.md, amendment 2).
+fn decided_and_asked_to_close(world: &World) -> TicketId {
+    use yard::store::DecisionKind::{Owner, Role};
     use yard::store::{NewPost, OwnerSaid, PostKind};
-    let world = World::new();
-    let ticket = asked_to_close_with_an_open_pr(&world, "duplicate of t-4.");
-    world.github.merge_during_next_close();
-    let said = |text: &'static str| OwnerSaid {
-        ticket: Some(ticket),
-        topic: None,
-        text,
-        recorded_by: "surveyor",
-        said_at: world.store.now(),
-    };
+    let ticket = asked_to_close_with_an_open_pr(world, "duplicate of t-4.");
     let tick = || world.clock.advance(std::time::Duration::from_millis(5));
-    world.store.record_owner_said(&said("Drop it")).unwrap();
+    world
+        .store
+        .record_owner_said(&OwnerSaid {
+            ticket: Some(ticket),
+            topic: None,
+            text: "Drop it",
+            recorded_by: "surveyor",
+            said_at: world.store.now(),
+        })
+        .unwrap();
     tick();
-    world.store.record_owner_said(&said("Refuse it")).unwrap();
+    let decide = |kind, text, by| {
+        world
+            .store
+            .record_decision(ticket, kind, text, Some("docs/tui.md"), None, by)
+            .unwrap();
+    };
+    decide(Owner, "Keep the gear", None);
+    decide(Role, "Split the widget", Some("flywheel"));
     tick();
     let body = r#"{"topic": "t", "keep_list": false, "title": "Refuse?", "context": [], "options": [{"key": "A", "label": "Refuse", "recommended": true, "for": [], "against": []}], "recommendation": "A."}"#;
     let question = world
@@ -2787,13 +2792,59 @@ fn the_resolution_lists_only_the_owner_answer_that_holds() {
             body: "A. Reject it".into(),
         })
         .unwrap();
+    ticket
+}
+
+#[test]
+fn a_ticket_closed_without_a_merge_posts_no_decision_post_or_reason_to_github() {
+    let world = World::new();
+    let ticket = decided_and_asked_to_close(&world);
 
     assert_eq!(world.run(ticket), done());
+
+    let note = "<!-- yard:resolution t-1 -->\n\nClosed without a merge.";
+    assert_eq!(world.github.comments(), [(ISSUE, note.to_string())]);
+    let body = "<!-- yard:pr-closed t-1 -->\n\nClosed without a merge.";
+    assert_eq!(
+        world.github.pr_comments(),
+        [(PrNumber(1), body.to_string())]
+    );
+}
+
+#[test]
+fn a_ticket_closed_as_its_pr_merges_posts_no_decision_post_or_reason_to_github() {
+    let world = World::new();
+    let ticket = decided_and_asked_to_close(&world);
+    world.github.merge_during_next_close();
+
+    assert_eq!(world.run(ticket), done());
+
     let notes = world.github.comments();
+    assert_eq!(notes.len(), 1);
     let note = &notes[0].1;
-    assert!(note.contains("A. Reject it"), "{note}");
-    assert!(!note.contains("Drop it"), "{note}");
-    assert!(!note.contains("Refuse it"), "{note}");
+    assert!(
+        note.starts_with("<!-- yard:resolution t-1 -->\n\nResolved by #1"),
+        "{note}"
+    );
+    assert_eq!(note.lines().count(), 3, "{note}");
+    let posted = notes
+        .into_iter()
+        .map(|(_, text)| text)
+        .chain(world.github.pr_comments().into_iter().map(|(_, text)| text))
+        .collect::<Vec<_>>();
+    for text in &posted {
+        for said in [
+            "Drop it",
+            "Keep the gear",
+            "Split the widget",
+            "Reject it",
+            "duplicate",
+            "D-1-",
+            "docs/tui.md",
+        ] {
+            assert!(!text.contains(said), "{said} in {text}");
+        }
+    }
 }
 
 /// Identities ticket 17: a close of an unmerged ticket stops its job and
@@ -3049,13 +3100,13 @@ fn a_closes_stop_of_a_job_is_recorded_once_with_the_job_still_unfinished() {
 }
 
 #[test]
-fn a_close_request_closes_the_open_pr_with_its_reason_then_deletes_the_branch() {
+fn a_close_request_closes_the_open_pr_without_its_reason_then_deletes_the_branch() {
     let world = World::new();
     let ticket = asked_to_close_with_an_open_pr(&world, "won't do.");
 
     assert_eq!(world.run(ticket), done());
 
-    let body = "<!-- yard:pr-closed t-1 -->\n\nClosed without a merge: won't do.";
+    let body = "<!-- yard:pr-closed t-1 -->\n\nClosed without a merge.";
     assert_eq!(
         world.github.pr_comments(),
         [(PrNumber(1), body.to_string())]
