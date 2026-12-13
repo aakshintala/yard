@@ -1163,9 +1163,8 @@ impl BuildSlots {
             // Who is a fix is read again when a slot is free for this build
             // (and about once a second), not only as of when each began to
             // wait, so the order follows the state as the slot frees.
-            if asked.elapsed() >= Duration::from_secs(1)
-                || (!synced && taken.fits(self.cap(), &need).is_none())
-            {
+            let fits = taken.fits(self.cap(), &need).is_none();
+            if asked.elapsed() >= Duration::from_secs(1) || (!synced && fits) {
                 let others: Vec<(String, Need)> = taken
                     .waiting
                     .iter()
@@ -1183,20 +1182,22 @@ impl BuildSlots {
                 }
                 taken = self.lock();
                 asked = Instant::now();
-                synced = true;
+                // A read begun while the slot was full is not the read at the
+                // free, even if the slot freed while it was out (t-686).
+                synced = fits;
                 let mut changed = false;
                 for (other, fix) in now {
                     let Some(waits) = taken.waiting.get_mut(&other) else {
                         continue;
                     };
+                    if other == key {
+                        need.fix = fix;
+                    }
                     if waits.fix == fix {
                         continue;
                     }
                     waits.fix = fix;
                     let waits = waits.clone();
-                    if other == key {
-                        need.fix = fix;
-                    }
                     if fix {
                         taken.fixes.insert(other, waits);
                     } else {
@@ -1207,9 +1208,17 @@ impl BuildSlots {
                 if changed {
                     self.changed.notify_all();
                 }
+                // The slot freed while that read was out: read again now.
+                if !fits && taken.fits(self.cap(), &need).is_none() {
+                    continue;
+                }
             }
             for reaped in taken.reap() {
                 self.forget(&reaped);
+            }
+            // Another build's read may have changed whether this one is a fix.
+            if let Some(waits) = taken.waiting.get(key) {
+                need.fix = waits.fix;
             }
             let why = match taken.held(self.cap(), &need) {
                 Some(_) if self.reap_ended(&mut taken) => continue,
@@ -3002,6 +3011,96 @@ mod tests {
             waiter.join().unwrap().unwrap();
             other.join().unwrap().unwrap();
         }
+    }
+
+    /// t-686: a refresh that read the mark while the slot was full and applies
+    /// it after the slot freed must not stand in for the read at the free.
+    #[test]
+    fn a_stale_refresh_does_not_hand_the_freed_slot_to_the_wrong_waiter() {
+        let slots = Arc::new(BuildSlots::new(1));
+        assert_eq!(slots.take("b1", Duration::ZERO, &need("r", 0, 0)), Ok(1));
+        let marked = Arc::new(AtomicBool::new(false));
+        let other_in = Arc::new(AtomicBool::new(false));
+        let other_go = Arc::new(AtomicBool::new(false));
+        let waiter_go = Arc::new(AtomicBool::new(false));
+        let waiter = {
+            let (slots, marked, waiter_go) = (slots.clone(), marked.clone(), waiter_go.clone());
+            std::thread::spawn(move || {
+                let first = Need {
+                    ticket: Some(TicketId(1)),
+                    ..need("r", 0, 0)
+                };
+                slots.take_refreshing(
+                    "waiter",
+                    FOREVER,
+                    &first,
+                    &|_| {},
+                    &mut || false,
+                    &mut |asked| {
+                        let now = asked.ticket == Some(TicketId(1)) && marked.load(Ordering::SeqCst);
+                        // Once marked, the waiter's refresh waits for the other's.
+                        while now && !waiter_go.load(Ordering::SeqCst) {
+                            std::thread::sleep(Duration::from_millis(5));
+                        }
+                        now
+                    },
+                )
+            })
+        };
+        slots.until(|taken| taken.queued == 1);
+        let other = {
+            let (slots, marked) = (slots.clone(), marked.clone());
+            let (other_in, other_go) = (other_in.clone(), other_go.clone());
+            std::thread::spawn(move || {
+                let second = Need {
+                    ticket: Some(TicketId(2)),
+                    ..need("r", 0, 0)
+                };
+                let calls = AtomicUsize::new(0);
+                // The first refresh with the slot full (after a second) reads
+                // the mark unset, then is slow to apply what it read.
+                let stale = AtomicBool::new(false);
+                slots.take_refreshing(
+                    "other",
+                    FOREVER,
+                    &second,
+                    &|_| {},
+                    &mut || false,
+                    &mut |asked| {
+                        let call = calls.fetch_add(1, Ordering::SeqCst);
+                        if call < 2 {
+                            if call == 0 {
+                                stale.store(marked.load(Ordering::SeqCst), Ordering::SeqCst);
+                            }
+                            other_in.store(true, Ordering::SeqCst);
+                            while !other_go.load(Ordering::SeqCst) {
+                                std::thread::sleep(Duration::from_millis(5));
+                            }
+                            return asked.ticket == Some(TicketId(1)) && stale.load(Ordering::SeqCst);
+                        }
+                        asked.ticket == Some(TicketId(1)) && marked.load(Ordering::SeqCst)
+                    },
+                )
+            })
+        };
+        slots.until(|taken| taken.queued == 2);
+        let began = Instant::now();
+        while !other_in.load(Ordering::SeqCst) {
+            assert!(began.elapsed() < Duration::from_secs(20), "no refresh");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        // Now the mark is set and the slot frees, while that read is out.
+        marked.store(true, Ordering::SeqCst);
+        slots.free_key("b1");
+        other_go.store(true, Ordering::SeqCst);
+        std::thread::sleep(Duration::from_millis(500));
+        waiter_go.store(true, Ordering::SeqCst);
+        slots.until(|taken| taken.keys.len() == 1);
+        let held = slots.lock().keys.keys().next().cloned().unwrap();
+        assert_eq!(held, "waiter", "marked false then true");
+        slots.free_key(&held);
+        waiter.join().unwrap().unwrap();
+        other.join().unwrap().unwrap();
     }
 
     #[test]
