@@ -1025,6 +1025,8 @@ A channel is a place to talk, made when someone needs one. No channel follows a 
 
 ### The Tickets place
 
+The look: `mocks/mac/mock-tickets.html`.
+
 | Item | Rule |
 |---|---|
 | Order | Newest first by ticket number, every ticket open or done, so any ticket is found here. A sort menu also offers oldest, recently updated (the time of the ticket's latest event), milestone order (milestone rank, then priority, then number) and "By milestone" |
@@ -1039,6 +1041,8 @@ A channel is a place to talk, made when someone needs one. No channel follows a 
 
 ### The ticket page
 
+The look: `mocks/mac/mock-ticket.html`.
+
 | Part | Rule |
 |---|---|
 | Two zones | Where the page's own width is 900px or more: a main column of at most 680px and beside it a rail 240px wide that stays in view while the main column scrolls. Narrower, as in the second card: one column, with the facts as a tinted panel between the head and the body, in two columns of label and value. A rail in a narrow card squeezes the text |
@@ -1052,6 +1056,8 @@ A channel is a place to talk, made when someone needs one. No channel follows a 
 | The read | `GET /api/tickets/{id}` gives `phases[]`: `{name, state, from, to, outcome, steps: [...]}` with `state` one of `done`, `now`, `parked`, `merged`, each step an activity entry with `stands_out`; and `closed_at`, stored when the ticket closes |
 
 ## Screens
+
+The look of each screen is in `mocks/`: `mocks/mac/mock-mac.html` for the Mac's shell, a channel, a thread and Inbox, and `mocks/phone/index.html` for the phone. This doc decides behaviour and the mock decides look; `mocks/README.md` maps each mock to its sections and lists where a mock is out of date.
 
 One page; the hash routes, with `#inbox` (and `#needs`, which opens it), `#w/<slug>`, `#general`, `#dm/<role>`, `#system`, `#settings` and `#home`, and `/topic/<id>` after any of them. A post's address is the thread's address with `/post/<id>` after it.
 
@@ -1552,6 +1558,8 @@ The notification sheet and System's notifications card. Fixture: `fixtures/push.
 
 ## System
 
+The look: `mocks/mac/mock-fuel.html`, with Fuel.
+
 System answers three things in order: is anything wrong, what is it doing, what runs out first. Every line of the page starts at one left edge. From 900px it is a card beside the left column, at most 860px wide.
 
 | Part | Rule |
@@ -1630,6 +1638,8 @@ Each row opens a screen of its own.
 | `POST /api/passkeys/{id}` | A session write: `{"label"}` renames; `{"remove": true}` removes, refused for the last one |
 
 ## Reports
+
+The look: `mocks/mac/mock-reports.html`.
 
 The page is a list at the left and the open report beside it. The list has two groups: "Standing", one report per repo that names a report owner, and "Weekly", which holds "The week". A report is at most 760px wide.
 
