@@ -698,3 +698,11 @@
 7144 yard/src/config.rs
 # t-683: each JobOutput::Verify literal names the new blocks_main field, on top of merges of main
 18583 yard/src/cli.rs
+# t-350: grew with its D15-D28 fixes and the merge of main at 9a6d0814e
+18611 yard/src/cli.rs
+# t-350: grew with its D15-D28 fixes and the merge of main at 9a6d0814e
+7666 yard/src/dispatcher.rs
+# t-350: grew with its D15-D28 fixes and the merge of main at 9a6d0814e
+9434 yard/src/worker/tests.rs
+# t-350: grew with its D15-D28 fixes and the merge of main at 9a6d0814e
+12686 yard/tests/service.rs
