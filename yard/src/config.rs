@@ -1814,6 +1814,11 @@ pub struct Repo {
     pub ticket_template: Option<PathBuf>,
     #[serde(default)]
     pub pr_template: Option<PathBuf>,
+    /// This repo's own briefs directory (repos.md, "A repo's own briefs"),
+    /// resolved as `[jobs] briefs` is: a file in it wins over the same file
+    /// in `[jobs] briefs` for jobs of this repo's tickets. Unset: none.
+    #[serde(default)]
+    pub briefs: Option<PathBuf>,
     /// Where a build a job runs through `yard slot run` keeps its output
     /// (repos.md section 3): `slot`, the slot's directory through
     /// `check_env`; `worktree`, the lane's worktree, taking only the slot.
@@ -3725,9 +3730,13 @@ impl Config {
             resolve(path);
         }
         for repo in config.repos.values_mut() {
-            for path in [&mut repo.ticket_template, &mut repo.pr_template]
-                .into_iter()
-                .flatten()
+            for path in [
+                &mut repo.ticket_template,
+                &mut repo.pr_template,
+                &mut repo.briefs,
+            ]
+            .into_iter()
+            .flatten()
             {
                 resolve(path);
             }
@@ -4059,6 +4068,14 @@ impl Config {
 
     pub fn check_timeout(&self) -> Duration {
         Duration::from_secs(self.jobs.check_timeout_secs)
+    }
+
+    /// The briefs a job of a ticket in `repo` reads: `[jobs] briefs`, with
+    /// the repo's own `briefs` over it, file by file (repos.md, "A repo's
+    /// own briefs"). A repo not configured reads `[jobs] briefs` alone.
+    pub fn briefs_for(&self, repo: &str) -> crate::briefs::Briefs {
+        let own = self.repos.get(repo).and_then(|repo| repo.briefs.as_deref());
+        crate::briefs::Briefs::new(&self.jobs.briefs, own)
     }
 
     /// `repo`'s check timeout, or the global one.
@@ -5049,6 +5066,7 @@ mod tests {
             receipt_days: 3,
             ticket_template: None,
             pr_template: None,
+            briefs: None,
             job_build_dir: JobBuildDir::Slot,
             cache_max_gb: None,
         };
@@ -6624,6 +6642,25 @@ mod tests {
             assert!(path.is_absolute(), "{}", path.display());
             assert_eq!(*path, dir.join(relative));
         }
+    }
+
+    /// repos.md, "A repo's own briefs": a repo's `briefs` resolves beside
+    /// the config as `[jobs] briefs` does, and only that repo's jobs read it.
+    #[test]
+    fn a_repos_briefs_resolves_as_jobs_briefs_does_for_that_repo_only() {
+        let dir = crate::testing::TempDir::new("config", "repo-briefs");
+        let text = testing::text("yard.db").replacen(
+            "[repos.\"example/widgets\"]\n",
+            "[repos.\"example/widgets\"]\nbriefs = \"widgets-briefs\"\n",
+            1,
+        );
+        let path = dir.join("yard.toml");
+        std::fs::write(&path, text).unwrap();
+        let config = Config::load(&path).unwrap();
+        let own = config.briefs_for("example/widgets");
+        assert_eq!(own.shared, config.jobs.briefs);
+        assert_eq!(own.own, Some(dir.join("widgets-briefs")));
+        assert_eq!(config.briefs_for("other/repo").own, None);
     }
 
     /// descriptions.md section 7: `[jobs] templates` and a repo's own
