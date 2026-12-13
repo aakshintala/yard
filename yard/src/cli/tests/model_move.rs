@@ -26,7 +26,15 @@ fn entry(like: &crate::config::Model, model: &str, family: &str) -> crate::confi
 /// A ticket parked `job_failed` on its first fix, with fix lists
 /// `model-a` then `model-c`, configured and on the runner alike.
 fn parked_on_fix(name: &str) -> World {
+    parked_on_fix_of(name, None)
+}
+
+/// [`parked_on_fix`] after a build of family `built`, when it is given.
+fn parked_on_fix_of(name: &str, built: Option<&str>) -> World {
     let mut world = World::new(name);
+    if let Some(family) = built {
+        world.jobs.use_model(JobKind::Build, "model-build", family);
+    }
     let like = world.config.models.fix.get(Tier::Normal)[0].clone();
     let list = [
         entry(&like, "model-a", "family-a"),
@@ -192,4 +200,303 @@ fn a_pinned_step_whose_provider_is_out_waits_and_runs_on_no_other_entry() {
     );
     assert_eq!(world.jobs.started().len(), started);
     assert_eq!(picks(&world).len(), 1);
+}
+
+/// A runner list for `list`, by the live runner's own entry type.
+fn live_list(list: &[crate::config::Model]) -> Vec<live::Model> {
+    list.iter()
+        .map(|entry| live::Model {
+            harness: None,
+            model: entry.model.clone(),
+            effort: None,
+            family: entry.family.clone(),
+            provider: entry.provider(),
+        })
+        .collect()
+}
+
+/// A ticket parked `job_failed` on its behaviour review, whose list holds
+/// `model-bh` and no entry of the review list.
+fn parked_on_behaviour(name: &str) -> World {
+    let mut world = World::new(name);
+    let like = world.config.models.behaviour.get(Tier::Normal)[0].clone();
+    let list = [entry(&like, "model-bh", "family-bh")];
+    world.config.models.behaviour = step(&list);
+    for tier in Tier::ALL {
+        world
+            .jobs
+            .use_list(JobKind::Behaviour, tier, live_list(&list));
+    }
+    world.new_ticket("Work", &[]);
+    let approved = JobOutput::Review {
+        findings: Vec::new(),
+        blocks_main: Vec::new(),
+    };
+    world
+        .jobs
+        .script(JobKind::Review, JobState::Succeeded, approved);
+    world
+        .jobs
+        .script(JobKind::Behaviour, JobState::Failed, JobOutput::None);
+    let park = drive(&world);
+    assert_eq!(park.code, EXIT_PARK, "{}", park.text);
+    assert_eq!(park.value["report"]["reason"], "job_failed");
+    assert_eq!(park.value["report"]["step"], "review");
+    world
+}
+
+/// F-3235, F-3239: a behaviour review parks at the review step, and the
+/// move takes its list and the pin its job, not the code review's.
+#[test]
+fn a_failed_behaviour_review_moves_on_the_behaviour_list() {
+    let world = parked_on_behaviour("model-behaviour");
+    refused(&world, "model-b", "the list rule");
+    move_to(&world, "model-bh").unwrap();
+    let pin = |kind| world.store.model_pin(TicketId(1), kind).unwrap();
+    assert_eq!(pin(JobKind::Review), None);
+    let expected = ModelPin {
+        model: "model-bh".to_string(),
+        by: "surveyor".to_string(),
+    };
+    assert_eq!(pin(JobKind::Behaviour), Some(expected));
+    world
+        .jobs
+        .script(JobKind::Behaviour, JobState::Failed, JobOutput::None);
+    drive(&world);
+    let last = picks(&world).pop().unwrap();
+    assert_eq!(last, ("model-bh".to_string(), Some("surveyor".to_string())));
+}
+
+/// F-3235: a check repair that fails parks at the check step, `job_failed`:
+/// the repair runs a model, so the ticket moves on that step's list.
+#[test]
+fn a_failed_check_repair_moves_on_the_builds_list() {
+    let mut world = World::new("model-check-repair");
+    let like = world.config.models.build.get(Tier::Normal)[0].clone();
+    let list = [
+        entry(&like, "model-a", "family-a"),
+        entry(&like, "model-c", "family-c"),
+    ];
+    world.config.models.build = step(&list);
+    for tier in Tier::ALL {
+        world.jobs.use_list(JobKind::Build, tier, live_list(&list));
+    }
+    world.new_ticket("Work", &[]);
+    let red = JobOutput::Check {
+        failed: vec!["a_test".to_string()],
+        failed_on_base: Vec::new(),
+        exit: "exit 1".to_string(),
+        flaky: Vec::new(),
+        running: Vec::new(),
+        base_timed_out: false,
+        token_lost: false,
+        test_report: None,
+    };
+    world.jobs.script(JobKind::Check, JobState::Failed, red);
+    world
+        .jobs
+        .script(JobKind::Build, JobState::Succeeded, JobOutput::None);
+    world
+        .jobs
+        .script(JobKind::Build, JobState::Failed, JobOutput::None);
+    let park = drive(&world);
+    assert_eq!(park.code, EXIT_PARK, "{}", park.text);
+    assert_eq!(park.value["report"]["reason"], "job_failed");
+    assert_eq!(park.value["report"]["step"], "check");
+    move_to(&world, "model-c").unwrap();
+    let pin = world.store.model_pin(TicketId(1), JobKind::Build).unwrap();
+    assert_eq!(pin.map(|pin| pin.model), Some("model-c".to_string()));
+}
+
+/// A pipeline whose build node takes its models from the fix list
+/// (`models = "fix"`), a code review and a merge.
+const BUILD_ON_FIX_LIST: &str = r#"
+[pipeline.default.build]
+type = "job"
+brief = "build"
+models = "fix"
+done = "check"
+
+[pipeline.default.check]
+type = "check"
+pass = "publish"
+fail = "repair"
+
+[pipeline.default.repair]
+type = "job"
+brief = "repair"
+limit = { park = 2, reason = "job_failed" }
+done = "check"
+
+[pipeline.default.publish]
+type = "publish"
+done = "wait_ci"
+
+[pipeline.default.wait_ci]
+type = "wait_ci"
+pass = "review"
+
+[pipeline.default.review]
+type = "review"
+kind = "code"
+approved = "merge"
+findings = "fix"
+
+[pipeline.default.fix]
+type = "job"
+brief = "fix"
+limit = { alert = 4, park = 6, reason = "round_limit" }
+done = "check"
+
+[pipeline.default.merge]
+type = "merge"
+"#;
+
+/// F-3240: a node's `models` setting names the list its job picks from,
+/// so the move takes that list and the pin is the one the job reads.
+#[test]
+fn a_node_that_takes_another_steps_models_moves_on_that_steps_list() {
+    let mut world = World::new("model-node-models");
+    world.config.pipelines = crate::conductor::pipeline_load::load(BUILD_ON_FIX_LIST).unwrap();
+    let like = world.config.models.fix.get(Tier::Normal)[0].clone();
+    let fix = [
+        entry(&like, "model-a", "family-a"),
+        entry(&like, "model-c", "family-c"),
+    ];
+    world.config.models.fix = step(&fix);
+    world.config.models.build = step(&[entry(&like, "model-only-build", "family-d")]);
+    for tier in Tier::ALL {
+        world.jobs.use_list(JobKind::Build, tier, live_list(&fix));
+    }
+    world.new_ticket("Work", &[]);
+    world
+        .jobs
+        .script(JobKind::Build, JobState::Failed, JobOutput::None);
+    let park = drive(&world);
+    assert_eq!(park.value["report"]["step"], "build", "{}", park.text);
+    refused(&world, "model-only-build", "the list rule");
+    move_to(&world, "model-c").unwrap();
+    let pin = |kind| world.store.model_pin(TicketId(1), kind).unwrap();
+    assert_eq!(pin(JobKind::Build), None);
+    assert_eq!(
+        pin(JobKind::Fix).map(|pin| pin.model),
+        Some("model-c".to_string())
+    );
+    world
+        .jobs
+        .script(JobKind::Build, JobState::Failed, JobOutput::None);
+    drive(&world);
+    let last = picks(&world).pop().unwrap();
+    assert_eq!(last, ("model-c".to_string(), Some("surveyor".to_string())));
+}
+
+/// F-3236: a fix is refused an entry of another family than the build's
+/// while the list holds a usable entry of the build's own.
+#[test]
+fn a_fix_is_refused_another_family_while_the_builds_family_is_usable() {
+    let world = parked_on_fix_of("model-fix-family", Some("family-a"));
+    refused(
+        &world,
+        "model-c",
+        "the family rule: model-c is of family family-c, but the build is of family family-a",
+    );
+    // The build's family is the same family: allowed.
+    move_to(&world, "model-a").unwrap();
+}
+
+/// F-3236: with no entry of the build's family usable, another family is
+/// the last resort and the move is allowed.
+#[test]
+fn a_fix_may_take_another_family_when_the_builds_family_is_out() {
+    let world = parked_on_fix_of("model-fix-family-out", Some("family-a"));
+    let reading = QuotaReading {
+        provider: "model:model-a".to_string(),
+        status: "depleted".to_string(),
+        left: Some(0),
+        resets_at: None,
+        at: world.store.now(),
+        source: "feed".to_string(),
+    };
+    world.store.set_quota_reading(&reading).unwrap();
+    move_to(&world, "model-c").unwrap();
+}
+
+/// F-3238: a ticket closed quietly and opened again by `reopen_quiet` starts
+/// over: the pin of its earlier life does not carry into the new one, and a
+/// move made after the reopen holds.
+#[test]
+fn a_pin_does_not_outlive_a_close_and_reopen() {
+    let world = parked_on_fix("model-pin-reopen");
+    move_to(&world, "model-c").unwrap();
+    let pinned = world.store.model_pin(TicketId(1), JobKind::Fix).unwrap();
+    assert_eq!(pinned.map(|pin| pin.model), Some("model-c".to_string()));
+    world.store.close_ticket(TicketId(1)).unwrap();
+    let close = serde_json::json!({ "reason": "quiet" });
+    world
+        .store
+        .append_event(TicketId(1), "close.requested", &close)
+        .unwrap();
+    assert!(world.store.reopen_quiet(TicketId(1), "test").unwrap());
+    let after = world.store.model_pin(TicketId(1), JobKind::Fix).unwrap();
+    assert_eq!(after, None);
+}
+
+/// F-3237, F-3241: a pin whose entry config no longer lists keeps the step
+/// pinned: the job waits and names the pin, and runs on no other entry.
+#[test]
+fn a_pin_whose_entry_left_the_config_waits_and_runs_on_no_other_entry() {
+    let mut world = parked_on_fix("model-pin-gone");
+    move_to(&world, "model-c").unwrap();
+    let like = world.config.models.fix.get(Tier::Normal)[0].clone();
+    let list = [entry(&like, "model-a", "family-a")];
+    world.config.models.fix = step(&list);
+    for tier in Tier::ALL {
+        world.jobs.use_list(JobKind::Fix, tier, live_list(&list));
+    }
+    let started = world.jobs.started().len();
+    let wait = drive(&world);
+    assert_eq!(wait.code, EXIT_WAIT, "{}", wait.text);
+    assert!(
+        wait.text.contains("surveyor pinned the step to model-c"),
+        "{}",
+        wait.text
+    );
+    assert!(wait.text.contains("no tier's list holds"), "{}", wait.text);
+    assert_eq!(world.jobs.started().len(), started);
+    assert_eq!(picks(&world).len(), 1);
+}
+
+/// F-3242: a pinned job that fails on its provider's limit is retried once
+/// in a pass at most, whatever `backoff_minutes`: the pass waits, and the
+/// next one runs on the same entry again.
+#[test]
+fn a_pinned_limit_failure_is_retried_on_a_later_pass_not_in_a_loop() {
+    let mut world = parked_on_fix("model-pin-limit");
+    move_to(&world, "model-c").unwrap();
+    world.config.quota.backoff_minutes = 0;
+    world.config.quota.limit_patterns = vec!["rate limit".to_string()];
+    for _ in 0..4 {
+        world.jobs.script_text(
+            JobKind::Fix,
+            JobState::Failed,
+            JobOutput::None,
+            "rate limit hit",
+        );
+    }
+    let fixes = |world: &World| {
+        let started = world.jobs.started();
+        started
+            .iter()
+            .filter(|spec| spec.kind == JobKind::Fix)
+            .count()
+    };
+    let before = fixes(&world);
+    let wait = drive(&world);
+    assert_eq!(wait.code, EXIT_WAIT, "{}", wait.text);
+    assert_eq!(fixes(&world), before + 1);
+    // The next pass starts with no entry tried: the same entry runs again.
+    drive(&world);
+    assert_eq!(fixes(&world), before + 2);
+    let pinned = ("model-c".to_string(), Some("surveyor".to_string()));
+    assert_eq!(picks(&world)[1..3], [pinned.clone(), pinned]);
 }

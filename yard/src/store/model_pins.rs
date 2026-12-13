@@ -47,7 +47,8 @@ impl Store {
 
     /// The entry the latest `yard unpark --model` on `ticket` pinned the
     /// list of `step` to, and who named it; `None` when no role moved it.
-    /// A later move replaces an earlier one.
+    /// A later move replaces an earlier one, and a move before the ticket's
+    /// latest reopening is over: it lasts until the ticket merges or closes.
     pub fn model_pin(
         &self,
         ticket: TicketId,
@@ -60,8 +61,15 @@ impl Store {
                  FROM events
                  WHERE ticket_id = ?1 AND name = ?2 AND json_extract(payload, '$.step') = ?3
                    AND json_type(payload, '$.model') = 'text'
+                   AND seq > COALESCE((SELECT MAX(seq) FROM events
+                                       WHERE ticket_id = ?1 AND name = ?4), 0)
                  ORDER BY seq DESC LIMIT 1",
-                params![ticket.0, crate::dispatcher::UNPARKED, text(&step)?],
+                params![
+                    ticket.0,
+                    crate::dispatcher::UNPARKED,
+                    text(&step)?,
+                    super::TICKET_REOPENED
+                ],
                 |row| {
                     Ok(ModelPin {
                         model: row.get(0)?,
