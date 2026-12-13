@@ -72,6 +72,10 @@
 # t-608: lease_override lets tests run a claim lease of milliseconds
 # t-649: briefs per repo; raised to the size after the change
 # O10 adds red_main_holds_merges (config, reload, hold, status, tests); the key must live beside the other repo keys
+# t-149: [parks] stale_hours must live beside absent_minutes in the Parks table, with its load check and test; its default test also covers an omitted key and an omitted [parks] table
+6850 yard/src/config.rs
+# t-149: the tick calls the stale-park alert beside the other owner alerts
+7401 yard/src/dispatcher.rs
 6799 yard/src/config.rs
 # t-550: the local gauge read takes the shared disk lock, so a clear's credit is not counted twice
 7394 yard/src/dispatcher.rs
@@ -152,6 +156,8 @@
 1564 yard/src/store/handoffs.rs
 1530 yard/src/store/improve.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
+# t-149: declares the new store module stale_parks
+1686 yard/src/store/mod.rs
 # t-634: the supersede module and the migration's data step add two lines
 1685 yard/src/store/mod.rs
 1517 yard/src/store/owner_said.rs
