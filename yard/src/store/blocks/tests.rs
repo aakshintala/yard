@@ -76,33 +76,6 @@ fn an_edge_added_with_either_ticket_closed_is_refused_and_opens_no_row() {
 }
 
 #[test]
-fn the_migration_opens_a_row_for_each_edge_with_both_tickets_open_from_its_time() {
-    let (store, clock) = store();
-    let a = ticket(&store, "a", &[]).id;
-    let b = ticket(&store, "b", &[a]).id;
-    let c = ticket(&store, "c", &[]).id;
-    ticket(&store, "d", &[c]);
-    // As the store was before the migration: edges, no table.
-    store
-        .conn
-        .execute_batch(&format!(
-            "DROP TABLE ticket_blocks; DROP TABLE ticket_blocks_from;
-             DELETE FROM migrations WHERE name = '{MIGRATION}';
-             UPDATE tickets SET state = 'closed' WHERE id = {};",
-            c.0
-        ))
-        .unwrap();
-    clock.advance(mins(10));
-    store.migrate().unwrap();
-    let at = Timestamp(1_000 + 10 * 60_000);
-    assert_eq!(store.block_rows().unwrap(), [(b, a, at, None)]);
-    clock.advance(mins(10));
-    let report = store.blocked_report(Timestamp(0)).unwrap();
-    assert_eq!(report.blocked_from, at);
-    assert_eq!(line(&report, a).total_secs, 10 * 60);
-}
-
-#[test]
 fn sole_time_leaves_out_time_with_a_second_open_blocker() {
     let (store, clock) = store();
     let first = ticket(&store, "first", &[]).id;

@@ -181,6 +181,42 @@ test("a park topic the owner owes offers unpark and move; each is a signed write
   ]);
 });
 
+test("a workflow_edit park offers no bare continue: a held push is sent back with a ruling, a close's is only handed on", async () => {
+  const park = offer => `{ id: 7, kind: "park", state: "open", from: "yardd", to: "owner", owes: ["owner"], title: "t-5 parked", ticket: "t-5", label: "yard",
+    keep_list: false, question: null, replies: 0, posts: [], members: ["owner", "yardd"], work: null, summary: null, continues: null,
+    continued_in: [], reading: [], park_offer: "${offer}" }`;
+  const sent = [];
+  const page = boot({ fixtures: false, get: async () => ({ toJSON: () => ({ id: "cred" }) }), fetch: async (url, opt) => {
+    if (!opt || opt.method !== "POST") return down();
+    if (/auth\/challenge$/.test(String(url))) return { ok: true, status: 200, json: async () => ({ assertion: true, publicKey: { challenge: "c" } }) };
+    sent.push([String(url).replace("https://yard.example/", ""), JSON.parse(opt.body)]);
+    return { ok: true, status: 200, json: async () => ({ ok: true, text: "done" }) };
+  } });
+  await tick();
+  const push = page.run(`topicView(${park("push")})`);
+  assert.doesNotMatch(push, /Let it continue/);
+  assert.match(push, /needs the workflows permission/);
+  assert.match(push, /data-unpark="7" data-ruling="1">Send back without the workflow change</);
+  assert.match(push, /data-parkmove="7">Hand to a role</);
+  const close = page.run(`topicView(${park("close")})`);
+  assert.doesNotMatch(close, /Let it continue|Send back|data-unpark/);
+  assert.match(close, /refs\/yard\/closed\/t-5/);
+  assert.match(close, /data-parkmove="7">Hand to a role</);
+  const unknown = page.run(`topicView(${park("unknown")})`);
+  assert.doesNotMatch(unknown, /Let it continue|Send back|data-unpark/);
+  assert.match(unknown, /data-parkmove="7">Hand to a role</);
+  assert.match(page.run(`topicView(${park("plain")})`), /data-unpark="7">Let it continue</);
+  page.run(`data["topics/7"] = ${park("push")}`);
+  await page.click({ dataset: { unpark: "7", ruling: "1" }, disabled: false });
+  assert.match(page.el("#sheet-body").innerHTML, /Ruling/);
+  page.el("#unpark-note").value = " ";
+  await page.click({ dataset: { sheet: "ok" }, disabled: false });   // no ruling: not sent
+  assert.deepEqual(sent, []);
+  page.el("#unpark-note").value = "drop the workflow edit";
+  await page.click({ dataset: { sheet: "ok" }, disabled: false });
+  assert.deepEqual(sent, [["api/tickets/t-5/unpark", { note: "drop the workflow edit", topic: 7 }]]);
+});
+
 test("a write refused with sign_in signs in with the passkey and is sent once more", async () => {
   const calls = [];
   let session = false;
@@ -602,9 +638,10 @@ test("Needs you: rows that need the owner first, then yours, then Muted at the f
   assert.doesNotMatch(html, /data-row="50"/, "a stream's thread stays out of the default list");
   assert.match(html, /class="trow is-muted" data-row="60"/);
   // Colour is never the only mark: each row that needs the owner says so in words.
-  assert.equal((html.match(/class="needs-tag">Needs you\.</g) || []).length, 3);
-  assert.match(page.el("#nav").innerHTML, /3<span class="sr"> need you<\/span>/);
-  assert.equal(page.document.title, "(3) Yard");
+  // Three threads, and two permission requests (topics 100 and 104, ticket 35).
+  assert.equal((html.match(/class="needs-tag">Needs you\.</g) || []).length, 5);
+  assert.match(page.el("#nav").innerHTML, /5<span class="sr"> need you<\/span>/);
+  assert.equal(page.document.title, "(5) Yard");
 });
 
 /* The app is called Yard wherever a name is shown, and no screen calls it the console (console-cards.md, The name). */
@@ -2629,6 +2666,49 @@ test("the gear goes to #settings, and each Settings row opens a screen of its ow
   assert.doesNotMatch(page.el("#thread").innerHTML, /class="back"/);
 });
 
+/* ---------- Hidden channels (console-api.md Amendment 2026-12-06 (10), ticket 39) ---------- */
+test("Hidden channels at 390px and 1280px: a row at the foot of Channels only while one is hidden, listing them by latest post; a hidden channel offers Show in sidebar and a shown one Hide under More", async () => {
+  for (const wide of [false, true]) {
+    const at = wide ? "1280px" : "390px", posts = [], base = live(posts);
+    const hiding = slugs => async (url, opt) => {
+      if (String(url).replace("https://yard.example/", "") !== "api/nav") return base(url, opt);
+      const nav = fixture("nav.json");
+      for (const w of nav.works) if (slugs.includes(w.slug)) Object.assign(w, { hidden: true, unread: 0 });
+      return { ok: true, status: 200, text: async () => JSON.stringify(nav) };
+    };
+    const none = await liveAt("#needs", posts, undefined, { wide, fetch: hiding([]) });
+    assert.doesNotMatch(none.el("#nav").innerHTML, /Hidden channels|data-go="hidden"/, `${at}: no row while none is hidden`);
+    const page = await liveAt("#needs", posts, undefined, { wide, fetch: hiding(["fiber-cutover", "eval"]) });
+    const nav = page.el("#nav").innerHTML;
+    assert.match(nav, /data-go="hidden" >\s*<span>Hidden channels<\/span><span class="n">2<\/span>/, `${at}: the row with its count`);
+    assert.ok(nav.indexOf('data-go="new-stream"') < nav.indexOf('data-go="hidden"') && nav.indexOf('data-go="hidden"') < nav.indexOf("<h2>Direct</h2>"), `${at}: at the foot of Channels`);
+    assert.doesNotMatch(nav, /data-go="w\/(eval|fiber-cutover)"/, `${at}: a hidden channel is not in Channels`);
+    assert.match(nav, /data-go="w\/identities"/);
+    await page.click({ dataset: { go: "hidden" } });
+    assert.equal(page.ctx.location.hash, "hidden");
+    page.go("#hidden"); await settle();
+    assert.equal(page.el("#app").dataset.view, "pane", `${at}: Hidden channels is a place of its own`);
+    const list = page.el("#thread").innerHTML;
+    assert.match(list, /<h2>Hidden channels<\/h2>/);
+    assert.deepEqual([...list.matchAll(/href="#w\/([^"]+)"/g)].map(m => m[1]), ["eval", "fiber-cutover"], `${at}: by latest post`);
+    page.go("#w/fiber-cutover"); await settle();
+    assert.match(page.el("#thread").innerHTML, /data-hide="fiber-cutover" data-hide-to="false">Show in sidebar<\/button>/, `${at}: a hidden channel offers Show in sidebar`);
+    assert.doesNotMatch(page.el("#thread").innerHTML, /data-chanmore/);
+    await page.click({ dataset: { hide: "fiber-cutover", hideTo: "false" } });
+    assert.deepEqual(posts.splice(0), [["api/works/fiber-cutover/hidden", { hidden: false }, false]]);
+    page.go("#w/identities"); await settle();
+    assert.doesNotMatch(page.el("#thread").innerHTML, /Show in sidebar/, `${at}: a shown channel has no Show in sidebar`);
+    assert.match(page.el("#thread").innerHTML, /data-chanmore="identities" aria-haspopup="dialog" aria-label="More"/);
+    await page.click({ dataset: { chanmore: "identities" } });
+    assert.equal(page.el("#sheet").open, true);
+    assert.match(page.el("#sheet-body").innerHTML, /data-hide="identities" data-hide-to="true">Hide<\/button>/);
+    await page.click({ dataset: { hide: "identities", hideTo: "true" } });
+    assert.deepEqual(posts.splice(0), [["api/works/identities/hidden", { hidden: true }, false]]);
+    page.go("#general"); await settle();
+    assert.doesNotMatch(page.el("#thread").innerHTML, /data-chanmore|data-hide=/, `${at}: General cannot be hidden`);
+  }
+});
+
 test("a row with nothing to show says so and still opens; a passkey whose kind is unknown draws no kind; the last passkey cannot be removed", async () => {
   const fetch = systemWith([], j => { j.passkeys = [{ id: 7, label: "only", kind: "unknown", created_at: 1796200000000, last_used_at: null }]; j.recorded_answers = []; });
   const page = boot({ fixtures: false, fetch, hash: "#settings", wide: true });
@@ -2784,7 +2864,7 @@ test("at 1280px the left column holds Inbox with its count, Channels, Direct, th
   const order = ['data-go="inbox"', "<h2>Channels</h2>", 'data-go="w/eval"', 'data-go="w/identities"', 'data-go="w/fiber-cutover"', 'data-go="w/flaky-tests"',
     'data-go="general"', "<h2>Direct</h2>", 'data-go="dm/surveyor"', 'data-go="dm/design"', "<h2>Yard</h2>", 'data-go="system"'].map(k => html.indexOf(k));
   assert.ok(order.every((i, n) => i >= 0 && (n === 0 || i > order[n - 1])), `the rows in order: ${order} ${html}`);
-  assert.match(html, /data-go="inbox" >\s*<span>Inbox<span class="sr">, unread<\/span><\/span><span class="n ask">3<span class="sr"> need you<\/span><\/span>/);
+  assert.match(html, /data-go="inbox" >\s*<span>Inbox<span class="sr">, unread<\/span><\/span><span class="n ask">5<span class="sr"> need you<\/span><\/span>/);
   for (const r of ["surveyor", "flywheel", "switchyard", "coordinator", "design"]) assert.match(html, new RegExp(`data-go="dm/${r}"`), `a row for ${r}`);
   assert.equal((html.match(/<h2>/g) || []).length, 3, "three headings: Channels, Direct and Yard");
   await page.click({ dataset: { go: "inbox" } });
@@ -5591,6 +5671,112 @@ test("search: a key invalidates the answer in flight, before the 200 ms wait end
   page.run(`clearTimeout(search.timer)`);
 });
 
+/* ---------- the permission card (console-api.md, Amendment 2026-12-05 (8), ticket 35) ---------- */
+const PERM_NOW = 1796216000000 + 5 * 60000;   // five minutes after topic 100's request
+const permCard = page => (/<section class="perm[\s\S]*?<\/section>/.exec(page.el("#thread").innerHTML) || [""])[0];
+
+test("the permission card shows the role, its reason, tool, input, wait and the asked-before line; Show all reads the whole input", async () => {
+  const posts = [], asked = [];
+  const fetch = live(posts);
+  const page = boot({ fixtures: false, hash: "#needs/topic/100", wide: true, now: PERM_NOW, fetch: async (url, opt) => { asked.push(String(url)); return fetch(url, opt); } });
+  await settle();
+  const card = permCard(page);
+  assert.match(card, /^<section class="perm owed" aria-label="Flywheel wants to run a command">/);
+  assert.match(card, /<p class="head">Flywheel wants to run a command<\/p>/);
+  assert.match(card, /<p class="psays">Flywheel says<\/p><p class="preason">The release needs the tag pushed; \*this\* is \*\*not\*\* Markdown\.<\/p>/, "the reason is plain text");
+  assert.match(card, /<p class="ptool">Bash<\/p><pre class="pinput"><code>rm -rf build/);
+  assert.match(card, /<p class="pstate">Waiting 5 min<\/p>/);
+  assert.match(card, /Asked 3 times this week\. A standing rule is yours to add in the harness's settings/);
+  assert.doesNotMatch(card, /data-[a-z-]*rule/, "no control for a standing rule");
+  assert.doesNotMatch(page.el("#posts").innerHTML, /flywheel says: /, "the post's text is the card, not drawn twice");
+  // Cut at 2,000 bytes, with Show all.
+  const shown = /<code>([\s\S]*?)<\/code>/.exec(card)[1];
+  assert.ok(!shown.includes("git push origin v1.2"), "the cut input stops before its end");
+  assert.match(card, /<button type="button" class="qshow" data-perm-all="21">Show all<\/button>/);
+  await page.click({ dataset: { permAll: "21" } });
+  assert.ok(asked.some(u => /api\/permissions\/21$/.test(u)), "the whole input is read from GET /api/permissions/21");
+  const whole = (/<section class="perm[\s\S]*?<\/section>/.exec(page.el("#posts").innerHTML) || [""])[0];   // the poll's redraw writes the posts
+  assert.match(whole, /git push origin v1\.2/);
+  assert.doesNotMatch(whole, /Show all/);
+});
+
+test("a permission card's Show all is a 44px target on a phone", () => {
+  const css = fs.readFileSync(path.join(__dirname, "app.css"), "utf8");
+  assert.match(css, /^  [^\n]*\.perm \.qshow \{ min-height: 44px; \}/m, "Show all is in the phone's indented 44px rule");
+});
+
+test("the permission card draws Markdown and HTML in its input literally, and says how many values were hidden", async () => {
+  const page = await liveAt("#needs/topic/100", [], undefined, { now: PERM_NOW });
+  const card = permCard(page);
+  assert.match(card, /echo \*\*rm\*\* \[docs\]\(https:\/\/evil\.example\) &lt;button&gt;Allow&lt;\/button&gt;/);
+  assert.doesNotMatch(card, /<strong>|<em>|<a |<button>Allow/, "nothing in the input is bold, a link or a control");
+  assert.match(card, /<p class="pline">2 values hidden: Allow runs the full command<\/p>/);
+  page.run(`data["topics/100"].posts[0].permission.hidden = 1; renderOpen(true)`);
+  assert.match(permCard(page), /1 value hidden: Allow runs the full command/);
+  page.run(`data["topics/100"].posts[0].permission.hidden = 0; data["topics/100"].posts[0].permission.asked_before = 0; renderOpen(true)`);
+  assert.doesNotMatch(permCard(page), /hidden|Asked \d+ times/, "no hidden line with none removed, no asked-before line with none before");
+});
+
+test("Allow once and Deny, with and without a note, send the permission write", async () => {
+  const posts = [];
+  const page = await liveAt("#needs/topic/100", posts, undefined, { now: PERM_NOW });
+  const card = permCard(page);
+  assert.match(card, /<button type="button" class="pick" data-perm-allow="21">Allow once<\/button><button type="button" class="pick" data-perm-deny="21">Deny<\/button>/);
+  await page.click({ dataset: { permAllow: "21" }, disabled: false });
+  await page.click({ dataset: { permDeny: "21" }, disabled: false });
+  assert.equal(page.el("#sheet").open, true, "Deny opens its note");
+  assert.match(page.el("#sheet-body").innerHTML, /<textarea id="deny-note" rows="1"><\/textarea>/);
+  assert.doesNotMatch(page.el("#sheet-body").innerHTML, /passkey/i, "a session write asks for no passkey");
+  page.el("#deny-note").value = "  ";
+  await page.click({ dataset: { sheet: "ok" }, disabled: false });
+  await page.click({ dataset: { permDeny: "21" }, disabled: false });
+  page.el("#deny-note").value = "Not on main.";
+  await page.click({ dataset: { sheet: "ok" }, disabled: false });
+  assert.deepEqual(posts, [
+    ["api/permissions/21", { answer: "allow" }, false],
+    ["api/permissions/21", { answer: "deny" }, false],
+    ["api/permissions/21", { answer: "deny", note: "Not on main." }, false]
+  ]);
+});
+
+test("an answered permission card reads Allowed or Denied with its note, an expired one Not answered, each without buttons", async () => {
+  const page = await liveAt("#needs/topic/102", [], undefined, { now: PERM_NOW });
+  const denied = permCard(page), at = t => page.run(`when(${t})`);
+  assert.match(denied, /^<section class="perm done denied" aria-label="Flywheel wants to run a command, Denied [^"]+">/);
+  assert.ok(denied.includes(`<p class="pstate">Denied ${at(1796216000000 - 3500000)}</p><p class="pnote">Find out who holds it first.</p>`));
+  assert.doesNotMatch(denied, /data-perm-|owed/);
+  page.run(`Object.assign(data["topics/102"].posts[0].permission, { state: "allowed", note: null }); renderOpen(true)`);
+  assert.match(permCard(page), /<p class="pstate">Allowed [^<]+<\/p>/);
+  const expired = permCard(await liveAt("#needs/topic/104", [], undefined, { now: PERM_NOW }));
+  assert.ok(expired.includes(`<p class="pstate">Not answered ${at(1796216000000 - 1200000)}</p>`));
+  assert.match(expired, /^<section class="perm done expired"/);
+  assert.doesNotMatch(expired, /Denied|data-perm-|owed/, "not drawn as a deny");
+});
+
+test("a waiting permission's wait keeps moving while the poll finds nothing new", async () => {
+  const page = await liveAt("#needs/topic/100", [], undefined, { now: PERM_NOW });
+  assert.match(permCard(page), /<p class="pstate">Waiting 5 min<\/p>/);
+  page.run(`Date.now = () => ${PERM_NOW + 5 * 60000}`);   // five minutes pass; yardd answers with the same bodies
+  await page.run("refresh()"); await settle();
+  assert.match(page.el("#posts").innerHTML, /<p class="pstate">Waiting 10 min<\/p>/, "drawn again though no response changed");
+});
+
+test("a waiting permission sorts first in Needs you, and an expired one stays there until opened", async () => {
+  const page = await liveAt("#needs", [], undefined, { now: PERM_NOW });
+  const html = page.el("#list").innerHTML, yours = html.indexOf("Yours, nothing needed");
+  const rows = [...html.matchAll(/data-row="(\d+)"/g)].map(m => Number(m[1]));
+  assert.equal(rows[0], 100, "the waiting permission is first, though others are newer");
+  assert.ok(html.indexOf('data-row="104"') !== -1 && html.indexOf('data-row="104"') < yours, "the expired, unopened permission is listed, and needs you");
+  assert.ok(html.indexOf('data-row="102"') > yours, "an answered one does not");
+  // Once opened, yardd lists it with owes [] and it leaves Needs you.
+  page.run(`data["topics?state=open"].topics.find(t => t.id === 104).owes = []; render()`);
+  assert.ok(page.el("#list").innerHTML.indexOf('data-row="104"') > page.el("#list").innerHTML.indexOf("Yours, nothing needed"), "opened, it moves below the heading and is still listed");
+  // Fixtures mode lists it with the open threads, as yardd does.
+  const all = fixture("threads.json");
+  const open = JSON.parse(page.run(`fixtureThreads("topics?state=open", ${JSON.stringify(JSON.stringify(all))})`)).topics.map(t => t.id);
+  assert.ok(open.includes(104) && open.includes(100) && !open.includes(102));
+});
+
 test("a Tickets row's chips: urgent first, saying who set it and why, or the mark, or the ticket it inherits from", () => {
   const page = boot({ fixtures: true, fetch: down });
   const chips = t => page.run(`ticketChips(${JSON.stringify({ labels: ["hot"], priority: "normal", priority_effective: "normal", priority_by: null, priority_why: null, priority_from: null, fixes_main: false, fixes_main_by: null, fixes_main_why: null, ...t })})`);
@@ -6026,14 +6212,14 @@ test("notifications: the icon's badge follows the Needs you count and clears at 
   const fetch = async url => String(url) === "api/nav" ? { ok: true, status: 200, text: async () => JSON.stringify(nav) } : down();
   const page = boot({ fixtures: false, fetch, globals: b.globals });
   await settle();
-  assert.deepEqual(b.log.filter(l => l[0] === "badge"), [["badge", 3]]);
+  assert.deepEqual(b.log.filter(l => l[0] === "badge"), [["badge", 5]]);
   await page.run("refresh()"); await settle();
-  assert.deepEqual(b.log.filter(l => l[0] === "badge"), [["badge", 3]], "set again only when the count changes");
+  assert.deepEqual(b.log.filter(l => l[0] === "badge"), [["badge", 5]], "set again only when the count changes");
   nav.needs_you = 1;
   await page.run("refresh()"); await settle();
   nav.needs_you = 0;
   await page.run("refresh()"); await settle();
-  assert.deepEqual(b.log.filter(l => l[0] === "badge"), [["badge", 3], ["badge", 1], ["badge", "clear"]]);
+  assert.deepEqual(b.log.filter(l => l[0] === "badge"), [["badge", 5], ["badge", 1], ["badge", "clear"]]);
   // A browser without a badge is left alone.
   const bare = pushBrowser({ badge: false });
   boot({ fixtures: false, fetch, globals: bare.globals });

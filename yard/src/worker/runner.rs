@@ -49,6 +49,8 @@ use crate::ports::job_runner::supervise::{self, STOPPED, lease_past};
 use crate::ports::job_runner::{JobHandle, JobKind, JobRunner};
 use crate::types::TicketId;
 
+mod remove;
+
 /// How long `watch` gives a job dir's supervisor to take its lock.
 const LOCK_WAIT: Duration = Duration::from_secs(10);
 
@@ -344,6 +346,7 @@ impl Runner {
                 (id, self.retool_if(&key, to.as_deref(), || peer.open()))
             }
             Message::Events { id, key, from, max } => (id, self.events(&key, from, max)),
+            Message::Remove { id, key } => (id, self.remove(&key)),
             other => {
                 eprintln!("yard runner: unexpected message: {other:?}");
                 return;
@@ -1157,14 +1160,20 @@ impl Runner {
     /// The whole lines of the job's `events.jsonl` from line `from` on: at
     /// least one, and no more once `max` bytes are read. A line still being
     /// written, with no newline yet, is left for the next call.
-    fn events(&self, key: &str, from: u64, max: u64) -> Result<Answer, PortError> {
+    pub(crate) fn events(&self, key: &str, from: u64, max: u64) -> Result<Answer, PortError> {
         check_key(key)?;
         let dir = self.config.state.join(key);
         let (lines, eof) = crate::ports::job_runner::builtin::read_events(&dir, from, max)
             .map_err(|error| failed(format!("events {key}: {error}")))?;
-        serde_json::to_value(EventLines { lines, eof })
-            .map(Answer::Value)
-            .map_err(|e| failed(e.to_string()))
+        let partial =
+            fs::read(dir.join("events.jsonl")).is_ok_and(|b| b.last().is_some_and(|c| *c != b'\n'));
+        serde_json::to_value(EventLines {
+            lines,
+            eof,
+            partial,
+        })
+        .map(Answer::Value)
+        .map_err(|e| failed(e.to_string()))
     }
 
     /// The review runner answers a job it has with `{handle, nonce, head}`,
@@ -1328,6 +1337,12 @@ impl Runner {
                 )),
                 GitCall::Reset { worktree, to } => {
                     json(serde_json::to_value(git.reset(&worktree, &to)?))
+                }
+                GitCall::StrayPaths { worktree } => {
+                    json(serde_json::to_value(git.stray_paths(&worktree)?))
+                }
+                GitCall::DiscardStrays { worktree, to } => {
+                    json(serde_json::to_value(git.discard_strays(&worktree, &to)?))
                 }
                 GitCall::Tree { worktree, commit } => {
                     json(serde_json::to_value(git.tree(&worktree, &commit)?))
@@ -1729,6 +1744,12 @@ mod tests {
         theirs.write_all(b"{\"queued\":1}\n").unwrap();
         assert!(peer.open(), "a live peer reads as open");
         drop(theirs);
+        // macOS's kqueue may not see the close the instant `drop` returns:
+        // poll for up to 5s; an end that stays hidden still fails.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while peer.open() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
         assert!(!peer.open(), "unread bytes hid the peer's end");
     }
 }

@@ -1,0 +1,371 @@
+//! The shared sccache server outlives a stopped job (sy#1909). The stub
+//! `sccache` here starts its "server" as sccache does: a plain child left in
+//! the starter's group and session, so it dies with a job's group unless
+//! yard started it outside every job.
+
+use std::fs;
+use std::process::Command;
+
+use super::*;
+
+/// The stub's server: listen on a free local port, write the port to the file
+/// named by its argument, and send `pong` to whoever connects.
+const SERVER: &str = "import socket, sys\n\
+s = socket.socket()\n\
+s.bind((\"127.0.0.1\", 0))\n\
+s.listen(8)\n\
+open(sys.argv[1] + \".tmp\", \"w\").write(str(s.getsockname()[1]))\n\
+import os\n\
+os.rename(sys.argv[1] + \".tmp\", sys.argv[1])\n\
+while True: c = s.accept()[0]; c.sendall(b\"pong\"); c.close()\n";
+
+/// A stub `sccache` whose `--start-server` refuses when its server is alive,
+/// as sccache's does, and otherwise leaves a background server and writes
+/// its pid to `server.pid` under the root. The server listens on
+/// `server.port` and answers every connection `pong`, so a test reaches it
+/// as a client does.
+fn server_stub(setup: &Setup) {
+    stub_with(setup, "[ \"$1\" = --start-server ] || exit 0\n");
+}
+
+/// The stub with `gate` ahead of its server start, to say which arguments
+/// reach it.
+fn stub_with(setup: &Setup, gate: &str) {
+    let pid = setup.root.join("server.pid");
+    let pid = p(&pid);
+    let sock_path = setup.root.join("server.port");
+    let sock = p(&sock_path);
+    let body = format!(
+        "#!/bin/sh\n\
+         {gate}\
+         if [ -f {pid} ] && kill -0 \"$(cat {pid})\" 2>/dev/null; then exit 2; fi\n\
+         rm -f {sock}\n\
+         python3 -I -c \"$SERVER\" {sock} </dev/null >/dev/null 2>&1 &\n\
+         echo $! > {pid}.tmp && mv {pid}.tmp {pid}\n\
+         n=0; while [ ! -s {sock} ] && [ $n -lt 100 ]; do sleep 0.05; n=$((n+1)); done\n"
+    );
+    let body = body.replacen("#!/bin/sh\n", &format!("#!/bin/sh\nSERVER='{SERVER}'\n"), 1);
+    let path = setup.bin("sccache");
+    fs::write(&path, body).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    setup.cargo_config("worktree", "config.toml", "sccache");
+}
+
+/// Kills the stub's server when the test ends, pass or fail.
+struct Server(PathBuf);
+
+impl Server {
+    fn pid(&self) -> Option<String> {
+        fs::read_to_string(&self.0)
+            .ok()
+            .map(|pid| pid.trim().to_string())
+    }
+
+    /// Whether the server answers a connection on its socket.
+    fn answers(&self) -> bool {
+        use std::io::Read;
+        use std::net::{Ipv4Addr, TcpStream};
+        let Some(port) = fs::read_to_string(self.0.with_file_name("server.port"))
+            .ok()
+            .and_then(|port| port.trim().parse::<u16>().ok())
+        else {
+            return false;
+        };
+        let Ok(mut stream) = TcpStream::connect((Ipv4Addr::LOCALHOST, port)) else {
+            return false;
+        };
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+        let mut reply = String::new();
+        stream.read_to_string(&mut reply).is_ok() && reply == "pong"
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        if let Some(pid) = self.pid() {
+            let _ = Command::new("kill").args(["-9", &pid]).status();
+        }
+    }
+}
+
+/// A check job whose cargo would start the shared server is stopped: the
+/// server yard started before the run is outside the run's group and session,
+/// so it still answers, and the check's own start was refused.
+#[test]
+fn a_stopped_check_leaves_the_shared_sccache_server_running() {
+    let setup = Setup::new("sccache-stop-check");
+    server_stub(&setup);
+    let server = Server(setup.root.join("server.pid"));
+    let started = setup.root.join("started");
+    let mut config = setup.config();
+    config.check = format!(
+        "sccache --start-server; touch {}; sleep 30 & wait",
+        p(&started)
+    );
+    let runner = LiveJobRunner::new(config);
+    let key = "t-3-check-1-1";
+    let job = runner.start(key, &setup.spec(JobKind::Check)).unwrap();
+    assert!(server.answers(), "yard started the server before the run");
+    let before = server.pid();
+    wait_for_file(&started);
+
+    runner.stop(key).unwrap();
+
+    assert_eq!(
+        runner.wait_for(&job, Duration::ZERO).unwrap(),
+        Some(JobState::Failed)
+    );
+    assert!(server.answers(), "the server died with the check");
+    assert_eq!(
+        server.pid(),
+        before,
+        "the check started a server of its own"
+    );
+}
+
+/// A model job's tool run whose cargo would start the shared server is
+/// stopped: yard started the server before the job, outside its group, so
+/// it still answers.
+#[test]
+fn a_stopped_model_job_leaves_the_shared_sccache_server_running() {
+    let setup = Setup::new("sccache-stop-model");
+    server_stub(&setup);
+    let server = Server(setup.root.join("server.pid"));
+    setup.record("DONE", "Done.");
+    // What a cargo in the job's tool run does when it finds no server.
+    let pre = "sccache --start-server; touch \"$dir/pre.done\"\n";
+    fs::write(setup.bin("claude.pre"), pre).unwrap();
+    fs::write(setup.bin("claude.hold"), "").unwrap();
+    let runner = setup.runner();
+    let key = "t-3-build-1-1";
+    let job = runner.start(key, &setup.spec(JobKind::Build)).unwrap();
+    assert!(server.answers(), "yard started the server before the job");
+    let before = server.pid();
+    wait_for_file(&setup.bin("pre.done"));
+
+    runner.stop(key).unwrap();
+
+    assert_eq!(
+        runner.wait_for(&job, wait::bound()).unwrap(),
+        Some(JobState::Failed)
+    );
+    assert!(server.answers(), "the server died with the job");
+    assert_eq!(server.pid(), before, "the job started a server of its own");
+}
+
+/// A check that outlasts its timeout: the supervisor kills the check's group,
+/// and the server yard started before the run still answers, as the same one.
+#[test]
+fn a_timed_out_check_leaves_the_shared_sccache_server_running() {
+    let setup = Setup::new("sccache-timeout-check");
+    server_stub(&setup);
+    let server = Server(setup.root.join("server.pid"));
+    let started = setup.root.join("started");
+    let mut config = setup.config();
+    config.check = format!(
+        "sccache --start-server; touch {}; sleep 30 & wait",
+        p(&started)
+    );
+    config.check_timeout = Duration::from_millis(1500);
+    let runner = LiveJobRunner::new(config);
+    let key = "t-3-check-1-1";
+    let job = runner.start(key, &setup.spec(JobKind::Check)).unwrap();
+    let before = server.pid();
+    assert!(server.answers(), "yard started the server before the run");
+
+    assert_eq!(
+        runner.wait_for(&job, wait::bound()).unwrap(),
+        Some(JobState::Failed)
+    );
+    let exit = fs::read_to_string(setup.root.join(format!("state/{key}/exit"))).unwrap();
+    assert_eq!(exit, "timeout");
+    assert!(server.answers(), "the server died with the timed out check");
+    assert_eq!(server.pid(), before);
+}
+
+/// A model job whose wrapper comes from its order's environment alone, in no
+/// cargo config and not in the host's `check_env`: yard still starts the
+/// server, detached, with the job's environment.
+#[test]
+fn a_model_jobs_order_env_naming_the_wrapper_has_the_server_started() {
+    let setup = Setup::new("sccache-order-env");
+    server_stub(&setup);
+    // No wrapper from a config file: only the order's variable names one.
+    let _ = fs::remove_dir_all(setup.root.join("worktree/.cargo"));
+    let server = Server(setup.root.join("server.pid"));
+    let runner = setup.runner();
+    let env = runner.model_job_env(&[("RUSTC_WRAPPER".to_string(), "sccache".to_string())]);
+    runner
+        .start_sccache(&setup.root.join("worktree"), &env)
+        .unwrap();
+    assert!(server.answers(), "yard did not start the server");
+}
+
+/// The wrapper a config names relative to the check's directory is run from
+/// there, not from yardd's own.
+#[test]
+fn a_relative_wrapper_is_started_from_the_checks_directory() {
+    let setup = Setup::new("sccache-relative");
+    let port_path = setup.root.join("server.port");
+    let port = p(&port_path);
+    let body = format!(
+        "#!/bin/sh\nSERVER='{SERVER}'\n[ \"$1\" = --start-server ] || exit 0\n\
+         python3 -I -c \"$SERVER\" {port} </dev/null >/dev/null 2>&1 &\n\
+         echo $! > {port}.pid\n\
+         n=0; while [ ! -s {port} ] && [ $n -lt 100 ]; do sleep 0.05; n=$((n+1)); done\n"
+    );
+    let worktree = setup.root.join("worktree");
+    fs::create_dir_all(worktree.join("tools")).unwrap();
+    let path = worktree.join("tools/sccache");
+    fs::write(&path, body).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    setup.cargo_config("worktree", "config.toml", "tools/sccache");
+    let server = Server(setup.root.join("server.port.pid"));
+    let runner = setup.runner();
+    let job = runner
+        .start("t-3-check-1-1", &setup.spec(JobKind::Check))
+        .unwrap();
+    assert!(server.answers(), "the relative wrapper was not run");
+    let _ = runner.wait(&job);
+}
+
+/// A `--start-server` that fails leaves the starting to `--show-stats`,
+/// which starts a server as sccache's client does; yard runs it detached too.
+#[test]
+fn a_failed_start_is_followed_by_a_detached_probe_that_starts_the_server() {
+    let setup = Setup::new("sccache-probe");
+    stub_with(
+        &setup,
+        "[ \"$1\" = --start-server ] && exit 1\n[ \"$1\" = --show-stats ] || exit 0\n",
+    );
+    let server = Server(setup.root.join("server.pid"));
+    let runner = LiveJobRunner::new(setup.config());
+    let key = "t-3-check-1-1";
+    let job = runner.start(key, &setup.spec(JobKind::Check)).unwrap();
+    assert!(server.answers(), "no server after a failed start");
+    let _ = runner.wait(&job);
+}
+
+/// A probe that never answers: the job does not start, with an error naming
+/// the wrapper, rather than race its own cargo to the server.
+#[test]
+fn a_probe_that_hangs_fails_the_jobs_start() {
+    let setup = Setup::new("sccache-hang");
+    stub_with(
+        &setup,
+        "[ \"$1\" = --show-stats ] && exec sleep 600\n[ \"$1\" = --start-server ] && exit 1\nexit 0\n",
+    );
+    let runner = LiveJobRunner::new(setup.config());
+    let error = runner
+        .start("t-3-check-1-1", &setup.spec(JobKind::Check))
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("does not answer") && error.contains("took over"),
+        "{error}"
+    );
+}
+
+/// Both the start and the probe failing leaves no server, and the job does
+/// not start.
+#[test]
+fn a_start_and_a_probe_that_both_fail_fail_the_jobs_start() {
+    let setup = Setup::new("sccache-both-fail");
+    stub_with(&setup, "exit 1\n");
+    let runner = LiveJobRunner::new(setup.config());
+    let error = runner
+        .start("t-3-check-1-1", &setup.spec(JobKind::Check))
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("does not answer"), "{error}");
+}
+
+/// Stops the real sccache server a test started, pass or fail.
+struct RealServer {
+    wrapper: PathBuf,
+    env: Vec<(String, String)>,
+}
+
+impl RealServer {
+    fn run(&self, arg: &str) -> std::process::ExitStatus {
+        Command::new(&self.wrapper)
+            .arg(arg)
+            .envs(self.env.iter().cloned())
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .unwrap()
+    }
+}
+
+impl Drop for RealServer {
+    fn drop(&mut self) {
+        self.run("--stop-server");
+    }
+}
+
+/// With the real sccache on `PATH`: yard starts its server before a check,
+/// the check's group is killed, and `sccache --show-stats` still answers.
+/// The server is the test's own: a port and cache dir under the test's root.
+/// Prints a skip line and passes when sccache is not installed.
+#[test]
+fn a_stopped_check_leaves_a_real_sccache_server_answering() {
+    let found = std::env::var_os("PATH").and_then(|path| {
+        std::env::split_paths(&path)
+            .map(|dir| dir.join("sccache"))
+            .find(|file| file.is_file())
+    });
+    let Some(found) = found else {
+        eprintln!("skipped: sccache is not on PATH");
+        return;
+    };
+    let setup = Setup::new("sccache-real");
+    // The machine-wrapper guard takes only a wrapper inside the test's root.
+    let wrapper = setup.bin("sccache");
+    fs::create_dir_all(wrapper.parent().unwrap()).unwrap();
+    fs::copy(&found, &wrapper).unwrap();
+    setup.cargo_config("worktree", "config.toml", "sccache");
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let dir = setup.root.join("sccache-dir");
+    let vars = [
+        ("SCCACHE_SERVER_PORT".to_string(), port.to_string()),
+        ("SCCACHE_DIR".to_string(), p(&dir).to_string()),
+        ("SCCACHE_IDLE_TIMEOUT".to_string(), "0".to_string()),
+    ];
+    let real = RealServer {
+        wrapper: wrapper.clone(),
+        env: vars
+            .iter()
+            .cloned()
+            .chain([("TMPDIR".to_string(), p(&setup.root.join("tmp")).to_string())])
+            .collect(),
+    };
+    fs::create_dir_all(setup.root.join("tmp")).unwrap();
+    let started = setup.root.join("started");
+    let mut config = setup.config();
+    config.check_env = vars.iter().map(|(k, v)| format!("{k}={v}")).collect();
+    config.check = format!(
+        "sccache --start-server; touch {}; sleep 30 & wait",
+        p(&started)
+    );
+    let runner = LiveJobRunner::new(config);
+    let key = "t-3-check-1-1";
+    let job = runner.start(key, &setup.spec(JobKind::Check)).unwrap();
+    wait_for_file(&started);
+
+    runner.stop(key).unwrap();
+
+    assert_eq!(
+        runner.wait_for(&job, Duration::ZERO).unwrap(),
+        Some(JobState::Failed)
+    );
+    assert!(
+        real.run("--show-stats").success(),
+        "the sccache server did not answer after the check's group was killed"
+    );
+}

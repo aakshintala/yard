@@ -28,6 +28,11 @@ pub struct Config {
     /// every step, so it must outlast the longest job.
     #[serde(default = "default_lease_secs")]
     pub lease_secs: u64,
+    /// The claim's lease in place of `lease_secs`, which counts whole
+    /// seconds. Not a key of the file: `None` but in tests, which shorten
+    /// the lease to milliseconds.
+    #[serde(skip)]
+    pub lease_override: Option<Duration>,
     /// How long a repo's merge lock lasts without renewal (contracts.md,
     /// the merge step; t-473). Its holder renews it at a third of this, so
     /// a dead holder frees the repo within one lease. From 60 to 600: a merge
@@ -114,6 +119,16 @@ pub struct Config {
     /// section 4, "The stand-up").
     #[serde(skip)]
     pub standup: Standup,
+    /// `[pipeline.<name>]` and `[forms.<name>]`: read from the text by
+    /// `conductor::pipeline_load` into `pipelines`, so taken here as is.
+    #[serde(default, rename = "pipeline", deserialize_with = "taken")]
+    pub pipeline_tables: (),
+    #[serde(default, rename = "forms", deserialize_with = "taken")]
+    pub forms_tables: (),
+    /// The pipelines and forms config gives, checked by every load rule of
+    /// `docs/design/pipeline.md`, section 1.
+    #[serde(skip)]
+    pub pipelines: crate::conductor::pipeline_load::Loaded,
     /// The absolute path this config was loaded from; none when parsed from
     /// text. A lane's credential helper is given it, so it finds this
     /// config from a check's clean environment.
@@ -266,6 +281,11 @@ fn with_role_files(
         }
     }
     Ok((combined, files))
+}
+
+/// A table another module reads from the config's text.
+fn taken<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<(), D::Error> {
+    serde::de::IgnoredAny::deserialize(deserializer).map(|_| ())
 }
 
 /// `[tools]` (`docs/design/worker.md`, section 9).
@@ -533,6 +553,10 @@ fn default_ci_minutes() -> u32 {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Parks {
+    /// Hours a park waits with no action from its taker before the owner
+    /// hears of it. At least 1.
+    #[serde(default = "default_stale_hours")]
+    pub stale_hours: u32,
     /// Minutes a park waits before the owner hears of it while its taker is
     /// not there: no running activation, and no `yard wait --for` open or
     /// returned in the last 60 seconds. At least 1.
@@ -543,9 +567,14 @@ pub struct Parks {
 impl Default for Parks {
     fn default() -> Parks {
         Parks {
+            stale_hours: default_stale_hours(),
             absent_minutes: default_absent_minutes(),
         }
     }
+}
+
+fn default_stale_hours() -> u32 {
+    4
 }
 
 fn default_absent_minutes() -> u32 {
@@ -1695,6 +1724,13 @@ pub struct Repo {
     /// `failed_test_pattern` is.
     #[serde(default)]
     pub running_test_pattern: Option<String>,
+    /// The path, from the worktree root, of the JUnit XML file the check
+    /// writes (cargo-nextest's, say). Set, the job runner reads a check
+    /// run's failed and passed tests from it in place of
+    /// `failed_test_pattern`; a run whose report is missing or does not
+    /// parse names no test (repos.md section 2). Unset: the log is read.
+    #[serde(default)]
+    pub test_report: Option<String>,
     /// Path prefixes, relative to the repo root. A change to any file under
     /// one raises the ticket's review tier to deep.
     #[serde(default)]
@@ -1823,6 +1859,12 @@ pub struct Repo {
     /// same tree on the same host (pipeline.md section 5). 0 uses none.
     #[serde(default = "default_receipt_days")]
     pub receipt_days: u32,
+    /// The pipeline its tickets run: a `[pipeline.<name>]`'s name, or one
+    /// per kind (`{ task = "default", bug = "default", sweep = "sweep" }`).
+    /// Unset, or a kind not named: the built-in `default`, or the
+    /// `[pipeline.default]` config gives.
+    #[serde(default)]
+    pub pipeline: Option<crate::conductor::pipeline_load::PipelineSetting>,
     /// This repo's own `ticket.md` and `pr.md` (descriptions.md, section
     /// 7), each resolved as `[jobs] briefs` is. Unset: `[jobs] templates`'.
     #[serde(default)]
@@ -2553,6 +2595,17 @@ pub struct Host {
     /// The ceiling on memory pressure, Linux only. Default none.
     #[serde(default)]
     pub max_mem_pressure: Option<u32>,
+    /// The ceiling on the 10-second CPU pressure, Linux only: past it the
+    /// host takes no ticket and starts no build, and its builds start 30
+    /// seconds apart (repos.md, Amendment 2026-12-12). Default none.
+    #[serde(default)]
+    pub max_cpu_pressure: Option<u32>,
+    /// The `RUST_TEST_THREADS` and `CARGO_BUILD_JOBS` each check on this
+    /// host gets, unless its `check_env` names them; none divides the
+    /// host's cores by its `builds` cap (repos.md section 5 and Amendment
+    /// 2026-12-12). A worker's host takes `worker.toml`'s. Default none.
+    #[serde(default)]
+    pub build_threads: Option<u32>,
     /// Free space on the lanes disk, in GB, under which idle worktrees'
     /// build output is cleared before a launch (repos.md section 5).
     /// In effect the threshold is the higher of this and the lanes disk's
@@ -2588,6 +2641,11 @@ impl Host {
             .map_or_else(default_test_threads, |h| h.test_threads)
     }
 
+    /// `host`'s `build_threads`; none for a host the config does not list.
+    pub fn build_threads_of(config: &Config, host: &str) -> Option<u32> {
+        config.hosts.get(host).and_then(|h| h.build_threads)
+    }
+
     /// `host`'s `send_mid_run`; true for a host the config does not list,
     /// such as the review worker's.
     pub fn sends_mid_run(config: &Config, host: &str) -> bool {
@@ -2600,6 +2658,7 @@ impl Host {
             disks: self.disks.clone(),
             min_avail_mem_pct: self.min_avail_mem_pct,
             max_mem_pressure: self.max_mem_pressure,
+            max_cpu_pressure: self.max_cpu_pressure,
             clear_below_gb: self.clear_below_gb,
         }
     }
@@ -3285,6 +3344,11 @@ impl Config {
                 .map(|(name, _)| name.clone())
                 .collect(),
             triage: self.triage().to_string(),
+            repo_triage: self
+                .repos
+                .iter()
+                .map(|(name, repo)| (name.clone(), repo.import.triage.clone()))
+                .collect(),
             roles,
             parks,
             workflows,
@@ -3554,6 +3618,21 @@ impl Config {
         Ok((config, file))
     }
 
+    /// The pipelines of `repo`'s tickets: its `pipeline` over what config
+    /// loaded. A repo config does not name runs the defaults.
+    pub fn repo_pipelines(&self, repo: &str) -> crate::conductor::pipeline_load::RepoPipelines {
+        crate::conductor::pipeline_load::RepoPipelines {
+            loaded: self.pipelines.clone(),
+            setting: self.repos.get(repo).and_then(|repo| repo.pipeline.clone()),
+        }
+    }
+
+    /// The shape of `ticket` on its repo's pipeline for its kind.
+    pub fn shape(&self, ticket: &crate::store::Ticket) -> crate::conductor::Shape {
+        crate::conductor::Shape::from(ticket)
+            .on(self.repo_pipelines(&ticket.repo).for_kind(ticket.kind))
+    }
+
     /// Each repo's `milestones`, for the one read that seeds the store's
     /// `milestones` table (`Store::seed_milestones`).
     pub fn milestones(&self) -> crate::store::Milestones {
@@ -3599,6 +3678,17 @@ impl Config {
             return Err(serde::de::Error::custom(no_jobs_path("[jobs] path")));
         }
         config.host_order = table_order(text, "hosts")?;
+        config.pipelines = crate::conductor::pipeline_load::load(text)
+            .map_err(|faults| serde::de::Error::custom(faults.join("\n")))?;
+        let refused: Vec<String> = config
+            .repos
+            .iter()
+            .filter_map(|(name, repo)| Some((name, repo.pipeline.as_ref()?)))
+            .flat_map(|(name, setting)| config.pipelines.refuse_choice(name, setting))
+            .collect();
+        if !refused.is_empty() {
+            return Err(serde::de::Error::custom(refused.join("\n")));
+        }
         for (name, repo) in &config.repos {
             repo.import.check().map_err(|error| {
                 serde::de::Error::custom(format!("[repos.{name:?}.import] {error}"))
@@ -3626,6 +3716,19 @@ impl Config {
                     .map_err(|error| {
                         serde::de::Error::custom(format!("[repos.{name:?}] {error}"))
                     })?;
+            }
+            // A report is a path inside the checkout: none outside it is read.
+            if let Some(report) = &repo.test_report {
+                let path = Path::new(report);
+                let outside = path.is_absolute()
+                    || path
+                        .components()
+                        .any(|c| c == std::path::Component::ParentDir);
+                if report.trim().is_empty() || outside {
+                    return Err(serde::de::Error::custom(format!(
+                        "[repos.{name:?}] test_report {report:?} is not a path inside the worktree"
+                    )));
+                }
             }
         }
         config.role_order = table_order(text, "roles")?;
@@ -3812,6 +3915,11 @@ impl Config {
                 "[owner] once_days is 0: it is at least 1",
             ));
         }
+        if config.parks.stale_hours == 0 {
+            return Err(serde::de::Error::custom(
+                "[parks] stale_hours is 0: it is at least 1",
+            ));
+        }
         if config.parks.absent_minutes == 0 {
             return Err(serde::de::Error::custom(
                 "[parks] absent_minutes is 0: it is at least 1",
@@ -3985,7 +4093,8 @@ impl Config {
     }
 
     pub fn lease(&self) -> Duration {
-        Duration::from_secs(self.lease_secs)
+        self.lease_override
+            .unwrap_or(Duration::from_secs(self.lease_secs))
     }
 
     pub fn merge_lock_lease(&self) -> Duration {
@@ -4169,6 +4278,9 @@ pub(crate) mod testing {
 }
 
 #[cfg(test)]
+mod cpu_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -4303,6 +4415,113 @@ mod tests {
             "{error}"
         );
     }
+
+    /// pipeline.md, P7: `[pipeline.<name>]` loads with the config and a
+    /// repo picks it with `pipeline`; a repo naming no configured pipeline,
+    /// and a pipeline a load rule refuses, fail the load.
+    #[test]
+    fn a_repo_s_pipeline_loads_from_config_and_a_refused_one_fails_the_load() {
+        let dir = Path::new("/tmp");
+        let base = testing::text("yard.db");
+        let config = Config::parse(&base, dir).unwrap();
+        assert!(config.pipelines.pipelines.is_empty());
+        let (store, _) = crate::store::testing::store();
+        let made = crate::store::testing::ticket(&store, "Work", &[]);
+        let ticket = |kind| crate::store::Ticket {
+            kind,
+            repo: "example/widgets".to_string(),
+            ..made.clone()
+        };
+        assert_eq!(
+            config
+                .shape(&ticket(crate::store::TicketKind::Task))
+                .pipeline
+                .name,
+            "default"
+        );
+        let nodes = PIPELINE_LINT;
+        let picked = base.replacen(
+            "[repos.\"example/widgets\"]\n",
+            "[repos.\"example/widgets\"]\npipeline = { bug = \"lint\" }\n",
+            1,
+        ) + nodes;
+        let config = Config::parse(&picked, dir).unwrap();
+        assert_eq!(
+            config
+                .shape(&ticket(crate::store::TicketKind::Bug))
+                .pipeline
+                .name,
+            "lint"
+        );
+        assert_eq!(
+            config
+                .shape(&ticket(crate::store::TicketKind::Task))
+                .pipeline
+                .name,
+            "default"
+        );
+        let unknown = picked.replace("bug = \"lint\"", "bug = \"nope\"");
+        let error = Config::parse(&unknown, dir).unwrap_err().to_string();
+        assert!(
+            error.contains("no [pipeline.nope] is configured"),
+            "{error}"
+        );
+        let refused = picked.replace("findings = \"fix\"", "findings = \"merge\"");
+        let error = Config::parse(&refused, dir).unwrap_err().to_string();
+        assert!(
+            error.contains("only a review's `approved` leads to a merge"),
+            "{error}"
+        );
+    }
+
+    /// A pipeline `lint`: build, a lint command, the check, one review.
+    const PIPELINE_LINT: &str = r#"
+[pipeline.lint.build]
+type = "job"
+brief = "build"
+done = "lint"
+
+[pipeline.lint.lint]
+type = "command"
+run = "cargo clippy -- -D warnings"
+receipt = true
+pass = "check"
+fail = "repair"
+
+[pipeline.lint.check]
+type = "check"
+pass = "publish"
+fail = "repair"
+
+[pipeline.lint.repair]
+type = "job"
+brief = "repair"
+limit = { park = 2, reason = "job_failed" }
+done = "lint"
+
+[pipeline.lint.publish]
+type = "publish"
+done = "wait_ci"
+
+[pipeline.lint.wait_ci]
+type = "wait_ci"
+pass = "review"
+
+[pipeline.lint.review]
+type = "review"
+kind = "code"
+approved = "merge"
+findings = "fix"
+
+[pipeline.lint.fix]
+type = "job"
+brief = "fix"
+limit = { alert = 4, park = 6, reason = "round_limit" }
+done = "lint"
+
+[pipeline.lint.merge]
+type = "merge"
+"#;
 
     /// `[session_log]` takes its defaults when absent, its keys when set,
     /// and refuses a `remove` pattern that does not compile.
@@ -4443,6 +4662,8 @@ mod tests {
                 disks: Vec::new(),
                 min_avail_mem_pct: 10,
                 max_mem_pressure: None,
+                max_cpu_pressure: None,
+                build_threads: None,
                 clear_below_gb: 30,
                 send_mid_run: true,
                 test_threads: 4,
@@ -5047,6 +5268,22 @@ mod tests {
                 "{error}"
             );
         }
+        // `test_report` is unset unless named, and must stay in the worktree.
+        assert_eq!(config.repos["example/widgets"].test_report, None);
+        let set = with("test_report = 'target/nextest/default/junit.xml'");
+        let config = Config::parse(&set, Path::new("")).unwrap();
+        assert_eq!(
+            config.repos["example/widgets"].test_report.as_deref(),
+            Some("target/nextest/default/junit.xml")
+        );
+        for bad in [
+            "test_report = ''",
+            "test_report = '/tmp/junit.xml'",
+            "test_report = '../junit.xml'",
+        ] {
+            let error = Config::parse(&with(bad), Path::new("")).unwrap_err();
+            assert!(error.to_string().contains("test_report"), "{error}");
+        }
     }
 
     #[test]
@@ -5063,6 +5300,7 @@ mod tests {
             check_env: None,
             failed_test_pattern: None,
             running_test_pattern: None,
+            test_report: None,
             deep_paths: vec!["yard/src/store/".to_string(), "yard/src/ports".to_string()],
             ci_start_minutes: 15,
             required_checks: Vec::new(),
@@ -5090,6 +5328,7 @@ mod tests {
             build_mem_gb: 0,
             build_free_gb: 0,
             receipt_days: 3,
+            pipeline: None,
             ticket_template: None,
             pr_template: None,
             briefs: None,
@@ -5810,6 +6049,43 @@ mod tests {
     }
 
     #[test]
+    fn parks_stale_hours_defaults_to_4_and_0_fails_the_load() {
+        let full = testing::text("yard.db");
+        let config = Config::parse(&full, Path::new("")).unwrap();
+        assert_eq!(config.parks.stale_hours, 4);
+        let omitted: String = full
+            .lines()
+            .filter(|line| !line.starts_with("stale_hours"))
+            .map(|line| format!("{line}\n"))
+            .collect();
+        assert!(!omitted.contains("\nstale_hours"), "the key is removed");
+        let config = Config::parse(&omitted, Path::new("")).unwrap();
+        assert_eq!(config.parks.stale_hours, 4, "omitted key");
+        let mut in_parks = false;
+        let no_table: String = full
+            .lines()
+            .filter(|line| {
+                in_parks = match (*line == "[parks]", line.is_empty()) {
+                    (true, _) => true,
+                    (_, true) => false,
+                    _ => in_parks,
+                };
+                !in_parks
+            })
+            .map(|line| format!("{line}\n"))
+            .collect();
+        assert!(!no_table.contains("[parks]"), "the table is removed");
+        let config = Config::parse(&no_table, Path::new("")).unwrap();
+        assert_eq!(config.parks.stale_hours, 4, "omitted table");
+        let set = full.replace("stale_hours = 4", "stale_hours = 6");
+        let config = Config::parse(&set, Path::new("")).unwrap();
+        assert_eq!(config.parks.stale_hours, 6);
+        let zero = full.replace("stale_hours = 4", "stale_hours = 0");
+        let error = Config::parse(&zero, Path::new("")).unwrap_err().to_string();
+        assert!(error.contains("stale_hours"), "{error}");
+    }
+
+    #[test]
     fn parks_absent_minutes_defaults_to_30_and_0_fails_the_load() {
         let full = testing::text("yard.db");
         let config = Config::parse(&full, Path::new("")).unwrap();
@@ -6066,6 +6342,24 @@ mod tests {
         // Another role keeps the general least.
         let other = format!("{text}\n[roles.flywheel]\nsubject_max_bytes = 4000\n");
         Config::parse(&other, Path::new("")).unwrap();
+    }
+
+    /// parks.md section 2: each repo's `import.triage` reaches the park
+    /// routing, surveyor when the repo sets none.
+    #[test]
+    fn park_routing_carries_each_repos_import_triage() {
+        let text = testing::text("yard.db");
+        let config = Config::parse(&text, Path::new("")).unwrap();
+        assert_eq!(
+            config.park_routing().repo_triage["example/widgets"],
+            "surveyor"
+        );
+        let named = format!("{text}\n[repos.\"example/widgets\".import]\ntriage = \"flywheel\"\n");
+        let config = Config::parse(&named, Path::new("")).unwrap();
+        assert_eq!(
+            config.park_routing().repo_triage["example/widgets"],
+            "flywheel"
+        );
     }
 
     #[test]

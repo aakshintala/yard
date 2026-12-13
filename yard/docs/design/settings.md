@@ -34,7 +34,7 @@ A new number in code that fits none of these is a review finding. contracts.md, 
 | Operating | The file gives the default; `yard set` gives the value in force | Any role, and admin | The next use: the next job, the next tick |
 | Kept | The file only | Admin, with `yard config reload` | At the reload |
 
-Kept, and never set by command: a role's `may`, `may_not`, `parks`, `activations` and `max_tokens_per_day`; `[identity]`; `[github]`; `[hosts.<name>]` ceilings and tokens; every address and path in `[service]`, `[console]` and `[client]`; `[console] start_command`, the command System shows to start `yardd` while it is not answering (console-api.md Amendment 23; none by default); `[console] time_zone`, an IANA name such as `Europe/Berlin` that the times in a card's text are written in (by default the host's zone; `yardd` sets its process's zone from it at start and refuses to start on a name the system's zone database lacks); `database`, `clones`, `worktrees`; a repo's `check`, `check_tests` and `format` commands, `[jobs] path` and `check_env`, a harness's `program`, which decide what `yardd` executes; a repo's labels, logins and import rules; the pipelines (pipeline.md). These are permissions, identities, places, or commands. The file is still the owner's. `roles.d` is kept too (roles.md, Amendment 2026-12-09): each role's table, `roles.d/<name>.toml`, and its charter, `roles.d/<name>.md`, beside `yard.toml`, are files only, written by admin (by hand, or with `yard role add` and moved aside with `yard role remove`) and in force at a reload; config load reads them after `yard.toml`. `[owner] once_days` (default 7) is kept too: it decides how long a `once` owner answer on a topic, and a `pending` one, approve, so it is part of what the owner's answers mean (identities.md section 4a).
+Kept, and never set by command: a role's `may`, `may_not`, `parks`, `activations` and `max_tokens_per_day`; `[identity]`; `[github]`; `[hosts.<name>]` ceilings and tokens; every address and path in `[service]`, `[console]` and `[client]`; `[console] start_command`, the command System shows to start `yardd` while it is not answering (console-api.md (System); none by default); `[console] time_zone`, an IANA name such as `Europe/Berlin` that the times in a card's text are written in (by default the host's zone; `yardd` sets its process's zone from it at start and refuses to start on a name the system's zone database lacks); `database`, `clones`, `worktrees`; a repo's `check`, `check_tests` and `format` commands, `[jobs] path` and `check_env`, a harness's `program`, which decide what `yardd` executes; a repo's labels, logins and import rules; the pipelines (pipeline.md). These are permissions, identities, places, or commands. The file is still the owner's. `roles.d` is kept too (roles.md (Where a role's table lives)): each role's table, `roles.d/<name>.toml`, and its charter, `roles.d/<name>.md`, beside `yard.toml`, are files only, written by admin (by hand, or with `yard role add` and moved aside with `yard role remove`) and in force at a reload; config load reads them after `yard.toml`. `[owner] once_days` (default 7) is kept too: it decides how long a `once` owner answer on a topic, and a `pending` one, approve, so it is part of what the owner's answers mean (identities.md section 4a).
 
 Pipelines are kept although a change to a pipeline rule is the team's to decide: a pipeline says which checks and reviews stand between a change and `main`, and removing a node is loosening a guard. The team decides and ratifies the change; admin applies it with the file and a reload.
 
@@ -54,17 +54,17 @@ Operating settings, the whole list:
 | `limits.git_timeout_secs` | 600 | 30 to 7200 |
 | `limits.github_timeout_secs` | 30 | 5 to 300 |
 | `console.stuck_minutes` | 60 | At least 5. When a running job is called stuck |
-| `console.quota_warn_pct` | 20 | 1 to 100. Under this percent left, System names the subscription that runs out first (console-api.md Amendment 13) |
-| `console.silent_minutes` | 120 | 10 to 1440. Minutes a post a role owes on may wait before System calls the role silent (console-api.md Amendment 23) |
-| `alerts.host`, `alerts.github_repo`, `alerts.ci_queued`, `alerts.activation_failed` | `switchyard` | A configured role's name. Who gets that alert from `yardd` (console-api.md Amendment 15) |
+| `console.quota_warn_pct` | 20 | 1 to 100. Under this percent left, System names the subscription that runs out first (console-api.md (System)) |
+| `console.silent_minutes` | 120 | 10 to 1440. Minutes a post a role owes on may wait before System calls the role silent (console-api.md (System)) |
+| `alerts.host`, `alerts.github_repo`, `alerts.ci_queued`, `alerts.activation_failed` | `switchyard` | A configured role's name. Who gets that alert from `yardd` (console-api.md (Alerts a role acts on)) |
 | `alerts.token_cap` | `flywheel` | The same |
 | `alerts.owner_after_minutes` | 60 | At least 1. Minutes an alert may go unanswered by its role before the owner gets it |
-| `console.yardd_replies_to` | The role `unknown_filer` names | A configured role's name. Who reads the owner's reply to a post from `yardd` (console-api.md Amendment 14) |
-| `console.workflow_diff_max_lines` | 200 | At least 20. Lines of a workflow file's diff a permissions question shows (console-api.md Amendment 14) |
+| `console.yardd_replies_to` | The role `unknown_filer` names | A configured role's name. Who reads the owner's reply to a post from `yardd` (console-api.md (A reply to `yardd`)) |
+| `console.workflow_diff_max_lines` | 200 | At least 20. Lines of a workflow file's diff a permissions question shows (console-api.md (The `permissions:` question)) |
 | `merge_lock_lease_secs` | 60 | From 60 to 600: the merge call sends a 30 second request only with more than 30 seconds of the lease left. How long a repo's merge lock lasts without renewal; its holder's keeper thread renews it at a third of this, from the take until the release (contracts.md, the merge step; t-473) |
 | `store.wait_days` | 90 | From 1 to 90. Days a closed row of `ticket_waits` (worker.md section 6b) or `ticket_blocks` (parks.md section 5a) is kept |
 | `store.github_call_days` | 30 | At least 1. Days a row of `github_calls` is kept |
-| `console.file_max_bytes` | 10 MB | 1 KiB to 100 MiB. The largest file a post carries (console-api.md, Amendment 12; D-324-1) |
+| `console.file_max_bytes` | 10 MB | 1 KiB to 100 MiB. The largest file a post carries (console-api.md (Files on a post)) |
 | `console.files_max_total_bytes` | 5 GB | From `console.file_max_bytes` in force up to 10 GiB; a value below the largest file is refused. The most `files/` holds |
 | `console.file_kinds` | Every kind | A non-empty list of the kinds of file the console knows, each once. The kinds a post takes |
 
@@ -74,7 +74,7 @@ Where a row says a role may only lower or only raise a value, the bound is the f
 
 The pool. A set value names models by name only, and `yardd` takes each name's whole entry (its `family`, `effort`, `provider` and `quota_key`) from the file: from `[[models.pool]]`, a new kept list of model entries, and otherwise from the file's own `[models]` and `[roles.<name>] model` lists. A name the file does not hold is refused, and so is a name whose entries in the file differ when the pool does not list it. So a role reorders and swaps among the models the file already names, and a model's family, which the review rule depends on, is never the caller's to state. Adding a model to the pool is an edit to the file: a new model can be a new cost, and spend beyond the subscriptions is the owner's.
 
-One ticket's model is not a setting: `yard unpark --model` moves a parked ticket to another model (models.md M5).
+One ticket's model is not a setting: `yard unpark --model` moves a parked ticket to another model (models.md (Picking)).
 
 Lane and build caps keep their own command, `yard caps` (repos.md), which already works this way: a cap is stored, outlives a restart, and is held under the file's `[hosts.<name>]` values and the worker's own ceiling, which are where an owner's limit for a host is written. A role's `max_tokens_per_day` is not here: a role may move work to a dearer model, inside the subscriptions already paid for, and may not raise what it is allowed to spend.
 
@@ -94,7 +94,7 @@ yard settings [--json]                  # every operating key: in force, the fil
 | Stored | One row per key in the store: value, by, why, at. `setting.changed` {`key`, `from`, `to`, `by`, `why`} is appended; `to` is null on `--clear` |
 | Checked | The value is checked against its bound, then the file with every set value applied is checked as config load checks it. A failure is refused with that message and writes nothing |
 | Read | `yardd` reads the value in force at each use. A running job keeps what it started with; the next job takes the new value |
-| Admin's and the owner's value | A value admin set, or the owner set from the console's Settings (console-api.md, Amendment 13), is changed only by admin or the owner, as a priority the owner set is (order.md). A role's set or clear of it is refused with `<key> was set by <admin|owner> at <time>`, and `yard settings` names who set it. The lock covers the overlapping keys: an admin-set `models.<step>` locks `models.<step>.<tier>` and the reverse. The rules that let a role move a value one way only bind neither |
+| Admin's and the owner's value | A value admin set, or the owner set from the console's Settings (console-api.md (Settings)), is changed only by admin or the owner, as a priority the owner set is (order.md). A role's set or clear of it is refused with `<key> was set by <admin|owner> at <time>`, and `yard settings` names who set it. The lock covers the overlapping keys: an admin-set `models.<step>` locks `models.<step>.<tier>` and the reverse. The rules that let a role move a value one way only bind neither |
 | A set value the file no longer allows | At start and at a reload, in this order: the file alone is checked, and a failure is the file's (start fails, a reload is refused). Then each stored value is checked alone against the file (its bound, its pool); one that fails is not used. Then the file with the remaining values is checked whole; if that fails, none of the remaining values of the failing table is used. For each value not used the file's is in force, `yard settings` marks the row `ignored` with the reason, and `setting.ignored` is appended once. `yardd` still starts and the reload still applies |
 | Decisions | A set is a decision of the role that makes it, recorded by the event. Whether it needs another role's agreement is roles.md's rule for minor and major decisions; `yardd` does not check it |
 
@@ -141,9 +141,9 @@ A worker's file (`worker.toml`) holds what is true of one host: where `yardd` is
 
 ## The other program's list
 
-Until harness.md ticket H10, yard started model jobs through `delegate`, whose list of allowed models was compiled into it, and each lane host needed a wrapper that named the ruling for each model. H10 ended that: yard starts every harness itself, and which harness serves which model is `[harness.<name>]` in the file.
+Yard starts every harness itself (harness.md (The harness layer)), and which harness serves which model is `[harness.<name>]` in the file. No lane host needs a wrapper that names a ruling for each model.
 
-Rejected: a key that carries a ruling per model, passed by `yardd`. It is code for another program's guard, removed again by H10, to save copying nine lines to each host.
+Rejected: a key that carries a ruling per model, passed by `yardd`. It is code for another program's guard, which yard no longer runs, to save copying nine lines to each host.
 
 ## Later
 
@@ -154,9 +154,9 @@ Rejected: a key that carries a ruling per model, passed by `yardd`. It is code f
 
 | Claim | How it is checked |
 |---|---|
-| Every component can read the config in force at each use with no lock held across a job or a network call | Ticket 3's first step is a list of every copy taken at start (the read found eight); it stops and says so if one cannot be changed |
-| A check inherits `PATH` from `yardd`'s environment today, and `[jobs] path` does not fully replace it | Reported by the operator from a failed restart on 2026-12-04; ticket 5 reads the code first |
-| The numbers left in code all fit one of the four classes | Ticket 2 lists each remaining constant with its class in its pull request; one that fits none becomes a key or a finding |
+| Every component can read the config in force at each use with no lock held across a job or a network call | The build of `yard config reload` (#266) first lists every copy taken at start (the read found eight); it stops and says so if one cannot be changed |
+| A check inherits `PATH` from `yardd`'s environment today, and `[jobs] path` does not fully replace it | Reported by the operator from a failed restart on 2026-12-04; the build of the check's environment (#268) reads the code first |
+| The numbers left in code all fit one of the four classes | The ticket that moves the limits out of the code (#265) lists each remaining constant with its class in its pull request; one that fits none becomes a key or a finding |
 
 ## Contract changes
 
@@ -167,43 +167,3 @@ Rejected: a key that carries a ruling per model, passed by `yardd`. It is code f
 | contracts.md Events | `setting.changed`, `setting.ignored`, `config.reloaded` |
 | contracts.md CLI | `yard set`, `yard settings`, `yard config reload` |
 | identities.md section 1 | Rows: `set`, `settings` for roles and admin; `config reload` for admin |
-
-## Tickets
-
-### 1. `yard set` and `yard settings`
-
-Depends on nothing. Done when:
-- [ ] `yard set <key> <value> --why`, `--clear` and `yard settings` work for the keys of "Operating settings" that exist today (`models.*`, `roles.<name>.model`, the timeouts and the waits); a key not on the list is refused, naming the list.
-- [ ] `[[models.pool]]` loads. A set model list names models only and takes each entry from the file; a name not in the file, a name with differing entries and no pool row, and a list that leaves review on the author's family are each refused (tests).
-- [ ] Each bound has a test; a value that makes the merged config fail its load check is refused with the load message and writes nothing.
-- [ ] `setting.changed` carries `from`, `to`, `by` and `why`; the next job takes the new value and a running job keeps its own (test with a model list).
-- [ ] A value set by admin is refused to a role. At start, a stored value the file no longer allows is ignored with `setting.ignored` and `yardd` starts; a file that fails alone still fails the start (tests).
-- [ ] A lane token and a worker token are refused; identities.md's table has the rows.
-
-### 2. The limits leave the code
-
-Depends on 1. Done when:
-- [ ] `[limits]` and `[console] stuck_minutes` load with the defaults above, which are today's constants, and are settable by `yard set` within their bounds. A role moving a one-way key past the file's value on the loosening side is refused, and admin is not; a role moving it on the safe side is accepted (tests, each one-way key).
-- [ ] Each is read at use: a test changes `limits.pass_errors` and the next park follows it.
-- [ ] The pull request lists every numeric constant left in non-test source with its class from "The rule". contracts.md has the rule.
-
-### 3. `yard config reload`
-
-Depends on nothing. Done when:
-- [ ] `yard config reload` applies a changed file with no restart; a file that fails to load changes nothing and prints the error; a file that changes a key that cannot change while running is refused, naming it.
-- [ ] No component holds a copy of the config taken at start (test: a reload that changes `[waits] alert_after_minutes` and a repo's `check` is seen by the next alert and the next check).
-- [ ] `config.reloaded` names the changed keys and no values. Only admin may run it.
-- [ ] A reload whose new file drops a model a set value names ignores that value with `setting.ignored` and applies (test).
-
-### 4. Pause outlives a restart
-
-Depends on nothing. Done when:
-- [ ] A paused `yardd` that is restarted is still paused, with its reason, who and since; `yard resume` clears it (test).
-
-### 5. A check's environment is the file's
-
-Depends on nothing. Done when:
-- [ ] A job and a check started by `yardd` or by a worker get `PATH` from `[jobs] path` (the worker's file on a worker host) and nothing from the starting process's `PATH`; test: `yardd` started with an empty `PATH` runs a check that finds its program.
-- [ ] `yard doctor` names a repo's check program that is not found on that `PATH`.
-- [ ] `yard settings` prints each connected host's worker version, ceilings and `test_threads` (worker.md section 6c; `yard status` shows the last until this command exists). INSTALL.md says each lane host needs the `delegate` wrapper until harness.md H10.
-

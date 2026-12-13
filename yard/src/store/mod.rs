@@ -6,12 +6,14 @@
 mod activations;
 pub mod alerts;
 mod archive;
+mod baseline;
 mod blocks;
 mod brief_facts;
 pub mod cards;
 mod claims;
 mod commitments;
 mod conditions;
+mod cpu_readings;
 mod decision_life;
 pub use decision_life::{
     AnswerSubject, BEFORE_LIVES, DECISION_CONFIRMED, DECISION_ENDED, DECISION_USED, FOR_HEADLINE,
@@ -48,6 +50,7 @@ mod migration_checks;
 mod overrides;
 mod owner;
 mod owner_said;
+mod park_offers;
 mod parks;
 mod pause;
 mod permissions;
@@ -70,6 +73,7 @@ mod sends;
 mod service;
 mod session_log;
 mod session_read;
+mod supersede;
 pub use session_log::{SessionEvent, SessionRun};
 pub use session_read::{RunFilter, SessionHit, SessionReader};
 mod lane_sessions;
@@ -79,6 +83,7 @@ mod settings;
 pub use sessions::{Compaction, Correction, RoleSession, Write, WriteKind};
 pub use settings::{ADMIN, SettingEvent, SettingRow};
 mod slots;
+mod stale_parks;
 mod standup;
 mod summaries;
 pub use standup::{
@@ -91,6 +96,7 @@ mod tools;
 pub use tools::{JobOnTools, ToolsMove, ToolsWanted};
 mod triage;
 mod waits;
+mod wal;
 mod workflow_edits;
 mod workflow_question;
 mod works;
@@ -124,6 +130,7 @@ pub use conditions::{
     OpenCondition, WaitStat, condition_roles, harness_condition, harness_host, release_cleared,
     release_condition, release_headline,
 };
+pub use cpu_readings::{CPU_READING_DAYS, CpuPressure};
 pub use decisions::{
     Decision, DecisionKind, Proof, RoleDecision, Ruled, Standing, round_limit_acknowledgement,
 };
@@ -140,8 +147,8 @@ pub use files::{
 pub use flakes::{CAPTURE_FILED, ISSUE_REOPENED, QUIET, SightingHeld, TICKET_REOPENED};
 pub use github_calls::GithubCall;
 pub use handoffs::{
-    AUTHOR_NODES, Handoff, JOB_ENDED, SESSION_NODES, earlier_handoffs_section, finding_key, form,
-    node_of, question_role, reviewer_claims, validate,
+    AUTHOR_NODES, CONFIGURED_FORM, Handoff, JOB_ENDED, SESSION_NODES, earlier_handoffs_section,
+    finding_key, form, node_of, question_role, reviewer_claims, validate,
 };
 pub use helpers::{CANCELLED, Delegated, Helper};
 pub use host_workers::HostWorker;
@@ -222,21 +229,24 @@ pub use works::{NewWork, Work, WorkKind};
 /// Every migration as `(name, sql)`, in name order: each file in
 /// `migrations/`, listed by `build.rs`. The `migrations` table records which
 /// names have run. Add a file named `<YYYYMMDDHHMM>_<slug>.sql` (UTC); never
-/// edit one that has merged.
+/// edit one that has merged. Squash when more than 50 follow `0000_baseline`,
+/// or on request: rewrite `0000_baseline.sql` as a fresh store's schema and
+/// seed rows, delete the files it now holds and list them under a new
+/// `## squash` line in `migrations/replaced.txt`; replace the `testdata/pre_squash*`
+/// fixtures with ones the build before writes (contracts.md, Migrations).
 const MIGRATIONS: &[(&str, &str)] = include!(concat!(env!("OUT_DIR"), "/migrations.rs"));
 
 /// The part of a migration SQL cannot say, run in its transaction right
 /// after its SQL: by the migration's name.
-fn data_step(tx: &Transaction<'_>, name: &str) -> Result<(), StoreError> {
+fn data_step(tx: &Transaction<'_>, name: &str, now: Timestamp) -> Result<(), StoreError> {
     match name {
-        "202612112000_milestones" => milestones::area_labels(tx),
+        baseline::BASELINE => {
+            baseline::set_generation(tx, baseline::squashes().len())?;
+            blocks::start_record(tx, now)
+        }
         _ => Ok(()),
     }
 }
-
-/// `user_version` once a store records migrations by name. A binary from
-/// before that counted migrations in `user_version`, so this refuses it.
-const BY_NAME: i64 = 1_000_000;
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
@@ -251,8 +261,10 @@ pub enum StoreError {
     },
     #[error("the database could not be put in WAL mode (journal mode is {0})")]
     NotWal(String),
-    #[error("the database has schema version {found}; this build knows up to {known}")]
-    SchemaTooNew { found: i64, known: usize },
+    #[error(
+        "the database is older than migration 0000_baseline ({0}): open it first with a build from before the squash, then with this one"
+    )]
+    BeforeBaseline(String),
     #[error("the database has migration {0} applied, which this build does not know: it is newer")]
     UnknownMigration(String),
     #[error("ticket {0} does not exist")]
@@ -508,6 +520,9 @@ pub struct Store {
     routing: ParkRouting,
     /// Each repo's `environment_hints`, added to the park of its tickets.
     hints: std::collections::BTreeMap<String, Vec<crate::config::EnvironmentHint>>,
+    /// The `[forms.<name>]` of config: what a job node's configured form
+    /// checks a `yard job end` against.
+    forms: std::collections::BTreeMap<String, crate::conductor::pipeline_load::FormSpec>,
     /// The redactor every board post's body and headline go through on
     /// write (descriptions.md, section 4): from config in `yardd` and the
     /// CLI; a store opened without it redacts nothing.
@@ -559,8 +574,8 @@ impl Store {
         Store::prepare(Store::connect(path)?, clock)
     }
 
-    /// [`Store::open`], but when a migration is pending (or the store counts
-    /// its migrations the old way) it first writes a `VACUUM INTO` copy of the
+    /// [`Store::open`], but when a migration is pending (folding the records
+    /// of the migrations `0000_baseline` replaced counts) it first writes a `VACUUM INTO` copy of the
     /// database to `backup_dir`, named `yard-before-<last applied
     /// migration>-<UTC time>.db`, so the binary that wrote the store can be
     /// put back. A
@@ -572,7 +587,7 @@ impl Store {
         backup_dir: &Path,
     ) -> Result<Store, StoreError> {
         let conn = Store::connect(path)?;
-        if copy_name(&conn, MIGRATIONS)?.is_none() {
+        if copy_name(&conn, MIGRATIONS, &baseline::squashes())?.is_none() {
             return Store::prepare(conn, clock);
         }
         // Two openers can both see the migration pending. One lock covers the
@@ -606,6 +621,7 @@ impl Store {
         let store = store
             .try_with_routing(routing)?
             .with_environment_hints(config)
+            .with_forms(config)
             .with_redactor(crate::ports::github::redact::Known::from_config(config))
             .with_tools_repo(config.tools.as_ref().map(|tools| tools.repo.clone()))
             .with_once_days(config.owner.once_days)
@@ -641,11 +657,8 @@ impl Store {
                 .open(path);
         }
         let conn = Connection::open(path)?;
-        conn.busy_timeout(Duration::from_secs(5))?;
-        let mode: String = conn.query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))?;
-        if mode != "wal" {
-            return Err(StoreError::NotWal(mode));
-        }
+        conn.busy_timeout(wal::BUSY_WAIT)?;
+        wal::into_wal(&conn)?;
         Ok(conn)
     }
 
@@ -666,6 +679,7 @@ impl Store {
             keep_hosts: std::cell::Cell::new(false),
             routing: ParkRouting::default(),
             hints: Default::default(),
+            forms: Default::default(),
             redactor: None,
             held: None,
             only_marked: Default::default(),
@@ -685,9 +699,9 @@ impl Store {
         self.migrate_with(MIGRATIONS)
     }
 
-    /// Record by name a store that counted its migrations in `user_version`,
-    /// then apply in name order each migration not recorded, each in its own
-    /// transaction with its record. A recorded name not in `migrations` is
+    /// Fold the records of the migrations the baseline replaced into one of
+    /// it, then apply in name order each migration not recorded, each in its
+    /// own transaction with its record. A recorded name not in `migrations` is
     /// refused.
     fn migrate_with(&self, migrations: &[(&str, &str)]) -> Result<(), StoreError> {
         // Most opens find nothing to do: see that without the write lock,
@@ -695,7 +709,7 @@ impl Store {
         if self.migrated(migrations)? {
             return Ok(());
         }
-        self.adopt(migrations)?;
+        self.fold(migrations, &baseline::squashes())?;
         for (name, sql) in migrations {
             let tx = self.transaction()?;
             // Checked under the write lock in every transaction, so a newer
@@ -709,10 +723,7 @@ impl Store {
             )?;
             if !applied {
                 tx.execute_batch(sql)?;
-                data_step(&tx, name)?;
-                if *name == blocks::MIGRATION {
-                    self.backfill_blocks()?;
-                }
+                data_step(&tx, name, self.now())?;
                 tx.execute(
                     "INSERT INTO migrations (name, applied_at) VALUES (?1, ?2)",
                     rusqlite::params![name, self.now().0],
@@ -738,54 +749,61 @@ impl Store {
         let recorded: i64 =
             tx.query_row("SELECT COUNT(*) FROM migrations", [], |row| row.get(0))?;
         // Equal counts with none unknown means each known name is recorded.
+        // A baseline of an earlier squash still has folding to do.
+        let squashed: bool = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM migrations WHERE name = ?1)",
+            [baseline::BASELINE],
+            |row| row.get(0),
+        )?;
         Ok(
             usize::try_from(recorded).is_ok_and(|count| count == migrations.len())
-                && refuse_unknown(&tx, migrations).is_ok(),
+                && refuse_unknown(&tx, migrations).is_ok()
+                && (!squashed || baseline::generation(&tx)? >= baseline::squashes().len()),
         )
     }
 
-    /// Create the `migrations` table when it is missing, recording as applied
-    /// the first `user_version` names: the count the code before it kept.
-    fn adopt(&self, migrations: &[(&str, &str)]) -> Result<(), StoreError> {
+    /// Create the `migrations` table when it is missing, and fold the records
+    /// of the migrations `squashes` replaced into one of the baseline. A store
+    /// with tables and no `migrations` table predates recording migrations by
+    /// name, so is older than the baseline: refused.
+    fn fold(&self, migrations: &[(&str, &str)], squashes: &[Vec<&str>]) -> Result<(), StoreError> {
         let tx = self.transaction()?;
-        let exists: bool = tx.query_row(
+        let tracked: bool = tx.query_row(
             "SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'migrations')",
             [],
             |row| row.get(0),
         )?;
-        if exists {
-            return Ok(());
-        }
-        let found: i64 = tx.query_row("PRAGMA user_version", [], |row| row.get(0))?;
-        // Only the numbered files were ever counted; a dated one that a newer
-        // `user_version` would map onto has not run.
-        let counted = migrations
-            .iter()
-            .filter(|(name, _)| {
-                name.split_once('_')
-                    .is_some_and(|(stamp, _)| stamp.len() == 4)
-            })
-            .count();
-        let applied = usize::try_from(found)
-            .ok()
-            .filter(|applied| *applied <= counted)
-            .ok_or(StoreError::SchemaTooNew {
-                found,
-                known: counted,
-            })?;
-        tx.execute_batch(
-            "CREATE TABLE migrations (
-                 name TEXT PRIMARY KEY,
-                 applied_at INTEGER NOT NULL
-             ) STRICT",
-        )?;
-        for (name, _) in &migrations[..applied] {
-            tx.execute(
-                "INSERT INTO migrations (name, applied_at) VALUES (?1, ?2)",
-                rusqlite::params![name, self.now().0],
+        if !tracked {
+            let tables: i64 =
+                tx.query_row("SELECT COUNT(*) FROM sqlite_schema", [], |row| row.get(0))?;
+            if tables > 0 {
+                return Err(StoreError::BeforeBaseline(
+                    "it does not record its migrations by name".to_string(),
+                ));
+            }
+            tx.execute_batch(
+                "CREATE TABLE migrations (
+                     name TEXT PRIMARY KEY,
+                     applied_at INTEGER NOT NULL
+                 ) STRICT",
             )?;
         }
-        tx.pragma_update(None, "user_version", BY_NAME)?;
+        // A store from a newer build is refused before anything is folded.
+        let known = |name: &str| {
+            migrations.iter().any(|(known, _)| *known == name)
+                || squashes.iter().flatten().any(|replaced| *replaced == name)
+        };
+        let unknown = {
+            let mut statement = tx.prepare("SELECT name FROM migrations ORDER BY name")?;
+            let recorded: Vec<String> = statement
+                .query_map([], |row| row.get(0))?
+                .collect::<Result<_, _>>()?;
+            recorded.into_iter().find(|name| !known(name))
+        };
+        if let Some(unknown) = unknown {
+            return Err(StoreError::UnknownMigration(unknown));
+        }
+        baseline::fold(&tx, squashes)?;
         tx.commit()?;
         Ok(())
     }
@@ -869,30 +887,41 @@ fn routed(config: &crate::config::Config, store: &Store) -> Result<ParkRouting, 
     Ok(crate::settings::in_force(config, store)?.park_routing())
 }
 
-/// The name of the last applied migration (`user_version_<n>` before
-/// adoption) when opening would change the stored schema, else `None`.
-fn copy_name(conn: &Connection, migrations: &[(&str, &str)]) -> Result<Option<String>, StoreError> {
+/// The name of the last applied migration when opening would change the
+/// stored schema, else `None`: a fresh store has nothing to copy, and one
+/// with no `migrations` table is refused unchanged.
+fn copy_name(
+    conn: &Connection,
+    migrations: &[(&str, &str)],
+    squashes: &[Vec<&str>],
+) -> Result<Option<String>, StoreError> {
     let tracked: bool = conn.query_row(
         "SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'migrations')",
         [],
         |row| row.get(0),
     )?;
-    let last = if tracked {
+    if !tracked {
+        return Ok(None);
+    }
+    let last = {
         let mut statement = conn.prepare("SELECT name FROM migrations ORDER BY name")?;
         let recorded: Vec<String> = statement
             .query_map([], |row| row.get(0))?
             .collect::<Result<_, _>>()?;
-        let pending = migrations
+        // Folding is a change too: a recorded replaced name, or the baseline
+        // of an earlier squash, is pending work.
+        let folding = recorded
             .iter()
-            .any(|(name, _)| !recorded.iter().any(|done| done == name));
+            .any(|done| squashes.iter().flatten().any(|name| name == done))
+            || (recorded.iter().any(|done| done == baseline::BASELINE)
+                && baseline::generation(conn)? < squashes.len());
+        let pending = folding
+            || migrations
+                .iter()
+                .any(|(name, _)| !recorded.iter().any(|done| done == name));
         match recorded.last() {
             Some(last) if pending => last.clone(),
             _ => return Ok(None),
-        }
-    } else {
-        match conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))? {
-            0 => return Ok(None),
-            counted => format!("user_version_{counted}"),
         }
     };
     Ok(Some(last))
@@ -935,7 +964,18 @@ fn back_up_before_migrating(
     dir: &Path,
     now: Timestamp,
 ) -> Result<(), StoreError> {
-    let Some(last) = copy_name(conn, migrations)? else {
+    back_up_before_folding(conn, migrations, &baseline::squashes(), dir, now)
+}
+
+/// [`back_up_before_migrating`] for the squashes `squashes` lists.
+fn back_up_before_folding(
+    conn: &Connection,
+    migrations: &[(&str, &str)],
+    squashes: &[Vec<&str>],
+    dir: &Path,
+    now: Timestamp,
+) -> Result<(), StoreError> {
+    let Some(last) = copy_name(conn, migrations, squashes)? else {
         return Ok(());
     };
     let error = |source| StoreError::PreMigrationBackup {
@@ -1045,8 +1085,12 @@ pub(crate) mod testing {
     /// Every row of every table but `migrations`, in rowid order, as text:
     /// two stores with equal dumps hold the same data.
     pub(crate) fn dump(store: &Store) -> String {
-        let tables: Vec<String> = store
-            .conn
+        dump_conn(&store.conn)
+    }
+
+    /// [`dump`] of a connection: a store file before `Store` opens it.
+    pub(crate) fn dump_conn(conn: &rusqlite::Connection) -> String {
+        let tables: Vec<String> = conn
             .prepare(
                 "SELECT name FROM sqlite_schema WHERE type = 'table'
                    AND name NOT LIKE 'sqlite_%' AND name <> 'migrations' ORDER BY name",
@@ -1058,10 +1102,7 @@ pub(crate) mod testing {
             .unwrap();
         let mut out = String::new();
         for table in tables {
-            let mut statement = store
-                .conn
-                .prepare(&format!("SELECT * FROM \"{table}\""))
-                .unwrap();
+            let mut statement = conn.prepare(&format!("SELECT * FROM \"{table}\"")).unwrap();
             let columns = statement.column_count();
             let mut rows: Vec<String> = statement
                 .query_map([], |row| {
@@ -1224,9 +1265,13 @@ mod tests {
         }
     }
 
-    fn names(store: &Store) -> Vec<String> {
-        let mut statement = store
-            .conn
+    pub(super) fn names(store: &Store) -> Vec<String> {
+        recorded(&store.conn)
+    }
+
+    /// The names `conn`'s `migrations` table records, in name order.
+    pub(super) fn recorded(conn: &Connection) -> Vec<String> {
+        let mut statement = conn
             .prepare("SELECT name FROM migrations ORDER BY name")
             .unwrap();
         statement
@@ -1236,22 +1281,21 @@ mod tests {
             .unwrap()
     }
 
-    fn known() -> Vec<String> {
+    pub(super) fn known() -> Vec<String> {
         MIGRATIONS
             .iter()
             .map(|(name, _)| name.to_string())
             .collect()
     }
 
-    /// A copy of `testdata/user_version_13.db`, which the code before
-    /// migrations were tracked by name wrote: thirteen migrations counted in
-    /// `user_version`, and one ticket.
-    fn store_from_before(dir: &Path) -> std::path::PathBuf {
+    /// A copy of `testdata/pre_squash.db`, which the migrations
+    /// `0000_baseline` replaced wrote: all of them recorded, and one ticket.
+    pub(super) fn store_from_before(dir: &Path) -> std::path::PathBuf {
         let _ = std::fs::remove_dir_all(dir);
         std::fs::create_dir_all(dir).unwrap();
         let path = dir.join("yard.db");
         std::fs::copy(
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("src/store/testdata/user_version_13.db"),
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("src/store/testdata/pre_squash.db"),
             &path,
         )
         .unwrap();
@@ -1278,80 +1322,7 @@ mod tests {
         assert_eq!(known(), files);
     }
 
-    #[test]
-    fn a_store_from_before_is_adopted_and_nothing_runs_twice() {
-        let dir = crate::testing::temp_path("adopt");
-        let path = store_from_before(&dir);
-        let store = Store::open(&path, Arc::new(SystemClock)).unwrap();
-        assert_eq!(names(&store), known());
-        let tickets = store.list_tickets().unwrap();
-        assert_eq!(tickets.len(), 1);
-        // A ticket from before priorities is `normal`, set by nobody.
-        assert_eq!(tickets[0].priority, crate::types::Priority::Normal);
-        assert_eq!(tickets[0].priority_by, None);
-        let version: i64 = store
-            .conn
-            .query_row("PRAGMA user_version", [], |row| row.get(0))
-            .unwrap();
-        assert_eq!(version, BY_NAME);
-        drop(store);
-        let store = Store::open(&path, Arc::new(SystemClock)).unwrap();
-        assert_eq!(names(&store), known());
-        drop(store);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn adoption_records_only_the_counted_migrations() {
-        let conn = Connection::open_in_memory().unwrap();
-        let store = Store {
-            conn,
-            instance: next_instance(),
-            clock: Arc::new(SystemClock),
-            ending: Default::default(),
-            runner_up: std::cell::Cell::new(true),
-            keep_hosts: std::cell::Cell::new(false),
-            routing: Default::default(),
-            hints: Default::default(),
-            redactor: None,
-            held: None,
-            only_marked: Default::default(),
-            branch_heads: None,
-            tools_repo: None,
-            last_settings: Default::default(),
-            activation: None,
-            caller: None,
-            caller_job: None,
-            once_days: 7,
-        };
-        store
-            .conn
-            .execute_batch("CREATE TABLE a (x INTEGER); PRAGMA user_version = 1;")
-            .unwrap();
-        let list = [
-            ("0001_a", "CREATE TABLE a (x INTEGER);"),
-            ("0002_b", "CREATE TABLE b (x INTEGER);"),
-        ];
-        store.migrate_with(&list).unwrap();
-        assert_eq!(names(&store), ["0001_a", "0002_b"]);
-    }
-
-    #[test]
-    fn a_backup_of_an_adopted_store_opens_and_keeps_its_records() {
-        let dir = crate::testing::temp_path("adopt-backup");
-        let path = store_from_before(&dir);
-        let store = Store::open(&path, Arc::new(SystemClock)).unwrap();
-        let copy = dir.join("copy.db");
-        store.backup_into(&copy).unwrap();
-        drop(store);
-        let restored = Store::open(&copy, Arc::new(SystemClock)).unwrap();
-        assert_eq!(names(&restored), known());
-        assert_eq!(restored.list_tickets().unwrap().len(), 1);
-        drop(restored);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    fn backups(dir: &Path) -> Vec<String> {
+    pub(super) fn backups(dir: &Path) -> Vec<String> {
         let mut found: Vec<String> = std::fs::read_dir(dir)
             .map(|entries| {
                 entries
@@ -1511,24 +1482,6 @@ mod tests {
     }
 
     #[test]
-    fn a_store_from_before_is_copied_before_it_is_adopted() {
-        let dir = crate::testing::temp_path("adopt-copy");
-        let path = store_from_before(&dir);
-        let backup_dir = dir.join("backups");
-        drop(Store::open_backed_up(&path, Arc::new(SystemClock), &backup_dir).unwrap());
-        let found = backups(&backup_dir);
-        assert_eq!(found.len(), 1);
-        assert!(found[0].starts_with("yard-before-user_version_13-"));
-        let copy = Connection::open(backup_dir.join(&found[0])).unwrap();
-        let version: i64 = copy
-            .query_row("PRAGMA user_version", [], |row| row.get(0))
-            .unwrap();
-        assert_eq!(version, 13);
-        drop(copy);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
     fn openers_that_race_to_upgrade_leave_a_copy_from_before_the_upgrade() {
         for round in 0..20 {
             let dir = crate::testing::temp_path(&format!("race-{round}"));
@@ -1557,11 +1510,8 @@ mod tests {
             let found = backups(&backup_dir);
             assert_eq!(found.len(), 1, "round {round}: {found:?}");
             let copy = Connection::open(backup_dir.join(&found[0])).unwrap();
-            let version: i64 = copy
-                .query_row("PRAGMA user_version", [], |row| row.get(0))
-                .unwrap();
-            assert_eq!(
-                version, 13,
+            assert!(
+                !recorded(&copy).contains(&baseline::BASELINE.to_string()),
                 "round {round}: the copy was taken after the upgrade"
             );
             drop(copy);
@@ -1579,10 +1529,7 @@ mod tests {
         let error = Store::open_backed_up(&path, Arc::new(SystemClock), &backup_dir).err();
         assert!(matches!(error, Some(StoreError::PreMigrationBackup { .. })));
         let conn = Connection::open(&path).unwrap();
-        let version: i64 = conn
-            .query_row("PRAGMA user_version", [], |row| row.get(0))
-            .unwrap();
-        assert_eq!(version, 13);
+        assert!(!recorded(&conn).contains(&baseline::BASELINE.to_string()));
         drop(conn);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1632,40 +1579,6 @@ mod tests {
     }
 
     #[test]
-    fn a_counted_version_past_the_numbered_files_is_refused() {
-        let conn = Connection::open_in_memory().unwrap();
-        conn.pragma_update(None, "user_version", 2).unwrap();
-        let store = Store {
-            conn,
-            instance: next_instance(),
-            clock: Arc::new(SystemClock),
-            ending: Default::default(),
-            runner_up: std::cell::Cell::new(true),
-            keep_hosts: std::cell::Cell::new(false),
-            routing: Default::default(),
-            hints: Default::default(),
-            redactor: None,
-            held: None,
-            only_marked: Default::default(),
-            branch_heads: None,
-            tools_repo: None,
-            last_settings: Default::default(),
-            activation: None,
-            caller: None,
-            caller_job: None,
-            once_days: 7,
-        };
-        let list = [
-            ("0001_a", "CREATE TABLE a (x INTEGER);"),
-            ("202612021200_dated", "CREATE TABLE dated (x INTEGER);"),
-        ];
-        assert!(matches!(
-            store.migrate_with(&list),
-            Err(StoreError::SchemaTooNew { found: 2, known: 1 })
-        ));
-    }
-
-    #[test]
     fn a_name_recorded_between_two_migrations_stops_the_rest() {
         let (store, _) = testing::store();
         // The first migration stands in for a newer build committing its own
@@ -1685,15 +1598,5 @@ mod tests {
             matches!(&error, StoreError::UnknownMigration(name) if name == "209901010000_future")
         );
         assert!(!names(&store).contains(&"202612021300_second".to_string()));
-    }
-
-    #[test]
-    fn a_counted_database_from_a_newer_build_is_refused() {
-        let conn = Connection::open_in_memory().unwrap();
-        conn.pragma_update(None, "user_version", 99).unwrap();
-        assert!(matches!(
-            Store::prepare(conn, Arc::new(SystemClock)),
-            Err(StoreError::SchemaTooNew { found: 99, .. })
-        ));
     }
 }

@@ -52,9 +52,9 @@ pub struct OpenCondition {
     pub detail: Option<String>,
 }
 
-/// The migration that added `condition_spans`: the report counts no wait
-/// time before it ran.
-const SPANS_MIGRATION: &str = "202612071200_condition_spans";
+/// The migration that holds `condition_spans`: no wait time before it ran
+/// counts (a folded store keeps the table's start as `condition_spans_cut`).
+pub(super) const SPANS_MIGRATION: &str = super::baseline::BASELINE;
 
 /// One condition's line of `waits[]` (parks.md section 5).
 #[derive(Debug, Clone, PartialEq, Eq)]

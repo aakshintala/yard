@@ -1,6 +1,8 @@
 //! yardd in-process: the dispatcher and the socket server over the fakes,
 //! with a clock the test moves.
 
+#[path = "service/cpu.rs"]
+mod cpu;
 #[path = "../src/testing/hermetic.rs"]
 mod hermetic;
 #[path = "../src/test_wait.rs"]
@@ -3442,6 +3444,7 @@ fn a_restart_reserves_a_slot_for_each_unfinished_build_or_check_on_its_host_the_
     let build = world.store.new_job(here, a, JobKind::Check).unwrap();
     let jobs = world.lanes.jobs.lock().unwrap();
     let spec = JobSpec {
+        models: None,
         command: None,
         quota: Default::default(),
         not_harness: Vec::new(),
@@ -3464,6 +3467,7 @@ fn a_restart_reserves_a_slot_for_each_unfinished_build_or_check_on_its_host_the_
         activation: None,
         docs: String::new(),
         lane: Default::default(),
+        token_limit: None,
         slot: None,
     };
     jobs.start(&build.key, &spec).unwrap();
@@ -4043,6 +4047,7 @@ impl World {
         let run = self.store.start_run(ticket, "lane-host").unwrap();
         let build = self.store.new_job(run, ticket, kind).unwrap();
         let spec = JobSpec {
+            models: None,
             command: None,
             quota: Default::default(),
             not_harness: Vec::new(),
@@ -4065,6 +4070,7 @@ impl World {
             activation: None,
             docs: String::new(),
             lane: Default::default(),
+            token_limit: None,
             slot: None,
         };
         let jobs = self.lanes.jobs.lock().unwrap();
@@ -7999,6 +8005,35 @@ fn a_move_with_no_save_after_the_last_job_is_refused_unless_from_branch() {
     }
 }
 
+/// pipeline.md, D-640-1: a review or verify saves nothing, so the last job
+/// a move needs a save after is the last other one; a save after a review,
+/// in a record from before, is passed over.
+#[test]
+fn a_move_after_a_review_needs_only_the_save_after_the_build() {
+    let world = two_hosts("move-reviewed", |text| text);
+    for (n, saved_after_review) in [false, true].into_iter().enumerate() {
+        let ticket = placed_far(&world, &format!("reviewed-{n}"));
+        let build = ended_job(&world, ticket);
+        wip(&world, ticket, "wip.saved", build);
+        let run = world.store.start_run(ticket, "far-host").unwrap();
+        let review = world.store.new_job(run, ticket, JobKind::Review).unwrap();
+        let ended = world
+            .store
+            .finish_job(review.id, JobState::Succeeded, "approved", None);
+        ended.unwrap();
+        if saved_after_review {
+            wip(&world, ticket, "wip.saved", review.id.0);
+        }
+
+        world.ask(&["ticket", "mark", &format!("t-{}", n + 1), "host:lane-host"]);
+
+        let moved = last_event(&world, ticket, "placement.moved");
+        assert_eq!(moved["saved"], format!("saved{build}"), "{moved}");
+        assert!(moved.get("after_job").is_none(), "{moved}");
+        assert_eq!(placed_on(&world, ticket).as_deref(), Some("lane-host"));
+    }
+}
+
 /// The push step's success, as the conductor records it.
 fn pushed(world: &World, ticket: TicketId) {
     let payload = json!({"commit": "pushed1"});
@@ -10131,7 +10166,7 @@ fn a_host_below_its_disk_floor_gets_no_placement_and_one_alert_until_space_retur
         mem_pressure: None,
         min_avail_mem_pct: 10,
         max_mem_pressure: None,
-        clear_below_gb: 0,
+        ..Default::default()
     };
     let slots = world.shared.slots("lane-host");
     slots.set_gauges(Some(reading(5)));
@@ -10195,7 +10230,7 @@ fn a_host_past_its_floor_with_no_work_waiting_opens_no_condition() {
         mem_pressure: None,
         min_avail_mem_pct: 10,
         max_mem_pressure: None,
-        clear_below_gb: 0,
+        ..Default::default()
     }));
     world.tick();
     let status = world.ask(&["status"]).value;
@@ -10254,7 +10289,7 @@ fn a_placed_ticket_held_by_a_host_below_its_floor_is_one_of_the_conditions_ticke
         mem_pressure: None,
         min_avail_mem_pct: 10,
         max_mem_pressure: None,
-        clear_below_gb: 0,
+        ..Default::default()
     }));
     assert_eq!(world.tick(), []);
     let status = world.ask(&["status"]);
@@ -10289,7 +10324,7 @@ fn a_worker_host_with_no_reading_yet_takes_no_ticket_until_one_arrives() {
         mem_pressure: None,
         min_avail_mem_pct: 10,
         max_mem_pressure: None,
-        clear_below_gb: 0,
+        ..Default::default()
     }));
     assert_eq!(world.tick(), [b]);
     assert_eq!(placed_on(&world, b).as_deref(), Some("far-host"));
@@ -11615,6 +11650,7 @@ fn after_a_restart_a_fix_over_the_role_cap_keeps_its_repos_exemption() {
     jobs.start(
         &job.key,
         &JobSpec {
+            models: None,
             command: None,
             quota: Default::default(),
             not_harness: Vec::new(),
@@ -11637,6 +11673,7 @@ fn after_a_restart_a_fix_over_the_role_cap_keeps_its_repos_exemption() {
             activation: None,
             docs: String::new(),
             lane: Default::default(),
+            token_limit: None,
             slot: None,
         },
     )

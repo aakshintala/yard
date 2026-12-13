@@ -2,8 +2,8 @@ home "" 0 0 300 720 bg=#c0c0c0 ink=#202020
 home-title "Yard" 16 12 268 21 bg=#c0c0c0 ink=#202020
 home-status "Design has no daily budget: 3 posts to it since 09:50 started nothing." 16 35 268 24 bg=#c0c0c0 ink=#604000
 side-search "" 16 67 268 32 bg=#a0a0a0 ink=#404040 label="Search"
-- "Search" 28 73 216 20 bg=#a0a0a0 ink=#404040
-- "⌘K" 254 77 18 12 bg=#a0a0a0 ink=#606060
+- "Search" 28 73 209 20 bg=#a0a0a0 ink=#404040
+- "⌘K" 247 77 25 12 bg=#a0a0a0 ink=#606060
 home-list "" 0 107 300 540 bg=#c0c0c0 ink=#202020
 needs-you "" 0 107 300 36 bg=#c0c0c0 ink=#604000 label="Needs you"
 - "Needs you" 16 115 251 20 bg=#c0c0c0 ink=#604000

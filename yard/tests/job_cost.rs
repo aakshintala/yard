@@ -31,6 +31,7 @@ fn streams() -> PathBuf {
 
 /// A live runner over the job dirs under `root/state`.
 fn runner(root: &Path) -> LiveJobRunner {
+    hermetic::no_rustc_wrapper(root);
     LiveJobRunner::new(LiveConfig {
         builds: None,
         lease: None,
@@ -59,6 +60,7 @@ fn runner(root: &Path) -> LiveJobRunner {
         failed_test_pattern: None,
         cache_max_gb: None,
         running_test_pattern: None,
+        test_report: None,
         job_timeout: None,
         session_keep_days: 60,
         harness: Harnesses {
