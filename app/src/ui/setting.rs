@@ -146,7 +146,7 @@ pub fn view(s: &Setting, k: &Kit, back: bool, _device: &Device) -> El {
         })
         .build(k)
         .key("setting-why");
-    let mut buttons = row().gap(8.0).child(
+    let mut buttons = row().w_full().flex_wrap().gap(8.0).child(
         Button::new("Set")
             .variant(ButtonVariant::Contrast)
             .disabled(s.busy)
