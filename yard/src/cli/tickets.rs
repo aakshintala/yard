@@ -563,6 +563,7 @@ pub(super) fn run_pass(
                 |repo| env.config.repo_check_timeout(repo),
             ),
             pr_template: env.config.templates.pr(&repo).clone(),
+            subjects: crate::subjects::Subjects::of(env.config.repos.get(&repo)),
             briefs: env.config.briefs_for(&repo),
             title_max: env.config.tickets.title_max,
             failed_test_pattern: env

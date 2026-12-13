@@ -1856,6 +1856,13 @@ pub struct Repo {
     pub ticket_template: Option<PathBuf>,
     #[serde(default)]
     pub pr_template: Option<PathBuf>,
+    /// The PR's title and the squash commit's subject (repos.md section
+    /// 2), templates over `{id}`, `{title}` and `{issue}`. Unset: the
+    /// ticket's title, and the PR's title.
+    #[serde(default)]
+    pub pr_title: Option<crate::subjects::Subject>,
+    #[serde(default)]
+    pub commit_message: Option<crate::subjects::Subject>,
     /// This repo's own briefs directory (repos.md, "A repo's own briefs"),
     /// resolved as `[jobs] briefs` is: a file in it wins over the same file
     /// in `[jobs] briefs` for jobs of this repo's tickets. Unset: none.
@@ -4731,6 +4738,41 @@ type = "merge"
         assert!(!config.repos["example/widgets"].red_main_holds_merges);
     }
 
+    /// D-655-1: `pr_title` and `commit_message` load as templates, unset
+    /// they leave today's text, and an unknown placeholder fails the load.
+    #[test]
+    fn pr_title_and_commit_message_load_and_an_unknown_placeholder_fails_the_load() {
+        let text = testing::text("yard.db");
+        let config = Config::parse(&text, Path::new("")).unwrap();
+        let repo = &config.repos["example/widgets"];
+        assert_eq!((&repo.pr_title, &repo.commit_message), (&None, &None));
+        let with = |keys: &str| {
+            let changed = text.replacen(
+                "main_checks = [\"ci\"]\n",
+                &format!("main_checks = [\"ci\"]\n{keys}"),
+                1,
+            );
+            assert_ne!(changed, text);
+            Config::parse(&changed, Path::new(""))
+        };
+        let config =
+            with("pr_title = \"feat: {title}\"\ncommit_message = \"{id}: {title}\"\n").unwrap();
+        let repo = &config.repos["example/widgets"];
+        assert_eq!(
+            repo.pr_title,
+            Some(crate::subjects::Subject::parse("feat: {title}").unwrap())
+        );
+        assert_eq!(
+            repo.commit_message,
+            Some(crate::subjects::Subject::parse("{id}: {title}").unwrap())
+        );
+        let refused = format!("{:#}", with("pr_title = \"{ticket}\"\n").unwrap_err());
+        assert!(
+            refused.contains("unknown placeholder {ticket}"),
+            "{refused}"
+        );
+    }
+
     /// F9: `pull_requests` loads with its defaults, a full table loads, and
     /// `draft` with no `draft_checks` is refused naming the table (D-631-1).
     #[test]
@@ -5305,6 +5347,8 @@ type = "merge"
             pipeline: None,
             ticket_template: None,
             pr_template: None,
+            pr_title: None,
+            commit_message: None,
             briefs: None,
             job_build_dir: JobBuildDir::Slot,
             cache_max_gb: None,

@@ -105,6 +105,8 @@ pub struct Config {
     pub pipelines: super::pipeline_load::RepoPipelines,
     /// The repo's `pr.md` (descriptions.md, section 7): the PR body's shape.
     pub pr_template: crate::templates::PrTemplate,
+    /// The repo's `pr_title` and `commit_message` (repos.md section 2).
+    pub subjects: crate::subjects::Subjects,
     /// The briefs this repo's jobs read (repos.md, "A repo's own briefs"),
     /// for the job-facing text the conductor adds to a brief.
     pub briefs: crate::briefs::Briefs,
@@ -2326,7 +2328,7 @@ impl Conductor<'_> {
                     repo: ticket.repo.clone(),
                     branch: pr_branch(ticket, need(&facts.worktree, "a worktree")?),
                     head: need(&facts.pushed, "a pushed commit")?.clone(),
-                    title: current.title.clone(),
+                    title: self.pr_title(&current, step)?,
                     body: self.pr_body(&current, None)?,
                     draft: self.config().pull_requests.draft,
                     labels: self.config().pull_requests.labels.clone(),
@@ -2339,7 +2341,7 @@ impl Conductor<'_> {
                 // body.
                 let edited = self.store.ticket(ticket.id)?;
                 if edited.revision != current.revision {
-                    github.set_pr_title(&ticket.repo, pr, &edited.title)?;
+                    github.set_pr_title(&ticket.repo, pr, &self.pr_title(&edited, step)?)?;
                 }
                 if self.has_role_decisions(ticket.id)? || edited.revision != current.revision {
                     let body = self.pr_body(ticket, None)?;
@@ -2439,7 +2441,7 @@ impl Conductor<'_> {
                 // that the check and the merge are guarded by. Read before
                 // the merge record is begun, so a failed read leaves no
                 // record open.
-                let squash = self.squash(ticket, pr, facts)?;
+                let squash = self.squash(ticket, pr, facts, step)?;
                 let mut checked_base = None;
                 if let Some(command) = &self.config().merge_check {
                     // The merge call guards the PR head only, not the base the
@@ -4000,23 +4002,63 @@ impl Conductor<'_> {
         ticket: &Ticket,
         pr: PrNumber,
         facts: &Facts,
-    ) -> Result<Squash, ConductorError> {
+        step: Step,
+    ) -> Result<Squash, Halt> {
         let repairs = (!facts.repairs.is_empty()).then(|| merge_note(&facts.repairs));
-        let (title, body, message) =
+        let (current, body, message) =
             self.with_pr_parts(ticket, repairs.as_deref(), |ticket, parts| {
                 (
-                    ticket.title.clone(),
+                    ticket.clone(),
                     describe::render(&self.config.pr_template, parts),
                     describe::squash_message(&self.config.pr_template, parts),
                 )
             })?;
+        let title = self.pr_title(&current, step)?;
+        // The repo's `commit_message` gives the subject; unset, it is the
+        // PR's title (repos.md section 2, D-655-1).
+        let subject = match &self.config().subjects.commit_message {
+            Some(template) => self.subject(&current, template, "commit_message", step)?,
+            None => title.clone(),
+        };
         let github = self.github.for_ticket(ticket.id);
         github.set_pr_title(&ticket.repo, pr, &title)?;
         github.set_pr_body(&ticket.repo, pr, &body)?;
         Ok(Squash {
-            title: format!("{} (#{pr})", describe::unlink_closing(&title)),
+            title: format!("{} (#{pr})", describe::unlink_closing(&subject)),
             message,
         })
+    }
+
+    /// The PR's title: the repo's `pr_title` filled for `ticket`.
+    fn pr_title(&self, ticket: &Ticket, step: Step) -> Result<String, Halt> {
+        self.subject(ticket, &self.config().subjects.pr_title, "pr_title", step)
+    }
+
+    /// `template`, the repo's `key`, filled for `ticket` as one line cut at
+    /// `title_max`. One that names `{issue}` on a ticket with no linked
+    /// issue parks `no_issue` at `step`, naming the ticket and the key.
+    fn subject(
+        &self,
+        ticket: &Ticket,
+        template: &crate::subjects::Subject,
+        key: &str,
+        step: Step,
+    ) -> Result<String, Halt> {
+        let max = self.config().title_max;
+        template
+            .render(ticket.id, &ticket.title, ticket.github_issue, max)
+            .map_err(|crate::subjects::NoIssue| {
+                Halt::Park(ParkReport {
+                    step,
+                    reason: ParkReason::NoIssue,
+                    seen: format!(
+                        "{} has no linked issue, and the repo's `{key}` uses {{issue}}: \
+                         give the ticket an issue, or change `{key}`",
+                        ticket.id
+                    ),
+                    logs: Vec::new(),
+                })
+            })
     }
 
     /// `make` given the ticket as stored now and the parts of its PR body.
@@ -8561,30 +8603,7 @@ fn fallback_title(text: &str, max: usize) -> String {
     if words.is_empty() {
         return "Review finding".chars().take(max.max(1)).collect();
     }
-    let whole = words.join(" ");
-    if chars(&whole) <= max {
-        return whole;
-    }
-    let keep = max.saturating_sub(1).max(1);
-    let mut title = String::new();
-    for word in &words {
-        let next = match title.is_empty() {
-            true => chars(word),
-            false => chars(&title) + 1 + chars(word),
-        };
-        if next > keep {
-            break;
-        }
-        if !title.is_empty() {
-            title.push(' ');
-        }
-        title.push_str(word);
-    }
-    if title.is_empty() {
-        title = words[0].chars().take(keep).collect();
-    }
-    title.push('…');
-    title
+    crate::subjects::one_line(&words.join(" "), max)
 }
 
 /// The path of text that opens `<path>:<line>` (a run of non-space

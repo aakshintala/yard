@@ -63,6 +63,8 @@ UNVERIFIED: the mean check time; only the median and the 90th percentile were me
 | `cache_max_gb` | none | Size at which a slot's build directory is removed (section 3) |
 | `build_free_gb` | `0` | Free space the lanes disk must have before a build of this repo starts: one cold build directory's size (section 5) |
 | `build_mem_gb` | `0` | Available memory a build of this repo needs before it starts: its measured peak (section 5) |
+| `pr_title` | `"{title}"` | The PR's title: a template over `{id}` (the ticket's id, `t-<n>`), `{title}` (the ticket's title) and `{issue}` (the linked issue's bare number, so a repo writes `#{issue}` or `PROJ-{issue}` itself). An unknown placeholder fails config load. The text is made one line (each run of whitespace, newlines included, one space), trimmed, and cut at `[tickets] title_max` as a filed title is (descriptions.md section 6); nothing else is checked. A template naming `{issue}` on a ticket with no linked issue parks `no_issue` at the step that fills it (the PR step, or the merge), naming the ticket and the key; it never fills in nothing (D-655-1) |
+| `commit_message` | the PR's title | The squash commit's subject, before ` (#N)`: a template read and filled as `pr_title` is. The commit's body stays as descriptions.md section 4a gives it. Unset, the subject is `<PR title> (#N)`, as before the key |
 
 Briefs gain the placeholder `{{base}}`, filled with the repo's `base_branch`. `briefs/review.md` and `briefs/review-behaviour.md` use it where they name `main`.
 

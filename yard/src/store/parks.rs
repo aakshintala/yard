@@ -1189,6 +1189,7 @@ pub fn park_headline(reason: &str) -> &'static str {
         "host_lost" => "A host failed, not the change",
         "ready_failed" => "GitHub would not mark the draft pull request ready",
         "host_fit" => "Its host can run no model entry of the next step",
+        "no_issue" => "The repo's PR title or commit format needs an issue this ticket lacks",
         "workflow_edit" => "The change edits a workflow file",
         "imported" => "Imported: say what this ticket waits on, or unpark it",
         "pipeline_changed" => "Its pipeline changed under it: place it at a node",
@@ -1442,6 +1443,7 @@ mod tests {
             ("workflow_edit", "switchyard"),
             // `[alerts] host`, whose default is switchyard (models.md M6).
             ("host_fit", "switchyard"),
+            ("no_issue", "flywheel"),
         ];
         for (reason, expected) in table {
             let id = ticket(&store, reason, &[]).id;

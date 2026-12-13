@@ -659,3 +659,11 @@
 2216 yard/src/cli.rs
 # t-639: after merging main, the head count of the file
 18407 yard/tests/end_to_end.rs
+# t-655: [repos] pr_title and commit_message beside pr_template, with their load test
+7131 yard/src/config.rs
+# t-655: the conductor Config literal names the new subjects field (each repo's pr_title and commit_message)
+2763 yard/src/service/mod.rs
+# t-655: each conductor Config literal names the new subjects field
+18409 yard/tests/end_to_end.rs
+# t-655: the conductor Config literal names the new subjects field
+2829 yard/tests/job_end.rs
