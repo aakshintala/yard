@@ -7,7 +7,8 @@ use rune::Chrome;
 
 use super::thread::tests::{image_open, opened, with_files};
 use crate::fixtures::Fake;
-use crate::ui_tests::{PHONE, WIDE, has, home_ready, rect};
+use crate::ui_tests::{PHONE, WIDE, has, home_ready, rect, until};
+use crate::ui::{Screen, settings::open_from_menu};
 
 /// Whether two rectangles, `[x, y, w, h]`, share any point.
 fn overlap(a: [f32; 4], b: [f32; 4]) -> bool {
@@ -30,7 +31,7 @@ fn the_mac_keeps_an_empty_band_over_every_screen_and_the_phone_does_not() {
             .expect("the Mac's buttons");
         for e in rt.elements() {
             let key = e.key.as_deref().unwrap_or("");
-            if key == "window-band" || e.text.is_none() {
+            if key == "window-band" || !(e.text.is_some() || e.focusable) {
                 continue;
             }
             for l in lights {
@@ -44,6 +45,40 @@ fn the_mac_keeps_an_empty_band_over_every_screen_and_the_phone_does_not() {
     }
     let rt = home_ready(PHONE);
     assert!(!has(&rt, "window-band"));
+}
+
+#[test]
+fn no_screen_draws_text_or_a_control_under_the_buttons_at_600_and_1200() {
+    let lights = Chrome::DEFAULT
+        .traffic_light_rects()
+        .expect("the Mac's buttons");
+    for size in [(600.0, 800.0), WIDE] {
+        let fake = Arc::new(Fake::console());
+        let mut screens = vec![("home", home_ready(size))];
+        let mut settings = home_ready(size);
+        settings.update(open_from_menu);
+        until(&mut settings, |st| {
+            matches!(st.top(), Screen::Settings(s) if s.read.is_some())
+        });
+        screens.push(("settings", settings));
+        screens.push(("thread", opened(&fake, size, 500)));
+        for (name, rt) in screens {
+            assert!(has(&rt, "window-band"), "{name} at {size:?}");
+            for e in rt.elements() {
+                if !(e.text.is_some() || e.focusable) {
+                    continue;
+                }
+                for l in lights {
+                    assert!(
+                        !overlap(e.rect, l),
+                        "{name} {:?} {:?} is under the buttons at {size:?}",
+                        e.key,
+                        e.rect
+                    );
+                }
+            }
+        }
+    }
 }
 
 #[test]

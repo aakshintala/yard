@@ -570,7 +570,7 @@ pub fn view(st: &State, cx: &mut Cx<State>) -> El {
     let full = matches!(st.top(), Screen::Image(_));
     let band = controls_band(st, cx);
     let top = if full {
-        safe_top.max(cx.chrome_insets().top)
+        safe_top
     } else {
         safe_top.max(band)
     };
@@ -608,8 +608,9 @@ pub fn view(st: &State, cx: &mut Cx<State>) -> El {
         None => body,
     };
     let mut layer = Vec::new();
-    if top > safe_top {
-        // Nothing is drawn in the band; a press there moves the window.
+    if !full && band > 0.0 {
+        // Nothing is drawn in the band; a press there moves the window, even when the safe
+        // area alone already clears the buttons.
         layer.push(
             el().key("window-band")
                 .pin(Some(0.0), Some(0.0), Some(0.0), None)
