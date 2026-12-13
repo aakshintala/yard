@@ -530,6 +530,10 @@ fn default_ci_minutes() -> u32 {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Parks {
+    /// Hours a park waits with no action from its taker before the owner
+    /// hears of it. At least 1.
+    #[serde(default = "default_stale_hours")]
+    pub stale_hours: u32,
     /// Minutes a park waits before the owner hears of it while its taker is
     /// not there: no running activation, and no `yard wait --for` open or
     /// returned in the last 60 seconds. At least 1.
@@ -540,9 +544,14 @@ pub struct Parks {
 impl Default for Parks {
     fn default() -> Parks {
         Parks {
+            stale_hours: default_stale_hours(),
             absent_minutes: default_absent_minutes(),
         }
     }
+}
+
+fn default_stale_hours() -> u32 {
+    4
 }
 
 fn default_absent_minutes() -> u32 {
@@ -3791,6 +3800,11 @@ impl Config {
                 "[owner] once_days is 0: it is at least 1",
             ));
         }
+        if config.parks.stale_hours == 0 {
+            return Err(serde::de::Error::custom(
+                "[parks] stale_hours is 0: it is at least 1",
+            ));
+        }
         if config.parks.absent_minutes == 0 {
             return Err(serde::de::Error::custom(
                 "[parks] absent_minutes is 0: it is at least 1",
@@ -5787,6 +5801,19 @@ mod tests {
             names("\n[roles.coordinator]\nmay = [\"workflows\"]\n\n[roles.switchyard]\n"),
             "coordinator switchyard surveyor flywheel"
         );
+    }
+
+    #[test]
+    fn parks_stale_hours_defaults_to_4_and_0_fails_the_load() {
+        let full = testing::text("yard.db");
+        let config = Config::parse(&full, Path::new("")).unwrap();
+        assert_eq!(config.parks.stale_hours, 4);
+        let set = full.replace("stale_hours = 4", "stale_hours = 6");
+        let config = Config::parse(&set, Path::new("")).unwrap();
+        assert_eq!(config.parks.stale_hours, 6);
+        let zero = full.replace("stale_hours = 4", "stale_hours = 0");
+        let error = Config::parse(&zero, Path::new("")).unwrap_err().to_string();
+        assert!(error.contains("stale_hours"), "{error}");
     }
 
     #[test]
