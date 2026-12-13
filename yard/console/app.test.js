@@ -5506,16 +5506,24 @@ test("an answered permission card reads Allowed or Denied with its note, an expi
   assert.doesNotMatch(expired, /Denied|data-perm-|owed/, "not drawn as a deny");
 });
 
+test("a waiting permission's wait keeps moving while the poll finds nothing new", async () => {
+  const page = await liveAt("#needs/topic/100", [], undefined, { now: PERM_NOW });
+  assert.match(permCard(page), /<p class="pstate">Waiting 5 min<\/p>/);
+  page.run(`Date.now = () => ${PERM_NOW + 5 * 60000}`);   // five minutes pass; yardd answers with the same bodies
+  await page.run("refresh()"); await settle();
+  assert.match(page.el("#posts").innerHTML, /<p class="pstate">Waiting 10 min<\/p>/, "drawn again though no response changed");
+});
+
 test("a waiting permission sorts first in Needs you, and an expired one stays there until opened", async () => {
   const page = await liveAt("#needs", [], undefined, { now: PERM_NOW });
   const html = page.el("#list").innerHTML, yours = html.indexOf("Yours, nothing needed");
   const rows = [...html.matchAll(/data-row="(\d+)"/g)].map(m => Number(m[1]));
   assert.equal(rows[0], 100, "the waiting permission is first, though others are newer");
-  assert.ok(html.indexOf('data-row="104"') < yours, "the expired, unopened permission needs you");
+  assert.ok(html.indexOf('data-row="104"') !== -1 && html.indexOf('data-row="104"') < yours, "the expired, unopened permission is listed, and needs you");
   assert.ok(html.indexOf('data-row="102"') > yours, "an answered one does not");
   // Once opened, yardd lists it with owes [] and it leaves Needs you.
   page.run(`data["topics?state=open"].topics.find(t => t.id === 104).owes = []; render()`);
-  assert.ok(page.el("#list").innerHTML.indexOf('data-row="104"') > page.el("#list").innerHTML.indexOf("Yours, nothing needed"));
+  assert.ok(page.el("#list").innerHTML.indexOf('data-row="104"') > page.el("#list").innerHTML.indexOf("Yours, nothing needed"), "opened, it moves below the heading and is still listed");
   // Fixtures mode lists it with the open threads, as yardd does.
   const all = fixture("threads.json");
   const open = JSON.parse(page.run(`fixtureThreads("topics?state=open", ${JSON.stringify(JSON.stringify(all))})`)).topics.map(t => t.id);

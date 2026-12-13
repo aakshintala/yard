@@ -354,16 +354,40 @@ fn thread_reads_have_every_field_of_the_screens_fixtures() {
     theirs.remove("topics.[].closed_post");
     assert_eq!(paths_of([&list]), theirs, "the thread list");
 
+    // A permission request, so a thread with its card is among the reads.
+    let activation =
+        crate::store::journal_tests::running(&world.store, "flywheel", "topic:1", None);
+    let crate::store::Asked::Waiting(request) = world
+        .store
+        .ask_permission(
+            &crate::store::PermissionAsk {
+                activation,
+                tool: "Bash".to_string(),
+                input: "git push origin v1.2".to_string(),
+                removed: 1,
+                reason: "The release needs the tag pushed.".to_string(),
+                session: None,
+                input_hash: "h".to_string(),
+            },
+            600_000,
+            5,
+        )
+        .unwrap()
+    else {
+        panic!("over the limit");
+    };
+    let list = json_of(&world, "/api/topics?all=1&state=any");
+    assert!(ids(&list).contains(&request.post.unwrap()), "the card's thread is listed");
+
     let threads: Vec<Value> = ids(&list)
         .iter()
         .map(|id| json_of(&world, &format!("/api/topics/{id}")))
         .collect();
     // `reading[]` is empty until the ticket that builds it lands (D-118-1),
-    // so its inner fields are the fixture's alone. A permission post's card
-    // is checked against its fixtures where it is built (`tests/topics.rs`).
+    // so its inner fields are the fixture's alone.
     let theirs: BTreeSet<String> = paths_of(&fixtures("threads"))
         .into_iter()
-        .filter(|path| !path.starts_with("reading.[].") && !path.starts_with("posts.[].permission"))
+        .filter(|path| !path.starts_with("reading.[]."))
         .collect();
     assert_eq!(paths_of(&threads), theirs, "a thread");
 

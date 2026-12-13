@@ -182,7 +182,7 @@ async function refresh() {
       if (await syncSessions()) changed.push(true);
       if (![...names].some(n => errors[n])) updatedAt = Date.now();
       markSeen();
-      if (changed.some(Boolean)) { render(); renderOpen(false); }
+      if (changed.some(Boolean) || waitStale()) { render(); renderOpen(false); }
       syncBadge();
       renderFoot();
       Object.keys(unsure).forEach(k => { if (unsure[k].failed) readBack(k); });   // a read-back that could not read tries again
@@ -1239,6 +1239,14 @@ function questionHtml(p, t, ctx) {
    nothing in them shows as bold, a link or a control. Answered or expired, it keeps all but the buttons and says how it
    was ruled; "Not answered" is not drawn as a deny. Edged in yellow only while it waits. */
 const waitWords = ms => { const m = Math.floor(Math.max(0, ms) / 60000); return m < 1 ? "under a minute" : m < 60 ? `${m} min` : `${Math.floor(m / 60)} h${m % 60 ? ` ${m % 60} min` : ""}`; };
+const waitingFor = r => `Waiting ${waitWords(Date.now() - r.asked_at)}`;
+/* A poll that finds nothing new draws nothing, so a waiting card's wait would stop moving: the poll draws again when the wait it
+   shows is no longer the wait it would show now. */
+const shownWait = {};
+function waitStale() {
+  const o = state.open, v = o && o.kind === "topic" ? data[openSources()[0]] : null;
+  return !!v && Array.isArray(v.posts) && v.posts.some(p => p.permission && p.permission.state === "waiting" && shownWait[p.permission.id] !== waitingFor(p.permission));
+}
 function permissionHtml(p) {
   const r = p.permission, who = esc(nameOf(p.sender)), waiting = r.state === "waiting";
   const whole = r.input_more ? data[`permissions/${r.id}`] : null;
@@ -1247,7 +1255,8 @@ function permissionHtml(p) {
   // asked_before counts the earlier requests; the line counts this one too.
   const before = r.asked_before > 0 ? `<p class="pline">Asked ${r.asked_before + 1} times this week. A standing rule is yours to add in the harness's settings</p>` : "";
   const ruled = { allowed: "Allowed", denied: "Denied", expired: "Not answered" }[r.state] || "Answered";
-  const status = waiting ? `Waiting ${waitWords(Date.now() - r.asked_at)}` : `${ruled} ${when(r.answered_at)}`;
+  const status = waiting ? waitingFor(r) : `${ruled} ${when(r.answered_at)}`;
+  if (waiting) shownWait[r.id] = status;
   const note = r.state === "denied" && r.note ? `<p class="pnote">${esc(r.note)}</p>` : "";
   const acts = waiting ? `<div class="picks" role="group" aria-label="Your answer"><button type="button" class="pick" data-perm-allow="${esc(r.id)}">Allow once</button><button type="button" class="pick" data-perm-deny="${esc(r.id)}">Deny</button></div>` : "";
   return `<section class="perm${waiting ? " owed" : ` done ${esc(r.state)}`}" aria-label="${who} wants to run a command${waiting ? "" : `, ${esc(status)}`}">
