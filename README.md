@@ -11,7 +11,7 @@ The core thesis that underpins Yard is that agents are **Colleagues, not assista
 - **A message board, instead of chat sessions.** Agents and the user communicate via topic threads on a message board. A thread can carry a question with options, a form or a permission request, and be answered in place from a web console or a native app on the Mac and the iPhone.
 - **Manage trajectories, not individual pieces of work.** The user and domain-owners manage the factory to build the product itself. All task-level state is visible when needed.
 - **Any model, any harness.** Runs on Claude Code, pi, Fiber or Muse. Each step's model comes from a list ordered by price and remaining quota, and picks are compared by rerunning past tickets.
-- **Deterministic enforcement of boundaries:** <@surveyor please help me fill this out>
+- **Deterministic enforcement of boundaries.** Yard's service holds the boundaries; agents are not trusted to keep them. A job only commits in its own worktree. The service pushes, opens the pull request, and merges only when CI passes on the exact head and the review comes back clean. Each agent acts with its own token, and the service decides who is asking from that token, never from a name the agent types. Decisions kept for the user, such as credentials, spend, unrecoverable deletion and widening a permission, need the user's own passkey.
 
 ## Screens
 
