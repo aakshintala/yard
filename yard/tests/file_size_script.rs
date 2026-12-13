@@ -379,3 +379,244 @@ fn two_branches_raising_ceilings_merge_without_conflict() {
     assert!(ok, "{text}");
     assert!(text.contains("0 failed"), "{text}");
 }
+
+#[test]
+fn on_a_pr_raising_a_ceiling_with_no_new_reason_fails() {
+    let repo = Repo::new("raise-no-reason");
+    repo.file("yard/src/big.rs", 1600, true)
+        .ceilings("# old reason\n1600 yard/src/big.rs\n");
+    repo.commit("base");
+    repo.file("yard/src/big.rs", 1650, true)
+        .ceilings("# old reason\n1650 yard/src/big.rs\n");
+    repo.commit("raise");
+    let (ok, text) = repo.run_env(&[("FILE_SIZE_BASE", "HEAD~1")]);
+    assert!(!ok, "a raise under an unchanged reason must fail: {text}");
+}
+
+/// A base commit with big.rs at `base_lines` under `base_ceilings`, then a PR
+/// commit setting big.rs to `pr_lines` (unchanged when equal) and the ceilings
+/// file to `pr_ceilings`. Judged with FILE_SIZE_BASE=HEAD~1.
+fn ceilings_change(
+    name: &str,
+    base_lines: usize,
+    base_ceilings: &str,
+    pr_lines: usize,
+    pr_ceilings: &str,
+) -> (bool, String) {
+    let repo = Repo::new(name);
+    repo.file("yard/src/big.rs", base_lines, true)
+        .file("yard/src/other.rs", 10, true)
+        .ceilings(base_ceilings);
+    repo.commit("base");
+    if pr_lines != base_lines {
+        repo.file("yard/src/big.rs", pr_lines, true);
+    }
+    repo.ceilings(pr_ceilings);
+    repo.commit("pr");
+    repo.run_env(&[("FILE_SIZE_BASE", "HEAD~1")])
+}
+
+#[test]
+fn on_a_pr_raising_a_ceiling_under_a_new_reason_passes() {
+    let (ok, text) = ceilings_change(
+        "raise-new-reason",
+        1600,
+        "# old reason\n1600 yard/src/big.rs\n",
+        1650,
+        "# grew for the settings screen\n1650 yard/src/big.rs\n",
+    );
+    assert!(ok, "{text}");
+    assert!(text.contains("0 failed"), "{text}");
+}
+
+#[test]
+fn on_a_pr_raising_a_ceiling_says_to_write_why() {
+    let (ok, text) = ceilings_change(
+        "raise-no-reason-text",
+        1600,
+        "1600 yard/src/big.rs\n",
+        1650,
+        "1650 yard/src/big.rs\n",
+    );
+    assert!(!ok, "{text}");
+    assert!(
+        text.contains("FAIL yard/src/big.rs: its entry in yard/scripts/file-size-ceilings.txt was raised from 1600 to 1650 with no new reason; write why this PR raised it"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_ceilings_only_pr_may_raise_an_unchanged_file_to_its_size_with_a_reason() {
+    let (ok, text) = ceilings_change(
+        "raise-only-to-size",
+        1700,
+        "1600 yard/src/big.rs\n",
+        1700,
+        "# main grew it in a merge race\n1700 yard/src/big.rs\n",
+    );
+    assert!(ok, "{text}");
+    assert!(text.contains("0 failed"), "{text}");
+}
+
+#[test]
+fn raising_a_ceiling_above_the_file_size_fails_in_every_pr() {
+    // A ceilings-only PR, the file unchanged.
+    let (ok, text) = ceilings_change(
+        "raise-only-headroom",
+        1700,
+        "1600 yard/src/big.rs\n",
+        1700,
+        "# headroom\n2000 yard/src/big.rs\n",
+    );
+    assert!(!ok, "{text}");
+    assert!(
+        text.contains("was raised from 1600 to 2000, above its 1700 lines"),
+        "{text}"
+    );
+    // A PR that also grows the file.
+    let (ok, text) = ceilings_change(
+        "raise-grow-headroom",
+        1600,
+        "1600 yard/src/big.rs\n",
+        1650,
+        "# grew\n1700 yard/src/big.rs\n",
+    );
+    assert!(!ok, "{text}");
+    assert!(text.contains("above its 1650 lines"), "{text}");
+}
+
+#[test]
+fn on_a_pr_lowering_or_deleting_an_unchanged_file_entry_fails() {
+    let (ok, text) = ceilings_change(
+        "lower-other",
+        1600,
+        "1700 yard/src/big.rs\n",
+        1600,
+        "1650 yard/src/big.rs\n",
+    );
+    assert!(!ok, "{text}");
+    assert!(
+        text.contains("was lowered from 1700 to 1650, but this PR did not change the file"),
+        "{text}"
+    );
+
+    let (ok, text) = ceilings_change(
+        "delete-other",
+        1400,
+        "1700 yard/src/big.rs\n",
+        1400,
+        "",
+    );
+    assert!(!ok, "{text}");
+    assert!(
+        text.contains("of 1700 was deleted, but this PR did not change the file"),
+        "{text}"
+    );
+}
+
+#[test]
+fn on_a_pr_deleting_an_entry_for_a_path_no_longer_counted_passes() {
+    let (ok, text) = ceilings_change(
+        "delete-gone",
+        1600,
+        "1600 yard/src/big.rs\n1600 yard/src/gone.rs\n",
+        1600,
+        "1600 yard/src/big.rs\n",
+    );
+    assert!(ok, "{text}");
+    assert!(text.contains("0 failed"), "{text}");
+}
+
+#[test]
+fn on_a_pr_a_changed_file_entry_may_be_lowered_to_its_size_and_no_lower() {
+    let (ok, text) = ceilings_change(
+        "lower-own-ok",
+        1700,
+        "1700 yard/src/big.rs\n",
+        1600,
+        "1600 yard/src/big.rs\n",
+    );
+    assert!(ok, "{text}");
+    assert!(text.contains("0 failed"), "{text}");
+
+    let (ok, text) = ceilings_change(
+        "lower-own-under",
+        1700,
+        "1700 yard/src/big.rs\n",
+        1600,
+        "1550 yard/src/big.rs\n",
+    );
+    assert!(!ok, "{text}");
+    assert!(
+        text.contains("was lowered from 1700 to 1550, under its 1600 lines"),
+        "{text}"
+    );
+}
+
+#[test]
+fn on_a_pr_a_changed_file_entry_may_be_deleted_only_at_or_under_the_fail_line() {
+    let (ok, text) = ceilings_change(
+        "delete-own-ok",
+        1700,
+        "1700 yard/src/big.rs\n",
+        1500,
+        "",
+    );
+    assert!(ok, "{text}");
+    assert!(text.contains("0 failed"), "{text}");
+
+    let (ok, text) = ceilings_change(
+        "delete-own-over",
+        1700,
+        "1700 yard/src/big.rs\n",
+        1600,
+        "",
+    );
+    assert!(!ok, "{text}");
+    assert!(
+        text.contains("of 1700 was deleted, but the file has 1600 lines, over 1500"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_file_regrowing_past_the_fail_line_under_a_low_entry_says_to_raise_it() {
+    let repo = Repo::new("regrow");
+    repo.file("yard/src/big.rs", 1501, true)
+        .ceilings("1400 yard/src/big.rs\n");
+    let (ok, text) = repo.run();
+    assert!(!ok, "{text}");
+    assert!(
+        text.contains("FAIL yard/src/big.rs: 1501 lines, over 1500; split it, or raise its existing ceiling of 1400"),
+        "{text}"
+    );
+    assert!(!text.contains("add a ceiling"), "{text}");
+}
+
+#[test]
+fn on_main_files_over_their_ceiling_get_one_warning_annotation() {
+    let repo = Repo::new("main-annotation");
+    repo.file("yard/src/big.rs", 1601, true)
+        .file("yard/src/new.rs", 1502, true)
+        .file("yard/src/ok.rs", 10, true)
+        .ceilings("1600 yard/src/big.rs\n");
+    repo.commit("main");
+    let (ok, text) = repo.run_env(&[("FILE_SIZE_MODE", "main")]);
+    assert!(ok, "{text}");
+    let notes: Vec<&str> = text
+        .lines()
+        .filter(|line| line.starts_with("::warning"))
+        .collect();
+    assert_eq!(
+        notes,
+        ["::warning title=file-size::2 files over their ceiling on main: yard/src/big.rs (1601 > 1600), yard/src/new.rs (1502 > 1500)"],
+        "{text}"
+    );
+
+    let repo = Repo::new("main-no-annotation");
+    repo.file("yard/src/ok.rs", 10, true).ceilings("");
+    repo.commit("main");
+    let (ok, text) = repo.run_env(&[("FILE_SIZE_MODE", "main")]);
+    assert!(ok, "{text}");
+    assert!(!text.contains("::warning"), "{text}");
+}
