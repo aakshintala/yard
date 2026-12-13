@@ -1234,7 +1234,7 @@ impl Runner {
         Ok(Answer::Value(serde_json::Value::Null))
     }
 
-    /// The tombstone for `ticket`: empty once its worktree is removed, and
+    /// The tombstone for `ticket`: [`REMOVED`] once its worktree is removed, and
     /// [`CLOSED`] once the worker deletes its branch, closing it.
     fn closed(&self, ticket: &str) -> PathBuf {
         self.config.state.join("closed").join(ticket)
@@ -1282,13 +1282,14 @@ impl Runner {
                 )));
             }
             let closed = self.closed(&name);
-            // A tombstone that says `closed` records a close; an empty one
-            // records only a removal, which a ticket moved or forgotten off
+            // A tombstone that says `removed` records only a removal; any other
+            // (`closed`, or the empty file an older worker wrote for both)
+            // is treated as a close, the safe reading. A removal's one which a ticket moved or forgotten off
             // the host takes too. A call that makes the worktree is the
             // ticket placed here again: it clears a removal's tombstone, never
             // a close's.
             let tombstone = fs::read(&closed).ok();
-            let removed_only = tombstone.as_deref().is_some_and(|t| t != CLOSED);
+            let removed_only = tombstone.as_deref().is_some_and(|t| t == REMOVED);
             match &tombstone {
                 Some(_) if call.makes_worktree() && removed_only => {
                     fs::remove_file(&closed).map_err(|e| git_failed(e.to_string()))?;
@@ -1300,7 +1301,7 @@ impl Runner {
             }
             match call {
                 GitCall::RemoveWorktree { .. } if tombstone.is_none() => {
-                    write_tombstone(&closed, b"").map_err(|e| git_failed(e.to_string()))?;
+                    write_tombstone(&closed, REMOVED).map_err(|e| git_failed(e.to_string()))?;
                 }
                 // The worker sends `delete_branch` here before it deletes the
                 // branch, the last step of a close.
@@ -1486,6 +1487,10 @@ impl Runner {
 
 /// What the tombstone of a closed ticket holds ([`Runner::closed`]).
 const CLOSED: &[u8] = b"closed\n";
+
+/// What the tombstone of a removed worktree holds; a ticket placed here
+/// again clears it. An empty file, from an older worker, is read as a close.
+const REMOVED: &[u8] = b"removed\n";
 
 /// How long an empty `lock` reads as a supervisor on its way to writing its
 /// pid, by the file's modification time; after that it is `lost`.

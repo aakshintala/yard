@@ -2771,6 +2771,29 @@ fn a_ticket_placed_on_the_host_again_after_its_worktree_was_removed_takes_git_ca
 }
 
 #[test]
+fn an_empty_tombstone_from_an_older_worker_is_read_as_a_close() {
+    let dir = temp_dir("legacy-tombstone");
+    seed_repo(&dir);
+    let (worker, _listener, mut yardd, _thread) = connected(&dir);
+    write_tombstone(&worker.config.state.join("closed").join("t-1"), b"").unwrap();
+    let git = Message::Git {
+        id: 1,
+        ticket: TicketId(1),
+        base_branch: "main".to_string(),
+        call: GitCall::Worktree {
+            repo: "example/widgets".to_string(),
+        },
+        token: None,
+    };
+    match yardd.call(git, 1) {
+        Message::Error { error, .. } => assert!(error.message.contains("t-1 is closed")),
+        other => panic!("{other:?}"),
+    }
+    assert!(worker.config.state.join("closed").join("t-1").exists());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn a_git_call_held_on_the_ticket_lock_across_a_reconnect_does_nothing() {
     let dir = temp_dir("git-held");
     seed_repo(&dir);

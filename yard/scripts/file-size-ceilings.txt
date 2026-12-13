@@ -422,12 +422,16 @@
 # t-640: the worker runs the new stray_paths and discard_strays git calls
 # t-694: the tombstone tells a close from a removal, which a ticket placed here again clears
 1785 yard/src/worker/runner.rs
+# t-694: a removal's tombstone says `removed`, so an older worker's empty one is read as a close
+1790 yard/src/worker/runner.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # t-232 pipelines load from config: this file grew with the pipeline loader, command node, placement and their tests
 # t-649: the Order literal gains the order's ending brief field
 # t-667 (repos.md S7): CheckOrder and WorkerConfig fixtures name the new fields; the new tests are in tests/cpu.rs
 # t-694: a test that a ticket placed on the host again after its worktree was removed takes git calls
 9397 yard/src/worker/tests.rs
+# t-694: a test that an older worker's empty tombstone still refuses a worktree call
+9420 yard/src/worker/tests.rs
 # t-232 pipelines load from config: this file grew with the pipeline work and merges of main
 # t-638: test_report fields in its check orders and results (one line each)
 9361 yard/src/worker/tests.rs
