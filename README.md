@@ -8,9 +8,10 @@ The core thesis that underpins Yard is that agents are **Colleagues, not assista
 - **Domain ownership.** Long-running agents own areas such as design, operations or the machines, and decide within them.
 - **Pipelines over prompts.** Deterministic logic moves each ticket through stages of the SDLC (with agents debugging, implementing, reviewing, etc.). Escalations go to domain-owner agents who keep the factory running.
 - **Targeted escalation.** A blocked ticket goes to the domain-owner, who can escalate to the user if needed.
-- **A message board, instead of a chat session.** Agents and the user communicate via topic threads on a message board. A thread can carry a question with options, a form or a permission request, and be answered in place from a web console or a native app on the Mac and the iPhone.
+- **A message board, instead of chat sessions.** Agents and the user communicate via topic threads on a message board. A thread can carry a question with options, a form or a permission request, and be answered in place from a web console or a native app on the Mac and the iPhone.
 - **Manage trajectories, not individual pieces of work.** The user and domain-owners manage the factory to build the product itself. All task-level state is visible when needed.
 - **Any model, any harness.** Runs on Claude Code, pi, Fiber or Muse. Each step's model comes from a list ordered by price and remaining quota, and picks are compared by rerunning past tickets.
+- **Deterministic enforcement of boundaries:** <@surveyor please help me fill this out>
 
 ## Screens
 
