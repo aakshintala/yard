@@ -413,9 +413,42 @@ fn a_body_missing_a_named_field_is_a_failed_read() {
         let body = without(&path);
         assert!(parse(&body).is_err(), "{path:?} missing, yet read: {body}");
     }
-    let mut body = whole.clone();
-    body["generatedAt"] = json!("noon");
-    assert!(parse(&body.to_string()).is_err());
+    // A time that is not RFC 3339 is a failed read, wherever the feed gives
+    // one: no offset past `23:59`, no sign or short field in an offset, no
+    // empty fraction.
+    for bad in [
+        "noon",
+        "2026-12-13T12:00:00+99:99",
+        "2026-12-13T12:00:00+24:00",
+        "2026-12-13T12:00:00+01:60",
+        "2026-12-13T12:00:00+1:00",
+        "2026-12-13T12:00:00++1:00",
+        "2026-12-13T12:00:00.Z",
+        "2026-12-13T12:00:00",
+        "2026-13-13T12:00:00Z",
+    ] {
+        for path in [
+            vec!["generatedAt"],
+            vec!["providers", "0", "capturedAt"],
+            vec!["providers", "0", "quotas", "0", "resetsAt"],
+        ] {
+            let mut body = whole.clone();
+            let mut at = &mut body;
+            for step in &path {
+                at = match step.parse::<usize>() {
+                    Ok(index) => &mut at[index],
+                    Err(_) => &mut at[*step],
+                };
+            }
+            *at = json!(bad);
+            assert!(parse(&body.to_string()).is_err(), "{path:?} = {bad}");
+        }
+    }
+    for good in ["2026-12-13T12:00:00+23:59", "2026-12-13T12:00:00.5-05:30"] {
+        let mut body = whole.clone();
+        body["generatedAt"] = json!(good);
+        assert!(parse(&body.to_string()).is_ok(), "{good}");
+    }
 }
 
 /// A floor reads the percent left as the feed gives it: 9.6 is under a

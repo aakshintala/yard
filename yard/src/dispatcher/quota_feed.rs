@@ -213,6 +213,9 @@ fn rfc3339(text: &str) -> Option<Timestamp> {
     let base = crate::store::parse_stamp(&format!("{seconds}Z"))?;
     if let Some(fraction) = tail.strip_prefix('.') {
         let digits = fraction.bytes().take_while(u8::is_ascii_digit).count();
+        if digits == 0 {
+            return None;
+        }
         tail = &fraction[digits..];
     }
     let offset = match tail {
@@ -223,9 +226,16 @@ fn rfc3339(text: &str) -> Option<Timestamp> {
                 "-" => -1,
                 _ => return None,
             };
+            // `HH:MM`: two digits each, hours under 24 and minutes under 60.
             let (hours, minutes) = tail.get(1..)?.split_once(':')?;
-            let (hours, minutes): (i64, i64) = (hours.parse().ok()?, minutes.parse().ok()?);
-            sign * (hours * 60 + minutes) * 60_000
+            let two = |part: &str, below: i64| {
+                let digits = part.len() == 2 && part.bytes().all(|b| b.is_ascii_digit());
+                digits
+                    .then(|| part.parse::<i64>().ok())
+                    .flatten()
+                    .filter(|value| *value < below)
+            };
+            sign * (two(hours, 24)? * 60 + two(minutes, 60)?) * 60_000
         }
     };
     Some(Timestamp(base.0 - offset))
