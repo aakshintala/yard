@@ -93,6 +93,7 @@ mod tools;
 pub use tools::{JobOnTools, ToolsMove, ToolsWanted};
 mod triage;
 mod waits;
+mod wal;
 mod workflow_edits;
 mod workflow_question;
 mod works;
@@ -644,11 +645,8 @@ impl Store {
                 .open(path);
         }
         let conn = Connection::open(path)?;
-        conn.busy_timeout(Duration::from_secs(5))?;
-        let mode: String = conn.query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))?;
-        if mode != "wal" {
-            return Err(StoreError::NotWal(mode));
-        }
+        conn.busy_timeout(wal::BUSY_WAIT)?;
+        wal::into_wal(&conn)?;
         Ok(conn)
     }
 
