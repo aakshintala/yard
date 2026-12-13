@@ -425,6 +425,11 @@ struct Taken {
     /// Every take waiting for a slot, by key, with its need: read again
     /// when a slot is free, to see which are a red main's fix as of then.
     waiting: HashMap<String, Need>,
+    /// How many reads of who is a fix have begun, and the newest of them
+    /// whose result was applied: a read that began before an applied one is
+    /// stale and is dropped (t-686).
+    reads_begun: u64,
+    reads_applied: u64,
     /// How many of `queued` are merge checks ([`Need::first`]): a free slot
     /// is kept for each of them before any other build takes one.
     first_queued: usize,
@@ -1170,6 +1175,8 @@ impl BuildSlots {
                     .iter()
                     .map(|(other, waits)| (other.clone(), waits.clone()))
                     .collect();
+                taken.reads_begun += 1;
+                let read = taken.reads_begun;
                 drop(taken);
                 let mut now = Vec::new();
                 for (other, waits) in others {
@@ -1186,7 +1193,13 @@ impl BuildSlots {
                 // free, even if the slot freed while it was out (t-686).
                 synced = fits;
                 let mut changed = false;
+                // A read that began before one already applied is stale.
+                let stale = read < taken.reads_applied;
+                taken.reads_applied = taken.reads_applied.max(read);
                 for (other, fix) in now {
+                    if stale {
+                        break;
+                    }
                     let Some(waits) = taken.waiting.get_mut(&other) else {
                         continue;
                     };
@@ -3022,6 +3035,7 @@ mod tests {
         let marked = Arc::new(AtomicBool::new(false));
         let other_in = Arc::new(AtomicBool::new(false));
         let other_go = Arc::new(AtomicBool::new(false));
+        let other_calls = Arc::new(AtomicUsize::new(0));
         let waiter_go = Arc::new(AtomicBool::new(false));
         let waiter = {
             let (slots, marked, waiter_go) = (slots.clone(), marked.clone(), waiter_go.clone());
@@ -3052,12 +3066,12 @@ mod tests {
         let other = {
             let (slots, marked) = (slots.clone(), marked.clone());
             let (other_in, other_go) = (other_in.clone(), other_go.clone());
+            let calls = other_calls.clone();
             std::thread::spawn(move || {
                 let second = Need {
                     ticket: Some(TicketId(2)),
                     ..need("r", 0, 0)
                 };
-                let calls = AtomicUsize::new(0);
                 // The first refresh with the slot full (after a second) reads
                 // the mark unset, then is slow to apply what it read.
                 let stale = AtomicBool::new(false);
@@ -3095,7 +3109,14 @@ mod tests {
         marked.store(true, Ordering::SeqCst);
         slots.free_key("b1");
         other_go.store(true, Ordering::SeqCst);
-        std::thread::sleep(Duration::from_millis(500));
+        // The marked waiter waits until the other has read again after the
+        // free (its third read); no clock decides it. Without the re-read
+        // the other claims the slot, so stop waiting once it holds one.
+        let began = Instant::now();
+        while other_calls.load(Ordering::SeqCst) < 3 && slots.lock().keys.is_empty() {
+            assert!(began.elapsed() < Duration::from_secs(20), "no re-read");
+            std::thread::sleep(Duration::from_millis(5));
+        }
         waiter_go.store(true, Ordering::SeqCst);
         slots.until(|taken| taken.keys.len() == 1);
         let held = slots.lock().keys.keys().next().cloned().unwrap();
