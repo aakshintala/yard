@@ -379,6 +379,7 @@ fn a_build_that_never_ends_parks_with_job_failed_after_the_timeout() {
         refuse: Vec::new(),
         session_log: Default::default(),
     };
+    hermetic::no_rustc_wrapper(&root);
     let jobs = LiveJobRunner::new(LiveConfig {
         builds: None,
         lease: None,
