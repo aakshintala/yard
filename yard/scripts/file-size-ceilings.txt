@@ -563,3 +563,9 @@
 18283 yard/tests/end_to_end.rs
 # t-683: each JobOutput::Verify literal names the new blocks_main field, on top of merges of main
 12646 yard/tests/service.rs
+# t-638: test_report setting and its fields, on top of merges of main
+18221 yard/tests/end_to_end.rs
+# t-714: the check's YARD_WORKTREE is made canonical where it is set, beside the other check env
+3662 yard/src/ports/job_runner/live.rs
+# t-714: the diagnosis's reproduction test for a root behind a link sits beside the_check_is_told_its_worktree, which it mirrors
+7174 yard/src/ports/job_runner/live/tests.rs
