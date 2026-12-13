@@ -13,18 +13,7 @@ use super::MIGRATIONS;
 /// Columns a migration drops on purpose: `(migration, table, column, why)`.
 /// A table a migration drops on purpose lists each of its columns.
 const DROPPED_COLUMNS: &[(&str, &str, &str, &str)] = &[
-    (
-        "202612031900_job_tier",
-        "jobs",
-        "weight",
-        "the tier a job ran at replaced its weight, which no read used after it",
-    ),
-    (
-        "202612112300_review_receipts",
-        "jobs",
-        "review_sent",
-        "a mark the sender wrote cannot prove the send; the review worker's receipt replaced it, and no grant reads it",
-    ),
+    // Empty since the squash into `0000_baseline` (t-603).
 ];
 
 /// Tables a migration deletes rows from on purpose: `(migration, table, why)`.
@@ -33,43 +22,10 @@ const DELETED_ROWS: &[(&str, &str, &str)] = &[];
 /// The versions that two or more migrations already share:
 /// `(version, slugs, why it is harmless)`. Each group touches different
 /// tables or adds different columns, so either order gives the same schema.
-/// This list never grows: a new migration takes a version no other has.
+/// This list never grows: a new migration takes a version no other has. A
+/// squash empties it with the migrations it lists.
 const SHARED_VERSIONS: &[(&str, &[&str], &str)] = &[
-    (
-        "202612022357",
-        &["decision_makers", "role_status"],
-        "one adds columns to decisions, the other creates role_status",
-    ),
-    (
-        "202612022358",
-        &["commitments", "main_states"],
-        "one rebuilds posts and creates commitments, the other creates main_states",
-    ),
-    (
-        "202612031200",
-        &["run_event_seq", "token_replaces"],
-        "one adds a column to runs, the other to tokens",
-    ),
-    (
-        "202612031600",
-        &[
-            "decision_seq",
-            "filed_by_unknown",
-            "job_providers",
-            "job_usage",
-        ],
-        "decisions, tickets and jobs each touched by one; the two on jobs add different columns",
-    ),
-    (
-        "202612031700",
-        &["github_call_actor", "owner_session"],
-        "one adds a column to github_calls, the other rebuilds decisions",
-    ),
-    (
-        "202612031900",
-        &["job_tier", "topic_members"],
-        "one changes jobs, the other rebuilds posts and creates topic_members",
-    ),
+    // Empty since the squash into `0000_baseline` (t-603).
 ];
 
 #[test]

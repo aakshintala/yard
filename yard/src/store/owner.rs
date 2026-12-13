@@ -682,54 +682,6 @@ mod tests {
     }
 
     #[test]
-    fn a_store_from_before_sign_count_gets_it_from_each_stored_passkey() {
-        let added = "202612030053_owner_sign_count";
-        let before: Vec<(&str, &str)> = crate::store::MIGRATIONS
-            .iter()
-            .copied()
-            .filter(|(name, _)| *name != added)
-            .collect();
-        assert_eq!(before.len() + 1, crate::store::MIGRATIONS.len());
-        let (store, _clock) = store();
-        let old = Store {
-            conn: rusqlite::Connection::open_in_memory().unwrap(),
-            instance: crate::store::next_instance(),
-            clock: store.clock.clone(),
-            ending: Default::default(),
-            runner_up: std::cell::Cell::new(true),
-            keep_hosts: std::cell::Cell::new(false),
-            routing: Default::default(),
-            hints: Default::default(),
-            forms: Default::default(),
-            redactor: None,
-            held: None,
-            only_marked: Default::default(),
-            branch_heads: None,
-            tools_repo: None,
-            last_settings: Default::default(),
-            activation: None,
-            caller: None,
-            caller_job: None,
-            once_days: 7,
-        };
-        old.migrate_with(&before).unwrap();
-        old.conn
-            .execute_batch(
-                "INSERT INTO owner_credentials (credential_id, passkey, label, created_at)
-                 VALUES ('a', '{\"cred\":{\"counter\":9}}', 'phone', 1), ('b', '{}', 'mac', 1);",
-            )
-            .unwrap();
-        old.migrate().unwrap();
-        let counts: Vec<u32> = old
-            .owner_credentials()
-            .unwrap()
-            .iter()
-            .map(|credential| credential.sign_count)
-            .collect();
-        assert_eq!(counts, [9, 0]);
-    }
-
-    #[test]
     fn a_session_lives_until_it_expires_its_passkey_is_revoked_or_it_ends() {
         let (store, clock) = store();
         let credential = enrolled(&store);

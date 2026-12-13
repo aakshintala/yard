@@ -55,29 +55,3 @@ pub(super) fn close_superseded(
     }
     Ok(())
 }
-
-/// Migration data step: apply the supersession rule to the reviews already
-/// recorded, in each ticket's event order, so findings an earlier retried
-/// review left open close as the fold already treats them.
-pub(super) fn supersede_history(tx: &rusqlite::Transaction<'_>) -> Result<(), StoreError> {
-    let mut statement = tx.prepare(
-        "SELECT ticket_id, name, payload FROM events WHERE name LIKE 'review.%' ORDER BY seq",
-    )?;
-    let rows: Vec<(i64, String, String)> = statement
-        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
-        .collect::<Result<_, _>>()?;
-    drop(statement);
-    let mut seen: std::collections::HashMap<i64, Vec<Raised>> = std::collections::HashMap::new();
-    for (ticket, name, payload) in rows {
-        let Ok(payload) = serde_json::from_str::<Value>(&payload) else {
-            continue;
-        };
-        let Some(now) = review_of(&name, &payload) else {
-            continue;
-        };
-        let earlier = seen.entry(ticket).or_default();
-        close_superseded(tx, earlier, &now)?;
-        earlier.push(now);
-    }
-    Ok(())
-}
