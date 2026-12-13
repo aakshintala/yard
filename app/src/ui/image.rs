@@ -6,6 +6,7 @@
 //! wheel does not zoom it. Any other kind is a row: a sign for its kind, its name and its size,
 //! which opens the console's viewer in the system's browser.
 
+use crate::ui::Fit as _;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 
@@ -246,10 +247,12 @@ fn zoom(st: &mut State) -> &mut StageZoom {
 }
 
 pub fn view(i: &Image, k: &Kit, back: bool, device: &Device) -> El {
+    // Tall enough for Back at a large text size, which the kit grows with the text.
+    let bar_h = BAR.max(k.text_size(24.0));
     let mut bar = row()
         .key("image-bar")
         .w_full()
-        .h(BAR)
+        .h(bar_h)
         .px(16.0)
         .gap(8.0)
         .center_y();
@@ -268,10 +271,10 @@ pub fn view(i: &Image, k: &Kit, back: bool, device: &Device) -> El {
             .color(k.c.text_base)
             .grow(1.0)
             .min_w(0.0)
-            .truncate()
+            .fit(k)
             .key("image-name"),
     );
-    let size = [device.pane[0], (device.pane[1] - BAR).max(0.0)];
+    let size = [device.pane[0], (device.pane[1] - bar_h).max(0.0)];
     let (pixels, failed) = full(&i.origin, i.id);
     let body = match pixels {
         Some(p) => {
@@ -403,7 +406,7 @@ fn file_row(origin: &str, f: &File, k: &Kit) -> El {
                 .color(k.c.text_base)
                 .min_w(0.0)
                 .shrink()
-                .truncate(),
+                .fit(k),
         )
         .child(
             text(attach::size(f.size))
