@@ -75,22 +75,35 @@ pub(super) fn report(dir: &Path) -> String {
             out.push_str(&format!("  (no {name})\n"));
         }
     }
-    for name in ["stderr", "supervise.log", "exit", "timeout", "stdout"] {
+    out.push_str(&tail(
+        dir,
+        "supervise.log",
+        "job_runner events (supervise.log)",
+    ));
+    for name in ["stderr", "exit", "timeout", "stdout"] {
         if let Ok(text) = fs::read_to_string(dir.join(name)) {
             out.push_str(&format!("--- {name}\n{}\n", text.trim_end()));
         }
     }
-    if let Ok(text) = fs::read_to_string(dir.join(EVENTS)) {
-        let lines: Vec<&str> = text.lines().collect();
-        let from = lines.len().saturating_sub(LAST_EVENTS);
-        out.push_str(&format!(
-            "--- last {} of {} session events (events.jsonl)\n{}\n",
-            lines.len() - from,
-            lines.len(),
-            lines[from..].join("\n")
-        ));
-    }
+    out.push_str(&tail(dir, EVENTS, "session events (events.jsonl)"));
     out
+}
+
+/// The last [`LAST_EVENTS`] lines of `name` under `label`; says so when the
+/// file is missing or empty, so a startup that wrote nothing is shown as that.
+fn tail(dir: &Path, name: &str, label: &str) -> String {
+    let text = fs::read_to_string(dir.join(name)).unwrap_or_default();
+    let lines: Vec<&str> = text.lines().collect();
+    if lines.is_empty() {
+        return format!("--- {label}: none written\n");
+    }
+    let from = lines.len().saturating_sub(LAST_EVENTS);
+    format!(
+        "--- last {} of {} {label}\n{}\n",
+        lines.len() - from,
+        lines.len(),
+        lines[from..].join("\n")
+    )
 }
 
 #[test]
@@ -102,8 +115,19 @@ fn a_report_lists_the_files_and_shows_the_stderr_and_the_last_events() {
     let events: Vec<String> = (0..30).map(|n| format!("{{\"n\":{n}}}")).collect();
     fs::write(dir.join(EVENTS), events.join("\n")).unwrap();
 
+    let bare = report(&dir);
+    fs::write(dir.join("supervise.log"), "yard supervise: lock taken\n").unwrap();
     let report = report(&dir);
     let _ = fs::remove_dir_all(&dir);
+    assert!(
+        bare.contains("job_runner events (supervise.log): none written"),
+        "{bare}"
+    );
+    assert!(
+        report
+            .contains("last 1 of 1 job_runner events (supervise.log)\nyard supervise: lock taken"),
+        "{report}"
+    );
     assert!(report.contains(" ms stderr\n"), "{report}");
     assert!(report.contains("(no session)"), "{report}");
     assert!(report.contains("(no ctl)"), "{report}");
