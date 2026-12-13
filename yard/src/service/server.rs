@@ -519,9 +519,15 @@ impl Server {
                 &self.shared.tokens,
             ),
             Command::Run { .. } => self.run_command(&request.command),
-            Command::Adopt { ticket, by, note } => {
-                adopted(&self.lanes.adopt(*ticket, named(by)?, note)?)
-            }
+            Command::Adopt {
+                ticket,
+                by,
+                note,
+                rewritten,
+            } => adopted(
+                &self.lanes.adopt(*ticket, named(by)?, note, *rewritten)?,
+                *rewritten,
+            ),
             Command::Park {
                 command: ParkCommand::Bundle { ticket, .. },
             } => {
@@ -3377,6 +3383,7 @@ pub(crate) mod tests {
                 _: crate::types::TicketId,
                 _: &str,
                 _: &str,
+                _: bool,
             ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
                 unreachable!("no adoption")
             }
