@@ -2843,8 +2843,11 @@ mod tests {
                         &first,
                         &|_| {},
                         &mut || false,
-                        &mut |asked| asked.ticket != Some(TicketId(1)) && was
-                            || asked.ticket == Some(TicketId(1)) && marked.load(Ordering::SeqCst),
+                        &mut |asked| {
+                            asked.ticket != Some(TicketId(1)) && was
+                                || asked.ticket == Some(TicketId(1))
+                                    && marked.load(Ordering::SeqCst)
+                        },
                     )
                 })
             };
@@ -2868,7 +2871,8 @@ mod tests {
                         &mut || false,
                         &mut |asked| {
                             asked.ticket != Some(TicketId(1)) && was
-                                || asked.ticket == Some(TicketId(1)) && marked.load(Ordering::SeqCst)
+                                || asked.ticket == Some(TicketId(1))
+                                    && marked.load(Ordering::SeqCst)
                         },
                     )
                 })
@@ -3182,7 +3186,10 @@ mod tests {
         store
             .condition_open(&crate::store::release_condition(&repo), None)
             .unwrap();
-        assert!(!fixes_red_main(&store, fix), "a release is held, main is green");
+        assert!(
+            !fixes_red_main(&store, fix),
+            "a release is held, main is green"
+        );
         store.record_main(&repo, true).unwrap();
         assert!(fixes_red_main(&store, fix));
     }

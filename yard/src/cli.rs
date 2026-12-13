@@ -8593,7 +8593,10 @@ mod tests {
     fn main_turning_red_after_an_ordinary_review_does_not_defer_its_findings() {
         let world = red_main_fix(
             "red-main-unasked",
-            &[("src/a.rs:3: main's test is still wrong", Cause::Implementation)],
+            &[(
+                "src/a.rs:3: main's test is still wrong",
+                Cause::Implementation,
+            )],
             &[],
         );
         world.github.set_base(crate::ports::github::BaseCi::Green);
