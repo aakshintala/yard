@@ -4,6 +4,7 @@
 //! chip shows its upload's progress; a failed upload keeps the post unsent and its chip offers
 //! the error and Retry.
 
+use crate::ui::Fit as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -578,7 +579,7 @@ pub fn chips(list: &[Attached], to: Target, sending: bool, k: &Kit) -> Option<El
                         text(a.name.clone())
                             .font(k.ty.small_medium)
                             .color(k.c.text_base)
-                            .truncate()
+                            .fit(k)
                             .key(format!("chip-name-{i}")),
                     )
                     .child(
@@ -589,7 +590,7 @@ pub fn chips(list: &[Attached], to: Target, sending: bool, k: &Kit) -> Option<El
                             } else {
                                 k.c.text_muted
                             })
-                            .truncate()
+                            .fit(k)
                             .key(format!("chip-status-{i}")),
                     ),
             );

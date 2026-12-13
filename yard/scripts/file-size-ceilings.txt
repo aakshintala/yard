@@ -5,8 +5,12 @@
 # largest ceiling wins. The reseed after the split window (t-668 to t-680)
 # removes them.
 2214 app/src/ui/cards.rs
+# t-308: the form card's buttons, the folded question's chip and the permission buttons wrap at large text sizes
+# t-308: the test that pressing the words of a check or a pick option toggles it stays beside the form card's helpers
+2253 app/src/ui/cards.rs
 2000 app/src/ui/channel.rs
-2003 app/src/ui/search.rs
+# t-308: the Fit import for labels that wrap at large text
+2004 app/src/ui/search.rs
 # t-604: the regression tests for the fake console's write wait must stay beside the restart helper
 # t-605: a failed settings write shows a line by the reply box; its tests use the thread tests' private helpers; one test per write path (send record, unsure answer, removal, attached files)
 # t-307: Command-R quotes the last post (the quote line, quote_last and its test stay with the thread's private helpers)
@@ -63,7 +67,8 @@
 # raised for t-623 (DECISION-trial-1): red-main fix gets one review round and first claim on build slots
 # t-649: briefs per repo; raised to the size after the change
 # t-232 pipelines load from config: grew with the merge of main and its review fixes
-18553 yard/src/cli.rs
+# t-638: test_report fields in its check orders and results (one line each)
+18555 yard/src/cli.rs
 # t-232 pipelines load from config: grew with the merge of main and its review fixes
 18553 yard/src/cli.rs
 # t-645: one `mod form_path;` line; the form-path check itself lives in src/cli/form_path.rs
@@ -126,12 +131,15 @@
 # O10 adds red_main_holds_merges (config, reload, hold, status, tests); the key must live beside the other repo keys
 # t-649: briefs per repo; raised to the size after the change
 # t-232 pipelines load from config: this file grew with the pipeline work and merges of main
+# t-638: the repo setting test_report, its load check and its test
+7042 yard/src/config.rs
 # t-652: park routing carries each repo's import.triage, built beside the other routing fields, with its test
 7028 yard/src/config.rs
 7393 yard/src/dispatcher.rs
 2606 yard/src/import.rs
 # t-232 pipelines load from config: this file grew with the pipeline loader, command node, placement and their tests; review fixes added a concurrency test and a pick test
-6698 yard/src/ports/git/live.rs
+# t-648: the clone check reads the repo's base branch on origin
+6703 yard/src/ports/git/live.rs
 # t-634: Facts keeps the newest review per node and calls supersede; the rule and its tests are in conductor/supersede.rs
 # t-616: a spec_gap ruling clears the surveyor hold in the fold (Facts::gap_ruled); its test lives in conductor/position/tests/gap_ruling.rs
 4793 yard/src/conductor/position.rs
@@ -195,7 +203,9 @@
 # t-232 pipelines load from config: this file grew with the pipeline work and merges of main
 # t-645: a model job's environment names its worktree, YARD_WORKTREE (3 lines)
 # t-645: a check is told its checkout, YARD_WORKTREE (3 lines)
-3599 yard/src/ports/job_runner/live.rs
+# t-638: a check run reads its failed and flaky tests from the test_report JUnit file when the repo sets one
+# t-638: a successful targeted rerun flakes only what its test report shows passing
+3628 yard/src/ports/job_runner/live.rs
 # t-529: the sccache aggregate test asserts its child run reached the summary line, with a unit test of that check
 # t-649: briefs per repo; raised to the size after the change
 # t-608: the sccache guard test also checks a non-executable lookup hit, a symlink and a climbing path
@@ -210,7 +220,8 @@
 # t-649: briefs per repo; raised to the size after the change
 # t-232 pipelines load from config: this file grew with the pipeline work and merges of main
 # t-232 pipelines load from config: grew again after main moved under the branch
-7091 yard/src/ports/job_runner/live/tests.rs
+# t-638: test_report: None in its check fixtures and one `mod test_report;` line; the tests live in live/tests/test_report.rs
+7109 yard/src/ports/job_runner/live/tests.rs
 # t-608: the sccache guard test also checks a non-executable lookup hit, a symlink and a climbing path
 # t-232 pipelines load from config: this file grew with the pipeline work and merges of main
 # t-232 pipelines load from config: grew again after main moved under the branch
@@ -292,7 +303,8 @@
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # O10 adds red_main_holds_merges (config, reload, hold, status, tests); the key must live beside the other repo keys
 # t-232 pipelines load from config: this file grew with the pipeline work and merges of main
-3382 yard/src/service/server.rs
+# t-648: import opens its GitHub port against the imported repo's base branch
+3383 yard/src/service/server.rs
 # `yard work hide` and `show` name their actor by --by (t-313)
 3376 yard/src/service/server.rs
 1581 yard/src/service/tools.rs
@@ -300,7 +312,8 @@
 # t-232 pipelines load from config: this file grew with the pipeline loader, command node, placement and their tests
 # raised for t-623 (DECISION-trial-1): red-main fix gets one review round and first claim on build slots
 # t-232 pipelines load from config: this file grew with the pipeline work and merges of main
-3028 yard/src/service/workers.rs
+# t-638: test_report fields in its check orders and results (one line each)
+3029 yard/src/service/workers.rs
 # t-232 pipelines load from config: this file grew with the pipeline loader, command node, placement and their tests
 # t-232 pipelines load from config: grew with the merge of main and its review fixes
 1992 yard/src/settings.rs
@@ -374,7 +387,8 @@
 # t-232 pipelines load from config: this file grew with the pipeline loader, command node, placement and their tests
 # t-649: the Order literal gains the order's ending brief field
 # t-232 pipelines load from config: this file grew with the pipeline work and merges of main
-9356 yard/src/worker/tests.rs
+# t-638: test_report fields in its check orders and results (one line each)
+9361 yard/src/worker/tests.rs
 # t-232 pipelines load from config: this file grew with the pipeline work and merges of main
 9356 yard/src/worker/tests.rs
 # t-620: log.next gains `closed` in the session-log stand-in; new tests live in tests/job_dirs.rs
@@ -392,7 +406,8 @@
 # t-649: briefs per repo; raised to the size after the change
 # t-232 pipelines load from config: grew with the merge of main and its review fixes
 # t-232 pipelines load from config: this file grew with the pipeline work and merges of main
-18210 yard/tests/end_to_end.rs
+# t-638: test_report fields in its check orders and results (one line each)
+18214 yard/tests/end_to_end.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # t-232 pipelines load from config: this file grew with the pipeline loader, command node, placement and their tests
 # t-649: briefs per repo; raised to the size after the change
@@ -439,7 +454,8 @@
 2566 yard/tests/job_end.rs
 # t-701: lane-session tests (stderr refusal, stray byte, spent retry, reset by command), which share this file's lane helpers
 # t-232 pipelines load from config: this file grew with the pipeline work and merges of main
-2781 yard/tests/job_end.rs
+# t-638: test_report fields in its check orders and results (one line each)
+2786 yard/tests/job_end.rs
 2778 yard/tests/job_end.rs
 # t-633: the live runner's root keeps jobs from starting the machine's sccache server, after merging main
 2779 yard/tests/job_end.rs
@@ -494,3 +510,17 @@
 18239 yard/tests/end_to_end.rs
 # t-682: blocked and question forms in these tests carry the now-required summary
 2786 yard/tests/job_end.rs
+# t-638: test_report setting and its fields, on top of merges of main
+18557 yard/src/cli.rs
+# t-638: test_report setting and its fields, on top of merges of main
+7065 yard/src/config.rs
+# t-638: test_report setting and its fields, on top of merges of main
+3634 yard/src/ports/job_runner/live.rs
+# t-638: test_report setting and its fields, on top of merges of main
+7143 yard/src/ports/job_runner/live/tests.rs
+# t-638: test_report setting and its fields, on top of merges of main
+3030 yard/src/service/workers.rs
+# t-638: test_report setting and its fields, on top of merges of main
+9370 yard/src/worker/tests.rs
+# t-638: test_report setting and its fields, on top of merges of main
+18221 yard/tests/end_to_end.rs
