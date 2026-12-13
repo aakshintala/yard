@@ -1295,6 +1295,7 @@ impl Console {
             "mains": mains,
             "conditions": conditions,
             "quota": [],
+            "models": rounds::models(&store)?,
             "backup": {
                 "last_at": newest_backup(&config.service.backup_dir).map(|at| at.0),
                 "target": "a directory on the yardd host",
