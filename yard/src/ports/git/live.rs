@@ -1217,10 +1217,10 @@ impl LiveGit {
             .any(|listed| real(Path::new(listed)) == path))
     }
 
-    /// Whether `path`, with symlinks resolved, is inside the worktree root.
     /// What would stop a lane fetching, committing or pushing in `repo`'s
     /// clone, as far as reading can tell: no clone, an `origin` that cannot
-    /// be listed, or no `user.name` or `user.email` to commit as.
+    /// be listed or has no branch `main` (the repo's base branch), or no
+    /// `user.name` or `user.email` to commit as.
     pub fn check_clone(&self, repo: &str) -> Result<(), PortError> {
         let clone = self.clones.join(repo_path(repo)?);
         if !clone.is_dir() {
@@ -1229,7 +1229,11 @@ impl LiveGit {
                 clone.display()
             )));
         }
-        self.git(&clone, &["ls-remote", "--heads", "origin"])?;
+        let head = format!("refs/heads/{}", self.main);
+        let listed = self.git(&clone, &["ls-remote", "--heads", "origin", &head])?;
+        if !(listed.lines()).any(|l| l.split_whitespace().nth(1) == Some(&head)) {
+            return Err(failed(format!("{}: origin has no {head}", clone.display())));
+        }
         for key in ["user.name", "user.email"] {
             if self
                 .git(&clone, &["config", key])
@@ -1245,6 +1249,7 @@ impl LiveGit {
         Ok(())
     }
 
+    /// Whether `path`, with symlinks resolved, is inside the worktree root.
     fn inside_root(&self, path: &Path) -> Result<bool, PortError> {
         let root = fs::canonicalize(&self.worktrees)
             .map_err(|error| failed(format!("{}: {error}", self.worktrees.display())))?;

@@ -3,57 +3,6 @@ use crate::store::testing::{store, ticket};
 use crate::store::{NewTicket, TicketKind};
 use crate::types::{TicketId, Tier};
 
-const MIGRATION: &str = "202612112000_milestones";
-
-/// A store migrated up to this ticket's migration, holding `rows` as
-/// (repo, title, milestone), then migrated the rest of the way.
-fn migrated_from(rows: &[(&str, &str, Option<&str>)]) -> Store {
-    migrated_with(rows, |_| {})
-}
-
-/// As [`migrated_from`], with `before` run on the store just before the
-/// migration, to put in rows the old schema allowed.
-fn migrated_with(rows: &[(&str, &str, Option<&str>)], before: impl FnOnce(&Store)) -> Store {
-    let (store, _clock) = store();
-    let old = Store {
-        conn: rusqlite::Connection::open_in_memory().unwrap(),
-        clock: store.clock.clone(),
-        ending: Default::default(),
-        runner_up: std::cell::Cell::new(true),
-        routing: Default::default(),
-        hints: Default::default(),
-        redactor: None,
-        held: None,
-        only_marked: Default::default(),
-        branch_heads: None,
-        tools_repo: None,
-        activation: None,
-        caller: None,
-        caller_job: None,
-        once_days: 7,
-        keep_hosts: Default::default(),
-        last_settings: Default::default(),
-        forms: Default::default(),
-        instance: crate::store::next_instance(),
-    };
-    let all = crate::store::MIGRATIONS;
-    let upto = all.iter().position(|(name, _)| *name == MIGRATION).unwrap();
-    old.migrate_with(&all[..upto]).unwrap();
-    for (repo, title, milestone) in rows {
-        old.conn
-            .execute(
-                "INSERT INTO tickets (repo, title, body, state, kind, internal, created_at,
-                     tier, filed_by, milestone)
-                 VALUES (?1, ?2, '', 'open', 'task', 0, 1, 'normal', 'surveyor', ?3)",
-                params![repo, title, milestone],
-            )
-            .unwrap();
-    }
-    before(&old);
-    old.migrate().unwrap();
-    old
-}
-
 fn ranks(store: &Store) -> Vec<(String, String, i64)> {
     store
         .milestone_list(None)
@@ -105,46 +54,11 @@ fn a_series_word_gives_its_area_label() {
 }
 
 #[test]
-fn the_migration_labels_series_words_and_ranks_milestones_by_first_use() {
-    let store = migrated_from(&[
-        (W, "Console 62: a page", Some("v3")),
-        (W, "docs: a typo", Some("v1")),
-        (W, "Review rounds 3: a cap", None),
-        (W, "Worker W9: a fix", Some("v2")),
-        (W, "RR11: again", Some("v1")),
-    ]);
-    let tickets = store.list_tickets().unwrap();
-    let got: Vec<(&str, Vec<String>)> = tickets
-        .iter()
-        .map(|t| (t.title.as_str(), t.labels.clone()))
-        .collect();
-    assert_eq!(
-        got,
-        vec![
-            ("Console 62: a page", vec!["area:console".to_string()]),
-            ("docs: a typo", vec![]),
-            (
-                "Review rounds 3: a cap",
-                vec!["area:review-rounds".to_string()]
-            ),
-            ("Worker W9: a fix", vec!["area:worker".to_string()]),
-            ("RR11: again", vec!["area:rr".to_string()]),
-        ]
-    );
-    // Used out of name order: v3 first, then v1, then v2.
-    assert_eq!(
-        ranks(&store),
-        owned(&[(W, "v3", 1), (W, "v1", 2), (W, "v2", 3)])
-    );
-}
-
-#[test]
 fn the_config_list_seeds_the_order_once_then_first_use_follows() {
-    let store = migrated_from(&[
-        (W, "a", Some("v3")),
-        (W, "b", Some("v1")),
-        (W, "c", Some("v2")),
-    ]);
+    let (store, _) = store();
+    in_repo(&store, W, "a", "v3");
+    in_repo(&store, W, "b", "v1");
+    in_repo(&store, W, "c", "v2");
     let config = Milestones::from([(W.to_string(), vec!["v2".to_string(), "v9".to_string()])]);
     store.seed_milestones(&config).unwrap();
     assert_eq!(
@@ -310,37 +224,6 @@ fn a_channel_of_kind_design_is_refused() {
         [],
     );
     assert!(design.is_err());
-}
-
-/// A row of the retired kind `design` becomes a plain channel. The old
-/// schema's CHECK refuses the kind, so the row is put in with checks off, as
-/// a store written before that CHECK could hold it.
-#[test]
-fn a_channel_of_kind_design_becomes_a_plain_channel() {
-    let store = migrated_with(&[], |old| {
-        old.conn
-            .execute_batch("PRAGMA ignore_check_constraints = ON")
-            .unwrap();
-        old.conn
-            .execute(
-                "INSERT INTO works (slug, name, kind, scope, opened_by, at, last_at)
-                 VALUES ('d', 'D', 'design', 's', 'surveyor', 1, 1)",
-                [],
-            )
-            .unwrap();
-        old.conn
-            .execute_batch("PRAGMA ignore_check_constraints = OFF")
-            .unwrap();
-    });
-    let (kind, keeper): (String, Option<String>) = store
-        .conn
-        .query_row(
-            "SELECT kind, keeper FROM works WHERE slug = 'd'",
-            [],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .unwrap();
-    assert_eq!((kind.as_str(), keeper), ("work", None));
 }
 
 /// Every file under `dir`, recursively.

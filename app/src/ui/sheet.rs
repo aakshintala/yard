@@ -3,6 +3,7 @@
 //! commitments, repo decisions and lessons. Read-only: the owner changes a lesson or a
 //! commitment by a note to the role, which "Message <role>" at the foot opens.
 
+use crate::ui::Fit as _;
 use rune::{El, ScrollSpec, col, row, text};
 use rune_kit::{Button, ButtonVariant, Kit};
 
@@ -125,7 +126,7 @@ fn body(s: &Sheet, role: &Role, threads: Option<&Page>, now: i64, k: &Kit) -> El
                                 .color(k.c.text_base)
                                 .grow(1.0)
                                 .min_w(0.0)
-                                .truncate(),
+                                .fit(k),
                         )
                         .child(
                             text(super::when(t.last_at))
@@ -213,7 +214,7 @@ fn body(s: &Sheet, role: &Role, threads: Option<&Page>, now: i64, k: &Kit) -> El
 
 pub fn view(s: &Sheet, k: &Kit, back: bool, device: &Device) -> El {
     let shown = home::name(&s.role);
-    let mut bar = row().w_full().h(48.0).px(16.0).gap(8.0).center_y();
+    let mut bar = row().w_full().min_h(48.0).px(16.0).gap(8.0).center_y();
     if back {
         bar = bar.child(
             Button::new("Back")
@@ -238,7 +239,7 @@ pub fn view(s: &Sheet, k: &Kit, back: bool, device: &Device) -> El {
                 .color(k.c.text_base)
                 .grow(1.0)
                 .min_w(0.0)
-                .truncate(),
+                .fit(k),
         );
     let content = match &s.read {
         Read::Loading => col().w_full(),

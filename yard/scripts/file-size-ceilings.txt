@@ -5,8 +5,12 @@
 # largest ceiling wins. The reseed after the split window (t-668 to t-680)
 # removes them.
 2214 app/src/ui/cards.rs
+# t-308: the form card's buttons, the folded question's chip and the permission buttons wrap at large text sizes
+# t-308: the test that pressing the words of a check or a pick option toggles it stays beside the form card's helpers
+2253 app/src/ui/cards.rs
 2000 app/src/ui/channel.rs
-2003 app/src/ui/search.rs
+# t-308: the Fit import for labels that wrap at large text
+2004 app/src/ui/search.rs
 # t-604: the regression tests for the fake console's write wait must stay beside the restart helper
 # t-605: a failed settings write shows a line by the reply box; its tests use the thread tests' private helpers; one test per write path (send record, unsure answer, removal, attached files)
 # t-307: Command-R quotes the last post (the quote line, quote_last and its test stay with the thread's private helpers)
@@ -47,6 +51,8 @@
 3200 yard/harness/src/fiber/hub.rs
 # t-232 pipelines load from config: this file grew with the pipeline loader, command node, placement and their tests
 # t-649: briefs per repo; raised to the size after the change
+5844 yard/src/activations.rs
+# t-535: each JobSpec literal names the new token_limit field (a summary job's hard token limit)
 # t-232 pipelines load from config: this file grew with the pipeline work and merges of main
 5846 yard/src/activations.rs
 4964 yard/src/brief.rs
@@ -69,9 +75,18 @@
 # t-606: a refused --seen drops the post's files; its test drives yard post through the cli test World; the stale-id and yardd-upload test adds more
 18079 yard/src/cli.rs
 17908 yard/src/cli.rs
+# t-535: each JobSpec literal names the new token_limit field (a summary job's hard token limit)
+17910 yard/src/cli.rs
 # t-660 (D7): the shipped PR body holds no decisions; its test, and a repo's own pr.md for the tests of {decisions}, beside the unpark-note tests they share helpers with
+17977 yard/src/cli.rs
+# t-535: merged with main; the JobSpec token_limit field and the summary stop retry add lines on top of main
+17979 yard/src/cli.rs
+# t-535: merged with main again; the JobSpec token_limit field and the summary stop retry add lines on top of main
+18081 yard/src/cli.rs
 # t-645: one `mod form_path;` line
 17978 yard/src/cli.rs
+# t-535: merged with main again; the summary token limit and stop retry add these lines on top of main
+18157 yard/src/cli.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # t-649: briefs per repo; raised to the size after the change
 # raised for t-623 (DECISION-trial-1): red-main fix gets one review round and first claim on build slots
@@ -120,7 +135,8 @@
 7393 yard/src/dispatcher.rs
 2606 yard/src/import.rs
 # t-232 pipelines load from config: this file grew with the pipeline loader, command node, placement and their tests; review fixes added a concurrency test and a pick test
-6698 yard/src/ports/git/live.rs
+# t-648: the clone check reads the repo's base branch on origin
+6703 yard/src/ports/git/live.rs
 # t-634: Facts keeps the newest review per node and calls supersede; the rule and its tests are in conductor/supersede.rs
 # t-616: a spec_gap ruling clears the surveyor hold in the fold (Facts::gap_ruled); its test lives in conductor/position/tests/gap_ruling.rs
 4793 yard/src/conductor/position.rs
@@ -136,8 +152,15 @@
 # t-149: the tick calls the stale-park alert beside the other owner alerts
 7401 yard/src/dispatcher.rs
 6799 yard/src/config.rs
+7393 yard/src/dispatcher.rs
+# t-535: the summary tick ends a stop never confirmed once its host's lease has passed
+7395 yard/src/dispatcher.rs
 # t-550: the local gauge read takes the shared disk lock, so a clear's credit is not counted twice
 7394 yard/src/dispatcher.rs
+# t-535: merged with main; the JobSpec token_limit field and the summary stop retry add lines on top of main
+7396 yard/src/dispatcher.rs
+# t-535: merged with main again; the summary token limit and stop retry add these lines on top of main
+7403 yard/src/dispatcher.rs
 # t-644: main was already past this ceiling; plus this ticket's lines (squash commit_title/commit_message)
 2612 yard/src/import.rs
 6636 yard/src/ports/git/live.rs
@@ -171,6 +194,9 @@
 3589 yard/src/ports/job_runner/live.rs
 # t-608: the lease-check interval beside the lease, its --lease-check-ms flag, and the call to the test-only sccache guard
 # raised for t-623 (DECISION-trial-1): red-main fix gets one review round and first claim on build slots
+3586 yard/src/ports/job_runner/live.rs
+# t-535: the Order carries a model job's token_limit to its supervisor
+3592 yard/src/ports/job_runner/live.rs
 # t-232 pipelines load from config: this file grew with the pipeline work and merges of main
 # t-645: a model job's environment names its worktree, YARD_WORKTREE (3 lines)
 # t-645: a check is told its checkout, YARD_WORKTREE (3 lines)
@@ -218,6 +244,12 @@
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 2207 yard/src/service/authz.rs
 6959 yard/src/ports/job_runner/live/tests.rs
+# t-535: a builtin job is stopped at its token limit, with its test
+6994 yard/src/ports/job_runner/live/tests.rs
+# t-535: merged with main again; the summary token limit and stop retry add these lines on top of main
+7049 yard/src/ports/job_runner/live/tests.rs
+# reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
+2207 yard/src/service/authz.rs
 # `yard work hide` and `show` are always-applied rows (t-313)
 2217 yard/src/service/authz.rs
 # routes for GET/POST /api/settings and POST /api/passkeys/{id} (t-324)
@@ -233,28 +265,40 @@
 # t-285: permission rows in the threads read
 2794 yard/src/service/console/tests/threads.rs
 2179 yard/src/service/console/tests/writes.rs
+# t-535: each JobSpec literal names the new token_limit field (a summary job's hard token limit)
+2180 yard/src/service/console/tests/writes.rs
+1828 yard/src/service/console/topics.rs
 # t-618: GET /api/topics/{id} gives park_offer, so the park bar drops a continue yardd refuses
 1833 yard/src/service/console/topics.rs
 # t-285: permission rows in the topic feed
 # t-618: the park bar and card draw a workflow_edit park from its state (park_offer), as merged with main
 1872 yard/src/service/console/topics.rs
 # raised for t-623 (DECISION-trial-1): red-main fix gets one review round and first claim on build slots
+4184 yard/src/service/gate.rs
+# t-535: each JobSpec literal names the new token_limit field (a summary job's hard token limit)
+4185 yard/src/service/gate.rs
 # t-232 pipelines load from config: this file grew with the pipeline work and merges of main
 4257 yard/src/service/gate.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # t-649: briefs per repo; raised to the size after the change
 # raised for t-623 (DECISION-trial-1): red-main fix gets one review round and first claim on build slots
 # O10 adds red_main_holds_merges (config, reload, hold, status, tests); the key must live beside the other repo keys
+2670 yard/src/service/mod.rs
+# t-535: each JobSpec literal names the new token_limit field (a summary job's hard token limit)
+2671 yard/src/service/mod.rs
 # t-232 pipelines load from config: this file grew with the pipeline work and merges of main
 # t-597: LiveLanes::pass_on split out of pass so a test drives the production pass wiring
 # t-232 pipelines load from config: this file grew with the pipeline work and merges of main
 2740 yard/src/service/mod.rs
 # t-550: Shared holds the disk lock that serializes clears and local disk reads
 2676 yard/src/service/mod.rs
+# t-535: merged with main; the JobSpec token_limit field and the summary stop retry add lines on top of main
+2709 yard/src/service/mod.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # O10 adds red_main_holds_merges (config, reload, hold, status, tests); the key must live beside the other repo keys
 # t-232 pipelines load from config: this file grew with the pipeline work and merges of main
-3382 yard/src/service/server.rs
+# t-648: import opens its GitHub port against the imported repo's base branch
+3383 yard/src/service/server.rs
 # `yard work hide` and `show` name their actor by --by (t-313)
 3376 yard/src/service/server.rs
 1581 yard/src/service/tools.rs
@@ -269,6 +313,8 @@
 # t-232 pipelines load from config: this file grew with the pipeline work and merges of main
 3028 yard/src/service/workers.rs
 # t-620: log.next carries whether the job's ticket is closed
+3027 yard/src/service/workers.rs
+# t-535: each JobSpec literal names the new token_limit field (a summary job's hard token limit)
 # t-232 pipelines load from config: this file grew with the pipeline work and merges of main
 3028 yard/src/service/workers.rs
 1615 yard/src/settings.rs
@@ -276,7 +322,11 @@
 # t-232 pipelines load from config: grew with the merge of main and its review fixes
 1992 yard/src/settings.rs
 1991 yard/src/settings.rs
+# t-535: each JobSpec literal names the new token_limit field (a summary job's hard token limit)
+1992 yard/src/settings.rs
 # t-583 (D-583-1): the console's settings read gives the file settings' built-in defaults with no [console] table
+2025 yard/src/settings.rs
+# t-535: merged with main again; the summary token limit and stop retry add these lines on top of main
 # t-232 pipelines load from config: this file grew with the pipeline work and merges of main
 2026 yard/src/settings.rs
 1671 yard/src/store/activations.rs
@@ -289,29 +339,32 @@
 1530 yard/src/store/improve.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # t-232 pipelines load from config: this file grew with the pipeline loader, command node, placement and their tests
-1694 yard/src/store/mod.rs
+1538 yard/src/store/mod.rs
 # t-149: declares the new store module stale_parks
 # t-618: the park bar and card draw a workflow_edit park from its state (park_offer), as merged with main
-1687 yard/src/store/mod.rs
+1538 yard/src/store/mod.rs
 # t-634: the supersede module and the migration's data step add two lines
 # t-618: the park_offers module
-1686 yard/src/store/mod.rs
+# t-603: folding checks (unknown newer migration, squash generation) and their backup rule
+1584 yard/src/store/mod.rs
 1517 yard/src/store/owner_said.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # t-232 pipelines load from config: this file grew with the pipeline loader, command node, placement and their tests
-2315 yard/src/store/parks.rs
+2189 yard/src/store/parks.rs
 # t-618: the park card takes its owner controls from the park's state, and the diagnosis's test of it
 # t-618: the park bar and card draw a workflow_edit park from its state (park_offer), as merged with main
 # t-232 pipelines load from config: this file grew with the pipeline_changed park and merges of main
+2189 yard/src/store/parks.rs
+2189 yard/src/store/parks.rs
 # t-652: a spec_gap park on an unfiled ticket goes to its repo's import.triage role; the routing and its test live beside the other park takers
 2457 yard/src/store/parks.rs
 2301 yard/src/store/parks.rs
 # t-640: a move needs no save after a review or verify, which saves nothing
 # t-232 pipelines load from config: this file grew with the pipeline work and merges of main
-2330 yard/src/store/parks.rs
+2189 yard/src/store/parks.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # t-232 pipelines load from config: this file grew with the pipeline loader, command node, placement and their tests
-6029 yard/src/store/posts.rs
+5762 yard/src/store/posts.rs
 1864 yard/src/store/standup.rs
 2716 yard/src/store/tickets.rs
 1807 yard/src/sync/tests.rs
@@ -331,6 +384,11 @@
 # t-232 pipelines load from config: this file grew with the pipeline work and merges of main
 9356 yard/src/worker/tests.rs
 # t-620: log.next gains `closed` in the session-log stand-in; new tests live in tests/job_dirs.rs
+9348 yard/src/worker/tests.rs
+# t-535: each JobSpec literal names the new token_limit field (a summary job's hard token limit) and each Order literal its token_limit
+9356 yard/src/worker/tests.rs
+# t-535: merged with main; the JobSpec token_limit field and the summary stop retry add lines on top of main
+9357 yard/src/worker/tests.rs
 # t-232 pipelines load from config: this file grew with the pipeline work and merges of main
 9356 yard/src/worker/tests.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
@@ -363,11 +421,19 @@
 # t-232 pipelines load from config: this file grew with the pipeline work and merges of main
 18210 yard/tests/end_to_end.rs
 17599 yard/tests/end_to_end.rs
+# t-535: each JobSpec literal names the new token_limit field (a summary job's hard token limit)
+17606 yard/tests/end_to_end.rs
 # t-660 (D7): tests that a closed ticket's decisions, console posts and close reason reach neither the issue nor the PR
 17650 yard/tests/end_to_end.rs
+# t-535: merged with main; the JobSpec token_limit field and the summary stop retry add lines on top of main
 # t-640: the wip-save-after-every-job test skips reviewers, which save nothing
+17657 yard/tests/end_to_end.rs
+# t-535: merged with main again; the JobSpec token_limit field and the summary stop retry add lines on top of main
+17664 yard/tests/end_to_end.rs
 # t-618: a ruling on a held head already pushed is refused, and the tests for it
 17661 yard/tests/end_to_end.rs
+# t-535: merged with main again; the summary token limit and stop retry add these lines on top of main
+17668 yard/tests/end_to_end.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # t-649: briefs per repo; raised to the size after the change
 # t-232 pipelines load from config: this file grew with the pipeline work and merges of main
@@ -391,7 +457,11 @@
 # t-232 pipelines load from config: this file grew with the pipeline work and merges of main
 12609 yard/tests/service.rs
 12606 yard/tests/service.rs
+# t-535: each JobSpec literal names the new token_limit field (a summary job's hard token limit)
+12609 yard/tests/service.rs
 # t-640: a move after a review needs only the save after the build
+12635 yard/tests/service.rs
+# t-535: merged with main again; the JobSpec token_limit field and the summary stop retry add lines on top of main
 # t-232 pipelines load from config: this file grew with the pipeline work and merges of main
 12638 yard/tests/service.rs
 # t-659: the test Repo literal names park_clean and park_clean_after
@@ -402,3 +472,27 @@
 6711 yard/src/ports/git/live.rs
 # t-659: Lanes::clear_build takes the park_clean paths and returns each path cleared or skipped
 2750 yard/src/service/mod.rs
+# t-535: names the new token_limit field in JobSpec literals, and merges of main
+5848 yard/src/activations.rs
+# t-535: names the new token_limit field in JobSpec literals, and merges of main
+18555 yard/src/cli.rs
+# t-535: names the new token_limit field in JobSpec literals, and merges of main
+9775 yard/src/conductor/drive.rs
+# t-535: names the new token_limit field in JobSpec literals, and merges of main
+7125 yard/src/ports/job_runner/live/tests.rs
+# t-535: names the new token_limit field in JobSpec literals, and merges of main
+2181 yard/src/service/console/tests/writes.rs
+# t-535: names the new token_limit field in JobSpec literals, and merges of main
+4258 yard/src/service/gate.rs
+# t-535: names the new token_limit field in JobSpec literals, and merges of main
+2741 yard/src/service/mod.rs
+# t-535: names the new token_limit field in JobSpec literals, and merges of main
+3029 yard/src/service/workers.rs
+# t-535: names the new token_limit field in JobSpec literals, and merges of main
+2027 yard/src/settings.rs
+# t-535: names the new token_limit field in JobSpec literals, and merges of main
+9365 yard/src/worker/tests.rs
+# t-535: names the new token_limit field in JobSpec literals, and merges of main
+18217 yard/tests/end_to_end.rs
+# t-535: names the new token_limit field in JobSpec literals, and merges of main
+12641 yard/tests/service.rs
