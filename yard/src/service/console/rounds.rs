@@ -8,7 +8,9 @@
 //! `held[]`, `unseen_secs` and `held_from`, where waiting went
 //! (`docs/design/worker.md`, section 6b), and `blocked[]` and
 //! `blocked_from`, blocked time by the ticket that blocks
-//! (`docs/design/parks.md`, section 5a).
+//! (`docs/design/parks.md`, section 5a), and `round_models[]`, the model
+//! each round was picked on (`docs/design/models.md`, section 5). It also
+//! builds the model measures `GET /api/system` carries as `models`.
 
 use serde_json::{Value, json};
 
@@ -47,7 +49,9 @@ pub fn days(query: &str) -> Option<i64> {
 /// `yardd` recorded) and `held_from` (ms: where the record of `held[]`
 /// starts for this window); `blocked[]` (`{ticket, title, state, tickets,
 /// total_secs, sole_secs}`, most sole time first) and `blocked_from` (ms:
-/// where the record of `blocked[]` starts for this window).
+/// where the record of `blocked[]` starts for this window); `round_models[]`
+/// (`{ticket, round, model, provider, fallback}`, round 0 a build, by ticket
+/// then record order).
 pub fn report(store: &Store, days: i64) -> Result<Value, StoreError> {
     let since = Timestamp(store.now().0.saturating_sub(days * DAY_MS));
     let notes: Vec<Value> = store
@@ -89,6 +93,19 @@ pub fn report(store: &Store, days: i64) -> Result<Value, StoreError> {
     let blocked_report = store.blocked_report(since)?;
     let (unassisted, merged) = store.unassisted(since)?;
     let rounds = store.rounds_report(since)?;
+    let round_models: Vec<Value> = store
+        .round_models(since)?
+        .into_iter()
+        .map(|r| {
+            json!({
+                "ticket": r.ticket,
+                "round": r.round,
+                "model": r.model,
+                "provider": r.provider,
+                "fallback": r.fallback,
+            })
+        })
+        .collect();
     let per_ticket: Vec<Value> = ["0", "1", "2", "3", "4+"]
         .iter()
         .zip(rounds.per_ticket)
@@ -126,5 +143,51 @@ pub fn report(store: &Store, days: i64) -> Result<Value, StoreError> {
         "held_from": held_report.held_from.0,
         "blocked": blocked_report.blocked,
         "blocked_from": blocked_report.blocked_from.0,
+        "round_models": round_models,
+    }))
+}
+
+/// `models` of `GET /api/system` (`docs/design/models.md`, section 5) over
+/// the last 7 days: `days`; `providers[]`, one per provider a job started
+/// on or failed a limit on, by name: `{provider, picks: {started,
+/// fallbacks}, tokens, limit_failures}`; `model_moves`: `{moves, tickets,
+/// merged_clean, share}`, `share` whole percent of `tickets` or null with
+/// none (D-184-1); `waited_minutes[]`: `{step, minutes}`, the whole minutes
+/// `quota:<step>` conditions opened in the window were open, longest first.
+pub fn models(store: &Store) -> Result<Value, StoreError> {
+    let since = Timestamp(store.now().0.saturating_sub(DEFAULT_DAYS * DAY_MS));
+    let providers: Vec<Value> = store
+        .provider_measures(since)?
+        .into_iter()
+        .map(|p| {
+            json!({
+                "provider": p.provider,
+                "picks": { "started": p.started, "fallbacks": p.fallbacks },
+                "tokens": p.tokens,
+                "limit_failures": p.limit_failures,
+            })
+        })
+        .collect();
+    let moves = store.model_moves(since)?;
+    let share = (moves.tickets > 0)
+        .then(|| (f64::from(moves.merged_clean) / f64::from(moves.tickets) * 100.0).round() as i64);
+    let (waits, _) = store.wait_report(since)?;
+    let waited: Vec<Value> = waits
+        .into_iter()
+        .filter_map(|w| {
+            let step = w.condition.strip_prefix("quota:")?.to_string();
+            Some(json!({ "step": step, "minutes": w.open_secs / 60 }))
+        })
+        .collect();
+    Ok(json!({
+        "days": DEFAULT_DAYS,
+        "providers": providers,
+        "model_moves": {
+            "moves": moves.moves,
+            "tickets": moves.tickets,
+            "merged_clean": moves.merged_clean,
+            "share": share,
+        },
+        "waited_minutes": waited,
     }))
 }

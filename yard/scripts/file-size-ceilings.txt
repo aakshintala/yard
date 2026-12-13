@@ -80,7 +80,8 @@
 2207 yard/src/service/authz.rs
 # routes for GET/POST /api/settings and POST /api/passkeys/{id} (t-324)
 # O10 adds red_main_holds_merges (config, reload, hold, status, tests); the key must live beside the other repo keys
-1705 yard/src/service/console.rs
+# t-184: GET /api/system gains `models`, section 5's measures (models.md), one line beside `quota`
+1706 yard/src/service/console.rs
 1694 yard/src/service/console/tests/passkey.rs
 2766 yard/src/service/console/tests/threads.rs
 2179 yard/src/service/console/tests/writes.rs
