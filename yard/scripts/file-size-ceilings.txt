@@ -69,7 +69,7 @@
 6759 yard/src/config.rs
 # t-548: the dispatch stop (models.md, amendment 2026-12-11) adds its config field, wait reason, command and test plumbing here
 # t-548: merge of main; set to the size after the merge (the dispatch stop adds its field, reason, command and tests here)
-7469 yard/src/dispatcher.rs
+7470 yard/src/dispatcher.rs
 # yard set and yard settings show the owner as holder and the file settings (t-324)
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # t-232 pipelines load from config: this file grew with the pipeline loader, command node, placement and their tests
@@ -216,8 +216,6 @@
 # t-649: briefs per repo; raised to the size after the change
 # t-232 pipelines load from config: grew with the merge of main and its review fixes
 # t-232 pipelines load from config: this file grew with the pipeline work and merges of main
-# t-548: merge of main; set to the size after the merge (the dispatch stop adds its field, reason, command and tests here)
-2877 yard/src/ports/github/live/tests.rs
 # t-644: main was already past this ceiling; plus this ticket's lines (squash commit_title/commit_message)
 # t-644: review fix: the live one-ticket router answers the merge-time PATCH
 # t-644: after merging main
@@ -630,7 +628,7 @@
 18270 yard/tests/end_to_end.rs
 # t-638: test_report setting and its fields, on top of merges of main
 # t-548: merge of main; set to the size after the merge (the dispatch stop adds its field, reason, command and tests here)
-18590 yard/src/cli.rs
+18616 yard/src/cli.rs
 # t-717: a test's fake GitHub answers the two reads of main's head and push runs the main read now makes
 18566 yard/src/cli.rs
 # t-638: test_report setting and its fields, on top of merges of main
@@ -653,12 +651,12 @@
 18221 yard/tests/end_to_end.rs
 # t-565: after merging main, this ticket's read-back changes sit on top of main's growth
 # t-548: merge of main; set to the size after the merge (the dispatch stop adds its field, reason, command and tests here)
-9906 yard/src/conductor/drive.rs
+9892 yard/src/conductor/drive.rs
 # t-565: after merging main, Store::sleep sits on top of main's growth
 1591 yard/src/store/mod.rs
 # t-565: after merging main, the read-back tests sit on top of main's new tests
 # t-548: merge of main; set to the size after the merge (the dispatch stop adds its field, reason, command and tests here)
-19227 yard/tests/end_to_end.rs
+19240 yard/tests/end_to_end.rs
 # t-683: each JobOutput::Verify literal names the new blocks_main field, on top of main's read-back tests
 18601 yard/tests/end_to_end.rs
 # t-714: the check's YARD_WORKTREE is made canonical where it is set, beside the other check env
