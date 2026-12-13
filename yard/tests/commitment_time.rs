@@ -32,6 +32,7 @@ impl Lanes for NoPasses {
         _: TicketId,
         _: &str,
         _: &str,
+        _: bool,
     ) -> Result<Vec<yard::store::EventRow>, ConductorError> {
         unreachable!("no ticket to adopt")
     }
