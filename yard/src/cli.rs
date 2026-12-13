@@ -331,19 +331,7 @@ pub enum Command {
     /// (console-api.md Amendment 22): the post's author gets one item for
     /// the reactions of 5 seconds. Reacting twice with one emoji does
     /// nothing.
-    React {
-        /// The post reacted to.
-        post: i64,
-        /// One emoji, or `+1`.
-        emoji: String,
-        /// Who reacts: a member of the post's thread. Checked against the
-        /// caller's token: it must be the caller's own name.
-        #[arg(long)]
-        from: String,
-        /// Take the reaction back; one that is not there does nothing.
-        #[arg(long)]
-        remove: bool,
-    },
+    React(ReactArgs),
     /// Open and list pieces of work and streams.
     Work {
         #[command(subcommand)]
@@ -1442,6 +1430,23 @@ pub enum TicketCommand {
         #[arg(long, value_parser = parse_ticket)]
         by: TicketId,
     },
+}
+
+/// The flags of `yard react`, in a struct of their own so clap's builder for
+/// them gets a frame of its own (see `a_ticket_command_parses_in_a_bounded_stack`).
+#[derive(Debug, Clone, Args, Serialize, Deserialize)]
+pub struct ReactArgs {
+    /// The post reacted to.
+    pub post: i64,
+    /// One emoji, or `+1`.
+    pub emoji: String,
+    /// Who reacts: a member of the post's thread. Checked against the
+    /// caller's token: it must be the caller's own name.
+    #[arg(long)]
+    pub from: String,
+    /// Take the reaction back; one that is not there does nothing.
+    #[arg(long)]
+    pub remove: bool,
 }
 
 #[derive(Debug, Clone, Args, Serialize, Deserialize)]
@@ -4309,12 +4314,12 @@ pub fn execute_store_on(
         }
         Command::Post(PostArgs { .. }) => post_command(command, store, config, stdin),
         Command::Read(ReadArgs { .. }) => read_command(command, store),
-        Command::React {
+        Command::React(ReactArgs {
             post,
             emoji,
             from,
             remove,
-        } => {
+        }) => {
             let (done, word) = match remove {
                 true => (store.unreact(*post, from, emoji), "removed"),
                 false => (store.react(*post, from, emoji), "reacted"),
