@@ -175,7 +175,8 @@
 # t-645: a model job's environment names its worktree, YARD_WORKTREE (3 lines)
 # t-645: a check is told its checkout, YARD_WORKTREE (3 lines)
 # t-638: a check run reads its failed and flaky tests from the test_report JUnit file when the repo sets one
-3625 yard/src/ports/job_runner/live.rs
+# t-638: a successful targeted rerun flakes only what its test report shows passing
+3628 yard/src/ports/job_runner/live.rs
 # t-529: the sccache aggregate test asserts its child run reached the summary line, with a unit test of that check
 # t-649: briefs per repo; raised to the size after the change
 # t-608: the sccache guard test also checks a non-executable lookup hit, a symlink and a climbing path

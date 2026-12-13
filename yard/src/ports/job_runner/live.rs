@@ -1515,8 +1515,11 @@ impl LiveJobRunner {
             return Ok((first, Vec::new()));
         };
         if again.trim() == "0" {
+            // With a report, only a test it shows passing is flaky.
+            let report = self.report(&rerun);
+            let pass = |t: &String| report.as_ref().is_none_or(|r| r.passes(t));
             return Ok(match self.rerun_names(key)? {
-                Some(_) => (Vec::new(), first),
+                Some(_) => (Vec::new(), first.into_iter().filter(pass).collect()),
                 None => (Vec::new(), Vec::new()),
             });
         }

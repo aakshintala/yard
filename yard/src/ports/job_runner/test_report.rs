@@ -81,6 +81,9 @@ impl Report {
 /// only one read. A directory there is left alone.
 pub fn clear(cwd: &Path, path: &str) -> io::Result<()> {
     let report = cwd.join(path);
+    if !inside(cwd, report.parent().unwrap_or(cwd))? {
+        return Err(outside());
+    }
     match fs::symlink_metadata(&report) {
         Ok(meta) if !meta.is_dir() => fs::remove_file(&report),
         Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
@@ -88,10 +91,31 @@ pub fn clear(cwd: &Path, path: &str) -> io::Result<()> {
     }
 }
 
+/// Whether `path`, with its symlinks resolved, is within `cwd`; a path that
+/// does not exist is, so there is nothing to follow out of the checkout.
+fn inside(cwd: &Path, path: &Path) -> io::Result<bool> {
+    let real = match fs::canonicalize(path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(true),
+        real => real?,
+    };
+    Ok(real.starts_with(fs::canonicalize(cwd)?))
+}
+
+fn outside() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::PermissionDenied,
+        "the path leaves the checkout through a symlink",
+    )
+}
+
 /// Copy the report a run left at `cwd/path` into its job dir `dir`; nothing
 /// when it left none.
 pub fn keep(cwd: &Path, path: &str, dir: &Path) -> io::Result<()> {
-    match fs::copy(cwd.join(path), dir.join(FILE)) {
+    let report = cwd.join(path);
+    if !inside(cwd, &report)? {
+        return Err(outside());
+    }
+    match fs::copy(report, dir.join(FILE)) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
         copied => copied.map(|_| ()),
     }
@@ -113,6 +137,7 @@ pub fn parse(xml: &str) -> Result<(Vec<String>, Vec<String>), String> {
     let mut case: Option<(String, usize, bool, bool)> = None;
     let mut rest = xml;
     'next: while let Some(at) = rest.find('<') {
+        text(&rest[..at], !stack.is_empty())?;
         rest = &rest[at..];
         for (open, close) in [("<!--", "-->"), ("<![CDATA[", "]]>"), ("<?", "?>")] {
             if let Some(body) = rest.strip_prefix(open) {
@@ -185,7 +210,18 @@ pub fn parse(xml: &str) -> Result<(Vec<String>, Vec<String>), String> {
     if let Some(open) = stack.last() {
         return Err(format!("<{open}> is never closed"));
     }
+    text(rest, false)?;
     Ok((failed, passed))
+}
+
+/// Text between tags: only white space outside the root element, and valid
+/// references inside it.
+fn text(text: &str, in_root: bool) -> Result<(), String> {
+    match in_root {
+        true => unescape(text).map(|_| ()),
+        false if text.trim().is_empty() => Ok(()),
+        false => Err("text outside the root element".to_string()),
+    }
 }
 
 /// Note a finished testcase once in `failed` or `passed`.
@@ -318,6 +354,14 @@ mod tests {
             ("", "empty file"),
             ("  \n", "empty file"),
             ("test a ... ok", "no root element"),
+            (
+                "<testsuite><testcase name=\"a\"/></testsuite>garbage",
+                "text outside the root element",
+            ),
+            (
+                "<testsuite><testcase name=\"x\">&bogus;</testcase></testsuite>",
+                "unknown entity &bogus;",
+            ),
             ("<html></html>", "not a JUnit report: its root is <html>"),
             ("<testsuites><testsuite>", "<testsuite> is never closed"),
             ("<testsuites></testsuite>", "unexpected </testsuite>"),
@@ -364,5 +408,20 @@ mod tests {
             empty.problem().as_deref(),
             Some("test report unreadable: empty file")
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_path_through_a_symlink_out_of_the_checkout_is_neither_cleared_nor_kept() {
+        let dir = crate::testing::TempDir::new("test-report", "symlink");
+        let (checkout, outside_dir) = (dir.join("checkout"), dir.join("elsewhere"));
+        fs::create_dir_all(&checkout).unwrap();
+        fs::create_dir_all(&outside_dir).unwrap();
+        fs::write(outside_dir.join("junit.xml"), REPORT).unwrap();
+        std::os::unix::fs::symlink(&outside_dir, checkout.join("reports")).unwrap();
+        assert!(clear(&checkout, "reports/junit.xml").is_err());
+        assert!(outside_dir.join("junit.xml").exists());
+        assert!(keep(&checkout, "reports/junit.xml", &dir).is_err());
+        assert_eq!(Report::of_dir(&dir), Report::Missing);
     }
 }
