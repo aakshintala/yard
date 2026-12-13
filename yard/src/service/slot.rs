@@ -1066,7 +1066,15 @@ mod tests {
         .unwrap();
         let refused = slots.claim(&key, Some(7)).unwrap_err();
         assert!(refused.contains("CPU"), "{refused}");
-        assert_eq!(slots.number(&key), None);
+        // The slot stays held for the guard, which claims once the host is
+        // back within the ceiling.
+        assert_eq!(slots.number(&key), Some(1));
+        slots.set_gauges(Some(crate::gauges::Gauges {
+            cpu_pressure: Some(20),
+            max_cpu_pressure: Some(40),
+            ..Default::default()
+        }));
+        assert_eq!(slots.claim(&key, Some(7)), Ok(true));
     }
 
     /// A hold taken before a restart and not yet claimed by its guard keeps

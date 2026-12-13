@@ -102,7 +102,10 @@ fn a_claim_refused_for_cpu_pressure_opens_the_hosts_cpu_condition() {
     dispatcher.read_guards();
     let open = || format!("{:?}", store.open_conditions().unwrap());
     assert!(open().contains(&format!("host:{host}:cpu")), "{}", open());
+    // The hold is still the guard's: it claims once the host is within.
+    assert_eq!(slots.number("run"), Some(1));
     slots.set_gauges(Some(reading(20)));
     dispatcher.read_guards();
     assert!(!open().contains(&format!("host:{host}:cpu")), "{}", open());
+    assert_eq!(slots.claim("run", Some(7)), Ok(true));
 }

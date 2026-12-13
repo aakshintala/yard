@@ -180,10 +180,11 @@ fn a_remembered_start_spaces_the_next_build() {
 }
 
 /// The first claim of a `yard slot run` is its start: a host that went past
-/// its CPU ceiling between the grant and the claim refuses it and takes the
-/// slot back, and starts again once it is within the ceiling.
+/// its CPU ceiling between the grant and the claim refuses it, keeps the
+/// slot held for the guard, and takes the same claim once it is back within
+/// the ceiling.
 #[test]
-fn a_claim_past_the_cpu_ceiling_is_refused_and_gives_the_slot_back() {
+fn a_claim_past_the_cpu_ceiling_is_refused_and_taken_once_the_host_is_within_it() {
     let run = Need {
         claim_within: Some(Duration::from_secs(60)),
         ..need(1)
@@ -194,19 +195,22 @@ fn a_claim_past_the_cpu_ceiling_is_refused_and_gives_the_slot_back() {
     slots.set_gauges(Some(reading(Some(80), Some(40))));
     let refused = slots.claim("run1", Some(7)).unwrap_err();
     assert!(
-        refused.contains("CPU") && refused.contains("80"),
+        refused.contains(super::CPU_HELD) && refused.contains("80"),
         "{refused}"
     );
-    assert_eq!(slots.number("run1"), None);
+    assert_eq!(slots.number("run1"), Some(1));
+    assert!(slots.is_unclaimed("run1"));
     // Its ticket is recorded for `host:<name>:cpu`.
     assert_eq!(
         slots.guarded(Limit::Cpu),
         Some(std::collections::BTreeSet::from([TicketId(1)]))
     );
-    assert_eq!(slots.claim("run1", Some(7)), Ok(false));
+    // Still held by the guard, and refused again while the host is past.
+    assert!(slots.claim("run1", Some(7)).is_err());
+    assert_eq!(slots.number("run1"), Some(1));
     slots.set_gauges(Some(reading(Some(30), Some(40))));
-    assert_eq!(slots.take("run2", Duration::ZERO, &run), Ok(1));
-    assert_eq!(slots.claim("run2", Some(7)), Ok(true));
+    assert_eq!(slots.claim("run1", Some(7)), Ok(true));
+    assert!(!slots.is_unclaimed("run1"));
 }
 
 /// A reconnect restores the oldest start among the slots still held: it

@@ -233,6 +233,10 @@ pub const HOLD_GRACE: Duration = Duration::from_secs(600);
 /// guard's start.
 pub const CLAIM_WITHIN: Duration = Duration::from_secs(60);
 
+/// What a refused first claim says when the host is past its CPU ceiling:
+/// the slot stays held, and the guard asks again.
+pub const CPU_HELD: &str = "the host is past its CPU ceiling";
+
 /// Where a host's slot holds are kept for a restart (repos.md section 3).
 pub trait HoldLedger: Send + Sync {
     /// A slot is being taken: it is taken only if the hold is kept.
@@ -1285,8 +1289,8 @@ impl BuildSlots {
             return Ok(false);
         }
         // The first claim is the build's start: a host that went past its CPU
-        // ceiling since the slot was granted starts nothing, and the slot is
-        // given back.
+        // ceiling since the slot was granted starts nothing. The hold is kept
+        // unclaimed, its deadline renewed, for the guard to ask again.
         if taken.unclaimed.contains_key(key)
             && let Some(why) = taken
                 .gauges
@@ -1294,15 +1298,15 @@ impl BuildSlots {
                 .and_then(|gauges| gauges.passed(Limit::Cpu))
         {
             // The start waits on the guard, as a build waiting for a slot
-            // does: its ticket opens `host:<name>:cpu`, and the guard's next
-            // `yard slot run` takes a slot again once the host is back within
-            // the ceiling.
+            // does: its ticket opens `host:<name>:cpu`, and the guard, which
+            // goes on asking while the answer says so ([`CPU_HELD`]), claims
+            // once the host is back within the ceiling.
             let ticket = taken.keys.get(key).and_then(|need| need.ticket);
             taken.guarded.entry(Limit::Cpu).or_default().extend(ticket);
-            taken.give_back(key);
-            self.forget(key);
-            self.changed.notify_all();
-            return Err(format!("the host is past its CPU ceiling: {why}"));
+            taken
+                .unclaimed
+                .insert(key.to_string(), Instant::now() + CLAIM_WITHIN);
+            return Err(format!("{CPU_HELD}: {why}"));
         }
         // A claimed hold is written again when its guard names a new `pid`:
         // the command's group, once the command runs.
