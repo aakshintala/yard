@@ -864,6 +864,11 @@ impl Store {
         self.clock.now()
     }
 
+    /// Let `duration` pass on the store's clock (a fake one moves on).
+    pub fn sleep(&self, duration: Duration) {
+        self.clock.sleep(duration);
+    }
+
     /// Milliseconds the store's clock's time zone is ahead of UTC at `at`.
     pub fn utc_offset_ms(&self, at: Timestamp) -> i64 {
         self.clock.utc_offset_ms(at)
