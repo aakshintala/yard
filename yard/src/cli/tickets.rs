@@ -255,6 +255,44 @@ pub(super) fn ticket_command(
             );
             Output::new(capture, text)
         }
+        TicketCommand::Place {
+            ticket,
+            node,
+            decision,
+            by,
+        } => {
+            let by = named(by)?;
+            let read = store.ticket(*ticket)?;
+            if read.state == crate::store::TicketState::Closed {
+                return Err(CliError::Usage(format!("{ticket} is closed")));
+            }
+            let pipeline = config.shape(&read).pipeline;
+            if pipeline.node(node).is_none() {
+                let nodes: Vec<&str> = pipeline.nodes.iter().map(|n| n.name.as_str()).collect();
+                return Err(CliError::Usage(format!(
+                    "pipeline {} has no node {node}; its nodes: {}",
+                    pipeline.name,
+                    nodes.join(", ")
+                )));
+            }
+            let named_decision = store.decision_named(decision)?;
+            if named_decision.ticket != Some(*ticket) {
+                return Err(CliError::Usage(format!(
+                    "{decision} is not a decision on {ticket}: record one there first"
+                )));
+            }
+            let name = named_decision.name();
+            let rows = store.place_ticket(*ticket, node, by, &name, |_| guard())?;
+            let text = format!(
+                "{ticket} placed at {node} of pipeline {} under {name}; {}",
+                pipeline.name,
+                rows.iter().map(event_line).collect::<Vec<_>>().join("; ")
+            );
+            Output::new(
+                json!({"ticket": ticket, "node": node, "decision": name}),
+                text,
+            )
+        }
         TicketCommand::Ready => ready(
             store.ready_ordered()?,
             &store.started()?,
@@ -502,6 +540,7 @@ pub(super) fn run_pass(
                 .repos
                 .get(&repo)
                 .map_or(0, |repo| repo.receipt_days),
+            pipelines: env.config.repo_pipelines(&repo),
             merge_check: env
                 .config
                 .repos

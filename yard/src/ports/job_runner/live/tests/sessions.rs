@@ -325,6 +325,7 @@ fn in_process_jobs_under_a_yard_config() {
     assert_eq!(runner.wait(&job).unwrap(), JobState::Succeeded);
 
     let spec = JobSpec {
+        models: None,
         kind: JobKind::Activation,
         brief: "The brief.\n".to_string(),
         activation: Some(super::super::super::ActivationJob {
@@ -375,6 +376,7 @@ fn a_job_with_a_token_does_not_start_when_the_config_gives_no_api_address() {
     assert_eq!(setup.runs(), 0);
 
     let activation = JobSpec {
+        models: None,
         kind: JobKind::Activation,
         brief: "The brief.\n".to_string(),
         activation: Some(super::super::super::ActivationJob {
@@ -422,6 +424,7 @@ fn a_base_run_gets_the_lane_token_of_its_check_in_its_environment_only() {
         let runner = LiveJobRunner::new(config);
         let key = "t-3-check-1-1";
         let spec = JobSpec {
+            models: None,
             head: None,
             token: token.map(|token| LaneToken(token.to_string())),
             worktree: lane,
@@ -466,6 +469,7 @@ fn a_restarted_runner_starts_no_base_run_for_a_check_whose_token_it_lost() {
         config.check_tests = Some(config.check.clone());
         let key = "t-3-check-1-1";
         let spec = JobSpec {
+            models: None,
             head: None,
             token: token.map(|token| LaneToken(token.to_string())),
             worktree: lane,
@@ -584,6 +588,7 @@ fn an_activation_does_not_get_the_hosts_test_threads() {
     let runner = LiveJobRunner::new(config);
     setup.record("DONE", "Closed the topic.");
     let spec = JobSpec {
+        models: None,
         head: None,
         kind: JobKind::Activation,
         activation: Some(super::super::super::ActivationJob {
@@ -1021,6 +1026,39 @@ fn a_stopped_builtin_job_keeps_its_usage() {
     assert!(result.log.ends_with("stderr"), "{}", result.log);
 }
 
+/// A job given a token limit is stopped by its supervisor once its turns
+/// reach it, though its harness would run on: it fails, keeps its usage and
+/// says why (a summary job's reserve, console-api.md).
+#[test]
+fn a_builtin_job_that_overruns_its_token_limit_is_stopped_there() {
+    let setup = Setup::new("limit");
+    let stream = recorded("clean-end.stdout");
+    let turns: Vec<&str> = stream
+        .lines()
+        .filter(|line| line.contains("\"type\":\"assistant\"") || line.contains("\"init\""))
+        .collect();
+    fs::write(setup.bin("claude.stdout"), turns.join("\n") + "\n").unwrap();
+    // The harness holds after its turns: only the limit ends it.
+    fs::write(setup.bin("claude.hold"), "").unwrap();
+    let runner = LiveJobRunner::new(setup.harnessed(&[]));
+    let spec = JobSpec {
+        token_limit: Some(1),
+        ..setup.spec(JobKind::Build)
+    };
+    let job = runner.start("t-3-build-1-1", &spec).unwrap();
+    assert_eq!(
+        runner.wait_for(&job, wait::bound()).unwrap(),
+        Some(JobState::Failed)
+    );
+    let result = runner.result(&job).unwrap();
+    assert!(result.tokens.unwrap() >= 1, "{result:?}");
+    let log = fs::read_to_string(&result.log).unwrap();
+    assert!(
+        log.contains("reaching its limit of 1, and was stopped"),
+        "{log}"
+    );
+}
+
 /// A write the supervisor cannot make fails the job, rather than leaving a
 /// success a resume cannot continue.
 #[test]
@@ -1150,7 +1188,9 @@ fn a_check_gets_its_share_of_the_cores_unless_check_env_names_it() {
         base_timeout_ms: None,
         failed_test_pattern: None,
         running_test_pattern: None,
+        test_report: None,
         cache_max_gb: None,
+        build_threads: None,
     };
     let share =
         |builds, check_env, cores| super::super::build_share(&order(builds, check_env), cores);
@@ -1184,6 +1224,7 @@ fn a_started_check_runs_with_its_share_and_a_check_env_value_wins() {
     config.check_env = vec!["CARGO_BUILD_JOBS=3".to_string()];
     let runner = LiveJobRunner::new(config);
     let spec = JobSpec {
+        models: None,
         builds: Some(1),
         ..setup.spec(JobKind::Check)
     };
@@ -1223,6 +1264,7 @@ fn a_base_rerun_gets_the_share_its_checks_order_recorded() {
     assert_eq!(config.builds, None);
     let runner = LiveJobRunner::new(config);
     let spec = JobSpec {
+        models: None,
         head: None,
         token: None,
         worktree: lane,
@@ -1475,6 +1517,7 @@ fn two_checks_at_once_run_in_their_slots_own_checkouts() {
     let runner = LiveJobRunner::new(config);
     let start = |key: &str, slot: u32| {
         let spec = JobSpec {
+            models: None,
             head: Some(CommitSha(head.clone())),
             worktree: lane.clone(),
             slot: Some(slot),
@@ -1538,6 +1581,7 @@ fn a_failed_checks_base_run_uses_the_same_slot() {
     let runner = LiveJobRunner::new(config);
     let key = "t-3-check-1-1";
     let spec = JobSpec {
+        models: None,
         head: Some(CommitSha(head.clone())),
         worktree: lane,
         slot: Some(2),
@@ -1595,6 +1639,7 @@ fn a_failed_checks_rerun_uses_the_same_slot_at_the_commit_it_checked() {
     let runner = LiveJobRunner::new(config);
     let key = "t-3-check-1-1";
     let spec = JobSpec {
+        models: None,
         head: Some(CommitSha(head.clone())),
         worktree: lane,
         slot: Some(2),
@@ -1632,6 +1677,7 @@ fn a_check_whose_slot_checkout_cannot_be_readied_runs_no_check() {
     config.check = format!("touch {}", ran.display());
     let runner = LiveJobRunner::new(config);
     let spec = JobSpec {
+        models: None,
         head: Some(CommitSha("0".repeat(40))),
         worktree: lane,
         slot: Some(1),
@@ -1691,6 +1737,7 @@ fn an_activation_puts_its_permission_prompts_to_the_owner() {
     )
     .unwrap();
     let spec = JobSpec {
+        models: None,
         kind: JobKind::Activation,
         brief: "The brief.\n".to_string(),
         activation: Some(super::super::super::ActivationJob {
@@ -1794,6 +1841,7 @@ fn an_unanswered_prompt_gets_the_expiry_message() {
     )
     .unwrap();
     let spec = JobSpec {
+        models: None,
         kind: JobKind::Activation,
         brief: "The brief.\n".to_string(),
         activation: Some(super::super::super::ActivationJob {
@@ -1853,6 +1901,7 @@ fn an_activation_that_cannot_bind_its_prompt_socket_does_not_start() {
     let key = "t-0-activation-1-9";
     assert!(setup.job_dir(key).join("ask").as_os_str().len() > 120);
     let spec = JobSpec {
+        models: None,
         kind: JobKind::Activation,
         brief: "The brief.\n".to_string(),
         activation: Some(super::super::super::ActivationJob {
@@ -1906,7 +1955,10 @@ fn a_check_with_a_command_runs_it_under_the_checks_settings_with_no_base_run() {
     let runner = LiveJobRunner::new(config);
     let plain = runner.prepare(&setup.spec(JobKind::Check)).unwrap();
     let spec = JobSpec {
-        command: Some("scripts/merge-check.sh".to_string()),
+        models: None,
+        command: Some(crate::ports::job_runner::CheckCommand::new(
+            "scripts/merge-check.sh",
+        )),
         ..setup.spec(JobKind::Check)
     };
 
@@ -1937,6 +1989,7 @@ fn each_review_brief_states_ending_the_job_as_the_one_exception_to_its_rule() {
     let runner = LiveJobRunner::new(config);
     let review = setup.spec(JobKind::Review);
     let merge = JobSpec {
+        models: None,
         merge_review: Some("This branch (t-3): Widget".to_string()),
         ..review.clone()
     };
@@ -2407,4 +2460,27 @@ fn the_shipped_build_and_fix_briefs_name_no_one_repos_commands() {
         assert!(yard.contains("`cargo test <module>`"), "{name}");
         assert!(yard.contains(rule), "{name}");
     }
+}
+
+/// A first pick is no fallback because a later entry's harness is refused:
+/// only an entry before the one chosen is passed over (models.md, section 3).
+#[test]
+fn a_refused_entry_after_the_one_chosen_is_not_passed_over() {
+    let setup = Setup::new("refused-after");
+    let list = vec![
+        harnessed_entry("example/a-1", "a", "fiber"),
+        harnessed_entry("example/b-1", "b", "claude"),
+    ];
+    let spec = setup.spec(JobKind::Build);
+    let refuses =
+        |e: &Model| (e.harness.as_deref() == Some("claude")).then(|| "claude".to_string());
+    let pick = pick_refused(&list, &spec, refuses);
+    assert_eq!(pick.chosen.unwrap().model, "example/a-1");
+    assert_eq!(pick.skipped, vec![]);
+
+    // The refused entry first is a fallback.
+    let list = vec![list[1].clone(), list[0].clone()];
+    let pick = pick_refused(&list, &spec, refuses);
+    assert_eq!(pick.chosen.unwrap().model, "example/a-1");
+    assert_eq!(pick.skipped.len(), 1);
 }

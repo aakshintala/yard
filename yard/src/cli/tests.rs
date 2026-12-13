@@ -20,6 +20,7 @@ mod board;
 mod commands;
 mod decisions;
 mod parks;
+mod spec_gap_ruling;
 mod tickets;
 
 /// A quote of a line that still shows each of `open`, as a Verifier

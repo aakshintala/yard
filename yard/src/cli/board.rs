@@ -126,6 +126,10 @@ pub(super) fn post_command(
         }
         Ok::<_, StoreError>(post)
     });
+    // A refused `--seen` stores nothing: not even the post's files (t-606).
+    if let Err(StoreError::Stale { .. } | StoreError::BadSeen(_)) = written {
+        store.discard_uploads(&ids, from)?;
+    }
     let post = match written {
         Err(StoreError::Stale {
             seen,

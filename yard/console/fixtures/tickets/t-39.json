@@ -1,5 +1,13 @@
 {
   "after": null,
+  "blocked_by": [],
+  "blocks": [
+    {
+      "ticket": "t-51",
+      "title": "Blocked",
+      "state": null
+    }
+  ],
   "decisions": [],
   "done_when": [
     "The notice fades after 10 s",

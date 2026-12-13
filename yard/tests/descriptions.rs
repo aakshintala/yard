@@ -19,6 +19,7 @@ use yard::ports::github::{CheckState, GitHub};
 use yard::ports::job_runner::fake::FakeJobRunner;
 use yard::ports::job_runner::{JobKind, JobOutput, JobState};
 use yard::store::{Cause, DecisionKind, NewTicket, Store, TicketKind};
+use yard::templates::{PrTemplate, SHIPPED_PR};
 use yard::types::{CommitSha, IssueNumber, PrNumber, TicketId, Tier, Timestamp};
 
 const REPO: &str = "example/widgets";
@@ -32,6 +33,8 @@ struct World {
     github: FakeGitHub,
     jobs: FakeJobRunner,
     git: FakeGit,
+    /// The repo's `pr_template`; the shipped `pr.md` unless a test sets it.
+    pr_template: PrTemplate,
 }
 
 impl Drop for World {
@@ -56,6 +59,7 @@ impl World {
             github: FakeGitHub::new(),
             jobs,
             git: FakeGit::new(),
+            pr_template: PrTemplate::default(),
         }
     }
 
@@ -112,10 +116,11 @@ impl World {
                 docs: Default::default(),
                 merge: Default::default(),
                 receipt_days: 0,
+                pipelines: Default::default(),
                 merge_lock_lease: std::time::Duration::from_secs(60),
                 pull_requests: Default::default(),
                 check_timeout: std::time::Duration::from_secs(1800),
-                pr_template: Default::default(),
+                pr_template: self.pr_template.clone(),
                 briefs: std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
                     .join("briefs")
                     .into(),
@@ -398,7 +403,12 @@ fn a_ticket_body_edit_while_ci_runs_reaches_the_pr_before_it_merges() {
 
 #[test]
 fn job_written_text_reaches_github_with_no_secret_path_or_host() {
-    let world = World::new("redact");
+    let mut world = World::new("redact");
+    // The shipped `pr.md` leaves out `## Decisions` (descriptions.md,
+    // section 4); a repo's own `pr_template` may put it back, and a
+    // decision there is redacted like any other part.
+    world.pr_template =
+        PrTemplate::parse(&format!("{SHIPPED_PR}\n## Decisions\n\n{{decisions}}\n")).unwrap();
     let token = "yard_worker_abcdefghijklmnopqrstuvwxyz234567abcdefghijklmnop";
     let loaded = "ghs_aLoadedInstallationToken";
     let redactor = Redactor::new(

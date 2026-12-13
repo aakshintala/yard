@@ -1685,6 +1685,7 @@ mod tests {
                     running: Vec::new(),
                     base_timed_out: false,
                     token_lost: false,
+                    test_report: None,
                 },
                 files: Vec::new(),
             },
@@ -2670,6 +2671,7 @@ mod tests {
         let head = "0123456789abcdef";
         let spec = |kind: JobKind| JobSpec {
             command: None,
+            models: None,
             quota: Default::default(),
             head: Some(CommitSha(head.to_string())),
             builds: None,
@@ -2692,6 +2694,7 @@ mod tests {
             token: None,
             slot: None,
             lane: Default::default(),
+            token_limit: None,
         };
         let receipt = |key: &str| -> Option<Receipt> { store.review_receipt_of(key).unwrap() };
         let granted = |key: &str| store.review_grant(&repo, Some(key)).unwrap().is_ok();

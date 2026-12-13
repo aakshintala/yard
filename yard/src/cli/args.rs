@@ -23,11 +23,30 @@ pub enum CheckCommand {
 #[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PipelineCommand {
-    /// Print a pipeline as a table of node, type and edges. Only the
-    /// built-in `default`, today's order, exists yet.
+    /// Print a pipeline as a table of node, type and edges: the built-in
+    /// `default`, today's order, or one config gives as
+    /// `[pipeline.<name>]`.
     Show {
         /// The pipeline. Default: `default`.
         name: Option<String>,
+    },
+    /// Run the load rules of `docs/design/pipeline.md`, section 1, on the
+    /// `[pipeline.<name>]` and `[forms.<name>]` tables of a file, and print
+    /// each refusal. Exits non-zero when one is refused.
+    Check {
+        /// A config file, or one holding only those tables.
+        file: PathBuf,
+        /// Also list the open tickets the file's pipelines would park
+        /// `pipeline_changed`, as `yardd` would refuse to start on it. A
+        /// repo the file gives no `pipeline` keeps the one config gives it.
+        /// A role's.
+        #[arg(long)]
+        #[serde(default)]
+        against_open: bool,
+        /// The file's text, which the client reads and sends.
+        #[arg(skip)]
+        #[serde(default)]
+        text: Option<String>,
     },
 }
 
@@ -586,6 +605,25 @@ pub enum WorkCommand {
     /// List every piece of work, then every stream: slug, kind, `current` or
     /// `finished`, open threads, keeper or `-`, and name.
     List,
+    /// Hide a channel: it leaves the console's Channels list and every
+    /// count, and stays readable. By the owner (console-api.md, Amendment
+    /// 2026-12-06 (10)); General cannot be hidden.
+    Hide {
+        /// The piece of work or stream.
+        slug: String,
+        /// Who hides it: the owner. Default: the caller.
+        #[arg(long)]
+        by: Option<String>,
+    },
+    /// Show a hidden channel in the console's Channels list again. By the
+    /// owner.
+    Show {
+        /// The piece of work or stream.
+        slug: String,
+        /// Who shows it: the owner. Default: the caller.
+        #[arg(long)]
+        by: Option<String>,
+    },
 }
 
 /// `yard file` (console-api.md, Amendment 2026-12-06 (12)). `begin`,

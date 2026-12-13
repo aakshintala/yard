@@ -221,6 +221,17 @@ pub enum GitCall {
         worktree: Worktree,
         to: CommitSha,
     },
+    /// [`crate::ports::git::Git::stray_paths`]: the paths a discard would
+    /// remove; the reply is the list.
+    StrayPaths {
+        worktree: Worktree,
+    },
+    /// [`crate::ports::git::Git::discard_strays`]: what a review or verify
+    /// left in the worktree, discarded; the reply is the paths it held.
+    DiscardStrays {
+        worktree: Worktree,
+        to: CommitSha,
+    },
     Parents {
         worktree: Worktree,
         commit: CommitSha,
@@ -349,6 +360,8 @@ impl GitCall {
             | GitCall::AbortMerge { worktree }
             | GitCall::RenumberMigrations { worktree, .. }
             | GitCall::Reset { worktree, .. }
+            | GitCall::StrayPaths { worktree }
+            | GitCall::DiscardStrays { worktree, .. }
             | GitCall::Parents { worktree, .. }
             | GitCall::Tree { worktree, .. }
             | GitCall::ConflictMarkers { worktree, .. }
@@ -885,6 +898,7 @@ mod tests {
                 running: Vec::new(),
                 base_timed_out: false,
                 token_lost: false,
+                test_report: None,
             },
             files: vec![JobFile {
                 name: "stdout".to_string(),
@@ -1021,6 +1035,7 @@ mod tests {
             model: None,
             check: Some(CheckOrder {
                 builds: None,
+                build_threads: None,
                 check: "cargo test".to_string(),
                 check_tests: None,
                 base_branch: "main".to_string(),
@@ -1030,6 +1045,7 @@ mod tests {
                 failed_test_pattern: None,
                 cache_max_gb: None,
                 running_test_pattern: None,
+                test_report: None,
             }),
             job_timeout_ms: None,
             resume: None,
@@ -1053,6 +1069,7 @@ mod tests {
             slot: None,
             head: None,
             ending: None,
+            token_limit: None,
         };
         let key = "t-1-check-1-1".to_string();
         let token = Some("yard_lane_x".to_string());
@@ -1301,7 +1318,7 @@ mod tests {
             mem_pressure: Some(3),
             min_avail_mem_pct: 10,
             max_mem_pressure: None,
-            clear_below_gb: 0,
+            ..Default::default()
         };
         round_trip(
             Message::Heartbeat {

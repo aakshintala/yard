@@ -25,7 +25,10 @@ use crate::types::{CommitSha, ReviewId, TicketId, Tier};
 mod checks;
 mod jobs;
 mod pasted_text;
+mod sccache;
 mod sessions;
+mod test_report;
+mod threads;
 mod witness;
 use witness::{Witness, wait_for_session};
 
@@ -147,6 +150,7 @@ impl Setup {
             base_timeout: Duration::from_secs(30),
             failed_test_pattern: None,
             running_test_pattern: None,
+            test_report: None,
             job_timeout: None,
             session_keep_days: 60,
             lease: None,
@@ -301,6 +305,7 @@ impl Setup {
             follow_up: None,
         };
         JobSpec {
+            models: None,
             command: None,
             quota: Default::default(),
             not_harness: Vec::new(),
@@ -323,6 +328,7 @@ impl Setup {
             activation: None,
             docs: String::new(),
             lane: Default::default(),
+            token_limit: None,
             slot: None,
         }
     }
@@ -600,6 +606,7 @@ fn question_prompt(kind: TicketKind) -> String {
         .models
         .insert((JobKind::Questions, Tier::Normal), reviewer);
     let spec = JobSpec {
+        models: None,
         head: None,
         token: None,
         ticket_kind: kind,
@@ -731,6 +738,7 @@ fn run_check_under_order_timeouts(
     config.check = setup.script("check.sh", script);
     config.check_tests = Some(config.check.clone());
     let spec = JobSpec {
+        models: None,
         token: None,
         worktree: lane,
         ..setup.spec(JobKind::Check)

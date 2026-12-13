@@ -3,6 +3,7 @@
 //! One entry per thread, open or done, by when it started, the oldest at the top, with a line
 //! for each day; it opens at the newest. The box at the foot starts a thread there.
 
+use crate::ui::Fit as _;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -681,7 +682,7 @@ fn hm(at: i64) -> String {
         .to_owned()
 }
 
-fn mark_of(nav: Option<&Nav>, who: &str, size: f32, k: &Kit) -> El {
+pub(super) fn mark_of(nav: Option<&Nav>, who: &str, size: f32, k: &Kit) -> El {
     mark::view(
         nav.and_then(|n| n.mark(who)),
         nav.and_then(|n| n.picture(who)),
@@ -743,7 +744,7 @@ fn entry(r: &Row, nav: Option<&Nav>, k: &Kit) -> El {
             text(home::name(&from))
                 .font(k.ty.ui_medium)
                 .color(k.c.text_base)
-                .truncate(),
+                .fit(k),
         );
     if r.needs_you() {
         head = head.child(
@@ -828,7 +829,7 @@ fn day_line(words: String, k: &Kit) -> El {
 
 fn list(c: &Channel, k: &Kit) -> El {
     let nav = c.nav.as_ref();
-    let mut rows = col().w_full().pb(8.0).child(
+    let mut rows = col().w_full().grow(1.0).justify_end().pb(8.0).child(
         // The top of the list: once it is on screen, the page of older threads is read.
         el().key("channel-top").w_full().h(1.0).on_layout(
             |st: &mut State, [_, y, _, _]: [f32; 4]| {
@@ -930,10 +931,7 @@ fn foot(c: &Channel, k: &Kit, phone: bool) -> El {
         };
         out = out.child(
             row().w_full().justify_center().child(
-                Button::new(words)
-                    .variant(ButtonVariant::Outline)
-                    .on_press_tx(step)
-                    .build(k)
+                super::wrapping(words, k, |b| b.variant(ButtonVariant::Outline).on_press(step))
                     .key("new-replies"),
             ),
         );

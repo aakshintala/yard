@@ -43,7 +43,7 @@ The retry is logged as `job.retried` with the first job's id and its rule. A sec
 
 Built or filed: a GitHub 5xx or transport error waits (#189); a refused merge waits up to its cap (#189); a host with no connected worker waits (#175); a main whose CI is still running is not red (#164, #171).
 
-A wait has no end, so one that lasts needs a voice. `yardd` keeps one record per condition, not per ticket: `github`, `host:<name>`, `main:<repo>` and `ci:<repo>`, a host's guards, `host:<name>:disk` and `host:<name>:memory` (repos.md section 5), and `host:<name>:harness`, a ticket marked for the host whose step has no harness entry the host can run. While the host's worker is not connected, the wait ends on the tick its ticket loses the host mark or a `not-harness` mark it waited under, which `yardd` reads from its own state, but sends no harness alert, since entries cannot be read: worker.md's alert that the host is down is the voice. The first three open when the first pass waits on them. `ci:<repo>` opens when a ticket of the repo has waited on one head's checks for `[waits] ci_minutes` (default 60), counted from the step that began the wait, not from the push, since CI running for less than that is the common path; it closes when no ticket of the repo is past that time.
+A wait has no end, so one that lasts needs a voice. `yardd` keeps one record per condition, not per ticket: `github`, `host:<name>`, `main:<repo>` and `ci:<repo>`, a host's guards, `host:<name>:disk`, `host:<name>:memory` and `host:<name>:cpu` (repos.md section 5), and `host:<name>:harness`, a ticket marked for the host whose step has no harness entry the host can run. While the host's worker is not connected, the wait ends on the tick its ticket loses the host mark or a `not-harness` mark it waited under, which `yardd` reads from its own state, but sends no harness alert, since entries cannot be read: worker.md's alert that the host is down is the voice. The first three open when the first pass waits on them. `ci:<repo>` opens when a ticket of the repo has waited on one head's checks for `[waits] ci_minutes` (default 60), counted from the step that began the wait, not from the push, since CI running for less than that is the common path; it closes when no ticket of the repo is past that time.
 
 | Rule | Detail |
 |---|---|
@@ -66,6 +66,7 @@ The `parked` event gains `for`: who takes it, a role in every case but the one t
 |---|---|---|
 | `questions` | The role that filed the ticket; surveyor when no role did | The filer knows what was meant |
 | `question` (pipeline.md (A job ends through a tool)) | By the question's `kind`: `design` surveyor, `process` flywheel, `tools` switchyard | The role that owns the kind of answer. `yard park move` hands it on when it is another's |
+| `pipeline_changed` (pipeline.md, P7) | flywheel | The ticket's last node is gone from its pipeline: a role places it at a node with `yard ticket place`, under a decision |
 | `spec_gap` (review-rounds.md) | The role that filed the ticket; when no role did, the repo's `import.triage` role, and surveyor when that is unset | The same |
 | `surveyor` (records from before review-rounds.md) | surveyor | |
 | `no_ci_job` (review-rounds.md) | surveyor | Waiving a proof is a judgement about the ticket |
@@ -164,7 +165,7 @@ What a role does with a park, all of it existing commands:
 | Move | Command |
 |---|---|
 | Send the lane back with guidance | `yard unpark <ticket> --note <text>` (#109): the note reaches the next job's brief and the PR body |
-| Settle a question or a finding | `yard answer` (releases a `questions` park), `yard settle` (releases a `round_limit` or `surveyor` park when no open finding is left, a `finding_stuck` park when no stuck finding is left, a `spec_gap` park when no unanswered `spec_gap` finding is left), `yard unpark --ruling` |
+| Settle a question or a finding | `yard answer` (releases a `questions` park), `yard settle` (releases a `round_limit` or `surveyor` park when no open finding is left, a `finding_stuck` park when no stuck finding is left, a `spec_gap` park when no unanswered `spec_gap` finding is left), `yard unpark --ruling`. On a `spec_gap` park the one command that rules is `yard unpark <ticket> --ruling <text>`, and its alert names it: the ruling decides every gap the park names, a surveyor hold on one included, the findings stay open for the fix, and no `yard settle` follows (t-616) |
 | Send the lane to repair with a ruling | `yard unpark <ticket> --ruling <text>` on a park where a check ran and failed, or on a `merge_conflict` park; section 3a says what runs. A plain `yard unpark` runs as before |
 | Run a failed check again: the host failed it, not the change | `yard unpark <ticket> --recheck`, with or without `--ruling`, on a `job_failed` park at the check step: the check runs again before any repair; a pass goes on to push, a failure sends the lane to repair. Refused on any other park, naming its reason and step. Section 3a |
 | Lift a brake | `yard unpark` for `round_limit`, `spend.stopped` and `no_progress`. An unpark of a `round_limit` park is the acknowledgement: the ticket runs its next round, and every later one, with no `yard ack` (`yard ack` alone leaves the ticket stopped) |
@@ -193,7 +194,7 @@ Saving work after each job. A commit that exists on one host only is lost when t
 | Rule | Detail |
 |---|---|
 | Where it goes | After every job, whatever its end (succeeded, failed, stopped, timed out), the conductor pushes the work to `refs/yard/wip/<branch>`. A ref outside `refs/heads/` and `refs/tags/` is not a branch: it moves no PR and starts no workflow |
-| Uncommitted work | A job that ends with a dirty worktree and no commit by the conductor (a failed or stopped job) has its files saved too: the conductor writes the worktree's tree, untracked files included and ignored files left out, as one commit on top of the head, through a temporary index that starts from the worktree's own (so a file the job force-added past `.gitignore` is kept), and pushes that. A succeeded build or fix is saved after the conductor commits what it left, so the saved commit is the one `build.done` or `fix.done` records. The worktree, its index and the branch do not move |
+| Uncommitted work | A job that ends with a dirty worktree and no commit by the conductor (a failed or stopped job) has its files saved too: the conductor writes the worktree's tree, untracked files included and ignored files left out, as one commit on top of the head, through a temporary index that starts from the worktree's own (so a file the job force-added past `.gitignore` is kept), and pushes that. A succeeded build or fix is saved after the conductor commits what it left, so the saved commit is the one `build.done` or `fix.done` records. The worktree, its index and the branch do not move. A review, behaviour review or verify job is the exception: its dirty files are discarded, not saved, and no save follows it (pipeline.md section 1, the `review` node; D-640-1) |
 | Starting from a saved commit | A job on another host checks out the last real commit and lays the saved tree over it as uncommitted changes, so the lane sees what the last job left. The worktree is made beside its path and moved into place once the files are over it, so a crash never leaves the real path half restored. This applies whether or not the host already has the ticket's local branch, an imported ticket's branch (made from the remote one before the worktree) included; the saved head must descend from the local branch and from the remote branch it pushes to |
 | The branch | Pushed at the push step only, after the local check, as today. CI runs once per checked head |
 | Who reads the saved ref | A job that starts on another host, and the re-rooting of worker.md section 7. A clone does not bring such a ref, so the runner fetches `refs/yard/wip/<branch>` by name. It starts from the saved head when that descends from the branch's head, and from the branch's head otherwise: ancestry decides, not dates |
@@ -267,7 +268,8 @@ The change should not be made. The taker reads the workflow edit and rules that 
 
 | Unpark of a `workflow_edit` park | The remote branch's head | What happens |
 |---|---|---|
-| Plain, or with a ruling | Equals the head the park recorded | As identities.md: `yardd` records `Pushed` and goes on. A ruling is recorded as a decision |
+| Plain | Equals the head the park recorded | As identities.md: `yardd` records `Pushed` and goes on |
+| With `--ruling` | Equals the head the park recorded | Refused, and the park stays: the change is already pushed, so a send-back would not undo it and recording the push would go on against the ruling. The refusal names the plain unpark (t-618) |
 | With `--ruling` | Is what it was when the ticket parked (nothing pushed) | A fix job starts on the job that made the head, with the ruling and the park's `paths` in its brief. Its commit goes to the local check and then to the push step, which compares again: no workflow change pushes as any head does, and a workflow change parks `workflow_edit` again |
 | Plain | Is what it was when the ticket parked | Refused, naming both shas, as today |
 | Either | Anything else | Refused, naming the three shas: someone pushed a commit that is not the parked head |
@@ -305,9 +307,11 @@ Where roles share `yardd`'s account. A role's session that runs under `yardd`'s 
 
 | Rule | Detail |
 |---|---|
-| Stale | A park whose topic has no post from its taker for `[parks] stale_hours` (default 4) |
+| Stale | A park whose taker has not acted on it for `[parks] stale_hours` (default 4, at least 1). An action is a post in the park's topic, or a record on the ticket the taker wrote (an unpark, answer, move or ruling), since the topic opened; the clock starts when the topic opens. Measured by action, not by posts alone, so the rule holds when the board no longer gives a park a thread |
+| The owner's park | A park whose taker is `owner` is skipped: it is already in the owner's Needs you, and the absent test means nothing for the owner (D-149-1) |
+| A moved park | A `park.moved` opens a new topic to the new taker, which starts a fresh clock and allows a fresh alert: the new taker can sit on it too. So the alert is once per taker, bounded by the number of moves (D-149-1) |
 | A taker that is not there | The limit is `[parks] absent_minutes` (default 30) while the taker has no running activation and no connected `yard wait`. A taker is connected while a `yard wait --for <taker>` call is open, and for 60 seconds after one returns. A `yard wait` that is retrying after `yardd` restarted is not connected. A taker that is working gets the 4 hours; one that is gone is reported at once |
-| What happens | One `alert` post to `owner`, naming the ticket, the reason, the taker and the age. Not repeated for that park |
+| What happens | One `alert` post to `owner`, naming the ticket, the reason, the taker and the age. Not repeated for that park while its taker stays the same |
 | With activations (roles.md section 3) | An activation on a park that ends unsettled twice already posts its alert (roles.md section 3; console-api.md (Alerts a role acts on) says who gets it); the stale rule covers a taker that never started |
 | A parked ticket and its lane | A parked ticket does not take a lane (#131), so a stale park costs a ticket's time and no capacity |
 

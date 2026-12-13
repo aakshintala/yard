@@ -58,7 +58,7 @@ One JSON object per line, with a `type`. Calls from `yardd` have an `id`; the wo
 | `fetch` | yardd | `id`, `key`, `file`, `offset`, `max` | Copy a job file to `yardd`. Reply: `data` (base64), `eof` |
 | `cancel` | yardd | `id`, `key`, `kind` | `JobRunner::stop`. Under the ticket's lock: stops a running job; for a key with no job dir, creates the dir and takes its lock with `STOPPED`, a tombstone, so a `launch` for that key handled later starts nothing and reports the job `stopped`. A check also tombstones its base key. Replies once the job no longer runs and the tombstone is on disk |
 | `git` | yardd | `id`, `op`, `repo`, `ticket`, `worktree`, `args` | One `Git` port call: `op` is the name of a method of the `Git` port, such as `worktree`, `commit`, `push` or `remove_worktree`. The port's trait is the list; this document does not repeat it. Reply: the method's return value. `remove_worktree` writes `<state>/closed/<ticket>` before it removes anything; after that, every `git` call for the ticket but the ones that clean up after it (`remove_worktree`, `delete_branch`, `save_closed`, `delete_closed`) fails, so a late `push` or `worktree` from a dead pass cannot bring the branch or worktree back |
-| `heartbeat` | worker | `seq`, `running` (jobs running), `gauges`: the host's guarded disks (`disks[]`: `path`, `free_gb`, `min_free_gb`, `lanes`, `unreadable`, the lanes disk first; a disk that could not be read is kept, `unreadable`, and counts as past its floor), its memory (`memory`: `total_mb`, `avail_mb`), `mem_pressure` (Linux), and its floors `min_avail_mem_pct` and `max_mem_pressure` (repos.md section 5) | The first as the connection opens, then every 15 s. A heartbeat sent after the worker's finished for a job never counts that job in running. |
+| `heartbeat` | worker | `seq`, `running` (jobs running), `gauges`: the host's guarded disks (`disks[]`: `path`, `free_gb`, `min_free_gb`, `lanes`, `unreadable`, the lanes disk first; a disk that could not be read is kept, `unreadable`, and counts as past its floor), its memory (`memory`: `total_mb`, `avail_mb`), `mem_pressure` (Linux), `cpu_pressure` (Linux; repos.md, Amendment 2026-12-12), and its floors `min_avail_mem_pct`, `max_mem_pressure` and `max_cpu_pressure` (repos.md section 5) | The first as the connection opens, then every 15 s. A heartbeat sent after the worker's finished for a job never counts that job in running. |
 | `heartbeat_ack` | yardd | `seq`, `token_expires_at` (as in `registered`) | Reply to each heartbeat, renewing the host's lease (section 5). A worker that reads no line from `yardd` for 45 s drops the connection and reconnects (a `yardd` that sends calls and no acks is not dropped, and the lease then runs out instead); `yardd` drops a worker it has not heard from in 45 s |
 | `log.append` | worker | `job` (the key), `from`, `events` (lines of the job's `events.jsonl`, secrets already removed) | The session log (harness.md section 3). Sent while a model job runs and once more at its end, one batch per job at a time, about 1 MiB at most. `yardd` stores a batch only when `from` is the number it expects next, and only for a job that ran on the worker's host (the review worker: a review side job). An empty batch asks for the number alone, as the worker does for each job on a new connection |
 | `log.next` | yardd | `job`, `next`, `closed` (absent when false) | Reply to `log.append`: the number the job's next event must have. The worker sends again from it, so a restart on either side loses and repeats nothing. `closed` says the job's ticket is closed in the store, merged or not; a parked ticket is open. The worker sends an empty `log.append` for an ended check too, and again about once a minute for an ended job whose log is whole, so it learns when the ticket closes; then it has the job's directories removed (`remove`, below; harness.md section 3, t-620) |
@@ -203,8 +203,8 @@ The reasons are a closed list in code. A refusal `yardd` gains later gets a name
 | `outranked` | A lane or job slot was free or came free in this tick and went to a ticket ranked above this one. `cause` is that ticket and the key that ranked it (`t-12 priority`), one per key of order.md section 3 and section 6a: `priority`, `main_fix`, `urgent_time`, `placed`, `started`, `waited_longer`, `claimed_earlier` (a job slot, section 6a), `milestone` or `id` | admission |
 | `repo_lanes` | The repo is at its lane ceiling | admission |
 | `job_cap` | Every job slot on the host was taken for the whole tick (section 6a). `cause` as for `lane_cap` | admission |
-| `build_slot` | No build slot: full, the repo's share, a guard, memory or disk: `cause` is `full`, `repo_full`, `guard_disk`, `guard_memory`, `unread`, `clearing` (the repo's cache is being cleared), `unkept` (the slot's hold could not be stored), `memory`, `disk` or `main_fix` (a red main's fix that fits waits too, and goes first: order.md (The fix of a red main goes first for a build slot)), one per variant of `HeldBack` and per limit a guard holds for, and the figures are in `detail` | `HeldBack` |
-| `memory`, `disk` | The host is past that floor | placement, admission |
+| `build_slot` | No build slot: full, the repo's share, a guard, memory or disk: `cause` is `full`, `repo_full`, `guard_disk`, `guard_memory`, `guard_cpu`, `spacing` (a build 30 seconds after the last start on a host that reads its CPU pressure: repos.md section 5), `unread`, `clearing` (the repo's cache is being cleared), `unkept` (the slot's hold could not be stored), `memory`, `disk` or `main_fix` (a red main's fix that fits waits too, and goes first: order.md (The fix of a red main goes first for a build slot)), one per variant of `HeldBack` and per limit a guard holds for, and the figures are in `detail` | `HeldBack` |
+| `memory`, `disk`, `cpu` | The host is past that floor, or its CPU pressure ceiling (repos.md section 5) | placement, admission |
 | `host` | No connected host lists the repo, the host is down, or it has sent no reading | placement, admission, `Wait::HostDown` |
 | `no_tools` | The host has no tools version yet (section 9) | `Wait::NoTools` |
 | `paused` | Launching is paused | admission |
@@ -257,6 +257,18 @@ The rule: every model job a worker launches runs with `RUST_TEST_THREADS` set to
 | Where it is shown | The worker sends its `test_threads` in its `capacity`, and `yard status` prints each host's value beside its ceilings (`test_threads <n>`, or `unknown` for a worker that has not sent it). `yard settings` prints it from the same place once that command exists (settings.md) |
 
 Rejected: 2 threads. A targeted run barely slows at 4, and a full run still finishes in reasonable time (owner, 2026-12-08). Rejected: counting an agent's own `cargo test` against the build slots. Yard does not see a command an agent runs in its shell.
+
+## 6d. A build or fix job tests its own change
+
+Decision P-2795, a light-gate trial (owner, posts 2785 and 2793).
+
+The problem. The local check and a pull request's CI no longer run the test suite; the suite runs on main only, after merge. So a build or fix job is the only place its own change gets tested before it merges.
+
+The rule, for every build and fix job in this repo:
+
+1. Before handing off, the job runs the tests for the code it changed (`cargo test <module path or test name>` from `yard/`), and adds or updates tests for any behaviour it adds or changes.
+2. In its handoff the job answers two questions: "What changes did you make?" and "How do you know it works?" The second names each test command it ran and that command's result.
+3. A review reads that answer against the diff. Missing tests for changed behaviour, or a claim that no command backs, is a finding.
 
 ## 7. Linux pieces
 

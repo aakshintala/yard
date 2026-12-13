@@ -37,6 +37,7 @@ mod archive;
 pub mod check_perms;
 pub mod doctor;
 pub(crate) mod file;
+mod form_path;
 mod journal;
 mod ledger;
 mod lessons;
@@ -891,10 +892,50 @@ pub fn run(cli: &Cli) -> Result<Output, CliError> {
             &mut std::io::stdin(),
         );
     }
-    // Built into this binary: no store or yardd is needed to print it.
-    if let Command::Pipeline { command } = &cli.command {
-        return pipeline_command(command);
+    // Built into this binary: no store or yardd is needed to print it or
+    // check a file. A check against the open tickets reads the store, so
+    // it sends the file's text on.
+    let mut read_pipeline = None;
+    match &cli.command {
+        Command::Pipeline {
+            command:
+                PipelineCommand::Check {
+                    file,
+                    against_open: true,
+                    ..
+                },
+        } => {
+            let text = std::fs::read_to_string(file)
+                .map_err(|error| CliError::Usage(format!("{}: {error}", file.display())))?;
+            pipeline_file(&text)?;
+            let mut command = cli.command.clone();
+            if let Command::Pipeline {
+                command: PipelineCommand::Check { text: slot, .. },
+            } = &mut command
+            {
+                *slot = Some(text);
+            }
+            read_pipeline = Some(command);
+        }
+        Command::Pipeline { command } => {
+            let config = cli.config.as_deref().map(Config::load).transpose()?;
+            return pipeline_command(command, None, config.as_ref());
+        }
+        _ => {}
     }
+    let sent;
+    let cli = match read_pipeline {
+        Some(command) => {
+            sent = Cli {
+                config: cli.config.clone(),
+                json: cli.json,
+                direct: cli.direct,
+                command,
+            };
+            &sent
+        }
+        None => cli,
+    };
     if cli.direct {
         let yard = std::env::current_exe().map_err(CliError::Exe)?;
         let output = run_live(cli, &yard)?;
@@ -1056,19 +1097,107 @@ fn config_path(cli: &Cli) -> Result<&Path, CliError> {
         .ok_or_else(|| CliError::Usage("name the config with --config or YARD_CONFIG".to_string()))
 }
 
-/// `yard pipeline show`: the named pipeline as a table, and as JSON its
-/// nodes with their type, edges, `when` and `limit`.
-fn pipeline_command(command: &PipelineCommand) -> Result<Output, CliError> {
-    use conductor::pipeline::{NodeType, When};
-    let PipelineCommand::Show { name } = command;
-    let pipeline = conductor::Pipeline::default_pipeline();
-    let name = name.as_deref().unwrap_or("default");
-    if name != pipeline.name {
-        return Err(CliError::Usage(format!(
-            "no pipeline {name}: only the built-in {} exists",
-            pipeline.name
-        )));
+/// `n` and `noun`, plural but for one.
+fn plural(n: usize, noun: &str) -> String {
+    match n {
+        1 => format!("1 {noun}"),
+        n => format!("{n} {noun}s"),
     }
+}
+
+/// The pipelines and forms of a file's text, or every refusal, one per
+/// line.
+fn pipeline_file(text: &str) -> Result<conductor::pipeline_load::Loaded, CliError> {
+    conductor::pipeline_load::load(text).map_err(|faults| {
+        CliError::Usage(format!(
+            "{} refused:\n{}",
+            plural(faults.len(), "rule"),
+            faults.join("\n")
+        ))
+    })
+}
+
+/// `yard pipeline show`: the named pipeline as a table, and as JSON its
+/// nodes with their type, edges, `when` and `limit`. `yard pipeline check`:
+/// the file's pipelines refused or loaded, and with `--against-open` the
+/// open tickets of `store` they would park.
+fn pipeline_command(
+    command: &PipelineCommand,
+    store: Option<&Store>,
+    config: Option<&Config>,
+) -> Result<Output, CliError> {
+    use conductor::pipeline::{NodeType, When};
+    let name = match command {
+        PipelineCommand::Show { name } => name,
+        PipelineCommand::Check {
+            file,
+            against_open,
+            text,
+        } => {
+            let text = match text {
+                Some(text) => text.clone(),
+                None => std::fs::read_to_string(file)
+                    .map_err(|error| CliError::Usage(format!("{}: {error}", file.display())))?,
+            };
+            let loaded = pipeline_file(&text)?;
+            let names: Vec<&String> = loaded.pipelines.keys().collect();
+            let mut lines = vec![format!(
+                "{}: {} and {} load",
+                file.display(),
+                plural(loaded.pipelines.len(), "pipeline"),
+                plural(loaded.forms.len(), "form")
+            )];
+            let mut parks = Vec::new();
+            if *against_open {
+                let (Some(store), Some(config)) = (store, config) else {
+                    return Err(CliError::NeedsService("pipeline check --against-open"));
+                };
+                let settings = conductor::pipeline_load::repo_settings(&text)
+                    .map_err(|faults| CliError::Usage(faults.join("\n")))?;
+                for (repo, setting) in &settings {
+                    let refused = loaded.refuse_choice(repo, setting);
+                    if !refused.is_empty() {
+                        return Err(CliError::Usage(refused.join("\n")));
+                    }
+                }
+                let pipeline_of = |ticket: &Ticket| {
+                    let setting = settings.get(&ticket.repo).cloned().or_else(|| {
+                        config
+                            .repos
+                            .get(&ticket.repo)
+                            .and_then(|repo| repo.pipeline.clone())
+                    });
+                    loaded.for_kind(setting.as_ref(), ticket.kind)
+                };
+                parks = conductor::pipeline_load::would_park(store, &pipeline_of)?;
+                lines.push(match parks.len() {
+                    0 => "no open ticket would park pipeline_changed".to_string(),
+                    n => format!("{} would park pipeline_changed:", plural(n, "open ticket")),
+                });
+                lines.extend(parks.iter().map(|park| format!("  {}", park.line())));
+            }
+            let value = json!({"pipelines": names, "forms": loaded.forms.keys().collect::<Vec<_>>(), "parks": parks});
+            return Output::new(value, lines.join("\n"));
+        }
+    };
+    let name = name.as_deref().unwrap_or("default");
+    let configured = config.map(|config| &config.pipelines);
+    let Some(pipeline) = configured.map_or_else(
+        || conductor::pipeline_load::Loaded::default().get(name),
+        |loaded| loaded.get(name),
+    ) else {
+        let mut known = vec!["default".to_string()];
+        known.extend(
+            configured
+                .into_iter()
+                .flat_map(|loaded| loaded.pipelines.keys().cloned()),
+        );
+        known.dedup();
+        return Err(CliError::Usage(format!(
+            "no pipeline {name}: config gives {}",
+            known.join(", ")
+        )));
+    };
     let nodes: Vec<Value> = pipeline
         .nodes
         .iter()
@@ -1088,8 +1217,16 @@ fn pipeline_command(command: &PipelineCommand) -> Result<Output, CliError> {
                 NodeType::Review(kind) => value["kind"] = json!(kind),
                 _ => {}
             }
+            if let Some(command) = &node.command {
+                value["run"] = json!(command.run);
+                value["receipt"] = json!(command.receipt);
+                if let Some(secs) = command.timeout_secs {
+                    value["timeout_secs"] = json!(secs);
+                }
+            }
             match node.when {
                 Some(When::Diagnoses) => value["when"] = json!("diagnoses"),
+                Some(When::Bug) => value["when"] = json!("bug"),
                 Some(When::SecondReview) => value["when"] = json!("second_review"),
                 None => {}
             }
@@ -1107,6 +1244,7 @@ fn pipeline_command(command: &PipelineCommand) -> Result<Output, CliError> {
         "name": pipeline.name,
         "nodes": nodes,
         "rounds_node": pipeline.rounds_node,
+        "unreviewed": pipeline.unreviewed,
     });
     Output::new(value, pipeline.table().trim_end().to_string())
 }
@@ -1220,7 +1358,7 @@ pub(crate) fn request(command: &Command) -> Result<Request, CliError> {
         | Command::Post(PostArgs { text_file, .. }) => Some(text_file),
         Command::Job {
             command: JobCommand::End { form, .. },
-        } => Some(form),
+        } => form_path::checked(form)?,
         Command::Job {
             command: JobCommand::Run { prompt_file, .. },
         } => Some(prompt_file),
@@ -1607,7 +1745,7 @@ pub fn execute_store_on(
         Command::Credential { .. } => Err(CliError::Usage(
             "credential is git's helper and runs in the client".to_string(),
         )),
-        Command::Pipeline { command } => pipeline_command(command),
+        Command::Pipeline { command } => pipeline_command(command, Some(store), Some(config)),
         Command::Waits { days } => waits(store, *days),
         Command::Flake {
             command: FlakeCommand::List,
@@ -1701,6 +1839,18 @@ pub fn execute_store_on(
         Command::Role {
             command: RoleCommand::Remove { .. },
         } => Err(CliError::NeedsService("role remove")),
+        Command::Work {
+            command: command @ (WorkCommand::Hide { slug, by } | WorkCommand::Show { slug, by }),
+        } => {
+            let hide = matches!(command, WorkCommand::Hide { .. });
+            let work = store.set_hidden(slug, hide, named(by)?)?;
+            let text = format!(
+                "{} {}",
+                work.slug,
+                if work.hidden { "hidden" } else { "shown" }
+            );
+            Output::new(work, text)
+        }
         Command::Work {
             command: WorkCommand::List,
         } => {

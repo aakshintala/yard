@@ -4,6 +4,7 @@
 //! chip shows its upload's progress; a failed upload keeps the post unsent and its chip offers
 //! the error and Retry.
 
+use crate::ui::Fit as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -136,11 +137,11 @@ fn keep(st: &mut State, to: Target) {
         return;
     };
     let list = list.clone();
-    let _ = if list.is_empty() {
-        st.prefs.remove(&key)
+    if list.is_empty() {
+        st.unset(&key);
     } else {
-        st.prefs.set(&key, &list)
-    };
+        st.put(&key, &list);
+    }
 }
 
 /// The files kept under `draft`.
@@ -498,11 +499,11 @@ fn edit_closed(st: &mut State, draft: &str, f: impl FnOnce(&mut Vec<Attached>, O
     let key = key(draft);
     let mut list: Vec<Attached> = st.prefs.get(&key).unwrap_or_default();
     f(&mut list, st.attached.as_deref());
-    let _ = if list.is_empty() {
-        st.prefs.remove(&key)
+    if list.is_empty() {
+        st.unset(&key);
     } else {
-        st.prefs.set(&key, &list)
-    };
+        st.put(&key, &list);
+    }
 }
 
 /// [`uploaded`] for the draft kept under `draft` when its box is not open.
@@ -578,7 +579,7 @@ pub fn chips(list: &[Attached], to: Target, sending: bool, k: &Kit) -> Option<El
                         text(a.name.clone())
                             .font(k.ty.small_medium)
                             .color(k.c.text_base)
-                            .truncate()
+                            .fit(k)
                             .key(format!("chip-name-{i}")),
                     )
                     .child(
@@ -589,7 +590,7 @@ pub fn chips(list: &[Attached], to: Target, sending: bool, k: &Kit) -> Option<El
                             } else {
                                 k.c.text_muted
                             })
-                            .truncate()
+                            .fit(k)
                             .key(format!("chip-status-{i}")),
                     ),
             );
@@ -631,7 +632,7 @@ pub fn buttons(to: Target, phone: bool, sending: bool, k: &Kit) -> El {
         Button::new(label)
             .variant(ButtonVariant::Ghost)
             .disabled(sending)
-            .on_press_tx(move |st: &mut State, tx: &mut Tx| pick(st, to, from, tx))
+            .on_press(move |st: &mut State, tx: &mut Tx| pick(st, to, from, tx))
             .build(k)
             .key(key)
     };

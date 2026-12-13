@@ -15,6 +15,7 @@ fn a_repos_check_timeout_reaches_its_check() {
     let repo = &config.repos["example/widgets"];
     assert_eq!(repo.check_timeout_secs, Some(5400));
     let spec = JobSpec {
+        models: None,
         command: None,
         quota: Default::default(),
         not_harness: Vec::new(),
@@ -38,6 +39,7 @@ fn a_repos_check_timeout_reaches_its_check() {
         slot: None,
         builds: None,
         lane: Default::default(),
+        token_limit: None,
     };
     let order = |config: &Config| {
         let live = live_ports(
@@ -89,6 +91,7 @@ fn live_ports_gives_a_repo_its_own_briefs_and_every_other_job_the_shared_ones() 
     std::fs::create_dir_all(&own).unwrap();
     std::fs::write(own.join("build.md"), "# OWN-1 {{ticket}}\n").unwrap();
     let spec = JobSpec {
+        models: None,
         command: None,
         quota: Default::default(),
         not_harness: Vec::new(),
@@ -112,6 +115,7 @@ fn live_ports_gives_a_repo_its_own_briefs_and_every_other_job_the_shared_ones() 
         slot: None,
         builds: None,
         lane: Default::default(),
+        token_limit: None,
     };
     let prompt = |repo: Option<&str>| {
         let live = live_ports(&config, &yard_binary(), repo, &Default::default()).unwrap();
@@ -917,4 +921,44 @@ fn topic_place_over_the_socket_refuses_a_destination_that_is_not_exactly_one() {
         );
     }
     assert_eq!(world.store.works().unwrap()[0].open, 0);
+}
+
+#[test]
+fn work_hide_and_show_store_the_flag_for_the_owner_and_refuse_general_a_role_and_others() {
+    let world = World::new("work-hide");
+    world
+        .yard(&[
+            "work",
+            "open",
+            "--name",
+            "Design",
+            "--slug",
+            "design",
+            "--scope",
+            "All of it",
+            "--by",
+            "surveyor",
+        ])
+        .unwrap();
+    let hide = |verb: &str, slug: &str, by: &str| {
+        world
+            .yard(&["work", verb, slug, "--by", by])
+            .map(|o| o.text)
+    };
+    assert_eq!(hide("hide", "design", "owner").unwrap(), "design hidden");
+    assert!(world.store.work("design").unwrap().hidden);
+    assert_eq!(hide("show", "design", "owner").unwrap(), "design shown");
+    assert!(!world.store.work("design").unwrap().hidden);
+    assert_eq!(hide("hide", "design", "admin").unwrap(), "design hidden");
+    assert!(hide("show", "design", "flywheel").is_err());
+    assert!(
+        world.store.work("design").unwrap().hidden,
+        "a refusal writes nothing"
+    );
+    let general = hide("hide", "general", "owner").unwrap_err().to_string();
+    assert!(general.contains("General"), "{general}");
+    assert!(
+        hide("hide", "flywheel", "owner").is_err(),
+        "a role's page is no channel"
+    );
 }

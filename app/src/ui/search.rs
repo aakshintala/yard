@@ -10,6 +10,7 @@
 //! end of the list is reached, by scrolling, by focus or by the Down key (point 4). From 900
 //! points Up and Down move through the rows and Return opens one (Amendment (11), Keys).
 
+use crate::ui::Fit as _;
 use rune::{El, Key, ScrollSpec, Span, TextEdit, Tx, col, el, row, text};
 use rune_kit::search::Fold;
 use rune_kit::{Button, ButtonVariant, Dialog, Kit, Menu, MenuItem, TextField};
@@ -646,10 +647,10 @@ fn result(f: &Found, words: &[&str], typed: &str, selected: bool, k: &Kit) -> El
             row()
                 .w_full()
                 .gap(8.0)
-                .child(top.grow(1.0).min_w(0.0).truncate())
+                .child(top.grow(1.0).min_w(0.0).fit(k))
                 .child(small(super::when(at), k)),
         )
-        .child(small(under, k));
+        .child(small(under, k).wrap());
     if let Some(line) = line {
         out = out.child(bold(line, words, k).color(k.c.text_muted).wrap());
     }
@@ -668,10 +669,7 @@ fn open_result(st: &mut State, f: &Found, typed: &str) {
     };
     match f {
         Found::Topic(t) => thread::open_found(st, origin, t.id, t.title.clone(), typed),
-        Found::Ticket(t) => super::push(
-            st,
-            Screen::Stub(super::stub::Stub::new(format!("Ticket {}", t.id))),
-        ),
+        Found::Ticket(t) => super::ticket::open(st, t.id.clone()),
     }
 }
 
@@ -1718,14 +1716,14 @@ mod tests {
     }
 
     #[test]
-    fn a_ticket_result_opens_the_stub_its_page_stands_in_for() {
+    fn a_ticket_result_opens_its_page() {
         let fake = Arc::new(Fake::console());
         let mut rt = home(&fake, PHONE);
         open(&mut rt, "bar-search");
         search(&mut rt, "box");
         rt.click("result-t-56");
         rt.frame(1.0 / 60.0);
-        assert!(read(&mut rt, |st| matches!(st.top(), Screen::Stub(s) if s.name == "Ticket t-56")));
+        assert!(read(&mut rt, |st| matches!(st.top(), Screen::Ticket(t) if t.id == "t-56")));
     }
 
     #[test]

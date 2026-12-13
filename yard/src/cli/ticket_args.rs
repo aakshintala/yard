@@ -71,6 +71,25 @@ pub enum TicketCommand {
         #[arg(long)]
         by: Option<String>,
     },
+    /// Put a ticket at a node of its pipeline (`docs/design/pipeline.md`,
+    /// "How the position is derived"): the walk starts there from now on.
+    /// The remedy for a `pipeline_changed` park, which it releases. A role's,
+    /// under a decision recorded on the ticket. The merge guard still reads
+    /// the head: a ticket placed at the merge merges only a reviewed head
+    /// with no open finding.
+    Place {
+        #[arg(value_parser = parse_ticket)]
+        ticket: TicketId,
+        /// A node of the ticket's pipeline (`yard pipeline show`).
+        node: String,
+        /// The decision on this ticket that says why, `D-<ticket>-<n>`.
+        #[arg(long)]
+        decision: String,
+        /// The role placing it. Checked against the caller's token: it must
+        /// be the caller's own name. Default: the caller.
+        #[arg(long)]
+        by: Option<String>,
+    },
     /// Print the ready list: open tickets with no open blocker and no live claim.
     Ready,
     /// Send a ticket back to the old tools (`docs/design/move.md`, section

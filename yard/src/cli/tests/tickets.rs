@@ -1558,6 +1558,186 @@ fn a_closing_pass_waits_while_another_pass_holds_the_ticket() {
     assert_eq!(world.git.removed().len(), 1);
 }
 
+/// A valid pipeline that has one review, a code review, and no
+/// behaviour review.
+const ONE_REVIEW: &str = r#"
+[pipeline.default.build]
+type = "job"
+brief = "build"
+done = "check"
+
+[pipeline.default.check]
+type = "check"
+pass = "publish"
+fail = "repair"
+
+[pipeline.default.repair]
+type = "job"
+brief = "repair"
+limit = { park = 2, reason = "job_failed" }
+done = "check"
+
+[pipeline.default.publish]
+type = "publish"
+done = "wait_ci"
+
+[pipeline.default.wait_ci]
+type = "wait_ci"
+pass = "review"
+
+[pipeline.default.review]
+type = "review"
+kind = "code"
+approved = "merge"
+findings = "fix"
+
+[pipeline.default.fix]
+type = "job"
+brief = "fix"
+limit = { alert = 4, park = 6, reason = "round_limit" }
+done = "check"
+
+[pipeline.default.merge]
+type = "merge"
+"#;
+
+/// Append `event` to t-1's record.
+fn append_to_t1(world: &World, event: &Event) {
+    let (name, payload) = event.to_record().unwrap();
+    world
+        .store
+        .append_event(TicketId(1), &name, &payload)
+        .unwrap();
+}
+
+/// pipeline.md, P7: `yard pipeline check` prints each refusal of a
+/// file, and with `--against-open` names the open tickets it would park
+/// `pipeline_changed`.
+#[test]
+fn pipeline_check_refuses_a_file_and_lists_the_tickets_it_would_park() {
+    let world = World::new("pipeline-check");
+    world.new_ticket("Work", &[]);
+    // t-1's last node done is the behaviour review, which the file's
+    // pipeline does not have.
+    append_to_t1(
+        &world,
+        &Event::Reviewed {
+            node: None,
+            job: crate::types::JobId(1),
+            review: crate::types::ReviewId(1),
+            commit: crate::types::CommitSha("c1".to_string()),
+            findings: Vec::new(),
+            kind: crate::store::ReviewKind::Behaviour,
+            causes: Vec::new(),
+        },
+    );
+    let file = world.dir.join("pipeline.toml");
+    std::fs::write(&file, ONE_REVIEW).unwrap();
+    let path = file.to_str().unwrap();
+    let loaded = world.yard(&["pipeline", "check", path]).unwrap();
+    assert!(
+        loaded.text.ends_with("1 pipeline and 0 forms load"),
+        "{}",
+        loaded.text
+    );
+    let open = world
+        .yard(&["pipeline", "check", path, "--against-open"])
+        .unwrap();
+    assert_eq!(open.value["parks"][0]["ticket"], "t-1");
+    assert_eq!(open.value["parks"][0]["node"], "behaviour_review");
+    assert!(
+        open.text.contains(
+            "t-1 (example/widgets): its last node behaviour_review is not in pipeline default"
+        ),
+        "{}",
+        open.text
+    );
+    // A file with no review: refused, each rule on its line.
+    let no_review = ONE_REVIEW
+        .split("[pipeline.default.review]")
+        .next()
+        .unwrap()
+        .replace("pass = \"review\"", "pass = \"merge\"")
+        + "[pipeline.default.merge]\ntype = \"merge\"\n";
+    std::fs::write(&file, no_review).unwrap();
+    let refused = world
+        .yard(&["pipeline", "check", path])
+        .unwrap_err()
+        .to_string();
+    assert!(refused.contains("no review node"), "{refused}");
+    assert!(refused.contains("wait_ci `pass` → merge"), "{refused}");
+}
+
+/// `yard ticket place`: a role puts a ticket at a node of its pipeline
+/// under a decision on it, which releases a `pipeline_changed` park; a
+/// node the pipeline lacks and a decision on another ticket are refused.
+#[test]
+fn ticket_place_puts_a_ticket_at_a_node_and_releases_a_pipeline_changed_park() {
+    let world = World::new("ticket-place");
+    world.new_ticket("Work", &[]);
+    world.new_ticket("Other", &[]);
+    let on = |ticket| {
+        world
+            .store
+            .record_decision(
+                TicketId(ticket),
+                crate::store::DecisionKind::Role,
+                "Its review node was renamed: place it at the review.",
+                None,
+                Some("flywheel"),
+                None,
+            )
+            .unwrap()
+            .name()
+    };
+    let decision = on(1);
+    let elsewhere = on(2);
+    append_to_t1(
+        &world,
+        &Event::Parked(crate::conductor::ParkReport {
+            step: crate::conductor::Step::Review,
+            reason: ParkReason::PipelineChanged,
+            seen: "the ticket's last node, security_review, is gone".to_string(),
+            logs: Vec::new(),
+        }),
+    );
+    let place = |node: &str, decision: &str| {
+        world.yard_as(
+            "flywheel",
+            &[
+                "ticket",
+                "place",
+                "t-1",
+                node,
+                "--decision",
+                decision,
+                "--by",
+                "flywheel",
+            ],
+        )
+    };
+    let error = place("security_review", &decision).unwrap_err().to_string();
+    assert!(
+        error.contains("pipeline default has no node security_review"),
+        "{error}"
+    );
+    let error = place("merge", &elsewhere).unwrap_err().to_string();
+    assert!(error.contains("is not a decision on t-1"), "{error}");
+    let placed = place("code_review", &decision).unwrap();
+    assert_eq!(placed.value["node"], "code_review");
+    let rows = world.store.events(TicketId(1)).unwrap();
+    let names: Vec<&str> = rows.iter().map(|row| row.name.as_str()).collect();
+    assert_eq!(names[names.len() - 2..], ["ticket.placed", "unparked"]);
+    let placed = &rows[rows.len() - 2].payload;
+    assert_eq!(placed["node"], "code_review");
+    assert_eq!(placed["by"], "flywheel");
+    assert_eq!(placed["decision"], decision.as_str());
+    // With no park open, a placement releases nothing.
+    place("merge", &decision).unwrap();
+    let rows = world.store.events(TicketId(1)).unwrap();
+    assert_eq!(rows.last().unwrap().name, "ticket.placed");
+}
+
 #[test]
 fn check_forget_deletes_the_ticket_s_receipts() {
     let world = World::new("check-forget");

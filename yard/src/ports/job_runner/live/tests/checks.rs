@@ -48,6 +48,28 @@ fn a_not_harness_mark_skips_that_harnesses_entries_for_every_kind() {
     }
 }
 
+/// A job node's `models` names the step whose list the job walks, in place
+/// of the list of its kind.
+#[test]
+fn a_node_that_names_a_models_list_takes_that_steps_list() {
+    let setup = Setup::new("node-models");
+    let mut config = setup.config();
+    config.models.insert(
+        (JobKind::Diagnose, Tier::Normal),
+        vec![entry("example/diagnoser", "d")],
+    );
+    let runner = LiveJobRunner::new(config);
+    let mut spec = setup.spec(JobKind::Build);
+    spec.authors.clear();
+    let own = runner.pick(&spec).unwrap().chosen.unwrap().model;
+    assert_eq!(own, "example/builder");
+    spec.models = Some(JobKind::Diagnose);
+    assert_eq!(
+        runner.pick(&spec).unwrap().chosen.unwrap().model,
+        "example/diagnoser"
+    );
+}
+
 /// A fix whose build's family has an entry the ticket's marks pass over takes
 /// the next entry of another family instead of waiting for the first.
 #[test]
@@ -390,6 +412,7 @@ fn a_failed_check_reruns_its_failing_tests_on_the_base_tip_and_names_those_faili
     let runner = LiveJobRunner::new(config);
     let key = "t-3-check-1-1";
     let spec = JobSpec {
+        models: None,
         head: None,
         token: None,
         worktree: lane,
@@ -415,6 +438,7 @@ fn a_failed_check_reruns_its_failing_tests_on_the_base_tip_and_names_those_faili
             running: Vec::new(),
             base_timed_out: false,
             token_lost: false,
+            test_report: None,
         }
     );
 
@@ -443,6 +467,7 @@ fn a_failed_test_that_passes_its_rerun_passes_the_check_and_is_named_flaky() {
     let runner = LiveJobRunner::new(config);
     let key = "t-3-check-1-1";
     let spec = JobSpec {
+        models: None,
         head: None,
         token: None,
         worktree: lane,
@@ -463,6 +488,7 @@ fn a_failed_test_that_passes_its_rerun_passes_the_check_and_is_named_flaky() {
             running: Vec::new(),
             base_timed_out: false,
             token_lost: false,
+            test_report: None,
         }
     );
     let log = rerun_log(&setup, key);
@@ -483,6 +509,7 @@ fn a_test_that_fails_its_rerun_too_goes_on_alone_to_the_base_run() {
     let runner = LiveJobRunner::new(config);
     let key = "t-3-check-1-1";
     let spec = JobSpec {
+        models: None,
         head: None,
         token: None,
         worktree: lane,
@@ -526,6 +553,7 @@ fn a_check_rerun_whole_that_passes_names_no_test_flaky() {
         let runner = LiveJobRunner::new(config);
         let key = "t-3-check-1-1";
         let spec = JobSpec {
+            models: None,
             head: None,
             token: None,
             worktree: lane,
@@ -570,6 +598,7 @@ fn a_rerun_that_fails_early_leaves_the_tests_it_never_ran_failed() {
     let runner = LiveJobRunner::new(config);
     let key = "t-3-check-1-1";
     let spec = JobSpec {
+        models: None,
         head: None,
         token: None,
         worktree: lane,
@@ -603,6 +632,7 @@ fn a_rerun_that_fails_a_new_test_besides_the_old_one_names_both() {
     let runner = LiveJobRunner::new(config);
     let key = "t-3-check-1-1";
     let spec = JobSpec {
+        models: None,
         head: None,
         token: None,
         worktree: lane,
@@ -637,6 +667,7 @@ fn a_rerun_that_names_a_test_without_a_pass_line_shows_no_flake() {
     let runner = LiveJobRunner::new(config);
     let key = "t-3-check-1-1";
     let spec = JobSpec {
+        models: None,
         head: None,
         token: None,
         worktree: lane,
@@ -670,6 +701,7 @@ fn a_rerun_log_naming_a_longer_test_does_not_show_a_shorter_one_ran() {
     let runner = LiveJobRunner::new(config);
     let key = "t-3-check-1-1";
     let spec = JobSpec {
+        models: None,
         head: None,
         token: None,
         worktree: lane,
@@ -698,6 +730,7 @@ fn a_check_that_fails_its_whole_rerun_too_fails() {
     let runner = LiveJobRunner::new(config);
     let key = "t-3-check-1-1";
     let spec = JobSpec {
+        models: None,
         head: None,
         token: None,
         worktree: lane,
@@ -734,6 +767,7 @@ fn a_failed_check_on_a_branch_behind_main_makes_no_base_run() {
     let runner = LiveJobRunner::new(config);
     let key = "t-3-check-1-1";
     let spec = JobSpec {
+        models: None,
         head: None,
         token: None,
         worktree: lane,
@@ -754,6 +788,7 @@ fn a_failed_check_on_a_branch_behind_main_makes_no_base_run() {
             running: Vec::new(),
             base_timed_out: false,
             token_lost: false,
+            test_report: None,
         }
     );
     assert!(!setup.root.join(format!("state/{key}-base")).exists());
@@ -771,6 +806,7 @@ fn a_failed_check_that_names_no_test_reports_none_and_runs_no_base() {
     let runner = LiveJobRunner::new(config);
     let key = "t-3-check-1-1";
     let spec = JobSpec {
+        models: None,
         head: None,
         token: None,
         worktree: lane,
@@ -791,6 +827,7 @@ fn a_failed_check_that_names_no_test_reports_none_and_runs_no_base() {
             running: Vec::new(),
             base_timed_out: false,
             token_lost: false,
+            test_report: None,
         }
     );
     assert!(!setup.root.join(format!("state/{key}-base")).exists());
@@ -812,6 +849,7 @@ fn a_base_run_is_killed_at_the_base_timeout_and_names_nothing_failing_there() {
     let runner = LiveJobRunner::new(config);
     let key = "t-3-check-1-1";
     let spec = JobSpec {
+        models: None,
         head: None,
         token: None,
         worktree: lane,
@@ -834,6 +872,7 @@ fn a_base_run_is_killed_at_the_base_timeout_and_names_nothing_failing_there() {
             running: Vec::new(),
             base_timed_out: true,
             token_lost: false,
+            test_report: None,
         }
     );
     assert!(!base.join("checkout").exists());
@@ -856,6 +895,7 @@ fn a_base_run_gets_the_base_timeout_not_the_check_timeout() {
     let runner = LiveJobRunner::new(config);
     let key = "t-3-check-1-1";
     let spec = JobSpec {
+        models: None,
         token: None,
         worktree: lane,
         ..setup.spec(JobKind::Check)
@@ -875,6 +915,7 @@ fn a_base_run_gets_the_base_timeout_not_the_check_timeout() {
             running: Vec::new(),
             base_timed_out: false,
             token_lost: false,
+            test_report: None,
         }
     );
 }
@@ -910,6 +951,7 @@ fn a_base_run_from_an_order_is_killed_at_the_orders_base_timeout() {
             running: Vec::new(),
             base_timed_out: true,
             token_lost: false,
+            test_report: None,
         }
     );
 }
@@ -919,6 +961,7 @@ fn an_order_carries_its_repos_timeouts_to_the_runner() {
     let setup = Setup::new("order-timeouts");
     let order = CheckOrder {
         builds: Some(5),
+        build_threads: None,
         check: "true".to_string(),
         check_tests: None,
         base_branch: "develop".to_string(),
@@ -928,6 +971,7 @@ fn an_order_carries_its_repos_timeouts_to_the_runner() {
         failed_test_pattern: None,
         cache_max_gb: None,
         running_test_pattern: None,
+        test_report: None,
     };
     let runner = LiveJobRunner::new(setup.config().with_check(&order));
     assert_eq!(runner.check_order(), order);
@@ -955,6 +999,7 @@ fn stopping_a_check_during_its_base_run_stops_that_run_and_removes_its_worktree(
     let runner = LiveJobRunner::new(config);
     let key = "t-3-check-1-1";
     let spec = JobSpec {
+        models: None,
         head: None,
         token: None,
         worktree: lane,
@@ -1004,6 +1049,7 @@ fn a_check_with_a_separator_in_an_earlier_command_reruns_its_failing_tests_on_th
     let runner = LiveJobRunner::new(config);
     let key = "t-3-check-1-1";
     let spec = JobSpec {
+        models: None,
         head: None,
         token: None,
         worktree: lane,
@@ -1024,6 +1070,7 @@ fn a_check_with_a_separator_in_an_earlier_command_reruns_its_failing_tests_on_th
             running: Vec::new(),
             base_timed_out: false,
             token_lost: false,
+            test_report: None,
         }
     );
     // The base run gets the names after check_tests' own arguments, on the tip.
@@ -1043,6 +1090,7 @@ fn a_failed_check_with_no_check_tests_makes_no_base_run_and_names_none_failing_t
     let runner = LiveJobRunner::new(config);
     let key = "t-3-check-1-1";
     let spec = JobSpec {
+        models: None,
         head: None,
         token: None,
         worktree: lane,
@@ -1063,6 +1111,7 @@ fn a_failed_check_with_no_check_tests_makes_no_base_run_and_names_none_failing_t
             running: Vec::new(),
             base_timed_out: false,
             token_lost: false,
+            test_report: None,
         }
     );
     assert!(!setup.root.join(format!("state/{key}-base")).exists());
@@ -1085,6 +1134,7 @@ fn a_base_run_left_running_when_check_tests_is_unset_is_stopped_on_wait() {
     let runner = LiveJobRunner::new(config.clone());
     let key = "t-3-check-1-1";
     let spec = JobSpec {
+        models: None,
         head: None,
         token: None,
         worktree: lane,
@@ -1137,6 +1187,7 @@ fn a_timed_out_check_runs_its_failed_and_still_running_tests_on_the_base() {
     let runner = LiveJobRunner::new(config);
     let key = "t-3-check-1-1";
     let spec = JobSpec {
+        models: None,
         head: None,
         token: None,
         worktree: lane,
@@ -1164,6 +1215,7 @@ fn a_timed_out_check_runs_its_failed_and_still_running_tests_on_the_base() {
             running: vec!["widgets::b".to_string()],
             base_timed_out: false,
             token_lost: false,
+            test_report: None,
         }
     );
 }
@@ -1193,6 +1245,7 @@ fn a_base_run_killed_at_its_timeout_fails_the_tests_still_running_there() {
             base_timed_out: true,
             token_lost: false,
             flaky: Vec::new(),
+            test_report: None,
         }
     );
 }
@@ -1227,6 +1280,7 @@ fn a_base_run_killed_at_its_timeout_keeps_the_tests_it_names_the_branch_did_not(
             base_timed_out: true,
             token_lost: false,
             flaky: Vec::new(),
+            test_report: None,
         }
     );
 }
@@ -1268,6 +1322,7 @@ fn a_base_run_that_waits_on_the_clone_lock_does_not_hold_the_wait_past_its_timeo
     let runner = LiveJobRunner::new(config);
     let key = "t-3-check-1-1";
     let spec = JobSpec {
+        models: None,
         head: None,
         token: None,
         worktree: lane,
@@ -1322,6 +1377,7 @@ fn a_base_run_that_waits_on_the_clone_lock_does_not_hold_the_wait_past_its_timeo
             running: Vec::new(),
             base_timed_out: false,
             token_lost: false,
+            test_report: None,
         }
     );
 }
@@ -1338,6 +1394,7 @@ fn a_base_run_started_after_its_check_was_stopped_never_runs() {
     let runner = LiveJobRunner::new(config);
     let key = "t-3-check-1-1";
     let spec = JobSpec {
+        models: None,
         head: None,
         token: None,
         worktree: lane,
@@ -1402,6 +1459,7 @@ fn a_stop_waits_for_a_rerun_start_that_is_readying_the_slots_checkout() {
     let runner = LiveJobRunner::new(config);
     let key = "t-3-check-1-1";
     let spec = JobSpec {
+        models: None,
         head: None,
         token: None,
         worktree: lane,
@@ -1491,6 +1549,7 @@ fn a_rerun_is_registered_as_a_start_while_it_readies_the_slots_checkout() {
     let runner = LiveJobRunner::new(config);
     let key = "t-3-check-1-1";
     let spec = JobSpec {
+        models: None,
         head: Some(CommitSha(head)),
         worktree: lane,
         slot: Some(2),
@@ -1544,6 +1603,7 @@ fn a_late_supervisor_for_a_base_run_stopped_after_its_checkout_is_made_runs_noth
     let runner = LiveJobRunner::new(config);
     let key = "t-3-check-1-1";
     let spec = JobSpec {
+        models: None,
         head: None,
         token: None,
         worktree: lane.clone(),
@@ -1589,6 +1649,7 @@ fn a_left_behind_job_dir_is_checked_at_the_tier_it_launches_at() {
     assert!(runner.find(key).unwrap().is_none());
 
     let deep = JobSpec {
+        models: None,
         head: None,
         token: None,
         tier: Tier::Deep,
@@ -1677,6 +1738,7 @@ fn a_repair_brief_names_the_failed_tests_and_quotes_the_last_200_lines_of_the_ch
     let lines: Vec<String> = (1..=250).map(|n| format!("line {n}")).collect();
     fs::write(&log, lines.join("\n")).unwrap();
     let spec = JobSpec {
+        models: None,
         head: None,
         token: None,
         repair: Some(CheckFailure {
@@ -1716,6 +1778,7 @@ fn a_repair_brief_for_a_timed_out_check_names_the_failed_and_the_still_running_t
     let prompt = |key: &str, tests: &[&str], running: &[&str]| {
         let names = |names: &[&str]| names.iter().map(|name| name.to_string()).collect();
         let spec = JobSpec {
+            models: None,
             head: None,
             token: None,
             repair: Some(CheckFailure {
@@ -1756,6 +1819,7 @@ fn a_repair_brief_for_a_timed_out_check_names_the_failed_and_the_still_running_t
 fn a_fix_job_sent_a_conflicted_merge_gets_the_merge_brief_with_main_and_the_files() {
     let setup = Setup::new("merge");
     let spec = JobSpec {
+        models: None,
         head: None,
         token: None,
         conflict: Some(MergeConflict {
@@ -1787,6 +1851,7 @@ fn the_review_of_a_merge_resolution_gets_the_merge_review_brief_with_its_section
     let section =
         "This branch (t-3): Widget\n\n- `src/lib.rs`: main moves\n\n```diff\n+{{brief}}\n```";
     let spec = JobSpec {
+        models: None,
         head: None,
         token: None,
         merge_review: Some(section.to_string()),
@@ -1841,6 +1906,7 @@ fn a_repair_brief_never_quotes_a_log_outside_the_job_dirs() {
     let runner = setup.runner();
     for (n, log) in [&secret, &link, &dotted].into_iter().enumerate() {
         let spec = JobSpec {
+            models: None,
             head: None,
             token: None,
             repair: Some(CheckFailure {

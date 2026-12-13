@@ -46,6 +46,7 @@ pub(crate) fn device(size: (f32, f32), profile: Profile) -> Device {
         now: || NOW,
         zone: utc,
         pane: [size.0, size.1],
+        unsaved: false,
     }
 }
 
@@ -229,14 +230,16 @@ fn drawing(rt: &mut Runtime<State>) -> String {
         "home-list",
         "home-bar",
         "bar-home",
-        "bar-system",
-        "bar-new",
+        "bar-home-dot",
+        "bar-inbox",
+        "bar-tickets",
+        "home-new",
+        "home-system",
         "needs-more",
         "needs",
         "main",
         "rail",
         "side-system",
-        "bar-settings",
         "side-settings",
         "settings",
         "settings-picture",
@@ -316,6 +319,9 @@ fn drawing(rt: &mut Runtime<State>) -> String {
         "question-34",
         "form-18",
         "permission-19",
+        "ticket-block",
+        "ticket-rail",
+        "ticket-facts",
     ];
     // The kit's root holds the screen and, over it, any sheet.
     let screen = rt
@@ -346,12 +352,22 @@ fn drawing(rt: &mut Runtime<State>) -> String {
                 .unwrap();
             (at, [rx, ry, rx + rw, ry + rh])
         });
+    // The bar floats over the page: an element drawn before it and reaching into it has the
+    // bar's pixels at that place, the bar's glyphs, which differ with the host's fonts.
+    let bar = all
+        .iter()
+        .position(|e| e.key.as_deref() == Some("home-bar"))
+        .map(|at| (at, all[at].rect));
     for (i, e) in all.into_iter().enumerate().filter(|(_, e)| !e.exiting) {
         let key = e.key.as_deref().filter(|k| KEYS.contains(k));
         let text = e.text.as_deref().filter(|t| !t.is_empty());
         if key.is_none() && text.is_none() {
             continue;
         }
+        let under_bar = bar.is_some_and(|(at, [bx, by, bw, bh])| {
+            let [x, y, w, h] = e.rect;
+            i < at && x < bx + bw && x + w > bx && y < by + bh && y + h > by
+        });
         if key.is_none()
             && covered.is_some_and(|(at, [x0, y0, x1, y1])| {
                 let [x, y, w, h] = e.rect;
@@ -365,7 +381,11 @@ fn drawing(rt: &mut Runtime<State>) -> String {
             "{} {:?} {x} {y} {rw} {rh} {}",
             key.unwrap_or("-"),
             text.unwrap_or(""),
-            colours(w, h, &rgba, scale, e.rect)
+            if under_bar {
+                "under the bar".to_owned()
+            } else {
+                colours(w, h, &rgba, scale, e.rect)
+            }
         );
         if let Some(label) = &e.label {
             out += &format!(" label={label:?}");
@@ -403,6 +423,7 @@ pub(crate) fn compare(rt: &mut Runtime<State>, name: &str) {
             path.display()
         );
     }
+    crate::access_tests::check(rt, name);
 }
 
 /// Where `now` first differs from `kept`: the line's number and the two lines, or `None` when
@@ -755,9 +776,9 @@ fn commit_line() -> String {
     "Commit abc123def456".to_owned()
 }
 
-/// Settings, opened from the bottom bar, with its reads landed.
+/// Settings, opened from home's gear, with its reads landed.
 pub(crate) fn settings_open(rt: &mut Runtime<State>) {
-    rt.click("bar-settings");
+    rt.click("home-settings");
     rt.frame(1.0 / 60.0);
     until(
         rt,
@@ -854,6 +875,7 @@ fn an_open_home_follows_the_clock_when_it_is_drawn_again() {
         now: || CLOCK.load(std::sync::atomic::Ordering::SeqCst),
         zone: utc,
         pane: [PHONE.0, PHONE.1],
+        unsaved: false,
     };
     let mut rt = runtime_with(&fake, kept(KEPT), device, PHONE);
     rt.update(|st, _| ui::home::refresh(st));
@@ -1055,8 +1077,7 @@ fn a_row_opens_its_channel_role_page_or_thread() {
         ("channel-general", "General", false),
         ("channel-eval", "eval", false),
         ("role-surveyor", "Surveyor", false),
-        ("bar-system", "System", false),
-        ("bar-new", "New thread", true),
+        ("home-new", "New thread", true),
     ] {
         rt.click(key);
         rt.frame(1.0 / 60.0);
@@ -1065,7 +1086,6 @@ fn a_row_opens_its_channel_role_page_or_thread() {
         } else {
             read(&mut rt, |st| match st.top() {
                 Screen::Channel(c) => c.place.title(),
-                Screen::System(_) => "System".into(),
                 _ => String::new(),
             })
         };
@@ -1541,17 +1561,15 @@ fn active(path: &str, body: &mut serde_json::Value) {
 }
 
 /// The opacities of the spinner's dots on screen, `d0` to `d24`.
-fn dots(rt: &Runtime<State>) -> Vec<f32> {
-    rt.elements()
-        .into_iter()
-        .filter(|e| {
-            e.key.as_deref().is_some_and(|k| {
-                k.strip_prefix('d')
-                    .is_some_and(|n| n.parse::<u32>().is_ok())
-            })
-        })
-        .map(|e| e.opacity)
-        .collect()
+/// The pixels of the one spinner on screen, a working role's, rendered now; `None` when none.
+fn spinner(rt: &mut Runtime<State>) -> Option<Vec<u8>> {
+    let all = rt.elements();
+    let n = all.iter().filter(|e| e.role == "progressbar").count();
+    assert!(n <= 1, "one spinner");
+    let at = |k: &String| k.starts_with("working-");
+    let key = all.into_iter().find_map(|e| e.key.filter(at))?;
+    let shot = rt.capture_subtree_pixels(&key).expect("renders");
+    (n == 1).then(|| shot.to_rgba().expect("has pixels").2)
 }
 
 #[test]
@@ -1568,10 +1586,9 @@ fn an_active_role_draws_an_indicator_and_no_words() {
     );
     // It moves for the role that is working.
     rt.frame(0.1);
-    let before = dots(&rt);
-    assert_eq!(before.len(), 25, "one spinner");
+    let before = spinner(&mut rt).expect("a spinner");
     rt.frame(0.35);
-    assert_ne!(dots(&rt), before, "the spinner moves");
+    assert_ne!(spinner(&mut rt), Some(before), "the spinner moves");
     // The name the row gives to a reader says the state.
     let labels: Vec<String> = rt.elements().into_iter().filter_map(|e| e.label).collect();
     assert!(
@@ -1586,9 +1603,9 @@ fn an_active_role_draws_an_indicator_and_no_words() {
         }
     }
     let mut rt = home_over(&Console::new(holding), PHONE);
-    assert!(has(&rt, "has-it-flywheel") && dots(&rt).is_empty());
+    assert!(has(&rt, "has-it-flywheel") && spinner(&mut rt).is_none());
     rt.frame(0.35);
-    assert!(dots(&rt).is_empty());
+    assert!(spinner(&mut rt).is_none());
 }
 
 #[test]

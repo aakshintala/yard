@@ -61,6 +61,7 @@ fn an_activation_job_runs_its_brief_on_the_roles_model_with_yard_activation_set(
     let runner = setup.runner();
     let text = setup.record("DONE", "Closed the topic.");
     let spec = JobSpec {
+        models: None,
         head: None,
         kind: JobKind::Activation,
         brief: "## How an activation works\n\nThe brief.\n".to_string(),
@@ -111,6 +112,7 @@ fn a_helper_job_runs_delegated_with_its_activation_and_no_token() {
     let runner = LiveJobRunner::new(config);
     let text = setup.record("DONE", "The diff renames one field.");
     let spec = JobSpec {
+        models: None,
         head: None,
         kind: JobKind::Helper,
         brief: "Read the diff and say what it renames.\n".to_string(),
@@ -411,7 +413,11 @@ fn a_check_starts_sccache_with_a_temp_dir_that_outlives_the_run() {
     let log = fs::read_to_string(runner.result(&job).unwrap().log).unwrap();
     assert_eq!(log.trim(), tmp.join(key).display().to_string());
     let started = fs::read_to_string(setup.root.join("sccache.log")).unwrap();
-    assert_eq!(started, format!("--start-server {}\n", tmp.display()));
+    let shown = tmp.display();
+    assert_eq!(
+        started,
+        format!("--start-server {shown}\n--show-stats {shown}\n")
+    );
     assert!(!tmp.join(key).exists());
     assert!(tmp.is_dir());
 }
@@ -749,6 +755,7 @@ fn every_brief_with_the_ticket_fills_the_docs_section() {
     let runner = LiveJobRunner::new(setup.config());
     let docs = "## Repo docs\n\nRead these files of the repo before you start:\n\n- `AGENTS.md`\n";
     let spec = JobSpec {
+        models: None,
         head: None,
         token: None,
         docs: docs.to_string(),
@@ -885,6 +892,7 @@ fn a_timed_out_check_reads_its_running_tests_with_the_repos_pattern() {
     let setup = Setup::new("running-pattern");
     let runner = LiveJobRunner::new(LiveConfig {
         running_test_pattern: Some(r"^SLOW (\S+)$".to_string()),
+        test_report: None,
         ..setup.config()
     });
     let dir = setup.root.join("state").join("t-3-check-1-1");
@@ -1048,6 +1056,53 @@ fn the_question_briefs_carry_the_description_check_word_for_word() {
     assert!(brief.contains("`description`: `ok`, `problem`, `after` or `problem,after`"));
 }
 
+/// A check names the checkout it runs in as its worktree, for the form check
+/// of a `yard job end` it runs.
+#[test]
+fn the_check_is_told_its_worktree() {
+    let setup = Setup::new("check-worktree");
+    let mut config = setup.config();
+    config.check = "pwd; echo \"$YARD_WORKTREE\"".to_string();
+    let runner = LiveJobRunner::new(config);
+    let job = runner
+        .start("t-3-check-1-1", &setup.spec(JobKind::Check))
+        .unwrap();
+    assert_eq!(runner.wait(&job).unwrap(), JobState::Succeeded);
+    let log = fs::read_to_string(runner.result(&job).unwrap().log).unwrap();
+    let lines: Vec<&str> = log.lines().collect();
+    assert_eq!(lines.len(), 2, "{log}");
+    assert!(Path::new(lines[1]).ends_with("worktree"), "{log}");
+    // `/tmp` is a link on macOS: compare the directories, not the spellings.
+    assert_eq!(
+        fs::canonicalize(lines[0]).unwrap(),
+        fs::canonicalize(lines[1]).unwrap(),
+        "{log}"
+    );
+}
+
+/// The same as `the_check_is_told_its_worktree`, with the root behind a link
+/// as `/tmp` is on macOS.
+#[test]
+fn the_check_worktree_compares_equal_behind_a_link() {
+    let base = crate::testing::temp_path("live-link-base");
+    let _ = fs::remove_dir_all(&base);
+    crate::testing::remove_at_exit(&base);
+    fs::create_dir_all(base.join("real")).unwrap();
+    std::os::unix::fs::symlink(base.join("real"), base.join("link")).unwrap();
+    let setup = Setup::at(base.join("link/root"));
+    let mut config = setup.config();
+    config.check = "pwd; echo \"$YARD_WORKTREE\"".to_string();
+    let runner = LiveJobRunner::new(config);
+    let job = runner
+        .start("t-3-check-1-1", &setup.spec(JobKind::Check))
+        .unwrap();
+    assert_eq!(runner.wait(&job).unwrap(), JobState::Succeeded);
+    let log = fs::read_to_string(runner.result(&job).unwrap().log).unwrap();
+    let lines: Vec<&str> = log.lines().collect();
+    assert_eq!(lines.len(), 2, "{log}");
+    assert_eq!(lines[0], lines[1], "{log}");
+}
+
 /// The check gets an explicit environment: the built-in names, the names in
 /// config, and its own `TMPDIR`. A variable of this process that is on
 /// neither list, such as the ones cargo sets for tests, is not passed.
@@ -1082,7 +1137,15 @@ fn the_check_does_not_inherit_the_runners_environment() {
         "GIT_CONFIG_GLOBAL",
         "GIT_ALLOW_PROTOCOL",
     ];
-    let shell = ["PWD", "OLDPWD", "SHLVL", "_", "CARGO_PKG_NAME", "TMPDIR"];
+    let shell = [
+        "PWD",
+        "OLDPWD",
+        "SHLVL",
+        "_",
+        "CARGO_PKG_NAME",
+        "TMPDIR",
+        "YARD_WORKTREE",
+    ];
     for name in names {
         assert!(
             listed.contains(&name) || shell.contains(&name) || git.contains(&name),
@@ -1117,6 +1180,7 @@ fn a_check_reaches_the_credential_helper_with_its_config() {
         .to_string();
     let runner = LiveJobRunner::new(live);
     let spec = JobSpec {
+        models: None,
         head: None,
         token: None,
         worktree: lane,

@@ -2,8 +2,8 @@ home "" 0 0 300 800 bg=#e0e0e0 ink=#202020
 home-title "Yard" 16 12 268 21 bg=#e0e0e0 ink=#202020
 home-status "Design has no daily budget: 3 posts to it since 09:50 started nothing." 16 35 268 24 bg=#e0e0e0 ink=#806000
 side-search "" 16 67 268 32 bg=#e0e0e0 ink=#606060 label="Search"
-- "Search" 28 73 216 20 bg=#e0e0e0 ink=#606060
-- "⌘K" 254 77 18 12 bg=#e0e0e0 ink=#808080
+- "Search" 28 73 209 20 bg=#e0e0e0 ink=#606060
+- "⌘K" 247 77 25 12 bg=#e0e0e0 ink=#808080
 home-list "" 0 107 300 620 bg=#e0e0e0 ink=#202020
 needs-you "" 0 107 300 36 bg=#e0e0e0 ink=#806000 label="Needs you"
 - "Needs you" 16 115 251 20 bg=#e0e0e0 ink=#806000
@@ -81,3 +81,12 @@ confirm-state-D-118-2 "Holds" 328 474 844 20 bg=#e0e0e0 ink=#606060
 - "Recorded by" 328 843 96 20 empty
 - "Surveyor, said 10 Sep 00:26" 436 843 736 20 empty
 - "Holds" 328 871 844 20 empty
+- "Running" 316 915 868 29 empty
+- "t-41 Console 45: System: what is running" 316 956 868 20 empty
+- "building on box" 316 978 868 12 empty
+- "t-49 Console 46: System: the page" 316 1002 868 20 empty
+- "in review on box" 316 1024 868 12 empty
+- "t-39 Retry the flaky upload test" 316 1048 868 20 empty
+- "waiting on CI on box" 316 1070 868 12 empty
+- "t-44 Lane cap per host" 316 1094 868 20 empty
+- "fixing 2 review findings on mac" 316 1116 868 12 empty
