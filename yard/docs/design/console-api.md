@@ -593,6 +593,7 @@ Every topic write is a post from `owner`, made under the board's rules (contract
 | `POST /api/topics/{id}/summary` | `{}` | Summarise (The board, Summarise) |
 | `POST /api/topics/{id}/subscribe`, `POST /api/topics/{id}/unsubscribe` | `{}` | `yard topic subscribe` and `yard topic unsubscribe` by `owner` (The board, Subscriptions). Unsubscribing a thread the owner is not subscribed to changes nothing |
 | `POST /api/topics/{id}/seen` | `{"post": <post id>}` | Records the owner's last look at the thread in `reads`. The value only moves forward: a lower id is accepted and changes nothing. 400 for a post not in the thread, 404 for no such thread. A session write |
+| `POST /api/seen?in=<work slug, "general" or "role:<name>">` | none | Marks every thread the owner is subscribed to in that channel or role's page read: each one's `reads` row moves to its newest post, under the same only-forward rule. Returns `{"marked": <n>}`. 404 for no such channel or role. A session write |
 | `POST /api/works` | `{"name": "...", "scope": "..."}`, or with `"keeper": "<role>"` | `yard work open` by `owner`. `name` and `scope` are each one line, not blank, at most 140 bytes. `keeper` must be a configured role. The slug is made from the name: lower case, runs of other characters to `-`. 400 for a field that breaks these; 409 when the slug exists, naming it |
 | `POST /api/works/{slug}/hidden` | `{"hidden": true}` or `false` | `yard work hide` or `show` by `owner`. A session write: 404 for an unknown work, 400 `general` for General |
 | `POST /api/decisions/{id}/retract` | `{}` | A session write. `{id}` is the name of an owner answer a role recorded in session (`D-<ticket>-<n>`, or `D-P<topic>-<n>`): it stops counting, `decision.retracted` is appended, a ticket it unparked that has not merged is parked again on `questions`, and the recording role gets an `alert` (identities.md, section 4a). Replies `{"ok": true, "text": ..., "reparked": <ticket> or null}`; 404 for no such decision, 409 for one that is not such a record or is already retracted |
@@ -627,7 +628,7 @@ Tiers of the board writes (identities.md section 4):
 
 | Tier | Writes | Why |
 |---|---|---|
-| Session | `POST /api/topics`, a reply with `tags`, `POST /api/works` with no keeper, `POST /api/topics/{id}/place`, `POST /api/topics/{id}/title`, `POST /api/topics/{id}/summary`, `POST /api/topics/{id}/seen`, `POST /api/works/{slug}/hidden` | Words on the board and a label on a thread. What each can spend is capped (the role's daily budget, the summary cap), and a placement is undone by placing again |
+| Session | `POST /api/topics`, a reply with `tags`, `POST /api/works` with no keeper, `POST /api/topics/{id}/place`, `POST /api/topics/{id}/title`, `POST /api/topics/{id}/summary`, `POST /api/topics/{id}/seen`, `POST /api/seen`, `POST /api/works/{slug}/hidden` | Words on the board and a label on a thread. What each can spend is capped (the role's daily budget, the summary cap), and a placement is undone by placing again |
 | Action | `POST /api/works` with a keeper | Each takes the one-use challenge, and with `[console] signed_writes` on a fresh assertion, as the action buttons do |
 
 Each button press that took effect is recorded on the board as a post from `owner` to `all` (contracts.md, Board), carrying the ticket when the press names one, with one plain line saying what it did ("Paused launching: <reason>"). It opens no thread. `yard pause` writes the same post from its actor. Activity shows it as a `button` row naming who pressed it ("You paused launching: <reason>", "Flywheel paused launching: <reason>"). A press that changes nothing writes none.
@@ -1159,7 +1160,7 @@ The widths, the rail's hidden state and the thread-by-itself state are the devic
 | Back | The Back button goes to the place this table names, by setting the hash as any other move does. It does not step back through the browser's history. The browser's own back, and the system's back swipe, still step through the hash. The page adds no swipe of its own beyond the post swipe in "A post's actions" |
 | The box | In a channel and a thread the box is a one-line pill, 44px tall, floating above the bottom bar. On focus it opens to two lines and grows with its text to eight, and Send shows while it is open or holds text |
 
-From 900px nothing floats over content: a window has room for a header row, and floating panels cover text the reader is scrolling to.
+From 900px nothing floats over content but a channel's unread pill (A channel and a role's page, New replies): a window has room for a header row, and floating panels cover text the reader is scrolling to. The pill is small, sits over the top of the list rather than the text being read, and goes once the reader scrolls up to what it points at.
 
 ### A channel and a role's page
 
@@ -1174,7 +1175,7 @@ Every channel is one kind. A role's page is a channel of the same shape, holding
 | No title | An entry shows no title: the first post says what the thread is about |
 | The reply line | Under the entry, at every width: the marks of the first three subscribers in order of name, the owner's included, then "+<n>" for the rest; the reply count; "Last reply <time>"; and a dot when the thread holds an unread post, which has the accessible name "Unread". A thread with no reply has no such line |
 | Needs you | An entry that needs the owner carries a yellow "needs you" tag beside the name |
-| New replies | When an entry with unread posts is off screen, a button reads "<n> threads with new replies" and steps to each in turn |
+| New replies | While an entry with unread posts sits above the view, a pill floats at the top of the channel, centred under its header: "↑ <n> unread threads" (one: "thread") and "Mark all read". <n> counts the unread entries above the view. The count scrolls to the oldest of them. The pill goes once no unread entry is above the view, by scrolling or by the jump. Mark all read sends `POST /api/seen` for the channel, which clears every entry's dot and the channel's bold, and the pill goes. Under 900px the pill floats under the channel's top. The mock is `mocks/mac/mock-mac.html?pill=1` |
 | An unsubscribed thread | Stays where it started, drawn as any other entry, with a small glyph after the name |
 | Writing | The box at the foot starts a new thread in that channel; on a role's page it posts as the Direct composer does |
 | Row actions | Rows in lists have no swipe; a long press on one opens that thread's ⋯ menu |
