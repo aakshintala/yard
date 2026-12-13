@@ -112,6 +112,9 @@ impl World {
                 pull_requests: Default::default(),
                 check_timeout: std::time::Duration::from_secs(1800),
                 pr_template: Default::default(),
+                briefs: std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                    .join("briefs")
+                    .into(),
                 title_max: 80,
                 failed_test_pattern: None,
                 second_review: None,
@@ -138,6 +141,7 @@ impl World {
     /// `changed` and `check`.
     fn fix_says(&self, ticket: TicketId, changed: &str, check: &str) {
         let review = JobOutput::Review {
+            blocks_main: Vec::new(),
             findings: vec![(
                 "The widget drops its fourth item.".to_string(),
                 Cause::TestGap,

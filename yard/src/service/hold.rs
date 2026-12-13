@@ -50,6 +50,11 @@ pub struct HoldMerges<'a> {
     pub wait: Duration,
     /// The store and the ticket of the pass this port serves.
     pub pass: Option<(&'a Store, TicketId)>,
+    /// Whether a repo's red main holds its merges: its
+    /// `red_main_holds_merges` in the config in force at the merge
+    /// (order.md, Amendment 2026-12-12). When it does not, a red main
+    /// passes every merge, and a marked ticket's merge passes no hold.
+    pub red_main_holds: &'a dyn Fn(&str) -> bool,
 }
 
 impl HoldMerges<'_> {
@@ -79,9 +84,13 @@ impl HoldMerges<'_> {
         // before the merge, in one store transaction, so a record that cannot
         // be written holds the merge, which a later pass tries again, and a
         // mark cleared a moment ago passes nothing.
+        let holds = (self.red_main_holds)(repo);
         let (main_red, release) = {
             let state = self.shared.lock();
-            (state.red.contains(repo), state.release.get(repo).cloned())
+            (
+                holds && state.red.contains(repo),
+                state.release.get(repo).cloned(),
+            )
         };
         let release_red = matches!(release, Some(Release::Red(_)));
         if let Some((store, ticket)) = self.pass
@@ -115,7 +124,7 @@ impl HoldMerges<'_> {
             }
         }
         let mut state = self.shared.lock();
-        if state.red.contains(repo) {
+        if holds && state.red.contains(repo) {
             state.held.entry(repo.to_string()).or_default().insert(pr);
             // The pass waits on the red main: it holds `main:<repo>`.
             if let Some((store, ticket)) = self.pass
@@ -362,6 +371,7 @@ mod tests {
             shared: &shared,
             wait: Duration::from_secs(60),
             pass: None,
+            red_main_holds: &|_| true,
         };
         let pr = hold
             .open_pr(&OpenPr {
@@ -435,6 +445,7 @@ mod tests {
             shared: &shared,
             wait: Duration::from_secs(60),
             pass: Some((&store, ticket)),
+            red_main_holds: &|_| true,
         };
         let (first, second) = (&prs[0], &prs[1]);
         // Both are green; the one marked second waits for the first.
@@ -475,6 +486,7 @@ mod tests {
             shared: &shared,
             wait: Duration::from_secs(60),
             pass: Some((&store, ticket)),
+            red_main_holds: &|_| true,
         };
         assert!(hold.merge(repo, pr, &head).is_ok());
         // A role clears the mark once the merge is under way (D-135-2).
