@@ -13309,6 +13309,17 @@ printf '%s\n' "{\"type\":\"result\",\"is_error\":false,\"session_id\":\"s-$$\",\
             "GET /repos/example/widgets/actions/runs?branch=main&event=push&head_sha=m1&per_page=100&page=1" => {
                 reply("", 200, r#"{"total_count": 0, "workflow_runs": []}"#)
             }
+            // Main's checks and statuses at its head: green (t-717).
+            "GET /repos/example/widgets/commits/m1/check-runs?per_page=100&page=1" => reply(
+                "",
+                200,
+                r#"{"total_count": 1, "check_runs": [{"id": 1, "name": "ci",
+                    "status": "completed", "conclusion": "success",
+                    "app": {"slug": "other-ci"}}]}"#,
+            ),
+            "GET /repos/example/widgets/commits/m1/status?per_page=100&page=1" => {
+                reply("", 200, r#"{"state": "success", "statuses": []}"#)
+            }
             other => reply("", 404, &format!("unexpected `{other}`")),
         }
     }

@@ -580,7 +580,8 @@
 18270 yard/tests/end_to_end.rs
 # t-638: test_report setting and its fields, on top of merges of main
 # t-717: a test's fake GitHub answers the two reads of main's head and push runs the main read now makes
-18566 yard/src/cli.rs
+# t-720: the same fake answers the check-runs and status reads of main's head that t-717's main read makes
+18577 yard/src/cli.rs
 # t-638: test_report setting and its fields, on top of merges of main
 7065 yard/src/config.rs
 # t-638: test_report setting and its fields, on top of merges of main

@@ -279,11 +279,86 @@ fn no_code_or_page_names_a_goal() {
     );
 }
 
+/// Whether `text` holds `word` as a whole word, any case.
+fn names(text: &str, word: &str) -> bool {
+    let word = word.to_lowercase();
+    text.to_lowercase()
+        .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+        .any(|token| token == word)
+}
+
+/// The production code in a dispatcher file at `relative` (to the crate):
+/// none for a file under a `tests` directory, and the rest without its
+/// `#[cfg(test)]` items. Tests' fixtures may name what production must not,
+/// such as a GitHub job's runner labels.
+fn production_text(relative: &std::path::Path, text: &str) -> Option<String> {
+    if relative
+        .components()
+        .any(|part| part.as_os_str() == "tests")
+    {
+        return None;
+    }
+    let mut kept = Vec::new();
+    let mut lines = text.lines();
+    while let Some(line) = lines.next() {
+        if line.trim() != "#[cfg(test)]" {
+            kept.push(line);
+            continue;
+        }
+        // The item the attribute gates: one line, or (rustfmt'd) a block
+        // that ends at a `}` with the attribute's indent.
+        let Some(item) = lines.next() else { break };
+        if item.trim_end().ends_with('{') {
+            let indent = &line[..line.len() - line.trim_start().len()];
+            let end = format!("{indent}}}");
+            for inner in lines.by_ref() {
+                if inner.trim_end() == end {
+                    break;
+                }
+            }
+        }
+    }
+    Some(kept.join("\n"))
+}
+
 #[test]
 fn no_dispatcher_path_reads_a_label() {
-    let found = naming(&["src/dispatcher"], "labels");
+    // The dispatcher never reads a ticket's labels: milestones decide.
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-    let text = std::fs::read_to_string(root.join("src/dispatcher.rs")).unwrap();
+    let mut paths = files(&root.join("src/dispatcher"));
+    paths.push(root.join("src/dispatcher.rs"));
+    let found: Vec<_> = paths
+        .into_iter()
+        .filter(|path| {
+            let text = std::fs::read_to_string(path).unwrap_or_default();
+            let relative = path.strip_prefix(root).unwrap();
+            // dispatcher.rs is held to any `labels` in its text, as before.
+            let strict = relative == std::path::Path::new("src/dispatcher.rs");
+            production_text(relative, &text).is_some_and(|code| {
+                names(&code, "labels") || (strict && code.to_lowercase().contains("labels"))
+            })
+        })
+        .collect();
     assert!(found.is_empty(), "{found:?}");
-    assert!(!text.contains("labels"));
+}
+
+#[test]
+fn the_label_scan_skips_test_fixtures_but_not_production_code() {
+    let fixture = r#"{"labels": ["ubuntu-latest"]}"#;
+    let under_tests = std::path::Path::new("src/dispatcher/tests/main_read.rs");
+    assert_eq!(production_text(under_tests, fixture), None);
+
+    let file = std::path::Path::new("src/dispatcher/builds.rs");
+    let gated = "fn run() {}\n\n#[cfg(test)]\nmod tests {\n    fn f() {\n        let labels = 1;\n    }\n}\n\nfn after() {}\n";
+    let code = production_text(file, gated).unwrap();
+    assert!(!names(&code, "labels"), "{code}");
+    assert!(code.contains("fn after()"), "{code}");
+
+    let one_line = "#[cfg(test)]\nuse labels;\nfn run() {}\n";
+    assert!(!names(&production_text(file, one_line).unwrap(), "labels"));
+
+    let production = "fn read(ticket: &Ticket) -> usize {\n    ticket.labels.len()\n}\n";
+    assert!(names(&production_text(file, production).unwrap(), "labels"));
+    let top = std::path::Path::new("src/dispatcher.rs");
+    assert!(names(&production_text(top, production).unwrap(), "labels"));
 }
