@@ -1,5 +1,13 @@
 {
   "after": "A selection runs across wrapped lines as one line.",
+  "blocked_by": [],
+  "blocks": [
+    {
+      "ticket": "t-51",
+      "title": "Blocked",
+      "state": null
+    }
+  ],
   "decisions": [],
   "threads": [],
   "done_when": [],
