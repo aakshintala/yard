@@ -239,7 +239,7 @@ A ruling that changes what the ticket asks changes the ticket. Rulings left besi
 
 ### 2a. The diagnosis verdict
 
-The diagnosis gives its verdict in its form through `yard job end` (pipeline.md (The handoff form)): `verdict` `confirmed` or `not_found`, `symptoms`, and `cause`, `file`, `line` and `reproduce` or `ruled_out`, with the checks below. The brief text and block below give the fields in block form.
+The diagnosis gives its verdict in its form through `yard job end` (pipeline.md (The handoff form)): `verdict` `confirmed` or `not_found`, `symptoms`, and `cause` and `reproduce`; with them `file` and `line` for a confirmed cause and `ruled_out` for one not found, with the checks below. The brief text and block below give the fields in block form.
 
 `briefs/diagnose.md` ends:
 
