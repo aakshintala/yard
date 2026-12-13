@@ -104,6 +104,9 @@ pub struct Device {
     /// Points the window's own controls take at the leading edge of its top, as last drawn: the
     /// Mac's close, minimise and zoom buttons. 0 on the iPhone.
     pub controls: f32,
+    /// Points at the top of the window that its controls take, as last drawn: the band the
+    /// full-size image keeps its own controls below. 0 on the iPhone.
+    pub band: f32,
     /// The last write to the app's settings failed: what they keep lasts only until the app
     /// quits (D-605-1). Set from the state when drawn.
     pub unsaved: bool,
@@ -120,6 +123,7 @@ impl Device {
             zone: profile::local,
             pane: [0.0, 0.0],
             controls: 0.0,
+            band: 0.0,
             unsaved: false,
         }
     }
@@ -592,6 +596,7 @@ pub fn view(st: &State, cx: &mut Cx<State>) -> El {
         } else {
             cx.titlebar_inset()
         },
+        band,
         unsaved: st.unsaved,
         ..st.device.clone()
     };

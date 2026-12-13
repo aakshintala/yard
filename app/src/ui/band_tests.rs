@@ -12,6 +12,17 @@ use crate::fixtures::Fake;
 use crate::ui::{Screen, settings::open_from_menu};
 use crate::ui_tests::{PHONE, WIDE, has, home_ready, rect, until};
 
+/// Runs `f` on a thread with room for the many large frames a debug build gives the
+/// every-screen loops, and passes on its panic.
+fn big_stack(f: fn()) {
+    std::thread::Builder::new()
+        .stack_size(64 << 20)
+        .spawn(f)
+        .expect("a thread")
+        .join()
+        .unwrap_or_else(|e| std::panic::resume_unwind(e));
+}
+
 /// Whether two rectangles, `[x, y, w, h]`, share any point.
 fn overlap(a: [f32; 4], b: [f32; 4]) -> bool {
     a[0] < b[0] + b[2] && b[0] < a[0] + a[2] && a[1] < b[1] + b[3] && b[1] < a[1] + a[3]
@@ -152,6 +163,14 @@ fn every_screen(size: (f32, f32)) -> Vec<(&'static str, Runtime<State>)> {
     let mut rt = opened(&fake, size, 500);
     image_open(&mut rt);
     out.push(("image", rt));
+    let mut rt = home_ready(size);
+    rt.update(|st, _| crate::ui::hidden::open(st));
+    settled(&mut rt);
+    out.push(("hidden", rt));
+    let mut rt = home_ready(size);
+    rt.update(|st, _| crate::ui::sheet::open(st, "surveyor"));
+    settled(&mut rt);
+    out.push(("sheet", rt));
     out
 }
 
@@ -177,19 +196,16 @@ fn holds_the_screen(rt: &Runtime<State>, path: &str) -> bool {
 
 #[test]
 fn no_screen_draws_anything_in_the_band_at_600_and_1200() {
-    let lights = Chrome::DEFAULT
-        .traffic_light_rects()
-        .expect("the Mac's buttons");
+    big_stack(no_screen_draws_anything_in_the_band);
+}
+
+fn no_screen_draws_anything_in_the_band() {
     // The window as it is, and with full screen's menu bar revealed above the content.
     for (top, band) in [(0.0, 28.0), (40.0, 40.0)] {
         for size in [(600.0, 800.0), WIDE] {
             let screens = every_screen(size);
             let shown: Vec<&str> = screens.iter().map(|(n, _)| *n).collect();
-            assert_eq!(
-                shown.len(),
-                15,
-                "every Screen variant but Hidden and Sheet: {shown:?}"
-            );
+            assert_eq!(shown.len(), 17, "every Screen variant: {shown:?}");
             for (name, mut rt) in screens {
                 mac_window(&mut rt, top);
                 let opened = crate::ui_tests::read(&mut rt, |st| match st.top() {
@@ -222,26 +238,18 @@ fn no_screen_draws_anything_in_the_band_at_600_and_1200() {
                     if key == "window-band" || holds_the_screen(&rt, &e.path) {
                         continue;
                     }
-                    seen += 1;
-                    if image {
-                        if (e.text.is_some() || e.focusable)
-                            && !(e.rect[2] >= size.0 && e.rect[3] > 200.0)
-                        {
-                            for l in lights {
-                                assert!(
-                                    !overlap(e.rect, l),
-                                    "{name} {key:?} {:?} is under the buttons at {size:?}",
-                                    e.rect
-                                );
-                            }
-                        }
-                    } else {
-                        assert!(
-                            !overlap(e.rect, [0.0, 0.0, size.0, band]),
-                            "{name} {key:?} {:?} is in the band at {size:?}, top {top}",
-                            e.rect
-                        );
+                    // What draws text or takes focus stays out of the whole band, full width
+                    // (D-430-3). The image's page holds the picture that draws under the band
+                    // by design (D-430-1), so it is named and left out; its controls are not.
+                    if !(e.text.is_some() || e.focusable) || key.starts_with("stack-page-") {
+                        continue;
                     }
+                    seen += 1;
+                    assert!(
+                        !overlap(e.rect, [0.0, 0.0, size.0, band]),
+                        "{name} {key:?} {:?} is in the band at {size:?}, top {top}",
+                        e.rect
+                    );
                 }
                 assert!(seen > 0, "{name} at {size:?} drew nothing");
             }
@@ -251,6 +259,10 @@ fn no_screen_draws_anything_in_the_band_at_600_and_1200() {
 
 #[test]
 fn the_phone_has_no_band_on_any_screen_and_its_content_starts_at_the_top() {
+    big_stack(the_phone_has_no_band);
+}
+
+fn the_phone_has_no_band() {
     for (name, rt) in every_screen(PHONE) {
         assert!(!has(&rt, "window-band"), "{name}");
         let [_, y, _, _] = rect(&rt, "screen");

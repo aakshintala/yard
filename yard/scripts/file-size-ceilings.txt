@@ -237,6 +237,6 @@
 # O10 adds red_main_holds_merges (config, reload, hold, status, tests); the key must live beside the other repo keys
 12606 yard/tests/service.rs
 # the reproduction of t-430 (Home's title under the Mac's window controls) is named ui_tests::, and Device gained a field its fixtures set; every kept drawing is checked there for text under the window buttons
-1700 app/src/ui_tests.rs
+1702 app/src/ui_tests.rs
 # t-640: a move after a review needs only the save after the build
 12635 yard/tests/service.rs

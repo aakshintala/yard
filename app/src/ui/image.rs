@@ -249,7 +249,8 @@ pub fn view(i: &Image, k: &Kit, back: bool, device: &Device) -> El {
     let mut bar = row()
         .key("image-bar")
         .w_full()
-        .h(BAR)
+        .h(BAR + device.band)
+        .pt(device.band)
         .pl(16.0 + device.controls)
         .pr(16.0)
         .gap(8.0)
@@ -272,7 +273,7 @@ pub fn view(i: &Image, k: &Kit, back: bool, device: &Device) -> El {
             .truncate()
             .key("image-name"),
     );
-    let size = [device.pane[0], (device.pane[1] - BAR).max(0.0)];
+    let size = [device.pane[0], (device.pane[1] - BAR - device.band).max(0.0)];
     let (pixels, failed) = full(&i.origin, i.id);
     let body = match pixels {
         Some(p) => {

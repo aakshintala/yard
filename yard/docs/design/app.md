@@ -24,7 +24,7 @@ The app draws what the page draws, by `console-api.md`. A screen's layout is dec
 
 A change to what a screen shows is made in `console-api.md` and reaches both clients. The app adds no endpoint of its own except the three under Server.
 
-Nothing the app draws sits under the window's own controls. On the Mac every screen starts below the band at the top of the window that holds its close, minimise and zoom buttons (the larger of the safe area's top and the room Rune reports for the controls, `Cx::chrome_insets` and `Cx::titlebar_inset`); the band is empty and drags the window. The one exception is the full-size image screen, which covers the whole window with the window's controls over the image, as an image viewer does; its own controls sit clear of the controls' area (D-430-1). On the iPhone the safe area alone decides.
+Nothing the app draws sits under the window's own controls. On the Mac every screen starts below the band at the top of the window that holds its close, minimise and zoom buttons (the larger of the safe area's top and the room Rune reports for the controls, `Cx::chrome_insets` and `Cx::titlebar_inset`); the band is empty and drags the window. The one exception is the full-size image screen, which covers the whole window with the window's controls over the image, as an image viewer does; its own controls and text sit below the band, clear of the controls' area (D-430-1, D-430-3). On the iPhone the safe area alone decides.
 
 ## The toolkit
 

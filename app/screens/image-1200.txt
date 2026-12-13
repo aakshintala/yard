@@ -1,6 +1,6 @@
-back "" 83 12 55 24 bg=#e0e0e0 ink=#202020 label="Back"
-- "Back" 95 14 31 20 bg=#e0e0e0 ink=#202020
-- "wide.png" 146 14 1038 21 bg=#e0e0e0 ink=#202020
+back "" 83 40 55 24 bg=#e0e0e0 ink=#202020 label="Back"
+- "Back" 95 42 31 20 bg=#e0e0e0 ink=#202020
+- "wide.png" 146 42 1038 21 bg=#e0e0e0 ink=#202020
 home-bar "" 0 734 1200 66 bg=#e0e0e0 ink=#202020
 bar-home "" 16 742 292 44 bg=#e0e0e0 ink=#202020 label="Home"
 - "⌂" 157 748 9 21 bg=#e0e0e0 ink=#202020
