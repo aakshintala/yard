@@ -2139,6 +2139,23 @@ function spendCard(s) {
   return `<div class="card" data-part="spend"><h3>Spend</h3><dl class="kv"><dt>Cost</dt><dd>$${s.cost_usd.toFixed(2)}${of(s.cost_jobs)}${est}</dd>
     ${s.tokens.map(k => `<dt>${esc(kinds[k.kind] || k.kind)} tokens</dt><dd>${Number(k.total).toLocaleString("en")}${of(k.jobs)}</dd>`).join("")}</dl></div>`;
 }
+/* Why a ticket is urgent, first that applies (D-138-1): its own level, then its mark as main's fix, then the ticket it
+   inherits from (console-api.md, GET /api/tickets). Null when its effective priority is not urgent. */
+function urgentWhy(t) {
+  if (t.priority_effective !== "urgent") return null;
+  const said = (by, why) => [by ? ` by ${by}` : "", why ? `: ${why}` : ""].join("");
+  if (t.priority === "urgent") return `Urgent, set${said(t.priority_by, t.priority_why)}`;
+  if (t.fixes_main && !t.priority_from) return `Urgent: marked as the fix for main${said(t.fixes_main_by, t.fixes_main_why)}`;
+  if (t.priority_from) return `Urgent: it blocks ${t.priority_from}, which is urgent`;
+  return "Urgent";
+}
+/* A Tickets row's chips (Amendment 23, "Chips"): "urgent" first, then labels. No "low" or "fixes main" chip.
+   The console has no Tickets place yet: t-452 builds it, is blocked by t-138, and its rows call this. */
+function ticketChips(t) {
+  const why = urgentWhy(t);
+  const urgent = why ? `<span class="tag urgent" role="img" title="${esc(why)}" aria-label="${esc(why)}">urgent</span>` : "";
+  return [urgent, ...(t.labels || []).map(l => `<span class="tag">${esc(l)}</span>`)].filter(Boolean).join(" ");
+}
 /* The ticket page, in the order the owner reads it: what it is and where it is, what it is for, what done means,
    how review went, what its jobs spent, what was decided, the threads, then the steps (closed unless parked), then the links. */
 function ticketView(t, [openTs, closedTs]) {

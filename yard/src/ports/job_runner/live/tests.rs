@@ -961,18 +961,36 @@ fn no_live_check_test_starts_the_machines_sccache_server() {
         .output()
         .unwrap();
 
+    // The child's exit status is not asserted: it runs hundreds of tests
+    // beside the outer suite, and any one of them failing under that load says
+    // nothing about the sccache server. That it ran every test to the end is
+    // asserted, or a killed child would leave an empty log that proves nothing.
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
-        output.status.success(),
+        child_ran_to_the_end(&stdout),
         "{stdout}{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    assert!(
-        stdout.contains("test cli::tests::run_wires_the_live_adapters_from_the_config ... ok"),
-        "{stdout}"
-    );
     let log = fs::read_to_string(setup.root.join("sccache.log")).unwrap_or_default();
     assert!(!log.contains("--start-server"), "{log}");
+}
+
+/// Whether a test run's stdout shows the live-check marker test passing and the
+/// harness printing its summary line, which a killed or aborted run never does.
+/// Member tests may have failed.
+fn child_ran_to_the_end(stdout: &str) -> bool {
+    stdout.contains("test cli::tests::run_wires_the_live_adapters_from_the_config ... ok")
+        && stdout.lines().any(|line| line.starts_with("test result: "))
+}
+
+#[test]
+fn a_child_run_counts_only_when_it_printed_its_summary() {
+    let marker = "test cli::tests::run_wires_the_live_adapters_from_the_config ... ok\n";
+    assert!(!child_ran_to_the_end(marker), "killed after the marker");
+    assert!(child_ran_to_the_end(&format!(
+        "{marker}test result: FAILED. 1 passed; 1 failed\n"
+    )));
+    assert!(!child_ran_to_the_end("test result: ok. 3 passed\n"));
 }
 
 /// The nearest cargo config decides: a worktree naming another wrapper starts
