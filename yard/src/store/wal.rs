@@ -19,9 +19,13 @@ pub(super) const BUSY_WAIT: Duration = Duration::from_secs(5);
 
 /// Put `conn` into WAL mode, or say what mode it stayed in.
 pub(super) fn into_wal(conn: &Connection) -> Result<(), StoreError> {
+    retry_busy(|| switch(conn))
+}
+
+fn retry_busy(mut attempt: impl FnMut() -> rusqlite::Result<String>) -> Result<(), StoreError> {
     let deadline = Instant::now() + BUSY_WAIT;
     loop {
-        match switch(conn) {
+        match attempt() {
             Ok(mode) if mode == "wal" => return Ok(()),
             Ok(mode) => return Err(StoreError::NotWal(mode)),
             Err(error) if busy(&error) && Instant::now() < deadline => {
@@ -75,6 +79,50 @@ mod tests {
                 thread.join().unwrap().unwrap();
             }
         }
+    }
+
+    fn busy_error() -> rusqlite::Error {
+        rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_BUSY), None)
+    }
+
+    #[test]
+    fn a_busy_switch_is_tried_again_and_then_succeeds() {
+        let mut calls = 0;
+        let result = retry_busy(|| {
+            calls += 1;
+            if calls <= 3 {
+                Err(busy_error())
+            } else {
+                Ok("wal".to_string())
+            }
+        });
+        assert!(result.is_ok(), "{result:?}");
+        assert_eq!(calls, 4, "three busy attempts, then the one that succeeds");
+    }
+
+    #[test]
+    fn a_store_busy_until_released_then_switches_to_wal() {
+        let dir = crate::testing::TempDir::new("store-wal", "released");
+        let path = dir.join("released.db");
+        let holder = Connection::open(&path).unwrap();
+        holder
+            .execute_batch("CREATE TABLE t (x); BEGIN EXCLUSIVE; INSERT INTO t VALUES (1);")
+            .unwrap();
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            holder.execute_batch("COMMIT").unwrap();
+        });
+        let conn = Connection::open(&path).unwrap();
+        conn.busy_timeout(Duration::from_millis(10)).unwrap();
+        let started = Instant::now();
+        into_wal(&conn).unwrap();
+        release.join().unwrap();
+        assert!(
+            started.elapsed() >= Duration::from_millis(250),
+            "the switch could not have succeeded before the blocker released"
+        );
+        let mode: String = conn.query_row("PRAGMA journal_mode", [], |r| r.get(0)).unwrap();
+        assert_eq!(mode, "wal");
     }
 
     #[test]
