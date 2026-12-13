@@ -36,8 +36,8 @@ confirm-state-D-118-2 "Holds" 28 538 334 20 bg=#e0e0e0 ink=#606060
 - "Recorded by" 28 728 96 20 bg=#e0e0e0 ink=#606060
 - "Flywheel, said 28 Nov 21:06" 136 728 226 20 bg=#e0e0e0 ink=#202020
 - "Not what I said" 28 756 334 20 bg=#e0e0e0 ink=#606060
-- "Do docs-only tickets need your look before merging?" 28 812 334 20 bg=#e0e0e0 ink=#202020
-- "From now on, \u{2066}docs-only\u{2069} tickets merge on green without asking me." 28 840 334 45 bg=#e0e0e0 ink=#e0e0e0
+- "Do docs-only tickets need your look before merging?" 28 812 334 20 under the bar
+- "From now on, \u{2066}docs-only\u{2069} tickets merge on green without asking me." 28 840 334 45 under the bar
 - "Covers" 28 893 96 40 empty
 - "merging docs-only tickets once their checks are green." 136 893 226 40 empty
 - "Lasts" 28 941 96 40 empty
@@ -45,6 +45,15 @@ confirm-state-D-118-2 "Holds" 28 538 334 20 bg=#e0e0e0 ink=#606060
 - "Recorded by" 28 989 96 20 empty
 - "Surveyor, said 10 Sep 00:26" 136 989 226 20 empty
 - "Holds" 28 1017 334 20 empty
+- "Running" 16 1061 358 29 empty
+- "t-41 Console 45: System: what is running" 16 1102 358 20 empty
+- "building on box" 16 1124 358 12 empty
+- "t-49 Console 46: System: the page" 16 1148 358 20 empty
+- "in review on box" 16 1170 358 12 empty
+- "t-39 Retry the flaky upload test" 16 1194 358 20 empty
+- "waiting on CI on box" 16 1216 358 12 empty
+- "t-44 Lane cap per host" 16 1240 358 20 empty
+- "fixing 2 review findings on mac" 16 1262 358 12 empty
 home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#202020
 bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#202020 label="Home"
 - "⌂" 56 792 9 21 bg=#e0e0e0 ink=#202020
