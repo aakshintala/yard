@@ -10,9 +10,9 @@
 2786 app/src/ui/thread.rs
 1654 app/src/ui_tests.rs
 # the Hidden channels row, place and Hide/Show in sidebar controls (t-313)
-3819 yard/console/app.js
+3870 yard/console/app.js
 # tests for Hidden channels at 390px and 1280px (t-313) beside the screens they share helpers with
-6141 yard/console/app.test.js
+6248 yard/console/app.test.js
 # the Settings screen (t-324): five groups, the foot, passkey rename/remove and the stopping controls
 # t-285: the permission card, beside the Settings screen
 3859 yard/console/app.js
@@ -42,7 +42,7 @@
 # t-649: briefs per repo; raised to the size after the change
 # O10 adds red_main_holds_merges (config, reload, hold, status, tests); the key must live beside the other repo keys
 # `yard work hide` and `show`, and their test (t-313)
-18051 yard/src/cli.rs
+18153 yard/src/cli.rs
 # raised for t-623 (DECISION-trial-1): red-main fix gets one review round and first claim on build slots
 # t-606: a refused --seen drops the post's files; its test drives yard post through the cli test World; the stale-id and yardd-upload test adds more
 18079 yard/src/cli.rs
