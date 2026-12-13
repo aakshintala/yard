@@ -107,3 +107,7 @@ jobs:
         run: cargo check --locked
       - if: steps.scope.outputs.skip != 'true'
         run: cargo check --locked --target aarch64-apple-ios
+      # Every selector the iPhone code sends is in the iPhone SDK's headers; the Linux job skips
+      # this test for want of the SDK (t-727).
+      - if: steps.scope.outputs.skip != 'true'
+        run: cargo test --locked --test ios_selectors

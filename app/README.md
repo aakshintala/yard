@@ -41,6 +41,7 @@ A native client of the console for the Mac and the iPhone, in one Rust codebase 
 | `run-mac.sh`, `run-ios.sh` | Build and open the app on the Mac or in the iPhone simulator |
 | `install.py`, `signing.example.toml` | Build, sign and install the app on the Mac or an iPhone, from a settings file outside the repository |
 | `tests/install.rs` | The install script's preflight, run with no Mac |
+| `tests/ios_selectors.rs` | Every selector `src/platform/ios.rs` sends is declared in the iPhone SDK's headers; skips with no Xcode |
 | `bump-rune.py`, `tests/bump_rune.rs` | The script that moves the Rune pin and writes the bump's report, and its tests, run with no network |
 
 Calls to Apple APIs will go in `src/platform/`; everything else stays plain Rust and builds on Linux and on the Mac.

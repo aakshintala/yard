@@ -499,13 +499,15 @@ unsafe fn make_paste_control() -> Option<(Retained<AnyObject>, Retained<AnyObjec
         let _: () = msg_send![&*target, setPasteConfiguration: accepts.as_deref()];
         let config: Retained<AnyObject> =
             msg_send![AnyClass::get(c"UIPasteControlConfiguration")?, new];
-        let _: () = msg_send![&*config, setTargetOverride: &*target];
         // `UIPasteControlDisplayModeIconOnly`: the box has no room for the label.
         let _: () = msg_send![&*config, setDisplayMode: 1isize];
         let alloc: Allocated<AnyObject> = msg_send![AnyClass::get(c"UIPasteControl")?, alloc];
         let control: Option<Retained<AnyObject>> =
             msg_send![alloc, initWithConfiguration: &*config];
         let control = control?;
+        // The paste target is the control's own `target`; the configuration has no such property.
+        // The control holds it weakly: `PASTE` and the root view keep it alive.
+        let _: () = msg_send![&*control, setTarget: &*target];
         let _: () = msg_send![&*root_view, addSubview: &*target];
         let _: () = msg_send![&*root_view, addSubview: &*control];
         Some((target, control))
