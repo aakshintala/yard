@@ -59,8 +59,15 @@ pub struct Files {
 }
 
 impl Settings {
+    /// The value of `key`, whether the console lists it as an operating setting (the file size,
+    /// total and kinds are) or as a kept one.
     pub fn kept(&self, key: &str) -> Option<&Value> {
-        self.kept.iter().find(|k| k.key == key).map(|k| &k.value)
+        let operating = self
+            .operating
+            .iter()
+            .find(|o| o.key == key)
+            .map(|o| &o.value);
+        operating.or_else(|| self.kept.iter().find(|k| k.key == key).map(|k| &k.value))
     }
 }
 
@@ -82,7 +89,17 @@ fn post(fetch: &dyn Fetch, origin: &str, path: &str, body: Value) -> Result<Stri
     .map(|w| w.text)
 }
 
-/// `POST /api/settings`: `value` as typed, as `yard set` takes it.
+/// `value` as the typed JSON the console takes: a number or a list as it is, a name as a string.
+/// A name typed bare (`switchyard`) is not JSON, and goes as the string it is.
+fn typed_json(value: &str) -> Value {
+    let value = value.trim();
+    match serde_json::from_str::<Value>(value) {
+        Ok(v @ (Value::Number(_) | Value::String(_) | Value::Array(_))) => v,
+        _ => Value::String(value.to_owned()),
+    }
+}
+
+/// `POST /api/settings`: `value` as typed, sent as the typed JSON the console takes.
 pub fn set(
     fetch: &dyn Fetch,
     origin: &str,
@@ -94,7 +111,7 @@ pub fn set(
         fetch,
         origin,
         "/api/settings",
-        json!({"key": key, "value": value, "why": why}),
+        json!({"key": key, "value": typed_json(value), "why": why}),
     )
 }
 
@@ -191,10 +208,10 @@ mod tests {
         let errors = s
             .operating
             .iter()
-            .find(|o| o.key == "limits.pass_errors")
+            .find(|o| o.key == "jobs.job_timeout_secs")
             .unwrap();
-        assert_eq!(typed(&errors.value), "5");
-        assert_eq!(errors.bound.as_deref(), Some("1 to 20"));
+        assert_eq!(typed(&errors.value), "7200");
+        assert_eq!(errors.bound.as_deref(), Some("60 to 86400"));
         assert!(errors.is_set());
         let fix = &s.operating[0];
         assert_eq!(
@@ -204,7 +221,7 @@ mod tests {
         assert_eq!(s.files.used_bytes, 251_658_240);
         assert_eq!(
             s.kept("console.files_max_total_bytes"),
-            Some(&json!(1_073_741_824))
+            Some(&json!(5_000_000_000u64))
         );
     }
 
@@ -269,20 +286,28 @@ mod tests {
     }
 
     #[test]
+    fn a_typed_value_goes_as_json_a_number_a_list_or_a_name() {
+        assert_eq!(typed_json("7200"), json!(7200));
+        assert_eq!(typed_json(r#"["a", "b"]"#), json!(["a", "b"]));
+        assert_eq!(typed_json(r#""switchyard""#), json!("switchyard"));
+        assert_eq!(typed_json("switchyard"), json!("switchyard"));
+    }
+
+    #[test]
     fn each_write_sends_its_body() {
         let fake = Fake::console();
-        set(&fake, ORIGIN, "limits.pass_errors", "4", "calmer").unwrap();
+        set(&fake, ORIGIN, "jobs.job_timeout_secs", "4", "calmer").unwrap();
         assert_eq!(
             sent(&fake),
             (
                 format!("{ORIGIN}/api/settings"),
-                json!({"key": "limits.pass_errors", "value": "4", "why": "calmer"})
+                json!({"key": "jobs.job_timeout_secs", "value": 4, "why": "calmer"})
             )
         );
-        clear(&fake, ORIGIN, "limits.pass_errors", "done").unwrap();
+        clear(&fake, ORIGIN, "jobs.job_timeout_secs", "done").unwrap();
         assert_eq!(
             sent(&fake).1,
-            json!({"key": "limits.pass_errors", "clear": true, "why": "done"})
+            json!({"key": "jobs.job_timeout_secs", "clear": true, "why": "done"})
         );
         rename(&fake, ORIGIN, 2, "work laptop").unwrap();
         assert_eq!(

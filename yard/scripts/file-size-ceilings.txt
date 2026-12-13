@@ -15,6 +15,12 @@
 5950 yard/console/app.test.js
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 2050 yard/console/browser.test.js
+# the Settings screen (t-324): five groups, the foot, passkey rename/remove and the stopping controls
+3808 yard/console/app.js
+# tests for the Settings screen (t-324) beside the screens they share helpers with
+6098 yard/console/app.test.js
+# rendered Settings tests at 390px and 1280px (t-324)
+2114 yard/console/browser.test.js
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # raised for console-api Amendment 27 (park post copy)
 # t-255: question cards grew this file
@@ -29,11 +35,13 @@
 5844 yard/src/activations.rs
 4964 yard/src/brief.rs
 # t-255: question cards (post, check, answer, reads, console) grew this file; the card code is its own module where it can be
+# yard set and yard settings show the owner as holder and the file settings (t-324)
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # t-649: briefs per repo; raised to the size after the change
 # O10 adds red_main_holds_merges (config, reload, hold, status, tests); the key must live beside the other repo keys
 # raised for t-623 (DECISION-trial-1): red-main fix gets one review round and first claim on build slots
 18182 yard/src/cli.rs
+17908 yard/src/cli.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # t-649: briefs per repo; raised to the size after the change
 # raised for t-623 (DECISION-trial-1): red-main fix gets one review round and first claim on build slots
@@ -65,8 +73,10 @@
 6958 yard/src/ports/job_runner/live/tests.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 2216 yard/src/service/authz.rs
+2207 yard/src/service/authz.rs
+# routes for GET/POST /api/settings and POST /api/passkeys/{id} (t-324)
 # O10 adds red_main_holds_merges (config, reload, hold, status, tests); the key must live beside the other repo keys
-1683 yard/src/service/console.rs
+1705 yard/src/service/console.rs
 1694 yard/src/service/console/tests/passkey.rs
 # t-255: question cards (post, check, answer, reads, console) grew this file; the card code is its own module where it can be
 2785 yard/src/service/console/tests/threads.rs
@@ -88,7 +98,8 @@
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # raised for t-623 (DECISION-trial-1): red-main fix gets one review round and first claim on build slots
 3026 yard/src/service/workers.rs
-1615 yard/src/settings.rs
+# the owner hold, one-way keys moved either way by the owner, and the three file settings with their bounds (t-324)
+1991 yard/src/settings.rs
 1671 yard/src/store/activations.rs
 # t-255: question cards (post, check, answer, reads, console) grew this file; the card code is its own module where it can be
 1975 yard/src/store/commitments.rs
