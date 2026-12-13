@@ -4,6 +4,22 @@
 use serde_json::Value;
 
 pub const THREADS: &str = fixture!("threads.json");
+pub const TOPICS: &str = fixture!("topics.json");
+
+/// `?role=<name>`: the role's open threads with the owner, newest last post first, as the
+/// page's fixtures mode filters `topics.json`.
+fn with_role(role: &str) -> String {
+    let all: Value = serde_json::from_str(TOPICS).expect("the fixture is JSON");
+    let mut rows: Vec<Value> = all["topics"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|t| t["state"] == "open" && (t["from"] == role || t["to"] == role))
+        .cloned()
+        .collect();
+    rows.sort_by_key(|t| std::cmp::Reverse(t["last_at"].as_i64()));
+    serde_json::json!({"topics": rows, "next_before": null}).to_string()
+}
 
 /// Direct: no piece of work, and the owner and one role its only members.
 fn direct(t: &Value) -> bool {
@@ -45,6 +61,9 @@ pub fn page(threads: &str, query: &str) -> String {
 
 pub fn serve(path: &str) -> Option<&'static str> {
     let query = path.strip_prefix("/api/topics?")?;
+    if let Some(role) = query.strip_prefix("role=") {
+        return Some(Box::leak(with_role(role).into_boxed_str()));
+    }
     query
         .contains("order=started")
         .then(|| &*Box::leak(page(THREADS, query).into_boxed_str()))
