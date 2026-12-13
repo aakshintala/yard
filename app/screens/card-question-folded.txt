@@ -1,9 +1,9 @@
-thread "" 0 0 390 2334 bg=#e0e0e0 ink=#202020
-thread-bar "" 0 0 390 48 bg=#e0e0e0 ink=#202020
-back "" 16 12 55 24 bg=#e0e0e0 ink=#202020 label="Back"
-- "Back" 28 14 31 20 bg=#e0e0e0 ink=#202020
-thread-title "Moving the merge queue to the box" 79 14 295 21 bg=#e0e0e0 ink=#202020
-thread-posts "" 0 48 390 2214 bg=#e0e0e0 ink=#202020
+thread "" 0 28 390 2306 bg=#e0e0e0 ink=#202020
+thread-bar "" 0 28 390 48 bg=#e0e0e0 ink=#202020
+back "" 16 40 55 24 bg=#e0e0e0 ink=#202020 label="Back"
+- "Back" 28 42 31 20 bg=#e0e0e0 ink=#202020
+thread-title "Moving the merge queue to the box" 79 42 295 21 bg=#e0e0e0 ink=#202020
+thread-posts "" 0 76 390 2186 bg=#e0e0e0 ink=#202020
 thread-top "" 16 1441 358 53 bg=#e0e0e0 ink=#202020
 thread-whole-title "Moving the merge queue to the box" 16 1453 358 21 bg=#e0e0e0 ink=#202020
 thread-members "You, Surveyor, Flywheel, Switchyard, Coordinator, Design" 16 1478 358 12 bg=#e0e0e0 ink=#606060
