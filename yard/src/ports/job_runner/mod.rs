@@ -519,6 +519,10 @@ pub enum JobOutput {
     Verify {
         open: Vec<FindingId>,
         new: Vec<String>,
+        /// The places in `new` of those the verify marked `blocks_main`:
+        /// on a red main's fix, the new defect leaves main red (t-683).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        blocks_main: Vec<usize>,
         surveyor: Vec<FindingId>,
         preexisting: Vec<FindingId>,
         /// Findings whose cause the verify changed, with the new cause.

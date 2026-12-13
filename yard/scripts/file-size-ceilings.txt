@@ -16,7 +16,9 @@
 # t-307: Command-R quotes the last post (the quote line, quote_last and its test stay with the thread's private helpers)
 3030 app/src/ui/thread.rs
 # t-605: every test Device names the new unsaved field
-1656 app/src/ui_tests.rs
+# t-327 (D-327-2): the drawing leaves out the colours of what the floating bar covers, the bar's glyphs differing with the host's fonts
+# t-327: the merge of main left this file one line over; the ticket's drawing-harness change (D-327-2) stays with the shared test helpers
+1671 app/src/ui_tests.rs
 # the Hidden channels row, place and Hide/Show in sidebar controls (t-313)
 # t-618: the park bar and card draw a workflow_edit park from its state (park_offer), as merged with main
 3882 yard/console/app.js
@@ -163,7 +165,8 @@
 # t-548: merge of main; set to the size after the merge (the dispatch stop adds its field, reason, command and tests here)
 7120 yard/src/config.rs
 # t-667 (repos.md S7): the guard tick samples each host's CPU pressure where it keeps the host conditions
-7407 yard/src/dispatcher.rs
+# t-717: declares the main-read test module (its tests live in dispatcher/tests/main_read.rs)
+7408 yard/src/dispatcher.rs
 2603 yard/src/import.rs
 7405 yard/src/dispatcher.rs
 # t-232 pipelines load from config: this file grew with the pipeline work and merges of main
@@ -335,7 +338,8 @@
 1872 yard/src/service/console/topics.rs
 # raised for t-623 (DECISION-trial-1): red-main fix gets one review round and first claim on build slots
 # t-667 (repos.md S7): the 30-second build start spacing, its start rule (a check at its slot, a slot run at its claim) and the CPU guard live in the build slots; the first claim rechecks the CPU guard and each claim restamps the start; a refused claim records its ticket for the CPU condition; a CPU-held claim keeps its slot and says so (CPU_HELD)
-4369 yard/src/service/gate.rs
+# t-686: the stale-refresh race test sits in gate::tests beside the build-slot tests it extends, and take_refreshing re-reads the fix mark once the slot frees
+4571 yard/src/service/gate.rs
 4184 yard/src/service/gate.rs
 # t-535: each JobSpec literal names the new token_limit field (a summary job's hard token limit)
 4185 yard/src/service/gate.rs
@@ -442,7 +446,8 @@
 # t-232 pipelines load from config: this file grew with the pipeline loader, command node, placement and their tests
 5762 yard/src/store/posts.rs
 1864 yard/src/store/standup.rs
-2716 yard/src/store/tickets.rs
+# t-327: the ticket read's blocked_by/blocks edges (D-327-4) are read beside the store's other dependency reads
+2750 yard/src/store/tickets.rs
 1807 yard/src/sync/tests.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # t-667 (repos.md S7): worker.toml max_cpu_pressure and build_threads, reread on SIGHUP with the ceilings
@@ -450,12 +455,16 @@
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 1734 yard/src/worker/runner.rs
 # t-608: the worker config's lease_check, a field tests shorten and no file sets
-2750 yard/src/worker/mod.rs
+# t-694: delete_branch tells the runner to record the close before the branch goes
+2759 yard/src/worker/mod.rs
 # t-620: the runner's call table gains `remove` (body in runner/remove.rs) and its `events` reports a trailing partial event
 # t-614: the unread-bytes peer test polls with a bound for the peer's end, which macOS kqueue may not show at once
 1749 yard/src/worker/runner.rs
 # t-640: the worker runs the new stray_paths and discard_strays git calls
-1755 yard/src/worker/runner.rs
+# t-694: the tombstone tells a close from a removal, which a ticket placed here again clears
+1785 yard/src/worker/runner.rs
+# t-694: a removal's tombstone says `removed`, so an older worker's empty one is read as a close
+1790 yard/src/worker/runner.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 9345 yard/src/worker/tests.rs
 # t-548: the dispatch stop (models.md, amendment 2026-12-11) adds its config field, wait reason, command and test plumbing here
@@ -466,7 +475,10 @@
 # t-232 pipelines load from config: this file grew with the pipeline loader, command node, placement and their tests
 # t-649: the Order literal gains the order's ending brief field
 # t-667 (repos.md S7): CheckOrder and WorkerConfig fixtures name the new fields; the new tests are in tests/cpu.rs
-9376 yard/src/worker/tests.rs
+# t-694: a test that a ticket placed on the host again after its worktree was removed takes git calls
+9397 yard/src/worker/tests.rs
+# t-694: a test that an older worker's empty tombstone still refuses a worktree call
+9420 yard/src/worker/tests.rs
 # t-232 pipelines load from config: this file grew with the pipeline work and merges of main
 # t-638: test_report fields in its check orders and results (one line each)
 9361 yard/src/worker/tests.rs
@@ -581,8 +593,8 @@
 12638 yard/tests/service.rs
 # t-535: names the new token_limit field in JobSpec literals, and merges of main
 5848 yard/src/activations.rs
-# t-535: names the new token_limit field in JobSpec literals, and merges of main
-18555 yard/src/cli.rs
+# t-683: each JobOutput::Verify literal names the new blocks_main field (the new test lives in src/cli/tests/red_main_verify.rs), and a merge of main
+18574 yard/src/cli.rs
 # t-535: names the new token_limit field in JobSpec literals, and merges of main
 9775 yard/src/conductor/drive.rs
 # t-535: names the new token_limit field in JobSpec literals, and merges of main
@@ -602,6 +614,8 @@
 9365 yard/src/worker/tests.rs
 # t-535: names the new token_limit field in JobSpec literals, and merges of main
 18217 yard/tests/end_to_end.rs
+# t-683: each JobOutput::Verify literal names the new blocks_main field
+12644 yard/tests/service.rs
 # t-535: names the new token_limit field in JobSpec literals, and merges of main
 12641 yard/tests/service.rs
 # t-565: the merge lock is kept a day when the unknown-outcome park cannot be recorded
@@ -617,6 +631,8 @@
 # t-638: test_report setting and its fields, on top of merges of main
 # t-548: merge of main; set to the size after the merge (the dispatch stop adds its field, reason, command and tests here)
 18590 yard/src/cli.rs
+# t-717: a test's fake GitHub answers the two reads of main's head and push runs the main read now makes
+18566 yard/src/cli.rs
 # t-638: test_report setting and its fields, on top of merges of main
 7065 yard/src/config.rs
 # t-638: test_report setting and its fields, on top of merges of main
@@ -627,6 +643,12 @@
 3030 yard/src/service/workers.rs
 # t-638: test_report setting and its fields, on top of merges of main
 9370 yard/src/worker/tests.rs
+# t-683: each JobOutput::Verify literal names the new blocks_main field
+18234 yard/tests/end_to_end.rs
+# t-683: each JobOutput::Verify literal names the new blocks_main field, on top of merges of main
+18283 yard/tests/end_to_end.rs
+# t-683: each JobOutput::Verify literal names the new blocks_main field, on top of merges of main
+12646 yard/tests/service.rs
 # t-638: test_report setting and its fields, on top of merges of main
 18221 yard/tests/end_to_end.rs
 # t-565: after merging main, this ticket's read-back changes sit on top of main's growth
@@ -637,8 +659,12 @@
 # t-565: after merging main, the read-back tests sit on top of main's new tests
 # t-548: merge of main; set to the size after the merge (the dispatch stop adds its field, reason, command and tests here)
 19227 yard/tests/end_to_end.rs
+# t-683: each JobOutput::Verify literal names the new blocks_main field, on top of main's read-back tests
+18601 yard/tests/end_to_end.rs
 # t-714: the check's YARD_WORKTREE is made canonical where it is set, beside the other check env
 # t-548: merge of main; set to the size after the merge (the dispatch stop adds its field, reason, command and tests here)
 3666 yard/src/ports/job_runner/live.rs
 # t-714: the diagnosis's reproduction test for a root behind a link sits beside the_check_is_told_its_worktree, which it mirrors
 7174 yard/src/ports/job_runner/live/tests.rs
+# t-683: each JobOutput::Verify literal names the new blocks_main field, on top of merges of main
+18583 yard/src/cli.rs

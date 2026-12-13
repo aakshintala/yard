@@ -83,6 +83,10 @@ There is no ageing: a `low` ticket, or a `normal` one with no milestone, can wai
 
 Each use appends `ticket.fixes_main` {`by`, `set`, `why`}. A merge made under the mark appends `main.hold_passed` {`ticket`, `step`} and sends the owner a `report`: "<ticket> merged while main is red, as its fix (marked by <role>: <why>)". One report is sent per mark, never a second for the same mark. A start under the mark sends no report. The red-main thread is not written by anything yet (console-api.md); when it is, this line belongs in it.
 
+### Which run decides main
+
+Main's state is read on the head of the base branch: its checks once every push workflow run on that commit has finished. While one is queued, waiting or running, main is pending and keeps what it had, as with a check still running (repos.md section 4). Under yard's own light-gate trial a push to main waits for the run before it, and its jobs, and so their checks, do not exist until then; the head lists only the other workflows' checks, which may all have passed. So main's state is decided by the push run of the head commit once it has run, and not by checks of a workflow that finished while the run of the suite waited (t-717). A red read holds merges, so the head stays the same until a fix lands, and the run on it decides.
+
 ### Whether a red main holds merges
 
 `[repos."<owner>/<name>"] red_main_holds_merges` is a bool, default `true`. With `true`, a red main holds every merge of its repo but a `fixes_main` ticket's.

@@ -184,6 +184,41 @@ impl Draft {
         &self.edit.text
     }
 
+    /// Adds `words` at the end, the caret after them, as if typed.
+    pub fn append(&mut self, words: &str) {
+        self.edit.text.push_str(words);
+        self.edit.anchor = self.edit.text.len();
+        self.edit.focus = self.edit.text.len();
+        self.last = self.edit.text.clone();
+    }
+
+    /// Makes the text lead with `reference` (such as `t-38:`), keeping the rest: right after a
+    /// leading `@role` mention, else at the start. Left alone when it already leads with it.
+    pub fn lead_with(&mut self, reference: &str) {
+        let t = &self.edit.text;
+        let start = t.len() - t.trim_start().len();
+        let mut at = start;
+        let mut words = format!("{reference} ");
+        if let Some(name) = t[start..].strip_prefix('@') {
+            let name_end = start + 1 + name.find(|c: char| !word(c)).unwrap_or(name.len());
+            let rest = &t[name_end..];
+            at = name_end + (rest.len() - rest.trim_start().len());
+            if at == name_end {
+                words.insert(0, ' ');
+            }
+        }
+        if t[at..].starts_with(reference) {
+            return;
+        }
+        self.edit.text.insert_str(at, &words);
+        for p in self.picks.iter_mut().filter(|p| p.at >= at) {
+            p.at += words.len();
+        }
+        self.edit.anchor = self.edit.text.len();
+        self.edit.focus = self.edit.text.len();
+        self.last = self.edit.text.clone();
+    }
+
     /// Nothing is written but the names picked: Send has no message to send.
     pub fn blank(&self) -> bool {
         let mut t = self.edit.text.clone();
