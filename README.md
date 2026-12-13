@@ -10,13 +10,15 @@ It is built for one person's use, not as a product. The general version of these
 
 ## The ideas
 
+**Colleagues, not assistants.** Most agent tools treat an LLM like an assistant that tracks the work in its context window and checks in at every step. Yard runs agents more like colleagues:
+
+- **Tickets as state.** Work lives in a ticket system, not in an agent's memory.
+- **Code over prompts.** Deterministic logic moves each ticket from start to merge, and calls a model only for the steps that need judgement: finding a root cause, changing code, reviewing.
+- **Domain ownership.** Long-running agents own areas such as design, operations or the machines, and decide within them.
+- **Targeted escalation.** A blocked ticket goes to the one agent or person who has to act, with what went wrong.
+- **Manager, not micromanager.** You keep a few decisions for yourself instead of supervising every turn.
+
 **Cost per merge is the target.** Yard aims for the fewest agent turns and tokens per merged change, while catching no fewer bugs. It replaced about 31,000 lines of bash lane tooling. When the roles were asked, none could name a defect in two weeks that a tool refusal had stopped and CI plus review would have missed. The case for each rule is in the [spec](yard/docs/spec.md).
-
-**A program runs the ticket, not an agent.** The conductor is a state machine. It moves a ticket from claim to merge and starts a model only for work that needs judgement: diagnose, build, review, fix. It keeps no state file. On every run it works out where a ticket is from the pull request and an append-only event log.
-
-**A stopped ticket says who must act.** When the conductor can't go on, it parks the ticket. The park records what it saw, who has to act, and the commands that end the park. Waiting on CI or a free build slot is a wait, not a park, and needs no one.
-
-**Roles, not chat.** A few persistent agents each own an area, such as design, running the factory, or tools and machines. A role decides within its area. A second role ratifies the bigger decisions, and the owner keeps a short list of things only they decide. Roles start as short sessions when there's something for them, and remember through what they write to the store.
 
 **One board for everyone.** Roles, lanes and the owner talk in threads, not terminals. A thread can carry a question with options, a form or a permission request, answered in place. The owner reads it in a web console and a native app for the Mac and the iPhone.
 
