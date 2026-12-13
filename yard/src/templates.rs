@@ -114,6 +114,47 @@ impl PrTemplate {
         Ok(PrTemplate { lines })
     }
 
+    /// This template cut down to what shows the placeholders in `names`: the
+    /// lines that hold one of them, the blank lines, and the headings over
+    /// a section that holds one. Literal text on a line of its own, a line
+    /// holding only other placeholders, and a heading over a section with
+    /// none of `names` are dropped, so text a template writer put under
+    /// another part's heading does not follow its part out.
+    pub fn keeping(&self, names: &[&str]) -> PrTemplate {
+        let wanted = |piece: &Piece| matches!(piece, Piece::Part(index) if names.contains(&PLACEHOLDERS[*index]));
+        let has_part = |line: &Vec<Piece>| line.iter().any(|piece| matches!(piece, Piece::Part(_)));
+        let heading = |line: &Vec<Piece>| matches!(line.first(), Some(Piece::Text(text)) if text.starts_with('#'));
+        let mut lines: Vec<Vec<Piece>> = Vec::new();
+        let mut section = Vec::new();
+        let mut shown = false;
+        let flush = |lines: &mut Vec<Vec<Piece>>, section: &mut Vec<Vec<Piece>>, shown: bool| {
+            let mut taken = std::mem::take(section);
+            let over = taken.first().is_some_and(heading);
+            if shown || !over {
+                lines.append(&mut taken);
+            } else {
+                // The heading goes with its section; its blank lines stay.
+                lines.extend(taken.into_iter().skip(1).filter(|line| line.is_empty()));
+            }
+        };
+        for line in &self.lines {
+            if heading(line) {
+                flush(&mut lines, &mut section, shown);
+                shown = false;
+            }
+            let keep = match line.iter().any(wanted) {
+                true => true,
+                false => line.is_empty() || (heading(line) && !has_part(line)),
+            };
+            if keep {
+                shown |= line.iter().any(wanted);
+                section.push(line.clone());
+            }
+        }
+        flush(&mut lines, &mut section, shown);
+        PrTemplate { lines }
+    }
+
     /// The body, each placeholder given its part's text by `part`. A line
     /// holding only a placeholder whose part is empty (blank or only
     /// whitespace) is removed, and so is the nearest non-blank line above
