@@ -18,13 +18,19 @@
 5841 yard/src/activations.rs
 4964 yard/src/brief.rs
 # yard set and yard settings show the owner as holder and the file settings (t-324)
-17629 yard/src/cli.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
-9105 yard/src/conductor/drive.rs
+# raised for t-623 (DECISION-trial-1): red-main fix gets one review round and first claim on build slots
+# O10 adds red_main_holds_merges (config, reload, hold, status, tests); the key must live beside the other repo keys
+17851 yard/src/cli.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
-4740 yard/src/conductor/position.rs
+# raised for t-623 (DECISION-trial-1): red-main fix gets one review round and first claim on build slots
+9300 yard/src/conductor/drive.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
-6403 yard/src/config.rs
+# raised for t-623 (DECISION-trial-1): red-main fix gets one review round and first claim on build slots
+4764 yard/src/conductor/position.rs
+# reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
+# O10 adds red_main_holds_merges (config, reload, hold, status, tests); the key must live beside the other repo keys
+6756 yard/src/config.rs
 7393 yard/src/dispatcher.rs
 2603 yard/src/import.rs
 6636 yard/src/ports/git/live.rs
@@ -34,24 +40,31 @@
 2723 yard/src/ports/github/live/tests.rs
 # t-643: the slot-run command env drops the Fiber session variables (5 lines in the runner's env setup)
 3577 yard/src/ports/job_runner/live.rs
+# raised for t-623 (DECISION-trial-1): red-main fix gets one review round and first claim on build slots
 # t-529: the sccache aggregate test asserts its child run reached the summary line, with a unit test of that check
 6867 yard/src/ports/job_runner/live/tests.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 2207 yard/src/service/authz.rs
 # routes for GET/POST /api/settings and POST /api/passkeys/{id} (t-324)
-1700 yard/src/service/console.rs
+# O10 adds red_main_holds_merges (config, reload, hold, status, tests); the key must live beside the other repo keys
+1705 yard/src/service/console.rs
 1694 yard/src/service/console/tests/passkey.rs
 2766 yard/src/service/console/tests/threads.rs
 2179 yard/src/service/console/tests/writes.rs
 1828 yard/src/service/console/topics.rs
-3838 yard/src/service/gate.rs
+# raised for t-623 (DECISION-trial-1): red-main fix gets one review round and first claim on build slots
+4184 yard/src/service/gate.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
-2653 yard/src/service/mod.rs
+# raised for t-623 (DECISION-trial-1): red-main fix gets one review round and first claim on build slots
+# O10 adds red_main_holds_merges (config, reload, hold, status, tests); the key must live beside the other repo keys
+2669 yard/src/service/mod.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
-3312 yard/src/service/server.rs
+# O10 adds red_main_holds_merges (config, reload, hold, status, tests); the key must live beside the other repo keys
+3373 yard/src/service/server.rs
 1581 yard/src/service/tools.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
-3025 yard/src/service/workers.rs
+# raised for t-623 (DECISION-trial-1): red-main fix gets one review round and first claim on build slots
+3026 yard/src/service/workers.rs
 # the owner hold, one-way keys moved either way by the owner, and the three file settings with their bounds (t-324)
 1991 yard/src/settings.rs
 1671 yard/src/store/activations.rs
@@ -77,9 +90,12 @@
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 9345 yard/src/worker/tests.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
-17267 yard/tests/end_to_end.rs
+# raised for t-623 (DECISION-trial-1): red-main fix gets one review round and first claim on build slots
+17496 yard/tests/end_to_end.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 2418 yard/tests/job_end.rs
 1929 yard/tests/position_fold.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
-12485 yard/tests/service.rs
+# raised for t-623 (DECISION-trial-1): red-main fix gets one review round and first claim on build slots
+# O10 adds red_main_holds_merges (config, reload, hold, status, tests); the key must live beside the other repo keys
+12606 yard/tests/service.rs
