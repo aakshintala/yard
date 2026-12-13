@@ -67,31 +67,19 @@
 # `yard work hide` and `show`, and their test (t-313)
 # t-645: after merging main; one `mod form_path;` line
 # t-616: one `mod spec_gap_ruling;` line; the test itself lives in src/cli/tests/spec_gap_ruling.rs
-18155 yard/src/cli.rs
 # raised for t-623 (DECISION-trial-1): red-main fix gets one review round and first claim on build slots
 # t-649: briefs per repo; raised to the size after the change
 # t-232 pipelines load from config: grew with the merge of main and its review fixes
 # t-638: test_report fields in its check orders and results (one line each)
-18555 yard/src/cli.rs
 # t-232 pipelines load from config: grew with the merge of main and its review fixes
-18553 yard/src/cli.rs
 # t-645: one `mod form_path;` line; the form-path check itself lives in src/cli/form_path.rs
-17909 yard/src/cli.rs
 # t-606: a refused --seen drops the post's files; its test drives yard post through the cli test World; the stale-id and yardd-upload test adds more
-18079 yard/src/cli.rs
-17908 yard/src/cli.rs
 # t-535: each JobSpec literal names the new token_limit field (a summary job's hard token limit)
-17910 yard/src/cli.rs
 # t-660 (D7): the shipped PR body holds no decisions; its test, and a repo's own pr.md for the tests of {decisions}, beside the unpark-note tests they share helpers with
-17977 yard/src/cli.rs
 # t-535: merged with main; the JobSpec token_limit field and the summary stop retry add lines on top of main
-17979 yard/src/cli.rs
 # t-535: merged with main again; the JobSpec token_limit field and the summary stop retry add lines on top of main
-18081 yard/src/cli.rs
 # t-645: one `mod form_path;` line
-17978 yard/src/cli.rs
 # t-535: merged with main again; the summary token limit and stop retry add these lines on top of main
-18157 yard/src/cli.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # t-649: briefs per repo; raised to the size after the change
 # raised for t-623 (DECISION-trial-1): red-main fix gets one review round and first claim on build slots
@@ -207,6 +195,9 @@
 # t-232 pipelines load from config: this file grew with the pipeline work and merges of main
 2876 yard/src/ports/github/live/tests.rs
 # t-643: the slot-run command env drops the Fiber session variables (5 lines in the runner's env setup)
+# t-608: the lease-check interval beside the lease, its --lease-check-ms flag, and the call to the test-only sccache guard
+# raised for t-623 (DECISION-trial-1): red-main fix gets one review round and first claim on build slots
+3586 yard/src/ports/job_runner/live.rs
 # t-667 (repos.md S7): a check's build_threads sit in its order and the runner's thread share
 3659 yard/src/ports/job_runner/live.rs
 # t-529: the sccache aggregate test asserts its child run reached the summary line, with a unit test of that check
@@ -549,7 +540,6 @@
 # t-535: names the new token_limit field in JobSpec literals, and merges of main
 5848 yard/src/activations.rs
 # t-683: each JobOutput::Verify literal names the new blocks_main field (the new test lives in src/cli/tests/red_main_verify.rs), and a merge of main
-18574 yard/src/cli.rs
 # t-535: names the new token_limit field in JobSpec literals, and merges of main
 9775 yard/src/conductor/drive.rs
 # t-535: names the new token_limit field in JobSpec literals, and merges of main
@@ -596,7 +586,6 @@
 18270 yard/tests/end_to_end.rs
 # t-638: test_report setting and its fields, on top of merges of main
 # t-717: a test's fake GitHub answers the two reads of main's head and push runs the main read now makes
-18566 yard/src/cli.rs
 # t-638: test_report setting and its fields, on top of merges of main
 7065 yard/src/config.rs
 # t-638: test_report setting and its fields, on top of merges of main
@@ -642,4 +631,13 @@
 # t-714: the diagnosis's reproduction test for a root behind a link sits beside the_check_is_told_its_worktree, which it mirrors
 7174 yard/src/ports/job_runner/live/tests.rs
 # t-683: each JobOutput::Verify literal names the new blocks_main field, on top of merges of main
-18583 yard/src/cli.rs
+# t-544: cli.rs now holds the dispatch and the mod lines; its modules are under src/cli/. Its size at the head
+2189 yard/src/cli.rs
+# split from cli.rs by t-544
+1926 yard/src/cli/tests/board.rs
+# split from cli.rs by t-544
+1561 yard/src/cli/tests/decisions.rs
+# split from cli.rs by t-544
+2303 yard/src/cli/tests/parks.rs
+# split from cli.rs by t-544
+2112 yard/src/cli/tests/tickets.rs
