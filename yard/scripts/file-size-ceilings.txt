@@ -14,8 +14,17 @@
 # tests for the Settings screen (t-324) beside the screens they share helpers with
 6098 yard/console/app.test.js
 # rendered Settings tests at 390px and 1280px (t-324)
-2114 yard/console/browser.test.js
+# t-533: the DevTools launches sit inside the try that removes their profile, two lines each
+2116 yard/console/browser.test.js
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
+3629 yard/console/app.js
+# reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
+5911 yard/console/app.test.js
+# reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
+# t-533: the DevTools launches sit inside the try that removes their profile, two lines each
+2052 yard/console/browser.test.js
+# reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
+3186 yard/docs/design/console-api.md
 # raised for console-api Amendment 28 follow-up (lanes, the documents it touches)
 3327 yard/docs/design/console-api.md
 3200 yard/harness/src/fiber/hub.rs
