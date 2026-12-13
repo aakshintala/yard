@@ -12,8 +12,9 @@
 //! test names. A test makes scratch paths with [`TempDir`] or [`temp_path`],
 //! never under `std::env::temp_dir()`: those sit under one short root per
 //! test process, so a Unix socket in them fits the 104 bytes macOS allows
-//! whatever the host's `TMPDIR` is. `crate::testing`'s own tests fail on test
-//! code that goes around these.
+//! whatever the host's `TMPDIR` is. The `yard-lint` workspace member
+//! (`lint/`, run by `scripts/repo-checks.sh`) fails on test code that goes
+//! around these.
 //!
 //! This file is the one place test code reads the host's environment: to find
 //! a tool a test names ([`path_with`]), to read a switch a host opts into
@@ -369,7 +370,9 @@ fn build_yard(yard: &Path) {
 }
 
 /// The cargo arguments that put `yard` at the path it is wanted at: the
-/// target dir, the profile, and the target triple when `yard` lies under one.
+/// binary its file name names (another workspace binary, such as
+/// `yard-lint`, by its own name), the target dir, the profile, and the target
+/// triple when `yard` lies under one.
 /// With `build.target` set, cargo lays out `target/<triple>/debug`, and the
 /// triple dir is the one below the target root, which alone holds
 /// `CACHEDIR.TAG`; the build is then told the same triple, not left to apply
@@ -384,10 +387,9 @@ pub(crate) fn build_args(yard: &Path) -> Vec<OsString> {
         triple = target.file_name().map(|t| t.to_os_string());
         target = root;
     }
-    let mut args: Vec<OsString> = ["build", "--bin", "yard", "--manifest-path"]
-        .into_iter()
-        .map(Into::into)
-        .collect();
+    let mut args: Vec<OsString> = vec!["build".into(), "--bin".into()];
+    args.push(yard.file_name().unwrap_or(OsStr::new("yard")).into());
+    args.push("--manifest-path".into());
     args.push(
         Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("Cargo.toml")
@@ -483,6 +485,15 @@ pub(crate) fn build_command(cargo: &OsStr, yard: &Path) -> Command {
     command.args(build_args(yard)).env_clear();
     command.envs(build_env(compiled_host()));
     command
+}
+
+/// The workspace binary `name`, such as `yard-lint`, built beside
+/// [`yard_binary`] with its profile and target dir; cargo runs on every call
+/// (a no-op when the binary is current), so a stale one never stands in.
+pub(crate) fn workspace_binary(name: &str) -> PathBuf {
+    let binary = yard_binary().with_file_name(name);
+    build_yard_with(OsStr::new(env!("CARGO")), &binary);
+    binary
 }
 
 pub(crate) fn build_yard_with(cargo: &OsStr, yard: &Path) {

@@ -1,0 +1,12 @@
+[package]
+name = "yard-lint"
+version = "0.1.0"
+edition = "2024"
+description = "The hermetic-test lint over yard's workspace, run by scripts/repo-checks.sh"
+license = "MIT"
+publish = false
+
+# Nothing but `toml`, so the lint builds in seconds on a runner without
+# yard's dependencies (t-582).
+[dependencies]
+toml = { version = "1", default-features = false, features = ["parse", "serde"] }

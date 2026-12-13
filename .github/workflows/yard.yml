@@ -77,6 +77,19 @@ jobs:
         run: cargo fmt --check
       - if: steps.scope.outputs.docs_only != 'true'
         run: cargo clippy --all-targets -- -D warnings
+      # The checks of the repo's files as a whole (t-582), in seconds: on a PR
+      # they would otherwise fail only on main, once two PRs combine. A
+      # docs-only PR has no toolchain installed and changes no Rust, so it
+      # skips the lint, which builds.
+      - working-directory: .
+        env:
+          DOCS_ONLY: ${{ steps.scope.outputs.docs_only }}
+        run: |
+          if [ "$DOCS_ONLY" = true ]; then
+            sh yard/scripts/repo-checks.sh merge-check leak-scan deploy briefs fixtures
+          else
+            sh yard/scripts/repo-checks.sh
+          fi
       # The viewer's browser test runs in full Chrome, which the runner image
       # has, and in chrome-headless-shell, fetched here from Chrome for
       # Testing; YARD_REQUIRE_BROWSERS=1 below fails the test if either is missing.

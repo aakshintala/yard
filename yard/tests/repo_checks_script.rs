@@ -1,0 +1,418 @@
+//! `scripts/repo-checks.sh`, the checks of the repo's files as a whole (t-582):
+//! it passes on this tree, so main's full suite covers it and the two cannot
+//! drift, and a break seeded in each text check fails, naming the file and
+//! line. The `yard-lint` binary it runs is built and run here too.
+
+#[path = "../src/testing/hermetic.rs"]
+mod hermetic;
+
+use std::path::{Path, PathBuf};
+
+const CRATE: &str = env!("CARGO_MANIFEST_DIR");
+
+/// The script run from `root` on `checks` (all when empty), with the lint
+/// binary this test built. A cargo that passes stands in for merge-check's
+/// clippy recheck: this tree's clippy is CI's to run.
+fn script(root: &Path, checks: &[&str]) -> (bool, String) {
+    let output = hermetic::command("sh")
+        .arg(Path::new(CRATE).join("scripts/repo-checks.sh"))
+        .args(checks)
+        .current_dir(root)
+        .env("CARGO", "true")
+        .env("YARD_LINT", hermetic::workspace_binary("yard-lint"))
+        .output()
+        .unwrap();
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    (output.status.success(), text)
+}
+
+#[test]
+fn every_check_passes_on_this_tree() {
+    let root = Path::new(CRATE).parent().unwrap();
+    let (passed, text) = script(root, &[]);
+    assert!(passed, "{text}");
+    for check in [
+        "merge-check",
+        "leak-scan",
+        "deploy",
+        "briefs",
+        "fixtures",
+        "yard-lint",
+    ] {
+        assert!(
+            text.contains(&format!("repo-checks.sh: {check}: ok, ")),
+            "{text}"
+        );
+    }
+}
+
+/// The files the text checks read, as paths under `yard/`.
+const READ: &[&str] = &[
+    "deploy/INSTALL.md",
+    "deploy/systemd/yardd.service",
+    "deploy/systemd/yardd.service.d/socket-group.conf",
+    "deploy/systemd/yard-worker.service",
+    "deploy/systemd/yard-runner.service",
+    "deploy/systemd/yard-lanes.slice",
+    "deploy/systemd/yard-review-worker.service",
+    "deploy/systemd/yard-review-runner.service",
+    "briefs/activation.md",
+    "briefs/build.md",
+    "briefs/fix.md",
+    "briefs/merge.md",
+    "briefs/questions.md",
+    "briefs/questions-task.md",
+    "briefs/verify.md",
+    "docs/design/descriptions.md",
+    "src/ports/github/live/tests/replay.rs",
+];
+
+/// A copy of what the text checks read, under a scratch root outside any
+/// clone. Removed on drop.
+struct Tree(PathBuf);
+
+impl Tree {
+    fn new(name: &str) -> Tree {
+        let root = hermetic::temp_path(&format!("repo-checks-{name}"));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("yard/scripts")).unwrap();
+        let mut files: Vec<String> = READ.iter().map(|f| f.to_string()).collect();
+        for entry in std::fs::read_dir(Path::new(CRATE).join("tests/fixtures/github")).unwrap() {
+            let name = entry.unwrap().file_name().into_string().unwrap();
+            files.push(format!("tests/fixtures/github/{name}"));
+        }
+        for file in files {
+            let to = root.join("yard").join(&file);
+            std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+            std::fs::copy(Path::new(CRATE).join(&file), to).unwrap();
+        }
+        Tree(root)
+    }
+
+    fn read(&self, file: &str) -> String {
+        std::fs::read_to_string(self.0.join("yard").join(file)).unwrap()
+    }
+
+    fn write(&self, file: &str, text: &str) {
+        let path = self.0.join("yard").join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+}
+
+impl Drop for Tree {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// One break: in `file`, `from` becomes `to` (every one of it); with `from`
+/// empty, `file` is written as `to`. The failure names `file` and the line
+/// of the seeded file's first line holding `anchor`, line 1 with none.
+struct Seed {
+    check: &'static str,
+    file: &'static str,
+    from: &'static str,
+    to: String,
+    anchor: Option<&'static str>,
+}
+
+fn seed(
+    check: &'static str,
+    file: &'static str,
+    from: &'static str,
+    to: &str,
+    anchor: Option<&'static str>,
+) -> Seed {
+    Seed {
+        check,
+        file,
+        from,
+        to: to.to_string(),
+        anchor,
+    }
+}
+
+/// A break for each ported test: each `tests/unit_file.rs` test but the
+/// Mac's TOML one (its plist part is here), `tests/service.rs`'s KillMode
+/// one, the brief phrase tests of `ports::job_runner::live::tests`, the
+/// activation preamble's and `every_fixture_is_replayed`.
+fn seeds() -> Vec<Seed> {
+    vec![
+        // an_oom_kill_of_one_job_does_not_stop_yardd
+        seed(
+            "deploy",
+            "deploy/systemd/yardd.service",
+            "OOMPolicy=continue",
+            "OOMPolicy=stop",
+            Some("[Service]"),
+        ),
+        // the_unit_leaves_job_supervisors_running_when_yardd_stops
+        seed(
+            "deploy",
+            "deploy/systemd/yardd.service",
+            "KillMode=process",
+            "KillMode=control-group",
+            Some("KillMode=control-group"),
+        ),
+        // yardd_runs_as_yard_and_loads_both_app_keys_as_credentials
+        seed(
+            "deploy",
+            "deploy/systemd/yardd.service",
+            "LoadCredential=reviewer.pem:",
+            "LoadCredential=other.pem:",
+            Some("[Service]"),
+        ),
+        // the_upgrade_steps_install_the_unit_and_reload_systemd
+        seed(
+            "deploy",
+            "deploy/INSTALL.md",
+            "systemctl daemon-reload",
+            "systemctl reload",
+            Some("## Upgrade"),
+        ),
+        // the_upgrade_creates_the_briefs_directory_before_it_copies_into_it
+        seed(
+            "deploy",
+            "deploy/INSTALL.md",
+            "\n## Upgrade\n",
+            "\n## Upgrade\nseeded: cp briefs/*.md /usr/local/share/yard/briefs/\n",
+            Some("seeded: cp"),
+        ),
+        // the_upgrade_fixes_the_briefs_path_before_it_starts_yardd
+        seed(
+            "deploy",
+            "deploy/INSTALL.md",
+            "sudo -u yard YARD_CONFIG=/etc/yard/yard.toml yard doctor",
+            "yard doctor",
+            Some("## Upgrade"),
+        ),
+        // the_worker_unit_requires_the_runner_and_starts_after_it
+        seed(
+            "deploy",
+            "deploy/systemd/yard-worker.service",
+            "Requires=yard-runner.service",
+            "Requires=other.service",
+            Some("[Unit]"),
+        ),
+        // the_runner_unit_runs_confined_as_the_lane_user_in_the_lanes_slice
+        seed(
+            "deploy",
+            "deploy/systemd/yard-runner.service",
+            "Slice=yard-lanes.slice",
+            "Slice=system.slice",
+            Some("[Service]"),
+        ),
+        seed(
+            "deploy",
+            "deploy/systemd/yard-lanes.slice",
+            "CPUWeight=50",
+            "CPUWeight=100",
+            Some("[Slice]"),
+        ),
+        // the_install_steps_set_up_the_worker_and_the_runner
+        seed(
+            "deploy",
+            "deploy/INSTALL.md",
+            "loginctl enable-linger yard-lane",
+            "loginctl enable-linger nobody",
+            None,
+        ),
+        // yardd_the_worker_and_the_runner_are_in_the_socket_group
+        seed(
+            "deploy",
+            "deploy/systemd/yardd.service.d/socket-group.conf",
+            "SupplementaryGroups=yard-clients",
+            "SupplementaryGroups=other",
+            Some("[Service]"),
+        ),
+        seed(
+            "deploy",
+            "deploy/systemd/yard-runner.service",
+            "[Service]\n",
+            "[Service]\nEnvironment=YARD_TOKEN=x\n",
+            Some("YARD_TOKEN"),
+        ),
+        // the_install_keeps_jobs_off_yardds_user_and_checks_the_paths
+        seed(
+            "deploy",
+            "deploy/INSTALL.md",
+            "groupadd --system yard-clients",
+            "groupadd yard-clients",
+            None,
+        ),
+        // the_move_off_yardds_user_orders_the_group_before_the_units_and_voids_old_tokens
+        seed(
+            "deploy",
+            "deploy/INSTALL.md",
+            "### Moving an install off `yardd`'s user\n",
+            "### Moving an install off `yardd`'s user\nthen let lanes run\n",
+            Some("then let lanes run"),
+        ),
+        // the_review_worker_and_its_runner_run_as_their_own_users
+        seed(
+            "deploy",
+            "deploy/systemd/yard-review-runner.service",
+            "User=yard-review-run",
+            "User=root",
+            Some("[Service]"),
+        ),
+        // the_mac_is_started_by_hand_..._and_no_plist_ships: its plist part
+        seed(
+            "deploy",
+            "deploy/launchd/yard.worker.plist",
+            "",
+            "<plist/>\n",
+            None,
+        ),
+        // the_fix_and_verify_briefs_treat_a_spec_gap_finding_as_undecided
+        seed("briefs", "briefs/verify.md", "`spec_gap`", "spec gap", None),
+        // the_build_brief_ends_through_the_tool
+        seed(
+            "briefs",
+            "briefs/build.md",
+            "`yard job end <outcome> --form <file>`",
+            "`yard job end`",
+            None,
+        ),
+        // the_build_and_fix_briefs_ask_for_only_the_changed_code_s_tests
+        seed(
+            "briefs",
+            "briefs/fix.md",
+            "Run only the tests for the code you changed",
+            "Run the tests",
+            None,
+        ),
+        // the_merge_brief_is_short_and_names_main_and_the_files
+        seed(
+            "briefs",
+            "briefs/merge.md",
+            "
+## How to end",
+            &format!(
+                "
+{}
+
+## How to end",
+                "word ".repeat(150)
+            ),
+            None,
+        ),
+        // the_build_fix_and_merge_briefs_name_yard_slot_run
+        seed(
+            "briefs",
+            "briefs/merge.md",
+            "`yard slot run --",
+            "`yard run --",
+            None,
+        ),
+        // the_question_briefs_carry_the_description_check_word_for_word
+        seed(
+            "briefs",
+            "docs/design/descriptions.md",
+            "> Does the ticket say",
+            "> Does the ticket really say",
+            None,
+        ),
+        // the_fix_brief_asks_an_already_fixed_answer_to_quote_the_verify_s_why
+        seed(
+            "briefs",
+            "briefs/fix.md",
+            "recorded as a smell",
+            "recorded",
+            None,
+        ),
+        // the_activation_preamble_says_when_to_post_quiet_and_what_a_reply_must_ask
+        seed(
+            "briefs",
+            "briefs/activation.md",
+            "Do not acknowledge.",
+            "Never acknowledge.",
+            Some("Never acknowledge."),
+        ),
+        // every_fixture_is_replayed
+        seed(
+            "fixtures",
+            "tests/fixtures/github/never_replayed.json",
+            "",
+            "{}\n",
+            None,
+        ),
+    ]
+}
+
+#[test]
+fn a_break_in_each_text_check_fails_naming_the_file_and_line() {
+    let tree = Tree::new("seeds");
+    let (passed, text) = script(&tree.0, &["deploy", "briefs", "fixtures"]);
+    assert!(passed, "the unbroken copy fails: {text}");
+    let mut missed = Vec::new();
+    for seed in seeds() {
+        let original = (!seed.from.is_empty()).then(|| tree.read(seed.file));
+        let seeded = match &original {
+            Some(text) => {
+                assert!(
+                    text.contains(seed.from),
+                    "{}: no {:?}",
+                    seed.file,
+                    seed.from
+                );
+                text.replace(seed.from, &seed.to)
+            }
+            None => seed.to.clone(),
+        };
+        tree.write(seed.file, &seeded);
+        let line = seed.anchor.map_or(1, |anchor| {
+            1 + seeded
+                .lines()
+                .position(|l| l.contains(anchor))
+                .unwrap_or_else(|| panic!("{}: no {anchor:?}", seed.file))
+        });
+        let named = format!("yard/{}:{line}: ", seed.file);
+        let (passed, text) = script(&tree.0, &[seed.check]);
+        if passed || !text.contains(&named) {
+            missed.push(format!(
+                "{} {:?} -> {:?}: wanted {named}\n{text}",
+                seed.file, seed.from, seed.to
+            ));
+        }
+        match original {
+            Some(text) => tree.write(seed.file, &text),
+            None => std::fs::remove_file(tree.0.join("yard").join(seed.file)).unwrap(),
+        }
+    }
+    assert!(missed.is_empty(), "{}", missed.join("\n\n"));
+}
+
+/// The lint the script runs fails on test code that reads the host, naming
+/// the file from the root and its line.
+#[test]
+fn a_host_read_in_test_code_fails_the_lint_naming_the_file_and_line() {
+    let tree = Tree::new("lint");
+    tree.write("Cargo.toml", "[workspace]\nmembers = [\".\"]\n");
+    tree.write(
+        "src/lib.rs",
+        "#[cfg(test)]\nmod tests {\n    fn t() { std::env::var(\"YARD_TOKEN\"); }\n}\n",
+    );
+    let (passed, text) = script(&tree.0, &["yard-lint"]);
+    assert!(!passed, "{text}");
+    assert!(text.contains("yard/src/lib.rs:3: `env::var`"), "{text}");
+}
+
+/// A check the script does not have is a usage error, and runs nothing.
+#[test]
+fn an_unknown_check_is_refused() {
+    let tree = Tree::new("unknown");
+    let output = hermetic::command("sh")
+        .arg(Path::new(CRATE).join("scripts/repo-checks.sh"))
+        .arg("no-such-check")
+        .current_dir(&tree.0)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("no check no-such-check"));
+}

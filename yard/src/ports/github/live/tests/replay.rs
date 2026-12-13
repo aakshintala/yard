@@ -500,20 +500,6 @@ fn close_issue_closes_it() {
     r.done();
 }
 
-/// Each fixture is served by at least one test above.
-#[test]
-fn every_fixture_is_replayed() {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/github");
-    let source = include_str!("replay.rs");
-    for entry in std::fs::read_dir(dir).unwrap() {
-        let name = entry.unwrap().file_name().into_string().unwrap();
-        assert!(
-            source.contains(&format!("\"{name}\"")),
-            "{name} is not replayed"
-        );
-    }
-}
-
 /// Each fixture is one published or recorded answer, and says which: a
 /// GitHub docs example or the `gh api` read that returned it.
 #[test]

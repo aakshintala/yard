@@ -17576,23 +17576,6 @@ mod brief_posts {
     }
 
     #[test]
-    fn the_activation_preamble_says_when_to_post_quiet_and_what_a_reply_must_ask() {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs/activation.md");
-        let activation = std::fs::read_to_string(path).unwrap();
-        let replies = activation.split("## Replies\n\n").nth(1).unwrap();
-        let lines: Vec<&str> = replies
-            .lines()
-            .take_while(|line| !line.is_empty())
-            .collect();
-        assert_eq!(lines.len(), 3, "{lines:#?}");
-        assert!(lines[0].starts_with("Do not acknowledge.") && lines[0].contains("`--quiet`"));
-        assert!(
-            lines[1].contains("starts the role it goes to") && lines[1].contains("one question")
-        );
-        assert!(lines[2].starts_with("A reply that gives what someone asked for is never quiet"));
-    }
-
-    #[test]
     fn a_post_command_after_a_list_marker_or_shell_prefix_is_found_and_checked() {
         let bare = "yard post --from surveyor --kind note --text-file reply.md";
         for line in [

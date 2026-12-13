@@ -1544,33 +1544,6 @@ fn question_prompt(kind: TicketKind) -> String {
         .unwrap()
 }
 
-/// A merge repair is a rare job with one narrow instruction: its brief
-/// stays under 120 words around the ticket and names every placeholder. The
-/// way to end every author brief shares is not counted.
-#[test]
-fn the_merge_brief_is_short_and_names_main_and_the_files() {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs/merge.md");
-    let brief = fs::read_to_string(path).unwrap();
-    for placeholder in ["{{brief}}", "{{main}}", "{{files}}", "{{ticket}}"] {
-        assert!(brief.contains(placeholder), "{placeholder}");
-    }
-    assert!(brief.contains("Do not delegate further."));
-    // The way to end, which every author brief shares, is not counted.
-    let own = &brief[..brief.find("## How to end").unwrap()];
-    // Nor is t-507's open-file limit line, which every brief that runs
-    // tests shares until the harness raises its own limit.
-    let words = own
-        .lines()
-        .filter(|line| !line.starts_with("<!-- t-507") && !line.starts_with("On macOS, raise"))
-        .collect::<Vec<_>>()
-        .join("\n")
-        .replace("{{brief}}", "")
-        .replace("{{docs}}", "")
-        .split_whitespace()
-        .count();
-    assert!(words < 150, "{words} words");
-}
-
 /// t-553: a merge repair runs fmt and clippy and the tests of the files the
 /// conflict touched, not the whole suite, and leaves main's own failures to
 /// main.
@@ -1609,41 +1582,6 @@ fn the_review_brief_checks_the_named_tests_against_the_diff() {
     assert!(brief.contains(
         "The author's `check` names the tests it ran: read each against the diff. A claim with no test, or with a test that would pass on broken code, is a `test_gap` finding."
     ));
-}
-
-/// A job that builds runs each build through `yard slot run`, so it holds
-/// a build slot only while it builds (repos.md section 3).
-#[test]
-fn the_build_fix_and_merge_briefs_name_yard_slot_run() {
-    for brief in ["build", "fix", "merge"] {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("briefs/{brief}.md"));
-        let text = fs::read_to_string(path).unwrap();
-        assert!(text.contains("`yard slot run --"), "{brief}");
-    }
-}
-
-/// Both question briefs carry the description check of
-/// `docs/design/descriptions.md` section 3 word for word, and the brief
-/// asks for it in the form's `description`.
-#[test]
-fn the_question_briefs_carry_the_description_check_word_for_word() {
-    let doc = Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/design/descriptions.md");
-    let doc = fs::read_to_string(doc).unwrap();
-    let check = doc
-        .lines()
-        .find_map(|line| line.strip_prefix("> Does the ticket say"))
-        .map(|rest| format!("Does the ticket say{rest}"))
-        .unwrap();
-    for name in ["questions.md", TASK_QUESTIONS_BRIEF] {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("briefs")
-            .join(name);
-        let brief = fs::read_to_string(path).unwrap();
-        assert!(brief.contains(&check), "{name}");
-    }
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs/questions.md");
-    let brief = fs::read_to_string(path).unwrap();
-    assert!(brief.contains("`description`: `ok`, `problem`, `after` or `problem,after`"));
 }
 
 /// The check gets an explicit environment: the built-in names, the names in
@@ -4568,85 +4506,6 @@ fn a_resume_continues_the_first_jobs_harness_session() {
     assert!(argv.contains("--session-id\n"), "{argv}");
 }
 
-/// A reviewer now reports an unsettled behaviour as a `spec_gap` finding with
-/// no `UNDECIDED:` prefix. Until RR4 the fix and verify briefs treat it as an
-/// undecided finding, so a fix proposes a doc line and a verify holds a
-/// user-visible one for surveyor.
-#[test]
-fn the_fix_and_verify_briefs_treat_a_spec_gap_finding_as_undecided() {
-    for name in ["fix.md", "verify.md"] {
-        let brief = fs::read_to_string(
-            Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("briefs")
-                .join(name),
-        )
-        .unwrap();
-        assert!(
-            brief.contains("UNDECIDED") && brief.contains("`spec_gap`"),
-            "{name}"
-        );
-    }
-}
-
-/// `docs/design/pipeline.md`, P2: the build brief ends through `yard job
-/// end` with its three outcomes and asks for no `STATUS:` line.
-#[test]
-fn the_build_brief_ends_through_the_tool() {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs/build.md");
-    let brief = fs::read_to_string(path).unwrap();
-    assert!(brief.contains("`yard job end <outcome> --form <file>`"));
-    for outcome in ["`done`", "`question`", "`blocked`"] {
-        assert!(brief.contains(outcome), "{outcome}");
-    }
-    for field in ["`changed`", "`check`", "`left_out`", "`weakened`"] {
-        assert!(brief.contains(field), "{field}");
-    }
-    assert!(!brief.contains("STATUS:"));
-}
-
-/// `docs/design/pipeline.md` section 5: the build and fix briefs ask for only
-/// the tests of the changed code and leave the whole suite to the local check
-/// and CI.
-#[test]
-fn the_build_and_fix_briefs_ask_for_only_the_changed_code_s_tests() {
-    for name in ["build", "fix"] {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("briefs/{name}.md"));
-        let brief = fs::read_to_string(path).unwrap();
-        assert!(
-            brief.contains("Run only the tests for the code you changed"),
-            "{name}"
-        );
-        assert!(
-            brief.contains(
-                "The whole suite runs on main after merge, not before: the tests you run are the only tests this change gets before it merges. Do not run the whole suite."
-            ),
-            "{name}"
-        );
-        assert!(!brief.contains("CI run after you finish"), "{name}");
-        // t-553: the handoff's `check`, which becomes the PR body's How to
-        // check, names each test run and the test for new behaviour, and a
-        // test that also fails on main is named, not fixed.
-        for part in [
-            "New behaviour gets a new or changed test.",
-            "If a test for your change also fails on main, say so in `check` and do not try to fix it.",
-            "It names each test you ran, with its command and result, and the test for any new behaviour",
-            "or fail only in a test that also fails on main, named in `check`.",
-        ] {
-            assert!(brief.contains(part), "{name}: {part}");
-        }
-        for part in [
-            "as evidence it works",
-            "`cargo test <module>`",
-            "`cargo test --test <file>`",
-            "one named test",
-            "browser test that covers the change in place of all of `console/check.sh`",
-        ] {
-            assert!(brief.contains(part), "{name}: {part}");
-        }
-        assert!(!brief.contains("runs the full suite"), "{name}");
-    }
-}
-
 /// Every file under `dir`, read as bytes, holds no `needle`.
 fn nowhere_under(dir: &Path, needle: &str) -> bool {
     fs::read_dir(dir).unwrap().all(|entry| {
@@ -6681,23 +6540,6 @@ fn wait_until_gone_outlasts_the_stop_wait() {
         Instant::now() >= gone_at,
         "returned while a member remained"
     );
-}
-
-/// t-292: the fix brief asks a fixer that answers "already fixed" to quote
-/// the verify's reason, shown under the finding, and say why it no longer
-/// holds (D-292-1).
-#[test]
-fn the_fix_brief_asks_an_already_fixed_answer_to_quote_the_verify_s_why() {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs/fix.md");
-    let brief = fs::read_to_string(path).unwrap();
-    for part in [
-        "Under a finding a verify kept open is that verify's file, line and reason (`why`)",
-        "If you answer that it is already fixed",
-        "quote the part of the verify's reason you answer, word for word, and say why it no longer holds",
-        "recorded as a smell",
-    ] {
-        assert!(brief.contains(part), "{part}");
-    }
 }
 
 /// A stand-in formatter for the format tests: every run of spaces in

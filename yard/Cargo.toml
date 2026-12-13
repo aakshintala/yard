@@ -7,8 +7,8 @@ license = "MIT"
 publish = false
 
 [workspace]
-members = [".", "harness"]
-default-members = [".", "harness"]
+members = [".", "harness", "lint"]
+default-members = [".", "harness", "lint"]
 
 [dependencies]
 base64 = "0.22"
@@ -41,4 +41,10 @@ opt-level = 3
 # Test-only: a debug-built SQLite takes ~110 ms to migrate a fresh store,
 # which most tests open; optimized, ~40 ms.
 [profile.dev.package.libsqlite3-sys]
+opt-level = 3
+
+# The hermetic-test lint walks every source file of the workspace: debug-built
+# it takes ~8 s, optimized ~0.5 s, and `scripts/repo-checks.sh` runs it on
+# every PR. Its own build stays a few seconds.
+[profile.dev.package.yard-lint]
 opt-level = 3

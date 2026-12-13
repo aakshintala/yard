@@ -21,7 +21,9 @@ worktrees = "worktrees"
 [repos."example/widgets"]
 # The branch lanes merge in and PRs are opened against.
 base_branch = "main"
-# The local check, run with /bin/sh -c in the worktree.
+# The local check, run with /bin/sh -c in the worktree. Yard's own repo runs
+# its repo-wide file checks first, from the repo root, a few seconds:
+#   check = "sh yard/scripts/repo-checks.sh && ..."
 check = "cargo test"
 # Optional: a shell command that runs the tests named in its arguments. A
 # failed check's failing tests run again once in the worktree, and those
@@ -64,8 +66,9 @@ check_tests = "cargo test -- --exact"
 # pushed head merged with the base branch as fetched then. It runs as the
 # check does (a build slot, check_env, check_timeout_secs) and is meant to
 # take seconds. A failure sends the lane's last build or fix job back once
-# with its output, then parks job_failed. Unset, none runs. Yard's own repo:
-#   merge_check = "sh yard/scripts/merge-check.sh"
+# with its output, then parks job_failed. Unset, none runs. Yard's own repo
+# runs its repo-wide file checks, merge-check.sh among them:
+#   merge_check = "sh yard/scripts/repo-checks.sh"
 # merge_check = "scripts/merge-check.sh"
 # Optional: GitHub logins whose comment on a ticket's issue is a sighting:
 # it ends the ticket's `sighting` hold. Default none.

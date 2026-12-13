@@ -3029,16 +3029,6 @@ fn a_peer_that_never_reads_its_answer_is_closed_after_the_timeout() {
     );
 }
 
-#[test]
-fn the_unit_leaves_job_supervisors_running_when_yardd_stops() {
-    let unit = include_str!("../deploy/systemd/yardd.service");
-    let modes: Vec<&str> = unit
-        .lines()
-        .filter(|line| line.starts_with("KillMode="))
-        .collect();
-    assert_eq!(modes, ["KillMode=process"]);
-}
-
 /// A question's body: the JSON object `yard post --kind question` takes.
 fn question(title: &str) -> String {
     json!({

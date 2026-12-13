@@ -1,0 +1,615 @@
+#!/bin/sh
+# The checks of the repo's files as a whole, not of what the code does (t-582).
+# Under the light-gate trial a PR's CI runs formatting and clippy only and the
+# full suite runs on main, so a check of this kind could fail only once two
+# PRs combine. These run in seconds: in the PR's fmt/clippy job, as the yard
+# repo's `merge_check`, and in the local check.
+#
+# Usage, from the repo root (the dir holding yard/):
+#   sh yard/scripts/repo-checks.sh [<check>...]
+# Each check named runs, default all, in this order:
+#   merge-check  scripts/merge-check.sh: no two migrations at one version,
+#                then clippy on the merged tree when main has moved
+#                (its header has the rule; CARGO names its cargo)
+#   leak-scan    harness/scripts/leak-scan.sh on harness/tests/streams
+#   deploy       the systemd units and deploy/INSTALL.md say what yardd and
+#                the workers need, and no launchd plist ships
+#   briefs       the briefs carry the phrases their jobs depend on
+#   fixtures     each GitHub fixture is replayed by a test in replay.rs
+#   yard-lint    the hermetic-test lint (lint/): `cargo run -q -p yard-lint`
+#                in yard/, or the binary YARD_LINT names
+# It prints each failure as `<file>:<line>: <what>`, then each check's result
+# and time, and exits 1 naming the checks that failed (2 on a usage error).
+#
+# The files are listed once (git's tracked and untracked-not-ignored files,
+# less those deleted; outside a clone, every file but target/ and .git/), and
+# each check runs its tools once over all the files it reads.
+#
+# The deploy and briefs checks are rules in the tables below, one per line,
+# read by one awk run (`rules_awk`): a line `= <file>` names the file the rows
+# under it check, and a row is `<scope>;;<kind>;;<text>[;;<text>]`. A scope:
+#   *          the whole file
+#   [Name]     a systemd section: its lines, trimmed, blank and `#` lines left
+#              out, to the next line that starts with `[`
+#   ## Head    a Markdown section: from the first line that starts with the
+#              heading to the next line that starts with `## `
+#   from:Text  from the first line that starts with Text to the end
+#   upto:Text  to the line before the first that starts with Text
+#   para:Line  the lines after Line and one blank line, to the next blank one
+# A kind, over the scope:
+#   has T / lacks T      the text holds T, or does not
+#   order A;;B           both are there, A first
+#   line T / noline T    a line is exactly T, or none is
+#   prefix T / noprefix T  a line starts with T, or none does
+#   inlist K;;V          the first line that starts with K, less K, split on
+#                        `=`, `:` and spaces, holds V
+#   exactly A|B|C        the lines are exactly these
+#   sole K=V             every line of the file that starts with `K=`, as
+#                        written, is `K=V`, and there is one
+#   words< N             fewer than N words (see `words` in rules_awk)
+#   lines N              the scope is N lines
+#   starts N;;T / contains N;;T   its line N starts with T, or holds it
+#   carries F;;P         it holds file F's first line that starts with P, less
+#                        that line's first two chars (`> ` of a quote); F
+#                        must be a file the table names too
+# A line that is `#` or starts with `# ` is a comment (a scope `## Head`
+# starts with `##`). No text may hold `;;`.
+set -u
+# Bytes, not a locale's chars, for sort, comm, grep and awk alike.
+LC_ALL=C
+export LC_ALL
+
+if [ ! -d yard/scripts ]; then
+  echo "repo-checks.sh: run it from the repo root, the dir holding yard/" >&2
+  exit 2
+fi
+
+all="merge-check leak-scan deploy briefs fixtures yard-lint"
+checks="${*:-$all}"
+for name in $checks; do
+  case " $all " in
+    *" $name "*) ;;
+    *)
+      echo "repo-checks.sh: no check $name (checks: $all)" >&2
+      exit 2
+      ;;
+  esac
+done
+
+scratch=$(mktemp -d)
+trap 'rm -rf "$scratch"' EXIT
+trap 'exit 1' INT TERM
+
+# Milliseconds since the epoch: GNU date's %N, else perl's clock, else whole
+# seconds (BSD date has no %N).
+now_ms() {
+  t=$(date +%s%N 2>/dev/null)
+  case $t in
+    '' | *[!0-9]*)
+      perl -MTime::HiRes=time -e 'printf "%d\n", time() * 1000' 2>/dev/null ||
+        echo $(($(date +%s) * 1000))
+      ;;
+    *) echo $((t / 1000000)) ;;
+  esac
+}
+
+# Every file of the tree, one path from the root per line, sorted.
+list="$scratch/files"
+if [ -e .git ]; then
+  git ls-files -co --exclude-standard | sort -u >"$scratch/listed"
+  git ls-files -d | sort -u >"$scratch/deleted"
+  comm -23 "$scratch/listed" "$scratch/deleted" >"$list"
+else
+  find . \( -name .git -o -name target -o -name node_modules \) -prune -o -type f -print |
+    sed 's|^\./||' | sort >"$list"
+fi
+
+# The rows of a rules table for awk, `<file>;;<scope>;;<kind>;;<a>;;<b>`.
+rows() {
+  awk '
+    /^# / || /^#$/ || /^[ \t]*$/ { next }
+    /^= / { file = substr($0, 3); next }
+    { print file ";;" $0 }
+  '
+}
+
+# The awk that reads rows on stdin, then the files they name, and prints each
+# rule that fails as `<file>:<line>: <what>`.
+# shellcheck disable=SC2016 # awk's own $ fields, not the shell's
+rules_awk='
+function trim(s) {
+  sub(/^[ \t\r]+/, "", s)
+  sub(/[ \t\r]+$/, "", s)
+  return s
+}
+function starts(s, p) { return substr(s, 1, length(p)) == p }
+function fail(f, line, what) {
+  printf "%s:%d: %s\n", f, line, what
+  failed = 1
+}
+# Sets lo and hi, the first and last line of scope s in f, and slines,
+# whether they are a systemd section; returns 0, after saying why, when the
+# scope is not in the file.
+function scope(f, s,    i, n, p) {
+  n = nl[f]; slines = 0
+  if (s == "*") { lo = 1; hi = n; return 1 }
+  if (s ~ /^\[.*\]$/) {
+    for (i = 1; i <= n && trim(text[f, i]) != s; i++) ;
+    if (i > n) { fail(f, 1, "no " s " section"); return 0 }
+    lo = i + 1
+    for (i = lo; i <= n && !starts(text[f, i], "["); i++) ;
+    hi = i - 1; slines = 1
+    return 1
+  }
+  if (s ~ /^#/) {
+    for (i = 1; i <= n && !starts(text[f, i], s); i++) ;
+    if (i > n) { fail(f, 1, "no section " s); return 0 }
+    lo = i
+    for (i = lo + 1; i <= n && !starts(text[f, i], "## "); i++) ;
+    hi = i - 1
+    return 1
+  }
+  if (starts(s, "from:") || starts(s, "upto:")) {
+    p = substr(s, 6)
+    for (i = 1; i <= n && !starts(text[f, i], p); i++) ;
+    if (i > n) { fail(f, 1, "no line starts with " p); return 0 }
+    if (starts(s, "from:")) { lo = i; hi = n } else { lo = 1; hi = i - 1 }
+    return 1
+  }
+  if (starts(s, "para:")) {
+    p = substr(s, 6)
+    for (i = 1; i <= n && text[f, i] != p; i++) ;
+    if (i > n || i + 1 > n || text[f, i + 1] != "") {
+      fail(f, 1, "no line " p " followed by a blank line"); return 0
+    }
+    lo = i + 2
+    for (i = lo; i <= n && text[f, i] != ""; i++) ;
+    hi = i - 1
+    return 1
+  }
+  fail(f, 1, "rules: unknown scope " s)
+  return 0
+}
+# The lines of the scope into ln[1..count] (those of a section trimmed and
+# kept, with their line numbers in at[]), and its text, joined by newlines,
+# into body. The rows of one scope follow each other: it is read once.
+function gather(f, s,    i, t) {
+  if (gathered == f SUBSEP s) return
+  gathered = f SUBSEP s
+  count = 0; body = ""
+  for (i = lo; i <= hi; i++) {
+    t = text[f, i]
+    if (slines) {
+      t = trim(t)
+      if (t == "" || starts(t, "#")) continue
+    }
+    count++; ln[count] = t; at[count] = i
+    body = (count == 1 ? t : body "\n" t)
+  }
+}
+# The file line the offset p of body is on.
+function line_of(p,    t) {
+  if (p <= 0) return lo
+  t = substr(body, 1, p - 1)
+  return lo + gsub(/\n/, "", t)
+}
+# The words of body, less the open-file limit lines of t-507, which every brief
+# that runs tests shares until the harness raises its own limit, and the
+# `{{brief}}` and `{{docs}}` placeholders.
+function words(    i, t, w, n, c) {
+  t = ""
+  for (i = 1; i <= count; i++) {
+    if (starts(ln[i], "<!-- t-507") || starts(ln[i], "On macOS, raise")) continue
+    t = t " " ln[i]
+  }
+  gsub(/\{\{brief\}\}|\{\{docs\}\}/, "", t)
+  gsub(/\t/, " ", t)
+  n = split(t, w, " ")
+  c = 0
+  for (i = 1; i <= n; i++) if (w[i] != "") c++
+  return c
+}
+function check(f, s, k, a, b,    i, j, p, q, key, got, parts, n) {
+  if (!(f in nl)) { fail(f, 1, "empty or not read"); return }
+  if (!scope(f, s)) return
+  gather(f, s)
+  where = (s == "*" ? "" : s ": ")
+  # The line a rule that finds nothing names: the header of a section, or
+  # the first line of the scope.
+  head = (slines ? lo - 1 : lo)
+  if (k == "has") {
+    if (!index(body, a)) fail(f, head, where "lacks " a)
+  } else if (k == "lacks") {
+    p = index(body, a)
+    if (p) fail(f, line_of(p), where "holds " a)
+  } else if (k == "order") {
+    p = index(body, a); q = index(body, b)
+    if (!p) fail(f, lo, where "lacks " a)
+    else if (!q) fail(f, lo, where "lacks " b)
+    else if (p > q) fail(f, line_of(q), where b " comes before " a)
+  } else if (k == "line" || k == "noline" || k == "prefix" || k == "noprefix") {
+    for (i = 1; i <= count; i++) {
+      if (k ~ /line$/ ? ln[i] == a : starts(ln[i], a)) break
+    }
+    if (k == "line" && i > count) fail(f, head, where "no line " a)
+    if (k == "prefix" && i > count) fail(f, head, where "no line starts with " a)
+    if (k == "noline" && i <= count) fail(f, at[i], where "a line is " a)
+    if (k == "noprefix" && i <= count) fail(f, at[i], where "a line starts with " a)
+  } else if (k == "inlist") {
+    for (i = 1; i <= count && !starts(ln[i], a); i++) ;
+    if (i > count) { fail(f, head, where "no line starts with " a); return }
+    n = split(substr(ln[i], length(a) + 1), parts, /[=: ]/)
+    for (j = 1; j <= n && parts[j] != b; j++) ;
+    if (j > n) fail(f, at[i], where a " does not list " b)
+  } else if (k == "exactly") {
+    got = ""
+    for (i = 1; i <= count; i++) got = (i == 1 ? ln[i] : got "|" ln[i])
+    if (got != a) fail(f, head, where "is " got ", not " a)
+  } else if (k == "sole") {
+    key = substr(a, 1, index(a, "="))
+    n = 0
+    for (i = 1; i <= nl[f]; i++) {
+      if (!starts(text[f, i], key)) continue
+      n++
+      if (text[f, i] != a) fail(f, i, "a line is " text[f, i] ", not " a)
+    }
+    if (n != 1) fail(f, 1, n " lines start with " key ", not one " a)
+  } else if (k == "words<") {
+    n = words()
+    if (n >= a + 0) fail(f, lo, where n " words, not fewer than " a)
+  } else if (k == "lines") {
+    if (count != a + 0) fail(f, lo, where count " lines, not " a)
+  } else if (k == "starts" || k == "contains") {
+    if (a + 0 > count) fail(f, lo, where "no line " a)
+    else if (k == "starts" && !starts(ln[a], b)) fail(f, at[a], where "line " a " does not start with " b)
+    else if (k == "contains" && !index(ln[a], b)) fail(f, at[a], where "line " a " lacks " b)
+  } else if (k == "carries") {
+    if (!(a in nl)) { fail(f, head, "rules: " a " is not read"); return }
+    for (i = 1; i <= nl[a] && !starts(text[a, i], b); i++) ;
+    if (i > nl[a]) { fail(f, head, "no line of " a " starts with " b); return }
+    if (!index(body, substr(text[a, i], 3))) fail(f, lo, where "lacks " a " line " i " word for word")
+  } else {
+    fail(f, 1, "rules: unknown kind " k)
+  }
+}
+BEGIN { FS = ";;" }
+FILENAME == rowfile { n++; rf[n] = $1; rs[n] = $2; rk[n] = $3; ra[n] = $4; rb[n] = $5; next }
+{ text[FILENAME, FNR] = $0; nl[FILENAME] = FNR }
+END {
+  for (r = 1; r <= n; r++) check(rf[r], rs[r], rk[r], ra[r], rb[r])
+  exit failed
+}
+'
+
+# Runs the rules table on stdin over the files it names: one awk run. A file
+# it names that is not in the tree fails.
+run_rules() {
+  rows >"$scratch/rows"
+  cut -d';' -f1 "$scratch/rows" | sort -u >"$scratch/named"
+  rules_status=0
+  for missing in $(comm -23 "$scratch/named" "$list"); do
+    echo "$missing:1: missing"
+    rules_status=1
+  done
+  # shellcheck disable=SC2046 # one path per word: no repo path holds a space
+  awk -v rowfile="$scratch/rows" "$rules_awk" "$scratch/rows" $(comm -12 "$scratch/named" "$list") || rules_status=1
+  return "$rules_status"
+}
+
+check_merge_check() {
+  sh yard/scripts/merge-check.sh yard
+}
+
+check_leak_scan() {
+  bash yard/harness/scripts/leak-scan.sh yard/harness/tests/streams
+}
+
+check_deploy() {
+  deploy_status=0
+  # The Mac's worker and runner are started by hand (INSTALL.md section 11,
+  # worker.md W7): no launchd plist ships.
+  if grep '^yard/deploy/.*\.plist$' "$list" | sed 's/$/:1: a launchd plist ships; the Mac is started by hand (INSTALL.md section 11)/' | grep .; then
+    deploy_status=1
+  fi
+  run_rules <<'EOF' || deploy_status=1
+= yard/deploy/systemd/yardd.service
+# systemd stops the whole unit when the kernel kills one process of it for
+# memory, unless the unit says to continue: a killed compiler would take every
+# lane's job down with yardd.
+[Service];;line;;OOMPolicy=continue
+# Stopping yardd leaves the job supervisors it started running.
+*;;sole;;KillMode=process
+# yardd runs as `yard` and gets both App keys from systemd, never from a file
+# `yard` can read (docs/design/identities.md, section 5).
+[Service];;line;;User=yard
+[Service];;prefix;;LoadCredential=agents.pem:
+[Service];;prefix;;LoadCredential=reviewer.pem:
+# The socket's dir keeps today's mode, and the unit names no group that may
+# not exist; the drop-in below adds both where `socket_group` is set
+# (identities.md ticket 5, D-62-1 5).
+[Service];;line;;RuntimeDirectoryMode=0750
+[Service];;noprefix;;SupplementaryGroups
+
+= yard/deploy/systemd/yardd.service.d/socket-group.conf
+[Service];;line;;RuntimeDirectoryMode=0711
+[Service];;line;;SupplementaryGroups=yard-clients
+
+= yard/deploy/systemd/yard-worker.service
+# Starting the worker starts the runner, and the worker starts after it
+# (worker.md W6). Its bare repositories' git asks `yard credential`, which
+# reads YARD_CONFIG.
+[Unit];;line;;Requires=yard-runner.service
+[Unit];;inlist;;After=;;yard-runner.service
+[Service];;line;;User=yard-worker
+[Service];;line;;ExecStart=/usr/local/bin/yard worker
+[Service];;line;;Environment=YARD_CONFIG=/etc/yard/yard.toml
+[Service];;line;;SupplementaryGroups=yard-clients
+
+= yard/deploy/systemd/yard-runner.service
+# The runner runs as the lane user in the lanes slice and checks at start
+# that it cannot read the worker's token or write its lease. Jobs inherit its
+# PATH, and the toolchain installed as the lane user (INSTALL.md section 9) is
+# on it. yardd.service owns /run/yard; a second unit there would remove it.
+# The runner holds no token: nothing in its unit names one.
+[Service];;line;;User=yard-lane
+[Service];;line;;Group=yard-worker
+[Service];;line;;Slice=yard-lanes.slice
+[Service];;line;;RuntimeDirectory=yard-runner
+[Service];;line;;ExecStart=/usr/local/bin/yard runner --confined
+[Service];;line;;KillMode=process
+[Service];;line;;OOMPolicy=continue
+[Service];;inlist;;Environment=PATH=;;/var/lib/yard-lane/.cargo/bin
+[Service];;noline;;RuntimeDirectory=yard
+[Service];;line;;SupplementaryGroups=yard-clients
+[Service];;lacks;;TOKEN
+[Service];;lacks;;token
+
+= yard/deploy/systemd/yard-lanes.slice
+[Slice];;exactly;;MemoryHigh=70%|MemoryMax=80%|CPUWeight=50
+
+= yard/deploy/systemd/yard-review-worker.service
+# The review worker runs as `yard-review`, and its runner as
+# `yard-review-run` with no token (identities.md ticket 6).
+[Unit];;line;;Requires=yard-review-runner.service
+[Service];;line;;User=yard-review
+[Service];;line;;Environment=YARD_WORKER_CONFIG=/etc/yard/review-worker.toml
+[Service];;line;;ExecStart=/usr/local/bin/yard worker
+
+= yard/deploy/systemd/yard-review-runner.service
+[Service];;line;;User=yard-review-run
+[Service];;line;;Group=yard-review
+[Service];;line;;RuntimeDirectory=yard-review-runner
+[Service];;line;;ExecStart=/usr/local/bin/yard runner --confined
+[Service];;lacks;;TOKEN
+[Service];;lacks;;token
+
+= yard/deploy/INSTALL.md
+# An upgrade that only replaced the binaries would leave the installed unit
+# without the settings the new one ships.
+## Upgrade;;has;;deploy/systemd/yardd.service /etc/systemd/system/
+## Upgrade;;has;;systemctl daemon-reload
+# An install from before the briefs dir has none; the upgrade stops the
+# service, so a failed copy would leave it stopped.
+## Upgrade;;order;;install -d -m 755 /usr/local/share/yard/briefs;;briefs/*.md /usr/local/share/yard/briefs/
+# With the old relative `briefs` the start fails: the config is edited before
+# yardd starts, and `yard doctor` runs as section 8 runs it.
+## Upgrade;;order;;briefs = "/usr/local/share/yard/briefs";;systemctl start yardd
+## Upgrade;;has;;sudo -u yard YARD_CONFIG=/etc/yard/yard.toml yard doctor
+# The worker and the runner: the socket the runner unit makes, both units
+# enabled, the token file the worker user's alone.
+*;;has;;useradd --system
+*;;has;;yard-worker
+*;;has;;yard-lane
+*;;has;;/etc/yard/worker.toml
+*;;has;;runner = "/run/yard-runner/runner.sock"
+*;;has;;lease = "/var/lib/yard-worker/lease"
+*;;has;;install -m 400 -o yard-worker -g yard-worker
+*;;has;;systemctl enable --now yard-runner yard-worker
+*;;has;;loginctl enable-linger yard-lane
+# `useradd -g yard-review` gives the review runner no group of its own, so the
+# dirs it owns are installed in `yard-review`.
+*;;has;;--shell /usr/sbin/nologin -g yard-review yard-review-run
+*;;has;;install -d -o yard-review-run -g yard-review -m 0700
+*;;lacks;;-g yard-review-run
+# The box's host gets a worker token, so no job runs in yardd; the socket
+# group is set; every path's owner and mode is listed and checked (D-62-1 2, 4).
+*;;has;;groupadd --system yard-clients
+*;;has;;| `[service] socket_group` | `yard-clients` |
+*;;has;;| `[hosts.<name>] worker_token` | `/etc/yard/yardd-worker.token`
+*;;has;;yard token issue --identity worker:<host>
+*;;has;;## 10. Paths, owners and modes
+*;;has;;| `/var/lib/yard-worker/worker.token`: the worker's token | `token_file` in `worker.toml` | `yard-worker` | 0400 |
+*;;has;;| `/var/lib/yard-worker/bare`: the worker's bare repositories | `bare` in `worker.toml` | `yard-worker` | 0700 |
+*;;has;;bare = "/var/lib/yard-worker/bare"
+*;;has;;sudo yard check-perms --config /etc/yard/yard.toml --worker-config /etc/yard/worker.toml
+*;;has;;for user in yard yard-worker yard-lane; do sudo usermod -aG yard-clients "$user"; done
+*;;has;;deploy/systemd/yardd.service.d/socket-group.conf /etc/systemd/system/yardd.service.d/
+# The review worker (identities.md ticket 6).
+*;;has;;yard review trust-on
+*;;has;;yard token issue --identity worker:review
+*;;has;;install -m 600 -o yard-review -g yard-review <token-file> /etc/yard/review.token
+*;;has;;runner = "/run/yard-review-runner/runner.sock"
+# The move off yardd's user: a reader of the plain upgrade is sent there
+# before its first command; it stops every lane first, makes the group before
+# the units that name it, and ends by revoking every token and issuing fresh
+# ones before lanes run (identities.md section 6, step 5).
+from:## Upgrade;;order;;Moving an install off `yardd`'s user;;sudo systemctl stop yardd
+### Moving an install off `yardd`'s user;;order;;yard lane stop;;sudo systemctl stop yardd
+### Moving an install off `yardd`'s user;;order;;sudo systemctl stop yardd;;pgrep -u yard
+### Moving an install off `yardd`'s user;;order;;pgrep -u yard;;Make the group and users, with
+### Moving an install off `yardd`'s user;;order;;Make the group and users, with;;Install the new binaries, briefs and units
+### Moving an install off `yardd`'s user;;order;;Install the new binaries, briefs and units;;Start `yardd`
+### Moving an install off `yardd`'s user;;order;;Start `yardd`;;yard token revoke --all
+### Moving an install off `yardd`'s user;;order;;yard token revoke --all;;yard token issue --identity role:<name>
+### Moving an install off `yardd`'s user;;order;;yard token issue --identity role:<name>;;then let lanes run
+EOF
+  return "$deploy_status"
+}
+
+check_briefs() {
+  run_rules <<'EOF'
+# A reviewer reports an unsettled behaviour as a `spec_gap` finding with no
+# `UNDECIDED:` prefix. Until RR4 the fix and verify briefs treat it as an
+# undecided finding, so a fix proposes a doc line and a verify holds a
+# user-visible one for surveyor.
+= yard/briefs/verify.md
+*;;has;;UNDECIDED
+*;;has;;`spec_gap`
+
+= yard/briefs/fix.md
+*;;has;;UNDECIDED
+*;;has;;`spec_gap`
+# t-292: a fixer that answers "already fixed" quotes the verify's reason,
+# shown under the finding, and says why it no longer holds (D-292-1).
+*;;has;;Under a finding a verify kept open is that verify's file, line and reason (`why`)
+*;;has;;If you answer that it is already fixed
+*;;has;;quote the part of the verify's reason you answer, word for word, and say why it no longer holds
+*;;has;;recorded as a smell
+# As build.md below: only the changed code's tests, and builds through
+# `yard slot run`.
+*;;has;;Run only the tests for the code you changed
+*;;has;;The whole suite runs on main after merge, not before: the tests you run are the only tests this change gets before it merges. Do not run the whole suite.
+*;;lacks;;CI run after you finish
+*;;has;;New behaviour gets a new or changed test.
+*;;has;;If a test for your change also fails on main, say so in `check` and do not try to fix it.
+*;;has;;It names each test you ran, with its command and result, and the test for any new behaviour
+*;;has;;or fail only in a test that also fails on main, named in `check`.
+*;;has;;as evidence it works
+*;;has;;`cargo test <module>`
+*;;has;;`cargo test --test <file>`
+*;;has;;one named test
+*;;has;;browser test that covers the change in place of all of `console/check.sh`
+*;;lacks;;runs the full suite
+*;;has;;`yard slot run --
+
+= yard/briefs/build.md
+# docs/design/pipeline.md, P2: the build brief ends through `yard job end`
+# with its three outcomes and asks for no `STATUS:` line.
+*;;has;;`yard job end <outcome> --form <file>`
+*;;has;;`done`
+*;;has;;`question`
+*;;has;;`blocked`
+*;;has;;`changed`
+*;;has;;`check`
+*;;has;;`left_out`
+*;;has;;`weakened`
+*;;lacks;;STATUS:
+# docs/design/pipeline.md section 5: the build and fix briefs ask for only
+# the changed code's tests and leave the whole suite to the local check and
+# CI. t-553: the handoff's `check`, which becomes the PR body's How to check,
+# names each test run and the test for new behaviour, and a test that also
+# fails on main is named, not fixed.
+*;;has;;Run only the tests for the code you changed
+*;;has;;The whole suite runs on main after merge, not before: the tests you run are the only tests this change gets before it merges. Do not run the whole suite.
+*;;lacks;;CI run after you finish
+*;;has;;New behaviour gets a new or changed test.
+*;;has;;If a test for your change also fails on main, say so in `check` and do not try to fix it.
+*;;has;;It names each test you ran, with its command and result, and the test for any new behaviour
+*;;has;;or fail only in a test that also fails on main, named in `check`.
+*;;has;;as evidence it works
+*;;has;;`cargo test <module>`
+*;;has;;`cargo test --test <file>`
+*;;has;;one named test
+*;;has;;browser test that covers the change in place of all of `console/check.sh`
+*;;lacks;;runs the full suite
+# A job that builds runs each build through `yard slot run`, so it holds a
+# build slot only while it builds (repos.md section 3).
+*;;has;;`yard slot run --
+
+= yard/briefs/merge.md
+# A merge repair is a rare job with one narrow instruction: its brief stays
+# short around the ticket and names every placeholder. The way to end, which
+# every author brief shares, is not counted.
+*;;has;;{{brief}}
+*;;has;;{{main}}
+*;;has;;{{files}}
+*;;has;;{{ticket}}
+*;;has;;Do not delegate further.
+upto:## How to end;;words<;;150
+*;;has;;`yard slot run --
+
+# Both question briefs carry the description check of
+# docs/design/descriptions.md section 3 word for word, and the brief asks for
+# it in the form's `description`.
+= yard/docs/design/descriptions.md
+*;;has;;> Does the ticket say
+
+= yard/briefs/questions.md
+*;;carries;;yard/docs/design/descriptions.md;;> Does the ticket say
+*;;has;;`description`: `ok`, `problem`, `after` or `problem,after`
+
+= yard/briefs/questions-task.md
+*;;carries;;yard/docs/design/descriptions.md;;> Does the ticket say
+
+# The activation preamble's Replies: when to post `--quiet`, and that a reply
+# that is not quiet starts its role, so it asks one question.
+= yard/briefs/activation.md
+para:## Replies;;lines;;3
+para:## Replies;;starts;;1;;Do not acknowledge.
+para:## Replies;;contains;;1;;`--quiet`
+para:## Replies;;contains;;2;;starts the role it goes to
+para:## Replies;;contains;;2;;one question
+para:## Replies;;starts;;3;;A reply that gives what someone asked for is never quiet
+EOF
+}
+
+# Each fixture under tests/fixtures/github is served by a test in replay.rs,
+# which names it in quotes.
+check_fixtures() {
+  src=yard/src/ports/github/live/tests/replay.rs
+  if ! grep -qxF "$src" "$list"; then
+    echo "$src:1: missing"
+    return 1
+  fi
+  grep '^yard/tests/fixtures/github/[^/]*$' "$list" >"$scratch/fixtures"
+  awk -v src="$src" '
+    FILENAME == src { code = code "\n" $0; next }
+    {
+      name = $0
+      sub(/.*\//, "", name)
+      if (!index(code, "\"" name "\"")) {
+        printf "%s:1: no test in %s replays it (none names \"%s\")\n", $0, src, name
+        failed = 1
+      }
+    }
+    END { exit failed }
+  ' "$src" "$scratch/fixtures"
+}
+
+# The lint names files from yard/; this names them from the root.
+check_yard_lint() {
+  if [ -n "${YARD_LINT:-}" ]; then
+    out=$("$YARD_LINT" yard 2>&1)
+  else
+    out=$(cd yard && cargo run -q -p yard-lint -- . 2>&1)
+  fi
+  lint_status=$?
+  [ -n "$out" ] && printf '%s\n' "$out" | sed 's|^\([^ :]*\.rs:[0-9]*:\)|yard/\1|'
+  return "$lint_status"
+}
+
+failed=""
+for name in $checks; do
+  start=$(now_ms)
+  status=0
+  case $name in
+    merge-check) check_merge_check || status=$? ;;
+    leak-scan) check_leak_scan || status=$? ;;
+    deploy) check_deploy || status=$? ;;
+    briefs) check_briefs || status=$? ;;
+    fixtures) check_fixtures || status=$? ;;
+    yard-lint) check_yard_lint || status=$? ;;
+  esac
+  ms=$(($(now_ms) - start))
+  result=ok
+  if [ "$status" -ne 0 ]; then
+    result="FAILED (exit $status)"
+    failed="$failed $name"
+  fi
+  printf 'repo-checks.sh: %s: %s, %d.%02d s\n' "$name" "$result" $((ms / 1000)) $((ms % 1000 / 10))
+done
+if [ -n "$failed" ]; then
+  echo "repo-checks.sh: failed:$failed"
+  exit 1
+fi
+echo "repo-checks.sh: all passed"
