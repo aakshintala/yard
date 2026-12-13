@@ -134,6 +134,9 @@ pub struct Facts {
     /// The findings an `unparked` ruling answered as `spec_gap`: they park
     /// the ticket no more.
     pub ruled: Vec<FindingId>,
+    /// Of `ruled`, the findings a ruling on a `spec_gap` park named: decided,
+    /// so no verify holds them for surveyor again (t-616).
+    pub gap_ruled: Vec<FindingId>,
     /// The last verify's job, and the host reading its runner took when it
     /// gave a finding the cause `environment`.
     pub verify_job: Option<JobId>,
@@ -1139,7 +1142,12 @@ impl Facts {
                             .collect()
                     };
                     facts.open_findings = live(open);
-                    facts.surveyor = live(surveyor);
+                    // A gap a `spec_gap` ruling decided is held for no
+                    // surveyor again (t-616).
+                    facts.surveyor = live(surveyor)
+                        .into_iter()
+                        .filter(|id| !facts.gap_ruled.contains(id))
+                        .collect();
                     // A finding this verify kept open with no quoted line is
                     // unverified, for that finding alone: the fix is verified
                     // once more, and this verify does not count it toward
@@ -1283,6 +1291,14 @@ impl Facts {
                     if ruling.is_some() {
                         facts.ruled.extend(findings.iter().copied());
                         facts.cause_ruled = true;
+                    }
+                    // A ruling on a `spec_gap` park decides the gaps it
+                    // names: a surveyor hold on one is answered too, so the
+                    // fix step fixes it and asks for no second ruling
+                    // (t-616).
+                    if ruling.is_some() && last_park == Some(ParkReason::SpecGap) {
+                        facts.gap_ruled.extend(findings.iter().copied());
+                        facts.surveyor.retain(|id| !findings.contains(id));
                     }
                     // A `--not-a-gap` ruling gave its findings another cause.
                     for (finding, cause) in causes {
@@ -2024,6 +2040,7 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
+    mod gap_ruling;
     use crate::conductor::pipeline::Pipeline;
     use crate::ports::github::{Check, Mergeable, PrWait};
     use crate::store::Cause;
