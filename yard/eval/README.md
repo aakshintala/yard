@@ -69,3 +69,12 @@ A lane cannot do these: it may not file on the mirrors or write the triage role'
 7. If section 8 stops the whole run early: stop every ticket in flight and record it as stopped by the run with the step it had reached, and log the pairs not started as not owed (section 8, "The run stops early").
 
 Tests: `python3 -m unittest discover -s eval` from `yard/`.
+
+## The bench's draw
+
+`pool_yard.py` and `draw.py bench` draw a bench `run` suite from yard's own tickets (`docs/design/bench.md`, section 4; D-567-1). `pool_yard.py` reads yard's store through `yard --json query` (tickets, events, decisions) and a clone of the repo; `bench_scan.py` is the suite files' private-string scan, with private names in the file `BENCH_PRIVATE_PATTERNS` names, outside the repo.
+
+| Command | Does |
+|---|---|
+| `python3 -I eval/pool_yard.py build --repo <owner/name> --repo-dir <clone> --out <pool.json> [--branch main] [--yard <binary>] [--left-out <file>]` | Writes the pool: each ticket claimed and squash-merged once by a PR no other ticket's merge names, with its pin, kind, tier, title and body at its first `claim.done`, and the rulings posted before then; and `left_out`, each ticket with every rule that left it out (`pool.signals` and `bench.signals` in `config`, and the hand list) |
+| `python3 -I eval/draw.py bench --suite bench/<suite> --pool <pool.json> --repo-dir <clone>` | Reads `kind` (`run` only), `tier` and `seed` from `suite.toml`, walks the seed's order once for 2 bugs, 2 tasks and 4 of any kind, passing over a ticket whose text fails the check or the scan, and writes `tasks/t-<n>.md` (the pin on the first line) and `draw.json`. The same seed writes the same files. A short pool exits 2, a scan match in a written file exits 4; neither writes anything |
