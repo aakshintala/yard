@@ -78,3 +78,16 @@ Tests: `python3 -m unittest discover -s eval` from `yard/`.
 |---|---|
 | `python3 -I eval/pool_yard.py build --repo <owner/name> --repo-dir <clone> --out <pool.json> [--branch main] [--yard <binary>] [--left-out <file>]` | Writes the pool: each ticket claimed and squash-merged once by a PR no other ticket's merge names, with its pin, kind, tier, title and body at its first `claim.done`, and the rulings posted before then; and `left_out`, each ticket with every rule that left it out (`pool.signals` and `bench.signals` in `config`, and the hand list) |
 | `python3 -I eval/draw.py bench --suite bench/<suite> --pool <pool.json> --repo-dir <clone>` | Reads `kind` (`run` only), `tier` and `seed` from `suite.toml`, walks the seed's order once for 2 bugs, 2 tasks and 4 of any kind, passing over a ticket whose text fails the check or the scan, and writes `tasks/t-<n>.md` (the pin on the first line) and `draw.json`. The same seed writes the same files. A short pool exits 2, a scan match in a written file exits 4; neither writes anything |
+
+## The bench's run
+
+`bench_run.py` runs a drawn `run` suite under each of its configurations (`docs/design/bench.md`, section 5; D-568-1, D-568-2). `yard bench run <args>` runs it from `yard/`. It makes one mirror per ticket per configuration with `mirror.py bench-make`, checks both Apps reach every mirror, builds the binary once from `--commit` with `second_yardd.py`, waits for the coordinator to lower the real caps by one lane and one build per configuration, starts one second `yardd` per configuration, and runs each configuration's tickets one at a time until they end or `quota_cap` is reached. Exit 0 when every ticket ran, 1 when it stopped early, 2 for bad input, a refused suite or a mirror an App cannot reach.
+
+| Command | Does |
+|---|---|
+| `yard bench run bench/<suite> --commit <sha> --product <owner/name> --clone <clone> --run-dir <dir> --base-config <file> --repo-template <file> --agents-app <id>:<key> --reviewer-app <id>:<key> --quota-feed <url> --from <role> [--rulings-log <file>]` | The run. `--base-config` is an instance's config without `[hosts]` or `[repos]`, with relative paths; `--repo-template` is one `[repos."{repo}"]` table. Writes `bench/<suite>/results/<run>/run.json` and `<ticket>.<configuration>.json` per ticket that ended, each through `bench_scan.py` |
+| `python3 -I eval/second_yardd.py build --dir <dir> --commit <sha> --clone <clone>` | eval.md section 8.2's binary: the commit checked out in `<dir>/src`, `yardd` and `yard` built into `<dir>/bin` |
+| `python3 -I eval/second_yardd.py start --dir <dir> --config <dir>/yard.toml` / `stop --dir <dir>` | Starts that `yardd` and waits for `yard status`; stops it by the process id `start` wrote, and no other |
+| `python3 -I eval/mirror.py bench-make --product <owner/name> --suite <s> --ticket t-<n> --configuration <c> --commit <pin> --clone <clone>` / `bench-archive ...` | Makes `<name>-bench-<s>-t-<n>-<c>` holding the pin alone, as `make` does without placeholders, so the ticket is its issue 1; archives it |
+
+`bench.subscriptions` in `config` lists the providers yard has a subscription on; a configuration on any other is refused.

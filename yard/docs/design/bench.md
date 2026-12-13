@@ -100,17 +100,21 @@ UNVERIFIED: that the store links each finding to the fix commit that answered it
 
 ## 5. Running it
 
-A run uses eval.md section 8.2's second `yardd`, with its own directory, store and binary, built from a recorded commit. The real `yardd` and its board are untouched.
+A run uses eval.md section 8.2's second `yardd`, one per configuration (D-568-2). Each has its own directory, store and config, and all of them run the one binary built from the commit the run records. Their configs are the same but for `[models].<step>.<tier>`. The real `yardd` and its board are untouched, and `yardd` itself does not change. The run is `eval/bench_run.py`; section 8.2's build, start and stop are `eval/second_yardd.py`.
 
 | Rule | Detail |
 |---|---|
-| Who starts it | A role, with `yard bench run <suite>`. Never on a schedule |
-| When | Only when the coordinator has lowered the real `yardd`'s caps on the suite's host for the run, as section 8.2 sets. The run asks the coordinator for the slots and waits for them |
-| Lanes | 2 on the host, so a `run` suite of 8 tickets and 2 configurations takes about 8 lane-turns |
-| Quota | Subscription quota only. A configuration on a provider that has no subscription is refused when the suite loads. The run stops when its spend reaches `quota_cap` for any provider, and records the tickets not yet run |
+| Who starts it | A role, with `yard bench run <suite> --commit <sha>`, from `yard/`. `--commit` is required and written in the run's log. Never on a schedule |
+| Exit | 0 when every ticket ran under every configuration. 1 when the run stopped early, at the cap or by an early stop, with the tickets not run recorded. 2 for bad input, a refused suite, or a mirror an App cannot reach |
+| Load | The suite is checked against section 3 before anything starts. A `review` suite is refused here: `yard bench run` runs `run` suites |
+| Mirrors | One per ticket per configuration, made by `eval/mirror.py` and named by suite, ticket and configuration. Before anything starts, the run checks that both Apps, agents and reviewer, can reach every mirror; if any cannot, it exits listing each mirror and what it lacks, and starts no ticket. Changing which repos the Apps reach widens a permission, which only the owner may do, so the run never does it and assumes nothing about it. The mirrors are archived at the end |
+| Instances | A second `yardd` per configuration, each with one lane and one build on the suite's host, and naming only its configuration's mirrors. Each step at each tier has one model: the configuration's for the suite's step and tier, the live first entry for every other. All instances start before any ticket runs, so every configuration runs over the same period against the same quota. Each runs its tickets one at a time |
+| Slots | The run logs the real `yardd`'s caps on the suite's host, posts one message asking the coordinator to lower them by one lane and one build per configuration, and polls `yard caps` until they are. There is no time limit, and the run prints that it is waiting. It never lowers the caps itself. At the end, by the last ticket or an early stop, it sets back the caps it logged |
+| Quota | Subscription quota only: a configuration on a provider `eval/config`'s `bench.subscriptions` does not list is refused when the suite loads. Spend is the drop in each provider's percent left on the quota feed since the run started, so it includes whatever the real `yardd` spends meanwhile on the same subscription. It is read across every instance together. When it reaches `quota_cap` for any configuration's provider, every instance winds down at once: a ticket still running is recorded as stopped at its step and counted for no configuration, as in eval.md section 8's early stop, and the tickets not yet run are recorded. The log gives the start and end readings |
 | Rulings | eval.md section 6's replay: one log keyed by question, shared by every configuration, so each configuration gets the same answer to the same question |
 | Stopping a ticket | eval.md section 8's rule: three times the median cost so far, or a 24-hour wait on anything but quota or a ruling |
 | A bug in yard | A tooling bug that stops a ticket is that configuration's result. It is filed. The ticket is not run again in this run |
+| Measures | Each ticket that ended gets one JSON file per configuration, `bench/<suite>/results/<run>/<ticket>.<configuration>.json`, from `eval/measure.py row` on that configuration's store. The log is `run.json` beside them. Every file passes `eval/bench_scan.py` before it is written; a match fails the write, as the draw does |
 
 ## 6. What is measured
 

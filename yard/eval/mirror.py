@@ -5,6 +5,8 @@
   mirror.py check    the pair's first checks: green on both, same required checks, a shared cache key
   mirror.py file     file the pair's ticket (the draw's NN.md) on both mirrors; a setup fault unless it is issue NN on both
   mirror.py archive  archive a pair's two mirrors
+  mirror.py bench-make     make a bench mirror of one ticket and configuration from its pin (bench.md, section 5)
+  mirror.py bench-archive  archive a bench mirror
 
 Nothing here deletes a mirror: every `gh` call goes through `gh()`, which refuses
 one that names a delete, and no text a user wrote reaches its argv (titles and
@@ -315,6 +317,54 @@ def cmd_file(cfg, args):
     print(json.dumps({arm: "%s#%d" % (repo, n) for arm, repo in pair.items()}))
 
 
+# --- the bench's mirrors (docs/design/bench.md, section 5; D-568-1) --------
+
+BENCH_NAME = re.compile(r"[A-Za-z0-9_.-]+")
+
+
+def bench_mirror(product, suite, ticket, configuration, owner=None):
+    """A bench mirror, named by suite, ticket and configuration: one per ticket per configuration."""
+    for part in (suite, ticket, configuration):
+        if not BENCH_NAME.fullmatch(part):
+            raise SystemExit("%r cannot be part of a repository name" % part)
+    p_owner, name = product.split("/")
+    return "%s/%s-bench-%s-%s-%s" % (owner or p_owner, name, suite, ticket, configuration)
+
+
+def make_bench(product, repo, clone, commit, branch="main", git_base="https://github.com/"):
+    """Makes a bench mirror as `make` makes an arm's, without placeholders: the ticket
+    is the mirror's issue 1. Resumes over a mirror made before."""
+    rulesets = base_rulesets(product, branch)
+    create(repo)
+    disabled = fill(repo, clone, commit, branch, "bench-stage", git_base, None)
+    ids = copy_rulesets(repo, rulesets)
+    return {"repo": repo, "commit": commit, "rulesets": ids, "disabled": disabled}
+
+
+def file_bench(repo, title, body):
+    """Files the ticket as the mirror's issue 1, then holds only if issue 1 is open with
+    its title. Filing again is a no-op. The number, which the collection script reads."""
+    have = issues(repo)
+    if not have:
+        gh("api", "-X", "POST", "repos/%s/issues" % repo, data={"title": title, "body": body})
+        have = issues(repo)
+    got = have.get(1)
+    if not got or "pull_request" in got or got["state"] != "open" or got["title"] != title:
+        raise SetupFault("%s: issue #1 is %s, not the open ticket %r" % (repo, got and (got["state"], got["title"]), title))
+    return 1
+
+
+def cmd_bench_make(cfg, args):
+    repo = bench_mirror(args.product, args.suite, args.ticket, args.configuration, args.owner)
+    print(json.dumps(make_bench(args.product, repo, args.clone, args.commit, args.branch, args.git_base), indent=2))
+
+
+def cmd_bench_archive(cfg, args):
+    repo = bench_mirror(args.product, args.suite, args.ticket, args.configuration, args.owner)
+    gh("repo", "archive", repo, "--yes")
+    print("archived %s" % repo)
+
+
 # --- archive --------------------------------------------------------------
 
 
@@ -341,10 +391,23 @@ def main(argv=None):
             s.add_argument("--git-base", default="https://github.com/")
         if name == "file":
             s.add_argument("--dir", required=True, help="the draw's directory, holding the frozen issue NN.md: its title on the first line")
+    for name in ("bench-make", "bench-archive"):
+        s = sub.add_parser(name)
+        s.add_argument("--product", required=True, help="owner/name of yard's repo")
+        s.add_argument("--suite", required=True, help="the suite's name, its directory under bench/")
+        s.add_argument("--ticket", required=True, help="the drawn ticket, t-<n>")
+        s.add_argument("--configuration", required=True, help="the configuration's name in suite.toml")
+        s.add_argument("--owner", help="the mirror's owner; the product's by default")
+        if name == "bench-make":
+            s.add_argument("--commit", required=True, help="the ticket's pin, in full")
+            s.add_argument("--clone", required=True, help="a clone of yard's repo holding the commit")
+            s.add_argument("--branch", default="main", help="the base branch")
+            s.add_argument("--git-base", default="https://github.com/")
     args = p.parse_args(argv)
     cfg = load_config(args.config)
+    cmds = {"make": cmd_make, "check": cmd_check, "file": cmd_file, "archive": cmd_archive, "bench-make": cmd_bench_make, "bench-archive": cmd_bench_archive}
     try:
-        {"make": cmd_make, "check": cmd_check, "file": cmd_file, "archive": cmd_archive}[args.cmd](cfg, args)
+        cmds[args.cmd](cfg, args)
     except SetupFault as e:
         print("setup fault: %s" % e, file=sys.stderr)
         return SETUP_FAULT

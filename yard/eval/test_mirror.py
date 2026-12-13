@@ -429,6 +429,38 @@ class Mirrors(unittest.TestCase):
         with self.assertRaises(SystemExit):
             self.run_cmd("archive", "--product", PRODUCT, "--pair", "7")
 
+    def bench(self, *argv):
+        return self.run_cmd(*argv, "--product", PRODUCT, "--suite", "s1", "--ticket", "t-5", "--configuration", "inc")
+
+    def test_a_bench_mirror_is_named_by_suite_ticket_and_configuration_and_holds_the_pin_alone(self):
+        code, out, err = self.bench("bench-make", "--commit", self.pinned, "--clone", self.clone, "--git-base", self.gitdir)
+        self.assertEqual(code, 0, err)
+        repo = "acme/widget-bench-s1-t-5-inc"
+        self.assertEqual(json.loads(out)["repo"], repo)
+        bare = self.gitdir + repo + ".git"
+        self.assertEqual(sh(bare, "git", "for-each-ref", "--format=%(refname)"), "refs/heads/main")
+        self.assertEqual(sh(bare, "git", "rev-parse", "refs/heads/main"), self.pinned)
+        st = self.read()["repos"][repo]
+        self.assertEqual(st["issues"], [])  # no placeholders: the ticket is issue 1
+        self.assertEqual([r["name"] for r in st["rulesets"]], ["main"])
+        with self.assertRaises(SystemExit):
+            m.bench_mirror(PRODUCT, "s 1", "t-5", "inc")
+
+    def test_filing_a_bench_ticket_makes_it_issue_1_once_and_refuses_another_issue_1(self):
+        self.bench("bench-make", "--commit", self.pinned, "--clone", self.clone, "--git-base", self.gitdir)
+        repo = "acme/widget-bench-s1-t-5-inc"
+        self.assertEqual(m.file_bench(repo, "Fix it", "body\n"), 1)
+        self.assertEqual(m.file_bench(repo, "Fix it", "body\n"), 1)
+        self.assertEqual(len(self.read()["repos"][repo]["issues"]), 1)
+        with self.assertRaises(m.SetupFault):
+            m.file_bench(repo, "Another title", "body\n")
+
+    def test_bench_archive_archives_the_mirror(self):
+        self.bench("bench-make", "--commit", self.pinned, "--clone", self.clone, "--git-base", self.gitdir)
+        code, _, err = self.bench("bench-archive")
+        self.assertEqual(code, 0, err)
+        self.assertTrue(self.read()["repos"]["acme/widget-bench-s1-t-5-inc"]["archived"])
+
 
 if __name__ == "__main__":
     unittest.main()

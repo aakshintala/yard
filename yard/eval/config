@@ -27,7 +27,9 @@
       "models": {"why": "its fix touches [models]"},
       "owner_park": {"why": "a park for an owner answer was open at its first claim.done"},
       "tier_unknown": {"why": "its tier at its first claim.done cannot be told from the record"}
-    }
+    },
+    "_subscriptions": "bench_run.py (section 5): the providers yard has a subscription on, by the names the quota feed and [models] entries use. A configuration on any other provider is refused when the suite loads.",
+    "subscriptions": ["claude", "codex", "cursor", "opencode-go"]
   },
   "frozen_check": {
     "_doc": "draw.py check: strings a frozen text may not hold (section 4). Issue and pull request numbers, commits after the pin and lane branch names are found without a pattern here.",
