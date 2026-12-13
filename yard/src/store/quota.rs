@@ -2,7 +2,7 @@
 //! A job that fails on a provider's limit writes `depleted` until the
 //! limit's reset; a pick reads them all.
 
-use rusqlite::params;
+use rusqlite::{OptionalExtension, params};
 
 use super::{Store, StoreError};
 use crate::ports::job_runner::QuotaView;
@@ -173,7 +173,12 @@ impl Store {
         let mut by_provider: BTreeMap<String, ProviderMeasure> = BTreeMap::new();
         let mut tokens = self.conn.prepare("SELECT tokens FROM jobs WHERE id = ?1")?;
         for (job, (provider, fallback)) in picks {
-            let used: Option<i64> = tokens.query_row([job], |row| row.get(0)).unwrap_or(None);
+            // A job row gone leaves no tokens; any other read error is the
+            // store's, not zero tokens.
+            let used: Option<i64> = tokens
+                .query_row([job], |row| row.get(0))
+                .optional()?
+                .flatten();
             let line = by_provider
                 .entry(provider.clone())
                 .or_insert_with(|| ProviderMeasure {
@@ -205,6 +210,47 @@ impl Store {
                 .limit_failures += 1;
         }
         Ok(by_provider.into_values().collect())
+    }
+
+    /// Whole minutes each `quota:<step>` condition was open within the
+    /// window from `since` to now, by step, longest first: a span opened
+    /// before the window counts from its start, and one still open to now.
+    /// Nothing counts before `condition_spans` was added or last pruned,
+    /// as in [`Store::wait_report`].
+    pub fn quota_waited_minutes(&self, since: Timestamp) -> Result<Vec<(String, i64)>, StoreError> {
+        let added: i64 = self.conn.query_row(
+            "SELECT applied_at FROM migrations WHERE name = ?1",
+            [super::conditions::SPANS_MIGRATION],
+            |row| row.get(0),
+        )?;
+        let cut: i64 = self
+            .conn
+            .query_row("SELECT cut_at FROM condition_spans_cut", [], |row| {
+                row.get(0)
+            })
+            .optional()?
+            .unwrap_or(0);
+        let from = since.0.max(added).max(cut);
+        let now = self.now().0;
+        let mut statement = self.conn.prepare(
+            "SELECT condition, opened_at, closed_at FROM condition_spans
+             WHERE condition LIKE 'quota:%' AND (closed_at IS NULL OR closed_at > ?1)",
+        )?;
+        let rows: Vec<(String, i64, Option<i64>)> = statement
+            .query_map([from], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+            .collect::<Result<_, _>>()?;
+        let mut by_step: std::collections::BTreeMap<String, i64> = Default::default();
+        for (condition, opened, closed) in rows {
+            let ms = (closed.unwrap_or(now).min(now) - opened.max(from)).max(0);
+            let step = condition.trim_start_matches("quota:").to_string();
+            *by_step.entry(step).or_default() += ms;
+        }
+        let mut waits: Vec<(String, i64)> = by_step
+            .into_iter()
+            .map(|(step, ms)| (step, ms / 60_000))
+            .collect();
+        waits.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        Ok(waits)
     }
 
     /// `model_moves` since `since`: each `unparked` that carries a `model`,
@@ -426,5 +472,55 @@ mod tests {
                 merged_clean: 1,
             }
         );
+    }
+
+    /// A quota wait open before the window counts from its start, a span
+    /// closed before it counts nothing, and one still open counts to now.
+    #[test]
+    fn waited_minutes_count_the_part_of_each_span_inside_the_window() {
+        use crate::store::testing::{store, ticket};
+
+        let (store, clock) = store();
+        let id = ticket(&store, "t", &[]).id;
+        let day = 24 * 60 * 60 * 1000;
+        clock.step(Timestamp(20 * day));
+        // Closed before the window: nothing.
+        store.condition_hold("quota:fix", id).unwrap();
+        clock.step(Timestamp(21 * day));
+        store.condition_close("quota:fix").unwrap();
+        // Opened 3 days before the window, still open at its end.
+        clock.step(Timestamp(22 * day));
+        store.condition_hold("quota:build", id).unwrap();
+        clock.step(Timestamp(33 * day));
+        let since = Timestamp(30 * day);
+        assert_eq!(
+            store.quota_waited_minutes(since).unwrap(),
+            vec![("build".to_string(), 3 * 24 * 60)]
+        );
+    }
+
+    /// A jobs row whose tokens cannot be read is the store's error, not zero.
+    #[test]
+    fn an_unreadable_tokens_column_is_an_error_not_zero_tokens() {
+        use crate::ports::job_runner::JobKind;
+        use crate::store::testing::{store, ticket};
+        use serde_json::json;
+
+        let (store, _) = store();
+        let id = ticket(&store, "t", &[]).id;
+        let run = store.start_run(id, "host").unwrap();
+        let job = store.new_job(run, id, JobKind::Build).unwrap().id;
+        store
+            .append_event(
+                id,
+                "job.model_picked",
+                &json!({"job": job, "model": "a", "provider": "p1", "skipped": []}),
+            )
+            .unwrap();
+        store
+            .conn
+            .execute("ALTER TABLE jobs RENAME COLUMN tokens TO tokens_gone", [])
+            .unwrap();
+        assert!(store.provider_measures(Timestamp(0)).is_err());
     }
 }

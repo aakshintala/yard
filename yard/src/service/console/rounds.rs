@@ -153,7 +153,7 @@ pub fn report(store: &Store, days: i64) -> Result<Value, StoreError> {
 /// fallbacks}, tokens, limit_failures}`; `model_moves`: `{moves, tickets,
 /// merged_clean, share}`, `share` whole percent of `tickets` or null with
 /// none (D-184-1); `waited_minutes[]`: `{step, minutes}`, the whole minutes
-/// `quota:<step>` conditions opened in the window were open, longest first.
+/// `quota:<step>` conditions were open within the window, longest first.
 pub fn models(store: &Store) -> Result<Value, StoreError> {
     let since = Timestamp(store.now().0.saturating_sub(DEFAULT_DAYS * DAY_MS));
     let providers: Vec<Value> = store
@@ -171,13 +171,10 @@ pub fn models(store: &Store) -> Result<Value, StoreError> {
     let moves = store.model_moves(since)?;
     let share = (moves.tickets > 0)
         .then(|| (f64::from(moves.merged_clean) / f64::from(moves.tickets) * 100.0).round() as i64);
-    let (waits, _) = store.wait_report(since)?;
-    let waited: Vec<Value> = waits
+    let waited: Vec<Value> = store
+        .quota_waited_minutes(since)?
         .into_iter()
-        .filter_map(|w| {
-            let step = w.condition.strip_prefix("quota:")?.to_string();
-            Some(json!({ "step": step, "minutes": w.open_secs / 60 }))
-        })
+        .map(|(step, minutes)| json!({ "step": step, "minutes": minutes }))
         .collect();
     Ok(json!({
         "days": DEFAULT_DAYS,
