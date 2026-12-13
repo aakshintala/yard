@@ -723,6 +723,7 @@ pub(super) fn park_reason(reason: ParkReason) -> &'static str {
         ParkReason::CauseNotFound => "the diagnosis found no cause",
         ParkReason::NoCiJob => "no CI job proves the fix where the bug shows",
         ParkReason::Question => "waiting on the answer to a job's question",
+        ParkReason::PipelineChanged => "its pipeline changed: a role places it at a node",
     }
 }
 
@@ -737,6 +738,7 @@ fn edge(reason: ParkReason) -> bool {
             | ParkReason::CauseNotFound
             | ParkReason::NoCiJob
             | ParkReason::Question
+            | ParkReason::PipelineChanged
     )
 }
 
@@ -801,6 +803,8 @@ fn doing(read: &Read) -> String {
         Step::Diagnose => "diagnosing".to_string(),
         Step::Build => "building".to_string(),
         Step::Check => "checking locally".to_string(),
+        Step::Command => "running a command".to_string(),
+        Step::Park => "parked by a pipeline node".to_string(),
         Step::Push => "pushing".to_string(),
         Step::OpenPr => "opening the PR".to_string(),
         Step::WaitCi => "waiting on CI".to_string(),
@@ -896,6 +900,17 @@ fn step_text(event: &Event) -> Option<String> {
             token_lost: true, ..
         } => "Local check lost its lane token in a restart: running it again".to_string(),
         Event::CheckLost { .. } => "Local check lost: running it again".to_string(),
+        Event::CommandPassed {
+            node,
+            receipt: Some(job),
+            ..
+        } => format!("{node} passed before on the same files (job {job})"),
+        Event::CommandPassed { node, .. } => format!("{node} passed"),
+        Event::CommandFailed { node, files, .. } => match files.len() {
+            0 => format!("{node} failed"),
+            n => format!("{node} failed: it changed {}", plural(n, "file")),
+        },
+        Event::TicketPlaced { node, by, .. } => format!("Placed at {node} by {by}"),
         Event::CheckRepaired { .. } => "Check repaired".to_string(),
         Event::CheckUnchanged { .. } => "Check repair changed nothing: checking again".to_string(),
         Event::CheckMainRed { .. } => {

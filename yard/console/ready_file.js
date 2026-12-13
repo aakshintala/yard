@@ -3,14 +3,15 @@
    it has started, such as Chrome's DevToolsActivePort. Its writer may not write it whole at once, so a reader that
    goes as soon as the file exists can see part of it (t-421, t-429). Every test reads a ready file through
    readyFile, which waits until `parse` makes something of the content. `parse` returns undefined while the content is
-   not complete. browser.test.js requires this file; the Rust test that runs files_browser.js writes it beside that
+   not complete. An AbortSignal ends the wait early, rejecting. browser.test.js requires this file; the Rust test that runs files_browser.js writes it beside that
    script. */
 const fs = require("node:fs");
 const path = require("node:path");
 
-async function readyFile(file, parse, ms = 20000) {
+async function readyFile(file, parse, ms = 20000, signal) {
   const end = Date.now() + ms;
   for (;;) {
+    if (signal && signal.aborted) throw new Error(`${file}: wait cancelled`);
     let text = null;
     try { text = fs.readFileSync(file, "utf8"); } catch {}
     const value = text === null ? undefined : parse(text);
@@ -26,6 +27,6 @@ const parseDevtoolsActivePort = text => {
   const [port, socket] = text.split("\n");
   return /^[1-9]\d*$/.test(port) && /^\/devtools\/browser\/./.test(socket || "") ? Number(port) : undefined;
 };
-const devtoolsPort = profile => readyFile(path.join(profile, "DevToolsActivePort"), parseDevtoolsActivePort);
+const devtoolsPort = (profile, ms, signal) => readyFile(path.join(profile, "DevToolsActivePort"), parseDevtoolsActivePort, ms, signal);
 
 module.exports = { readyFile, devtoolsPort, parseDevtoolsActivePort };

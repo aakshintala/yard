@@ -79,10 +79,28 @@ fn two_files_with_one_version_fail_naming_both() {
     assert!(!text.contains("202612071601_search.sql"), "{text}");
 }
 
+/// A `SHARED_VERSIONS` block listing one group, as `migration_checks.rs`
+/// writes it. The real list is empty since the squash (t-603).
+const LISTED_CHECKS: &str = r#"const SHARED_VERSIONS: &[(&str, &[&str], &str)] = &[
+    (
+        "202612031900",
+        &["job_tier", "topic_members"],
+        "one changes jobs, the other rebuilds posts",
+    ),
+];
+"#;
+
+/// [`Crate::with`], its `migration_checks.rs` listing [`LISTED_CHECKS`].
+fn listed_crate(name: &str, names: &[&str]) -> Crate {
+    let tree = Crate::with(name, names);
+    std::fs::write(tree.0.join("src/store/migration_checks.rs"), LISTED_CHECKS).unwrap();
+    tree
+}
+
 #[test]
 fn a_listed_shared_version_passes_and_a_third_file_at_it_fails() {
     let listed = ["202612031900_job_tier", "202612031900_topic_members"];
-    let tree = Crate::with("listed", &listed);
+    let tree = listed_crate("listed", &listed);
     let output = script(&tree.0);
     assert!(
         output.status.success(),
@@ -90,7 +108,7 @@ fn a_listed_shared_version_passes_and_a_third_file_at_it_fails() {
         String::from_utf8_lossy(&output.stdout)
     );
 
-    let tree = Crate::with("third", &[listed[0], listed[1], "202612031900_third"]);
+    let tree = listed_crate("third", &[listed[0], listed[1], "202612031900_third"]);
     let output = script(&tree.0);
     assert_eq!(output.status.code(), Some(1));
     let text = String::from_utf8_lossy(&output.stdout);

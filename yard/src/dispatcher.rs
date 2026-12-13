@@ -50,6 +50,7 @@ use crate::store::{
 use crate::types::{TicketId, Timestamp};
 
 pub mod builds;
+mod cpu;
 pub mod release;
 mod waits;
 pub use waits::{HeldFor, LaneKey, Refusal, Unplaced, placed_word, wait_waiting};
@@ -284,6 +285,13 @@ impl Dispatcher {
         {
             eprintln!("yardd: sending the owner alerts their role left: {error}");
         }
+        let parks = self.config.parks;
+        if let Err(error) = self
+            .store
+            .alert_stale_parks(parks.stale_hours, parks.absent_minutes)
+        {
+            eprintln!("yardd: sending the owner the parks nobody acts on: {error}");
+        }
         self.delete_old_saves(now);
         self.keep_session_log();
         self.delete_old_spans(now);
@@ -342,6 +350,8 @@ impl Dispatcher {
             }
         }
         if !connected(&self.config, &self.shared, host) {
+            let now = self.clock.now().0;
+            crate::summaries::host_down(&self.store, &self.config, &self.shared, now);
             return;
         }
         let result = self
@@ -996,6 +1006,7 @@ impl Dispatcher {
         if !self.shared.reads_local_gauges() {
             return;
         }
+        let _disk = self.shared.disk.lock().unwrap_or_else(|e| e.into_inner());
         for (name, host) in &self.config.hosts {
             if !self.config.remote(name) {
                 let gauges = host.guards().read(&self.config.worktrees);
@@ -1004,14 +1015,16 @@ impl Dispatcher {
         }
     }
 
-    /// Keep `host:<name>:disk` and `host:<name>:memory` (repos.md section
-    /// 5; D-180-1): open once work waited on a limit the host is past, with
-    /// the tickets placed on the host that it held; closed once the host is
-    /// back within the limit. A host past a limit that nothing waited on
-    /// opens no record.
+    /// Keep `host:<name>:disk`, `host:<name>:memory` and `host:<name>:cpu`
+    /// (repos.md section 5 and Amendment 2026-12-12; D-180-1): open once
+    /// work waited on a limit the host is past, with the tickets placed on
+    /// the host that it held; closed once the host is back within the
+    /// limit. A host past a limit that nothing waited on opens no record.
+    /// Each host's CPU pressure is sampled for `GET /api/system`.
     fn read_guards(&self) {
         for name in self.config.hosts.keys() {
             let slots = self.shared.slots(name);
+            self.sample_cpu_pressure(name);
             for limit in Limit::ALL {
                 let condition = limit.condition(name);
                 let kept = match slots.passed(limit) {
@@ -2935,7 +2948,7 @@ impl Dispatcher {
             .filter_map(|row| Event::from_row(row).ok())
             .collect();
         let facts = Facts::fold(&events);
-        let step = match place(Shape::from(ticket), &facts, None).position {
+        let step = match place(self.config.shape(ticket), &facts, None).position {
             Position::Run(step) | Position::Wait { step, .. } => step,
             _ => return None,
         };
@@ -3348,6 +3361,7 @@ mod tests {
     use std::sync::Mutex;
 
     mod builds;
+    mod cpu;
     mod wait_rows;
 
     use super::*;

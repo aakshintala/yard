@@ -28,12 +28,10 @@
 
 {done_when}
 
-## Decisions
-
-{decisions}
-
 ## Evidence
 
 {evidence}
 
-{note}
+## Merge repairs
+
+{repairs}

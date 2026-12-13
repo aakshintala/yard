@@ -240,6 +240,7 @@ fn a_message_sent_during_a_tool_call_is_held_and_read() {
         grace: Duration::from_secs(5),
         prompt_tool: None,
         keep_days: None,
+        compact_tokens: None,
     };
     let handle = Handle::default();
     let sender = handle.clone();

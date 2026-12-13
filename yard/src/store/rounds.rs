@@ -65,6 +65,19 @@ pub const ASSISTED: &[&str] = &[
     super::DECISION_RETRACTED,
 ];
 
+/// One line of `round_models[]` of `GET /api/rounds` (`docs/design/models.md`,
+/// section 5): the model an author job of a merged ticket was picked on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RoundModel {
+    pub ticket: TicketId,
+    /// 0 for a build, `n` for fix round `n`.
+    pub round: u32,
+    pub model: Option<String>,
+    pub provider: Option<String>,
+    /// Whether the pick passed an entry over: not the list's first.
+    pub fallback: bool,
+}
+
 /// The value at percentile `p` (of 100) of `sorted`, by nearest rank.
 pub(super) fn nearest_rank(sorted: &[i64], p: usize) -> i64 {
     let rank = (sorted.len() * p).div_ceil(100).max(1);
@@ -188,6 +201,60 @@ impl Store {
         Ok((unassisted, merged.len() as u32))
     }
 
+    /// `round_models[]` of `GET /api/rounds`: for each ticket whose
+    /// `merge.done` is since `since`, each `build.done` (round 0) and
+    /// `fix.done` (its `round`, else its place among the fixes) in record
+    /// order, with the model, provider and fallback of the job it names, as
+    /// the job's row and its latest `job.model_picked` record them.
+    pub fn round_models(&self, since: Timestamp) -> Result<Vec<RoundModel>, StoreError> {
+        let mut tickets = self.conn.prepare(
+            "SELECT DISTINCT ticket_id FROM events WHERE name = 'merge.done' AND at >= ?1
+             ORDER BY ticket_id",
+        )?;
+        let merged: Vec<i64> = tickets
+            .query_map(params![since.0], |row| row.get(0))?
+            .collect::<Result<_, _>>()?;
+        let mut lines = Vec::new();
+        for ticket in merged {
+            let ticket = TicketId(ticket);
+            let jobs = self.jobs(ticket)?;
+            let events = self.events(ticket)?;
+            let fallback = |job: i64| {
+                events
+                    .iter()
+                    .rev()
+                    .find(|e| {
+                        e.name == "job.model_picked" && e.payload["job"].as_i64() == Some(job)
+                    })
+                    .and_then(|e| e.payload["skipped"].as_array())
+                    .is_some_and(|skipped| !skipped.is_empty())
+            };
+            let mut fixes = 0;
+            for event in &events {
+                let round = match event.name.as_str() {
+                    "build.done" => 0,
+                    "fix.done" => {
+                        fixes += 1;
+                        event.payload["round"]
+                            .as_u64()
+                            .map_or(fixes, |round| round as u32)
+                    }
+                    _ => continue,
+                };
+                let id = event.payload["job"].as_i64();
+                let row = jobs.iter().find(|job| Some(job.id.0) == id);
+                lines.push(RoundModel {
+                    ticket,
+                    round,
+                    model: row.and_then(|job| job.model.clone()),
+                    provider: row.and_then(|job| job.provider.clone()),
+                    fallback: id.is_some_and(fallback),
+                });
+            }
+        }
+        Ok(lines)
+    }
+
     pub fn rounds_report(&self, since: Timestamp) -> Result<RoundsReport, StoreError> {
         let mut report = RoundsReport::default();
         let mut tickets = self.conn.prepare(
@@ -308,6 +375,62 @@ mod tests {
         assert_eq!(report.fix_rounds, 7);
         assert!((rounds_of(&report, Cause::Implementation) - 2.0 / 3.0).abs() < 1e-9);
         assert!((rounds_of(&report, Cause::TestGap) - 1.0 / 3.0).abs() < 1e-9);
+    }
+
+    /// `round_models`: a merged ticket's build is round 0 and each fix its
+    /// round, with the model and provider of the job each names and whether
+    /// its pick was a fallback; an unmerged ticket gives none.
+    #[test]
+    fn each_round_of_a_merged_ticket_carries_the_model_it_was_picked_on() {
+        use crate::ports::job_runner::JobModel;
+        use crate::types::Tier;
+
+        let (store, _) = store();
+        let id = ticket(&store, "merged", &[]).id;
+        let open = ticket(&store, "open", &[]).id;
+        let run = store.start_run(id, "host").unwrap();
+        let job = |model: &str, provider: &str, skipped: serde_json::Value| {
+            let job = store.new_job(run, id, JobKind::Build).unwrap().id;
+            let entry = JobModel {
+                model: model.to_string(),
+                family: "f".to_string(),
+                provider: provider.to_string(),
+            };
+            store.set_job_model(job, &entry, Tier::Normal).unwrap();
+            store
+                .append_event(
+                    id,
+                    "job.model_picked",
+                    &json!({"job": job, "model": model, "provider": provider, "skipped": skipped}),
+                )
+                .unwrap();
+            job
+        };
+        let build = job("a", "p1", json!([]));
+        let fix = job("b", "p2", json!([{"model": "a", "why": "p1 depleted"}]));
+        events(
+            &store,
+            id,
+            &[
+                ("build.done", json!({"job": build, "commit": "c1"})),
+                ("fix.done", json!({"job": fix, "commit": "c2", "round": 1})),
+                ("merge.done", json!({})),
+            ],
+        );
+        store
+            .append_event(open, "build.done", &json!({"job": build}))
+            .unwrap();
+        let line = |round, model: &str, provider: &str, fallback| RoundModel {
+            ticket: id,
+            round,
+            model: Some(model.to_string()),
+            provider: Some(provider.to_string()),
+            fallback,
+        };
+        assert_eq!(
+            store.round_models(Timestamp(0)).unwrap(),
+            vec![line(0, "a", "p1", false), line(1, "b", "p2", true)]
+        );
     }
 
     fn events(store: &Store, id: TicketId, names: &[(&str, serde_json::Value)]) {

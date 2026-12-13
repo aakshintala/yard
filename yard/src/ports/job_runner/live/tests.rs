@@ -22,6 +22,10 @@ use crate::testing::wait::{self, wait_until};
 use crate::types::FindingId;
 use crate::types::{CommitSha, ReviewId, TicketId, Tier};
 
+mod pasted_text;
+mod sccache;
+mod test_report;
+mod threads;
 mod witness;
 use witness::{Witness, wait_for_session};
 
@@ -143,6 +147,7 @@ impl Setup {
             base_timeout: Duration::from_secs(30),
             failed_test_pattern: None,
             running_test_pattern: None,
+            test_report: None,
             job_timeout: None,
             session_keep_days: 60,
             lease: None,
@@ -297,6 +302,7 @@ impl Setup {
             follow_up: None,
         };
         JobSpec {
+            models: None,
             command: None,
             quota: Default::default(),
             not_harness: Vec::new(),
@@ -319,6 +325,7 @@ impl Setup {
             activation: None,
             docs: String::new(),
             lane: Default::default(),
+            token_limit: None,
             slot: None,
         }
     }
@@ -560,6 +567,7 @@ fn an_activation_job_runs_its_brief_on_the_roles_model_with_yard_activation_set(
     let runner = setup.runner();
     let text = setup.record("DONE", "Closed the topic.");
     let spec = JobSpec {
+        models: None,
         head: None,
         kind: JobKind::Activation,
         brief: "## How an activation works\n\nThe brief.\n".to_string(),
@@ -610,6 +618,7 @@ fn a_helper_job_runs_delegated_with_its_activation_and_no_token() {
     let runner = LiveJobRunner::new(config);
     let text = setup.record("DONE", "The diff renames one field.");
     let spec = JobSpec {
+        models: None,
         head: None,
         kind: JobKind::Helper,
         brief: "Read the diff and say what it renames.\n".to_string(),
@@ -910,93 +919,101 @@ fn a_check_starts_sccache_with_a_temp_dir_that_outlives_the_run() {
     let log = fs::read_to_string(runner.result(&job).unwrap().log).unwrap();
     assert_eq!(log.trim(), tmp.join(key).display().to_string());
     let started = fs::read_to_string(setup.root.join("sccache.log")).unwrap();
-    assert_eq!(started, format!("--start-server {}\n", tmp.display()));
+    let shown = tmp.display();
+    assert_eq!(
+        started,
+        format!("--start-server {shown}\n--show-stats {shown}\n")
+    );
     assert!(!tmp.join(key).exists());
     assert!(tmp.is_dir());
 }
 
-/// No test that runs a live check reaches the machine's sccache. The tests
-/// that run one, here and outside this module, run again as a child of this
-/// test binary, with the machine's wrapper a stub `sccache` that logs its
-/// arguments: named by `RUSTC_WRAPPER`, by the `HOME`'s cargo config, and
-/// first on `PATH`. The stub is never asked to start the shared server. The
-/// tests here that start a server on purpose use stubs of their own, which log
-/// under their own roots, not to this test's log.
+/// No test that runs a live check reaches the machine's sccache: a test build
+/// refuses to start a check whose sccache wrapper resolves outside the test
+/// process's temp roots, however the check finds it (`RUSTC_WRAPPER` in its
+/// environment, a cargo config, or a bare name on its `PATH`), and the check
+/// fails to start with an error naming the wrapper, so the shared server never
+/// starts. A stub of the test's own, under its root, still starts. This holds
+/// in every test that runs a live check, so none of them run again here.
 #[test]
 fn no_live_check_test_starts_the_machines_sccache_server() {
-    let setup = Setup::new("no-test-sccache");
-    let home = setup.root.join("home");
-    let stub = setup.root.join("stub/sccache");
-    setup.stub(&stub);
-    fs::create_dir_all(home.join(".cargo")).unwrap();
-    fs::write(
-        home.join(".cargo/config.toml"),
-        format!(
-            "[build]\nrustc-wrapper = {:?}\n",
-            stub.display().to_string()
-        ),
-    )
-    .unwrap();
-    let path = std::env::join_paths(
-        std::iter::once(stub.parent().unwrap().to_path_buf())
-            .chain(std::env::split_paths(crate::testing::SYSTEM_PATH)),
-    )
-    .unwrap();
+    const MACHINES: &str = "/yard-test-machine/bin/sccache";
+    let check = |setup: &Setup, check_env: &[String]| {
+        let mut config = setup.config();
+        config.check = "true".to_string();
+        config.check_env = check_env.to_vec();
+        let runner = LiveJobRunner::new(config);
+        let key = "t-3-check-1-1";
+        match runner.start(key, &setup.spec(JobKind::Check)) {
+            Ok(job) => Ok(runner.wait(&job).unwrap()),
+            Err(error) => Err(error.to_string()),
+        }
+    };
+    let refused = |what: &str, ran: Result<JobState, String>| {
+        let error = ran.expect_err(what);
+        assert!(
+            error.contains("machine's sccache server"),
+            "{what}: {error}"
+        );
+        assert!(error.contains(MACHINES), "{what}: {error}");
+    };
 
-    let output = crate::testing::command(std::env::current_exe().unwrap())
-        .args([
-            "cli::tests::run_wires_the_live_adapters_from_the_config",
-            "worker::tests::",
-            "ports::job_runner::live::tests::",
-            "--skip",
-            "no_live_check_test_starts_the_machines_sccache_server",
-        ])
-        .env("PATH", path)
-        .env("HOME", &home)
-        .env("RUSTC_WRAPPER", &stub)
-        // What cargo sets for every test process, which the tests run here
-        // check the job does not inherit.
-        .env("CARGO_MANIFEST_DIR", env!("CARGO_MANIFEST_DIR"))
-        .env("CARGO_PKG_NAME", env!("CARGO_PKG_NAME"))
-        // The child's cargo would run the stub as its rustc wrapper, so the
-        // `yard` binary its tests need is built here and handed to it.
-        .env(
-            crate::testing::YARD_TEST_BINARY,
-            crate::testing::handed(crate::testing::yard_binary()),
-        )
-        .output()
-        .unwrap();
-
-    // The child's exit status is not asserted: it runs hundreds of tests
-    // beside the outer suite, and any one of them failing under that load says
-    // nothing about the sccache server. That it ran every test to the end is
-    // asserted, or a killed child would leave an empty log that proves nothing.
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        child_ran_to_the_end(&stdout),
-        "{stdout}{}",
-        String::from_utf8_lossy(&output.stderr)
+    let setup = Setup::new("no-test-sccache-env");
+    refused(
+        "RUSTC_WRAPPER",
+        check(&setup, &[format!("RUSTC_WRAPPER={MACHINES}")]),
     );
-    let log = fs::read_to_string(setup.root.join("sccache.log")).unwrap_or_default();
-    assert!(!log.contains("--start-server"), "{log}");
-}
+    let setup = Setup::new("no-test-sccache-config");
+    setup.cargo_config("worktree", "config.toml", MACHINES);
+    refused("a cargo config", check(&setup, &[]));
 
-/// Whether a test run's stdout shows the live-check marker test passing and the
-/// harness printing its summary line, which a killed or aborted run never does.
-/// Member tests may have failed.
-fn child_ran_to_the_end(stdout: &str) -> bool {
-    stdout.contains("test cli::tests::run_wires_the_live_adapters_from_the_config ... ok")
-        && stdout.lines().any(|line| line.starts_with("test result: "))
-}
+    // A bare name resolves on the check's `PATH`: outside the temp roots it
+    // is refused, in the test's own `bin` it is let through, and found
+    // nowhere it starts nothing and is let through too.
+    let setup = Setup::new("no-test-sccache-path");
+    let path = |dirs: &[&Path]| Some(std::env::join_paths(dirs).unwrap());
+    let cwd = setup.root.join("worktree");
+    let sh = super::machine_sccache::refuse("sh", &cwd, path(&[Path::new("/bin")]).as_ref());
+    assert!(sh.is_err(), "{sh:?}");
+    setup.stub(&setup.bin("sccache"));
+    let bin = setup.root.join("bin");
+    let ours = super::machine_sccache::refuse("sccache", &cwd, path(&[&bin]).as_ref());
+    assert!(ours.is_ok(), "{ours:?}");
+    let nowhere = super::machine_sccache::refuse("sccache", &cwd, path(&[&cwd]).as_ref());
+    assert!(nowhere.is_ok(), "{nowhere:?}");
 
-#[test]
-fn a_child_run_counts_only_when_it_printed_its_summary() {
-    let marker = "test cli::tests::run_wires_the_live_adapters_from_the_config ... ok\n";
-    assert!(!child_ran_to_the_end(marker), "killed after the marker");
-    assert!(child_ran_to_the_end(&format!(
-        "{marker}test result: FAILED. 1 passed; 1 failed\n"
-    )));
-    assert!(!child_ran_to_the_end("test result: ok. 3 passed\n"));
+    // A non-executable file ahead of the machine's wrapper is skipped by the
+    // shell, so it does not make the lookup the test's.
+    let dead = setup.root.join("dead");
+    fs::create_dir_all(&dead).unwrap();
+    fs::write(dead.join("sh"), "").unwrap();
+    let skipped =
+        super::machine_sccache::refuse("sh", &cwd, path(&[&dead, Path::new("/bin")]).as_ref());
+    assert!(skipped.is_err(), "{skipped:?}");
+    // A symlink under the test's root to the machine's wrapper, and a path
+    // that climbs out of the root, are the machine's.
+    let link = setup.root.join("bin").join("sh");
+    std::os::unix::fs::symlink(std::fs::canonicalize("/bin/sh").unwrap(), &link).unwrap();
+    let linked = super::machine_sccache::refuse("sh", &cwd, path(&[&bin]).as_ref());
+    assert!(linked.is_err(), "{linked:?}");
+    let climbing = setup
+        .root
+        .join("..")
+        .join("..")
+        .join("..")
+        .join("bin")
+        .join("sh");
+    let climbed = super::machine_sccache::refuse(&climbing.display().to_string(), &cwd, None);
+    assert!(climbed.is_err(), "{climbed:?}");
+
+    // The test's own stub, named the same ways, starts the server.
+    let stub = setup.bin("sccache").display().to_string();
+    assert_eq!(
+        check(&setup, &[format!("RUSTC_WRAPPER={stub}")]),
+        Ok(JobState::Succeeded)
+    );
+    let started = fs::read_to_string(setup.root.join("sccache.log")).unwrap();
+    assert!(started.starts_with("--start-server "), "{started}");
 }
 
 /// The nearest cargo config decides: a worktree naming another wrapper starts
@@ -1332,6 +1349,7 @@ fn every_brief_with_the_ticket_fills_the_docs_section() {
     let runner = LiveJobRunner::new(setup.config());
     let docs = "## Repo docs\n\nRead these files of the repo before you start:\n\n- `AGENTS.md`\n";
     let spec = JobSpec {
+        models: None,
         head: None,
         token: None,
         docs: docs.to_string(),
@@ -1468,6 +1486,7 @@ fn a_timed_out_check_reads_its_running_tests_with_the_repos_pattern() {
     let setup = Setup::new("running-pattern");
     let runner = LiveJobRunner::new(LiveConfig {
         running_test_pattern: Some(r"^SLOW (\S+)$".to_string()),
+        test_report: None,
         ..setup.config()
     });
     let dir = setup.root.join("state").join("t-3-check-1-1");
@@ -1538,6 +1557,7 @@ fn question_prompt(kind: TicketKind) -> String {
         .models
         .insert((JobKind::Questions, Tier::Normal), reviewer);
     let spec = JobSpec {
+        models: None,
         head: None,
         token: None,
         ticket_kind: kind,
@@ -1652,6 +1672,53 @@ fn the_question_briefs_carry_the_description_check_word_for_word() {
     assert!(brief.contains("`description`: `ok`, `problem`, `after` or `problem,after`"));
 }
 
+/// A check names the checkout it runs in as its worktree, for the form check
+/// of a `yard job end` it runs.
+#[test]
+fn the_check_is_told_its_worktree() {
+    let setup = Setup::new("check-worktree");
+    let mut config = setup.config();
+    config.check = "pwd; echo \"$YARD_WORKTREE\"".to_string();
+    let runner = LiveJobRunner::new(config);
+    let job = runner
+        .start("t-3-check-1-1", &setup.spec(JobKind::Check))
+        .unwrap();
+    assert_eq!(runner.wait(&job).unwrap(), JobState::Succeeded);
+    let log = fs::read_to_string(runner.result(&job).unwrap().log).unwrap();
+    let lines: Vec<&str> = log.lines().collect();
+    assert_eq!(lines.len(), 2, "{log}");
+    assert!(Path::new(lines[1]).ends_with("worktree"), "{log}");
+    // `/tmp` is a link on macOS: compare the directories, not the spellings.
+    assert_eq!(
+        fs::canonicalize(lines[0]).unwrap(),
+        fs::canonicalize(lines[1]).unwrap(),
+        "{log}"
+    );
+}
+
+/// The same as `the_check_is_told_its_worktree`, with the root behind a link
+/// as `/tmp` is on macOS.
+#[test]
+fn the_check_worktree_compares_equal_behind_a_link() {
+    let base = crate::testing::temp_path("live-link-base");
+    let _ = fs::remove_dir_all(&base);
+    crate::testing::remove_at_exit(&base);
+    fs::create_dir_all(base.join("real")).unwrap();
+    std::os::unix::fs::symlink(base.join("real"), base.join("link")).unwrap();
+    let setup = Setup::at(base.join("link/root"));
+    let mut config = setup.config();
+    config.check = "pwd; echo \"$YARD_WORKTREE\"".to_string();
+    let runner = LiveJobRunner::new(config);
+    let job = runner
+        .start("t-3-check-1-1", &setup.spec(JobKind::Check))
+        .unwrap();
+    assert_eq!(runner.wait(&job).unwrap(), JobState::Succeeded);
+    let log = fs::read_to_string(runner.result(&job).unwrap().log).unwrap();
+    let lines: Vec<&str> = log.lines().collect();
+    assert_eq!(lines.len(), 2, "{log}");
+    assert_eq!(lines[0], lines[1], "{log}");
+}
+
 /// The check gets an explicit environment: the built-in names, the names in
 /// config, and its own `TMPDIR`. A variable of this process that is on
 /// neither list, such as the ones cargo sets for tests, is not passed.
@@ -1686,7 +1753,15 @@ fn the_check_does_not_inherit_the_runners_environment() {
         "GIT_CONFIG_GLOBAL",
         "GIT_ALLOW_PROTOCOL",
     ];
-    let shell = ["PWD", "OLDPWD", "SHLVL", "_", "CARGO_PKG_NAME", "TMPDIR"];
+    let shell = [
+        "PWD",
+        "OLDPWD",
+        "SHLVL",
+        "_",
+        "CARGO_PKG_NAME",
+        "TMPDIR",
+        "YARD_WORKTREE",
+    ];
     for name in names {
         assert!(
             listed.contains(&name) || shell.contains(&name) || git.contains(&name),
@@ -1721,6 +1796,7 @@ fn a_check_reaches_the_credential_helper_with_its_config() {
         .to_string();
     let runner = LiveJobRunner::new(live);
     let spec = JobSpec {
+        models: None,
         head: None,
         token: None,
         worktree: lane,
@@ -2481,6 +2557,28 @@ fn a_not_harness_mark_skips_that_harnesses_entries_for_every_kind() {
     }
 }
 
+/// A job node's `models` names the step whose list the job walks, in place
+/// of the list of its kind.
+#[test]
+fn a_node_that_names_a_models_list_takes_that_steps_list() {
+    let setup = Setup::new("node-models");
+    let mut config = setup.config();
+    config.models.insert(
+        (JobKind::Diagnose, Tier::Normal),
+        vec![entry("example/diagnoser", "d")],
+    );
+    let runner = LiveJobRunner::new(config);
+    let mut spec = setup.spec(JobKind::Build);
+    spec.authors.clear();
+    let own = runner.pick(&spec).unwrap().chosen.unwrap().model;
+    assert_eq!(own, "example/builder");
+    spec.models = Some(JobKind::Diagnose);
+    assert_eq!(
+        runner.pick(&spec).unwrap().chosen.unwrap().model,
+        "example/diagnoser"
+    );
+}
+
 /// A fix whose build's family has an entry the ticket's marks pass over takes
 /// the next entry of another family instead of waiting for the first.
 #[test]
@@ -2823,6 +2921,7 @@ fn a_failed_check_reruns_its_failing_tests_on_the_base_tip_and_names_those_faili
     let runner = LiveJobRunner::new(config);
     let key = "t-3-check-1-1";
     let spec = JobSpec {
+        models: None,
         head: None,
         token: None,
         worktree: lane,
@@ -2848,6 +2947,7 @@ fn a_failed_check_reruns_its_failing_tests_on_the_base_tip_and_names_those_faili
             running: Vec::new(),
             base_timed_out: false,
             token_lost: false,
+            test_report: None,
         }
     );
 
@@ -2913,6 +3013,7 @@ fn a_failed_test_that_passes_its_rerun_passes_the_check_and_is_named_flaky() {
     let runner = LiveJobRunner::new(config);
     let key = "t-3-check-1-1";
     let spec = JobSpec {
+        models: None,
         head: None,
         token: None,
         worktree: lane,
@@ -2933,6 +3034,7 @@ fn a_failed_test_that_passes_its_rerun_passes_the_check_and_is_named_flaky() {
             running: Vec::new(),
             base_timed_out: false,
             token_lost: false,
+            test_report: None,
         }
     );
     let log = rerun_log(&setup, key);
@@ -2953,6 +3055,7 @@ fn a_test_that_fails_its_rerun_too_goes_on_alone_to_the_base_run() {
     let runner = LiveJobRunner::new(config);
     let key = "t-3-check-1-1";
     let spec = JobSpec {
+        models: None,
         head: None,
         token: None,
         worktree: lane,
@@ -2996,6 +3099,7 @@ fn a_check_rerun_whole_that_passes_names_no_test_flaky() {
         let runner = LiveJobRunner::new(config);
         let key = "t-3-check-1-1";
         let spec = JobSpec {
+            models: None,
             head: None,
             token: None,
             worktree: lane,
@@ -3040,6 +3144,7 @@ fn a_rerun_that_fails_early_leaves_the_tests_it_never_ran_failed() {
     let runner = LiveJobRunner::new(config);
     let key = "t-3-check-1-1";
     let spec = JobSpec {
+        models: None,
         head: None,
         token: None,
         worktree: lane,
@@ -3073,6 +3178,7 @@ fn a_rerun_that_fails_a_new_test_besides_the_old_one_names_both() {
     let runner = LiveJobRunner::new(config);
     let key = "t-3-check-1-1";
     let spec = JobSpec {
+        models: None,
         head: None,
         token: None,
         worktree: lane,
@@ -3107,6 +3213,7 @@ fn a_rerun_that_names_a_test_without_a_pass_line_shows_no_flake() {
     let runner = LiveJobRunner::new(config);
     let key = "t-3-check-1-1";
     let spec = JobSpec {
+        models: None,
         head: None,
         token: None,
         worktree: lane,
@@ -3140,6 +3247,7 @@ fn a_rerun_log_naming_a_longer_test_does_not_show_a_shorter_one_ran() {
     let runner = LiveJobRunner::new(config);
     let key = "t-3-check-1-1";
     let spec = JobSpec {
+        models: None,
         head: None,
         token: None,
         worktree: lane,
@@ -3168,6 +3276,7 @@ fn a_check_that_fails_its_whole_rerun_too_fails() {
     let runner = LiveJobRunner::new(config);
     let key = "t-3-check-1-1";
     let spec = JobSpec {
+        models: None,
         head: None,
         token: None,
         worktree: lane,
@@ -3204,6 +3313,7 @@ fn a_failed_check_on_a_branch_behind_main_makes_no_base_run() {
     let runner = LiveJobRunner::new(config);
     let key = "t-3-check-1-1";
     let spec = JobSpec {
+        models: None,
         head: None,
         token: None,
         worktree: lane,
@@ -3224,6 +3334,7 @@ fn a_failed_check_on_a_branch_behind_main_makes_no_base_run() {
             running: Vec::new(),
             base_timed_out: false,
             token_lost: false,
+            test_report: None,
         }
     );
     assert!(!setup.root.join(format!("state/{key}-base")).exists());
@@ -3241,6 +3352,7 @@ fn a_failed_check_that_names_no_test_reports_none_and_runs_no_base() {
     let runner = LiveJobRunner::new(config);
     let key = "t-3-check-1-1";
     let spec = JobSpec {
+        models: None,
         head: None,
         token: None,
         worktree: lane,
@@ -3261,6 +3373,7 @@ fn a_failed_check_that_names_no_test_reports_none_and_runs_no_base() {
             running: Vec::new(),
             base_timed_out: false,
             token_lost: false,
+            test_report: None,
         }
     );
     assert!(!setup.root.join(format!("state/{key}-base")).exists());
@@ -3282,6 +3395,7 @@ fn a_base_run_is_killed_at_the_base_timeout_and_names_nothing_failing_there() {
     let runner = LiveJobRunner::new(config);
     let key = "t-3-check-1-1";
     let spec = JobSpec {
+        models: None,
         head: None,
         token: None,
         worktree: lane,
@@ -3304,6 +3418,7 @@ fn a_base_run_is_killed_at_the_base_timeout_and_names_nothing_failing_there() {
             running: Vec::new(),
             base_timed_out: true,
             token_lost: false,
+            test_report: None,
         }
     );
     assert!(!base.join("checkout").exists());
@@ -3326,6 +3441,7 @@ fn a_base_run_gets_the_base_timeout_not_the_check_timeout() {
     let runner = LiveJobRunner::new(config);
     let key = "t-3-check-1-1";
     let spec = JobSpec {
+        models: None,
         token: None,
         worktree: lane,
         ..setup.spec(JobKind::Check)
@@ -3345,6 +3461,7 @@ fn a_base_run_gets_the_base_timeout_not_the_check_timeout() {
             running: Vec::new(),
             base_timed_out: false,
             token_lost: false,
+            test_report: None,
         }
     );
 }
@@ -3364,6 +3481,7 @@ fn run_check_under_order_timeouts(
     config.check = setup.script("check.sh", script);
     config.check_tests = Some(config.check.clone());
     let spec = JobSpec {
+        models: None,
         token: None,
         worktree: lane,
         ..setup.spec(JobKind::Check)
@@ -3414,6 +3532,7 @@ fn a_base_run_from_an_order_is_killed_at_the_orders_base_timeout() {
             running: Vec::new(),
             base_timed_out: true,
             token_lost: false,
+            test_report: None,
         }
     );
 }
@@ -3423,6 +3542,7 @@ fn an_order_carries_its_repos_timeouts_to_the_runner() {
     let setup = Setup::new("order-timeouts");
     let order = CheckOrder {
         builds: Some(5),
+        build_threads: None,
         check: "true".to_string(),
         check_tests: None,
         base_branch: "develop".to_string(),
@@ -3432,6 +3552,7 @@ fn an_order_carries_its_repos_timeouts_to_the_runner() {
         failed_test_pattern: None,
         cache_max_gb: None,
         running_test_pattern: None,
+        test_report: None,
     };
     let runner = LiveJobRunner::new(setup.config().with_check(&order));
     assert_eq!(runner.check_order(), order);
@@ -3459,6 +3580,7 @@ fn stopping_a_check_during_its_base_run_stops_that_run_and_removes_its_worktree(
     let runner = LiveJobRunner::new(config);
     let key = "t-3-check-1-1";
     let spec = JobSpec {
+        models: None,
         head: None,
         token: None,
         worktree: lane,
@@ -3508,6 +3630,7 @@ fn a_check_with_a_separator_in_an_earlier_command_reruns_its_failing_tests_on_th
     let runner = LiveJobRunner::new(config);
     let key = "t-3-check-1-1";
     let spec = JobSpec {
+        models: None,
         head: None,
         token: None,
         worktree: lane,
@@ -3528,6 +3651,7 @@ fn a_check_with_a_separator_in_an_earlier_command_reruns_its_failing_tests_on_th
             running: Vec::new(),
             base_timed_out: false,
             token_lost: false,
+            test_report: None,
         }
     );
     // The base run gets the names after check_tests' own arguments, on the tip.
@@ -3547,6 +3671,7 @@ fn a_failed_check_with_no_check_tests_makes_no_base_run_and_names_none_failing_t
     let runner = LiveJobRunner::new(config);
     let key = "t-3-check-1-1";
     let spec = JobSpec {
+        models: None,
         head: None,
         token: None,
         worktree: lane,
@@ -3567,6 +3692,7 @@ fn a_failed_check_with_no_check_tests_makes_no_base_run_and_names_none_failing_t
             running: Vec::new(),
             base_timed_out: false,
             token_lost: false,
+            test_report: None,
         }
     );
     assert!(!setup.root.join(format!("state/{key}-base")).exists());
@@ -3589,6 +3715,7 @@ fn a_base_run_left_running_when_check_tests_is_unset_is_stopped_on_wait() {
     let runner = LiveJobRunner::new(config.clone());
     let key = "t-3-check-1-1";
     let spec = JobSpec {
+        models: None,
         head: None,
         token: None,
         worktree: lane,
@@ -3641,6 +3768,7 @@ fn a_timed_out_check_runs_its_failed_and_still_running_tests_on_the_base() {
     let runner = LiveJobRunner::new(config);
     let key = "t-3-check-1-1";
     let spec = JobSpec {
+        models: None,
         head: None,
         token: None,
         worktree: lane,
@@ -3668,6 +3796,7 @@ fn a_timed_out_check_runs_its_failed_and_still_running_tests_on_the_base() {
             running: vec!["widgets::b".to_string()],
             base_timed_out: false,
             token_lost: false,
+            test_report: None,
         }
     );
 }
@@ -3719,6 +3848,7 @@ fn a_base_run_killed_at_its_timeout_fails_the_tests_still_running_there() {
             base_timed_out: true,
             token_lost: false,
             flaky: Vec::new(),
+            test_report: None,
         }
     );
 }
@@ -3753,6 +3883,7 @@ fn a_base_run_killed_at_its_timeout_keeps_the_tests_it_names_the_branch_did_not(
             base_timed_out: true,
             token_lost: false,
             flaky: Vec::new(),
+            test_report: None,
         }
     );
 }
@@ -3794,6 +3925,7 @@ fn a_base_run_that_waits_on_the_clone_lock_does_not_hold_the_wait_past_its_timeo
     let runner = LiveJobRunner::new(config);
     let key = "t-3-check-1-1";
     let spec = JobSpec {
+        models: None,
         head: None,
         token: None,
         worktree: lane,
@@ -3848,6 +3980,7 @@ fn a_base_run_that_waits_on_the_clone_lock_does_not_hold_the_wait_past_its_timeo
             running: Vec::new(),
             base_timed_out: false,
             token_lost: false,
+            test_report: None,
         }
     );
 }
@@ -3864,6 +3997,7 @@ fn a_base_run_started_after_its_check_was_stopped_never_runs() {
     let runner = LiveJobRunner::new(config);
     let key = "t-3-check-1-1";
     let spec = JobSpec {
+        models: None,
         head: None,
         token: None,
         worktree: lane,
@@ -3940,6 +4074,7 @@ fn a_stop_waits_for_a_rerun_start_that_is_readying_the_slots_checkout() {
     let runner = LiveJobRunner::new(config);
     let key = "t-3-check-1-1";
     let spec = JobSpec {
+        models: None,
         head: None,
         token: None,
         worktree: lane,
@@ -4024,6 +4159,7 @@ fn a_rerun_is_registered_as_a_start_while_it_readies_the_slots_checkout() {
     let runner = LiveJobRunner::new(config);
     let key = "t-3-check-1-1";
     let spec = JobSpec {
+        models: None,
         head: Some(CommitSha(head)),
         worktree: lane,
         slot: Some(2),
@@ -4068,6 +4204,7 @@ fn a_late_supervisor_for_a_base_run_stopped_after_its_checkout_is_made_runs_noth
     let runner = LiveJobRunner::new(config);
     let key = "t-3-check-1-1";
     let spec = JobSpec {
+        models: None,
         head: None,
         token: None,
         worktree: lane.clone(),
@@ -4113,6 +4250,7 @@ fn a_left_behind_job_dir_is_checked_at_the_tier_it_launches_at() {
     assert!(runner.find(key).unwrap().is_none());
 
     let deep = JobSpec {
+        models: None,
         head: None,
         token: None,
         tier: Tier::Deep,
@@ -4201,6 +4339,7 @@ fn a_repair_brief_names_the_failed_tests_and_quotes_the_last_200_lines_of_the_ch
     let lines: Vec<String> = (1..=250).map(|n| format!("line {n}")).collect();
     fs::write(&log, lines.join("\n")).unwrap();
     let spec = JobSpec {
+        models: None,
         head: None,
         token: None,
         repair: Some(CheckFailure {
@@ -4240,6 +4379,7 @@ fn a_repair_brief_for_a_timed_out_check_names_the_failed_and_the_still_running_t
     let prompt = |key: &str, tests: &[&str], running: &[&str]| {
         let names = |names: &[&str]| names.iter().map(|name| name.to_string()).collect();
         let spec = JobSpec {
+            models: None,
             head: None,
             token: None,
             repair: Some(CheckFailure {
@@ -4280,6 +4420,7 @@ fn a_repair_brief_for_a_timed_out_check_names_the_failed_and_the_still_running_t
 fn a_fix_job_sent_a_conflicted_merge_gets_the_merge_brief_with_main_and_the_files() {
     let setup = Setup::new("merge");
     let spec = JobSpec {
+        models: None,
         head: None,
         token: None,
         conflict: Some(MergeConflict {
@@ -4311,6 +4452,7 @@ fn the_review_of_a_merge_resolution_gets_the_merge_review_brief_with_its_section
     let section =
         "This branch (t-3): Widget\n\n- `src/lib.rs`: main moves\n\n```diff\n+{{brief}}\n```";
     let spec = JobSpec {
+        models: None,
         head: None,
         token: None,
         merge_review: Some(section.to_string()),
@@ -4365,6 +4507,7 @@ fn a_repair_brief_never_quotes_a_log_outside_the_job_dirs() {
     let runner = setup.runner();
     for (n, log) in [&secret, &link, &dotted].into_iter().enumerate() {
         let spec = JobSpec {
+            models: None,
             head: None,
             token: None,
             repair: Some(CheckFailure {
@@ -4757,6 +4900,7 @@ fn in_process_jobs_under_a_yard_config() {
     assert_eq!(runner.wait(&job).unwrap(), JobState::Succeeded);
 
     let spec = JobSpec {
+        models: None,
         kind: JobKind::Activation,
         brief: "The brief.\n".to_string(),
         activation: Some(super::super::ActivationJob {
@@ -4807,6 +4951,7 @@ fn a_job_with_a_token_does_not_start_when_the_config_gives_no_api_address() {
     assert_eq!(setup.runs(), 0);
 
     let activation = JobSpec {
+        models: None,
         kind: JobKind::Activation,
         brief: "The brief.\n".to_string(),
         activation: Some(super::super::ActivationJob {
@@ -4854,6 +4999,7 @@ fn a_base_run_gets_the_lane_token_of_its_check_in_its_environment_only() {
         let runner = LiveJobRunner::new(config);
         let key = "t-3-check-1-1";
         let spec = JobSpec {
+            models: None,
             head: None,
             token: token.map(|token| LaneToken(token.to_string())),
             worktree: lane,
@@ -4898,6 +5044,7 @@ fn a_restarted_runner_starts_no_base_run_for_a_check_whose_token_it_lost() {
         config.check_tests = Some(config.check.clone());
         let key = "t-3-check-1-1";
         let spec = JobSpec {
+            models: None,
             head: None,
             token: token.map(|token| LaneToken(token.to_string())),
             worktree: lane,
@@ -5016,6 +5163,7 @@ fn an_activation_does_not_get_the_hosts_test_threads() {
     let runner = LiveJobRunner::new(config);
     setup.record("DONE", "Closed the topic.");
     let spec = JobSpec {
+        models: None,
         head: None,
         kind: JobKind::Activation,
         activation: Some(super::super::ActivationJob {
@@ -5496,6 +5644,39 @@ fn a_stopped_builtin_job_keeps_its_usage() {
     assert!(result.log.ends_with("stderr"), "{}", result.log);
 }
 
+/// A job given a token limit is stopped by its supervisor once its turns
+/// reach it, though its harness would run on: it fails, keeps its usage and
+/// says why (a summary job's reserve, console-api.md).
+#[test]
+fn a_builtin_job_that_overruns_its_token_limit_is_stopped_there() {
+    let setup = Setup::new("limit");
+    let stream = recorded("clean-end.stdout");
+    let turns: Vec<&str> = stream
+        .lines()
+        .filter(|line| line.contains("\"type\":\"assistant\"") || line.contains("\"init\""))
+        .collect();
+    fs::write(setup.bin("claude.stdout"), turns.join("\n") + "\n").unwrap();
+    // The harness holds after its turns: only the limit ends it.
+    fs::write(setup.bin("claude.hold"), "").unwrap();
+    let runner = LiveJobRunner::new(setup.harnessed(&[]));
+    let spec = JobSpec {
+        token_limit: Some(1),
+        ..setup.spec(JobKind::Build)
+    };
+    let job = runner.start("t-3-build-1-1", &spec).unwrap();
+    assert_eq!(
+        runner.wait_for(&job, wait::bound()).unwrap(),
+        Some(JobState::Failed)
+    );
+    let result = runner.result(&job).unwrap();
+    assert!(result.tokens.unwrap() >= 1, "{result:?}");
+    let log = fs::read_to_string(&result.log).unwrap();
+    assert!(
+        log.contains("reaching its limit of 1, and was stopped"),
+        "{log}"
+    );
+}
+
 /// A write the supervisor cannot make fails the job, rather than leaving a
 /// success a resume cannot continue.
 #[test]
@@ -5625,7 +5806,9 @@ fn a_check_gets_its_share_of_the_cores_unless_check_env_names_it() {
         base_timeout_ms: None,
         failed_test_pattern: None,
         running_test_pattern: None,
+        test_report: None,
         cache_max_gb: None,
+        build_threads: None,
     };
     let share = |builds, check_env, cores| super::build_share(&order(builds, check_env), cores);
     let both = |n: &str| {
@@ -5658,6 +5841,7 @@ fn a_started_check_runs_with_its_share_and_a_check_env_value_wins() {
     config.check_env = vec!["CARGO_BUILD_JOBS=3".to_string()];
     let runner = LiveJobRunner::new(config);
     let spec = JobSpec {
+        models: None,
         builds: Some(1),
         ..setup.spec(JobKind::Check)
     };
@@ -5697,6 +5881,7 @@ fn a_base_rerun_gets_the_share_its_checks_order_recorded() {
     assert_eq!(config.builds, None);
     let runner = LiveJobRunner::new(config);
     let spec = JobSpec {
+        models: None,
         head: None,
         token: None,
         worktree: lane,
@@ -5933,6 +6118,7 @@ fn a_check_runs_in_its_slots_checkout_which_is_cleaned_and_keeps_its_build_direc
     let runner = LiveJobRunner::new(config);
     let check = |key: &str, slot: u32| {
         let spec = JobSpec {
+            models: None,
             head: Some(CommitSha(head.clone())),
             worktree: lane.clone(),
             slot: Some(slot),
@@ -6054,6 +6240,7 @@ fn a_failed_checks_base_run_uses_the_same_slot() {
     let runner = LiveJobRunner::new(config);
     let key = "t-3-check-1-1";
     let spec = JobSpec {
+        models: None,
         head: Some(CommitSha(head.clone())),
         worktree: lane,
         slot: Some(2),
@@ -6111,6 +6298,7 @@ fn a_failed_checks_rerun_uses_the_same_slot_at_the_commit_it_checked() {
     let runner = LiveJobRunner::new(config);
     let key = "t-3-check-1-1";
     let spec = JobSpec {
+        models: None,
         head: Some(CommitSha(head.clone())),
         worktree: lane,
         slot: Some(2),
@@ -6148,6 +6336,7 @@ fn a_check_whose_slot_checkout_cannot_be_readied_runs_no_check() {
     config.check = format!("touch {}", ran.display());
     let runner = LiveJobRunner::new(config);
     let spec = JobSpec {
+        models: None,
         head: Some(CommitSha("0".repeat(40))),
         worktree: lane,
         slot: Some(1),
@@ -6205,6 +6394,7 @@ fn an_activation_puts_its_permission_prompts_to_the_owner() {
     )
     .unwrap();
     let spec = JobSpec {
+        models: None,
         kind: JobKind::Activation,
         brief: "The brief.\n".to_string(),
         activation: Some(super::super::ActivationJob {
@@ -6306,6 +6496,7 @@ fn an_unanswered_prompt_gets_the_expiry_message() {
     )
     .unwrap();
     let spec = JobSpec {
+        models: None,
         kind: JobKind::Activation,
         brief: "The brief.\n".to_string(),
         activation: Some(super::super::ActivationJob {
@@ -6365,6 +6556,7 @@ fn an_activation_that_cannot_bind_its_prompt_socket_does_not_start() {
     let key = "t-0-activation-1-9";
     assert!(setup.job_dir(key).join("ask").as_os_str().len() > 120);
     let spec = JobSpec {
+        models: None,
         kind: JobKind::Activation,
         brief: "The brief.\n".to_string(),
         activation: Some(super::super::ActivationJob {
@@ -6418,7 +6610,10 @@ fn a_check_with_a_command_runs_it_under_the_checks_settings_with_no_base_run() {
     let runner = LiveJobRunner::new(config);
     let plain = runner.prepare(&setup.spec(JobKind::Check)).unwrap();
     let spec = JobSpec {
-        command: Some("scripts/merge-check.sh".to_string()),
+        models: None,
+        command: Some(crate::ports::job_runner::CheckCommand::new(
+            "scripts/merge-check.sh",
+        )),
         ..setup.spec(JobKind::Check)
     };
 
@@ -6449,6 +6644,7 @@ fn each_review_brief_states_ending_the_job_as_the_one_exception_to_its_rule() {
     let runner = LiveJobRunner::new(config);
     let review = setup.spec(JobKind::Review);
     let merge = JobSpec {
+        models: None,
         merge_review: Some("This branch (t-3): Widget".to_string()),
         ..review.clone()
     };
@@ -6952,4 +7148,27 @@ fn the_shipped_build_and_fix_briefs_name_no_one_repos_commands() {
         assert!(yard.contains("`cargo test <module>`"), "{name}");
         assert!(yard.contains(rule), "{name}");
     }
+}
+
+/// A first pick is no fallback because a later entry's harness is refused:
+/// only an entry before the one chosen is passed over (models.md, section 3).
+#[test]
+fn a_refused_entry_after_the_one_chosen_is_not_passed_over() {
+    let setup = Setup::new("refused-after");
+    let list = vec![
+        harnessed_entry("example/a-1", "a", "fiber"),
+        harnessed_entry("example/b-1", "b", "claude"),
+    ];
+    let spec = setup.spec(JobKind::Build);
+    let refuses =
+        |e: &Model| (e.harness.as_deref() == Some("claude")).then(|| "claude".to_string());
+    let pick = pick_refused(&list, &spec, refuses);
+    assert_eq!(pick.chosen.unwrap().model, "example/a-1");
+    assert_eq!(pick.skipped, vec![]);
+
+    // The refused entry first is a fallback.
+    let list = vec![list[1].clone(), list[0].clone()];
+    let pick = pick_refused(&list, &spec, refuses);
+    assert_eq!(pick.chosen.unwrap().model, "example/a-1");
+    assert_eq!(pick.skipped.len(), 1);
 }
