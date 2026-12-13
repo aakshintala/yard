@@ -105,16 +105,22 @@
 # t-643: the slot-run command env drops the Fiber session variables (5 lines in the runner's env setup)
 # t-608: the lease-check interval beside the lease, its --lease-check-ms flag, and the call to the test-only sccache guard
 # raised for t-623 (DECISION-trial-1): red-main fix gets one review round and first claim on build slots
-3586 yard/src/ports/job_runner/live.rs
+# t-184: a refused entry after the one chosen is no fallback
+3593 yard/src/ports/job_runner/live.rs
 # t-529: the sccache aggregate test asserts its child run reached the summary line, with a unit test of that check
 # t-649: briefs per repo; raised to the size after the change
 # t-608: the sccache guard test also checks a non-executable lookup hit, a symlink and a climbing path
+# t-184: test for the refused entry after the one chosen
+6983 yard/src/ports/job_runner/live/tests.rs
+# reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
+2207 yard/src/service/authz.rs
 6959 yard/src/ports/job_runner/live/tests.rs
 # `yard work hide` and `show` are always-applied rows (t-313)
 2217 yard/src/service/authz.rs
 # routes for GET/POST /api/settings and POST /api/passkeys/{id} (t-324)
 # O10 adds red_main_holds_merges (config, reload, hold, status, tests); the key must live beside the other repo keys
-1705 yard/src/service/console.rs
+# t-184: GET /api/system gains `models`, section 5's measures (models.md), one line beside `quota`
+1706 yard/src/service/console.rs
 1694 yard/src/service/console/tests/passkey.rs
 # t-285: permission rows in the threads read
 2794 yard/src/service/console/tests/threads.rs
