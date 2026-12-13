@@ -48,9 +48,9 @@ ticket-facts "" 16 252 358 128 bg=#e0e0e0 ink=#202020
 - "▾" 365 725 9 20 bg=#e0e0e0 ink=#808080
 - "2 Dec 08:26" 40 757 64 20 bg=#e0e0e0 ink=#808080
 - "Parked: the job failed twice" 112 757 262 20 bg=#e0e0e0 ink=#202020
-- "Decisions" 16 805 65 21 bg=#e0e0e0 ink=#202020
-- "1" 89 810 285 12 bg=#e0e0e0 ink=#606060
-- "D-38-1: An expired lease frees the ticket; the old lane's worktree is kept until the next claim." 16 834 358 40 bg=#e0e0e0 ink=#e0e0e0
+- "Decisions" 16 805 65 21 under the bar
+- "1" 89 810 285 12 under the bar
+- "D-38-1: An expired lease frees the ticket; the old lane's worktree is kept until the next claim." 16 834 358 40 under the bar
 - "Decided by Flywheel, ratified by Surveyor" 16 876 358 12 empty
 - "Sessions" 16 916 60 21 empty
 - "0" 84 921 290 12 empty

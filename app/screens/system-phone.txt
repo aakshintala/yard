@@ -36,8 +36,8 @@ confirm-state-D-118-2 "Holds" 28 538 334 20 bg=#e0e0e0 ink=#606060
 - "Recorded by" 28 728 96 20 bg=#e0e0e0 ink=#606060
 - "Flywheel, said 28 Nov 21:06" 136 728 226 20 bg=#e0e0e0 ink=#202020
 - "Not what I said" 28 756 334 20 bg=#e0e0e0 ink=#606060
-- "Do docs-only tickets need your look before merging?" 28 812 334 20 bg=#e0e0e0 ink=#202020
-- "From now on, \u{2066}docs-only\u{2069} tickets merge on green without asking me." 28 840 334 45 bg=#e0e0e0 ink=#e0e0e0
+- "Do docs-only tickets need your look before merging?" 28 812 334 20 under the bar
+- "From now on, \u{2066}docs-only\u{2069} tickets merge on green without asking me." 28 840 334 45 under the bar
 - "Covers" 28 893 96 40 empty
 - "merging docs-only tickets once their checks are green." 136 893 226 40 empty
 - "Lasts" 28 941 96 40 empty

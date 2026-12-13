@@ -35,12 +35,12 @@ ticket-facts "" 16 176 358 184 bg=#e0e0e0 ink=#202020
 - "11 steps, 0 failures" 75 719 299 12 bg=#e0e0e0 ink=#606060
 - "2 Dec 08:02" 16 743 64 20 bg=#e0e0e0 ink=#808080
 - "Claimed on the Mac" 88 743 286 20 bg=#e0e0e0 ink=#606060
-- "2 Dec 08:05" 16 771 64 20 bg=#e0e0e0 ink=#808080
-- "Questions: 1, settled by flywheel" 88 771 286 20 bg=#e0e0e0 ink=#606060
-- "2 Dec 08:41" 16 799 62 20 bg=#e0e0e0 ink=#202020
-- "Built" 86 799 288 20 bg=#e0e0e0 ink=#202020
-- "2 Dec 08:50" 16 827 64 20 bg=#e0e0e0 ink=#e0e0e0
-- "Checked locally" 88 827 286 20 bg=#e0e0e0 ink=#e0e0e0
+- "2 Dec 08:05" 16 771 64 20 under the bar
+- "Questions: 1, settled by flywheel" 88 771 286 20 under the bar
+- "2 Dec 08:41" 16 799 62 20 under the bar
+- "Built" 86 799 288 20 under the bar
+- "2 Dec 08:50" 16 827 64 20 under the bar
+- "Checked locally" 88 827 286 20 under the bar
 - "2 Dec 08:52" 16 855 64 20 empty
 - "PR #49 opened" 88 855 286 20 empty
 - "2 Dec 09:28" 16 883 64 20 empty
