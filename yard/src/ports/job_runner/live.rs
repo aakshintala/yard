@@ -1525,6 +1525,27 @@ impl LiveJobRunner {
         Ok(CheckEnd::of(&exit) == CheckEnd::TimedOut)
     }
 
+    /// What the check `key` measured (repos.md section 6): the peak memory
+    /// of its own run, its rerun and its base run, each a build of its own,
+    /// and the time of its own run and its base run. A run with no `measure`
+    /// gives nothing.
+    fn check_measure(&self, key: &str) -> super::BuildMeasure {
+        let read = |key: &str| -> super::BuildMeasure {
+            fs::read_to_string(self.dir(key).join(supervise::MEASURE))
+                .ok()
+                .and_then(|text| serde_json::from_str(&text).ok())
+                .unwrap_or_default()
+        };
+        let (check, rerun, base) = (read(key), read(&rerun_key(key)), read(&base_key(key)));
+        super::BuildMeasure {
+            peak_mem_mb: check.peak_mem_mb,
+            rerun_peak_mem_mb: rerun.peak_mem_mb,
+            base_peak_mem_mb: base.peak_mem_mb,
+            run_ms: check.run_ms,
+            base_ms: base.run_ms,
+        }
+    }
+
     /// What a failed check leaves for the rest of the failed-check path
     /// after its rerun: the tests that failed again, and those that passed
     /// on the rerun (flaky). A check with no rerun keeps every test its log
@@ -1540,27 +1561,6 @@ impl LiveJobRunner {
     /// failed. A test the rerun names failed that the first run did not goes
     /// on beside the first run's unresolved ones. When every test is flaky
     /// yet the rerun failed, what the rerun itself names failed goes on.
-    /// What the check `key` measured (repos.md section 6): its own run's
-    /// time, its base run's, and the most memory any of its runs (the check,
-    /// its rerun, its base run) held. A run with no `measure` gives nothing.
-    fn check_measure(&self, key: &str) -> super::BuildMeasure {
-        let read = |key: &str| -> super::BuildMeasure {
-            fs::read_to_string(self.dir(key).join(supervise::MEASURE))
-                .ok()
-                .and_then(|text| serde_json::from_str(&text).ok())
-                .unwrap_or_default()
-        };
-        let (check, rerun, base) = (read(key), read(&rerun_key(key)), read(&base_key(key)));
-        super::BuildMeasure {
-            peak_mem_mb: [check, rerun, base]
-                .iter()
-                .filter_map(|measure| measure.peak_mem_mb)
-                .max(),
-            run_ms: check.run_ms,
-            base_ms: base.run_ms,
-        }
-    }
-
     pub(crate) fn after_rerun(&self, key: &str) -> Result<(Vec<String>, Vec<String>), PortError> {
         let first = self.check_failed(key)?;
         let rerun = rerun_key(key);

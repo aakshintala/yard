@@ -357,16 +357,51 @@ fn claim_waiting(
 const FREER_PAUSE: Duration = Duration::from_secs(10);
 const FREER_TRIES: u32 = u32::MAX;
 
+/// The arguments `yard slot free` takes after the key for a build whose peak
+/// memory was measured.
+fn peak_args(peak_mem_mb: Option<u32>) -> Vec<String> {
+    peak_mem_mb
+        .map(|mb| vec!["--peak-mem-mb".to_string(), mb.to_string()])
+        .unwrap_or_default()
+}
+
+/// The arguments of the freer `slot-guard` hands off to: `--free <key>
+/// <config>`, then the build's peak memory in MB when one was measured.
+fn freer_args(
+    key: &str,
+    config: &std::ffi::OsStr,
+    peak_mem_mb: Option<u32>,
+) -> Vec<std::ffi::OsString> {
+    let mut args = vec!["--free".into(), key.into(), config.to_os_string()];
+    args.extend(peak_mem_mb.map(|mb| std::ffi::OsString::from(mb.to_string())));
+    args
+}
+
+/// What a freer's [`freer_args`] name: the key, the config and the peak
+/// memory; `None` when `args` are not a freer's.
+fn freer_of(args: &[std::ffi::OsString]) -> Option<(String, &std::ffi::OsStr, Option<u32>)> {
+    let [flag, key, config, peak @ ..] = args else {
+        return None;
+    };
+    if flag != "--free" {
+        return None;
+    }
+    let peak = match peak {
+        [] => None,
+        [mb] => Some(mb.to_str()?.parse().ok()?),
+        _ => return None,
+    };
+    Some((key.to_string_lossy().into_owned(), config, peak))
+}
+
 /// Free `key` as the guard does once its command's group is gone. A few
 /// quick tries answer the caller at once; when yardd stays out of reach a
 /// freer of its own, in a session apart, goes on asking until it answers, so
 /// the slot is never left held for want of three tries. `peak_mem_mb`, the
-/// build's measured peak memory, goes with the quick tries only: the freer
-/// frees, and a slot freed late keeps no figure.
-fn free_slot(key: &str, config: &std::ffi::OsStr, peak_mem_mb: Option<u64>) {
-    let peak: Vec<String> = peak_mem_mb
-        .map(|mb| vec!["--peak-mem-mb".to_string(), mb.to_string()])
-        .unwrap_or_default();
+/// build's measured peak memory, goes with both, so a build freed after an
+/// outage keeps its figure.
+fn free_slot(key: &str, config: &std::ffi::OsStr, peak_mem_mb: Option<u32>) {
+    let peak = peak_args(peak_mem_mb);
     if retried(3, Duration::from_secs(1), || {
         slot_call(config, "free", key, &peak)
     }) {
@@ -378,9 +413,7 @@ fn free_slot(key: &str, config: &std::ffi::OsStr, peak_mem_mb: Option<u64>) {
     let mut freer = Process::new(exe);
     freer
         .arg("slot-guard")
-        .arg("--free")
-        .arg(key)
-        .arg(config)
+        .args(freer_args(key, config, peak_mem_mb))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
@@ -403,11 +436,10 @@ fn free_slot(key: &str, config: &std::ffi::OsStr, peak_mem_mb: Option<u64>) {
 /// through yardd with the caller's token, under `<config>` when it names one.
 /// `yard slot-guard --free <key> <config>` is the freer it hands off to.
 pub fn guard_main(args: &[std::ffi::OsString]) -> i32 {
-    if let [flag, key, config] = args
-        && flag == "--free"
-    {
+    if let Some((key, config, peak)) = freer_of(args) {
+        let peak = peak_args(peak);
         let freed = retried(FREER_TRIES, FREER_PAUSE, || {
-            slot_call(config, "free", &key.to_string_lossy(), &[])
+            slot_call(config, "free", &key, &peak)
         });
         return if freed { 0 } else { 1 };
     }
@@ -715,6 +747,33 @@ mod tests {
             Some((false, false)),
             "a process of the group was alive at the free"
         );
+    }
+
+    /// A build freed by the detached freer, after yardd was out of reach for
+    /// the quick tries, still carries its peak memory to `yard slot free`.
+    #[test]
+    fn the_detached_freer_carries_the_peak_memory() {
+        let config = std::ffi::OsStr::new("yard.toml");
+        for peak in [None, Some(4096)] {
+            let args = freer_args("job.slot.1-1", config, peak);
+            let (key, read, carried) = freer_of(&args).unwrap();
+            assert_eq!(
+                (key.as_str(), read, carried),
+                ("job.slot.1-1", config, peak)
+            );
+            // What the freer asks yardd is what the quick tries ask.
+            let mut free = vec!["yard".to_string(), "slot".into(), "free".into(), key];
+            free.extend(peak_args(carried));
+            let parsed = <crate::cli::Cli as clap::Parser>::try_parse_from(&free).unwrap();
+            let Command::Build(BuildCommand::Slot {
+                command: SlotCommand::Free { peak_mem_mb, .. },
+            }) = parsed.command
+            else {
+                panic!("not a slot free: {free:?}");
+            };
+            assert_eq!(peak_mem_mb, peak);
+        }
+        assert!(freer_of(&["--free".into(), "key".into()]).is_none());
     }
 
     #[test]

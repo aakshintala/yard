@@ -956,11 +956,14 @@ fn api_system_gives_each_repo_and_hosts_build_measures() {
     let measure = crate::ports::job_runner::BuildMeasure {
         peak_mem_mb: Some(3072),
         run_ms: Some(360_000),
-        base_ms: None,
+        ..Default::default()
     };
     store.note_build_measure("check", &measure).unwrap();
     store.drop_slot_hold("check").unwrap();
-    store.keep_slot_hold(&hold("job", Some(i64::MAX))).unwrap();
+    let mut job = hold("job", Some(i64::MAX));
+    job.claim_by_ms = Some(i64::MAX);
+    store.keep_slot_hold(&job).unwrap();
+    store.claim_slot_hold("job", Some(1)).unwrap();
     world.clock.advance(Duration::from_secs(300));
     store.drop_slot_hold("job").unwrap();
 

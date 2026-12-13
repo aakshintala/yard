@@ -4,8 +4,12 @@
 -- `job` for a `yard slot run`. Times are ms on the store's clock: `waited_ms`
 -- how long the take waited for the slot, `taken_ms` and `freed_ms` when the
 -- slot was taken and freed (empty while held). `run_ms` and `base_ms` are a
--- check's own run and its base run; `peak_mem_mb` the most the build's
--- process group held at once, empty when it ended before its first sample.
+-- check's own run and its base run. `peak_mem_mb` is the most the build's
+-- process group held at once, `rerun_peak_mem_mb` and `base_peak_mem_mb` the
+-- same for a check's rerun and base run, which run in the same slot; each is
+-- empty when its run ended before its first sample. `slot` is the slot's
+-- number, and `claimed_ms` when a `yard slot run`'s guard claimed the slot:
+-- empty for a hold given back unclaimed, which ran nothing.
 CREATE TABLE builds (
     id INTEGER PRIMARY KEY,
     key TEXT NOT NULL,
@@ -13,12 +17,16 @@ CREATE TABLE builds (
     repo TEXT NOT NULL,
     ticket INTEGER,
     kind TEXT NOT NULL CHECK (kind IN ('check', 'job')),
+    slot INTEGER NOT NULL,
     waited_ms INTEGER,
     taken_ms INTEGER NOT NULL,
+    claimed_ms INTEGER,
     freed_ms INTEGER,
     run_ms INTEGER,
     base_ms INTEGER,
-    peak_mem_mb INTEGER
+    peak_mem_mb INTEGER,
+    rerun_peak_mem_mb INTEGER,
+    base_peak_mem_mb INTEGER
 );
 CREATE INDEX builds_taken ON builds (taken_ms);
 CREATE INDEX builds_key ON builds (key);

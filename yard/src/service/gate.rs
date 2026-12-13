@@ -377,6 +377,9 @@ pub struct BuildSlots {
     ledger: std::sync::OnceLock<(String, Arc<dyn HoldLedger>)>,
 }
 
+/// How long a take's first wait is kept for its retry.
+const WAIT_KEPT: Duration = Duration::from_secs(24 * 3600);
+
 #[derive(Default)]
 struct Taken {
     /// The keys of the builds holding a slot, each with what it was
@@ -428,6 +431,11 @@ struct Taken {
     /// Every take waiting for a slot, by key, with its need: read again
     /// when a slot is free, to see which are a red main's fix as of then.
     waiting: HashMap<String, Need>,
+    /// When each key's take first began to wait for a slot, kept across the
+    /// takes that ran out of their bound, until the key gets its slot: the
+    /// wait recorded for a build is all of it (repos.md section 6). In memory
+    /// only; one older than [`WAIT_KEPT`] is a key that never came back.
+    wait_began: HashMap<String, Instant>,
     /// How many reads of who is a fix have begun, and the newest of them
     /// whose result was applied: a read that began before an applied one is
     /// stale and is dropped (t-686).
@@ -1156,8 +1164,7 @@ impl BuildSlots {
         gone: &mut dyn FnMut() -> bool,
         fix_now: &mut dyn FnMut(&Need) -> bool,
     ) -> Result<u32, HeldBack> {
-        let began = Instant::now();
-        let deadline = began + bound;
+        let deadline = Instant::now() + bound;
         let mut need = need.clone();
         let mut asked = Instant::now();
         let mut synced = false;
@@ -1166,6 +1173,13 @@ impl BuildSlots {
             return Ok(*number);
         }
         taken.queued += 1;
+        taken
+            .wait_began
+            .retain(|_, began| began.elapsed() < WAIT_KEPT);
+        let began = *taken
+            .wait_began
+            .entry(key.to_string())
+            .or_insert_with(Instant::now);
         taken.waiting.insert(key.to_string(), need.clone());
         if need.fix {
             taken.fixes.insert(key.to_string(), need.clone());
@@ -1253,6 +1267,7 @@ impl BuildSlots {
                     let number = taken.lowest_free();
                     match self.keep(key, number, &need) {
                         Ok(()) => {
+                            taken.wait_began.remove(key);
                             self.waited(key, began.elapsed());
                             break Ok(number);
                         }
@@ -2537,6 +2552,47 @@ mod tests {
             gate.stop("c1").unwrap();
             assert_eq!(*rows.0.lock().unwrap(), [("c2".to_string(), 2)]);
         });
+    }
+
+    /// A check that waits through takes that run out of their bound, and
+    /// gets its slot on a later one, has waited from its first, not from the
+    /// last (repos.md section 6).
+    #[test]
+    fn a_wait_recorded_for_a_check_is_all_of_it_across_takes_that_ran_out() {
+        #[derive(Default)]
+        struct Waits(Mutex<Vec<(String, i64)>>);
+        impl HoldLedger for Waits {
+            fn kept(&self, _: &crate::store::SlotHold) -> Result<(), String> {
+                Ok(())
+            }
+            fn claimed(&self, _: &str, _: Option<u32>) -> Result<(), String> {
+                Ok(())
+            }
+            fn dropped(&self, _: &str) {}
+            fn waited(&self, key: &str, waited_ms: i64) {
+                self.0.lock().unwrap().push((key.to_string(), waited_ms));
+            }
+        }
+        let waits = Arc::new(Waits::default());
+        let slots = BuildSlots::new(1);
+        slots.keep_in("lane-host", waits.clone());
+        assert_eq!(slots.take("b1", Duration::ZERO, &need("r", 0, 0)), Ok(1));
+        let bound = Duration::from_millis(150);
+        // Two takes run out of their bound: the check is held back twice.
+        for _ in 0..2 {
+            assert_eq!(
+                slots.take("c2", bound, &need("r", 0, 0)),
+                Err(HeldBack::Full)
+            );
+        }
+        slots.free_key("b1");
+        assert_eq!(slots.take("c2", bound, &need("r", 0, 0)), Ok(1));
+        let waited = waits.0.lock().unwrap().clone();
+        assert_eq!(waited.len(), 2, "{waited:?}");
+        assert_eq!(waited[0].0, "b1");
+        // Each failed take waited its whole bound before it gave up, so the
+        // wait is at least both, though the take that won took no time.
+        assert!(waited[1].1 >= 300, "{waited:?}");
     }
 
     #[test]

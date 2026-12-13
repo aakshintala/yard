@@ -345,7 +345,7 @@ pub enum SlotCommand {
         /// when a sample found it (repos.md section 6).
         #[arg(long)]
         #[serde(default)]
-        peak_mem_mb: Option<u64>,
+        peak_mem_mb: Option<u32>,
     },
 }
 

@@ -175,7 +175,7 @@ pub fn free(
     shared: &Shared,
     lane: TicketId,
     key: &str,
-    peak_mem_mb: Option<u64>,
+    peak_mem_mb: Option<u32>,
 ) -> Result<Output, CliError> {
     owned(store, lane, key)?;
     for host in hosts(config) {
@@ -707,6 +707,49 @@ mod tests {
         assert_eq!(ledger.0.lock().unwrap()[0].guard_pid, Some(9));
         free(&config, &store, &shared, id, &key, None).unwrap();
         assert!(ledger.0.lock().unwrap().is_empty());
+    }
+
+    /// The peak memory a guard reports when it frees its slot lands on the
+    /// build that hold began (repos.md section 6), and the build counts as a
+    /// job build because the guard claimed it.
+    #[test]
+    fn a_free_with_a_peak_records_it_on_the_build_of_the_hold() {
+        let config = config(Path::new("/tmp/yard-none"));
+        let (store, _) = store();
+        let shared = Shared::new(1);
+        let ledger = Arc::new(Kept::default());
+        shared.keep_holds(ledger.clone());
+        let host = config.service.host.clone();
+        let (id, job) = lane(&store, &host);
+        let taken = take(
+            &config,
+            &store,
+            &shared,
+            id,
+            &job,
+            Duration::ZERO,
+            &mut never(),
+        )
+        .unwrap();
+        let key = taken.value["key"].as_str().unwrap().to_string();
+        let hold = ledger.0.lock().unwrap()[0].clone();
+        store.keep_slot_hold(&hold).unwrap();
+        claim(&config, &store, &shared, id, &key, Some(7)).unwrap();
+        // The ledger the daemon keeps writes this claim to the store.
+        store.claim_slot_hold(&key, Some(7)).unwrap();
+        free(&config, &store, &shared, id, &key, Some(3072)).unwrap();
+        store.drop_slot_hold(&key).unwrap();
+
+        let figures = store.repo_host_builds().unwrap();
+        assert_eq!(figures.len(), 1);
+        assert_eq!(figures[0].job_builds, 1);
+        assert_eq!(
+            figures[0].peak_mem_mb,
+            Some(crate::store::Pair {
+                mid: 3072,
+                high: 3072
+            })
+        );
     }
 
     /// A guard killed outright leaves its hold claimed, past its end, with no

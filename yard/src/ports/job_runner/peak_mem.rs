@@ -52,6 +52,12 @@ pub struct Sampler {
 impl Sampler {
     /// Start sampling group `group`; the first sample is a second from now.
     pub fn watch(group: u32) -> Sampler {
+        Sampler::with(EVERY, move || sample(group))
+    }
+
+    /// Start calling `probe` every `every`, for the KB it reads; the first
+    /// call is `every` from now. [`Sampler::watch`] probes a process group.
+    fn with(every: Duration, mut probe: impl FnMut() -> Option<u64> + Send + 'static) -> Sampler {
         let stopped = Arc::new((Mutex::new(false), Condvar::new()));
         let flag = stopped.clone();
         let thread = thread::spawn(move || {
@@ -60,14 +66,14 @@ impl Sampler {
             let mut done = lock.lock().unwrap_or_else(|poison| poison.into_inner());
             loop {
                 let (guard, waited) = changed
-                    .wait_timeout_while(done, EVERY, |stop| !*stop)
+                    .wait_timeout_while(done, every, |stop| !*stop)
                     .unwrap_or_else(|poison| poison.into_inner());
                 done = guard;
                 if !waited.timed_out() {
                     return peak;
                 }
                 drop(done);
-                if let Some(kb) = sample(group) {
+                if let Some(kb) = probe() {
                     peak = Some(peak.map_or(kb, |peak| peak.max(kb)));
                 }
                 done = lock.lock().unwrap_or_else(|poison| poison.into_inner());
@@ -78,7 +84,7 @@ impl Sampler {
 
     /// Stop sampling: the peak in MB, rounded up; `None` when no sample
     /// found the group.
-    pub fn stop(self) -> Option<u64> {
+    pub fn stop(self) -> Option<u32> {
         let (lock, changed) = &*self.stopped;
         *lock.lock().unwrap_or_else(|poison| poison.into_inner()) = true;
         changed.notify_all();
@@ -86,13 +92,16 @@ impl Sampler {
             .join()
             .ok()
             .flatten()
-            .map(|kb| kb.div_ceil(1024))
+            .map(|kb| u32::try_from(kb.div_ceil(1024)).unwrap_or(u32::MAX))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::process::CommandExt;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::mpsc;
 
     #[test]
     fn the_group_sum_counts_only_that_groups_processes() {
@@ -101,36 +110,49 @@ mod tests {
         assert_eq!(group_rss_kb(ps, 300), None);
     }
 
+    /// `ps` finds a running group's resident memory, and no group once it is
+    /// gone.
     #[test]
-    fn a_build_ending_before_its_first_sample_records_no_figure() {
-        let child = Command::new("sleep")
-            .arg("5")
+    fn ps_reads_a_running_group_and_none_once_it_is_gone() {
+        let mut child = Command::new("sleep")
+            .arg("60")
             .process_group(0)
             .spawn()
             .unwrap();
-        let sampler = Sampler::watch(child.id());
-        assert_eq!(sampler.stop(), None);
-        stop(child);
-    }
-
-    #[test]
-    fn a_running_group_is_sampled_every_second() {
-        let child = Command::new("sleep")
-            .arg("5")
-            .process_group(0)
-            .spawn()
-            .unwrap();
-        let sampler = Sampler::watch(child.id());
-        thread::sleep(Duration::from_millis(1500));
-        let peak = sampler.stop();
-        stop(child);
-        assert!(peak.is_some_and(|mb| mb > 0), "{peak:?}");
-    }
-
-    fn stop(mut child: std::process::Child) {
+        let group = child.id();
+        let running = sample(group);
         let _ = child.kill();
         let _ = child.wait();
+        assert!(running.is_some_and(|kb| kb > 0), "{running:?}");
+        assert_eq!(sample(group), None);
     }
 
-    use std::os::unix::process::CommandExt;
+    #[test]
+    fn a_build_ending_before_its_first_sample_records_no_figure() {
+        let probed = Arc::new(AtomicBool::new(false));
+        let seen = probed.clone();
+        let sampler = Sampler::with(Duration::from_secs(3600), move || {
+            seen.store(true, Ordering::SeqCst);
+            Some(1)
+        });
+        assert_eq!(sampler.stop(), None);
+        assert!(!probed.load(Ordering::SeqCst));
+    }
+
+    /// Every sample is read, and the figure is the most of them in MB,
+    /// rounded up. The test waits for each sample to be read, not for time.
+    #[test]
+    fn the_peak_is_the_most_of_the_samples_each_read() {
+        let (read, reads) = mpsc::channel();
+        let mut kb = vec![3072, 5121, 4096].into_iter();
+        let sampler = Sampler::with(Duration::from_millis(1), move || {
+            let next = kb.next();
+            let _ = read.send(next);
+            next
+        });
+        for _ in 0..3 {
+            assert!(reads.recv().unwrap().is_some());
+        }
+        assert_eq!(sampler.stop(), Some(6));
+    }
 }

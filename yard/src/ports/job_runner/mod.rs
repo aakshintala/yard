@@ -473,19 +473,25 @@ pub struct Usage {
 }
 
 /// What a build measured as it ran (repos.md section 6); a field it did not
-/// measure is `None`.
+/// measure is `None`. Small fields, as a [`Usage`] is copied often.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BuildMeasure {
-    /// The most memory its process groups held at once: the summed resident
-    /// memory of the group, sampled every second. `None` for a build that
-    /// ended before its first sample.
+    /// The most memory a run's process group held at once, in MB: the summed
+    /// resident memory of the group, sampled every second. `None` for a run
+    /// that ended before its first sample.
     #[serde(default)]
-    pub peak_mem_mb: Option<u64>,
-    /// A check's own run, and its base run.
+    pub peak_mem_mb: Option<u32>,
+    /// The same for a check's rerun and its base run, which are builds of
+    /// their own in the check's slot.
     #[serde(default)]
-    pub run_ms: Option<u64>,
+    pub rerun_peak_mem_mb: Option<u32>,
     #[serde(default)]
-    pub base_ms: Option<u64>,
+    pub base_peak_mem_mb: Option<u32>,
+    /// A check's own run, and its base run, in ms.
+    #[serde(default)]
+    pub run_ms: Option<u32>,
+    #[serde(default)]
+    pub base_ms: Option<u32>,
 }
 
 // A cost is read from JSON, which has no NaN.

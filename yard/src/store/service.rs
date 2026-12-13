@@ -742,6 +742,76 @@ mod tests {
         assert_eq!(store.spend(t).unwrap().cost_usd, None);
     }
 
+    /// A check job that ends with the measures its runner read puts them on
+    /// the build that held its slot, each run's peak apart (repos.md
+    /// section 6).
+    #[test]
+    fn a_check_that_ends_with_measures_puts_them_on_its_build() {
+        let (store, clock) = store();
+        let t = ticket(&store, "t", &[]).id;
+        let run = store.start_run(t, "h").unwrap();
+        let job = store.new_job(run, t, JobKind::Check).unwrap();
+        let key: String = store
+            .conn
+            .query_row("SELECT key FROM jobs WHERE id = ?1", [job.id.0], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        store
+            .keep_slot_hold(&crate::store::SlotHold {
+                key,
+                host: "h".to_string(),
+                ticket: Some(t.0),
+                repo: "example/widgets".to_string(),
+                slot: 1,
+                builds: None,
+                mem_mb: 0,
+                disk_gb: 0,
+                until_ms: None,
+                claim_by_ms: None,
+                guard_pid: None,
+            })
+            .unwrap();
+        clock.advance(std::time::Duration::from_secs(60));
+        let usage = Usage {
+            build: crate::ports::job_runner::BuildMeasure {
+                peak_mem_mb: Some(1024),
+                rerun_peak_mem_mb: Some(2048),
+                base_peak_mem_mb: Some(3072),
+                run_ms: Some(120_000),
+                base_ms: Some(60_000),
+            },
+            ..Usage::default()
+        };
+        store
+            .finish_job_using(job.id, JobState::Failed, "log", None, &usage)
+            .unwrap();
+
+        let figures = store.repo_host_builds().unwrap();
+        assert_eq!(
+            figures[0].check_ms,
+            Some(crate::store::Pair {
+                mid: 120_000,
+                high: 120_000
+            })
+        );
+        assert_eq!(
+            figures[0].base_ms,
+            Some(crate::store::Pair {
+                mid: 60_000,
+                high: 60_000
+            })
+        );
+        // Three runs, three builds: 1, 2 and 3 GB.
+        assert_eq!(
+            figures[0].peak_mem_mb,
+            Some(crate::store::Pair {
+                mid: 2048,
+                high: 3072
+            })
+        );
+    }
+
     #[test]
     fn a_cost_with_no_estimated_flag_counts_as_estimated() {
         let (store, _) = store();

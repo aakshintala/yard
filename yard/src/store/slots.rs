@@ -85,6 +85,7 @@ impl Store {
              WHERE key = ?1",
             params![key, pid, self.now().0],
         )?;
+        self.note_build_claimed(key)?;
         let host: Option<String> = self
             .conn
             .query_row("SELECT host FROM slot_holds WHERE key = ?1", [key], |row| {

@@ -388,8 +388,8 @@ fn run(args: &Args) -> io::Result<String> {
     let result = wait_child(args, &mut child);
     let measure = super::BuildMeasure {
         peak_mem_mb: sampler.stop(),
-        run_ms: u64::try_from(began.elapsed().as_millis()).ok(),
-        base_ms: None,
+        run_ms: u32::try_from(began.elapsed().as_millis()).ok(),
+        ..Default::default()
     };
     if let Ok(text) = serde_json::to_string(&measure) {
         let _ = write_atomic(&args.dir.join(MEASURE), &text);
