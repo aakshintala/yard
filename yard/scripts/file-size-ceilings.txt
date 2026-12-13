@@ -396,7 +396,7 @@
 # t-448: the `yard react` command with `--remove` and its tests
 18631 yard/src/cli.rs
 # t-448: the activation brief cap rises from 6600 to 6700 for the reaction line, with its doc comment and the two tests that quote the sum
-7006 yard/src/config.rs
+7029 yard/src/config.rs
 # t-448: thread reads and rows carry `reactions`
 1713 yard/src/service/console.rs
 # t-448: tests for reactions on thread reads, the owner mark and opening clearing it
