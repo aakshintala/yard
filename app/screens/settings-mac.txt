@@ -2,8 +2,8 @@ home "" 0 0 300 720 bg=#e0e0e0 ink=#202020
 home-title "Yard" 16 12 268 21 bg=#e0e0e0 ink=#202020
 home-status "Design has no daily budget: 3 posts to it since 09:50 started nothing." 16 35 268 24 bg=#e0e0e0 ink=#806000
 side-search "" 16 67 268 32 bg=#e0e0e0 ink=#606060 label="Search"
-- "Search" 28 73 216 20 bg=#e0e0e0 ink=#606060
-- "⌘K" 254 77 18 12 bg=#e0e0e0 ink=#808080
+- "Search" 28 73 209 20 bg=#e0e0e0 ink=#606060
+- "⌘K" 247 77 25 12 bg=#e0e0e0 ink=#808080
 home-list "" 0 107 300 540 bg=#e0e0e0 ink=#202020
 needs-you "" 0 107 300 36 bg=#e0e0e0 ink=#806000 label="Needs you"
 - "Needs you" 16 115 251 20 bg=#e0e0e0 ink=#806000
@@ -60,11 +60,11 @@ settings-picture "" 300 312 800 40 bg=#e0e0e0 ink=#202020 label="Your picture"
 - "Models" 316 394 696 20 bg=#e0e0e0 ink=#202020
 - "2 settings" 1020 398 51 12 bg=#e0e0e0 ink=#606060
 - "›" 1079 394 5 20 bg=#e0e0e0 ink=#808080
-- "Limits and timeouts" 316 434 696 20 bg=#e0e0e0 ink=#202020
-- "4 settings" 1020 438 51 12 bg=#e0e0e0 ink=#606060
+- "Limits and timeouts" 316 434 697 20 bg=#e0e0e0 ink=#202020
+- "7 settings" 1021 438 50 12 bg=#e0e0e0 ink=#606060
 - "›" 1079 434 5 20 bg=#e0e0e0 ink=#808080
-- "Files" 316 474 638 20 bg=#e0e0e0 ink=#202020
-- "240 MB of 1 GB used" 962 478 109 12 bg=#e0e0e0 ink=#606060
+- "Files" 316 474 626 20 bg=#e0e0e0 ink=#202020
+- "240 MB of 4.7 GB used" 950 478 121 12 bg=#e0e0e0 ink=#606060
 - "›" 1079 474 5 20 bg=#e0e0e0 ink=#808080
 - "Roles" 316 514 755 20 bg=#e0e0e0 ink=#202020
 - "›" 1079 514 5 20 bg=#e0e0e0 ink=#808080

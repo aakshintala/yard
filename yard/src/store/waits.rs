@@ -22,6 +22,7 @@ pub enum Reason {
     BuildSlot,
     Memory,
     Disk,
+    Cpu,
     Host,
     NoTools,
     Paused,
@@ -44,7 +45,7 @@ pub enum Reason {
 }
 
 impl Reason {
-    pub const ALL: [Reason; 24] = [
+    pub const ALL: [Reason; 25] = [
         Reason::LaneCap,
         Reason::Outranked,
         Reason::RepoLanes,
@@ -52,6 +53,7 @@ impl Reason {
         Reason::BuildSlot,
         Reason::Memory,
         Reason::Disk,
+        Reason::Cpu,
         Reason::Host,
         Reason::NoTools,
         Reason::Paused,
@@ -81,6 +83,7 @@ impl Reason {
             Reason::BuildSlot => "build_slot",
             Reason::Memory => "memory",
             Reason::Disk => "disk",
+            Reason::Cpu => "cpu",
             Reason::Host => "host",
             Reason::NoTools => "no_tools",
             Reason::Paused => "paused",

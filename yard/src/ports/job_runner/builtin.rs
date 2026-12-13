@@ -35,6 +35,9 @@
 //!   of the run to its end. The session is told its path, never its value
 //!   ([`ending`]).
 //!
+//! An order with a `token_limit` is stopped once its turns' input plus
+//! output reach it, and its log ends with [`limit_note`].
+//!
 //! The harness gets `DELEGATE_JOB_ID` and `DELEGATE_JOB_CHAIN`, set to the
 //! job's key: the older ticket tools refuse to run where they are set, while
 //! they are installed on a lane host.
@@ -53,7 +56,7 @@ use serde_json::{Value, json};
 
 use super::live::{ORDER, Order};
 use super::permission;
-use super::supervise::{self, LEASE_CHECK, LOST, STOPPED, TIMED_OUT};
+use super::supervise::{self, LOST, STOPPED, TIMED_OUT};
 use crate::session_log;
 
 /// The file the result is kept in.
@@ -77,12 +80,14 @@ fn invalid(message: String) -> io::Error {
 /// Run the job in `dir` on its builtin harness and return how it ended, as
 /// `exit` records it: `0` when the harness ran to its end (the record
 /// says how it went), [`TIMED_OUT`], [`LOST`] or [`STOPPED`].
+/// With `lease`, the host's lease file is read every so often, the duration
+/// beside it, and a lease that has ended stops the job as [`LOST`].
 /// With `own_uid_sends` a `send` on `ctl` is taken from the supervisor's
 /// own user too. With `send_socket` the supervisor listens there as well,
 /// for a worker that cannot enter the job's directory.
 pub fn run(
     dir: &Path,
-    lease: Option<&Path>,
+    lease: Option<(&Path, Duration)>,
     job_timeout: Option<Duration>,
     own_uid_sends: bool,
     send_socket: Option<&Path>,
@@ -135,9 +140,11 @@ pub fn run(
         grace: GRACE,
         prompt_tool: None,
         keep_days: order.session_keep_days,
+        compact_tokens: order.compact_window_tokens,
     };
     // A lane's session compacts at its node's window, where the harness
-    // takes one (`docs/design/pipeline.md`, section 4).
+    // takes one (`docs/design/pipeline.md`, section 4): Claude Code in its
+    // environment, Fiber in its settings (`compact_tokens` above).
     if let Some(window) = order
         .compact_window_tokens
         .and_then(|tokens| driver.compact_window(tokens))
@@ -173,7 +180,7 @@ pub fn run(
         spec.prompt_tool = Some(permission::prompt_tool(&exe, &socket, permission.wait_secs));
     }
     let lost = Arc::new(AtomicBool::new(false));
-    if let Some(lease) = lease {
+    if let Some((lease, every)) = lease {
         let (lease, handle, lost) = (lease.to_path_buf(), handle.clone(), Arc::clone(&lost));
         thread::spawn(move || {
             loop {
@@ -182,7 +189,7 @@ pub fn run(
                     handle.stop();
                     return;
                 }
-                thread::sleep(LEASE_CHECK);
+                thread::sleep(every);
             }
         });
     }
@@ -217,7 +224,7 @@ pub fn run(
         // and `job end` is a command of the `yard` CLI beside it.
         let yard = crate::ports::git::live::cli_binary(&std::env::current_exe()?);
         let var = |name: &str| std::env::var(name).ok().filter(|value| !value.is_empty());
-        if let Some(lines) = ending(dir, &var, &yard)? {
+        if let Some(lines) = ending(dir, &var, &yard, order.ending.as_deref())? {
             spec.prompt = format!("{}\n\n{lines}", spec.prompt.trim_end());
         }
     }
@@ -228,6 +235,10 @@ pub fn run(
         .as_ref()
         .and_then(|_| super::format::head(&order.worktree));
     let restore = order.restore.as_deref().map(restored);
+    // The order's token limit: once the turns' input plus output reach it,
+    // the run is stopped (a summary job's reserve, console-api.md).
+    let mut used = 0u64;
+    let mut over_limit = None;
     let finished = harness::run(&spec, &handle, &mut |event| {
         // After a compaction the brief is put back: what a summary may not
         // paraphrase. It is given as any message sent to the run is, and
@@ -242,7 +253,17 @@ pub fn run(
                     unwritten.get_or_insert(error);
                 }
             }
-            Event::Usage(_) => after_compaction = None,
+            Event::Usage(usage) => {
+                after_compaction = None;
+                used += usage.input + usage.output;
+                if let Some(limit) = order.token_limit
+                    && used >= limit
+                    && over_limit.is_none()
+                {
+                    over_limit = Some((used, limit));
+                    handle.stop();
+                }
+            }
             Event::Compacted { after, .. } => {
                 compactions += 1;
                 after_compaction = Some(*after);
@@ -279,6 +300,9 @@ pub fn run(
         Ended::Exited => None,
         Ended::Stopped if lost => {
             Some("\nyard: the host's lease with yardd ended, so the job was stopped\n".to_string())
+        }
+        Ended::Stopped if over_limit.is_some() => {
+            over_limit.map(|(used, limit)| format!("\n{}\n", limit_note(used, limit)))
         }
         Ended::Stopped => Some("\nyard: the job was stopped\n".to_string()),
         Ended::Idle => Some(format!(
@@ -352,6 +376,11 @@ pub fn run(
     }
 }
 
+/// The note a job stopped at its order's token limit ends with.
+pub fn limit_note(used: u64, limit: u64) -> String {
+    format!("yard: the job used {used} tokens, reaching its limit of {limit}, and was stopped")
+}
+
 /// The message that puts a lane's brief back into its session after the
 /// harness compacted it.
 pub fn restored(brief: &str) -> String {
@@ -369,15 +398,24 @@ pub fn restored(brief: &str) -> String {
 /// written to here, mode 0600, with the one command that ends the job and
 /// the one that runs a build in a slot (`yard slot run`), which needs the
 /// same four. `var` reads the supervisor's environment. The token's value is never in
-/// the text. `None` for a job with no key, such as an activation.
+/// the text. `template` is the order's `ending` brief (`briefs/ending.md`)
+/// with `{{facts}}`, `{{command}}` and `{{build}}` filled in. `None` for a
+/// job with no key, such as an activation.
 fn ending(
     dir: &Path,
     var: &dyn Fn(&str) -> Option<String>,
     yard: &Path,
+    template: Option<&str>,
 ) -> io::Result<Option<String>> {
     let Some(key) = var("YARD_JOB") else {
         return Ok(None);
     };
+    let template = template.ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "the order carries no ending brief for a session without the job's environment",
+        )
+    })?;
     let mut facts = vec![
         format!("- the `yard` program: `{}`", yard.display()),
         format!("- this job's key: `{key}`"),
@@ -397,6 +435,11 @@ fn ending(
         facts.push(format!("- the file that holds this job's token: `{shown}`"));
         set.push(format!("YARD_TOKEN_FILE={}", quote(&shown)));
     }
+    // The form check of `yard job end` needs the job's worktree, and a
+    // session with no environment of its own runs it from this command.
+    if let Some(worktree) = var("YARD_WORKTREE") {
+        set.push(format!("YARD_WORKTREE={}", quote(&worktree)));
+    }
     let yard_with = format!(
         "env -u YARD_CONFIG -u YARD_TOKEN {} {}",
         set.join(" "),
@@ -407,19 +450,18 @@ fn ending(
         quote(&key)
     );
     let build = format!("{yard_with} slot run --job {} -- <command>", quote(&key));
-    Ok(Some(format!(
-        "## Ending this job\n\n\
-         This session does not get the job's environment, so `yard job end` and `yard slot run` \
-         cannot find the job or its token by itself. These are what they need:\n\n{}\n\n\
-         End the job with this command, with the outcome and the form \"How to end\" gives: \
-         the form goes on the lines after it, then a line `EOF`. yard reads the token from the \
-         file: do not print or copy it.\n\n```\n{command}\n<the form>\nEOF\n```\n\n\
-         ## Building in a slot\n\n\
-         Where you are told to run a command through `yard slot run -- <command>`, run it with \
-         this command instead, from inside this job's worktree, with the command and its \
-         arguments in place of `<command>`:\n\n```\n{build}\n```",
-        facts.join("\n"),
-    )))
+    Ok(Some(
+        crate::briefs::fill(
+            template,
+            &[
+                ("facts", &facts.join("\n")),
+                ("command", &command),
+                ("build", &build),
+            ],
+        )
+        .trim_end()
+        .to_string(),
+    ))
 }
 
 /// Remove the token file from the job dir `dir`; there being none is not an
@@ -875,5 +917,49 @@ mod tests {
         assert!(!dir.join(TOKEN_FILE).exists());
         fs::create_dir_all(dir.join(TOKEN_FILE).join("held")).unwrap();
         assert!(remove_token(&dir).is_err());
+    }
+
+    /// The ending section is the order's brief with the job's facts filled
+    /// in; the token's value is never in it, and a job with no key gets none.
+    #[test]
+    fn the_ending_section_is_the_orders_brief_filled_in() {
+        let dir = crate::testing::TempDir::new("builtin", "ending");
+        let template = "FACTS\n{{facts}}\nEND {{command}}\nBUILD {{build}}\n";
+        let env = |name: &str| match name {
+            "YARD_JOB" => Some("t-1-build-1".to_string()),
+            "YARD_URL" => Some("http://yardd".to_string()),
+            "YARD_TOKEN" => Some("yard_lane_secret".to_string()),
+            "YARD_WORKTREE" => Some("/lane/tree".to_string()),
+            _ => None,
+        };
+        let yard = Path::new("/bin/yard");
+        let text = ending(&dir, &env, yard, Some(template)).unwrap().unwrap();
+        assert!(
+            text.starts_with("FACTS\n- the `yard` program: `/bin/yard`\n"),
+            "{text}"
+        );
+        assert!(text.contains("- this job's key: `t-1-build-1`"), "{text}");
+        assert!(
+            text.contains("END env -u YARD_CONFIG -u YARD_TOKEN YARD_URL='http://yardd'"),
+            "{text}"
+        );
+        assert!(
+            text.contains("job end <outcome> --job 't-1-build-1' --form - <<'EOF'"),
+            "{text}"
+        );
+        assert!(text.contains("BUILD env -u YARD_CONFIG"), "{text}");
+        // The worktree reaches the ending's `yard job end` command.
+        assert!(
+            text.contains("END env -u YARD_CONFIG -u YARD_TOKEN YARD_URL='http://yardd'")
+                && text.contains("YARD_WORKTREE='/lane/tree'"),
+            "{text}"
+        );
+        assert!(!text.contains("yard_lane_secret"), "{text}");
+        assert!(dir.join(TOKEN_FILE).exists());
+        // No key: no section, whatever the order carries.
+        assert_eq!(ending(&dir, &|_| None, yard, None).unwrap(), None);
+        // A key and no brief in the order is an error, not a silent gap.
+        let error = ending(&dir, &env, yard, None).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
     }
 }

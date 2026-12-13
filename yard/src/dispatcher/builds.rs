@@ -205,8 +205,9 @@ impl Clearing<'_> {
     /// While `host`'s lanes disk is under the higher of `clear_below_gb`
     /// and its `min_free_gb`, clear its idle
     /// worktrees, closing first, then parked, then waiting, each oldest
-    /// first. Each clear counts its bytes in the host's reading, which a
-    /// heartbeat replaces, so it stops as soon as the disk is back above.
+    /// first. Each clear counts its bytes in the reading of each host on
+    /// the same disk ([`sharing_disk`]), which a heartbeat replaces, so it
+    /// stops as soon as the disk is back above.
     pub fn low_disk(&self, host: &str) {
         let slots = self.shared.slots(host);
         let low = || slots.gauges().is_some_and(|gauges| gauges.below_clear());
@@ -226,7 +227,9 @@ impl Clearing<'_> {
             if !low() {
                 break;
             }
-            self.clear_one(worktree.ticket, |_| Some("low disk"));
+            // Asked again under the disk lock, so a clear on a host sharing
+            // the disk that finished meanwhile counts.
+            self.clear_one(worktree.ticket, |_| low().then_some("low disk"));
         }
     }
 
@@ -235,6 +238,7 @@ impl Clearing<'_> {
     /// failure is logged and tried again next time.
     fn clear_one(&self, ticket: TicketId, why: impl Fn(&IdleWorktree) -> Option<&'static str>) {
         let _fence = self.shared.starts.stop(ticket);
+        let _disk = self.shared.disk.lock().unwrap_or_else(|e| e.into_inner());
         let now = self
             .store
             .ticket(ticket)
@@ -258,10 +262,33 @@ impl Clearing<'_> {
                 .map_err(|error| error.to_string())
         });
         match cleared {
-            Ok(bytes) => self.shared.slots(&worktree.host).freed(bytes),
+            Ok(bytes) => {
+                for host in sharing_disk(self.config, &worktree.host) {
+                    self.shared.slots(&host).freed(bytes);
+                }
+            }
             Err(error) => eprintln!("yardd: clearing {ticket}'s build output: {error}"),
         }
     }
+}
+
+/// The hosts whose lanes disk is `host`'s: each host that runs in `yardd`
+/// reads the one `worktrees` filesystem, so bytes a clear frees there count
+/// for all of them; a worker's host has its own.
+fn sharing_disk(config: &Config, host: &str) -> Vec<String> {
+    if config.remote(host) {
+        return vec![host.to_string()];
+    }
+    let mut hosts: Vec<String> = config
+        .hosts
+        .keys()
+        .filter(|name| !config.remote(name))
+        .cloned()
+        .collect();
+    if !hosts.iter().any(|name| name == host) {
+        hosts.push(host.to_string());
+    }
+    hosts
 }
 
 impl Dispatcher {

@@ -63,6 +63,7 @@ use crate::config::Harness;
 use crate::ports::PortError;
 use crate::ports::git::live::LiveGit;
 use crate::ports::github::{FailedTestPattern, RUNNING_TEST_PATTERN, TestPatterns, failed_tests};
+use crate::ports::job_runner::test_report::Report;
 use crate::store::{Finding, TicketKind};
 use crate::types::{TicketId, Tier};
 
@@ -83,12 +84,6 @@ const CHECK_ENV: [&str; 6] = ["PATH", "HOME", "USER", "LANG", "CARGO_HOME", "RUS
 /// from its caller: a lane's Fiber session, which makes Fiber's own hub tests
 /// fail with `from_session` when they run inside one.
 pub(crate) const SLOT_RUN_DROPPED_ENV: [&str; 2] = ["FIBER_SESSION_ID", "FIBER_HUB_SESSION"];
-
-/// The prelude of a check run whose rustc wrapper is sccache: start the shared
-/// server with `TMPDIR` set to `$1`, then run the check's own shell from `$3`
-/// on. A server already running makes the start fail, which is ignored.
-const START_SCCACHE: &str =
-    r#"TMPDIR="$1" "$2" --start-server >/dev/null 2>&1 || true; shift 2; exec "$@""#;
 
 /// The rustc wrapper cargo uses in `cwd`, from the environment `env` gives
 /// and then the cargo config files, nearest first: those in `cwd` and its
@@ -247,8 +242,9 @@ pub struct LiveConfig {
     pub path: OsString,
     /// Where the runner keeps one dir per job.
     pub state: PathBuf,
-    /// The installed brief templates, one `<kind>.md` per model job kind.
-    pub briefs: PathBuf,
+    /// The installed brief templates, one `<kind>.md` per model job kind:
+    /// `[jobs] briefs`, with the repo's own `briefs` over it file by file.
+    pub briefs: crate::briefs::Briefs,
     /// The list of each model job kind at each ticket tier, in preference
     /// order. A kind with none for a tier cannot start.
     pub models: HashMap<(JobKind, Tier), Vec<Model>>,
@@ -288,6 +284,9 @@ pub struct LiveConfig {
     /// test still running when a check was killed at its timeout. `None`:
     /// libtest's `has been running for over 60 seconds` line.
     pub running_test_pattern: Option<String>,
+    /// The repo's `test_report`: the JUnit file, from the checkout's root,
+    /// a check run's failed and passed tests are read from. `None`: the log.
+    pub test_report: Option<String>,
     /// The host's build cap a check's order recorded, which sets its
     /// threads ([`CheckOrder::builds`]). `None` for a config's own checks.
     pub builds: Option<u32>,
@@ -299,8 +298,10 @@ pub struct LiveConfig {
     pub session_keep_days: u64,
     /// The host's lease file, which each supervisor holds its job to
     /// (`yard supervise --lease`): a worker's `<state>/lease`. `None` in
-    /// `yardd`, whose own jobs hold no lease.
-    pub lease: Option<PathBuf>,
+    /// `yardd`, whose own jobs hold no lease. Beside it, how often each
+    /// supervisor reads it: [`supervise::LEASE_CHECK`] but in tests, which
+    /// shorten it to see a lease end in milliseconds.
+    pub lease: Option<(PathBuf, Duration)>,
     /// The harnesses model jobs run in, and the ones this host refuses.
     pub harness: Harnesses,
     /// The yard config the git credential helper reads: on `yardd`'s own
@@ -536,6 +537,17 @@ pub struct Order {
     /// job, for a merge repair, and for a repo with no `format`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub format: Option<String>,
+    /// A model job's `ending.md` brief, unfilled: what a session that does
+    /// not get the job's environment is told so it can end its job, filled
+    /// in by its supervisor with the job's key, token file and address.
+    /// `None` for a job that runs no model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ending: Option<String>,
+    /// The most input plus output tokens a model job may use: a builtin
+    /// job's supervisor stops it once its turns reach this. `None`: no
+    /// limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token_limit: Option<u64>,
 }
 
 /// The tools a job is pinned to: the version's dir, and the variables each
@@ -604,11 +616,20 @@ pub struct CheckOrder {
     /// The repo's `running_test_pattern`. Absent: libtest's line.
     #[serde(default)]
     pub running_test_pattern: Option<String>,
+    /// The repo's `test_report`. Absent: the log is read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub test_report: Option<String>,
     /// The host's build cap in effect as the check started: the check gets
     /// `RUST_TEST_THREADS` and `CARGO_BUILD_JOBS` of the host's cores over
     /// it unless its `check_env` names them. Absent: neither is set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub builds: Option<u32>,
+    /// The host's `build_threads` as the check was ordered: set, the check
+    /// gets it as `RUST_TEST_THREADS` and `CARGO_BUILD_JOBS` in place of the
+    /// division by `builds`, unless its `check_env` names them (repos.md,
+    /// Amendment 2026-12-12). Absent: the division stands.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub build_threads: Option<u32>,
 }
 
 impl LiveConfig {
@@ -624,6 +645,7 @@ impl LiveConfig {
         self.failed_test_pattern = check.failed_test_pattern.clone();
         self.cache_max_gb = check.cache_max_gb;
         self.running_test_pattern = check.running_test_pattern.clone();
+        self.test_report = check.test_report.clone();
         self.builds = check.builds;
         self
     }
@@ -775,6 +797,9 @@ pub struct LiveJobRunner {
     through_tool: bool,
     /// `[hosts.<name>] send_mid_run`: false answers every `send` `ended`.
     send_mid_run: bool,
+    /// `[hosts.<name>] build_threads`, for a host that runs in `yardd`: what
+    /// each check it orders records as [`CheckOrder::build_threads`].
+    build_threads: Option<u32>,
 }
 
 /// Lane tokens in memory, by job key.
@@ -851,15 +876,22 @@ fn check_env_values<'a>(
     values
 }
 
-/// The threads a check may use when its host is divided into `builds`
-/// slots: `RUST_TEST_THREADS` and `CARGO_BUILD_JOBS` of `cores / builds`,
-/// rounded down and at least 1, each unless a `check_env` entry names it,
-/// a bare inherit entry included (repos.md section 5). No cap, none.
+/// The threads a check may use: the host's `build_threads` when set
+/// (repos.md, Amendment 2026-12-12), else, when its host is divided into
+/// `builds` slots, `cores / builds`, rounded down and at least 1; each as
+/// `RUST_TEST_THREADS` and `CARGO_BUILD_JOBS` unless a `check_env` entry
+/// names it, a bare inherit entry included (repos.md section 5). Neither,
+/// none.
 fn build_share(check: &CheckOrder, cores: usize) -> Vec<(&'static str, String)> {
-    let Some(builds) = check.builds.filter(|builds| *builds > 0) else {
-        return Vec::new();
+    let share = match check.build_threads.filter(|threads| *threads > 0) {
+        Some(threads) => threads.to_string(),
+        None => {
+            let Some(builds) = check.builds.filter(|builds| *builds > 0) else {
+                return Vec::new();
+            };
+            (cores / builds as usize).max(1).to_string()
+        }
     };
-    let share = (cores / builds as usize).max(1).to_string();
     let named = |name: &str| {
         check
             .check_env
@@ -887,7 +919,15 @@ impl LiveJobRunner {
             tokens: Tokens::default(),
             through_tool: false,
             send_mid_run: true,
+            build_threads: None,
         }
+    }
+
+    /// This runner with `[hosts.<name>] build_threads` as given, for a host
+    /// that runs in `yardd` (repos.md, Amendment 2026-12-12).
+    pub fn with_build_threads(mut self, build_threads: Option<u32>) -> LiveJobRunner {
+        self.build_threads = build_threads;
+        self
     }
 
     /// This runner with `[hosts.<name>] send_mid_run` as given: false
@@ -1016,7 +1056,11 @@ impl LiveJobRunner {
     /// The pick as on a host that refuses the harnesses `refused`: an entry
     /// whose harness it refuses is passed over, with that reason.
     pub fn pick_refusing(&self, spec: &JobSpec, refused: &[String]) -> Option<Pick> {
-        let list = self.config.models.get(&(spec.kind, spec.tier))?;
+        // A pipeline node's `models` names the step whose list the job walks.
+        let list = self
+            .config
+            .models
+            .get(&(spec.models.unwrap_or(spec.kind), spec.tier))?;
         Some(pick_refused(list, spec, |entry| {
             let harness = self.config.harness.serving(&entry.model)?;
             refused.contains(&harness.name).then_some(harness.name)
@@ -1081,8 +1125,12 @@ impl LiveJobRunner {
     /// the config names one.
     fn supervisor(&self, dir: &Path) -> Command {
         let mut command = supervise::command(&self.config.yard, dir);
-        if let Some(lease) = &self.config.lease {
+        if let Some((lease, every)) = &self.config.lease {
             command.arg("--lease").arg(lease);
+            if *every != supervise::LEASE_CHECK {
+                let ms = every.as_millis().max(1);
+                command.arg("--lease-check-ms").arg(ms.to_string());
+            }
         }
         command
     }
@@ -1189,39 +1237,34 @@ impl LiveJobRunner {
             .arg("--timeout-ms")
             .arg(check.check_timeout_ms.to_string())
             .arg("--merge-stderr");
+        if let Some(report) = &check.test_report {
+            command.arg("--test-report").arg(report);
+        }
         command.env_clear();
         let names = CHECK_ENV
             .into_iter()
             .chain(check.check_env.iter().map(String::as_str));
-        let mut env = HashMap::new();
         for (name, value) in check_env_values(names, &self.config.path) {
-            command.env(name, &value);
-            env.insert(name, value);
+            command.env(name, value);
         }
         let cores = std::thread::available_parallelism().map_or(1, |cores| cores.get());
         for (name, value) in build_share(check, cores) {
             command.env(name, value);
         }
         command.env("TMPDIR", &tmp);
+        // The checkout the check runs in (a slot's, not the lane's), for
+        // the form check of a `yard job end` it runs. Canonical, so it is
+        // the path `pwd` prints there even with a link above it (`/tmp` on
+        // macOS).
+        let worktree = fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
+        command.env("YARD_WORKTREE", worktree);
         self.git_env(&mut command)?;
         command.args(["--", "/bin/sh"]);
-        // A cargo that finds no sccache server starts one, and the server
-        // keeps that cargo's `TMPDIR`. The run's own `TMPDIR` is removed when
-        // it ends, which would break every later build on the machine, so the
-        // shared server is started first under the parent of every run's
-        // `TMPDIR`. One already running refuses, and the run's cargo uses it.
-        // The server is shared: it is never stopped here. Tests must not use
-        // the real wrapper: a test's `check_tmp` is inside a temp dir it
-        // deletes, so a test that starts the server here breaks every later
-        // build on the machine. Each test that runs a check puts
-        // `no_rustc_wrapper` at the root of its temp dir.
-        if let Some(wrapper) = sccache_wrapper(cwd, &|name| env.get(name).cloned()) {
-            command
-                .args(["-c", START_SCCACHE, "sh"])
-                .arg(&self.config.check_tmp)
-                .arg(wrapper)
-                .arg("/bin/sh");
-        }
+        // A cargo that finds no sccache server starts one inside this run's
+        // group, which a stop kills, and with this run's `TMPDIR`, which is
+        // removed when it ends: so the shared server is started first,
+        // outside the run (`sccache.rs`).
+        self.start_sccache(cwd, &self.check_job_env(&check.check_env))?;
         command.args(shell);
         Ok(command)
     }
@@ -1426,14 +1469,16 @@ impl LiveJobRunner {
         Ok(self.check_named(key)?.0)
     }
 
-    /// The tests a check's log names as failed, and, when it was killed at
-    /// its timeout, the tests it names as still running then. Each empty
-    /// when it has no log.
+    /// The tests a check's log names as failed (its test report, when the
+    /// repo sets `test_report`), and, when it was killed at its timeout, the
+    /// tests its log names as still running then. Each empty when it has no
+    /// log or report.
     fn check_named(&self, key: &str) -> Result<(Vec<String>, Vec<String>), PortError> {
         let log = read(&self.dir(key).join("stdout"))?.unwrap_or_default();
-        let named = match &self.config.failed_test_pattern {
-            Some(patterns) => patterns.compile().map_err(failed)?.failed_tests(&log),
-            None => failed_tests(&log),
+        let named = match (self.report(key), &self.config.failed_test_pattern) {
+            (Some(report), _) => report.failed(),
+            (None, Some(patterns)) => patterns.compile().map_err(failed)?.failed_tests(&log),
+            (None, None) => failed_tests(&log),
         };
         if !self.timed_out_check(key)? {
             return Ok((named, Vec::new()));
@@ -1459,6 +1504,21 @@ impl LiveJobRunner {
         Ok((named, running))
     }
 
+    /// The test report the run under `key` left, when the repo sets one.
+    fn report(&self, key: &str) -> Option<Report> {
+        let _ = self.config.test_report.as_ref()?;
+        Some(Report::of_dir(&self.dir(key)))
+    }
+
+    /// What was wrong with the check's report, else its rerun's: `None` when
+    /// each that ran was read, or the repo sets none.
+    fn report_problem(&self, key: &str) -> Result<Option<String>, PortError> {
+        let rerun = rerun_key(key);
+        let reran = read(&self.dir(&rerun).join("exit"))?.is_some();
+        let problem = |key: &str| self.report(key).and_then(|report| report.problem());
+        Ok(problem(key).or_else(|| reran.then(|| problem(&rerun)).flatten()))
+    }
+
     /// Whether the check (or base run) under `key` was killed at its timeout.
     fn timed_out_check(&self, key: &str) -> Result<bool, PortError> {
         let exit = read(&self.dir(key).join("exit"))?.unwrap_or_default();
@@ -1474,7 +1534,8 @@ impl LiveJobRunner {
     /// as a run leaves flaky each test of the check that its log shows passing
     /// (its own `test <name> ... ok` line): a test it never reached, because
     /// an earlier command failed first, is not shown to pass, and stays
-    /// failed. A rerun
+    /// failed. With `test_report` set, the rerun's report says which passed;
+    /// one with no readable report shows none passing. A rerun
     /// that ended some other way (lost, timed out, stopped) leaves them all
     /// failed. A test the rerun names failed that the first run did not goes
     /// on beside the first run's unresolved ones. When every test is flaky
@@ -1486,8 +1547,11 @@ impl LiveJobRunner {
             return Ok((first, Vec::new()));
         };
         if again.trim() == "0" {
+            // With a report, only a test it shows passing is flaky.
+            let report = self.report(&rerun);
+            let pass = |t: &String| report.as_ref().is_none_or(|r| r.passes(t));
             return Ok(match self.rerun_names(key)? {
-                Some(_) => (Vec::new(), first),
+                Some(_) => (Vec::new(), first.into_iter().filter(pass).collect()),
                 None => (Vec::new(), Vec::new()),
             });
         }
@@ -1496,9 +1560,14 @@ impl LiveJobRunner {
         }
         let named = self.check_failed(&rerun)?;
         let log = read(&self.dir(&rerun).join("stdout"))?.unwrap_or_default();
-        let (flaky, still): (Vec<String>, Vec<String>) = first
-            .into_iter()
-            .partition(|test| !named.contains(test) && passes_in(&log, test));
+        let report = self.report(&rerun);
+        let (flaky, still): (Vec<String>, Vec<String>) = first.into_iter().partition(|test| {
+            !named.contains(test)
+                && match &report {
+                    Some(report) => report.passes(test),
+                    None => passes_in(&log, test),
+                }
+        });
         if still.is_empty() {
             return Ok((named, flaky));
         }
@@ -1824,7 +1893,9 @@ impl LiveJobRunner {
             failed_test_pattern: config.failed_test_pattern.clone(),
             cache_max_gb: config.cache_max_gb,
             running_test_pattern: config.running_test_pattern.clone(),
+            test_report: config.test_report.clone(),
             builds: config.builds,
+            build_threads: self.build_threads,
         }
     }
 
@@ -1873,6 +1944,8 @@ impl LiveJobRunner {
             head: None,
             permission: None,
             format: None,
+            ending: None,
+            token_limit: spec.token_limit,
         };
         if spec.kind == JobKind::Check {
             let mut check = CheckOrder {
@@ -1883,8 +1956,11 @@ impl LiveJobRunner {
             // check's timeout and environment; it names no test, so it has
             // no base run.
             if let Some(command) = &spec.command {
-                check.check = command.clone();
+                check.check = command.run.clone();
                 check.check_tests = None;
+                if let Some(timeout) = command.timeout {
+                    check.check_timeout_ms = u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX);
+                }
             }
             order.check = Some(check);
             order.slot = spec.slot;
@@ -1948,12 +2024,12 @@ impl LiveJobRunner {
             (None, Some(_)) => MERGE_REVIEW_BRIEF.to_string(),
             (None, None) => format!("{}.md", spec.kind),
         };
-        let template = self.config.briefs.join(name);
-        let template = fs::read_to_string(&template).map_err(io_failed(&template))?;
+        let briefs = &self.config.briefs;
+        let template = briefs.read(&name).map_err(failed)?;
+        order.ending = Some(briefs.read(ENDING_BRIEF).map_err(failed)?);
         let mut spec = spec.clone();
         if spec.kind == JobKind::Questions && spec.ticket_kind == TicketKind::Task {
-            let path = self.config.briefs.join(TASK_QUESTIONS_BRIEF);
-            let section = fs::read_to_string(&path).map_err(io_failed(&path))?;
+            let section = briefs.read(TASK_QUESTIONS_BRIEF).map_err(failed)?;
             spec.brief = format!("{}\n\n{}", spec.brief, section.trim_end());
         }
         order.restore = spec.lane.restore.clone();
@@ -1965,7 +2041,8 @@ impl LiveJobRunner {
             .map(|_| self.config.session_keep_days);
         if let Some(failure) = &spec.repair {
             let output = check_output(&self.config.state, &failure.log);
-            let section = repair_section(REPAIR_SECTION, failure, &output);
+            let repair = briefs.read(REPAIR_BRIEF).map_err(failed)?;
+            let section = repair_section(repair.trim_end(), failure, &output);
             // A repair that resumes the session that wrote the code is
             // sent the failure, what is new and how to end: it holds the
             // ticket and its own work already.
@@ -1974,7 +2051,7 @@ impl LiveJobRunner {
                 let end = fill(end, &spec, &self.config.base_branch);
                 order.prompt = Some(format!(
                     "{section}\n\n{}\n\n{end}",
-                    resumed_brief(news).trim_end()
+                    resumed_brief(briefs, news)?.trim_end()
                 ));
                 return Ok(order);
             }
@@ -1984,7 +2061,7 @@ impl LiveJobRunner {
         // what is new on the ticket in place of the ticket: the session read
         // the ticket and the repo docs already.
         if let Some(news) = &spec.lane.news {
-            spec.brief = resumed_brief(news);
+            spec.brief = resumed_brief(briefs, news)?;
             spec.docs = String::new();
         }
         order.prompt = Some(fill(&template, &spec, &self.config.base_branch));
@@ -2044,7 +2121,12 @@ impl LiveJobRunner {
             (JobKind::Check, None) => {
                 return Err(failed(format!("the order for check {key} has no check")));
             }
-            _ => self.model_command(kind, &dir, order)?,
+            _ => {
+                // A model job's tool runs build too: the shared sccache server
+                // is started outside its group first, as for a check.
+                self.start_sccache(&order.worktree, &self.model_job_env(&order.env))?;
+                self.model_command(kind, &dir, order)?
+            }
         };
         // Only a check's token is kept, for its base run; a model job's runs
         // with it in its environment and nothing remembers it.
@@ -2079,6 +2161,9 @@ impl LiveJobRunner {
         // A model job names itself to `yard job end` by its key.
         if !matches!(kind, JobKind::Activation | JobKind::Check | JobKind::Helper) {
             command.env("YARD_JOB", key);
+            // Where `yard job end` finds the job's worktree: the caller's
+            // directory is no evidence of it.
+            command.env("YARD_WORKTREE", &order.worktree);
         }
         self.spawn_supervisor(&dir, command)?;
         Ok(JobHandle(key.to_string()))
@@ -2758,46 +2843,32 @@ fn check_state(ended: &str) -> JobState {
     }
 }
 
-/// The prompt for a model job: the kind's template with its placeholders
-/// filled. The brief goes in last, so text in it is never taken for a
-/// placeholder.
-/// The section a repair job's prompt gets: the failed tests, the end of
-/// the check's output and the path of its log. A repair resumes the
-/// session that wrote the code, so its rules are here and not in a brief of
-/// their own (`docs/design/pipeline.md`, section 5).
-pub const REPAIR_SECTION: &str = "## The local check failed
-
-Your last commit for this ticket failed the local check. Repair it in this worktree: make the check pass without weakening or deleting a test the ticket asked for. Change nothing else. Leave your changes uncommitted: yard commits them.
-
-Failed tests:
-
-{{tests}}
-The last lines of the check's output:
-
-```text
-{{output}}
-```
-
-The full log is at `{{log}}`.
-
-End through `yard job end` as the brief says, with the repair's form, which differs from the build's and the fix's: `done` gives `changed`, `check`, `left_out` and `weakened` for the branch as it now stands, and may give `traps` and `state`; it gives no `approach`, `rejected`, `claims` or `evidence`. A `question` and a `blocked` are as the brief says.";
+/// The section a repair job's prompt gets, in the briefs dir: the failed
+/// tests, the end of the check's output, the path of its log and the
+/// repair's end form. A repair resumes the session that wrote the code, so
+/// its rules are a section and not a brief of their own
+/// (`docs/design/pipeline.md`, section 5).
+pub const REPAIR_BRIEF: &str = "repair.md";
 
 /// The heading a brief's ending lines start under.
 const HOW_TO_END: &str = "## How to end";
 
-/// What a resumed session is told in place of the ticket: what is new on
-/// it since the session's last prompt.
-fn resumed_brief(news: &str) -> String {
-    let news = news.trim();
-    let news = match news.is_empty() {
-        true => "Nothing is new on the ticket since your last prompt.",
-        false => news,
-    };
-    format!(
-        "You hold this ticket, and what you did on it, from earlier in this session. \
-         What is new since your last prompt:\n\n{news}\n"
-    )
+/// What a resumed session is told in place of the ticket, in the briefs
+/// dir: `{{news}}` is what is new on it since the session's last prompt,
+/// empty when nothing is.
+pub const RESUMED_BRIEF: &str = "resumed.md";
+
+fn resumed_brief(briefs: &crate::briefs::Briefs, news: &str) -> Result<String, PortError> {
+    let text = briefs
+        .fill(RESUMED_BRIEF, &[("news", news.trim())])
+        .map_err(failed)?;
+    Ok(format!("{}\n", text.trim_end()))
 }
+
+/// What a session that does not get the job's environment is told so it
+/// can end its job, in the briefs dir: `{{facts}}`, `{{command}}` and
+/// `{{build}}` are filled in by the supervisor (`builtin.rs`).
+pub const ENDING_BRIEF: &str = "ending.md";
 
 /// The section a `task` ticket's question brief gets, in the briefs dir.
 pub const TASK_QUESTIONS_BRIEF: &str = "questions-task.md";
@@ -2861,6 +2932,9 @@ fn check_output(state: &Path, log: &str) -> String {
         .unwrap_or_else(|error| format!("(the log cannot be read: {error})"))
 }
 
+/// The prompt for a model job: the kind's template with its placeholders
+/// filled. The brief goes in last, so text in it is never taken for a
+/// placeholder.
 /// `base` is the repo's base branch, the value of `{{base}}`.
 fn fill(template: &str, spec: &JobSpec, base: &str) -> String {
     let findings: String = spec
@@ -3207,7 +3281,14 @@ pub fn pick_refused(
     pick.harness_gap = pick.chosen.is_none()
         && !list.is_empty()
         && usable.iter().all(|entry| marked_off(entry, spec));
-    for entry in list {
+    // Only an entry before the one chosen was passed over: a refused entry
+    // after it is no fallback (models.md, section 3).
+    let before = pick
+        .chosen
+        .as_ref()
+        .and_then(|chosen| list.iter().position(|entry| entry.name() == chosen.model))
+        .unwrap_or(list.len());
+    for entry in &list[..before] {
         if let Some(name) = refuses(entry) {
             let why = format!("this host refuses harness {name}");
             pick.skipped.push((entry.name(), why));
@@ -3495,6 +3576,7 @@ impl JobRunner for LiveJobRunner {
                     running,
                     base_timed_out,
                     token_lost: dir.join(TOKEN_LOST).exists(),
+                    test_report: self.report_problem(key)?,
                 },
             });
         }
@@ -3577,5 +3659,8 @@ impl JobRunner for LiveJobRunner {
     }
 }
 
+#[cfg(test)]
+mod machine_sccache;
+mod sccache;
 #[cfg(test)]
 mod tests;

@@ -86,6 +86,7 @@ fn hub(home: &Path, token_file: PathBuf) -> mpsc::Receiver<(String, Option<u32>)
 /// A live runner over the job dirs under `root/state`, wired as yardd
 /// wires it: its supervisors are `yardd supervise`.
 fn runner(root: &Path) -> LiveJobRunner {
+    hermetic::no_rustc_wrapper(root);
     LiveJobRunner::new(LiveConfig {
         builds: None,
         lease: None,
@@ -100,7 +101,7 @@ fn runner(root: &Path) -> LiveJobRunner {
         // The test's own PATH, as a config's [jobs] path names its toolchain's.
         path: hermetic::path_with(&["git", "sh"]),
         state: root.join("state"),
-        briefs: Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs"),
+        briefs: Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs").into(),
         models: Default::default(),
         check: "true".to_string(),
         check_tests: None,
@@ -114,6 +115,7 @@ fn runner(root: &Path) -> LiveJobRunner {
         base_timeout: Duration::from_secs(60),
         failed_test_pattern: None,
         running_test_pattern: None,
+        test_report: None,
         job_timeout: None,
         session_keep_days: 60,
         harness: Harnesses {
@@ -139,6 +141,7 @@ fn a_fiber_job_under_yardd_names_the_yard_cli_and_its_killed_supervisors_token_g
     let order = json!({
         "kind": "review", "ticket": "t-1", "worktree": root, "findings": [],
         "model": "fiber/m", "start_within_secs": null,
+        "ending": include_str!("../briefs/ending.md"),
         "harness": {"name": "fiber", "program": "fiber", "model": "fiber/m",
             "idle_secs": 3600, "tool_idle_secs": 3600, "carries_env": false},
     });
@@ -302,6 +305,7 @@ fn a_fiber_job_under_a_running_yardd_records_its_handoff_through_the_api() {
     for sub in ["clones", "worktrees", "jobs", "tmp", "backups"] {
         fs::create_dir_all(root.join(sub)).unwrap();
     }
+    hermetic::no_rustc_wrapper(&root);
     let port = std::net::TcpListener::bind("127.0.0.1:0")
         .unwrap()
         .local_addr()
@@ -370,6 +374,7 @@ fn a_fiber_job_under_a_running_yardd_records_its_handoff_through_the_api() {
     let order = json!({
         "kind": "review", "ticket": ticket, "worktree": root, "findings": [],
         "model": "fiber/m", "start_within_secs": null,
+        "ending": include_str!("../briefs/ending.md"),
         "harness": {"name": "fiber", "program": "fiber", "model": "fiber/m",
             "idle_secs": 60, "tool_idle_secs": 60, "carries_env": false},
     });

@@ -343,12 +343,18 @@ impl Console {
                 | Target::Open
                 | Target::Place(_)
                 | Target::Mute(_)
+                // Hiding a channel changes what the owner sees, like a mute.
+                | Target::Hidden(_)
                 | Target::Summary(_)
                 | Target::Seen(_)
                 | Target::Title(_)
                 | Target::Picture
                 | Target::Files
                 | Target::File(_)
+                // The owner's settings and passkeys: session writes
+                // (console-api.md, Amendment 13).
+                | Target::Settings
+                | Target::Passkey(_)
                 // Session-only: the owner answers a waiting permission
                 // request from Needs you, and a request waits on no
                 // challenge (D-283-1, 3).

@@ -44,13 +44,13 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const assert = require("node:assert/strict");
-const { execFile } = require("node:child_process");
+const { dumpDom, launchDevtools } = require("./chrome_dump.js"); // retries a Chrome launch that dies for its own reasons (t-533)
 
 const chrome = [process.env.CHROME, "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "/usr/bin/google-chrome", "/usr/bin/chromium", "/usr/bin/chromium-browser"]
   .find(p => p && fs.existsSync(p));
 if (!chrome) { console.log("browser.test.js: no Chrome found, skipping"); process.exit(0); }
 
-const { readyFile, devtoolsPort, parseDevtoolsActivePort } = require("./ready_file.js");
+const { readyFile, parseDevtoolsActivePort } = require("./ready_file.js");
 
 /* The one wait these tests share, in the shape of yard's Rust tests' (src/test_wait.rs): wait for a named condition under
    one generous bound, and fail naming it. YARD_TEST_WAIT_SECS raises the bound on a slow host. A condition that never
@@ -609,6 +609,47 @@ wait("the confirm card", () => D().querySelector("li.confirm .linkrow button"), 
 }, done));
 </script>`;
 
+/* Settings (console-api.md Amendment 13, ticket 47) at width w: #settings opens it with the five groups and the foot, each
+   inside the page; the gear that is drawn is at the top of home under 900px and at the foot of the left column from 900px;
+   a row opens its screen; a stopping control opens its sheet. */
+const settingsHarness = w => `<!doctype html><meta charset="utf-8"><body style="margin:0">
+<iframe id="f" style="width:${w}px;height:900px;border:0" src="index.html?fixtures=1#settings"></iframe>
+<pre id="result"></pre><script>
+const f = document.getElementById("f"), out = {};
+const D = () => f.contentDocument, W = () => f.contentWindow;
+const done = msg => { if (msg) out.error = msg; document.getElementById("result").textContent = JSON.stringify(out); };
+${settled}
+window.onerror = m => done("the harness threw: " + m);
+${pageWait}
+const shown = e => !!e && e.checkVisibility() && e.getBoundingClientRect().width > 0;
+wait("Settings", () => D().querySelector("#thread .sfoot") && D().querySelector(".work .gear"), () => settled(W(), () => {
+  const d = D(), r = e => e.getBoundingClientRect();
+  out.groups = [...d.querySelectorAll("#thread .sgroup h3")].map(h => h.textContent);
+  out.inPage = [...d.querySelectorAll("#thread .sgroup, #thread .sfoot")].every(e => r(e).left >= 0 && r(e).right <= ${w} + 0.5);
+  out.footLast = d.querySelector("#thread .screen").lastElementChild.className;
+  out.page = { scroll: d.documentElement.scrollWidth, client: d.documentElement.clientWidth };
+  const gears = [...d.querySelectorAll(".work .gear")].filter(shown);
+  out.gears = gears.map(g => g.className);
+  const nav = r(d.querySelector(".work")), g = gears[0] && r(gears[0]);
+  out.gearAt = g ? { top: Math.round(g.top - nav.top), bottomGap: Math.round(nav.bottom - g.bottom), left: Math.round(g.left - nav.left) } : null;
+  out.rowH = Math.min(...[...d.querySelectorAll("#thread .srow")].filter(shown).map(e => r(e).height));
+  // A row opens its screen.
+  d.querySelector('#thread a[href="#settings/models"]').click();
+  wait("the Models screen", () => (d.querySelector("#thread h2") || {}).textContent === "Models", () => {
+    out.models = { back: !!d.querySelector('#thread a.back[href="#settings"]'), rows: d.querySelectorAll("#thread [data-setting]").length };
+    d.querySelector('#thread a.back').click();
+    wait("Settings again", () => d.querySelector('#thread [data-action="restart-workers"]'), () => {
+      d.querySelector('#thread [data-action="restart-workers"]').click();
+      wait("the sheet", () => d.getElementById("sheet").open, () => {
+        out.sheet = d.getElementById("sheet-body").textContent.includes("Restart yardd's workers");
+        out.red = [...d.querySelectorAll("#thread .srow.danger")].map(e => e.dataset.action);
+        done();
+      });
+    });
+  });
+}, done));
+</script>`;
+
 /* Spacing (console-api.md Amendment 2026-12-07 (20)) at width w on page `hash`: each section heading shown in the left
    column and the list (its size, weight, and the space between it and what comes before and after), each day line
    (size, the hairline each side, the space before and after), and each channel entry (the space above its first line
@@ -1127,6 +1168,7 @@ function olderPage(d) {
     if (url.pathname === "/cards.html") return res.writeHead(200, { "content-type": "text/html" }).end(cardsHarness(Number(url.searchParams.get("w"))));
     if (url.pathname === "/spacing.html") return res.writeHead(200, { "content-type": "text/html" }).end(spacingHarness(Number(url.searchParams.get("w")), url.searchParams.get("hash")));
     if (url.pathname === "/confirm.html") return res.writeHead(200, { "content-type": "text/html" }).end(confirmHarness);
+    if (url.pathname === "/settings.html") return res.writeHead(200, { "content-type": "text/html" }).end(settingsHarness(Number(url.searchParams.get("w"))));
     if (url.pathname === "/nav.html") return res.writeHead(200, { "content-type": "text/html" }).end(navHarness);
     if (url.pathname === "/column.html") return res.writeHead(200, { "content-type": "text/html" }).end(columnHarness(Number(url.searchParams.get("w"))));
     if (url.pathname === "/menu.html") return res.writeHead(200, { "content-type": "text/html" }).end(menuHarness(url.searchParams.get("w")));
@@ -1181,8 +1223,8 @@ function olderPage(d) {
   });
   const base = `http://127.0.0.1:${near.address().port}`;
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), "yard-chrome-"));
-  const dump = (url, ...flags) => new Promise((resolve, reject) => execFile(chrome, ["--headless=new", "--disable-gpu", "--no-sandbox", "--no-first-run", `--user-data-dir=${profile}`, "--virtual-time-budget=8000", ...flags, "--dump-dom", url],
-    { timeout: WAIT_MS, maxBuffer: 1 << 24 }, (e, out) => e ? reject(e) : resolve(out)));
+  const dump = (url, ...flags) => dumpDom(chrome, ["--headless=new", "--disable-gpu", "--no-sandbox", "--no-first-run", `--user-data-dir=${profile}`, "--virtual-time-budget=8000", ...flags, "--dump-dom", url],
+    { timeout: WAIT_MS, maxBuffer: 1 << 24 });
   let failed = null;
   try {
     // Control: a raw <img> to the far origin is seen by the far server, so an empty log below means something.
@@ -1653,6 +1695,28 @@ function olderPage(d) {
       assert.notEqual(v.retract.body, v.confirm.body, "the two buttons open different sheets" + show);
     }
     console.log("ok   headless Chrome: at 390px the confirm card leads with what was asked, then the words, what it covers, its life and who recorded it, inside the page, with Confirm and Not what I said at 44px; Confirm opens its sheet");
+    // Settings at 390px and 1280px (ticket 47).
+    for (const w of [390, 1280]) {
+      const o = await dump(`${base}/settings.html?w=${w}`, BUDGET), m = /<pre id="result">([\s\S]*?)<\/pre>/.exec(o);
+      assert.ok(m && m[1], `${w}px: the settings harness wrote a result`);
+      const v = JSON.parse(m[1].replace(/&quot;/g, '"').replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">")), at = `${w}px: `, show = " " + m[1];
+      assert.ok(!v.error, at + v.error + show);
+      assert.deepEqual(v.groups, ["This device and your others", "What you see", "How Yard runs", "The record", "Stopping things"], at + show);
+      assert.equal(v.footLast, "sfoot", at + "the foot is last" + show);
+      assert.ok(v.inPage && v.page.scroll <= v.page.client, at + "every group is inside the page, which does not scroll sideways" + show);
+      assert.ok(v.rowH >= 44, at + "each row is at least 44px tall" + show);
+      if (w < 900) {
+        assert.deepEqual(v.gears, ["gear top"], at + "one gear, at the top of home" + show);
+        assert.ok(v.gearAt.top <= 12 && v.gearAt.left <= 12, at + "the gear leads the top of home" + show);
+      } else {
+        assert.deepEqual(v.gears, ["gear low"], at + "one gear, at the foot of the left column" + show);
+        assert.ok(v.gearAt.bottomGap <= 24, at + "the gear is at the foot of the left column" + show);
+      }
+      assert.ok(v.models.back && v.models.rows > 0, at + "a row opens its screen, with a way back" + show);
+      assert.ok(v.sheet, at + "Restart the workers opens the sheet it has today" + show);
+      assert.deepEqual(v.red, ["stop-lane", "restart-workers"], at + "the last two stopping controls are red" + show);
+    }
+    console.log("ok   headless Chrome: at 390px and 1280px #settings opens Settings with its five groups and the foot inside the page; the gear is at the top of home under 900px and at the foot of the left column from 900px; a row opens its screen; Restart the workers opens its sheet");
     // A channel's entry draws its root as Markdown, cut and whole, outside its button, at both widths (t-491).
     for (const w of [390, 1280]) {
       const o = await dump(`${base}/entry.html?w=${w}`, BUDGET), m = /<pre id="result">([\s\S]*?)<\/pre>/.exec(o);
@@ -1787,11 +1851,12 @@ function olderPage(d) {
     console.log("ok   headless Chrome: at 390px a card's detail is closed under Show the detail, fixed-width, and scrolls inside the post");
     // Real keys (D-362-1): Tab reaches each control, Enter and Space open and close it, sent as trusted key events over the DevTools protocol.
     {
-      const { spawn } = require("node:child_process");
       const prof = fs.mkdtempSync(path.join(os.tmpdir(), "yard-chrome-keys-"));
-      const proc = spawn(chrome, ["--headless=new", "--disable-gpu", "--no-sandbox", "--no-first-run", `--user-data-dir=${prof}`, "--remote-debugging-port=0", "--window-size=1280,800", "about:blank"], { stdio: "ignore" });
+      let stopChrome; // set once Chrome is up; a launch that fails has stopped Chrome itself and still leaves the profile to remove below
       try {
-        const port = await devtoolsPort(prof);
+        const launched = await launchDevtools(chrome, ["--headless=new", "--disable-gpu", "--no-sandbox", "--no-first-run", `--user-data-dir=${prof}`, "--remote-debugging-port=0", "--window-size=1280,800", "about:blank"], prof);
+        stopChrome = launched.stop;
+        const port = launched.port;
         const tabs = await (await fetch(`http://127.0.0.1:${port}/json`)).json();
         const ws = new WebSocket(tabs.find(t => t.type === "page").webSocketDebuggerUrl);
         await new Promise((res, rej) => { ws.onopen = res; ws.onerror = () => rej(new Error("DevTools socket failed")); });
@@ -1822,16 +1887,17 @@ function olderPage(d) {
           }
         }
         ws.close();
-      } finally { const gone = new Promise(r => proc.once("exit", r)); proc.kill(); await Promise.race([gone, new Promise(r => setTimeout(r, 5000))]); fs.rmSync(prof, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); }
+      } finally { if (stopChrome) await stopChrome(); fs.rmSync(prof, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); }
       console.log("ok   headless Chrome: real Tab reaches Show more / the excerpt's control, and real Enter and Space open and close it");
     }
     // A post's actions (Amendment 2026-12-07 (20), D-389-1): a real pointer, real keys and a real long press, over the DevTools protocol.
     {
-      const { spawn } = require("node:child_process");
       const prof = fs.mkdtempSync(path.join(os.tmpdir(), "yard-chrome-acts-"));
-      const proc = spawn(chrome, ["--headless=new", "--disable-gpu", "--no-sandbox", "--no-first-run", `--user-data-dir=${prof}`, "--remote-debugging-port=0", "--window-size=1280,800", "about:blank"], { stdio: "ignore" });
+      let stopChrome; // set once Chrome is up; a launch that fails has stopped Chrome itself and still leaves the profile to remove below
       try {
-        const port = await devtoolsPort(prof);
+        const launched = await launchDevtools(chrome, ["--headless=new", "--disable-gpu", "--no-sandbox", "--no-first-run", `--user-data-dir=${prof}`, "--remote-debugging-port=0", "--window-size=1280,800", "about:blank"], prof);
+        stopChrome = launched.stop;
+        const port = launched.port;
         const tabs = await (await fetch(`http://127.0.0.1:${port}/json`)).json();
         const ws = new WebSocket(tabs.find(t => t.type === "page").webSocketDebuggerUrl);
         await new Promise((res, rej) => { ws.onopen = res; ws.onerror = () => rej(new Error("DevTools socket failed")); });
@@ -2039,7 +2105,7 @@ function olderPage(d) {
         await until(`!document.getElementById("sheet").open`, "the sheet closed");
         assert.equal(await ev(`(() => { const w = document.createTreeWalker(document.querySelector("#post-12 .body, #post-12"), NodeFilter.SHOW_TEXT); let n; while ((n = w.nextNode())) if (n.data.trim().length > 8) break; const r = document.createRange(); r.setStart(n, 0); r.setEnd(n, 6); const s = getSelection(); s.removeAllRanges(); s.addRange(r); return postRows("12").map(x => x[1]).join(); })()`), "Quote,Reply,Copy text,Copy link", "390px: selected text in a post adds Quote to its rows");
         ws.close();
-      } finally { const gone = new Promise(r => proc.once("exit", r)); proc.kill(); await Promise.race([gone, new Promise(r => setTimeout(r, 5000))]); fs.rmSync(prof, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); }
+      } finally { if (stopChrome) await stopChrome(); fs.rmSync(prof, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); }
       console.log("ok   headless Chrome: at 1280px hovering or focusing a post shows its bar (Reply, Copy text, Copy link, ⋯) and tint; a right click opens the menu at the pointer, inside the window at each corner; ⋯, the menu key and Shift+F10 open it under ⋯; Quote only with a selection; Escape, a click outside and scrolling close it; the arrows, Enter, Q, R and Ctrl+C work it, and no dialog opens; Copy link's address opens the thread at the post, marked for 2 seconds; a missing post or thread is handled; at 390px a long press opens the same rows as compact rows");
     }
   } catch (e) { failed = e; }

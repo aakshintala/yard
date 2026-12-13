@@ -7,7 +7,6 @@ use rune::{El, ScrollSpec, col, row, text};
 use rune_kit::{Button, ButtonVariant, Kit};
 
 use super::setting::Setting;
-use super::stub::Stub;
 use super::settings::{self, line, note, size};
 use super::{Device, Screen, State, home};
 use crate::client::settings::{self as client, Settings as Read};
@@ -116,6 +115,18 @@ fn retracted(screen: &mut Screen, answer: Result<String, crate::client::picture:
     }
 }
 
+/// The longest a value is drawn on its row: a long list would leave the key no room. The editor
+/// shows all of it.
+const ROW_VALUE_MAX: usize = 24;
+
+fn short(value: &str) -> String {
+    if value.chars().count() <= ROW_VALUE_MAX {
+        return value.to_owned();
+    }
+    let head: String = value.chars().take(ROW_VALUE_MAX - 1).collect();
+    format!("{head}…")
+}
+
 fn operating(s: &Section, read: &Read, k: &Kit) -> El {
     let mut out = col().w_full();
     for o in read.operating.iter().filter(|o| holds(s.kind, &o.key)) {
@@ -127,7 +138,7 @@ fn operating(s: &Section, read: &Read, k: &Kit) -> El {
         let held = o.clone();
         out = out
             .child(
-                line(format!("setting-{}", o.key), &o.key, Some(client::typed(&o.value)), false, k)
+                line(format!("setting-{}", o.key), &o.key, Some(short(&client::typed(&o.value))), false, k)
                     .on_press(move |st: &mut State| {
                         super::push(st, Screen::Setting(Setting::new(&held)))
                     }),
@@ -165,18 +176,13 @@ fn files(read: &Read, k: &Kit) -> El {
         .child(note("Changed in the config file", k))
 }
 
-/// A role's status sheet; a stub that names it until that screen is built (app.md, Tickets).
-fn open_sheet(st: &mut State, role: &str) {
-    super::push(st, Screen::Stub(Stub::new(format!("{} sheet", home::name(role)))));
-}
-
 fn roles(s: &Section, k: &Kit) -> El {
     let mut out = col().w_full();
     for role in &s.roles {
         let r = role.clone();
         out = out.child(
             line(format!("settings-role-{role}"), &home::name(role), None, false, k)
-                .on_press(move |st: &mut State| open_sheet(st, &r)),
+                .on_press(move |st: &mut State| super::sheet::open(st, &r)),
         );
     }
     out
@@ -198,7 +204,8 @@ fn answers(s: &Section, system: &System, k: &Kit) -> El {
             .child(
                 text(format!("Recorded by {} {}", home::name(&a.role), super::when(a.recorded_at)))
                     .font(k.ty.small)
-                    .color(k.c.text_muted),
+                    .color(k.c.text_muted)
+                    .wrap(),
             );
         entry = entry.child(if a.retracted {
             text("Taken back").font(k.ty.small).color(k.c.text_muted)
@@ -218,6 +225,8 @@ fn answers(s: &Section, system: &System, k: &Kit) -> El {
                 )
                 .child(
                     row()
+                        .w_full()
+                        .flex_wrap()
                         .gap(8.0)
                         .child(
                             Button::new("Not what I said")
@@ -293,4 +302,18 @@ pub fn view(s: &Section, k: &Kit, back: bool, _device: &Device) -> El {
                 .scroll(ScrollSpec::default())
                 .child(list),
         )
+}
+
+#[cfg(test)]
+mod short_tests {
+    use super::*;
+
+    #[test]
+    fn a_long_value_is_cut_on_its_row_so_the_key_keeps_its_room() {
+        assert_eq!(short("7200"), "7200");
+        let kinds = r#"["png","jpeg","webp","gif","pdf","html","svg","markdown","csv","json","text"]"#;
+        let shown = short(kinds);
+        assert_eq!(shown.chars().count(), ROW_VALUE_MAX);
+        assert!(shown.ends_with('…'));
+    }
 }

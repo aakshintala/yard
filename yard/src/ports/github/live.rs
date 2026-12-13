@@ -25,8 +25,8 @@ use ureq::http::{Request, Response};
 
 use super::{
     BaseCi, Check, CheckState, CommentWrite, FailedLog, FailedTestPattern, GitHub, Issue,
-    IssueClose, IssueComment, IssueState, IssueWrite, NewIssue, OpenPr, PolledIssue, PrSnapshot,
-    PrState, Rerun, Reruns, ReviewStatus, RunAttempt,
+    IssueClose, IssueComment, IssueState, IssueWrite, Mergeable, NewIssue, OpenPr, PolledIssue,
+    PrSnapshot, PrState, Rerun, Reruns, ReviewStatus, RunAttempt, Squash,
 };
 use crate::ports::PortError;
 use crate::ports::clock::Clock;
@@ -218,6 +218,9 @@ pub struct LiveGitHub {
     /// While a post or merge under the review gate is made: when it began,
     /// and the rate-limit time slept so far. See [`GITHUB_TIMEOUT`].
     gated: Cell<Option<(Timestamp, Duration)>>,
+    /// While a bounded read is made ([`GitHub::fetch_pr_within`]): when it
+    /// began, and how long it may take in all.
+    within: Cell<Option<(Timestamp, Duration)>>,
     clock: Arc<dyn Clock>,
     log: CallLog,
     /// Whether a failure to write the call log has been reported yet.
@@ -349,6 +352,7 @@ impl LiveGitHub {
             http,
             gated_http,
             gated: Cell::new(None),
+            within: Cell::new(None),
             clock,
             log,
             log_failed: Cell::new(false),
@@ -1081,6 +1085,11 @@ impl LiveGitHub {
             {
                 return Err(PortError::LockLost { port: "github" });
             }
+            if self.within_left().is_some_and(|left| left.is_zero()) {
+                return Err(unavailable(format!(
+                    "{method} {route}: the read used the time it was given"
+                )));
+            }
             if self.gated_spent() >= GATED_START_BEFORE {
                 return Err(unavailable(format!(
                     "{method} {route}: the call under the review gate used its time"
@@ -1109,7 +1118,9 @@ impl LiveGitHub {
                 Some(wait)
                     if attempt < RETRIES
                         && slept + wait <= LONGEST_WAIT
-                        && self.gated_spent() + wait < GATED_START_BEFORE =>
+                        && self.within_left().is_none_or(|left| wait < left)
+                        && (self.gated.get().is_none()
+                            || self.gated_spent() + wait < GATED_START_BEFORE) =>
                 {
                     (self.sleep)(wait);
                     slept += wait;
@@ -1156,11 +1167,28 @@ impl LiveGitHub {
     /// no other merge lands before it. The request ends at the timeout, and
     /// `send` sent it only with more than the timeout left on the lease.
     fn send_once(&self, bearer: &str, method: &str, url: &str, body: Option<&Value>) -> Attempt {
+        if let Some(left) = self.within_left() {
+            let bounded: ureq::Agent = ureq::Agent::config_builder()
+                .http_status_as_error(false)
+                .timeout_global(Some(left.min(REQUEST_TIMEOUT)))
+                .user_agent("yard")
+                .build()
+                .into();
+            return attempt(&bounded, &*self.clock, bearer, method, url, body);
+        }
         let http = match self.gated.get() {
             Some(_) => &self.gated_http,
             None => &self.http,
         };
         attempt(http, &*self.clock, bearer, method, url, body)
+    }
+
+    /// What is left of the time a bounded read was given; `None` for any
+    /// other call.
+    fn within_left(&self) -> Option<Duration> {
+        let (began, within) = self.within.get()?;
+        let passed = u64::try_from(self.clock.now().0.saturating_sub(began.0)).unwrap_or(0);
+        Some(within.saturating_sub(Duration::from_millis(passed)))
     }
 
     /// Time a call under the review gate has used so far; zero for any other.
@@ -1435,6 +1463,16 @@ fn header<T: std::str::FromStr>(response: &Response<ureq::Body>, name: &str) -> 
         .trim()
         .parse()
         .ok()
+}
+
+/// The PR's mergeable state from REST's `mergeable` (`null` while GitHub
+/// computes it) and `mergeable_state`, where `dirty` also means a conflict.
+fn mergeable(mergeable: Option<bool>, state: Option<&str>) -> Mergeable {
+    match (mergeable, state) {
+        (Some(false), _) | (_, Some("dirty")) => Mergeable::Conflicting,
+        (Some(true), _) => Mergeable::Mergeable,
+        (None, _) => Mergeable::Unknown,
+    }
 }
 
 #[derive(Deserialize)]
@@ -1778,7 +1816,7 @@ impl GitHub for LiveGitHub {
             head: CommitSha(head),
             state,
             checks,
-            conflicting: pull.mergeable == Some(false),
+            mergeable: mergeable(pull.mergeable, pull.mergeable_state.as_deref()),
             merge_commit: pull
                 .merge_commit_sha
                 .filter(|_| state == PrState::Merged)
@@ -1786,6 +1824,18 @@ impl GitHub for LiveGitHub {
             behind: pull.mergeable_state.as_deref() == Some("behind"),
             draft: pull.draft,
         })
+    }
+
+    fn fetch_pr_within(
+        &self,
+        repo: &str,
+        pr: PrNumber,
+        within: Duration,
+    ) -> Result<PrSnapshot, PortError> {
+        self.within.set(Some((self.clock.now(), within)));
+        let result = self.fetch_pr(repo, pr);
+        self.within.set(None);
+        result
     }
 
     fn post_status(
@@ -1817,7 +1867,13 @@ impl GitHub for LiveGitHub {
 
     /// Squash-merge only if the head is still `head`. GitHub answers 409 when
     /// the head moved and 405 when the PR cannot be merged.
-    fn merge(&self, repo: &str, pr: PrNumber, head: &CommitSha) -> Result<CommitSha, PortError> {
+    fn merge(
+        &self,
+        repo: &str,
+        pr: PrNumber,
+        head: &CommitSha,
+        squash: &Squash,
+    ) -> Result<CommitSha, PortError> {
         #[derive(Deserialize)]
         struct Merged {
             sha: String,
@@ -1829,7 +1885,12 @@ impl GitHub for LiveGitHub {
                 "PUT",
                 "/repos/{owner}/{repo}/pulls/{pull_number}/merge",
                 &format!("/repos/{repo}/pulls/{pr}/merge"),
-                Some(&json!({ "merge_method": "squash", "sha": head.0 })),
+                Some(&json!({
+                    "merge_method": "squash",
+                    "sha": head.0,
+                    "commit_title": squash.title,
+                    "commit_message": squash.message,
+                })),
             )
         })?;
         let message = || format!("#{pr} at {head}: {}", answer.message());
@@ -1855,10 +1916,11 @@ impl GitHub for LiveGitHub {
         repo: &str,
         pr: PrNumber,
         head: &CommitSha,
+        squash: &Squash,
         watch: &Arc<LockWatch>,
     ) -> Result<CommitSha, PortError> {
         *self.watch.borrow_mut() = Some(watch.clone());
-        let merged = self.merge(repo, pr, head);
+        let merged = self.merge(repo, pr, head, squash);
         *self.watch.borrow_mut() = None;
         merged
     }

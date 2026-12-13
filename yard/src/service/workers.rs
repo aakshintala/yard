@@ -552,8 +552,8 @@ impl Listener {
             }
             Message::LogAppend { job, from, events } => {
                 match self.log_append(log_store, host, &job, from, &events) {
-                    Ok(next) => {
-                        let _ = connection.send(&Message::LogNext { job, next });
+                    Ok((next, closed)) => {
+                        let _ = connection.send(&Message::LogNext { job, next, closed });
                     }
                     Err(error) => {
                         eprintln!("yardd: storing {host}'s session log of {job}: {error}")
@@ -698,7 +698,7 @@ impl Listener {
         job: &str,
         from: u64,
         events: &[serde_json::Value],
-    ) -> Result<u64, String> {
+    ) -> Result<(u64, bool), String> {
         if store.is_none() {
             let opened = Store::open_configured(&self.config.get(), Arc::new(SystemClock))
                 .map_err(|e| e.to_string())?;
@@ -724,7 +724,8 @@ impl Listener {
             true => store.log_next(job),
             false => store.log_append(job, from, events),
         };
-        stored.map_err(|e| e.to_string())
+        let closed = stored.and_then(|next| Ok((next, store.job_ticket_closed(job)?)));
+        closed.map_err(|e| e.to_string())
     }
 
     /// The keys of `jobs`, as a `register` lists them, that the worker must
@@ -1684,6 +1685,7 @@ mod tests {
                     running: Vec::new(),
                     base_timed_out: false,
                     token_lost: false,
+                    test_report: None,
                 },
                 files: Vec::new(),
             },
@@ -2669,6 +2671,7 @@ mod tests {
         let head = "0123456789abcdef";
         let spec = |kind: JobKind| JobSpec {
             command: None,
+            models: None,
             quota: Default::default(),
             head: Some(CommitSha(head.to_string())),
             builds: None,
@@ -2691,6 +2694,7 @@ mod tests {
             token: None,
             slot: None,
             lane: Default::default(),
+            token_limit: None,
         };
         let receipt = |key: &str| -> Option<Receipt> { store.review_receipt_of(key).unwrap() };
         let granted = |key: &str| store.review_grant(&repo, Some(key)).unwrap().is_ok();
@@ -2919,6 +2923,7 @@ mod tests {
                 usage: Default::default(),
                 output: JobOutput::Review {
                     findings: Vec::new(),
+                    blocks_main: Vec::new(),
                 },
                 files: Vec::new(),
                 cut: false,

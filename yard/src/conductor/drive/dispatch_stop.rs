@@ -5,7 +5,7 @@
 use std::fs::File;
 
 use super::{
-    Conductor, Facts, Halt, JobId, JobKind, JobResult, JobSpec, JobState, Pipeline, REVIEWS,
+    Conductor, Facts, Halt, JobId, JobKind, JobResult, JobSpec, JobState, Pipeline, ReviewKind,
     SECOND_REVIEW, Step, StoreError, Wait, author_node, is_reviewer, never_reached_model,
 };
 
@@ -70,19 +70,24 @@ impl Conductor<'_> {
         Ok(match (author_node(spec), spec.kind) {
             (Some(node), _) => node.to_string(),
             (None, JobKind::Review) => {
+                let ticket = self.store.ticket(spec.ticket)?;
                 let facts = Facts::fold(&self.events(spec.ticket)?);
-                let second = REVIEWS.iter().all(|kind| facts.reviewed.contains(kind))
-                    && facts.resolution.is_empty()
-                    && facts.second_review_runs()
-                    && !facts
-                        .reviewed_nodes
-                        .iter()
-                        .any(|node| node == SECOND_REVIEW);
-                match second {
-                    true => SECOND_REVIEW,
-                    false => "code_review",
+                let shape = self.shape(&ticket);
+                match shape.pipeline.review_due(shape, &facts) {
+                    Some(node) => node.name.clone(),
+                    None if !facts.resolution.is_empty() => {
+                        shape.pipeline.review_node(ReviewKind::Merge).to_string()
+                    }
+                    None if facts.second_review_runs()
+                        && !facts
+                            .reviewed_nodes
+                            .iter()
+                            .any(|node| node == SECOND_REVIEW) =>
+                    {
+                        SECOND_REVIEW.to_string()
+                    }
+                    None => "code_review".to_string(),
                 }
-                .to_string()
             }
             (None, JobKind::Behaviour) => "behaviour_review".to_string(),
             (None, JobKind::Verify) => Pipeline::default_pipeline()

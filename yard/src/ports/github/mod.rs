@@ -29,6 +29,15 @@ pub struct OpenPr {
     pub labels: Vec<String>,
 }
 
+/// The squash commit's title and message (descriptions.md, section 4a):
+/// `<PR title> (#N)`, and the link line with what changed and how to check
+/// it, so a branch commit's "fixes #N" never reaches main's log.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Squash {
+    pub title: String,
+    pub message: String,
+}
+
 /// CI on the head of a repo's base branch. `Pending` while a check is
 /// queued or running, or none has been reported: the commit has no verdict
 /// yet.
@@ -162,9 +171,9 @@ pub struct PrSnapshot {
     pub head: CommitSha,
     pub state: PrState,
     pub checks: Vec<Check>,
-    /// GitHub reports the PR as conflicting with its base. False while
-    /// GitHub is still working that out.
-    pub conflicting: bool,
+    /// Whether GitHub reports the PR as mergeable with its base, conflicting
+    /// with it, or has not worked that out yet.
+    pub mergeable: Mergeable,
     /// The commit the merge made on the base, once the PR is merged.
     pub merge_commit: Option<CommitSha>,
     /// GitHub reports the PR's branch as behind its base (`mergeable_state`
@@ -177,7 +186,35 @@ pub struct PrSnapshot {
     pub draft: bool,
 }
 
+/// GitHub's answer to whether a PR merges cleanly into its base (GraphQL's
+/// `mergeable`; REST gives `true`, `false` or `null`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mergeable {
+    Mergeable,
+    /// GitHub creates no `pull_request` run for such a PR.
+    Conflicting,
+    /// GitHub computes it lazily, after a push: read it again later.
+    Unknown,
+}
+
+impl Mergeable {
+    /// The word GitHub's GraphQL API uses for it.
+    pub fn word(self) -> &'static str {
+        match self {
+            Mergeable::Mergeable => "MERGEABLE",
+            Mergeable::Conflicting => "CONFLICTING",
+            Mergeable::Unknown => "UNKNOWN",
+        }
+    }
+}
+
 impl PrSnapshot {
+    /// GitHub reports the PR as conflicting with its base. False while
+    /// GitHub is still working that out.
+    pub fn conflicting(&self) -> bool {
+        self.mergeable == Mergeable::Conflicting
+    }
+
     /// Count each of `required` that GitHub lists no check for as pending.
     /// GitHub creates a check only when its job is queued, so a read can show
     /// some of a head's checks all green before a later one exists.
@@ -202,8 +239,9 @@ impl PrSnapshot {
 pub enum PrWait {
     /// GitHub still shows a head other than the commit that was pushed.
     StaleHead { seen: CommitSha, pushed: CommitSha },
-    /// GitHub lists no checks for the head yet.
-    NoChecks,
+    /// GitHub lists no checks for the head yet. `mergeable` is never
+    /// `Conflicting`: such a PR is ready, as it gets no checks.
+    NoChecks { mergeable: Mergeable },
 }
 
 /// A PR read, judged against the commit the conductor pushed.
@@ -238,8 +276,10 @@ impl PrRead {
                 seen: snapshot.head,
                 pushed: pushed.clone(),
             })
-        } else if snapshot.checks.is_empty() && !snapshot.conflicting {
-            PrRead::Wait(PrWait::NoChecks)
+        } else if snapshot.checks.is_empty() && !snapshot.conflicting() {
+            PrRead::Wait(PrWait::NoChecks {
+                mergeable: snapshot.mergeable,
+            })
         } else {
             PrRead::Ready(snapshot)
         }
@@ -418,6 +458,18 @@ pub trait GitHub {
     /// The PR as GitHub returns it, unjudged. Callers use [`GitHub::read_pr`].
     fn fetch_pr(&self, repo: &str, pr: PrNumber) -> Result<PrSnapshot, PortError>;
 
+    /// [`GitHub::fetch_pr`] that takes no longer than `within` in all: an
+    /// adapter cuts each request to what is left of it, and fails the read
+    /// once it is used up. An adapter with no such bound reads as `fetch_pr`.
+    fn fetch_pr_within(
+        &self,
+        repo: &str,
+        pr: PrNumber,
+        _within: std::time::Duration,
+    ) -> Result<PrSnapshot, PortError> {
+        self.fetch_pr(repo, pr)
+    }
+
     /// Read the PR's head and checks and apply [`PrRead::judge`]. Adapters
     /// implement `fetch_pr` and leave this as it is.
     fn read_pr(&self, repo: &str, pr: PrNumber, pushed: &CommitSha) -> Result<PrRead, PortError> {
@@ -445,8 +497,15 @@ pub trait GitHub {
     /// [`PortError::Failed`] naming GitHub's status and message.
     fn mark_ready(&self, repo: &str, pr: PrNumber) -> Result<(), PortError>;
 
-    /// Merge the PR if its head is still `head`. Returns the merge commit.
-    fn merge(&self, repo: &str, pr: PrNumber, head: &CommitSha) -> Result<CommitSha, PortError>;
+    /// Squash-merge the PR, as `squash` says, if its head is still `head`.
+    /// Returns the merge commit.
+    fn merge(
+        &self,
+        repo: &str,
+        pr: PrNumber,
+        head: &CommitSha,
+        squash: &Squash,
+    ) -> Result<CommitSha, PortError>;
 
     /// [`GitHub::merge`] for a caller that holds a lock a keeper renews:
     /// `watch` is that keeper's. A request is not sent, nor is a retry after
@@ -461,12 +520,13 @@ pub trait GitHub {
         repo: &str,
         pr: PrNumber,
         head: &CommitSha,
+        squash: &Squash,
         watch: &Arc<LockWatch>,
     ) -> Result<CommitSha, PortError> {
         if watch.lost() {
             return Err(PortError::LockLost { port: "github" });
         }
-        self.merge(repo, pr, head)
+        self.merge(repo, pr, head, squash)
     }
 
     /// Comment `body` on the issue, after `marker` on the first line, unless
@@ -752,6 +812,15 @@ impl GitHub for ForTicket<'_> {
         self.scoped(|github| github.fetch_pr(repo, pr))
     }
 
+    fn fetch_pr_within(
+        &self,
+        repo: &str,
+        pr: PrNumber,
+        within: std::time::Duration,
+    ) -> Result<PrSnapshot, PortError> {
+        self.scoped(|github| github.fetch_pr_within(repo, pr, within))
+    }
+
     fn post_status(
         &self,
         repo: &str,
@@ -773,8 +842,14 @@ impl GitHub for ForTicket<'_> {
         self.scoped(|github| github.mark_ready(repo, pr))
     }
 
-    fn merge(&self, repo: &str, pr: PrNumber, head: &CommitSha) -> Result<CommitSha, PortError> {
-        self.scoped(|github| github.merge(repo, pr, head))
+    fn merge(
+        &self,
+        repo: &str,
+        pr: PrNumber,
+        head: &CommitSha,
+        squash: &Squash,
+    ) -> Result<CommitSha, PortError> {
+        self.scoped(|github| github.merge(repo, pr, head, squash))
     }
 
     fn merge_unless_lost(
@@ -782,9 +857,10 @@ impl GitHub for ForTicket<'_> {
         repo: &str,
         pr: PrNumber,
         head: &CommitSha,
+        squash: &Squash,
         watch: &Arc<LockWatch>,
     ) -> Result<CommitSha, PortError> {
-        self.scoped(|github| github.merge_unless_lost(repo, pr, head, watch))
+        self.scoped(|github| github.merge_unless_lost(repo, pr, head, squash, watch))
     }
 
     fn post_resolution(
@@ -1094,7 +1170,7 @@ mod tests {
             head: CommitSha(head.to_string()),
             state: PrState::Open,
             checks,
-            conflicting: false,
+            mergeable: Mergeable::Mergeable,
             merge_commit: None,
             behind: false,
             draft: false,
@@ -1208,19 +1284,24 @@ mod tests {
     fn an_empty_check_list_means_wait() {
         let pushed = CommitSha("c1".to_string());
         let read = PrRead::judge(snapshot("c1", Vec::new()), &pushed);
-        assert_eq!(read, PrRead::Wait(PrWait::NoChecks));
+        assert_eq!(
+            read,
+            PrRead::Wait(PrWait::NoChecks {
+                mergeable: Mergeable::Mergeable
+            })
+        );
     }
 
     #[test]
     fn a_conflicting_pr_at_the_pushed_head_is_ready_with_no_checks() {
         let pushed = CommitSha("c1".to_string());
         let seen = PrSnapshot {
-            conflicting: true,
+            mergeable: Mergeable::Conflicting,
             ..snapshot("c1", Vec::new())
         };
         assert_eq!(PrRead::judge(seen.clone(), &pushed), PrRead::Ready(seen));
         let stale = PrSnapshot {
-            conflicting: true,
+            mergeable: Mergeable::Conflicting,
             ..snapshot("c0", Vec::new())
         };
         assert!(matches!(

@@ -46,6 +46,20 @@ const FIXED: [(&str, Bound); 14] = [
     ("dispatch_stop_after", Bound::Range(2, 50)),
 ];
 
+/// 1 KiB, 100 MiB and 10 GiB: the bounds on the file keys (D-324-1).
+const KIB: i64 = 1024;
+const MIB: i64 = 1024 * KIB;
+const GIB: i64 = 1024 * MIB;
+
+/// The `[console]` keys, set only when the file has a `[console]` table.
+/// `files_max_total_bytes` is also at least `file_max_bytes` in force,
+/// which the merged check holds ([`merged`]).
+const CONSOLE: [(&str, Bound); 3] = [
+    ("console.file_max_bytes", Bound::Range(KIB, 100 * MIB)),
+    ("console.files_max_total_bytes", Bound::Range(KIB, 10 * GIB)),
+    ("console.file_kinds", Bound::Kinds),
+];
+
 /// The list of keys a refusal names.
 pub const LIST: &str = "models.<step> and models.<step>.<small|normal|deep> (steps: diagnose, \
      build, review, behaviour, questions, fix, verify), roles.<name>.model, \
@@ -53,6 +67,7 @@ pub const LIST: &str = "models.<step> and models.<step>.<small|normal|deep> (ste
      waits.ci_minutes, parks.absent_minutes, service.host_alert_secs, \
      repos.<name>.ci_start_minutes, alerts.host, alerts.github_repo, alerts.ci_queued, \
      alerts.activation_failed, alerts.token_cap, alerts.owner_after_minutes, store.wait_days, \
+     console.file_max_bytes, console.files_max_total_bytes, console.file_kinds, \
      dispatch_stop_after";
 
 /// What a set value may be.
@@ -66,6 +81,28 @@ enum Bound {
     AtLeastOne,
     /// A configured role's name.
     Role,
+    /// A non-empty list of the kinds of file the console knows.
+    Kinds,
+}
+
+impl Bound {
+    /// The bound in words, as the console's Settings rows show it.
+    fn words(self) -> String {
+        match self {
+            Bound::Models => "model names from the file's pool".to_string(),
+            Bound::Range(low, high) => format!("{low} to {high}"),
+            Bound::AtLeastOne => "at least 1".to_string(),
+            Bound::Role => "a configured role's name".to_string(),
+            Bound::Kinds => format!("one or more of {}", kind_words()),
+        }
+    }
+}
+
+/// The kinds of file the console knows, by word.
+fn kind_words() -> String {
+    crate::store::FileKind::ALL
+        .map(|kind| kind.word())
+        .join(", ")
 }
 
 /// An operating key, read against the file.
@@ -94,6 +131,14 @@ impl Key {
         };
         if let Some((_, bound)) = FIXED.iter().find(|(fixed, _)| *fixed == name) {
             return Ok(key(name.split('.').collect(), *bound, None));
+        }
+        if let Some(console) = console_key(name) {
+            if file.console.is_none() {
+                return Err(format!(
+                    "{name}: the file has no [console] table, so there is no console to set"
+                ));
+            }
+            return Ok(console);
         }
         if let Some(rest) = name.strip_prefix("models.") {
             let (step, tier) = match rest.split_once('.') {
@@ -169,7 +214,10 @@ impl Key {
             .repos
             .keys()
             .map(|repo| format!("repos.{repo}.ci_start_minutes"));
-        let fixed = FIXED.iter().map(|(name, _)| name.to_string());
+        let fixed = FIXED
+            .iter()
+            .chain(&CONSOLE)
+            .map(|(name, _)| name.to_string());
         steps
             .chain(tiers)
             .chain(roles)
@@ -229,7 +277,38 @@ impl Key {
                     file.role_names().join(", ")
                 )),
             },
+            Bound::Kinds => {
+                let words = value
+                    .as_array()
+                    .filter(|list| !list.is_empty())
+                    .and_then(|list| {
+                        list.iter()
+                            .map(toml::Value::as_str)
+                            .collect::<Option<Vec<_>>>()
+                    })
+                    .filter(|words| {
+                        words
+                            .iter()
+                            .all(|word| crate::store::FileKind::from_word(word).is_some())
+                    })
+                    .ok_or_else(|| {
+                        format!(
+                            "{name} is a list of one or more of {}; {text} is not",
+                            kind_words()
+                        )
+                    })?;
+                let mut seen = BTreeSet::new();
+                match words.iter().find(|word| !seen.insert(**word)) {
+                    Some(word) => Err(format!("{name} names {word:?} twice")),
+                    None => Ok(value),
+                }
+            }
         }
+    }
+
+    /// The key's bound in words.
+    pub fn bound(&self) -> String {
+        self.bound.words()
     }
 }
 
@@ -377,6 +456,21 @@ fn merged(file: &Config, rows: &[&SettingRow]) -> Result<Config, (Option<String>
     config.role_files = file.role_files.clone();
     // Read from the template files at load; a reparse cannot see them.
     config.templates = file.templates.clone();
+    // The most `files/` holds is at least the largest file (D-324-1).
+    let sizes = ["console.file_max_bytes", "console.files_max_total_bytes"];
+    if rows.iter().any(|row| sizes.contains(&row.key.as_str()))
+        && let Some(console) = &config.console
+        && console.files_max_total_bytes < console.file_max_bytes
+    {
+        return Err((
+            None,
+            format!(
+                "console.files_max_total_bytes is {}, below console.file_max_bytes ({}): \
+                 the most files may hold is at least the largest file",
+                console.files_max_total_bytes, console.file_max_bytes
+            ),
+        ));
+    }
     Ok(config)
 }
 
@@ -415,6 +509,18 @@ pub fn in_force(file: &Config, store: &Store) -> Result<Config, StoreError> {
     };
     remember(store, &config);
     Ok(config)
+}
+
+/// The limits on a file a post carries, as the config in force sets them;
+/// the file's when the stored values cannot be read.
+pub fn file_limits(file: &Config, store: &Store) -> crate::store::FileLimits {
+    match in_force(file, store) {
+        Ok(config) => config.file_limits(),
+        Err(error) => {
+            eprintln!("yardd: reading the set values for a file's limits: {error}");
+            file.file_limits()
+        }
+    }
 }
 
 #[inline(never)]
@@ -617,6 +723,85 @@ pub fn view(file: &Config, store: &Store) -> Result<Vec<Value>, StoreError> {
     Ok(listed)
 }
 
+/// The operating settings as `GET /api/settings` gives them
+/// (console-api.md, Amendment 13): `{key, value, default, bound, set_by,
+/// why, at, ignored}` for each key `yard settings` lists. `value` is the
+/// value in force and `default` the file's, each as JSON (a number, a
+/// name, a list), or the text `yard settings` shows when it is not one
+/// TOML value; `set_by`, `why` and `at` are null for the file's value;
+/// `ignored` says why a stored value is not in force.
+pub fn operating(file: &Config, store: &Store) -> Result<Vec<Value>, StoreError> {
+    let as_json = |text: &str| match parse_value(text) {
+        Ok(value) => serde_json::to_value(value).unwrap_or_else(|_| json!(text)),
+        Err(_) => json!(text),
+    };
+    let mut rows = view(file, store)?;
+    // No [console] table: the file settings are not set, but the console
+    // still shows them with their built-in defaults (D-583-1).
+    if file.console.is_none() {
+        for key in CONSOLE.iter().filter_map(|(name, _)| console_key(name)) {
+            let value = shown(file, &key);
+            match rows.iter_mut().find(|row| row["key"] == key.name) {
+                // A value stored while the table was there keeps its
+                // "ignored" note.
+                Some(row) => {
+                    row["value"] = json!(value);
+                    row["file"] = json!(value);
+                }
+                None => rows.push(json!({"key": key.name, "value": value, "file": value})),
+            }
+        }
+    }
+    Ok(rows
+        .iter()
+        .map(|row| {
+            let key = row["key"].as_str().unwrap_or_default();
+            let set = &row["set"];
+            json!({
+                "key": key,
+                "value": as_json(row["value"].as_str().unwrap_or_default()),
+                "default": as_json(row["file"].as_str().unwrap_or_default()),
+                "bound": Key::of(file, key)
+                    .ok()
+                    .or_else(|| console_key(key))
+                    .map(|key| key.bound()),
+                "set_by": set["by"],
+                "why": set["why"],
+                "at": set["at"],
+                "ignored": set["ignored"],
+            })
+        })
+        .collect())
+}
+
+/// A `[console]` key read whether or not the file has the table, for the
+/// console's defaults; `None` for any other name.
+fn console_key(name: &str) -> Option<Key> {
+    CONSOLE
+        .iter()
+        .find(|(console, _)| *console == name)
+        .map(|(name, bound)| Key {
+            name: name.to_string(),
+            path: name.split('.').map(str::to_string).collect(),
+            bound: *bound,
+            tier: None,
+        })
+}
+
+/// A value the console sends as JSON (a whole number, a name, or a list of
+/// them), as the TOML text `yard set` takes; `None` for anything else.
+pub fn toml_text(value: &Value) -> Option<String> {
+    match value {
+        Value::Number(n) => n.as_i64().map(|n| n.to_string()),
+        Value::String(text) => serde_json::to_string(text).ok(),
+        Value::Array(list) => {
+            let items: Option<Vec<String>> = list.iter().map(toml_text).collect();
+            Some(format!("[{}]", items?.join(", ")))
+        }
+        _ => None,
+    }
+}
+
 /// `key`'s value in `config`, as TOML text: a model list by its names.
 fn shown(config: &Config, key: &Key) -> String {
     let names = |list: &[Model]| {
@@ -669,6 +854,23 @@ fn shown(config: &Config, key: &Key) -> String {
             .unwrap_or_default(),
         ["store", "wait_days"] => config.store.wait_days.to_string(),
         ["dispatch_stop_after"] => config.dispatch_stop_after.to_string(),
+        // With no [console] table, the defaults the upload check uses.
+        ["console", name] => {
+            let limits = config.file_limits();
+            let kinds: Vec<crate::store::FileKind> = match &config.console {
+                Some(console) => console.file_kinds.clone(),
+                None => limits.kinds.into_iter().collect(),
+            };
+            match name {
+                "file_max_bytes" => limits.max_bytes.to_string(),
+                "files_max_total_bytes" => limits.max_total.to_string(),
+                "file_kinds" => {
+                    let words = kinds.iter().map(|kind| kind.word().into()).collect();
+                    written(&toml::Value::Array(words)).unwrap_or_default()
+                }
+                _ => String::new(),
+            }
+        }
         _ => String::new(),
     }
 }
@@ -1145,6 +1347,7 @@ mod tests {
     fn fix_spec() -> crate::ports::job_runner::JobSpec {
         crate::ports::job_runner::JobSpec {
             quota: Default::default(),
+            models: None,
             not_harness: Vec::new(),
             head: None,
             builds: None,
@@ -1167,6 +1370,7 @@ mod tests {
             activation: None,
             docs: String::new(),
             lane: Default::default(),
+            token_limit: None,
         }
     }
 
@@ -1458,6 +1662,212 @@ mod tests {
         ));
         assert!(why.contains("admin"), "{why}");
         refusal(set(&file, &other, "models.build", None, "flywheel", "w"));
+    }
+
+    /// The example file with a `[console]` table.
+    const CONSOLE_TABLE: &str = "\n[console]\nlisten = \"127.0.0.1:7878\"\n";
+
+    #[test]
+    fn the_file_settings_hold_their_bounds_and_the_total_is_at_least_the_largest_file() {
+        let bare = file("");
+        let file = file(CONSOLE_TABLE);
+        let cases: &[(&str, &[&str], &[&str])] = &[
+            (
+                "console.file_max_bytes",
+                &["1024", "104857600"],
+                &["1023", "104857601", "\"1024\""],
+            ),
+            (
+                // At least the largest file, 10 MB by default; at most 10 GiB.
+                "console.files_max_total_bytes",
+                &["10000000", "10737418240"],
+                &["9999999", "10737418241", "0"],
+            ),
+            (
+                "console.file_kinds",
+                &["[\"png\"]", "[\"text\", \"pdf\", \"markdown\"]"],
+                &["[]", "[\"exe\"]", "[\"png\", \"png\"]", "\"png\"", "[3]"],
+            ),
+        ];
+        for (key, taken, refused) in cases {
+            for value in *taken {
+                let (store, _) = store();
+                set(&file, &store, key, Some(value), "flywheel", "w")
+                    .unwrap_or_else(|error| panic!("{key} = {value}: {error}"));
+            }
+            for value in *refused {
+                let (store, _) = store();
+                let why = refusal(set(&file, &store, key, Some(value), "flywheel", "w"));
+                assert!(why.contains(key), "{key} = {value}: {why}");
+                assert!(store.settings().unwrap().is_empty());
+            }
+        }
+        // The largest file may not pass the total in force, set or the file's.
+        let (store, _) = store();
+        set(
+            &file,
+            &store,
+            "console.files_max_total_bytes",
+            Some("20000000"),
+            "flywheel",
+            "w",
+        )
+        .unwrap();
+        let why = refusal(set(
+            &file,
+            &store,
+            "console.file_max_bytes",
+            Some("30000000"),
+            "flywheel",
+            "w",
+        ));
+        assert!(why.contains("below console.file_max_bytes"), "{why}");
+        set(
+            &file,
+            &store,
+            "console.file_max_bytes",
+            Some("20000000"),
+            "flywheel",
+            "w",
+        )
+        .unwrap();
+        set(
+            &file,
+            &store,
+            "console.file_kinds",
+            Some("[\"text\", \"png\"]"),
+            "flywheel",
+            "w",
+        )
+        .unwrap();
+        let limits = file_limits(&file, &store);
+        assert_eq!(
+            (limits.max_bytes, limits.max_total),
+            (20_000_000, 20_000_000)
+        );
+        assert_eq!(
+            limits.kinds,
+            [crate::store::FileKind::Text, crate::store::FileKind::Png]
+                .into_iter()
+                .collect()
+        );
+        // Each is listed, with its value and the file's.
+        let rows = view(&file, &store).unwrap();
+        let shown = |key: &str| rows.iter().find(|row| row["key"] == key).unwrap().clone();
+        assert_eq!(shown("console.file_kinds")["value"], "[\"text\", \"png\"]");
+        assert_eq!(shown("console.file_max_bytes")["file"], "10000000");
+        let api = operating(&file, &store).unwrap();
+        let kinds = api
+            .iter()
+            .find(|row| row["key"] == "console.file_kinds")
+            .unwrap();
+        assert_eq!(kinds["value"], json!(["text", "png"]));
+        assert_eq!(kinds["default"].as_array().unwrap().len(), 11);
+        assert_eq!(kinds["set_by"], "flywheel");
+        assert!(
+            kinds["bound"]
+                .as_str()
+                .unwrap()
+                .starts_with("one or more of png")
+        );
+        // No [console] table: no console to set, and none listed.
+        let (fresh, _) = crate::store::testing::store();
+        let why = refusal(set(
+            &bare,
+            &fresh,
+            "console.file_max_bytes",
+            Some("2048"),
+            "flywheel",
+            "w",
+        ));
+        assert!(why.contains("no [console] table"), "{why}");
+        assert!(
+            !Key::all(&bare)
+                .iter()
+                .any(|key| key.name.starts_with("console."))
+        );
+    }
+
+    #[test]
+    fn a_value_the_owner_set_is_held_from_a_role_and_shown_with_its_holder() {
+        let (store, clock) = store();
+        let file = file(CONSOLE_TABLE);
+        let owner = crate::store::OWNER;
+        set(
+            &file,
+            &store,
+            "waits.ci_minutes",
+            Some("90"),
+            owner,
+            "the runners are slow",
+        )
+        .unwrap();
+        let at = store.now();
+        clock.advance(std::time::Duration::from_secs(600));
+        for value in [Some("30"), None] {
+            let why = refusal(set(
+                &file,
+                &store,
+                "waits.ci_minutes",
+                value,
+                "flywheel",
+                "w",
+            ));
+            let when = crate::store::cards::when_words(at, store.now());
+            assert!(why.contains(&format!("set by owner at {when}")), "{why}");
+        }
+        // `yard settings` names the holder.
+        let rows = view(&file, &store).unwrap();
+        let line = text(&rows, store.now());
+        let line = line
+            .lines()
+            .find(|l| l.starts_with("waits.ci_minutes = 90"))
+            .unwrap();
+        assert!(
+            line.contains("set by owner at ") && line.contains("the runners are slow"),
+            "{line}"
+        );
+        // Admin and the owner may change it; cleared, a role may set it.
+        set(&file, &store, "waits.ci_minutes", Some("60"), ADMIN, "w").unwrap();
+        set(&file, &store, "waits.ci_minutes", Some("45"), owner, "w").unwrap();
+        set(&file, &store, "waits.ci_minutes", None, owner, "back").unwrap();
+        set(
+            &file,
+            &store,
+            "waits.ci_minutes",
+            Some("30"),
+            "flywheel",
+            "w",
+        )
+        .unwrap();
+        assert_eq!(in_force(&file, &store).unwrap().waits.ci_minutes, 30);
+        // The owner's hold covers the overlapping model keys, as admin's does.
+        let file = file_with_pool();
+        set(
+            &file,
+            &store,
+            "models.review",
+            Some("[\"claude-x\"]"),
+            owner,
+            "w",
+        )
+        .unwrap();
+        let why = refusal(set(
+            &file,
+            &store,
+            "models.review.deep",
+            Some("[\"model-b\"]"),
+            "flywheel",
+            "w",
+        ));
+        assert!(
+            why.contains("overlaps models.review, which was set by owner at"),
+            "{why}"
+        );
+    }
+
+    fn file_with_pool() -> Config {
+        file(POOL)
     }
 
     #[test]

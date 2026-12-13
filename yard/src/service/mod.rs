@@ -81,6 +81,11 @@ pub struct Shared {
     first_cap: u32,
     /// Held while a host's caps are read and set on its slots.
     caps: Mutex<()>,
+    /// Held while a clear deletes build output and credits its bytes, and
+    /// while the in-process hosts' disks are read: a reading taken after the
+    /// deletion must not be credited again, and a second host's low-disk
+    /// check sees the first one's credit.
+    pub disk: Mutex<()>,
     /// The workers' connections, by host.
     pub workers: Arc<Workers>,
     /// The hosts' slot directories as last read, for `yard status`.
@@ -305,6 +310,7 @@ impl Shared {
             holds: Mutex::new(None),
             first_cap: build_cap,
             caps: Mutex::new(()),
+            disk: Mutex::new(()),
             workers: Arc::new(Workers::default()),
             sizes: slot::SlotSizes::default(),
             waits: AtomicUsize::new(0),
@@ -699,16 +705,27 @@ pub fn run_pass_on(
         github: ports.github,
         redactor: &redactor,
     };
+    // Read at the merge from the config in force then, so a reload of
+    // `red_main_holds_merges` is seen by a pass already running.
+    let red_main_holds = |repo: &str| {
+        let now = live.map(crate::config::Live::get);
+        now.as_deref()
+            .unwrap_or(config)
+            .repos
+            .get(repo)
+            .is_none_or(|settings| settings.red_main_holds_merges)
+    };
     let github = HoldMerges {
         github: &redacted,
         shared,
         wait: Duration::from_secs(config.service.wait_secs),
         pass: Some((ports.store, ticket)),
+        red_main_holds: &red_main_holds,
     };
     let repo = ports.store.ticket(ticket)?.repo;
     let need = |id: TicketId| {
         let now = live.map(crate::config::Live::get);
-        gate::Need::of(now.as_deref().unwrap_or(config), &repo, id)
+        gate::Need::of_ticket(now.as_deref().unwrap_or(config), ports.store, &repo, id)
     };
     let clear_one = |ticket: TicketId| {
         let repo = ports.store.ticket(ticket).map_err(|e| e.to_string())?.repo;
@@ -824,6 +841,7 @@ fn conductor_config(config: &Config, repo: &str, host: &str, held_by: &str) -> c
         docs,
         merge,
         receipt_days: settings.map_or(0, |repo| repo.receipt_days),
+        pipelines: config.repo_pipelines(repo),
         merge_check: settings.and_then(|repo| repo.merge_check.clone()),
         merge_lock_lease: config.merge_lock_lease(),
         pull_requests: settings
@@ -835,6 +853,7 @@ fn conductor_config(config: &Config, repo: &str, host: &str, held_by: &str) -> c
         ),
         migrations: settings.and_then(|repo| repo.migrations.clone()),
         pr_template: config.templates.pr(repo).clone(),
+        briefs: config.briefs_for(repo),
         title_max: config.tickets.title_max,
         dispatch_stop_after: config.dispatch_stop_after,
         failed_test_pattern: settings.and_then(|repo| repo.failed_test_pattern.clone()),
@@ -918,9 +937,11 @@ pub fn reserve_unfinished(
     // whose guard has not claimed it keeps its deadline. One past its
     // deadline or its end is dropped unless its guard is still running: one
     // found by its key in `guards`, or, on a host yardd runs, by the pid it
-    // claimed with. An unclaimed hold whose guard is found running is kept as
-    // claimed, with no deadline to give it back at: the guard claims or frees
-    // it, whenever it gets to.
+    // claimed with. An unclaimed hold whose guard is found running stays
+    // unclaimed: the guard has not started its command, so the 30 seconds
+    // between build starts run from its real claim, which checks the CPU
+    // guard as any first claim does (repos.md section 5). One whose deadline
+    // passed while yardd was down gets a fresh one, as the guard is alive.
     let kept = store.slot_holds(host)?;
     let now_ms = crate::ports::job_runner::remote::now_ms();
     for hold in kept.iter().filter(|hold| hold.key.contains(slot::MARK)) {
@@ -934,8 +955,10 @@ pub fn reserve_unfinished(
                 store.drop_slot_hold(&hold.key)?;
                 continue;
             }
-            if runs && unclaimed_for.take().is_some() {
-                store.claim_slot_hold(&hold.key, hold.guard_pid)?;
+            if runs && overdue {
+                let within = i64::try_from(gate::CLAIM_WITHIN.as_millis()).unwrap_or(i64::MAX);
+                store.renew_slot_claim(&hold.key, now_ms.saturating_add(within))?;
+                unclaimed_for = Some(within);
             }
         }
         if ended {
@@ -950,6 +973,7 @@ pub fn reserve_unfinished(
             disk_gb: hold.disk_gb,
             hold_secs: None,
             claim_within: None,
+            fix: false,
             first: false,
         };
         slots.reserve_numbered(&hold.key, None, need, Some(hold.slot));
@@ -959,6 +983,13 @@ pub fn reserve_unfinished(
                 Duration::from_millis(u64::try_from(left).unwrap_or(0)),
             );
         }
+    }
+    // The build that started last still holds its slot: the next start on
+    // the host waits out what remains of its 30 seconds (repos.md,
+    // Amendment 2026-12-12).
+    if let Some(at) = store.latest_slot_start(host)? {
+        let ago = u64::try_from(store.now().0.saturating_sub(at)).unwrap_or(0);
+        slots.restore_start(Duration::from_millis(ago));
     }
     let slot = |job: &UnfinishedJob| -> Option<u32> {
         kept.iter()
@@ -1293,52 +1324,18 @@ impl Lanes for LiveLanes {
         let live = self.pass_ports(config, &repo, host)?;
         let github = live.github;
         let git = self.pass_git(&store, config, host, ticket, live.git)?;
-        // A ticket `yard host forget` took from its host runs here, on the
-        // box's own clone, where its worktree is not.
-        let forgotten = dispatcher::forgotten(&store.events(ticket)?).is_some();
-        let remote = config.remote(host) && !forgotten;
-        // Each job and check starts on the config file in force then, with
-        // the set values over it, not the one the pass began with; a running
-        // job keeps its own.
-        let build = |file: &Config| -> Result<Box<dyn JobRunner>, ConductorError> {
-            let now = crate::settings::in_force(file, &store)?;
-            let live = self.pass_ports(&now, &repo, host)?;
-            let jobs = live.jobs;
-            Ok(match remote {
-                true => Box::new(RemoteJobRunner {
-                    workers: self.workers.clone(),
-                    host: host.clone(),
-                    lane_token: self.lane_token(),
-                    policy: jobs,
-                    review: None,
-                    order_review: None,
-                    send_mid_run: crate::config::Host::sends_mid_run(&now, host),
-                }),
-                false => Box::new(jobs),
-            })
-        };
-        let fresh = FreshJobs::new(&self.config, &build, file.clone())?;
-        let jobs: &dyn JobRunner = &fresh;
-        // Routed by the store at each launch, so a `trust-on` during the
-        // pass takes effect without ending it.
-        let build_review = |file: &Config| -> Result<Box<dyn JobRunner>, ConductorError> {
-            let now = crate::settings::in_force(file, &store)?;
-            Ok(Box::new(self.review_jobs(&now, &repo)?))
-        };
-        let review = FreshJobs::new(&self.config, &build_review, file.clone())?;
-        let routed = ReviewRouter {
-            lanes: jobs,
-            review,
-            store: &store,
-        };
-        let jobs = &routed as &dyn JobRunner;
-        let ports = Ports {
-            store: &store,
-            github: &github,
-            jobs,
-            git: &*git,
-        };
-        run_pass_on(ports, config, Some(&self.config), shared, host, ticket)
+        self.pass_on(
+            &store,
+            &file,
+            config,
+            ticket,
+            shared,
+            &repo,
+            host,
+            &github,
+            &*git,
+            &|jobs| Box::new(jobs),
+        )
     }
 
     fn stop_jobs(
@@ -1738,6 +1735,7 @@ impl LiveLanes {
             None => &*jobs,
         };
         let spec = crate::ports::job_runner::JobSpec {
+            models: None,
             command: None,
             ticket: ticket.id,
             ticket_kind: ticket.kind,
@@ -1760,6 +1758,7 @@ impl LiveLanes {
             builds: None,
             token: None,
             lane: Default::default(),
+            token_limit: None,
             slot: None,
         };
         jobs.pick(&spec)
@@ -1776,6 +1775,72 @@ impl LiveLanes {
         Ok(store)
     }
 
+    /// The pass over `ticket` once its store, git and GitHub are made:
+    /// each job and check starts on a runner built again from the config
+    /// then in force. `local` wraps the runner a local start uses, so a
+    /// test can watch what it is ordered to run.
+    #[allow(clippy::too_many_arguments)]
+    fn pass_on(
+        &self,
+        store: &Store,
+        file: &Arc<Config>,
+        config: &Config,
+        ticket: TicketId,
+        shared: &Shared,
+        repo: &str,
+        host: &str,
+        github: &dyn GitHub,
+        git: &dyn Git,
+        local: &dyn Fn(LiveJobRunner) -> Box<dyn JobRunner>,
+    ) -> Result<Report, ConductorError> {
+        // A ticket `yard host forget` took from its host runs here, on the
+        // box's own clone, where its worktree is not.
+        let forgotten = dispatcher::forgotten(&store.events(ticket)?).is_some();
+        let remote = config.remote(host) && !forgotten;
+        // Each job and check starts on the config file in force then, with
+        // the set values over it, not the one the pass began with; a running
+        // job keeps its own.
+        let build = |file: &Config| -> Result<Box<dyn JobRunner>, ConductorError> {
+            let now = crate::settings::in_force(file, store)?;
+            let live = self.pass_ports(&now, repo, host)?;
+            let jobs = live.jobs;
+            Ok(match remote {
+                true => Box::new(RemoteJobRunner {
+                    workers: self.workers.clone(),
+                    host: host.to_owned(),
+                    lane_token: self.lane_token(),
+                    policy: jobs,
+                    review: None,
+                    order_review: None,
+                    send_mid_run: crate::config::Host::sends_mid_run(&now, host),
+                }),
+                false => local(jobs),
+            })
+        };
+        let fresh = FreshJobs::new(&self.config, &build, file.clone())?;
+        let jobs: &dyn JobRunner = &fresh;
+        // Routed by the store at each launch, so a `trust-on` during the
+        // pass takes effect without ending it.
+        let build_review = |file: &Config| -> Result<Box<dyn JobRunner>, ConductorError> {
+            let now = crate::settings::in_force(file, store)?;
+            Ok(Box::new(self.review_jobs(&now, repo)?))
+        };
+        let review = FreshJobs::new(&self.config, &build_review, file.clone())?;
+        let routed = ReviewRouter {
+            lanes: jobs,
+            review,
+            store,
+        };
+        let jobs = &routed as &dyn JobRunner;
+        let ports = Ports {
+            store,
+            github,
+            jobs,
+            git,
+        };
+        run_pass_on(ports, config, Some(&self.config), shared, host, ticket)
+    }
+
     /// The ports a pass of a `repo` ticket on `host` runs with, under
     /// `config`: its job runner runs the repo's `check` as `config` gives it.
     fn pass_ports(
@@ -1789,7 +1854,8 @@ impl LiveLanes {
         live.jobs = live
             .jobs
             .with_send_mid_run(crate::config::Host::sends_mid_run(config, host))
-            .with_test_threads(crate::config::Host::test_threads_of(config, host));
+            .with_test_threads(crate::config::Host::test_threads_of(config, host))
+            .with_build_threads(crate::config::Host::build_threads_of(config, host));
         Ok(live)
     }
 
@@ -1852,6 +1918,10 @@ impl LiveLanes {
                 .with_test_threads(crate::config::Host::test_threads_of(
                     &self.config.get(),
                     host,
+                ))
+                .with_build_threads(crate::config::Host::build_threads_of(
+                    &self.config.get(),
+                    host,
                 )),
             ),
         })
@@ -1893,6 +1963,13 @@ pub enum ServiceError {
     WorkerToken(String),
     #[error("review trust is on, and {0}")]
     ReviewTrust(String),
+    #[error(
+        "the configured pipelines would park {} open ticket(s) pipeline_changed; start with \
+         --accept-pipeline-parks to park them, or change the config first:\n{}",
+        .0.len(),
+        .0.join("\n")
+    )]
+    PipelineParks(Vec<String>),
     #[error("{0}")]
     TimeZone(String),
     #[error("{0}")]
@@ -2056,6 +2133,20 @@ struct Args {
     /// The config file.
     #[arg(long, env = "YARD_CONFIG")]
     config: PathBuf,
+    /// Start though the configured pipelines would park open tickets
+    /// `pipeline_changed`: each parks on its next pass, for a role to place
+    /// with `yard ticket place` (`docs/design/pipeline.md`).
+    #[arg(long)]
+    accept_pipeline_parks: bool,
+}
+
+/// The open tickets the configured pipelines would park `pipeline_changed`,
+/// one line each: `yardd` starts on none unless told to accept them.
+pub fn pipeline_parks(config: &Config, store: &Store) -> Result<Vec<String>, ServiceError> {
+    let parks = crate::conductor::pipeline_load::would_park(store, &|ticket| {
+        config.shape(ticket).pipeline
+    })?;
+    Ok(parks.iter().map(|park| park.line()).collect())
 }
 
 /// The slot holds kept in the store the config names.
@@ -2162,6 +2253,15 @@ pub fn main() -> Result<(), ServiceError> {
         && let Some(why) = config.review_trust_refusal()
     {
         return Err(ServiceError::ReviewTrust(why));
+    }
+    let parks = pipeline_parks(&config, &store)?;
+    if !parks.is_empty() {
+        if !args.accept_pipeline_parks {
+            return Err(ServiceError::PipelineParks(parks));
+        }
+        for park in &parks {
+            eprintln!("yardd: will park pipeline_changed: {park}");
+        }
     }
     // A stored value the file no longer allows is ignored, and yardd starts
     // (`docs/design/settings.md`); the file alone was checked by its load.

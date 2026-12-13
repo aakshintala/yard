@@ -41,6 +41,8 @@ pub struct FakeJobRunner {
     /// The harnesses this runner's host refuses, read off each list entry's
     /// own `harness`.
     refused: RefCell<Vec<String>>,
+    /// The `models` override each pick was asked with, in order.
+    pick_models: RefCell<Vec<(JobKind, Option<JobKind>)>>,
     resumable: std::cell::Cell<bool>,
     /// A resume the runner refuses at once although the job could be resumed.
     resume_refused: std::cell::Cell<bool>,
@@ -114,6 +116,7 @@ impl FakeJobRunner {
             models: RefCell::new(HashMap::new()),
             lists: RefCell::new(HashMap::new()),
             refused: RefCell::new(Vec::new()),
+            pick_models: RefCell::new(Vec::new()),
             resumable: std::cell::Cell::new(false),
             resume_refused: std::cell::Cell::new(false),
             harness_changed: std::cell::Cell::new(false),
@@ -195,6 +198,11 @@ impl FakeJobRunner {
 
     /// Say that this runner's host refuses the harnesses `names` from now
     /// on: a list entry whose `harness` is one of them is passed over.
+    /// The `models` override each pick was asked with, by job kind.
+    pub fn pick_models(&self) -> Vec<(JobKind, Option<JobKind>)> {
+        self.pick_models.borrow().clone()
+    }
+
     pub fn refuse_harness(&self, names: &[&str]) {
         *self.refused.borrow_mut() = names.iter().map(ToString::to_string).collect();
     }
@@ -497,6 +505,7 @@ extern "C" fn remove_written() {
 fn default_output(kind: JobKind) -> JobOutput {
     match kind {
         JobKind::Review | JobKind::Behaviour => JobOutput::Review {
+            blocks_main: Vec::new(),
             findings: Vec::new(),
         },
         JobKind::Verify => JobOutput::Verify {
@@ -548,6 +557,7 @@ impl JobRunner for FakeJobRunner {
     }
 
     fn pick(&self, spec: &JobSpec) -> Option<Pick> {
+        self.pick_models.borrow_mut().push((spec.kind, spec.models));
         if let Some(list) = self.lists.borrow().get(&(spec.kind, spec.tier)) {
             let refused = self.refused.borrow();
             return Some(live::pick_refused(list, spec, |entry| {
