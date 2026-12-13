@@ -4708,7 +4708,12 @@ fn post_command(
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_default();
         let row = store
-            .add_file(&name, &bytes, from, &config.file_limits())
+            .add_file(
+                &name,
+                &bytes,
+                from,
+                &crate::settings::file_limits(config, store),
+            )
             .map_err(|error| CliError::Usage(format!("{}: {error}", path.display())))?;
         ids.push(row.id);
     }

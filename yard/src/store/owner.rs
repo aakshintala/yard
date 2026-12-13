@@ -235,19 +235,46 @@ impl Store {
     }
 
     /// Revoke passkey `id` and end its sessions, with its audit row. False
-    /// when it is not live.
+    /// when it is not live. Inside the caller's transaction when one is
+    /// open, as a console write's is.
     pub fn revoke_owner_credential(&self, id: i64, actor: &str) -> Result<bool, StoreError> {
-        let tx = self.transaction()?;
-        let changed = tx.execute(
-            "UPDATE owner_credentials SET revoked_at = ?2 WHERE id = ?1 AND revoked_at IS NULL",
-            params![id, self.now().0],
-        )?;
-        tx.execute("DELETE FROM console_sessions WHERE credential = ?1", [id])?;
-        if changed == 1 {
-            self.audit_owner(&tx, actor, "owner.revoke", &format!("passkey {id}"))?;
-        }
-        tx.commit()?;
-        Ok(changed == 1)
+        self.joined(|| {
+            let changed = self.conn.execute(
+                "UPDATE owner_credentials SET revoked_at = ?2 WHERE id = ?1 AND revoked_at IS NULL",
+                params![id, self.now().0],
+            )?;
+            self.conn
+                .execute("DELETE FROM console_sessions WHERE credential = ?1", [id])?;
+            if changed == 1 {
+                self.audit_owner(&self.conn, actor, "owner.revoke", &format!("passkey {id}"))?;
+            }
+            Ok(changed == 1)
+        })
+    }
+
+    /// Rename live passkey `id` to `label`, with its audit row. False when
+    /// it is not live. Its sessions record their writes under the new label.
+    pub fn rename_owner_credential(
+        &self,
+        id: i64,
+        label: &str,
+        actor: &str,
+    ) -> Result<bool, StoreError> {
+        self.joined(|| {
+            let changed = self.conn.execute(
+                "UPDATE owner_credentials SET label = ?2 WHERE id = ?1 AND revoked_at IS NULL",
+                params![id, label],
+            )?;
+            if changed == 1 {
+                self.audit_owner(
+                    &self.conn,
+                    actor,
+                    "owner.rename",
+                    &format!("passkey {id} {label}"),
+                )?;
+            }
+            Ok(changed == 1)
+        })
     }
 
     /// Store a challenge for `session_hash`'s session (`None` for a

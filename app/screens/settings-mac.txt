@@ -60,11 +60,11 @@ settings-picture "" 300 312 800 40 bg=#e0e0e0 ink=#202020 label="Your picture"
 - "Models" 316 394 696 20 bg=#e0e0e0 ink=#202020
 - "2 settings" 1020 398 51 12 bg=#e0e0e0 ink=#606060
 - "›" 1079 394 5 20 bg=#e0e0e0 ink=#808080
-- "Limits and timeouts" 316 434 696 20 bg=#e0e0e0 ink=#202020
-- "4 settings" 1020 438 51 12 bg=#e0e0e0 ink=#606060
+- "Limits and timeouts" 316 434 697 20 bg=#e0e0e0 ink=#202020
+- "7 settings" 1021 438 50 12 bg=#e0e0e0 ink=#606060
 - "›" 1079 434 5 20 bg=#e0e0e0 ink=#808080
-- "Files" 316 474 638 20 bg=#e0e0e0 ink=#202020
-- "240 MB of 1 GB used" 962 478 109 12 bg=#e0e0e0 ink=#606060
+- "Files" 316 474 626 20 bg=#e0e0e0 ink=#202020
+- "240 MB of 4.7 GB used" 950 478 121 12 bg=#e0e0e0 ink=#606060
 - "›" 1079 474 5 20 bg=#e0e0e0 ink=#808080
 - "Roles" 316 514 755 20 bg=#e0e0e0 ink=#202020
 - "›" 1079 514 5 20 bg=#e0e0e0 ink=#808080

@@ -9,12 +9,12 @@
 2003 app/src/ui/search.rs
 2786 app/src/ui/thread.rs
 1654 app/src/ui_tests.rs
-# reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
-3629 yard/console/app.js
-# reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
-5911 yard/console/app.test.js
-# reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
-2050 yard/console/browser.test.js
+# the Settings screen (t-324): five groups, the foot, passkey rename/remove and the stopping controls
+3808 yard/console/app.js
+# tests for the Settings screen (t-324) beside the screens they share helpers with
+6098 yard/console/app.test.js
+# rendered Settings tests at 390px and 1280px (t-324)
+2114 yard/console/browser.test.js
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # raised for console-api Amendment 28 follow-up (lanes, the documents it touches)
 3327 yard/docs/design/console-api.md
@@ -23,29 +23,38 @@
 # t-649: briefs per repo; raised to the size after the change
 5846 yard/src/activations.rs
 4964 yard/src/brief.rs
+# yard set and yard settings show the owner as holder and the file settings (t-324)
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # t-232 pipelines load from config: this file grew with the pipeline loader, command node, placement and their tests
 # O10 adds red_main_holds_merges (config, reload, hold, status, tests); the key must live beside the other repo keys
 # raised for t-623 (DECISION-trial-1): red-main fix gets one review round and first claim on build slots
 # t-649: briefs per repo; raised to the size after the change
-18301 yard/src/cli.rs
+# t-232 pipelines load from config: grew with the merge of main and its review fixes
+18306 yard/src/cli.rs
+# t-232 pipelines load from config: grew with the merge of main and its review fixes
+18306 yard/src/cli.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # t-649: briefs per repo; raised to the size after the change
 # raised for t-623 (DECISION-trial-1): red-main fix gets one review round and first claim on build slots
-9701 yard/src/conductor/drive.rs
+# t-232 pipelines load from config: grew with the merge of main and its review fixes
+9707 yard/src/conductor/drive.rs
 # t-596: the PR mergeable state is three-valued (UNKNOWN names itself in a ci_missing park), with tests
-9317 yard/src/conductor/drive.rs
+# t-232 pipelines load from config: grew with the merge of main and its review fixes
+9707 yard/src/conductor/drive.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # t-232 pipelines load from config: this file grew with the pipeline loader, command node, placement and their tests
 # raised for t-623 (DECISION-trial-1): red-main fix gets one review round and first claim on build slots
 # t-232 pipelines load from config: the pipeline walk, command node and session lookup live here
-9690 yard/src/conductor/drive.rs
+# t-232 pipelines load from config: grew with the merge of main and its review fixes
+9707 yard/src/conductor/drive.rs
 # t-596: the PR mergeable state is three-valued (UNKNOWN names itself in a ci_missing park), with tests
-4772 yard/src/conductor/position.rs
+# t-232 pipelines load from config: grew with the merge of main and its review fixes
+5290 yard/src/conductor/position.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # t-232 pipelines load from config: this file grew with the pipeline loader, command node, placement and their tests
 # raised for t-623 (DECISION-trial-1): red-main fix gets one review round and first claim on build slots
-5282 yard/src/conductor/position.rs
+# t-232 pipelines load from config: grew with the merge of main and its review fixes
+5290 yard/src/conductor/position.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # t-232 pipelines load from config: this file grew with the pipeline loader, command node, placement and their tests
 # O10 adds red_main_holds_merges (config, reload, hold, status, tests); the key must live beside the other repo keys
@@ -61,9 +70,11 @@
 2622 yard/src/ports/github/live.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # t-649: briefs per repo; raised to the size after the change
-2819 yard/src/ports/github/live/tests.rs
+# t-232 pipelines load from config: grew with the merge of main and its review fixes
+2829 yard/src/ports/github/live/tests.rs
 # t-596: the PR mergeable state is three-valued (UNKNOWN names itself in a ci_missing park), with tests
-2828 yard/src/ports/github/live/tests.rs
+# t-232 pipelines load from config: grew with the merge of main and its review fixes
+2829 yard/src/ports/github/live/tests.rs
 # t-643: the slot-run command env drops the Fiber session variables (5 lines in the runner's env setup)
 3584 yard/src/ports/job_runner/live.rs
 # raised for t-623 (DECISION-trial-1): red-main fix gets one review round and first claim on build slots
@@ -74,11 +85,16 @@
 # t-643: the slot-run command env drops the Fiber session variables (5 lines in the runner's env setup)
 # t-529: the sccache aggregate test asserts its child run reached the summary line, with a unit test of that check
 # O10 adds red_main_holds_merges (config, reload, hold, status, tests); the key must live beside the other repo keys
-2816 yard/src/ports/github/live/tests.rs
+# t-232 pipelines load from config: grew with the merge of main and its review fixes
+2829 yard/src/ports/github/live/tests.rs
 3584 yard/src/ports/job_runner/live.rs
 6940 yard/src/ports/job_runner/live/tests.rs
 2240 yard/src/service/authz.rs
 1683 yard/src/service/console.rs
+2207 yard/src/service/authz.rs
+# routes for GET/POST /api/settings and POST /api/passkeys/{id} (t-324)
+# O10 adds red_main_holds_merges (config, reload, hold, status, tests); the key must live beside the other repo keys
+1705 yard/src/service/console.rs
 1694 yard/src/service/console/tests/passkey.rs
 2766 yard/src/service/console/tests/threads.rs
 # t-232 pipelines load from config: this file grew with the pipeline loader, command node, placement and their tests
@@ -101,7 +117,12 @@
 # raised for t-623 (DECISION-trial-1): red-main fix gets one review round and first claim on build slots
 3027 yard/src/service/workers.rs
 # t-232 pipelines load from config: this file grew with the pipeline loader, command node, placement and their tests
-1618 yard/src/settings.rs
+# t-232 pipelines load from config: grew with the merge of main and its review fixes
+1992 yard/src/settings.rs
+3026 yard/src/service/workers.rs
+# the owner hold, one-way keys moved either way by the owner, and the three file settings with their bounds (t-324)
+# t-232 pipelines load from config: grew with the merge of main and its review fixes
+1992 yard/src/settings.rs
 1671 yard/src/store/activations.rs
 1972 yard/src/store/commitments.rs
 1602 yard/src/store/conditions.rs
@@ -135,20 +156,24 @@
 # raised for t-623 (DECISION-trial-1): red-main fix gets one review round and first claim on build slots
 # t-232 pipelines load from config: end-to-end tests of command nodes and configured job nodes
 # t-649: briefs per repo; raised to the size after the change
-18051 yard/tests/end_to_end.rs
+# t-232 pipelines load from config: grew with the merge of main and its review fixes
+18122 yard/tests/end_to_end.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # t-232 pipelines load from config: this file grew with the pipeline loader, command node, placement and their tests
 # t-649: briefs per repo; raised to the size after the change
 2426 yard/tests/job_end.rs
 # t-232 pipelines load from config: this file grew with the pipeline loader, command node, placement and their tests
-1934 yard/tests/position_fold.rs
+# t-232 pipelines load from config: grew with the merge of main and its review fixes
+1941 yard/tests/position_fold.rs
 # t-596: the PR mergeable state is three-valued (UNKNOWN names itself in a ci_missing park), with tests
-17573 yard/tests/end_to_end.rs
+# t-232 pipelines load from config: grew with the merge of main and its review fixes
+18122 yard/tests/end_to_end.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # t-649: briefs per repo; raised to the size after the change
 2424 yard/tests/job_end.rs
 # t-596: the PR mergeable state is three-valued (UNKNOWN names itself in a ci_missing park), with tests
-1938 yard/tests/position_fold.rs
+# t-232 pipelines load from config: grew with the merge of main and its review fixes
+1941 yard/tests/position_fold.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # O10 adds red_main_holds_merges (config, reload, hold, status, tests); the key must live beside the other repo keys
 12609 yard/tests/service.rs
