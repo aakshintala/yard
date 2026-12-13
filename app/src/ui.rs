@@ -10,8 +10,8 @@ use std::sync::Arc;
 use rune::credentials::Credentials;
 use rune::prefs::Prefs;
 use rune::{
-    App, AppHandle, AppSpec, Cx, El, Key, KeyEvent, LocalTime, MenuItem, TextEdit, Tx, col, el,
-    row, text,
+    App, AppHandle, AppSpec, Cx, El, Key, KeyEvent, LocalTime, TextEdit, Tx, WindowPlacement, col,
+    el, row, text,
 };
 use rune_kit::shell::{DEFAULT_TRANSITION_SECS, NavigationPage};
 use rune_kit::{Dialog, Kit, NavigationStack, NavigationStackState, StageZoom};
@@ -66,6 +66,7 @@ pub mod attach;
 pub mod bar;
 pub mod cards;
 pub mod compose;
+pub mod mac;
 pub mod mark;
 pub mod signin;
 
@@ -185,6 +186,14 @@ pub struct State {
     /// The width the screens were last drawn in, inside the safe area: whether a thread in the
     /// rail covers the main column ([`RAIL_BESIDE`]) is a question of it.
     width: Cell<f32>,
+    /// What the menu's commands could run on when it was last set (`mac::sync`).
+    menu: Option<mac::Enabled>,
+    /// The window is closed and the app runs on: Home reads all the same, for the Dock count.
+    closed: bool,
+    /// The count on the Dock icon.
+    badge: Option<u32>,
+    /// The window's place, kept when it closes.
+    placed: Option<WindowPlacement>,
     /// The last write to the app's settings failed; the value stays in memory for this run.
     unsaved: bool,
 }
@@ -229,6 +238,10 @@ impl State {
             paste: None,
             pasting: None,
             width: Cell::new(0.0),
+            menu: None,
+            closed: false,
+            badge: None,
+            placed: None,
             unsaved: false,
             spare_zoom: StageZoom::default(),
             asked: HashSet::new(),
@@ -400,6 +413,7 @@ fn poll(st: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed |= st.screens.len() != held;
     changed |= thread::reveal(st, tx);
     changed |= search::tick(st, now, tx);
+    mac::sync(st);
     let on_screen = narrow_target(st);
     attach::sync_paste(st, on_screen);
     if home::pulled(st) {
@@ -735,19 +749,25 @@ pub fn app(fetch: Arc<dyn Fetch>, prefs: Prefs, device: Device) -> App<State> {
     };
     let mut app = App::new(spec).on_key_capture(keys);
     if cfg!(target_os = "macos") {
-        app = app.menu_item(MenuItem::about("About Yard", |st: &mut State, _| {
-            open_about(st)
-        }));
-        let comma = "cmd+comma".parse().expect("a shortcut Rune knows");
-        app = app.menu_item(
-            MenuItem::new("Settings…", settings::open_from_menu)
-                .id("settings")
-                .key_equivalent(comma),
-        );
+        for item in mac::items(mac::Enabled::default()) {
+            app = app.menu_item(item);
+        }
+        // Closed, the window hides and the app runs on, its count on the Dock icon.
+        app = app
+            .keep_running()
+            .on_close(mac::closed)
+            .on_quit(mac::quit)
+            .on_visibility(mac::shown)
+            .on_reopen(mac::reopened)
+            .on_placement(mac::placed);
+        if let Some(placed) = mac::kept_place(&prefs) {
+            app = app.window_placement(placed);
+        }
     }
     let handle = app.handle();
     let ready = handle.clone();
     let clock = handle.clone();
+    let count = handle.clone();
     app.init(move || State::new(fetch, prefs, device, Some(handle)))
         // A kept origin goes straight to Home, which reads once the first frame is up.
         .on_ready(move |_| {
@@ -756,6 +776,9 @@ pub fn app(fetch: Arc<dyn Fetch>, prefs: Prefs, device: Device) -> App<State> {
                 home::refresh(st);
             });
             keep_clock_fresh(clock.clone());
+            if cfg!(target_os = "macos") {
+                mac::keep_count_fresh(count.clone());
+            }
         })
 }
 

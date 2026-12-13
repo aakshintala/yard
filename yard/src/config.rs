@@ -3312,6 +3312,11 @@ impl Config {
                 .map(|(name, _)| name.clone())
                 .collect(),
             triage: self.triage().to_string(),
+            repo_triage: self
+                .repos
+                .iter()
+                .map(|(name, repo)| (name.clone(), repo.import.triage.clone()))
+                .collect(),
             roles,
             parks,
             workflows,
@@ -6259,6 +6264,24 @@ type = "merge"
         // Another role keeps the general least.
         let other = format!("{text}\n[roles.flywheel]\nsubject_max_bytes = 4000\n");
         Config::parse(&other, Path::new("")).unwrap();
+    }
+
+    /// parks.md section 2: each repo's `import.triage` reaches the park
+    /// routing, surveyor when the repo sets none.
+    #[test]
+    fn park_routing_carries_each_repos_import_triage() {
+        let text = testing::text("yard.db");
+        let config = Config::parse(&text, Path::new("")).unwrap();
+        assert_eq!(
+            config.park_routing().repo_triage["example/widgets"],
+            "surveyor"
+        );
+        let named = format!("{text}\n[repos.\"example/widgets\".import]\ntriage = \"flywheel\"\n");
+        let config = Config::parse(&named, Path::new("")).unwrap();
+        assert_eq!(
+            config.park_routing().repo_triage["example/widgets"],
+            "flywheel"
+        );
     }
 
     #[test]

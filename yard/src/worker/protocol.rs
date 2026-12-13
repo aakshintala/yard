@@ -1068,6 +1068,7 @@ mod tests {
             slot: None,
             head: None,
             ending: None,
+            token_limit: None,
         };
         let key = "t-1-check-1-1".to_string();
         let token = Some("yard_lane_x".to_string());

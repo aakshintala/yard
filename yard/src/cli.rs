@@ -13366,6 +13366,7 @@ printf '%s\n' "{\"type\":\"result\",\"is_error\":false,\"session_id\":\"s-$$\",\
             slot: None,
             builds: None,
             lane: Default::default(),
+            token_limit: None,
         };
         let order = |config: &Config| {
             let live = live_ports(
@@ -13441,6 +13442,7 @@ printf '%s\n' "{\"type\":\"result\",\"is_error\":false,\"session_id\":\"s-$$\",\
             slot: None,
             builds: None,
             lane: Default::default(),
+            token_limit: None,
         };
         let prompt = |repo: Option<&str>| {
             let live = live_ports(&config, &yard_binary(), repo, &Default::default()).unwrap();
