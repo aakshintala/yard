@@ -160,7 +160,7 @@ The outcomes of an author-side job:
 
 A review job ends the same way, `yard job end approved` or `findings`, and so does a verify, whose form lists each finding it was sent as closed or open; both carry their findings in the form in place of the `yard-review` and `yard-verify` blocks. It does not hold the review worker's token, which stays with the worker (identities.md). At a reviewer job's launch `yardd` mints a job token, as it mints a lane token: it permits `job end` for that one job and nothing else, and it dies when the job ends.
 
-What is removed, as each brief moves: the `STATUS:` line and its parser, the `CHANGED:` and `CHECK:` blocks, the per-finding lines, the `EVIDENCE` blocks, and the two review blocks. The retry of a job that "ended done" with an unusable result goes with them.
+What is removed, as each brief moves: the `STATUS:` line and its parser, the `CHANGED:` and `CHECK:` blocks, the per-finding lines, the `EVIDENCE` blocks, and the two review blocks. The retry of a job that "ended done" with an unusable result goes with them. So does the harness's `STATUS:` instruction for a job that ends through `yard job end`: its prompt does not ask for the line, and a line it writes anyway is not read. Its harness exit decides only whether it ended clean; a clean end with no form recorded is `no_result` (parks.md), never done (harness.md section 1, D-642-1).
 
 Reason: a refused form is corrected in the same session in seconds, where a mis-formatted last message costs a job. And a third outcome, the question, needs a structured result to carry it.
 

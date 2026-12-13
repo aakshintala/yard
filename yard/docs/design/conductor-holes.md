@@ -33,6 +33,8 @@ What this test is not. A merge that is clean by this test is clean as text only.
 
 ## 2. A review that is lost with its last message
 
+Superseded (t-642). Every job below now ends through `yard job end`, with its result in the form, so no block is parsed and the `no_block` retry this section proposes was never reached. It is removed, with its resume and short ask. A job that ends through the tool and exits clean with no form gets the `no_result` retry instead (contracts.md, Conductor; parks.md).
+
 Today: a review, behaviour review or verify answers with one fenced block in its last message, and only the last message is read (the briefs say so). A job whose last message is lost, cut short, or followed by one stray line fails its parse, and the ticket parks `job_failed`. The review's work was done; only its delivery failed. A role then has to unpark it to run the same review again.
 
 | Rule | Detail |
@@ -83,7 +85,7 @@ Rejected: keeping a higher cap, such as three per ticket. Any number is reached 
 | Where | Change |
 |---|---|
 | contracts.md Conductor | A merge of main keeps the reviews only when `git merge-tree` of its parents gives its tree; otherwise `merge.resolved` and one review of the resolution |
-| contracts.md Events | New `merge.resolved` (`commit`, `conflicted[]`, `differs[]`); `job.retried` `rule` gains `no_block` |
+| contracts.md Events | New `merge.resolved` (`commit`, `conflicted[]`, `differs[]`); `job.retried` `rule` gained `no_block`, removed since (section 2) |
 | contracts.md Service | A panic in a pass is a failed pass |
 | briefs | New `review-merge.md` |
 
