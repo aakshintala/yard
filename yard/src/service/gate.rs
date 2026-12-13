@@ -3037,7 +3037,8 @@ mod tests {
                     &|_| {},
                     &mut || false,
                     &mut |asked| {
-                        let now = asked.ticket == Some(TicketId(1)) && marked.load(Ordering::SeqCst);
+                        let now =
+                            asked.ticket == Some(TicketId(1)) && marked.load(Ordering::SeqCst);
                         // Once marked, the waiter's refresh waits for the other's.
                         while now && !waiter_go.load(Ordering::SeqCst) {
                             std::thread::sleep(Duration::from_millis(5));
@@ -3076,7 +3077,8 @@ mod tests {
                             while !other_go.load(Ordering::SeqCst) {
                                 std::thread::sleep(Duration::from_millis(5));
                             }
-                            return asked.ticket == Some(TicketId(1)) && stale.load(Ordering::SeqCst);
+                            return asked.ticket == Some(TicketId(1))
+                                && stale.load(Ordering::SeqCst);
                         }
                         asked.ticket == Some(TicketId(1)) && marked.load(Ordering::SeqCst)
                     },
