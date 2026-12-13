@@ -40,6 +40,9 @@ pub struct Home {
     armed: bool,
     /// The list's height, as last laid out.
     height: f32,
+    /// The last read got no answer from `yardd`: set by a failed read, cleared by one that lands.
+    /// It outlives a read that kept the last lists, and the Loading of a retry.
+    down: bool,
 }
 
 // Home holds one; its size does not matter.
@@ -67,6 +70,7 @@ impl Home {
             pull: Rc::default(),
             armed: true,
             height: 0.0,
+            down: false,
         }
     }
 
@@ -186,6 +190,7 @@ fn reread(st: &mut State) {
             return;
         };
         home.reading = None;
+        home.down = answer.is_err();
         match answer {
             Ok(mut lists) => {
                 let origin = home.origin.clone();
@@ -686,6 +691,14 @@ pub enum Health {
 }
 
 impl Health {
+    /// The colour of the dot and the word, wherever they are drawn.
+    pub fn colour(self, k: &Kit) -> rune::Color {
+        match self {
+            Health::Paused => k.c.warning.fg,
+            Health::Down => k.c.danger.fg,
+        }
+    }
+
     pub fn word(self) -> &'static str {
         match self {
             Health::Paused => "paused",
@@ -706,7 +719,7 @@ pub(super) fn health(st: &State) -> Option<Health> {
 /// [`health`] for one Home.
 fn health_of(home: &Home) -> Option<Health> {
     match &home.read {
-        Read::Failed => Some(Health::Down),
+        _ if home.down => Some(Health::Down),
         Read::Ready(lists) if lists.nav.system.state == "paused" => Some(Health::Paused),
         _ => None,
     }
@@ -726,10 +739,7 @@ fn yard(health: Option<Health>, k: &Kit) -> El {
             .grow(1.0),
     );
     if let Some(h) = health {
-        let colour = match h {
-            Health::Paused => k.c.warning.fg,
-            Health::Down => k.c.danger.fg,
-        };
+        let colour = h.colour(k);
         line = line
             .child(el().w(8.0).h(8.0).radius(4.0).fill(colour).a11y_hidden())
             .child(text(h.word()).font(k.ty.small).color(colour).a11y_hidden());
@@ -784,17 +794,24 @@ fn warning(device: &Device, k: &Kit) -> Option<El> {
 /// Home under 900 points: the header with the Settings gear, the list of the card, Roles,
 /// Channels and "Yard", and the floating "+". The bar under it is [`super::bar`]'s.
 pub fn view(home: &Home, k: &Kit, _back: bool, device: &Device) -> El {
-    let body = not_ready(home, k).unwrap_or_else(|| match &home.read {
-        // The foot keeps the last row clear of the "+" floating over it.
-        Read::Ready(lists) => col()
+    let health = health_of(home);
+    // The foot keeps the last row clear of the "+" floating over it.
+    let foot = 16.0 + 52.0 + 8.0;
+    let body = match (not_ready(home, k), &home.read) {
+        (None, Read::Ready(lists)) => col()
             .w_full()
-            .pb(16.0 + 52.0 + 8.0)
+            .pb(foot)
             .child(col().w_full().px(12.0).pt(4.0).child(card(lists, k)))
             .child(roles(&lists.nav, k))
             .child(channels(&lists.nav, k))
-            .child(yard(health_of(home), k)),
+            .child(yard(health, k)),
+        // Down, with no lists to draw: the System row stays the way to System.
+        (Some(note), _) if health.is_some() => {
+            col().w_full().pb(foot).child(note).child(yard(health, k))
+        }
+        (Some(note), _) => note,
         _ => unreachable!("not_ready covers the other reads"),
-    });
+    };
     col()
         .key("home")
         .w_full()

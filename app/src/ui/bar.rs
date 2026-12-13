@@ -83,10 +83,7 @@ fn home_icon(health: Option<home::Health>, k: &Kit) -> El {
     let Some(h) = health else {
         return icon;
     };
-    let colour = match h {
-        home::Health::Paused => k.c.warning.fg,
-        home::Health::Down => k.c.danger.fg,
-    };
+    let colour = h.colour(k);
     el().child(icon).child(
         el().key("bar-home-dot")
             .w(8.0)
@@ -302,5 +299,47 @@ mod tests {
         let rt = home(&Arc::new(Fake::silent()));
         assert!(has(&rt, "bar-home-dot"));
         assert_eq!(tabs(&rt)[0].0, "Home, down");
+    }
+
+    #[test]
+    fn down_shows_while_the_first_read_fails_with_system_still_reachable() {
+        let mut rt = home(&Arc::new(Fake::silent()));
+        assert!(has(&rt, "home-error"), "the error view");
+        assert!(has(&rt, "home-system"), "the System row");
+        assert_eq!(tabs(&rt)[0].0, "Home, down");
+        click(&mut rt, "home-system");
+        assert!(matches!(rt.state.top(), Screen::System(_)));
+    }
+
+    #[test]
+    fn down_shows_when_a_refresh_gets_no_answer_after_a_read_that_landed() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = home(&fake);
+        assert!(!has(&rt, "bar-home-dot"));
+        fake.fall_silent();
+        rt.update(|st, _| home::refresh(st));
+        until(&mut rt, |st| home::health(st).is_some());
+        assert_eq!(tabs(&rt)[0].0, "Home, down");
+        assert!(has(&rt, "bar-home-dot"));
+        assert!(has(&rt, "home-system"));
+        // The lists stay; the dot goes when a read lands again.
+        fake.come_back();
+        rt.update(|st, _| home::refresh(st));
+        until(&mut rt, |st| home::health(st).is_none());
+        assert_eq!(tabs(&rt)[0].0, "Home");
+    }
+
+    #[test]
+    fn a_retry_after_a_failed_first_read_keeps_down_until_it_lands() {
+        let fake = Arc::new(Fake::silent());
+        let mut rt = home(&fake);
+        assert_eq!(tabs(&rt)[0].0, "Home, down");
+        fake.hold_reads("/api/nav");
+        click(&mut rt, "try-again");
+        assert!(
+            matches!(rt.state.top(), Screen::Home(h) if matches!(h.read, super::super::home::Read::Loading))
+        );
+        assert_eq!(tabs(&rt)[0].0, "Home, down", "while the retry is out");
+        fake.release_reads();
     }
 }
