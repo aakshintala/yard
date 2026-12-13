@@ -125,10 +125,9 @@
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # t-608: the worker config's lease_check, a field tests shorten and no file sets
 2750 yard/src/worker/mod.rs
-# reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
-1734 yard/src/worker/runner.rs
 # t-620: the runner's call table gains `remove` (body in runner/remove.rs) and its `events` reports a trailing partial event
-1743 yard/src/worker/runner.rs
+# t-614: the unread-bytes peer test polls with a bound for the peer's end, which macOS kqueue may not show at once
+1749 yard/src/worker/runner.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # t-649: the Order literal gains the order's ending brief field
 9346 yard/src/worker/tests.rs
