@@ -7,7 +7,6 @@ use rune::{El, ScrollSpec, col, row, text};
 use rune_kit::{Button, ButtonVariant, Kit};
 
 use super::setting::Setting;
-use super::stub::Stub;
 use super::settings::{self, line, note, size};
 use super::{Device, Screen, State, home};
 use crate::client::settings::{self as client, Settings as Read};
@@ -177,18 +176,13 @@ fn files(read: &Read, k: &Kit) -> El {
         .child(note("Changed in the config file", k))
 }
 
-/// A role's status sheet; a stub that names it until that screen is built (app.md, Tickets).
-fn open_sheet(st: &mut State, role: &str) {
-    super::push(st, Screen::Stub(Stub::new(format!("{} sheet", home::name(role)))));
-}
-
 fn roles(s: &Section, k: &Kit) -> El {
     let mut out = col().w_full();
     for role in &s.roles {
         let r = role.clone();
         out = out.child(
             line(format!("settings-role-{role}"), &home::name(role), None, false, k)
-                .on_press(move |st: &mut State| open_sheet(st, &r)),
+                .on_press(move |st: &mut State| super::sheet::open(st, &r)),
         );
     }
     out
