@@ -897,3 +897,56 @@ fn api_system_closes_a_worker_left_connected_when_yardd_started_again() {
     assert_eq!(mac["connected"], false);
     assert_eq!(mac["since"], kept.down_at.unwrap());
 }
+
+/// `models` (models.md section 5, t-184): per provider the picks,
+/// fallbacks, tokens and limit failures of the last 7 days, the model
+/// moves, and the minutes each `quota:<step>` wait was open.
+#[test]
+fn api_system_gives_the_model_measures_of_the_last_7_days() {
+    let world = world("system-models", Duration::from_secs(5));
+    let id = ticket(&world, "Built", &[]);
+    let run = world.store.start_run(id, "lane-host").unwrap();
+    let job = world.store.new_job(run, id, JobKind::Build).unwrap().id;
+    let entry = crate::ports::job_runner::JobModel {
+        model: "b".to_string(),
+        family: "f".to_string(),
+        provider: "p2".to_string(),
+    };
+    world
+        .store
+        .set_job_model(job, &entry, crate::types::Tier::Normal)
+        .unwrap();
+    let picked = json!({"job": job, "model": "b", "provider": "p2",
+                        "skipped": [{"model": "a", "why": "p1 depleted"}]});
+    for (name, payload) in [
+        ("job.model_picked", picked),
+        (
+            "job.retried",
+            json!({"job": job, "kind": "build", "rule": "quota"}),
+        ),
+    ] {
+        world.store.append_event(id, name, &payload).unwrap();
+    }
+    world
+        .store
+        .finish_job(
+            job,
+            crate::ports::job_runner::JobState::Failed,
+            "log",
+            Some(12),
+        )
+        .unwrap();
+    world.store.condition_hold("quota:build", id).unwrap();
+    world.clock.advance(Duration::from_secs(25 * 60));
+    world.store.condition_close("quota:build").unwrap();
+    assert_eq!(
+        json_of(&world, "/api/system")["models"],
+        json!({
+            "days": 7,
+            "providers": [{"provider": "p2", "picks": {"started": 1, "fallbacks": 1},
+                           "tokens": 12, "limit_failures": 1}],
+            "model_moves": {"moves": 0, "tickets": 0, "merged_clean": 0, "share": null},
+            "waited_minutes": [{"step": "build", "minutes": 25}],
+        })
+    );
+}
