@@ -563,7 +563,8 @@ pub trait GitHub {
 
     /// CI on the head of the base branch: green when every check passed, red
     /// when all have finished and one failed, pending while any is still
-    /// running or there are none.
+    /// running or there are none, or while a push run on the head has not
+    /// finished (its checks may not exist yet).
     fn base_ci(&self, repo: &str) -> Result<BaseCi, PortError>;
 
     /// The repo's open issues, pull requests left out, by number, every page.

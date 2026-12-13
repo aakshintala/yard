@@ -6,6 +6,7 @@
 //! limited" is retried after the wait it gives, a bounded number of times.
 
 mod auth;
+mod main_read;
 #[cfg(test)]
 pub(crate) mod stub;
 #[cfg(test)]
@@ -2371,17 +2372,7 @@ impl GitHub for LiveGitHub {
     }
 
     fn base_ci(&self, repo: &str) -> Result<BaseCi, PortError> {
-        let checks = self.checks(repo, &self.config.base_branch)?;
-        let states = || checks.iter().map(|check| check.state);
-        Ok(
-            if checks.is_empty() || states().any(|s| s == CheckState::Pending) {
-                BaseCi::Pending
-            } else if states().any(|s| s == CheckState::Failed) {
-                BaseCi::Red
-            } else {
-                BaseCi::Green
-            },
-        )
+        self.read_base_ci(repo)
     }
 
     fn base_failed(&self, repo: &str) -> Result<Vec<Check>, PortError> {

@@ -14,6 +14,7 @@ use rsa::RsaPrivateKey;
 use rsa::pkcs1::{EncodeRsaPrivateKey, EncodeRsaPublicKey, LineEnding};
 use serde_json::Value;
 
+mod main_read;
 mod replay;
 
 use super::stub::{Reply, Stub, reply};
@@ -1527,6 +1528,10 @@ fn one_ticket_router(line: &str) -> Reply {
             ok(&check_runs(&[("ci", "completed", r#""success""#)]))
         }
         "GET /repos/example/widgets/commits/main/status?per_page=100&page=1" => ok(&statuses(&[])),
+        "GET /repos/example/widgets/commits/main/status?per_page=1" => ok(r#"{"sha": "m0"}"#),
+        "GET /repos/example/widgets/actions/runs?branch=main&event=push&head_sha=m0&per_page=100&page=1" => {
+            ok(r#"{"total_count": 0, "workflow_runs": []}"#)
+        }
         "POST /repos/example/widgets/statuses/c1" => reply("", 201, "{}"),
         "PUT /repos/example/widgets/pulls/1/merge" => ok(r#"{"sha": "m1", "merged": true}"#),
         // Green CI with no rerun recorded asks whether a rerun was lost.
@@ -1542,7 +1547,7 @@ fn one_ticket_router(line: &str) -> Reply {
 /// merge, on fake git and a fake job runner, against the live adapter on the
 /// HTTP stub. Every row logged for the ticket is counted.
 #[test]
-fn one_ticket_from_open_pr_to_merge_logs_twenty_five_calls() {
+fn one_ticket_from_open_pr_to_merge_logs_twenty_seven_calls() {
     let stub = Stub::serve(one_ticket_router);
     let h = harness(&stub, "conductor");
     let ticket = h
@@ -1608,9 +1613,11 @@ fn one_ticket_from_open_pr_to_merge_logs_twenty_five_calls() {
         .count();
     // The behaviour review is a second pass at the review step: one more PR read.
     // Green CI with no rerun recorded lists the commit's Actions runs once.
-    // The build brief reads main's CI once for its known failing tests: two more.
+    // The build brief reads main's CI once for its known failing tests: two
+    // more, and two for main's head and its push runs, as checks that all
+    // finished are not main's state while a push run on the head waits (t-717).
     // The merge step writes the PR's title and body again: two more.
-    assert_eq!(for_ticket, 25, "{:?}", stub.lines());
+    assert_eq!(for_ticket, 27, "{:?}", stub.lines());
     assert_eq!(calls.len(), for_ticket, "a call was logged for no ticket");
 }
 
@@ -2264,53 +2271,6 @@ fn pending_runs_names_the_run_and_platform_of_each_unfinished_actions_check() {
         named,
         ["test (macos-14) (run 8 on self-hosted/macOS)", "docs"]
     );
-}
-
-#[test]
-fn base_ci_is_red_only_once_every_check_on_the_base_branch_finished() {
-    let base = |runs: String, statuses_json: String| {
-        vec![
-            reply(
-                "GET /repos/example/widgets/commits/main/check-runs?per_page=100&page=1",
-                200,
-                &runs,
-            ),
-            reply(
-                "GET /repos/example/widgets/commits/main/status?per_page=100&page=1",
-                200,
-                &statuses_json,
-            ),
-        ]
-    };
-    let mut script = vec![installation(), token(1)];
-    script.extend(base(
-        check_runs(&[("test", "completed", r#""success""#)]),
-        statuses(&[]),
-    ));
-    script.extend(base(
-        check_runs(&[("test", "completed", r#""success""#)]),
-        statuses(&[("lint", "pending")]),
-    ));
-    script.extend(base(check_runs(&[]), statuses(&[])));
-    script.extend(base(
-        check_runs(&[
-            ("test", "completed", r#""failure""#),
-            ("lint", "in_progress", "null"),
-        ]),
-        statuses(&[]),
-    ));
-    script.extend(base(
-        check_runs(&[
-            ("test", "completed", r#""failure""#),
-            ("lint", "completed", r#""success""#),
-        ]),
-        statuses(&[]),
-    ));
-    let stub = Stub::start(script);
-    let h = harness(&stub, "base");
-    let answers: Vec<BaseCi> = (0..5).map(|_| h.github.base_ci(REPO).unwrap()).collect();
-    use BaseCi::{Green, Pending, Red};
-    assert_eq!(answers, [Green, Pending, Pending, Pending, Red]);
 }
 
 #[test]
