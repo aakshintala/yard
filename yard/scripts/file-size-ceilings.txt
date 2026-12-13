@@ -279,6 +279,8 @@
 17664 yard/tests/end_to_end.rs
 # t-618: a ruling on a held head already pushed is refused, and the tests for it
 17661 yard/tests/end_to_end.rs
+# t-535: merged with main again; the summary token limit and stop retry add these lines on top of main
+17668 yard/tests/end_to_end.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # t-649: briefs per repo; raised to the size after the change
 2424 yard/tests/job_end.rs
