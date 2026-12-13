@@ -406,14 +406,12 @@
 # t-232 pipelines load from config: this file grew with the pipeline work and merges of main
 12638 yard/tests/service.rs
 # t-565: after merging main (main grew it again after this ticket's read-back change)
-9776 yard/src/conductor/drive.rs
+9768 yard/src/conductor/drive.rs
 # t-565: after merging main (main grew it again after this ticket's read-back change)
 1697 yard/src/store/mod.rs
 # t-565: after merging main (main's new tests joined this ticket's read-back tests)
 18364 yard/tests/end_to_end.rs
 # t-565: tests for the merge read-back lock ordering and the clock-measured bound
 18489 yard/tests/end_to_end.rs
-# t-565: the merge lock can be left to its lease when the unknown-outcome park cannot be written
-9788 yard/src/conductor/drive.rs
 # t-565: tests for the read bound and the unrecorded park
 18513 yard/tests/end_to_end.rs

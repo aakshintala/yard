@@ -18,8 +18,9 @@
 
 use std::time::Duration;
 
-use super::{Conductor, Halt, MergeLock};
-use crate::conductor::step::{ParkReason, ParkReport, Step};
+use super::{Conductor, Facts, Halt, MergeLock, merge_lock_wait};
+use crate::conductor::event::Event;
+use crate::conductor::step::{ParkReason, ParkReport, Step, Wait};
 use crate::ports::PortError;
 use crate::ports::github::{GitHub, PrSnapshot, PrState};
 use crate::store::Ticket;
@@ -52,6 +53,40 @@ pub(super) fn unanswered(error: &PortError) -> bool {
 }
 
 impl Conductor<'_> {
+    /// The merge call's result: the merge commit, or the halt the step ends
+    /// with. Kept apart from `step`, whose frame is at its stack limit.
+    pub(super) fn merge_result(
+        &self,
+        ticket: &Ticket,
+        pr: PrNumber,
+        head: &CommitSha,
+        facts: &Facts,
+        lock: Option<&MergeLock<'_>>,
+        merged: Result<CommitSha, PortError>,
+    ) -> Result<CommitSha, Halt> {
+        match merged {
+            Err(PortError::LockLost { .. }) => {
+                let lease = self.config().merge_lock_lease;
+                Err(merge_lock_wait(&ticket.repo, ticket.id, lease))
+            }
+            Err(PortError::NotMergeable { message, .. }) => {
+                let event = Event::MergeRefused {
+                    commit: head.clone(),
+                    message: message.clone(),
+                    count: facts.merge_refusals + 1,
+                };
+                self.append(ticket.id, &event)?;
+                Err(Halt::Wait(Step::Merge, Wait::MergeRefused(message)))
+            }
+            // No clear refusal: read the PR back under the lock (t-565).
+            Err(error) if unanswered(&error) => match lock {
+                Some(held) => self.read_back_merge(ticket, pr, held, error),
+                None => Err(error.into()),
+            },
+            merged => Ok(merged?),
+        }
+    }
+
     /// Read `pr` back after its merge call failed with `error`, under
     /// `lock`, which the caller releases when this returns. The merge
     /// commit when the PR merged; otherwise the halt the pass ends with,

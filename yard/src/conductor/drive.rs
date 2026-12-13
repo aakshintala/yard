@@ -2515,27 +2515,7 @@ impl Conductor<'_> {
                     // The record is cleared by the ticket's next claim.
                     eprintln!("yardd: ending {}'s merge record: {error}", ticket.id);
                 }
-                let commit = match merged {
-                    Err(PortError::LockLost { .. }) => {
-                        let lease = self.config().merge_lock_lease;
-                        return Err(merge_lock_wait(&ticket.repo, ticket.id, lease));
-                    }
-                    Err(PortError::NotMergeable { message, .. }) => {
-                        let event = Event::MergeRefused {
-                            commit: head.clone(),
-                            message: message.clone(),
-                            count: facts.merge_refusals + 1,
-                        };
-                        self.append(ticket.id, &event)?;
-                        return Err(Halt::Wait(Step::Merge, Wait::MergeRefused(message)));
-                    }
-                    // No clear refusal: read the PR back under the lock (t-565).
-                    Err(error) if merge_readback::unanswered(&error) => match &lock {
-                        Some(held) => self.read_back_merge(ticket, pr, held, error)?,
-                        None => return Err(error.into()),
-                    },
-                    merged => merged?,
-                };
+                let commit = self.merge_result(ticket, pr, head, facts, lock.as_ref(), merged)?;
                 // Recorded before the lock goes (t-565).
                 self.append(ticket.id, &Event::Merged { pr, commit })?;
                 drop(lock);
