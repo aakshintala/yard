@@ -68,6 +68,53 @@ mod tests {
         );
     }
 
+    /// The port the server builds for `yard import github` on a repo whose
+    /// base is `develop` reads `develop`'s head, not `main`'s: seen in the
+    /// request it sends to a local stand-in for GitHub.
+    #[test]
+    fn import_port_reads_develops_head_not_mains() {
+        use crate::ports::github::GitHub;
+        use crate::ports::github::live::stub::{Stub, reply};
+        use crate::ports::github::live::tests::key_file;
+        let stub = Stub::serve(|line| match line {
+            "GET /repos/example/widgets/installation" => reply(
+                "",
+                200,
+                r#"{"id": 42, "app_id": 1, "app_slug": "agents", "account": {"login": "example"}}"#,
+            ),
+            "POST /app/installations/42/access_tokens" => reply(
+                "",
+                201,
+                r#"{"token": "tok-1", "expires_at": "2099-12-01T13:00:00Z"}"#,
+            ),
+            "GET /repos/example/widgets/commits/develop/status?per_page=1" => {
+                reply("", 200, r#"{"sha": "d1"}"#)
+            }
+            other => reply("", 404, &format!("unexpected `{other}`")),
+        });
+        let key = key_file("base-branch-import");
+        let text = testing::text("yard.db")
+            .replacen("base_branch = \"main\"", "base_branch = \"develop\"", 1)
+            .replacen("\"keys/agents.pem\"", &format!("{key:?}"), 1)
+            .replacen("\"keys/reviewer.pem\"", &format!("{key:?}"), 1)
+            .replacen(
+                "api = \"https://api.github.com\"",
+                &format!("api = {:?}", stub.url),
+                1,
+            );
+        let config = Config::parse(&text, Path::new("/tmp")).unwrap();
+        assert_eq!(config.github.api, stub.url);
+        let port = import_port(&config, &github("example/widgets"), &TokenCache::default())
+            .unwrap();
+        let head = port.base_head("example/widgets").unwrap().unwrap();
+        assert_eq!(head.0, "d1", "{:?}", stub.lines());
+        assert!(
+            stub.lines().iter().all(|line| !line.contains("/main/")),
+            "{:?}",
+            stub.lines()
+        );
+    }
+
     #[test]
     fn import_of_a_repo_not_in_the_config_is_refused() {
         let error = import(&develop(), &github("example/nothing")).unwrap_err();

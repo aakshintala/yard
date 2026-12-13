@@ -1230,7 +1230,7 @@ impl LiveGit {
         }
         let head = format!("refs/heads/{}", self.main);
         let listed = self.git(&clone, &["ls-remote", "--heads", "origin", &head])?;
-        if listed.is_empty() {
+        if !(listed.lines()).any(|l| l.split_whitespace().nth(1) == Some(&head)) {
             return Err(failed(format!("{}: origin has no {head}", clone.display())));
         }
         for key in ["user.name", "user.email"] {

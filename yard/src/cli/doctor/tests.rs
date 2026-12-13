@@ -207,6 +207,33 @@ fn the_clone_is_checked_against_the_repos_base_branch() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// `ls-remote` matches a pattern against ref tails: origin's
+/// `other/refs/heads/main` is not its `refs/heads/main`.
+#[test]
+fn a_branch_whose_name_ends_in_the_base_branchs_ref_is_not_the_base_branch() {
+    let dir = temp_dir("nested-ref");
+    let path = install(&dir);
+    let clone = dir.join("clones/example/widgets");
+    git(
+        &clone,
+        &["push", "--quiet", "origin", "main:other/refs/heads/main"],
+    );
+    git(&clone, &["push", "--quiet", "origin", "--delete", "main"]);
+    let config = Config::load(&path).unwrap();
+    let problem = all_checks(&config)
+        .into_iter()
+        .find(|check| check.name == "clone example/widgets")
+        .unwrap()
+        .problem;
+    assert!(
+        problem
+            .as_ref()
+            .is_some_and(|text| text.contains("origin has no refs/heads/main")),
+        "{problem:?}"
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn a_check_whose_program_is_not_on_the_jobs_path_fails() {
     let dir = temp_dir("program");
