@@ -7562,6 +7562,7 @@ mod tests {
     use crate::store::Cause;
     use crate::testing::TempDir;
     use crate::types::Timestamp;
+    mod spec_gap_ruling;
 
     /// Clap builds the whole command tree on every parse, and a debug build
     /// gives each derived builder a frame as large as all its flags: before

@@ -164,7 +164,7 @@ What a role does with a park, all of it existing commands:
 | Move | Command |
 |---|---|
 | Send the lane back with guidance | `yard unpark <ticket> --note <text>` (#109): the note reaches the next job's brief and the PR body |
-| Settle a question or a finding | `yard answer` (releases a `questions` park), `yard settle` (releases a `round_limit` or `surveyor` park when no open finding is left, a `finding_stuck` park when no stuck finding is left, a `spec_gap` park when no unanswered `spec_gap` finding is left), `yard unpark --ruling` |
+| Settle a question or a finding | `yard answer` (releases a `questions` park), `yard settle` (releases a `round_limit` or `surveyor` park when no open finding is left, a `finding_stuck` park when no stuck finding is left, a `spec_gap` park when no unanswered `spec_gap` finding is left), `yard unpark --ruling`. On a `spec_gap` park the one command that rules is `yard unpark <ticket> --ruling <text>`, and its alert names it: the ruling decides every gap the park names, a surveyor hold on one included, the findings stay open for the fix, and no `yard settle` follows (t-616) |
 | Send the lane to repair with a ruling | `yard unpark <ticket> --ruling <text>` on a park where a check ran and failed, or on a `merge_conflict` park; section 3a says what runs. A plain `yard unpark` runs as before |
 | Run a failed check again: the host failed it, not the change | `yard unpark <ticket> --recheck`, with or without `--ruling`, on a `job_failed` park at the check step: the check runs again before any repair; a pass goes on to push, a failure sends the lane to repair. Refused on any other park, naming its reason and step. Section 3a |
 | Lift a brake | `yard unpark` for `round_limit`, `spend.stopped` and `no_progress`. An unpark of a `round_limit` park is the acknowledgement: the ticket runs its next round, and every later one, with no `yard ack` (`yard ack` alone leaves the ticket stopped) |
@@ -267,7 +267,8 @@ The change should not be made. The taker reads the workflow edit and rules that 
 
 | Unpark of a `workflow_edit` park | The remote branch's head | What happens |
 |---|---|---|
-| Plain, or with a ruling | Equals the head the park recorded | As identities.md: `yardd` records `Pushed` and goes on. A ruling is recorded as a decision |
+| Plain | Equals the head the park recorded | As identities.md: `yardd` records `Pushed` and goes on |
+| With `--ruling` | Equals the head the park recorded | Refused, and the park stays: the change is already pushed, so a send-back would not undo it and recording the push would go on against the ruling. The refusal names the plain unpark (t-618) |
 | With `--ruling` | Is what it was when the ticket parked (nothing pushed) | A fix job starts on the job that made the head, with the ruling and the park's `paths` in its brief. Its commit goes to the local check and then to the push step, which compares again: no workflow change pushes as any head does, and a workflow change parks `workflow_edit` again |
 | Plain | Is what it was when the ticket parked | Refused, naming both shas, as today |
 | Either | Anything else | Refused, naming the three shas: someone pushed a commit that is not the parked head |
