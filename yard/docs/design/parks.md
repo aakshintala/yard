@@ -305,9 +305,11 @@ Where roles share `yardd`'s account. A role's session that runs under `yardd`'s 
 
 | Rule | Detail |
 |---|---|
-| Stale | A park whose topic has no post from its taker for `[parks] stale_hours` (default 4) |
+| Stale | A park whose taker has not acted on it for `[parks] stale_hours` (default 4, at least 1). An action is a post in the park's topic, or a record on the ticket the taker wrote (an unpark, answer, move or ruling), since the topic opened; the clock starts when the topic opens. Measured by action, not by posts alone, so the rule holds when the board no longer gives a park a thread |
+| The owner's park | A park whose taker is `owner` is skipped: it is already in the owner's Needs you, and the absent test means nothing for the owner (D-149-1) |
+| A moved park | A `park.moved` opens a new topic to the new taker, which starts a fresh clock and allows a fresh alert: the new taker can sit on it too. So the alert is once per taker, bounded by the number of moves (D-149-1) |
 | A taker that is not there | The limit is `[parks] absent_minutes` (default 30) while the taker has no running activation and no connected `yard wait`. A taker is connected while a `yard wait --for <taker>` call is open, and for 60 seconds after one returns. A `yard wait` that is retrying after `yardd` restarted is not connected. A taker that is working gets the 4 hours; one that is gone is reported at once |
-| What happens | One `alert` post to `owner`, naming the ticket, the reason, the taker and the age. Not repeated for that park |
+| What happens | One `alert` post to `owner`, naming the ticket, the reason, the taker and the age. Not repeated for that park while its taker stays the same |
 | With activations (roles.md section 3) | An activation on a park that ends unsettled twice already posts its alert (roles.md section 3; console-api.md (Alerts a role acts on) says who gets it); the stale rule covers a taker that never started |
 | A parked ticket and its lane | A parked ticket does not take a lane (#131), so a stale park costs a ticket's time and no capacity |
 

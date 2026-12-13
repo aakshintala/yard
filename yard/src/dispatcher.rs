@@ -285,6 +285,13 @@ impl Dispatcher {
         {
             eprintln!("yardd: sending the owner alerts their role left: {error}");
         }
+        let parks = self.config.parks;
+        if let Err(error) = self
+            .store
+            .alert_stale_parks(parks.stale_hours, parks.absent_minutes)
+        {
+            eprintln!("yardd: sending the owner the parks nobody acts on: {error}");
+        }
         self.delete_old_saves(now);
         self.keep_session_log();
         self.delete_old_spans(now);

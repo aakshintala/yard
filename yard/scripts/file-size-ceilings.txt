@@ -76,6 +76,10 @@
 7398 yard/src/dispatcher.rs
 2603 yard/src/import.rs
 7398 yard/src/dispatcher.rs
+# t-149: [parks] stale_hours must live beside absent_minutes in the Parks table, with its load check and test; its default test also covers an omitted key and an omitted [parks] table
+6850 yard/src/config.rs
+# t-149: the tick calls the stale-park alert beside the other owner alerts
+7401 yard/src/dispatcher.rs
 6799 yard/src/config.rs
 # t-550: the local gauge read takes the shared disk lock, so a clear's credit is not counted twice
 7398 yard/src/dispatcher.rs
@@ -158,6 +162,8 @@
 1530 yard/src/store/improve.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # t-667 (repos.md S7): the cpu_readings module and its export
+# t-149: declares the new store module stale_parks
+1686 yard/src/store/mod.rs
 # t-634: the supersede module and the migration's data step add two lines
 # t-667 (repos.md S7): the cpu_readings module and its re-export, after the merge with main
 1687 yard/src/store/mod.rs

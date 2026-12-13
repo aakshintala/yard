@@ -568,10 +568,12 @@ wait_days = 90
 # tool_result_max_lines = 20
 
 # When a park nobody acts on reaches the owner (docs/design/parks.md,
-# section 4). While the park's taker has no running activation and no
-# `yard wait --for <taker>` open (or returned in the last 60 seconds), the
-# owner hears after absent_minutes. At least 1.
+# section 4): once its taker has not acted on it for stale_hours. While the
+# park's taker has no running activation and no `yard wait --for <taker>`
+# open (or returned in the last 60 seconds), the owner hears after
+# absent_minutes instead. Each at least 1.
 [parks]
+stale_hours = 4
 absent_minutes = 30
 
 # Who gets the alerts a role acts on (docs/design/console-api.md, Amendment
