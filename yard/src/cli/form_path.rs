@@ -69,7 +69,7 @@ fn resolve(path: &Path) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing::{command, TempDir};
+    use crate::testing::{TempDir, command};
 
     /// A git checkout and a directory beside it, in a fresh temp dir the
     /// returned guard removes when the test ends.
