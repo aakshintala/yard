@@ -13,19 +13,19 @@ One more check, on every ticket: Does the ticket say, in words a reader who has 
 
 ## How to end
 
-End the job with `yard job end <outcome> --form - <<'EOF'`, with the form, a JSON object, on the next lines, then `EOF`. yard checks the form and says which field is wrong; correct it and run it again until it says `recorded`. Then stop: your last message is not read. Name no host, user name, token or path outside the repo in any field.
+End the job with `yard job end <outcome> --form - <<'EOF'`, then the form, a JSON object, then `EOF`. yard says which field is wrong; correct it and rerun until it says `recorded`. Then stop: your last message is not read. Name no host, user name, token or path outside the repo in any field.
 
 `done`, with:
 
 - `questions`: a list of the questions, each with its options; `[]` when there are none.
 - `description`: `ok`, `problem`, `after` or `problem,after`: which of the two parts the ticket is missing. Default `ok`.
 
-`question`, only when you cannot do this pass itself without an answer no doc gives (a question about the ticket goes in `questions`): `question`, `kind` (`design`, `process` or `tools`) and `checked` (what you read before asking).
+`question`, only when this pass itself needs an answer no doc gives (one about the ticket goes in `questions`): `question`, `kind` (`design`, `process` or `tools`) and `checked` (what you read).
 
 `blocked`, when you cannot go on and a question would not help: `blocked` is an object with `kind` and `details`.
 
-- `environment` when the host or a tool stopped you and the change is not the cause (a command killed for memory, a full disk, a service that is down, a missing program). `details`: what failed, with the command and its last error line.
-- `denied` when a permission guard refused a command you need. Do not try another way to run it. Add `command` (the exact command), `cwd` (the directory it ran in) and `refused` (the refusal line, word for word).
+- `environment` when the host or a tool stopped you, not the change (a command killed for memory, a full disk). `details`: the failed command and its last error line.
+- `denied` when a permission guard refused a command you need. Do not try another way to run it. Add `command` (exact), `cwd` and `refused` (the refusal line, word for word).
 - `other` for anything else, with `details` saying what stops you.
 
 Add `summary`: one line of at most 80 bytes saying what stopped you, for a reader who has not seen the ticket. Say the thing, not the category: "the box was overloaded", not "an environment problem".
