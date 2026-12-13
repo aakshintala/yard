@@ -316,11 +316,16 @@ mod tests {
 
     const ORIGIN: &str = "https://yard.example.ts.net";
 
+    /// Where the test servers listen: the IPv6 loopback, so that no server can take a port
+    /// a test holds closed on 127.0.0.1 (`a_closed_port_is_no_answer`) between its release
+    /// and the request to it.
+    const SERVE_ON: &str = "[::1]:0";
+
     /// A server on this machine that gives every connection `response`, byte for byte, and
     /// closes it. Returns its origin.
     fn serve(response: Vec<u8>) -> String {
         use std::io::{Read, Write};
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let listener = std::net::TcpListener::bind(SERVE_ON).unwrap();
         let origin = format!("http://{}", listener.local_addr().unwrap());
         std::thread::spawn(move || {
             for mut conn in listener.incoming().flatten() {
@@ -335,7 +340,7 @@ mod tests {
     /// As [`serve`], and sends each request's head down the channel.
     fn serve_heads(response: Vec<u8>) -> (String, std::sync::mpsc::Receiver<String>) {
         use std::io::{Read, Write};
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let listener = std::net::TcpListener::bind(SERVE_ON).unwrap();
         let origin = format!("http://{}", listener.local_addr().unwrap());
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
@@ -627,6 +632,32 @@ mod tests {
             .port();
         let origin = format!("http://127.0.0.1:{port}");
         assert_eq!(nav::get(&Http::new(), &origin), Err(ReadError::NoAnswer));
+    }
+
+    #[test]
+    fn a_closed_port_is_no_answer_while_others_serve() {
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let s2 = stop.clone();
+        let churn = std::thread::spawn(move || {
+            while !s2.load(std::sync::atomic::Ordering::Relaxed) {
+                let _ = serve(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\n{}".to_vec());
+            }
+        });
+        let mut wrong = 0;
+        for _ in 0..2000 {
+            let port = std::net::TcpListener::bind("127.0.0.1:0")
+                .unwrap()
+                .local_addr()
+                .unwrap()
+                .port();
+            let origin = format!("http://127.0.0.1:{port}");
+            if nav::get(&Http::new(), &origin) != Err(ReadError::NoAnswer) {
+                wrong += 1;
+            }
+        }
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        let _ = churn.join();
+        assert_eq!(wrong, 0, "a closed port was answered by another server");
     }
 
     #[test]
