@@ -422,7 +422,8 @@ fn close_topics(store: &Store, name: &str) -> Result<Vec<i64>, String> {
     let why = format!("{name} was removed as a role (yard role remove)");
     let mut closed = Vec::new();
     for topic in store.open_topics(name).map_err(error)? {
-        if topic.root.addressee != name {
+        // Its standing topic is never closed (roles.md section 10).
+        if topic.root.addressee != name || store.is_standing_topic(topic.root.id).map_err(error)? {
             continue;
         }
         store

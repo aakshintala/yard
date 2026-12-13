@@ -281,8 +281,9 @@ pub fn restore(store: &Store, config: &Config, id: i64) -> Result<(String, i64, 
     // Taken before the brief reads the store, as at a start.
     let shown_seq = store.write_seq().map_err(|error| error.to_string())?;
     let brief = activation_brief(store, config, &row, charter_path, subject)?;
-    let text =
-        crate::brief::restore(store, &role, &brief, subject).map_err(|error| error.to_string())?;
+    let text = crate::brief::restore(store, &role, &brief, subject)
+        .map_err(|error| error.to_string())?
+        + &store.restore_tail(row.session_id).map_err(|error| error.to_string())?;
     Ok((text, shown_seq, brief.stable_hash()))
 }
 
@@ -1071,6 +1072,7 @@ pub fn helper_output(helper: &Helper) -> Result<crate::cli::Output, String> {
 
 #[cfg(test)]
 mod tests {
+    mod standing;
     mod standup;
 
     use std::path::Path;

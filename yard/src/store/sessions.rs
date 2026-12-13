@@ -251,6 +251,25 @@ fn row_write(row: &Row<'_>) -> rusqlite::Result<Write> {
 }
 
 impl Store {
+    /// [`session_key`] for `role`, with its standing topic with the owner
+    /// its one `dm` session (roles.md section 10).
+    fn session_key_of(
+        &self,
+        role: &str,
+        subject: Subject,
+        ticket: Option<TicketId>,
+        activation: i64,
+    ) -> Result<(&'static str, String, Option<String>), StoreError> {
+        if ticket.is_none()
+            && matches!(subject.kind, SubjectKind::Topic | SubjectKind::Post)
+            && let Some(id) = subject.id
+            && self.standing_role(id)?.as_deref() == Some(role)
+        {
+            return Ok(("dm", format!("dm:{role}"), None));
+        }
+        Ok(session_key(subject, ticket, activation))
+    }
+
     /// Give activation `id` of `role` its session by the table of section
     /// 10, adding the session when the subject has none yet. For the
     /// caller's transaction.
@@ -261,7 +280,7 @@ impl Store {
         subject: Subject,
         ticket: Option<TicketId>,
     ) -> Result<i64, StoreError> {
-        let (kind, key, other) = session_key(subject, ticket, id);
+        let (kind, key, other) = self.session_key_of(role, subject, ticket, id)?;
         let found: Option<i64> = self
             .conn
             .query_row(
@@ -294,7 +313,7 @@ impl Store {
         subject: Subject,
         ticket: Option<TicketId>,
     ) -> Result<Option<RoleSession>, StoreError> {
-        let (kind, key, other) = session_key(subject, ticket, 0);
+        let (kind, key, other) = self.session_key_of(role, subject, ticket, 0)?;
         if matches!(kind, "due" | "improve") {
             return Ok(None);
         }

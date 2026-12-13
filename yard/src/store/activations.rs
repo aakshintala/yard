@@ -541,7 +541,7 @@ impl Store {
                     role,
                     Subject::of(SubjectKind::Topic, Some(topic.root.id)),
                     topic.root.ticket,
-                    false,
+                    post.sender == OWNER && self.is_standing_topic(topic.root.id)?,
                     YARDD,
                 )?;
             }

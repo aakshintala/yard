@@ -939,7 +939,7 @@ Evidence: twelve compactions of one long session on Claude Code. Each of the ele
 
 Each role has one standing topic with the owner, of kind `dm`, opened by `yardd` when the role is configured and never closed. A second is refused. It has one session, which compacts as any other does.
 
-- A post from `owner` to the role with no ticket and no `reply_to` lands in it as a reply. One with a ticket goes to the ticket's session.
+- A post from `owner` to the role with no ticket, no `reply_to`, no work and no tagged role lands in it as a reply. One with a ticket goes to the ticket's session.
 - The console's Direct view of a role (console-api.md, `GET /api/direct/{role}`) shows every topic between the owner and the role that has no piece of work as one stream. It stays that: the standing topic and any topic split from it appear there together. Its composer always replies in the standing topic. The console calls a topic a thread; the store and these documents keep `topic` until the commands are renamed.
 - A matter that needs more than a few exchanges gets its own topic: the role opens it (issue #66), with the ticket when there is one, and names it in the standing topic. The console's triage places it like any other topic.
 - After each compaction of this session, `restore` ends with a line asking the session to open a topic for each matter still open in it and to name those topics in the session.

@@ -1145,9 +1145,8 @@ pub fn direct(
         .collect::<Result<Vec<_>, _>>()?;
     Ok(Some(json!({
         "role": role,
-        // roles.md R17 opens each role's standing topic with the owner; until
-        // it lands no role has one, and the page keeps the old composer rule.
-        "standing": null,
+        // The role's standing topic with the owner (roles.md section 10).
+        "standing": store.standing_topic(role)?,
         "topics": topics,
         "next_before": next_before,
         "activity": activity,

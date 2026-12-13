@@ -2217,6 +2217,8 @@ pub fn started(
     // No session from before the start can take an owner's answer
     // (D-283-1, 1).
     store.expire_permissions(None, crate::store::ExpiredWhy::Restart)?;
+    // Each role's standing topic with the owner (roles.md section 10).
+    store.open_standing_topics(&config.role_names())?;
     Ok(shared)
 }
 

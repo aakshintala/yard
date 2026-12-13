@@ -795,7 +795,7 @@ An `alert` addressed to `owner` is a thread root, so trouble arrives as a thread
 
 A Direct thread has no channel, and its subscribers are the owner and one role. The Direct conversation with a role is those threads, shown as one conversation.
 
-- The Direct composer always replies in the role's standing topic with the owner (roles.md section 10). Until the standing topics exist (roles.md (The standing topic with the owner)), it replies in the newest thread with the role, or starts a new one when there is none. A thread the role split out of the standing topic still shows in the Direct conversation, and a reply to one of its posts, made with that post's Reply control, goes to that thread.
+- The Direct composer always replies in the role's standing topic with the owner (roles.md section 10). A thread the role split out of the standing topic still shows in the Direct conversation, and a reply to one of its posts, made with that post's Reply control, goes to that thread.
 - A talk with several roles is a thread in a channel. A role that tags another role into a Direct thread through `yard post` subscribes it, and the thread shows in General from then: a role pulling another role in is how work is handed on. "Screens", The Direct box, says what the page offers.
 
 ### The owner as a participant

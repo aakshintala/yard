@@ -841,20 +841,21 @@ fn open_write(
         }
     };
     let post = store.joined(|| {
-        let post = store.new_post_placed(
-            &NewPost {
-                sender: OWNER.to_string(),
-                addressee: Some(addressee.clone()),
-                kind: PostKind::Note,
-                ticket: None,
-                reply_to: from,
-                body: text,
-            },
-            &tags,
-            &cc,
-            work.as_deref(),
-            None,
-        )?;
+        let new = NewPost {
+            sender: OWNER.to_string(),
+            addressee: Some(addressee.clone()),
+            kind: PostKind::Note,
+            ticket: None,
+            reply_to: from,
+            body: text,
+        };
+        let write = || store.new_post_placed(&new, &tags, &cc, work.as_deref(), None);
+        // A note to be triaged opens its own thread; a Direct one lands in
+        // the role's standing topic (roles.md section 10).
+        let post = match triaged {
+            true => store.outside_standing(write)?,
+            false => write()?,
+        };
         if triaged {
             store.mark_triage(post.id)?;
         }
@@ -870,7 +871,7 @@ fn open_write(
             0 | 1 => addressee,
             _ => named.join(", "),
         }),
-        "topic": post.id,
+        "topic": post.topic.unwrap_or(post.id),
     });
     Ok((reply, Some(post.id)))
 }
