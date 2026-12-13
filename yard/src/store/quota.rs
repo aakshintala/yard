@@ -255,8 +255,7 @@ impl Store {
 
     /// `model_moves` since `since`: each `unparked` that carries a `model`,
     /// and of the tickets moved, those that merged after their last move
-    /// with no further park. Until `yard unpark --model` exists no record
-    /// carries one, so every count is zero (D-184-1).
+    /// with no further park: `yard unpark --model` writes the `model`.
     pub fn model_moves(&self, since: Timestamp) -> Result<ModelMoves, StoreError> {
         let mut statement = self.conn.prepare(
             "SELECT ticket_id, seq FROM events WHERE name = ?1 AND at >= ?2
