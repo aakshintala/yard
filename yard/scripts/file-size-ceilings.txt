@@ -41,7 +41,8 @@
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # raised for t-623 (DECISION-trial-1): red-main fix gets one review round and first claim on build slots
 # t-596: the PR mergeable state is three-valued (UNKNOWN names itself in a ci_missing park), with tests
-4772 yard/src/conductor/position.rs
+# t-634: Facts keeps the newest review per node and calls supersede; the rule and its tests are in conductor/supersede.rs
+4776 yard/src/conductor/position.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # t-608: lease_override lets tests run a claim lease of milliseconds
 # t-649: briefs per repo; raised to the size after the change
@@ -111,7 +112,8 @@
 1564 yard/src/store/handoffs.rs
 1530 yard/src/store/improve.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
-1683 yard/src/store/mod.rs
+# t-634: the supersede module and the migration's data step add two lines
+1685 yard/src/store/mod.rs
 1517 yard/src/store/owner_said.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 2301 yard/src/store/parks.rs
