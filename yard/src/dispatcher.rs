@@ -349,6 +349,8 @@ impl Dispatcher {
             }
         }
         if !connected(&self.config, &self.shared, host) {
+            let now = self.clock.now().0;
+            crate::summaries::host_down(&self.store, &self.config, &self.shared, now);
             return;
         }
         let result = self

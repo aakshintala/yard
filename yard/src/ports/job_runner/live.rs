@@ -539,6 +539,11 @@ pub struct Order {
     /// `None` for a job that runs no model.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ending: Option<String>,
+    /// The most input plus output tokens a model job may use: a builtin
+    /// job's supervisor stops it once its turns reach this. `None`: no
+    /// limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token_limit: Option<u64>,
 }
 
 /// The tools a job is pinned to: the version's dir, and the variables each
@@ -1874,6 +1879,7 @@ impl LiveJobRunner {
             permission: None,
             format: None,
             ending: None,
+            token_limit: spec.token_limit,
         };
         if spec.kind == JobKind::Check {
             let mut check = CheckOrder {
