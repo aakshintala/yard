@@ -23,6 +23,7 @@ use crate::types::FindingId;
 use crate::types::{CommitSha, ReviewId, TicketId, Tier};
 
 mod pasted_text;
+mod sccache;
 mod witness;
 use witness::{Witness, wait_for_session};
 
@@ -298,6 +299,7 @@ impl Setup {
             follow_up: None,
         };
         JobSpec {
+            models: None,
             command: None,
             quota: Default::default(),
             not_harness: Vec::new(),
@@ -561,6 +563,7 @@ fn an_activation_job_runs_its_brief_on_the_roles_model_with_yard_activation_set(
     let runner = setup.runner();
     let text = setup.record("DONE", "Closed the topic.");
     let spec = JobSpec {
+        models: None,
         head: None,
         kind: JobKind::Activation,
         brief: "## How an activation works\n\nThe brief.\n".to_string(),
@@ -611,6 +614,7 @@ fn a_helper_job_runs_delegated_with_its_activation_and_no_token() {
     let runner = LiveJobRunner::new(config);
     let text = setup.record("DONE", "The diff renames one field.");
     let spec = JobSpec {
+        models: None,
         head: None,
         kind: JobKind::Helper,
         brief: "Read the diff and say what it renames.\n".to_string(),
@@ -911,7 +915,11 @@ fn a_check_starts_sccache_with_a_temp_dir_that_outlives_the_run() {
     let log = fs::read_to_string(runner.result(&job).unwrap().log).unwrap();
     assert_eq!(log.trim(), tmp.join(key).display().to_string());
     let started = fs::read_to_string(setup.root.join("sccache.log")).unwrap();
-    assert_eq!(started, format!("--start-server {}\n", tmp.display()));
+    let shown = tmp.display();
+    assert_eq!(
+        started,
+        format!("--start-server {shown}\n--show-stats {shown}\n")
+    );
     assert!(!tmp.join(key).exists());
     assert!(tmp.is_dir());
 }
@@ -1337,6 +1345,7 @@ fn every_brief_with_the_ticket_fills_the_docs_section() {
     let runner = LiveJobRunner::new(setup.config());
     let docs = "## Repo docs\n\nRead these files of the repo before you start:\n\n- `AGENTS.md`\n";
     let spec = JobSpec {
+        models: None,
         head: None,
         token: None,
         docs: docs.to_string(),
@@ -1543,6 +1552,7 @@ fn question_prompt(kind: TicketKind) -> String {
         .models
         .insert((JobKind::Questions, Tier::Normal), reviewer);
     let spec = JobSpec {
+        models: None,
         head: None,
         token: None,
         ticket_kind: kind,
@@ -1753,6 +1763,7 @@ fn a_check_reaches_the_credential_helper_with_its_config() {
         .to_string();
     let runner = LiveJobRunner::new(live);
     let spec = JobSpec {
+        models: None,
         head: None,
         token: None,
         worktree: lane,
@@ -2513,6 +2524,28 @@ fn a_not_harness_mark_skips_that_harnesses_entries_for_every_kind() {
     }
 }
 
+/// A job node's `models` names the step whose list the job walks, in place
+/// of the list of its kind.
+#[test]
+fn a_node_that_names_a_models_list_takes_that_steps_list() {
+    let setup = Setup::new("node-models");
+    let mut config = setup.config();
+    config.models.insert(
+        (JobKind::Diagnose, Tier::Normal),
+        vec![entry("example/diagnoser", "d")],
+    );
+    let runner = LiveJobRunner::new(config);
+    let mut spec = setup.spec(JobKind::Build);
+    spec.authors.clear();
+    let own = runner.pick(&spec).unwrap().chosen.unwrap().model;
+    assert_eq!(own, "example/builder");
+    spec.models = Some(JobKind::Diagnose);
+    assert_eq!(
+        runner.pick(&spec).unwrap().chosen.unwrap().model,
+        "example/diagnoser"
+    );
+}
+
 /// A fix whose build's family has an entry the ticket's marks pass over takes
 /// the next entry of another family instead of waiting for the first.
 #[test]
@@ -2855,6 +2888,7 @@ fn a_failed_check_reruns_its_failing_tests_on_the_base_tip_and_names_those_faili
     let runner = LiveJobRunner::new(config);
     let key = "t-3-check-1-1";
     let spec = JobSpec {
+        models: None,
         head: None,
         token: None,
         worktree: lane,
@@ -2945,6 +2979,7 @@ fn a_failed_test_that_passes_its_rerun_passes_the_check_and_is_named_flaky() {
     let runner = LiveJobRunner::new(config);
     let key = "t-3-check-1-1";
     let spec = JobSpec {
+        models: None,
         head: None,
         token: None,
         worktree: lane,
@@ -2985,6 +3020,7 @@ fn a_test_that_fails_its_rerun_too_goes_on_alone_to_the_base_run() {
     let runner = LiveJobRunner::new(config);
     let key = "t-3-check-1-1";
     let spec = JobSpec {
+        models: None,
         head: None,
         token: None,
         worktree: lane,
@@ -3028,6 +3064,7 @@ fn a_check_rerun_whole_that_passes_names_no_test_flaky() {
         let runner = LiveJobRunner::new(config);
         let key = "t-3-check-1-1";
         let spec = JobSpec {
+            models: None,
             head: None,
             token: None,
             worktree: lane,
@@ -3072,6 +3109,7 @@ fn a_rerun_that_fails_early_leaves_the_tests_it_never_ran_failed() {
     let runner = LiveJobRunner::new(config);
     let key = "t-3-check-1-1";
     let spec = JobSpec {
+        models: None,
         head: None,
         token: None,
         worktree: lane,
@@ -3105,6 +3143,7 @@ fn a_rerun_that_fails_a_new_test_besides_the_old_one_names_both() {
     let runner = LiveJobRunner::new(config);
     let key = "t-3-check-1-1";
     let spec = JobSpec {
+        models: None,
         head: None,
         token: None,
         worktree: lane,
@@ -3139,6 +3178,7 @@ fn a_rerun_that_names_a_test_without_a_pass_line_shows_no_flake() {
     let runner = LiveJobRunner::new(config);
     let key = "t-3-check-1-1";
     let spec = JobSpec {
+        models: None,
         head: None,
         token: None,
         worktree: lane,
@@ -3172,6 +3212,7 @@ fn a_rerun_log_naming_a_longer_test_does_not_show_a_shorter_one_ran() {
     let runner = LiveJobRunner::new(config);
     let key = "t-3-check-1-1";
     let spec = JobSpec {
+        models: None,
         head: None,
         token: None,
         worktree: lane,
@@ -3200,6 +3241,7 @@ fn a_check_that_fails_its_whole_rerun_too_fails() {
     let runner = LiveJobRunner::new(config);
     let key = "t-3-check-1-1";
     let spec = JobSpec {
+        models: None,
         head: None,
         token: None,
         worktree: lane,
@@ -3236,6 +3278,7 @@ fn a_failed_check_on_a_branch_behind_main_makes_no_base_run() {
     let runner = LiveJobRunner::new(config);
     let key = "t-3-check-1-1";
     let spec = JobSpec {
+        models: None,
         head: None,
         token: None,
         worktree: lane,
@@ -3273,6 +3316,7 @@ fn a_failed_check_that_names_no_test_reports_none_and_runs_no_base() {
     let runner = LiveJobRunner::new(config);
     let key = "t-3-check-1-1";
     let spec = JobSpec {
+        models: None,
         head: None,
         token: None,
         worktree: lane,
@@ -3314,6 +3358,7 @@ fn a_base_run_is_killed_at_the_base_timeout_and_names_nothing_failing_there() {
     let runner = LiveJobRunner::new(config);
     let key = "t-3-check-1-1";
     let spec = JobSpec {
+        models: None,
         head: None,
         token: None,
         worktree: lane,
@@ -3358,6 +3403,7 @@ fn a_base_run_gets_the_base_timeout_not_the_check_timeout() {
     let runner = LiveJobRunner::new(config);
     let key = "t-3-check-1-1";
     let spec = JobSpec {
+        models: None,
         token: None,
         worktree: lane,
         ..setup.spec(JobKind::Check)
@@ -3396,6 +3442,7 @@ fn run_check_under_order_timeouts(
     config.check = setup.script("check.sh", script);
     config.check_tests = Some(config.check.clone());
     let spec = JobSpec {
+        models: None,
         token: None,
         worktree: lane,
         ..setup.spec(JobKind::Check)
@@ -3491,6 +3538,7 @@ fn stopping_a_check_during_its_base_run_stops_that_run_and_removes_its_worktree(
     let runner = LiveJobRunner::new(config);
     let key = "t-3-check-1-1";
     let spec = JobSpec {
+        models: None,
         head: None,
         token: None,
         worktree: lane,
@@ -3540,6 +3588,7 @@ fn a_check_with_a_separator_in_an_earlier_command_reruns_its_failing_tests_on_th
     let runner = LiveJobRunner::new(config);
     let key = "t-3-check-1-1";
     let spec = JobSpec {
+        models: None,
         head: None,
         token: None,
         worktree: lane,
@@ -3579,6 +3628,7 @@ fn a_failed_check_with_no_check_tests_makes_no_base_run_and_names_none_failing_t
     let runner = LiveJobRunner::new(config);
     let key = "t-3-check-1-1";
     let spec = JobSpec {
+        models: None,
         head: None,
         token: None,
         worktree: lane,
@@ -3621,6 +3671,7 @@ fn a_base_run_left_running_when_check_tests_is_unset_is_stopped_on_wait() {
     let runner = LiveJobRunner::new(config.clone());
     let key = "t-3-check-1-1";
     let spec = JobSpec {
+        models: None,
         head: None,
         token: None,
         worktree: lane,
@@ -3673,6 +3724,7 @@ fn a_timed_out_check_runs_its_failed_and_still_running_tests_on_the_base() {
     let runner = LiveJobRunner::new(config);
     let key = "t-3-check-1-1";
     let spec = JobSpec {
+        models: None,
         head: None,
         token: None,
         worktree: lane,
@@ -3826,6 +3878,7 @@ fn a_base_run_that_waits_on_the_clone_lock_does_not_hold_the_wait_past_its_timeo
     let runner = LiveJobRunner::new(config);
     let key = "t-3-check-1-1";
     let spec = JobSpec {
+        models: None,
         head: None,
         token: None,
         worktree: lane,
@@ -3896,6 +3949,7 @@ fn a_base_run_started_after_its_check_was_stopped_never_runs() {
     let runner = LiveJobRunner::new(config);
     let key = "t-3-check-1-1";
     let spec = JobSpec {
+        models: None,
         head: None,
         token: None,
         worktree: lane,
@@ -3972,6 +4026,7 @@ fn a_stop_waits_for_a_rerun_start_that_is_readying_the_slots_checkout() {
     let runner = LiveJobRunner::new(config);
     let key = "t-3-check-1-1";
     let spec = JobSpec {
+        models: None,
         head: None,
         token: None,
         worktree: lane,
@@ -4056,6 +4111,7 @@ fn a_rerun_is_registered_as_a_start_while_it_readies_the_slots_checkout() {
     let runner = LiveJobRunner::new(config);
     let key = "t-3-check-1-1";
     let spec = JobSpec {
+        models: None,
         head: Some(CommitSha(head)),
         worktree: lane,
         slot: Some(2),
@@ -4100,6 +4156,7 @@ fn a_late_supervisor_for_a_base_run_stopped_after_its_checkout_is_made_runs_noth
     let runner = LiveJobRunner::new(config);
     let key = "t-3-check-1-1";
     let spec = JobSpec {
+        models: None,
         head: None,
         token: None,
         worktree: lane.clone(),
@@ -4145,6 +4202,7 @@ fn a_left_behind_job_dir_is_checked_at_the_tier_it_launches_at() {
     assert!(runner.find(key).unwrap().is_none());
 
     let deep = JobSpec {
+        models: None,
         head: None,
         token: None,
         tier: Tier::Deep,
@@ -4233,6 +4291,7 @@ fn a_repair_brief_names_the_failed_tests_and_quotes_the_last_200_lines_of_the_ch
     let lines: Vec<String> = (1..=250).map(|n| format!("line {n}")).collect();
     fs::write(&log, lines.join("\n")).unwrap();
     let spec = JobSpec {
+        models: None,
         head: None,
         token: None,
         repair: Some(CheckFailure {
@@ -4272,6 +4331,7 @@ fn a_repair_brief_for_a_timed_out_check_names_the_failed_and_the_still_running_t
     let prompt = |key: &str, tests: &[&str], running: &[&str]| {
         let names = |names: &[&str]| names.iter().map(|name| name.to_string()).collect();
         let spec = JobSpec {
+            models: None,
             head: None,
             token: None,
             repair: Some(CheckFailure {
@@ -4312,6 +4372,7 @@ fn a_repair_brief_for_a_timed_out_check_names_the_failed_and_the_still_running_t
 fn a_fix_job_sent_a_conflicted_merge_gets_the_merge_brief_with_main_and_the_files() {
     let setup = Setup::new("merge");
     let spec = JobSpec {
+        models: None,
         head: None,
         token: None,
         conflict: Some(MergeConflict {
@@ -4343,6 +4404,7 @@ fn the_review_of_a_merge_resolution_gets_the_merge_review_brief_with_its_section
     let section =
         "This branch (t-3): Widget\n\n- `src/lib.rs`: main moves\n\n```diff\n+{{brief}}\n```";
     let spec = JobSpec {
+        models: None,
         head: None,
         token: None,
         merge_review: Some(section.to_string()),
@@ -4397,6 +4459,7 @@ fn a_repair_brief_never_quotes_a_log_outside_the_job_dirs() {
     let runner = setup.runner();
     for (n, log) in [&secret, &link, &dotted].into_iter().enumerate() {
         let spec = JobSpec {
+            models: None,
             head: None,
             token: None,
             repair: Some(CheckFailure {
@@ -4789,6 +4852,7 @@ fn in_process_jobs_under_a_yard_config() {
     assert_eq!(runner.wait(&job).unwrap(), JobState::Succeeded);
 
     let spec = JobSpec {
+        models: None,
         kind: JobKind::Activation,
         brief: "The brief.\n".to_string(),
         activation: Some(super::super::ActivationJob {
@@ -4839,6 +4903,7 @@ fn a_job_with_a_token_does_not_start_when_the_config_gives_no_api_address() {
     assert_eq!(setup.runs(), 0);
 
     let activation = JobSpec {
+        models: None,
         kind: JobKind::Activation,
         brief: "The brief.\n".to_string(),
         activation: Some(super::super::ActivationJob {
@@ -4886,6 +4951,7 @@ fn a_base_run_gets_the_lane_token_of_its_check_in_its_environment_only() {
         let runner = LiveJobRunner::new(config);
         let key = "t-3-check-1-1";
         let spec = JobSpec {
+            models: None,
             head: None,
             token: token.map(|token| LaneToken(token.to_string())),
             worktree: lane,
@@ -4930,6 +4996,7 @@ fn a_restarted_runner_starts_no_base_run_for_a_check_whose_token_it_lost() {
         config.check_tests = Some(config.check.clone());
         let key = "t-3-check-1-1";
         let spec = JobSpec {
+            models: None,
             head: None,
             token: token.map(|token| LaneToken(token.to_string())),
             worktree: lane,
@@ -5048,6 +5115,7 @@ fn an_activation_does_not_get_the_hosts_test_threads() {
     let runner = LiveJobRunner::new(config);
     setup.record("DONE", "Closed the topic.");
     let spec = JobSpec {
+        models: None,
         head: None,
         kind: JobKind::Activation,
         activation: Some(super::super::ActivationJob {
@@ -5690,6 +5758,7 @@ fn a_started_check_runs_with_its_share_and_a_check_env_value_wins() {
     config.check_env = vec!["CARGO_BUILD_JOBS=3".to_string()];
     let runner = LiveJobRunner::new(config);
     let spec = JobSpec {
+        models: None,
         builds: Some(1),
         ..setup.spec(JobKind::Check)
     };
@@ -5729,6 +5798,7 @@ fn a_base_rerun_gets_the_share_its_checks_order_recorded() {
     assert_eq!(config.builds, None);
     let runner = LiveJobRunner::new(config);
     let spec = JobSpec {
+        models: None,
         head: None,
         token: None,
         worktree: lane,
@@ -5965,6 +6035,7 @@ fn a_check_runs_in_its_slots_checkout_which_is_cleaned_and_keeps_its_build_direc
     let runner = LiveJobRunner::new(config);
     let check = |key: &str, slot: u32| {
         let spec = JobSpec {
+            models: None,
             head: Some(CommitSha(head.clone())),
             worktree: lane.clone(),
             slot: Some(slot),
@@ -6086,6 +6157,7 @@ fn a_failed_checks_base_run_uses_the_same_slot() {
     let runner = LiveJobRunner::new(config);
     let key = "t-3-check-1-1";
     let spec = JobSpec {
+        models: None,
         head: Some(CommitSha(head.clone())),
         worktree: lane,
         slot: Some(2),
@@ -6143,6 +6215,7 @@ fn a_failed_checks_rerun_uses_the_same_slot_at_the_commit_it_checked() {
     let runner = LiveJobRunner::new(config);
     let key = "t-3-check-1-1";
     let spec = JobSpec {
+        models: None,
         head: Some(CommitSha(head.clone())),
         worktree: lane,
         slot: Some(2),
@@ -6180,6 +6253,7 @@ fn a_check_whose_slot_checkout_cannot_be_readied_runs_no_check() {
     config.check = format!("touch {}", ran.display());
     let runner = LiveJobRunner::new(config);
     let spec = JobSpec {
+        models: None,
         head: Some(CommitSha("0".repeat(40))),
         worktree: lane,
         slot: Some(1),
@@ -6237,6 +6311,7 @@ fn an_activation_puts_its_permission_prompts_to_the_owner() {
     )
     .unwrap();
     let spec = JobSpec {
+        models: None,
         kind: JobKind::Activation,
         brief: "The brief.\n".to_string(),
         activation: Some(super::super::ActivationJob {
@@ -6338,6 +6413,7 @@ fn an_unanswered_prompt_gets_the_expiry_message() {
     )
     .unwrap();
     let spec = JobSpec {
+        models: None,
         kind: JobKind::Activation,
         brief: "The brief.\n".to_string(),
         activation: Some(super::super::ActivationJob {
@@ -6397,6 +6473,7 @@ fn an_activation_that_cannot_bind_its_prompt_socket_does_not_start() {
     let key = "t-0-activation-1-9";
     assert!(setup.job_dir(key).join("ask").as_os_str().len() > 120);
     let spec = JobSpec {
+        models: None,
         kind: JobKind::Activation,
         brief: "The brief.\n".to_string(),
         activation: Some(super::super::ActivationJob {
@@ -6450,7 +6527,10 @@ fn a_check_with_a_command_runs_it_under_the_checks_settings_with_no_base_run() {
     let runner = LiveJobRunner::new(config);
     let plain = runner.prepare(&setup.spec(JobKind::Check)).unwrap();
     let spec = JobSpec {
-        command: Some("scripts/merge-check.sh".to_string()),
+        models: None,
+        command: Some(crate::ports::job_runner::CheckCommand::new(
+            "scripts/merge-check.sh",
+        )),
         ..setup.spec(JobKind::Check)
     };
 
@@ -6481,6 +6561,7 @@ fn each_review_brief_states_ending_the_job_as_the_one_exception_to_its_rule() {
     let runner = LiveJobRunner::new(config);
     let review = setup.spec(JobKind::Review);
     let merge = JobSpec {
+        models: None,
         merge_review: Some("This branch (t-3): Widget".to_string()),
         ..review.clone()
     };

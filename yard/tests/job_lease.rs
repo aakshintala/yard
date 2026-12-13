@@ -155,6 +155,7 @@ impl World {
                 docs: Default::default(),
                 merge: Default::default(),
                 receipt_days: 0,
+                pipelines: Default::default(),
                 merge_lock_lease: std::time::Duration::from_secs(60),
                 pull_requests: Default::default(),
                 check_timeout: std::time::Duration::from_secs(1800),

@@ -2670,6 +2670,7 @@ mod tests {
         let head = "0123456789abcdef";
         let spec = |kind: JobKind| JobSpec {
             command: None,
+            models: None,
             quota: Default::default(),
             head: Some(CommitSha(head.to_string())),
             builds: None,
