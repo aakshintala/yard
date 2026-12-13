@@ -12,7 +12,8 @@ use super::settings::note;
 use super::stub::Stub;
 use super::ticket_sheet::{self, Which};
 use super::{Device, Screen, State, home, thread};
-use crate::client::ticket::{self as client, Detail, Phase, Run};
+use crate::client::nav::Nav;
+use crate::client::ticket::{self as client, Detail, Edge, Entry, Phase, Run, Stand};
 
 pub struct Ticket {
     pub id: String,
@@ -29,6 +30,8 @@ pub struct Ticket {
     more: bool,
     /// What the last write from the page's sheets said.
     pub line: Option<String>,
+    /// The roles' marks and pictures, from Home's nav when the page opened and each read since.
+    nav: Option<Nav>,
 }
 
 pub enum Read {
@@ -43,6 +46,7 @@ pub enum Read {
 /// Opens ticket `id`'s page over what is drawn, and reads it.
 pub fn open(st: &mut State, id: String) {
     let Some(origin) = st.kept() else { return };
+    let nav = home::nav(st).cloned();
     let page = Ticket {
         id,
         at: 0,
@@ -53,6 +57,7 @@ pub fn open(st: &mut State, id: String) {
         taker: String::new(),
         more: false,
         line: None,
+        nav,
     };
     super::push(st, Screen::Ticket(page));
     let at = *st.nav.top();
@@ -88,16 +93,34 @@ pub(super) fn refresh(st: &mut State, at: u64) {
     }
 }
 
+/// Reads the page on top again on the page's schedule, as a channel does.
+pub(super) fn tick(st: &mut State) -> bool {
+    match st.screens.last() {
+        Some((at, Screen::Ticket(_))) => {
+            let at = *at;
+            refresh(st, at);
+            true
+        }
+        _ => false,
+    }
+}
+
 fn landed(st: &mut State, at: u64, detail: Option<Option<Detail>>, runs: Option<Vec<Run>>) {
     let roles = home::role_names(st);
+    let nav = home::nav_now(st).cloned();
     let Some(t) = find(st, at) else { return };
+    if nav.is_some() {
+        t.nav = nav;
+    }
     match detail {
         Some(Some(d)) => {
             if t.open.len() != d.phases.len() {
                 t.open = d.phases.iter().map(Phase::starts_open).collect();
             }
             t.taker = taker(&d, &roles);
-            t.runs = runs;
+            if runs.is_some() || t.runs.is_none() {
+                t.runs = runs;
+            }
             t.read = Read::Ready(Box::new(d));
         }
         Some(None) => t.read = Read::Missing,
@@ -137,12 +160,16 @@ fn answer(at: u64) -> impl Fn(&mut State, &mut Tx) + 'static {
             return tx.focus_when_shown("reply", false);
         }
         let (taker, id) = (t.taker.clone(), t.id.clone());
-        channel::open(st, Place::Role(taker.clone()));
-        let fresh = format!("@{taker} ");
+        channel::open(st, Place::Role(taker));
+        let prefix = format!("{id}: ");
+        // A draft the owner left is kept; the ticket's reference is added after it if it lacks it.
         if let Some((_, Screen::Channel(c))) = st.screens.last_mut()
-            && c.draft.text() == fresh
+            && !c.draft.text().contains(&prefix)
         {
-            c.draft.append(&format!("{id}: "));
+            if !c.draft.text().ends_with(char::is_whitespace) {
+                c.draft.append(" ");
+            }
+            c.draft.append(&prefix);
         }
         tx.focus_when_shown("compose-text", false);
     }
@@ -194,13 +221,18 @@ enum Kind {
 
 impl Kind {
     fn of(d: &Detail) -> Kind {
-        match d.group.as_deref() {
+        Kind::of_word(d.group.as_deref())
+    }
+
+    /// The kind a state word names. A null word is a blocked, unclaimed ticket.
+    fn of_word(word: Option<&str>) -> Kind {
+        match word {
+            None | Some("blocked") => Kind::Blocked,
             Some("parked") => Kind::Parked,
             Some("flight" | "running") => Kind::Running,
             Some("done") => Kind::Done,
-            Some("blocked") => Kind::Blocked,
             Some("held") => Kind::Held,
-            _ => Kind::Ready,
+            Some(_) => Kind::Ready,
         }
     }
 
@@ -450,6 +482,20 @@ fn web(key: String, words: String, url: String, k: &Kit) -> El {
         .key(key)
 }
 
+/// A milestone or a label: it opens Tickets filtered to it. The app has no Tickets screen yet, so
+/// the press opens the "Not built yet" stub named for the filter, as other unbuilt screens do.
+fn filter(value: String, key: String, k: &Kit) -> El {
+    let stub = format!("Tickets: {value}");
+    text(value.clone())
+        .font(k.ty.ui)
+        .color(k.c.text_base)
+        .wrap()
+        .role("link")
+        .label(value)
+        .on_press(move |st: &mut State| super::push(st, Screen::Stub(Stub::new(stub.clone()))))
+        .key(key)
+}
+
 /// The facts in their order (State, Milestone, PR, Review, Cost, Labels, Threads, Filed), a
 /// fact with no value left out; then the links to Changes and the issue. `panel` sets each
 /// label beside its value, as the narrow page's tinted panel does.
@@ -461,7 +507,7 @@ fn facts(t: &Ticket, d: &Detail, panel: bool, k: &Kit) -> Vec<El> {
         row().gap(6.0).child(kind.mark(k)).child(quiet(kind.word().into())),
     )];
     if let Some(m) = d.milestone() {
-        list.push(("Milestone", quiet(m)));
+        list.push(("Milestone", filter(m, "ticket-milestone".into(), k)));
     }
     if let Some(pr) = d.pr {
         let fact = match &d.pr_url {
@@ -489,7 +535,8 @@ fn facts(t: &Ticket, d: &Detail, panel: bool, k: &Kit) -> Vec<El> {
         list.push(("Cost", quiet(words)));
     }
     if !d.labels.is_empty() {
-        list.push(("Labels", quiet(d.labels.join(", "))));
+        let labels = d.labels.iter().map(|l| filter(l.clone(), format!("ticket-label-{l}"), k));
+        list.push(("Labels", col().gap(4.0).children(labels)));
     }
     if !d.threads.is_empty() {
         let mut threads = col().gap(4.0);
@@ -571,15 +618,18 @@ fn sections(t: &Ticket, d: &Detail, at: u64, k: &Kit) -> El {
         let ticked = Kind::of(d) == Kind::Done;
         let n = if ticked { d.done_when.len() } else { 0 };
         let mut s = section("ticket-done-when", "Done when", Some(format!("{n} of {}", d.done_when.len())), k);
-        for line in &d.done_when {
-            let mark = if ticked { "☑" } else { "☐" };
-            s = s.child(
-                row()
-                    .w_full()
-                    .gap(8.0)
-                    .child(text(mark).font(k.ty.ui).color(k.c.text_muted).label(if ticked { "Done" } else { "Not done" }))
-                    .child(prose(line, k).grow(1.0).min_w(0.0)),
-            );
+        let who = confirmation(d);
+        for (i, line) in d.done_when.iter().enumerate() {
+            let mut mark = text(if ticked { "☑" } else { "☐" })
+                .font(k.ty.ui)
+                .color(k.c.text_muted)
+                .label(if ticked { "Done" } else { "Not done" })
+                .key(format!("done-box-{i}"));
+            if ticked {
+                // Hover and focus show it; a screen reader reads it as the box's description.
+                mark = mark.focusable(true).help(who.clone()).description(who.clone());
+            }
+            s = s.child(row().w_full().gap(8.0).child(mark).child(prose(line, k).grow(1.0).min_w(0.0)));
         }
         out = out.child(s);
     }
@@ -617,7 +667,66 @@ fn sections(t: &Ticket, d: &Detail, at: u64, k: &Kit) -> El {
         };
         out = out.child(section("ticket-spend", "Spend", None, k).child(prose(&words, k)));
     }
+    if !d.blocked_by.is_empty() || !d.blocks.is_empty() {
+        out = out.child(blocks(d, k));
+    }
     out
+}
+
+/// Who claimed a merged ticket and which review confirmed it, from what the read holds: the
+/// claim step's source (else the host), the review's reviewers and round.
+fn confirmation(d: &Detail) -> String {
+    let claim = d.phases.iter().flat_map(|p| &p.steps).find(|e| e.line().starts_with("Claimed"));
+    let claimed = match (claim.filter(|e| !e.source.is_empty()), &d.host) {
+        (Some(e), _) => Some(home::name(&e.source)),
+        (None, Some(h)) => Some(h.clone()),
+        (None, None) => None,
+    };
+    let confirmed = d.review.as_ref().map(|r| {
+        let by = if r.reviewers.is_empty() { "a review".to_owned() } else { r.reviewers.join(", ") };
+        format!("{by}, round {}", r.round.max(d.rounds).max(1))
+    });
+    match (claimed, confirmed) {
+        (Some(c), Some(r)) => format!("Claimed by {c}. Confirmed by {r}."),
+        (Some(c), None) => format!("Claimed by {c}. No review is recorded."),
+        (None, Some(r)) => format!("Confirmed by {r}."),
+        (None, None) => "Merged. The read records no claim and no review.".into(),
+    }
+}
+
+/// The Blocks section (D-327-4): what the ticket waits on and what waits on it, each row its
+/// state's mark, id and title, a closed one quiet, and pressing it opens that ticket.
+fn blocks(d: &Detail, k: &Kit) -> El {
+    let open = d.blocked_by.iter().chain(&d.blocks).filter(|e| e.is_open()).count();
+    let mut s = section("ticket-blocks", "Blocks", Some(format!("{open} open")), k);
+    for (name, key, edges) in [("Waits on", "waits", &d.blocked_by), ("Holds up", "holds", &d.blocks)] {
+        if edges.is_empty() {
+            continue;
+        }
+        s = s.child(text(name).font(k.ty.small_medium).color(k.c.text_muted));
+        for e in edges {
+            s = s.child(edge(e, key, k));
+        }
+    }
+    s
+}
+
+fn edge(e: &Edge, group: &str, k: &Kit) -> El {
+    let kind = Kind::of_word(e.state.as_deref());
+    let ink = if e.is_open() { k.c.text_base } else { k.c.text_muted };
+    let id = e.ticket.clone();
+    row()
+        .key(format!("edge-{group}-{}", e.ticket))
+        .w_full()
+        .gap(8.0)
+        .py(4.0)
+        .center_y()
+        .role("button")
+        .label(format!("{} {}", e.ticket, e.title))
+        .on_press(move |st: &mut State| open(st, id.clone()))
+        .child(kind.mark(k))
+        .child(text(e.ticket.clone()).font(k.ty.ui).color(ink))
+        .child(text(e.title.clone()).font(k.ty.ui).color(ink).wrap().grow(1.0).min_w(0.0))
 }
 
 /// Activity: the phases oldest first, each open as the page keeps it, with "Expand all". A read
@@ -631,17 +740,9 @@ fn activity(t: &Ticket, d: &Detail, at: u64, k: &Kit) -> El {
     let plural = |n: usize, w: &str| if n == 1 { format!("{n} {w}") } else { format!("{n} {w}s") };
     let count = format!("{}, {}", plural(steps, "step"), plural(failures, "failure"));
     let mut s = section("ticket-activity", "Activity", Some(count), k);
-    let line = |at: Option<i64>, words: String, loud: bool| {
-        let ink = if loud { k.c.text_base } else { k.c.text_muted };
-        let mut r = row().w_full().gap(8.0);
-        if let Some(a) = at {
-            r = r.child(text(super::when(a)).font(k.ty.small).color(k.c.text_faint));
-        }
-        r.child(text(words).font(k.ty.ui).color(ink).wrap().grow(1.0).min_w(0.0))
-    };
     if d.phases.is_empty() {
         for step in &d.steps {
-            s = s.child(line(step.at, step.text.clone(), step.state == "bad"));
+            s = s.child(line(step.at, step.text.clone(), step.state == "bad", k));
         }
         return s;
     }
@@ -693,17 +794,98 @@ fn activity(t: &Ticket, d: &Detail, at: u64, k: &Kit) -> El {
         );
         if open {
             let mut steps = col().key(format!("phase-{i}-steps")).w_full().pl(24.0).gap(4.0);
-            for e in &p.steps {
-                let mut words = e.line();
-                if e.is_action() && !e.source.is_empty() {
-                    words = format!("{}: {words}", home::name(&e.source));
-                }
-                steps = steps.child(line(e.at, words, e.stands_out() || e.running()));
+            for (j, e) in p.steps.iter().enumerate() {
+                steps = steps.child(step(e, t.nav.as_ref(), format!("{i}-{j}"), k));
             }
             s = s.child(steps);
         }
     }
     s
+}
+
+/// A step's line: its time, then its words in the text colour when `loud`, else quiet.
+fn line(at: Option<i64>, words: String, loud: bool, k: &Kit) -> El {
+    let ink = if loud { k.c.text_base } else { k.c.text_muted };
+    let mut r = row().w_full().gap(8.0);
+    if let Some(a) = at {
+        r = r.child(text(super::when(a)).font(k.ty.small).color(k.c.text_faint));
+    }
+    r.child(text(words).font(k.ty.ui).color(ink).wrap().grow(1.0).min_w(0.0))
+}
+
+/// One step of a phase (console-api.md, "A step"): a routine one quiet; a failure in the text
+/// colour with a link to its log; a park in the text colour; a review finding as a card of its
+/// severity, file, text and resolution; a role's action with the role's mark and its reason.
+fn step(e: &Entry, nav: Option<&Nav>, key: String, k: &Kit) -> El {
+    match e.stand() {
+        None => line(e.at, e.line(), e.running(), k),
+        Some(Stand::Park) => line(e.at, e.line(), true, k),
+        Some(Stand::Failure) => {
+            let mut r = line(e.at, e.line(), true, k);
+            if let Some(run) = e.run {
+                let stub = format!("Session {run}");
+                r = r.child(
+                    text("Log")
+                        .font(k.ty.ui)
+                        .color(k.c.text_base)
+                        .role("link")
+                        .label(format!("Log of session {run}"))
+                        .on_press(move |st: &mut State| {
+                            super::push(st, Screen::Stub(Stub::new(stub.clone())))
+                        })
+                        .key(format!("step-log-{key}")),
+                );
+            }
+            r.key(format!("step-{key}"))
+        }
+        Some(Stand::Finding) => {
+            let card = e.finding.clone().unwrap_or(client::Card {
+                severity: None,
+                file: None,
+                text: e.line(),
+                resolution: None,
+            });
+            let mut head = row().w_full().gap(8.0);
+            if let Some(sev) = &card.severity {
+                head = head.child(text(capital(sev)).font(k.ty.ui_medium).color(k.c.text_base));
+            }
+            if let Some(file) = &card.file {
+                head = head.child(text(file.clone()).font(k.ty.small).color(k.c.text_muted).wrap().grow(1.0).min_w(0.0));
+            }
+            let resolved = card.resolution.as_deref().filter(|r| !r.is_empty());
+            col()
+                .key(format!("step-{key}"))
+                .w_full()
+                .gap(4.0)
+                .padding(8.0)
+                .radius(6.0)
+                .border(1.0, k.c.border_muted)
+                .child(head)
+                .child(text(card.text).font(k.ty.ui).color(k.c.text_base).wrap())
+                .child(
+                    text(resolved.map_or("Open".to_owned(), |r| format!("Resolved: {r}")))
+                        .font(k.ty.small)
+                        .color(k.c.text_muted)
+                        .wrap(),
+                )
+        }
+        Some(Stand::Action) => {
+            let mut words = col().grow(1.0).min_w(0.0).gap(2.0).child(
+                text(format!("{}: {}", home::name(&e.source), e.line()))
+                    .font(k.ty.ui)
+                    .color(k.c.text_base)
+                    .wrap(),
+            );
+            if let Some(why) = e.reason.as_deref().filter(|r| !r.is_empty()) {
+                words = words.child(text(why.to_owned()).font(k.ty.small).color(k.c.text_muted).wrap());
+            }
+            let mut r = row().key(format!("step-{key}")).w_full().gap(8.0);
+            if let Some(a) = e.at {
+                r = r.child(text(super::when(a)).font(k.ty.small).color(k.c.text_faint));
+            }
+            r.child(channel::mark_of(nav, &e.source, 16.0, k)).child(words)
+        }
+    }
 }
 
 /// The Sessions card (console-api.md, Sessions; D-327-1 (4)): a row per run, each opening the
@@ -719,7 +901,7 @@ fn sessions(t: &Ticket, k: &Kit) -> El {
     }
     for r in runs {
         let mut name = capital(&r.kind);
-        if r.side == "review" {
+        if r.side.as_deref() == Some("review") {
             name.push_str(" review");
         }
         let mut detail = Vec::new();
@@ -729,7 +911,10 @@ fn sessions(t: &Ticket, k: &Kit) -> El {
         if let Some(a) = r.started_at {
             detail.push(super::when(a));
         }
-        detail.push(if r.ended_at.is_some() { "ended".into() } else { "running".into() });
+        detail.push(match r.ended_at {
+            Some(at) => format!("ended {}", super::when(at)),
+            None => "running".into(),
+        });
         detail.push(format!("{} events", r.events));
         let stub = format!("Session {}", r.id);
         s = s.child(

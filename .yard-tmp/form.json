@@ -1,8 +1,0 @@
-{
- "changed": "app: new ticket page (ui/ticket.rs) with rail/panel zones, head, status block, facts, sections, Activity phases and Expand all, plus the 'No ticket t-<n>' 404 page\napp: Unpark (note, 409 confirm, challenge) and Move to a role (picker + required why) sheets over the signed-write path (ui/ticket_sheet.rs, client/ticket.rs)\napp: t-<n> in post bodies linked outside code and link text (ui/ticket_link.rs); System Running rows and search results open the page\napp: fake console serves ticket reads, sessions and scripted write answers; 6 kept drawings for parked/question/running on phone and Mac\ndocs: console-api.md gains the Answer row (D-327-1 point 1) and the app's link and 404 rule (point 3); app/README.md lists the new files",
- "check": "cargo test --lib -- ui::ticket client::ticket ui::search ui::system ui::thread client::system: 134 passed, 0 failed\ncargo clippy --lib --tests: no warnings\nfile-size.sh: 0 failed",
- "left_out": "Milestone and labels do not open a filtered Tickets list, because the app has no Tickets screen yet; a Sessions row opens the 'Not built yet' stub as D-327-1 point 4 says.",
- "weakened": "None.",
- "approach": "The page reads GET /api/tickets/{id} and sessions; the writes reuse the signed-write path and sign-in retry. Post links are rewritten before Markdown and routed through one press handler, so thread.rs stays under its ceiling.",
- "traps": "No t-487 fixture carries phases[] yet, so the tests inject phases into t-38. The park's taker for Answer's Direct case is inferred from park.who, falling back to surveyor. System now draws the Running rows, so system-1200 and system-phone drawings changed. ui_tests.rs is exactly at its ceiling."
-}

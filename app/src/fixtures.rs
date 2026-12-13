@@ -367,7 +367,32 @@ fn path(url: &str) -> String {
         .unwrap_or_default()
 }
 
+/// Whether a read wants a signed-in session: a ticket's sessions (console-api.md,
+/// `GET /api/tickets/{id}/sessions`).
+fn owner_only(url: &str) -> bool {
+    let path = path(url);
+    path.starts_with("/api/tickets/") && path.ends_with("/sessions")
+}
+
 impl Fake {
+    /// A read the console answers 401 `sign_in`.
+    fn refused(&self, url: &str) -> Result<Answer, NoAnswer> {
+        self.asked.lock().unwrap().push(url.to_owned());
+        if matches!(*self.mode.lock().unwrap(), Mode::Silent) {
+            return Err(NoAnswer);
+        }
+        Ok(Answer {
+            status: 401,
+            body: "{\"error\":\"sign_in\"}".into(),
+        })
+    }
+
+    fn answer_read(&self, url: &str) -> Result<Answer, NoAnswer> {
+        let answer = self.answer(url);
+        self.answered.lock().unwrap().push(url.to_owned());
+        answer
+    }
+
     /// The answer to a read, once any hold on it is let go.
     fn answer(&self, url: &str) -> Result<Answer, NoAnswer> {
         self.asked.lock().unwrap().push(url.to_owned());
@@ -411,9 +436,18 @@ impl Fake {
 
 impl Fetch for Fake {
     fn get(&self, url: &str) -> Result<Answer, NoAnswer> {
-        let answer = self.answer(url);
-        self.answered.lock().unwrap().push(url.to_owned());
-        answer
+        if owner_only(url) {
+            return self.refused(url);
+        }
+        self.answer_read(url)
+    }
+    /// A console's reads that want a signed-in session are 401 without its token, which only
+    /// `get_session` sends, as `Http` does.
+    fn get_session(&self, url: &str) -> Result<Answer, NoAnswer> {
+        if owner_only(url) && self.token(crate::client::origin_of(url)).is_none() {
+            return self.refused(url);
+        }
+        self.answer_read(url)
     }
     fn get_bytes(&self, url: &str) -> Result<Bytes, NoAnswer> {
         self.asked.lock().unwrap().push(url.to_owned());

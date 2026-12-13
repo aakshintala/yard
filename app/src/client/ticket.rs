@@ -9,10 +9,14 @@ use super::picture::{WriteError, read_reply};
 use super::{Fetch, Method, NoAnswer, ReadError, auth, signed};
 use crate::platform::Passkey as Signer;
 
-/// Whether `id` is a ticket id, `t-<digits>`: anything else is never put in a path.
+/// Whether `id` is a ticket id, `t-<digits>` with the number a positive `i64`, as the store
+/// numbers them: anything else is never put in a path.
 pub fn is_id(id: &str) -> bool {
-    id.strip_prefix("t-")
-        .is_some_and(|n| (1..=12).contains(&n.len()) && n.bytes().all(|b| b.is_ascii_digit()))
+    id.strip_prefix("t-").is_some_and(|n| {
+        (1..=19).contains(&n.len())
+            && n.bytes().all(|b| b.is_ascii_digit())
+            && n.parse::<i64>().is_ok()
+    })
 }
 
 /// `GET <origin>/api/tickets/<id>`: the ticket, or `None` for an id the console does not hold
@@ -33,12 +37,19 @@ pub fn get(fetch: &dyn Fetch, origin: &str, id: &str) -> Result<Option<Detail>, 
     }
 }
 
-/// `GET <origin>/api/tickets/<id>/sessions`: its runs, newest first.
+/// `GET <origin>/api/tickets/<id>/sessions`: its runs, newest first. The read wants the owner's
+/// session, so it goes with the token (`Fetch::get_session`).
 pub fn sessions(fetch: &dyn Fetch, origin: &str, id: &str) -> Result<Vec<Run>, ReadError> {
     if !is_id(id) {
         return Ok(Vec::new());
     }
-    let read: Sessions = super::read(fetch, &format!("{origin}/api/tickets/{id}/sessions"))?;
+    let answer = fetch
+        .get_session(&format!("{origin}/api/tickets/{id}/sessions"))
+        .map_err(|NoAnswer| ReadError::NoAnswer)?;
+    if answer.status != 200 {
+        return Err(ReadError::NotYard);
+    }
+    let read: Sessions = serde_json::from_str(&answer.body).map_err(|_| ReadError::NotYard)?;
     Ok(read.runs)
 }
 
@@ -54,9 +65,9 @@ pub struct Run {
     pub id: i64,
     #[serde(default)]
     pub kind: String,
-    /// `author` or `review`.
+    /// `author` or `review`; null for a run that is not a ticket's job.
     #[serde(default)]
-    pub side: String,
+    pub side: Option<String>,
     #[serde(default)]
     pub model: Option<String>,
     #[serde(default)]
@@ -124,6 +135,12 @@ pub struct Detail {
     pub threads: Vec<Thread>,
     #[serde(default)]
     pub phases: Vec<Phase>,
+    /// The tickets this one waits on, open first.
+    #[serde(default)]
+    pub blocked_by: Vec<Edge>,
+    /// The tickets that wait on this one, open first.
+    #[serde(default)]
+    pub blocks: Vec<Edge>,
     #[serde(default)]
     pub closed_at: Option<i64>,
     #[serde(default)]
@@ -149,6 +166,24 @@ impl Detail {
         self.filed
             .or_else(|| self.phases.first().and_then(|p| p.from))
             .or_else(|| self.steps.iter().find_map(|s| s.at))
+    }
+}
+
+/// One dependency edge of the Blocks section (D-327-4).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Edge {
+    pub ticket: String,
+    #[serde(default)]
+    pub title: String,
+    /// The ticket's state word as `tickets[]` gives it; null for a blocked, unclaimed ticket.
+    #[serde(default)]
+    pub state: Option<String>,
+}
+
+impl Edge {
+    /// Whether the ticket is still open: not done.
+    pub fn is_open(&self) -> bool {
+        self.state.as_deref() != Some("done")
     }
 }
 
@@ -273,9 +308,62 @@ pub struct Entry {
     pub post: Option<Value>,
     #[serde(default)]
     pub stands_out: Option<Value>,
+    /// A failure's run: the session whose log the step links to.
+    #[serde(default)]
+    pub run: Option<i64>,
+    /// A review finding's card.
+    #[serde(default)]
+    pub finding: Option<Card>,
+    /// A role's action: why it acted.
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
+/// A review finding as a step shows it: its severity, its file, its text and how it was
+/// resolved.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Card {
+    #[serde(default)]
+    pub severity: Option<String>,
+    #[serde(default)]
+    pub file: Option<String>,
+    #[serde(default)]
+    pub text: String,
+    #[serde(default)]
+    pub resolution: Option<String>,
+}
+
+/// Which of the four steps that stand out a step is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stand {
+    Failure,
+    Park,
+    Finding,
+    Action,
 }
 
 impl Entry {
+    /// What a step that stands out is: a role's action (it has a post), a review finding, a
+    /// park, else a failure. `None` for a routine step.
+    pub fn stand(&self) -> Option<Stand> {
+        if !self.stands_out() {
+            return None;
+        }
+        let word = match &self.stands_out {
+            Some(Value::String(s)) => s.as_str(),
+            _ => "",
+        };
+        Some(if self.post.is_some() || word == "action" {
+            Stand::Action
+        } else if self.finding.is_some() || word == "finding" || self.kind == "finding" {
+            Stand::Finding
+        } else if word == "park" || self.kind == "park" {
+            Stand::Park
+        } else {
+            Stand::Failure
+        })
+    }
+
     /// Whether it is one of the four steps that stand out: a failure, a park, a finding or a
     /// role's action.
     pub fn stands_out(&self) -> bool {
@@ -289,7 +377,7 @@ impl Entry {
 
     /// Whether the step is a role's action, drawn with the role's mark.
     pub fn is_action(&self) -> bool {
-        self.post.is_some()
+        self.stand() == Some(Stand::Action)
     }
 
     /// Whether the step is running now.
@@ -317,17 +405,20 @@ impl Phase {
     /// running step. A role's action stands out but does not open its phase.
     pub fn starts_open(&self) -> bool {
         matches!(self.state.as_str(), "now" | "parked")
-            || self
-                .steps
-                .iter()
-                .any(|s| s.running() || (s.stands_out() && !s.is_action()))
+            || self.steps.iter().any(|s| {
+                s.running()
+                    || matches!(
+                        s.stand(),
+                        Some(Stand::Failure | Stand::Park | Stand::Finding)
+                    )
+            })
     }
 
-    /// Whether a step of it is a failure.
+    /// How many of its steps are failures: a park, a finding and a role's action are not.
     pub fn failures(&self) -> usize {
         self.steps
             .iter()
-            .filter(|s| s.stands_out() && !s.is_action() && s.kind != "park")
+            .filter(|s| s.stand() == Some(Stand::Failure))
             .count()
     }
 }
@@ -424,6 +515,7 @@ mod tests {
     #[test]
     fn every_ticket_fixture_and_its_sessions_read() {
         let fake = Fake::console();
+        fake.set_token(ORIGIN, Some("tok".into()));
         for (id, _, _) in DETAILS {
             let t = get(&fake, ORIGIN, id).unwrap().expect(id);
             assert_eq!(t.id, *id);
@@ -471,6 +563,106 @@ mod tests {
                 serde_json::json!([{"kind": "decision", "stands_out": true, "post": {"text": "ok"}}])
             )
             .starts_open()
+        );
+    }
+
+    #[test]
+    fn the_sessions_read_needs_the_owners_token_and_a_run_with_side_null_reads() {
+        let fake = Fake::console();
+        assert_eq!(sessions(&fake, ORIGIN, "t-49"), Err(ReadError::NotYard));
+        fake.set_token(ORIGIN, Some("tok".into()));
+        assert_eq!(sessions(&fake, ORIGIN, "t-49").unwrap().len(), 2);
+        fake.serve(
+            "/api/tickets/t-49/sessions",
+            r#"{"ticket":"t-49","runs":[{"id":7,"kind":"job","side":null,"model":null,"started_at":1,"ended_at":null,"events":0}]}"#,
+        );
+        let runs = sessions(&fake, ORIGIN, "t-49").unwrap();
+        assert_eq!((runs.len(), runs[0].side.clone()), (1, None));
+    }
+
+    #[test]
+    fn an_id_is_any_positive_i64_and_nothing_else() {
+        for ok in ["t-1", "t-1000000000000", "t-9223372036854775807"] {
+            assert!(is_id(ok), "{ok}");
+        }
+        for bad in [
+            "t-",
+            "t-9223372036854775808",
+            "t-10000000000000000000",
+            "t-1x",
+            "t--1",
+            "T-1",
+            "t-+1",
+        ] {
+            assert!(!is_id(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_finding_is_not_a_failure_and_each_step_that_stands_out_is_told_apart() {
+        let phase = |steps: Value| -> Phase {
+            serde_json::from_value(
+                serde_json::json!({"name": "Review", "state": "done", "steps": steps}),
+            )
+            .unwrap()
+        };
+        let p = phase(serde_json::json!([
+            {"kind": "failure", "stands_out": true, "run": 4},
+            {"kind": "finding", "stands_out": "finding", "finding": {"severity": "P1", "file": "a.rs", "text": "x", "resolution": "fixed"}},
+            {"kind": "park", "stands_out": true},
+            {"kind": "decision", "stands_out": true, "post": {"text": "ok"}},
+            {"kind": "step"}
+        ]));
+        let kinds: Vec<_> = p.steps.iter().map(Entry::stand).collect();
+        assert_eq!(
+            kinds,
+            [
+                Some(Stand::Failure),
+                Some(Stand::Finding),
+                Some(Stand::Park),
+                Some(Stand::Action),
+                None
+            ]
+        );
+        assert_eq!(p.failures(), 1);
+        assert_eq!(p.steps[0].run, Some(4));
+        assert_eq!(
+            p.steps[1].finding.as_ref().unwrap().file.as_deref(),
+            Some("a.rs")
+        );
+        assert!(p.starts_open());
+        // A phase whose only standout is a finding is open, and has no failure to count.
+        let only = phase(
+            serde_json::json!([{"kind": "finding", "stands_out": true, "finding": {"text": "x"}}]),
+        );
+        assert_eq!((only.failures(), only.starts_open()), (0, true));
+    }
+
+    #[test]
+    fn a_ticket_waiting_on_two_tickets_lists_them_open_first() {
+        let fake = Fake::console();
+        let t = get(&fake, ORIGIN, "t-51").unwrap().unwrap();
+        assert_eq!(t.group, None);
+        let waits: Vec<_> = t
+            .blocked_by
+            .iter()
+            .map(|e| (e.ticket.as_str(), e.is_open()))
+            .collect();
+        assert_eq!(waits, [("t-50", true), ("t-39", false)]);
+        let t = get(&fake, ORIGIN, "t-39").unwrap().unwrap();
+        assert_eq!(
+            t.blocks
+                .iter()
+                .map(|e| e.ticket.as_str())
+                .collect::<Vec<_>>(),
+            ["t-51"]
+        );
+        assert!(
+            get(&fake, ORIGIN, "t-38")
+                .unwrap()
+                .unwrap()
+                .blocked_by
+                .is_empty()
         );
     }
 

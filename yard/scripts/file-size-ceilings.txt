@@ -312,7 +312,8 @@
 # t-232 pipelines load from config: this file grew with the pipeline loader, command node, placement and their tests
 6029 yard/src/store/posts.rs
 1864 yard/src/store/standup.rs
-2716 yard/src/store/tickets.rs
+# t-327: the ticket read's blocked_by/blocks edges (D-327-4) are read beside the store's other dependency reads
+2750 yard/src/store/tickets.rs
 1807 yard/src/sync/tests.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # t-608: the worker config's lease_check, a field tests shorten and no file sets

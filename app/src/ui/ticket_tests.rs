@@ -5,6 +5,7 @@ use rune::accesskit::Action;
 use serde_json::{Value, json};
 
 use super::*;
+use crate::client::Fetch;
 use crate::fixtures::Fake;
 use crate::fixtures::tickets::DETAILS;
 use crate::ui_tests::{KEPT, MAC, PHONE, compare, has, home_settled, kept, read, rect, runtime, texts, until};
@@ -18,6 +19,7 @@ fn settled(st: &State) -> bool {
 }
 
 fn home(fake: &Arc<Fake>, size: (f32, f32)) -> Runtime<State> {
+    fake.set_token(KEPT, Some("tok".into()));
     let mut rt = runtime(fake, kept(KEPT), size);
     rt.update(|st, _| home::refresh(st));
     until(&mut rt, home_settled);
@@ -102,19 +104,119 @@ fn facts_order(rt: &Runtime<State>) -> Vec<String> {
         .collect()
 }
 
+/// A fixture's flat steps as the one phase console ticket 73's read would give them.
+fn phased(fake: &Fake, id: &str) -> usize {
+    let mut d: Value = serde_json::from_str(DETAILS.iter().find(|(t, _, _)| *t == id).unwrap().1).unwrap();
+    let steps: Vec<Value> = d["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| json!({"at": s["at"], "source": "yard", "kind": "step", "text": s["text"], "stands_out": false}))
+        .collect();
+    let n = steps.len();
+    let state = if d["group"] == "flight" { "now" } else { "done" };
+    d["phases"] = json!([{"name": "Work", "state": state, "from": steps.first().map(|s| s["at"].clone()), "steps": steps}]);
+    fake.serve(&format!("/api/tickets/{id}"), d.to_string());
+    n
+}
+
+/// The section keys of the page that are drawn.
+fn sections_drawn(rt: &Runtime<State>) -> Vec<&'static str> {
+    [
+        "ticket-problem",
+        "ticket-done-when",
+        "ticket-activity",
+        "ticket-decisions",
+        "ticket-sessions",
+        "ticket-spend",
+        "ticket-blocks",
+    ]
+    .into_iter()
+    .filter(|k| has(rt, k))
+    .collect()
+}
+
 #[test]
-fn every_fixture_draws_on_the_phone_and_the_mac_with_its_facts_in_order() {
+fn every_fixture_draws_the_facts_the_sections_and_the_session_rows_it_holds() {
     let order = ["State", "Milestone", "PR", "Review", "Cost", "Labels", "Threads", "Filed"];
+    for (id, _, _) in DETAILS {
+        let fake = Arc::new(Fake::console());
+        fake.set_token(KEPT, Some("tok".into()));
+        let d = crate::client::ticket::get(&*fake, KEPT, id).unwrap().expect(id);
+        let runs = crate::client::ticket::sessions(&*fake, KEPT, id).unwrap();
+        let mut facts = vec!["State"];
+        for (label, held) in [
+            ("Milestone", d.milestone().is_some()),
+            ("PR", d.pr.is_some()),
+            ("Review", d.review.is_some()),
+            ("Cost", d.spend.as_ref().is_some_and(|s| s.jobs > 0)),
+            ("Labels", !d.labels.is_empty()),
+            ("Threads", !d.threads.is_empty()),
+            ("Filed", d.filed_at().is_some()),
+        ] {
+            if held {
+                facts.push(label);
+            }
+        }
+        let mut sections = Vec::new();
+        for (key, held) in [
+            ("ticket-problem", d.problem.as_deref().or(d.intro.as_deref()).is_some_and(|p| !p.is_empty())),
+            ("ticket-done-when", !d.done_when.is_empty()),
+            ("ticket-activity", true),
+            ("ticket-decisions", !d.decisions.is_empty()),
+            ("ticket-sessions", true),
+            ("ticket-spend", d.spend.as_ref().is_some_and(|s| s.jobs > 0)),
+            ("ticket-blocks", !d.blocked_by.is_empty() || !d.blocks.is_empty()),
+        ] {
+            if held {
+                sections.push(key);
+            }
+        }
+        for size in [PHONE, MAC] {
+            let rt = opened(&fake, size, id);
+            assert!(shows(&rt, &d.title), "{id}: {:?}", texts(&rt));
+            assert!(has(&rt, "ticket-status"), "{id}");
+            let drawn = facts_order(&rt);
+            assert_eq!(drawn, facts, "{id} on {size:?}");
+            assert!(drawn.iter().all(|f| order.contains(&f.as_str())));
+            assert_eq!(sections_drawn(&rt), sections, "{id} on {size:?}");
+            for r in &runs {
+                assert!(has(&rt, &format!("session-{}", r.id)), "{id}: session {}", r.id);
+            }
+            if runs.is_empty() {
+                assert!(shows(&rt, "No sessions yet."), "{id}");
+            }
+            assert_eq!(has(&rt, "ticket-answer"), Kind::of(&d) == Kind::Parked, "{id}");
+        }
+    }
+}
+
+#[test]
+fn every_fixture_draws_its_phases_when_the_read_has_them() {
     for (id, _, _) in DETAILS {
         for size in [PHONE, MAC] {
             let fake = Arc::new(Fake::console());
-            let rt = opened(&fake, size, id);
-            assert!(has(&rt, "ticket-title") && has(&rt, "ticket-status"), "{id}: {:?}", texts(&rt));
-            let drawn = facts_order(&rt);
-            let at: Vec<usize> = drawn.iter().map(|f| order.iter().position(|o| o == f).unwrap()).collect();
-            assert!(at.windows(2).all(|w| w[0] < w[1]), "{id}: {drawn:?}");
-            assert_eq!(drawn.first().map(String::as_str), Some("State"), "{id}");
-            assert!(has(&rt, "ticket-activity") && has(&rt, "ticket-sessions"), "{id}");
+            let steps = phased(&fake, id);
+            let mut rt = opened(&fake, size, id);
+            assert!(has(&rt, "phase-0"), "{id}: {:?}", texts(&rt));
+            assert!(shows(&rt, "Work"), "{id}");
+            let held: Value = serde_json::from_str(DETAILS.iter().find(|(t, _, _)| t == id).unwrap().1).unwrap();
+            let now = held["group"] == "flight";
+            assert_eq!(has(&rt, "phase-0-steps"), now, "{id}: a phase starts open only when current");
+            if !now && steps > 0 {
+                click(&mut rt, "phase-0");
+                assert!(has(&rt, "phase-0-steps"), "{id}");
+            }
+            if steps > 0 {
+                let first = read(&mut rt, |st| match st.top() {
+                    Screen::Ticket(t) => match &t.read {
+                        Read::Ready(d) => d.phases[0].steps[0].line(),
+                        _ => String::new(),
+                    },
+                    _ => String::new(),
+                });
+                assert!(shows(&rt, &first), "{id}: step {first:?} in {:?}", texts(&rt));
+            }
         }
     }
 }
@@ -312,4 +414,199 @@ fn a_ticket_id_in_a_post_opens_its_page() {
     until(&mut rt, settled);
     assert_eq!(top_ticket(&mut rt).as_deref(), Some("t-38"));
     assert!(has(&rt, "ticket-title"));
+}
+
+fn stub_named(rt: &mut Runtime<State>) -> Option<String> {
+    read(rt, |st| match st.top() {
+        Screen::Stub(s) => Some(s.name.clone()),
+        _ => None,
+    })
+}
+
+/// The ink of the first text element showing `words`.
+fn ink_of(rt: &Runtime<State>, words: &str) -> rune::Color {
+    rt.elements()
+        .into_iter()
+        .find(|e| e.text.as_deref() == Some(words))
+        .unwrap_or_else(|| panic!("no {words:?} in {:?}", texts(rt)))
+        .text_color
+        .expect("text has an ink")
+}
+
+fn served(fake: &Fake, id: &str, edit: impl FnOnce(&mut Value)) {
+    let mut d: Value = serde_json::from_str(DETAILS.iter().find(|(t, _, _)| *t == id).unwrap().1).unwrap();
+    edit(&mut d);
+    fake.serve(&format!("/api/tickets/{id}"), d.to_string());
+}
+
+#[test]
+fn a_blocked_unclaimed_ticket_reads_blocked_not_ready() {
+    let fake = Arc::new(Fake::console());
+    let rt = opened(&fake, MAC, "t-51");
+    assert!(shows(&rt, "Blocked"), "{:?}", texts(&rt));
+    assert!(!shows(&rt, "Ready"));
+    assert!(facts_order(&rt).first().is_some_and(|f| f == "State"));
+}
+
+#[test]
+fn the_blocks_section_lists_open_then_closed_and_a_closed_row_is_quiet_and_opens_its_ticket() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = opened(&fake, PHONE, "t-51");
+    assert!(has(&rt, "ticket-blocks") && shows(&rt, "Blocks") && shows(&rt, "1 open"), "{:?}", texts(&rt));
+    assert!(shows(&rt, "Waits on") && !shows(&rt, "Holds up"));
+    assert!(has(&rt, "edge-waits-t-50") && has(&rt, "edge-waits-t-39"));
+    assert!(rect(&rt, "edge-waits-t-50")[1] < rect(&rt, "edge-waits-t-39")[1], "open first");
+    assert!(shows(&rt, "Copy mode") && shows(&rt, "Base-commit check"));
+    assert_ne!(ink_of(&rt, "t-50"), ink_of(&rt, "t-39"), "the closed row is quiet");
+    assert_ne!(ink_of(&rt, "Copy mode"), ink_of(&rt, "Base-commit check"));
+    click(&mut rt, "edge-waits-t-39");
+    assert_eq!(top_ticket(&mut rt).as_deref(), Some("t-39"));
+    // t-39 holds t-51 up: that group is drawn, and the other is not.
+    assert!(shows(&rt, "Holds up") && !shows(&rt, "Waits on") && has(&rt, "edge-holds-t-51"));
+    // A ticket with neither has no section.
+    let rt = opened(&fake, PHONE, "t-38");
+    assert!(!has(&rt, "ticket-blocks"));
+}
+
+#[test]
+fn the_taker_is_the_role_the_park_names_else_surveyor() {
+    let fake = Arc::new(Fake::console());
+    // t-38's park is flywheel's: Answer opens flywheel's Direct, not surveyor's.
+    let mut rt = opened(&fake, PHONE, "t-38");
+    assert!(shows(&rt, "Parked for Flywheel: merge conflict in 2 files."), "{:?}", texts(&rt));
+    click(&mut rt, "ticket-answer");
+    assert!(read(&mut rt, |st| matches!(st.top(), Screen::Channel(c) if c.place == Place::Role("flywheel".into()))));
+    // A park that names nobody goes to surveyor.
+    served(&fake, "t-38", |d| d["park"]["who"] = Value::Null);
+    let mut rt = opened(&fake, PHONE, "t-38");
+    click(&mut rt, "ticket-answer");
+    assert!(read(&mut rt, |st| matches!(st.top(), Screen::Channel(c) if c.place == Place::Role("surveyor".into()))));
+}
+
+#[test]
+fn answer_keeps_a_saved_draft_and_adds_the_tickets_reference_to_it() {
+    let draft = |rt: &mut Runtime<State>| {
+        read(rt, |st| match st.top() {
+            Screen::Channel(c) => c.draft.text().to_owned(),
+            _ => String::new(),
+        })
+    };
+    let fake = Arc::new(Fake::console());
+    let mut rt = home(&fake, PHONE);
+    let saved: crate::ui::compose::Saved =
+        serde_json::from_value(json!({"text": "@flywheel the second one", "picks": []})).unwrap();
+    rt.update(move |st, _| {
+        st.prefs.set("draft:role:flywheel", &saved).unwrap();
+        open(st, "t-38".into());
+    });
+    until(&mut rt, settled);
+    click(&mut rt, "ticket-answer");
+    assert_eq!(draft(&mut rt), "@flywheel the second one t-38: ");
+    // Pressing Answer again does not add it twice.
+    rt.update(|st, _| open(st, "t-38".into()));
+    until(&mut rt, settled);
+    click(&mut rt, "ticket-answer");
+    assert_eq!(draft(&mut rt), "@flywheel the second one t-38: ");
+}
+
+#[test]
+fn the_milestone_and_each_label_open_tickets_filtered_to_that_value() {
+    let fake = Arc::new(Fake::console());
+    served(&fake, "t-44", |d| d["milestone"] = json!("App"));
+    let mut rt = opened(&fake, MAC, "t-44");
+    assert!(shows(&rt, "App") && shows(&rt, "improve"));
+    click(&mut rt, "ticket-milestone");
+    assert_eq!(stub_named(&mut rt).as_deref(), Some("Tickets: App"));
+    click(&mut rt, "back");
+    click(&mut rt, "ticket-label-improve");
+    assert_eq!(stub_named(&mut rt).as_deref(), Some("Tickets: improve"));
+}
+
+/// t-38 with one step of each kind that stands out.
+fn with_standouts(fake: &Fake) {
+    let mut d: Value = serde_json::from_str(DETAILS.iter().find(|(t, _, _)| *t == "t-38").unwrap().1).unwrap();
+    let at = 1_796_200_000_000_i64;
+    d["phases"] = json!([
+        {"name": "Review", "state": "done", "from": at, "steps": [
+            {"at": at, "source": "yard", "kind": "failure", "text": "The gate failed", "stands_out": true, "run": 12},
+            {"at": at, "source": "yard", "kind": "finding", "text": "Unused import", "stands_out": "finding",
+             "finding": {"severity": "p2", "file": "app/src/ui.rs", "text": "Unused import in the poll", "resolution": null}},
+            {"at": at, "source": "yard", "kind": "finding", "text": "Late", "stands_out": "finding",
+             "finding": {"severity": "p1", "file": "app/src/lib.rs", "text": "A panic on empty", "resolution": "fixed in round 2"}},
+            {"at": at, "source": "flywheel", "kind": "decision", "stands_out": true, "post": {"text": "Keep going"}, "reason": "the flake is known"}
+        ]}
+    ]);
+    fake.serve("/api/tickets/t-38", d.to_string());
+}
+
+#[test]
+fn a_failure_links_its_log_a_finding_is_a_card_and_a_role_action_has_the_roles_mark() {
+    let fake = Arc::new(Fake::console());
+    with_standouts(&fake);
+    let mut rt = opened(&fake, MAC, "t-38");
+    // A finding is not a failure: the heading counts the one failure of four steps.
+    assert!(shows(&rt, "4 steps, 1 failure"), "{:?}", texts(&rt));
+    assert!(has(&rt, "phase-0-steps"));
+    for words in ["P2", "app/src/ui.rs", "Unused import in the poll", "Open", "P1", "app/src/lib.rs", "A panic on empty", "Resolved: fixed in round 2"] {
+        assert!(shows(&rt, words), "{words}: {:?}", texts(&rt));
+    }
+    assert!(has(&rt, "step-0-1") && has(&rt, "step-0-2"));
+    assert!(shows(&rt, "Flywheel: Keep going") && shows(&rt, "the flake is known"));
+    assert!(has(&rt, "step-0-3"));
+    assert!(has(&rt, "mark-flywheel"), "{:?}", rt.elements().into_iter().filter_map(|e| e.key).collect::<Vec<_>>());
+    let [x, y, w, h] = rect(&rt, "step-0-3");
+    let mark = rt.elements().into_iter().filter(|e| e.key.as_deref() == Some("mark-flywheel")).any(|e| {
+        let [mx, my, mw, mh] = e.rect;
+        mx >= x && my >= y && mx + mw <= x + w && my + mh <= y + h
+    });
+    assert!(mark, "the role's mark sits in its row");
+    click(&mut rt, "step-log-0-0");
+    assert_eq!(stub_named(&mut rt).as_deref(), Some("Session 12"));
+}
+
+#[test]
+fn a_completed_session_row_says_when_it_ended_and_pressing_it_opens_the_stub() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = opened(&fake, PHONE, "t-49");
+    let rows = texts(&rt);
+    assert!(rows.iter().any(|t| t.starts_with("claude-opus-5-5 ·") && t.contains("· ended ") && t.ends_with("· 6 events")), "{rows:?}");
+    assert!(rows.iter().any(|t| t.starts_with("codex/gpt-6-luna ·") && t.contains("· running ·")), "{rows:?}");
+    assert!(!rows.iter().any(|t| t.ends_with("· ended · 6 events")));
+    click(&mut rt, "session-12");
+    assert_eq!(stub_named(&mut rt).as_deref(), Some("Session 12"));
+    assert!(shows(&rt, "Not built yet"));
+}
+
+#[test]
+fn a_merged_tickets_done_boxes_say_who_claimed_it_and_which_review_confirmed_it() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = opened(&fake, MAC, "t-39");
+    assert!(has(&rt, "done-box-0"));
+    rt.frame(1.0 / 60.0);
+    let boxed = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("done-box-0")).unwrap();
+    let said = boxed.description.clone().or(boxed.help.clone()).expect("an accessible description");
+    assert!(said.contains("Claimed by box") && said.contains("a-model") && said.contains("round 1"), "{said}");
+    assert_eq!(boxed.help.as_deref(), Some(said.as_str()));
+    assert!(boxed.focusable, "focus can reach it");
+    // A ticket not merged has unticked boxes with no such description.
+    let rt = opened(&fake, MAC, "t-41");
+    let open = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("done-box-0")).unwrap();
+    assert!(open.description.is_none() && !open.focusable);
+}
+
+#[test]
+fn an_open_ticket_page_reads_again_on_the_polling_schedule() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = opened(&fake, PHONE, "t-44");
+    assert!(shows(&rt, "Running"), "{:?}", texts(&rt));
+    served(&fake, "t-44", |d| d["group"] = json!("done"));
+    rt.frame(1.0 / 60.0);
+    assert!(shows(&rt, "Running"), "nothing re-reads before the interval");
+    rt.frame(home::EVERY + 1.0);
+    let start = std::time::Instant::now();
+    while !shows(&rt, "Done") {
+        assert!(start.elapsed().as_secs() < 10, "{:?}", texts(&rt));
+        rt.frame(1.0 / 60.0);
+    }
+    assert!(!shows(&rt, "Running"));
 }

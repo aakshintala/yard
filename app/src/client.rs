@@ -60,6 +60,13 @@ pub enum Method {
 pub trait Fetch: Send + Sync {
     fn get(&self, url: &str) -> Result<Answer, NoAnswer>;
 
+    /// `GET <url>` as the signed-in owner: with the session token of `url`'s origin as
+    /// `Authorization: Bearer`, for the reads a console gives a reader only and answers 401
+    /// without one (a ticket's sessions). With no token it goes as `get` does.
+    fn get_session(&self, url: &str) -> Result<Answer, NoAnswer> {
+        self.get(url)
+    }
+
     /// `GET <url>` for its bytes. A console that serves none never answers: the test consoles
     /// that only serve the JSON reads.
     fn get_bytes(&self, _url: &str) -> Result<Bytes, NoAnswer> {
@@ -192,6 +199,14 @@ impl Fetch for Http {
         // read of the nav: it comes back empty.
         let body = res.body_mut().read_to_string().unwrap_or_default();
         Ok(Answer { status, body })
+    }
+
+    fn get_session(&self, url: &str) -> Result<Answer, NoAnswer> {
+        answer(
+            self.session(self.0.get(url), url)
+                .header("Accept", "application/json")
+                .call(),
+        )
     }
 
     fn get_bytes(&self, url: &str) -> Result<Bytes, NoAnswer> {
@@ -539,6 +554,24 @@ mod tests {
         );
         http.set_token(&origin, None);
         let _ = http.get_bytes(&format!("{origin}/api/pictures/owner?v=ab"));
+        assert!(
+            !heads
+                .recv()
+                .unwrap()
+                .to_ascii_lowercase()
+                .contains("authorization")
+        );
+    }
+
+    #[test]
+    fn the_owner_only_read_carries_the_token_and_the_plain_read_does_not() {
+        let (origin, heads) = serve_heads(json_200("{}"));
+        let http = Http::unsigned();
+        http.set_token(&origin, Some("tok123".into()));
+        let _ = http.get_session(&format!("{origin}/api/tickets/38/sessions"));
+        let head = heads.recv().unwrap().to_ascii_lowercase();
+        assert!(head.contains("authorization: bearer tok123\r\n"), "{head}");
+        let _ = http.get(&format!("{origin}/api/tickets/38/sessions"));
         assert!(
             !heads
                 .recv()

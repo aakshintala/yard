@@ -15,7 +15,7 @@ ticket-facts "" 16 176 358 184 bg=#e0e0e0 ink=#202020
 - "Review" 28 244 96 20 bg=#e0e0e0 ink=#606060
 - "Standard, round 2, 1 open" 136 244 226 20 bg=#e0e0e0 ink=#202020
 - "Labels" 28 272 96 20 bg=#e0e0e0 ink=#606060
-- "improve" 136 272 226 20 bg=#e0e0e0 ink=#202020
+- "improve" 136 272 226 20 bg=#e0e0e0 ink=#202020 label="improve"
 - "Filed" 28 300 96 20 bg=#e0e0e0 ink=#606060
 - "2 Dec 08:02" 136 300 226 20 bg=#e0e0e0 ink=#202020
 - "Changes" 28 328 55 20 bg=#e0e0e0 ink=#202020 label="Changes"

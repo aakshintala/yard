@@ -59,7 +59,7 @@ ticket-block "" 324 81 512 90 bg=#e0e0e0 ink=#202020
 - "codex/gpt-6-luna · 10 Dec 15:30 · running · 3 events" 420 371 403 12 bg=#e0e0e0 ink=#606060
 - "›" 831 367 5 20 bg=#e0e0e0 ink=#808080
 - "Build" 324 407 30 20 bg=#e0e0e0 ink=#202020
-- "claude-opus-5-5 · 10 Dec 15:20 · ended · 6 events" 362 411 461 12 bg=#e0e0e0 ink=#606060
+- "claude-opus-5-5 · 10 Dec 15:20 · ended 10 Dec 15:29 · 6 events" 362 411 461 12 bg=#e0e0e0 ink=#606060
 - "›" 831 407 5 20 bg=#e0e0e0 ink=#808080
 ticket-rail "" 860 48 240 672 bg=#e0e0e0 ink=#202020
 - "State" 876 56 208 12 bg=#e0e0e0 ink=#606060

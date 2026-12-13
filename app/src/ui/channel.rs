@@ -681,7 +681,7 @@ fn hm(at: i64) -> String {
         .to_owned()
 }
 
-fn mark_of(nav: Option<&Nav>, who: &str, size: f32, k: &Kit) -> El {
+pub(super) fn mark_of(nav: Option<&Nav>, who: &str, size: f32, k: &Kit) -> El {
     mark::view(
         nav.and_then(|n| n.mark(who)),
         nav.and_then(|n| n.picture(who)),
