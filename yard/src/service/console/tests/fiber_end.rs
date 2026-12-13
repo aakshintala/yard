@@ -10,7 +10,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc;
+use std::sync::{mpsc, Arc};
 use std::time::Duration;
 
 use super::*;
@@ -27,6 +27,8 @@ struct Seen {
     mode: Option<u32>,
     /// What the shell printed for the command the prompt gave, if any.
     ran: Option<String>,
+    /// The slots held (number to key) while a `Builds` turn's build ran.
+    held: std::collections::BTreeMap<u32, String>,
     /// The hub's own session log: the prompt, and the command the session
     /// ran with its output.
     log: String,
@@ -58,7 +60,13 @@ enum Turn {
 /// turn only at `cancel`; for `Builds` it first runs the prompt's build
 /// command with [`BUILD`] as the build, and `ran` holds what both printed.
 /// Its commands run in `worktree`, as a session in the hub would.
-fn hub(home: &Path, token_file: PathBuf, worktree: PathBuf, turn: Turn) -> mpsc::Receiver<Seen> {
+fn hub(
+    home: &Path,
+    token_file: PathBuf,
+    worktree: PathBuf,
+    slots: Arc<crate::service::gate::BuildSlots>,
+    turn: Turn,
+) -> mpsc::Receiver<Seen> {
     fs::create_dir_all(home.join("run")).unwrap();
     let session_log = home.join("sessions").join(format!("{SESSION}.jsonl"));
     let listener = UnixListener::bind(home.join("run/hub")).unwrap();
@@ -100,10 +108,23 @@ fn hub(home: &Path, token_file: PathBuf, worktree: PathBuf, turn: Turn) -> mpsc:
                             .map(|(build, end)| format!("{build}\n{end}")),
                         _ => ending_command(&prompt),
                     };
+                    let mut held = std::collections::BTreeMap::new();
                     let ran = match turn {
-                        Turn::Ends | Turn::TokenHeld | Turn::Builds => {
-                            ending.as_deref().map(|script| run_shell(script, &worktree))
-                        }
+                        Turn::Ends | Turn::TokenHeld => ending
+                            .as_deref()
+                            .map(|script| run_shell(script, &worktree, || {})),
+                        // The build waits for the go-ahead file, which is
+                        // made only once a slot is seen held.
+                        Turn::Builds => ending.as_deref().map(|script| {
+                            run_shell(script, &worktree, || {
+                                let until = std::time::Instant::now() + Duration::from_secs(20);
+                                while held.is_empty() && std::time::Instant::now() < until {
+                                    held = slots.numbers();
+                                    std::thread::sleep(Duration::from_millis(20));
+                                }
+                                fs::write(worktree.join(GO), "").unwrap();
+                            })
+                        }),
                         Turn::Fails | Turn::Stopped => None,
                     };
                     if turn == Turn::TokenHeld {
@@ -125,6 +146,7 @@ fn hub(home: &Path, token_file: PathBuf, worktree: PathBuf, turn: Turn) -> mpsc:
                         prompt,
                         mode,
                         ran,
+                        held,
                         log,
                     })
                     .unwrap();
@@ -195,7 +217,11 @@ fn ending_command(prompt: &str) -> Option<String> {
 
 /// The build a `Builds` turn runs in a slot: it prints a line the test
 /// looks for.
-const BUILD: &str = "echo built-in-a-slot";
+const BUILD: &str =
+    "sh -c 'until [ -e .go-ahead ]; do sleep 0.02; done; echo built-in-a-slot'";
+
+/// The file the build waits for, in the worktree.
+const GO: &str = ".go-ahead";
 
 /// The command the prompt's "Building in a slot" section gives, with
 /// [`BUILD`] as the build.
@@ -207,15 +233,20 @@ fn build_command(prompt: &str) -> Option<String> {
 
 /// Run `script` in `cwd` as a session in the hub would: a shell with no
 /// environment but `PATH`. What it printed comes back.
-fn run_shell(script: &str, cwd: &Path) -> String {
-    let out = crate::testing::command("/bin/sh")
+/// `during` runs once the shell is started, before it is waited for.
+fn run_shell(script: &str, cwd: &Path, during: impl FnOnce()) -> String {
+    let child = crate::testing::command("/bin/sh")
         .arg("-c")
         .arg(script)
         .current_dir(cwd)
         .env_clear()
         .env("PATH", "/usr/bin:/bin")
-        .output()
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
         .unwrap();
+    during();
+    let out = child.wait_with_output().unwrap();
     format!(
         "{}{}",
         String::from_utf8_lossy(&out.stdout),
@@ -286,6 +317,7 @@ fn fiber_review(
         &home,
         dir.join(crate::ports::job_runner::builtin::TOKEN_FILE),
         worktree,
+        world.shared.slots(&world.config.service.host),
         turn,
     );
     // The supervisor's environment, as the runner sets it for a lane job.
@@ -423,6 +455,7 @@ fn a_fiber_job_that_fails_or_is_stopped_leaves_no_token_file() {
 #[test]
 fn a_fiber_job_builds_in_a_slot_with_the_command_its_prompt_gives() {
     let (world, seen, dir, job) = fiber_review("fiber-build", false, Turn::Builds);
+    let job_key = dir.file_name().unwrap().to_string_lossy().to_string();
     let ran = seen.ran.unwrap_or_else(|| {
         panic!(
             "the prompt gives no command to build in a slot:\n{}",
@@ -430,6 +463,12 @@ fn a_fiber_job_builds_in_a_slot_with_the_command_its_prompt_gives() {
         )
     });
     assert!(ran.contains("built-in-a-slot"), "{ran}\n{}", seen.prompt);
+    // While the build ran, a slot was held, by the job's key.
+    assert!(
+        seen.held.len() == 1 && seen.held.values().all(|key| key.starts_with(&job_key)),
+        "{:?}\n{ran}",
+        seen.held
+    );
     assert!(ran.trim_end().ends_with("recorded"), "{ran}");
     let host = world.config.service.host.clone();
     assert!(world.shared.slots(&host).numbers().is_empty(), "{ran}");
