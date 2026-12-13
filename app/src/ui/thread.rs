@@ -184,12 +184,12 @@ impl Thread {
 impl State {
     /// Keeps `value` under `key` with the app's settings. A failed write still holds it in
     /// memory for this run, and the reply box says so until a write succeeds (D-605-1).
-    fn put<T: Serialize + ?Sized>(&mut self, key: &str, value: &T) {
+    pub(super) fn put<T: Serialize + ?Sized>(&mut self, key: &str, value: &T) {
         self.unsaved = self.prefs.set(key, value).is_err();
     }
 
     /// Drops `key` from the app's settings, as [`State::put`] does. Nothing to drop is no write.
-    fn unset(&mut self, key: &str) {
+    pub(super) fn unset(&mut self, key: &str) {
         if self.prefs.contains(key) {
             self.unsaved = self.prefs.remove(key).is_err();
         }
@@ -2133,6 +2133,114 @@ mod tests {
         rt.frame(1.0 / 60.0);
         assert!(!texts(&rt).contains(&line), "a saved write clears the line");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    const SAVE_LINE: &str = "Could not save to this device: drafts are not kept if the app quits.";
+
+    /// Settings that save now: thread 10 open over them. `break_saves` makes every later write fail
+    /// and `mend_saves` makes them work again, so a test can fail one write on its own.
+    fn savable(tag: &str) -> (Arc<Fake>, Runtime<State>, std::path::PathBuf) {
+        let root = std::env::temp_dir().join(format!("t605-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let file = root.join("p").join("prefs.json");
+        let mut prefs = rune::prefs::Prefs::at(&file);
+        prefs.set("origin", KEPT).unwrap();
+        let fake = Arc::new(Fake::console());
+        let mut rt = runtime(&fake, prefs, PHONE);
+        rt.update(|st, _| home::refresh(st));
+        until(&mut rt, home_settled);
+        rt.update(|st, _| open(st, KEPT.into(), 10, "Opened".into()));
+        until(&mut rt, |st| shown(st).is_some_and(|t| t.idle()));
+        (fake, rt, file)
+    }
+
+    /// A folder where the settings file was: every write of the settings fails, while the folder
+    /// beside it, where attached files are copied, still works.
+    fn break_saves(file: &std::path::Path) {
+        let _ = std::fs::remove_file(file);
+        std::fs::create_dir(file).unwrap();
+    }
+
+    fn mend_saves(file: &std::path::Path) {
+        std::fs::remove_dir(file).unwrap();
+    }
+
+    fn unsaved(rt: &mut Runtime<State>) -> bool {
+        read(rt, |st| st.unsaved)
+    }
+
+    /// Sets the draft with no write to the settings, so the write under test is the first.
+    fn draft_unkept(st: &mut State, words: &str) {
+        if let Screen::Thread(t) = st.top_mut() {
+            t.draft = TextEdit::new(words);
+        }
+    }
+
+    #[test]
+    fn a_failed_write_of_the_pending_send_alone_shows_the_line_and_a_saved_write_clears_it() {
+        let (fake, mut rt, file) = savable("pending");
+        assert!(!unsaved(&mut rt));
+        break_saves(&file);
+        let mut at_send = false;
+        rt.update(|st, _| {
+            draft_unkept(st, "Yes");
+            send(st, 10);
+            at_send = st.unsaved;
+        });
+        assert!(at_send, "the record of the send could not be saved");
+        until(&mut rt, |st| shown(st).is_some_and(|t| t.idle() && !t.sending));
+        assert_eq!(writes(&fake, 10, "reply").len(), 1, "the send went out");
+        assert!(texts(&rt).contains(&SAVE_LINE.to_owned()));
+        mend_saves(&file);
+        rt.update(|st, _| set_draft(st, "Saved"));
+        rt.frame(1.0 / 60.0);
+        assert!(!unsaved(&mut rt));
+        assert!(!texts(&rt).contains(&SAVE_LINE.to_owned()), "a saved write clears the line");
+        let _ = std::fs::remove_dir_all(file.parent().unwrap().parent().unwrap());
+    }
+
+    #[test]
+    fn a_failed_write_of_an_unsure_option_answer_alone_shows_the_line_and_a_saved_write_clears_it() {
+        let (_fake, mut rt, file) = savable("answers");
+        break_saves(&file);
+        let sent = cards::Submitted { draft: "Note".into(), note: "Note".into(), files: Vec::new(), at: 0 };
+        rt.update(|st, _| cards::unsure(st, 10, 18, sent));
+        assert!(unsaved(&mut rt), "the answer that got no reply could not be saved");
+        mend_saves(&file);
+        rt.update(|st, _| keep_unsure_answers(st, 10));
+        assert!(!unsaved(&mut rt), "a saved write clears the line");
+        let _ = std::fs::remove_dir_all(file.parent().unwrap().parent().unwrap());
+    }
+
+    #[test]
+    fn a_failed_removal_of_a_kept_draft_alone_shows_the_line_and_a_saved_write_clears_it() {
+        let (_fake, mut rt, file) = savable("removal");
+        rt.update(|st, _| set_draft(st, "Kept"));
+        assert!(!unsaved(&mut rt), "the draft was saved");
+        break_saves(&file);
+        rt.update(|st, _| set_draft(st, ""));
+        assert!(unsaved(&mut rt), "the kept draft could not be removed");
+        rt.frame(1.0 / 60.0);
+        assert!(texts(&rt).contains(&SAVE_LINE.to_owned()));
+        mend_saves(&file);
+        rt.update(|st, _| set_draft(st, "Again"));
+        assert!(!unsaved(&mut rt), "a saved write clears the line");
+        let _ = std::fs::remove_dir_all(file.parent().unwrap().parent().unwrap());
+    }
+
+    #[test]
+    fn a_failed_write_of_the_files_attached_to_a_reply_alone_shows_the_line_and_a_saved_write_clears_it() {
+        let (_fake, mut rt, file) = savable("files");
+        break_saves(&file);
+        paste_image(&mut rt);
+        assert!(has(&rt, "chip-0"), "the file is attached for this run");
+        assert!(unsaved(&mut rt), "the list of files could not be saved");
+        assert!(texts(&rt).contains(&SAVE_LINE.to_owned()));
+        mend_saves(&file);
+        paste_image(&mut rt);
+        assert!(!unsaved(&mut rt), "a saved write clears the line");
+        assert!(!texts(&rt).contains(&SAVE_LINE.to_owned()));
+        let _ = std::fs::remove_dir_all(file.parent().unwrap().parent().unwrap());
     }
 
     /// Sends "Yes" from thread 10 with the settings in `file`, then drops the app before the

@@ -136,11 +136,11 @@ fn keep(st: &mut State, to: Target) {
         return;
     };
     let list = list.clone();
-    let _ = if list.is_empty() {
-        st.prefs.remove(&key)
+    if list.is_empty() {
+        st.unset(&key);
     } else {
-        st.prefs.set(&key, &list)
-    };
+        st.put(&key, &list);
+    }
 }
 
 /// The files kept under `draft`.
@@ -498,11 +498,11 @@ fn edit_closed(st: &mut State, draft: &str, f: impl FnOnce(&mut Vec<Attached>, O
     let key = key(draft);
     let mut list: Vec<Attached> = st.prefs.get(&key).unwrap_or_default();
     f(&mut list, st.attached.as_deref());
-    let _ = if list.is_empty() {
-        st.prefs.remove(&key)
+    if list.is_empty() {
+        st.unset(&key);
     } else {
-        st.prefs.set(&key, &list)
-    };
+        st.put(&key, &list);
+    }
 }
 
 /// [`uploaded`] for the draft kept under `draft` when its box is not open.
