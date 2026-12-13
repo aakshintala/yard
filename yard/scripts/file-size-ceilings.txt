@@ -8,8 +8,10 @@
 2000 app/src/ui/channel.rs
 2003 app/src/ui/search.rs
 # t-604: the regression tests for the fake console's write wait must stay beside the restart helper
-2820 app/src/ui/thread.rs
-1654 app/src/ui_tests.rs
+# t-605: a failed settings write shows a line by the reply box; its tests use the thread tests' private helpers; one test per write path (send record, unsure answer, removal, attached files)
+3024 app/src/ui/thread.rs
+# t-605: every test Device names the new unsaved field
+1656 app/src/ui_tests.rs
 # the Hidden channels row, place and Hide/Show in sidebar controls (t-313)
 3870 yard/console/app.js
 # tests for Hidden channels at 390px and 1280px (t-313) beside the screens they share helpers with
@@ -44,13 +46,17 @@
 # t-649: briefs per repo; raised to the size after the change
 # O10 adds red_main_holds_merges (config, reload, hold, status, tests); the key must live beside the other repo keys
 # `yard work hide` and `show`, and their test (t-313)
-18153 yard/src/cli.rs
+# t-645: after merging main; one `mod form_path;` line
+18154 yard/src/cli.rs
 # raised for t-623 (DECISION-trial-1): red-main fix gets one review round and first claim on build slots
+# t-645: one `mod form_path;` line; the form-path check itself lives in src/cli/form_path.rs
+17909 yard/src/cli.rs
 # t-606: a refused --seen drops the post's files; its test drives yard post through the cli test World; the stale-id and yardd-upload test adds more
 18079 yard/src/cli.rs
 17908 yard/src/cli.rs
 # t-660 (D7): the shipped PR body holds no decisions; its test, and a repo's own pr.md for the tests of {decisions}, beside the unpark-note tests they share helpers with
-17977 yard/src/cli.rs
+# t-645: one `mod form_path;` line
+17978 yard/src/cli.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # t-649: briefs per repo; raised to the size after the change
 # raised for t-623 (DECISION-trial-1): red-main fix gets one review round and first claim on build slots
@@ -114,6 +120,14 @@
 6986 yard/src/ports/job_runner/live/tests.rs
 # t-608: the lease-check interval beside the lease, its --lease-check-ms flag, and the call to the test-only sccache guard
 # raised for t-623 (DECISION-trial-1): red-main fix gets one review round and first claim on build slots
+# t-645: a model job's environment names its worktree, YARD_WORKTREE (3 lines)
+# t-645: a check is told its checkout, YARD_WORKTREE (3 lines)
+3599 yard/src/ports/job_runner/live.rs
+# t-529: the sccache aggregate test asserts its child run reached the summary line, with a unit test of that check
+# t-649: briefs per repo; raised to the size after the change
+# t-608: the sccache guard test also checks a non-executable lookup hit, a symlink and a climbing path
+# t-645: a check is told its worktree (test) and the hermetic-env list names YARD_WORKTREE
+7010 yard/src/ports/job_runner/live/tests.rs
 # t-184: a refused entry after the one chosen is no fallback
 3593 yard/src/ports/job_runner/live.rs
 # t-529: the sccache aggregate test asserts its child run reached the summary line, with a unit test of that check
