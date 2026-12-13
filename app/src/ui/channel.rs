@@ -932,7 +932,7 @@ fn foot(c: &Channel, k: &Kit, phone: bool) -> El {
             row().w_full().justify_center().child(
                 Button::new(words)
                     .variant(ButtonVariant::Outline)
-                    .on_press_tx(step)
+                    .on_press(step)
                     .build(k)
                     .key("new-replies"),
             ),

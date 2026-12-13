@@ -104,6 +104,9 @@ pub struct Device {
     /// Points the window's own controls take at the leading edge of its top, as last drawn: the
     /// Mac's close, minimise and zoom buttons. 0 on the iPhone.
     pub controls: f32,
+    /// The last write to the app's settings failed: what they keep lasts only until the app
+    /// quits (D-605-1). Set from the state when drawn.
+    pub unsaved: bool,
 }
 
 impl Device {
@@ -117,6 +120,7 @@ impl Device {
             zone: profile::local,
             pane: [0.0, 0.0],
             controls: 0.0,
+            unsaved: false,
         }
     }
 }
@@ -185,6 +189,8 @@ pub struct State {
     /// The width the screens were last drawn in, inside the safe area: whether a thread in the
     /// rail covers the main column ([`RAIL_BESIDE`]) is a question of it.
     width: Cell<f32>,
+    /// The last write to the app's settings failed; the value stays in memory for this run.
+    unsaved: bool,
 }
 
 /// A stack holding `root` alone. Under test a push and a pop finish at once, so a test sees
@@ -227,6 +233,7 @@ impl State {
             paste: None,
             pasting: None,
             width: Cell::new(0.0),
+            unsaved: false,
             spare_zoom: StageZoom::default(),
             asked: HashSet::new(),
             #[cfg(test)]
@@ -585,6 +592,7 @@ pub fn view(st: &State, cx: &mut Cx<State>) -> El {
         } else {
             cx.titlebar_inset()
         },
+        unsaved: st.unsaved,
         ..st.device.clone()
     };
     let (inner, to) = match st.screen(*st.nav.root()) {

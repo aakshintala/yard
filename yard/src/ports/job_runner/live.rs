@@ -1216,6 +1216,9 @@ impl LiveJobRunner {
             command.env(name, value);
         }
         command.env("TMPDIR", &tmp);
+        // The checkout the check runs in (a slot's, not the lane's), for
+        // the form check of a `yard job end` it runs.
+        command.env("YARD_WORKTREE", cwd);
         self.git_env(&mut command)?;
         command.args(["--", "/bin/sh"]);
         // A cargo that finds no sccache server starts one, and the server
@@ -2097,6 +2100,9 @@ impl LiveJobRunner {
         // A model job names itself to `yard job end` by its key.
         if !matches!(kind, JobKind::Activation | JobKind::Check | JobKind::Helper) {
             command.env("YARD_JOB", key);
+            // Where `yard job end` finds the job's worktree: the caller's
+            // directory is no evidence of it.
+            command.env("YARD_WORKTREE", &order.worktree);
         }
         self.spawn_supervisor(&dir, command)?;
         Ok(JobHandle(key.to_string()))
