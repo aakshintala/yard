@@ -2,22 +2,34 @@ section "" 0 0 390 778 bg=#e0e0e0 ink=#202020
 back "" 16 12 55 24 bg=#e0e0e0 ink=#202020 label="Back"
 - "Back" 28 14 31 20 bg=#e0e0e0 ink=#202020
 - "Limits and timeouts" 79 14 295 21 bg=#e0e0e0 ink=#202020
-- "limits.pass_errors" 16 66 330 20 bg=#e0e0e0 ink=#202020
-- "5" 354 70 7 12 bg=#e0e0e0 ink=#606060
+- "jobs.job_timeout_secs" 16 66 310 20 bg=#e0e0e0 ink=#202020
+- "7200" 334 70 27 12 bg=#e0e0e0 ink=#606060
 - "›" 369 66 5 20 bg=#e0e0e0 ink=#808080
-- "Default 3. Set by owner: the box is flaky this week" 0 96 390 20 bg=#e0e0e0 ink=#606060
-- "jobs.job_timeout_secs" 16 126 310 20 bg=#e0e0e0 ink=#202020
-- "3600" 334 130 28 12 bg=#e0e0e0 ink=#606060
+- "Default 3600. Set by owner: the big builds run long this week" 0 96 390 20 bg=#e0e0e0 ink=#606060
+- "waits.ci_minutes" 16 126 323 20 bg=#e0e0e0 ink=#202020
+- "30" 347 130 14 12 bg=#e0e0e0 ink=#606060
 - "›" 369 126 5 20 bg=#e0e0e0 ink=#808080
-- "Default 3600. The file's value" 0 156 390 20 bg=#e0e0e0 ink=#606060
-- "console.stuck_minutes" 16 186 323 20 bg=#e0e0e0 ink=#202020
-- "60" 347 190 14 12 bg=#e0e0e0 ink=#606060
+- "Default 30. The file's value" 0 156 390 20 bg=#e0e0e0 ink=#606060
+- "alerts.host" 16 186 270 20 bg=#e0e0e0 ink=#202020
+- "\"switchyard\"" 294 190 67 12 bg=#e0e0e0 ink=#606060
 - "›" 369 186 5 20 bg=#e0e0e0 ink=#808080
-- "Default 60. The file's value" 0 216 390 20 bg=#e0e0e0 ink=#606060
-- "alerts.host" 16 246 270 20 bg=#e0e0e0 ink=#202020
-- "\"switchyard\"" 294 250 67 12 bg=#e0e0e0 ink=#606060
+- "Default \"switchyard\". The file's value" 0 216 390 20 bg=#e0e0e0 ink=#606060
+- "store.wait_days" 16 246 323 20 bg=#e0e0e0 ink=#202020
+- "90" 347 250 14 12 bg=#e0e0e0 ink=#606060
 - "›" 369 246 5 20 bg=#e0e0e0 ink=#808080
-- "Default \"switchyard\". The file's value" 0 276 390 20 bg=#e0e0e0 ink=#606060
+- "Default 90. The file's value" 0 276 390 20 bg=#e0e0e0 ink=#606060
+- "console.file_max_bytes" 16 306 284 20 bg=#e0e0e0 ink=#202020
+- "10000000" 308 310 53 12 bg=#e0e0e0 ink=#606060
+- "›" 369 306 5 20 bg=#e0e0e0 ink=#808080
+- "Default 10000000. The file's value" 0 336 390 20 bg=#e0e0e0 ink=#606060
+- "console.files_max_total_bytes" 16 366 268 20 bg=#e0e0e0 ink=#202020
+- "5000000000" 292 370 69 12 bg=#e0e0e0 ink=#606060
+- "›" 369 366 5 20 bg=#e0e0e0 ink=#808080
+- "Default 5000000000. The file's value" 0 396 390 20 bg=#e0e0e0 ink=#606060
+- "console.file_kinds" 16 426 0 20 empty
+- "[\"png\",\"jpeg\",\"webp\",\"gif\",\"pdf\",\"html\",\"svg\",\"markdown\",\"csv\",\"json\",\"text\"]" 24 430 391 12 bg=#e0e0e0 ink=#606060
+- "›" 423 426 5 20 empty
+- "Default [\"png\",\"jpeg\",\"webp\",\"gif\",\"pdf\",\"html\",\"svg\",\"markdown\",\"csv\",\"json\",\"text\"]. The file's value" 0 456 390 44 bg=#e0e0e0 ink=#606060
 home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#202020
 bar-home "" 16 786 72 44 bg=#e0e0e0 ink=#202020 label="Home"
 - "⌂" 47 792 9 21 bg=#e0e0e0 ink=#202020
