@@ -3413,6 +3413,7 @@ mod tests {
             _: TicketId,
             _: &str,
             _: &str,
+            _: bool,
         ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
             unreachable!("no adoption in this test")
         }
@@ -3689,6 +3690,7 @@ mod tests {
             _: TicketId,
             _: &str,
             _: &str,
+            _: bool,
         ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
             unreachable!("no adoption in this test")
         }
@@ -3786,6 +3788,7 @@ mod tests {
             _: TicketId,
             _: &str,
             _: &str,
+            _: bool,
         ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
             unreachable!("no adoption in this test")
         }
@@ -3894,6 +3897,7 @@ mod tests {
             _: TicketId,
             _: &str,
             _: &str,
+            _: bool,
         ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
             unreachable!("no adoption in this test")
         }
@@ -4139,6 +4143,7 @@ mod tests {
             _: TicketId,
             _: &str,
             _: &str,
+            _: bool,
         ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
             unreachable!("no adoption in this test")
         }
@@ -4480,6 +4485,7 @@ mod tests {
             _: TicketId,
             _: &str,
             _: &str,
+            _: bool,
         ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
             unreachable!("no adoption in this test")
         }
@@ -4544,6 +4550,7 @@ mod tests {
             _: TicketId,
             _: &str,
             _: &str,
+            _: bool,
         ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
             unreachable!("no adoption in this test")
         }
@@ -4783,6 +4790,7 @@ mod tests {
             _: TicketId,
             _: &str,
             _: &str,
+            _: bool,
         ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
             unreachable!("no adoption in this test")
         }
@@ -4868,6 +4876,7 @@ mod tests {
             _: TicketId,
             _: &str,
             _: &str,
+            _: bool,
         ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
             unreachable!("no adoption in this test")
         }
@@ -5042,6 +5051,7 @@ mod tests {
             _: TicketId,
             _: &str,
             _: &str,
+            _: bool,
         ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
             unreachable!("no adoption in this test")
         }
@@ -5071,6 +5081,7 @@ mod tests {
             _: TicketId,
             _: &str,
             _: &str,
+            _: bool,
         ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
             unreachable!("no adoption in this test")
         }
@@ -5276,6 +5287,7 @@ mod tests {
             _: TicketId,
             _: &str,
             _: &str,
+            _: bool,
         ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
             unreachable!("no adoption in this test")
         }
@@ -5598,6 +5610,7 @@ mod tests {
             _: TicketId,
             _: &str,
             _: &str,
+            _: bool,
         ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
             unreachable!("no adoption in this test")
         }
@@ -5657,6 +5670,7 @@ mod tests {
             _: TicketId,
             _: &str,
             _: &str,
+            _: bool,
         ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
             unreachable!("no adoption in this test")
         }
@@ -5851,6 +5865,7 @@ mod tests {
             _: TicketId,
             _: &str,
             _: &str,
+            _: bool,
         ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
             unreachable!("no adoption in this test")
         }
@@ -6063,6 +6078,7 @@ mod tests {
             _: TicketId,
             _: &str,
             _: &str,
+            _: bool,
         ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
             unreachable!("no adoption in this test")
         }
@@ -6170,6 +6186,7 @@ mod tests {
             _: TicketId,
             _: &str,
             _: &str,
+            _: bool,
         ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
             unreachable!("no adoption in this test")
         }
@@ -7068,6 +7085,7 @@ mod tests {
             _: TicketId,
             _: &str,
             _: &str,
+            _: bool,
         ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
             unreachable!("no adoption in this test")
         }
@@ -7146,6 +7164,7 @@ mod tests {
             _: TicketId,
             _: &str,
             _: &str,
+            _: bool,
         ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
             unreachable!("no adoption in this test")
         }
@@ -7401,6 +7420,7 @@ mod tests {
             _: TicketId,
             _: &str,
             _: &str,
+            _: bool,
         ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
             unreachable!("no adoption in this test")
         }
