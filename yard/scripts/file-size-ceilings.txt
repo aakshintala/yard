@@ -9,12 +9,12 @@
 2003 app/src/ui/search.rs
 2786 app/src/ui/thread.rs
 1654 app/src/ui_tests.rs
-# reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
-3629 yard/console/app.js
-# reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
-5911 yard/console/app.test.js
-# reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
-2050 yard/console/browser.test.js
+# the Settings screen (t-324): five groups, the foot, passkey rename/remove and the stopping controls
+3808 yard/console/app.js
+# tests for the Settings screen (t-324) beside the screens they share helpers with
+6098 yard/console/app.test.js
+# rendered Settings tests at 390px and 1280px (t-324)
+2114 yard/console/browser.test.js
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # raised for console-api Amendment 28 follow-up (lanes, the documents it touches)
 3327 yard/docs/design/console-api.md
@@ -22,11 +22,12 @@
 # t-649: briefs per repo; raised to the size after the change
 5844 yard/src/activations.rs
 4964 yard/src/brief.rs
+# yard set and yard settings show the owner as holder and the file settings (t-324)
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # t-649: briefs per repo; raised to the size after the change
 # O10 adds red_main_holds_merges (config, reload, hold, status, tests); the key must live beside the other repo keys
 # raised for t-623 (DECISION-trial-1): red-main fix gets one review round and first claim on build slots
-17903 yard/src/cli.rs
+17908 yard/src/cli.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # t-649: briefs per repo; raised to the size after the change
 # raised for t-623 (DECISION-trial-1): red-main fix gets one review round and first claim on build slots
@@ -59,8 +60,9 @@
 6958 yard/src/ports/job_runner/live/tests.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 2207 yard/src/service/authz.rs
+# routes for GET/POST /api/settings and POST /api/passkeys/{id} (t-324)
 # O10 adds red_main_holds_merges (config, reload, hold, status, tests); the key must live beside the other repo keys
-1683 yard/src/service/console.rs
+1705 yard/src/service/console.rs
 1694 yard/src/service/console/tests/passkey.rs
 2766 yard/src/service/console/tests/threads.rs
 2179 yard/src/service/console/tests/writes.rs
@@ -79,7 +81,8 @@
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # raised for t-623 (DECISION-trial-1): red-main fix gets one review round and first claim on build slots
 3026 yard/src/service/workers.rs
-1615 yard/src/settings.rs
+# the owner hold, one-way keys moved either way by the owner, and the three file settings with their bounds (t-324)
+1991 yard/src/settings.rs
 1671 yard/src/store/activations.rs
 1972 yard/src/store/commitments.rs
 1602 yard/src/store/conditions.rs
