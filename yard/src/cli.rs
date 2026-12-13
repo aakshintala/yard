@@ -14520,8 +14520,19 @@ printf '%s\n' "{\"type\":\"result\",\"is_error\":false,\"session_id\":\"s-$$\",\
             .unwrap()
             .text;
         let refused = post(&[
-            "--from", "flywheel", "--kind", "reply", "--reply-to", &root, "--text", "B",
-            "--headline", "Pick B", "--seen", "999", "--file",
+            "--from",
+            "flywheel",
+            "--kind",
+            "reply",
+            "--reply-to",
+            &root,
+            "--text",
+            "B",
+            "--headline",
+            "Pick B",
+            "--seen",
+            "999",
+            "--file",
             page.to_str().unwrap(),
         ])
         .unwrap_err();

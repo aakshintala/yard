@@ -28,7 +28,7 @@
 # O10 adds red_main_holds_merges (config, reload, hold, status, tests); the key must live beside the other repo keys
 # raised for t-623 (DECISION-trial-1): red-main fix gets one review round and first claim on build slots
 # t-606: a refused --seen drops the post's files; its test drives yard post through the cli test World
-17943 yard/src/cli.rs
+17954 yard/src/cli.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # t-649: briefs per repo; raised to the size after the change
 # raised for t-623 (DECISION-trial-1): red-main fix gets one review round and first claim on build slots

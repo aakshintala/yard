@@ -763,11 +763,21 @@ fn an_id_is_never_given_twice() {
 fn discard_uploads_drops_only_the_posts_own_waiting_uploads() {
     let world = world("discard");
     let store = &world.store;
-    let shared = store.add_file("a.txt", b"same", "flywheel", &limits()).unwrap();
-    let alone = store.add_file("b.txt", b"alone", "flywheel", &limits()).unwrap();
-    let kept = store.add_file("c.txt", b"same", "flywheel", &limits()).unwrap();
-    let theirs = store.add_file("d.txt", b"theirs", "surveyor", &limits()).unwrap();
-    let posted = store.add_file("e.txt", b"posted", "flywheel", &limits()).unwrap();
+    let shared = store
+        .add_file("a.txt", b"same", "flywheel", &limits())
+        .unwrap();
+    let alone = store
+        .add_file("b.txt", b"alone", "flywheel", &limits())
+        .unwrap();
+    let kept = store
+        .add_file("c.txt", b"same", "flywheel", &limits())
+        .unwrap();
+    let theirs = store
+        .add_file("d.txt", b"theirs", "surveyor", &limits())
+        .unwrap();
+    let posted = store
+        .add_file("e.txt", b"posted", "flywheel", &limits())
+        .unwrap();
     store
         .attach_files(post(store, "flywheel"), &[posted.id], "flywheel")
         .unwrap();
