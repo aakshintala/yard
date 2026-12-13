@@ -861,6 +861,7 @@ fn conductor_config(config: &Config, repo: &str, host: &str, held_by: &str) -> c
         pr_template: config.templates.pr(repo).clone(),
         briefs: config.briefs_for(repo),
         title_max: config.tickets.title_max,
+        dispatch_stop_after: config.dispatch_stop_after,
         failed_test_pattern: settings.and_then(|repo| repo.failed_test_pattern.clone()),
         second_review: settings.and_then(|repo| repo.second_review_gate()),
     }

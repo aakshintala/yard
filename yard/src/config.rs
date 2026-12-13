@@ -41,6 +41,11 @@ pub struct Config {
     /// the keeper first fails (`MIN_MERGE_LOCK_LEASE_SECS`).
     #[serde(default = "default_merge_lock_lease_secs")]
     pub merge_lock_lease_secs: u64,
+    /// Jobs of one step in a row that fail on a host before any model
+    /// turn, with the same error, before yardd stops dispatching that step
+    /// there and alerts (models.md, amendment 2026-12-11). From 2 to 50.
+    #[serde(default = "default_dispatch_stop_after")]
+    pub dispatch_stop_after: u32,
     /// Root of the clones, one per repo at `<clones>/owner/name`, each with
     /// an `origin` remote.
     pub clones: PathBuf,
@@ -3075,6 +3080,10 @@ fn default_merge_lock_lease_secs() -> u64 {
     60
 }
 
+fn default_dispatch_stop_after() -> u32 {
+    5
+}
+
 /// Why a config with no `PATH` for its jobs does not load: `key` names
 /// the key (`[jobs] path` in yard.toml, `path` in a worker's file), and the
 /// message gives this process's own `PATH` as a line to copy in, since
@@ -3643,6 +3652,7 @@ impl Config {
     /// Parse config text with `sets` applied over it, each a key's path and
     /// the TOML value put there, and check the whole as a load does
     /// (`docs/design/settings.md`).
+    #[allow(clippy::large_stack_frames)] // the dispatch_stop_after check grew the frame past the lint; a load runs it once
     pub fn parse_with(
         text: &str,
         base: &Path,
@@ -3882,6 +3892,12 @@ impl Config {
             return Err(serde::de::Error::custom(format!(
                 "merge_lock_lease_secs is {}: it is from {MIN_MERGE_LOCK_LEASE_SECS} to 600",
                 config.merge_lock_lease_secs
+            )));
+        }
+        if !(2..=50).contains(&config.dispatch_stop_after) {
+            return Err(serde::de::Error::custom(format!(
+                "dispatch_stop_after is {}: it is from 2 to 50",
+                config.dispatch_stop_after
             )));
         }
         if !(1..=90).contains(&config.store.wait_days) {
@@ -6115,6 +6131,23 @@ type = "merge"
                         "{secs}"
                     )
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn dispatch_stop_after_defaults_to_5_and_takes_2_to_50() {
+        let full = testing::text("yard.db");
+        let config = Config::parse(&full, Path::new("")).unwrap();
+        assert_eq!(config.dispatch_stop_after, 5);
+        for (after, ok) in [(1, false), (2, true), (50, true), (51, false)] {
+            let text = format!("dispatch_stop_after = {after}\n{full}");
+            match Config::parse(&text, Path::new("")) {
+                Ok(config) => assert!(ok && config.dispatch_stop_after == after, "{after}"),
+                Err(error) => assert!(
+                    !ok && error.to_string().contains("dispatch_stop_after"),
+                    "{after}: {error}"
+                ),
             }
         }
     }

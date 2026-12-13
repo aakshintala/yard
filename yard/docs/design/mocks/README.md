@@ -8,7 +8,7 @@ These are the final mock rounds of the console's look, from December 2026. They 
 - The mock decides the look the doc leaves open: sizes, spacing, weights, colours and the order things sit in on screen.
 - A look ticket's PR puts its screenshots at 390px and 1280px (`shots.sh`) beside the matching mock, and the reviewer compares them.
 
-`mac/INVENTORY.md` lists every size, colour token and rule the Mac mocks draw, with the words on screen quoted exactly. Use it for numbers instead of measuring the HTML.
+`mac/INVENTORY.md` and `phone/INVENTORY.md` list every size, colour token and rule the mocks draw, with the words on screen quoted exactly. Use them for numbers instead of measuring the HTML.
 
 ## The files
 
@@ -19,9 +19,11 @@ These are the final mock rounds of the console's look, from December 2026. They 
 | `mac/mock-ticket.html` | One ticket's page, parked and with every phase open | Tickets: The ticket page |
 | `mac/mock-reports.html` | Reports: Yard, Fiber, the week | Reports |
 | `mac/mock-fuel.html` | System: running, paused, down, a machine down, work parked or waiting | System; Fuel |
-| `phone/index.html` | The phone, under 900px: the bottom bar, a channel, a thread, Inbox, search, System | Screens: The phone, under 900px; Search: On screen |
+| `phone/index.html` | The phone, under 900px: Home, the bottom bar, a channel, a thread, Direct, Inbox, search, and the health dot (`?sys=paused` or `?sys=down`). Its sample data is in `phone/fixtures.js` | Screens: The phone, under 900px; Search: On screen |
 
 Not mocked for the Mac: search, Settings (with notification settings and devices), sign-in and starting a new thread.
+
+Not mocked for the phone: Tickets, Reports, System, Settings and starting a new thread are one-line placeholders. Lay out their content from the Mac mocks and console-api.md at phone width. The Send button, question options, the "⋯" menus and most search chips do nothing.
 
 ## Out of date
 
