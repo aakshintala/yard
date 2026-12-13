@@ -653,12 +653,14 @@ pub trait Lanes: Send + Sync {
     }
 
     /// `yard adopt`: [`crate::conductor::adopt`] with this host's git and
-    /// GitHub for the ticket's repo.
+    /// GitHub for the ticket's repo; `rewritten` permits a head that does
+    /// not descend from the last pushed commit.
     fn adopt(
         &self,
         ticket: TicketId,
         by: &str,
         note: &str,
+        rewritten: bool,
     ) -> Result<Vec<EventRow>, ConductorError>;
 }
 
@@ -856,6 +858,7 @@ fn conductor_config(config: &Config, repo: &str, host: &str, held_by: &str) -> c
         pr_template: config.templates.pr(repo).clone(),
         briefs: config.briefs_for(repo),
         title_max: config.tickets.title_max,
+        dispatch_stop_after: config.dispatch_stop_after,
         failed_test_pattern: settings.and_then(|repo| repo.failed_test_pattern.clone()),
         second_review: settings.and_then(|repo| repo.second_review_gate()),
     }
@@ -1422,6 +1425,7 @@ impl Lanes for LiveLanes {
         ticket: TicketId,
         by: &str,
         note: &str,
+        rewritten: bool,
     ) -> Result<Vec<EventRow>, ConductorError> {
         let store = Store::open_configured(&self.config.get(), Arc::new(SystemClock))?
             .with_held_tokens(self.tokens.clone());
@@ -1434,7 +1438,7 @@ impl Lanes for LiveLanes {
             Some(_) => Box::new(live.git),
             None => self.git(&host, live.git)?,
         };
-        crate::conductor::adopt(&store, &*git, &live.github, ticket, by, note)
+        crate::conductor::adopt(&store, &*git, &live.github, ticket, by, note, rewritten)
     }
 
     fn exists_on_base(&self, repo: &str, path: &str) -> Result<bool, ConductorError> {
@@ -2677,7 +2681,7 @@ mod tests {
             Err(ConductorError::Port(error)) if down(&error) => {}
             other => panic!("stop_job: {other:?}"),
         }
-        match lanes.adopt(id, "flywheel", "fixed by hand") {
+        match lanes.adopt(id, "flywheel", "fixed by hand", false) {
             Err(ConductorError::Port(error)) if down(&error) => {}
             other => panic!("adopt: {other:?}"),
         }
@@ -2745,7 +2749,9 @@ mod tests {
         };
         // far-host's worker is not connected: the adoption's first read goes
         // to it and finds the host down. It does not read the path here.
-        let error = lanes.adopt(id, "flywheel", "fixed by hand").unwrap_err();
+        let error = lanes
+            .adopt(id, "flywheel", "fixed by hand", false)
+            .unwrap_err();
         assert!(
             matches!(
                 &error,
