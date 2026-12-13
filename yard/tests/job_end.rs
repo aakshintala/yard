@@ -281,6 +281,43 @@ fn a_build_that_ends_with_no_result_gets_one_more_turn_then_fails() {
     );
     assert!(second.contains(" M src/lib.rs"), "{second}");
     assert!(second.contains("yard job end done"), "{second}");
+    // sy#2471: the ask waits for the tests before the job ends.
+    assert!(
+        second.contains("Run the tests in the foreground and wait for them to exit"),
+        "{second}"
+    );
+    assert!(
+        second.contains("Only after they have exited, end with `yard job end done`"),
+        "{second}"
+    );
+}
+
+/// D-642-1: a job that ends through `yard job end` and exits clean with no
+/// form recorded is `no_result`, never done, whatever its text says: a
+/// `STATUS: DONE` line is not its result.
+#[test]
+fn a_clean_exit_with_no_form_is_no_result_even_with_status_done_in_its_text() {
+    let world = World::new("statusdone");
+    let ticket = world.ticket();
+    for _ in 0..2 {
+        let (ended, none) = (JobState::Succeeded, JobOutput::None);
+        world
+            .jobs
+            .script_text(JobKind::Build, ended, none, "All done.\nSTATUS: DONE\n");
+    }
+
+    let report = world.run(ticket);
+
+    let Outcome::Park(park) = report.outcome else {
+        panic!("expected a park: {report:?}");
+    };
+    assert_eq!(park.reason, ParkReason::JobFailed);
+    let rules: Vec<_> = retries(&world, ticket)
+        .into_iter()
+        .map(|(_, rule)| rule)
+        .collect();
+    assert_eq!(rules, ["no_result"]);
+    assert!(world.named(ticket, "build.done").is_empty());
 }
 
 #[test]
