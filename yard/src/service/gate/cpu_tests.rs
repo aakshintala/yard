@@ -96,11 +96,85 @@ fn a_second_build_waits_thirty_seconds_after_the_first_started() {
     );
 }
 
-/// With no CPU ceiling, as on macOS, builds start back to back as before.
+/// With no CPU ceiling set, a Linux host (one that reads its pressure)
+/// still waits 30 seconds between build starts (repos.md, Amendment
+/// 2026-12-12: the rule is the host's, the ceiling is the guard's).
 #[test]
-fn without_a_cpu_ceiling_builds_start_back_to_back() {
-    let (slots, _clock) = slots(4);
+fn a_host_reading_its_pressure_spaces_starts_with_no_ceiling_set() {
+    let (slots, clock) = slots(4);
     slots.set_gauges(Some(reading(Some(90), None)));
     assert_eq!(slots.take("b1", Duration::ZERO, &need(1)), Ok(1));
+    assert_eq!(
+        slots.take("b2", Duration::ZERO, &need(2)),
+        Err(HeldBack::Spacing { left_secs: 30 })
+    );
+    clock.advance(Duration::from_secs(30));
     assert_eq!(slots.take("b2", Duration::ZERO, &need(2)), Ok(2));
+}
+
+/// A macOS host has no reading: with a ceiling set or not, its builds start
+/// back to back and its `builds` cap sets the pace.
+#[test]
+fn a_host_with_no_reading_starts_builds_back_to_back_ceiling_or_not() {
+    for most in [None, Some(60)] {
+        let (slots, _clock) = slots(4);
+        slots.set_gauges(Some(reading(None, most)));
+        assert_eq!(slots.take("b1", Duration::ZERO, &need(1)), Ok(1));
+        assert_eq!(
+            slots.take("b2", Duration::ZERO, &need(2)),
+            Ok(2),
+            "{most:?}"
+        );
+    }
+}
+
+/// A `yard slot run` starts when its guard claims the slot, not when the
+/// slot is granted: nothing starts beside a slot waiting for its claim, the
+/// 30 seconds run from the claim, and a slot given back unclaimed starts
+/// nothing and spaces nothing.
+#[test]
+fn a_slot_run_starts_when_its_guard_claims_the_slot() {
+    let run = |ticket| Need {
+        claim_within: Some(Duration::from_secs(60)),
+        ..need(ticket)
+    };
+    let (slots, clock) = slots(4);
+    slots.set_gauges(Some(reading(Some(10), None)));
+    assert_eq!(slots.take("run1", Duration::ZERO, &run(1)), Ok(1));
+    // Granted 40 seconds ago, not claimed: it has not started.
+    clock.advance(Duration::from_secs(40));
+    assert_eq!(
+        slots.take("b2", Duration::ZERO, &need(2)),
+        Err(HeldBack::Spacing { left_secs: 30 })
+    );
+    assert_eq!(slots.claim("run1", Some(7)), Ok(true));
+    clock.advance(Duration::from_secs(10));
+    assert_eq!(
+        slots.take("b2", Duration::ZERO, &need(2)),
+        Err(HeldBack::Spacing { left_secs: 20 })
+    );
+    clock.advance(Duration::from_secs(20));
+    assert_eq!(slots.take("b2", Duration::ZERO, &need(2)), Ok(2));
+
+    // Given back unclaimed, it never started.
+    let (fresh, _clock) = self::slots(4);
+    fresh.set_gauges(Some(reading(Some(10), None)));
+    assert_eq!(fresh.take("run1", Duration::ZERO, &run(1)), Ok(1));
+    fresh.free_key("run1");
+    assert_eq!(fresh.take("b2", Duration::ZERO, &need(2)), Ok(1));
+}
+
+/// A start a restart remembers spaces the next one by what is left of its
+/// 30 seconds.
+#[test]
+fn a_remembered_start_spaces_the_next_build() {
+    let (slots, clock) = slots(4);
+    slots.set_gauges(Some(reading(Some(10), None)));
+    slots.restore_start(Duration::from_secs(12));
+    assert_eq!(
+        slots.take("b1", Duration::ZERO, &need(1)),
+        Err(HeldBack::Spacing { left_secs: 18 })
+    );
+    clock.advance(Duration::from_secs(18));
+    assert_eq!(slots.take("b1", Duration::ZERO, &need(1)), Ok(1));
 }

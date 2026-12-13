@@ -219,10 +219,12 @@ impl Gauges {
     }
 
     /// Whether a build start on the host waits [`START_SPACING`] after the
-    /// last: while its CPU guard is set, so the reading the next start is
-    /// admitted on includes the last one's load.
+    /// last: when the host reads its CPU pressure (Linux), ceiling or not,
+    /// so the reading the next start is admitted on includes the last
+    /// one's load. A host with no reading (macOS) is paced by its `builds`
+    /// cap.
     pub fn spaces_starts(&self) -> bool {
-        self.max_cpu_pressure.is_some()
+        self.cpu_pressure.is_some()
     }
 }
 
@@ -616,7 +618,10 @@ mod tests {
         read.cpu_pressure = parse_cpu_pressure(text);
         assert_eq!(read.cpu_pressure, Some(61));
         assert_eq!(read.passed(Limit::Cpu), None, "no ceiling set");
-        assert!(!read.spaces_starts());
+        assert!(
+            read.spaces_starts(),
+            "a reading spaces starts, ceiling or not"
+        );
         read.max_cpu_pressure = Some(60);
         assert!(
             read.passed(Limit::Cpu)
@@ -629,6 +634,7 @@ mod tests {
         assert_eq!(read.passed(Limit::Cpu), None);
         read.max_cpu_pressure = Some(1);
         read.cpu_pressure = None;
+        assert!(!read.spaces_starts(), "no reading, no spacing");
         assert_eq!(read.passed(Limit::Cpu), None, "a host with no reading");
         assert_eq!(Limit::Cpu.condition("h"), "host:h:cpu");
     }

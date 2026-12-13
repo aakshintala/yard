@@ -972,6 +972,13 @@ pub fn reserve_unfinished(
             );
         }
     }
+    // The build that started last still holds its slot: the next start on
+    // the host waits out what remains of its 30 seconds (repos.md,
+    // Amendment 2026-12-12).
+    if let Some(at) = store.latest_slot_start(host)? {
+        let ago = u64::try_from(store.now().0.saturating_sub(at)).unwrap_or(0);
+        slots.restore_start(Duration::from_millis(ago));
+    }
     let slot = |job: &UnfinishedJob| -> Option<u32> {
         kept.iter()
             .find(|hold| hold.key == job.key)

@@ -916,6 +916,52 @@ mod tests {
         assert!(slots.take("later", Duration::ZERO, &need).is_err());
     }
 
+    /// A build that started just before yardd restarted still holds its
+    /// slot: on a host that reads its CPU pressure the next build waits out
+    /// the rest of the 30 seconds since that start, not a fresh 30 or none
+    /// (repos.md, Amendment 2026-12-12). A start before the migration, with
+    /// no time kept, spaces nothing.
+    #[test]
+    fn a_restart_keeps_the_spacing_after_the_build_that_started_last() {
+        let config = config(Path::new("/tmp/yard-none"));
+        let (store, clock) = store();
+        let host = config.service.host.clone();
+        let (id, job) = lane(&store, &host);
+        let key = format!("{job}{MARK}1-1");
+        store
+            .keep_slot_hold(&SlotHold {
+                key: key.clone(),
+                host: host.clone(),
+                ticket: Some(id.0),
+                repo: "example/widgets".to_string(),
+                slot: 1,
+                builds: None,
+                mem_mb: 0,
+                disk_gb: 0,
+                until_ms: Some(i64::MAX),
+                claim_by_ms: None,
+                guard_pid: None,
+            })
+            .unwrap();
+        assert!(store.latest_slot_start(&host).unwrap().is_some());
+        clock.advance(Duration::from_secs(12));
+        let shared = Shared::new(4);
+        let slots = shared.slots(&host);
+        slots.set_gauges(Some(crate::gauges::Gauges {
+            cpu_pressure: Some(5),
+            ..Default::default()
+        }));
+        let jobs = crate::ports::job_runner::fake::FakeJobRunner::new();
+        crate::service::reserve_unfinished(&store, &config, &host, &shared, &jobs, None, Some(&[]))
+            .unwrap();
+        assert_eq!(slots.number(&key), Some(1));
+        let need = Need::of(&config, "example/widgets", id);
+        assert_eq!(
+            slots.take("next", Duration::ZERO, &need),
+            Err(crate::service::gate::HeldBack::Spacing { left_secs: 18 })
+        );
+    }
+
     /// A hold taken before a restart and not yet claimed by its guard keeps
     /// its deadline, so a guard that died is given up on as before; one past
     /// its deadline, or past its end with its guard gone, is dropped, and one

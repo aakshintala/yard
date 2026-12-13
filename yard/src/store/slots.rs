@@ -39,8 +39,9 @@ impl Store {
         self.conn.execute(
             "INSERT OR IGNORE INTO slot_holds
                  (key, host, ticket, repo, slot, builds, mem_mb, disk_gb, until_ms, claim_by_ms,
-                  guard_pid)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                  guard_pid, started_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11,
+                     CASE WHEN ?10 IS NULL THEN ?12 END)",
             params![
                 hold.key,
                 hold.host,
@@ -52,19 +53,36 @@ impl Store {
                 i64::try_from(hold.disk_gb).unwrap_or(i64::MAX),
                 hold.until_ms,
                 hold.claim_by_ms,
-                hold.guard_pid
+                hold.guard_pid,
+                self.now().0
             ],
         )?;
         Ok(())
     }
 
-    /// Record that a hold's guard claimed it, running as `pid`.
+    /// Record that a hold's guard claimed it, running as `pid`. A hold
+    /// claimed for the first time started its build now.
     pub fn claim_slot_hold(&self, key: &str, pid: Option<i64>) -> Result<(), StoreError> {
         self.conn.execute(
-            "UPDATE slot_holds SET claim_by_ms = NULL, guard_pid = ?2 WHERE key = ?1",
-            params![key, pid],
+            "UPDATE slot_holds SET claim_by_ms = NULL, guard_pid = ?2,
+                    started_ms = COALESCE(started_ms, ?3)
+             WHERE key = ?1",
+            params![key, pid, self.now().0],
         )?;
         Ok(())
+    }
+
+    /// When the latest build still holding a slot on `host` started, in ms
+    /// on the store's clock: a build a check began when its slot was taken,
+    /// and a `yard slot run` when its guard claimed the slot. `None` when
+    /// none holds one. A restart reads it so the next start waits as it
+    /// would have (repos.md, Amendment 2026-12-12).
+    pub fn latest_slot_start(&self, host: &str) -> Result<Option<i64>, StoreError> {
+        Ok(self.conn.query_row(
+            "SELECT MAX(started_ms) FROM slot_holds WHERE host = ?1",
+            [host],
+            |row| row.get(0),
+        )?)
     }
 
     /// Move a hold's end to `until_ms`.

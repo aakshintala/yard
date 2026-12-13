@@ -437,9 +437,12 @@ struct Taken {
     /// with the tickets placed on the host it held. An entry, even an empty
     /// one, opens the limit's wait condition.
     guarded: BTreeMap<Limit, BTreeSet<TicketId>>,
-    /// When the last build took a slot here, on `clock`'s monotonic time:
-    /// with the CPU guard set the next waits [`START_SPACING`] after it.
-    last_start: Option<Duration>,
+    /// When the last build started here, in nanoseconds on `clock`'s
+    /// monotonic time (before its zero for a start a restart remembers):
+    /// on a host that reads its CPU pressure the next waits
+    /// [`START_SPACING`] after it. A check starts as it takes its slot; a
+    /// `yard slot run` when its guard claims the slot.
+    last_start: Option<i128>,
     /// The clock the start spacing is read on; the system's when none is
     /// set. A test sets a fake one.
     clock: Option<Arc<dyn Clock>>,
@@ -464,15 +467,29 @@ impl Taken {
         }
     }
 
-    /// How long until a build may start after the last, while the host's
-    /// CPU guard is set; `None` when it may start now.
+    /// How long until a build may start after the last, on a host that
+    /// reads its CPU pressure; `None` when it may start now. A slot taken
+    /// for a `yard slot run` whose guard has not claimed it is a start
+    /// that has not happened yet: nothing starts beside it until it does,
+    /// or it is given back.
     fn spacing_left(&self, gauges: &Gauges) -> Option<Duration> {
         if !gauges.spaces_starts() {
             return None;
         }
-        let since = self.monotonic().saturating_sub(self.last_start?);
-        let left = START_SPACING.saturating_sub(since);
-        (!left.is_zero()).then_some(left)
+        if !self.unclaimed.is_empty() {
+            return Some(START_SPACING);
+        }
+        let since = self.monotonic().as_nanos() as i128 - self.last_start?;
+        let left = START_SPACING.as_nanos() as i128 - since;
+        u64::try_from(left)
+            .ok()
+            .filter(|left| *left > 0)
+            .map(Duration::from_nanos)
+    }
+
+    /// A build started now.
+    fn started(&mut self) {
+        self.last_start = Some(self.monotonic().as_nanos() as i128);
     }
 
     /// Give back every slot whose claim is overdue; the keys given back.
@@ -1233,7 +1250,9 @@ impl BuildSlots {
             taken.first_queued -= 1;
         }
         if let Ok(number) = granted {
-            taken.last_start = Some(taken.monotonic());
+            if need.claim_within.is_none() {
+                taken.started();
+            }
             taken.keys.insert(key.to_string(), need.clone());
             taken.numbers.insert(key.to_string(), number);
             if let Some(within) = need.claim_within {
@@ -1271,9 +1290,18 @@ impl BuildSlots {
             if let Some((_, ledger)) = self.ledger.get() {
                 ledger.claimed(key, pid)?;
             }
-            taken.unclaimed.remove(key);
+            if taken.unclaimed.remove(key).is_some() {
+                taken.started();
+            }
         }
         Ok(true)
+    }
+
+    /// A build started `ago` before now, as the store kept it across a
+    /// restart: the next start waits out what remains of its 30 seconds.
+    pub fn restore_start(&self, ago: Duration) {
+        let mut taken = self.lock();
+        taken.last_start = Some(taken.monotonic().as_nanos() as i128 - ago.as_nanos() as i128);
     }
 
     /// Whether the slot `key` holds waits for its guard to claim it.

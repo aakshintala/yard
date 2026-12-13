@@ -50,6 +50,7 @@ use crate::store::{
 use crate::types::{TicketId, Timestamp};
 
 pub mod builds;
+mod cpu;
 pub mod release;
 mod waits;
 pub use waits::{HeldFor, LaneKey, Refusal, Unplaced, placed_word, wait_waiting};
@@ -1013,11 +1014,7 @@ impl Dispatcher {
     fn read_guards(&self) {
         for name in self.config.hosts.keys() {
             let slots = self.shared.slots(name);
-            if let Some(pressure) = slots.gauges().and_then(|gauges| gauges.cpu_pressure)
-                && let Err(error) = self.store.note_cpu_pressure(name, pressure)
-            {
-                eprintln!("yardd: keeping {name}'s CPU pressure: {error}");
-            }
+            self.sample_cpu_pressure(name);
             for limit in Limit::ALL {
                 let condition = limit.condition(name);
                 let kept = match slots.passed(limit) {
@@ -3354,6 +3351,7 @@ mod tests {
     use std::sync::Mutex;
 
     mod builds;
+    mod cpu;
     mod wait_rows;
 
     use super::*;

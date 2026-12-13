@@ -50,9 +50,9 @@
 # t-667 (repos.md S7): [hosts.<name>] max_cpu_pressure and build_threads live beside the host's other guard keys
 6821 yard/src/config.rs
 # t-667 (repos.md S7): the guard tick samples each host's CPU pressure where it keeps the host conditions
-7399 yard/src/dispatcher.rs
+7397 yard/src/dispatcher.rs
 2603 yard/src/import.rs
-7393 yard/src/dispatcher.rs
+7397 yard/src/dispatcher.rs
 # t-644: main was already past this ceiling; plus this ticket's lines (squash commit_title/commit_message)
 2612 yard/src/import.rs
 6636 yard/src/ports/git/live.rs
@@ -91,14 +91,14 @@
 2179 yard/src/service/console/tests/writes.rs
 1828 yard/src/service/console/topics.rs
 # raised for t-623 (DECISION-trial-1): red-main fix gets one review round and first claim on build slots
-# t-667 (repos.md S7): the 30-second build start spacing and the CPU guard's hold live in the build slots
-4238 yard/src/service/gate.rs
+# t-667 (repos.md S7): the 30-second build start spacing, its start rule (a check at its slot, a slot run at its claim) and the CPU guard live in the build slots
+4266 yard/src/service/gate.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # t-649: briefs per repo; raised to the size after the change
 # raised for t-623 (DECISION-trial-1): red-main fix gets one review round and first claim on build slots
 # O10 adds red_main_holds_merges (config, reload, hold, status, tests); the key must live beside the other repo keys
-# t-667 (repos.md S7): an in-process host's runner takes its build_threads where it takes test_threads
-2675 yard/src/service/mod.rs
+# t-667 (repos.md S7): an in-process host's runner takes its build_threads where it takes test_threads; a restart restores the last build start
+2682 yard/src/service/mod.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # O10 adds red_main_holds_merges (config, reload, hold, status, tests); the key must live beside the other repo keys
 3373 yard/src/service/server.rs
