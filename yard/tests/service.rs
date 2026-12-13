@@ -3424,6 +3424,7 @@ fn a_restart_reserves_a_slot_for_each_unfinished_build_or_check_on_its_host_the_
         activation: None,
         docs: String::new(),
         lane: Default::default(),
+        token_limit: None,
         slot: None,
     };
     jobs.start(&build.key, &spec).unwrap();
@@ -4026,6 +4027,7 @@ impl World {
             activation: None,
             docs: String::new(),
             lane: Default::default(),
+            token_limit: None,
             slot: None,
         };
         let jobs = self.lanes.jobs.lock().unwrap();
@@ -11631,6 +11633,7 @@ fn after_a_restart_a_fix_over_the_role_cap_keeps_its_repos_exemption() {
             activation: None,
             docs: String::new(),
             lane: Default::default(),
+            token_limit: None,
             slot: None,
         },
     )
