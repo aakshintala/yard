@@ -915,88 +915,92 @@ fn a_check_starts_sccache_with_a_temp_dir_that_outlives_the_run() {
     assert!(tmp.is_dir());
 }
 
-/// No test that runs a live check reaches the machine's sccache. The tests
-/// that run one, here and outside this module, run again as a child of this
-/// test binary, with the machine's wrapper a stub `sccache` that logs its
-/// arguments: named by `RUSTC_WRAPPER`, by the `HOME`'s cargo config, and
-/// first on `PATH`. The stub is never asked to start the shared server. The
-/// tests here that start a server on purpose use stubs of their own, which log
-/// under their own roots, not to this test's log.
+/// No test that runs a live check reaches the machine's sccache: a test build
+/// refuses to start a check whose sccache wrapper resolves outside the test
+/// process's temp roots, however the check finds it (`RUSTC_WRAPPER` in its
+/// environment, a cargo config, or a bare name on its `PATH`), and the check
+/// fails to start with an error naming the wrapper, so the shared server never
+/// starts. A stub of the test's own, under its root, still starts. This holds
+/// in every test that runs a live check, so none of them run again here.
 #[test]
 fn no_live_check_test_starts_the_machines_sccache_server() {
-    let setup = Setup::new("no-test-sccache");
-    let home = setup.root.join("home");
-    let stub = setup.root.join("stub/sccache");
-    setup.stub(&stub);
-    fs::create_dir_all(home.join(".cargo")).unwrap();
-    fs::write(
-        home.join(".cargo/config.toml"),
-        format!(
-            "[build]\nrustc-wrapper = {:?}\n",
-            stub.display().to_string()
-        ),
-    )
-    .unwrap();
-    let path = std::env::join_paths(
-        std::iter::once(stub.parent().unwrap().to_path_buf())
-            .chain(std::env::split_paths(crate::testing::SYSTEM_PATH)),
-    )
-    .unwrap();
+    const MACHINES: &str = "/yard-test-machine/bin/sccache";
+    let check = |setup: &Setup, check_env: &[String]| {
+        let mut config = setup.config();
+        config.check = "true".to_string();
+        config.check_env = check_env.to_vec();
+        let runner = LiveJobRunner::new(config);
+        let key = "t-3-check-1-1";
+        match runner.start(key, &setup.spec(JobKind::Check)) {
+            Ok(job) => Ok(runner.wait(&job).unwrap()),
+            Err(error) => Err(error.to_string()),
+        }
+    };
+    let refused = |what: &str, ran: Result<JobState, String>| {
+        let error = ran.expect_err(what);
+        assert!(
+            error.contains("machine's sccache server"),
+            "{what}: {error}"
+        );
+        assert!(error.contains(MACHINES), "{what}: {error}");
+    };
 
-    let output = crate::testing::command(std::env::current_exe().unwrap())
-        .args([
-            "cli::tests::run_wires_the_live_adapters_from_the_config",
-            "worker::tests::",
-            "ports::job_runner::live::tests::",
-            "--skip",
-            "no_live_check_test_starts_the_machines_sccache_server",
-        ])
-        .env("PATH", path)
-        .env("HOME", &home)
-        .env("RUSTC_WRAPPER", &stub)
-        // What cargo sets for every test process, which the tests run here
-        // check the job does not inherit.
-        .env("CARGO_MANIFEST_DIR", env!("CARGO_MANIFEST_DIR"))
-        .env("CARGO_PKG_NAME", env!("CARGO_PKG_NAME"))
-        // The child's cargo would run the stub as its rustc wrapper, so the
-        // `yard` binary its tests need is built here and handed to it.
-        .env(
-            crate::testing::YARD_TEST_BINARY,
-            crate::testing::handed(crate::testing::yard_binary()),
-        )
-        .output()
-        .unwrap();
-
-    // The child's exit status is not asserted: it runs hundreds of tests
-    // beside the outer suite, and any one of them failing under that load says
-    // nothing about the sccache server. That it ran every test to the end is
-    // asserted, or a killed child would leave an empty log that proves nothing.
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        child_ran_to_the_end(&stdout),
-        "{stdout}{}",
-        String::from_utf8_lossy(&output.stderr)
+    let setup = Setup::new("no-test-sccache-env");
+    refused(
+        "RUSTC_WRAPPER",
+        check(&setup, &[format!("RUSTC_WRAPPER={MACHINES}")]),
     );
-    let log = fs::read_to_string(setup.root.join("sccache.log")).unwrap_or_default();
-    assert!(!log.contains("--start-server"), "{log}");
-}
+    let setup = Setup::new("no-test-sccache-config");
+    setup.cargo_config("worktree", "config.toml", MACHINES);
+    refused("a cargo config", check(&setup, &[]));
 
-/// Whether a test run's stdout shows the live-check marker test passing and the
-/// harness printing its summary line, which a killed or aborted run never does.
-/// Member tests may have failed.
-fn child_ran_to_the_end(stdout: &str) -> bool {
-    stdout.contains("test cli::tests::run_wires_the_live_adapters_from_the_config ... ok")
-        && stdout.lines().any(|line| line.starts_with("test result: "))
-}
+    // A bare name resolves on the check's `PATH`: outside the temp roots it
+    // is refused, in the test's own `bin` it is let through, and found
+    // nowhere it starts nothing and is let through too.
+    let setup = Setup::new("no-test-sccache-path");
+    let path = |dirs: &[&Path]| Some(std::env::join_paths(dirs).unwrap());
+    let cwd = setup.root.join("worktree");
+    let sh = super::machine_sccache::refuse("sh", &cwd, path(&[Path::new("/bin")]).as_ref());
+    assert!(sh.is_err(), "{sh:?}");
+    setup.stub(&setup.bin("sccache"));
+    let bin = setup.root.join("bin");
+    let ours = super::machine_sccache::refuse("sccache", &cwd, path(&[&bin]).as_ref());
+    assert!(ours.is_ok(), "{ours:?}");
+    let nowhere = super::machine_sccache::refuse("sccache", &cwd, path(&[&cwd]).as_ref());
+    assert!(nowhere.is_ok(), "{nowhere:?}");
 
-#[test]
-fn a_child_run_counts_only_when_it_printed_its_summary() {
-    let marker = "test cli::tests::run_wires_the_live_adapters_from_the_config ... ok\n";
-    assert!(!child_ran_to_the_end(marker), "killed after the marker");
-    assert!(child_ran_to_the_end(&format!(
-        "{marker}test result: FAILED. 1 passed; 1 failed\n"
-    )));
-    assert!(!child_ran_to_the_end("test result: ok. 3 passed\n"));
+    // A non-executable file ahead of the machine's wrapper is skipped by the
+    // shell, so it does not make the lookup the test's.
+    let dead = setup.root.join("dead");
+    fs::create_dir_all(&dead).unwrap();
+    fs::write(dead.join("sh"), "").unwrap();
+    let skipped =
+        super::machine_sccache::refuse("sh", &cwd, path(&[&dead, Path::new("/bin")]).as_ref());
+    assert!(skipped.is_err(), "{skipped:?}");
+    // A symlink under the test's root to the machine's wrapper, and a path
+    // that climbs out of the root, are the machine's.
+    let link = setup.root.join("bin").join("sh");
+    std::os::unix::fs::symlink(std::fs::canonicalize("/bin/sh").unwrap(), &link).unwrap();
+    let linked = super::machine_sccache::refuse("sh", &cwd, path(&[&bin]).as_ref());
+    assert!(linked.is_err(), "{linked:?}");
+    let climbing = setup
+        .root
+        .join("..")
+        .join("..")
+        .join("..")
+        .join("bin")
+        .join("sh");
+    let climbed = super::machine_sccache::refuse(&climbing.display().to_string(), &cwd, None);
+    assert!(climbed.is_err(), "{climbed:?}");
+
+    // The test's own stub, named the same ways, starts the server.
+    let stub = setup.bin("sccache").display().to_string();
+    assert_eq!(
+        check(&setup, &[format!("RUSTC_WRAPPER={stub}")]),
+        Ok(JobState::Succeeded)
+    );
+    let started = fs::read_to_string(setup.root.join("sccache.log")).unwrap();
+    assert!(started.starts_with("--start-server "), "{started}");
 }
 
 /// The nearest cargo config decides: a worktree naming another wrapper starts
