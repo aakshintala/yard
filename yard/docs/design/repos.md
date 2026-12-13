@@ -221,12 +221,14 @@ A configured count then changes only when a host's hardware does, not when the w
 | `check_minutes` | Median and 90th percentile time of a check, and of a base run |
 | `slot_busy_pct` | Share of the time the host's build slots were held |
 | `slot_wait_minutes` | Median and 90th percentile time a check waited for a slot |
-| `build_peak_mem_gb` | Median and most memory one build used, from the build's process group |
+| `build_peak_mem_gb` | Median and most memory one build used, from the build's process group. It is the summed resident memory (RSS) of every process in the group, sampled every second, peak of the sum, the same on Linux and macOS; it overcounts shared pages, which errs high, safe for a cap. A conductor check and a `yard slot run` command are each a build. A build that ends before its first sample records no figure and is left out of the median, not counted as zero |
 | `slot_dir_gb` | Each slot directory's size |
 | `cache_suspect` | Section 3's count |
 | `job_builds` | Builds jobs ran through `yard slot run`, and their slot minutes, so section 1's arithmetic can count them |
 | `cpu_pressure` | Median and 90th percentile of the CPU pressure reading, per host (section 5) |
 | `worktree_build_gb` | Size of build output inside lane worktrees, measured by the worker when a job ends, for repos whose `job_build_dir` is `slot` |
+
+`GET /api/system` gives these per repo and host as `repo_hosts[]`, and `cpu_pressure` per host on `hosts[]` (console-api.md). `cache_suspect` and `worktree_build_gb` are not built yet: they go to their own ticket.
 
 `slot_busy_pct` above 80 with `slot_wait_minutes` rising is the sign the host is the limit, and section 1's table says what one more slot or a shorter check buys.
 

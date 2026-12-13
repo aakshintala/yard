@@ -714,3 +714,19 @@
 18407 yard/tests/end_to_end.rs
 # t-726: the surveyor park needs an open finding (one more guard line after rustfmt); its tests live in conductor/position/tests/empty_surveyor.rs
 5557 yard/src/conductor/position.rs
+# t-181: the System tab's builds table for each repo and host
+3899 yard/console/app.js
+# t-181: the test for the System tab's builds table sits with the other System tests
+6294 yard/console/app.test.js
+# t-181: a check's result carries its peak memory and its run and base times
+3691 yard/src/ports/job_runner/live.rs
+# t-181: the system read passes each host's slot count and slot directories to the builds rows
+1725 yard/src/service/console.rs
+# t-181: a slot take reports how long the build waited, through the hold ledger
+4585 yard/src/service/gate.rs
+# t-181: the store-backed hold ledger records a build's wait
+2771 yard/src/service/mod.rs
+# t-181: a slot free carries the build's peak memory
+3413 yard/src/service/server.rs
+# t-181: the store exports the builds measures
+1599 yard/src/store/mod.rs

@@ -289,7 +289,7 @@ impl Server {
     /// request, which goes the usual way.
     fn release(&self, request: &Request, token: Option<&str>) -> Option<Response> {
         let Command::Build(BuildCommand::Slot {
-            command: SlotCommand::Free { key },
+            command: SlotCommand::Free { key, peak_mem_mb },
         }) = &request.command
         else {
             return None;
@@ -302,7 +302,14 @@ impl Server {
         };
         eprintln!("yardd: slot free from lane:{lane}");
         Some(
-            match super::slot::free(&self.config.get(), &store, &self.shared, lane, key) {
+            match super::slot::free(
+                &self.config.get(),
+                &store,
+                &self.shared,
+                lane,
+                key,
+                *peak_mem_mb,
+            ) {
                 Ok(output) => Response::Ok(output),
                 Err(error) => Response::Error(error.to_string()),
             },
@@ -1138,9 +1145,14 @@ impl Server {
             SlotCommand::Claim { key, pid } => {
                 super::slot::claim(&self.config.get(), &store, &self.shared, lane, key, *pid)
             }
-            SlotCommand::Free { key } => {
-                super::slot::free(&self.config.get(), &store, &self.shared, lane, key)
-            }
+            SlotCommand::Free { key, peak_mem_mb } => super::slot::free(
+                &self.config.get(),
+                &store,
+                &self.shared,
+                lane,
+                key,
+                *peak_mem_mb,
+            ),
             SlotCommand::Run { .. } => Err(CliError::Usage(
                 "slot run runs on the caller's side, not in yardd".to_string(),
             )),

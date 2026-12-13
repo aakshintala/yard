@@ -2189,6 +2189,14 @@ impl gate::HoldLedger for StoreHolds {
         }
     }
 
+    fn waited(&self, key: &str, waited_ms: i64) {
+        let noted = Store::open_configured(&self.config, Arc::new(SystemClock))
+            .and_then(|store| store.note_build_wait(key, waited_ms));
+        if let Err(error) = noted {
+            eprintln!("yardd: recording the wait of {key}: {error}");
+        }
+    }
+
     fn extended(&self, key: &str, until_ms: i64) {
         let extended = Store::open_configured(&self.config, Arc::new(SystemClock))
             .and_then(|store| store.extend_slot_hold(key, until_ms));

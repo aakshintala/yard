@@ -251,6 +251,9 @@ pub trait HoldLedger: Send + Sync {
     fn holds(&self, _host: &str) -> Vec<crate::store::SlotHold> {
         Vec::new()
     }
+    /// The build that took the slot under `key` waited `waited_ms` for it
+    /// (repos.md section 6).
+    fn waited(&self, _key: &str, _waited_ms: i64) {}
     /// The hold of `key` now ends at `until_ms`: its guard still runs.
     fn extended(&self, _key: &str, _until_ms: i64) {}
     /// Whether yardd runs `host`, so its processes can be asked after.
@@ -682,6 +685,13 @@ impl BuildSlots {
             });
         }
         Ok(())
+    }
+
+    /// The build under `key` waited `waited` for the slot it was given.
+    fn waited(&self, key: &str, waited: Duration) {
+        if let Some((_, ledger)) = self.ledger.get() {
+            ledger.waited(key, i64::try_from(waited.as_millis()).unwrap_or(i64::MAX));
+        }
     }
 
     fn forget(&self, key: &str) {
@@ -1146,7 +1156,8 @@ impl BuildSlots {
         gone: &mut dyn FnMut() -> bool,
         fix_now: &mut dyn FnMut(&Need) -> bool,
     ) -> Result<u32, HeldBack> {
-        let deadline = Instant::now() + bound;
+        let began = Instant::now();
+        let deadline = began + bound;
         let mut need = need.clone();
         let mut asked = Instant::now();
         let mut synced = false;
@@ -1241,7 +1252,10 @@ impl BuildSlots {
                     // restart finds every slot in use.
                     let number = taken.lowest_free();
                     match self.keep(key, number, &need) {
-                        Ok(()) => break Ok(number),
+                        Ok(()) => {
+                            self.waited(key, began.elapsed());
+                            break Ok(number);
+                        }
                         Err(why) => HeldBack::Unkept { why },
                     }
                 }

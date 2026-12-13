@@ -25,6 +25,7 @@ use serde_json::Value;
 
 use super::{BuildCommand, CliError, Command, Output, SlotCommand};
 use crate::ports::job_runner::live::SLOT_RUN_DROPPED_ENV;
+use crate::ports::job_runner::peak_mem::Sampler;
 use crate::ports::job_runner::slots::{SlotPaths, fill_check_env, mark_guard, unmark_guard};
 use crate::service::gate::CPU_HELD;
 
@@ -75,6 +76,7 @@ pub fn run(
         let command = Command::Build(BuildCommand::Slot {
             command: SlotCommand::Free {
                 key: key.to_string(),
+                peak_mem_mb: None,
             },
         });
         ask(command, String::new()).map(|_| ())
@@ -358,10 +360,15 @@ const FREER_TRIES: u32 = u32::MAX;
 /// Free `key` as the guard does once its command's group is gone. A few
 /// quick tries answer the caller at once; when yardd stays out of reach a
 /// freer of its own, in a session apart, goes on asking until it answers, so
-/// the slot is never left held for want of three tries.
-fn free_slot(key: &str, config: &std::ffi::OsStr) {
+/// the slot is never left held for want of three tries. `peak_mem_mb`, the
+/// build's measured peak memory, goes with the quick tries only: the freer
+/// frees, and a slot freed late keeps no figure.
+fn free_slot(key: &str, config: &std::ffi::OsStr, peak_mem_mb: Option<u64>) {
+    let peak: Vec<String> = peak_mem_mb
+        .map(|mb| vec!["--peak-mem-mb".to_string(), mb.to_string()])
+        .unwrap_or_default();
     if retried(3, Duration::from_secs(1), || {
-        slot_call(config, "free", key, &[])
+        slot_call(config, "free", key, &peak)
     }) {
         return;
     }
@@ -434,6 +441,9 @@ pub fn guard_main(args: &[std::ffi::OsString]) -> i32 {
             worktrees_root(&repo).map_err(|error| error.to_string())
         });
     let record = |pids: &[u32]| record_guard(&worktrees, &key, pids);
+    // The command's peak memory, sampled from its start until its slot is
+    // freed (repos.md section 6).
+    let sampler = std::cell::RefCell::new(None::<Sampler>);
     let unmark = || {
         if let Ok(worktrees) = &worktrees {
             unmark_guard(worktrees, &key);
@@ -472,6 +482,7 @@ pub fn guard_main(args: &[std::ffi::OsString]) -> i32 {
                 if !record(&[std::process::id(), group]) {
                     return false;
                 }
+                sampler.replace(Some(Sampler::watch(group)));
                 let (config, key) = (config.to_os_string(), key.clone());
                 within(GROUP_RECORD_WAIT, move || {
                     let group = vec!["--pid".to_string(), group.to_string()];
@@ -482,7 +493,8 @@ pub fn guard_main(args: &[std::ffi::OsString]) -> i32 {
             },
             free: &|| {
                 unmark();
-                free_slot(&key, config);
+                let peak = sampler.take().and_then(Sampler::stop);
+                free_slot(&key, config, peak);
             },
         },
     );

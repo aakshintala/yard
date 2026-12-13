@@ -6,6 +6,7 @@ pub mod compactions;
 pub mod fake;
 pub mod format;
 pub mod live;
+pub mod peak_mem;
 pub mod permission;
 pub mod reading;
 pub mod remote;
@@ -466,6 +467,25 @@ pub struct Usage {
     pub compactions: Option<u32>,
     #[serde(default)]
     pub last_context: Option<u64>,
+    /// What a check's build measured as it ran (repos.md section 6).
+    #[serde(default)]
+    pub build: BuildMeasure,
+}
+
+/// What a build measured as it ran (repos.md section 6); a field it did not
+/// measure is `None`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BuildMeasure {
+    /// The most memory its process groups held at once: the summed resident
+    /// memory of the group, sampled every second. `None` for a build that
+    /// ended before its first sample.
+    #[serde(default)]
+    pub peak_mem_mb: Option<u64>,
+    /// A check's own run, and its base run.
+    #[serde(default)]
+    pub run_ms: Option<u64>,
+    #[serde(default)]
+    pub base_ms: Option<u64>,
 }
 
 // A cost is read from JSON, which has no NaN.

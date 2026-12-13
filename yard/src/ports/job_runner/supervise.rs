@@ -24,6 +24,8 @@
 //! - `exit`: how the command ended, `0`, `exit <n>`, `signal` or `timeout`,
 //!   or `cleanup` when the temp dir could not be removed, written last and
 //!   with write-then-rename, after the temp dir is gone.
+//! - `measure`: for a command, what its build measured as JSON: its peak
+//!   memory and run time (repos.md section 6), written before `exit`.
 //! - `timeout`: with `--job-timeout-ms`, for a model job that ran past its
 //!   limit: the note the job's log ends with (see [`super::builtin`]).
 //!
@@ -56,6 +58,10 @@ use super::live::{kill_group, process_start};
 /// after it spawns the command.
 #[cfg(debug_assertions)]
 pub const DIE_AFTER_SPAWN: &str = "YARD_TEST_DIE_AFTER_SPAWN";
+
+/// The file in the job dir that holds what a command's build measured, a
+/// [`super::BuildMeasure`] as JSON.
+pub const MEASURE: &str = "measure";
 
 /// The exit code when another supervisor already holds the job dir.
 pub const LOCKED: i32 = 3;
@@ -375,6 +381,24 @@ fn run(args: &Args) -> io::Result<String> {
         // SAFETY: kill takes plain integers and touches no memory.
         unsafe { kill(std::process::id() as i32, 9) };
     }
+    // What the build measured goes in `measure` before `exit` is written
+    // (repos.md section 6); a peak only when a sample found the group.
+    let sampler = super::peak_mem::Sampler::watch(child.id());
+    let began = Instant::now();
+    let result = wait_child(args, &mut child);
+    let measure = super::BuildMeasure {
+        peak_mem_mb: sampler.stop(),
+        run_ms: u64::try_from(began.elapsed().as_millis()).ok(),
+        base_ms: None,
+    };
+    if let Ok(text) = serde_json::to_string(&measure) {
+        let _ = write_atomic(&args.dir.join(MEASURE), &text);
+    }
+    result
+}
+
+/// Wait for the command `child` to end, applying the timeout and the lease.
+fn wait_child(args: &Args, child: &mut std::process::Child) -> io::Result<String> {
     if args.timeout.is_none() && args.lease.is_none() {
         return child.wait().map(ended);
     }
@@ -389,7 +413,7 @@ fn run(args: &Args) -> io::Result<String> {
         {
             lease_read = Instant::now();
             if lease_past(lease) {
-                kill_group(child.id(), Some(&mut child));
+                kill_group(child.id(), Some(&mut *child));
                 let log = match args.merge_stderr {
                     true => "stdout",
                     false => "stderr",
@@ -402,7 +426,7 @@ fn run(args: &Args) -> io::Result<String> {
             && Instant::now() >= deadline
         {
             let timeout = args.timeout.unwrap_or_default();
-            kill_group(child.id(), Some(&mut child));
+            kill_group(child.id(), Some(&mut *child));
             let seconds = timeout.as_secs_f64();
             let log = match args.merge_stderr {
                 true => "stdout",

@@ -72,6 +72,30 @@
       }
     }
   ],
+  "repo_hosts": [
+    {
+      "repo": "example/fiber",
+      "host": "box",
+      "checks_per_ticket": { "mean": 2.4, "p90": 4.0 },
+      "check_minutes": { "median": 11.5, "p90": 19.0, "base_median": 3.0, "base_p90": 6.5 },
+      "slot_busy_pct": 62.3,
+      "slot_wait_minutes": { "median": 1.5, "p90": 8.0 },
+      "build_peak_mem_gb": { "median": 6.2, "max": 9.8 },
+      "slot_dir_gb": [{ "dir": "slot-0", "gb": 14.2 }, { "dir": "slot-1", "gb": 12.9 }],
+      "job_builds": { "count": 17, "slot_minutes": 140.5 }
+    },
+    {
+      "repo": "example/yard",
+      "host": "mac",
+      "checks_per_ticket": null,
+      "check_minutes": { "median": 4.0, "p90": 7.5, "base_median": null, "base_p90": null },
+      "slot_busy_pct": 8.1,
+      "slot_wait_minutes": { "median": 0.0, "p90": 0.5 },
+      "build_peak_mem_gb": null,
+      "slot_dir_gb": [],
+      "job_builds": { "count": 0, "slot_minutes": 0.0 }
+    }
+  ],
   "launching": {
     "on": true,
     "paused_by": null,

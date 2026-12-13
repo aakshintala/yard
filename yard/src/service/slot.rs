@@ -166,18 +166,27 @@ pub fn claim(
     Ok(output(json!({ "key": key }), format!("claimed {key}")))
 }
 
-/// `yard slot free`: free the slot `key` holds, for `lane`'s own job. A key
-/// that holds none, given back already, is freed all the same.
+/// `yard slot free`: free the slot `key` holds, for `lane`'s own job, and
+/// keep the build's peak memory, `peak_mem_mb`, when its guard measured one.
+/// A key that holds none, given back already, is freed all the same.
 pub fn free(
     config: &Config,
     store: &Store,
     shared: &Shared,
     lane: TicketId,
     key: &str,
+    peak_mem_mb: Option<u64>,
 ) -> Result<Output, CliError> {
     owned(store, lane, key)?;
     for host in hosts(config) {
         shared.slots(host).free_key(key);
+    }
+    let measure = crate::ports::job_runner::BuildMeasure {
+        peak_mem_mb,
+        ..Default::default()
+    };
+    if let Err(error) = store.note_build_measure(key, &measure) {
+        eprintln!("yardd: keeping the peak memory of {key}: {error}");
     }
     Ok(output(json!({ "key": key }), format!("freed {key}")))
 }
@@ -557,8 +566,8 @@ mod tests {
         )
         .unwrap();
         let key = taken.value["key"].as_str().unwrap();
-        assert!(free(&config, &store, &shared, id, key).is_err());
-        assert!(free(&config, &store, &shared, id, &job).is_err());
+        assert!(free(&config, &store, &shared, id, key, None).is_err());
+        assert!(free(&config, &store, &shared, id, &job, None).is_err());
         assert_eq!(shared.slots(&host).in_use(), 1);
     }
 
@@ -648,8 +657,8 @@ mod tests {
         assert!(shared.slots(&host).number(&kept).is_some());
         // Freeing what is already free is not an error: a guard's retry
         // after its first free went through must end.
-        free(&config, &store, &shared, id, &kept).unwrap();
-        free(&config, &store, &shared, id, &kept).unwrap();
+        free(&config, &store, &shared, id, &kept, None).unwrap();
+        free(&config, &store, &shared, id, &kept, None).unwrap();
         assert_eq!(shared.slots(&host).in_use(), 0);
     }
 
@@ -696,7 +705,7 @@ mod tests {
         // The guard names the command's group once it runs: kept over its own.
         claim(&config, &store, &shared, id, &key, Some(9)).unwrap();
         assert_eq!(ledger.0.lock().unwrap()[0].guard_pid, Some(9));
-        free(&config, &store, &shared, id, &key).unwrap();
+        free(&config, &store, &shared, id, &key, None).unwrap();
         assert!(ledger.0.lock().unwrap().is_empty());
     }
 
@@ -1369,6 +1378,7 @@ mod tests {
             &shared,
             id,
             taken.value["key"].as_str().unwrap(),
+            None,
         )
         .unwrap();
         clear_cache(&config, &shared, repo, None).unwrap();

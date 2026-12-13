@@ -220,6 +220,7 @@ fn job_from(row: &Row<'_>) -> rusqlite::Result<Job> {
             duration_ms: None,
             compactions: None,
             last_context: None,
+            build: Default::default(),
         },
         tier: match row.get::<_, Option<String>>(20)? {
             Some(_) => Some(parsed(row, 20)?),
@@ -594,6 +595,16 @@ impl Store {
                 usage.cost_source(),
             ],
         )?;
+        // A check's measures go on the build that held its slot, under the
+        // job's key (repos.md section 6).
+        if usage.build != Default::default() {
+            let key: String =
+                self.conn
+                    .query_row("SELECT key FROM jobs WHERE id = ?1", [job.0], |row| {
+                        row.get(0)
+                    })?;
+            self.note_build_measure(&key, &usage.build)?;
+        }
         // A run stored while the job ran holds what the job row knew then:
         // the session and harness are known only now.
         self.conn.execute(
