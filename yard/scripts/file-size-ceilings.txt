@@ -119,12 +119,12 @@
 2828 yard/src/ports/github/live/tests.rs
 # t-643: the slot-run command env drops the Fiber session variables (5 lines in the runner's env setup)
 # t-667 (repos.md S7): a check's build_threads sit in its order and the runner's thread share
-3618 yard/src/ports/job_runner/live.rs
+3624 yard/src/ports/job_runner/live.rs
 # t-529: the sccache aggregate test asserts its child run reached the summary line, with a unit test of that check
 # t-649: briefs per repo; raised to the size after the change
 # t-608: the sccache guard test also checks a non-executable lookup hit, a symlink and a climbing path
 # t-667 (repos.md S7): the new tests live in tests/threads.rs; the merge with main adds its mod line
-6986 yard/src/ports/job_runner/live/tests.rs
+7013 yard/src/ports/job_runner/live/tests.rs
 # t-608: the lease-check interval beside the lease, its --lease-check-ms flag, and the call to the test-only sccache guard
 # raised for t-623 (DECISION-trial-1): red-main fix gets one review round and first claim on build slots
 # t-645: a model job's environment names its worktree, YARD_WORKTREE (3 lines)
@@ -202,7 +202,7 @@
 1687 yard/src/store/mod.rs
 # t-634: the supersede module and the migration's data step add two lines
 # t-667 (repos.md S7): the cpu_readings module and its re-export, after the merge with main, beside the t-149 stale_parks line
-1688 yard/src/store/mod.rs
+1689 yard/src/store/mod.rs
 # t-618: the park_offers module
 1686 yard/src/store/mod.rs
 1517 yard/src/store/owner_said.rs
