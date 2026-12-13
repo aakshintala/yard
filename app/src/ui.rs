@@ -110,6 +110,12 @@ pub struct Device {
     pub zone: profile::Zone,
     /// The size of the window inside its safe area, in points, as it was last drawn.
     pub pane: [f32; 2],
+    /// Points the window's own controls take at the leading edge of its top, as last drawn: the
+    /// Mac's close, minimise and zoom buttons. 0 on the iPhone.
+    pub controls: f32,
+    /// Points at the top of the window that its controls take, as last drawn: the band the
+    /// full-size image keeps its own controls below. 0 on the iPhone.
+    pub band: f32,
     /// The last write to the app's settings failed: what they keep lasts only until the app
     /// quits (D-605-1). Set from the state when drawn.
     pub unsaved: bool,
@@ -125,6 +131,8 @@ impl Device {
             now: profile::now_ms,
             zone: profile::local,
             pane: [0.0, 0.0],
+            controls: 0.0,
+            band: 0.0,
             unsaved: false,
         }
     }
@@ -623,20 +631,50 @@ fn about_sheet(st: &State, k: &Kit, width: f32, layer: &mut Vec<El>) {
         .build(k, layer);
 }
 
+/// The height of the Mac's title bar band, which holds the window's close, minimise and zoom
+/// buttons where the content runs under the title bar (Rune's default `Chrome`).
+const TITLE_BAND: f32 = 28.0;
+
+/// The room at the top of the window that the window's own controls take on the Mac: the
+/// larger of the title bar band where they sit over the content, the titlebar Rune draws, and
+/// the full-screen menu bar while it is revealed. 0 on the iPhone.
+fn controls_band(st: &State, cx: &Cx<State>) -> f32 {
+    if st.device.phone {
+        return 0.0;
+    }
+    let chrome = cx.chrome_insets();
+    let lights = if cx.titlebar_inset() > 0.0 {
+        TITLE_BAND
+    } else {
+        0.0
+    };
+    chrome.top.max(chrome.height).max(lights)
+}
+
 pub fn view(st: &State, cx: &mut Cx<State>) -> El {
     // Text follows the device's text size (app.md, Accessibility).
     let k = Kit::neutral(cx.system_dark()).with_text_scale(cx.system_text_scale());
-    let [top, right, bottom, left] = cx.safe_area();
+    let [safe_top, right, bottom, left] = cx.safe_area();
+    // An image opened at full size covers the window, on Rune's stack, at any width, with the
+    // window's controls over it as in an image viewer (D-430-1); its bar keeps clear of them.
+    // Every other screen starts below the band that holds them, which drags the window.
+    let full = matches!(st.top(), Screen::Image(_));
+    let band = controls_band(st, cx);
+    let top = if full { safe_top } else { safe_top.max(band) };
     let width = cx.window_size().0 - left - right;
     st.width.set(width);
     let height = cx.window_size().1 - top - bottom.max(cx.keyboard_inset());
     let device = Device {
         pane: [width, height],
+        controls: if st.device.phone {
+            0.0
+        } else {
+            cx.titlebar_inset()
+        },
+        band,
         unsaved: st.unsaved,
         ..st.device.clone()
     };
-    // An image opened at full size covers the window, on Rune's stack, at any width.
-    let full = matches!(st.top(), Screen::Image(_));
     let (inner, to) = match st.screen(*st.nav.root()) {
         Screen::Home(home) if width >= WIDE && !full => wide(st, home, width, &k, &device),
         _ => (narrow(st, &k, &device), narrow_target(st)),
@@ -659,6 +697,16 @@ pub fn view(st: &State, cx: &mut Cx<State>) -> El {
         None => body,
     };
     let mut layer = Vec::new();
+    if !full && band > 0.0 {
+        // Nothing is drawn in the band; a press there moves the window, even when the safe
+        // area alone already clears the buttons.
+        layer.push(
+            el().key("window-band")
+                .pin(Some(0.0), Some(0.0), Some(0.0), None)
+                .h(top)
+                .window_drag(),
+        );
+    }
     about_sheet(st, &k, cx.window_size().0, &mut layer);
     search::picker(st, &k, width, &mut layer);
     pause::layer(st, &k, width, &mut layer);
@@ -847,6 +895,9 @@ pub fn app(fetch: Arc<dyn Fetch>, prefs: Prefs, device: Device) -> App<State> {
 
 /// Test only: counts the answers a read has posted to the UI thread, so a test waits for the
 /// next one on a condition instead of sleeping.
+#[cfg(test)]
+mod band_tests;
+
 #[cfg(test)]
 pub(crate) mod posted {
     use std::sync::{Condvar, Mutex};
