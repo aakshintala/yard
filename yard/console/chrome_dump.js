@@ -53,8 +53,10 @@ async function stop(proc, exited, graceMs) {
    writes its DevTools port. A launch that exits first with a launch failure on stderr is retried; any other exit, or
    no port in time, rejects, after Chrome has exited. The caller awaits `stop()` when it is done. Options: `tries`
    launches in all, `log`, `portMs` to wait for the port, `graceMs` between SIGTERM and SIGKILL, and `signal`, which
-   ends the wait for the port early the way the timeout does. */
-function launchDevtools(chrome, args, profile, { tries = 3, log = console.log, portMs = 20000, graceMs = 2000, signal } = {}) {
+   ends the wait for the port early the way the timeout does. `probe(port)`, when given, must resolve once Chrome serves
+   a page: Chrome that exits with a launch failure after it wrote its port, before the probe resolves, is retried too
+   (t-685). */
+function launchDevtools(chrome, args, profile, { tries = 3, log = console.log, portMs = 20000, graceMs = 2000, signal, probe } = {}) {
   const attempt = async n => {
     fs.rmSync(path.join(profile, "DevToolsActivePort"), { force: true });
     const proc = spawn(chrome, args, { stdio: ["ignore", "ignore", "pipe"], detached: true });
@@ -64,8 +66,16 @@ function launchDevtools(chrome, args, profile, { tries = 3, log = console.log, p
     // The wait for the port ends when Chrome exits first, so it does not poll on after a retry or a failure.
     const waiting = new AbortController();
     if (signal) signal.aborted ? waiting.abort() : signal.addEventListener("abort", () => waiting.abort(), { once: true });
-    const got = await Promise.race([devtoolsPort(profile, portMs, waiting.signal).then(port => ({ port }), error => ({ error })), exited.then(exit => ({ exit }))]);
+    let got = await Promise.race([devtoolsPort(profile, portMs, waiting.signal).then(port => ({ port }), error => ({ error })), exited.then(exit => ({ exit }))]);
     waiting.abort();
+    if (got.port && probe) {
+      const served = await Promise.race([probe(got.port).then(() => true, () => false), exited.then(exit => ({ exit }))]);
+      if (served === false) {   // the probe failed: Chrome is either on its way out or not serving
+        const exit = await within(exited, 1000, null);
+        if (!exit) { await stop(proc, exited, graceMs); throw new Error("Chrome wrote its DevTools port but did not serve a page"); }
+        got = { exit };
+      } else if (served !== true) got = served;
+    }
     if (got.port) return { proc, port: got.port, stop: () => stop(proc, exited, graceMs) };
     if (got.error) {
       // No port in time: stop Chrome and wait for it to go, so no process outlives the caller's profile cleanup.
@@ -123,8 +133,14 @@ async function openPage(port) {
    viewport is the one --dump-dom gave (a new headless window's varies). `media` is emulated media features, such as
    [{ name: "prefers-reduced-motion", value: "reduce" }]. Rejects when neither comes within `ms` real ms. */
 const RESULT = "__yardResult", DOM = `(document.doctype ? new XMLSerializer().serializeToString(document.doctype) : "") + document.documentElement.outerHTML`;
-const WATCH = `(() => { if (window !== top) return; const o = new MutationObserver(() => { const r = document.getElementById("result");
-  if (r && r.textContent) { o.disconnect(); ${RESULT}(${DOM}); } }); o.observe(document, { childList: true, subtree: true, characterData: true }); })()`;
+/* The page reports its DOM the moment text is first written to the top page's #result: through the textContent setter,
+   so a write that a second one follows in the same task is still seen as the first, and through a MutationObserver for
+   any other way of writing it. */
+const WATCH = `(() => { if (window !== top) return; let sent = false;
+  const send = () => { const r = document.getElementById("result"); if (!sent && r && r.textContent) { sent = true; ${RESULT}(${DOM}); } };
+  const d = Object.getOwnPropertyDescriptor(Node.prototype, "textContent");
+  Object.defineProperty(Node.prototype, "textContent", { ...d, set(v) { d.set.call(this, v); if (this.id === "result") send(); } });
+  new MutationObserver(send).observe(document, { childList: true, subtree: true, characterData: true }); })()`;
 async function dumpPage(port, url, { budget, media = [], ms }) {
   const page = await openPage(port);
   let tab;

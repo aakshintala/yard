@@ -44,6 +44,10 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const assert = require("node:assert/strict");
+// Every program the run starts, kept so the end of the run can check that Chrome was started once (t-685).
+const started = [];
+const childProcess = require("node:child_process");
+for (const fn of ["spawn", "execFile"]) { const real = childProcess[fn]; childProcess[fn] = function (file, ...rest) { started.push(file); return real.call(this, file, ...rest); }; }
 const { launchDevtools, openPage, dumpPage } = require("./chrome_dump.js"); // one Chrome for the run (t-685), its launch retried (t-533)
 
 const chrome = [process.env.CHROME, "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "/usr/bin/google-chrome", "/usr/bin/chromium", "/usr/bin/chromium-browser"]
@@ -1226,10 +1230,11 @@ function olderPage(d) {
   // Each page opens in a browser context of its own on this one Chrome (t-685); media emulates a device setting.
   const dump = (url, media = [], budget = PAGE_MS) => dumpPage(port, url, { budget, media, ms: WAIT_MS });
   try {
-    ({ stop: stopChrome, port } = await launchDevtools(chrome, ["--headless=new", "--disable-gpu", "--no-sandbox", "--no-first-run", `--user-data-dir=${profile}`, "--remote-debugging-port=0", "about:blank"], profile));
+    ({ stop: stopChrome, port } = await launchDevtools(chrome, ["--headless=new", "--disable-gpu", "--no-sandbox", "--no-first-run", `--user-data-dir=${profile}`, "--remote-debugging-port=0", "about:blank"], profile,
+      { probe: async port => (await openPage(port)).close() }));
     // Control: a raw <img> to the far origin is seen by the far server, so an empty log below means something.
     nearLog.length = 0;
-    const ctl = await serve((req, res) => res.writeHead(200, { "content-type": "text/html" }).end(`<!doctype html><img src="${farUrl}/control.png">`));
+    const ctl = await serve((req, res) => res.writeHead(200, { "content-type": "text/html" }).end(`<!doctype html><pre id="result"></pre><img src="${farUrl}/control.png" onload="result.textContent='seen'" onerror="result.textContent='seen'">`));
     await dump(`http://127.0.0.1:${ctl.address().port}/`, [], 8000);
     ctl.close();
     assert.ok(farLog.includes("/control.png"), "the control image reached the far server: the harness can see a request");
@@ -1252,6 +1257,8 @@ function olderPage(d) {
       // A page is dumped as its result is written, not when its budget is spent: a later change to it is not seen (t-685).
       const early = await dump("data:text/html," + encodeURIComponent(`<pre id="result"></pre><script>result.textContent = "first"; setTimeout(() => result.textContent = "later", 1000)</script>`));
       assert.match(early, /<pre id="result">first<\/pre>/, "a page ends at its result: " + early);
+      const same = await dump("data:text/html," + encodeURIComponent(`<pre id="result"></pre><script>result.textContent = "first"; result.textContent = "later"</script>`));
+      assert.match(same, /<pre id="result">first<\/pre>/, "a result written twice in one task is dumped as first written: " + same);
       await assert.rejects(waitFor("a call with no reply", () => new Promise(() => {}), 100), /timed out after 0\.1s waiting for a call with no reply/);
       farLog.length = 0; nearLog.length = 0;
     }
@@ -2102,6 +2109,8 @@ function olderPage(d) {
       } finally { await page.close(); }
       console.log("ok   headless Chrome: at 1280px hovering or focusing a post shows its bar (Reply, Copy text, Copy link, ⋯) and tint; a right click opens the menu at the pointer, inside the window at each corner; ⋯, the menu key and Shift+F10 open it under ⋯; Quote only with a selection; Escape, a click outside and scrolling close it; the arrows, Enter, Q, R and Ctrl+C work it, and no dialog opens; Copy link's address opens the thread at the post, marked for 2 seconds; a missing post or thread is handled; at 390px a long press opens the same rows as compact rows");
     }
+    // One Chrome serves every page of the run (t-685): a Chrome for each page would start the program again.
+    assert.equal(started.filter(f => f === chrome).length, 1, "Chrome was started once for the whole run: " + started.join(" "));
   } catch (e) { failed = e; }
   if (stopChrome) await stopChrome();
   near.close(); far.close();
