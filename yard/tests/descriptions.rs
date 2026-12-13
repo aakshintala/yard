@@ -71,10 +71,14 @@ impl World {
     }
 
     fn ticket(&self, body: &str, issue: Option<i64>) -> TicketId {
+        self.ticket_titled("A full widget refuses a fourth item", body, issue)
+    }
+
+    fn ticket_titled(&self, title: &str, body: &str, issue: Option<i64>) -> TicketId {
         let new = NewTicket {
             github_issue: issue.map(IssueNumber),
             repo: REPO.to_string(),
-            title: "A full widget refuses a fourth item".to_string(),
+            title: title.to_string(),
             body: body.to_string(),
             kind: TicketKind::Task,
             internal: false,
@@ -291,6 +295,62 @@ fn the_squash_commit_closes_only_through_the_link_line() {
         squash.message
     );
     assert!(!squash.message.contains("Done when"), "{}", squash.message);
+}
+
+#[test]
+fn a_branch_commit_saying_fixes_never_reaches_the_squash_message() {
+    let world = World::new("branchcommit");
+    // The conductor's own commit of the build carries the ticket's title, so
+    // a title with a closing keyword puts "Fixes #12" in a branch commit.
+    let ticket = world.ticket_titled("Fixes #12 in the widget", TICKET, Some(7));
+    world.build_says(ticket, CHANGED, CHECK);
+
+    world.run(ticket);
+
+    let commits = world.git.commit_messages();
+    assert!(
+        commits.iter().any(|message| message.contains("Fixes #12")),
+        "{commits:?}"
+    );
+    let squashes = world.github.squashes();
+    let (_, squash) = &squashes[0];
+    assert_eq!(squash.title, "Fixes `#12` in the widget (#1)");
+    assert!(squash.message.starts_with("Closes #7\n"), "{squash:?}");
+    assert!(!squash.message.contains("#12"), "{squash:?}");
+}
+
+#[test]
+fn the_squash_title_is_the_title_the_pr_shows_after_a_ticket_edit() {
+    let world = World::new("retitle");
+    let ticket = world.ticket(TICKET, Some(7));
+    world.build_says(ticket, CHANGED, CHECK);
+    world.fix_says(ticket, CHANGED, CHECK);
+
+    // The first pass opens the PR and waits on the fix's head.
+    world.run(ticket);
+    let at = world.store.ticket(ticket).unwrap().revision;
+    world
+        .store
+        .edit_ticket(
+            ticket,
+            &yard::store::TicketEdit {
+                at: Some(at),
+                title: Some("A full widget refuses more"),
+                body: None,
+                by: "owner",
+                running: false,
+            },
+        )
+        .unwrap();
+    let caught_up = FakeGitHub::snapshot(&CommitSha("c2".to_string()), CheckState::Passed);
+    world.github.set_pr(PR, caught_up).unwrap();
+    world.run(ticket);
+
+    let squashes = world.github.squashes();
+    let (_, squash) = &squashes[0];
+    assert_eq!(squash.title, "A full widget refuses more (#1)");
+    let (_, shown) = world.github.titles().pop().unwrap();
+    assert_eq!(shown, "A full widget refuses more");
 }
 
 #[test]

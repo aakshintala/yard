@@ -2409,7 +2409,7 @@ impl Conductor<'_> {
                 }
                 // Read before the merge record is begun, so a failed read
                 // leaves no record open.
-                let squash = self.squash(ticket, pr)?;
+                let squash = self.squash(ticket, pr, facts)?;
                 // The merge check can run for minutes: a hold set while it
                 // ran is read again here. The read and a record that the call
                 // is under way are one transaction, and a hold set after it
@@ -3778,12 +3778,30 @@ impl Conductor<'_> {
     }
 
     /// The squash commit's title, `<PR title> (#N)`, and message, from the
-    /// parts the PR body was last rendered from (descriptions.md, section
-    /// 4a): a branch commit's message never reaches main's log.
-    fn squash(&self, ticket: &Ticket, pr: PrNumber) -> Result<Squash, ConductorError> {
-        self.with_pr_parts(ticket, None, |ticket, parts| Squash {
-            title: format!("{} (#{pr})", ticket.title),
-            message: describe::squash_message(parts),
+    /// parts the PR is written from now (descriptions.md, section 4a): a
+    /// branch commit's message never reaches main's log. The PR's title and
+    /// body are written from the same parts first, so the commit is what the
+    /// PR shows, whatever the ticket's title or issue was when the PR opened.
+    fn squash(
+        &self,
+        ticket: &Ticket,
+        pr: PrNumber,
+        facts: &Facts,
+    ) -> Result<Squash, ConductorError> {
+        let note = (!facts.repairs.is_empty()).then(|| merge_note(&facts.repairs));
+        let (title, body, message) = self.with_pr_parts(ticket, note.as_deref(), |ticket, parts| {
+            (
+                ticket.title.clone(),
+                describe::render(&self.config.pr_template, parts),
+                describe::squash_message(parts),
+            )
+        })?;
+        let github = self.github.for_ticket(ticket.id);
+        github.set_pr_title(&ticket.repo, pr, &title)?;
+        github.set_pr_body(&ticket.repo, pr, &body)?;
+        Ok(Squash {
+            title: format!("{} (#{pr})", describe::unlink_closing(&title)),
+            message,
         })
     }
 

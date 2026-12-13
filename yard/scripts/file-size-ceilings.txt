@@ -19,8 +19,8 @@
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 17562 yard/src/cli.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
-# t-644: main was already past this ceiling; plus this ticket's lines (squash commit_title/commit_message)
-9198 yard/src/conductor/drive.rs
+# t-644: main was already past this ceiling; plus this ticket's lines (squash commit_title/commit_message, and the merge-time rewrite of the PR title and body)
+9216 yard/src/conductor/drive.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 4740 yard/src/conductor/position.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
