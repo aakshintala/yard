@@ -73,9 +73,20 @@ The draw is eval.md section 4's, with these changes:
 | Pool | Yard's own tickets closed as merged, each by one PR that closes only it, whose tier when it started was the suite's `tier` |
 | Size | 8 tickets for a `run` suite. 12 diffs for a `review` suite |
 | Strata | A `run` suite draws by the ticket's kind: at least 2 bugs and 2 tasks. A `review` suite draws by outcome: at least 4 diffs whose review found a finding later fixed, and at least 2 whose review found nothing |
-| Left out | eval.md section 4's rules, plus: a ticket that touched `[models]`, a brief or the review rubric, since it changes the thing measured; a ticket parked for an owner answer |
+| Left out | eval.md section 4's rules, plus: a ticket that touched `[models]`, a brief, the review rubric or the gate's scripts, since it changes the thing measured; a ticket with an open blocker, or parked for an owner answer, at its first `claim.done`; a ticket whose merge commit closes another issue or ticket, or that another commit on the base branch or another merged ticket's text names, since its PR must close only it. A PR's link line is the only thing in yard's PRs that closes an issue (descriptions.md, section 4), and its squash commit carries the title and link line, so the commit and the tickets' texts stand for the PR metadata the clone and the store do not hold |
 | Frozen text | eval.md section 4's, read from yard's own store: the body at its first `claim.done`, and the rulings posted on it before then |
 | Public | Yard's repo is public, and so are its tickets. The suite files pass the same private-string scan as any commit before they are pushed |
+
+A role draws a `run` suite by hand, from `yard/` (D-567-1):
+
+```sh
+python3 -I eval/pool_yard.py build --repo <owner/name> --repo-dir <clone> --out <pool.json>
+python3 -I eval/draw.py bench --suite bench/<suite> --pool <pool.json> --repo-dir <clone>
+```
+
+The first reads yard's store through `yard --json query` and the clone's history, and writes the pool with each ticket left out and why. The second walks the seed's order of the pool's tickets at the suite's `tier`: the first 2 bugs and first 2 tasks, then the next tickets of any kind, to 8. One pass, no retries and no reserves. A ticket whose frozen text fails the check is passed over and the walk goes on. For yard's own tickets the check lets through other tickets' ids, PR numbers and ruling ids, and fails the ticket's own PR number or merge commit, any commit after the pin, a ruling posted after its first `claim.done`, and its lane branch name. It writes `bench/<suite>/tasks/` and `bench/<suite>/draw.json`, which records the picks and each ticket passed over with why. The same seed writes the same files. A pool too short for 8 with the minimums exits 2 and writes nothing.
+
+The private-string scan is `eval/bench_scan.py`. It matches home paths (`/Users/<name>/`, `/home/<name>/`), host names ending `.local`, email addresses, and each line of the patterns file that `BENCH_PRIVATE_PATTERNS` names. That file lives outside the repo and is never committed. A ticket whose text matches is passed over, recorded with the match's class only, never the string. The scan runs again on every written file, and a match there fails the draw (exit 4) and writes nothing. `yard bench run` reads the tasks and does not draw.
 
 A `review` suite's diff is the PR's head at its first review, and its known findings come from that review's round:
 

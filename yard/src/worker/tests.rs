@@ -299,6 +299,7 @@ fn check_order(lane: &Path) -> Order {
         session_keep_days: None,
         slot: None,
         ending: None,
+        every_job: None,
         token_limit: None,
         head: None,
     }
