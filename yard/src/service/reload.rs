@@ -657,14 +657,15 @@ pub(crate) mod tests {
         let checks = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
         // As `LiveLanes::pass` builds each start's runner: the file in
         // force then, with the set values over it.
-        let build = |file: &Config| -> Result<Box<dyn JobRunner>, crate::conductor::ConductorError> {
-            let now = crate::settings::in_force(file, &store)?;
-            Ok(Box::new(OrdersChecks {
-                live: lanes.pass_ports(&now, repo, &host)?.jobs,
-                fake: fake.clone(),
-                checks: checks.clone(),
-            }))
-        };
+        let build =
+            |file: &Config| -> Result<Box<dyn JobRunner>, crate::conductor::ConductorError> {
+                let now = crate::settings::in_force(file, &store)?;
+                Ok(Box::new(OrdersChecks {
+                    live: lanes.pass_ports(&now, repo, &host)?.jobs,
+                    fake: fake.clone(),
+                    checks: checks.clone(),
+                }))
+            };
         // Made as the pass begins, on the file in force before the reload.
         let jobs = super::super::FreshJobs::new(&live, &build, started.clone()).unwrap();
         assert_eq!(jobs.check_command().unwrap()[0], "cargo test");
