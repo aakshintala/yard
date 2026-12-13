@@ -46,6 +46,7 @@ pub(crate) fn device(size: (f32, f32), profile: Profile) -> Device {
         now: || NOW,
         zone: utc,
         pane: [size.0, size.1],
+        unsaved: false,
     }
 }
 
@@ -856,6 +857,7 @@ fn an_open_home_follows_the_clock_when_it_is_drawn_again() {
         now: || CLOCK.load(std::sync::atomic::Ordering::SeqCst),
         zone: utc,
         pane: [PHONE.0, PHONE.1],
+        unsaved: false,
     };
     let mut rt = runtime_with(&fake, kept(KEPT), device, PHONE);
     rt.update(|st, _| ui::home::refresh(st));

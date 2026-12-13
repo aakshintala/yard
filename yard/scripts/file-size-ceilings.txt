@@ -8,8 +8,10 @@
 2000 app/src/ui/channel.rs
 2003 app/src/ui/search.rs
 # t-604: the regression tests for the fake console's write wait must stay beside the restart helper
-2820 app/src/ui/thread.rs
-1654 app/src/ui_tests.rs
+# t-605: a failed settings write shows a line by the reply box; its tests use the thread tests' private helpers
+2916 app/src/ui/thread.rs
+# t-605: every test Device names the new unsaved field
+1656 app/src/ui_tests.rs
 # the Hidden channels row, place and Hide/Show in sidebar controls (t-313)
 3870 yard/console/app.js
 # tests for Hidden channels at 390px and 1280px (t-313) beside the screens they share helpers with

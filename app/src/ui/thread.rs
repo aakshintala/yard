@@ -181,6 +181,21 @@ impl Thread {
     }
 }
 
+impl State {
+    /// Keeps `value` under `key` with the app's settings. A failed write still holds it in
+    /// memory for this run, and the reply box says so until a write succeeds (D-605-1).
+    fn put<T: Serialize + ?Sized>(&mut self, key: &str, value: &T) {
+        self.unsaved = self.prefs.set(key, value).is_err();
+    }
+
+    /// Drops `key` from the app's settings, as [`State::put`] does. Nothing to drop is no write.
+    fn unset(&mut self, key: &str) {
+        if self.prefs.contains(key) {
+            self.unsaved = self.prefs.remove(key).is_err();
+        }
+    }
+}
+
 /// Where the draft of thread `id` of the console at `origin` is kept between visits and launches.
 fn draft_key(origin: &str, id: u64) -> String {
     format!("draft:thread:{origin}:{id}")
@@ -204,9 +219,9 @@ pub(super) fn keep_unsure_answers(st: &mut State, id: u64) {
     let Some(t) = find(st, id) else { return };
     let (key, kept) = (unsure_answers_key(&t.origin, id), t.cards.unsure_answers());
     if kept.is_empty() {
-        let _ = st.prefs.remove(&key);
+        st.unset(&key);
     } else {
-        let _ = st.prefs.set(&key, &kept);
+        st.put(&key, &kept);
     }
 }
 
@@ -220,7 +235,7 @@ fn keep_closed_unsure(st: &mut State, origin: &str, id: u64, post: u64, sent: ca
         .unwrap_or_default();
     kept.retain(|(p, _)| *p != post);
     kept.push((post, sent));
-    let _ = st.prefs.set(&key, &kept);
+    st.put(&key, &kept);
 }
 
 /// The thread's open screen, wherever it is in the stack: not one sliding out of it.
@@ -380,7 +395,7 @@ fn landed(st: &mut State, id: u64, (uid, seq): (u64, u64), answer: Option<client
     keep_unsure_answers(st, id);
     // A send still on its way stays kept even when a read did not find it: it may land yet.
     if find(st, id).is_some_and(|t| t.unsure.is_none() || (!t.checking() && !t.sending)) {
-        let _ = st.prefs.remove(&unsure_key(&origin, id));
+        st.unset(&unsure_key(&origin, id));
     }
     mark_seen(st, id);
 }
@@ -701,14 +716,14 @@ fn send_as(st: &mut State, id: u64, again: bool) {
             check: Check::Reading,
             read: None,
         };
-        let _ = st.prefs.set(&key, &unsure);
+        st.put(&key, &unsure);
         st.going.insert(thread.clone(), st.sends);
         if let Some(t) = find(st, id) {
             t.unsure = Some(unsure);
         }
         st.sends
     } else {
-        let _ = st.prefs.remove(&key);
+        st.unset(&key);
         0
     };
     let sent = words.clone();
@@ -756,7 +771,7 @@ fn send_as(st: &mut State, id: u64, again: bool) {
         let ids = up.all();
         let settle = |st: &mut State| {
             if ours {
-                let _ = st.prefs.remove(&key);
+                st.unset(&key);
                 if let Some(t) = find(st, id) {
                     t.unsure = None;
                 }
@@ -800,7 +815,7 @@ fn send_as(st: &mut State, id: u64, again: bool) {
             Some(Err(WriteError::NoAnswer)) => {
                 if ours && let Some(mut unsure) = st.prefs.get::<Unsure>(&key) {
                     unsure.files = ids;
-                    let _ = st.prefs.set(&key, &unsure);
+                    st.put(&key, &unsure);
                     if let Some(t) = find(st, id) {
                         t.unsure = Some(unsure);
                     }
@@ -834,7 +849,7 @@ fn send_as(st: &mut State, id: u64, again: bool) {
     if !started {
         st.going.remove(&mine);
         if number != 0 {
-            let _ = st.prefs.remove(&unsure_key(&mine.0, id));
+            st.unset(&unsure_key(&mine.0, id));
         }
         if let Some(t) = find(st, id) {
             t.sending = false;
@@ -876,7 +891,7 @@ pub(super) fn busy(st: &mut State, id: u64) -> bool {
 fn forget(st: &mut State, origin: &str, id: u64, sent: &str) {
     let key = draft_key(origin, id);
     if st.prefs.get::<String>(&key).as_deref() == Some(sent) {
-        let _ = st.prefs.remove(&key);
+        st.unset(&key);
     }
 }
 
@@ -907,11 +922,11 @@ fn keep_draft(st: &mut State, id: u64) {
     };
     let words = t.draft.text.clone();
     let key = draft_key(&t.origin, id);
-    let _ = if words.is_empty() {
-        st.prefs.remove(&key)
+    if words.is_empty() {
+        st.unset(&key);
     } else {
-        st.prefs.set(&key, &words)
-    };
+        st.put(&key, &words);
+    }
 }
 
 /// The time on a post, "12:10"; the day is on the day line above it.
@@ -1285,7 +1300,7 @@ fn bar(t: &Thread, back: bool, k: &Kit) -> El {
 
 /// The reply box: two lines growing to eight, and Send. Return sends on a hardware keyboard and
 /// makes a new line on a touch one, where Send sends.
-fn reply(t: &Thread, k: &Kit, phone: bool) -> El {
+fn reply(t: &Thread, k: &Kit, device: &Device) -> El {
     let id = t.id;
     let to = Target::Reply(id);
     let field = TextArea::new(&t.draft)
@@ -1310,6 +1325,15 @@ fn reply(t: &Thread, k: &Kit, phone: bool) -> El {
         .gap(4.0)
         .on_drop_files(move |st: &mut State, paths, tx| attach::dropped(st, Some(to), paths, tx))
         .child(el().w_full().h(1.0).fill(k.c.border_muted).a11y_hidden());
+    if device.unsaved {
+        out = out.child(
+            text("Could not save to this device: drafts are not kept if the app quits.")
+                .font(k.ty.small)
+                .color(k.c.text_muted)
+                .wrap()
+                .key("unsaved"),
+        );
+    }
     if let Some(line) = t.said() {
         out = out.child(
             text(line)
@@ -1327,7 +1351,7 @@ fn reply(t: &Thread, k: &Kit, phone: bool) -> El {
         row()
             .w_full()
             .gap(8.0)
-            .child(attach::buttons(to, phone, t.sending, k))
+            .child(attach::buttons(to, device.phone, t.sending, k))
             .child(el().grow(1.0).min_w(0.0).child(field))
             .child(match &t.cards.pick {
                 // A picked option makes Send send the answer, with the draft as its note.
@@ -1471,7 +1495,7 @@ pub fn view(t: &Thread, k: &Kit, back: bool, device: &Device) -> El {
         .child(bar(t, back, k))
         .child(middle)
         .children(find_bar(t, k))
-        .child(reply(t, k, device.phone))
+        .child(reply(t, k, device))
 }
 
 #[cfg(test)]
@@ -2037,6 +2061,78 @@ mod tests {
         rt.click("send");
         until(&mut rt, |st| shown(st).is_some_and(|t| t.idle() && t.draft.text.is_empty()));
         assert_eq!(writes(&fake, 10, "reply").len(), 1, "the retry posts once");
+    }
+
+    #[test]
+    fn a_failed_settings_write_shows_one_line_and_a_send_still_goes_out() {
+        let dir = std::env::temp_dir().join(format!("t605-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let blocker = dir.join("not-a-dir");
+        std::fs::write(&blocker, b"x").unwrap();
+        // A settings file under a regular file: every write to it fails, the value stays in memory.
+        let mut prefs = rune::prefs::Prefs::at(blocker.join("prefs.json"));
+        assert!(prefs.set("origin", KEPT).is_err());
+        let fake = Arc::new(Fake::console());
+        let mut rt = runtime(&fake, prefs, PHONE);
+        rt.update(|st, _| home::refresh(st));
+        until(&mut rt, home_settled);
+        rt.update(|st, _| open(st, KEPT.into(), 10, "Opened".into()));
+        until(&mut rt, |st| shown(st).is_some_and(|t| t.idle()));
+        rt.update(|st, _| {
+            set_draft(st, "Yes");
+            send(st, 10);
+        });
+        until(&mut rt, |st| shown(st).is_some_and(|t| t.idle() && !t.sending));
+        rt.frame(1.0 / 60.0);
+        assert_eq!(writes(&fake, 10, "reply").len(), 1, "the send goes out");
+        assert!(
+            texts(&rt).contains(&"Could not save to this device: drafts are not kept if the app quits.".to_owned()),
+            "the failed write is shown"
+        );
+    }
+
+    #[test]
+    fn with_settings_that_cannot_be_saved_a_send_still_reads_back_and_the_line_goes_after_a_saved_write() {
+        let dir = std::env::temp_dir().join(format!("t605-read-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let blocker = dir.join("not-a-dir");
+        std::fs::write(&blocker, b"x").unwrap();
+        let mut prefs = rune::prefs::Prefs::at(blocker.join("prefs.json"));
+        assert!(prefs.set("origin", KEPT).is_err());
+        let line = "Could not save to this device: drafts are not kept if the app quits.".to_owned();
+        let fake = Arc::new(Fake::console());
+        let mut rt = runtime(&fake, prefs, PHONE);
+        rt.update(|st, _| home::refresh(st));
+        until(&mut rt, home_settled);
+        rt.update(|st, _| open(st, KEPT.into(), 10, "Opened".into()));
+        until(&mut rt, |st| shown(st).is_some_and(|t| t.idle()));
+        // A reply the console stored without answering is read back from memory, not sent again.
+        fake.lose_writes(true);
+        fake.after_write("/api/topics/10", with_owner_post("Yes", crate::ui_tests::NOW + 1000));
+        rt.update(|st, _| {
+            set_draft(st, "Yes");
+            send(st, 10);
+        });
+        until(&mut rt, |st| shown(st).is_some_and(|t| t.idle() && !t.sending && t.unsure.is_none()));
+        assert_eq!(writes(&fake, 10, "reply").len(), 1, "nothing is sent again");
+        // One that never arrived says so.
+        fake.lose_writes(false);
+        rt.update(|st, _| {
+            set_draft(st, "Again");
+            send(st, 10);
+        });
+        until(&mut rt, |st| {
+            shown(st).is_some_and(|t| t.idle() && !t.sending && t.unsure.as_ref().is_some_and(|u| u.check == Check::Missing))
+        });
+        rt.frame(1.0 / 60.0);
+        assert!(texts(&rt).contains(&"This may not have sent.".to_owned()));
+        assert!(texts(&rt).contains(&line), "the failed write is shown");
+        // The settings can be saved again: the next write clears the line.
+        std::fs::remove_file(&blocker).unwrap();
+        rt.update(|st, _| set_draft(st, "Saved"));
+        rt.frame(1.0 / 60.0);
+        assert!(!texts(&rt).contains(&line), "a saved write clears the line");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Sends "Yes" from thread 10 with the settings in `file`, then drops the app before the
