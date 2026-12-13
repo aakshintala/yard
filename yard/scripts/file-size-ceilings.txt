@@ -216,6 +216,9 @@
 # the owner hold, one-way keys moved either way by the owner, and the three file settings with their bounds (t-324)
 # t-232 pipelines load from config: grew with the merge of main and its review fixes
 1992 yard/src/settings.rs
+1991 yard/src/settings.rs
+# t-583 (D-583-1): the console's settings read gives the file settings' built-in defaults with no [console] table
+2025 yard/src/settings.rs
 1671 yard/src/store/activations.rs
 1972 yard/src/store/commitments.rs
 1602 yard/src/store/conditions.rs
@@ -302,6 +305,8 @@
 # t-640: a reviewer's stray files are discarded and named, on a real worktree; failed reviewers of each kind too
 # t-232 pipelines load from config: this file grew with the pipeline work and merges of main
 2566 yard/tests/job_end.rs
+# t-701: lane-session tests (stderr refusal, stray byte, spent retry, reset by command), which share this file's lane helpers
+2778 yard/tests/job_end.rs
 # t-596: the PR mergeable state is three-valued (UNKNOWN names itself in a ci_missing park), with tests
 # t-232 pipelines load from config: grew with the merge of main and its review fixes
 1941 yard/tests/position_fold.rs
