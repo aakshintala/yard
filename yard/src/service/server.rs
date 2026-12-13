@@ -663,6 +663,44 @@ impl Server {
             Command::Config {
                 command: ConfigCommand::Reload,
             } => self.config_reload(caller),
+            Command::Role {
+                command:
+                    crate::cli::RoleCommand::Add {
+                        name,
+                        model,
+                        max_tokens_per_day,
+                        ..
+                    },
+            } => {
+                let store = Store::open_configured(&self.config.get(), self.clock.clone())?;
+                let added = super::roles_d::NewRole {
+                    name,
+                    charter: &request.stdin,
+                    model,
+                    max_tokens_per_day: *max_tokens_per_day,
+                };
+                super::roles_d::add(
+                    &self.config,
+                    &store,
+                    &self.shared,
+                    &caller.actor.name(),
+                    &added,
+                )
+                .map_err(|why| CliError::Service(format!("role add {name}: {why}")))
+            }
+            Command::Role {
+                command: crate::cli::RoleCommand::Remove { name },
+            } => {
+                let store = Store::open_configured(&self.config.get(), self.clock.clone())?;
+                super::roles_d::remove(
+                    &self.config,
+                    &store,
+                    &self.shared,
+                    &caller.actor.name(),
+                    name,
+                )
+                .map_err(|why| CliError::Service(format!("role remove {name}: {why}")))
+            }
             Command::Host {
                 command: HostCommand::Forget { .. },
             } => self.host_forget(&request.command),
@@ -1988,11 +2026,21 @@ pub fn status(
             (repo.clone(), value, line)
         })
         .collect();
+    // A red main whose repo sets `red_main_holds_merges = false` is red and
+    // holds nothing (order.md, Amendment 2026-12-12).
+    let (red_held, red_not_held): (Vec<String>, Vec<String>) =
+        state.red.iter().cloned().partition(|repo| {
+            config
+                .repos
+                .get(repo)
+                .is_none_or(|settings| settings.red_main_holds_merges)
+        });
     let value = json!({
         "host": config.service.host,
         "paused": state.paused,
         "pause_reason": state.pause_reason,
         "red": state.red,
+        "red_merges_not_held": red_not_held,
         "release": releases.iter().map(|(_, value, _)| value).collect::<Vec<_>>(),
         "running": state.running,
         "parked": parked,
@@ -2040,12 +2088,22 @@ pub fn status(
         true => "none".to_string(),
         false => items.join(", "),
     };
-    text += &format!(
-        "\nred main, merges held: {}",
-        list(state.red.into_iter().collect())
-    );
+    text += &format!("\nred main, merges held: {}", list(red_held));
+    let mut repo_lines: std::collections::BTreeMap<&str, Vec<&str>> = Default::default();
+    for repo in &red_not_held {
+        repo_lines
+            .entry(repo.as_str())
+            .or_default()
+            .push("main: red, merges not held");
+    }
     for (repo, _, line) in &releases {
-        text += &format!("\nrepo {repo}:\n  {line}");
+        repo_lines.entry(repo.as_str()).or_default().push(line);
+    }
+    for (repo, lines) in repo_lines {
+        text += &format!("\nrepo {repo}:");
+        for line in lines {
+            text += &format!("\n  {line}");
+        }
     }
     let running = state.running.iter().map(ToString::to_string).collect();
     text += &format!("\nrunning: {}", list(running));
@@ -2188,6 +2246,9 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
             .as_ref()
             .filter(|path| path.as_os_str() != "-")
             .map(|_| "file"),
+        Command::Role {
+            command: crate::cli::RoleCommand::Add { charter, .. },
+        } => (charter.as_os_str() != "-").then_some("charter"),
         Command::Ticket { command } => match command {
             TicketCommand::New(new) => new
                 .body_file
@@ -2278,7 +2339,7 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
         | Command::Work { .. }
         | Command::Topic { .. }
         | Command::Role {
-            command: crate::cli::RoleCommand::Mark { .. },
+            command: crate::cli::RoleCommand::Mark { .. } | crate::cli::RoleCommand::Remove { .. },
         }
         | Command::Token { .. }
         | Command::Owner { .. }

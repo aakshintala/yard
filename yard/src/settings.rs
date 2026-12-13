@@ -372,6 +372,8 @@ fn merged(file: &Config, rows: &[&SettingRow]) -> Result<Config, (Option<String>
     let mut config = Config::parse_with(&file.file.0, &file.file.1, &sets)
         .map_err(|error| (None, error.to_string().trim().to_string()))?;
     config.source = file.source.clone();
+    // Found in roles.d at load; a reparse of the merged text cannot see where.
+    config.role_files = file.role_files.clone();
     // Read from the template files at load; a reparse cannot see them.
     config.templates = file.templates.clone();
     Ok(config)

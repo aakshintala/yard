@@ -2,7 +2,7 @@
 //! reload`"): `yardd` reads its config file again and puts it in force in
 //! one step, with no restart.
 
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard};
 
 use super::Shared;
 use crate::config::{Config, Live, live::changed_keys};
@@ -32,9 +32,26 @@ pub fn reload(
     shared: &Shared,
     by: &str,
 ) -> Result<Vec<String>, String> {
-    let _one = RELOADING
+    reload_held(&hold(), live, store, shared, by)
+}
+
+/// The one-reload-at-a-time lock. A caller that changes the config's files
+/// holds it from before the change to after its reload, so no other reload
+/// reads the files half changed.
+pub(super) fn hold() -> MutexGuard<'static, ()> {
+    RELOADING
         .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// [`reload`], for a caller that holds [`hold`]'s guard.
+pub(super) fn reload_held(
+    _held: &MutexGuard<'static, ()>,
+    live: &Live,
+    store: &Store,
+    shared: &Shared,
+    by: &str,
+) -> Result<Vec<String>, String> {
     let old = live.get();
     let path = old
         .source
@@ -257,6 +274,31 @@ pub(crate) mod tests {
             ]
         );
         assert!(!format!("{reloads:?}").contains("make verify"));
+    }
+
+    /// Order O10: `red_main_holds_merges` changes on a reload, no restart.
+    #[test]
+    fn a_reload_turns_a_red_mains_merge_hold_off() {
+        let dir = TempDir::new("reload", "red-main-holds");
+        let path = write(&dir, |text| text);
+        let live = live(&path);
+        let server = server(&live);
+        assert!(live.get().repos["example/widgets"].red_main_holds_merges);
+        write(&dir, |text| {
+            text.replacen(
+                "main_checks = [\"ci\"]\n",
+                "main_checks = [\"ci\"]\nred_main_holds_merges = false\n",
+                1,
+            )
+        });
+        match reload(&server) {
+            Response::Ok(output) => assert_eq!(
+                output.value,
+                json!({"changed": ["repos.\"example/widgets\".red_main_holds_merges"]})
+            ),
+            Response::Error(error) => panic!("{error}"),
+        }
+        assert!(!live.get().repos["example/widgets"].red_main_holds_merges);
     }
 
     #[test]

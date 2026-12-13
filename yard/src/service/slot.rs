@@ -81,11 +81,16 @@ pub fn take(
         || config.check_timeout(),
         |settings| config.repo_check_timeout(settings),
     );
-    let mut need = Need::of(config, &repo, lane);
+    let mut need = Need::of_ticket(config, store, &repo, lane);
     need.hold_secs = Some(timeout.as_secs()).filter(|secs| *secs > 0);
     need.claim_within = Some(CLAIM_WITHIN);
     let host_slots = shared.slots(&host);
-    match host_slots.take_unless(&key, bound, &need, &|_| {}, gone) {
+    let fix_now = &mut |asked: &super::gate::Need| {
+        asked
+            .ticket
+            .is_some_and(|ticket| super::gate::fixes_red_main(store, ticket))
+    };
+    match host_slots.take_refreshing(&key, bound, &need, &|_| {}, gone, fix_now) {
         Ok(slot) if gone() => {
             host_slots.free_key(&key);
             Ok(output(
