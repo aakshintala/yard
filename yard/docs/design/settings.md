@@ -64,6 +64,7 @@ Operating settings, the whole list:
 | `merge_lock_lease_secs` | 60 | From 60 to 600: the merge call sends a 30 second request only with more than 30 seconds of the lease left. How long a repo's merge lock lasts without renewal; its holder's keeper thread renews it at a third of this, from the take until the release (contracts.md, the merge step; t-473) |
 | `store.wait_days` | 90 | From 1 to 90. Days a closed row of `ticket_waits` (worker.md section 6b) or `ticket_blocks` (parks.md section 5a) is kept |
 | `store.github_call_days` | 30 | At least 1. Days a row of `github_calls` is kept |
+| `dispatch_stop_after` | 5 | From 2 to 50. Jobs of one step in a row that fail on a host before any model turn, with the same error, before yardd stops dispatching that step there and alerts (models.md, amendment 2026-12-11) |
 | `console.file_max_bytes` | 10 MB | 1 KiB to 100 MiB. The largest file a post carries (console-api.md (Files on a post)) |
 | `console.files_max_total_bytes` | 5 GB | From `console.file_max_bytes` in force up to 10 GiB; a value below the largest file is refused. The most `files/` holds |
 | `console.file_kinds` | Every kind | A non-empty list of the kinds of file the console knows, each once. The kinds a post takes |
