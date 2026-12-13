@@ -9,10 +9,17 @@
 //! the run of nearly every commit failed). So a push run on the head that has
 //! not finished keeps main pending, as a check still running does: main is
 //! read from the head's push runs once all of them have finished.
+//!
+//! `yard deploy pick` reads any commit of main the same way (worker.md,
+//! section 9a), so the red-main hold and a deploy agree on what green is.
+
+use serde::Deserialize;
 
 use super::{
-    BaseCi, BaseRun, BaseRuns, Check, CheckState, CommitSha, GitHub, LiveGitHub, PortError, query,
+    App, BaseCi, BaseRun, BaseRuns, Check, CheckState, CommitSha, GitHub, LiveGitHub, PortError,
+    query,
 };
+use crate::ports::github::CommitCi;
 
 impl LiveGitHub {
     /// CI on the head of the base branch, read on one commit: pending while
@@ -54,18 +61,89 @@ impl LiveGitHub {
         let Some(head) = self.base_head(repo)? else {
             return Ok(None);
         };
+        let runs = self.push_runs(repo, &head.0)?;
+        Ok(Some((head, runs)))
+    }
+
+    /// CI on one commit of the base branch (`yard deploy pick`): its push
+    /// runs first, as the read of the head does, and its checks only once
+    /// every run completed `success`. A run in any other state names it.
+    pub(super) fn read_commit_ci(&self, repo: &str, commit: &str) -> Result<CommitCi, PortError> {
+        let runs = self.push_runs(repo, commit)?;
+        if runs.is_empty() {
+            return Ok(CommitCi::Missing);
+        }
+        if let Some(run) = runs.iter().find(|run| run.status != "completed") {
+            return Ok(CommitCi::Running(run.status.clone()));
+        }
+        if let Some(run) = runs
+            .iter()
+            .find(|run| run.conclusion.as_deref() != Some("success"))
+        {
+            let ended = run.conclusion.as_deref().unwrap_or("with no conclusion");
+            return Ok(CommitCi::Ended(ended.to_string()));
+        }
+        let checks = self.checks(repo, commit)?;
+        Ok(match base_state(&checks) {
+            BaseCi::Green => CommitCi::Green,
+            BaseCi::Pending => CommitCi::Running("pending".to_string()),
+            BaseCi::Red => {
+                let failed: Vec<&str> = checks
+                    .iter()
+                    .filter(|check| check.state == CheckState::Failed)
+                    .map(|check| check.name.as_str())
+                    .collect();
+                CommitCi::Ended(format!("failure ({})", failed.join(", ")))
+            }
+        })
+    }
+
+    /// The newest `n` commits of the base branch, newest first.
+    pub(super) fn read_base_commits(
+        &self,
+        repo: &str,
+        n: usize,
+    ) -> Result<Vec<CommitSha>, PortError> {
+        #[derive(Deserialize)]
+        struct Listed {
+            sha: String,
+        }
         let branch = &self.config.base_branch;
-        let runs = self.every_page(
+        let what = format!("list the newest {n} commits of {branch}");
+        let listed: Vec<Listed> = self
+            .call(
+                App::Agents,
+                repo,
+                "GET",
+                "/repos/{owner}/{repo}/commits",
+                &format!(
+                    "/repos/{repo}/commits?{}",
+                    query(&[("sha", branch), ("per_page", &n.to_string())])
+                ),
+                None,
+            )?
+            .expect_ok(&what)?
+            .json(&what)?;
+        Ok(listed
+            .into_iter()
+            .take(n)
+            .map(|c| CommitSha(c.sha))
+            .collect())
+    }
+
+    /// The push runs on the base branch at `commit`.
+    fn push_runs(&self, repo: &str, commit: &str) -> Result<Vec<BaseRun>, PortError> {
+        let branch = &self.config.base_branch;
+        self.every_page(
             repo,
             "/repos/{owner}/{repo}/actions/runs",
             &format!(
                 "/repos/{repo}/actions/runs?{}",
-                query(&[("branch", branch), ("event", "push"), ("head_sha", &head.0)])
+                query(&[("branch", branch), ("event", "push"), ("head_sha", commit)])
             ),
-            &format!("list the push runs on {branch} at {}", head.0),
+            &format!("list the push runs on {branch} at {commit}"),
             |runs: BaseRuns| runs.workflow_runs,
-        )?;
-        Ok(Some((head, runs)))
+        )
     }
 }
 

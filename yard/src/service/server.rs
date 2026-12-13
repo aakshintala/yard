@@ -610,6 +610,13 @@ impl Server {
                 let store = Store::open_configured(&self.config.get(), self.clock.clone())?;
                 super::tools::deploy(&store, &self.config.get(), &*self.lanes, sha, named(by)?)
             }
+            Command::Deploy {
+                command: crate::cli::DeployCommand::Pick { sha, repo },
+            } => {
+                let repo = super::deploy_pick::repo_of(&self.config.get(), repo.as_deref())?;
+                let (_, github) = self.lanes.move_ports(&repo)?;
+                super::deploy_pick::run(&*github, &repo, sha.as_deref())
+            }
             Command::Review {
                 command: ReviewCommand::AutoMerge,
             } => {
@@ -2365,6 +2372,7 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
         | Command::Job { .. }
         | Command::Build(_)
         | Command::Tools { .. }
+        | Command::Deploy { .. }
         | Command::Host { .. }
         | Command::Alert { .. }
         | Command::Review { .. }

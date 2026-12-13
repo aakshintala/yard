@@ -429,6 +429,21 @@ A change that alters what the next job sees is a major decision, ratified before
 
 Rejected: holding a deploy until no lane is between two steps. With twelve lanes there may be no such moment, and a forced cutoff brings the fault back. Rejected: a notice with no pin, which reports the fault and does not prevent it. Rejected: a pin with no `retool`, which leaves stopping a lane, and losing its session, as the only way to give it a fix. Rejected: giving the scripts of today's factory a pinned path. Eighty-six places name their checkout by its full path and the harness's allow rules name tools by path, so a pinned copy would need a widened rule; yard's runner sets the path for a job instead, and those scripts go at the cutover.
 
+## 9a. Deploying yardd and workers
+
+`yardd` and the worker binaries are installed by hand from a commit (deploy/INSTALL.md). With the full suite off the pull request gate (the light-gate trial), main's head can hold code no full run has passed, so that commit is never simply main's head: it is the one `yard deploy pick` prints. Tools deploys (section 9) are of another repo, whose own merge rule and CI decide them, and are not gated here.
+
+`yard deploy pick [<sha>] [--repo <owner/name>]` is read-only. It prints a commit and deploys nothing. `--repo` defaults to the one repo `yardd` serves.
+
+- Green: every push run on the base branch at the commit completed with conclusion `success`, and its checks passed. It is read from the same source as the read of main's head that the red-main hold uses (the push runs on main at the commit, then its check runs), so the hold and a deploy agree on what green means. A run queued, in progress, cancelled, skipped or failed, or no run at all, is not green. The command never waits for a run: it names the last green commit instead.
+- With no commit named, it prints the newest green commit among main's last 50.
+- When that commit is older than the build the running `yardd` reports, it still prints it and adds the line `this is a rollback from <running sha>`: the deployer decides, and a refusal would block a real rollback. A running build not among main's last 50 commits adds no line, nor does one that does not know its commit.
+- With a full commit hash named that is not green, it refuses, saying the commit's state and naming the last green commit. A short hash is refused before any read.
+- With no green commit among main's last 50, it refuses: `no commit in main's last 50 has a passing full run; nothing to deploy`.
+- Exit codes: 0 when it printed a commit (the first line is the hash), 1 when it refused. A GitHub read that fails is an error, not a pick.
+
+Every role and admin may run it (identities.md, section 1).
+
 ## Owner's steps
 
 Not decisions, but only the owner can do them: write the lane user's harness settings at the install, with tool paths under `<state>/*/tools/bin/` where a harness allows tools by path (section 9); turn on lingering for `yard-lane` (`loginctl enable-linger yard-lane`); make each worker's token file (`openssl rand -hex 32` into a file readable only by `yard` on the box and by the lane user on its host); allow the Mac to reach the box's `worker_listen` port in the tailnet's access rules; log the lane user in to each harness on each lane host.

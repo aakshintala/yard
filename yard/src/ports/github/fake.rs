@@ -91,6 +91,9 @@ pub struct FakeGitHub {
     base_runs: Cell<Option<u32>>,
     /// Each `since` [`GitHub::base_runs_since`] was asked with.
     base_runs_asked: RefCell<Vec<Timestamp>>,
+    /// Main's commits, newest first, with the CI each reads, as
+    /// [`GitHub::base_commits`] and [`GitHub::commit_ci`] answer.
+    history: RefCell<Vec<(CommitSha, super::CommitCi)>>,
     /// The runs [`GitHub::workflow_runs`] lists, each with its workflow.
     workflow_runs: RefCell<Vec<(String, WorkflowRun)>>,
     /// The jobs [`GitHub::run_jobs`] answers, by run and attempt.
@@ -173,6 +176,7 @@ impl FakeGitHub {
             reopened: RefCell::new(Vec::new()),
             base_runs: Cell::new(Some(0)),
             base_runs_asked: RefCell::new(Vec::new()),
+            history: RefCell::new(Vec::new()),
             workflow_runs: RefCell::new(Vec::new()),
             run_jobs: RefCell::new(Vec::new()),
             fail_workflow_reads: Cell::new(false),
@@ -691,6 +695,14 @@ impl FakeGitHub {
     }
 }
 
+impl FakeGitHub {
+    /// Main's commits, newest first, each with its CI. A commit not listed
+    /// reads [`super::CommitCi::Missing`].
+    pub fn set_history(&self, history: Vec<(CommitSha, super::CommitCi)>) {
+        *self.history.borrow_mut() = history;
+    }
+}
+
 impl Default for FakeGitHub {
     fn default() -> FakeGitHub {
         FakeGitHub::new()
@@ -1120,6 +1132,22 @@ impl GitHub for FakeGitHub {
 
     fn base_ci(&self, _repo: &str) -> Result<BaseCi, PortError> {
         Ok(self.base.get())
+    }
+
+    fn base_commits(&self, _repo: &str, n: usize) -> Result<Vec<CommitSha>, PortError> {
+        Ok(self
+            .history
+            .borrow()
+            .iter()
+            .take(n)
+            .map(|(sha, _)| sha.clone())
+            .collect())
+    }
+
+    fn commit_ci(&self, _repo: &str, commit: &str) -> Result<super::CommitCi, PortError> {
+        let history = self.history.borrow();
+        let found = history.iter().find(|(sha, _)| sha.0 == commit);
+        Ok(found.map_or(super::CommitCi::Missing, |(_, ci)| ci.clone()))
     }
 
     /// The failed checks [`FakeGitHub::set_main_red`] gave.

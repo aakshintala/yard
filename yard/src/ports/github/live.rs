@@ -2418,6 +2418,14 @@ impl GitHub for LiveGitHub {
         self.read_base_failed(repo)
     }
 
+    fn base_commits(&self, repo: &str, n: usize) -> Result<Vec<CommitSha>, PortError> {
+        self.read_base_commits(repo, n)
+    }
+
+    fn commit_ci(&self, repo: &str, commit: &str) -> Result<super::CommitCi, PortError> {
+        self.read_commit_ci(repo, commit)
+    }
+
     /// The base branch's head, from its combined status, which names the
     /// commit it was read on.
     fn merged_pr(

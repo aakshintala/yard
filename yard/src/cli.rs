@@ -550,6 +550,13 @@ pub enum Command {
         #[command(subcommand)]
         command: ToolsCommand,
     },
+    /// Name the commit of main to deploy yardd and its workers from: the
+    /// newest one whose full run passed (worker.md, section 9a). Read-only.
+    /// yardd only.
+    Deploy {
+        #[command(subcommand)]
+        command: DeployCommand,
+    },
     /// Give up a lane host that will not return. yardd only.
     Host {
         #[command(subcommand)]
@@ -1693,6 +1700,7 @@ pub fn execute_store_on(
         Command::Build(BuildCommand::Slot { .. }) => Err(CliError::NeedsService("slot")),
         Command::Build(BuildCommand::Cache { .. }) => Err(CliError::NeedsService("cache clear")),
         Command::Tools { .. } => Err(CliError::NeedsService("tools deploy")),
+        Command::Deploy { .. } => Err(CliError::NeedsService("deploy pick")),
         Command::Host { .. } => Err(CliError::NeedsService("host forget")),
         Command::Review { .. } => Err(CliError::NeedsService("review trust-on")),
         Command::Config { .. } => Err(CliError::NeedsService("config reload")),

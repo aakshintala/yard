@@ -1,0 +1,182 @@
+//! `yard deploy pick [<sha>]`: the commit of main to deploy `yardd` and its
+//! workers from (worker.md, section 9a). It prints a commit, never deploys,
+//! and never waits for a run: green is a completed push run whose conclusion
+//! is `success`, read as the red-main hold reads main
+//! ([`GitHub::commit_ci`]); anything else is not green.
+
+use serde_json::json;
+
+use crate::cli::{CliError, Output};
+use crate::config::Config;
+use crate::ports::PortError;
+use crate::ports::github::{CommitCi, GitHub};
+
+/// How far back on main the pick looks for a green commit.
+pub const LOOKBACK: usize = 50;
+
+/// The build this binary is from, as a worker's `register` and
+/// `GET /api/system` report it: the first hex characters of its commit, set
+/// at build time as `YARD_BUILD`. `None` when the build does not know it.
+pub fn running_build() -> Option<&'static str> {
+    option_env!("YARD_BUILD")
+        .filter(|build| !build.is_empty() && build.chars().all(|c| c.is_ascii_hexdigit()))
+}
+
+/// What the pick answers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Pick {
+    /// Build this commit. `rollback_from` is the running build when the
+    /// commit is older than it.
+    Picked {
+        sha: String,
+        rollback_from: Option<String>,
+    },
+    /// Nothing to build: why, and the newest green commit if there is one.
+    Refused {
+        reason: String,
+        last_green: Option<String>,
+    },
+}
+
+/// Pick from main's last [`LOOKBACK`] commits: `wanted` when it is green,
+/// else the newest green one. `running` is the running build, a prefix of
+/// its commit.
+pub fn pick(
+    github: &dyn GitHub,
+    repo: &str,
+    wanted: Option<&str>,
+    running: Option<&str>,
+) -> Result<Pick, PortError> {
+    let commits = github.base_commits(repo, LOOKBACK)?;
+    let mut last_green = None;
+    for commit in &commits {
+        if github.commit_ci(repo, &commit.0)? == CommitCi::Green {
+            last_green = Some(commit.0.clone());
+            break;
+        }
+    }
+    let sha = match wanted {
+        None => last_green,
+        // A commit older than the list is read too: a green push run on
+        // main at it shows it was main's head once.
+        Some(wanted) => match github.commit_ci(repo, wanted)? {
+            CommitCi::Green => Some(wanted.to_string()),
+            state => {
+                let mut reason = format!("{wanted} {}", said(&state));
+                if last_green.is_none() {
+                    reason.push_str(&format!("; {}", none_green()));
+                }
+                return Ok(Pick::Refused { reason, last_green });
+            }
+        },
+    };
+    let Some(sha) = sha else {
+        return Ok(Pick::Refused {
+            reason: none_green(),
+            last_green: None,
+        });
+    };
+    Ok(Pick::Picked {
+        rollback_from: rollback(&commits, &sha, running),
+        sha,
+    })
+}
+
+/// The running build when `sha` is older than it on main: the build is
+/// among the listed commits and `sha` comes after it, or is not listed. A
+/// build not on main's list says nothing.
+fn rollback(
+    commits: &[crate::types::CommitSha],
+    sha: &str,
+    running: Option<&str>,
+) -> Option<String> {
+    let running = running?;
+    let at = |want: &dyn Fn(&str) -> bool| commits.iter().position(|c| want(&c.0));
+    let running_at = at(&|c| c.starts_with(running))?;
+    let sha_at = at(&|c| c == sha);
+    match sha_at {
+        Some(sha_at) if sha_at <= running_at => None,
+        _ => Some(running.to_string()),
+    }
+}
+
+fn none_green() -> String {
+    format!("no commit in main's last {LOOKBACK} has a passing full run; nothing to deploy")
+}
+
+/// A commit that is not green, in words.
+fn said(state: &CommitCi) -> String {
+    match state {
+        CommitCi::Green => "has a passing full run".to_string(),
+        CommitCi::Missing => "has no full run on main".to_string(),
+        CommitCi::Running(status) => format!("has a full run not finished ({status})"),
+        CommitCi::Ended(how) => format!("has a full run that ended {how}"),
+    }
+}
+
+/// The repo the pick reads: the one named, or the one repo yardd serves.
+pub fn repo_of(config: &Config, repo: Option<&str>) -> Result<String, CliError> {
+    if let Some(repo) = repo {
+        if !config.repos.contains_key(repo) {
+            return Err(CliError::Service(format!(
+                "deploy pick: {repo} is not a served repo"
+            )));
+        }
+        return Ok(repo.to_string());
+    }
+    let mut served = config.repos.keys();
+    match (served.next(), served.next()) {
+        (Some(only), None) => Ok(only.clone()),
+        _ => Err(CliError::Service(format!(
+            "deploy pick: name the repo with --repo, one of: {}",
+            config.repos.keys().cloned().collect::<Vec<_>>().join(", ")
+        ))),
+    }
+}
+
+/// `yard deploy pick`: exit 0 with the commit on the first line, exit 1
+/// refused with the reason and the last green commit.
+pub fn run(github: &dyn GitHub, repo: &str, sha: Option<&str>) -> Result<Output, CliError> {
+    if let Some(sha) = sha
+        && (sha.len() != 40 || !sha.chars().all(|c| c.is_ascii_hexdigit()))
+    {
+        return Err(CliError::Service(format!(
+            "deploy pick: {sha:?} is not a full commit hash: give all 40 hex characters"
+        )));
+    }
+    let picked = pick(github, repo, sha, running_build())
+        .map_err(|e| CliError::Service(format!("deploy pick: {e}")))?;
+    Ok(output(repo, picked))
+}
+
+fn output(repo: &str, picked: Pick) -> Output {
+    let (value, text, code) = match picked {
+        Pick::Picked { sha, rollback_from } => {
+            let mut text = sha.clone();
+            if let Some(from) = &rollback_from {
+                text.push_str(&format!("\nthis is a rollback from {from}"));
+            }
+            let value = json!({"repo": repo, "sha": sha, "rollback_from": rollback_from});
+            (value, text, 0)
+        }
+        Pick::Refused { reason, last_green } => {
+            let text = match &last_green {
+                Some(green) => format!("refused: {reason}; the last green commit is {green}"),
+                None => format!("refused: {reason}"),
+            };
+            let value = json!({"repo": repo, "refused": reason, "last_green": last_green});
+            (value, text, 1)
+        }
+    };
+    Output {
+        value,
+        text,
+        code,
+        raw: false,
+        notes: Vec::new(),
+    }
+}
+
+#[cfg(test)]
+#[path = "deploy_pick/tests.rs"]
+mod tests;

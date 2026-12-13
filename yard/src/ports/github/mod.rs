@@ -48,6 +48,21 @@ pub enum BaseCi {
     Pending,
 }
 
+/// CI on one commit of the base branch, as `yard deploy pick` reads it
+/// (worker.md, section 9a): from the same push runs and checks the read of
+/// main's head uses.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CommitCi {
+    /// Every push run on it completed `success` and its checks passed.
+    Green,
+    /// No push run on the base branch is listed at it.
+    Missing,
+    /// A run, or a check, has not finished: GitHub's status word.
+    Running(String),
+    /// A run, or a check, ended other than `success`: how it ended.
+    Ended(String),
+}
+
 /// The most runs of a release workflow [`GitHub::workflow_runs`] lists, and
 /// so the most the release hold goes back through.
 pub const WORKFLOW_RUNS: usize = 20;
@@ -751,6 +766,24 @@ pub trait GitHub {
         Err(PortError::NotImplemented {
             port: "github",
             operation: "workflow_runs",
+        })
+    }
+
+    /// The newest `n` commits of the base branch, newest first, `n` at most
+    /// 100. An adapter that cannot read them fails.
+    fn base_commits(&self, _repo: &str, _n: usize) -> Result<Vec<CommitSha>, PortError> {
+        Err(PortError::NotImplemented {
+            port: "github",
+            operation: "base_commits",
+        })
+    }
+
+    /// CI on `commit` of the base branch ([`CommitCi`]). An adapter that
+    /// cannot read it fails.
+    fn commit_ci(&self, _repo: &str, _commit: &str) -> Result<CommitCi, PortError> {
+        Err(PortError::NotImplemented {
+            port: "github",
+            operation: "commit_ci",
         })
     }
 

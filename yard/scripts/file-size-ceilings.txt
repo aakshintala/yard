@@ -254,6 +254,8 @@
 7091 yard/src/ports/job_runner/live/tests.rs
 # t-232 pipelines load from config: this file grew with the pipeline work and merges of main
 2242 yard/src/service/authz.rs
+# t-555: `deploy pick` is every role's and admin's, always applied, with its table test row
+2252 yard/src/service/authz.rs
 1683 yard/src/service/console.rs
 # t-232 pipelines load from config: this file grew with the pipeline work and merges of main
 # t-633: tests that a stopped check or model job leaves the shared sccache server running
@@ -309,6 +311,8 @@
 # O10 adds red_main_holds_merges (config, reload, hold, status, tests); the key must live beside the other repo keys
 # t-667 (repos.md S7): an in-process host's runner takes its build_threads where it takes test_threads; a restart restores the last build start; a running guard's unclaimed hold stays unclaimed
 2757 yard/src/service/mod.rs
+# t-555: the deploy_pick module line
+2758 yard/src/service/mod.rs
 # t-597: LiveLanes::pass_on split out of pass so a test drives the production pass wiring
 2724 yard/src/service/mod.rs
 2670 yard/src/service/mod.rs
@@ -328,6 +332,8 @@
 # t-232 pipelines load from config: this file grew with the pipeline work and merges of main
 # t-648: import opens its GitHub port against the imported repo's base branch
 3383 yard/src/service/server.rs
+# t-555: the `deploy pick` dispatch (its logic is in service/deploy_pick.rs) and its names_a_path row
+3391 yard/src/service/server.rs
 # `yard work hide` and `show` name their actor by --by (t-313)
 3376 yard/src/service/server.rs
 1581 yard/src/service/tools.rs
@@ -637,6 +643,8 @@
 # t-683: each JobOutput::Verify literal names the new blocks_main field, on top of merges of main
 # t-544: cli.rs now holds the dispatch and the mod lines; its modules are under src/cli/. Its size at the head
 2189 yard/src/cli.rs
+# t-555: the `deploy` command (yard deploy pick) and its needs-service arm
+2197 yard/src/cli.rs
 # split from cli.rs by t-544
 1926 yard/src/cli/tests/board.rs
 # split from cli.rs by t-544
