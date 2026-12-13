@@ -162,9 +162,9 @@ pub struct PrSnapshot {
     pub head: CommitSha,
     pub state: PrState,
     pub checks: Vec<Check>,
-    /// GitHub reports the PR as conflicting with its base. False while
-    /// GitHub is still working that out.
-    pub conflicting: bool,
+    /// Whether GitHub reports the PR as mergeable with its base, conflicting
+    /// with it, or has not worked that out yet.
+    pub mergeable: Mergeable,
     /// The commit the merge made on the base, once the PR is merged.
     pub merge_commit: Option<CommitSha>,
     /// GitHub reports the PR's branch as behind its base (`mergeable_state`
@@ -177,7 +177,35 @@ pub struct PrSnapshot {
     pub draft: bool,
 }
 
+/// GitHub's answer to whether a PR merges cleanly into its base (GraphQL's
+/// `mergeable`; REST gives `true`, `false` or `null`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mergeable {
+    Mergeable,
+    /// GitHub creates no `pull_request` run for such a PR.
+    Conflicting,
+    /// GitHub computes it lazily, after a push: read it again later.
+    Unknown,
+}
+
+impl Mergeable {
+    /// The word GitHub's GraphQL API uses for it.
+    pub fn word(self) -> &'static str {
+        match self {
+            Mergeable::Mergeable => "MERGEABLE",
+            Mergeable::Conflicting => "CONFLICTING",
+            Mergeable::Unknown => "UNKNOWN",
+        }
+    }
+}
+
 impl PrSnapshot {
+    /// GitHub reports the PR as conflicting with its base. False while
+    /// GitHub is still working that out.
+    pub fn conflicting(&self) -> bool {
+        self.mergeable == Mergeable::Conflicting
+    }
+
     /// Count each of `required` that GitHub lists no check for as pending.
     /// GitHub creates a check only when its job is queued, so a read can show
     /// some of a head's checks all green before a later one exists.
@@ -202,8 +230,9 @@ impl PrSnapshot {
 pub enum PrWait {
     /// GitHub still shows a head other than the commit that was pushed.
     StaleHead { seen: CommitSha, pushed: CommitSha },
-    /// GitHub lists no checks for the head yet.
-    NoChecks,
+    /// GitHub lists no checks for the head yet. `mergeable` is never
+    /// `Conflicting`: such a PR is ready, as it gets no checks.
+    NoChecks { mergeable: Mergeable },
 }
 
 /// A PR read, judged against the commit the conductor pushed.
@@ -238,8 +267,10 @@ impl PrRead {
                 seen: snapshot.head,
                 pushed: pushed.clone(),
             })
-        } else if snapshot.checks.is_empty() && !snapshot.conflicting {
-            PrRead::Wait(PrWait::NoChecks)
+        } else if snapshot.checks.is_empty() && !snapshot.conflicting() {
+            PrRead::Wait(PrWait::NoChecks {
+                mergeable: snapshot.mergeable,
+            })
         } else {
             PrRead::Ready(snapshot)
         }
@@ -1094,7 +1125,7 @@ mod tests {
             head: CommitSha(head.to_string()),
             state: PrState::Open,
             checks,
-            conflicting: false,
+            mergeable: Mergeable::Mergeable,
             merge_commit: None,
             behind: false,
             draft: false,
@@ -1208,19 +1239,24 @@ mod tests {
     fn an_empty_check_list_means_wait() {
         let pushed = CommitSha("c1".to_string());
         let read = PrRead::judge(snapshot("c1", Vec::new()), &pushed);
-        assert_eq!(read, PrRead::Wait(PrWait::NoChecks));
+        assert_eq!(
+            read,
+            PrRead::Wait(PrWait::NoChecks {
+                mergeable: Mergeable::Mergeable
+            })
+        );
     }
 
     #[test]
     fn a_conflicting_pr_at_the_pushed_head_is_ready_with_no_checks() {
         let pushed = CommitSha("c1".to_string());
         let seen = PrSnapshot {
-            conflicting: true,
+            mergeable: Mergeable::Conflicting,
             ..snapshot("c1", Vec::new())
         };
         assert_eq!(PrRead::judge(seen.clone(), &pushed), PrRead::Ready(seen));
         let stale = PrSnapshot {
-            conflicting: true,
+            mergeable: Mergeable::Conflicting,
             ..snapshot("c0", Vec::new())
         };
         assert!(matches!(
