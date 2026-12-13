@@ -160,6 +160,9 @@ impl World {
                 pull_requests: Default::default(),
                 check_timeout: std::time::Duration::from_secs(1800),
                 pr_template: Default::default(),
+                briefs: std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                    .join("briefs")
+                    .into(),
                 title_max: 80,
                 failed_test_pattern: None,
                 second_review: None,
@@ -388,7 +391,9 @@ fn a_build_that_never_ends_parks_with_job_failed_after_the_timeout() {
         // The test's own PATH, as a config's [jobs] path names its toolchain's.
         path: hermetic::path_with(&["git", "sh"]),
         state: root.join("state"),
-        briefs: std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs"),
+        briefs: std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("briefs")
+            .into(),
         models,
         check: "true".to_string(),
         check_tests: None,

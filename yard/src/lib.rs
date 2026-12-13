@@ -18,6 +18,7 @@
 pub mod accounts;
 pub mod activations;
 pub mod brief;
+pub mod briefs;
 pub mod cli;
 pub mod conductor;
 pub mod config;

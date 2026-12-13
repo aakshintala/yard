@@ -294,6 +294,7 @@ fn check_order(lane: &Path) -> Order {
         compact_window_tokens: None,
         session_keep_days: None,
         slot: None,
+        ending: None,
         head: None,
     }
 }
@@ -3321,7 +3322,7 @@ fn a_worker_never_gets_a_file_it_names_read_back_in_a_prompt() {
     assert!(workers.insert(connection));
     let mut config = worker_config(&dir, "127.0.0.1:1", RIGHT).live();
     config.state = dir.join("yardd-jobs");
-    config.briefs = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs");
+    config.briefs = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs").into();
     let model = Model {
         harness: None,
         model: "example/builder".to_string(),
@@ -8713,7 +8714,7 @@ fn a_host_refusing_a_harness_is_offered_none_of_its_jobs() {
     assert!(workers.insert(connection));
     let mut config = worker_config(&dir, "127.0.0.1:1", RIGHT).live();
     config.state = dir.join("yardd-jobs");
-    config.briefs = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs");
+    config.briefs = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs").into();
     let model = Model {
         harness: None,
         model: "example/builder".to_string(),

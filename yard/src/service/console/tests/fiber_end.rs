@@ -304,6 +304,7 @@ fn fiber_review(
     let order = json!({
         "kind": "review", "ticket": ticket, "worktree": worktree, "findings": [],
         "model": "fiber/m", "start_within_secs": null,
+        "ending": include_str!("../../../../briefs/ending.md"),
         "harness": {"name": "fiber", "program": "fiber", "model": "fiber/m",
             "idle_secs": 30, "tool_idle_secs": 30, "carries_env": carries_env},
     });

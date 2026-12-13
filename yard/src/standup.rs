@@ -18,21 +18,31 @@ pub const BRIEF_FILE: &str = "standup.md";
 /// the brief's parts still sum within `brief_max_bytes`.
 pub const PART_MAX_BYTES: usize = 3000;
 
-/// The part that ends a `standup` activation's brief: `briefs/standup.md`,
-/// then what this activation is for.
-pub fn part(text: &str, standup: i64, root: i64, chair: bool) -> Result<Part, String> {
-    let ask = match chair {
-        true => format!(
-            "You chair stand-up {} (topic P-{root}). Do the chair's five steps above, then stop.",
-            standup_name(standup)
-        ),
-        false => format!(
-            "Read stand-up {} (topic P-{root}). Reply only when you have something, then stop. \
-             When the topic holds an objection to your change, or an answer to yours, this \
-             is your one turn on it.",
-            standup_name(standup)
-        ),
-    };
+/// The ask of the stand-up's chair, in the briefs dir; `{{standup}}` is the
+/// stand-up's name and `{{topic}}` its topic's id.
+pub const CHAIR_FILE: &str = "standup-chair.md";
+/// The ask of every other role at the stand-up, with the same placeholders.
+pub const READ_FILE: &str = "standup-read.md";
+
+/// The ask file of a role that chairs the stand-up, or of one that does not.
+pub fn ask_file(chair: bool) -> &'static str {
+    match chair {
+        true => CHAIR_FILE,
+        false => READ_FILE,
+    }
+}
+
+/// The part that ends a `standup` activation's brief: `briefs/standup.md`
+/// (`text`), then what this activation is for: `ask`, the text of
+/// [`ask_file`], filled for stand-up `standup` in topic `root`.
+pub fn part(text: &str, ask: &str, standup: i64, root: i64) -> Result<Part, String> {
+    let ask = crate::briefs::fill(
+        ask.trim_end(),
+        &[
+            ("standup", &standup_name(standup)),
+            ("topic", &format!("P-{root}")),
+        ],
+    );
     let body = format!("{}\n\n{ask}\n", text.trim_end());
     let part = whole("The stand-up", &body, PART_MAX_BYTES);
     if part.text.len() > PART_MAX_BYTES {
@@ -146,6 +156,13 @@ mod tests {
         std::fs::read_to_string(path).unwrap()
     }
 
+    fn ask(chair: bool) -> String {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("briefs")
+            .join(ask_file(chair));
+        std::fs::read_to_string(path).unwrap()
+    }
+
     #[test]
     fn the_brief_says_ending_with_no_write_is_the_usual_end_and_fits_its_part() {
         let text = text();
@@ -163,8 +180,10 @@ mod tests {
             assert!(text.contains(needed), "{needed}");
         }
         for chair in [true, false] {
-            let part = part(&text, 1, 2, chair).unwrap();
+            let part = part(&text, &ask(chair), 1, 2).unwrap();
             assert!(part.text.len() <= PART_MAX_BYTES, "{}", part.text.len());
+            assert!(part.text.contains("(topic P-2)"), "{}", part.text);
+            assert!(!part.text.contains("{{"), "{}", part.text);
         }
     }
 }

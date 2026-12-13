@@ -371,7 +371,7 @@ impl WorkerConfig {
             yard: self.yard.clone(),
             path: self.path.clone().into(),
             state: self.state.clone(),
-            briefs: PathBuf::new(),
+            briefs: PathBuf::new().into(),
             models: Default::default(),
             check: "false".to_string(),
             check_tests: None,
