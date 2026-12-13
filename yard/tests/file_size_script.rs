@@ -248,3 +248,48 @@ fn on_main_a_file_past_its_ceiling_only_warns() {
     );
     assert!(text.contains("0 failed"), "{text}");
 }
+
+/// Main grows `big.rs` past its ceiling of 1600 to 1700; a PR branches from
+/// there and sets it to `pr_lines`; main then moves on, so the base is not
+/// the PR's parent. Judged with FILE_SIZE_BASE=base.
+fn main_grew_before_the_pr(name: &str, pr_lines: usize) -> (bool, String) {
+    let repo = Repo::new(name);
+    repo.file("yard/src/big.rs", 1600, true)
+        .file("yard/src/other.rs", 10, true)
+        .ceilings("1600 yard/src/big.rs\n");
+    repo.commit("start");
+    repo.file("yard/src/big.rs", 1700, true);
+    repo.commit("main grows big.rs");
+    git(&repo.0, &["branch", "base"]);
+    git(&repo.0, &["checkout", "-q", "-b", "pr"]);
+    repo.file("yard/src/big.rs", pr_lines, true);
+    repo.commit("pr");
+    git(&repo.0, &["checkout", "-q", "base"]);
+    repo.file("yard/src/other.rs", 20, true);
+    repo.commit("main moves on");
+    git(&repo.0, &["checkout", "-q", "pr"]);
+    repo.run_env(&[("FILE_SIZE_BASE", "base")])
+}
+
+#[test]
+fn on_a_pr_a_touched_file_growing_past_its_merge_base_size_fails() {
+    let (ok, text) = main_grew_before_the_pr("pr-past-mb", 1703);
+    assert!(!ok, "{text}");
+    assert!(
+        text.contains(
+            "FAIL yard/src/big.rs: 1703 lines, grew past max(its limit of 1600, its 1700 lines at the merge-base)"
+        ),
+        "{text}"
+    );
+}
+
+#[test]
+fn on_a_pr_a_touched_file_within_its_merge_base_size_passes() {
+    let (ok, text) = main_grew_before_the_pr("pr-within-mb", 1690);
+    assert!(ok, "{text}");
+    assert!(
+        text.contains("warn yard/src/big.rs: 1690 lines, past its ceiling of 1600"),
+        "{text}"
+    );
+    assert!(text.contains("0 failed"), "{text}");
+}
