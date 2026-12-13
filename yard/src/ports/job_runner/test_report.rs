@@ -301,11 +301,18 @@ fn unescape(text: &str) -> Result<String, String> {
             "quot" => '"',
             "apos" => '\'',
             _ => {
-                let code = match entity.strip_prefix("#x") {
-                    Some(hex) => u32::from_str_radix(hex, 16).ok(),
-                    None => entity.strip_prefix('#').and_then(|d| d.parse().ok()),
+                let (digits, radix) = match entity.strip_prefix("#x") {
+                    Some(hex) => (hex, 16),
+                    None => (entity.strip_prefix('#').unwrap_or(""), 10),
                 };
+                let code = digits
+                    .chars()
+                    .all(|c| c.is_digit(radix))
+                    .then(|| u32::from_str_radix(digits, radix).ok())
+                    .flatten();
+                // XML's Char production: no NUL or other forbidden controls.
                 code.and_then(char::from_u32)
+                    .filter(|c| matches!(*c, '\t' | '\n' | '\r' | ' '..='\u{D7FF}' | '\u{E000}'..='\u{FFFD}' | '\u{10000}'..))
                     .ok_or_else(|| format!("unknown entity &{entity};"))?
             }
         };
@@ -357,6 +364,14 @@ mod tests {
             (
                 "<testsuite><testcase name=\"a\"/></testsuite>garbage",
                 "text outside the root element",
+            ),
+            (
+                "<testsuite><testcase name=\"a\">&#0;</testcase></testsuite>",
+                "unknown entity &#0;",
+            ),
+            (
+                "<testsuite><testcase name=\"a\">&#x1;&#+65;</testcase></testsuite>",
+                "unknown entity &#x1;",
             ),
             (
                 "<testsuite><testcase name=\"x\">&bogus;</testcase></testsuite>",
