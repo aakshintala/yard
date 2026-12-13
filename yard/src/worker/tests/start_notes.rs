@@ -45,14 +45,18 @@ fn a_clear_below_gb_under_the_floor_warns_at_startup_and_the_worker_starts() {
     // The same words `yard doctor --worker` gives.
     let doctor = crate::cli::doctor::worker_checks(&config);
     assert_eq!(doctor[0].note.as_deref(), Some(notes[0].as_str()));
-    // The startup log line, as `Worker::run` writes it to stderr.
+    // `Worker::run` writes the warning before its first connection. A
+    // worker already told to restart returns once that connection fails.
+    let worker = Arc::new(Worker::new(config).unwrap());
+    worker.restart.store(true, Ordering::SeqCst);
     let mut out = Vec::new();
-    log_start_notes(&config, &mut out);
+    worker.run_logging(&mut out).unwrap();
     let logged = String::from_utf8(out).unwrap();
-    assert_eq!(logged, format!("yard worker: {}\n", notes[0]));
+    assert!(
+        logged.starts_with(&format!("yard worker: {}\n", notes[0])),
+        "{logged}"
+    );
     assert!(logged.contains("30") && logged.contains("50"), "{logged}");
-    // The worker still starts on it.
-    Worker::new(config).unwrap();
 }
 
 #[test]

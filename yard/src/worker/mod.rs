@@ -970,10 +970,15 @@ impl Worker {
     /// attempts fail; a connection that registered starts the pause again.
     /// `Ok` means yardd sent `restart` and every call has answered.
     pub fn run(self: &Arc<Worker>) -> Result<(), WorkerError> {
+        self.run_logging(&mut std::io::stderr())
+    }
+
+    /// [`Worker::run`], its `yard worker:` lines written to `log`.
+    pub fn run_logging(self: &Arc<Worker>, log: &mut impl Write) -> Result<(), WorkerError> {
         if let Some(note) = rotate::cannot_rotate(&self.config.token_file) {
-            eprintln!("yard worker: {note}");
+            let _ = writeln!(log, "yard worker: {note}");
         }
-        log_start_notes(&self.config, &mut std::io::stderr());
+        log_start_notes(&self.config, log);
         let mut pause = None;
         loop {
             let before = self.connections.load(Ordering::SeqCst);
@@ -986,8 +991,8 @@ impl Worker {
                 // rotate left half done, or a new token written by hand,
                 // registers on a later try.
                 Err(error @ WorkerError::ToolsWritable(_)) => return Err(error),
-                Err(error) => eprintln!("yard worker: {error}"),
-                Ok(()) => eprintln!("yard worker: yardd closed the connection"),
+                Err(error) => drop(writeln!(log, "yard worker: {error}")),
+                Ok(()) => drop(writeln!(log, "yard worker: yardd closed the connection")),
             }
             if self.registered.load(Ordering::SeqCst) > before {
                 pause = None;
