@@ -22,6 +22,7 @@ pub struct FakeGit {
     pushed: RefCell<Vec<CommitSha>>,
     /// Every commit saved to the wip ref, oldest first.
     saved: RefCell<Vec<CommitSha>>,
+    commit_messages: RefCell<Vec<String>>,
     /// How many of the next `save_wip` calls fail, as a push the remote
     /// refuses.
     fail_wip: Cell<u32>,
@@ -187,6 +188,7 @@ impl FakeGit {
             parents: RefCell::new(HashMap::new()),
             pushed: RefCell::new(Vec::new()),
             saved: RefCell::new(Vec::new()),
+            commit_messages: RefCell::new(Vec::new()),
             fail_wip: Cell::new(0),
             real: RefCell::new(None),
             refuse_workflow_push: Cell::new(false),
@@ -259,6 +261,11 @@ impl FakeGit {
     /// The head `push_saved` left on the remote branch `branch`, if any.
     pub fn remote_branch(&self, branch: &str) -> Option<CommitSha> {
         self.branches.borrow().get(branch).cloned()
+    }
+
+    /// The message of every commit `commit` made, oldest first.
+    pub fn commit_messages(&self) -> Vec<String> {
+        self.commit_messages.borrow().clone()
     }
 
     /// Every commit `save_wip` pushed to the wip ref, oldest first.
@@ -971,7 +978,7 @@ impl Git for FakeGit {
         Ok(self.changed_now())
     }
 
-    fn commit(&self, _worktree: &Worktree, _message: &str) -> Result<CommitSha, PortError> {
+    fn commit(&self, _worktree: &Worktree, message: &str) -> Result<CommitSha, PortError> {
         if self.fail_commit.replace(false) {
             return Err(PortError::Failed {
                 port: "git",
@@ -990,6 +997,7 @@ impl Git for FakeGit {
         if self.dirty.get().is_some() {
             self.dirty.set(Some(false));
         }
+        self.commit_messages.borrow_mut().push(message.to_string());
         let head = self.new_commit();
         let parent = self.branch_head();
         self.parents.borrow_mut().insert(head.clone(), parent);
