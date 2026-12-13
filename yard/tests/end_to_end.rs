@@ -17,11 +17,13 @@ use yard::ports::PortError;
 use yard::ports::clock::Clock;
 use yard::ports::clock::fake::FakeClock;
 use yard::ports::git::fake::{FakeGit, FakeRepair};
-use yard::ports::git::{Git, Located, MergeMain, Remerged, Start, Undone, Worktree};
+use yard::ports::git::{
+    Git, Located, MergeMain, Migrations, Remerged, Renumber, Start, Undone, VersionFormat, Worktree,
+};
 use yard::ports::github::fake::FakeGitHub;
 use yard::ports::github::{
-    BaseCi, Check, CheckState, GitHub, IssueClose, OpenPr, PrSnapshot, PrState, PrWait, Rerun,
-    Reruns, ReviewStatus,
+    BaseCi, Check, CheckState, GitHub, IssueClose, Mergeable, OpenPr, PrSnapshot, PrState, PrWait,
+    Rerun, Reruns, ReviewStatus, Squash,
 };
 use yard::ports::job_runner::fake::FakeJobRunner;
 use yard::ports::job_runner::{
@@ -105,12 +107,14 @@ impl World {
     /// A conductor whose jobs start through `jobs`.
     fn conductor_over<'a>(&'a self, holder: &str, jobs: &'a dyn JobRunner) -> Conductor<'a> {
         Conductor {
+            fresh: None,
             store: &self.store,
             github: &self.github,
             jobs,
             git: &self.git,
             config: Config {
                 merge_check: None,
+                migrations: None,
                 quota: Default::default(),
                 holder: holder.to_string(),
                 host: "test-host".to_string(),
@@ -126,8 +130,16 @@ impl World {
                 merge: Default::default(),
                 receipt_days: 3,
                 merge_lock_lease: std::time::Duration::from_secs(60),
+                pull_requests: Default::default(),
                 check_timeout: std::time::Duration::from_secs(1800),
+                pipelines: Default::default(),
+                pr_template: Default::default(),
+                briefs: std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                    .join("briefs")
+                    .into(),
                 title_max: 80,
+                failed_test_pattern: None,
+                second_review: None,
             },
         }
     }
@@ -365,6 +377,7 @@ fn a_review_finding_is_fixed_and_verified_before_the_merge() {
     let ticket = world.ticket(TicketKind::Task, &[]);
     let finding = "The widget drops its fourth item without an error.";
     let review = JobOutput::Review {
+        blocks_main: Vec::new(),
         findings: vec![(finding.to_string(), Cause::TestGap)],
     };
     world
@@ -456,6 +469,7 @@ fn each_job_is_named_the_repo_docs_its_step_labels_and_diff_call_for() {
     let ticket = world.ticket(TicketKind::Task, &[]);
     world.store.label(ticket, "area:tui", false).unwrap();
     let review = JobOutput::Review {
+        blocks_main: Vec::new(),
         findings: vec![("The widget drops an item.".to_string(), Cause::TestGap)],
     };
     world
@@ -562,7 +576,12 @@ fn a_pr_read_with_a_stale_head_or_no_checks_is_a_wait() {
     let mut snapshot = FakeGitHub::snapshot(&commit, CheckState::Passed);
     snapshot.checks.clear();
     world.github.set_pr(pr, snapshot).unwrap();
-    assert_eq!(world.run(ticket).outcome, waits(Wait::Pr(PrWait::NoChecks)));
+    assert_eq!(
+        world.run(ticket).outcome,
+        waits(Wait::Pr(PrWait::NoChecks {
+            mergeable: Mergeable::Mergeable
+        }))
+    );
 
     // So is a check that has not finished.
     let pending = FakeGitHub::snapshot(&commit, CheckState::Pending);
@@ -595,26 +614,35 @@ fn a_pr_read_with_a_stale_head_or_no_checks_is_a_wait() {
     );
 }
 
-/// A ticket whose PR is open at the pushed commit `c1`, with no checks on it.
+/// A ticket whose PR is open at the pushed commit `c1`, with no checks on it
+/// and a mergeable state GitHub has not worked out yet, as just after a push.
 fn no_checks_at_the_pushed_head(world: &World) -> TicketId {
     let ticket = world.ticket(TicketKind::Task, &[]);
     world.github.open_with(CheckState::Pending);
     world.run(ticket);
-    let mut snapshot = FakeGitHub::snapshot(&sha("c1"), CheckState::Pending);
-    snapshot.checks.clear();
-    world.github.set_pr(PrNumber(1), snapshot).unwrap();
+    no_checks_at(world, Mergeable::Unknown);
     ticket
 }
 
+/// Show the PR open at `c1` with no checks, in `mergeable` state.
+fn no_checks_at(world: &World, mergeable: Mergeable) {
+    let mut snapshot = FakeGitHub::snapshot(&sha("c1"), CheckState::Pending);
+    snapshot.checks.clear();
+    snapshot.mergeable = mergeable;
+    world.github.set_pr(PrNumber(1), snapshot).unwrap();
+}
+
 /// The `ci_missing` park's `seen` when the repo has no workflow that filters
-/// by path, 16 minutes after the push of `c1`.
-const NO_RUN_IN_16: &str =
-    "no workflow run was created for c1; no check started on c1 in 16 minutes";
+/// by path, 16 minutes after the push of `c1`, and GitHub has still not
+/// worked out whether the PR conflicts.
+const NO_RUN_IN_16: &str = "no workflow run was created for c1; no check started on c1 in 16 minutes; mergeable state: UNKNOWN";
 
 fn no_checks_wait() -> Outcome {
     Outcome::Wait {
         step: Step::WaitCi,
-        on: Wait::Pr(PrWait::NoChecks),
+        on: Wait::Pr(PrWait::NoChecks {
+            mergeable: Mergeable::Unknown,
+        }),
     }
 }
 
@@ -731,6 +759,182 @@ fn a_required_check_github_has_not_created_yet_is_pending_until_it_passes() {
     assert_eq!(conductor.run(ticket).unwrap(), done());
 }
 
+/// A conductor for a repo whose PRs open as drafts labelled `yard`. The
+/// draft waits for `ci` only; once ready, for `ci` and `late`, which GitHub
+/// also requires to merge.
+fn draft_conductor(world: &World) -> Conductor<'_> {
+    let mut conductor = world.conductor("lane-a");
+    conductor.config.required_checks = vec!["ci".to_string(), "late".to_string()];
+    conductor.config.pull_requests = yard::config::PullRequests {
+        draft: true,
+        labels: vec!["yard".to_string()],
+        draft_checks: vec!["ci".to_string()],
+    };
+    world.github.require_check("late");
+    conductor
+}
+
+/// The fake's PR at `c1` with `ci` and `late` both passed.
+fn late_passed() -> PrSnapshot {
+    let mut snapshot = FakeGitHub::snapshot(&sha("c1"), CheckState::Passed);
+    snapshot.checks.push(Check {
+        name: "late".to_string(),
+        state: CheckState::Passed,
+        run: None,
+        queued: false,
+        platform: None,
+        conclusion: CheckState::Passed.conclusion(),
+    });
+    snapshot
+}
+
+#[test]
+fn a_draft_pr_is_reviewed_on_its_draft_checks_marked_ready_after_the_last_round_and_merged_on_the_required_ones()
+ {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let conductor = draft_conductor(&world);
+
+    // `late` is not listed: a draft head is judged on `ci` alone, so it goes
+    // to review, and the PR is marked ready after the last round. The merge
+    // then waits for `late`.
+    let report = conductor.run(ticket).unwrap();
+    assert!(
+        matches!(
+            report.outcome,
+            Outcome::Wait {
+                on: Wait::ChecksPending,
+                ..
+            }
+        ),
+        "{report:?}"
+    );
+    let opened = &world.github.opened()[0];
+    assert!(opened.draft);
+    assert_eq!(opened.labels, ["yard"]);
+    assert_eq!(world.github.marked_ready(), [PrNumber(1)]);
+    assert!(!world.github.is_draft(PrNumber(1)));
+    let record = world.record(ticket);
+    let at = |name: &str| record.iter().position(|n| n == name).unwrap();
+    assert!(at("wait_ci.done") < at("review.done"));
+    assert!(record.iter().rposition(|n| n == "review.done").unwrap() < at("pr.ready"));
+    assert!(!record.contains(&"merge.done".to_string()), "{record:?}");
+
+    // Another pass with `late` still missing waits again and marks nothing.
+    conductor.run(ticket).unwrap();
+    assert_eq!(world.github.marked_ready(), [PrNumber(1)]);
+    assert!(!world.record(ticket).contains(&"merge.done".to_string()));
+
+    world.github.set_pr(PrNumber(1), late_passed()).unwrap();
+    assert_eq!(conductor.run(ticket).unwrap(), done());
+    let pr = world.github.fetch_pr(REPO, PrNumber(1)).unwrap();
+    assert_eq!(pr.state, PrState::Merged);
+    assert_eq!(world.github.marked_ready(), [PrNumber(1)]);
+}
+
+#[test]
+fn a_pr_that_is_ready_on_github_is_judged_on_the_required_checks_whatever_yards_record_says() {
+    // Fiber's names: a draft reports `ci-draft`, a ready PR `ci`. A PR made
+    // ready by hand, or adopted ready, never shows `ci-draft`, so judging it
+    // on `draft_checks` would wait for ever.
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let mut conductor = draft_conductor(&world);
+    conductor.config.pull_requests.draft_checks = vec!["ci-draft".to_string()];
+
+    let report = conductor.run(ticket).unwrap();
+    assert!(
+        matches!(
+            report.outcome,
+            Outcome::Wait {
+                on: Wait::ChecksPending,
+                ..
+            }
+        ),
+        "{report:?}"
+    );
+    assert!(world.github.is_draft(PrNumber(1)));
+
+    // Someone marks it ready; GitHub reruns CI, which reports `ci` and `late`.
+    world.github.mark_ready(REPO, PrNumber(1)).unwrap();
+    world.github.set_pr(PrNumber(1), late_passed()).unwrap();
+    assert_eq!(conductor.run(ticket).unwrap(), done());
+    assert!(world.record(ticket).contains(&"pr.ready".to_string()));
+    let pr = world.github.fetch_pr(REPO, PrNumber(1)).unwrap();
+    assert_eq!(pr.state, PrState::Merged);
+}
+
+#[test]
+fn a_repo_without_pull_requests_opens_its_pr_ready_and_marks_nothing() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    assert_eq!(world.run(ticket), done());
+    let opened = &world.github.opened()[0];
+    assert!(!opened.draft);
+    assert!(opened.labels.is_empty());
+    assert!(world.github.marked_ready().is_empty());
+    assert!(!world.record(ticket).contains(&"pr.ready".to_string()));
+}
+
+#[test]
+fn a_refused_mark_ready_parks_ready_failed_to_switchyard_with_githubs_answer() {
+    use yard::ports::github::fake::ReadyFailure;
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let conductor = draft_conductor(&world);
+    world.github.fail_next_ready(ReadyFailure::Refused);
+
+    let report = conductor.run(ticket).unwrap();
+    let Outcome::Park(park) = report.outcome else {
+        panic!("{report:?}");
+    };
+    assert_eq!(park.step, Step::Merge);
+    assert_eq!(park.reason, ParkReason::ReadyFailed);
+    assert!(park.seen.contains("GitHub answered 403"), "{}", park.seen);
+    assert!(world.github.marked_ready().is_empty());
+    let parks = world.store.parks().unwrap();
+    assert_eq!(parks[0].reason, "ready_failed");
+    assert_eq!(parks[0].taker, "switchyard");
+}
+
+#[test]
+fn a_transient_mark_ready_failure_is_tried_once_more_then_parks() {
+    use yard::ports::github::fake::ReadyFailure;
+    // Once: a wait, and the next pass marks it ready.
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let conductor = draft_conductor(&world);
+    world.github.fail_next_ready(ReadyFailure::Transient);
+    let report = conductor.run(ticket).unwrap();
+    assert!(
+        matches!(
+            report.outcome,
+            Outcome::Wait {
+                step: Step::Merge,
+                on: Wait::RateLimited(_),
+            }
+        ),
+        "{report:?}"
+    );
+    assert!(world.record(ticket).contains(&"pr.ready_retry".to_string()));
+    conductor.run(ticket).unwrap();
+    assert_eq!(world.github.marked_ready(), [PrNumber(1)]);
+
+    // Twice in a row: the second parks `ready_failed`.
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let conductor = draft_conductor(&world);
+    world.github.fail_next_ready(ReadyFailure::Transient);
+    world.github.fail_next_ready(ReadyFailure::Transient);
+    conductor.run(ticket).unwrap();
+    let report = conductor.run(ticket).unwrap();
+    let Outcome::Park(park) = report.outcome else {
+        panic!("{report:?}");
+    };
+    assert_eq!(park.reason, ParkReason::ReadyFailed);
+    assert!(park.seen.contains("GitHub answered 502"), "{}", park.seen);
+}
+
 #[test]
 fn an_unpark_gives_ci_the_full_window_again() {
     let world = World::new();
@@ -768,9 +972,7 @@ fn an_unpark_that_lands_between_the_window_check_and_the_park_gives_ci_the_windo
     hook.ticket.set(ticket).unwrap();
     world.github.open_with(CheckState::Pending);
     world.run(ticket);
-    let mut snapshot = FakeGitHub::snapshot(&sha("c1"), CheckState::Pending);
-    snapshot.checks.clear();
-    world.github.set_pr(PrNumber(1), snapshot).unwrap();
+    no_checks_at(&world, Mergeable::Unknown);
 
     // Past the window: the pass sees the window run out, and the unpark that
     // lands as it does starts the window again. The result is a wait.
@@ -813,8 +1015,69 @@ fn a_conflicting_pr_with_no_checks_merges_main_and_is_not_ci_missing() {
     );
 }
 
+#[test]
+fn a_pr_with_no_run_and_an_unknown_mergeable_state_parks_ci_missing_naming_it() {
+    // t-596 (D-596-1): the snapshot has no UNKNOWN mergeable state, so the park
+    // cannot name it, and a conflict GitHub has not yet computed reads as none.
+    let world = World::new();
+    let ticket = no_checks_at_the_pushed_head(&world);
+    world.clock.advance(CI_START + Duration::from_secs(60));
+    let Outcome::Park(report) = world.run(ticket).outcome else {
+        panic!("expected a park");
+    };
+    assert_eq!(report.reason, ParkReason::CiMissing);
+    assert!(
+        report.seen.contains("mergeable state: UNKNOWN"),
+        "{}",
+        report.seen
+    );
+}
+
+#[test]
+fn a_mergeable_pr_with_no_run_parks_ci_missing_without_naming_its_mergeable_state() {
+    let world = World::new();
+    let ticket = no_checks_at_the_pushed_head(&world);
+    no_checks_at(&world, Mergeable::Mergeable);
+    world.clock.advance(CI_START + Duration::from_secs(60));
+    let Outcome::Park(report) = world.run(ticket).outcome else {
+        panic!("expected a park");
+    };
+    assert_eq!(report.reason, ParkReason::CiMissing);
+    assert!(!report.seen.contains("mergeable state"), "{}", report.seen);
+}
+
+#[test]
+fn a_pr_unknown_at_one_poll_and_conflicting_at_the_next_merges_main_at_once() {
+    // t-596 (D-596-1): each CI-wait poll reads the mergeable state again; a
+    // conflict goes to a merge of main with no park and no wait for the window.
+    let world = World::new();
+    let ticket = no_checks_at_the_pushed_head(&world);
+    world.clock.advance(Duration::from_secs(60));
+    assert_eq!(world.run(ticket).outcome, no_checks_wait());
+
+    no_checks_at(&world, Mergeable::Conflicting);
+    world.git.set_merge_main(MergeMain::Merged(sha("m1")));
+    world.clock.advance(Duration::from_secs(60));
+    let report = world.run(ticket);
+    assert!(
+        matches!(
+            report.outcome,
+            Outcome::Wait {
+                step: Step::WaitCi,
+                on: Wait::Pr(PrWait::StaleHead { .. })
+            }
+        ),
+        "{report:?}"
+    );
+    let record = world.record(ticket);
+    assert!(record.iter().any(|name| name == "wait_ci.merged_main"));
+    assert!(!record.iter().any(|name| name == "parked"));
+}
+
 fn open_pr(worktree: &Worktree, head: &str) -> OpenPr {
     OpenPr {
+        draft: false,
+        labels: Vec::new(),
         repo: REPO.to_string(),
         branch: worktree.branch.clone(),
         head: sha(head),
@@ -1224,6 +1487,7 @@ fn rounds_alert_from_round_4_and_round_6_waits_for_an_acknowledgement() {
     let world = World::new();
     let ticket = world.ticket(TicketKind::Task, &[]);
     let review = JobOutput::Review {
+        blocks_main: Vec::new(),
         findings: vec![(
             "The widget drops its fourth item.".to_string(),
             Cause::Implementation,
@@ -1360,6 +1624,7 @@ fn a_settle_landing_before_a_round_limit_park_is_not_parked_over() {
         runs_down: Cell::new(false),
     };
     let conductor = Conductor {
+        fresh: None,
         github: &github,
         ..world.conductor("lane-a")
     };
@@ -1396,7 +1661,10 @@ fn a_settle_landing_before_a_stuck_park_leaves_the_settled_finding_out_of_seen()
             Cause::Implementation,
         ),
     ];
-    let review = JobOutput::Review { findings };
+    let review = JobOutput::Review {
+        findings,
+        blocks_main: Vec::new(),
+    };
     world
         .jobs
         .script(JobKind::Review, JobState::Succeeded, review);
@@ -1449,6 +1717,7 @@ fn a_settle_landing_before_a_stuck_park_leaves_the_settled_finding_out_of_seen()
         runs_down: Cell::new(false),
     };
     let conductor = Conductor {
+        fresh: None,
         github: &github,
         ..world.conductor("lane-a")
     };
@@ -1483,6 +1752,7 @@ fn a_verify_that_repeats_a_finding_with_no_current_quote_does_not_park() {
     let world = World::new();
     let ticket = world.ticket(TicketKind::Task, &[]);
     let review = JobOutput::Review {
+        blocks_main: Vec::new(),
         findings: vec![(
             "The parser splits on every comma.".to_string(),
             Cause::Implementation,
@@ -1632,6 +1902,7 @@ fn outlasted(world: &World, ticket: TicketId, kind: JobKind) -> Result<Report, C
         wait: &|| Ok(()),
     };
     let conductor = Conductor {
+        fresh: None,
         jobs: &jobs,
         ..world.conductor("lane-a")
     };
@@ -1650,7 +1921,10 @@ fn one_finding(world: &World) {
         "The widget drops its fourth item.".to_string(),
         Cause::Implementation,
     )];
-    let review = JobOutput::Review { findings };
+    let review = JobOutput::Review {
+        findings,
+        blocks_main: Vec::new(),
+    };
     world
         .jobs
         .script(JobKind::Review, JobState::Succeeded, review);
@@ -1735,6 +2009,7 @@ fn a_pass_that_dies_with_a_job_running_does_not_start_that_job_twice() {
             ..jobs
         };
         let conductor = Conductor {
+            fresh: None,
             jobs: &jobs,
             ..world.conductor("lane-a")
         };
@@ -1907,7 +2182,17 @@ impl GitHub for Limited<'_> {
         self.inner.set_pr_title(repo, pr, title)
     }
 
-    fn merge(&self, repo: &str, pr: PrNumber, head: &CommitSha) -> Result<CommitSha, PortError> {
+    fn mark_ready(&self, repo: &str, pr: PrNumber) -> Result<(), PortError> {
+        self.inner.mark_ready(repo, pr)
+    }
+
+    fn merge(
+        &self,
+        repo: &str,
+        pr: PrNumber,
+        head: &CommitSha,
+        squash: &Squash,
+    ) -> Result<CommitSha, PortError> {
         (self.before_merge)();
         if self.refusals.get() > 0 {
             self.refusals.set(self.refusals.get() - 1);
@@ -1916,7 +2201,7 @@ impl GitHub for Limited<'_> {
                 message: "Base branch was modified".to_string(),
             });
         }
-        self.inner.merge(repo, pr, head)
+        self.inner.merge(repo, pr, head, squash)
     }
 
     fn post_resolution(
@@ -1986,6 +2271,7 @@ fn a_refused_merge_ends_the_pass_as_a_wait_and_the_next_pass_merges() {
         before_merge: &|| {},
     };
     let conductor = Conductor {
+        fresh: None,
         github: &github,
         ..world.conductor("lane-a")
     };
@@ -2030,6 +2316,7 @@ fn a_rate_limited_call_ends_the_pass_as_a_wait_and_the_next_pass_goes_on() {
             before_merge: &|| {},
         };
         let conductor = Conductor {
+            fresh: None,
             github: &github,
             ..world.conductor("lane-a")
         };
@@ -2075,6 +2362,7 @@ fn a_behind_read_after_a_refusal_neither_parks_on_a_stale_read_nor_on_the_confli
             before_merge: &|| {},
         };
         let conductor = Conductor {
+            fresh: None,
             github: &github,
             ..world.conductor("lane-a")
         };
@@ -2130,6 +2418,7 @@ fn a_behind_read_after_a_refusal_with_a_failed_check_reruns_and_does_not_merge()
         before_merge: &|| {},
     };
     let conductor = Conductor {
+        fresh: None,
         github: &github,
         ..world.conductor("lane-a")
     };
@@ -2191,7 +2480,7 @@ const ALL_SUB_STEPS: [&str; 5] = [
 ];
 
 #[test]
-fn a_merged_ticket_gets_one_note_with_its_decisions_its_issue_closed_and_its_worktree_removed() {
+fn a_merged_ticket_gets_one_note_without_its_decisions_its_issue_closed_and_its_worktree_removed() {
     use yard::store::DecisionKind::{Owner, Team};
 
     let world = World::new();
@@ -2215,11 +2504,9 @@ fn a_merged_ticket_gets_one_note_with_its_decisions_its_issue_closed_and_its_wor
     assert_eq!(world.run(ticket), done());
 
     assert_eq!(after_merge(&world, ticket), ALL_SUB_STEPS);
-    let note = "<!-- yard:resolution t-1 -->\n\n\
-        Resolved by #1, merged as merge-c1.\n\nDecisions:\n\
-        - Abandoned extensions get a notice that fades after 10 s \
-        (owner, yard D-1-1; docs/tui.md).\n\
-        - Keep one note per ticket (team, yard D-1-3).";
+    // The decisions stay in yard: the issue is public (descriptions.md,
+    // amendment 2).
+    let note = "<!-- yard:resolution t-1 -->\n\nResolved by #1, merged as merge-c1.";
     assert_eq!(world.github.comments(), [(ISSUE, note.to_string())]);
     assert_eq!(
         world.github.closed_issues(),
@@ -2256,7 +2543,7 @@ fn a_ticket_closed_without_a_pr_gets_the_note_and_its_worktree_is_removed() {
 
     assert!(world.jobs.started().is_empty());
     assert!(world.github.opened().is_empty());
-    let note = "<!-- yard:resolution t-1 -->\n\nClosed without a merge: duplicate of t-4.";
+    let note = "<!-- yard:resolution t-1 -->\n\nClosed without a merge.";
     assert_eq!(world.github.comments(), [(ISSUE, note.to_string())]);
     assert_eq!(
         world.github.closed_issues(),
@@ -2407,7 +2694,7 @@ fn a_close_request_finds_a_pr_whose_opening_the_record_lost_and_closes_it() {
 
     assert_eq!(world.run(ticket), done());
 
-    let body = "<!-- yard:pr-closed t-1 -->\n\nClosed without a merge: won't do.";
+    let body = "<!-- yard:pr-closed t-1 -->\n\nClosed without a merge.";
     assert_eq!(
         world.github.pr_comments(),
         [(PrNumber(1), body.to_string())]
@@ -2453,26 +2740,33 @@ fn a_merge_that_wins_the_race_with_a_close_request_makes_the_ticket_merged() {
     assert_eq!(world.git.deleted_branches(), ["yard/t-1"]);
 }
 
-/// The resolution lists the owner answer that holds at merge: a session
-/// answer a later one replaced is not listed, and one a later console
-/// answer replaced gives way to the console answer.
-#[test]
-fn the_resolution_lists_only_the_owner_answer_that_holds() {
+/// Console posts, settled decisions and a close reason, for a ticket closed
+/// with its PR merged or not: none of them reaches the issue or the PR
+/// (descriptions.md, amendment 2).
+fn decided_and_asked_to_close(world: &World) -> TicketId {
+    use yard::store::DecisionKind::{Owner, Role};
     use yard::store::{NewPost, OwnerSaid, PostKind};
-    let world = World::new();
-    let ticket = asked_to_close_with_an_open_pr(&world, "duplicate of t-4.");
-    world.github.merge_during_next_close();
-    let said = |text: &'static str| OwnerSaid {
-        ticket: Some(ticket),
-        topic: None,
-        text,
-        recorded_by: "surveyor",
-        said_at: world.store.now(),
-    };
+    let ticket = asked_to_close_with_an_open_pr(world, "duplicate of t-4.");
     let tick = || world.clock.advance(std::time::Duration::from_millis(5));
-    world.store.record_owner_said(&said("Drop it")).unwrap();
+    world
+        .store
+        .record_owner_said(&OwnerSaid {
+            ticket: Some(ticket),
+            topic: None,
+            text: "Drop it",
+            recorded_by: "surveyor",
+            said_at: world.store.now(),
+        })
+        .unwrap();
     tick();
-    world.store.record_owner_said(&said("Refuse it")).unwrap();
+    let decide = |kind, text, by| {
+        world
+            .store
+            .record_decision(ticket, kind, text, Some("docs/tui.md"), None, by)
+            .unwrap();
+    };
+    decide(Owner, "Keep the gear", None);
+    decide(Role, "Split the widget", Some("flywheel"));
     tick();
     let body = r#"{"topic": "t", "keep_list": false, "title": "Refuse?", "context": [], "options": [{"key": "A", "label": "Refuse", "recommended": true, "for": [], "against": []}], "recommendation": "A."}"#;
     let question = world
@@ -2498,13 +2792,59 @@ fn the_resolution_lists_only_the_owner_answer_that_holds() {
             body: "A. Reject it".into(),
         })
         .unwrap();
+    ticket
+}
+
+#[test]
+fn a_ticket_closed_without_a_merge_posts_no_decision_post_or_reason_to_github() {
+    let world = World::new();
+    let ticket = decided_and_asked_to_close(&world);
 
     assert_eq!(world.run(ticket), done());
+
+    let note = "<!-- yard:resolution t-1 -->\n\nClosed without a merge.";
+    assert_eq!(world.github.comments(), [(ISSUE, note.to_string())]);
+    let body = "<!-- yard:pr-closed t-1 -->\n\nClosed without a merge.";
+    assert_eq!(
+        world.github.pr_comments(),
+        [(PrNumber(1), body.to_string())]
+    );
+}
+
+#[test]
+fn a_ticket_closed_as_its_pr_merges_posts_no_decision_post_or_reason_to_github() {
+    let world = World::new();
+    let ticket = decided_and_asked_to_close(&world);
+    world.github.merge_during_next_close();
+
+    assert_eq!(world.run(ticket), done());
+
     let notes = world.github.comments();
+    assert_eq!(notes.len(), 1);
     let note = &notes[0].1;
-    assert!(note.contains("A. Reject it"), "{note}");
-    assert!(!note.contains("Drop it"), "{note}");
-    assert!(!note.contains("Refuse it"), "{note}");
+    assert!(
+        note.starts_with("<!-- yard:resolution t-1 -->\n\nResolved by #1"),
+        "{note}"
+    );
+    assert_eq!(note.lines().count(), 3, "{note}");
+    let posted = notes
+        .into_iter()
+        .map(|(_, text)| text)
+        .chain(world.github.pr_comments().into_iter().map(|(_, text)| text))
+        .collect::<Vec<_>>();
+    for text in &posted {
+        for said in [
+            "Drop it",
+            "Keep the gear",
+            "Split the widget",
+            "Reject it",
+            "duplicate",
+            "D-1-",
+            "docs/tui.md",
+        ] {
+            assert!(!text.contains(said), "{said} in {text}");
+        }
+    }
 }
 
 /// Identities ticket 17: a close of an unmerged ticket stops its job and
@@ -2760,13 +3100,13 @@ fn a_closes_stop_of_a_job_is_recorded_once_with_the_job_still_unfinished() {
 }
 
 #[test]
-fn a_close_request_closes_the_open_pr_with_its_reason_then_deletes_the_branch() {
+fn a_close_request_closes_the_open_pr_without_its_reason_then_deletes_the_branch() {
     let world = World::new();
     let ticket = asked_to_close_with_an_open_pr(&world, "won't do.");
 
     assert_eq!(world.run(ticket), done());
 
-    let body = "<!-- yard:pr-closed t-1 -->\n\nClosed without a merge: won't do.";
+    let body = "<!-- yard:pr-closed t-1 -->\n\nClosed without a merge.";
     assert_eq!(
         world.github.pr_comments(),
         [(PrNumber(1), body.to_string())]
@@ -2972,6 +3312,7 @@ fn running_build(world: &World) -> (TicketId, String) {
     let run = world.store.start_run(ticket, "test-host").unwrap();
     let job = world.store.new_job(run, ticket, JobKind::Build).unwrap();
     let spec = JobSpec {
+        models: None,
         command: None,
         quota: Default::default(),
         not_harness: Vec::new(),
@@ -2993,6 +3334,8 @@ fn running_build(world: &World) -> (TicketId, String) {
         merge_review: None,
         activation: None,
         docs: String::new(),
+        lane: Default::default(),
+        token_limit: None,
         slot: None,
     };
     let handle = world.jobs.start(&job.key, &spec).unwrap();
@@ -4409,6 +4752,7 @@ fn a_check_failed_on_a_merge_before_a_rerun_sends_the_fix_the_findings_it_was_se
     let world = World::new();
     let finding = "The widget drops its fourth item without an error.";
     let review = JobOutput::Review {
+        blocks_main: Vec::new(),
         findings: vec![(finding.to_string(), Cause::Implementation)],
     };
     world
@@ -4478,6 +4822,7 @@ fn ci_green_on_a_fix_after_a_rerun_sights_no_flake() {
     let world = World::new();
     let ticket = world.ticket(TicketKind::Task, &[]);
     let review = JobOutput::Review {
+        blocks_main: Vec::new(),
         findings: vec![(
             "src/widget.rs:9: a fifth item is dropped".to_string(),
             Cause::Implementation,
@@ -4629,6 +4974,8 @@ fn local_failure(failed: &[&str], failed_on_base: &[&str]) -> JobOutput {
         flaky: Vec::new(),
         running: Vec::new(),
         base_timed_out: false,
+        token_lost: false,
+        test_report: None,
     }
 }
 
@@ -4656,6 +5003,130 @@ fn a_local_failure_the_base_shares_while_base_ci_is_green_files_one_host_ticket_
             .record(TicketId(3))
             .contains(&"host.filed".to_string())
     );
+}
+
+/// The build brief yard gave `ticket`'s first build.
+fn build_brief(world: &World, ticket: TicketId) -> String {
+    let builds = jobs_of(world, JobKind::Build);
+    let first = builds.iter().find(|spec| spec.ticket == ticket);
+    first.expect("a build").brief.clone()
+}
+
+/// A lane's brief names main's known failing tests, each with its ticket
+/// (order.md section 4): a run failing only on a listed test goes on with no
+/// park and no new ticket; one failing on a test not listed is its own, and
+/// goes to the check's repair.
+#[test]
+fn a_brief_names_mains_known_failing_tests_and_a_run_failing_only_on_them_goes_on() {
+    let world = World::new();
+    let first = world.ticket(TicketKind::Task, &[]);
+    let output = local_failure(&["widgets::tmpdir"], &["widgets::tmpdir"]);
+    world.jobs.script(JobKind::Check, JobState::Failed, output);
+    assert_eq!(world.run(first), done());
+    assert!(!build_brief(&world, first).contains("Main's known failing tests"));
+    let host = TicketId(2);
+    assert_eq!(
+        world.store.ticket(host).unwrap().title,
+        "Host fails test: widgets::tmpdir"
+    );
+
+    // Fails only on the listed test: it goes on.
+    let listed = world.ticket(TicketKind::Task, &[]);
+    let output = local_failure(&["widgets::tmpdir"], &["widgets::tmpdir"]);
+    world.jobs.script(JobKind::Check, JobState::Failed, output);
+    assert_eq!(world.run(listed), done());
+    let brief = build_brief(&world, listed);
+    assert!(brief.contains("## Main's known failing tests"), "{brief}");
+    assert!(brief.contains("- `widgets::tmpdir`: t-2\n"), "{brief}");
+    // The brief tells the job to end done, not blocked, and to report them.
+    for phrase in [
+        "fails only on tests named here, by exact name",
+        "do not end blocked for them",
+        "end `done`, with a line in `check` naming them as main's known failures",
+        "A failure of any test not named here is yours.",
+    ] {
+        assert!(brief.contains(phrase), "{phrase}: {brief}");
+    }
+    let record = world.record(listed);
+    assert!(!record.contains(&"check.failed".to_string()), "{record:?}");
+    assert!(record.contains(&"check.done".to_string()), "{record:?}");
+    let tickets = world.store.list_tickets().unwrap();
+    assert_eq!(
+        tickets
+            .iter()
+            .filter(|t| t.title.starts_with("Host"))
+            .count(),
+        1
+    );
+
+    // Fails on a test not listed, which main passes: it is the lane's own.
+    let unlisted = world.ticket(TicketKind::Task, &[]);
+    let output = local_failure(&["widgets::mine"], &[]);
+    world.jobs.script(JobKind::Check, JobState::Failed, output);
+    world.run(unlisted);
+    let brief = build_brief(&world, unlisted);
+    assert!(!brief.contains("widgets::mine"), "{brief}");
+    assert!(
+        brief.contains("A failure of any test not named here is yours."),
+        "{brief}"
+    );
+    let record = world.record(unlisted);
+    assert!(record.contains(&"check.failed".to_string()), "{record:?}");
+}
+
+/// While main is red, the tests its head's failed CI logs name are listed
+/// with the ticket marked as its fix, or none yet; a test main's latest run
+/// passes, or whose host ticket closed, is not listed.
+#[test]
+fn mains_known_failing_tests_come_from_its_red_ci_and_leave_when_it_passes_them() {
+    let log = "2026-12-01T10:00:01.1234567Z test widgets::red ... FAILED\n";
+    // Red, with a fix marked.
+    let world = World::new();
+    let fix = world.ticket(TicketKind::Bug, &[]);
+    world
+        .store
+        .set_fixes_main(fix, true, "surveyor", Some("main is red"))
+        .unwrap();
+    world.github.set_main_red("m-red", &["ci"]);
+    world.github.add_failed_log(&sha("m-red"), "ci", log);
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world.run(ticket);
+    let brief = build_brief(&world, ticket);
+    assert!(
+        brief.contains(&format!("- `widgets::red`: {fix}\n")),
+        "{brief}"
+    );
+
+    // Red, with no fix marked.
+    let world = World::new();
+    world.github.set_main_red("m-red", &["ci"]);
+    world.github.add_failed_log(&sha("m-red"), "ci", log);
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world.run(ticket);
+    let brief = build_brief(&world, ticket);
+    assert!(
+        brief.contains("- `widgets::red`: no fix ticket yet\n"),
+        "{brief}"
+    );
+
+    // Main's latest run passed it: green, the old log is not read.
+    let world = World::new();
+    world.github.add_failed_log(&sha("m-red"), "ci", log);
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    assert_eq!(world.run(ticket), done());
+    assert!(!build_brief(&world, ticket).contains("widgets::red"));
+
+    // A host ticket closed: its test leaves the list.
+    let world = World::new();
+    let first = world.ticket(TicketKind::Task, &[]);
+    let output = local_failure(&["widgets::tmpdir"], &["widgets::tmpdir"]);
+    world.jobs.script(JobKind::Check, JobState::Failed, output);
+    assert_eq!(world.run(first), done());
+    world.store.close_ticket(TicketId(2)).unwrap();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    assert_eq!(world.run(ticket), done());
+    let brief = build_brief(&world, ticket);
+    assert!(!brief.contains("Main's known failing tests"), "{brief}");
 }
 
 #[test]
@@ -4690,6 +5161,8 @@ fn rerun_check(failed: &[&str], flaky: &[&str]) -> (JobState, JobOutput) {
         flaky: names(flaky),
         running: Vec::new(),
         base_timed_out: false,
+        token_lost: false,
+        test_report: None,
     };
     (state, output)
 }
@@ -4796,6 +5269,8 @@ fn check_ended(exit: &str) -> JobOutput {
         flaky: Vec::new(),
         running: Vec::new(),
         base_timed_out: false,
+        token_lost: false,
+        test_report: None,
     }
 }
 
@@ -4814,7 +5289,9 @@ fn timed_out(
         exit: "timeout".to_string(),
         running: names(running),
         base_timed_out,
+        token_lost: false,
         flaky: Vec::new(),
+        test_report: None,
     }
 }
 
@@ -4991,6 +5468,7 @@ fn a_repair_that_changes_nothing_then_a_timeout_parks_naming_the_hang() {
         wait: &|| Ok(()),
     };
     let conductor = Conductor {
+        fresh: None,
         jobs: &jobs,
         ..world.conductor("lane-a")
     };
@@ -5087,6 +5565,80 @@ fn a_check_lost_a_third_time_on_one_head_parks_and_an_unpark_allows_two_more() {
     assert_eq!(jobs_of(&world, JobKind::Check).len(), 5);
 }
 
+/// A failed check whose runner lost its lane token in a restart had no
+/// base run.
+fn token_lost() -> JobOutput {
+    let mut output = check_ended("exit 101");
+    if let JobOutput::Check { token_lost, .. } = &mut output {
+        *token_lost = true;
+    }
+    output
+}
+
+/// t-497, D-497-1: a check that lost its lane token in a restart runs again
+/// as a new job with a fresh token, starting no repair; it is not a host
+/// loss.
+#[test]
+fn a_check_that_lost_its_lane_token_runs_again_as_a_new_job() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world
+        .jobs
+        .script(JobKind::Check, JobState::Failed, token_lost());
+    assert_eq!(world.run(ticket), done());
+    let record = world.record(ticket);
+    assert_eq!(record[2..5], ["build.done", "check.lost", "check.done"]);
+    assert!(!record.contains(&"check.failed".to_string()));
+    assert_eq!(jobs_of(&world, JobKind::Check).len(), 2);
+    assert_eq!(jobs_of(&world, JobKind::Build).len(), 1);
+}
+
+/// t-497, D-497-1: a receipt another ticket wrote for the tree while the
+/// check ran does not answer the rerun of a check that lost its lane token:
+/// the fresh job runs, so its base run can judge the failure.
+#[test]
+fn a_receipt_written_while_a_check_lost_its_token_does_not_answer_its_rerun() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world
+        .jobs
+        .script(JobKind::Check, JobState::Failed, token_lost());
+    let written = std::cell::Cell::new(false);
+    let at_start = |kind| {
+        if kind == JobKind::Check && !written.replace(true) {
+            let _ = earlier_receipt(&world, "test-host");
+        }
+    };
+    assert_eq!(drive_receipts(&world, ticket, &at_start), Outcome::Done);
+    assert_eq!(jobs_of(&world, JobKind::Check).len(), 2);
+    let checked = checks_done(&world, ticket);
+    assert!(checked[0].get("receipt").is_none(), "{}", checked[0]);
+}
+
+/// t-497, D-497-1: a check that loses its lane token a second time in a row
+/// on one head parks `job_failed` saying so, once, with no repair.
+#[test]
+fn a_check_that_lost_its_lane_token_twice_parks_job_failed() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    for _ in 0..2 {
+        world
+            .jobs
+            .script(JobKind::Check, JobState::Failed, token_lost());
+    }
+    let Outcome::Park(report) = world.run(ticket).outcome else {
+        panic!("expected a park");
+    };
+    assert_eq!(report.step, Step::Check);
+    assert_eq!(report.reason, ParkReason::JobFailed);
+    assert!(report.seen.contains("lane token"), "{}", report.seen);
+    assert_eq!(jobs_of(&world, JobKind::Check).len(), 2);
+    assert_eq!(jobs_of(&world, JobKind::Build).len(), 1);
+    let record = world.record(ticket);
+    assert_eq!(record.iter().filter(|n| *n == "check.lost").count(), 1);
+    assert!(!record.contains(&"check.failed".to_string()));
+}
+
 #[test]
 fn a_check_that_exited_75_or_a_signal_killed_is_lost_and_runs_again_with_no_repair() {
     for exit in ["exit 75", "signal"] {
@@ -5154,6 +5706,7 @@ fn drive_receipts(world: &World, ticket: TicketId, at_start: &dyn Fn(JobKind)) -
         wait: &|| Ok(()),
     };
     let conductor = Conductor {
+        fresh: None,
         jobs: &jobs,
         ..world.conductor("lane-a")
     };
@@ -5215,6 +5768,7 @@ fn a_flaky_check_leaves_no_receipt_when_its_sighting_is_not_recorded() {
         wait: &|| Ok(()),
     };
     let conductor = Conductor {
+        fresh: None,
         jobs: &jobs,
         ..world.conductor("lane-a")
     };
@@ -5318,6 +5872,7 @@ fn with_check_left_running(world: &World, ticket: TicketId) -> yard::store::Job 
     let left = world.store.new_job(run, ticket, JobKind::Check).unwrap();
     world.store.set_job_commit(left.id, &sha("c1")).unwrap();
     let spec = JobSpec {
+        models: None,
         command: None,
         quota: Default::default(),
         not_harness: Vec::new(),
@@ -5340,6 +5895,8 @@ fn with_check_left_running(world: &World, ticket: TicketId) -> yard::store::Job 
         head: None,
         slot: None,
         builds: None,
+        lane: Default::default(),
+        token_limit: None,
     };
     let handle = world.jobs.start(&left.key, &spec).unwrap();
     world.store.set_job_handle(left.id, &handle.0).unwrap();
@@ -5455,6 +6012,35 @@ fn a_receipt_on_this_host_answers_another_ticket_s_check_of_the_same_tree() {
     assert_eq!(drive_receipts(&world, ticket, &|_| {}), Outcome::Done);
     assert_eq!(jobs_of(&world, JobKind::Check).len(), 0);
     assert_eq!(checks_done(&world, ticket)[0]["receipt"], job.0);
+}
+
+#[test]
+fn a_conductor_with_a_fresh_config_reads_it_and_not_the_one_the_pass_began_with() {
+    // settings.md ticket 3: a reload during a pass is seen by what the
+    // conductor does next, not only by the runner.
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let mut now = world.conductor("lane-a").config.clone();
+    now.passes = world.passes.join("reloaded");
+    let now = std::rc::Rc::new(now);
+    let reads = Cell::new(0);
+    let fresh = || {
+        reads.set(reads.get() + 1);
+        now.clone()
+    };
+    let mut conductor = world.conductor("lane-a");
+    conductor.fresh = Some(&fresh);
+    let _ = conductor.run(ticket);
+    assert!(reads.get() > 0);
+    assert!(
+        world
+            .passes
+            .join("reloaded")
+            .join(format!("{ticket}.lock"))
+            .exists(),
+        "the pass lock is in the config in force now"
+    );
+    assert!(!world.passes.join(format!("{ticket}.lock")).exists());
 }
 
 #[test]
@@ -5736,6 +6322,7 @@ fn a_check_failed_after_a_fix_round_sends_the_fix_back_with_its_findings() {
     let ticket = world.ticket(TicketKind::Task, &[]);
     let finding = "The widget drops its fourth item without an error.";
     let review = JobOutput::Review {
+        blocks_main: Vec::new(),
         findings: vec![(finding.to_string(), Cause::Implementation)],
     };
     world
@@ -5844,6 +6431,7 @@ fn a_repair_that_changes_nothing_parks_when_the_check_run_again_fails() {
         wait: &|| Ok(()),
     };
     let conductor = Conductor {
+        fresh: None,
         jobs: &jobs,
         ..world.conductor("lane-a")
     };
@@ -5890,6 +6478,7 @@ fn a_repair_that_changes_nothing_goes_on_when_the_check_run_again_passes() {
         wait: &|| Ok(()),
     };
     let conductor = Conductor {
+        fresh: None,
         jobs: &jobs,
         ..world.conductor("lane-a")
     };
@@ -5942,6 +6531,7 @@ fn parked_after_a_check_failed(world: &World, state: JobState, output: JobOutput
         wait: &|| Ok(()),
     };
     let conductor = Conductor {
+        fresh: None,
         jobs: &jobs,
         ..world.conductor("lane-a")
     };
@@ -6212,6 +6802,7 @@ fn a_ruling_on_a_repair_that_changed_nothing_starts_the_check_repair_with_the_ru
         wait: &|| Ok(()),
     };
     let conductor = Conductor {
+        fresh: None,
         jobs: &jobs,
         ..world.conductor("lane-a")
     };
@@ -6277,6 +6868,7 @@ fn a_ruled_repair_that_changes_nothing_checks_again_and_goes_on_to_push() {
         wait: &|| Ok(()),
     };
     let conductor = Conductor {
+        fresh: None,
         jobs: &jobs,
         ..world.conductor("lane-a")
     };
@@ -6375,7 +6967,13 @@ fn a_failed_check_on_a_head_no_job_made_parks_with_no_repair() {
         panic!("expected a park");
     };
     assert_eq!(report.reason, ParkReason::JobFailed);
-    assert!(!world.record(ticket).contains(&"check.failed".to_string()));
+    // The failure is recorded for a ruling to repair (t-711), and the
+    // ticket parks on it with no repair job.
+    let record = world.record(ticket);
+    assert!(
+        record.ends_with(&["check.failed".to_string(), "parked".to_string()]),
+        "{record:?}"
+    );
     assert_eq!(world.job_kinds(), [JobKind::Check]);
 }
 
@@ -6413,6 +7011,7 @@ fn a_pass_that_died_while_the_repair_ran_waits_on_that_job_and_starts_no_second(
     let run = world.store.start_run(ticket, "test-host").unwrap();
     let left = world.store.new_job(run, ticket, JobKind::Build).unwrap();
     let spec = JobSpec {
+        models: None,
         command: None,
         quota: Default::default(),
         not_harness: Vec::new(),
@@ -6434,6 +7033,8 @@ fn a_pass_that_died_while_the_repair_ran_waits_on_that_job_and_starts_no_second(
         merge_review: None,
         activation: None,
         docs: String::new(),
+        lane: Default::default(),
+        token_limit: None,
         slot: None,
     };
     let handle = world.jobs.start(&left.key, &spec).unwrap();
@@ -6627,6 +7228,7 @@ fn a_behaviour_finding_blocks_and_the_scoped_verify_may_add_one_from_the_fix_dif
     let ticket = world.ticket(TicketKind::Task, &[]);
     let finding = "src/widget.rs:9: a fifth item is dropped silently";
     let review = JobOutput::Review {
+        blocks_main: Vec::new(),
         findings: vec![(finding.to_string(), Cause::Implementation)],
     };
     world
@@ -6676,6 +7278,7 @@ fn an_undecided_user_visible_finding_holds_the_merge_until_surveyor_settles_it()
     let ticket = world.ticket(TicketKind::Task, &[]);
     let finding = "UNDECIDED: does a full widget refuse or drop a fifth item?";
     let review = JobOutput::Review {
+        blocks_main: Vec::new(),
         findings: vec![(finding.to_string(), Cause::Implementation)],
     };
     world
@@ -6729,6 +7332,7 @@ fn a_finding_held_for_surveyor_is_not_sent_to_the_next_fix() {
     let world = World::new();
     let ticket = world.ticket(TicketKind::Task, &[]);
     let review = JobOutput::Review {
+        blocks_main: Vec::new(),
         findings: vec![
             (
                 "UNDECIDED: does a full widget refuse or drop a fifth item?".to_string(),
@@ -6775,6 +7379,7 @@ fn a_verify_already_running_cannot_undo_a_settlement() {
     let world = World::new();
     let ticket = world.ticket(TicketKind::Task, &[]);
     let review = JobOutput::Review {
+        blocks_main: Vec::new(),
         findings: vec![
             (
                 "UNDECIDED: does a full widget refuse a fifth item?".to_string(),
@@ -6813,6 +7418,7 @@ fn a_verify_already_running_cannot_undo_a_settlement() {
         .jobs
         .script(JobKind::Verify, JobState::Succeeded, stale);
     let spec = JobSpec {
+        models: None,
         command: None,
         quota: Default::default(),
         not_harness: Vec::new(),
@@ -6834,6 +7440,8 @@ fn a_verify_already_running_cannot_undo_a_settlement() {
         merge_review: None,
         activation: None,
         docs: String::new(),
+        lane: Default::default(),
+        token_limit: None,
         slot: None,
     };
     assert_eq!(spec.findings.len(), 2);
@@ -6867,6 +7475,7 @@ fn a_fix_that_changes_nothing_keeps_the_head_and_the_verify_gets_its_report() {
     let world = World::new();
     let ticket = world.ticket(TicketKind::Task, &[]);
     let review = JobOutput::Review {
+        blocks_main: Vec::new(),
         findings: vec![(
             "src/widget.rs:9: a fifth item is dropped".to_string(),
             Cause::Implementation,
@@ -6888,6 +7497,7 @@ fn a_fix_that_changes_nothing_keeps_the_head_and_the_verify_gets_its_report() {
         wait: &|| Ok(()),
     };
     let conductor = Conductor {
+        fresh: None,
         jobs: &jobs,
         ..world.conductor("lane-a")
     };
@@ -6933,6 +7543,7 @@ fn a_direct_run_at_verify_writes_no_pr_body_and_leaves_the_record_as_it_is() {
     let world = World::new();
     let ticket = world.ticket(TicketKind::Task, &[]);
     let review = JobOutput::Review {
+        blocks_main: Vec::new(),
         findings: vec![(
             "src/widget.rs:9: a fifth item is dropped".to_string(),
             Cause::Implementation,
@@ -6953,6 +7564,7 @@ fn a_direct_run_at_verify_writes_no_pr_body_and_leaves_the_record_as_it_is() {
         wait: &|| Ok(()),
     };
     let conductor = Conductor {
+        fresh: None,
         jobs: &jobs,
         ..world.conductor("lane-a")
     };
@@ -6996,6 +7608,7 @@ fn a_fix_committed_before_the_pass_died_is_pushed_and_verified() {
     let world = World::new();
     let ticket = world.ticket(TicketKind::Task, &[]);
     let review = JobOutput::Review {
+        blocks_main: Vec::new(),
         findings: vec![(
             "src/widget.rs:9: a fifth item is dropped".to_string(),
             Cause::Implementation,
@@ -7068,8 +7681,9 @@ fn a_preexisting_behaviour_finding_closes_with_a_ticket_of_its_own() {
     let world = World::new();
     let ticket = world.ticket(TicketKind::Task, &[]);
     let review = JobOutput::Review {
+        blocks_main: Vec::new(),
         findings: vec![(
-            "the widget crashes on an empty list".to_string(),
+            "the widget crashes on an empty list (src/widget.rs)".to_string(),
             Cause::Implementation,
         )],
     };
@@ -7115,6 +7729,7 @@ fn a_preexisting_behaviour_finding_closes_with_a_ticket_of_its_own() {
 /// one pre-existing, sees `elsewhere` and gives `titles`.
 fn verify_files(world: &World, texts: &[&str], elsewhere: &[&str], titles: &[(&str, &str)]) {
     let review = JobOutput::Review {
+        blocks_main: Vec::new(),
         findings: texts
             .iter()
             .map(|text| (text.to_string(), Cause::Implementation))
@@ -7215,6 +7830,131 @@ fn a_verify_s_titles_name_the_tickets_it_files() {
     );
 }
 
+/// D-506-1: a pre-existing finding or an `elsewhere` string is filed only
+/// when the code it cites is on main as it says. A finding quoting a line
+/// main no longer has, and a sighting in a file main lacks, close here with
+/// no ticket, and `verify.done` says each was not found on main.
+#[test]
+fn a_finding_whose_cited_code_main_lacks_files_no_ticket() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world
+        .git
+        .set_absent_on_main(&["let fields = text.split(',');"]);
+    world.git.set_not_on_main(&["src/gone.rs", "worker.toml"]);
+    verify_files(
+        &world,
+        &[
+            "src/widget.rs:4: `let fields = text.split(',');` drops the last field",
+            "src/widget.rs:9: `let n = list[0];` panics on an empty list",
+            "`test_threads` in worker.toml is rejected",
+            "the widget panics on an empty list",
+        ],
+        &[
+            "src/gone.rs:3: the gone module leaks a handle",
+            "src/list.rs:9: the list loses its last item",
+            "`src/gone.rs` calls `old_call()` without checking its error",
+            "something leaks a handle",
+        ],
+        &[],
+    );
+
+    assert_eq!(drive(&world, ticket), Outcome::Done);
+
+    let filed = world.store.list_tickets().unwrap();
+    let bodies: Vec<&str> = filed[1..].iter().map(|t| t.body.as_str()).collect();
+    assert_eq!(bodies.len(), 2, "{bodies:?}");
+    assert!(bodies[0].starts_with("src/widget.rs:9:"), "{bodies:?}");
+    assert!(bodies[1].starts_with("src/list.rs:9:"), "{bodies:?}");
+    assert!(world.store.open_findings(ticket).unwrap().is_empty());
+    let verified = world
+        .store
+        .events(ticket)
+        .unwrap()
+        .into_iter()
+        .find(|row| row.name == "verify.done")
+        .unwrap();
+    let warning = verified.payload["warning"].as_str().unwrap();
+    assert!(warning.contains("finding 1 not found on main"), "{warning}");
+    assert!(
+        warning.contains("elsewhere:0 not found on main"),
+        "{warning}"
+    );
+    assert!(!warning.contains("finding 2"), "{warning}");
+    // A citation with no line number is checked too, and one citing no file
+    // is not shown to hold.
+    assert!(warning.contains("finding 3 not found on main"), "{warning}");
+    assert!(warning.contains("finding 4 not found on main"), "{warning}");
+    assert!(
+        warning.contains("elsewhere:2 not found on main"),
+        "{warning}"
+    );
+    assert!(
+        warning.contains("elsewhere:3 not found on main"),
+        "{warning}"
+    );
+}
+
+/// D-506-1 and review-rounds.md sections 1a-1b: a finding listed as
+/// pre-existing takes the cause `older` whether or not a ticket is filed. A
+/// text is checked on every quoted span (backticks, single or double
+/// quotes) and on every file it cites: a second span, a quoted line or a
+/// second file that main lacks keeps it from being filed.
+#[test]
+fn a_preexisting_finding_not_found_on_main_is_older_and_every_quote_and_file_is_checked() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world
+        .git
+        .set_absent_on_main(&["old_call()", "let n = list[0];"]);
+    world.git.set_not_on_main(&["src/gone.rs"]);
+    verify_files(
+        &world,
+        &[
+            "src/widget.rs:4: `parse()` calls `old_call()` without checking it",
+            "src/widget.rs:4: 'let n = list[0];' panics on an empty list",
+            "src/gone.rs leaks a handle; see src/other.rs",
+            "src/widget.rs:4: `parse()` leaks a handle",
+        ],
+        &[],
+        &[],
+    );
+
+    assert_eq!(drive(&world, ticket), Outcome::Done);
+
+    let filed = world.store.list_tickets().unwrap();
+    assert_eq!(filed.len(), 2, "{filed:?}");
+    assert!(
+        filed[1].body.contains("`parse()` leaks"),
+        "{}",
+        filed[1].body
+    );
+    let causes: Vec<_> = world
+        .store
+        .findings(ticket)
+        .unwrap()
+        .into_iter()
+        .map(|finding| finding.cause)
+        .collect();
+    assert_eq!(causes, [Cause::Older; 4]);
+    let verified = world
+        .store
+        .events(ticket)
+        .unwrap()
+        .into_iter()
+        .find(|row| row.name == "verify.done")
+        .unwrap();
+    let warning = verified.payload["warning"].as_str().unwrap();
+    for id in 1..=3 {
+        assert!(
+            warning.contains(&format!("finding {id} not found on main")),
+            "{warning}"
+        );
+    }
+    assert!(!warning.contains("finding 4"), "{warning}");
+    assert_eq!(verified.payload["causes"]["1"], "older", "{verified:?}");
+}
+
 /// A missing, an empty and an over-long title each fall back: to `Review
 /// finding in <path>` for text with a `path:line` prefix, to the text's
 /// words cut at a word otherwise, within `title_max` characters, and the
@@ -7224,7 +7964,7 @@ fn a_missing_empty_or_long_title_falls_back_within_the_limit() {
     let world = World::new();
     let ticket = world.ticket(TicketKind::Task, &[]);
     let words = "the widget drops its fourth item whenever the list it was handed is \
-                 already full and nobody is told";
+                 already full and nobody is told (src/widget.rs)";
     let long = "é".repeat(81);
     verify_files(
         &world,
@@ -7450,7 +8190,9 @@ fn a_small_ticket_builds_on_the_small_list_and_a_deep_one_on_the_deep_list() {
         serde_json::json!({
             "job": build.id.0, "model": "a-large", "provider": "p-a", "skipped": [],
             "revision": 1,
-            "list": [{ "model": "a-large", "provider": "p-a" }]
+            "list": [{ "model": "a-large", "provider": "p-a" }],
+            // The lane's first author session.
+            "session": "new"
         })
     );
 }
@@ -7471,6 +8213,7 @@ fn a_ticket_raised_to_deep_after_its_build_runs_its_fix_on_the_deep_list() {
     let ticket = world.ticket(TicketKind::Task, &[]);
     world.git.set_changed_paths(&["README.md"]);
     let review = JobOutput::Review {
+        blocks_main: Vec::new(),
         findings: vec![(
             "The widget drops its fourth item.".to_string(),
             Cause::Implementation,
@@ -7492,6 +8235,7 @@ fn a_ticket_raised_to_deep_after_its_build_runs_its_fix_on_the_deep_list() {
         wait: &|| Ok(()),
     };
     let mut conductor = Conductor {
+        fresh: None,
         jobs: &jobs,
         ..world.conductor("lane-a")
     };
@@ -7526,6 +8270,7 @@ fn a_review_skips_the_builds_family_and_a_fix_keeps_it() {
     world.jobs.use_list(JobKind::Fix, Tier::Normal, fixes);
     let ticket = world.ticket(TicketKind::Task, &[]);
     let review = JobOutput::Review {
+        blocks_main: Vec::new(),
         findings: vec![(
             "The widget drops its fourth item.".to_string(),
             Cause::Implementation,
@@ -7891,6 +8636,7 @@ fn a_mark_set_between_the_pick_and_the_start_keeps_the_job_off_that_harness() {
         die_at_start: &Cell::new(None),
     };
     let conductor = Conductor {
+        fresh: None,
         jobs: &jobs,
         ..world.conductor("lane-a")
     };
@@ -7926,7 +8672,7 @@ fn conflicting_at_ci_wait(world: &World) -> TicketId {
 fn conflict_on(world: &World, head: &str) {
     let mut snapshot = FakeGitHub::snapshot(&sha(head), CheckState::Pending);
     snapshot.checks.clear();
-    snapshot.conflicting = true;
+    snapshot.mergeable = Mergeable::Conflicting;
     world.github.set_pr(PrNumber(1), snapshot).unwrap();
 }
 
@@ -8702,6 +9448,7 @@ fn a_restart_while_the_retry_of_a_refused_merge_repair_runs_waits_on_the_retry()
         wait: &|| Ok(()),
     };
     let conductor = Conductor {
+        fresh: None,
         jobs: &jobs,
         ..world.conductor("lane-a")
     };
@@ -8733,6 +9480,7 @@ fn a_pass_that_died_while_the_merge_repair_ran_waits_on_that_job_and_starts_no_s
         wait: &|| Ok(()),
     };
     let conductor = Conductor {
+        fresh: None,
         jobs: &jobs,
         ..world.conductor("lane-a")
     };
@@ -9005,7 +9753,7 @@ fn conflicting_at_merge(world: &World, merge: MergeMain) -> (TicketId, Report) {
     let started = |kind| {
         if kind == JobKind::Verify {
             let conflicting = PrSnapshot {
-                conflicting: true,
+                mergeable: Mergeable::Conflicting,
                 ..green.clone()
             };
             world.github.set_pr(PrNumber(1), conflicting)?;
@@ -9018,6 +9766,7 @@ fn conflicting_at_merge(world: &World, merge: MergeMain) -> (TicketId, Report) {
         wait: &|| Ok(()),
     };
     let conductor = Conductor {
+        fresh: None,
         jobs: &jobs,
         ..world.conductor("lane-a")
     };
@@ -9266,12 +10015,14 @@ fn try_run_with_deep_paths(
     deep_paths: &[&str],
 ) -> Result<Report, ConductorError> {
     let conductor = Conductor {
+        fresh: None,
         store: &world.store,
         github: &world.github,
         jobs: &world.jobs,
         git: &world.git,
         config: Config {
             merge_check: None,
+            migrations: None,
             quota: Default::default(),
             holder: "lane-a".to_string(),
             host: "test-host".to_string(),
@@ -9287,8 +10038,16 @@ fn try_run_with_deep_paths(
             merge: Default::default(),
             receipt_days: 0,
             merge_lock_lease: std::time::Duration::from_secs(60),
+            pull_requests: Default::default(),
             check_timeout: std::time::Duration::from_secs(1800),
+            pipelines: Default::default(),
+            pr_template: Default::default(),
+            briefs: std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("briefs")
+                .into(),
             title_max: 80,
+            failed_test_pattern: None,
+            second_review: None,
         },
     };
     conductor.run(ticket)
@@ -9456,6 +10215,7 @@ fn a_tier_set_while_the_build_runs_is_the_tier_of_the_reviews_after_it() {
         wait: &|| Ok(()),
     };
     let conductor = Conductor {
+        fresh: None,
         jobs: &jobs,
         ..world.conductor("lane-a")
     };
@@ -9563,6 +10323,7 @@ fn a_commit_made_while_the_check_runs_is_not_recorded_as_checked() {
         wait: &|| Ok(()),
     };
     let conductor = Conductor {
+        fresh: None,
         jobs: &jobs,
         ..world.conductor("lane-a")
     };
@@ -9605,6 +10366,7 @@ fn a_check_left_behind_on_an_earlier_commit_is_discarded_and_the_new_head_checke
     let stale = world.store.new_job(run, ticket, JobKind::Check).unwrap();
     world.store.set_job_commit(stale.id, &sha("A")).unwrap();
     let spec = JobSpec {
+        models: None,
         command: None,
         quota: Default::default(),
         not_harness: Vec::new(),
@@ -9626,6 +10388,8 @@ fn a_check_left_behind_on_an_earlier_commit_is_discarded_and_the_new_head_checke
         merge_review: None,
         activation: None,
         docs: String::new(),
+        lane: Default::default(),
+        token_limit: None,
         slot: None,
     };
     let handle = world.jobs.start(&stale.key, &spec).unwrap();
@@ -9843,6 +10607,7 @@ fn dies_once_the_retry_starts(world: &World, ticket: TicketId) {
         wait: &|| Ok(()),
     };
     let conductor = Conductor {
+        fresh: None,
         jobs: &jobs,
         ..world.conductor("lane-a")
     };
@@ -9911,6 +10676,7 @@ fn a_refusal_retried_on_one_commit_is_retried_again_on_a_later_commit() {
     let ticket = world.ticket(TicketKind::Task, &[]);
     let finding = "src/widget.rs:9: a fifth item is dropped silently";
     let review = JobOutput::Review {
+        blocks_main: Vec::new(),
         findings: vec![(finding.to_string(), Cause::Implementation)],
     };
     world
@@ -10077,6 +10843,7 @@ fn lose_claim_after(world: &World, ticket: TicketId, kind: JobKind) {
         fired: Cell::new(false),
     };
     let conductor = Conductor {
+        fresh: None,
         jobs: &jobs,
         ..world.conductor("lane-a")
     };
@@ -10533,6 +11300,7 @@ fn a_verify_left_behind_before_an_adoption_does_not_close_the_adopted_heads_find
     let left = world.store.new_job(run, ticket, JobKind::Verify).unwrap();
     world.store.set_job_commit(left.id, &sha("c2")).unwrap();
     let spec = JobSpec {
+        models: None,
         command: None,
         quota: Default::default(),
         not_harness: Vec::new(),
@@ -10554,6 +11322,8 @@ fn a_verify_left_behind_before_an_adoption_does_not_close_the_adopted_heads_find
         merge_review: None,
         activation: None,
         docs: String::new(),
+        lane: Default::default(),
+        token_limit: None,
         slot: None,
     };
     let handle = world.jobs.start(&left.key, &spec).unwrap();
@@ -10570,6 +11340,7 @@ fn a_verify_left_behind_before_an_adoption_does_not_close_the_adopted_heads_find
     // The review of c3 finds a new blocking defect.
     let blocking = "src/widget.rs:4: the hand repair drops the fifth item";
     let review = JobOutput::Review {
+        blocks_main: Vec::new(),
         findings: vec![(blocking.to_string(), Cause::Implementation)],
     };
     world
@@ -10738,6 +11509,7 @@ fn a_rate_limited_pr_read_after_the_unpark_does_not_block_recording_the_new_head
         before_merge: &|| {},
     };
     let conductor = Conductor {
+        fresh: None,
         github: &github,
         ..world.conductor("lane-a")
     };
@@ -10847,6 +11619,8 @@ fn a_ticket_on_a_branch_with_an_open_pr_is_built_checked_reviewed_and_merged_thr
     let existing = world
         .github
         .open_pr(&OpenPr {
+            draft: false,
+            labels: Vec::new(),
             repo: REPO.to_string(),
             branch: branch.to_string(),
             head: sha("c0"),
@@ -10968,6 +11742,7 @@ fn a_ticket_imported_at_round_5_parks_round_limit_before_its_first_fix_on_yard()
         ..Moved::default()
     });
     let review = JobOutput::Review {
+        blocks_main: Vec::new(),
         findings: vec![(
             "The widget drops its fourth item.".to_string(),
             Cause::Implementation,
@@ -11044,6 +11819,7 @@ fn a_review_with_no_block_runs_once_more_and_its_retry_s_findings_are_recorded()
     let ticket = world.ticket(TicketKind::Task, &[]);
     no_block(&world, JobKind::Review);
     let findings = JobOutput::Review {
+        blocks_main: Vec::new(),
         findings: vec![("src/widget.rs:1: wrong".to_string(), Cause::Implementation)],
     };
     world
@@ -11423,6 +12199,8 @@ fn a_moved_ticket_closed_before_its_first_claim_closes_the_pr_its_branch_already
     let existing = world
         .github
         .open_pr(&OpenPr {
+            draft: false,
+            labels: Vec::new(),
             repo: REPO.to_string(),
             branch: branch.to_string(),
             head: sha("c0"),
@@ -11672,7 +12450,7 @@ fn conflicting_after_review(world: &World, ticket: TicketId) -> Report {
     let started = |kind| {
         if kind == JobKind::Review {
             let conflicting = PrSnapshot {
-                conflicting: true,
+                mergeable: Mergeable::Conflicting,
                 ..green.clone()
             };
             world.github.set_pr(PrNumber(1), conflicting)?;
@@ -11685,6 +12463,7 @@ fn conflicting_after_review(world: &World, ticket: TicketId) -> Report {
         wait: &|| Ok(()),
     };
     let conductor = Conductor {
+        fresh: None,
         jobs: &jobs,
         ..world.conductor("lane-a")
     };
@@ -11821,7 +12600,7 @@ fn repaired_to_done(
     let started = |kind| {
         if kind == JobKind::Verify {
             let conflicting = PrSnapshot {
-                conflicting: true,
+                mergeable: Mergeable::Conflicting,
                 ..green.clone()
             };
             world.github.set_pr(PrNumber(1), conflicting)?;
@@ -11834,6 +12613,7 @@ fn repaired_to_done(
         wait: &|| Ok(()),
     };
     let mut conductor = Conductor {
+        fresh: None,
         jobs: &jobs,
         ..world.conductor("lane-a")
     };
@@ -12204,9 +12984,10 @@ fn a_blocked_job_of_each_kind_parks_to_switchyard_and_starts_no_fix() {
     }
 }
 
-/// parks.md section 3: after every job the worktree is saved to the wip ref
-/// and the save is recorded; the branch itself is pushed only at the push
-/// step.
+/// parks.md section 3: after every job but a review or verify the worktree
+/// is saved to the wip ref and the save is recorded (a reviewer's strays are
+/// discarded, never saved: pipeline.md, D-640-1); the branch itself is
+/// pushed only at the push step.
 #[test]
 fn every_job_is_followed_by_a_wip_save_and_the_branch_is_pushed_once() {
     let world = World::new();
@@ -12216,14 +12997,20 @@ fn every_job_is_followed_by_a_wip_save_and_the_branch_is_pushed_once() {
 
     let events = world.store.events(ticket).unwrap();
     let saves: Vec<_> = events.iter().filter(|e| e.name == "wip.saved").collect();
-    let jobs = world.job_kinds().len();
-    assert_eq!(saves.len(), jobs);
-    assert_eq!(world.git.wip_saves().len(), jobs);
+    let kinds = world.job_kinds();
+    let authors: Vec<_> = (1..=kinds.len() as i64)
+        .zip(&kinds)
+        .filter(|(_, kind)| !matches!(kind, JobKind::Review | JobKind::Behaviour | JobKind::Verify))
+        .map(|(job, _)| Some(job))
+        .collect();
+    assert!(authors.len() < kinds.len(), "{kinds:?}");
+    assert_eq!(saves.len(), authors.len());
+    assert_eq!(world.git.wip_saves().len(), authors.len());
     let after: Vec<_> = saves
         .iter()
         .map(|e| e.payload["after_job"].as_i64())
         .collect();
-    assert_eq!(after, (1..=jobs as i64).map(Some).collect::<Vec<_>>());
+    assert_eq!(after, authors);
     assert!(saves.iter().all(|e| e.payload["commit"].is_string()));
     assert_eq!(world.git.pushed(), [sha("c1")]);
 }
@@ -12298,6 +13085,7 @@ fn a_fix_whose_done_write_fails_is_adopted_not_started_again() {
     let (world, other) = file_world("wip-atomic");
     let ticket = world.ticket(TicketKind::Task, &[]);
     let review = JobOutput::Review {
+        blocks_main: Vec::new(),
         findings: vec![(
             "src/widget.rs:9: a fifth item is dropped".to_string(),
             Cause::Implementation,
@@ -12527,6 +13315,7 @@ fn an_edit_between_the_brief_and_the_start_reaches_the_job() {
         die_at_start: &Cell::new(None),
     };
     let conductor = Conductor {
+        fresh: None,
         jobs: &jobs,
         ..world.conductor("lane-a")
     };
@@ -12656,7 +13445,7 @@ fn an_edit_before_a_merge_review_starts_leaves_the_reviewer_one_title() {
     let before = |kind: JobKind| {
         if kind == JobKind::Verify {
             let conflicting = PrSnapshot {
-                conflicting: true,
+                mergeable: Mergeable::Conflicting,
                 ..green.clone()
             };
             world.github.set_pr(PrNumber(1), conflicting).unwrap();
@@ -12669,6 +13458,7 @@ fn an_edit_before_a_merge_review_starts_leaves_the_reviewer_one_title() {
         die_at_start: &Cell::new(None),
     };
     let conductor = Conductor {
+        fresh: None,
         jobs: &jobs,
         ..world.conductor("lane-a")
     };
@@ -12716,15 +13506,16 @@ fn an_edit_while_the_pr_opens_reaches_its_title() {
         before_merge: &|| {},
     };
     let conductor = Conductor {
+        fresh: None,
         github: &github,
         ..world.conductor("lane-a")
     };
     conductor.run(ticket).unwrap();
     assert_eq!(world.github.opened()[0].title, "Add the widget");
-    assert_eq!(
-        world.github.titles(),
-        [(PrNumber(1), "The widget holds four items".to_string())]
-    );
+    // The first write is the PR step's; the second is the merge step's,
+    // which writes the PR's title again from the ticket (t-644).
+    let edited = (PrNumber(1), "The widget holds four items".to_string());
+    assert_eq!(world.github.titles(), [edited.clone(), edited]);
 }
 
 /// A title edit made while an earlier pass opened the PR, which died before
@@ -12746,10 +13537,10 @@ fn a_retry_of_the_pr_step_sets_the_edited_title_on_the_pr_it_finds() {
     world.store.edit_ticket(ticket, &edit).unwrap();
 
     assert_eq!(world.run(ticket), done());
-    assert_eq!(
-        world.github.titles(),
-        [(pr, "The widget holds four items".to_string())]
-    );
+    // The first write is the retried PR step's; the second is the merge
+    // step's, which writes the PR's title again from the ticket (t-644).
+    let edited = (pr, "The widget holds four items".to_string());
+    assert_eq!(world.github.titles(), [edited.clone(), edited]);
 }
 
 /// A check has no model to pick, so its start is `job.started`: the check's
@@ -12765,6 +13556,7 @@ fn an_edit_before_a_check_starts_reaches_the_check_and_its_start_names_the_revis
         die_at_start: &Cell::new(None),
     };
     let conductor = Conductor {
+        fresh: None,
         jobs: &jobs,
         ..world.conductor("lane-a")
     };
@@ -12818,6 +13610,7 @@ fn a_no_block_retry_after_an_edit_starts_fresh_on_the_new_text() {
         die_at_start: &Cell::new(None),
     };
     let conductor = Conductor {
+        fresh: None,
         jobs: &jobs,
         ..world.conductor("lane-a")
     };
@@ -12857,6 +13650,7 @@ fn a_job_whose_inputs_were_written_for_an_older_revision_is_discarded_not_starte
         die_at_start: &die,
     };
     let conductor = Conductor {
+        fresh: None,
         jobs: &jobs,
         ..world.conductor("lane-a")
     };
@@ -13056,7 +13850,7 @@ mod workflow_edit {
 
         // The role has not pushed, or pushed something else: refused, naming
         // both heads.
-        assert!(refused(&world, ticket).contains("not on the remote"));
+        assert!(refused(&world, ticket).contains("workflow push is not recorded"));
         *remote.lock().unwrap() = Some(sha("c0"));
         let reason = refused(&world, ticket);
         assert!(reason.contains("c0") && reason.contains("c1"), "{reason}");
@@ -13241,7 +14035,7 @@ mod workflow_edit {
         assert_eq!(payload["paths"], serde_json::json!([PATH]));
         assert_eq!(payload["question"], serde_json::Value::Null);
 
-        assert!(refused(&world, ticket).contains("not on the remote"));
+        assert!(refused(&world, ticket).contains("workflow push is not recorded"));
         *remote.lock().unwrap() = Some(sha("c1"));
         world.store.unpark(ticket, "switchyard", || Ok(())).unwrap();
         assert_eq!(world.run(ticket), done());
@@ -13283,7 +14077,9 @@ mod workflow_edit {
         assert_eq!(record[record.len() - 2..], ["parked", "unparked"]);
         world.run(ticket);
         *remote.lock().unwrap() = Some(sha("c2"));
-        unpark().unwrap();
+        // Pushed after the send-back: a ruling is refused, a plain unpark goes on.
+        assert!(matches!(unpark(), Err(StoreError::Refused { .. })));
+        world.store.unpark(ticket, "switchyard", || Ok(())).unwrap();
         let record = world.record(ticket);
         assert_eq!(record[record.len() - 2..], ["push.done", "unparked"]);
     }
@@ -13480,22 +14276,24 @@ mod workflow_edit {
     }
 
     /// The first row: the remote branch at the held head releases the park
-    /// whether the unpark carries a ruling or not, and the ruling is
-    /// recorded, with no fix owed.
+    /// by a plain unpark. A ruling is refused, so a send-back whose head
+    /// was pushed after the card was drawn does not go on with the change
+    /// (t-618).
     #[test]
-    fn a_ruling_after_the_held_head_was_pushed_records_the_push_and_starts_no_fix() {
+    fn a_ruling_after_the_held_head_was_pushed_is_refused_and_a_plain_unpark_goes_on() {
         let remote = Arc::new(Mutex::new(None));
         let world = world(remote.clone());
         let ticket = parked_edit(&world, None);
         *remote.lock().unwrap() = Some(sha("c1"));
 
-        let decision = rule(&world, ticket).unwrap();
+        let reason = ruling_refused(&world, ticket);
+        assert!(reason.contains("already on the remote"), "{reason}");
+        assert!(world.store.parked(ticket).unwrap());
+        assert!(!world.record(ticket).contains(&"push.done".to_string()));
+
+        world.store.unpark(ticket, "switchyard", || Ok(())).unwrap();
         let record = world.record(ticket);
         assert_eq!(record[record.len() - 2..], ["push.done", "unparked"]);
-        assert_eq!(
-            world.store.decisions(ticket).unwrap()[0].name(),
-            decision.name()
-        );
         world.git.set_workflow_files(&[file(
             &CI.replace("cargo test", "cargo test --all"),
             Some(&CI.replace("cargo test", "cargo test --all")),
@@ -13998,6 +14796,7 @@ fn a_fix_that_ends_blocked_on_a_red_main_counts_no_round_and_its_check_runs_agai
     let world = World::new();
     let ticket = world.ticket(TicketKind::Task, &[]);
     let review = JobOutput::Review {
+        blocks_main: Vec::new(),
         findings: vec![("The widget drops items.".to_string(), Cause::Implementation)],
     };
     world
@@ -14101,6 +14900,7 @@ fn a_local_failure_the_base_shares_while_main_is_red_waits_for_main_and_is_check
 fn repair_due_on_red_main(world: &World) -> TicketId {
     let ticket = world.ticket(TicketKind::Task, &[]);
     let review = JobOutput::Review {
+        blocks_main: Vec::new(),
         findings: vec![("The widget drops items.".to_string(), Cause::Implementation)],
     };
     world
@@ -14680,6 +15480,9 @@ struct RecordedBy<'a> {
     reviews: usize,
     started: Cell<usize>,
     trust_at_behaviour: Option<&'a Store>,
+    /// Records carry `by` only once trust is on, as a lane's had no actor
+    /// before it.
+    once_trusted: bool,
 }
 
 impl JobRunner for RecordedBy<'_> {
@@ -14694,12 +15497,12 @@ impl JobRunner for RecordedBy<'_> {
         {
             store.trust_reviews("admin").unwrap();
         }
-        // As the review router does: the launch is marked as sent as it goes
-        // out, and unmarked when it does not.
+        // As the review worker's runner and yardd's handler of its answer do:
+        // the launch's nonce goes on the row as it goes out, and the job's
+        // receipt is written from the worker's `started`, which carries it.
         let marks = self.recorded_by(spec.kind).is_some();
-        if marks {
-            self.store.mark_review_sent(key).unwrap();
-        }
+        let head = spec.head.clone().unwrap_or(CommitSha(String::new()));
+        let nonce = marks.then(|| self.store.order_review(key, &head).unwrap());
         let started = (|| {
             if spec.kind == JobKind::Review {
                 if self.started.get() == self.reviews {
@@ -14709,8 +15512,17 @@ impl JobRunner for RecordedBy<'_> {
             }
             self.inner.start(key, spec)
         })();
-        if marks && started.is_err() {
-            self.store.clear_review_sent(key).unwrap();
+        if let (Some(nonce), Ok(_)) = (nonce, &started) {
+            let answer = yard::store::ReviewAnswer {
+                key: key.to_string(),
+                nonce,
+                head: head.0,
+            };
+            let how = yard::store::ReceiptAnswer::Started;
+            self.store
+                .record_receipt(&answer, how, "worker:review@test", 0)
+                .unwrap()
+                .unwrap();
         }
         started
     }
@@ -14735,6 +15547,7 @@ impl JobRunner for RecordedBy<'_> {
         let reviews = matches!(kind, JobKind::Review | JobKind::Behaviour | JobKind::Verify);
         let trusted = self
             .trust_at_behaviour
+            .or(self.once_trusted.then_some(self.store))
             .is_none_or(|store| store.review_trusted().unwrap());
         self.by.filter(|_| reviews && trusted).map(str::to_string)
     }
@@ -14766,6 +15579,7 @@ fn after_trust_on_only_the_review_workers_records_post_yard_review() {
         reviews: usize::MAX,
         started: Cell::new(0),
         trust_at_behaviour: None,
+        once_trusted: false,
     };
     let report = world.conductor_over("lane-a", &jobs).run(ticket).unwrap();
     assert_eq!(report, done());
@@ -14787,6 +15601,7 @@ fn after_trust_on_only_the_review_workers_records_post_yard_review() {
             reviews: 1,
             started: Cell::new(0),
             trust_at_behaviour: None,
+            once_trusted: false,
         };
         let _ = world.conductor_over("lane-a", &jobs).run(ticket);
         assert_eq!(world.github.statuses(), [], "{written:?}");
@@ -14812,6 +15627,7 @@ fn after_trust_on_only_the_review_workers_records_post_yard_review() {
             reviews: 1,
             started: Cell::new(0),
             trust_at_behaviour: None,
+            once_trusted: false,
         };
         let _ = world.conductor_over("lane-a", &jobs).run(ticket);
         assert_eq!(world.github.statuses(), [], "{refused}");
@@ -14835,6 +15651,7 @@ fn a_ticket_reviewed_before_trust_on_is_reviewed_again_on_the_same_head() {
         reviews: usize::MAX,
         started: Cell::new(0),
         trust_at_behaviour: Some(&world.store),
+        once_trusted: false,
     };
     let report = world.conductor_over("lane-a", &jobs).run(ticket).unwrap();
     assert_eq!(report, done());
@@ -14864,6 +15681,7 @@ fn a_review_left_behind_from_before_trust_on_is_discarded_and_sent_to_the_review
     let run = world.store.start_run(ticket, "test-host").unwrap();
     let stale = world.store.new_job(run, ticket, JobKind::Review).unwrap();
     let spec = JobSpec {
+        models: None,
         command: None,
         quota: Default::default(),
         head: None,
@@ -14885,6 +15703,8 @@ fn a_review_left_behind_from_before_trust_on_is_discarded_and_sent_to_the_review
         activation: None,
         docs: String::new(),
         not_harness: Vec::new(),
+        lane: Default::default(),
+        token_limit: None,
         slot: None,
     };
     let handle = world.jobs.start(&stale.key, &spec).unwrap();
@@ -14896,6 +15716,7 @@ fn a_review_left_behind_from_before_trust_on_is_discarded_and_sent_to_the_review
         reviews: usize::MAX,
         started: Cell::new(0),
         trust_at_behaviour: None,
+        once_trusted: false,
     };
     let report = world.conductor_over("lane-a", &jobs).run(ticket).unwrap();
     assert_eq!(report, done());
@@ -14904,10 +15725,16 @@ fn a_review_left_behind_from_before_trust_on_is_discarded_and_sent_to_the_review
     let all = world.store.jobs(ticket).unwrap();
     let ended = all.iter().find(|job| job.id == stale.id).unwrap();
     assert_eq!(ended.state, Some(JobState::Failed));
-    assert!(!world.store.job_review_sent(stale.id).unwrap());
+    assert!(!world.store.job_to_review_worker(stale.id).unwrap());
+    // It never had a receipt, so it got no token and its end counts nothing.
+    assert_eq!(world.store.review_receipt(stale.id).unwrap(), None);
+    let grant = world
+        .store
+        .review_grant("example/widgets", Some(&stale.key));
+    assert!(grant.unwrap().is_err());
     let sent: Vec<_> = all
         .iter()
-        .filter(|job| world.store.job_review_sent(job.id).unwrap())
+        .filter(|job| world.store.job_to_review_worker(job.id).unwrap())
         .map(|job| job.kind)
         .collect();
     assert!(sent == [JobKind::Review, JobKind::Behaviour], "{sent:?}");
@@ -14918,6 +15745,290 @@ fn a_review_left_behind_from_before_trust_on_is_discarded_and_sent_to_the_review
             .iter()
             .all(|actor| *actor == by)
     );
+    assert_eq!(
+        world.github.statuses(),
+        [(sha("c1"), ReviewStatus::Approved)]
+    );
+}
+
+/// A world whose store is a file, so a hold can open the same store on its
+/// own thread, as `yard review trust-on` reaches `yardd`'s.
+fn world_on_file() -> (World, std::path::PathBuf) {
+    let mut world = World::new();
+    let path = world.passes.join("yard.db");
+    std::fs::create_dir_all(&world.passes).unwrap();
+    world.store = Store::open(&path, world.clock.clone()).unwrap();
+    (world, path)
+}
+
+/// `yard review trust-on` from another opener of the store at `path`.
+fn trust_on_at(path: &std::path::Path, limit: Duration) -> Result<yard::store::Trust, String> {
+    let store = Store::open(path, Arc::new(FakeClock::new(Timestamp(1_000)))).unwrap();
+    yard::conductor::review_gate::trust_on(&store, &[], &|_| Ok(false), limit, "admin")
+}
+
+/// The review worker's runner over `world`, as `trust-on` leaves it.
+fn review_worker_runs(world: &World) -> RecordedBy<'_> {
+    RecordedBy {
+        inner: &world.jobs,
+        store: &world.store,
+        by: Some("worker:review"),
+        reviews: usize::MAX,
+        started: Cell::new(0),
+        trust_at_behaviour: None,
+        once_trusted: true,
+    }
+}
+
+fn named(world: &World, ticket: TicketId, name: &str) -> Vec<serde_json::Value> {
+    let events = world.store.events(ticket).unwrap();
+    let named = events.into_iter().filter(|event| event.name == name);
+    named.map(|event| event.payload).collect()
+}
+
+/// The amendment of 2026-12-06: a pass that read its events before
+/// `trust-on` and reaches the post of `yard/review` after it does not post,
+/// and writes `review.pass_fenced`. The pass is held between its read and
+/// the post while `trust-on` runs.
+#[test]
+fn a_pass_that_read_before_trust_on_does_not_post_after_it() {
+    use yard::conductor::review_gate::{Act, ReviewGate};
+    let (world, path) = world_on_file();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let gate = ReviewGate::of(&world.store);
+    let trusted = Arc::new(AtomicBool::new(false));
+    let seen = trusted.clone();
+    gate.hold_before_check(Some(Box::new(move |act| {
+        if act == Act::Post && !seen.swap(true, Ordering::SeqCst) {
+            trust_on_at(&path, Duration::from_secs(5)).unwrap();
+        }
+    })));
+    let jobs = review_worker_runs(&world);
+    let _ = world.conductor_over("lane-a", &jobs).run(ticket);
+    gate.hold_before_check(None);
+    assert!(
+        trusted.load(Ordering::SeqCst),
+        "the pass never reached the post"
+    );
+    assert_eq!(world.github.statuses(), []);
+    assert!(!world.record(ticket).contains(&"merge.done".to_string()));
+    let fenced = named(&world, ticket, "review.pass_fenced");
+    assert_eq!(fenced.len(), 1, "{fenced:?}");
+    assert_eq!(fenced[0]["about"], "post yard/review");
+    assert_eq!(fenced[0]["read"], 0);
+    assert_eq!(fenced[0]["now"], 1);
+}
+
+/// The amendment of 2026-12-06: a pass that read its events before
+/// `trust-on` and reaches the merge after it does not merge, and writes
+/// `review.pass_fenced`. Its head's `yard/review` was posted under the lower
+/// counter, so the next pass does not merge it either: review and verify are
+/// asked for again, and the head is posted again under the new counter
+/// before it is merged.
+#[test]
+fn a_pass_that_read_before_trust_on_does_not_merge_after_it_and_the_head_is_reviewed_again() {
+    use yard::conductor::review_gate::{Act, ReviewGate};
+    let (world, path) = world_on_file();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let gate = ReviewGate::of(&world.store);
+    let trusted = Arc::new(AtomicBool::new(false));
+    let seen = trusted.clone();
+    gate.hold_before_check(Some(Box::new(move |act| {
+        if act == Act::Merge && !seen.swap(true, Ordering::SeqCst) {
+            trust_on_at(&path, Duration::from_secs(5)).unwrap();
+        }
+    })));
+    let jobs = review_worker_runs(&world);
+    let _ = world.conductor_over("lane-a", &jobs).run(ticket);
+    assert!(
+        trusted.load(Ordering::SeqCst),
+        "the pass never reached the merge"
+    );
+    // Posted under the counter it read; not merged after trust-on.
+    assert_eq!(
+        world.github.statuses(),
+        [(sha("c1"), ReviewStatus::Approved)]
+    );
+    assert!(!world.record(ticket).contains(&"merge.done".to_string()));
+    let fenced = named(&world, ticket, "review.pass_fenced");
+    assert_eq!(fenced.len(), 1, "{fenced:?}");
+    assert_eq!(fenced[0]["about"], "merge");
+    let reviews_before = world.job_kinds().len();
+
+    let report = world.conductor_over("lane-a", &jobs).run(ticket).unwrap();
+    gate.hold_before_check(None);
+    assert_eq!(report, done());
+    let asked = named(&world, ticket, "review.asked_again");
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    assert_eq!(asked[0]["commit"], "c1");
+    assert_eq!(asked[0]["epoch"], 1);
+    // The records from before trust-on have no actor and do not count, so
+    // the head is reviewed by the review worker; its `yard/review` is still
+    // the one posted under the lower counter, so before the merge review
+    // and the behaviour review are asked for again, and the head is posted
+    // again under the new counter.
+    let again = &world.job_kinds()[reviews_before..];
+    let twice = [JobKind::Review, JobKind::Behaviour].repeat(2);
+    assert_eq!(again, twice);
+    let rows = world.store.events(ticket).unwrap();
+    let at = |name: &str| rows.iter().rposition(|row| row.name == name).unwrap();
+    assert!(at("review.asked_again") < at("review.done"));
+    assert!(at("review.done") < at("merge.done"));
+    assert_eq!(
+        world.github.statuses(),
+        [
+            (sha("c1"), ReviewStatus::Approved),
+            (sha("c1"), ReviewStatus::Approved)
+        ]
+    );
+    assert!(world.record(ticket).contains(&"merge.done".to_string()));
+}
+
+/// A head whose `yard/review` was posted with no counter recorded, and on
+/// which no merge was refused, is not merged on that status: review and
+/// verify are asked for again, and no merge is sent until the head is posted
+/// again under the counter. The counter's record is lost between the post
+/// and the merge.
+#[test]
+fn a_head_with_no_recorded_counter_is_reviewed_again_and_not_merged_on() {
+    use yard::conductor::review_gate::{Act, ReviewGate};
+    let (world, path) = world_on_file();
+    world.store.trust_reviews("admin").unwrap();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let gate = ReviewGate::of(&world.store);
+    let lost = Arc::new(AtomicBool::new(false));
+    let seen = lost.clone();
+    gate.hold_before_check(Some(Box::new(move |act| {
+        if act == Act::Merge && !seen.swap(true, Ordering::SeqCst) {
+            let raw = rusqlite::Connection::open(&path).unwrap();
+            raw.execute("DELETE FROM review_posts", []).unwrap();
+        }
+    })));
+    let jobs = review_worker_runs(&world);
+    let _ = world.conductor_over("lane-a", &jobs).run(ticket);
+    let _ = world.conductor_over("lane-a", &jobs).run(ticket);
+    gate.hold_before_check(None);
+    assert!(lost.load(Ordering::SeqCst));
+    // No merge was refused on the head: only the missing counter says to ask.
+    assert!(!world.record(ticket).contains(&"merge.refused".to_string()));
+    let asked = named(&world, ticket, "review.asked_again");
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    assert_eq!(asked[0]["commit"], "c1");
+    let kinds = world.job_kinds();
+    let count = |want: JobKind| kinds.iter().filter(|kind| **kind == want).count();
+    assert_eq!(count(JobKind::Review), 2, "{kinds:?}");
+    assert_eq!(count(JobKind::Behaviour), 2, "{kinds:?}");
+    // No verify job is ordered: the ticket has no finding to verify, so the
+    // verify record is the one the asking again discards, with the review's.
+    // The merge came only after the head was reviewed again and posted under
+    // the counter: nothing merged on the unrecorded status.
+    let rows = world.store.events(ticket).unwrap();
+    let at = |name: &str| rows.iter().rposition(|row| row.name == name).unwrap();
+    assert!(at("review.asked_again") < at("review.done"));
+    assert!(at("review.done") < at("merge.done"));
+    let first_ask = rows
+        .iter()
+        .position(|row| row.name == "review.asked_again")
+        .unwrap();
+    assert!(
+        rows[first_ask..]
+            .iter()
+            .take_while(|row| row.name != "review.done")
+            .all(|row| row.name != "merge.done"),
+        "no merge sent before the head was reviewed again"
+    );
+    assert_eq!(world.github.statuses().len(), 2);
+}
+
+/// The amendment of 2026-12-06: a pass held after its second read of the
+/// counter, under the gate, has decided on the counter it read, and
+/// `trust-on` returns only once that pass's call has returned: no post goes
+/// out after `trust-on` on a decision made before it.
+#[test]
+fn trust_on_returns_only_after_a_post_under_way_has_returned() {
+    use yard::conductor::review_gate::{Act, ReviewGate};
+    let (world, path) = world_on_file();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let gate = ReviewGate::of(&world.store);
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    let done_rx_held = Arc::new(Mutex::new(done_rx));
+    let done_rx = done_rx_held.clone();
+    let thread = Arc::new(Mutex::new(None));
+    let spawned = thread.clone();
+    let watched = gate.clone();
+    gate.hold_after_check(Some(Box::new(move |act| {
+        if act != Act::Post || spawned.lock().unwrap().is_some() {
+            return;
+        }
+        let path = path.clone();
+        let done_tx = done_tx.clone();
+        *spawned.lock().unwrap() = Some(std::thread::spawn(move || {
+            let trust = trust_on_at(&path, Duration::from_secs(30));
+            done_tx.send(trust.is_ok()).unwrap();
+        }));
+        // trust-on waits for this post, which is under way: hold the post
+        // until trust-on is waiting on the gate, and check it has not
+        // returned meanwhile.
+        let until = std::time::Instant::now() + Duration::from_secs(10);
+        while watched.waiting() == 0 {
+            assert!(std::time::Instant::now() < until, "trust-on never waited");
+            std::thread::yield_now();
+        }
+        assert_eq!(watched.under_way(), 1);
+        assert!(
+            done_rx_held.lock().unwrap().try_recv().is_err(),
+            "trust-on returned while a post was under way"
+        );
+    })));
+    let jobs = review_worker_runs(&world);
+    let _ = world.conductor_over("lane-a", &jobs).run(ticket);
+    gate.hold_after_check(None);
+    // Posted on the decision made under the gate before trust-on.
+    assert_eq!(
+        world.github.statuses()[0],
+        (sha("c1"), ReviewStatus::Approved)
+    );
+    assert!(
+        done_rx
+            .lock()
+            .unwrap()
+            .recv_timeout(Duration::from_secs(10))
+            .unwrap()
+    );
+    thread.lock().unwrap().take().unwrap().join().unwrap();
+    assert!(world.store.review_trusted().unwrap());
+}
+
+/// The amendment of 2026-12-06: `trust-on` waits for a call under way no
+/// longer than a call to GitHub may take, and then is refused, raising
+/// nothing; the pass's post, decided before it, goes out.
+#[test]
+fn trust_on_waits_for_a_post_under_way_no_longer_than_its_limit() {
+    use yard::conductor::review_gate::{Act, ReviewGate};
+    let (world, path) = world_on_file();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let gate = ReviewGate::of(&world.store);
+    let refused = Arc::new(Mutex::new(None));
+    let seen = refused.clone();
+    gate.hold_after_check(Some(Box::new(move |act| {
+        if act == Act::Post && seen.lock().unwrap().is_none() {
+            let path = path.clone();
+            let trust = std::thread::spawn(move || trust_on_at(&path, Duration::from_millis(100)));
+            *seen.lock().unwrap() = Some(trust.join().unwrap());
+        }
+    })));
+    let jobs = review_worker_runs(&world);
+    let _ = world.conductor_over("lane-a", &jobs).run(ticket);
+    gate.hold_after_check(None);
+    let refused = refused
+        .lock()
+        .unwrap()
+        .take()
+        .expect("the post was never held");
+    let error = refused.unwrap_err();
+    assert!(error.contains("still under way"), "{error}");
+    assert!(!world.store.review_trusted().unwrap());
+    assert_eq!(world.store.review_epoch().unwrap(), 0);
     assert_eq!(
         world.github.statuses(),
         [(sha("c1"), ReviewStatus::Approved)]
@@ -15122,6 +16233,7 @@ fn merge_checked_as<'a>(world: &'a World, holder: &str) -> Conductor<'a> {
     Conductor {
         config: Config {
             merge_check: Some("scripts/merge-check.sh".to_string()),
+            migrations: None,
             ..conductor.config.clone()
         },
         ..conductor
@@ -15151,6 +16263,7 @@ fn merge_checked_for<'a>(world: &'a World, lease: Duration) -> Conductor<'a> {
     Conductor {
         config: Config {
             merge_lock_lease: lease,
+            pull_requests: Default::default(),
             ..conductor.config.clone()
         },
         ..conductor
@@ -15484,6 +16597,26 @@ fn a_base_that_moves_while_the_merge_check_runs_waits_instead_of_merging() {
     assert!(!world.github.statuses().is_empty());
 }
 
+/// The merge step writes the PR's title and body before it first reads the
+/// base, so a base that moves during those writes is still seen by the
+/// merge-time reads.
+#[test]
+fn the_merge_step_writes_the_pr_before_it_reads_the_base() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+
+    let outcome = drive_with(&world, &merge_checked(&world), ticket);
+
+    assert_eq!(outcome, Outcome::Done);
+    let order = world.github.write_and_base_order();
+    let first_base = order.iter().position(|call| *call == "base").unwrap();
+    assert!(
+        !order[first_base..].contains(&"write"),
+        "a PR write came after a base read: {order:?}"
+    );
+    assert!(order[..first_base].contains(&"write"), "{order:?}");
+}
+
 /// Hold `ticket`'s merge, by flywheel, as the CLI does.
 fn hold_merge(world: &World, ticket: TicketId) {
     world
@@ -15527,6 +16660,7 @@ fn a_hold_set_while_the_merge_check_runs_stops_the_merge() {
     let conductor = Conductor {
         config: Config {
             merge_check: Some("scripts/merge-check.sh".to_string()),
+            migrations: None,
             ..world.conductor("lane-a").config
         },
         ..world.conductor_over("lane-a", &jobs)
@@ -15690,6 +16824,96 @@ fn with_the_base_still_the_merge_check_runs_once() {
     assert_eq!(merge_checks(&world).len(), 1);
 }
 
+/// DECISION-mergerecheck-1: a merge check that passed leaves a receipt keyed
+/// by the merge's tree, so the retry after main moved during the merge call
+/// checks the same tree by the receipt and runs no second merge check.
+#[test]
+fn a_merge_check_on_a_tree_it_passed_before_is_answered_by_its_receipt() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    main_moves_before_the_merge(&world, MergeMain::Merged(sha("m1")));
+    world.git.set_parents("m1", &["head", "main1"]);
+    world.github.queue_base_heads(&["b1", "b2"]);
+    world.git.track_changes();
+    world.jobs.use_check_command(Some(&CHECK));
+    let started = |kind| {
+        if matches!(kind, JobKind::Build | JobKind::Fix) {
+            world.git.touch();
+        }
+        Ok(())
+    };
+    let jobs = Hooked {
+        inner: &world.jobs,
+        started: &started,
+        wait: &|| Ok(()),
+    };
+    let conductor = Conductor {
+        fresh: None,
+        jobs: &jobs,
+        ..merge_checked(&world)
+    };
+
+    let outcome = drive_with(&world, &conductor, ticket);
+    assert!(matches!(outcome, Outcome::Wait { .. }), "{outcome:?}");
+    assert_eq!(merge_checks(&world).len(), 1);
+
+    // The base held still this time; git's merge gives the same tree.
+    world.github.queue_base_heads(&["b2", "b2"]);
+    world.git.set_merge_main(MergeMain::Merged(sha("m2")));
+    world.git.set_parents("m2", &["head", "main1"]);
+    world.git.set_tree("m2", "tree-m1");
+    assert_eq!(drive_with(&world, &conductor, ticket), Outcome::Done);
+    assert_eq!(merge_checks(&world).len(), 1, "the receipt answered it");
+    assert!(world.record(ticket).contains(&"merge.done".to_string()));
+}
+
+/// The script's result depends on the head and main it merged: the same tree
+/// from another main is checked again, as a pass the first main excused or
+/// one the head's own copy of main made needless would not hold for it.
+#[test]
+fn a_merge_check_on_the_same_tree_from_another_main_runs_again() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    main_moves_before_the_merge(&world, MergeMain::Merged(sha("m1")));
+    world.git.set_parents("m1", &["head", "main1"]);
+    world.github.queue_base_heads(&["b1", "b2"]);
+    world.git.track_changes();
+    world.jobs.use_check_command(Some(&CHECK));
+    let started = |kind| {
+        if matches!(kind, JobKind::Build | JobKind::Fix) {
+            world.git.touch();
+        }
+        Ok(())
+    };
+    let jobs = Hooked {
+        inner: &world.jobs,
+        started: &started,
+        wait: &|| Ok(()),
+    };
+    let conductor = Conductor {
+        fresh: None,
+        jobs: &jobs,
+        ..merge_checked(&world)
+    };
+
+    let outcome = drive_with(&world, &conductor, ticket);
+    assert!(matches!(outcome, Outcome::Wait { .. }), "{outcome:?}");
+    assert_eq!(merge_checks(&world).len(), 1);
+
+    // The base held still this time; git's merge gives the same tree.
+    world.github.queue_base_heads(&["b2", "b2"]);
+    world.git.set_merge_main(MergeMain::Merged(sha("m2")));
+    world.git.set_parents("m2", &["head", "main2"]);
+    world.git.set_tree("m2", "tree-m1");
+    assert_eq!(drive_with(&world, &conductor, ticket), Outcome::Done);
+    assert_eq!(
+        merge_checks(&world).len(),
+        2,
+        "another main is another check"
+    );
+    assert!(world.record(ticket).contains(&"merge.done".to_string()));
+}
+
 #[test]
 fn a_merge_check_that_passes_on_the_merge_with_main_lets_the_pushed_head_merge() {
     let world = World::new();
@@ -15703,7 +16927,13 @@ fn a_merge_check_that_passes_on_the_merge_with_main_lets_the_pushed_head_merge()
 
     let checks = merge_checks(&world);
     assert_eq!(checks.len(), 1);
-    assert_eq!(checks[0].command.as_deref(), Some("scripts/merge-check.sh"));
+    assert_eq!(
+        checks[0]
+            .command
+            .as_ref()
+            .map(|command| command.run.as_str()),
+        Some("scripts/merge-check.sh")
+    );
     let jobs = world.store.jobs(ticket).unwrap();
     let ran_on: Vec<_> = jobs
         .iter()
@@ -15840,6 +17070,113 @@ fn a_merge_check_that_fails_again_after_its_repair_parks_job_failed() {
     assert!(!record.contains(&"merge.done".to_string()));
 }
 
+/// t-542: at the merge step, main's merge into the branch renumbers the
+/// branch's migration after main's newest. The renumbered merge is the new
+/// head: recorded with `migration.renumbered` and no `merge.resolved`, so
+/// the reviews before it still count, then checked, pushed and merged, and
+/// no merge check fails on the clash.
+#[test]
+fn a_merge_of_main_that_renumbers_a_migration_is_the_head_that_merges() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    main_moves_before_the_merge(&world, MergeMain::Merged(sha("m1")));
+    world.git.set_renumber(vec![Renumber {
+        from: "202612111000_widgets.sql".to_string(),
+        to: "202612111101_widgets.sql".to_string(),
+        files: vec!["src/store/migration_checks.rs".to_string()],
+    }]);
+    let conductor = merge_checked(&world);
+    let conductor = Conductor {
+        config: Config {
+            migrations: Some(Migrations {
+                dir: "src/store/migrations".to_string(),
+                version: VersionFormat::Minute,
+            }),
+            ..conductor.config.clone()
+        },
+        ..conductor
+    };
+    let reviews_before = |record: &[String]| {
+        let at = record.iter().position(|name| name == "wait_ci.merged_main");
+        record[..at.expect("a merge of main")]
+            .iter()
+            .filter(|name| *name == "review.done")
+            .count()
+    };
+
+    assert_eq!(drive_with(&world, &conductor, ticket), Outcome::Done);
+
+    let record = world.record(ticket);
+    let at = record
+        .iter()
+        .position(|name| name == "wait_ci.merged_main")
+        .expect("the renumbered merge recorded");
+    assert_eq!(record[at + 1], "migration.renumbered", "{record:?}");
+    assert!(
+        !record.contains(&"merge.resolved".to_string()),
+        "{record:?}"
+    );
+    assert!(
+        !record.contains(&"merge_check.failed".to_string()),
+        "{record:?}"
+    );
+    let events = world.store.events(ticket).unwrap();
+    let renumbered = events
+        .iter()
+        .find(|event| event.name == "migration.renumbered")
+        .unwrap();
+    let head = renumbered.payload["commit"].as_str().unwrap().to_string();
+    assert_ne!(head, "m1");
+    assert_eq!(renumbered.payload["from"], "202612111000_widgets.sql");
+    assert_eq!(renumbered.payload["to"], "202612111101_widgets.sql");
+    assert_eq!(
+        renumbered.payload["files"],
+        serde_json::json!(["src/store/migration_checks.rs"])
+    );
+    // The renumbered merge is what is pushed and merged, after its own
+    // check and merge check; the merge with main is never checked unrenumbered.
+    assert_eq!(world.git.pushed(), [sha("c1"), sha(&head)]);
+    let checked: Vec<_> = world
+        .store
+        .jobs(ticket)
+        .unwrap()
+        .into_iter()
+        .filter(|job| job.kind == JobKind::Check)
+        .map(|job| job.commit)
+        .collect();
+    assert!(!checked.contains(&Some(sha("m1"))), "{checked:?}");
+    assert!(checked.contains(&Some(sha(&head))), "{checked:?}");
+    assert!(record.contains(&"merge.done".to_string()), "{record:?}");
+    // No review ran again for the renumber.
+    let reviews = record.iter().filter(|name| *name == "review.done").count();
+    assert_eq!(reviews, reviews_before(&record), "{record:?}");
+}
+
+/// With no `migrations` set, a merge of main renumbers nothing.
+#[test]
+fn with_no_migrations_set_a_merge_of_main_renumbers_nothing() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    main_moves_before_the_merge(&world, MergeMain::Merged(sha("m1")));
+    world.git.set_renumber(vec![Renumber {
+        from: "202612111000_widgets.sql".to_string(),
+        to: "202612111101_widgets.sql".to_string(),
+        files: Vec::new(),
+    }]);
+
+    assert_eq!(
+        drive_with(&world, &merge_checked(&world), ticket),
+        Outcome::Done
+    );
+
+    assert_eq!(world.git.renumber_calls(), 0);
+    assert!(
+        !world
+            .record(ticket)
+            .contains(&"migration.renumbered".to_string())
+    );
+}
+
 #[test]
 fn a_merge_check_on_a_merge_with_main_that_conflicts_starts_the_merge_repair() {
     let world = World::new();
@@ -15895,6 +17232,457 @@ fn a_merge_check_killed_at_its_timeout_takes_the_failed_check_on_the_merge_repai
     assert_eq!(jobs_of(&world, JobKind::Build).len(), 2);
 }
 
+/// Today's default pipeline written as config, with a formatter's check,
+/// `format`, as a `command` node between the build and the check: its
+/// `fail` goes to the repair. `RECEIPT` is the node's `receipt` line.
+const FORMAT_PIPELINE: &str = r#"
+[pipeline.fmt]
+rounds_node = "fix"
+
+[pipeline.fmt.questions]
+type = "job"
+brief = "questions"
+done = "diagnose"
+
+[pipeline.fmt.diagnose]
+type = "job"
+brief = "diagnose"
+when = "diagnose_first"
+done = "build"
+
+[pipeline.fmt.build]
+type = "job"
+brief = "build"
+done = "format"
+
+[pipeline.fmt.format]
+type = "command"
+run = "cargo fmt --check"
+RECEIPT
+pass = "check"
+fail = "repair"
+
+[pipeline.fmt.check]
+type = "check"
+pass = "publish"
+fail = "repair"
+
+[pipeline.fmt.repair]
+type = "job"
+brief = "repair"
+limit = { park = 2, reason = "job_failed" }
+done = "format"
+
+[pipeline.fmt.publish]
+type = "publish"
+done = "wait_ci"
+
+[pipeline.fmt.wait_ci]
+type = "wait_ci"
+pass = "code_review"
+
+[pipeline.fmt.code_review]
+type = "review"
+kind = "code"
+approved = "behaviour_review"
+findings = "behaviour_review"
+
+[pipeline.fmt.behaviour_review]
+type = "review"
+kind = "behaviour"
+approved = "merge"
+findings = "fix"
+
+[pipeline.fmt.fix]
+type = "job"
+brief = "fix"
+limit = { alert = 4, park = 6, reason = "round_limit" }
+done = "format"
+
+[pipeline.fmt.merge]
+type = "merge"
+"#;
+
+/// The repo's pipelines: `fmt`, its `format` node with `receipt` set as
+/// given.
+fn format_pipelines(receipt: bool) -> yard::conductor::pipeline_load::RepoPipelines {
+    let text = FORMAT_PIPELINE.replace("RECEIPT", &format!("receipt = {receipt}"));
+    yard::conductor::pipeline_load::RepoPipelines {
+        loaded: yard::conductor::pipeline_load::load(&text).unwrap(),
+        setting: Some(yard::conductor::pipeline_load::PipelineSetting::One(
+            "fmt".to_string(),
+        )),
+    }
+}
+
+/// Drive `ticket` on `pipelines`, with receipts on as [`drive_receipts`]
+/// has them, and `at_start` called as each job starts.
+fn drive_on(
+    world: &World,
+    ticket: TicketId,
+    pipelines: yard::conductor::pipeline_load::RepoPipelines,
+    at_start: &dyn Fn(JobKind),
+) -> Outcome {
+    world.git.track_changes();
+    world.jobs.use_check_command(Some(&CHECK));
+    let started = |kind| {
+        if matches!(kind, JobKind::Build | JobKind::Fix) {
+            world.git.touch();
+        }
+        at_start(kind);
+        Ok(())
+    };
+    let jobs = Hooked {
+        inner: &world.jobs,
+        started: &started,
+        wait: &|| Ok(()),
+    };
+    let mut conductor = Conductor {
+        jobs: &jobs,
+        ..world.conductor("lane-a")
+    };
+    conductor.config.pipelines = pipelines;
+    drive_with(world, &conductor, ticket)
+}
+
+/// The record's node events and repairs, oldest first.
+fn nodes_done(world: &World, ticket: TicketId) -> Vec<String> {
+    world
+        .record(ticket)
+        .into_iter()
+        .filter(|name| {
+            name.starts_with("command.")
+                || name.starts_with("check.")
+                || name == "build.done"
+                || name == "fix.done"
+        })
+        .collect()
+}
+
+/// pipeline.md, P7: a formatter's check as a `command` node before the
+/// check runs on the build's head; its failure sends the build back to
+/// repair it, as a failed check does, and the repaired head runs it again
+/// before the check.
+#[test]
+fn a_formatter_s_check_before_the_check_runs_and_loops_to_a_repair_on_fail() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world
+        .jobs
+        .script(JobKind::Check, JobState::Failed, check_ended("exit 1"));
+
+    assert_eq!(
+        drive_on(&world, ticket, format_pipelines(false), &|_| {}),
+        Outcome::Done
+    );
+
+    assert_eq!(
+        nodes_done(&world, ticket),
+        [
+            "build.done",
+            "command.failed",
+            "check.repaired",
+            "command.done",
+            "check.done"
+        ]
+    );
+    let checks = jobs_of(&world, JobKind::Check);
+    let runs: Vec<Option<String>> = checks
+        .iter()
+        .map(|spec| spec.command.as_ref().map(|command| command.run.clone()))
+        .collect();
+    assert_eq!(
+        runs,
+        [
+            Some("cargo fmt --check".to_string()),
+            Some("cargo fmt --check".to_string()),
+            None
+        ]
+    );
+    // The build is sent back to repair it: one repair, of the build.
+    assert_eq!(jobs_of(&world, JobKind::Build).len(), 2);
+    let failed = world
+        .store
+        .events(ticket)
+        .unwrap()
+        .into_iter()
+        .find(|event| event.name == "command.failed")
+        .unwrap();
+    assert_eq!(failed.payload["node"], "format");
+    assert_eq!(failed.payload["outcome"], "fail");
+}
+
+/// A formatter that rewrites a file, though it exits 0, is `fail`, naming
+/// the file: a command must leave the worktree as it found it.
+#[test]
+fn a_formatter_that_rewrites_a_file_is_fail() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let checks = Cell::new(0);
+    let at_start = |kind| {
+        if kind == JobKind::Check {
+            checks.set(checks.get() + 1);
+            if checks.get() == 1 {
+                world.git.touch();
+                world.git.set_uncommitted(&["src/lib.rs"]);
+            }
+        }
+    };
+
+    assert_eq!(
+        drive_on(&world, ticket, format_pipelines(false), &at_start),
+        Outcome::Done
+    );
+
+    let failed = world
+        .store
+        .events(ticket)
+        .unwrap()
+        .into_iter()
+        .find(|event| event.name == "command.failed")
+        .expect("a command.failed");
+    assert_eq!(failed.payload["files"], serde_json::json!(["src/lib.rs"]));
+    assert_eq!(
+        nodes_done(&world, ticket),
+        [
+            "build.done",
+            "command.failed",
+            "check.repaired",
+            "command.done",
+            "check.done"
+        ]
+    );
+}
+
+/// Drive a fresh ticket on the format pipeline with `edit` applied to its
+/// text; the names of the nodes its reviews were recorded against.
+fn review_nodes_run(edit: &dyn Fn(String) -> String) -> (Outcome, Vec<String>, World) {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let text = edit(FORMAT_PIPELINE.replace("RECEIPT", "receipt = false"));
+    let pipelines = yard::conductor::pipeline_load::RepoPipelines {
+        loaded: yard::conductor::pipeline_load::load(&text).unwrap(),
+        setting: Some(yard::conductor::pipeline_load::PipelineSetting::One(
+            "fmt".to_string(),
+        )),
+    };
+    let outcome = drive_on(&world, ticket, pipelines, &|_| {});
+    let nodes = world
+        .store
+        .events(ticket)
+        .unwrap()
+        .into_iter()
+        .filter(|event| event.name == "review.done")
+        .map(|event| event.payload["node"].as_str().unwrap_or("").to_string())
+        .collect();
+    (outcome, nodes, world)
+}
+
+/// A pipeline with only a behaviour review runs that review, and records it
+/// against its node: no code review runs first.
+#[test]
+fn a_pipeline_with_only_a_behaviour_review_runs_only_that() {
+    let (outcome, nodes, world) = review_nodes_run(&|text| {
+        let cut = text.find("[pipeline.fmt.code_review]").unwrap();
+        let end = text.find("[pipeline.fmt.behaviour_review]").unwrap();
+        format!("{}{}", &text[..cut], &text[end..])
+            .replace("pass = \"code_review\"", "pass = \"behaviour_review\"")
+    });
+    assert_eq!(outcome, Outcome::Done);
+    assert_eq!(nodes, ["behaviour_review"]);
+    assert!(jobs_of(&world, JobKind::Review).is_empty());
+}
+
+/// Two `review` nodes of one kind are each read, each recorded against its
+/// own node, and the ticket reaches the merge.
+#[test]
+fn two_reviews_of_one_kind_are_each_read_against_their_own_node() {
+    let (outcome, nodes, _) = review_nodes_run(&|text| {
+        text.replace(
+            "[pipeline.fmt.behaviour_review]\ntype = \"review\"\nkind = \"behaviour\"",
+            "[pipeline.fmt.behaviour_review]\ntype = \"review\"\nkind = \"code\"",
+        )
+    });
+    assert_eq!(outcome, Outcome::Done);
+    assert_eq!(nodes, ["code_review", "behaviour_review"]);
+}
+
+/// The review nodes run in the order the graph reaches them, not the order
+/// the pipeline declares them: a behaviour review that comes first by its
+/// edges runs first, though the code review is declared first.
+#[test]
+fn reviews_run_in_the_order_of_the_graph_not_of_the_declaration() {
+    let (outcome, nodes, _) = review_nodes_run(&|text| {
+        text.replace(
+            "approved = \"merge\"\nfindings = \"fix\"",
+            "approved = \"code_review\"\nfindings = \"fix\"",
+        )
+        .replace(
+            "approved = \"behaviour_review\"\nfindings = \"behaviour_review\"",
+            "approved = \"merge\"\nfindings = \"fix\"",
+        )
+        .replace("pass = \"code_review\"", "pass = \"behaviour_review\"")
+    });
+    assert_eq!(outcome, Outcome::Done);
+    assert_eq!(nodes, ["behaviour_review", "code_review"]);
+}
+
+/// The check repair's node names a configured form: its job ends against
+/// that form, not the shipped repair form.
+#[test]
+fn a_check_repair_ends_with_its_node_s_configured_form() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world
+        .jobs
+        .script(JobKind::Check, JobState::Failed, check_ended("exit 1"));
+    let text = FORMAT_PIPELINE
+        .replace("RECEIPT", "receipt = false")
+        .replace(
+            "brief = \"repair\"\n",
+            "brief = \"repair\"\nform = \"fixit\"\n",
+        )
+        + "\n[forms.fixit.note]\nrequired = true\nreaders = [\"pr\"]\n";
+    let pipelines = yard::conductor::pipeline_load::RepoPipelines {
+        loaded: yard::conductor::pipeline_load::load(&text).unwrap(),
+        setting: Some(yard::conductor::pipeline_load::PipelineSetting::One(
+            "fmt".to_string(),
+        )),
+    };
+
+    assert_eq!(drive_on(&world, ticket, pipelines, &|_| {}), Outcome::Done);
+
+    let builds: Vec<_> = world
+        .store
+        .jobs(ticket)
+        .unwrap()
+        .into_iter()
+        .filter(|job| job.kind == JobKind::Build)
+        .collect();
+    assert_eq!(builds.len(), 2);
+    assert_eq!(world.store.job_node(builds[0].id).unwrap(), None);
+    assert_eq!(
+        world.store.job_node(builds[1].id).unwrap().as_deref(),
+        Some("form:fixit")
+    );
+}
+
+/// A `limit` on a `command` node bounds the cycle it is in: once its command
+/// has failed as often as the limit allows, the ticket parks with the
+/// limit's reason instead of running it again.
+#[test]
+fn a_command_node_s_own_limit_parks_the_ticket() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    for _ in 0..6 {
+        world
+            .jobs
+            .script(JobKind::Check, JobState::Failed, check_ended("exit 1"));
+    }
+    let text = FORMAT_PIPELINE.replace(
+        "RECEIPT",
+        "receipt = false\nlimit = { park = 2, reason = \"job_failed\" }",
+    );
+    let pipelines = yard::conductor::pipeline_load::RepoPipelines {
+        loaded: yard::conductor::pipeline_load::load(&text).unwrap(),
+        setting: Some(yard::conductor::pipeline_load::PipelineSetting::One(
+            "fmt".to_string(),
+        )),
+    };
+
+    let outcome = drive_on(&world, ticket, pipelines, &|_| {});
+
+    assert!(matches!(outcome, Outcome::Park(_)), "{outcome:?}");
+    let failed = world
+        .store
+        .events(ticket)
+        .unwrap()
+        .into_iter()
+        .filter(|event| event.name == "command.failed")
+        .count();
+    assert_eq!(failed, 1);
+}
+
+/// A file already uncommitted before the command, rewritten by it, is a
+/// change too: the paths dirty before and after are the same, the content
+/// is not.
+#[test]
+fn a_formatter_that_rewrites_an_already_dirty_file_is_fail() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let checks = Cell::new(0);
+    let at_start = |kind| {
+        if kind == JobKind::Build && checks.get() == 0 {
+            world.git.touch();
+            world.git.set_uncommitted(&["src/lib.rs"]);
+            world
+                .git
+                .set_worktree_diff("diff --git a/src/lib.rs b/src/lib.rs\n+one");
+        }
+        if kind == JobKind::Check {
+            checks.set(checks.get() + 1);
+            if checks.get() == 1 {
+                world
+                    .git
+                    .set_worktree_diff("diff --git a/src/lib.rs b/src/lib.rs\n+two");
+            }
+        }
+    };
+
+    drive_on(&world, ticket, format_pipelines(false), &at_start);
+
+    let names = nodes_done(&world, ticket);
+    assert_eq!(names[..2], ["build.done", "command.failed"], "{names:?}");
+    let failed = world
+        .store
+        .events(ticket)
+        .unwrap()
+        .into_iter()
+        .find(|event| event.name == "command.failed")
+        .unwrap();
+    assert_eq!(failed.payload["files"], serde_json::json!(["src/lib.rs"]));
+}
+
+/// A `command` node without `receipt = true` runs again on a tree it has
+/// passed: a fix whose commit holds the build's files runs the formatter
+/// again, while the check takes its receipt. With `receipt = true` the
+/// formatter takes its receipt too.
+#[test]
+fn a_command_without_a_receipt_runs_again_on_a_tree_it_has_passed() {
+    for (receipt, runs) in [(false, 2), (true, 1)] {
+        let world = World::new();
+        let ticket = world.ticket(TicketKind::Task, &[]);
+        one_finding(&world);
+        // The fix's commit holds the build's files.
+        world.git.set_tree("c2", "tree-c1");
+        assert_eq!(
+            drive_on(&world, ticket, format_pipelines(receipt), &|_| {}),
+            Outcome::Done
+        );
+        let formats = jobs_of(&world, JobKind::Check)
+            .into_iter()
+            .filter(|spec| spec.command.is_some())
+            .count();
+        assert_eq!(formats, runs, "receipt = {receipt}");
+        let done: Vec<serde_json::Value> = world
+            .store
+            .events(ticket)
+            .unwrap()
+            .into_iter()
+            .filter(|event| event.name == "command.done")
+            .map(|event| event.payload)
+            .collect();
+        assert_eq!(done.len(), 2, "receipt = {receipt}");
+        assert_eq!(done[1]["commit"], "c2");
+        assert_eq!(done[1].get("receipt").is_some(), receipt, "{}", done[1]);
+        // The check took its receipt either way.
+        assert_eq!(
+            checks_done(&world, ticket)[1]["receipt"],
+            checks_done(&world, ticket)[0]["job"]
+        );
+    }
+}
+
 /// The t-166 case: a ticket parked `surveyor` on a held finding whose text
 /// starts `UNDECIDED:`. A bare unpark parks it again at once, the finding
 /// still open. An unpark with a ruling closes the finding as `yard settle`
@@ -15905,6 +17693,7 @@ fn an_unpark_with_a_ruling_closes_the_undecided_finding_it_rules_on() {
     let world = World::new();
     let ticket = world.ticket(TicketKind::Task, &[]);
     let review = JobOutput::Review {
+        blocks_main: Vec::new(),
         findings: vec![(
             "UNDECIDED: does the widget warn on a fourth item?".to_string(),
             Cause::Implementation,
@@ -15979,4 +17768,503 @@ fn an_unpark_with_a_ruling_closes_the_undecided_finding_it_rules_on() {
     assert_eq!(parked(&world), ["surveyor", "surveyor"]);
     let kinds = world.job_kinds();
     assert_eq!(kinds.iter().filter(|k| **k == JobKind::Fix).count(), 1);
+}
+
+/// A conductor whose repo names `crates/loop/src/reviewer` for a second
+/// review by `surveyor`, and `scripts/check` as a file a required check
+/// runs (move.md, "A second review for named paths").
+fn second_review_conductor(world: &World) -> Conductor<'_> {
+    let mut conductor = world.conductor("lane-a");
+    conductor.config.second_review = Some(yard::config::SecondReviewGate {
+        paths: vec!["crates/loop/src/reviewer".to_string()],
+        check_paths: vec!["scripts/check".to_string()],
+        role: "surveyor".to_string(),
+    });
+    conductor
+}
+
+/// A world whose build runs on family `a` and whose reviews take `reviews`.
+fn second_review_world(reviews: &[(&str, &str)]) -> World {
+    let world = World::new();
+    world
+        .jobs
+        .use_list(JobKind::Build, Tier::Normal, vec![entry("a-1", "a")]);
+    let reviews = reviews
+        .iter()
+        .map(|(model, family)| entry(model, family))
+        .collect();
+    world.jobs.use_list(JobKind::Review, Tier::Normal, reviews);
+    world
+}
+
+/// The models of the ticket's review jobs, oldest first.
+fn review_models(world: &World, ticket: TicketId) -> Vec<String> {
+    let jobs = world.store.jobs(ticket).unwrap();
+    jobs.into_iter()
+        .filter(|job| job.kind == JobKind::Review)
+        .filter_map(|job| job.model)
+        .collect()
+}
+
+/// The ticket's pushed head, as its newest `push.done` names it.
+fn pushed_head(world: &World, ticket: TicketId) -> String {
+    let events = world.store.events(ticket).unwrap();
+    let pushed = events.iter().rev().find(|e| e.name == "push.done").unwrap();
+    pushed.payload["commit"].as_str().unwrap().to_string()
+}
+
+fn approve(world: &World, ticket: TicketId, role: &str, head: &str) {
+    append(
+        world,
+        ticket,
+        &Event::SecondReviewApproved {
+            role: role.to_string(),
+            head: CommitSha(head.to_string()),
+        },
+    );
+}
+
+/// A diff that touches a named path waits at merge for a review by a family
+/// neither the build (`a`) nor the first review (`b`) used, and merges once
+/// that review ends with no finding.
+#[test]
+fn a_named_path_merges_after_a_third_family_reviews_it() {
+    let world = second_review_world(&[("b-1", "b"), ("c-1", "c")]);
+    world
+        .git
+        .set_changed_paths(&["crates/loop/src/reviewer/mod.rs", "README.md"]);
+    let ticket = world.ticket(TicketKind::Task, &[]);
+
+    assert_eq!(
+        drive_with(&world, &second_review_conductor(&world), ticket),
+        Outcome::Done
+    );
+
+    assert_eq!(review_models(&world, ticket), ["b-1", "c-1"]);
+    let started = world.jobs.started();
+    let second = started
+        .iter()
+        .filter(|spec| spec.kind == JobKind::Review)
+        .nth(1)
+        .unwrap();
+    assert_eq!(second.authors, ["a", "b"]);
+    assert!(second.brief.contains("crates/loop/src/reviewer/mod.rs"));
+    let events = world.store.events(ticket).unwrap();
+    let due = events
+        .iter()
+        .find(|e| e.name == "second_review.due")
+        .unwrap();
+    assert_eq!(
+        due.payload,
+        serde_json::json!({
+            "head": pushed_head(&world, ticket),
+            "paths": ["crates/loop/src/reviewer/mod.rs"],
+            "role": "surveyor",
+        })
+    );
+    let nodes: Vec<_> = events
+        .iter()
+        .filter(|e| e.name == "review.done")
+        .map(|e| e.payload["node"].clone())
+        .collect();
+    assert!(
+        nodes.contains(&serde_json::json!("second_review")),
+        "{nodes:?}"
+    );
+    assert!(world.record(ticket).contains(&"merge.done".to_string()));
+}
+
+/// The second review's findings go through the usual fix round, and its
+/// own verify judges the fix.
+#[test]
+fn a_second_review_s_finding_is_fixed_and_verified_before_the_merge() {
+    let world = second_review_world(&[("b-1", "b"), ("c-1", "c")]);
+    world
+        .jobs
+        .use_list(JobKind::Verify, Tier::Normal, vec![entry("c-2", "c")]);
+    world
+        .git
+        .set_changed_paths(&["crates/loop/src/reviewer/mod.rs"]);
+    // The first review approves; the second finds one thing.
+    world.jobs.script(
+        JobKind::Review,
+        JobState::Succeeded,
+        JobOutput::Review {
+            findings: vec![],
+            blocks_main: vec![],
+        },
+    );
+    world.jobs.script(
+        JobKind::Review,
+        JobState::Succeeded,
+        JobOutput::Review {
+            findings: vec![(
+                "The reviewer drops a finding it cannot parse.".to_string(),
+                Cause::Implementation,
+            )],
+            blocks_main: vec![],
+        },
+    );
+    let ticket = world.ticket(TicketKind::Task, &[]);
+
+    assert_eq!(
+        drive_with(&world, &second_review_conductor(&world), ticket),
+        Outcome::Done
+    );
+
+    let kinds = world.job_kinds();
+    assert_eq!(kinds.iter().filter(|k| **k == JobKind::Fix).count(), 1);
+    assert_eq!(kinds.iter().filter(|k| **k == JobKind::Verify).count(), 1);
+    let events = world.store.events(ticket).unwrap();
+    let verify = events.iter().find(|e| e.name == "verify.done").unwrap();
+    assert_eq!(verify.payload["node"], "second_review");
+    assert!(world.record(ticket).contains(&"merge.done".to_string()));
+}
+
+/// With no third family on the review list, the merge waits with cause
+/// `second_review`, saying so, until `role` approves the head being merged.
+/// A test file under a named prefix is a match too.
+#[test]
+fn a_named_path_with_no_third_family_merges_on_the_role_s_approval() {
+    let world = second_review_world(&[("b-1", "b")]);
+    world
+        .git
+        .set_changed_paths(&["crates/loop/src/reviewer/tests/parse.rs"]);
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let conductor = second_review_conductor(&world);
+
+    let outcome = drive_with(&world, &conductor, ticket);
+    let Outcome::Wait {
+        on: Wait::SecondReview(why),
+        ..
+    } = &outcome
+    else {
+        panic!("{outcome:?}");
+    };
+    assert!(why.contains("no third model family"), "{why}");
+    assert!(why.contains("surveyor's approval"), "{why}");
+    assert!(!world.record(ticket).contains(&"parked".to_string()));
+
+    // An approval of another head, or by another role, does not count.
+    let head = pushed_head(&world, ticket);
+    approve(&world, ticket, "surveyor", "0ld");
+    approve(&world, ticket, "flywheel", &head);
+    assert!(matches!(
+        drive_with(&world, &conductor, ticket),
+        Outcome::Wait {
+            on: Wait::SecondReview(_),
+            ..
+        }
+    ));
+
+    approve(&world, ticket, "surveyor", &head);
+    assert_eq!(drive_with(&world, &conductor, ticket), Outcome::Done);
+    assert_eq!(review_models(&world, ticket), ["b-1"]);
+}
+
+/// A diff that touches no named path merges as it does today.
+#[test]
+fn a_diff_touching_no_named_path_merges_with_no_second_review() {
+    let world = second_review_world(&[("b-1", "b"), ("c-1", "c")]);
+    world
+        .git
+        .set_changed_paths(&["crates/loop/src/reviewers.rs", "README.md"]);
+    let ticket = world.ticket(TicketKind::Task, &[]);
+
+    assert_eq!(
+        drive_with(&world, &second_review_conductor(&world), ticket),
+        Outcome::Done
+    );
+
+    assert_eq!(review_models(&world, ticket), ["b-1"]);
+    assert!(
+        !world
+            .record(ticket)
+            .contains(&"second_review.due".to_string())
+    );
+}
+
+/// A diff that changes what a required check does waits for `role`'s
+/// approval, whatever the paths: no review stands in for it.
+#[test]
+fn a_change_to_a_required_check_waits_for_the_role_s_approval() {
+    let world = second_review_world(&[("b-1", "b"), ("c-1", "c")]);
+    world.git.set_changed_paths(&["scripts/check"]);
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let conductor = second_review_conductor(&world);
+
+    let outcome = drive_with(&world, &conductor, ticket);
+    let Outcome::Wait {
+        on: Wait::SecondReview(why),
+        ..
+    } = &outcome
+    else {
+        panic!("{outcome:?}");
+    };
+    assert!(why.contains("required check"), "{why}");
+    assert_eq!(review_models(&world, ticket), ["b-1"]);
+
+    approve(&world, ticket, "surveyor", &pushed_head(&world, ticket));
+    assert_eq!(drive_with(&world, &conductor, ticket), Outcome::Done);
+}
+
+/// An approval by a role the repo no longer names does not stop the review:
+/// after `role` changes, a head approved by the old role is reviewed by a
+/// third family when one is configured.
+#[test]
+fn an_approval_by_a_role_the_repo_dropped_does_not_stop_the_second_review() {
+    let world = second_review_world(&[("b-1", "b")]);
+    world
+        .git
+        .set_changed_paths(&["crates/loop/src/reviewer/mod.rs"]);
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let surveyor = second_review_conductor(&world);
+    assert!(matches!(
+        drive_with(&world, &surveyor, ticket),
+        Outcome::Wait {
+            on: Wait::SecondReview(_),
+            ..
+        }
+    ));
+    approve(&world, ticket, "surveyor", &pushed_head(&world, ticket));
+
+    // The repo now names flywheel, and a third family is configured.
+    world.jobs.use_list(
+        JobKind::Review,
+        Tier::Normal,
+        vec![entry("b-1", "b"), entry("c-1", "c")],
+    );
+    let mut flywheel = second_review_conductor(&world);
+    flywheel.config.second_review.as_mut().unwrap().role = "flywheel".to_string();
+    assert_eq!(drive_with(&world, &flywheel, ticket), Outcome::Done);
+
+    assert_eq!(review_models(&world, ticket), ["b-1", "c-1"]);
+}
+
+/// A first review that failed on family `b` and was done by `c` still rules
+/// `b` out of the second review.
+#[test]
+fn a_failed_first_review_attempt_s_family_is_left_out_of_the_second_review() {
+    let world = second_review_world(&[("b-1", "b"), ("c-1", "c")]);
+    world
+        .git
+        .set_changed_paths(&["crates/loop/src/reviewer/mod.rs"]);
+    world
+        .jobs
+        .script(JobKind::Review, JobState::Failed, JobOutput::None);
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let conductor = second_review_conductor(&world);
+    assert!(matches!(
+        drive_with(&world, &conductor, ticket),
+        Outcome::Park(_)
+    ));
+
+    // The retry can only run on `c`; the second review then has no family
+    // left, and waits.
+    world
+        .jobs
+        .use_list(JobKind::Review, Tier::Normal, vec![entry("c-1", "c")]);
+    unpark(&world, ticket);
+    assert!(matches!(
+        drive_with(&world, &conductor, ticket),
+        Outcome::Wait {
+            on: Wait::SecondReview(_),
+            ..
+        }
+    ));
+    // `b` is available again, but its failed first review attempt rules it
+    // out.
+    world.jobs.use_list(
+        JobKind::Review,
+        Tier::Normal,
+        vec![entry("b-1", "b"), entry("c-1", "c")],
+    );
+    let outcome = drive_with(&world, &conductor, ticket);
+    let models = review_models(&world, ticket);
+    assert_eq!(models, ["b-1", "c-1"], "{models:?}");
+    let Outcome::Wait {
+        on: Wait::SecondReview(why),
+        ..
+    } = &outcome
+    else {
+        panic!("{outcome:?}");
+    };
+    assert!(why.contains("no third model family"), "{why}");
+}
+
+/// A fix run on the second reviewer's own family takes that review's
+/// standing away: the merge waits for `role`.
+#[test]
+fn a_fix_on_the_second_reviewer_s_family_voids_that_review() {
+    let world = second_review_world(&[("b-1", "b"), ("c-1", "c")]);
+    world
+        .jobs
+        .use_list(JobKind::Fix, Tier::Normal, vec![entry("c-2", "c")]);
+    world
+        .jobs
+        .use_list(JobKind::Verify, Tier::Normal, vec![entry("b-2", "b")]);
+    world
+        .git
+        .set_changed_paths(&["crates/loop/src/reviewer/mod.rs"]);
+    world.jobs.script(
+        JobKind::Review,
+        JobState::Succeeded,
+        JobOutput::Review {
+            findings: vec![],
+            blocks_main: vec![],
+        },
+    );
+    world.jobs.script(
+        JobKind::Review,
+        JobState::Succeeded,
+        JobOutput::Review {
+            findings: vec![(
+                "The reviewer drops a finding it cannot parse.".to_string(),
+                Cause::Implementation,
+            )],
+            blocks_main: vec![],
+        },
+    );
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let conductor = second_review_conductor(&world);
+
+    let outcome = drive_with(&world, &conductor, ticket);
+    let Outcome::Wait {
+        on: Wait::SecondReview(why),
+        ..
+    } = &outcome
+    else {
+        panic!("{outcome:?}");
+    };
+    assert!(why.contains("also wrote a fix"), "{why}");
+    assert!(!world.record(ticket).contains(&"merge.done".to_string()));
+
+    approve(&world, ticket, "surveyor", &pushed_head(&world, ticket));
+    assert_eq!(drive_with(&world, &conductor, ticket), Outcome::Done);
+}
+
+/// pipeline.md section 4: a configured job node's `models` list reaches the
+/// pick, and its `session = "fresh"` governs the session, though the
+/// default pipeline's build node says otherwise.
+#[test]
+fn a_configured_job_node_s_models_and_session_govern_its_pick() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world
+        .jobs
+        .use_list(JobKind::Build, Tier::Normal, vec![entry("a-medium", "a")]);
+    let text = FORMAT_PIPELINE
+        .replace("RECEIPT", "receipt = false")
+        .replace(
+            "brief = \"build\"\ndone = \"format\"",
+            "brief = \"build\"\nmodels = \"diagnose\"\nsession = \"fresh\"\ndone = \"format\"",
+        );
+    let pipelines = yard::conductor::pipeline_load::RepoPipelines {
+        loaded: yard::conductor::pipeline_load::load(&text).unwrap(),
+        setting: Some(yard::conductor::pipeline_load::PipelineSetting::One(
+            "fmt".to_string(),
+        )),
+    };
+    assert_eq!(drive_on(&world, ticket, pipelines, &|_| {}), Outcome::Done);
+    assert!(
+        world
+            .jobs
+            .pick_models()
+            .contains(&(JobKind::Build, Some(JobKind::Diagnose))),
+        "{:?}",
+        world.jobs.pick_models()
+    );
+    let picked = world
+        .store
+        .events(ticket)
+        .unwrap()
+        .into_iter()
+        .find(|event| event.name == "job.model_picked")
+        .unwrap();
+    assert_eq!(picked.payload["session"], "fresh");
+}
+
+/// A job node named other than its brief, with `session = "continue"`, runs
+/// in the lane's session (the first is new, not fresh); and a `command`
+/// node's job is given no head, so the runner keeps it in the lane's
+/// worktree, the tree whose change the conductor reads.
+#[test]
+fn a_renamed_continue_node_keeps_its_session_and_a_command_runs_in_the_lane() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world
+        .jobs
+        .use_list(JobKind::Build, Tier::Normal, vec![entry("a-medium", "a")]);
+    let text = FORMAT_PIPELINE
+        .replace("RECEIPT", "receipt = false")
+        .replace("[pipeline.fmt.build]", "[pipeline.fmt.implement]")
+        .replace(
+            "brief = \"build\"\ndone",
+            "brief = \"build\"\nsession = \"continue\"\ndone",
+        );
+    let text = text.replace("done = \"build\"", "done = \"implement\"");
+    let pipelines = yard::conductor::pipeline_load::RepoPipelines {
+        loaded: yard::conductor::pipeline_load::load(&text).unwrap(),
+        setting: Some(yard::conductor::pipeline_load::PipelineSetting::One(
+            "fmt".to_string(),
+        )),
+    };
+    assert_eq!(drive_on(&world, ticket, pipelines, &|_| {}), Outcome::Done);
+    let picked = world
+        .store
+        .events(ticket)
+        .unwrap()
+        .into_iter()
+        .find(|event| event.name == "job.model_picked")
+        .unwrap();
+    assert_eq!(picked.payload["session"], "new");
+    let commands: Vec<_> = jobs_of(&world, JobKind::Check)
+        .into_iter()
+        .filter(|spec| spec.command.is_some())
+        .collect();
+    assert!(!commands.is_empty());
+    assert!(commands.iter().all(|spec| spec.head.is_none()));
+}
+
+/// t-711: the check of a head made by a merge of main at the CI wait fails
+/// and parks; an unpark with a ruling and no `--recheck` starts a fix job
+/// carrying the ruling, and the check runs only after it.
+#[test]
+fn a_ruling_on_a_failed_check_after_the_ci_wait_merged_main_starts_a_fix_with_the_ruling() {
+    let world = World::new();
+    let ticket = no_checks_at_the_pushed_head(&world);
+    conflict_on(&world, "c1");
+    world.clock.advance(Duration::from_secs(60 * 60));
+    world.git.set_merge_main(MergeMain::Merged(sha("m1")));
+    // The merged tree's check fails on a test the base passes.
+    let output = local_failure(&["widgets::holds_three"], &[]);
+    world.jobs.script(JobKind::Check, JobState::Failed, output);
+    let Outcome::Park(report) = world.run(ticket).outcome else {
+        panic!("expected a park");
+    };
+    assert_eq!(report.reason, ParkReason::JobFailed);
+    assert!(
+        world
+            .record(ticket)
+            .contains(&"wait_ci.merged_main".to_string())
+    );
+
+    let before = world.jobs.started().len();
+    unpark_ruling(&world, ticket, "raise that entry");
+    world.run(ticket);
+
+    // The first job after the unpark is the fix; a check follows it.
+    let after: Vec<JobKind> = world.jobs.started()[before..]
+        .iter()
+        .map(|spec| spec.kind)
+        .collect();
+    assert_eq!(after.first(), Some(&JobKind::Fix), "{after:?}");
+    assert!(after[1..].contains(&JobKind::Check), "{after:?}");
+    let fixes = jobs_of(&world, JobKind::Fix);
+    assert_eq!(fixes.len(), 1, "{:?}", world.record(ticket));
+    assert!(
+        fixes[0].brief.contains("raise that entry"),
+        "{}",
+        fixes[0].brief
+    );
 }

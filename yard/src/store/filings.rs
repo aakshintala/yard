@@ -78,6 +78,50 @@ impl Store {
         }
     }
 
+    /// The tests a check's base run found failing on main's code on a host
+    /// (`host.filed`) whose host ticket is open and of `repo`, each with
+    /// that ticket, by name, each once. Only a ticket titled
+    /// `Host fails test: <name>` counts: the one filed for a check timing
+    /// out names no test (order.md section 4, main's known failing tests).
+    pub fn open_host_failures(&self, repo: &str) -> Result<Vec<(String, TicketId)>, StoreError> {
+        let open = super::text(&TicketState::Open)?;
+        let mut statement = self.conn.prepare(
+            "SELECT json_extract(e.payload, '$.test'), t.id FROM events e
+             JOIN tickets t ON 't-' || t.id = json_extract(e.payload, '$.ticket')
+             WHERE e.name = 'host.filed' AND t.repo = ?1 AND t.state = ?2
+               AND t.title = 'Host fails test: ' || json_extract(e.payload, '$.test')
+             ORDER BY json_extract(e.payload, '$.test'), e.seq DESC",
+        )?;
+        let rows = statement
+            .query_map(params![repo, open], |row| {
+                Ok((row.get::<_, String>(0)?, TicketId(row.get(1)?)))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut tests: Vec<(String, TicketId)> = Vec::new();
+        for (test, ticket) in rows {
+            if !tests.iter().any(|(known, _)| *known == test) {
+                tests.push((test, ticket));
+            }
+        }
+        Ok(tests)
+    }
+
+    /// The open ticket of `repo` marked as the fix for its red main first
+    /// (order.md section 4), when one is.
+    pub fn red_main_fix(&self, repo: &str) -> Result<Option<TicketId>, StoreError> {
+        let open = super::text(&TicketState::Open)?;
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT id FROM tickets
+                 WHERE repo = ?1 AND state = ?2 AND fixes_main_at IS NOT NULL
+                 ORDER BY fixes_main_at, id LIMIT 1",
+                params![repo, open],
+                |row| row.get(0).map(TicketId),
+            )
+            .optional()?)
+    }
+
     /// How many `flake.seen` name `test`, on every record.
     pub fn flake_sightings(&self, test: &str) -> Result<u64, StoreError> {
         Ok(self.conn.query_row(
@@ -331,6 +375,102 @@ impl Store {
     }
 }
 
+/// The events that file a bug from a review finding or a flake sighting,
+/// whose `ticket` field names the bug: the bugs [`Store::ask_triage`] reads.
+const BUG_FILINGS: [&str; 3] = ["finding.filed", "sighting.filed", "flake.filed"];
+
+/// The event on a bug's record of the one post that asked its triage role
+/// to triage it (`docs/design/order.md`, Amendment 2026-12-10, O8).
+pub const TRIAGE_ASKED: &str = "triage.asked";
+
+/// How long a filed bug may go without a milestone before its triage role
+/// is asked: 24 hours from its filing.
+pub const TRIAGE_AFTER_MS: i64 = 24 * 60 * 60 * 1000;
+
+impl Store {
+    /// Post once to the triage role about each open bug the conductor filed
+    /// from a review finding or a flake, in a repo with at least one
+    /// milestone, that still has no milestone 24 hours after it was filed
+    /// (`docs/design/order.md`, Amendment 2026-12-10, O8; D-531-1). The note
+    /// goes from `yardd` to `triage` with the ticket set, and
+    /// [`TRIAGE_ASKED`] on the bug's record keeps it from being sent again.
+    /// Each bug is read again inside the transaction that posts, so a
+    /// milestone or a close that lands first ends its wait. Returns the bugs
+    /// asked about.
+    pub fn ask_triage(&self, triage: &str) -> Result<Vec<TicketId>, StoreError> {
+        let mut asked = Vec::new();
+        for id in self.untriaged_bugs(None)? {
+            if self.ask_one(id, triage)? {
+                asked.push(id);
+            }
+        }
+        Ok(asked)
+    }
+
+    /// Post to `triage` about bug `id` and record it, if the bug still
+    /// qualifies when the write transaction starts.
+    fn ask_one(&self, id: TicketId, triage: &str) -> Result<bool, StoreError> {
+        self.atomically(|| {
+            if self.untriaged_bugs(Some(id))?.is_empty() {
+                return Ok(false);
+            }
+            let ticket = self.ticket(id)?;
+            let post = self.new_post(&super::NewPost {
+                sender: super::YARDD.to_string(),
+                addressee: Some(triage.to_string()),
+                kind: super::PostKind::Note,
+                ticket: Some(id),
+                reply_to: None,
+                body: format!(
+                    "{id} has no milestone 24 hours after the conductor filed it: {}. \
+                     Triage it as order.md, \"Amendment 2026-12-10: every bug leaves \
+                     triage with a milestone\", asks: give it the first milestone, its \
+                     feature's milestone, or close it with the reason.",
+                    ticket.title
+                ),
+            })?;
+            self.append_event(id, TRIAGE_ASKED, &json!({"to": triage, "post": post.id}))?;
+            Ok(true)
+        })
+    }
+
+    /// The open conductor-filed bugs of repos with a milestone that have none
+    /// and have not been asked about, filed over a day ago; only `only` when
+    /// it is given.
+    fn untriaged_bugs(&self, only: Option<TicketId>) -> Result<Vec<TicketId>, StoreError> {
+        let open = super::text(&TicketState::Open)?;
+        let mut statement = self.conn.prepare(
+            "SELECT t.id FROM tickets t
+             WHERE t.state = ?1 AND t.kind = 'bug'
+               AND (t.milestone IS NULL OR t.milestone = '')
+               AND t.created_at <= ?2
+               AND (?7 IS NULL OR t.id = ?7)
+               AND EXISTS (SELECT 1 FROM milestones m WHERE m.repo = t.repo)
+               AND EXISTS (SELECT 1 FROM events e
+                           WHERE e.name IN (?3, ?4, ?5)
+                             AND json_extract(e.payload, '$.ticket') = 't-' || t.id)
+               AND NOT EXISTS (SELECT 1 FROM events e
+                               WHERE e.ticket_id = t.id AND e.name = ?6)
+             ORDER BY t.id",
+        )?;
+        let ids = statement
+            .query_map(
+                params![
+                    open,
+                    self.now().0 - TRIAGE_AFTER_MS,
+                    BUG_FILINGS[0],
+                    BUG_FILINGS[1],
+                    BUG_FILINGS[2],
+                    TRIAGE_ASKED,
+                    only.map(|id| id.0)
+                ],
+                |row| row.get(0).map(TicketId),
+            )?
+            .collect::<Result<_, _>>()?;
+        Ok(ids)
+    }
+}
+
 /// The close of a flake ticket that a sighting does not reopen.
 struct Close {
     reason: String,
@@ -362,6 +502,110 @@ mod tests {
 
     use super::*;
     use crate::store::testing::{new_ticket, store, ticket};
+
+    /// A bug filed from `filing` on another ticket's record, and a task in
+    /// milestone `v1` so its repo has a milestone. Returns the bug.
+    fn filed_bug(store: &Store, filing: &str) -> TicketId {
+        let from = ticket(store, "from", &[]).id;
+        let other = ticket(store, "planned", &[]).id;
+        store.set_milestone(other, Some("v1")).unwrap();
+        let mut new = new_ticket("Drops an item", &[]);
+        new.kind = super::super::TicketKind::Bug;
+        let bug = store.new_ticket(&new).unwrap().id;
+        store
+            .append_event(from, filing, &json!({"test": "a", "ticket": bug}))
+            .unwrap();
+        bug
+    }
+
+    const SURVEYOR: &str = "surveyor";
+
+    const DAY: Duration = Duration::from_millis(TRIAGE_AFTER_MS as u64);
+
+    /// Order O8 (`docs/design/order.md`, Amendment 2026-12-10).
+    #[test]
+    fn a_filed_bug_with_no_milestone_after_a_day_gets_one_post_to_triage() {
+        for filing in ["flake.filed", "finding.filed", "sighting.filed"] {
+            let (store, clock) = store();
+            let bug = filed_bug(&store, filing);
+            clock.advance(DAY - Duration::from_millis(1));
+            assert_eq!(store.ask_triage(SURVEYOR).unwrap(), [], "{filing}");
+            clock.advance(Duration::from_millis(1));
+            assert_eq!(store.ask_triage(SURVEYOR).unwrap(), [bug], "{filing}");
+            let asked: Vec<_> = store
+                .events(bug)
+                .unwrap()
+                .into_iter()
+                .filter(|event| event.name == TRIAGE_ASKED)
+                .collect();
+            let [asked] = asked.try_into().unwrap();
+            assert_eq!(asked.payload["to"], "surveyor");
+            let post = store.post(asked.payload["post"].as_i64().unwrap()).unwrap();
+            assert_eq!(post.sender, "yardd");
+            assert_eq!(post.addressee, "surveyor");
+            assert_eq!(post.ticket, Some(bug));
+            assert!(post.body.contains(&bug.to_string()), "{}", post.body);
+            assert!(post.body.contains("Amendment 2026-12-10"), "{}", post.body);
+            // Never a second post for the same bug.
+            clock.advance(DAY);
+            assert_eq!(store.ask_triage(SURVEYOR).unwrap(), [], "{filing}");
+        }
+    }
+
+    #[test]
+    fn a_milestone_or_a_close_ends_the_wait_for_triage() {
+        let (store, clock) = store();
+        let set = filed_bug(&store, "flake.filed");
+        let closed = filed_bug(&store, "finding.filed");
+        store.set_milestone(set, Some("v1")).unwrap();
+        store.close_ticket(closed).unwrap();
+        clock.advance(DAY);
+        assert_eq!(store.ask_triage(SURVEYOR).unwrap(), []);
+    }
+
+    /// The bug is read again where the post is written: a milestone set
+    /// after the pass listed it, or a close, sends no reminder.
+    #[test]
+    fn a_milestone_or_close_landing_before_the_post_sends_no_reminder() {
+        let (store, clock) = store();
+        let set = filed_bug(&store, "flake.filed");
+        let closed = filed_bug(&store, "finding.filed");
+        clock.advance(DAY);
+        assert_eq!(store.untriaged_bugs(None).unwrap(), [set, closed]);
+        store.set_milestone(set, Some("v1")).unwrap();
+        store.close_ticket(closed).unwrap();
+        assert!(!store.ask_one(set, "flywheel").unwrap());
+        assert!(!store.ask_one(closed, "flywheel").unwrap());
+        for id in [set, closed] {
+            assert!(
+                store
+                    .events(id)
+                    .unwrap()
+                    .iter()
+                    .all(|event| event.name != TRIAGE_ASKED),
+                "{id}"
+            );
+        }
+    }
+
+    #[test]
+    fn triage_is_not_asked_about_a_bug_filed_by_hand_or_in_a_repo_with_no_milestones() {
+        let (store, clock) = store();
+        // By hand: no filing event names it.
+        let mut new = new_ticket("Drops an item", &[]);
+        new.kind = super::super::TicketKind::Bug;
+        store.new_ticket(&new).unwrap();
+        // Filed by the conductor, but its repo has no milestone.
+        let from = ticket(&store, "from", &[]).id;
+        new.repo = "example/gadgets".to_string();
+        let bare = store.new_ticket(&new).unwrap().id;
+        store
+            .append_event(from, "flake.filed", &json!({"test": "a", "ticket": bare}))
+            .unwrap();
+        store.set_milestone(from, Some("v1")).unwrap();
+        clock.advance(DAY);
+        assert_eq!(store.ask_triage(SURVEYOR).unwrap(), []);
+    }
 
     #[test]
     fn a_test_is_filed_once_across_records_and_the_rest_is_written_with_it() {

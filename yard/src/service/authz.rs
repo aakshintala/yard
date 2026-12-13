@@ -4,8 +4,8 @@
 use super::actor::{Actor, role_of};
 use crate::cli::{
     ActivationCommand, BuildCommand, Command, CommitmentCommand, FileCommand, JobCommand,
-    JournalCommand, LessonCommand, PostArgs, RoleCommand, TicketCommand, TokenCommand, UnparkArgs,
-    WorkCommand,
+    JournalCommand, LessonCommand, MilestoneCommand, PostArgs, RoleCommand, TicketCommand,
+    TokenCommand, UnparkArgs, WorkCommand,
 };
 use crate::conductor::{Event, ParkReason};
 use crate::config::Config;
@@ -27,9 +27,12 @@ pub trait Facts {
     fn merged(&self, ticket: TicketId) -> Result<bool, StoreError>;
     /// The ticket's repo, `owner/name`.
     fn repo(&self, ticket: TicketId) -> Result<String, StoreError>;
-    /// Whether, with review trust on, yardd has a review or verify job
-    /// running on a ticket of `repo`: what it sent the review worker.
-    fn review_launched(&self, repo: &str) -> Result<bool, StoreError>;
+    /// Whether the review worker may have a token for `repo` for the job
+    /// under `job`: with review trust on, the job has a receipt, has not
+    /// ended, and the receipt's repo is `repo` ([`Store::review_grant`]).
+    /// `Err(why)` when not.
+    fn review_grant(&self, repo: &str, job: Option<&str>)
+    -> Result<Result<(), String>, StoreError>;
     /// The role that owns a commitment.
     fn commitment_role(&self, id: i64) -> Result<String, StoreError>;
     /// The role that owns a lesson, live or retired.
@@ -59,8 +62,12 @@ impl Facts for Store {
         Ok(self.ticket(ticket)?.repo)
     }
 
-    fn review_launched(&self, repo: &str) -> Result<bool, StoreError> {
-        Store::review_launched(self, repo)
+    fn review_grant(
+        &self,
+        repo: &str,
+        job: Option<&str>,
+    ) -> Result<Result<(), String>, StoreError> {
+        Store::review_grant(self, repo, job)
     }
 
     fn commitment_role(&self, id: i64) -> Result<String, StoreError> {
@@ -161,9 +168,10 @@ pub fn authorize(
     let role = matches!(who, Who::Role(_));
     match command {
         Command::Ticket { command } => match command {
-            TicketCommand::Show { .. } | TicketCommand::List { .. } | TicketCommand::Ready => {
-                Ok(())
-            }
+            TicketCommand::Show { .. }
+            | TicketCommand::Template { .. }
+            | TicketCommand::List { .. }
+            | TicketCommand::Ready => Ok(()),
             // The table gives a worker flake and host tickets. Those are
             // filed by the conductor's pass inside yardd
             // (`Store::file_once`), once per test, under the claim; this
@@ -249,6 +257,12 @@ pub fn authorize(
                 _ if role => Ok(()),
                 _ => refuse("file a capture ticket"),
             },
+            // pipeline.md, "Contract changes": `ticket place` is a role's.
+            TicketCommand::Place { .. } => match who {
+                Admin => Ok(()),
+                _ if role => Ok(()),
+                _ => refuse("place a ticket at a node: only a role may"),
+            },
             // move.md section 3: a role can set a hold on any ticket that is
             // not running; switchyard is a role.
             TicketCommand::Hold(crate::cli::HoldArgs { .. }) => match who {
@@ -256,6 +270,15 @@ pub fn authorize(
                 _ if role => Ok(()),
                 _ => refuse("set a ticket's holds"),
             },
+        },
+        // pipeline.md, "Contract changes": `pipeline check` reads every
+        // open ticket's record against a file: a role's.
+        Command::Pipeline {
+            command: crate::cli::PipelineCommand::Check { .. },
+        } => match who {
+            Admin => Ok(()),
+            _ if role => Ok(()),
+            _ => refuse("check a pipeline against the open tickets: only a role may"),
         },
         // pipeline.md, "Contract changes": every identity may read it; so
         // too where waiting went (worker.md section 6b).
@@ -284,6 +307,13 @@ pub fn authorize(
             Admin => Ok(()),
             _ if role => Ok(()),
             _ => refuse("acknowledge a round alert"),
+        },
+        // Which role may approve is the repo's `second_review.role`, which
+        // the command checks against `--by`, itself the caller's own name.
+        Command::Approve { .. } => match who {
+            Admin => Ok(()),
+            _ if role => Ok(()),
+            _ => refuse("approve a head for merge"),
         },
         // pipeline.md section 5: a role that distrusts a receipt.
         Command::Check { .. } => match who {
@@ -393,6 +423,18 @@ pub fn authorize(
             _ if role => Ok(()),
             _ => refuse("answer a ticket's questions"),
         },
+        // `docs/contracts.md`: any role or admin orders the milestones; a
+        // lane never does. Anyone may read the order.
+        Command::Milestone {
+            command: MilestoneCommand::Rank { .. },
+        } => match who {
+            Admin => Ok(()),
+            _ if role => Ok(()),
+            _ => refuse("rank a milestone: only a role or admin orders milestones"),
+        },
+        Command::Milestone {
+            command: MilestoneCommand::List { .. },
+        } => Ok(()),
         Command::Settle { .. } => match who {
             Admin => Ok(()),
             _ if role => Ok(()),
@@ -463,6 +505,11 @@ pub fn authorize(
             Admin => Ok(()),
             _ => refuse("turn review trust on: only admin does"),
         },
+        // The file is the owner's; admin puts it in force (settings.md).
+        Command::Config { .. } => match who {
+            Admin => Ok(()),
+            _ => refuse("reload yardd's config: only admin does"),
+        },
         // The CLI forms of the console's restart and stop-lane buttons.
         Command::Restart { .. } | Command::Lane { .. } => match who {
             Owner | Admin => Ok(()),
@@ -481,15 +528,29 @@ pub fn authorize(
             _ if role => Ok(()),
             _ => refuse("set a host's caps"),
         },
-        // settings.md, `yard set`: every role and admin; no lane, no worker.
+        // Every role and admin; no lane and no worker (settings.md). That a
+        // value admin set is admin's is the store's rule.
+        Command::Set(_) => match who {
+            Admin => Ok(()),
+            _ if role => Ok(()),
+            _ => refuse("set an operating setting"),
+        },
         Command::Settings => match who {
             Admin => Ok(()),
             _ if role => Ok(()),
-            _ => refuse("read the settings"),
+            _ => refuse("read the operating settings"),
         },
         Command::Work {
             command: WorkCommand::List,
         } => Ok(()),
+        // A role's rights are kept settings: no role adds or removes one
+        // (roles.md, Amendment 2026-12-09).
+        Command::Role {
+            command: RoleCommand::Add { .. } | RoleCommand::Remove { .. },
+        } => match who {
+            Admin => Ok(()),
+            _ => refuse("add or remove a role: only admin does"),
+        },
         // A role's mark (console-api.md, Role marks): anyone reads one or
         // the set; a role sets its own, admin any role's.
         Command::Role {
@@ -704,16 +765,22 @@ pub fn authorize(
             Who::Role(role) if holds_workflows(config, role) => Ok(()),
             _ => refuse("get a GitHub token with `workflows`: it needs the `workflows` grant"),
         },
-        Command::GhToken { repo, .. } => match who {
+        Command::GhToken { repo, job, .. } => match who {
             Admin | Worker(_) => Ok(()),
             Lane(own) => check(
                 facts.repo(own).map(|own| own == *repo),
                 "get a GitHub token for a repo other than its ticket's",
             ),
-            ReviewWorker => check(
-                facts.review_launched(repo),
-                "get a GitHub token for a repo it was sent no review or verify job of",
-            ),
+            // Only from the job's receipt, never from what yardd wrote at
+            // its send (identities.md, the amendment of 2026-12-06).
+            ReviewWorker => match facts.review_grant(repo, job.as_deref()) {
+                Ok(Ok(())) => Ok(()),
+                Ok(Err(why)) => refuse(&format!(
+                    "get a GitHub token for {repo}: {why}; the review worker gets one only \
+                     for a job of that repo with a receipt that has not ended"
+                )),
+                Err(error) => Err(Refusal(format!("{name} could not be checked: {error}"))),
+            },
             _ => refuse("get a GitHub token"),
         },
         Command::Credential { .. } => Err(Refusal(
@@ -853,12 +920,17 @@ pub fn always_applied(command: &Command) -> bool {
             | Command::Host { .. }
             | Command::Alert { .. }
             | Command::Review { .. }
+            | Command::Config { .. }
             | Command::Check { .. }
             | Command::Restart { .. }
             | Command::Lane { .. }
             | Command::Caps { .. }
+            | Command::Set(_)
             | Command::Settings
             | Command::Decision { .. }
+            | Command::Milestone {
+                command: MilestoneCommand::Rank { .. }
+            }
             | Command::Answer(crate::cli::AnswerArgs {
                 owner_said: Some(_),
                 ..
@@ -883,6 +955,8 @@ pub fn always_applied(command: &Command) -> bool {
             | Command::Archive { .. }
             | Command::Work {
                 command: WorkCommand::Open { .. }
+                    | WorkCommand::Hide { .. }
+                    | WorkCommand::Show { .. }
             }
             // New with marks: its row holds under every `enforce` value.
             | Command::Role { .. }
@@ -955,8 +1029,17 @@ mod tests {
         fn repo(&self, _: TicketId) -> Result<String, StoreError> {
             self.get("o/r".to_string())
         }
-        fn review_launched(&self, repo: &str) -> Result<bool, StoreError> {
-            self.get(self.review && repo == "o/r")
+        fn review_grant(
+            &self,
+            repo: &str,
+            job: Option<&str>,
+        ) -> Result<Result<(), String>, StoreError> {
+            let granted = self.review && repo == "o/r" && job == Some("t-1-review-1-1");
+            self.get(
+                granted
+                    .then_some(())
+                    .ok_or_else(|| "no receipt".to_string()),
+            )
         }
 
         // Every commitment and lesson is surveyor's.
@@ -1317,9 +1400,34 @@ mod tests {
         row(&["run", "t-1"], &facts, "-yyyyyy--");
         row(&["ack", "t-1"], &facts, "-yyyy----");
         row(&["check", "forget", "t-1"], &facts, "-yyyy----");
+        row(
+            &["pipeline", "check", "p.toml", "--against-open"],
+            &facts,
+            "-yyyy----",
+        );
+        row(
+            &["ticket", "place", "t-1", "merge", "--decision", "D-1-1"],
+            &facts,
+            "-yyyy----",
+        );
         row(&["unpark", "t-1"], &facts, "yyyyyy---");
         row(&["answer", "t-1", "--text", "A"], &facts, "-yyyy----");
         row(&["settle", "t-1", "3", "--text", "R"], &facts, "-yyyy----");
+        // Any role or admin orders milestones; a lane never.
+        row(
+            &["milestone", "rank", "v1", "1", "--why", "W"],
+            &facts,
+            "-yyyy----",
+        );
+        assert!(always_applied(&command(&[
+            "milestone",
+            "rank",
+            "v1",
+            "1",
+            "--why",
+            "W"
+        ])));
+        row(&["milestone", "list"], &facts, "yyyyyyyy-");
         row(&["pause"], &facts, "yyyyy----");
         row(&["resume"], &facts, "yyyyy----");
         row(&["resume", "--why", "W"], &facts, "yyyyy----");
@@ -1328,6 +1436,27 @@ mod tests {
             &facts,
             "-yyyy----",
         );
+        // settings.md: every role and admin; a lane and a worker never,
+        // whatever `enforce`.
+        row(
+            &["set", "waits.ci_minutes", "90", "--why", "W"],
+            &facts,
+            "-yyyy----",
+        );
+        row(
+            &["set", "waits.ci_minutes", "--clear", "--why", "W"],
+            &facts,
+            "-yyyy----",
+        );
+        row(&["settings"], &facts, "-yyyy----");
+        assert!(always_applied(&command(&[
+            "set",
+            "models.fix",
+            "[\"a\"]",
+            "--why",
+            "W"
+        ])));
+        assert!(always_applied(&command(&["settings"])));
         row(&["job", "stop", "t-1", "--why", "W"], &facts, "-yyyy----");
         row(&["job", "cancel", "t-1", "--why", "W"], &facts, "-yyyy----");
         // A lane may not move its own job to other tools.
@@ -1678,17 +1807,33 @@ mod tests {
         );
     }
 
-    /// D-63-1, item 5: the review worker gets a token only for a repo
-    /// yardd sent it a review or verify job of.
+    /// The amendment of 2026-12-06: the review worker gets a token only
+    /// for a job it names that has a receipt for that repo.
     #[test]
-    fn a_review_worker_gets_a_github_token_only_for_what_it_was_sent() {
+    fn a_review_worker_gets_a_github_token_only_from_a_receipt() {
         let facts = Fixed {
             review: true,
             ..holding()
         };
-        //                                                      oasfslwru
-        row(&["gh-token", "--repo", "o/r"], &facts, "-y---yyy-");
-        row(&["gh-token", "--repo", "o/other"], &facts, "-y----y--");
+        let job = "t-1-review-1-1";
+        //                                                                 oasfslwru
+        row(
+            &["gh-token", "--repo", "o/r", "--job", job],
+            &facts,
+            "-y---yyy-",
+        );
+        row(
+            &["gh-token", "--repo", "o/other", "--job", job],
+            &facts,
+            "-y----y--",
+        );
+        row(&["gh-token", "--repo", "o/r"], &facts, "-y---yy--");
+        let other = "t-1-review-1-2";
+        row(
+            &["gh-token", "--repo", "o/r", "--job", other],
+            &facts,
+            "-y---yy--",
+        );
     }
 
     /// D-161-1: `gh-token --workflows` gives the conductor's set plus

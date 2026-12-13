@@ -17,7 +17,9 @@
 
 pub mod accounts;
 pub mod activations;
+pub mod base_branch;
 pub mod brief;
+pub mod briefs;
 pub mod cli;
 pub mod conductor;
 pub mod config;
@@ -31,9 +33,12 @@ pub mod push;
 pub mod sends;
 pub mod service;
 pub mod session_log;
+pub mod settings;
 pub mod standup;
 pub mod store;
+pub mod summaries;
 pub mod sync;
+pub mod templates;
 #[cfg(test)]
 pub(crate) mod testing;
 pub mod types;

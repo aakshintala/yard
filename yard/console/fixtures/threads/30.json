@@ -275,10 +275,12 @@
     "text": null,
     "upto": null,
     "at": null,
-    "pending": true
+    "pending": true,
+    "error": null
   },
   "continues": null,
   "ci_failed": null,
+  "park_offer": null,
   "continued_in": [],
   "reading": [
     {

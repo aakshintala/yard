@@ -11,7 +11,7 @@ const HTML: &[u8] = b"<!doctype html><title>t</title><script>document.title='ran
 
 /// `method` to `path` with `body`, `extra` header lines and the session
 /// when given: the answer's head and body.
-fn call(
+pub(super) fn call(
     world: &World,
     session: Option<&str>,
     method: &str,
@@ -41,7 +41,7 @@ fn call(
 }
 
 /// Upload `bytes` named `name` (sent percent-encoded): the status and reply.
-fn upload(world: &World, session: &str, name: &str, bytes: &[u8]) -> (String, Value) {
+pub(super) fn upload(world: &World, session: &str, name: &str, bytes: &[u8]) -> (String, Value) {
     let encoded: String = name
         .bytes()
         .map(|b| match b.is_ascii_alphanumeric() || b == b'.' {
@@ -58,14 +58,14 @@ fn upload(world: &World, session: &str, name: &str, bytes: &[u8]) -> (String, Va
     )
 }
 
-fn uploaded(world: &World, session: &str, name: &str, bytes: &[u8]) -> i64 {
+pub(super) fn uploaded(world: &World, session: &str, name: &str, bytes: &[u8]) -> i64 {
     let (code, reply) = upload(world, session, name, bytes);
     assert_eq!(code, "200", "{reply}");
     reply["id"].as_i64().unwrap()
 }
 
 /// A JSON write in the session: the status and reply.
-fn write(world: &World, session: &str, path: &str, body: &Value) -> (String, Value) {
+pub(super) fn write(world: &World, session: &str, path: &str, body: &Value) -> (String, Value) {
     let (head, reply) = call(
         world,
         Some(session),
@@ -179,6 +179,34 @@ fn an_upload_is_stored_by_hash_and_a_bad_one_is_refused() {
         HTML,
     );
     assert_eq!(status(&head), "401");
+}
+
+#[test]
+fn settings_reads_the_space_used_as_the_upload_check_counts_it() {
+    let (world, phone) = enrolled_with("files-used", false);
+    let s = &phone.session;
+    let read = |world: &World| {
+        let (head, body) = call(world, Some(s), "GET", "/api/settings", "", &[]);
+        assert_eq!(status(&head), "200", "{head}");
+        serde_json::from_slice::<Value>(&body).unwrap()
+    };
+    assert_eq!(read(&world)["files"]["used_bytes"], 0);
+    uploaded(&world, s, "page.html", HTML);
+    uploaded(&world, s, "shot.png", &png(320, 240));
+    // The same bytes again are held once.
+    uploaded(&world, s, "again.html", HTML);
+    let used = world.store.files_used_bytes().unwrap();
+    assert_eq!(used as usize, HTML.len() + png(320, 240).len());
+    let value = read(&world);
+    assert_eq!(value["files"]["used_bytes"], used);
+    // The limit the Files row reads it against is an operating setting (D-324-1).
+    let limit = value["operating"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["key"] == "console.files_max_total_bytes")
+        .unwrap();
+    assert_eq!(limit["value"], world.config.file_limits().max_total);
 }
 
 #[test]

@@ -2879,6 +2879,26 @@ mod tests {
         }
     }
 
+    /// t-364: the rendered preamble says a reply in a shared thread
+    /// carries `--seen`, in one sentence.
+    #[test]
+    fn the_rendered_preamble_says_a_reply_in_a_shared_thread_carries_seen() {
+        let (store, _) = store();
+        let note = write(&store, PostKind::Note, None, "Look.");
+        let brief = brief_with(&store, &Role::default(), &format!("post:{}", note.id));
+        let preamble = part(&brief, "How an activation works");
+        let rule = "In a shared thread add `--seen <id>` (`seen:` of `yard read`).";
+        assert!(preamble.contains(rule), "{preamble}");
+        // D-364-2: a question's options argue what each gains and costs, and
+        // the example's first option states its cost.
+        for kept in [
+            "what it gains and what it costs",
+            "No failed builds, for $4 a month.",
+        ] {
+            assert!(preamble.contains(kept), "{kept}");
+        }
+    }
+
     /// Where a role's thread goes (console-api.md, Amendment 2026-12-08
     /// (22), "Channels are not tied to tickets"): the thread it is in; else
     /// the channel whose subject fits; else a new channel, not General.

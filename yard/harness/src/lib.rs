@@ -12,6 +12,7 @@
 pub mod claude;
 pub mod fiber;
 mod inbox;
+pub mod muse;
 pub mod pricing;
 mod process;
 pub mod status;
@@ -157,6 +158,9 @@ pub enum Driver {
     /// Sessions run in Fiber's hub, a daemon reached over a socket; they do
     /// not get the job's environment.
     Fiber,
+    /// Muse's own CLI, `muse exec`: it bills the Muse subscription. Its
+    /// runs take no message mid-run, so a send is `held`.
+    Muse,
 }
 
 impl Driver {
@@ -165,11 +169,63 @@ impl Driver {
         match name {
             "claude" => Some(Driver::Claude),
             "fiber" => Some(Driver::Fiber),
+            "muse" => Some(Driver::Muse),
             _ => None,
         }
     }
 
-    pub const NAMES: [&str; 2] = ["claude", "fiber"];
+    pub const NAMES: [&str; 3] = ["claude", "fiber", "muse"];
+
+    /// The variable and value that make this harness compact a session at
+    /// `tokens` of context, set in the job's environment. `None` for a
+    /// harness that takes none: a Fiber session gets no environment, and Muse
+    /// has no such variable.
+    pub fn compact_window(self, tokens: u64) -> Option<(String, String)> {
+        match self {
+            Driver::Claude => Some((claude::COMPACT_WINDOW_VAR.to_string(), tokens.to_string())),
+            Driver::Fiber | Driver::Muse => None,
+        }
+    }
+
+    /// The directory this harness keeps the files of the sessions run in
+    /// `cwd` in, on this host, as the user `var` reads the environment of.
+    /// `None` for a harness whose sessions are kept elsewhere: Fiber's are
+    /// in its hub, and Muse's are found by session id (`muse::session_log`).
+    pub fn sessions_dir(
+        self,
+        cwd: &std::path::Path,
+        var: &dyn Fn(&str) -> Option<String>,
+    ) -> Option<PathBuf> {
+        match self {
+            Driver::Claude => claude::sessions_dir(cwd, var),
+            Driver::Fiber | Driver::Muse => None,
+        }
+    }
+
+    /// Delete what this harness keeps of the sessions run in `cwd` on this
+    /// host, as the user `var` reads the environment of: Claude Code's
+    /// files in [`Driver::sessions_dir`], Fiber's sessions in its hub
+    /// ([`fiber::forget::forget`]). None kept is nothing to delete; the
+    /// error says what could not be deleted.
+    pub fn forget_sessions(
+        self,
+        cwd: &std::path::Path,
+        var: &dyn Fn(&str) -> Option<String>,
+    ) -> Result<(), String> {
+        if self == Driver::Fiber {
+            return fiber::forget::forget(cwd, var);
+        }
+        let Some(dir) = self.sessions_dir(cwd, var) else {
+            return Ok(());
+        };
+        match std::fs::remove_dir_all(&dir) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(format!(
+                "cannot remove the sessions at {}: {error}",
+                dir.display()
+            )),
+            _ => Ok(()),
+        }
+    }
 }
 
 /// What to run.
@@ -200,6 +256,17 @@ pub struct Spec {
     /// The MCP tool Claude Code puts a permission prompt to; None for a
     /// run that gets none (a lane job), and for Fiber.
     pub prompt_tool: Option<PromptTool>,
+    /// Days the harness keeps this session's file, where it has a setting
+    /// for it (Claude Code's `cleanupPeriodDays`); Fiber's sessions are in
+    /// its hub and take none. None leaves the harness's own.
+    pub keep_days: Option<u64>,
+    /// The context, in tokens, the session compacts at, for a harness that
+    /// takes it in its own settings: a new Fiber session starts with it as
+    /// `compaction.tokens` (`docs/design/pipeline.md`, section 4). Fiber's
+    /// hub resumes a session with no settings, so a resumed one keeps
+    /// Fiber's own. Claude Code takes its window in the environment
+    /// instead ([`Driver::compact_window`]). None leaves the harness's own.
+    pub compact_tokens: Option<u64>,
 }
 
 /// A permission prompt tool (harness.md, H12): Claude Code is started with
@@ -288,7 +355,8 @@ impl Handle {
     /// Claude Code takes it on its standard input while a turn runs: `sent`
     /// once the stream shows the model was given it, `held` when the
     /// attempt ends first. Fiber takes it as the hub's steer request while
-    /// its turn runs: `sent` once the hub applies it, else `held`. A held
+    /// its turn runs: `sent` once the hub applies it, else `held`. A Muse
+    /// run takes none mid-run, so its answer is always `held`. A held
     /// message is given in one more turn before the run's end. `ended` once the run was found with nothing waiting, or is over.
     pub fn send(&self, message: &str) -> Sent {
         self.inbox.send(message)

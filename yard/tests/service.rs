@@ -1,6 +1,8 @@
 //! yardd in-process: the dispatcher and the socket server over the fakes,
 //! with a clock the test moves.
 
+#[path = "service/cpu.rs"]
+mod cpu;
 #[path = "../src/testing/hermetic.rs"]
 mod hermetic;
 #[path = "../src/test_wait.rs"]
@@ -74,6 +76,11 @@ impl Lanes for FakeLanes {
             true => Ok(BaseCi::Green),
             false => Ok(BaseCi::Red),
         }
+    }
+
+    fn allows_auto_merge(&self, repo: &str) -> Result<bool, ConductorError> {
+        use yard::ports::github::GitHub;
+        Ok(self.github.lock().unwrap().allows_auto_merge(repo)?)
     }
 
     fn workflow_runs(
@@ -314,7 +321,7 @@ impl World {
 
     fn server(&self) -> Server {
         Server {
-            config: self.config().clone(),
+            config: self.config().clone().into(),
             clock: self.clock.clone(),
             lanes: self.lanes.clone(),
             shared: self.shared.clone(),
@@ -499,6 +506,29 @@ fn status_counts_every_park() {
     assert!(
         status.text.contains(&format!(
             "\nparked: 3\nholding a lane while parked: {held}\n"
+        )),
+        "{}",
+        status.text
+    );
+}
+
+/// `yard status` names each ticket whose merge waits on a second review
+/// (move.md, "A second review for named paths") and what it waits for.
+#[test]
+fn status_names_a_merge_waiting_on_a_second_review() {
+    let mut world = World::new("second-review");
+    world.pending_ci();
+    let a = world.ticket("a", TicketKind::Task);
+    world.tick();
+    let waiting = yard::store::Waiting::new(yard::store::Reason::Merge)
+        .cause("second_review")
+        .detail("surveyor's approval of c1 (`yard approve`)");
+    assert!(world.store.wait_set(a, &waiting).unwrap());
+    let status = world.ask(&["status"]);
+    assert_eq!(status.value["second_review"][0]["ticket"], json!(a));
+    assert!(
+        status.text.contains(&format!(
+            "\nmerge waits on a second review: {a}: surveyor's approval of c1 (`yard approve`)\n"
         )),
         "{}",
         status.text
@@ -975,6 +1005,7 @@ fn settle_closes_findings_held_for_surveyor_with_a_ruling() {
     {
         let jobs = world.lanes.jobs.lock().unwrap();
         let review = JobOutput::Review {
+            blocks_main: Vec::new(),
             findings: vec![(
                 "UNDECIDED: does a full widget refuse a fifth item?".to_string(),
                 Cause::Implementation,
@@ -1381,6 +1412,124 @@ fn on_a_red_main_a_marked_ticket_merges_and_an_unmarked_urgent_one_starts_and_wa
     assert_eq!(world.last_event(urgent), "after_merge.done");
 }
 
+/// A world whose repo sets `red_main_holds_merges = false` (order.md,
+/// Amendment 2026-12-12).
+fn unheld_world(name: &str) -> World {
+    World::with(name, |text| {
+        let off = text
+            .replace("lanes = 2", "lanes = 3")
+            .replace("builds = 1", "builds = 3")
+            .replacen(
+                "main_checks = [\"ci\"]\n",
+                "main_checks = [\"ci\"]\nred_main_holds_merges = false\n",
+                1,
+            );
+        assert!(off.contains("red_main_holds_merges = false\n"));
+        off
+    })
+}
+
+/// Order O10: with `red_main_holds_merges = false` a red main holds no
+/// merge, and is red still: its alert fires and a head failing only what
+/// fails on main waits `main_red` with no fix round.
+#[test]
+fn with_red_main_holding_no_merges_a_green_head_merges_and_one_failing_mains_checks_waits() {
+    let mut world = unheld_world("red-unheld");
+    world.pending_ci();
+    let green = world.ticket("green", TicketKind::Task);
+    assert_eq!(world.tick(), [green]);
+
+    // Main turns red on `ci`, for the dispatcher and for the conductor.
+    world.lanes.green.store(false, Ordering::SeqCst);
+    world
+        .lanes
+        .github
+        .lock()
+        .unwrap()
+        .set_main_red("m-red", &["ci"]);
+    let failing = world.ticket("failing", TicketKind::Task);
+    pr_green(&world, green);
+    world.clock.advance(WAIT);
+    // The green head merges through the red main, unmarked and unrecorded.
+    assert_eq!(world.tick(), [green, failing]);
+    assert_eq!(world.last_event(green), "after_merge.done");
+    assert!(hold_passed(&world, green).is_empty());
+    assert!(reports(&world).is_empty());
+    // Main is red still, and says merges are not held.
+    let status = world.ask(&["status"]);
+    assert_eq!(status.value["red"], json!(["example/widgets"]));
+    assert_eq!(
+        status.value["red_merges_not_held"],
+        json!(["example/widgets"])
+    );
+    assert!(
+        status.text.contains("red main, merges held: none")
+            && status
+                .text
+                .contains("repo example/widgets:\n  main: red, merges not held"),
+        "{}",
+        status.text
+    );
+    // A head failing only `ci`, which fails on main, waits `main_red`: no
+    // rerun and no fix round.
+    let head = world
+        .lanes
+        .git
+        .lock()
+        .unwrap()
+        .pushed()
+        .last()
+        .cloned()
+        .unwrap();
+    let failed = FakeGitHub::snapshot(&head, CheckState::Failed);
+    world
+        .lanes
+        .github
+        .lock()
+        .unwrap()
+        .set_pr(yard::types::PrNumber(2), failed)
+        .unwrap();
+    world.clock.advance(WAIT);
+    world.tick();
+    assert_eq!(waits_with(&world, failing).0, "main_red");
+    assert!(world.lanes.github.lock().unwrap().reruns().is_empty());
+    let jobs = world.lanes.jobs.lock().unwrap().started();
+    assert!(
+        !jobs.iter().any(|spec| spec.kind == JobKind::Fix),
+        "{jobs:?}"
+    );
+    // The waiting head holds `main:<repo>`, whose alert fires as for any
+    // red main.
+    assert_eq!(main_holders(&world), Some(vec![failing]));
+    world.clock.advance(Duration::from_secs(31 * 60));
+    world.tick();
+    let alerts = to_flywheel(&world, yard::store::PostKind::Alert);
+    assert!(
+        alerts
+            .iter()
+            .any(|alert| alert.body.contains("Main of example/widgets has been red")),
+        "{alerts:?}"
+    );
+}
+
+/// Order O10: with `red_main_holds_merges = false` a fix for red main still
+/// sorts first while main is red.
+#[test]
+fn a_red_main_that_holds_no_merges_still_sorts_its_fix_first() {
+    let mut world = unheld_world("red-unheld-order");
+    world.pending_ci();
+    let urgent = world.ticket("urgent", TicketKind::Task);
+    set_priority(&world, urgent, "urgent", Some("set first"));
+    let fix = world.ticket("fix", TicketKind::Task);
+    mark_fixes_main(&world, fix, "ci fails on main");
+    world.lanes.green.store(false, Ordering::SeqCst);
+    world.store.record_main("example/widgets", true).unwrap();
+    let ordered = world.store.ready_ordered().unwrap();
+    let ids: Vec<TicketId> = ordered.iter().map(|(ticket, _)| ticket.id).collect();
+    assert_eq!(ids, [fix, urgent]);
+    assert_eq!(world.tick()[0], fix);
+}
+
 /// Hold `ticket`'s merge, by flywheel, for `why`.
 fn merge_hold(world: &World, ticket: TicketId, why: &str) -> Output {
     let ticket = ticket.to_string();
@@ -1741,10 +1890,7 @@ fn a_marked_ticket_is_urgent_first_only_while_main_is_red() {
     let mut world = World::new("fixes-order");
     world.pending_ci();
     let ready = |world: &World| -> Vec<(TicketId, String)> {
-        let ordered = world
-            .store
-            .ready_ordered(&yard::store::Milestones::new())
-            .unwrap();
+        let ordered = world.store.ready_ordered().unwrap();
         ordered
             .into_iter()
             .map(|(ticket, effective)| (ticket.id, effective.level.to_string()))
@@ -1910,6 +2056,65 @@ fn with_one_lane_the_ticket_in_the_earlier_milestone_starts_whatever_the_ids() {
     );
 }
 
+/// D-451-1: with one lane, a `low` ticket in an earlier milestone starts
+/// before a `normal` one in a later (milestone rank comes before priority).
+#[test]
+fn with_one_lane_a_low_ticket_in_an_earlier_milestone_starts_before_a_normal_one_in_a_later() {
+    let mut world = World::with("milestone-low", |text| {
+        text.replacen("lanes = 2\n", "lanes = 1\n", 1)
+    });
+    world.pending_ci();
+    let normal_later = world.ticket("normal later", TicketKind::Task);
+    let low_earlier = world.ticket("low earlier", TicketKind::Task);
+    // v1 is named first, so it ranks first.
+    world.store.set_milestone(low_earlier, Some("v1")).unwrap();
+    world.store.set_milestone(normal_later, Some("v2")).unwrap();
+    set_priority(&world, low_earlier, "low", None);
+    assert_eq!(world.tick(), [low_earlier]);
+    assert!(
+        !world
+            .store
+            .held_by("run@lane-host")
+            .unwrap()
+            .contains(&normal_later)
+    );
+}
+
+/// D-451-1: an urgent ticket in a later milestone starts before a normal
+/// one in an earlier; a new rank is read at the next tick and stops no
+/// running ticket.
+#[test]
+fn urgent_goes_before_the_milestone_and_a_new_rank_applies_at_the_next_tick() {
+    let mut world = World::with("milestone-rank", |text| {
+        text.replacen("lanes = 2\n", "lanes = 1\n", 1)
+    });
+    world.pending_ci();
+    let earlier = world.ticket("earlier", TicketKind::Task);
+    let urgent = world.ticket("urgent", TicketKind::Task);
+    let later = world.ticket("later", TicketKind::Task);
+    world.store.set_milestone(earlier, Some("v1")).unwrap();
+    world.store.set_milestone(urgent, Some("v2")).unwrap();
+    world.store.set_milestone(later, Some("v2")).unwrap();
+    set_priority(&world, urgent, "urgent", Some("a user is down"));
+    assert_eq!(world.tick(), [urgent]);
+    world
+        .store
+        .rank_milestone(None, "v2", 1, "surveyor", "v2 ships first")
+        .unwrap();
+    // The running ticket keeps its lane.
+    assert_eq!(world.tick(), []);
+    assert!(
+        world
+            .store
+            .held_by("run@lane-host")
+            .unwrap()
+            .contains(&urgent)
+    );
+    park(&world, urgent, "job_failed");
+    world.clock.advance(WAIT);
+    assert_eq!(world.tick(), [later]);
+}
+
 #[test]
 fn a_low_ticket_starts_only_when_no_other_ticket_of_its_repo_is_ready() {
     // One lane: the normal ticket, which sorts first, takes it.
@@ -2016,8 +2221,12 @@ fn a_sweep_does_not_start_beside_a_lane_in_its_repo() {
     );
 }
 
+/// The brake stops a ticket past this many times the median (read from the
+/// dispatcher, so a change to it does not break these tests).
+const FACTOR: f64 = yard::dispatcher::SPEND_FACTOR as f64;
+
 #[test]
-fn the_spend_brake_stops_a_ticket_at_three_times_the_median() {
+fn the_spend_brake_stops_a_ticket_past_spend_factor_times_the_median() {
     let mut world = World::new("brake");
     let spent = |id: TicketId, tokens: u64, cost_usd: f64| {
         let run = world.store.start_run(id, "lane-host").unwrap();
@@ -2045,10 +2254,10 @@ fn the_spend_brake_stops_a_ticket_at_three_times_the_median() {
         world.store.close_ticket(merged).unwrap();
     }
     let costly = world.ticket("costly", TicketKind::Task);
-    spent(costly, 100, 3.5);
-    // Exactly three times the median is not past it: this one launches.
+    spent(costly, 100, FACTOR + 0.5);
+    // Exactly `FACTOR` times the median is not past it: this one launches.
     let boundary = world.ticket("boundary", TicketKind::Task);
-    spent(boundary, 100, 3.0);
+    spent(boundary, 100, FACTOR);
 
     assert_eq!(world.tick(), [boundary]);
     let events = world.store.events(costly).unwrap();
@@ -2057,8 +2266,8 @@ fn the_spend_brake_stops_a_ticket_at_three_times_the_median() {
     assert_eq!(
         stop.payload,
         json!({
-            "measure": "cost", "tokens": 100, "median_tokens": 100, "cost_usd": 3.5,
-            "median_cost_usd": 1.0, "median_of": "all", "median_model": null,
+            "measure": "cost", "tokens": 100, "median_tokens": 100, "cost_usd": FACTOR + 0.5,
+            "median_cost_usd": 1.0, "median_of": "tier", "median_tier": "normal",
             "median_sample": 3, "estimated_share": 0.0, "estimated_jobs": 0,
             "jobs_at_zero": 0, "for": "flywheel"
         })
@@ -2117,103 +2326,14 @@ fn braked(world: &World, ticket: TicketId) -> Option<serde_json::Value> {
     stop.map(|stop| stop.payload)
 }
 
-/// A build job on `id` run on `model` through `provider` that cost
-/// `cost_usd`.
-fn built_on(store: &Store, id: TicketId, model: &str, provider: &str, cost_usd: f64) {
-    let run = store.start_run(id, "lane-host").unwrap();
-    let job = store.new_job(run, id, JobKind::Build).unwrap();
-    let entry = JobModel {
-        model: model.to_string(),
-        family: "example".to_string(),
-        provider: provider.to_string(),
-    };
-    store.set_job_model(job.id, &entry, Tier::Normal).unwrap();
-    store.set_job_handle(job.id, "job").unwrap();
-    store
-        .finish_job_using(
-            job.id,
-            JobState::Succeeded,
-            "log",
-            Some(100),
-            &paid(cost_usd),
-        )
-        .unwrap();
-    store.end_run(run, "done").unwrap();
-}
-
-/// Six merged tickets built on a cheap model at $3.70, and one merged
-/// ticket on the dear model for each cost in `dear`, the first through
-/// another provider: entries with one model name are one group.
-fn merged_cheap_and_dear(world: &World, dear: &[f64]) {
-    let merge = |id: TicketId| {
-        let payload = json!({"pr": 1, "commit": "m"});
-        world
-            .store
-            .append_event(id, "merge.done", &payload)
-            .unwrap();
-    };
-    for n in 0..6 {
-        let id = world.ticket(&format!("cheap{n}"), TicketKind::Task);
-        built_on(&world.store, id, "example/cheap", "cheap-host", 3.7);
-        merge(id);
+/// A ticket set to `tier` with one build job that cost `cost_usd`.
+fn ticket_at(world: &World, title: &str, tier: Tier, cost_usd: f64) -> TicketId {
+    let id = world.ticket(title, TicketKind::Task);
+    if tier != Tier::Normal {
+        world.store.set_tier(id, tier, "surveyor").unwrap();
     }
-    for (n, cost) in dear.iter().enumerate() {
-        let id = world.ticket(&format!("dear{n}"), TicketKind::Task);
-        let provider = if n == 0 { "other-host" } else { "dear-host" };
-        built_on(&world.store, id, "example/dear", provider, *cost);
-        merge(id);
-    }
-}
-
-/// DECISION-t243-1: a ticket is compared with merged tickets built on its
-/// own model, not with the all-tickets median.
-#[test]
-fn the_spend_brake_compares_a_ticket_with_tickets_built_on_its_model() {
-    let world = World::new("brake-model");
-    merged_cheap_and_dear(&world, &[11.5, 12.0, 12.5]);
-    // The all-tickets median is $3.70, three times which is $11.10.
-    let dear = world.ticket("dear", TicketKind::Task);
-    built_on(&world.store, dear, "example/dear", "dear-host", 12.5);
-    assert_eq!(braked(&world, dear), None);
-    // The same cost on the cheap model is past its own median.
-    let cheap = world.ticket("cheap", TicketKind::Task);
-    built_on(&world.store, cheap, "example/cheap", "cheap-host", 12.5);
-    let stop = braked(&world, cheap).unwrap();
-    assert_eq!(stop["median_of"], "model");
-    assert_eq!(stop["median_model"], "example/cheap");
-    assert_eq!(stop["median_sample"], 6);
-    assert_eq!(stop["median_cost_usd"], 3.7);
-}
-
-#[test]
-fn with_fewer_than_three_tickets_on_its_model_the_brake_uses_all_tickets() {
-    let world = World::new("brake-model-few");
-    merged_cheap_and_dear(&world, &[12.0, 12.0]);
-    let dear = world.ticket("dear", TicketKind::Task);
-    built_on(&world.store, dear, "example/dear", "dear-host", 12.5);
-    let stop = braked(&world, dear).unwrap();
-    assert_eq!(stop["median_of"], "all");
-    assert_eq!(stop["median_model"], serde_json::Value::Null);
-    assert_eq!(stop["median_sample"], 8);
-    assert_eq!(stop["median_cost_usd"], 3.7);
-}
-
-#[test]
-fn a_ticket_past_three_times_its_models_median_still_stops() {
-    let world = World::new("brake-model-past");
-    merged_cheap_and_dear(&world, &[11.5, 12.0, 12.5]);
-    let boundary = world.ticket("boundary", TicketKind::Task);
-    built_on(&world.store, boundary, "example/dear", "dear-host", 36.0);
-    assert_eq!(braked(&world, boundary), None);
-    let dear = world.ticket("dear", TicketKind::Task);
-    built_on(&world.store, dear, "example/dear", "dear-host", 36.5);
-    let stop = braked(&world, dear).unwrap();
-    assert_eq!(stop["measure"], "cost");
-    assert_eq!(stop["cost_usd"], 36.5);
-    assert_eq!(stop["median_of"], "model");
-    assert_eq!(stop["median_model"], "example/dear");
-    assert_eq!(stop["median_sample"], 3);
-    assert_eq!(stop["median_cost_usd"], 12.0);
+    spent_on(&world.store, id, JobKind::Build, Some(tier), Some(cost_usd));
+    id
 }
 
 fn merged(world: &World, id: TicketId) {
@@ -2224,63 +2344,90 @@ fn merged(world: &World, id: TicketId) {
         .unwrap();
 }
 
-/// D-243-1: the model is that of the ticket's latest build job, not its
-/// first, for the ticket braked.
+/// Six merged normal-tier tickets at $3.70, and one merged deep-tier ticket
+/// for each cost in `deep`.
+fn merged_normal_and_deep(world: &World, deep: &[f64]) {
+    for n in 0..6 {
+        let id = ticket_at(world, &format!("normal{n}"), Tier::Normal, 3.7);
+        merged(world, id);
+    }
+    for (n, cost) in deep.iter().enumerate() {
+        let id = ticket_at(world, &format!("deep{n}"), Tier::Deep, *cost);
+        merged(world, id);
+    }
+}
+
+/// D-547-1: a large-tier ticket costing what its peers cost is not stopped,
+/// though it is past the brake's factor times the smaller tickets' median.
 #[test]
-fn the_brake_groups_the_ticket_by_the_model_of_its_latest_build() {
-    let world = World::new("brake-latest-own");
-    merged_cheap_and_dear(&world, &[12.0, 12.0, 12.0]);
-    // Built first on the dear model, then fell back to the cheap one: the
-    // cost sums both builds, and the median is the cheap model's.
-    let ticket = world.ticket("fell-back", TicketKind::Task);
-    built_on(&world.store, ticket, "example/dear", "dear-host", 0.1);
-    built_on(&world.store, ticket, "example/cheap", "cheap-host", 12.5);
-    let stop = braked(&world, ticket).unwrap();
-    assert_eq!(stop["median_of"], "model");
-    assert_eq!(stop["median_model"], "example/cheap");
+fn the_spend_brake_compares_a_ticket_with_merged_tickets_of_its_tier() {
+    let world = World::new("brake-tier-peers");
+    merged_normal_and_deep(&world, &[11.5, 12.0, 12.5]);
+    // Past `FACTOR` times the normal tier's (and all tickets') median of
+    // $3.70, but not past `FACTOR` times the deep tier's median of $12.
+    let cost = FACTOR * 3.7 + 0.5;
+    let deep = ticket_at(&world, "deep", Tier::Deep, cost);
+    assert_eq!(braked(&world, deep), None);
+    // The same cost on a normal-tier ticket is past its peers' median.
+    let normal = ticket_at(&world, "normal", Tier::Normal, cost);
+    let stop = braked(&world, normal).unwrap();
+    assert_eq!(stop["median_of"], "tier");
+    assert_eq!(stop["median_tier"], "normal");
     assert_eq!(stop["median_sample"], 6);
     assert_eq!(stop["median_cost_usd"], 3.7);
 }
 
-/// D-243-1: the same for each merged ticket in the sample.
 #[test]
-fn the_brake_groups_merged_tickets_by_the_model_of_their_latest_build() {
-    let world = World::new("brake-latest-merged");
-    for n in 0..3 {
-        let id = world.ticket(&format!("m{n}"), TicketKind::Task);
-        built_on(&world.store, id, "example/old", "old-host", 0.1);
-        built_on(&world.store, id, "example/new", "new-host", 1.0);
-        merged(&world, id);
-    }
-    let ticket = world.ticket("t", TicketKind::Task);
-    built_on(&world.store, ticket, "example/new", "new-host", 3.5);
-    let stop = braked(&world, ticket).unwrap();
-    assert_eq!(stop["median_of"], "model");
-    assert_eq!(stop["median_model"], "example/new");
-    assert_eq!(stop["median_sample"], 3);
-    assert_eq!(stop["median_cost_usd"], 1.1);
+fn with_fewer_than_three_tickets_of_its_tier_the_brake_uses_all_tickets() {
+    let world = World::new("brake-tier-few");
+    merged_normal_and_deep(&world, &[12.0, 12.0]);
+    // Past `FACTOR` times the all-tickets median of $3.70.
+    let deep = ticket_at(&world, "deep", Tier::Deep, FACTOR * 3.7 + 0.5);
+    let stop = braked(&world, deep).unwrap();
+    assert_eq!(stop["median_of"], "all");
+    assert_eq!(stop["median_tier"], serde_json::Value::Null);
+    assert_eq!(stop["median_sample"], 8);
+    assert_eq!(stop["median_cost_usd"], 3.7);
 }
 
-/// D-243-1: entries with one model name are one group at any effort.
 #[test]
-fn the_brake_groups_by_model_name_whatever_the_effort() {
-    let world = World::new("brake-effort");
-    for (n, effort) in ["high", "high", "low"].into_iter().enumerate() {
-        let id = world.ticket(&format!("m{n}"), TicketKind::Task);
-        let model = format!("example/model:{effort}");
-        built_on(&world.store, id, &model, "host", 1.0);
+fn a_ticket_past_spend_factor_times_its_tiers_median_still_stops() {
+    let world = World::new("brake-tier-past");
+    merged_normal_and_deep(&world, &[11.5, 12.0, 12.5]);
+    let boundary = ticket_at(&world, "boundary", Tier::Deep, FACTOR * 12.0);
+    assert_eq!(braked(&world, boundary), None);
+    let deep = ticket_at(&world, "deep", Tier::Deep, FACTOR * 12.0 + 0.5);
+    let stop = braked(&world, deep).unwrap();
+    assert_eq!(stop["measure"], "cost");
+    assert_eq!(stop["cost_usd"], FACTOR * 12.0 + 0.5);
+    assert_eq!(stop["median_of"], "tier");
+    assert_eq!(stop["median_tier"], "deep");
+    assert_eq!(stop["median_sample"], 3);
+    assert_eq!(stop["median_cost_usd"], 12.0);
+}
+
+/// The tier is the effective one: a conductor's raise counts, for the
+/// ticket braked and for each merged ticket in the sample.
+#[test]
+fn the_brake_groups_by_the_effective_tier_a_raise_included() {
+    let world = World::new("brake-tier-raised");
+    let raise = json!({"to": "deep", "paths": ["src/deep.rs"]});
+    for n in 0..6 {
+        let id = ticket_at(&world, &format!("normal{n}"), Tier::Normal, 3.7);
         merged(&world, id);
     }
-    let other = world.ticket("other", TicketKind::Task);
-    built_on(&world.store, other, "example/else:high", "host", 9.0);
-    merged(&world, other);
-    let ticket = world.ticket("t", TicketKind::Task);
-    built_on(&world.store, ticket, "example/model:medium", "host", 3.5);
-    let stop = braked(&world, ticket).unwrap();
-    assert_eq!(stop["median_of"], "model");
-    assert_eq!(stop["median_model"], "example/model");
-    assert_eq!(stop["median_sample"], 3);
-    assert_eq!(stop["median_cost_usd"], 1.0);
+    for n in 0..3 {
+        let id = ticket_at(&world, &format!("raised{n}"), Tier::Normal, 12.0);
+        world.store.append_event(id, "tier.raised", &raise).unwrap();
+        merged(&world, id);
+    }
+    let ticket = ticket_at(&world, "t", Tier::Normal, FACTOR * 3.7 + 0.5);
+    world
+        .store
+        .append_event(ticket, "tier.raised", &raise)
+        .unwrap();
+    assert_eq!(braked(&world, ticket), None);
+    assert_eq!(world.store.effective_tier(ticket).unwrap(), Tier::Deep);
 }
 
 /// A job with no cost counts at the median cost of the repo's jobs of its
@@ -2289,22 +2436,24 @@ fn the_brake_groups_by_model_name_whatever_the_effort() {
 fn a_job_with_no_cost_counts_at_the_median_of_its_step_and_tier() {
     let world = World::new("brake-tier");
     merged_at_a_dollar(&world);
-    // A deep build cost $5 on a ticket not merged.
+    // A deep build on a ticket not merged cost more than `FACTOR` times the
+    // $1 median.
+    let deep_cost = FACTOR + 2.0;
     let deep = world.ticket("deep", TicketKind::Task);
     spent_on(
         &world.store,
         deep,
         JobKind::Build,
         Some(Tier::Deep),
-        Some(5.0),
+        Some(deep_cost),
     );
 
-    // One deep job with no cost counts at the deep median, $5, though the
-    // ticket's own tier is normal.
+    // One deep job with no cost counts at the deep median, `deep_cost`,
+    // though the ticket's own tier is normal.
     let silent = world.ticket("silent", TicketKind::Task);
     spent_on(&world.store, silent, JobKind::Build, Some(Tier::Deep), None);
     let stop = braked(&world, silent).unwrap();
-    assert_eq!(stop["cost_usd"], 5.0);
+    assert_eq!(stop["cost_usd"], deep_cost);
     assert_eq!(stop["estimated_jobs"], 1);
     assert_eq!(stop["jobs_at_zero"], 0);
     // The runner estimated none of it.
@@ -2330,16 +2479,16 @@ fn a_job_with_no_cost_falls_back_to_its_step_then_to_zero() {
     let world = World::new("brake-estimate");
     merged_at_a_dollar(&world);
     let silent = world.ticket("silent", TicketKind::Task);
-    for _ in 0..3 {
+    for _ in 0..yard::dispatcher::SPEND_FACTOR {
         spent_on(&world.store, silent, JobKind::Build, None, None);
     }
-    // Three jobs at the step's median of $1 is not past three times $1.
+    // `FACTOR` jobs at the step's median of $1 is not past `FACTOR` times $1.
     assert_eq!(braked(&world, silent), None);
     spent_on(&world.store, silent, JobKind::Build, None, None);
     let stop = braked(&world, silent).unwrap();
     assert_eq!(stop["measure"], "cost");
-    assert_eq!(stop["cost_usd"], 4.0);
-    assert_eq!(stop["estimated_jobs"], 4);
+    assert_eq!(stop["cost_usd"], FACTOR + 1.0);
+    assert_eq!(stop["estimated_jobs"], yard::dispatcher::SPEND_FACTOR + 1);
 
     // No diagnose job has a cost: those count as $0, and are counted.
     let blind = world.ticket("blind", TicketKind::Task);
@@ -2348,7 +2497,7 @@ fn a_job_with_no_cost_falls_back_to_its_step_then_to_zero() {
         blind,
         JobKind::Build,
         Some(Tier::Normal),
-        Some(3.5),
+        Some(FACTOR + 0.5),
     );
     spent_on(
         &world.store,
@@ -2359,13 +2508,13 @@ fn a_job_with_no_cost_falls_back_to_its_step_then_to_zero() {
     );
     spent_on(&world.store, blind, JobKind::Diagnose, None, None);
     let stop = braked(&world, blind).unwrap();
-    assert_eq!(stop["cost_usd"], 3.5);
+    assert_eq!(stop["cost_usd"], FACTOR + 0.5);
     assert_eq!(stop["estimated_jobs"], 0);
     assert_eq!(stop["jobs_at_zero"], 2);
 
     // A job never started is not counted at the estimate.
     let unstarted = world.ticket("unstarted", TicketKind::Task);
-    for _ in 0..4 {
+    for _ in 0..=yard::dispatcher::SPEND_FACTOR {
         let run = world.store.start_run(unstarted, "lane-host").unwrap();
         let job = world.store.new_job(run, unstarted, JobKind::Build).unwrap();
         world
@@ -2482,8 +2631,8 @@ fn status_shows_the_jobs_without_cost_per_step_and_runner() {
 }
 
 /// The merged tickets' side is counted the same way: their uncosted jobs
-/// take the median of their step, so a candidate at $2.50 is not past three
-/// times a $1 median.
+/// take the median of their step, so a candidate at $0.50 under `FACTOR`
+/// times a $1 median is not past it.
 #[test]
 fn merged_tickets_estimate_their_jobs_with_no_cost() {
     let world = World::new("brake-merged-estimate");
@@ -2521,7 +2670,7 @@ fn merged_tickets_estimate_their_jobs_with_no_cost() {
         within,
         JobKind::Build,
         Some(Tier::Normal),
-        Some(2.5),
+        Some(FACTOR - 0.5),
     );
     assert_eq!(braked(&world, within), None);
 
@@ -2531,7 +2680,7 @@ fn merged_tickets_estimate_their_jobs_with_no_cost() {
         past,
         JobKind::Build,
         Some(Tier::Normal),
-        Some(3.5),
+        Some(FACTOR + 0.5),
     );
     let stop = braked(&world, past).unwrap();
     assert_eq!(stop["median_cost_usd"], 1.0);
@@ -2573,15 +2722,16 @@ fn the_spend_brake_counts_cost_not_tokens() {
     assert!(!brake(long));
 
     // Few tokens, but dear, a quarter of it estimated.
+    let quarter = (FACTOR + 1.0) / 4.0;
     let dear = world.ticket("dear", TicketKind::Task);
-    spent(dear, 50, 3.0, false);
-    spent(dear, 10, 1.0, true);
+    spent(dear, 50, 3.0 * quarter, false);
+    spent(dear, 10, quarter, true);
     assert!(brake(dear));
     let events = world.store.events(dear).unwrap();
     let stop = events.last().unwrap();
     assert_eq!(stop.name, "spend.stopped");
     assert_eq!(stop.payload["measure"], "cost");
-    assert_eq!(stop.payload["cost_usd"], 4.0);
+    assert_eq!(stop.payload["cost_usd"], FACTOR + 1.0);
     assert_eq!(stop.payload["median_cost_usd"], 1.0);
     assert_eq!(stop.payload["estimated_share"], 0.25);
     assert_eq!(stop.payload["tokens"], 60);
@@ -2661,14 +2811,14 @@ fn a_cost_with_no_estimated_flag_counts_toward_the_estimated_share() {
     };
     let unflagged = world.ticket("unflagged", TicketKind::Task);
     let usage = Usage {
-        cost_usd: Some(4.0),
+        cost_usd: Some(FACTOR + 1.0),
         ..Usage::default()
     };
     spent(unflagged, Some(100), usage);
     assert!(share(unflagged) > 0.0);
 
     let exact = world.ticket("exact", TicketKind::Task);
-    spent(exact, Some(100), paid(4.0));
+    spent(exact, Some(100), paid(FACTOR + 1.0));
     assert_eq!(share(exact), 0.0);
 }
 
@@ -2676,19 +2826,19 @@ fn a_cost_with_no_estimated_flag_counts_toward_the_estimated_share() {
 fn a_model_job_with_no_cost_counts_at_the_median_whatever_tokens_it_recorded() {
     let world = World::new("brake-uncosted");
     let spent = costed_merges(&world, 1.0);
-    // One job costs $2.50; the other ended with no usage at all and counts
-    // at the build median, $1.
+    // One job costs $0.50 under `FACTOR` times the median; the other ended
+    // with no usage at all and counts at the build median, $1.
     let bare = world.ticket("bare", TicketKind::Task);
-    spent(bare, Some(1_000), paid(2.5));
+    spent(bare, Some(1_000), paid(FACTOR - 0.5));
     spent(bare, None, Usage::default());
     let stop = braked(&world, bare).unwrap();
     assert_eq!(stop["measure"], "cost");
-    assert_eq!(stop["cost_usd"], 3.5);
+    assert_eq!(stop["cost_usd"], FACTOR + 0.5);
     assert_eq!(stop["estimated_jobs"], 1);
 
     // A record that gave input but not output has no cost either.
     let half = world.ticket("half", TicketKind::Task);
-    spent(half, Some(1_000), paid(2.5));
+    spent(half, Some(1_000), paid(FACTOR - 0.5));
     let only_input = Usage {
         input_tokens: Some(5),
         ..Usage::default()
@@ -2701,9 +2851,9 @@ fn a_model_job_with_no_cost_counts_at_the_median_whatever_tokens_it_recorded() {
 fn the_brake_at_a_job_boundary_does_not_count_the_reserved_job() {
     let world = World::new("brake-boundary");
     let spent = costed_merges(&world, 1.0);
-    // $2.50 against a median of $1: not past it.
+    // $0.50 under `FACTOR` times a median of $1: not past it.
     let t = world.ticket("t", TicketKind::Task);
-    spent(t, Some(1_000), paid(2.5));
+    spent(t, Some(1_000), paid(FACTOR - 0.5));
     // The conductor reserves the next job before it asks the brake.
     let run = world.store.start_run(t, "lane-host").unwrap();
     world.store.new_job(run, t, JobKind::Build).unwrap();
@@ -2715,12 +2865,12 @@ fn the_brake_at_a_job_boundary_does_not_count_the_reserved_job() {
 
     // A job that started and gave no cost yet counts at the median.
     let u = world.ticket("u", TicketKind::Task);
-    spent(u, Some(1_000), paid(2.5));
+    spent(u, Some(1_000), paid(FACTOR - 0.5));
     let run = world.store.start_run(u, "lane-host").unwrap();
     let running = world.store.new_job(run, u, JobKind::Build).unwrap();
     world.store.set_job_handle(running.id, "job-1").unwrap();
     let stop = braked(&world, u).unwrap();
-    assert_eq!(stop["cost_usd"], 3.5);
+    assert_eq!(stop["cost_usd"], FACTOR + 0.5);
     assert_eq!(stop["estimated_jobs"], 1);
 }
 
@@ -3251,6 +3401,7 @@ fn a_restart_reserves_a_slot_for_each_unfinished_build_or_check_on_its_host_the_
     let build = world.store.new_job(here, a, JobKind::Check).unwrap();
     let jobs = world.lanes.jobs.lock().unwrap();
     let spec = JobSpec {
+        models: None,
         command: None,
         quota: Default::default(),
         not_harness: Vec::new(),
@@ -3272,6 +3423,8 @@ fn a_restart_reserves_a_slot_for_each_unfinished_build_or_check_on_its_host_the_
         merge_review: None,
         activation: None,
         docs: String::new(),
+        lane: Default::default(),
+        token_limit: None,
         slot: None,
     };
     jobs.start(&build.key, &spec).unwrap();
@@ -3296,6 +3449,7 @@ fn a_restart_reserves_a_slot_for_each_unfinished_build_or_check_on_its_host_the_
         &shared,
         &*jobs,
         None,
+        Some(&[]),
     )
     .unwrap();
     assert_eq!(shared.slots("lane-host").in_use(), 1);
@@ -3343,6 +3497,7 @@ fn a_restart_keeps_the_usage_of_a_stopped_tickets_build() {
         &shared,
         &*jobs,
         None,
+        Some(&[]),
     )
     .unwrap();
     assert!(jobs.stopped().contains(&key));
@@ -3384,6 +3539,7 @@ fn a_restart_keeps_a_running_checks_kept_slot_number_with_no_check_started_event
         &shared,
         &*jobs,
         None,
+        Some(&[]),
     )
     .unwrap();
     let slots = shared.slots("lane-host");
@@ -3419,6 +3575,138 @@ fn lane_with_slot_hold(world: &World) -> (TicketId, String, String) {
     };
     world.store.issue_token(&new, "admin").unwrap();
     (a, key, token)
+}
+
+/// The pid `file` holds once its line is complete.
+fn pid_in(file: &Path) -> Option<i32> {
+    let text = std::fs::read_to_string(file).ok()?;
+    text.strip_suffix('\n')?.parse().ok()
+}
+
+/// t-524: a real `yard slot run` caller is killed while its command runs.
+/// Its guard sees the liveness pipe close, kills the command's group and
+/// frees the slot, and a second `yard slot run`, waiting on the host's one
+/// slot, takes it and runs.
+#[test]
+fn a_killed_slot_run_caller_frees_its_slot_to_the_next_build() {
+    // No `{slot}` placeholders, so the guard makes no slot directory. It
+    // still runs in the lane's worktree: it records itself under that
+    // worktree's root before it claims the slot (repos.md section 3).
+    let world = World::with("slot-caller-killed", |text| {
+        text.replacen(
+            "base_branch = \"main\"\n",
+            "base_branch = \"main\"\njob_build_dir = \"worktree\"\n",
+            1,
+        )
+    });
+    let a = world.ticket("a", TicketKind::Task);
+    let job = world.running_build(a);
+    let holder = "run@lane-host";
+    world
+        .store
+        .claim(a, holder, Duration::from_secs(3600))
+        .unwrap();
+    let token = claimed_lane_token(&world, a, holder, "yard_lane_slot_caller");
+    let host = world.config().service.host.clone();
+    // A build job holds no build slot of its own; only its slot runs do.
+    world.shared.slots(&host).free_key(&job);
+    world.shared.slots(&host).set_cap(1);
+    // The lane reaches yardd over the network API, as a lane on a worker
+    // does: a test cannot be the lane's user on the socket.
+    let listener = yard::service::console::bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let console = yard::service::console::Console {
+        config: world.config().clone().into(),
+        clock: world.clock.clone(),
+        shared: world.shared.clone(),
+        lanes: world.lanes.clone(),
+        timeout: Duration::from_secs(120),
+    };
+    std::thread::spawn(move || console.serve(listener));
+    let worktrees = world.config().worktrees.clone();
+    let lane = worktrees.join("example/widgets").join(a.to_string());
+    std::fs::create_dir_all(&lane).unwrap();
+    let init = hermetic::command("git")
+        .args(["init", "-q"])
+        .current_dir(&lane)
+        .status()
+        .unwrap();
+    assert!(init.success());
+    let slot_run = |script: &str| {
+        hermetic::command(env!("CARGO_BIN_EXE_yard"))
+            .current_dir(&lane)
+            .env("YARD_URL", &url)
+            .env("YARD_TOKEN", &token)
+            .env("YARD_JOB", &job)
+            .args(["slot", "run", "--", "sh", "-c", script])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap()
+    };
+    let held = || world.shared.slots(&host).numbers();
+
+    // The first build's command, its group's leader, says its pid and runs on.
+    let first_pid = world.dir.join("first.pid");
+    let mut first = slot_run(&format!("echo $$ > {}; sleep 300", first_pid.display()));
+    wait_until("the first build's command runs", || {
+        pid_in(&first_pid).is_some()
+    });
+    let group = pid_in(&first_pid).unwrap();
+    let first_key = held()
+        .get(&1)
+        .cloned()
+        .expect("the first build holds slot 1");
+    assert!(first_key.starts_with(&job), "{first_key}");
+    assert!(
+        worktrees.join(".guards").join(&first_key).exists(),
+        "the first build's guard is not recorded under the worktrees root"
+    );
+
+    // The second waits for the one slot; its command says whether any
+    // process of the first's group was left when it began, then waits to be
+    // let go.
+    let (second_ran, go) = (world.dir.join("second"), world.dir.join("go"));
+    let mut second = slot_run(&format!(
+        "if kill -0 -{group} 2>/dev/null; then echo left; else echo gone; fi > {ran}.tmp; \
+         mv {ran}.tmp {ran}; while [ ! -e {go} ]; do sleep 0.05; done",
+        ran = second_ran.display(),
+        go = go.display(),
+    ));
+    wait_until("the second build waits for the slot", || {
+        world.shared.slots(&host).queued() == 1
+    });
+    assert!(!second_ran.exists(), "the second ran while the first held");
+
+    // The caller dies: SIGKILL, so nothing of its own frees the slot.
+    first.kill().unwrap();
+    first.wait().unwrap();
+
+    wait_until("the second build's command runs", || second_ran.exists());
+    assert_eq!(
+        std::fs::read_to_string(&second_ran).unwrap(),
+        "gone\n",
+        "a process of the killed caller's group outlived its slot"
+    );
+    // SAFETY: signal 0 only asks whether any process of the group is left.
+    assert_ne!(
+        unsafe { libc::kill(-group, 0) },
+        0,
+        "the first's group is left"
+    );
+    let second_key = held()
+        .get(&1)
+        .cloned()
+        .expect("the second build holds slot 1");
+    assert_ne!(second_key, first_key, "slot 1 is still the first build's");
+    assert_eq!(held().len(), 1);
+
+    std::fs::write(&go, "").unwrap();
+    wait_until("the second build ends", || {
+        second.try_wait().unwrap().is_some()
+    });
+    assert_eq!(second.wait().unwrap().code(), Some(0));
+    wait_until("the second build frees its slot", || held().is_empty());
 }
 
 #[test]
@@ -3661,6 +3949,7 @@ fn a_record_that_cannot_be_read_after_a_stop_leaves_the_job_to_be_read_again() {
         &shared,
         &*jobs,
         None,
+        Some(&[]),
     )
     .unwrap();
     assert!(jobs.stopped().contains(&key));
@@ -3684,6 +3973,7 @@ fn a_restart_stops_and_ends_an_unfinished_row_the_runner_cannot_find() {
         &shared,
         &*jobs,
         None,
+        Some(&[]),
     )
     .unwrap();
 
@@ -3714,6 +4004,7 @@ impl World {
         let run = self.store.start_run(ticket, "lane-host").unwrap();
         let build = self.store.new_job(run, ticket, kind).unwrap();
         let spec = JobSpec {
+            models: None,
             command: None,
             quota: Default::default(),
             not_harness: Vec::new(),
@@ -3735,6 +4026,8 @@ impl World {
             merge_review: None,
             activation: None,
             docs: String::new(),
+            lane: Default::default(),
+            token_limit: None,
             slot: None,
         };
         let jobs = self.lanes.jobs.lock().unwrap();
@@ -3842,7 +4135,7 @@ fn the_spend_brake_at_launch_stops_the_ticket_s_running_build_and_frees_its_slot
         world.store.close_ticket(merged).unwrap();
     }
     let costly = world.ticket("costly", TicketKind::Task);
-    spent(costly, 3.5);
+    spent(costly, FACTOR + 0.5);
     let key = world.running_build(costly);
 
     assert_eq!(world.tick(), []);
@@ -3880,6 +4173,7 @@ fn a_restart_stops_and_ends_a_parked_ticket_s_build_instead_of_reserving_it() {
         &shared,
         &*jobs,
         None,
+        Some(&[]),
     )
     .unwrap();
     assert_eq!(shared.slots("lane-host").in_use(), 0);
@@ -3902,6 +4196,7 @@ fn a_failed_stop_at_restart_is_tried_again_on_the_next_tick(mut world: World, ti
         &world.shared,
         &*jobs,
         None,
+        Some(&[]),
     )
     .unwrap();
     assert!(jobs.stopped().is_empty());
@@ -3954,6 +4249,7 @@ fn a_retried_reservation_frees_the_slot_a_failed_stop_kept() {
         &world.shared,
         &*jobs,
         None,
+        Some(&[]),
     )
     .unwrap();
     assert_eq!(world.shared.slots("lane-host").in_use(), 1);
@@ -3965,6 +4261,7 @@ fn a_retried_reservation_frees_the_slot_a_failed_stop_kept() {
         &world.shared,
         &*jobs,
         None,
+        Some(&[]),
     )
     .unwrap();
     assert!(jobs.stopped().contains(&build.key));
@@ -3996,6 +4293,7 @@ fn a_tick_stops_again_only_the_job_whose_stop_failed() {
             &world.shared,
             &*jobs,
             None,
+            Some(&[]),
         )
         .unwrap();
     }
@@ -4048,14 +4346,14 @@ fn the_spend_brake_stops_a_ticket_between_its_jobs() {
     // Under the brake at launch; the question pass's $1, the first job, puts
     // it over.
     let costly = world.ticket("costly", TicketKind::Task);
-    spent(costly, 2.5);
+    spent(costly, FACTOR - 0.5);
     world.lanes.jobs.lock().unwrap().use_usage(paid(1.0));
 
     assert_eq!(world.tick(), [costly]);
     let events = world.store.events(costly).unwrap();
     let stop = events.last().unwrap();
     assert_eq!(stop.name, "spend.stopped");
-    assert_eq!(stop.payload["cost_usd"], 3.5);
+    assert_eq!(stop.payload["cost_usd"], FACTOR + 0.5);
     assert!(events.iter().any(|event| event.name == "questions.done"));
     assert!(!events.iter().any(|event| event.name == "build.done"));
     // The build the conductor recorded is ended as not started, so nothing
@@ -4116,7 +4414,7 @@ fn a_wait_through_the_socket_returns_a_post_written_after_it_began() {
     assert_eq!(
         got.text,
         format!(
-            "1\t1000000\tsurveyor\towner\tquestion\t-\t-\t{}",
+            "1\t1000000\tsurveyor\towner\tquestion\t-\t-\t{}\nseen: 1 1",
             question("Which tier?")
         )
     );
@@ -4391,7 +4689,8 @@ fn a_topic_is_replied_to_read_listed_and_closed_through_the_cli() {
     // surveyor the reply to the owner's.
     assert_eq!(lines[0], "topic\t1\topen\towner,surveyor");
     assert!(lines[1].starts_with("1\t") && lines[2].starts_with("2\t"));
-    assert_eq!(lines.len(), 3);
+    assert_eq!(lines[3], "seen: 2");
+    assert_eq!(lines.len(), 4);
 
     let listed = yard(&["read", "--for", "owner", "--open-topics"]).unwrap();
     assert_eq!(
@@ -5068,6 +5367,7 @@ fn under_on_settle_is_any_roles_and_carries_its_name() {
     {
         let jobs = world.lanes.jobs.lock().unwrap();
         let review = JobOutput::Review {
+            blocks_main: Vec::new(),
             findings: vec![(
                 "UNDECIDED: does a full widget refuse a fifth item?".to_string(),
                 Cause::Implementation,
@@ -5143,6 +5443,7 @@ fn a_role_named_only_in_the_config_holds_every_role_command() {
     {
         let jobs = world.lanes.jobs.lock().unwrap();
         let review = JobOutput::Review {
+            blocks_main: Vec::new(),
             findings: vec![(
                 "UNDECIDED: does a full widget refuse a fifth item?".to_string(),
                 Cause::Implementation,
@@ -7664,6 +7965,35 @@ fn a_move_with_no_save_after_the_last_job_is_refused_unless_from_branch() {
     }
 }
 
+/// pipeline.md, D-640-1: a review or verify saves nothing, so the last job
+/// a move needs a save after is the last other one; a save after a review,
+/// in a record from before, is passed over.
+#[test]
+fn a_move_after_a_review_needs_only_the_save_after_the_build() {
+    let world = two_hosts("move-reviewed", |text| text);
+    for (n, saved_after_review) in [false, true].into_iter().enumerate() {
+        let ticket = placed_far(&world, &format!("reviewed-{n}"));
+        let build = ended_job(&world, ticket);
+        wip(&world, ticket, "wip.saved", build);
+        let run = world.store.start_run(ticket, "far-host").unwrap();
+        let review = world.store.new_job(run, ticket, JobKind::Review).unwrap();
+        let ended = world
+            .store
+            .finish_job(review.id, JobState::Succeeded, "approved", None);
+        ended.unwrap();
+        if saved_after_review {
+            wip(&world, ticket, "wip.saved", review.id.0);
+        }
+
+        world.ask(&["ticket", "mark", &format!("t-{}", n + 1), "host:lane-host"]);
+
+        let moved = last_event(&world, ticket, "placement.moved");
+        assert_eq!(moved["saved"], format!("saved{build}"), "{moved}");
+        assert!(moved.get("after_job").is_none(), "{moved}");
+        assert_eq!(placed_on(&world, ticket).as_deref(), Some("lane-host"));
+    }
+}
+
 /// The push step's success, as the conductor records it.
 fn pushed(world: &World, ticket: TicketId) {
     let payload = json!({"commit": "pushed1"});
@@ -8742,6 +9072,7 @@ fn a_hosts_caps_are_the_lower_of_yardds_and_its_workers_ceiling() {
 #[test]
 fn gh_token_is_refused_for_another_repo_than_the_lane_s_the_review_worker_and_a_role() {
     let world = World::new("gh-token-refusals");
+    world.store.trust_reviews("admin").unwrap();
     let ticket = world.ticket("T", TicketKind::Task);
     let token = |identity: &str| {
         issued(ask_as(
@@ -8774,6 +9105,61 @@ fn gh_token_is_refused_for_another_repo_than_the_lane_s_the_review_worker_and_a_
         &token("worker:review"),
     );
     assert!(review.contains("worker:review may not"), "{review}");
+    // Identities 21: the review worker's token is granted from the receipt
+    // of the job it names, for that job's repo only, until the job ends.
+    let review_token = token("worker:review");
+    let run = world.store.start_run(ticket, "lane-host").unwrap();
+    let job = world.store.new_job(run, ticket, JobKind::Review).unwrap();
+    let head = yard::types::CommitSha("c1".to_string());
+    let nonce = world.store.order_review(&job.key, &head).unwrap();
+    let asked = [
+        "gh-token",
+        "--repo",
+        "example/widgets",
+        "--job",
+        job.key.as_str(),
+    ];
+    let unreceipted = refused(&asked, &review_token);
+    assert!(
+        unreceipted.contains("worker:review may not"),
+        "{unreceipted}"
+    );
+    let answer = yard::store::ReviewAnswer {
+        key: job.key.clone(),
+        nonce,
+        head: head.0.clone(),
+    };
+    let how = yard::store::ReceiptAnswer::Started;
+    world
+        .store
+        .record_receipt(&answer, how, "worker:review@test", 1)
+        .unwrap()
+        .unwrap();
+    let elsewhere = [
+        "gh-token",
+        "--repo",
+        "example/other",
+        "--job",
+        job.key.as_str(),
+    ];
+    refused(&elsewhere, &review_token);
+    // Admitted: this world has no App key to mint with, which is the only
+    // thing that stops it.
+    let Response::Error(minting) = ask_as(&world, &asked, own() + 1, Some(&review_token)) else {
+        panic!("minted with no App key");
+    };
+    assert!(minting.contains("the key for the agents App"), "{minting}");
+    world
+        .store
+        .finish_job(
+            job.id,
+            yard::ports::job_runner::JobState::Succeeded,
+            "",
+            None,
+        )
+        .unwrap();
+    let ended = refused(&asked, &review_token);
+    assert!(ended.contains("worker:review may not"), "{ended}");
     let surveyor = issued(ask_as(
         &world,
         &[
@@ -8814,6 +9200,14 @@ fn gh_token_is_refused_for_another_repo_than_the_lane_s_the_review_worker_and_a_
         rows,
         [
             row(format!("lane:{ticket}"), "example/other", "refused"),
+            row("worker:review".to_string(), "example/widgets", "refused"),
+            row("worker:review".to_string(), "example/widgets", "refused"),
+            row("worker:review".to_string(), "example/other", "refused"),
+            row(
+                "worker:review".to_string(),
+                "example/widgets",
+                "github_error"
+            ),
             row("worker:review".to_string(), "example/widgets", "refused"),
             row("surveyor".to_string(), "example/widgets", "refused"),
             row("admin".to_string(), "example/other", "unconfigured"),
@@ -9732,7 +10126,7 @@ fn a_host_below_its_disk_floor_gets_no_placement_and_one_alert_until_space_retur
         mem_pressure: None,
         min_avail_mem_pct: 10,
         max_mem_pressure: None,
-        clear_below_gb: 0,
+        ..Default::default()
     };
     let slots = world.shared.slots("lane-host");
     slots.set_gauges(Some(reading(5)));
@@ -9796,7 +10190,7 @@ fn a_host_past_its_floor_with_no_work_waiting_opens_no_condition() {
         mem_pressure: None,
         min_avail_mem_pct: 10,
         max_mem_pressure: None,
-        clear_below_gb: 0,
+        ..Default::default()
     }));
     world.tick();
     let status = world.ask(&["status"]).value;
@@ -9855,7 +10249,7 @@ fn a_placed_ticket_held_by_a_host_below_its_floor_is_one_of_the_conditions_ticke
         mem_pressure: None,
         min_avail_mem_pct: 10,
         max_mem_pressure: None,
-        clear_below_gb: 0,
+        ..Default::default()
     }));
     assert_eq!(world.tick(), []);
     let status = world.ask(&["status"]);
@@ -9890,7 +10284,7 @@ fn a_worker_host_with_no_reading_yet_takes_no_ticket_until_one_arrives() {
         mem_pressure: None,
         min_avail_mem_pct: 10,
         max_mem_pressure: None,
-        clear_below_gb: 0,
+        ..Default::default()
     }));
     assert_eq!(world.tick(), [b]);
     assert_eq!(placed_on(&world, b).as_deref(), Some("far-host"));
@@ -9925,6 +10319,7 @@ fn a_build_found_after_a_restart_counts_against_its_repos_build_ceiling() {
         &shared,
         &*jobs,
         None,
+        Some(&[]),
     )
     .unwrap();
     let slots = shared.slots("lane-host");
@@ -9996,8 +10391,22 @@ fn review_trust_on_is_refused_until_nothing_can_pass_as_the_review_worker() {
     assert!(refused.contains("worker:review"), "{refused}");
     assert!(!traced.store.review_trusted().unwrap());
 
+    // The amendment of 2026-12-06: refused while a configured repo allows
+    // auto-merge, as GitHub answers, which would merge on a `yard/review`
+    // posted before trust-on; once it is turned off, trust-on goes through.
     let clean = worker_world("trust-clean", "on");
+    let github = || clean.lanes.github.lock().unwrap();
+    github().set_allows_auto_merge("example/widgets", true);
+    let refused = answer(&clean, &trust_on).unwrap_err();
+    assert!(
+        refused.contains("example/widgets allows auto-merge"),
+        "{refused}"
+    );
+    assert!(!clean.store.review_trusted().unwrap());
+    assert_eq!(clean.store.review_epoch().unwrap(), 0);
+    github().set_allows_auto_merge("example/widgets", false);
     answer(&clean, &trust_on).unwrap();
+    assert_eq!(clean.store.review_epoch().unwrap(), 1);
     assert!(clean.store.review_trusted().unwrap());
     let again = answer(&clean, &trust_on).unwrap_err();
     assert!(again.contains("on already"), "{again}");
@@ -10014,7 +10423,10 @@ fn a_restart_after_trust_on_recovers_a_lane_hosts_review_and_leaves_the_review_w
     let before = world.store.new_job(run, a, JobKind::Review).unwrap();
     world.store.trust_reviews("admin").unwrap();
     let sent = world.store.new_job(run, a, JobKind::Review).unwrap();
-    world.store.mark_review_sent(&sent.key).unwrap();
+    world
+        .store
+        .order_review(&sent.key, &yard::types::CommitSha("c1".to_string()))
+        .unwrap();
     let jobs = world.lanes.jobs.lock().unwrap();
     yard::service::reserve_unfinished(
         &world.store,
@@ -10023,6 +10435,7 @@ fn a_restart_after_trust_on_recovers_a_lane_hosts_review_and_leaves_the_review_w
         &world.shared,
         &*jobs,
         None,
+        Some(&[]),
     )
     .unwrap();
     let left: Vec<_> = world
@@ -10317,6 +10730,7 @@ impl World {
             &self.shared,
             &*jobs,
             None,
+            Some(&[]),
         )
         .unwrap();
         keys
@@ -10920,6 +11334,7 @@ fn after_a_restart_a_running_job_fills_the_job_cap_and_none_is_admitted() {
             &world.shared,
             &*jobs,
             None,
+            Some(&[]),
         )
         .unwrap();
     }
@@ -10959,6 +11374,7 @@ fn after_a_restart_a_pending_job_holds_its_job_slot_until_stopped() {
         &shared,
         &*jobs,
         Some(&listed),
+        Some(&[]),
     )
     .unwrap();
     let fresh = shared.slots("lane-host");
@@ -11006,6 +11422,7 @@ fn after_a_restart_a_job_listed_lost_holds_no_slot() {
         &shared,
         &*jobs,
         Some(&listed),
+        Some(&[]),
     )
     .unwrap();
     let slots = shared.slots("lane-host");
@@ -11193,6 +11610,7 @@ fn after_a_restart_a_fix_over_the_role_cap_keeps_its_repos_exemption() {
     jobs.start(
         &job.key,
         &JobSpec {
+            models: None,
             command: None,
             quota: Default::default(),
             not_harness: Vec::new(),
@@ -11214,6 +11632,8 @@ fn after_a_restart_a_fix_over_the_role_cap_keeps_its_repos_exemption() {
             merge_review: None,
             activation: None,
             docs: String::new(),
+            lane: Default::default(),
+            token_limit: None,
             slot: None,
         },
     )
@@ -11226,6 +11646,7 @@ fn after_a_restart_a_fix_over_the_role_cap_keeps_its_repos_exemption() {
         &shared,
         &*jobs,
         None,
+        Some(&[]),
     )
     .unwrap();
     let slots = shared.slots("lane-host");
@@ -11253,7 +11674,10 @@ fn a_stop_outside_a_pass_frees_the_review_workers_job_slot() {
     let a = world.ticket("a", TicketKind::Task);
     let run = world.store.start_run(a, "lane-host").unwrap();
     let review = world.store.new_job(run, a, JobKind::Review).unwrap();
-    world.store.mark_review_sent(&review.key).unwrap();
+    world
+        .store
+        .order_review(&review.key, &yard::types::CommitSha("c1".to_string()))
+        .unwrap();
     let slots = world.shared.slots("worker:review");
     slots.reserve_job(
         &review.key,
@@ -11914,7 +12338,7 @@ fn a_prompt_goes_from_the_supervisor_through_yardd_to_the_owner_and_back() {
     let listener = yard::service::console::bind("127.0.0.1:0".parse().unwrap()).unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     let console = yard::service::console::Console {
-        config: world.config().clone(),
+        config: world.config().clone().into(),
         clock: world.clock.clone(),
         shared: world.shared.clone(),
         lanes: world.lanes.clone(),

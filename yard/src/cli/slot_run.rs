@@ -24,7 +24,9 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 
 use super::{BuildCommand, CliError, Command, Output, SlotCommand};
-use crate::ports::job_runner::slots::{SlotPaths, fill_check_env};
+use crate::ports::job_runner::live::SLOT_RUN_DROPPED_ENV;
+use crate::ports::job_runner::slots::{SlotPaths, fill_check_env, mark_guard, unmark_guard};
+use crate::service::gate::CPU_HELD;
 
 /// The exit code when the command was killed at the timeout, as
 /// `timeout(1)` gives.
@@ -312,6 +314,42 @@ fn retried(tries: u32, pause: Duration, mut attempt: impl FnMut() -> Result<(), 
     false
 }
 
+/// How long a guard waits between asks while its claim is held for the
+/// host's CPU pressure.
+const CPU_HELD_PAUSE: Duration = Duration::from_secs(2);
+
+/// The guard's claim: up to three tries, one second apart, as [`retried`]
+/// does, except that an answer saying the host is past its CPU ceiling
+/// ([`CPU_HELD`]) keeps the slot held and is asked again every `pause`
+/// until the host is back within it, or `gone` says the caller left. Whether
+/// the slot was claimed.
+fn claim_waiting(
+    pause: Duration,
+    gone: &dyn Fn() -> bool,
+    mut attempt: impl FnMut() -> Result<(), CliError>,
+) -> bool {
+    let mut failed = 0;
+    loop {
+        match attempt() {
+            Ok(()) => return true,
+            Err(error) if error.to_string().contains(CPU_HELD) => {
+                if gone() {
+                    return false;
+                }
+                std::thread::sleep(pause);
+            }
+            Err(error) => {
+                failed += 1;
+                if failed == 3 {
+                    eprintln!("yard slot-guard: {error}");
+                    return false;
+                }
+                std::thread::sleep(Duration::from_secs(1));
+            }
+        }
+    }
+}
+
 /// How often the freer a guard hands off to asks yardd. It goes on until
 /// yardd answers: a slot is never left held for want of a deadline.
 const FREER_PAUSE: Duration = Duration::from_secs(10);
@@ -385,30 +423,55 @@ pub fn guard_main(args: &[std::ffi::OsString]) -> i32 {
         .map(Duration::from_secs);
     let mut process = Process::new(program);
     process.args(&command[1..]);
-    run_guarded(
+    // A file naming this guard's pids, so its host's worker can tell a
+    // restarted yardd the slot is still in use (repos.md section 3). The
+    // guard runs nothing without it: with no file, a restart would drop the
+    // hold while the command still runs.
+    let worktrees = serde_json::from_str::<Value>(&taken.to_string_lossy())
+        .map_err(|error| format!("the slot's answer: {error}"))
+        .and_then(|taken| {
+            let repo = taken["repo"].as_str().unwrap_or_default().to_string();
+            worktrees_root(&repo).map_err(|error| error.to_string())
+        });
+    let record = |pids: &[u32]| record_guard(&worktrees, &key, pids);
+    let unmark = || {
+        if let Ok(worktrees) = &worktrees {
+            unmark_guard(worktrees, &key);
+        }
+    };
+    let code = run_guarded(
         &mut process,
         timeout,
         &caller_gone,
         &Steps {
+            record: &|| record(&[std::process::id()]),
             // The slot is the command's only once the guard says so: one
             // taken for a caller that has gone is given back, and the command
             // never runs.
             claim: &|| {
-                retried(3, Duration::from_secs(1), || {
-                    slot_call(config, "claim", &key, &pid)
-                })
+                claim_waiting(
+                    CPU_HELD_PAUSE,
+                    &|| !matches!(caller_gone.try_recv(), Err(mpsc::TryRecvError::Empty)),
+                    || slot_call(config, "claim", &key, &pid),
+                )
             },
             env: &|| {
                 serde_json::from_str::<Value>(&taken.to_string_lossy())
                     .map_err(|error| CliError::Usage(format!("the slot's answer: {error}")))
                     .and_then(|taken| slot_env(&taken))
             },
-            // The guard's own pid was recorded at the claim; now the
+            // The guard's own pid was recorded before the claim; now the
             // command's group is, so a guard killed meanwhile does not let
-            // the slot go while the group runs. Yardd that does not take it
-            // in time fails the build: the command is stopped, not left to
-            // run under the guard's pid alone.
+            // the slot go while the group runs. A group the file or yardd
+            // does not take in time fails the build: the command is stopped,
+            // not left to run under the guard's pid alone.
             started: &|group| {
+                let Ok(group) = u32::try_from(group) else {
+                    return false;
+                };
+                if !record(&[std::process::id(), group]) {
+                    return false;
+                }
                 let (config, key) = (config.to_os_string(), key.clone());
                 within(GROUP_RECORD_WAIT, move || {
                     let group = vec!["--pid".to_string(), group.to_string()];
@@ -417,9 +480,28 @@ pub fn guard_main(args: &[std::ffi::OsString]) -> i32 {
                     })
                 })
             },
-            free: &|| free_slot(&key, config),
+            free: &|| {
+                unmark();
+                free_slot(&key, config);
+            },
         },
-    )
+    );
+    unmark();
+    code
+}
+
+/// Write the guard file of `key` under the lane's worktrees root; whether it
+/// was written. A guard that cannot write it, or cannot find the root, is not
+/// one a restart can tell is running.
+fn record_guard(worktrees: &Result<PathBuf, String>, key: &str, pids: &[u32]) -> bool {
+    let written = worktrees
+        .as_ref()
+        .map_err(Clone::clone)
+        .and_then(|root| mark_guard(root, key, pids).map_err(|error| error.to_string()));
+    if let Err(error) = &written {
+        eprintln!("yard slot-guard: recording the guard of {key}: {error}");
+    }
+    written.is_ok()
 }
 
 /// How long yardd has to take the command's group: the request has no
@@ -437,10 +519,13 @@ fn within(wait: Duration, work: impl FnOnce() -> bool + Send + 'static) -> bool 
     answer.recv_timeout(wait).unwrap_or(false)
 }
 
-/// What a guard does around its command, in this order: claim the slot, make
-/// the environment (which makes the slot's directory), and, after the
-/// command, free the slot.
+/// What a guard does around its command, in this order: record itself, claim
+/// the slot, make the environment (which makes the slot's directory), and,
+/// after the command, free the slot.
 struct Steps<'a> {
+    /// Record the guard itself as running, before anything else; whether it
+    /// was recorded.
+    record: &'a dyn Fn() -> bool,
     claim: &'a dyn Fn() -> bool,
     env: &'a dyn Fn() -> Result<Vec<String>, CliError>,
     /// The command's process group is running: its id. Whether it was
@@ -458,6 +543,13 @@ fn run_guarded(
     caller_gone: &Receiver<()>,
     steps: &Steps,
 ) -> i32 {
+    // Nothing touches the slot's directory or runs while a restart could not
+    // tell this guard is running; the unclaimed hold is given back.
+    if !(steps.record)() {
+        eprintln!("yard slot-guard: the guard could not be recorded: the command did not run");
+        (steps.free)();
+        return 1;
+    }
     if !(steps.claim)() {
         eprintln!("yard slot-guard: the slot was not claimed: the command did not run");
         return 1;
@@ -479,6 +571,11 @@ fn run_guarded(
         if let Some((name, value)) = entry.split_once('=') {
             command.env(name, value);
         }
+    }
+    // After the slot environment: a check_env entry naming one of these must
+    // not bring it back.
+    for name in SLOT_RUN_DROPPED_ENV {
+        command.env_remove(name);
     }
     match guard(command, timeout, caller_gone, steps.started, steps.free) {
         Ok(Ended::TimedOut) => {
@@ -512,6 +609,40 @@ fn watch_caller(gone: mpsc::Sender<()>) {
 mod tests {
     use super::*;
     use std::sync::{Arc, Mutex};
+
+    /// A claim the host's CPU pressure holds is asked again until it goes
+    /// through, or the caller leaves; any other refusal ends after three
+    /// tries (repos.md section 5).
+    #[test]
+    fn a_claim_held_for_cpu_pressure_is_asked_again_until_it_is_taken() {
+        let held = || {
+            Err(CliError::Service(format!(
+                "keeping the claim: {CPU_HELD}: 80"
+            )))
+        };
+        let mut asks = 0;
+        let claimed = claim_waiting(Duration::ZERO, &|| false, || {
+            asks += 1;
+            if asks < 6 { held() } else { Ok(()) }
+        });
+        assert!(claimed);
+        assert_eq!(asks, 6);
+
+        let asks = std::cell::Cell::new(0);
+        let claimed = claim_waiting(Duration::ZERO, &|| asks.get() >= 2, || {
+            asks.set(asks.get() + 1);
+            held()
+        });
+        assert!(!claimed, "the caller left");
+
+        let mut asks = 0;
+        let claimed = claim_waiting(Duration::ZERO, &|| false, || {
+            asks += 1;
+            Err(CliError::Service("given back".to_string()))
+        });
+        assert!(!claimed);
+        assert_eq!(asks, 3);
+    }
 
     /// Whether any process of `group` is left.
     fn alive(group: libc::pid_t) -> bool {
@@ -639,6 +770,18 @@ mod tests {
         caller_gone: bool,
         script: &str,
     ) -> (i32, Vec<String>) {
+        let mut command = Process::new("sh");
+        command.args(["-c", script]);
+        steps_run_in(&mut command, claimed, env, caller_gone)
+    }
+
+    /// As [`steps_run`], for a command the test has given a caller environment.
+    fn steps_run_in(
+        command: &mut Process,
+        claimed: bool,
+        env: Result<Vec<String>, CliError>,
+        caller_gone: bool,
+    ) -> (i32, Vec<String>) {
         let events = std::cell::RefCell::new(Vec::new());
         let note = |event: &str| events.borrow_mut().push(event.to_string());
         let (gone, rx) = mpsc::channel::<()>();
@@ -646,13 +789,12 @@ mod tests {
             drop(gone);
         }
         let env = std::cell::RefCell::new(Some(env));
-        let mut command = Process::new("sh");
-        command.args(["-c", script]);
         let code = run_guarded(
-            &mut command,
+            command,
             None,
             &rx,
             &Steps {
+                record: &|| true,
                 claim: &|| {
                     note("claim");
                     claimed
@@ -677,6 +819,80 @@ mod tests {
         let (code, events) = steps_run(true, Ok(vec!["X=1".into()]), false, "test \"$X\" = 1");
         assert_eq!(code, 0);
         assert_eq!(events, ["claim", "env", "started", "free"]);
+    }
+
+    /// A command whose caller's environment holds both Fiber session
+    /// variables and one other, given through the command, not this process.
+    fn caller_command() -> Process {
+        let script = "test -z \"${FIBER_SESSION_ID+set}\" && test -z \"${FIBER_HUB_SESSION+set}\" \
+             && test \"$KEPT\" = kept && test \"$X\" = 1";
+        let mut command = Process::new("sh");
+        command.args(["-c", script]);
+        command.env("FIBER_SESSION_ID", "lane-session");
+        command.env("FIBER_HUB_SESSION", "lane-hub");
+        command.env("KEPT", "kept");
+        command
+    }
+
+    #[test]
+    fn the_command_sees_no_fiber_session_but_the_slot_env_and_other_variables() {
+        let (code, _) = steps_run_in(&mut caller_command(), true, Ok(vec!["X=1".into()]), false);
+        assert_eq!(code, 0);
+    }
+
+    #[test]
+    fn a_check_env_entry_does_not_bring_a_fiber_session_variable_back() {
+        let env = vec![
+            "X=1".to_string(),
+            "FIBER_SESSION_ID=collision".to_string(),
+            "FIBER_HUB_SESSION=collision".to_string(),
+        ];
+        let (code, _) = steps_run_in(&mut caller_command(), true, Ok(env), false);
+        assert_eq!(code, 0);
+    }
+
+    #[test]
+    fn a_guard_that_cannot_be_recorded_claims_nothing_runs_nothing_and_frees() {
+        let events = std::cell::RefCell::new(Vec::new());
+        let note = |event: &str| events.borrow_mut().push(event.to_string());
+        let (_gone, rx) = mpsc::channel::<()>();
+        let dir = crate::testing::TempDir::new("slot", "unrecorded-guard");
+        let ran = dir.join("ran");
+        let mut command = Process::new("sh");
+        command.args(["-c", &format!("touch {}", ran.display())]);
+        // The worktrees root is a file, so `.guards` cannot be made under it.
+        std::fs::write(dir.join("root"), "").unwrap();
+        let root = Ok(dir.join("root"));
+        let code = run_guarded(
+            &mut command,
+            None,
+            &rx,
+            &Steps {
+                record: &|| record_guard(&root, "job.slot.1-1", &[1]),
+                claim: &|| {
+                    note("claim");
+                    true
+                },
+                env: &|| {
+                    note("env");
+                    Ok(vec![])
+                },
+                started: &|_| {
+                    note("started");
+                    true
+                },
+                free: &|| note("free"),
+            },
+        );
+        assert_eq!(code, 1);
+        assert_eq!(*events.borrow(), ["free"]);
+        assert!(!ran.exists());
+    }
+
+    #[test]
+    fn a_guard_with_no_worktrees_root_is_not_recorded() {
+        let root = Err("run yard slot run inside the lane's worktree".to_string());
+        assert!(!record_guard(&root, "job.slot.1-1", &[1]));
     }
 
     #[test]

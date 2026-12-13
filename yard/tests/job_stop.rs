@@ -134,12 +134,14 @@ impl World {
 
     fn run(&self, ticket: TicketId, jobs: &dyn JobRunner) -> Outcome {
         let conductor = Conductor {
+            fresh: None,
             store: &self.store,
             github: &self.github,
             jobs,
             git: &self.git,
             config: Config {
                 merge_check: None,
+                migrations: None,
                 quota: Default::default(),
                 holder: "lane-a".to_string(),
                 host: "test-host".to_string(),
@@ -154,9 +156,17 @@ impl World {
                 docs: Default::default(),
                 merge: Default::default(),
                 receipt_days: 0,
+                pipelines: Default::default(),
                 merge_lock_lease: std::time::Duration::from_secs(60),
+                pull_requests: Default::default(),
                 check_timeout: std::time::Duration::from_secs(1800),
+                pr_template: Default::default(),
+                briefs: std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                    .join("briefs")
+                    .into(),
                 title_max: 80,
+                failed_test_pattern: None,
+                second_review: None,
             },
         };
         conductor.run(ticket).unwrap().outcome
@@ -216,6 +226,8 @@ fn a_stopped_check_parks_and_starts_no_repair() {
         flaky: Vec::new(),
         running: Vec::new(),
         base_timed_out: false,
+        token_lost: false,
+        test_report: None,
     };
 
     let outcome = world.run_stopping(ticket, JobKind::Check, JobState::Failed, output);
@@ -272,6 +284,7 @@ struct InWorktree<'a> {
 impl InWorktree<'_> {
     fn spec(&self, spec: &JobSpec) -> JobSpec {
         JobSpec {
+            models: None,
             worktree: self.worktree.clone(),
             ..spec.clone()
         }
@@ -367,6 +380,7 @@ fn a_build_that_never_ends_parks_with_job_failed_after_the_timeout() {
         refuse: Vec::new(),
         session_log: Default::default(),
     };
+    hermetic::no_rustc_wrapper(&root);
     let jobs = LiveJobRunner::new(LiveConfig {
         builds: None,
         lease: None,
@@ -381,10 +395,13 @@ fn a_build_that_never_ends_parks_with_job_failed_after_the_timeout() {
         // The test's own PATH, as a config's [jobs] path names its toolchain's.
         path: hermetic::path_with(&["git", "sh"]),
         state: root.join("state"),
-        briefs: std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs"),
+        briefs: std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("briefs")
+            .into(),
         models,
         check: "true".to_string(),
         check_tests: None,
+        format: None,
         base_branch: "main".to_string(),
         clones: root.join("clones"),
         worktrees: root.join("worktrees"),
@@ -394,7 +411,9 @@ fn a_build_that_never_ends_parks_with_job_failed_after_the_timeout() {
         base_timeout: Duration::from_secs(60),
         failed_test_pattern: None,
         running_test_pattern: None,
+        test_report: None,
         job_timeout: Some(Duration::from_secs(2)),
+        session_keep_days: 60,
         harness,
         cache_max_gb: None,
     });

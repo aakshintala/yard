@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use super::*;
+use crate::config::Config;
 use crate::ports::clock::fake::FakeClock;
 use crate::service::holder;
 use crate::store::{NewTicket, TicketKind};
@@ -14,6 +15,8 @@ struct World {
     dir: crate::testing::TempDir,
     /// The console's config, for a test that calls it directly.
     config: Config,
+    /// The config in force, which a test replaces as a reload does.
+    live: crate::config::Live,
     addr: SocketAddr,
     store: Store,
     shared: Arc<Shared>,
@@ -180,11 +183,15 @@ fn world_from(
         rp_id: None,
         session_days: 7,
         idle_close_days: 14,
+        summary_reserve_tokens: 20_000,
+        max_summary_tokens_per_day: 200_000,
         signed_writes: false,
         triage: "surveyor".to_string(),
         yardd_replies_to: None,
         workflow_diff_max_lines: crate::config::DEFAULT_WORKFLOW_DIFF_MAX_LINES,
         quota_warn_pct: crate::config::DEFAULT_QUOTA_WARN_PCT,
+        silent_minutes: crate::config::DEFAULT_SILENT_MINUTES,
+        start_command: None,
         file_max_bytes: 10_000_000,
         files_max_total_bytes: 5_000_000_000,
         file_kinds: crate::store::FileKind::ALL.to_vec(),
@@ -202,6 +209,9 @@ fn world_from(
     let store = Store::open(&config.database, clock.clone())
         .unwrap()
         .with_routing(config.park_routing());
+    // yardd's first configured open reads the milestone list once; do it
+    // here so no command's answer is charged with that one-time write.
+    store.seed_milestones(&config.milestones()).unwrap();
     let shared = Arc::new(Shared::new(1));
     let listener = bind("127.0.0.1:0".parse().unwrap()).unwrap();
     let addr = listener.local_addr().unwrap();
@@ -212,11 +222,15 @@ fn world_from(
             origin: Some(format!("http://localhost:{}", addr.port())),
             session_days: 7,
             idle_close_days: 14,
+            summary_reserve_tokens: 20_000,
+            max_summary_tokens_per_day: 200_000,
             signed_writes,
             triage: "surveyor".to_string(),
             yardd_replies_to: None,
             workflow_diff_max_lines: crate::config::DEFAULT_WORKFLOW_DIFF_MAX_LINES,
             quota_warn_pct: crate::config::DEFAULT_QUOTA_WARN_PCT,
+            silent_minutes: crate::config::DEFAULT_SILENT_MINUTES,
+            start_command: None,
             file_max_bytes: 10_000_000,
             files_max_total_bytes: 5_000_000_000,
             file_kinds: crate::store::FileKind::ALL.to_vec(),
@@ -231,8 +245,9 @@ fn world_from(
         });
     }
     let lanes = Arc::new(Stops::default());
+    let live: crate::config::Live = config.clone().into();
     let console = Console {
-        config: config.clone(),
+        config: live.clone(),
         clock,
         shared: shared.clone(),
         lanes: lanes.clone(),
@@ -242,6 +257,7 @@ fn world_from(
     World {
         dir,
         config,
+        live,
         addr,
         store,
         shared,
@@ -332,6 +348,12 @@ fn the_page_and_its_files_are_served_with_their_types() {
         ("/app.js", "text/javascript; charset=utf-8", APP_JS),
         ("/app.css", "text/css; charset=utf-8", APP_CSS),
         ("/origin.js", "text/javascript; charset=utf-8", ORIGIN_JS),
+        ("/sw.js", "text/javascript; charset=utf-8", SW_JS),
+        (
+            "/manifest.webmanifest",
+            "application/manifest+json",
+            MANIFEST,
+        ),
         (
             "/vendor/markdown-it.min.js",
             "text/javascript; charset=utf-8",
@@ -356,6 +378,21 @@ fn the_page_and_its_files_are_served_with_their_types() {
     );
     assert_eq!(body(&head), "");
     assert_eq!(status(&get(world.addr, "/fixtures/system.json")), "404");
+    // The icon the manifest and the Home Screen name (ticket 37).
+    let mut stream = TcpStream::connect(world.addr).unwrap();
+    let request = format!("GET /icon.png HTTP/1.1\r\nHost: {}\r\n\r\n", world.addr);
+    stream.write_all(request.as_bytes()).unwrap();
+    let mut icon = Vec::new();
+    stream.read_to_end(&mut icon).unwrap();
+    let at = icon.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+    let head = String::from_utf8_lossy(&icon[..at]).to_string();
+    assert_eq!(status(&head), "200");
+    assert_eq!(header(&head, "content-type"), Some("image/png"));
+    assert_eq!(&icon[at + 4..], ICON);
+    assert!(MANIFEST.contains(r#""display": "standalone""#));
+    assert!(MANIFEST.contains(r#""src": "icon.png""#));
+    assert!(INDEX.contains(r#"<link rel="manifest" href="manifest.webmanifest">"#));
+    assert!(INDEX.contains(r#"<link rel="apple-touch-icon" href="icon.png">"#));
     // Both pages load the notice that sends a loopback reader to the origin.
     for page in [INDEX, ENROL] {
         assert!(page.contains(r#"<script src="origin.js"></script>"#));
@@ -1254,6 +1291,7 @@ mod activity;
 mod command;
 mod fiber_end;
 mod files;
+mod hidden;
 mod parks;
 mod passkey;
 mod pictures;
@@ -1261,6 +1299,7 @@ mod push;
 mod roles;
 mod rounds;
 mod sessions;
+mod settings;
 mod system;
 mod threads;
 mod tickets;
@@ -1316,7 +1355,7 @@ fn the_app_site_association_lists_app_ids_and_is_404_while_unset() {
     let listener = bind("127.0.0.1:0".parse().unwrap()).unwrap();
     let addr = listener.local_addr().unwrap();
     let console = Console {
-        config,
+        config: config.into(),
         clock: world.clock.clone(),
         shared: world.shared.clone(),
         lanes: world.lanes.clone(),
@@ -1346,7 +1385,7 @@ fn the_app_site_association_is_read_on_the_bare_rp_id_host() {
     let listener = bind("127.0.0.1:0".parse().unwrap()).unwrap();
     let addr = listener.local_addr().unwrap();
     let console = Console {
-        config,
+        config: config.into(),
         clock: world.clock.clone(),
         shared: world.shared.clone(),
         lanes: world.lanes.clone(),

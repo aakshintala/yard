@@ -28,6 +28,10 @@
    - at 1280px and 390px section headings are 13px, weight 600, 14px above and 6px below; a day line is 12px with a hairline
      each side, 14px above and 4px below; a channel entry has 10px above and below, its text 15px and cut at two lines (three
      in a channel 560px wide or more);
+   - at 1440px a channel alone fills the window, its entries and box in one centred column of at most 860px; a thread opens
+     as a second card 560px wide; each handle drags and takes its keys within its limits, and the widths are kept after a
+     reload; Expand shows the thread by itself, centred at 860px, and Collapse thread puts the channel back; ?solo=1
+     restores it; Close closes; at 1000px the thread covers the channel; at 390px there are no handles;
    - at 390px and 1280px "All threads" over 45 threads shows 20 rows, then 40 and 45 after two presses of "Show older";
    - at 390px and 1280px the box of a reply, a new thread and Direct holds the text and Send, with no role control or chip;
      typing @ opens the roles above the box, inside the page, and a press on one writes @<name>; in the Direct composer
@@ -40,13 +44,13 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const assert = require("node:assert/strict");
-const { execFile } = require("node:child_process");
+const { dumpDom, launchDevtools } = require("./chrome_dump.js"); // retries a Chrome launch that dies for its own reasons (t-533)
 
 const chrome = [process.env.CHROME, "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "/usr/bin/google-chrome", "/usr/bin/chromium", "/usr/bin/chromium-browser"]
   .find(p => p && fs.existsSync(p));
 if (!chrome) { console.log("browser.test.js: no Chrome found, skipping"); process.exit(0); }
 
-const { readyFile, devtoolsPort, parseDevtoolsActivePort } = require("./ready_file.js");
+const { readyFile, parseDevtoolsActivePort } = require("./ready_file.js");
 
 /* The one wait these tests share, in the shape of yard's Rust tests' (src/test_wait.rs): wait for a named condition under
    one generous bound, and fail naming it. YARD_TEST_WAIT_SECS raises the bound on a slow host. A condition that never
@@ -506,6 +510,38 @@ wait("the page", () => D().getElementById("attach-input") && (!reply || D().quer
 }, done));
 </script>`;
 
+/* The left column at 1280px (t-279), as Chrome draws it: the rows' visible order, that Inbox and System open, the weights of
+   names and the colours of the column. The scheme is the device's, set by the flags the test passes. */
+const navHarness = `<!doctype html><meta charset="utf-8"><body style="margin:0">
+<iframe id="f" style="width:1280px;height:900px;border:0" src="index.html?fixtures=1#w/eval"></iframe>
+<pre id="result"></pre><script>
+const f = document.getElementById("f"), out = {};
+const D = () => f.contentDocument;
+const done = msg => { if (msg) out.error = msg; document.getElementById("result").textContent = JSON.stringify(out); };
+${settled}
+window.onerror = m => done("the harness threw: " + m);
+${pageWait}
+const hash = () => f.contentWindow.location.hash;
+wait("the column", () => D().querySelector('#nav [data-go="system"]') && D().querySelector('#nav [data-go="dm/coordinator"]'), () => { f.contentWindow.eval('Object.assign(data.nav.direct[0], { reading: true, activity: "working" }); renderNav()');   // the fixtures run no session
+ settled(f.contentWindow, () => {
+  const d = D(), nav = d.querySelector("#nav"), cs = e => f.contentWindow.getComputedStyle(e), box = nav.getBoundingClientRect();
+  out.rows = [...nav.querySelectorAll("h2, button")].map(e => { const r = e.getBoundingClientRect();
+    return { key: e.dataset.go || e.textContent.trim(), top: r.top, height: r.height, shown: r.height > 0 && r.top >= box.top && r.bottom <= box.bottom + 1 && cs(e).visibility === "visible" && r.left >= box.left && r.right <= box.right + 1 }; });
+  const name = go => nav.querySelector('[data-go="' + go + '"]');
+  out.weight = { coordinator: cs(name("dm/coordinator")).fontWeight, flywheel: cs(name("dm/flywheel")).fontWeight, eval: cs(name("w/eval")).fontWeight, fiber: cs(name("w/fiber-cutover")).fontWeight };
+  out.ink = cs(name("dm/flywheel")).color; out.quiet = cs(nav.querySelector("h2")).color;
+  out.base = cs(d.body).backgroundColor; out.scheme = f.contentWindow.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+  out.live = cs(nav.querySelector(".dot.live")).boxShadow; out.ind = cs(nav.querySelector(".activity .ind")).backgroundColor;
+  name("inbox").click();
+  const cur = go => name(go).getAttribute("aria-current") === "true";
+  wait("Inbox", () => hash() === "#inbox" && cur("inbox"), () => {
+    out.inboxCurrent = true;
+    name("system").click();
+    wait("System", () => hash() === "#system" && cur("system"), () => { out.system = true; done(); });
+  });
+}, done); });
+</script>`;
+
 /* The thread's column at one width (Amendment 2026-12-07 (18)): the edges of the header's title and controls, a post, a
    day line, an event line, the owed question's card and the box, against the pane's. */
 const columnHarness = w => `<!doctype html><meta charset="utf-8"><body style="margin:0">
@@ -524,7 +560,7 @@ wait("the thread", () => D().querySelector("#posts .question.owed") && D().query
   const st = d.createElement("style"); st.textContent = "::-webkit-scrollbar { width: 15px; height: 15px }"; d.head.appendChild(st);
   f.contentWindow.dispatchEvent(new Event("resize"));
   out.pane = edges(q("#thread"));
-  out.header = { left: edges(q("#thread > header.one > div")).left, right: edges(q("#thread > header.one .dots")).right };
+  out.header = { left: edges(q("#thread > header.one > div")).left, right: edges(q("#thread > header.one [data-closethread]")).right };   // the bar's last control, Close
   out.post = edges(post);
   out.text = edges(post.querySelector(".who"));
   out.day = edges(q("#posts > .day"));
@@ -570,6 +606,47 @@ wait("the confirm card", () => D().querySelector("li.confirm .linkrow button"), 
   out.retract = press("[data-retract]");
   out.retractAction = (card.querySelector("[data-retract]") || {}).dataset && card.querySelector("[data-retract]").dataset.retract;
   done();
+}, done));
+</script>`;
+
+/* Settings (console-api.md Amendment 13, ticket 47) at width w: #settings opens it with the five groups and the foot, each
+   inside the page; the gear that is drawn is at the top of home under 900px and at the foot of the left column from 900px;
+   a row opens its screen; a stopping control opens its sheet. */
+const settingsHarness = w => `<!doctype html><meta charset="utf-8"><body style="margin:0">
+<iframe id="f" style="width:${w}px;height:900px;border:0" src="index.html?fixtures=1#settings"></iframe>
+<pre id="result"></pre><script>
+const f = document.getElementById("f"), out = {};
+const D = () => f.contentDocument, W = () => f.contentWindow;
+const done = msg => { if (msg) out.error = msg; document.getElementById("result").textContent = JSON.stringify(out); };
+${settled}
+window.onerror = m => done("the harness threw: " + m);
+${pageWait}
+const shown = e => !!e && e.checkVisibility() && e.getBoundingClientRect().width > 0;
+wait("Settings", () => D().querySelector("#thread .sfoot") && D().querySelector(".work .gear"), () => settled(W(), () => {
+  const d = D(), r = e => e.getBoundingClientRect();
+  out.groups = [...d.querySelectorAll("#thread .sgroup h3")].map(h => h.textContent);
+  out.inPage = [...d.querySelectorAll("#thread .sgroup, #thread .sfoot")].every(e => r(e).left >= 0 && r(e).right <= ${w} + 0.5);
+  out.footLast = d.querySelector("#thread .screen").lastElementChild.className;
+  out.page = { scroll: d.documentElement.scrollWidth, client: d.documentElement.clientWidth };
+  const gears = [...d.querySelectorAll(".work .gear")].filter(shown);
+  out.gears = gears.map(g => g.className);
+  const nav = r(d.querySelector(".work")), g = gears[0] && r(gears[0]);
+  out.gearAt = g ? { top: Math.round(g.top - nav.top), bottomGap: Math.round(nav.bottom - g.bottom), left: Math.round(g.left - nav.left) } : null;
+  out.rowH = Math.min(...[...d.querySelectorAll("#thread .srow")].filter(shown).map(e => r(e).height));
+  // A row opens its screen.
+  d.querySelector('#thread a[href="#settings/models"]').click();
+  wait("the Models screen", () => (d.querySelector("#thread h2") || {}).textContent === "Models", () => {
+    out.models = { back: !!d.querySelector('#thread a.back[href="#settings"]'), rows: d.querySelectorAll("#thread [data-setting]").length };
+    d.querySelector('#thread a.back').click();
+    wait("Settings again", () => d.querySelector('#thread [data-action="restart-workers"]'), () => {
+      d.querySelector('#thread [data-action="restart-workers"]').click();
+      wait("the sheet", () => d.getElementById("sheet").open, () => {
+        out.sheet = d.getElementById("sheet-body").textContent.includes("Restart yardd's workers");
+        out.red = [...d.querySelectorAll("#thread .srow.danger")].map(e => e.dataset.action);
+        done();
+      });
+    });
+  });
 }, done));
 </script>`;
 
@@ -620,6 +697,73 @@ wait("the page", () => D().querySelector("#list .t, #posts > .day, #thread #chat
     out.synth = { eventToDay: Math.round((box(d1).top - box(ev).bottom) * 10) / 10, dayToCont: Math.round((box(c).top - box(d1).bottom) * 10) / 10, postToDay: Math.round((box(d2).top - box(p2).bottom) * 10) / 10 }; }
   done();
 }, done));
+</script>`;
+
+/* The thread beside its channel (console-api.md Amendment 2026-12-07 (20), as changed by Amendment 2026-12-09 (23)) at width
+   w. The channel alone: where its entries and its box stand. A thread opened: each card's box, and the handles. Each
+   handle dragged with a real pointer and moved with its keys; a reload with the widths kept; Expand, then Collapse thread;
+   ?solo=1 after a reload; Close. Each step's boxes are read once the page holds still. The widths are cleared at the start
+   and the end, as one browser profile runs every harness. */
+const cardsHarness = w => `<!doctype html><meta charset="utf-8"><body style="margin:0">
+<iframe id="f" style="width:${w}px;height:900px;border:0"></iframe>
+<pre id="result"></pre><script>
+const f = document.getElementById("f"), out = {};
+const D = () => f.contentDocument, W = () => f.contentWindow;
+const clear = () => { localStorage.removeItem("yard.width.nav"); localStorage.removeItem("yard.width.thread"); };
+const done = msg => { if (msg) out.error = msg; clear(); document.getElementById("result").textContent = JSON.stringify(out); };
+${settled}
+window.onerror = m => done("the harness threw: " + m);
+${pageWait}
+const shown = e => !!e && e.checkVisibility() && e.getBoundingClientRect().width > 0;
+const R = e => { const r = e.getBoundingClientRect(); return { left: Math.round(r.left), right: Math.round(r.right), width: Math.round(r.width) }; };
+const boxes = () => { const d = D(), sep = h => ({ shown: shown(h), role: h.getAttribute("role"), now: Number(h.getAttribute("aria-valuenow")), min: Number(h.getAttribute("aria-valuemin")), max: Number(h.getAttribute("aria-valuemax")), cursor: getComputedStyle(h).cursor, width: Math.round(h.getBoundingClientRect().width) });
+  return { nav: R(d.getElementById("nav")), list: shown(d.getElementById("list")) ? R(d.getElementById("list")) : null, thread: R(d.getElementById("thread")),
+    hNav: sep(d.getElementById("h-nav")), hThread: sep(d.getElementById("h-thread")), layout: d.getElementById("app").dataset.layout, hash: W().location.hash,
+    solo: (d.querySelector("#thread [data-solo]") || {}).ariaLabel || null, close: (d.querySelector("#thread [data-closethread]") || {}).ariaLabel || null,
+    soloShown: shown(d.querySelector("#thread [data-solo]")), closeShown: shown(d.querySelector("#thread [data-closethread]")),
+    current: !!d.querySelector('#list [data-open="topic"][data-id="10"][aria-current="true"]') }; };
+let loads = 0;   // each load its own address: a change of the hash alone would not load the page again
+const go = (hash, ready, then) => { f.onload = () => wait(hash, ready, () => settled(W(), then, done)); f.src = "index.html?fixtures=1&load=" + (++loads) + "#" + hash; };
+const later = then => settled(W(), then, done);
+const drag = (h, toX) => { const r = h.getBoundingClientRect(), y = r.top + 100, x = r.left + r.width / 2, P = W().PointerEvent;
+  h.dispatchEvent(new P("pointerdown", { bubbles: true, pointerId: 7, button: 0, buttons: 1, clientX: x, clientY: y, isPrimary: true }));
+  h.dispatchEvent(new P("pointermove", { bubbles: true, pointerId: 7, buttons: 1, clientX: toX, clientY: y, isPrimary: true }));
+  h.dispatchEvent(new P("pointerup", { bubbles: true, pointerId: 7, button: 0, clientX: toX, clientY: y, isPrimary: true })); };
+const press = (h, key) => { h.focus(); h.dispatchEvent(new (W().KeyboardEvent)("keydown", { key, bubbles: true, cancelable: true })); };
+const posts = () => D().querySelector("#thread #posts .post");
+clear();
+go("w/identities", () => D().querySelector("#thread #chat-posts .ew"), () => {
+  const d = D(), ew = [...d.querySelectorAll("#thread #chat-posts .ew")].map(R), box = d.querySelector("#thread > .composer");
+  const inner = e => { const r = R(e), c = getComputedStyle(e); return { left: Math.round(r.left + parseFloat(c.paddingLeft)), right: Math.round(r.right - parseFloat(c.paddingRight)) }; };
+  out.alone = { ...boxes(), entries: ew, box: box ? inner(box) : null };
+  go("w/identities/topic/10", posts, () => {
+    out.open = boxes();
+    if (${w} < 900) return done();
+    if (${w} < 1100) return done();
+    const d = D(), ht = d.getElementById("h-thread"), hn = d.getElementById("h-nav");
+    drag(ht, R(ht).left + 4 - 200); later(() => { out.dragWider = boxes();
+    drag(ht, ${w} - 100); later(() => { out.dragNarrow = boxes();
+    drag(ht, 10); later(() => { out.dragWidest = boxes();
+    drag(hn, 400); later(() => { out.dragNav = boxes();
+    press(hn, "Home"); press(ht, "Home"); press(ht, "ArrowLeft"); press(ht, "ArrowLeft"); later(() => { out.keys = boxes();
+    press(hn, "End"); press(hn, "ArrowRight"); later(() => { out.navEnd = boxes();
+    press(hn, "ArrowLeft"); later(() => {
+    go("w/identities/topic/10", posts, () => { out.reloaded = boxes();
+    D().querySelector("#thread [data-solo]").click(); later(() => {
+      const hd = D().querySelector("#thread > header.one"), p = parseFloat(getComputedStyle(hd).paddingLeft), q = parseFloat(getComputedStyle(hd).paddingRight);
+      out.solo = { ...boxes(), column: Math.round(R(hd).width - p - q), padLeft: Math.round(p), padRight: Math.round(q), focused: D().activeElement && D().activeElement.ariaLabel };
+      D().querySelector("#thread [data-solo]").click(); later(() => { out.collapsed = boxes();
+      D().querySelector("#thread [data-solo]").click(); later(() => {
+      go("w/identities/topic/10?solo=1", posts, () => { out.soloReload = boxes();
+        D().querySelector("#thread [data-closethread]").click(); later(() => { out.closed = boxes();
+          [...D().querySelectorAll("#thread #chat-posts .ew .t.e")].at(-1).click(); later(() => { out.another = boxes(); done(); });
+        });
+      });
+      }); });
+    }); });
+    }); }); }); }); }); }); });
+  });
+});
 </script>`;
 
 /* A question's card (console-api.md Amendment 2026-12-07 (20)) at width w on thread `hash`. A folded card is measured as
@@ -737,7 +881,7 @@ const key = (k, mods) => D().activeElement.dispatchEvent(new (W().KeyboardEvent)
 const sheet = () => { const s = D().getElementById("sheet"); return { open: s.open, acts: [...s.querySelectorAll("button")].map(b => b.textContent.trim()) }; };
 wait("the thread", () => D().getElementById("post-14") && D().querySelector("#thread > header.one .people"), () => settled(W(), () => {
   const head = D().querySelector("#thread > header"), ttl = D().getElementById("thread-title"), h = R(head), t = R(ttl), cs = e => W().getComputedStyle(e);
-  const parts = [...head.querySelectorAll(":scope > div a, :scope > div button, :scope > button")].filter(seen).map(b => ({ text: b.innerText.trim(), left: R(b).left, top: R(b).top, bottom: R(b).bottom, border: ["Top", "Right", "Bottom", "Left"].map(k => cs(b)["border" + k + "Width"]).join(" ") }));
+  const parts = [...head.querySelectorAll(":scope > div a, :scope > div button, :scope > button")].filter(seen).map(b => ({ text: b.innerText.trim() || b.getAttribute("aria-label"), left: R(b).left, top: R(b).top, bottom: R(b).bottom, border: ["Top", "Right", "Bottom", "Left"].map(k => cs(b)["border" + k + "Width"]).join(" ") }));
   out.header = { height: h.height, title: ttl.textContent, tip: ttl.title, titleHeight: t.height, line: parseFloat(cs(ttl).lineHeight) || parseFloat(cs(ttl).fontSize) * 1.3,
     cut: ttl.scrollWidth > ttl.clientWidth, ellipsis: cs(ttl).textOverflow, oneRow: parts.every(p => p.top < t.bottom && p.bottom > t.top), parts: parts.map(p => p.text),
     inOrder: parts.every((p, k) => k === 0 || p.left > parts[k - 1].left), borders: parts.map(p => p.border), rule: cs(head).borderBottomWidth,
@@ -1021,8 +1165,11 @@ function olderPage(d) {
     if (url.pathname === "/files.html") return res.writeHead(200, { "content-type": "text/html" }).end(filesHarness(Number(url.searchParams.get("w")), url.searchParams.get("hash")));
     if (url.pathname === "/box.html") return res.writeHead(200, { "content-type": "text/html" }).end(boxHarness(url.searchParams.get("w"), url.searchParams.get("hash"), url.searchParams.get("role") || "design"));
     if (url.pathname === "/question.html") return res.writeHead(200, { "content-type": "text/html" }).end(questionHarness(Number(url.searchParams.get("w")), url.searchParams.get("hash")));
+    if (url.pathname === "/cards.html") return res.writeHead(200, { "content-type": "text/html" }).end(cardsHarness(Number(url.searchParams.get("w"))));
     if (url.pathname === "/spacing.html") return res.writeHead(200, { "content-type": "text/html" }).end(spacingHarness(Number(url.searchParams.get("w")), url.searchParams.get("hash")));
     if (url.pathname === "/confirm.html") return res.writeHead(200, { "content-type": "text/html" }).end(confirmHarness);
+    if (url.pathname === "/settings.html") return res.writeHead(200, { "content-type": "text/html" }).end(settingsHarness(Number(url.searchParams.get("w"))));
+    if (url.pathname === "/nav.html") return res.writeHead(200, { "content-type": "text/html" }).end(navHarness);
     if (url.pathname === "/column.html") return res.writeHead(200, { "content-type": "text/html" }).end(columnHarness(Number(url.searchParams.get("w"))));
     if (url.pathname === "/menu.html") return res.writeHead(200, { "content-type": "text/html" }).end(menuHarness(url.searchParams.get("w")));
     if (url.pathname === "/quote.html") return res.writeHead(200, { "content-type": "text/html" }).end(quoteHarness(Number(url.searchParams.get("w"))));
@@ -1076,8 +1223,8 @@ function olderPage(d) {
   });
   const base = `http://127.0.0.1:${near.address().port}`;
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), "yard-chrome-"));
-  const dump = (url, ...flags) => new Promise((resolve, reject) => execFile(chrome, ["--headless=new", "--disable-gpu", "--no-sandbox", "--no-first-run", `--user-data-dir=${profile}`, "--virtual-time-budget=8000", ...flags, "--dump-dom", url],
-    { timeout: WAIT_MS, maxBuffer: 1 << 24 }, (e, out) => e ? reject(e) : resolve(out)));
+  const dump = (url, ...flags) => dumpDom(chrome, ["--headless=new", "--disable-gpu", "--no-sandbox", "--no-first-run", `--user-data-dir=${profile}`, "--virtual-time-budget=8000", ...flags, "--dump-dom", url],
+    { timeout: WAIT_MS, maxBuffer: 1 << 24 });
   let failed = null;
   try {
     // Control: a raw <img> to the far origin is seen by the far server, so an empty log below means something.
@@ -1251,6 +1398,32 @@ function olderPage(d) {
         }
       }
     }
+    // The left column at 1280px (t-279), in both device schemes: the rows are on screen in order, Inbox and System open,
+    // names are bold exactly while their row holds an unread thread, and the colours follow the device and stay legible.
+    const lum = c => { const [r, g, b] = c.match(/[\d.]+/g).slice(0, 3).map(x => { x /= 255; return x <= .03928 ? x / 12.92 : ((x + .055) / 1.055) ** 2.4; }); return .2126 * r + .7152 * g + .0722 * b; };
+    const contrast = (a, b) => { const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p); return (x + .05) / (y + .05); };
+    for (const [scheme, flags] of [["light", ["--blink-settings=preferredColorScheme=1"]], ["dark", ["--force-dark-mode", "--blink-settings=preferredColorScheme=0"]]]) {
+      const o = await dump(`${base}/nav.html`, BUDGET, ...flags);
+      const m = /<pre id="result">([\s\S]*?)<\/pre>/.exec(o);
+      assert.ok(m, `${scheme}: the left column harness wrote a result`);
+      const v = JSON.parse(m[1].replace(/&quot;/g, '"').replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">")), at = `${scheme}: `, show = " " + m[1];
+      assert.ok(!v.error, at + v.error + show);
+      assert.equal(v.scheme, scheme, at + "the page follows the device" + show);
+      const keys = v.rows.map(r => r.key), want = ["inbox", "Channels", "w/eval", "w/identities", "w/fiber-cutover", "w/release-notes", "w/flaky-tests", "general", "new-work", "new-stream", "Direct", "dm/surveyor", "dm/flywheel", "dm/switchyard", "dm/coordinator", "dm/design", "Yard", "system"];
+      const inOrder = want.map(k => keys.indexOf(k));
+      assert.ok(inOrder.every((i, n) => i >= 0 && (n === 0 || i > inOrder[n - 1])), at + "the rows are in order: " + keys.join(", ") + show);
+      for (const k of want) { const r = v.rows[keys.indexOf(k)]; assert.ok(r.shown, at + k + " is on screen" + show); }
+      for (let i = 1; i < v.rows.length; i++) assert.ok(v.rows[i].top >= v.rows[i - 1].top + v.rows[i - 1].height - 1, at + "no row sits over another: " + v.rows[i].key + show);
+      assert.ok(v.inboxCurrent, at + "Inbox opens Inbox and is current" + show);
+      assert.ok(v.system, at + "System opens System and is current" + show);
+      assert.ok(Number(v.weight.coordinator) >= 700 && Number(v.weight.eval) >= 700, at + "an unread row's name is bold" + show);
+      assert.ok(Number(v.weight.flywheel) < 700 && Number(v.weight.fiber) < 700, at + "a row with nothing unread is not bold" + show);
+      assert.ok(contrast(v.ink, v.base) >= 4.5, at + "names read against the base" + show);
+      assert.ok(contrast(v.quiet, v.base) >= 4.5, at + "headings read against the base" + show);
+      assert.equal(lum(v.base) < .2, scheme === "dark", at + "the base is " + (scheme === "dark" ? "dark" : "light") + show);
+      assert.notEqual(v.live, "none", at + "the session dot has its ring" + show);
+      assert.notEqual(v.ind, "rgba(0, 0, 0, 0)", at + "a working role's indicator is drawn" + show);
+    }
     // The thread's column (Amendment 2026-12-07 (18)): at 2,400px every part spans the same 1,000px, centred in the pane;
     // at 1,280px the pane less 28px at each side. An event line starts at the posts' text; the owed question spans the column.
     for (const w of [2400, 1280]) {
@@ -1324,7 +1497,7 @@ function olderPage(d) {
       assert.ok(v.header.cut && v.header.ellipsis === "ellipsis" && v.header.titleHeight <= v.header.line * 1.5, at + "the header's title is one line, cut with an ellipsis" + show);
       assert.ok(v.header.oneRow && v.header.height < 90 && v.header.inOrder, at + "the bar is one row, in order" + show);
       if (w < 900) assert.deepEqual(v.header.parts, ["Back", TITLE, "⋯"], at + "Back, the title and ⋯" + show);
-      else assert.deepEqual(v.header.parts, ["Identities", TITLE, "6", "⋯"], at + "the place, the title, the members' count and ⋯" + show);
+      else assert.deepEqual(v.header.parts, ["Identities", TITLE, "6", "⋯", "Expand thread", "Close thread"], at + "the place, the title, the members' count, ⋯, Expand and Close" + show);
       assert.equal(v.header.tip, TITLE, at + "the title is the bar's tooltip" + show);
       assert.ok(v.header.pageScroll, at + "the page does not scroll sideways" + show);
       assert.equal(v.header.rule, "0px", at + "no rule under the bar" + show);
@@ -1341,7 +1514,7 @@ function olderPage(d) {
         assert.ok(v.people.enter && v.people.marks === 6, at + "Enter on the focused marks opens the list, and the bar draws all six marks" + show);
         assert.deepEqual(v.people.list, names.replace(" and ", ", ").split(", "), at + "pressing them lists the members" + show);
       }
-      assert.ok(v.dots.open && v.dots.acts.join() === "Rename,Move,Mute,✓ Done,Your picture,Cancel", at + "⋯ opens the thread's actions" + show);
+      assert.ok(v.dots.open && v.dots.acts.join() === "Rename,Move,Summarise,Mute,✓ Done,Your picture,Cancel", at + "⋯ opens the thread's actions" + show);
       if (w < 900) assert.ok(v.dots.lead[0] === "Identities" && v.dots.link === "#w/identities" && v.dots.lead[1] === names, at + "the sheet starts with the place, as a link, and the members" + show);
       if (w < 900) assert.ok(v.reply.before.display === "none" && v.reply.focused.display === "none", at + "a post has no bar" + show);
       else assert.ok(v.reply.before.visibility === "hidden" && v.reply.focused.visibility === "visible" && v.reply.focused.display !== "none", at + "the bar shows when the post has focus, not before" + show);
@@ -1390,7 +1563,7 @@ function olderPage(d) {
       assert.ok(m && m[1], `${hash} at ${w}px: the spacing harness wrote a result`);
       const v = JSON.parse(m[1].replace(/&quot;/g, '"').replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">")), at = `${hash} at ${w}px: `, show = " " + m[1];
       assert.ok(!v.error, at + v.error + show);
-      if (w >= 900) assert.deepEqual(v.left.map(h => h.text), ["Channels", "Standing", "Direct"], at + "the left column's headings" + show);
+      if (w >= 900) assert.deepEqual(v.left.map(h => h.text), ["Channels", "Direct", "Yard"], at + "the left column's headings" + show);
       else assert.equal(v.left.length, 0, at + "the left column is a row of chips, with no headings" + show);
       if (hash === "needs") assert.deepEqual(v.list.map(h => h.text), ["Yours, nothing needed", "Muted"], at + "the list's headings" + show);
       for (const h of v.left.concat(v.list)) {
@@ -1435,6 +1608,75 @@ function olderPage(d) {
       }
     }
     console.log("ok   headless Chrome: at 1280px and 390px section headings are 13px, weight 600 and quiet, with 14px above and 6px below; a day line is 12px with a hairline each side, 14px above and 4px below; a channel entry has 10px above and below and its 15px text cut at two lines, and at three in a channel 560px wide or more");
+    // The thread beside its channel (Amendment 2026-12-07 (20); Amendment 2026-12-09 (23)): at 1440px, 1000px and 390px.
+    for (const w of [1440, 1000, 390]) {
+      const o = await dump(`${base}/cards.html?w=${w}`, BUDGET);
+      const m = /<pre id="result">([\s\S]*?)<\/pre>/.exec(o);
+      assert.ok(m && m[1], `${w}px: the cards harness wrote a result`);
+      const v = JSON.parse(m[1].replace(/&quot;/g, '"').replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">")), at = `${w}px: `, show = " " + m[1];
+      assert.ok(!v.error, at + v.error + show);
+      const near = (a, b, what) => assert.ok(Math.abs(a - b) <= 1, at + what + `: ${a}, not ${b}` + show);
+      if (w === 390) {
+        assert.ok(!v.alone.hNav.shown && !v.open.hNav.shown && !v.open.hThread.shown, at + "no handles" + show);
+        assert.ok(!v.open.soloShown && !v.open.closeShown, at + "no Expand or Close: Back closes the thread" + show);
+        assert.ok(!v.open.list && v.open.thread.left === 0 && v.open.thread.width >= 375, at + "the thread covers the screen, less a classic scrollbar" + show);
+        continue;
+      }
+      // The channel alone fills the window beside the left column, its entries and its box in one column of at most 860px, centred.
+      assert.equal(v.alone.layout, "", at + "no thread open" + show);
+      assert.ok(!v.alone.list && !v.alone.hThread.shown, at + "no second card and no thread handle" + show);
+      near(v.alone.thread.left, v.alone.nav.right + 8, "the channel starts at the left column's handle");
+      near(v.alone.thread.right, w, "the channel fills the window");
+      assert.deepEqual([v.alone.hNav.role, v.alone.hNav.width, v.alone.hNav.cursor], ["separator", 8, "col-resize"], at + "the left column's handle is a separator 8px wide" + show);
+      const mid = (v.alone.thread.left + v.alone.thread.right) / 2, entries = v.alone.entries;
+      assert.ok(entries.length >= 3, at + "the channel holds entries" + show);
+      for (const e of entries) {
+        assert.ok(e.width <= 860, at + "an entry is at most 860px wide" + show);
+        assert.ok(Math.abs((e.left + e.right) / 2 - mid) <= 12, at + "the entries are centred in the channel" + show);
+      }
+      if (w === 1440) assert.ok(entries[0].width >= 820, at + "the column is the full 860px, less its entry's padding, at 1440px" + show);
+      assert.ok(v.alone.box && Math.abs(v.alone.box.left - entries[0].left) <= 16 && Math.abs(v.alone.box.right - entries[0].right) <= 16, at + "the box is as wide as the entries' column" + show);
+      if (w === 1000) {   // 216px + 8px + 320px + 8px + 460px do not fit: the thread covers the channel, the left column stays
+        assert.equal(v.open.layout, "cover", at + show);
+        assert.ok(!v.open.list && !v.open.hThread.shown, at + "the channel is covered" + show);
+        near(v.open.thread.left, v.open.nav.right + 8, "the thread starts at the left column's handle");
+        near(v.open.thread.right, 1000, "the thread takes the rest");
+        assert.ok(v.open.hNav.shown, at + "the left column stays, with its handle" + show);
+        continue;
+      }
+      // A thread opened: the second card, 560px wide at first; the channel's card takes the rest; the entry is marked.
+      assert.equal(v.open.layout, "two", at + show);
+      assert.equal(v.open.thread.width, 560, at + "the thread's card is 560px at first" + show);
+      near(v.open.thread.right, w, "the thread's card ends at the window's edge");
+      assert.ok(v.open.list && v.open.list.left === v.open.nav.right + 8 && v.open.list.right === v.open.thread.left - 8, at + "the channel's card takes the rest" + show);
+      assert.ok(v.open.current, at + "the opened entry is marked" + show);
+      assert.deepEqual([v.open.hThread.role, v.open.hThread.now, v.open.hThread.min, v.open.hThread.max], ["separator", 560, 460, w - 216 - 16 - 320], at + "the thread's handle is a separator with its values" + show);
+      assert.deepEqual([v.open.hNav.now, v.open.hNav.min, v.open.hNav.max], [216, 180, 340], at + "the left column's handle has its values" + show);
+      assert.deepEqual([v.open.solo, v.open.close], ["Expand thread", "Close thread"], at + "Expand and Close in the thread's header, by name" + show);
+      // Dragging: wider by 200px; then as narrow as it goes, 460px; then as wide as leaves the channel 320px; the left column to its greatest.
+      assert.equal(v.dragWider.thread.width, 760, at + "dragging the thread's handle 200px left widens the thread by 200px" + show);
+      assert.equal(v.dragNarrow.thread.width, 460, at + "dragging cannot make the thread narrower than 460px" + show);
+      assert.equal(v.dragWidest.list.width, 320, at + "dragging cannot make the channel narrower than 320px" + show);
+      assert.equal(v.dragNav.nav.width, 340, at + "dragging the left column stops at 340px" + show);
+      // Keys: Home takes each to its least width; the arrows move by 16px; End to the greatest, and no further.
+      assert.deepEqual([v.keys.nav.width, v.keys.thread.width, v.keys.hThread.now], [180, 492, 492], at + "Home, and the left arrow twice on the thread's handle" + show);
+      assert.equal(v.navEnd.nav.width, 340, at + "End, and the right arrow past it" + show);
+      // Kept after a reload.
+      assert.deepEqual([v.reloaded.nav.width, v.reloaded.thread.width], [324, 492], at + "each width is kept after a reload" + show);
+      // Expand: the channel's card hidden, the thread beside the left column, centred at the channel's reading width.
+      assert.equal(v.solo.layout, "solo", at + show);
+      assert.ok(!v.solo.list && !v.solo.hThread.shown, at + "Expand hides the channel's card" + show);
+      near(v.solo.thread.left, v.solo.nav.right + 8, "the thread takes the width beside the left column");
+      assert.ok(v.solo.column <= 860 && Math.abs(v.solo.padLeft - v.solo.padRight) <= 16, at + "the thread is centred at 860px" + show);
+      assert.equal(v.solo.solo, "Collapse thread", at + "the button then reads Collapse thread" + show);
+      assert.equal(v.solo.focused, "Collapse thread", at + "focus stays on it" + show);
+      assert.ok(v.solo.hash.endsWith("?solo=1"), at + "the address keeps it" + show);
+      assert.ok(v.collapsed.layout === "two" && v.collapsed.list && v.collapsed.thread.width === 492 && v.collapsed.solo === "Expand thread", at + "Collapse thread puts the channel back at its kept width" + show);
+      assert.ok(v.soloReload.layout === "solo" && !v.soloReload.list && v.soloReload.solo === "Collapse thread", at + "?solo=1 restores it after a reload" + show);
+      assert.ok(v.closed.layout === "" && /^#w\/identities$/.test(v.closed.hash), at + "Close closes the thread, and the channel takes the window" + show);
+      assert.ok(v.another.layout === "two" && v.another.list && !v.another.hash.includes("solo"), at + "another thread opens beside the channel" + show);
+    }
+    console.log("ok   headless Chrome: at 1440px a channel alone fills the window in a centred column of at most 860px; a thread opens as a second card 560px wide; both handles drag and take their keys within their limits and the widths are kept; Expand shows the thread by itself centred at 860px and Collapse thread puts the channel back; ?solo=1 restores it; Close closes; at 1000px the thread covers the channel; at 390px nothing changes");
     // The confirm card at 390px (ticket 34).
     {
       const o = await dump(`${base}/confirm.html`, BUDGET), m = /<pre id="result">([\s\S]*?)<\/pre>/.exec(o);
@@ -1453,6 +1695,28 @@ function olderPage(d) {
       assert.notEqual(v.retract.body, v.confirm.body, "the two buttons open different sheets" + show);
     }
     console.log("ok   headless Chrome: at 390px the confirm card leads with what was asked, then the words, what it covers, its life and who recorded it, inside the page, with Confirm and Not what I said at 44px; Confirm opens its sheet");
+    // Settings at 390px and 1280px (ticket 47).
+    for (const w of [390, 1280]) {
+      const o = await dump(`${base}/settings.html?w=${w}`, BUDGET), m = /<pre id="result">([\s\S]*?)<\/pre>/.exec(o);
+      assert.ok(m && m[1], `${w}px: the settings harness wrote a result`);
+      const v = JSON.parse(m[1].replace(/&quot;/g, '"').replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">")), at = `${w}px: `, show = " " + m[1];
+      assert.ok(!v.error, at + v.error + show);
+      assert.deepEqual(v.groups, ["This device and your others", "What you see", "How Yard runs", "The record", "Stopping things"], at + show);
+      assert.equal(v.footLast, "sfoot", at + "the foot is last" + show);
+      assert.ok(v.inPage && v.page.scroll <= v.page.client, at + "every group is inside the page, which does not scroll sideways" + show);
+      assert.ok(v.rowH >= 44, at + "each row is at least 44px tall" + show);
+      if (w < 900) {
+        assert.deepEqual(v.gears, ["gear top"], at + "one gear, at the top of home" + show);
+        assert.ok(v.gearAt.top <= 12 && v.gearAt.left <= 12, at + "the gear leads the top of home" + show);
+      } else {
+        assert.deepEqual(v.gears, ["gear low"], at + "one gear, at the foot of the left column" + show);
+        assert.ok(v.gearAt.bottomGap <= 24, at + "the gear is at the foot of the left column" + show);
+      }
+      assert.ok(v.models.back && v.models.rows > 0, at + "a row opens its screen, with a way back" + show);
+      assert.ok(v.sheet, at + "Restart the workers opens the sheet it has today" + show);
+      assert.deepEqual(v.red, ["stop-lane", "restart-workers"], at + "the last two stopping controls are red" + show);
+    }
+    console.log("ok   headless Chrome: at 390px and 1280px #settings opens Settings with its five groups and the foot inside the page; the gear is at the top of home under 900px and at the foot of the left column from 900px; a row opens its screen; Restart the workers opens its sheet");
     // A channel's entry draws its root as Markdown, cut and whole, outside its button, at both widths (t-491).
     for (const w of [390, 1280]) {
       const o = await dump(`${base}/entry.html?w=${w}`, BUDGET), m = /<pre id="result">([\s\S]*?)<\/pre>/.exec(o);
@@ -1587,11 +1851,12 @@ function olderPage(d) {
     console.log("ok   headless Chrome: at 390px a card's detail is closed under Show the detail, fixed-width, and scrolls inside the post");
     // Real keys (D-362-1): Tab reaches each control, Enter and Space open and close it, sent as trusted key events over the DevTools protocol.
     {
-      const { spawn } = require("node:child_process");
       const prof = fs.mkdtempSync(path.join(os.tmpdir(), "yard-chrome-keys-"));
-      const proc = spawn(chrome, ["--headless=new", "--disable-gpu", "--no-sandbox", "--no-first-run", `--user-data-dir=${prof}`, "--remote-debugging-port=0", "--window-size=1280,800", "about:blank"], { stdio: "ignore" });
+      let stopChrome; // set once Chrome is up; a launch that fails has stopped Chrome itself and still leaves the profile to remove below
       try {
-        const port = await devtoolsPort(prof);
+        const launched = await launchDevtools(chrome, ["--headless=new", "--disable-gpu", "--no-sandbox", "--no-first-run", `--user-data-dir=${prof}`, "--remote-debugging-port=0", "--window-size=1280,800", "about:blank"], prof);
+        stopChrome = launched.stop;
+        const port = launched.port;
         const tabs = await (await fetch(`http://127.0.0.1:${port}/json`)).json();
         const ws = new WebSocket(tabs.find(t => t.type === "page").webSocketDebuggerUrl);
         await new Promise((res, rej) => { ws.onopen = res; ws.onerror = () => rej(new Error("DevTools socket failed")); });
@@ -1622,16 +1887,17 @@ function olderPage(d) {
           }
         }
         ws.close();
-      } finally { const gone = new Promise(r => proc.once("exit", r)); proc.kill(); await Promise.race([gone, new Promise(r => setTimeout(r, 5000))]); fs.rmSync(prof, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); }
+      } finally { if (stopChrome) await stopChrome(); fs.rmSync(prof, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); }
       console.log("ok   headless Chrome: real Tab reaches Show more / the excerpt's control, and real Enter and Space open and close it");
     }
     // A post's actions (Amendment 2026-12-07 (20), D-389-1): a real pointer, real keys and a real long press, over the DevTools protocol.
     {
-      const { spawn } = require("node:child_process");
       const prof = fs.mkdtempSync(path.join(os.tmpdir(), "yard-chrome-acts-"));
-      const proc = spawn(chrome, ["--headless=new", "--disable-gpu", "--no-sandbox", "--no-first-run", `--user-data-dir=${prof}`, "--remote-debugging-port=0", "--window-size=1280,800", "about:blank"], { stdio: "ignore" });
+      let stopChrome; // set once Chrome is up; a launch that fails has stopped Chrome itself and still leaves the profile to remove below
       try {
-        const port = await devtoolsPort(prof);
+        const launched = await launchDevtools(chrome, ["--headless=new", "--disable-gpu", "--no-sandbox", "--no-first-run", `--user-data-dir=${prof}`, "--remote-debugging-port=0", "--window-size=1280,800", "about:blank"], prof);
+        stopChrome = launched.stop;
+        const port = launched.port;
         const tabs = await (await fetch(`http://127.0.0.1:${port}/json`)).json();
         const ws = new WebSocket(tabs.find(t => t.type === "page").webSocketDebuggerUrl);
         await new Promise((res, rej) => { ws.onopen = res; ws.onerror = () => rej(new Error("DevTools socket failed")); });
@@ -1654,7 +1920,9 @@ function olderPage(d) {
           rows: [...m.querySelectorAll('[role="menuitem"]')].map(b => [b.querySelector(".ml").textContent, (b.querySelector("kbd") || {}).textContent || "", !!b.querySelector("svg")]),
           focus: document.activeElement && document.activeElement.closest && document.activeElement.closest("#pmenu") ? document.activeElement.querySelector(".ml").textContent : null,
           active: document.activeElement && document.activeElement.id, dialog: document.getElementById("sheet").open }; })()`);
-        const open = async (hash, w, h = 800, mobile = false) => {
+        // The page picks the shortcut's key from the browser's platform, so the test sets it and never reads the host's.
+        const open = async (hash, w, h = 800, mobile = false, platform = "Linux x86_64") => {
+          await send("Emulation.setUserAgentOverride", { userAgent: "Mozilla/5.0 (X11; Linux x86_64) Chrome", platform });
           await send("Emulation.setDeviceMetricsOverride", { width: w, height: h, deviceScaleFactor: 1, mobile });
           await send("Emulation.setTouchEmulationEnabled", { enabled: mobile, maxTouchPoints: mobile ? 1 : 0 });
           await send("Page.navigate", { url: "about:blank" });
@@ -1668,8 +1936,7 @@ function olderPage(d) {
         };
         await send("Page.enable");
 
-        // The Copy text row shows the platform's key: ⌘C on macOS, Ctrl+C elsewhere.
-        const copyKey = process.platform === "darwin" ? "⌘C" : "Ctrl+C";
+        // The browser opens on a non-Mac platform, so the copy row shows Ctrl+C.
         // 1280px: the bar on hover and on focus.
         await open("#needs/topic/10", 1280);
         await ev(`document.getElementById("post-14").scrollIntoView({ block: "center" }); true`);
@@ -1698,14 +1965,14 @@ function olderPage(d) {
         let m = await menu();
         assert.ok(m.open && !m.dialog, "1280px: a right click opens the menu, not a dialog " + JSON.stringify(m));
         assert.ok(Math.abs(m.left - (p.left + 240)) <= 1 && Math.abs(m.top - p.y) <= 1, "1280px: at the pointer " + JSON.stringify([m, p]));
-        assert.deepEqual(m.rows, [["Reply", "R", true], ["Copy text", copyKey, true], ["Copy link", "", true]], "1280px: with nothing selected, no Quote; each row an icon, a label and its key");
+        assert.deepEqual(m.rows, [["Reply", "R", true], ["Copy text", "Ctrl+C", true], ["Copy link", "", true]], "1280px, a non-Mac platform: with nothing selected, no Quote; each row an icon, a label and its key");
         assert.equal(m.focus, "Reply", "the first row has focus");
         const seq = [];
         for (const [k, c] of [["ArrowDown", "ArrowDown"], ["ArrowDown", "ArrowDown"], ["ArrowDown", "ArrowDown"], ["ArrowUp", "ArrowUp"], ["End", "End"], ["Home", "Home"]]) { await press(k, c); seq.push((await menu()).focus); }
         assert.deepEqual(seq, ["Copy text", "Copy link", "Reply", "Copy link", "Copy link", "Reply"], "the arrows move through the menu and wrap; Home and End go to its ends");
         await press("End", "End"); await press("Enter", "Enter", { text: "\r" });
         await until(`copied.length === 1`, "Copy link by Enter");
-        assert.equal(await ev(`copied[0]`), `${base}/index.html?fixtures=1#needs/topic/10/post/14`, "Enter on Copy link copies the post's address");
+        assert.equal(await ev(`copied[0]`), `${base}/index.html?fixtures=1#inbox/topic/10/post/14`, "Enter on Copy link copies the post's address");
         m = await menu();
         assert.ok(!m.open && m.active === "post-14", "the menu closes and focus goes back to the post " + JSON.stringify(m));
         // Escape, a click outside and scrolling the thread close it.
@@ -1759,7 +2026,7 @@ function olderPage(d) {
           const r = document.createRange(); r.setStart(n, 0); r.setEnd(n, 12); const s = getSelection(); s.removeAllRanges(); s.addRange(r); const b = r.getBoundingClientRect(); return { x: b.left + b.width / 2, y: b.top + b.height / 2, text: String(s) }; })()`);
         await click(sel.x, sel.y, "right");
         m = await menu();
-        assert.deepEqual(m.rows.map(r => r[0] + " " + r[1]), ["Quote Q", "Reply R", "Copy text " + copyKey, "Copy link "], "a right click on selected text offers Quote first " + JSON.stringify(m));
+        assert.deepEqual(m.rows.map(r => r[0] + " " + r[1]), ["Quote Q", "Reply R", "Copy text Ctrl+C", "Copy link "], "a right click on selected text offers Quote first " + JSON.stringify(m));
         await press("q", "KeyQ", { text: "q" });
         await until(`/^> /.test(document.getElementById("reply-text").value)`, "Q to quote");
         assert.equal(await ev(`document.getElementById("reply-text").value`), `> ${sel.text}\n\n`, "Q writes the selection into the box as a quote");
@@ -1790,7 +2057,7 @@ function olderPage(d) {
         await click(cl.x, cl.y);
         await until(`copied.length === 3`, "Copy link from the bar");
         const link = await ev(`copied[2]`);
-        assert.equal(link, `${base}/index.html?fixtures=1#needs/topic/10/post/12`);
+        assert.equal(link, `${base}/index.html?fixtures=1#inbox/topic/10/post/12`);
         await send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
         await send("Page.navigate", { url: "about:blank" });
         await until(`location.href === "about:blank"`, "a blank page");
@@ -1801,6 +2068,14 @@ function olderPage(d) {
         assert.ok(at12, "opening the address scrolls the thread to the post, a post taller than the thread at its top, and not to the newest");
         assert.equal(await ev(`document.querySelectorAll("#posts .marked").length`), 1, "only that post is marked");
         await until(`!document.querySelector("#post-12.marked")`, "the mark to go");
+        // The copy row names its key by the browser's platform (D-364-3): ⌘C for a Mac, Ctrl+C for any other.
+        for (const [platform, key] of [["MacIntel", "⌘C"], ["iPhone", "⌘C"], ["Win32", "Ctrl+C"], ["Linux x86_64", "Ctrl+C"]]) {
+          await open("#needs/topic/10", 1280, 800, false, platform);
+          await ev(`document.getElementById("post-14").dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 400, clientY: 300, button: 2 })); true`);
+          m = await menu();
+          assert.deepEqual(m.rows.map(r => r[0] + " " + r[1]), ["Reply R", "Copy text " + key, "Copy link "], `platform ${platform}: the copy row's key ` + JSON.stringify(m));
+          await press("Escape", "Escape");
+        }
         // A post the thread does not hold, and a thread not found (D-389-1).
         await open("#needs/topic/10/post/9999", 1280);
         await until(`document.getElementById("toast").textContent === "That post is not in this thread."`, "the toast");
@@ -1830,7 +2105,7 @@ function olderPage(d) {
         await until(`!document.getElementById("sheet").open`, "the sheet closed");
         assert.equal(await ev(`(() => { const w = document.createTreeWalker(document.querySelector("#post-12 .body, #post-12"), NodeFilter.SHOW_TEXT); let n; while ((n = w.nextNode())) if (n.data.trim().length > 8) break; const r = document.createRange(); r.setStart(n, 0); r.setEnd(n, 6); const s = getSelection(); s.removeAllRanges(); s.addRange(r); return postRows("12").map(x => x[1]).join(); })()`), "Quote,Reply,Copy text,Copy link", "390px: selected text in a post adds Quote to its rows");
         ws.close();
-      } finally { const gone = new Promise(r => proc.once("exit", r)); proc.kill(); await Promise.race([gone, new Promise(r => setTimeout(r, 5000))]); fs.rmSync(prof, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); }
+      } finally { if (stopChrome) await stopChrome(); fs.rmSync(prof, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); }
       console.log("ok   headless Chrome: at 1280px hovering or focusing a post shows its bar (Reply, Copy text, Copy link, ⋯) and tint; a right click opens the menu at the pointer, inside the window at each corner; ⋯, the menu key and Shift+F10 open it under ⋯; Quote only with a selection; Escape, a click outside and scrolling close it; the arrows, Enter, Q, R and Ctrl+C work it, and no dialog opens; Copy link's address opens the thread at the post, marked for 2 seconds; a missing post or thread is handled; at 390px a long press opens the same rows as compact rows");
     }
   } catch (e) { failed = e; }

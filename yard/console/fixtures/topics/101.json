@@ -22,6 +22,7 @@
   ],
   "muted": false,
   "owes": [],
+  "park_offer": null,
   "posts": [
     {
       "answered": null,
@@ -96,7 +97,13 @@
   "root_text": "Is t-58 small enough to skip a plan?",
   "sightings_7d": null,
   "state": "closed",
-  "summary": null,
+  "summary": {
+    "text": null,
+    "upto": null,
+    "at": null,
+    "pending": false,
+    "error": null
+  },
   "ticket": null,
   "title": "Is t-58 small enough to skip a plan?",
   "to": "surveyor",

@@ -2397,7 +2397,16 @@ then = { park = "owner" }
         fn set_pr_title(&self, _: &str, _: PrNumber, _: &str) -> Result<(), PortError> {
             wrote("set_pr_title")
         }
-        fn merge(&self, _: &str, _: PrNumber, _: &CommitSha) -> Result<CommitSha, PortError> {
+        fn mark_ready(&self, _: &str, _: PrNumber) -> Result<(), PortError> {
+            wrote("mark_ready")
+        }
+        fn merge(
+            &self,
+            _: &str,
+            _: PrNumber,
+            _: &CommitSha,
+            _: &crate::ports::github::Squash,
+        ) -> Result<CommitSha, PortError> {
             wrote("merge")
         }
         fn post_resolution(

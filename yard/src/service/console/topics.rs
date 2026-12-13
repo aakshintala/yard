@@ -55,6 +55,11 @@ fn shown(topics: Vec<Topic>) -> Vec<Topic> {
     topics.into_iter().map(without_events).collect()
 }
 
+/// Where the topic of root `root` is placed (see `Thread::place`).
+pub(super) fn place_of(store: &Store, root: i64) -> Result<String, StoreError> {
+    Ok(Thread::read(store, store.topic(root)?)?.place())
+}
+
 fn without_events(mut topic: Topic) -> Topic {
     topic.replies.retain(|post| post.kind != PostKind::Event);
     topic
@@ -275,6 +280,22 @@ pub fn needs_you(store: &Store) -> Result<Value, StoreError> {
             Ok(value)
         })
         .collect::<Result<Vec<_>, StoreError>>()?;
+    // An expired permission's thread the owner has not opened since is closed
+    // but still owed: after the open ones, as `Thread::expired_unseen` says.
+    let mut expired = Vec::new();
+    for thread in threads(store)?
+        .iter()
+        .filter(|thread| thread.expired_unseen && thread.member(OWNER))
+    {
+        let mut value = summary(store, &thread.topic)?;
+        value["owes"] = json!(OWNER);
+        value["asked_by"] = json!(thread.topic.root.sender);
+        value["work"] = json!(thread.work.as_ref().map(|work| &work.slug));
+        expired.push((last_at(&thread.topic), thread.topic.root.id, value));
+    }
+    expired.sort_by_key(|(at, id, _)| (*at, *id));
+    let mut topics = topics;
+    topics.extend(expired.into_iter().map(|(_, _, value)| value));
     let mut alerts = alert_posts(store)?;
     alerts.extend(round_alerts(store)?);
     alerts.extend(note_alerts(store, &open)?);
@@ -494,19 +515,53 @@ struct Thread {
     read: Option<i64>,
     /// Its root was sent with no role named, so it went to the triage role.
     triage_note: bool,
+    /// Its root is a permission request that expired, and the owner has not
+    /// opened the thread since: it stays in Needs you until opened
+    /// (console-api.md, Amendment 2026-12-05 (8)).
+    expired_unseen: bool,
 }
 
 impl Thread {
     fn read(store: &Store, topic: Topic) -> Result<Thread, StoreError> {
         let root = topic.root.id;
+        let read = store.read_of(root)?;
+        let topic = without_events(topic);
+        let expired = !topic.open
+            && topic.root.kind == PostKind::Permission
+            && store
+                .permissions_of(&[root])?
+                .get(&root)
+                .is_some_and(|request| request.state == "expired");
+        let last = topic.replies.last().unwrap_or(&topic.root).id;
         Ok(Thread {
             work: store.work_of(root)?,
             key: store.key_of(root)?,
             muted: store.muted(root, OWNER)?,
-            read: store.read_of(root)?,
+            expired_unseen: expired && read.unwrap_or(0) < last,
+            read,
             triage_note: store.is_triage_note(root)?,
-            topic: without_events(topic),
+            topic,
         })
+    }
+
+    /// Listed as open: open, or an expired permission's thread the owner
+    /// has not opened since.
+    fn listed_open(&self) -> bool {
+        self.topic.open || self.expired_unseen
+    }
+
+    /// Where the thread is placed: `#<slug>` for a channel, the role's name
+    /// when it is Direct with one, else `General`.
+    fn place(&self) -> String {
+        if let Some(work) = &self.work {
+            return format!("#{}", work.slug);
+        }
+        self.topic
+            .members
+            .iter()
+            .find(|role| *role != OWNER && self.direct_with(role))
+            .cloned()
+            .unwrap_or_else(|| "General".to_string())
     }
 
     fn member(&self, name: &str) -> bool {
@@ -514,7 +569,7 @@ impl Thread {
     }
 
     fn owed(&self) -> bool {
-        self.topic.open && self.topic.owed_by(OWNER)
+        (self.topic.open && self.topic.owed_by(OWNER)) || self.expired_unseen
     }
 
     fn in_stream(&self) -> bool {
@@ -676,10 +731,13 @@ fn thread_summary(store: &Store, roles: &[&str], thread: &Thread) -> Result<Valu
     let mut value = summary(store, topic)?;
     let last = thread.last();
     let closing = closing(topic);
-    let owes: Vec<&str> = topic
-        .owes
-        .as_deref()
-        .map_or_else(Vec::new, |owes| owes.split(',').collect());
+    let owes: Vec<&str> = match thread.expired_unseen {
+        true => vec![OWNER],
+        false => topic
+            .owes
+            .as_deref()
+            .map_or_else(Vec::new, |owes| owes.split(',').collect()),
+    };
     let since = store.now().0 - SIGHTINGS_MS;
     // A sighting is the root or a reply from a configured role, in the last
     // 7 days. A reply carries no key; the owner's posts and yardd's events
@@ -741,7 +799,7 @@ pub fn list(store: &Store, roles: &[&str], query: &Query) -> Result<Value, Store
             None => query.all || thread.mine(),
         };
         let state = match query.state {
-            State::Open => topic.open,
+            State::Open => thread.listed_open(),
             State::Closed => !topic.open,
             State::Any => true,
         };
@@ -985,18 +1043,35 @@ pub fn one(store: &Store, roles: &[&str], id: i64) -> Result<Option<Value>, Stor
     let fields = json!({
         "question": question_of(&topic.root).as_ref().map(question_json),
         "posts": posts,
-        // Built by ticket 17; until then no summary is stored.
-        "summary": null,
+        "summary": summary_json(&store.topic_summary(topic.root.id)?),
         "continues": continues,
         "continued_in": continued_in,
         // Until activations and live sessions are recorded, nobody reads.
         "reading": [],
         "ci_failed": ci_failed(store, &topic)?,
+        // What the owner's park bar offers (t-618): null off a park thread.
+        "park_offer": match topic.root.ticket.filter(|_| topic.root.kind == PostKind::Park) {
+            Some(ticket) => json!(store.park_offer(ticket)?.word()),
+            None => Value::Null,
+        },
     });
     if let (Value::Object(value), Value::Object(fields)) = (&mut value, fields) {
         value.extend(fields);
     }
     Ok(Some(value))
+}
+
+/// A thread's `summary`: the stored row's `text`, `upto` and `at` (each
+/// null with none), `pending` while a job is queued or running, and the
+/// newest job's `error` when it failed.
+pub fn summary_json(view: &crate::store::SummaryView) -> Value {
+    json!({
+        "text": view.text,
+        "upto": view.upto,
+        "at": view.at.map(|at| at.0),
+        "pending": view.pending.is_some(),
+        "error": view.error,
+    })
 }
 
 /// `{pr, pr_url}` of the topic's ticket while its last record is a
@@ -1087,7 +1162,7 @@ fn in_work(thread: &Thread, work: &Work) -> bool {
 /// `GET /api/nav`. `paused` is whether launching is paused.
 pub fn nav(store: &Store, roles: &[&str], paused: bool) -> Result<Value, StoreError> {
     let all = threads(store)?;
-    let open: Vec<&Thread> = all.iter().filter(|thread| thread.topic.open).collect();
+    let open: Vec<&Thread> = all.iter().filter(|thread| thread.listed_open()).collect();
     // A record of the owner's words that waits to be confirmed needs the
     // owner too (identities.md section 4a).
     let pending_answers = store.pending_answers()?.len();
@@ -1128,10 +1203,10 @@ pub fn nav(store: &Store, roles: &[&str], paused: bool) -> Result<Value, StoreEr
                 "open": held.iter().filter(|thread| thread.counted()).count(),
                 "needs_you": held.iter().filter(|thread| thread.owed()).count(),
                 "waiting": waiting,
-                // A finished piece of work is a hidden channel (Amendment 2026-12-06 (10)): its row is
-                // here, with no unread, for the box's # panel and for a slug to resolve against.
-                "unread": if work.current { unread } else { 0 },
-                "hidden": !work.current,
+                // A hidden channel's row is here, with no unread, for "Hidden channels", the box's
+                // # panel and a slug to resolve against (Amendment 2026-12-06 (10)).
+                "unread": if work.hidden { 0 } else { unread },
+                "hidden": work.hidden,
                 "last_at": last_at,
             })
         })
@@ -1595,7 +1670,7 @@ mod tests {
         };
         let waited =
             crate::cli::wait_output(&store, &pace, "flywheel", 0, Some(0), &mut || false).unwrap();
-        assert_eq!(waited.value[0]["id"], note);
+        assert_eq!(waited.value["posts"][0]["id"], note);
         let thread = one(&store, &ROLES, note).unwrap().unwrap();
         assert_eq!(
             (

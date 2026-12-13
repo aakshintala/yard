@@ -1,0 +1,19 @@
+{
+  "operating": [
+    {"key": "models.fix", "value": ["fiber/codex/gpt-6.1-terra", "claude-sonnet-5-5"], "default": ["claude-sonnet-5-5"], "bound": "model names from the file's pool", "set_by": "flywheel", "why": "claude weekly at 9%, resets Thursday", "at": 1796210000000, "ignored": null},
+    {"key": "roles.surveyor.model", "value": ["claude-opus-5-5"], "default": ["claude-opus-5-5"], "bound": "model names from the file's pool", "set_by": null, "why": null, "at": null, "ignored": null},
+    {"key": "jobs.job_timeout_secs", "value": 7200, "default": 3600, "bound": "60 to 86400", "set_by": "owner", "why": "the big builds run long this week", "at": 1796212000000, "ignored": null},
+    {"key": "waits.ci_minutes", "value": 30, "default": 30, "bound": "at least 1", "set_by": null, "why": null, "at": null, "ignored": null},
+    {"key": "alerts.host", "value": "switchyard", "default": "switchyard", "bound": "a configured role's name", "set_by": null, "why": null, "at": null, "ignored": null},
+    {"key": "store.wait_days", "value": 90, "default": 90, "bound": "1 to 90", "set_by": null, "why": null, "at": null, "ignored": null},
+    {"key": "console.file_max_bytes", "value": 10000000, "default": 10000000, "bound": "1024 to 104857600", "set_by": null, "why": null, "at": null, "ignored": null},
+    {"key": "console.files_max_total_bytes", "value": 5000000000, "default": 5000000000, "bound": "1024 to 10737418240", "set_by": null, "why": null, "at": null, "ignored": null},
+    {"key": "console.file_kinds", "value": ["png", "jpeg", "webp", "gif", "pdf", "html", "svg", "markdown", "csv", "json", "text"], "default": ["png", "jpeg", "webp", "gif", "pdf", "html", "svg", "markdown", "csv", "json", "text"], "bound": "one or more of png, jpeg, webp, gif, pdf, html, svg, markdown, csv, json, text", "set_by": null, "why": null, "at": null, "ignored": null}
+  ],
+  "kept": [
+    {"key": "console.file_script_hosts", "value": ["cdnjs.cloudflare.com"]},
+    {"key": "console.push_hosts", "value": ["web.push.apple.com", "fcm.googleapis.com", "updates.push.services.mozilla.com"]},
+    {"key": "service.backup_dir", "value": {"host": "box", "directory": "/srv/yard/backups"}}
+  ],
+  "files": {"used_bytes": 251658240}
+}

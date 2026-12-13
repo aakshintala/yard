@@ -106,13 +106,58 @@ pub enum Event {
         running: Option<Vec<String>>,
         log: String,
     },
+    /// The `command` node `node` passed on `commit`: its command exited 0
+    /// and left the worktree as it found it. With `receipt`, nothing ran:
+    /// the receipt command `job` left on the same tree answered it
+    /// (`docs/design/pipeline.md`, sections 1 and 5).
+    #[serde(rename = "command.done")]
+    CommandPassed {
+        job: JobId,
+        commit: CommitSha,
+        node: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        receipt: Option<JobId>,
+    },
+    /// The `command` node `node` failed on `commit`: its command exited
+    /// other than 0, or changed or added `files` in the worktree. `log` is
+    /// its output. The node's `fail` edge leads to the repair, which is
+    /// sent the log as a failed check's.
+    #[serde(rename = "command.failed")]
+    CommandFailed {
+        job: JobId,
+        commit: CommitSha,
+        node: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        files: Vec<String>,
+        log: String,
+    },
+    /// A role put the ticket at `node` of its pipeline (`yard ticket
+    /// place`), under the decision `decision`: the walk starts there from
+    /// now on. The merge guard still reads the head, so it makes no
+    /// unreviewed head merge.
+    #[serde(rename = "ticket.placed")]
+    TicketPlaced {
+        node: String,
+        by: String,
+        decision: String,
+    },
     /// The check `job` on `commit` was lost: its supervisor ended with no
     /// exit, as when the service stops. The check runs again on `commit`, up
     /// to [`LOST_CHECKS`] times since the last `unparked`.
     ///
+    /// `token_lost`: the check failed, but ran with a lane token its runner
+    /// lost in a restart, so it had no base run. It runs again once as a new
+    /// job with a fresh token, and does not count toward [`LOST_CHECKS`]
+    /// (D-497-1).
+    ///
     /// [`LOST_CHECKS`]: super::position::LOST_CHECKS
     #[serde(rename = "check.lost")]
-    CheckLost { job: JobId, commit: CommitSha },
+    CheckLost {
+        job: JobId,
+        commit: CommitSha,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        token_lost: bool,
+    },
     /// The repair job `job` made `commit`, the head from here on, not yet
     /// checked.
     #[serde(rename = "check.repaired")]
@@ -165,6 +210,16 @@ pub enum Event {
     },
     #[serde(rename = "open_pr.done")]
     PrOpened { pr: PrNumber },
+    /// Yard marked the draft PR `pr` ready after its last review round.
+    /// From here on its heads wait for `required_checks`, not
+    /// `draft_checks`, a later push included.
+    #[serde(rename = "pr.ready")]
+    PrMarkedReady { pr: PrNumber },
+    /// Marking `pr` ready failed on an error that may clear (a 5xx, a
+    /// timeout, a rate limit), saying `message`. The next pass tries once
+    /// more; a second failure parks `ready_failed`.
+    #[serde(rename = "pr.ready_retry")]
+    PrReadyRetry { pr: PrNumber, message: String },
     #[serde(rename = "wait_ci.done")]
     CiPassed { commit: CommitSha },
     /// GitHub accepted a rerun of the failed jobs on `commit`. `runs` are
@@ -225,6 +280,18 @@ pub enum Event {
         #[serde(default)]
         full: Option<Full>,
     },
+    /// Yard renumbered the branch's migration `from` to `to`, both entry
+    /// names in the repo's `migrations` directory, in `commit`, the merge of
+    /// main recorded with it: `from` took a version main's newest migration
+    /// has or sorts after. `files` are the files whose references to it were
+    /// updated. The reviews before it still count: only the version changed.
+    #[serde(rename = "migration.renumbered")]
+    MigrationRenumbered {
+        commit: CommitSha,
+        from: String,
+        to: String,
+        files: Vec<String>,
+    },
     /// CI failed on the pushed head and main had commits the branch lacked,
     /// so main was merged before any rerun was asked, or a repair blocked by
     /// a red main (`check.main_red`) waited for main to be green and main
@@ -261,6 +328,14 @@ pub enum Event {
     /// this change did not introduce, so it closed here.
     #[serde(rename = "finding.filed")]
     FindingFiled {
+        finding: FindingId,
+        ticket: TicketId,
+    },
+    /// `finding` closed as deferred, filed as the follow-up `ticket`: its
+    /// ticket fixes a red main and the finding did not say the change
+    /// leaves main red (order.md, Amendment 2026-12-12).
+    #[serde(rename = "finding.deferred")]
+    FindingDeferred {
         finding: FindingId,
         ticket: TicketId,
     },
@@ -369,8 +444,10 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         node: Option<String>,
         /// What the verify's form gave that was ignored: a `titles` key that
-        /// names no pre-existing finding and no `elsewhere` string. Absent
-        /// when nothing was.
+        /// names no pre-existing finding and no `elsewhere` string, and a
+        /// pre-existing finding or `elsewhere` string not found on main as
+        /// cited, with the `elsewhere` text, so no ticket was filed (t-506).
+        /// Absent when nothing was.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         warning: Option<String>,
     },
@@ -438,6 +515,27 @@ pub enum Event {
     /// tier and this raise.
     #[serde(rename = "tier.raised")]
     TierRaised { to: Tier, paths: Vec<String> },
+    /// The conductor found the pushed head `head` touches the repo's
+    /// `second_review` prefixes (`paths`) or files that change what a
+    /// required check does (`check`): the merge waits for a review by a
+    /// third model family or for the role's approval, and with `check` for
+    /// the approval alone (move.md, "A second review for named paths").
+    #[serde(rename = "second_review.due")]
+    SecondReviewDue {
+        head: CommitSha,
+        paths: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        check: Vec<String>,
+        /// The repo's `second_review.role` when the head was found due. An
+        /// approval by another role does not stand in for the review.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        role: String,
+    },
+    /// `role` approved the head `head` for merge (`yard approve`). It counts
+    /// only while `head` is the head being merged and `role` is the repo's
+    /// `second_review.role`.
+    #[serde(rename = "second_review.approved")]
+    SecondReviewApproved { role: String, head: CommitSha },
     /// The `kind` job `job` failed without reaching a model, as `rule` shows,
     /// and the conductor starts it once more. `commit` is the head when it
     /// ran, absent before the build: one retry per kind and commit.
@@ -478,6 +576,16 @@ pub enum Event {
         /// a record from before it was kept.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         list: Vec<Listed>,
+        /// The session the job runs in (`docs/design/pipeline.md`, section
+        /// 4): `resumed`, the lane's author session; `new`, a new author
+        /// session; `fresh`, one that ends with the job. Absent from a
+        /// record from before it was kept.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session: Option<String>,
+        /// Why a `continue` node started a new session: `first`, `model`,
+        /// `harness`, `worktree`, `refused` or `reset`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        why: Option<String>,
     },
     /// `yard job stop` stopped the job `job`, which had not ended: when it
     /// ends, failed or not, the conductor parks with `stopped` and no retry
@@ -637,6 +745,8 @@ impl Event {
             ),
             Event::Fixed { .. } => mark("fix", "done"),
             Event::Merged { .. } => mark("merge", "merged"),
+            Event::CommandPassed { node, .. } => mark(node, "pass"),
+            Event::CommandFailed { node, .. } => mark(node, "fail"),
             _ => None,
         }
     }
@@ -682,8 +792,16 @@ impl Event {
         let mut payload = row.payload.clone();
         let outcome = match &mut payload {
             Value::Object(fields) => {
-                // A review's and a verify's `node` is a field of the event.
-                if !matches!(row.name.as_str(), "review.done" | "verify.done") {
+                // A review's, a verify's and a command's `node` is a field
+                // of the event, as is a placement's.
+                if !matches!(
+                    row.name.as_str(),
+                    "review.done"
+                        | "verify.done"
+                        | "command.done"
+                        | "command.failed"
+                        | "ticket.placed"
+                ) {
                     fields.remove("node");
                 }
                 // `job.ended` carries its own `outcome` as a field.

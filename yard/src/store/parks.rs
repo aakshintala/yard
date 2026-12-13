@@ -38,6 +38,10 @@ fn pushed(events: &[EventRow]) -> bool {
         .any(|event| event.name == "push.done" || event.name == "head.adopted")
 }
 
+/// A role's approval of a head for merge (`yard approve`): it is no act of
+/// the ticket, so it leaves a park the last record.
+pub const SECOND_REVIEW_APPROVED: &str = "second_review.approved";
+
 /// Whether `name` is a wip save's event.
 pub fn is_wip(name: &str) -> bool {
     name == WIP_SAVED || name == WIP_FAILED
@@ -78,7 +82,8 @@ pub fn open_stop(events: &[EventRow]) -> Option<usize> {
 /// (`ticket.marked`) names where it runs, a placement move
 /// (`placement.moved`) moves it there, a harness mark
 /// (`ticket.not_harness`) names where it does not, a run mark
-/// (`ticket.run_marked`) says roles work it by hand, a wip save records
+/// (`ticket.run_marked`) says roles work it by hand, an approval
+/// (`second_review.approved`) says a role accepts a head, a wip save records
 /// where a job's work is kept, and a clear (`build.cleared`) deleted its
 /// build output; none is the ticket doing anything.
 pub fn is_annotation(name: &str) -> bool {
@@ -94,12 +99,17 @@ pub fn is_annotation(name: &str) -> bool {
         super::TICKET_FIXES_MAIN,
         super::TICKET_MERGE_HOLD,
         super::TICKET_MARKED,
+        SECOND_REVIEW_APPROVED,
         crate::dispatcher::PLACEMENT_MOVED,
         super::TICKET_NOT_HARNESS,
         super::TICKET_RUN_MARKED,
         WIP_SAVED,
         WIP_FAILED,
         BUILD_CLEARED,
+        super::REVIEW_RECEIPT,
+        super::REVIEW_RECEIPT_REFUSED,
+        super::REVIEW_PASS_FENCED,
+        super::REVIEW_ASKED_AGAIN,
     ]
     .contains(&name)
 }
@@ -148,6 +158,9 @@ pub struct ParkRouting {
     /// `[console] triage`: the role that places threads and opens streams
     /// beside the owner (console-api.md, "Pieces of work and streams").
     pub triage: String,
+    /// Each repo's `[repos.<name>.import] triage`: it takes a `spec_gap`
+    /// park on a ticket of that repo no role filed (parks.md section 2).
+    pub repo_triage: BTreeMap<String, String>,
     /// The roles with `activations` on, a charter and a model, and what the
     /// store needs of each (`docs/design/roles.md`, sections 3 and 5).
     pub activating: BTreeMap<String, super::Activating>,
@@ -176,6 +189,7 @@ impl Default for ParkRouting {
             budgeted: Vec::new(),
             starting: Vec::new(),
             triage: crate::config::DEFAULT_TRIAGE.to_string(),
+            repo_triage: BTreeMap::new(),
             activating: BTreeMap::new(),
             attach_stale_secs: BTreeMap::new(),
             charters: BTreeMap::new(),
@@ -190,6 +204,13 @@ impl ParkRouting {
     /// `host_fit` park is `[alerts] host`'s whatever a `parks` list holds
     /// (models.md M6), as its alert is.
     pub fn taker(&self, reason: &str, filed_by: Option<&str>) -> String {
+        self.taker_in(reason, filed_by, None)
+    }
+
+    /// As `taker`, for a ticket of `repo`: a `spec_gap` park no role's
+    /// filing claims goes to the repo's `import.triage` role when that is a
+    /// configured role, else surveyor (parks.md section 2, yard#1244).
+    pub fn taker_in(&self, reason: &str, filed_by: Option<&str>, repo: Option<&str>) -> String {
         // A `spec_gap` park goes to the filer whatever a `parks` list holds
         // (review-rounds.md, section 1d): the filer is the role that can rule.
         // A stop by hand follows a `parks` list like any other reason, and
@@ -200,24 +221,38 @@ impl ParkRouting {
             return role.clone();
         }
         let taker = match reason {
-            "questions" | "spec_gap" => filed_by
-                .filter(|filer| self.roles.iter().any(|role| role == filer))
+            "questions" => filed_by
+                .filter(|filer| self.is_role(filer))
+                .unwrap_or("surveyor"),
+            "spec_gap" => filed_by
+                .filter(|filer| self.is_role(filer))
+                .or_else(|| {
+                    repo.and_then(|repo| self.repo_triage.get(repo))
+                        .map(String::as_str)
+                        .filter(|triage| self.is_role(triage))
+                })
                 .unwrap_or("surveyor"),
             "surveyor" | "no_ci_job" | "cause_not_found" | "pr_closed" | "nothing_built" => {
                 "surveyor"
             }
-            "ci_missing" | "environment" | "denied" | "pass_failed" | "host_lost" => "switchyard",
+            "ci_missing" | "environment" | "denied" | "pass_failed" | "host_lost"
+            | "ready_failed" => "switchyard",
             // models.md M6: the host's harness refusals are the host
             // role's to cure.
             "host_fit" => self.alerts.host.as_str(),
             "workflow_edit" => self.workflows.first().map_or(super::OWNER, String::as_str),
             // job_failed, finding_stuck, ci_failed, merge_conflict,
             // merge_refused, head_moved, round_limit, no_progress,
-            // spend.stopped, stopped, and a reason this build does not know:
+            // spend.stopped, stopped, pipeline_changed (pipeline.md), and a
+            // reason this build does not know:
             // the lane cannot go on.
             _ => "flywheel",
         };
         taker.to_string()
+    }
+
+    fn is_role(&self, name: &str) -> bool {
+        self.roles.iter().any(|role| role == name)
     }
 }
 
@@ -301,6 +336,17 @@ impl Store {
     /// even while its `activations` are off: `unstarted` hides it at read
     /// time.
     pub fn try_with_routing(mut self, routing: ParkRouting) -> Result<Store, StoreError> {
+        self.set_routing(routing)?;
+        Ok(self)
+    }
+
+    /// Take `routing` as who takes each park, as [`Store::try_with_routing`]
+    /// does, on a store already open: the dispatcher's, whose routing
+    /// follows what `yard set` stored since it was opened.
+    pub fn set_routing(&mut self, routing: ParkRouting) -> Result<(), StoreError> {
+        if self.routing == routing {
+            return Ok(());
+        }
         self.routing = routing;
         let budgeted = serde_json::to_string(&self.routing.budgeted).unwrap_or_default();
         // A read first: a store opened while another connection holds the
@@ -318,7 +364,7 @@ impl Store {
                 [&budgeted],
             )?;
         }
-        Ok(self)
+        Ok(())
     }
 
     /// The store with each repo's `environment_hints` from `config`.
@@ -328,6 +374,12 @@ impl Store {
             .iter()
             .map(|(name, repo)| (name.clone(), repo.environment_hints.clone()))
             .collect();
+        self
+    }
+
+    /// The store with the `[forms.<name>]` of `config`.
+    pub fn with_forms(mut self, config: &crate::config::Config) -> Store {
+        self.forms = config.pipelines.forms.clone();
         self
     }
 
@@ -355,9 +407,26 @@ impl Store {
         {
             return Ok(role.to_string());
         }
+        let repo = if reason == "spec_gap" {
+            self.ticket_repo(ticket)?
+        } else {
+            None
+        };
         Ok(self
             .routing
-            .taker(reason, self.filed_by(ticket)?.as_deref()))
+            .taker_in(reason, self.filed_by(ticket)?.as_deref(), repo.as_deref()))
+    }
+
+    /// The ticket's repo, when the ticket is in the store.
+    fn ticket_repo(&self, ticket: TicketId) -> Result<Option<String>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT repo FROM tickets WHERE id = ?1",
+                [ticket.0],
+                |row| row.get(0),
+            )
+            .optional()?)
     }
 
     /// Who a `stopped` park of `ticket` would go to if parked now: the
@@ -686,7 +755,7 @@ impl Store {
         detail: String,
     ) -> Result<super::cards::Card, StoreError> {
         let title = self.ticket(ticket)?.title;
-        Ok(super::cards::park_card(
+        let mut card = super::cards::park_card(
             &title,
             ticket,
             park_headline(reason),
@@ -694,7 +763,14 @@ impl Store {
             moved,
             self.now(),
             detail,
-        ))
+        );
+        // A park a bare continue cannot end offers what can (t-618).
+        if taker == super::OWNER
+            && let Some(act) = self.park_offer(ticket)?.owner_controls()
+        {
+            card.act = act;
+        }
+        Ok(card)
     }
 
     /// The detail of a park topic: the ticket and its title, the reason, the
@@ -904,10 +980,25 @@ impl Store {
                  get it with `yard park bundle {ticket} --out <file>`"
             )));
         }
-        let last_job = self
-            .jobs(ticket)?
-            .into_iter()
+        // A review or verify saves nothing: what it left is discarded, not
+        // work (pipeline.md, D-640-1). The last job is the last other one,
+        // and a save after a reviewer, in a record from before, is passed
+        // over.
+        let jobs = self.jobs(ticket)?;
+        let reviewers: Vec<i64> = jobs
+            .iter()
+            .filter(|job| crate::conductor::is_reviewer(job.kind))
+            .map(|job| job.id.0)
+            .collect();
+        let after_reviewer = |event: &EventRow| {
+            event.payload["after_job"]
+                .as_i64()
+                .is_some_and(|after| reviewers.contains(&after))
+        };
+        let last_job = jobs
+            .iter()
             .filter(|job| job.state.is_some() && !job.never_started())
+            .filter(|job| !reviewers.contains(&job.id.0))
             .map(|job| job.id.0)
             .max();
         // An earlier move gave the saved work up and no save has followed:
@@ -929,7 +1020,7 @@ impl Store {
                 // event, or a move that gave the unsaved work up and named
                 // its own start point (a stale save, or `none`).
                 let last_wip = events.iter().rev().find(|event| {
-                    is_wip(&event.name)
+                    (is_wip(&event.name) && !after_reviewer(event))
                         || (event.name == crate::dispatcher::PLACEMENT_MOVED
                             && event.payload["after_job"].is_i64()
                             && event.payload["saved"] != "branch")
@@ -981,7 +1072,7 @@ impl Store {
         let saved_after_last = events
             .iter()
             .rev()
-            .find(|event| event.name == WIP_SAVED)
+            .find(|event| event.name == WIP_SAVED && !after_reviewer(event))
             .is_some_and(|event| {
                 event.payload["commit"].as_str() == Some(saved.as_str())
                     && event.payload["after_job"].as_i64() == last_job
@@ -1103,9 +1194,11 @@ pub fn park_headline(reason: &str) -> &'static str {
         "denied" => "A permission guard refused a command the job needed",
         "pass_failed" => "Yard itself failed three times on this",
         "host_lost" => "A host failed, not the change",
+        "ready_failed" => "GitHub would not mark the draft pull request ready",
         "host_fit" => "Its host can run no model entry of the next step",
         "workflow_edit" => "The change edits a workflow file",
         "imported" => "Imported: say what this ticket waits on, or unpark it",
+        "pipeline_changed" => "Its pipeline changed under it: place it at a node",
         _ => "Work stopped and needs a decision",
     }
 }
@@ -1157,6 +1250,35 @@ mod tests {
             "{detail}"
         );
         assert!(!root.body.contains("ci red"), "seen stays in the detail");
+    }
+
+    #[test]
+    fn a_workflow_edit_park_whose_push_is_not_done_offers_no_bare_continue() {
+        let (store, _) = store();
+        let id = ticket(&store, "Fix it", &[]).id;
+        store
+            .append_event(
+                id,
+                "push.held",
+                &json!({"commit": "a".repeat(40), "branch": "b", "remote": null}),
+            )
+            .unwrap();
+        park(
+            &store,
+            id,
+            "workflow_edit",
+            "edits .github/workflows/ci.yml",
+        );
+        store
+            .move_park(id, OWNER, "flywheel", "no grant holder", || Ok(()))
+            .unwrap();
+        let root = store.open_park(id).unwrap().unwrap();
+        assert_eq!(root.addressee, OWNER);
+        assert!(
+            !root.body.contains("Let it continue"),
+            "a continue that cannot complete is offered: {}",
+            root.body
+        );
     }
 
     #[test]
@@ -1317,11 +1439,13 @@ mod tests {
             ("round_limit", "flywheel"),
             ("no_progress", "flywheel"),
             ("stopped", "flywheel"),
+            ("pipeline_changed", "flywheel"),
             ("ci_missing", "switchyard"),
             ("environment", "switchyard"),
             ("denied", "switchyard"),
             ("pass_failed", "switchyard"),
             ("host_lost", "switchyard"),
+            ("ready_failed", "switchyard"),
             ("workflow_edit", "switchyard"),
             // `[alerts] host`, whose default is switchyard (models.md M6).
             ("host_fit", "switchyard"),
@@ -1420,6 +1544,57 @@ mod tests {
         assert_eq!(taker(&store, filed, &row), "flywheel");
         let unknown = store.new_ticket_by(Some("owner"), &new).unwrap().id;
         assert_eq!(store.park_taker("spec_gap", unknown).unwrap(), "surveyor");
+    }
+
+    /// parks.md section 2 (yard#1244): a `spec_gap` park on a ticket no
+    /// role filed goes to its repo's `import.triage` role, surveyor when the
+    /// repo sets none; a role's filing still takes it first.
+    #[test]
+    fn a_spec_gap_park_on_an_unfiled_ticket_goes_to_the_repos_triage_role() {
+        let roles = ["surveyor", "flywheel", "switchyard", "design"];
+        let mut routed = routing(&roles, &[], &[]);
+        routed
+            .repo_triage
+            .insert("example/yard".to_string(), "design".to_string());
+        routed
+            .repo_triage
+            .insert("example/widgets".to_string(), "surveyor".to_string());
+        routed
+            .repo_triage
+            .insert("example/ghost".to_string(), "nonexistent".to_string());
+        let (store, _) = store();
+        let store = store.with_routing(routed);
+        let mut yard = crate::store::testing::new_ticket("yard gap", &[]);
+        yard.repo = "example/yard".to_string();
+        let admin = store.new_ticket_by(Some("admin"), &yard).unwrap().id;
+        assert_eq!(store.park_taker("spec_gap", admin).unwrap(), "design");
+        let row = park(&store, admin, "spec_gap", "spec gap");
+        assert_eq!(taker(&store, admin, &row), "design");
+
+        let widgets = crate::store::testing::new_ticket("widgets gap", &[]);
+        let admin = store.new_ticket_by(Some("admin"), &widgets).unwrap().id;
+        let row = park(&store, admin, "spec_gap", "spec gap");
+        assert_eq!(taker(&store, admin, &row), "surveyor");
+
+        let mut other = crate::store::testing::new_ticket("unlisted gap", &[]);
+        other.repo = "example/other".to_string();
+        let admin = store.new_ticket_by(Some("admin"), &other).unwrap().id;
+        assert_eq!(store.park_taker("spec_gap", admin).unwrap(), "surveyor");
+
+        // A repo whose triage role is not configured falls back to surveyor.
+        let mut ghost = crate::store::testing::new_ticket("ghost gap", &[]);
+        ghost.repo = "example/ghost".to_string();
+        let admin = store.new_ticket_by(Some("admin"), &ghost).unwrap().id;
+        let row = park(&store, admin, "spec_gap", "spec gap");
+        assert_eq!(taker(&store, admin, &row), "surveyor");
+
+        let filed = store.new_ticket_by(Some("flywheel"), &yard).unwrap().id;
+        let row = park(&store, filed, "spec_gap", "spec gap");
+        assert_eq!(taker(&store, filed, &row), "flywheel");
+
+        // A `questions` park keeps its own row: the filer, else surveyor.
+        let admin = store.new_ticket_by(Some("admin"), &yard).unwrap().id;
+        assert_eq!(store.park_taker("questions", admin).unwrap(), "surveyor");
     }
 
     #[test]
@@ -1758,6 +1933,25 @@ mod tests {
         assert_eq!(last_record(&events).unwrap().name, "parked");
     }
 
+    /// A role's approval of a head leaves a park the last record, so
+    /// `yard answer` still finds the question.
+    #[test]
+    fn the_last_record_looks_past_a_second_review_approval() {
+        let (store, _) = store();
+        let id = ticket(&store, "one", &[]).id;
+        park(&store, id, "questions", "q");
+        store
+            .append_event(
+                id,
+                SECOND_REVIEW_APPROVED,
+                &json!({"role": "surveyor", "head": "c1"}),
+            )
+            .unwrap();
+        let events = store.events(id).unwrap();
+        assert_eq!(events.last().unwrap().name, SECOND_REVIEW_APPROVED);
+        assert_eq!(last_record(&events).unwrap().name, "parked");
+    }
+
     #[test]
     fn a_repeated_park_keeps_its_first_time_as_since() {
         let (store, clock) = store();
@@ -1784,177 +1978,6 @@ mod tests {
             body: "parked".to_string(),
         };
         assert!(matches!(store.new_post(&post), Err(StoreError::ParkByPost)));
-    }
-
-    #[test]
-    fn the_migration_gives_each_parked_ticket_a_taker_and_an_open_topic() {
-        use crate::ports::clock::fake::FakeClock;
-        let conn = rusqlite::Connection::open_in_memory().unwrap();
-        conn.pragma_update(None, "foreign_keys", true).unwrap();
-        let store = Store {
-            conn,
-            clock: std::sync::Arc::new(FakeClock::new(Timestamp(1_000))),
-            ending: Default::default(),
-            runner_up: std::cell::Cell::new(true),
-            keep_hosts: std::cell::Cell::new(false),
-            routing: Default::default(),
-            hints: Default::default(),
-            redactor: None,
-            held: None,
-            only_marked: Default::default(),
-            branch_heads: None,
-            tools_repo: None,
-            activation: None,
-            caller: None,
-            caller_job: None,
-            once_days: 7,
-        };
-        let all = super::super::MIGRATIONS;
-        let upto = all
-            .iter()
-            .position(|(name, _)| name.ends_with("_parks"))
-            .unwrap();
-        store.migrate_with(&all[..upto]).unwrap();
-        store
-            .conn
-            .execute_batch(
-                "INSERT INTO tickets (repo, title, body, state, kind, internal, created_at, tier) VALUES
-                   ('r', 'asks', '', 'open', 'task', 0, 1, 'normal'),
-                   ('r', 'red', '', 'open', 'task', 0, 1, 'normal'),
-                   ('r', 'lifted', '', 'open', 'task', 0, 1, 'normal'),
-                   ('r', 'spent', '', 'open', 'task', 0, 1, 'normal'),
-                   ('r', 'acked', '', 'open', 'task', 0, 1, 'normal');
-                 INSERT INTO events (ticket_id, name, payload, at) VALUES
-                   (1, 'parked', '{\"step\":\"questions\",\"reason\":\"questions\",\"seen\":\"q\",\"logs\":[]}', 5),
-                   (2, 'parked', '{\"step\":\"check\",\"reason\":\"ci_missing\",\"seen\":\"no run\",\"logs\":[]}', 6),
-                   (3, 'parked', '{\"step\":\"check\",\"reason\":\"ci_failed\",\"seen\":\"red\",\"logs\":[]}', 7),
-                   (3, 'unparked', '{\"by\":\"flywheel\"}', 8),
-                   (4, 'spend.stopped', '{\"tokens\":9}', 9),
-                   (5, 'parked', '{\"step\":\"check\",\"reason\":\"ci_failed\",\"seen\":\"red 1\",\"logs\":[]}', 10),
-                   (5, 'parked', '{\"step\":\"wait_ci\",\"reason\":\"ci_failed\",\"seen\":\"red 2\",\"logs\":[\"a.log\",\"b.log\"]}', 11),
-                   (5, 'acked', '{\"by\":\"flywheel\"}', 12);
-                 INSERT INTO posts (at, sender, addressee, kind, body) VALUES
-                   (1, 'owner', 'surveyor', 'note', 'kept');
-                 INSERT INTO commitments (role, trigger, text, state, created_at, created_by, fired_post)
-                   VALUES ('flywheel', 'x', 'fired', 'fired', 1, 'flywheel', 1);
-                 INSERT INTO misses (post_id, kind, by, why, at)
-                   VALUES (1, 'context', 'flywheel', 'missing', 1);
-                 INSERT INTO owner_writes (post, passkey, signed) VALUES (1, 'key', 1);",
-            )
-            .unwrap();
-        store.migrate().unwrap();
-        let parks: Vec<(i64, String, String, i64)> = store
-            .parks()
-            .unwrap()
-            .into_iter()
-            .map(|park| (park.ticket.0, park.reason, park.taker, park.since.0))
-            .collect();
-        assert_eq!(
-            parks,
-            [
-                (1, "questions".into(), "surveyor".into(), 5),
-                (2, "ci_missing".into(), "switchyard".into(), 6),
-                (4, "spend.stopped".into(), "flywheel".into(), 9),
-                // A later ack leaves the stop in force.
-                (5, "ci_failed".into(), "flywheel".into(), 10),
-            ]
-        );
-        // The topic carries what the taker needs to act: the step, `seen`,
-        // the logs, the count and the commands that end the park.
-        let body = store.open_park(TicketId(5)).unwrap().unwrap().body;
-        for line in [
-            "step: wait_ci",
-            "seen: red 2",
-            "logs: a.log, b.log",
-            "parked with ci_failed: 2 time(s)",
-            "ends with: yard unpark t-5, yard answer t-5, yard settle t-5, yard ticket close t-5",
-        ] {
-            assert!(body.contains(line), "{line}: {body}");
-        }
-        assert_eq!(store.post(1).unwrap().body, "kept");
-        // Rows that reference a post survive the rebuild of `posts`.
-        let kept: Vec<i64> = ["commitments", "misses", "owner_writes"]
-            .iter()
-            .map(|table| {
-                let sql = format!("SELECT count(*) FROM {table}");
-                store.conn.query_row(&sql, [], |row| row.get(0)).unwrap()
-            })
-            .collect();
-        assert_eq!(kept, [1, 1, 1]);
-        let fired: i64 = store
-            .conn
-            .query_row("SELECT fired_post FROM commitments", [], |row| row.get(0))
-            .unwrap();
-        assert_eq!(fired, 1);
-        // Each has something for `unparked` to close.
-        store
-            .append_event(TicketId(1), "unparked", &json!({"by": "surveyor"}))
-            .unwrap();
-        assert_eq!(store.parks().unwrap().len(), 3);
-    }
-
-    #[test]
-    fn a_backfilled_park_gets_its_taker_from_the_config_once() {
-        use crate::ports::clock::fake::FakeClock;
-        let conn = rusqlite::Connection::open_in_memory().unwrap();
-        conn.pragma_update(None, "foreign_keys", true).unwrap();
-        let store = Store {
-            conn,
-            clock: std::sync::Arc::new(FakeClock::new(Timestamp(1_000))),
-            ending: Default::default(),
-            runner_up: std::cell::Cell::new(true),
-            keep_hosts: std::cell::Cell::new(false),
-            routing: Default::default(),
-            hints: Default::default(),
-            redactor: None,
-            held: None,
-            only_marked: Default::default(),
-            branch_heads: None,
-            tools_repo: None,
-            activation: None,
-            caller: None,
-            caller_job: None,
-            once_days: 7,
-        };
-        let all = super::super::MIGRATIONS;
-        let upto = all
-            .iter()
-            .position(|(name, _)| name.ends_with("_parks"))
-            .unwrap();
-        store.migrate_with(&all[..upto]).unwrap();
-        store
-            .conn
-            .execute_batch(
-                "INSERT INTO tickets (repo, title, body, state, kind, internal, created_at, tier) VALUES
-                   ('r', 'edit', '', 'open', 'task', 0, 1, 'normal'),
-                   ('r', 'red', '', 'open', 'task', 0, 1, 'normal');
-                 INSERT INTO events (ticket_id, name, payload, at) VALUES
-                   (1, 'parked', '{\"step\":\"check\",\"reason\":\"workflow_edit\",\"seen\":\"w\",\"logs\":[]}', 5),
-                   (2, 'parked', '{\"step\":\"check\",\"reason\":\"ci_failed\",\"seen\":\"r\",\"logs\":[]}', 6);",
-            )
-            .unwrap();
-        store.migrate().unwrap();
-        let takers = |store: &Store| -> Vec<String> {
-            store
-                .parks()
-                .unwrap()
-                .into_iter()
-                .map(|p| p.taker)
-                .collect()
-        };
-        assert_eq!(takers(&store), ["switchyard", "flywheel"]);
-        // No grant holder: owner. A role's `parks` list moves the other.
-        let store = store.with_routing(routing(
-            &["surveyor", "flywheel", "switchyard"],
-            &[],
-            &[("ci_failed", "surveyor")],
-        ));
-        store.route_backfilled().unwrap();
-        assert_eq!(takers(&store), ["owner", "surveyor"]);
-        // Once: a later config does not move a park again.
-        let store = store.with_routing(routing(&["switchyard"], &["switchyard"], &[]));
-        store.route_backfilled().unwrap();
-        assert_eq!(takers(&store), ["owner", "surveyor"]);
     }
 
     #[test]

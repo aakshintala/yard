@@ -28,6 +28,14 @@ pub enum FindingState {
     Open,
     /// Fixed, or refuted with evidence a verify accepted.
     Closed,
+    /// Closed with no fix while its ticket fixes a red main: the finding
+    /// was right, and a follow-up ticket carries it (order.md, Amendment
+    /// 2026-12-12). It counts no review miss.
+    Deferred,
+    /// Raised by a review a later review of the same kind, node and head
+    /// did not raise again: that newer review is the open set of its head
+    /// and node (review-rounds.md, section 1i). It counts no review miss.
+    Superseded,
 }
 
 /// Why a finding exists. Stored in `findings.cause`; NULL there, from a
@@ -66,6 +74,9 @@ impl Cause {
         Cause::Environment,
     ];
 }
+
+/// The event a deferred finding appends to its ticket's record.
+pub const FINDING_DEFERRED: &str = "finding.deferred";
 
 /// The causes a verify set, by finding id: what `verify.done` carries.
 pub type Causes = std::collections::BTreeMap<FindingId, Cause>;
@@ -107,6 +118,13 @@ pub struct Finding {
     pub state: FindingState,
     /// NULL in the store reads as [`Cause::Implementation`].
     pub cause: Cause,
+    /// The reviewer said the change does not fix its repo's red main.
+    pub blocks_main: bool,
+    /// Its review's brief did not ask about red main, so `blocks_main` was
+    /// never assessed: it is not deferred for a red main.
+    pub unasked: bool,
+    /// The follow-up ticket a deferred finding was filed as.
+    pub follow_up: Option<TicketId>,
 }
 
 /// The cause in column `index`: NULL reads as [`Cause::Implementation`].
@@ -132,6 +150,23 @@ impl Store {
         findings: &[(String, Cause)],
         event: impl FnOnce(ReviewId, &[FindingId]) -> Result<(String, Value), serde_json::Error>,
     ) -> Result<(ReviewId, Vec<FindingId>), StoreError> {
+        self.record_review_marked(held, kind, commit, job, findings, &[], false, event)
+    }
+
+    /// [`Store::record_review`], marking the findings at the places in
+    /// `blocks_main` as saying the change does not fix red main.
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_review_marked(
+        &self,
+        held: Held<'_>,
+        kind: ReviewKind,
+        commit: &CommitSha,
+        job: JobId,
+        findings: &[(String, Cause)],
+        blocks_main: &[usize],
+        unasked: bool,
+        event: impl FnOnce(ReviewId, &[FindingId]) -> Result<(String, Value), serde_json::Error>,
+    ) -> Result<(ReviewId, Vec<FindingId>), StoreError> {
         let open = text(&FindingState::Open)?;
         let kind = text(&kind)?;
         self.while_held(held, || {
@@ -142,25 +177,43 @@ impl Store {
                 |row| row.get(0),
             )?;
             let mut ids = Vec::with_capacity(findings.len());
-            for (body, cause) in findings {
+            for (n, (body, cause)) in findings.iter().enumerate() {
+                let blocks = i64::from(blocks_main.contains(&n));
                 let id = self.conn.query_row(
-                    "INSERT INTO findings (review_id, body, state, cause)
-                     VALUES (?1, ?2, ?3, ?4) RETURNING id",
-                    params![review, body, open, text(cause)?],
+                    "INSERT INTO findings (review_id, body, state, cause, blocks_main, unasked)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6) RETURNING id",
+                    params![review, body, open, text(cause)?, blocks, i64::from(unasked)],
                     |row| row.get(0),
                 )?;
                 ids.push(FindingId(id));
             }
             let (name, payload) = event(ReviewId(review), &ids)?;
+            self.supersede(held.ticket, &name, &payload)?;
             self.append_event(held.ticket, &name, &payload)?;
             Ok((ReviewId(review), ids))
         })
     }
 
+    /// Before the review event `name` with `payload` is appended: close as
+    /// [`FindingState::Superseded`] each open finding the ticket's newest
+    /// earlier `review.done` of the same kind, node and head raised that
+    /// this review did not (review-rounds.md, section 1i). The fold reads
+    /// the same rule from the events (`Facts::supersede`).
+    fn supersede(&self, ticket: TicketId, name: &str, payload: &Value) -> Result<(), StoreError> {
+        let Some(now) = super::supersede::review_of(name, payload) else {
+            return Ok(());
+        };
+        let earlier: Vec<super::supersede::Raised> = self
+            .events(ticket)?
+            .iter()
+            .filter_map(|row| super::supersede::review_of(&row.name, &row.payload))
+            .collect();
+        super::supersede::close_superseded(&self.conn, &earlier, &now)
+    }
     /// A ticket's open findings, oldest first.
     pub fn open_findings(&self, ticket: TicketId) -> Result<Vec<Finding>, StoreError> {
         let mut statement = self.conn.prepare(
-            "SELECT findings.id, review_id, body, state, cause
+            "SELECT findings.id, review_id, body, state, cause, blocks_main, follow_up, unasked
              FROM findings JOIN reviews ON reviews.id = findings.review_id
              WHERE reviews.ticket_id = ?1 AND state = ?2 ORDER BY findings.id",
         )?;
@@ -172,6 +225,9 @@ impl Store {
                     body: row.get(2)?,
                     state: parsed(row, 3)?,
                     cause: cause(row, 4)?,
+                    blocks_main: row.get::<_, i64>(5)? != 0,
+                    follow_up: row.get::<_, Option<i64>>(6)?.map(TicketId),
+                    unasked: row.get::<_, i64>(7)? != 0,
                 })
             })?
             .collect::<Result<_, _>>()?;
@@ -207,7 +263,7 @@ impl Store {
     /// Every finding of the ticket, open or closed, oldest first.
     pub fn findings(&self, ticket: TicketId) -> Result<Vec<Finding>, StoreError> {
         let mut statement = self.conn.prepare(
-            "SELECT findings.id, review_id, body, state, cause
+            "SELECT findings.id, review_id, body, state, cause, blocks_main, follow_up, unasked
              FROM findings JOIN reviews ON reviews.id = findings.review_id
              WHERE reviews.ticket_id = ?1 ORDER BY findings.id",
         )?;
@@ -219,6 +275,9 @@ impl Store {
                     body: row.get(2)?,
                     state: parsed(row, 3)?,
                     cause: cause(row, 4)?,
+                    blocks_main: row.get::<_, i64>(5)? != 0,
+                    follow_up: row.get::<_, Option<i64>>(6)?.map(TicketId),
+                    unasked: row.get::<_, i64>(7)? != 0,
                 })
             })?
             .collect::<Result<_, _>>()?;
@@ -298,7 +357,7 @@ impl Store {
                     .collect();
                 kept.extend(deferred);
             }
-            for finding in sent.iter().filter(|id| !kept.contains(id)) {
+            for finding in sent.iter().filter(|id| !kept.contains(id) && is_open(id)) {
                 self.conn.execute(
                     "UPDATE findings SET state = ?2 WHERE id = ?1",
                     params![finding.0, state],
@@ -349,6 +408,45 @@ impl Store {
             let (name, payload) = event(&kept, &surveyor, &causes)?;
             self.append_event(held.ticket, &name, &payload)?;
             Ok(ids)
+        })
+    }
+
+    /// Defer open findings of a ticket that fixes a red main, under its
+    /// claim, in one transaction: for each `(finding, follow-up)`, create
+    /// the follow-up ticket with `milestone`, close the finding as
+    /// [`FindingState::Deferred`] naming it, and append `finding.deferred`
+    /// {`finding`, `ticket`} (order.md, Amendment 2026-12-12). A finding no
+    /// longer open is skipped. Returns the tickets created.
+    pub fn defer_findings(
+        &self,
+        held: Held<'_>,
+        deferred: &[(FindingId, NewTicket)],
+        milestone: Option<&str>,
+    ) -> Result<Vec<TicketId>, StoreError> {
+        let state = text(&FindingState::Deferred)?;
+        self.while_held(held, || {
+            let open = self.open_findings(held.ticket)?;
+            let mut created = Vec::new();
+            for (finding, new) in deferred {
+                if !open.iter().any(|known| known.id == *finding) {
+                    continue;
+                }
+                let ticket = self.insert_ticket(new, super::YARDD)?.id;
+                if milestone.is_some() {
+                    self.conn.execute(
+                        "UPDATE tickets SET milestone = ?2 WHERE id = ?1",
+                        params![ticket.0, milestone],
+                    )?;
+                }
+                self.conn.execute(
+                    "UPDATE findings SET state = ?2, follow_up = ?3 WHERE id = ?1",
+                    params![finding.0, state, ticket.0],
+                )?;
+                let payload = serde_json::json!({ "finding": finding, "ticket": ticket });
+                self.append_event(held.ticket, FINDING_DEFERRED, &payload)?;
+                created.push(ticket);
+            }
+            Ok(created)
         })
     }
 
@@ -545,6 +643,9 @@ mod tests {
                 body: "missing test".to_string(),
                 state: FindingState::Open,
                 cause: Cause::TestGap,
+                blocks_main: false,
+                unasked: false,
+                follow_up: None,
             }
         );
         // The verify's new finding is open and its event carries the id.
@@ -572,6 +673,143 @@ mod tests {
             .unwrap();
         assert_eq!(store.open_findings(id).unwrap().len(), 1);
         assert_eq!(store.events(id).unwrap().len(), 3);
+    }
+
+    /// A second review of one head and node supersedes the first's findings;
+    /// a review of another head closes none (review-rounds.md, section 1i).
+    #[test]
+    fn a_rereview_of_one_head_and_node_supersedes_the_earlier_findings() {
+        let (store, _) = store();
+        let id = ticket(&store, "work", &[]).id;
+        let run = store.start_run(id, "test-host").unwrap();
+        let job = store.new_job(run, id, JobKind::Review).unwrap().id;
+        store.claim(id, "lane-a", LEASE).unwrap();
+        let review = |commit: &str, bodies: &[&str]| {
+            let commit = CommitSha(commit.to_string());
+            store
+                .record_review(
+                    held(id),
+                    ReviewKind::Code,
+                    &commit,
+                    job,
+                    &causeless(bodies),
+                    |review, ids| {
+                        crate::conductor::Event::Reviewed {
+                            job,
+                            review,
+                            commit: commit.clone(),
+                            findings: ids.to_vec(),
+                            kind: ReviewKind::Code,
+                            causes: vec![Cause::Implementation; ids.len()],
+                            node: None,
+                        }
+                        .to_row()
+                    },
+                )
+                .unwrap()
+                .1
+        };
+        let first = review("c1", &["off by one", "missing test"]);
+        review("c1", &[]);
+        assert_eq!(store.open_findings(id).unwrap(), Vec::new());
+        let states: Vec<FindingState> = store
+            .findings_named(id, &first)
+            .unwrap()
+            .into_iter()
+            .map(|finding| finding.state)
+            .collect();
+        assert_eq!(states, [FindingState::Superseded, FindingState::Superseded]);
+
+        // At another head the earlier findings stay open.
+        let kept = review("c2", &["leaks a handle"]);
+        review("c3", &[]);
+        let open: Vec<FindingId> = store
+            .open_findings(id)
+            .unwrap()
+            .iter()
+            .map(|finding| finding.id)
+            .collect();
+        assert_eq!(open, kept);
+    }
+
+    fn record_at(
+        store: &Store,
+        id: TicketId,
+        job: JobId,
+        commit: &str,
+        bodies: &[&str],
+    ) -> Vec<FindingId> {
+        let commit = CommitSha(commit.to_string());
+        store
+            .record_review(
+                held(id),
+                ReviewKind::Code,
+                &commit,
+                job,
+                &causeless(bodies),
+                |review, ids| {
+                    crate::conductor::Event::Reviewed {
+                        job,
+                        review,
+                        commit: commit.clone(),
+                        findings: ids.to_vec(),
+                        kind: ReviewKind::Code,
+                        causes: vec![Cause::Implementation; ids.len()],
+                        node: None,
+                    }
+                    .to_row()
+                },
+            )
+            .unwrap()
+            .1
+    }
+
+    fn open_ids(store: &Store, id: TicketId) -> Vec<FindingId> {
+        let open = store.open_findings(id).unwrap();
+        open.iter().map(|finding| finding.id).collect()
+    }
+
+    /// Reviews A (c1, finding), B (c2), C (c1, none): C supersedes A's
+    /// finding although B came between; B's findings stay open.
+    #[test]
+    fn returning_to_an_earlier_head_supersedes_that_heads_review() {
+        let (store, _) = store();
+        let id = ticket(&store, "work", &[]).id;
+        let run = store.start_run(id, "test-host").unwrap();
+        let job = store.new_job(run, id, JobKind::Review).unwrap().id;
+        store.claim(id, "lane-a", LEASE).unwrap();
+        record_at(&store, id, job, "c1", &["a"]);
+        let b = record_at(&store, id, job, "c2", &["b"]);
+        record_at(&store, id, job, "c1", &[]);
+        assert_eq!(open_ids(&store, id), b);
+    }
+
+    /// A verify sent a finding a clean re-review then superseded leaves it
+    /// `superseded`, not `closed`.
+    #[test]
+    fn a_verify_completing_after_supersession_keeps_the_superseded_state() {
+        let (store, _) = store();
+        let id = ticket(&store, "work", &[]).id;
+        let run = store.start_run(id, "test-host").unwrap();
+        let job = store.new_job(run, id, JobKind::Review).unwrap().id;
+        store.claim(id, "lane-a", LEASE).unwrap();
+        let sent = record_at(&store, id, job, "c1", &["a"]);
+        record_at(&store, id, job, "c1", &[]);
+        let commit = CommitSha("c1".to_string());
+        let verdict = Verdict {
+            commit: &commit,
+            job,
+            sent: &sent,
+            open: &[],
+            surveyor: &[],
+            new: &[],
+            preexisting: &[],
+            causes: &[],
+            elsewhere: &[],
+        };
+        store.record_verify(held(id), verdict, verified).unwrap();
+        let state = store.findings_named(id, &sent).unwrap()[0].state;
+        assert_eq!(state, FindingState::Superseded);
     }
 
     /// Each finding keeps the cause its review gave it; a verify's new

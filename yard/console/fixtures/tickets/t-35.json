@@ -1,6 +1,7 @@
 {
   "after": null,
   "decisions": [],
+  "threads": [],
   "done_when": [],
   "group": "done",
   "host": "box",
@@ -108,5 +109,14 @@
     }
   ],
   "labels": [],
+  "milestone": null,
+  "priority": "normal",
+  "priority_effective": "normal",
+  "priority_by": null,
+  "priority_why": null,
+  "priority_from": null,
+  "fixes_main": false,
+  "fixes_main_by": null,
+  "fixes_main_why": null,
   "waiting": null
 }

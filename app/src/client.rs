@@ -9,9 +9,13 @@ pub mod files;
 pub mod nav;
 pub mod needs_you;
 pub mod picture;
+pub mod roles;
+pub mod search;
+pub mod settings;
 pub mod signed;
 pub mod system;
 pub mod thread;
+pub mod tickets;
 pub mod topics;
 
 use std::collections::HashMap;
@@ -93,6 +97,13 @@ pub trait Fetch: Send + Sync {
         _body: &[u8],
         _sent: &(dyn Fn(u64) + Sync),
     ) -> Result<Answer, NoAnswer> {
+        Err(NoAnswer)
+    }
+
+    /// `POST` of JSON carrying a one-use challenge in `X-Yard-Challenge`, as every action
+    /// button's write does (console-api.md, Each signed write). The challenge is the `id`
+    /// `POST /auth/challenge` gave for this very request.
+    fn send_signed(&self, _url: &str, _body: &[u8], _challenge: &str) -> Result<Answer, NoAnswer> {
         Err(NoAnswer)
     }
 }
@@ -223,10 +234,11 @@ impl Fetch for Http {
                 .header("Content-Type", KIND)
                 .call(),
         };
-        let mut res = sent.map_err(|_| NoAnswer)?;
-        let status = res.status().as_u16();
-        let body = res.body_mut().read_to_string().unwrap_or_default();
-        Ok(Answer { status, body })
+        answer(sent)
+    }
+
+    fn send_signed(&self, url: &str, body: &[u8], challenge: &str) -> Result<Answer, NoAnswer> {
+        self.send_with(Method::Json, url, body, &[("X-Yard-Challenge", challenge)])
     }
 
     fn upload(
@@ -250,6 +262,14 @@ impl Fetch for Http {
         let body = res.body_mut().read_to_string().unwrap_or_default();
         Ok(Answer { status, body })
     }
+}
+
+/// The status and body of what a write got back.
+fn answer(sent: Result<ureq::http::Response<ureq::Body>, ureq::Error>) -> Result<Answer, NoAnswer> {
+    let mut res = sent.map_err(|_| NoAnswer)?;
+    let status = res.status().as_u16();
+    let body = res.body_mut().read_to_string().unwrap_or_default();
+    Ok(Answer { status, body })
 }
 
 /// `request` with `headers` and `Accept: application/json`, and the console's own `Origin` unless
@@ -297,11 +317,16 @@ mod tests {
 
     const ORIGIN: &str = "https://yard.example.ts.net";
 
+    /// Where the test servers listen: the IPv6 loopback, so that no server can take a port
+    /// a test holds closed on 127.0.0.1 (`a_closed_port_is_no_answer`) between its release
+    /// and the request to it.
+    const SERVE_ON: &str = "[::1]:0";
+
     /// A server on this machine that gives every connection `response`, byte for byte, and
     /// closes it. Returns its origin.
     fn serve(response: Vec<u8>) -> String {
         use std::io::{Read, Write};
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let listener = std::net::TcpListener::bind(SERVE_ON).unwrap();
         let origin = format!("http://{}", listener.local_addr().unwrap());
         std::thread::spawn(move || {
             for mut conn in listener.incoming().flatten() {
@@ -316,7 +341,7 @@ mod tests {
     /// As [`serve`], and sends each request's head down the channel.
     fn serve_heads(response: Vec<u8>) -> (String, std::sync::mpsc::Receiver<String>) {
         use std::io::{Read, Write};
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let listener = std::net::TcpListener::bind(SERVE_ON).unwrap();
         let origin = format!("http://{}", listener.local_addr().unwrap());
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
@@ -608,6 +633,45 @@ mod tests {
             .port();
         let origin = format!("http://127.0.0.1:{port}");
         assert_eq!(nav::get(&Http::new(), &origin), Err(ReadError::NoAnswer));
+    }
+
+    #[test]
+    fn a_closed_port_is_no_answer_while_others_serve() {
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let s2 = stop.clone();
+        let churn = std::thread::spawn(move || {
+            while !s2.load(std::sync::atomic::Ordering::Relaxed) {
+                // A short-lived server: binds where the test servers bind, answers
+                // whatever connects in the next few milliseconds, then closes.
+                use std::io::{Read, Write};
+                let listener = std::net::TcpListener::bind(SERVE_ON).unwrap();
+                listener.set_nonblocking(true).unwrap();
+                let until = std::time::Instant::now() + std::time::Duration::from_millis(2);
+                while std::time::Instant::now() < until {
+                    if let Ok((mut conn, _)) = listener.accept() {
+                        let _ = conn.set_nonblocking(false);
+                        let mut buf = [0; 4096];
+                        let _ = conn.read(&mut buf);
+                        let _ = conn.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\n{}");
+                    }
+                }
+            }
+        });
+        let mut wrong = 0;
+        for _ in 0..2000 {
+            let port = std::net::TcpListener::bind("127.0.0.1:0")
+                .unwrap()
+                .local_addr()
+                .unwrap()
+                .port();
+            let origin = format!("http://127.0.0.1:{port}");
+            if nav::get(&Http::new(), &origin) != Err(ReadError::NoAnswer) {
+                wrong += 1;
+            }
+        }
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        let _ = churn.join();
+        assert_eq!(wrong, 0, "a closed port was answered by another server");
     }
 
     #[test]

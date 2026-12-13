@@ -15,13 +15,15 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use super::{
-    Git, Located, MergeMain, MergeTree, Remerged, Resolution, Start, Undone, WIP_SUBJECT,
-    WIP_TRAILER, WorkflowFile, WorkflowFiles, Worktree, WorktreeState, closed_ref, wip_ref,
+    Git, Located, MergeMain, MergeTree, Migrations, Remerged, Renumber, Renumbered, Resolution,
+    Start, Undone, WIP_SUBJECT, WIP_TRAILER, WorkflowFile, WorkflowFiles, Worktree, WorktreeState,
+    closed_ref, migrations, wip_ref,
 };
 use crate::ports::PortError;
 use crate::types::{CommitSha, TicketId};
 
 pub mod bundle;
+mod strays;
 
 const REMOTE: &str = "origin";
 /// The most bytes of the branch's work [`GitPort::uncommitted`] gives.
@@ -1037,6 +1039,33 @@ impl LiveGit {
             .collect())
     }
 
+    /// The text of file `path` at `rev`, or `None` when the tree lacks it
+    /// or it is a directory or a symlink. `ls-tree` succeeds with no output
+    /// for a path the tree lacks and fails for a rev it cannot read: an
+    /// unreadable rev is an error, not a missing file.
+    fn file_at(
+        &self,
+        worktree: &Worktree,
+        rev: &str,
+        path: &str,
+    ) -> Result<Option<String>, PortError> {
+        let path = git_path(path);
+        if path.is_empty() {
+            return Ok(None);
+        }
+        let listed = self.git(&worktree.path, &["ls-tree", "-z", rev, "--", path.as_str()])?;
+        let object = listed.split('\0').find_map(|entry| {
+            let (meta, name) = entry.split_once('\t')?;
+            let mut meta = meta.split(' ');
+            let (mode, kind, object) = (meta.next()?, meta.next()?, meta.next()?);
+            (name == path && matches!(mode, "100644" | "100755") && kind == "blob")
+                .then(|| object.to_string())
+        });
+        object
+            .map(|object| self.blob(&worktree.path, &object))
+            .transpose()
+    }
+
     /// The text of blob `object`, as stored.
     fn blob(&self, dir: &Path, object: &str) -> Result<String, PortError> {
         let args = ["cat-file", "blob", object];
@@ -1187,10 +1216,10 @@ impl LiveGit {
             .any(|listed| real(Path::new(listed)) == path))
     }
 
-    /// Whether `path`, with symlinks resolved, is inside the worktree root.
     /// What would stop a lane fetching, committing or pushing in `repo`'s
     /// clone, as far as reading can tell: no clone, an `origin` that cannot
-    /// be listed, or no `user.name` or `user.email` to commit as.
+    /// be listed or has no branch `main` (the repo's base branch), or no
+    /// `user.name` or `user.email` to commit as.
     pub fn check_clone(&self, repo: &str) -> Result<(), PortError> {
         let clone = self.clones.join(repo_path(repo)?);
         if !clone.is_dir() {
@@ -1199,7 +1228,11 @@ impl LiveGit {
                 clone.display()
             )));
         }
-        self.git(&clone, &["ls-remote", "--heads", "origin"])?;
+        let head = format!("refs/heads/{}", self.main);
+        let listed = self.git(&clone, &["ls-remote", "--heads", "origin", &head])?;
+        if !(listed.lines()).any(|l| l.split_whitespace().nth(1) == Some(&head)) {
+            return Err(failed(format!("{}: origin has no {head}", clone.display())));
+        }
         for key in ["user.name", "user.email"] {
             if self
                 .git(&clone, &["config", key])
@@ -1215,6 +1248,7 @@ impl LiveGit {
         Ok(())
     }
 
+    /// Whether `path`, with symlinks resolved, is inside the worktree root.
     fn inside_root(&self, path: &Path) -> Result<bool, PortError> {
         let root = fs::canonicalize(&self.worktrees)
             .map_err(|error| failed(format!("{}: {error}", self.worktrees.display())))?;
@@ -1986,6 +2020,145 @@ impl Git for LiveGit {
         })
     }
 
+    fn renumber_migrations(
+        &self,
+        worktree: &Worktree,
+        rule: &Migrations,
+    ) -> Result<Option<Renumbered>, PortError> {
+        let path = &worktree.path;
+        let head = self.head(path)?;
+        let parents = self.parents(worktree, &head)?;
+        let [_, main] = &parents[..] else {
+            return Ok(None);
+        };
+        if self.changed(worktree)? {
+            return Ok(None);
+        }
+        let dir = rule.dir.trim_matches('/');
+        // The entries of the directory at `commit`, by name.
+        let entries = |commit: &CommitSha| -> Result<Vec<String>, PortError> {
+            let spec = format!("{dir}/");
+            let args = [
+                "ls-tree",
+                "-z",
+                "--name-only",
+                commit.0.as_str(),
+                "--",
+                &spec,
+            ];
+            let listed = self.run(path, &args)?;
+            if !listed.success {
+                return Err(listed.failure(&args));
+            }
+            Ok(listed
+                .stdout
+                .split('\0')
+                .filter_map(|entry| entry.strip_prefix(spec.as_str()))
+                .filter(|name| !name.is_empty())
+                .map(str::to_string)
+                .collect())
+        };
+        let renames = match migrations::plan(&entries(main)?, &entries(&head)?, rule.version) {
+            Ok(renames) if !renames.is_empty() => renames,
+            _ => return Ok(None),
+        };
+        let stems: Vec<(&str, String)> = renames
+            .iter()
+            .map(|(from, to)| (migrations::stem(from), migrations::stem(to).to_string()))
+            .collect();
+        let versions: Vec<&str> = renames
+            .iter()
+            .filter_map(|(from, _)| migrations::version(from))
+            .collect();
+        // Every tracked file naming a stem or a version, text or not: one
+        // that is not text cannot be rewritten, and the renumber is left
+        // undone.
+        let mut args = vec!["grep", "-z", "-l", "-F"];
+        for (from, _) in &stems {
+            args.extend(["-e", from]);
+        }
+        for version in &versions {
+            args.extend(["-e", version]);
+        }
+        let grep = self.run(path, &args)?;
+        if !grep.success && grep.code != Some(1) {
+            return Err(grep.failure(&args));
+        }
+        let pairs: Vec<(&str, &str)> = stems
+            .iter()
+            .map(|(from, to)| (*from, to.as_str()))
+            .collect();
+        let in_dir = format!("{dir}/");
+        let mut rewrites = Vec::new();
+        for file in grep.stdout.split('\0').filter(|file| !file.is_empty()) {
+            let Ok(text) = fs::read_to_string(path.join(file)) else {
+                return Ok(None);
+            };
+            let (replaced, used) = migrations::replace(&text, &pairs);
+            // A migration's own text is what it does: a name in it may be
+            // data, not a reference, so it is not rewritten, and a mention
+            // is no mechanical renumber. Nor is a version named alone.
+            if (file.starts_with(&in_dir) && !used.is_empty())
+                || migrations::names_version(&replaced, &versions)
+            {
+                return Ok(None);
+            }
+            if !used.is_empty() {
+                rewrites.push((file.to_string(), replaced, used));
+            }
+        }
+        // Where a renamed file ends up, so the event names it as it is now.
+        let moved = |file: &str| -> String {
+            renames
+                .iter()
+                .find_map(|(from, to)| {
+                    let old = format!("{dir}/{from}");
+                    file.strip_prefix(&old)
+                        .filter(|rest| rest.is_empty() || rest.starts_with('/'))
+                        .map(|rest| format!("{dir}/{to}{rest}"))
+                })
+                .unwrap_or_else(|| file.to_string())
+        };
+        // The renamed file is a file changed, then the files that named it.
+        let mut renumbers: Vec<Renumber> = renames
+            .iter()
+            .map(|(from, to)| Renumber {
+                from: from.clone(),
+                to: to.clone(),
+                files: vec![format!("{dir}/{to}")],
+            })
+            .collect();
+        for (file, _, used) in &rewrites {
+            for index in used {
+                renumbers[*index].files.push(moved(file));
+            }
+        }
+        let apply = || -> Result<(), PortError> {
+            for (file, text, _) in &rewrites {
+                fs::write(path.join(file), text)
+                    .map_err(|error| failed(format!("write {file}: {error}")))?;
+                self.git(path, &["add", "--", file])?;
+            }
+            for (from, to) in &renames {
+                let (from, to) = (format!("{dir}/{from}"), format!("{dir}/{to}"));
+                self.git(path, &["mv", "--", &from, &to])?;
+            }
+            self.git(path, &["commit", "--quiet", "--amend", "--no-edit"])?;
+            Ok(())
+        };
+        if let Err(error) = apply() {
+            // The worktree was clean: put the merge back as git made it, so
+            // the clash takes today's path and a retry sees no half-made
+            // renumber.
+            let _ = self.run(path, &["reset", "--quiet", "--hard", head.0.as_str()]);
+            return Err(error);
+        }
+        Ok(Some(Renumbered {
+            commit: self.head(path)?,
+            renumbers,
+        }))
+    }
+
     fn abort_merge(&self, worktree: &Worktree) -> Result<(), PortError> {
         let path = &worktree.path;
         let merging = ["rev-parse", "-q", "--verify", "MERGE_HEAD"];
@@ -2001,6 +2174,18 @@ impl Git for LiveGit {
             &["reset", "--quiet", "--hard", to.0.as_str()],
         )?;
         Ok(())
+    }
+
+    fn stray_paths(&self, worktree: &Worktree) -> Result<Vec<String>, PortError> {
+        self.stray_paths_in(worktree)
+    }
+
+    fn discard_strays(
+        &self,
+        worktree: &Worktree,
+        to: &CommitSha,
+    ) -> Result<Vec<String>, PortError> {
+        self.discard_strays_in(worktree, to)
     }
 
     fn tree(&self, worktree: &Worktree, commit: &CommitSha) -> Result<String, PortError> {
@@ -2259,16 +2444,32 @@ impl Git for LiveGit {
     }
 
     fn worktree_diff(&self, worktree: &Worktree) -> Result<String, PortError> {
-        // Intent-to-add puts each untracked file in the index with no
+        // Intent-to-add puts each untracked file in an index with no
         // content, so the diff shows it as a new file; ignored files stay
-        // out.
-        self.git(&worktree.path, &["add", "--intent-to-add", "--", "."])?;
-        let args = ["diff", "--no-color", "--no-ext-diff", "HEAD"];
-        let output = self.run(&worktree.path, &args)?;
-        if !output.success {
-            return Err(output.failure(&args));
-        }
-        Ok(output.stdout)
+        // out. The index is a copy: the worktree's own is not touched.
+        let index = self.git(&worktree.path, &["rev-parse", "--git-path", "index"])?;
+        let index = worktree.path.join(index);
+        let mut copy = index.clone().into_os_string();
+        // One copy per call: two calls on a worktree must not share an
+        // index, or one removes it under the other.
+        static CALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let call = CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        copy.push(format!(".yard-diff-{}-{call}", std::process::id()));
+        let copy = PathBuf::from(copy);
+        // No index yet: git starts the copy empty.
+        let _ = fs::copy(&index, &copy);
+        let env = [("GIT_INDEX_FILE", copy.as_os_str())];
+        let result = (|| {
+            self.git_env(&worktree.path, &["add", "--intent-to-add", "--", "."], &env)?;
+            let args = ["diff", "--no-color", "--no-ext-diff", "HEAD"];
+            let output = self.run_env(&worktree.path, &args, &env)?;
+            if !output.success {
+                return Err(output.failure(&args));
+            }
+            Ok(output.stdout)
+        })();
+        let _ = fs::remove_file(&copy);
+        result
     }
 
     fn uncommitted(&self, worktree: &Worktree) -> Result<String, PortError> {
@@ -2439,30 +2640,31 @@ impl Git for LiveGit {
         path: &str,
         line: &str,
     ) -> Result<bool, PortError> {
-        let path = git_path(path);
-        if path.is_empty() {
-            return Ok(false);
-        }
-        // `ls-tree` succeeds with no output for a path the tree lacks and
-        // fails for a commit it cannot read: an unreadable commit is an
-        // error, not a missing file. A directory or a symlink holds no line.
-        let listed = self.git(
-            &worktree.path,
-            &["ls-tree", "-z", commit.0.as_str(), "--", path.as_str()],
-        )?;
-        let object = listed.split('\0').find_map(|entry| {
-            let (meta, name) = entry.split_once('\t')?;
-            let mut meta = meta.split(' ');
-            let (mode, kind, object) = (meta.next()?, meta.next()?, meta.next()?);
-            (name == path && matches!(mode, "100644" | "100755") && kind == "blob")
-                .then(|| object.to_string())
-        });
-        let Some(object) = object else {
+        let Some(text) = self.file_at(worktree, &commit.0, path)? else {
             return Ok(false);
         };
-        let text = self.blob(&worktree.path, &object)?;
         let line = line.trim();
         Ok(!line.is_empty() && text.lines().any(|held| held.trim() == line))
+    }
+
+    fn main_holds(
+        &self,
+        worktree: &Worktree,
+        path: &str,
+        quotes: &[String],
+    ) -> Result<bool, PortError> {
+        {
+            // The fetch writes the shared `origin/<main>` ref: queue behind
+            // other lanes. Main as it is now, not as the lane last fetched
+            // it: a review can run long after that. Nothing is merged.
+            let _clone = self.lock_clone_of(worktree)?;
+            self.git(&worktree.path, &["fetch", "--quiet", REMOTE, &self.main])?;
+        }
+        let main = format!("refs/remotes/{REMOTE}/{}", self.main);
+        let Some(text) = self.file_at(worktree, &main, path)? else {
+            return Ok(false);
+        };
+        Ok(quotes.iter().all(|quote| text.contains(quote.trim())))
     }
 
     fn exists_on_base(&self, repo: &str, path: &str) -> Result<bool, PortError> {
@@ -2545,6 +2747,7 @@ impl Git for LiveGit {
             }
         }
         self.git(&clone, &["worktree", "prune"])?;
+        forget_sessions(path, &|name| std::env::var(name).ok())?;
         Ok(worktree)
     }
 
@@ -2740,6 +2943,46 @@ fn git_path(path: &str) -> String {
     names.join("/")
 }
 
+/// Delete what every harness keeps on this host of the sessions run in the
+/// worktree at `path`, as this process's user: Claude Code's session files,
+/// and Fiber's sessions through its hub. A lane's author session is resumed
+/// only in its worktree, and after-merge removes both
+/// (`docs/design/pipeline.md`, section 4). The session log in the store is
+/// the record that is kept. None kept is nothing to delete. `var` reads the
+/// environment.
+fn forget_sessions(path: &Path, var: &dyn Fn(&str) -> Option<String>) -> Result<(), PortError> {
+    for driver in harness::Driver::NAMES
+        .iter()
+        .filter_map(|n| harness::Driver::named(n))
+    {
+        driver.forget_sessions(path, var).map_err(failed)?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod forget_sessions_tests {
+    use super::*;
+
+    #[test]
+    fn a_removed_worktrees_session_files_go_and_no_others() {
+        let home = crate::testing::TempDir::new("forget-sessions", "home");
+        let var = |name: &str| (name == "HOME").then(|| home.display().to_string());
+        let projects = home.join(".claude/projects");
+        let ours = projects.join("-w-t-7");
+        let other = projects.join("-w-t-8");
+        for dir in [&ours, &other] {
+            fs::create_dir_all(dir).unwrap();
+            fs::write(dir.join("s.jsonl"), "{}").unwrap();
+        }
+        forget_sessions(Path::new("/w/t-7"), &var).unwrap();
+        assert!(!ours.exists());
+        assert!(other.join("s.jsonl").exists());
+        // Nothing kept is nothing to delete.
+        forget_sessions(Path::new("/w/t-9"), &var).unwrap();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
@@ -2752,7 +2995,10 @@ mod tests {
     use super::header_path;
     use super::{GLOBAL_CONFIG, LiveGit, NOTHING_TO_COMMIT};
     use crate::ports::PortError;
-    use crate::ports::git::{Git, Located, MergeMain, Resolution, Start, Undone, Worktree};
+    use crate::ports::git::{
+        Git, Located, MergeMain, Migrations, Renumber, Resolution, Start, Undone, VersionFormat,
+        Worktree,
+    };
     use crate::types::{CommitSha, TicketId};
 
     const REPO: &str = "example/widgets";
@@ -4377,6 +4623,329 @@ mod tests {
         assert!(!git.reproduces_merge(&worktree, &by_hand).unwrap());
     }
 
+    const MIGRATIONS: &str = "src/store/migrations";
+
+    fn migrations_rule() -> Migrations {
+        Migrations {
+            dir: MIGRATIONS.to_string(),
+            version: VersionFormat::Minute,
+        }
+    }
+
+    /// Main holds one migration and the file `merge-check.sh` reads its
+    /// shared versions from; another branch then merges a migration at
+    /// `202612111100`. The ticket's branch, made before that, adds its own
+    /// at the same version, read by `src/store/search.rs`, and merges main.
+    fn two_branches_at_one_version() -> (Sandbox, Worktree, CommitSha, CommitSha) {
+        let sandbox = Sandbox::new();
+        let checks = "const SHARED_VERSIONS: &[(&str, &[&str], &str)] = &[\n];\n";
+        sandbox.push_to_main("checks", "src/store/migration_checks.rs", checks);
+        let base = format!("{MIGRATIONS}/202612111000_base.sql");
+        sandbox.push_to_main("base", &base, "CREATE TABLE base (id INTEGER);\n");
+        let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+        let path = &worktree.path;
+        let mine = format!("{MIGRATIONS}/202612111100_second.sql");
+        sandbox.write(path, &mine, "CREATE TABLE second (id INTEGER);\n");
+        let search = "const SQL: &str = include_str!(\"migrations/202612111100_second.sql\");\n\
+                      // 202612111100_secondary is another name.\n";
+        sandbox.write(path, "src/store/search.rs", search);
+        let head = sandbox.git.commit(&worktree, "t-7: second").unwrap();
+        let first = format!("{MIGRATIONS}/202612111100_first.sql");
+        sandbox.push_to_main("first", &first, "CREATE TABLE first (id INTEGER);\n");
+        let MergeMain::Merged(merged) = sandbox.git.merge_main(&worktree).unwrap() else {
+            panic!("expected a merge");
+        };
+        (sandbox, worktree, head, merged)
+    }
+
+    /// The repo's own merge check (`scripts/merge-check.sh`) on `path`, with
+    /// `CARGO` a stub that logs each run to `clippy.log` in the sandbox and
+    /// passes: the hermetic PATH has no cargo, and the clippy recheck runs
+    /// whenever main has moved past the head (t-626).
+    fn merge_check(sandbox: &Sandbox, path: &Path) -> std::process::Output {
+        let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/merge-check.sh");
+        let cargo = sandbox.root.join("cargo");
+        fs::write(&cargo, "#!/bin/sh\necho \"$PWD $*\" >> \"$CLIPPY_LOG\"\n").unwrap();
+        fs::set_permissions(&cargo, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        crate::testing::command("sh")
+            .env("CARGO", &cargo)
+            .env("CLIPPY_LOG", sandbox.root.join("clippy.log"))
+            .arg(script)
+            .arg(path)
+            .current_dir(path)
+            .output()
+            .unwrap()
+    }
+
+    /// The runs of the stub cargo `merge_check` logged, one line each.
+    fn clippy_runs(sandbox: &Sandbox) -> Vec<String> {
+        fs::read_to_string(sandbox.root.join("clippy.log"))
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_string)
+            .collect()
+    }
+
+    /// t-632: a head built on main as it is gets no clippy recheck.
+    #[test]
+    fn the_merge_check_skips_the_clippy_recheck_when_main_has_not_moved() {
+        let sandbox = Sandbox::new();
+        let checks = "const SHARED_VERSIONS: &[(&str, &[&str], &str)] = &[\n];\n";
+        sandbox.push_to_main("checks", "src/store/migration_checks.rs", checks);
+        let base = format!("{MIGRATIONS}/202612111000_base.sql");
+        sandbox.push_to_main("base", &base, "CREATE TABLE base (id INTEGER);\n");
+        let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+        sandbox.write(&worktree.path, "src/feature.rs", "\n");
+        sandbox.git.commit(&worktree, "t-7: feature").unwrap();
+
+        let check = merge_check(&sandbox, &worktree.path);
+
+        assert!(
+            check.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&check.stdout),
+            String::from_utf8_lossy(&check.stderr)
+        );
+        let said = String::from_utf8_lossy(&check.stdout);
+        assert!(
+            said.contains("main has not moved past the head; no clippy recheck"),
+            "{said}"
+        );
+        assert_eq!(clippy_runs(&sandbox), Vec::<String>::new());
+    }
+
+    /// t-542: two branches each add a migration at one version. Once the
+    /// first has merged, the second's merge of main renumbers its own after
+    /// main's newest, in the merge commit, and the merge check passes.
+    #[test]
+    fn a_merge_of_main_renumbers_the_branchs_migration_that_shares_mains_version() {
+        let (sandbox, worktree, mine, merged) = two_branches_at_one_version();
+        let path = &worktree.path;
+        let main = CommitSha(sandbox.remote_head("main"));
+        let clash = merge_check(&sandbox, path);
+        assert!(
+            !clash.status.success(),
+            "the clash shows before the renumber"
+        );
+
+        let done = sandbox
+            .git
+            .renumber_migrations(&worktree, &migrations_rule())
+            .unwrap()
+            .expect("a renumber");
+
+        assert_eq!(
+            done.renumbers,
+            [Renumber {
+                from: "202612111100_second.sql".to_string(),
+                to: "202612111101_second.sql".to_string(),
+                files: vec![
+                    format!("{MIGRATIONS}/202612111101_second.sql"),
+                    "src/store/search.rs".to_string()
+                ],
+            }]
+        );
+        // The merge commit itself, amended: the same two parents, nothing
+        // left uncommitted.
+        assert_eq!(sandbox.git.head(path).unwrap(), done.commit);
+        assert_ne!(done.commit, merged);
+        assert_eq!(
+            sandbox.git.parents(&worktree, &done.commit).unwrap(),
+            [mine.clone(), main.clone()]
+        );
+        assert!(
+            sandbox
+                .git
+                .is_main_merge(&worktree, &done.commit, &mine)
+                .unwrap()
+        );
+        assert!(!sandbox.git.changed(&worktree).unwrap());
+        // Main's migration keeps its name; the branch's moved; its reference
+        // follows, and a longer name that only starts with it does not.
+        let dir = path.join(MIGRATIONS);
+        assert!(dir.join("202612111100_first.sql").exists());
+        assert!(!dir.join("202612111100_second.sql").exists());
+        assert_eq!(
+            fs::read_to_string(dir.join("202612111101_second.sql")).unwrap(),
+            "CREATE TABLE second (id INTEGER);\n"
+        );
+        let search = fs::read_to_string(path.join("src/store/search.rs")).unwrap();
+        assert!(
+            search.contains("migrations/202612111101_second.sql"),
+            "{search}"
+        );
+        assert!(search.contains("202612111100_secondary"), "{search}");
+        let check = merge_check(&sandbox, path);
+        assert!(
+            check.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&check.stdout),
+            String::from_utf8_lossy(&check.stderr)
+        );
+        // Main moved past the branch's head, so the recheck ran clippy, once,
+        // in the worktree.
+        let runs = clippy_runs(&sandbox);
+        assert_eq!(runs.len(), 1, "{runs:?}");
+        assert_eq!(
+            runs[0],
+            format!(
+                "{} clippy --locked --all-targets -- -D warnings",
+                path.canonicalize().unwrap().display()
+            ),
+            "{runs:?}"
+        );
+        // A second look finds nothing more to renumber.
+        let again = sandbox
+            .git
+            .renumber_migrations(&worktree, &migrations_rule());
+        assert_eq!(again.unwrap(), None);
+    }
+
+    #[test]
+    fn a_branch_migration_after_mains_newest_is_not_renumbered() {
+        let sandbox = Sandbox::new();
+        let base = format!("{MIGRATIONS}/202612111000_base.sql");
+        sandbox.push_to_main("base", &base, "base\n");
+        let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+        let mine = format!("{MIGRATIONS}/202612111200_mine.sql");
+        sandbox.write(&worktree.path, &mine, "mine\n");
+        sandbox.git.commit(&worktree, "t-7: mine").unwrap();
+        let first = format!("{MIGRATIONS}/202612111100_first.sql");
+        sandbox.push_to_main("first", &first, "first\n");
+        let MergeMain::Merged(merged) = sandbox.git.merge_main(&worktree).unwrap() else {
+            panic!("expected a merge");
+        };
+        let rule = migrations_rule();
+        assert_eq!(
+            sandbox.git.renumber_migrations(&worktree, &rule).unwrap(),
+            None
+        );
+        assert_eq!(sandbox.git.head(&worktree.path).unwrap(), merged);
+    }
+
+    /// A reference in a file that is not text cannot be rewritten: the
+    /// renumber is left undone and the merge stays as git made it.
+    #[test]
+    fn a_reference_in_a_file_that_is_not_text_leaves_the_renumber_undone() {
+        let sandbox = Sandbox::new();
+        let base = format!("{MIGRATIONS}/202612111000_base.sql");
+        sandbox.push_to_main("base", &base, "base\n");
+        let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+        let path = &worktree.path;
+        let mine = format!("{MIGRATIONS}/202612111100_second.sql");
+        sandbox.write(path, &mine, "second\n");
+        let mut blob = b"\xff\xfe 202612111100_second ".to_vec();
+        blob.push(0);
+        fs::write(path.join("blob.bin"), blob).unwrap();
+        sandbox.git.commit(&worktree, "t-7: second").unwrap();
+        let first = format!("{MIGRATIONS}/202612111100_first.sql");
+        sandbox.push_to_main("first", &first, "first\n");
+        let MergeMain::Merged(merged) = sandbox.git.merge_main(&worktree).unwrap() else {
+            panic!("expected a merge");
+        };
+        let rule = migrations_rule();
+        assert_eq!(
+            sandbox.git.renumber_migrations(&worktree, &rule).unwrap(),
+            None
+        );
+        assert_eq!(sandbox.git.head(path).unwrap(), merged);
+        assert!(path.join(&mine).exists());
+        assert!(!sandbox.git.changed(&worktree).unwrap());
+    }
+
+    /// A branch with one migration at main's version, `other` committed
+    /// beside it, then main's first merged in.
+    fn clash_with(other: &str, text: &str) -> (Sandbox, Worktree, CommitSha) {
+        let sandbox = Sandbox::new();
+        let base = format!("{MIGRATIONS}/202612111000_base.sql");
+        sandbox.push_to_main("base", &base, "base\n");
+        let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+        let path = &worktree.path;
+        let mine = format!("{MIGRATIONS}/202612111100_second.sql");
+        sandbox.write(path, &mine, "second\n");
+        sandbox.write(path, other, text);
+        sandbox.git.commit(&worktree, "t-7: second").unwrap();
+        let first = format!("{MIGRATIONS}/202612111100_first.sql");
+        sandbox.push_to_main("first", &first, "first\n");
+        let MergeMain::Merged(merged) = sandbox.git.merge_main(&worktree).unwrap() else {
+            panic!("expected a merge");
+        };
+        (sandbox, worktree, merged)
+    }
+
+    fn renumber_is_left_undone(sandbox: &Sandbox, worktree: &Worktree, merged: &CommitSha) {
+        let done = sandbox
+            .git
+            .renumber_migrations(worktree, &migrations_rule())
+            .unwrap();
+        assert_eq!(done, None);
+        assert_eq!(&sandbox.git.head(&worktree.path).unwrap(), merged);
+        assert!(!sandbox.git.changed(worktree).unwrap());
+    }
+
+    /// Another migration's text that holds the stem is data it may act on:
+    /// it is not rewritten, and the renumber is not mechanical.
+    #[test]
+    fn a_renumber_does_not_rewrite_a_migrations_own_text() {
+        let other = format!("{MIGRATIONS}/202612111050_audit.sql");
+        let text = "INSERT INTO audit VALUES ('202612111100_second');\n";
+        let (sandbox, worktree, merged) = clash_with(&other, text);
+        renumber_is_left_undone(&sandbox, &worktree, &merged);
+    }
+
+    /// A reference by version alone cannot be found by the stem, so the
+    /// renumber is not mechanical.
+    #[test]
+    fn a_renumber_with_a_reference_by_version_alone_is_left_undone() {
+        let (sandbox, worktree, merged) =
+            clash_with("check.sh", "test \"$applied\" = 202612111100\n");
+        renumber_is_left_undone(&sandbox, &worktree, &merged);
+    }
+
+    /// A version that is no date is refused whole: nothing is renamed.
+    #[test]
+    fn a_renumber_with_an_added_version_that_is_no_date_is_left_undone() {
+        let sandbox = Sandbox::new();
+        let base = format!("{MIGRATIONS}/202612111000_base.sql");
+        sandbox.push_to_main("base", &base, "base\n");
+        let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+        let bad = format!("{MIGRATIONS}/202602300900_bad.sql");
+        sandbox.write(&worktree.path, &bad, "bad\n");
+        sandbox.git.commit(&worktree, "t-7: bad").unwrap();
+        sandbox.push_to_main("other", "upstream", "upstream\n");
+        let MergeMain::Merged(merged) = sandbox.git.merge_main(&worktree).unwrap() else {
+            panic!("expected a merge");
+        };
+        renumber_is_left_undone(&sandbox, &worktree, &merged);
+    }
+
+    /// A step that fails part way puts the merge back as git made it.
+    #[test]
+    fn a_renumber_that_fails_part_way_is_rolled_back() {
+        let other = "src/store/search.rs";
+        let (sandbox, worktree, merged) = clash_with(
+            other,
+            "include_str!(\"migrations/202612111100_second.sql\");\n",
+        );
+        let path = &worktree.path;
+        // An ignored file at the new name makes `git mv` fail after the
+        // reference was rewritten and staged.
+        let exclude = sandbox.run(path, &["rev-parse", "--git-path", "info/exclude"]);
+        let exclude = path.join(exclude.trim());
+        fs::create_dir_all(exclude.parent().unwrap()).unwrap();
+        fs::write(&exclude, "202612111101_second.sql\n").unwrap();
+        let in_the_way = path.join(MIGRATIONS).join("202612111101_second.sql");
+        fs::write(&in_the_way, "in the way\n").unwrap();
+        let done = sandbox
+            .git
+            .renumber_migrations(&worktree, &migrations_rule());
+        assert!(done.is_err(), "{done:?}");
+        assert_eq!(sandbox.git.head(path).unwrap(), merged);
+        assert!(!sandbox.git.changed(&worktree).unwrap());
+        let search = fs::read_to_string(path.join(other)).unwrap();
+        assert!(search.contains("202612111100_second"), "{search}");
+    }
+
     #[test]
     fn a_clean_merge_of_main_has_no_resolution() {
         let sandbox = Sandbox::new();
@@ -5423,6 +5992,53 @@ mod tests {
         );
     }
 
+    /// D-506-1: main holds a citation when the file is at `origin/<main>`
+    /// and holds every quote anywhere in its text; the branch's own copy
+    /// does not count.
+    #[test]
+    fn main_holds_reads_the_file_at_main_not_the_branch() {
+        let sandbox = Sandbox::new();
+        sandbox.push_to_main("other", "src/a.rs", "fn f() {\n    let n = parse(s);\n}\n");
+        let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+        sandbox.write(
+            &worktree.path,
+            "src/a.rs",
+            "fn f() {\n    let n = s.split(',');\n}\n",
+        );
+        sandbox.write(&worktree.path, "src/b.rs", "branch only\n");
+        sandbox.git.commit(&worktree, "t-7: split").unwrap();
+        let holds = |path: &str, quotes: &[&str]| {
+            let quotes: Vec<String> = quotes.iter().map(|q| q.to_string()).collect();
+            sandbox.git.main_holds(&worktree, path, &quotes).unwrap()
+        };
+        assert!(holds("src/a.rs", &[]));
+        assert!(holds("src/a.rs", &[" parse(s) ", "fn f()"]));
+        assert!(!holds("src/a.rs", &["s.split(',')"]));
+        assert!(!holds("src/a.rs", &["parse(s)", "s.split(',')"]));
+        assert!(!holds("src/b.rs", &[]));
+        assert!(!holds("src", &[]));
+    }
+
+    /// D-506-1: main is read as it is when asked, not as the lane last
+    /// fetched it: code main removed since, or a file it added since, is
+    /// judged on what main has now.
+    #[test]
+    fn main_holds_reads_main_as_it_is_now() {
+        let sandbox = Sandbox::new();
+        sandbox.push_to_main("first", "src/a.rs", "fn f() {\n    let n = parse(s);\n}\n");
+        let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+        // Main moves after the lane was made: a line goes, a file arrives.
+        sandbox.push_to_main("second", "src/a.rs", "fn f() {\n    let n = read(s);\n}\n");
+        sandbox.push_to_main("third", "src/new.rs", "fn g() {}\n");
+        let holds = |path: &str, quotes: &[&str]| {
+            let quotes: Vec<String> = quotes.iter().map(|q| q.to_string()).collect();
+            sandbox.git.main_holds(&worktree, path, &quotes).unwrap()
+        };
+        assert!(!holds("src/a.rs", &["parse(s)"]));
+        assert!(holds("src/a.rs", &["read(s)"]));
+        assert!(holds("src/new.rs", &["fn g()"]));
+    }
+
     #[test]
     fn on_main_keeps_only_the_paths_main_has_whatever_the_branch_holds() {
         let sandbox = Sandbox::new();
@@ -5585,6 +6201,43 @@ mod tests {
         git
     }
 
+    /// A binary file already dirty that changes again shows in the diff: the
+    /// patch's `index` line carries the file's new hash, so a command that
+    /// rewrites it is seen (F-2734).
+    #[test]
+    fn the_worktree_diff_differs_when_a_dirty_binary_file_changes_again() {
+        let sandbox = Sandbox::new();
+        let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+        sandbox.write(&worktree.path, "a.bin", "\0one");
+        sandbox.git.commit(&worktree, "t-7: bin").unwrap();
+        sandbox.write(&worktree.path, "a.bin", "\0two");
+        let before = sandbox.git.worktree_diff(&worktree).unwrap();
+        assert!(before.contains("Binary files"), "{before}");
+        sandbox.write(&worktree.path, "a.bin", "\0three");
+        let after = sandbox.git.worktree_diff(&worktree).unwrap();
+        assert!(after.contains("Binary files"), "{after}");
+        assert_ne!(before, after);
+    }
+
+    /// Two reads of one worktree at once each get the whole diff.
+    #[test]
+    fn concurrent_worktree_diffs_of_one_worktree_each_see_the_new_file() {
+        let sandbox = Sandbox::new();
+        let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+        sandbox.write(&worktree.path, "lib.rs", "fn one() {}\n");
+        sandbox.git.commit(&worktree, "t-7: lib").unwrap();
+        sandbox.write(&worktree.path, "new.rs", "fn new() {}\n");
+        std::thread::scope(|scope| {
+            let reads: Vec<_> = (0..8)
+                .map(|_| scope.spawn(|| sandbox.git.worktree_diff(&worktree)))
+                .collect();
+            for read in reads {
+                let diff = read.join().unwrap().unwrap();
+                assert!(diff.contains("+++ b/new.rs"), "{diff}");
+            }
+        });
+    }
+
     /// review-rounds.md section 2e: the worktree's diff against its head
     /// holds a change to a tracked file and a new untracked file whole, and
     /// is empty with nothing changed. Reading it leaves the head and the
@@ -5609,6 +6262,9 @@ mod tests {
         assert!(diff.contains("+fn two() {}"), "{diff}");
         assert!(diff.contains("+++ b/tests/drops.rs"), "{diff}");
         assert_eq!(sandbox.git.current_head(&worktree).unwrap(), head);
+        // The read leaves the real index as it was: no intent-to-add entry.
+        let staged = sandbox.run(&worktree.path, &["ls-files", "--", "tests/drops.rs"]);
+        assert_eq!(staged, "", "the real index was changed");
         // A save after the read holds the new file.
         let saved = sandbox.git.save_wip(&worktree).unwrap();
         let file = format!("{}:tests/drops.rs", saved.0);

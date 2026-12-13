@@ -2,6 +2,7 @@
 
 pub mod fake;
 pub mod live;
+pub mod migrations;
 pub mod remote;
 
 use std::path::PathBuf;
@@ -31,6 +32,52 @@ pub enum MergeMain {
         main: CommitSha,
         paths: Vec<String>,
     },
+}
+
+/// A repo's migrations, as yard renumbers them (`[repos."<owner>/<name>"]
+/// migrations`): each entry of `dir` is one migration, named
+/// `<version>_<rest>`, applied in name order.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Migrations {
+    /// The directory, relative to the repo's root.
+    pub dir: String,
+    /// How a version is written.
+    pub version: VersionFormat,
+}
+
+/// How a migration's version is written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum VersionFormat {
+    /// A UTC date and minute, `YYYYMMDDHHMM`.
+    #[serde(rename = "YYYYMMDDHHMM")]
+    Minute,
+    /// A UTC date and second, `YYYYMMDDHHMMSS`.
+    #[serde(rename = "YYYYMMDDHHMMSS")]
+    Second,
+    /// A decimal number, zero-padded to one width.
+    #[serde(rename = "number")]
+    Number,
+}
+
+/// One migration of the branch renamed to sort after main's newest.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Renumber {
+    /// The entry's name before, in the migrations directory.
+    pub from: String,
+    /// Its name after.
+    pub to: String,
+    /// The files, by path from the repo's root, whose references to it were
+    /// updated.
+    pub files: Vec<String>,
+}
+
+/// The merge commit at the head amended with the branch's migrations
+/// renumbered: `commit` is the new head, with the same parents.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Renumbered {
+    pub commit: CommitSha,
+    pub renumbers: Vec<Renumber>,
 }
 
 /// Two commits merged in memory (`git merge-tree --write-tree`): the tree
@@ -279,12 +326,42 @@ pub trait Git {
     /// Merge main into the branch.
     fn merge_main(&self, worktree: &Worktree) -> Result<MergeMain, PortError>;
 
+    /// When the head is a merge of main and a migration the branch adds
+    /// under `migrations` takes a version main's newest has or sorts after,
+    /// rename every migration the branch adds, in order, to versions after
+    /// the newest at the head, update each reference to their names (the
+    /// name without its extension, not inside a longer name) in tracked
+    /// files, and amend the merge commit with it. A migration main has is
+    /// never renamed. `None`, with nothing changed, when no renumber is
+    /// needed or one cannot be done mechanically: the worktree has
+    /// uncommitted changes, a version does not read as the format, or a
+    /// reference is in a file that is not text.
+    fn renumber_migrations(
+        &self,
+        worktree: &Worktree,
+        migrations: &Migrations,
+    ) -> Result<Option<Renumbered>, PortError>;
+
     /// Drop a merge left in progress, if any: the worktree is back at its head.
     fn abort_merge(&self, worktree: &Worktree) -> Result<(), PortError>;
 
     /// Put the branch and the worktree's tracked files at `to`, dropping any
     /// merge in progress and any uncommitted change to a tracked file.
     fn reset(&self, worktree: &Worktree, to: &CommitSha) -> Result<(), PortError>;
+
+    /// The paths [`Git::discard_strays`] would discard, and nothing else
+    /// done: read first, so the record of them is written before they are
+    /// destroyed.
+    fn stray_paths(&self, worktree: &Worktree) -> Result<Vec<String>, PortError>;
+
+    /// What a review or verify job left in the worktree, discarded: the
+    /// paths `git status --porcelain` names (tracked files changed, and
+    /// untracked files not ignored, each on its own) and, when there are
+    /// any, the branch and tracked files put at `to` and those untracked
+    /// files deleted. Ignored files (build output, caches) stay. Empty, with
+    /// nothing done, when the worktree is clean.
+    fn discard_strays(&self, worktree: &Worktree, to: &CommitSha)
+    -> Result<Vec<String>, PortError>;
 
     /// The git tree `commit` points at: its files, whatever commit holds
     /// them.
@@ -391,6 +468,19 @@ pub trait Git {
         commit: &CommitSha,
         path: &str,
         line: &str,
+    ) -> Result<bool, PortError>;
+
+    /// Whether file `path` is at main as it is now (`origin/<main>`, fetched
+    /// first under the clone lock; nothing is merged) and holds every one of
+    /// `quotes`, each trimmed and found anywhere in the file's text: what a
+    /// finding filed as its own ticket cites must be on main as it describes
+    /// (t-506). No quotes asks only that the file is there. An unreadable
+    /// base is an error.
+    fn main_holds(
+        &self,
+        worktree: &Worktree,
+        path: &str,
+        quotes: &[String],
     ) -> Result<bool, PortError>;
 
     /// Whether `path` is a file on the repo's base branch: fetches the base

@@ -3,8 +3,8 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 use super::{
-    ClosedWorkflows, Git, Located, MergeMain, MergeTree, Remerged, Resolution, Start, Undone,
-    WorkflowFile, WorkflowFiles, Worktree, WorktreeState,
+    ClosedWorkflows, Git, Located, MergeMain, MergeTree, Migrations, Remerged, Renumber,
+    Renumbered, Resolution, Start, Undone, WorkflowFile, WorkflowFiles, Worktree, WorktreeState,
 };
 use crate::ports::PortError;
 use crate::types::{CommitSha, TicketId};
@@ -22,6 +22,7 @@ pub struct FakeGit {
     pushed: RefCell<Vec<CommitSha>>,
     /// Every commit saved to the wip ref, oldest first.
     saved: RefCell<Vec<CommitSha>>,
+    commit_messages: RefCell<Vec<String>>,
     /// How many of the next `save_wip` calls fail, as a push the remote
     /// refuses.
     fail_wip: Cell<u32>,
@@ -37,6 +38,11 @@ pub struct FakeGit {
     merge_main_after: Cell<u32>,
     /// Each merge of main, with the commit it merged onto.
     main_merges: RefCell<HashMap<CommitSha, CommitSha>>,
+    /// What the next `renumber_migrations` on a merge of main renames; see
+    /// [`FakeGit::set_renumber`].
+    renumber: RefCell<Vec<Renumber>>,
+    /// How many times `renumber_migrations` was called.
+    renumber_calls: Cell<u32>,
     removed: RefCell<Vec<Worktree>>,
     /// Each ticket whose build output `clear_build` deleted, in order.
     cleared: RefCell<Vec<TicketId>>,
@@ -76,6 +82,9 @@ pub struct FakeGit {
     /// Lines `has_line` finds in no file: every other non-empty line is
     /// in every file.
     absent_lines: RefCell<Vec<String>>,
+    /// Quotes `main_holds` finds in no file at main: every other quote is
+    /// in every file `on_main` keeps.
+    absent_on_main: RefCell<Vec<String>>,
     /// Calls to `is_ancestor` left before the head moves, and where to.
     moves_on_ancestor: RefCell<Option<(u32, CommitSha)>>,
     /// A conflicted merge left in progress: the head, main and the paths.
@@ -137,6 +146,12 @@ pub struct FakeGit {
     /// Once [`FakeGit::track_changes`] is called, whether the worktree holds
     /// a change: what `changed` answers, before any other rule.
     dirty: Cell<Option<bool>>,
+    /// What the next `discard_strays` finds, and each discard so far: the
+    /// head it reset to and the paths it found.
+    strays: RefCell<Vec<String>>,
+    discards: RefCell<Vec<(CommitSha, Vec<String>)>>,
+    /// Make the next `discard_strays` fail, as a pass cut off mid-discard.
+    fail_discard: Cell<bool>,
 }
 
 #[cfg(test)]
@@ -179,6 +194,7 @@ impl FakeGit {
             parents: RefCell::new(HashMap::new()),
             pushed: RefCell::new(Vec::new()),
             saved: RefCell::new(Vec::new()),
+            commit_messages: RefCell::new(Vec::new()),
             fail_wip: Cell::new(0),
             real: RefCell::new(None),
             refuse_workflow_push: Cell::new(false),
@@ -186,6 +202,8 @@ impl FakeGit {
             merge_main: RefCell::new(MergeMain::UpToDate),
             merge_main_after: Cell::new(0),
             main_merges: RefCell::new(HashMap::new()),
+            renumber: RefCell::new(Vec::new()),
+            renumber_calls: Cell::new(0),
             removed: RefCell::new(Vec::new()),
             cleared: RefCell::new(Vec::new()),
             fail_remove: Cell::new(false),
@@ -208,6 +226,7 @@ impl FakeGit {
             refuse_save_workflows: Cell::new(false),
             not_on_main: RefCell::new(Vec::new()),
             absent_lines: RefCell::new(Vec::new()),
+            absent_on_main: RefCell::new(Vec::new()),
             moves_on_ancestor: RefCell::new(None),
             merging: RefCell::new(None),
             repair: Cell::new(FakeRepair::Merged),
@@ -236,6 +255,9 @@ impl FakeGit {
             on_push_saved: RefCell::new(None),
             trees: RefCell::new(HashMap::new()),
             dirty: Cell::new(None),
+            strays: RefCell::new(Vec::new()),
+            discards: RefCell::new(Vec::new()),
+            fail_discard: Cell::new(false),
         }
     }
 
@@ -250,6 +272,11 @@ impl FakeGit {
         self.branches.borrow().get(branch).cloned()
     }
 
+    /// The message of every commit `commit` made, oldest first.
+    pub fn commit_messages(&self) -> Vec<String> {
+        self.commit_messages.borrow().clone()
+    }
+
     /// Every commit `save_wip` pushed to the wip ref, oldest first.
     pub fn wip_saves(&self) -> Vec<CommitSha> {
         self.saved.borrow().clone()
@@ -260,6 +287,23 @@ impl FakeGit {
     /// git sees it.
     pub fn use_real_worktree(&self, git: super::live::LiveGit, worktree: Worktree) {
         *self.real.borrow_mut() = Some((git, worktree));
+    }
+
+    /// Leave `paths` in the worktree for the next `discard_strays` to find,
+    /// as a reviewer that wrote files does.
+    pub fn set_strays(&self, paths: &[&str]) {
+        *self.strays.borrow_mut() = paths.iter().map(|path| path.to_string()).collect();
+    }
+
+    /// Each `discard_strays` that found something: the head it reset to and
+    /// the paths it found.
+    pub fn discards(&self) -> Vec<(CommitSha, Vec<String>)> {
+        self.discards.borrow().clone()
+    }
+
+    /// Make the next `discard_strays` fail, leaving the strays in place.
+    pub fn fail_next_discard(&self) {
+        self.fail_discard.set(true);
     }
 
     /// Make the next `save_wip` fail.
@@ -352,6 +396,17 @@ impl FakeGit {
             .insert(CommitSha(commit.to_string()), tree.to_string());
     }
 
+    /// Give the merge commit `commit` the parents `parents`, head first.
+    pub fn set_parents(&self, commit: &str, parents: &[&str]) {
+        self.merges.borrow_mut().insert(
+            CommitSha(commit.to_string()),
+            parents
+                .iter()
+                .map(|sha| CommitSha(sha.to_string()))
+                .collect(),
+        );
+    }
+
     /// From now on `changed` says what the worktree holds, as live git
     /// does: clean now and after each commit, changed after
     /// [`FakeGit::touch`].
@@ -432,6 +487,15 @@ impl FakeGit {
             lines.iter().map(|line| line.trim().to_string()).collect();
     }
 
+    /// Quotes `main_holds` finds in no file at main from now on, compared
+    /// trimmed.
+    pub fn set_absent_on_main(&self, quotes: &[&str]) {
+        *self.absent_on_main.borrow_mut() = quotes
+            .iter()
+            .map(|quote| quote.trim().to_string())
+            .collect();
+    }
+
     /// What `changed_paths` returns from now on: the files the branch changes
     /// against main.
     pub fn set_changed_paths(&self, paths: &[&str]) {
@@ -441,6 +505,17 @@ impl FakeGit {
     /// What `merge_main` returns from now on. The default is `UpToDate`. A
     /// `Merged` commit becomes the branch head; once it is, merging again is
     /// `UpToDate`.
+    /// The next `renumber_migrations` that finds the head a merge of main
+    /// amends it as a new commit with `renumbers`, once.
+    pub fn set_renumber(&self, renumbers: Vec<Renumber>) {
+        *self.renumber.borrow_mut() = renumbers;
+    }
+
+    /// How many times `renumber_migrations` was called.
+    pub fn renumber_calls(&self) -> u32 {
+        self.renumber_calls.get()
+    }
+
     pub fn set_merge_main(&self, result: MergeMain) {
         *self.merge_main.borrow_mut() = result;
     }
@@ -901,6 +976,19 @@ impl Git for FakeGit {
                 .any(|absent| absent == line))
     }
 
+    fn main_holds(
+        &self,
+        _worktree: &Worktree,
+        path: &str,
+        quotes: &[String],
+    ) -> Result<bool, PortError> {
+        let absent = self.absent_on_main.borrow();
+        Ok(!self.not_on_main.borrow().iter().any(|gone| gone == path)
+            && quotes
+                .iter()
+                .all(|quote| !absent.iter().any(|gone| gone == quote.trim())))
+    }
+
     fn exists_on_base(&self, _repo: &str, path: &str) -> Result<bool, PortError> {
         Ok(!self
             .not_on_main
@@ -916,7 +1004,7 @@ impl Git for FakeGit {
         Ok(self.changed_now())
     }
 
-    fn commit(&self, _worktree: &Worktree, _message: &str) -> Result<CommitSha, PortError> {
+    fn commit(&self, _worktree: &Worktree, message: &str) -> Result<CommitSha, PortError> {
         if self.fail_commit.replace(false) {
             return Err(PortError::Failed {
                 port: "git",
@@ -935,6 +1023,7 @@ impl Git for FakeGit {
         if self.dirty.get().is_some() {
             self.dirty.set(Some(false));
         }
+        self.commit_messages.borrow_mut().push(message.to_string());
         let head = self.new_commit();
         let parent = self.branch_head();
         self.parents.borrow_mut().insert(head.clone(), parent);
@@ -1027,6 +1116,38 @@ impl Git for FakeGit {
         Ok(result)
     }
 
+    /// The head amended as a new commit with the same parents, when it is
+    /// a merge and [`FakeGit::set_renumber`] gave renumbers.
+    fn renumber_migrations(
+        &self,
+        _worktree: &Worktree,
+        _migrations: &Migrations,
+    ) -> Result<Option<Renumbered>, PortError> {
+        self.renumber_calls.set(self.renumber_calls.get() + 1);
+        let head = self.branch_head();
+        let onto = self.main_merges.borrow().get(&head).cloned();
+        let parents = self.merges.borrow().get(&head).cloned();
+        if (onto.is_none() && parents.is_none()) || self.renumber.borrow().is_empty() {
+            return Ok(None);
+        }
+        let renumbers = self.renumber.take();
+        let commit = self.new_commit();
+        self.parents
+            .borrow_mut()
+            .insert(commit.clone(), head.clone());
+        if let Some(onto) = onto {
+            self.main_merges.borrow_mut().insert(commit.clone(), onto);
+        }
+        if let Some(parents) = parents {
+            self.merges.borrow_mut().insert(commit.clone(), parents);
+        }
+        if self.by_hand.borrow().contains(&head) {
+            self.by_hand.borrow_mut().push(commit.clone());
+        }
+        *self.head.borrow_mut() = Some(commit.clone());
+        Ok(Some(Renumbered { commit, renumbers }))
+    }
+
     fn abort_merge(&self, _worktree: &Worktree) -> Result<(), PortError> {
         *self.merging.borrow_mut() = None;
         Ok(())
@@ -1037,6 +1158,36 @@ impl Git for FakeGit {
         self.markers.borrow_mut().clear();
         *self.head.borrow_mut() = Some(to.clone());
         Ok(())
+    }
+
+    fn stray_paths(&self, _worktree: &Worktree) -> Result<Vec<String>, PortError> {
+        match self.real.borrow().as_ref() {
+            Some((git, real)) => git.stray_paths(real),
+            None => Ok(self.strays.borrow().clone()),
+        }
+    }
+
+    /// With a real worktree, the real one's strays, reset to its own head:
+    /// the fake's commits are not in it.
+    fn discard_strays(
+        &self,
+        _worktree: &Worktree,
+        to: &CommitSha,
+    ) -> Result<Vec<String>, PortError> {
+        if self.fail_discard.replace(false) {
+            return Err(PortError::Failed {
+                port: "git",
+                message: "discard cut off".to_string(),
+            });
+        }
+        let found = match self.real.borrow().as_ref() {
+            Some((git, real)) => git.discard_strays(real, &git.current_head(real)?)?,
+            None => std::mem::take(&mut *self.strays.borrow_mut()),
+        };
+        if !found.is_empty() {
+            self.discards.borrow_mut().push((to.clone(), found.clone()));
+        }
+        Ok(found)
     }
 
     fn tree(&self, _worktree: &Worktree, commit: &CommitSha) -> Result<String, PortError> {

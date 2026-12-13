@@ -2,14 +2,15 @@
 //! `[service] worker_listen`, checks its `register` and then routes the
 //! worker's lines to its [`Connection`]. See `docs/design/worker.md`.
 //!
-//! Until `register` proves a token the peer is anyone on the network: its
-//! line is at most [`MAX_REGISTER`] bytes and must arrive within
+//! Until `register` proves a token the peer is anyone on the network: yardd
+//! reads at most [`MAX_REGISTER`] bytes of its line before the token is
+//! proven, the line must arrive within
 //! [`REGISTER_TIMEOUT`], at most [`MAX_UNREGISTERED`] such connections are
 //! open at once, and a refusal says only `refused`. A registered worker's
 //! lines are at most [`MAX_LINE`] bytes, and one silent for [`SILENCE`] is
 //! dropped.
 
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -26,7 +27,7 @@ use crate::ports::github::live::TokenCache;
 use crate::ports::job_runner::remote::{Connection, RemoteJobRunner, TokenLive};
 use crate::ports::job_runner::{JobHandle, JobKind};
 
-use crate::store::{REVIEW_WORKER, Store, StoreError, TicketState};
+use crate::store::{REVIEW_WORKER, ReceiptAnswer, ReviewAnswer, Store, StoreError, TicketState};
 use crate::types::TicketId;
 use crate::worker::protocol::{GitCall, JobDirState, JobEntry, Message, VERSION};
 use crate::worker::{key_kind, key_ticket};
@@ -34,8 +35,11 @@ use crate::worker::{key_kind, key_ticket};
 /// How long a failed reservation waits before it tries again.
 const RESERVE_RETRY: Duration = Duration::from_secs(2);
 
-/// The longest first line, before its token is checked. A `register` lists
-/// the worker's job dirs; 64 KiB holds over a thousand.
+/// The most yardd reads of the first line before its token is checked. A
+/// `register` lists every job dir the worker holds, so a busy host's line
+/// passes this (t-538): `jobs` comes last, and when the line is longer its
+/// first `MAX_REGISTER` bytes must hold everything before `jobs` and prove
+/// the token. Only then is the rest read, at most [`MAX_LINE`] in all.
 pub const MAX_REGISTER: u64 = 64 * 1024;
 
 /// The longest line from a registered worker. A `fetch` reply carries up to
@@ -236,7 +240,7 @@ impl Drop for Unregistered {
 
 /// The listener and what it needs to accept and serve workers.
 pub struct Listener {
-    pub config: Config,
+    pub config: crate::config::Live,
     pub yard: PathBuf,
     pub shared: Arc<Shared>,
     /// How long a registered worker may send nothing before it is dropped.
@@ -294,18 +298,19 @@ impl Listener {
         });
         // The place is held until the token is proven or the peer is
         // refused and closed.
-        let (host, proof, jobs, pinned, tools, version) =
-            match read_message(&mut reader, MAX_REGISTER) {
+        let (host, proof, jobs, guards, pinned, tools, version) =
+            match self.read_register(&mut reader) {
                 Ok(Some(message)) => match self.check(&message) {
                     Ok((host, proof)) => match message {
                         Message::Register {
                             jobs,
+                            guards,
                             pinned,
                             tools,
                             version,
                             ..
-                        } => (host, proof, jobs, pinned, tools, version),
-                        _ => (host, proof, Vec::new(), false, None, String::new()),
+                        } => (host, proof, jobs, guards, pinned, tools, version),
+                        _ => (host, proof, Vec::new(), None, false, None, String::new()),
                     },
                     Err(refusal) => {
                         eprintln!("yardd: refused a worker: {}", refusal.detail);
@@ -319,7 +324,20 @@ impl Listener {
                         return;
                     }
                 },
-                _ => return,
+                Ok(None) => return,
+                Err(Unread::Quiet(detail)) => {
+                    eprintln!("yardd: a worker's register was not read: {detail}");
+                    return;
+                }
+                Err(Unread::Refused { detail, reason }) => {
+                    eprintln!("yardd: refused a worker: {detail}");
+                    let connection = Connection::new("", writer);
+                    let _ = connection.send(&Message::Refused {
+                        reason: reason.unwrap_or_else(|| REFUSED.to_string()),
+                    });
+                    connection.close();
+                    return;
+                }
             };
         place.registered();
         reader.get_mut().until = None;
@@ -358,7 +376,7 @@ impl Listener {
             // The use revokes the token this one replaces, with every gate
             // held.
             let used = self.shared.workers.revoking(|| {
-                Store::open_configured(&self.config, Arc::new(SystemClock))
+                Store::open_configured(&self.config.get(), Arc::new(SystemClock))
                     .and_then(|store| store.token_used(*id, &format!("net:{peer}")))
             });
             match used {
@@ -394,7 +412,7 @@ impl Listener {
             self.shared.slots(&host).await_gauges();
         }
         let registered = Message::Registered {
-            lease_secs: self.config.service.worker_lease_secs,
+            lease_secs: self.config.get().service.worker_lease_secs,
             stop,
             token_expires_at: expires_at,
         };
@@ -425,21 +443,34 @@ impl Listener {
         if !self.shared.workers.insert(connection.clone()) {
             return refuse(format!("a worker for {host} is already connected"));
         }
+        self.shared.workers.note_version(&host, &version);
+        self.keep_worker(|store| store.worker_registered(&host, &version));
         drop(registering);
         // Lines read during the cleanup are taken now, each while the token
         // is live.
         for message in early {
-            if connection.gated(|| connection.receive(message)).is_none() {
+            if connection
+                .gated(|| {
+                    if let Message::Capacity { test_threads, .. } = &message {
+                        self.shared.workers.note_threads(&host, *test_threads);
+                        self.keep_worker(|store| store.worker_threads(&host, *test_threads));
+                    }
+                    connection.receive(message)
+                })
+                .is_none()
+            {
                 self.lost(&host, &connection);
                 return;
             }
         }
         if !review {
             self.apply_ceiling(&host);
-            self.reserve(&host, connection.clone(), jobs);
+            self.reserve(&host, connection.clone(), jobs, guards);
         }
         // Opened at the first `log.append`, and kept for the connection.
-        let mut log_store: Option<Store> = None;
+        // Opened at the review worker's first answer, and kept for the
+        // connection: what its receipts are written to.
+        let mut stores: (Option<Store>, Option<Store>) = (None, None);
         while let Ok(Some(message)) = read_message(&mut reader, MAX_LINE) {
             // A worker registered with the file is closed at its first
             // heartbeat once a `worker:<host>` token is issued.
@@ -451,16 +482,8 @@ impl Listener {
             // The token is checked at every line: once it is revoked or
             // expired, nothing the worker sends is taken, and the connection
             // closes (identities.md, amendment 2026-12-06).
-            let taken = connection.gated(|| {
-                self.take(
-                    &connection,
-                    &host,
-                    review,
-                    expires_at,
-                    message,
-                    &mut log_store,
-                )
-            });
+            let taken = connection
+                .gated(|| self.take(&connection, &host, review, expires_at, message, &mut stores));
             if taken.is_none() {
                 break;
             }
@@ -468,19 +491,33 @@ impl Listener {
         self.lost(&host, &connection);
     }
 
-    /// Drop `connection` from the registry and, when it was the last worker
-    /// of `[service] host`, expire the requests its activations put to the
-    /// owner: they can no longer be answered (D-283-1, 1). Both happen under
-    /// the registration lock, so a replacement worker cannot register in
-    /// between and have its new request expired as the old one's; one that
-    /// registered before the lock was taken is left its requests.
+    /// Keep what a worker sent, or when it went, so a restart of yardd still
+    /// has it. A store that cannot be written is logged, not fatal.
+    fn keep_worker(&self, write: impl FnOnce(&Store) -> Result<(), crate::store::StoreError>) {
+        let result = Store::open_configured(&self.config.get(), Arc::new(SystemClock))
+            .and_then(|store| write(&store));
+        if let Err(error) = result {
+            eprintln!("yardd: keeping a worker's state: {error}");
+        }
+    }
+
+    /// Drop `connection` from the registry, note when the worker went and,
+    /// when it was the last worker of `[service] host`, expire the requests
+    /// its activations put to the owner: they can no longer be answered
+    /// (D-283-1, 1). Both happen under the registration lock, so a
+    /// replacement worker cannot register in between and have its new request
+    /// expired as the old one's; one that registered before the lock was
+    /// taken is left its requests.
     fn lost(&self, host: &str, connection: &Arc<Connection>) {
         let _registering = self.shared.workers.registering();
-        self.shared.workers.remove(connection);
-        if host != self.config.service.host || self.shared.workers.get(host).is_some() {
+        if self.shared.workers.remove(connection) {
+            let at = crate::ports::job_runner::remote::now_ms();
+            self.keep_worker(|store| store.worker_gone(host, at));
+        }
+        if host != self.config.get().service.host || self.shared.workers.get(host).is_some() {
             return;
         }
-        let expired = Store::open_configured(&self.config, Arc::new(SystemClock))
+        let expired = Store::open_configured(&self.config.get(), Arc::new(SystemClock))
             .and_then(|store| store.expire_permissions(None, crate::store::ExpiredWhy::WorkerGone));
         if let Err(error) = expired {
             eprintln!("yardd: expiring the permission requests on {host}: {error}");
@@ -495,8 +532,9 @@ impl Listener {
         review: bool,
         expires_at: Option<i64>,
         message: Message,
-        log_store: &mut Option<Store>,
+        stores: &mut (Option<Store>, Option<Store>),
     ) {
+        let (log_store, receipt_store) = stores;
         match message {
             Message::Heartbeat { seq, gauges, .. } => {
                 let ack = Message::HeartbeatAck {
@@ -514,8 +552,8 @@ impl Listener {
             }
             Message::LogAppend { job, from, events } => {
                 match self.log_append(log_store, host, &job, from, &events) {
-                    Ok(next) => {
-                        let _ = connection.send(&Message::LogNext { job, next });
+                    Ok((next, closed)) => {
+                        let _ = connection.send(&Message::LogNext { job, next, closed });
                     }
                     Err(error) => {
                         eprintln!("yardd: storing {host}'s session log of {job}: {error}")
@@ -524,6 +562,15 @@ impl Listener {
             }
             message => {
                 let capacity = matches!(message, Message::Capacity { .. });
+                if let Message::Capacity { test_threads, .. } = &message {
+                    self.shared.workers.note_threads(host, *test_threads);
+                    self.keep_worker(|store| store.worker_threads(host, *test_threads));
+                }
+                // Before the answer reaches the call that waits on it, so a
+                // start that returns has its receipt written.
+                if review {
+                    self.receipt(receipt_store, connection, &message);
+                }
                 connection.receive(message);
                 if capacity && !review {
                     self.apply_ceiling(host);
@@ -534,6 +581,108 @@ impl Listener {
                 }
             }
         }
+    }
+
+    /// Write the receipt the review worker's `message` gives, if it is one
+    /// (identities.md, the amendment of 2026-12-06): a `started` answering a
+    /// `launch`, a `find` answer with a handle, or a `result` answer, each
+    /// carrying the nonce and head of the order the job dir keeps. Called
+    /// only for a connection whose token resolved to [`REVIEW_WORKER`]. A
+    /// `started` that answers no `launch` of this connection is for a job
+    /// `yardd` never ordered on it, and is refused as one. A store that
+    /// cannot be written writes no receipt, and the job gets no token and no
+    /// count.
+    fn receipt(&self, store: &mut Option<Store>, connection: &Connection, message: &Message) {
+        let (id, asked) = match message {
+            Message::Started { id, .. } | Message::Reply { id, .. } => (*id, connection.asked(*id)),
+            _ => return,
+        };
+        let answer = match (message, &asked) {
+            (
+                Message::Started {
+                    key, nonce, head, ..
+                },
+                asked,
+            ) => {
+                let ordered = asked
+                    .as_ref()
+                    .is_some_and(|(how, asked)| *how == ReceiptAnswer::Started && asked == key);
+                if !ordered {
+                    // No launch of this key waits on this connection: a job
+                    // yardd did not order here, or a `started` replayed.
+                    let why = format!("{key}: no launch of it waits on this connection");
+                    eprintln!("yardd: refused a receipt from the review worker: {why}");
+                    let refused = self
+                        .receipt_store(store)
+                        .map(|s| s.refuse_receipt(key, id, &why));
+                    if let Some(Err(error)) = refused {
+                        eprintln!("yardd: recording the refused receipt of {key}: {error}");
+                    }
+                    return;
+                }
+                let answer = ReviewAnswer {
+                    key: key.clone(),
+                    nonce: nonce.clone().unwrap_or_default(),
+                    head: head.clone().unwrap_or_default(),
+                };
+                (ReceiptAnswer::Started, answer)
+            }
+            (Message::Reply { ok, .. }, Some((how, key)))
+                if matches!(how, ReceiptAnswer::Find | ReceiptAnswer::Result) =>
+            {
+                let field = |name: &str| ok.get(name).and_then(serde_json::Value::as_str);
+                let (Some(nonce), Some(head)) = (field("nonce"), field("head")) else {
+                    return;
+                };
+                // A `find` that reports no job is not the positive answer a
+                // receipt needs: the runner's `find` reads the handle as a
+                // string, so only a string handle is a job found.
+                if *how == ReceiptAnswer::Find && field("handle").is_none() {
+                    return;
+                }
+                let answer = ReviewAnswer {
+                    key: key.clone(),
+                    nonce: nonce.to_string(),
+                    head: head.to_string(),
+                };
+                (*how, answer)
+            }
+            _ => return,
+        };
+        let (how, answer) = answer;
+        let Some(store) = self.receipt_store(store) else {
+            return;
+        };
+        let label = format!(
+            "{REVIEW_WORKER}@{}",
+            connection
+                .peer_ip()
+                .unwrap_or_else(|| "unknown".to_string())
+        );
+        match store.record_receipt(&answer, how, &label, id) {
+            Ok(Ok(_)) => {}
+            Ok(Err(why)) => {
+                if how == ReceiptAnswer::Started {
+                    eprintln!("yardd: refused a receipt from the review worker: {why}");
+                }
+            }
+            Err(error) => eprintln!("yardd: writing the receipt of {}: {error}", answer.key),
+        }
+    }
+
+    /// The store receipts are written to, opened once for the connection;
+    /// `None` when it cannot be opened.
+    fn receipt_store<'s>(&self, store: &'s mut Option<Store>) -> Option<&'s Store> {
+        if store.is_none() {
+            match Store::open_configured(&self.config.get(), Arc::new(SystemClock)) {
+                Ok(opened) => *store = Some(opened),
+                Err(error) => {
+                    eprintln!("yardd: no receipt can be written: {error}");
+                    return None;
+                }
+            }
+        }
+        store.as_ref()
     }
 
     /// Store a `log.append` from `host`'s worker (`docs/design/harness.md`,
@@ -549,9 +698,9 @@ impl Listener {
         job: &str,
         from: u64,
         events: &[serde_json::Value],
-    ) -> Result<u64, String> {
+    ) -> Result<(u64, bool), String> {
         if store.is_none() {
-            let opened = Store::open_configured(&self.config, Arc::new(SystemClock))
+            let opened = Store::open_configured(&self.config.get(), Arc::new(SystemClock))
                 .map_err(|e| e.to_string())?;
             *store = Some(opened);
         }
@@ -566,7 +715,7 @@ impl Listener {
             (false, Some(ran_on)) => ran_on == host,
             // An activation runs on `[service] host`; any other job the
             // store does not know is not this worker's to write.
-            (false, None) => kind == JobKind::Activation && host == self.config.service.host,
+            (false, None) => kind == JobKind::Activation && host == self.config.get().service.host,
         };
         if !theirs {
             return Err(format!("{job} did not run on {host}"));
@@ -575,7 +724,8 @@ impl Listener {
             true => store.log_next(job),
             false => store.log_append(job, from, events),
         };
-        stored.map_err(|e| e.to_string())
+        let closed = stored.and_then(|next| Ok((next, store.job_ticket_closed(job)?)));
+        closed.map_err(|e| e.to_string())
     }
 
     /// The keys of `jobs`, as a `register` lists them, that the worker must
@@ -583,19 +733,20 @@ impl Listener {
     /// ticket is closed, is being closed, or is not placed on `host` (a
     /// ticket `yard host forget` took from it is placed nowhere).
     fn stop_list(&self, host: &str, jobs: &[JobEntry]) -> Result<Vec<String>, StoreError> {
-        let store = Store::open_configured(&self.config, Arc::new(SystemClock))?;
+        let store = Store::open_configured(&self.config.get(), Arc::new(SystemClock))?;
         let closing = store.close_requested()?;
         let mut stop = Vec::new();
         for job in jobs {
             if !matches!(job.state, JobDirState::Running | JobDirState::Pending) {
                 continue;
             }
-            // An activation belongs to no ticket: the engine ends it, at its
-            // limit or on a stop, so a register never stops it for ticket 0.
-            // Nor a helper job, which the engine stops with its activation.
+            // An activation or a summary belongs to no ticket: its engine
+            // ends it, at its limit or on a stop, so a register never stops
+            // it for ticket 0. Nor a helper job, which the engine stops with
+            // its activation.
             if matches!(
                 key_kind(&job.key),
-                Some(JobKind::Activation | JobKind::Helper)
+                Some(JobKind::Activation | JobKind::Summarise | JobKind::Helper)
             ) {
                 continue;
             }
@@ -639,7 +790,7 @@ impl Listener {
         proof: &Proof,
     ) -> Result<Vec<Message>, String> {
         let dead = || "the worker's token is no longer live".to_string();
-        let store = Store::open_configured(&self.config, Arc::new(SystemClock))
+        let store = Store::open_configured(&self.config.get(), Arc::new(SystemClock))
             .map_err(|e| e.to_string())?;
         let mut tickets = super::hosts::forgotten_on(&store, host).map_err(|e| e.to_string())?;
         for ticket in super::hosts::moved_from(&store, host).map_err(|e| e.to_string())? {
@@ -713,8 +864,10 @@ impl Listener {
     /// changed, so builds already waiting or starting before the next tick
     /// see the new cap.
     fn apply_ceiling(&self, host: &str) {
-        let applied = Store::open_configured(&self.config, Arc::new(SystemClock))
-            .and_then(|store| dispatcher::apply_caps(&store, &self.config, &self.shared, host));
+        let applied =
+            Store::open_configured(&self.config.get(), Arc::new(SystemClock)).and_then(|store| {
+                dispatcher::apply_caps(&store, &self.config.get(), &self.shared, host)
+            });
         if let Err(error) = applied {
             eprintln!("yardd: reading {host}'s caps: {error}");
         }
@@ -725,6 +878,69 @@ impl Listener {
     /// table; while the store holds no row of that identity, the token in
     /// the file `[hosts.<name>] worker_token` names is taken instead
     /// (identities.md, amendment 2026-12-06).
+    /// The first line, which should be a `register`; `None` at the end of
+    /// the stream. A line over [`MAX_REGISTER`] is read whole only once the
+    /// part before its `jobs` proves the token, and [`check`](Self::check)
+    /// then checks the whole line as it does a short one.
+    fn read_register(
+        &self,
+        reader: &mut BufReader<Deadline<'_, TcpStream>>,
+    ) -> Result<Option<Message>, Unread> {
+        let quiet = |error: std::io::Error| Unread::Quiet(error.to_string());
+        let mut line = Vec::new();
+        reader
+            .by_ref()
+            .take(MAX_REGISTER)
+            .read_until(b'\n', &mut line)
+            .map_err(quiet)?;
+        if line.is_empty() {
+            return Ok(None);
+        }
+        if !line.ends_with(b"\n") && line.len() as u64 >= MAX_REGISTER {
+            let too_long = |reader: &mut dyn BufRead, why: &str| {
+                let size = match drain_line(reader) {
+                    Ok(more) => format!("{} bytes", MAX_REGISTER + more),
+                    Err(_) => format!("over {MAX_REGISTER} bytes, how far over unknown"),
+                };
+                Unread::bare(format!(
+                    "register line too long: {size}, the limit before its token is proven \
+                     is {MAX_REGISTER}, and {why}"
+                ))
+            };
+            let Some(head) = register_head(&line) else {
+                return Err(too_long(reader, "its first part is not a register's head"));
+            };
+            if let Err(refusal) = self.check(&head) {
+                let mut unread =
+                    too_long(reader, &format!("its head is refused: {}", refusal.detail));
+                // A refusal after the token is proven names its reason, as
+                // it does for a short register.
+                if let (true, Unread::Refused { reason, .. }) = (refusal.proven, &mut unread) {
+                    *reason = Some(refusal.detail);
+                }
+                return Err(unread);
+            }
+            // The head proved the token: the rest has its own deadline, so
+            // the time the check took is not the peer's.
+            reader.get_mut().until = Some(Instant::now() + REGISTER_TIMEOUT);
+            let mut rest = Vec::new();
+            reader
+                .by_ref()
+                .take(MAX_LINE - MAX_REGISTER)
+                .read_until(b'\n', &mut rest)
+                .map_err(quiet)?;
+            line.extend_from_slice(&rest);
+            if !line.ends_with(b"\n") && line.len() as u64 >= MAX_LINE {
+                return Err(Unread::bare(format!(
+                    "register line too long: over the limit of {MAX_LINE} bytes"
+                )));
+            }
+        }
+        serde_json::from_slice(&line)
+            .map(Some)
+            .map_err(|error| Unread::bare(format!("malformed register: {error}")))
+    }
+
     fn check(&self, message: &Message) -> Result<(String, Proof), Refusal> {
         let Message::Register {
             host,
@@ -741,12 +957,13 @@ impl Listener {
         if scope.review {
             return self.check_review(token, version);
         }
-        let Some(configured) = self.config.hosts.get(host) else {
+        let config = self.config.get();
+        let Some(configured) = config.hosts.get(host) else {
             return Err(Refusal::unproven(format!(
                 "host {host} is not in yard.toml"
             )));
         };
-        let store = Store::open_configured(&self.config, Arc::new(SystemClock))
+        let store = Store::open_configured(&self.config.get(), Arc::new(SystemClock))
             .map_err(|error| Refusal::unproven(format!("reading the store: {error}")))?;
         let unread = |error: StoreError| Refusal::unproven(format!("reading the store: {error}"));
         let identity = format!("worker:{host}");
@@ -795,7 +1012,7 @@ impl Listener {
     /// taken only once `yard review trust-on` has run. It connects as the
     /// host [`REVIEW_WORKER`].
     fn check_review(&self, token: &str, version: &str) -> Result<(String, Proof), Refusal> {
-        let store = Store::open_configured(&self.config, Arc::new(SystemClock))
+        let store = Store::open_configured(&self.config.get(), Arc::new(SystemClock))
             .map_err(|error| Refusal::unproven(format!("reading the store: {error}")))?;
         let hash = super::actor::hash(token);
         let Some(row) = token_live(&store, &hash, REVIEW_WORKER)
@@ -836,7 +1053,7 @@ impl Listener {
         };
         let (config, hash, identity) = (self.config.clone(), hash.clone(), identity.clone());
         Some(Arc::new(move || {
-            Store::open_configured(&config, Arc::new(SystemClock))
+            Store::open_configured(&config.get(), Arc::new(SystemClock))
                 .and_then(|store| token_live(&store, &hash, &identity))
                 .is_ok_and(|row| row.is_some())
         }))
@@ -853,7 +1070,7 @@ impl Listener {
     /// Whether the store now holds a `worker:<host>` row, so a worker that
     /// registered with the file is closed at its next heartbeat.
     fn issued_since(&self, host: &str) -> bool {
-        Store::open_configured(&self.config, Arc::new(SystemClock))
+        Store::open_configured(&self.config.get(), Arc::new(SystemClock))
             .and_then(|store| store.tokens_of(&format!("worker:{host}")))
             .is_ok_and(|rows| !rows.is_empty())
     }
@@ -879,7 +1096,7 @@ impl Listener {
         if host != REVIEW_WORKER {
             return Ok(());
         }
-        let store = Store::open_configured(&self.config, Arc::new(SystemClock))?;
+        let store = Store::open_configured(&self.config.get(), Arc::new(SystemClock))?;
         for job in store.unfinished_review_jobs()? {
             let Some(entry) = listed.iter().find(|entry| entry.key == job.key) else {
                 continue;
@@ -898,14 +1115,21 @@ impl Listener {
     }
 
     /// On a host's first registration, hold its unfinished jobs' build slots
-    /// as its `register` listed them, then let passes launch there. Runs on its own
+    /// as its `register` listed them, and the slots of the guards it named
+    /// still running, then let passes launch there. Runs on its own
     /// thread: its calls need this connection's reader running. A failure is
     /// retried while `connection` lives; a new connection starts it again.
-    fn reserve(&self, host: &str, connection: Arc<Connection>, listed: Vec<JobEntry>) {
+    fn reserve(
+        &self,
+        host: &str,
+        connection: Arc<Connection>,
+        listed: Vec<JobEntry>,
+        guards: Option<Vec<String>>,
+    ) {
         if !self.shared.lock().awaiting.contains(host) {
             return;
         }
-        let (config, yard) = (self.config.clone(), self.yard.clone());
+        let (config, yard) = (self.config.get(), self.yard.clone());
         let (shared, workers, host) = (
             self.shared.clone(),
             self.shared.workers.clone(),
@@ -921,9 +1145,18 @@ impl Listener {
                     lane_token: crate::ports::job_runner::remote::no_lane_token(),
                     policy,
                     review: None,
+                    order_review: None,
                     send_mid_run: crate::config::Host::sends_mid_run(&config, &host),
                 };
-                reserve_unfinished(&store, &config, &host, &shared, &jobs, Some(&listed))
+                reserve_unfinished(
+                    &store,
+                    &config,
+                    &host,
+                    &shared,
+                    &jobs,
+                    Some(&listed),
+                    guards.as_deref(),
+                )
             };
             let what = format!("reserving jobs on {host}");
             if retry_while(|| connection.alive(), RESERVE_RETRY, &what, attempt) {
@@ -947,6 +1180,68 @@ fn token_live(
             && row.identity == identity
             && (identity != REVIEW_WORKER || row.scope["review"] == true)
     }))
+}
+
+/// Why a first line was not taken: `Quiet` closes the connection unanswered
+/// (the peer sent nothing whole in time), `Refused` answers `refused`. Each
+/// detail goes to yardd's log.
+enum Unread {
+    Quiet(String),
+    /// `reason` is what the peer is told: none says only `refused`, as
+    /// before its token is proven.
+    Refused {
+        detail: String,
+        reason: Option<String>,
+    },
+}
+
+impl Unread {
+    fn bare(detail: String) -> Unread {
+        Unread::Refused {
+            detail,
+            reason: None,
+        }
+    }
+}
+
+/// What a `register` line cut short in its `jobs` says before them: the
+/// `register` with no jobs, or `None` when `prefix` is not that. `jobs` is
+/// the last field a worker writes, and `,"jobs":[` cannot occur inside a
+/// JSON string, whose quotes are escaped.
+fn register_head(prefix: &[u8]) -> Option<Message> {
+    const JOBS: &[u8] = b",\"jobs\":[";
+    let at = prefix.windows(JOBS.len()).position(|w| w == JOBS)?;
+    let mut head = prefix[..at].to_vec();
+    head.extend_from_slice(b",\"jobs\":[]}");
+    match serde_json::from_slice(&head).ok()? {
+        message @ Message::Register { .. } => Some(message),
+        _ => None,
+    }
+}
+
+/// Read and drop the rest of a line, by the reader's deadline and at most
+/// to [`MAX_LINE`] in all, so the size can be logged: how many bytes it
+/// held, its newline included. A rest longer than that is an error.
+fn drain_line(reader: &mut dyn BufRead) -> std::io::Result<u64> {
+    let mut count = 0u64;
+    loop {
+        if count > MAX_LINE - MAX_REGISTER {
+            return Err(std::io::ErrorKind::InvalidData.into());
+        }
+        let buf = reader.fill_buf()?;
+        if buf.is_empty() {
+            return Ok(count);
+        }
+        let (used, done) = match buf.iter().position(|&b| b == b'\n') {
+            Some(at) => (at + 1, true),
+            None => (buf.len(), false),
+        };
+        reader.consume(used);
+        count += used as u64;
+        if done {
+            return Ok(count);
+        }
+    }
 }
 
 /// Read one message of at most `max` bytes; `None` at the end of the
@@ -1031,7 +1326,7 @@ mod tests {
         let addr = tcp.local_addr().unwrap().to_string();
         let config = config(&dir, &addr, token);
         let listener = Listener {
-            config,
+            config: config.into(),
             yard: PathBuf::from("yard"),
             shared: Arc::new(Shared::new(1)),
 
@@ -1070,6 +1365,7 @@ mod tests {
             version: VERSION.to_string(),
             clones: PathBuf::from("clones"),
             worktrees: PathBuf::from("worktrees"),
+            guards: Some(Vec::new()),
             jobs: Vec::new(),
             pinned: false,
             tools: None,
@@ -1077,6 +1373,134 @@ mod tests {
         };
         stream.write_all(message.line().as_bytes()).unwrap();
         reply(&mut BufReader::new(stream), "answer to the register")
+    }
+
+    /// A worker holding many finished job dirs still registers: its register
+    /// line passes `MAX_REGISTER`.
+    #[test]
+    fn a_register_over_the_line_limit_still_registers() {
+        let (dir, addr) = listening("long-register", TOKEN);
+        let message = Message::Register {
+            host: "lane-host".to_string(),
+            token: TOKEN.to_string(),
+            version: VERSION.to_string(),
+            clones: PathBuf::from("clones"),
+            worktrees: PathBuf::from("worktrees"),
+            guards: Some(Vec::new()),
+            jobs: (0..2000)
+                .map(|n| JobEntry {
+                    key: format!("job-directory-key-{n:08}"),
+                    state: JobDirState::Ended,
+                    tools: None,
+                })
+                .collect(),
+            pinned: false,
+            tools: None,
+            scope: Default::default(),
+        };
+        let line = message.line();
+        assert!(line.len() as u64 > MAX_REGISTER, "{}", line.len());
+        let mut stream = connect(&addr);
+        stream.write_all(line.as_bytes()).unwrap();
+        let answer = reply(&mut BufReader::new(stream), "answer to the long register");
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(answer.contains("registered"), "{answer}");
+    }
+
+    /// A register of `jobs` ended job dirs signed with `token`.
+    fn long_register(token: &str, jobs: usize) -> String {
+        Message::Register {
+            host: "lane-host".to_string(),
+            token: token.to_string(),
+            version: VERSION.to_string(),
+            clones: PathBuf::from("clones"),
+            worktrees: PathBuf::from("worktrees"),
+            guards: Some(Vec::new()),
+            jobs: (0..jobs)
+                .map(|n| JobEntry {
+                    key: format!("job-directory-key-{n:08}"),
+                    state: JobDirState::Ended,
+                    tools: None,
+                })
+                .collect(),
+            pinned: false,
+            tools: None,
+            scope: Default::default(),
+        }
+        .line()
+    }
+
+    /// A line over `MAX_REGISTER` whose head does not prove the token is
+    /// answered `refused`, not closed in silence, and its rest is not
+    /// kept.
+    #[test]
+    fn a_long_register_with_a_wrong_token_is_refused() {
+        let (dir, addr) = listening("long-wrong-token", TOKEN);
+        let line = long_register("not-the-worker-token-of-32-bytes", 2000);
+        assert!(line.len() as u64 > MAX_REGISTER, "{}", line.len());
+        let mut stream = connect(&addr);
+        stream.write_all(line.as_bytes()).unwrap();
+        refused_and_closed(&mut BufReader::new(stream), "refusal of the long register");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A long register whose token is proven but whose version is skewed
+    /// is told the version, as a short one is.
+    #[test]
+    fn a_long_register_with_a_skewed_version_is_told_why() {
+        let (dir, addr) = listening("long-skew", TOKEN);
+        let line = long_register(TOKEN, 2000).replacen(
+            &format!("\"version\":\"{VERSION}\""),
+            "\"version\":\"0.0.0-skew\"",
+            1,
+        );
+        assert!(line.contains("0.0.0-skew"));
+        assert!(line.len() as u64 > MAX_REGISTER, "{}", line.len());
+        let mut stream = connect(&addr);
+        stream.write_all(line.as_bytes()).unwrap();
+        let answer = reply(
+            &mut BufReader::new(stream),
+            "refusal of the skewed register",
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(answer.contains("\"type\":\"refused\""), "{answer}");
+        assert!(answer.contains("worker version 0.0.0-skew"), "{answer}");
+    }
+
+    /// A line over `MAX_REGISTER` that is no register at all is refused.
+    #[test]
+    fn a_long_line_that_is_not_a_register_is_refused() {
+        let (dir, addr) = listening("long-garbage", TOKEN);
+        let mut line = "x".repeat(MAX_REGISTER as usize * 2);
+        line.push('\n');
+        let mut stream = connect(&addr);
+        stream.write_all(line.as_bytes()).unwrap();
+        refused_and_closed(&mut BufReader::new(stream), "refusal of the long line");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A first line that is not JSON is refused.
+    #[test]
+    fn a_malformed_register_is_refused() {
+        let (dir, addr) = listening("malformed", TOKEN);
+        let mut stream = connect(&addr);
+        stream.write_all(b"{not json\n").unwrap();
+        refused_and_closed(&mut BufReader::new(stream), "refusal of the malformed line");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_register_head_is_what_comes_before_its_jobs() {
+        let line = long_register(TOKEN, 3);
+        let cut = line.find("job-directory-key-00000001").unwrap();
+        let Some(Message::Register { token, jobs, .. }) = register_head(&line.as_bytes()[..cut])
+        else {
+            panic!("no head in {line}");
+        };
+        assert_eq!(token, TOKEN);
+        assert!(jobs.is_empty());
+        assert!(register_head(b"{\"type\":\"heartbeat\",\"jobs\":[").is_none());
+        assert!(register_head(b"xxxx").is_none());
     }
 
     /// A register that lists `keys` as running jobs: the keys the answer
@@ -1089,6 +1513,7 @@ mod tests {
             version: VERSION.to_string(),
             clones: PathBuf::from("clones"),
             worktrees: PathBuf::from("worktrees"),
+            guards: Some(Vec::new()),
             jobs: keys
                 .iter()
                 .map(|key| JobEntry {
@@ -1121,6 +1546,7 @@ mod tests {
             version: VERSION.to_string(),
             clones: PathBuf::from("clones"),
             worktrees: PathBuf::from("review"),
+            guards: Some(Vec::new()),
             jobs: Vec::new(),
             pinned: false,
             tools: None,
@@ -1162,7 +1588,7 @@ mod tests {
         }
         let shared = Arc::new(Shared::new(1));
         let listener = Listener {
-            config: config.clone(),
+            config: config.clone().into(),
             yard: PathBuf::from("yard"),
             shared: shared.clone(),
             silence: SILENCE,
@@ -1201,6 +1627,7 @@ mod tests {
             version: VERSION.to_string(),
             clones: PathBuf::from("clones"),
             worktrees: PathBuf::from("worktrees"),
+            guards: Some(Vec::new()),
             jobs: Vec::new(),
             pinned: false,
             tools: None,
@@ -1249,6 +1676,7 @@ mod tests {
                 log: "stdout".to_string(),
                 tokens: None,
                 usage: Default::default(),
+                cut: false,
                 output: JobOutput::Check {
                     failed: Vec::new(),
                     failed_on_base: Vec::new(),
@@ -1256,6 +1684,8 @@ mod tests {
                     flaky: Vec::new(),
                     running: Vec::new(),
                     base_timed_out: false,
+                    token_lost: false,
+                    test_report: None,
                 },
                 files: Vec::new(),
             },
@@ -1272,14 +1702,14 @@ mod tests {
     /// A server over `shared`, for `yard` commands as the caller would send them.
     fn server(config: &Config, shared: &Arc<Shared>) -> crate::service::server::Server {
         let lanes = crate::service::LiveLanes {
-            config: config.clone(),
+            config: config.clone().into(),
             yard: PathBuf::from("yard"),
             workers: shared.workers.clone(),
             tokens: Default::default(),
             lane_tokens: Default::default(),
         };
         crate::service::server::Server {
-            config: config.clone(),
+            config: config.clone().into(),
             clock: Arc::new(SystemClock),
             lanes: Arc::new(lanes),
             shared: shared.clone(),
@@ -1753,7 +2183,7 @@ mod tests {
         let addr = tcp.local_addr().unwrap().to_string();
         let shared = Arc::new(Shared::new(1));
         let listener = Listener {
-            config: config(&dir, &addr, TOKEN),
+            config: crate::config::Live::from(config(&dir, &addr, TOKEN)),
             yard: PathBuf::from("yard"),
             shared: shared.clone(),
             silence: SILENCE,
@@ -1783,7 +2213,7 @@ mod tests {
         let addr = tcp.local_addr().unwrap().to_string();
         let shared = Arc::new(Shared::new(1));
         let listener = Listener {
-            config: config(&dir, &addr, TOKEN),
+            config: crate::config::Live::from(config(&dir, &addr, TOKEN)),
             yard: PathBuf::from("yard"),
             shared: shared.clone(),
             silence: SILENCE,
@@ -1797,7 +2227,8 @@ mod tests {
         let mut keys = Vec::new();
         for kind in [JobKind::Review, JobKind::Behaviour, JobKind::Verify] {
             let job = store.new_job(run, id, kind).unwrap();
-            store.mark_review_sent(&job.key).unwrap();
+            let head = crate::types::CommitSha("c1".to_string());
+            store.order_review(&job.key, &head).unwrap();
             keys.push(job.key);
         }
         let token = review_token(&dir, &addr);
@@ -1812,6 +2243,7 @@ mod tests {
             version: VERSION.to_string(),
             clones: PathBuf::from("clones"),
             worktrees: PathBuf::from("review"),
+            guards: Some(Vec::new()),
             // The third is not listed: the worker has no such job.
             jobs: vec![
                 entry(&keys[0], JobDirState::Running),
@@ -1855,7 +2287,7 @@ mod tests {
         let addr = tcp.local_addr().unwrap().to_string();
         let shared = Arc::new(Shared::new(1));
         let listener = Listener {
-            config: config(&dir, &addr, TOKEN),
+            config: crate::config::Live::from(config(&dir, &addr, TOKEN)),
             yard: PathBuf::from("yard"),
             shared: shared.clone(),
             silence: SILENCE,
@@ -1872,6 +2304,7 @@ mod tests {
             version: VERSION.to_string(),
             clones: PathBuf::from("clones"),
             worktrees: PathBuf::from("review"),
+            guards: Some(Vec::new()),
             jobs: Vec::new(),
             pinned: false,
             tools: None,
@@ -1931,7 +2364,7 @@ mod tests {
         let shared = Arc::new(Shared::new(1));
         shared.slots("lane-host").set_cap(1);
         let listener = Listener {
-            config: config(&dir, &addr, TOKEN),
+            config: crate::config::Live::from(config(&dir, &addr, TOKEN)),
             yard: PathBuf::from("yard"),
             shared: shared.clone(),
             silence: SILENCE,
@@ -1998,7 +2431,7 @@ mod tests {
         assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
         config.hosts.get_mut("lane-host").unwrap().worker_token = Some(fifo);
         let listener = Listener {
-            config,
+            config: config.into(),
             yard: PathBuf::from("yard"),
             shared: Arc::new(Shared::new(1)),
 
@@ -2013,6 +2446,7 @@ mod tests {
             version: VERSION.to_string(),
             clones: PathBuf::from("clones"),
             worktrees: PathBuf::from("worktrees"),
+            guards: Some(Vec::new()),
             jobs: Vec::new(),
             pinned: false,
             tools: None,
@@ -2116,6 +2550,418 @@ mod tests {
         assert_eq!(tries.get(), 3);
     }
 
+    /// The review worker's connection, registered and with its capacity
+    /// sent, as a stream to write its answers to and a reader of yardd's
+    /// calls.
+    fn review_worker(
+        addr: &str,
+        token: &str,
+        shared: &Shared,
+    ) -> (TcpStream, BufReader<TcpStream>) {
+        let mut stream = connect(addr);
+        let message = Message::Register {
+            host: "review".to_string(),
+            token: token.to_string(),
+            version: VERSION.to_string(),
+            clones: PathBuf::from("clones"),
+            worktrees: PathBuf::from("review"),
+            guards: Some(Vec::new()),
+            jobs: Vec::new(),
+            pinned: false,
+            tools: None,
+            scope: crate::worker::protocol::Scope { review: true },
+        };
+        stream.write_all(message.line().as_bytes()).unwrap();
+        let mut reader = BufReader::new(stream.try_clone().unwrap());
+        let line = reply(&mut reader, "answer to the register");
+        assert!(line.contains("registered"), "{line}");
+        let capacity = Message::Capacity {
+            lanes: None,
+            builds: None,
+            jobs: None,
+            repos: Vec::new(),
+            only_marked: false,
+            refuse_harness: Vec::new(),
+            check_env: Vec::new(),
+            test_threads: None,
+        };
+        stream.write_all(capacity.line().as_bytes()).unwrap();
+        wait_until(
+            "the review worker to be connected with its capacity",
+            || {
+                shared
+                    .workers
+                    .get(REVIEW_WORKER)
+                    .is_some_and(|connection| connection.capacity().is_some())
+            },
+        );
+        (stream, reader)
+    }
+
+    /// yardd's next call on the review worker's connection.
+    fn call_of(reader: &mut BufReader<TcpStream>) -> Message {
+        loop {
+            match read_message(reader, MAX_LINE).unwrap() {
+                Some(Message::HeartbeatAck { .. }) => continue,
+                Some(message) => return message,
+                None => panic!("yardd closed the review worker's connection"),
+            }
+        }
+    }
+
+    fn answer(stream: &mut TcpStream, message: &Message) {
+        stream.write_all(message.line().as_bytes()).unwrap();
+    }
+
+    /// Identities 21: a job's receipt is written only by yardd's handler of
+    /// the review worker's own answer, a `started`, a `find` with a handle or
+    /// a `result`, when its nonce and head are the job row's; each is driven
+    /// through the review worker's runner as a pass drives it, and no row is
+    /// written by hand. No receipt, no token and no count: for a job reserved
+    /// and never sent, before the worker's answer, for a `started` replayed
+    /// from an earlier launch, for a `find` that answers for an earlier order
+    /// or an earlier head, and for a launch whose answer never came before
+    /// yardd's connection dropped, until the next connection's `find` gives
+    /// it. A job that ended meanwhile gets its receipt from the `result`, and
+    /// its `review.done` then counts.
+    #[test]
+    fn a_receipt_comes_only_from_the_review_workers_matching_answer() {
+        use crate::ports::job_runner::remote::{RemoteJobRunner, no_lane_token, order_review_in};
+        use crate::ports::job_runner::{JobHandle, JobOutput, JobRunner, JobSpec, JobState};
+        use crate::store::{REVIEW_RECEIPT_REFUSED, Receipt};
+        use crate::types::{CommitSha, Tier};
+        use crate::worker::protocol::Ended;
+
+        let dir = crate::testing::temp_path("receipts");
+        std::fs::create_dir_all(&dir).unwrap();
+        crate::testing::remove_at_exit(&dir);
+        let tcp = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = tcp.local_addr().unwrap().to_string();
+        let mut config = config(&dir, &addr, TOKEN);
+        config.jobs.briefs = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs");
+        let shared = Arc::new(Shared::new(1));
+        let listener = Listener {
+            config: config.clone().into(),
+            yard: PathBuf::from("yard"),
+            shared: shared.clone(),
+            silence: SILENCE,
+        };
+        std::thread::spawn(move || listener.serve(tcp));
+        let store = Store::open_configured(&config, Arc::new(SystemClock)).unwrap();
+        store.trust_reviews("admin").unwrap();
+        let ticket = crate::store::testing::ticket(&store, "t", &[]).id;
+        let repo = store.ticket(ticket).unwrap().repo;
+        let run = store.start_run(ticket, "lane-host").unwrap();
+        let token = review_token(&dir, &addr);
+        let (mut stream, mut reader) = review_worker(&addr, &token, &shared);
+
+        let tokens = TokenCache::default();
+        let policy = crate::cli::live_ports(&config, Path::new("yard"), Some(&repo), &tokens)
+            .unwrap()
+            .jobs;
+        let runner = RemoteJobRunner {
+            workers: shared.workers.clone(),
+            host: REVIEW_WORKER.to_string(),
+            lane_token: no_lane_token(),
+            policy,
+            review: Some(repo.clone()),
+            order_review: Some(order_review_in(&config)),
+            send_mid_run: true,
+        };
+        let head = "0123456789abcdef";
+        let spec = |kind: JobKind| JobSpec {
+            command: None,
+            models: None,
+            quota: Default::default(),
+            head: Some(CommitSha(head.to_string())),
+            builds: None,
+            ticket,
+            ticket_kind: crate::store::TicketKind::Task,
+            kind,
+            worktree: dir.join("lane"),
+            brief: "Review it.".to_string(),
+            revision: 1,
+            findings: Vec::new(),
+            authors: Vec::new(),
+            builder: None,
+            tier: Tier::Normal,
+            repair: None,
+            conflict: None,
+            merge_review: None,
+            docs: String::new(),
+            activation: None,
+            not_harness: Vec::new(),
+            token: None,
+            slot: None,
+            lane: Default::default(),
+            token_limit: None,
+        };
+        let receipt = |key: &str| -> Option<Receipt> { store.review_receipt_of(key).unwrap() };
+        let granted = |key: &str| store.review_grant(&repo, Some(key)).unwrap().is_ok();
+        let refusals = || {
+            store
+                .events(ticket)
+                .unwrap()
+                .into_iter()
+                .filter(|row| row.name == REVIEW_RECEIPT_REFUSED)
+                .map(|row| row.payload["key"].as_str().unwrap_or_default().to_string())
+                .collect::<Vec<_>>()
+        };
+        let found = |handle: &str, nonce: &str, at: &str| serde_json::json!({"handle": handle, "nonce": nonce, "head": at});
+
+        // A job reserved and never sent has no receipt and gets no token.
+        let reserved = store.new_job(run, ticket, JobKind::Review).unwrap();
+        assert!(receipt(&reserved.key).is_none());
+        assert!(!granted(&reserved.key));
+
+        // A `started` no launch on this connection asked for: refused.
+        let unknown = format!("{ticket}-review-5-5");
+        let stray = Message::Started {
+            id: 900,
+            key: unknown.clone(),
+            handle: unknown.clone(),
+            tools: None,
+            nonce: Some("00".to_string()),
+            head: Some(head.to_string()),
+        };
+        answer(&mut stream, &stray);
+        wait_until("the stray started to be refused", || {
+            refusals().contains(&unknown)
+        });
+        assert!(receipt(&unknown).is_none());
+
+        // A launch: no receipt before the answer, one from the `started`.
+        let launched = store.new_job(run, ticket, JobKind::Review).unwrap();
+        let nonce = std::thread::scope(|scope| {
+            let start = scope.spawn(|| runner.start(&launched.key, &spec(JobKind::Review)));
+            let Message::Find { id, .. } = call_of(&mut reader) else {
+                panic!("no find first");
+            };
+            let null = serde_json::Value::Null;
+            answer(&mut stream, &Message::Reply { id, ok: null });
+            let Message::Launch { id, key, order, .. } = call_of(&mut reader) else {
+                panic!("no launch");
+            };
+            let review = order.review.unwrap();
+            let nonce = review.nonce.unwrap();
+            assert_eq!(review.commit.0, head);
+            assert!(receipt(&key).is_none(), "a receipt before the answer");
+            assert!(!granted(&key), "a token before the answer");
+            let started = Message::Started {
+                id,
+                handle: key.clone(),
+                key,
+                tools: None,
+                nonce: Some(nonce.clone()),
+                head: Some(head.to_string()),
+            };
+            answer(&mut stream, &started);
+            start.join().unwrap().unwrap();
+            nonce
+        });
+        let written = receipt(&launched.key).expect("the started's receipt");
+        assert_eq!(
+            (written.head.0.as_str(), written.answer.as_str()),
+            (head, "started")
+        );
+        assert!(written.connection.starts_with(REVIEW_WORKER));
+        assert_eq!(nonce.len(), 32);
+        assert!(granted(&launched.key));
+        assert!(
+            store
+                .review_grant("example/other", Some(&launched.key))
+                .unwrap()
+                .is_err()
+        );
+
+        // A `started` replayed from an earlier launch carries that launch's
+        // nonce: the start returns, and nothing is granted.
+        let replayed = store.new_job(run, ticket, JobKind::Verify).unwrap();
+        std::thread::scope(|scope| {
+            let start = scope.spawn(|| runner.start(&replayed.key, &spec(JobKind::Verify)));
+            let Message::Find { id, .. } = call_of(&mut reader) else {
+                panic!("no find first");
+            };
+            let null = serde_json::Value::Null;
+            answer(&mut stream, &Message::Reply { id, ok: null });
+            let Message::Launch { id, key, .. } = call_of(&mut reader) else {
+                panic!("no launch");
+            };
+            let started = Message::Started {
+                id,
+                handle: key.clone(),
+                key,
+                tools: None,
+                nonce: Some(nonce.clone()),
+                head: Some(head.to_string()),
+            };
+            answer(&mut stream, &started);
+            start.join().unwrap().unwrap();
+        });
+        assert!(receipt(&replayed.key).is_none());
+        assert!(!granted(&replayed.key));
+        assert!(refusals().contains(&replayed.key));
+
+        // A start that returns early on `find`: a job left from an earlier
+        // order, then one for an earlier head, give none; the answer for
+        // this order and head gives it.
+        let early = store.new_job(run, ticket, JobKind::Behaviour).unwrap();
+        let ordered = store
+            .order_review(&early.key, &CommitSha(head.to_string()))
+            .unwrap();
+        for (nonce, at, receipted) in [
+            ("an-earlier-order", head, false),
+            (ordered.as_str(), "fedcba9876543210", false),
+            (ordered.as_str(), head, true),
+        ] {
+            std::thread::scope(|scope| {
+                let start = scope.spawn(|| runner.start(&early.key, &spec(JobKind::Behaviour)));
+                let Message::Find { id, key } = call_of(&mut reader) else {
+                    panic!("no find");
+                };
+                answer(
+                    &mut stream,
+                    &Message::Reply {
+                        id,
+                        ok: found(&key, nonce, at),
+                    },
+                );
+                assert_eq!(start.join().unwrap().unwrap().0, early.key);
+            });
+            assert_eq!(receipt(&early.key).is_some(), receipted, "{nonce} {at}");
+            assert_eq!(granted(&early.key), receipted, "{nonce} {at}");
+        }
+
+        // yardd's connection drops between a launch and its answer: no
+        // receipt; the next connection's `find` gives it.
+        let dropped = store.new_job(run, ticket, JobKind::Review).unwrap();
+        let ended = store.new_job(run, ticket, JobKind::Review).unwrap();
+        for job in [&dropped, &ended] {
+            std::thread::scope(|scope| {
+                let start = scope.spawn(|| runner.start(&job.key, &spec(JobKind::Review)));
+                let Message::Find { id, .. } = call_of(&mut reader) else {
+                    panic!("no find first");
+                };
+                let null = serde_json::Value::Null;
+                answer(&mut stream, &Message::Reply { id, ok: null });
+                let Message::Launch { .. } = call_of(&mut reader) else {
+                    panic!("no launch");
+                };
+                stream.shutdown(std::net::Shutdown::Both).unwrap();
+                assert!(start.join().unwrap().is_err());
+            });
+            assert!(receipt(&job.key).is_none());
+            assert!(!granted(&job.key));
+            wait_until("the dropped connection to go", || {
+                shared.workers.get(REVIEW_WORKER).is_none()
+            });
+            (stream, reader) = review_worker(&addr, &token, &shared);
+        }
+        let nonce_of = |key: &str| store.review_order_of(key).unwrap().unwrap().0;
+        for no_handle in [
+            serde_json::Value::Null,
+            serde_json::json!(false),
+            serde_json::json!({}),
+        ] {
+            // A `find` with the right nonce and head but no job (a null or a non-string handle)
+            // is no positive answer: it writes no receipt.
+            let kept = nonce_of(&dropped.key);
+            std::thread::scope(|scope| {
+                let start = scope.spawn(|| runner.start(&dropped.key, &spec(JobKind::Review)));
+                let Message::Find { id, .. } = call_of(&mut reader) else {
+                    panic!("no find");
+                };
+                let no_job = serde_json::json!({"handle": no_handle, "nonce": kept, "head": head});
+                answer(&mut stream, &Message::Reply { id, ok: no_job });
+                let Message::Launch { .. } = call_of(&mut reader) else {
+                    panic!("no launch");
+                };
+                stream.shutdown(std::net::Shutdown::Both).unwrap();
+                assert!(start.join().unwrap().is_err());
+            });
+            assert!(receipt(&dropped.key).is_none());
+            assert!(!granted(&dropped.key));
+            wait_until("the dropped connection to go", || {
+                shared.workers.get(REVIEW_WORKER).is_none()
+            });
+            (stream, reader) = review_worker(&addr, &token, &shared);
+        }
+        // The launch above gave the order a new nonce.
+        let kept = nonce_of(&dropped.key);
+        std::thread::scope(|scope| {
+            let start = scope.spawn(|| runner.start(&dropped.key, &spec(JobKind::Review)));
+            let Message::Find { id, key } = call_of(&mut reader) else {
+                panic!("no find");
+            };
+            answer(
+                &mut stream,
+                &Message::Reply {
+                    id,
+                    ok: found(&key, &kept, head),
+                },
+            );
+            start.join().unwrap().unwrap();
+        });
+        assert_eq!(receipt(&dropped.key).unwrap().answer, "find");
+        assert!(granted(&dropped.key));
+
+        // The other ended while yardd was away: its `result` gives the
+        // receipt, and its `review.done` then counts; one on another head
+        // does not.
+        let kept = nonce_of(&ended.key);
+        std::thread::scope(|scope| {
+            let handle = JobHandle(ended.key.clone());
+            let wait = scope.spawn(move || runner.wait_for(&handle, wait::bound()));
+            let Message::Result { id, .. } = call_of(&mut reader) else {
+                panic!("no result");
+            };
+            let how = Ended {
+                state: JobState::Succeeded,
+                exit: "0".to_string(),
+                log: "text".to_string(),
+                tokens: None,
+                usage: Default::default(),
+                output: JobOutput::Review {
+                    findings: Vec::new(),
+                    blocks_main: Vec::new(),
+                },
+                files: Vec::new(),
+                cut: false,
+            };
+            let mut ok = serde_json::to_value(how).unwrap();
+            ok["nonce"] = kept.clone().into();
+            ok["head"] = head.into();
+            answer(&mut stream, &Message::Reply { id, ok });
+            assert_eq!(wait.join().unwrap().unwrap(), Some(JobState::Succeeded));
+        });
+        assert_eq!(receipt(&ended.key).unwrap().answer, "result");
+        let record = |commit: &str| {
+            serde_json::json!({
+                "job": ended.id.0, "review": 1, "commit": commit, "findings": [],
+                "by": REVIEW_WORKER,
+            })
+        };
+        store
+            .append_event(ticket, "review.done", &record(head))
+            .unwrap();
+        store
+            .append_event(ticket, "review.done", &record("fedcba9876543210"))
+            .unwrap();
+        let counted: Vec<String> = store
+            .counting(store.events(ticket).unwrap())
+            .unwrap()
+            .into_iter()
+            .filter(|row| row.name == "review.done")
+            .map(|row| row.payload["commit"].as_str().unwrap().to_string())
+            .collect();
+        assert_eq!(counted, [head]);
+        // Once yardd records the job's end, its token goes.
+        store
+            .finish_job(ended.id, JobState::Succeeded, "", None)
+            .unwrap();
+        assert!(!granted(&ended.key));
+    }
+
     /// A worker's disconnect expires the owner's waiting requests as
     /// `worker_gone`, unless a replacement worker is already connected: its
     /// requests are its own and stay waiting.
@@ -2128,7 +2974,7 @@ mod tests {
         let config = config(&dir, &tcp.local_addr().unwrap().to_string(), TOKEN);
         let host = config.service.host.clone();
         let listener = Listener {
-            config: config.clone(),
+            config: config.clone().into(),
             yard: PathBuf::from("yard"),
             shared: Arc::new(Shared::new(1)),
             silence: SILENCE,

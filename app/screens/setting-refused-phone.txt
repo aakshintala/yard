@@ -1,0 +1,28 @@
+setting "" 0 0 390 778 bg=#e0e0e0 ink=#202020
+back "" 16 12 55 24 bg=#e0e0e0 ink=#202020 label="Back"
+- "Back" 28 14 31 20 bg=#e0e0e0 ink=#202020
+- "jobs.job_timeout_secs" 79 14 295 21 bg=#e0e0e0 ink=#202020
+setting-value "" 16 56 285 28 bg=#e0e0e0 ink=#202020
+- "99" 24 62 269 16 bg=#e0e0e0 ink=#202020 label="Value"
+setting-bound "60 to 86400" 309 64 65 12 bg=#e0e0e0 ink=#606060
+setting-refused "jobs.job_timeout_secs must be 60 to 86400" 16 92 358 20 bg=#e0e0e0 ink=#a04040
+setting-why "" 16 120 358 28 bg=#e0e0e0 ink=#202020
+- "test" 24 126 342 16 bg=#e0e0e0 ink=#202020 label="Why"
+setting-set "" 16 156 44 24 bg=#e0e0e0 ink=#202020 label="Set"
+- "Set" 28 158 20 20 bg=#e0e0e0 ink=#202020
+setting-clear "" 68 156 119 24 bg=#e0e0e0 ink=#202020 label="Use the default"
+- "Use the default" 80 158 95 20 bg=#e0e0e0 ink=#202020
+- "Default 3600" 16 188 358 12 bg=#e0e0e0 ink=#606060
+home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#202020
+bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#202020 label="Home"
+- "⌂" 56 792 9 21 bg=#e0e0e0 ink=#202020
+- "Home" 45 813 31 12 bg=#e0e0e0 ink=#202020
+bar-inbox "" 106 786 90 44 bg=#e0e0e0 ink=#202020 label="Inbox"
+- "✉" 146 792 9 21 bg=#e0e0e0 ink=#202020
+- "Inbox" 136 813 29 12 bg=#e0e0e0 ink=#606060
+bar-tickets "" 195 786 90 44 bg=#e0e0e0 ink=#202020 label="Tickets"
+- "◇" 232 792 15 21 bg=#e0e0e0 ink=#202020
+- "Tickets" 221 813 38 12 bg=#e0e0e0 ink=#606060
+bar-search "" 285 786 90 44 bg=#e0e0e0 ink=#202020 label="Search"
+- "⌕" 325 792 9 21 bg=#e0e0e0 ink=#202020
+- "Search" 311 813 37 12 bg=#e0e0e0 ink=#606060

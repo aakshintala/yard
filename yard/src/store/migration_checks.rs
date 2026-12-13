@@ -12,12 +12,9 @@ use super::MIGRATIONS;
 
 /// Columns a migration drops on purpose: `(migration, table, column, why)`.
 /// A table a migration drops on purpose lists each of its columns.
-const DROPPED_COLUMNS: &[(&str, &str, &str, &str)] = &[(
-    "202612031900_job_tier",
-    "jobs",
-    "weight",
-    "the tier a job ran at replaced its weight, which no read used after it",
-)];
+const DROPPED_COLUMNS: &[(&str, &str, &str, &str)] = &[
+    // Empty since the squash into `0000_baseline` (t-603).
+];
 
 /// Tables a migration deletes rows from on purpose: `(migration, table, why)`.
 const DELETED_ROWS: &[(&str, &str, &str)] = &[];
@@ -25,43 +22,10 @@ const DELETED_ROWS: &[(&str, &str, &str)] = &[];
 /// The versions that two or more migrations already share:
 /// `(version, slugs, why it is harmless)`. Each group touches different
 /// tables or adds different columns, so either order gives the same schema.
-/// This list never grows: a new migration takes a version no other has.
+/// This list never grows: a new migration takes a version no other has. A
+/// squash empties it with the migrations it lists.
 const SHARED_VERSIONS: &[(&str, &[&str], &str)] = &[
-    (
-        "202612022357",
-        &["decision_makers", "role_status"],
-        "one adds columns to decisions, the other creates role_status",
-    ),
-    (
-        "202612022358",
-        &["commitments", "main_states"],
-        "one rebuilds posts and creates commitments, the other creates main_states",
-    ),
-    (
-        "202612031200",
-        &["run_event_seq", "token_replaces"],
-        "one adds a column to runs, the other to tokens",
-    ),
-    (
-        "202612031600",
-        &[
-            "decision_seq",
-            "filed_by_unknown",
-            "job_providers",
-            "job_usage",
-        ],
-        "decisions, tickets and jobs each touched by one; the two on jobs add different columns",
-    ),
-    (
-        "202612031700",
-        &["github_call_actor", "owner_session"],
-        "one adds a column to github_calls, the other rebuilds decisions",
-    ),
-    (
-        "202612031900",
-        &["job_tier", "topic_members"],
-        "one changes jobs, the other rebuilds posts and creates topic_members",
-    ),
+    // Empty since the squash into `0000_baseline` (t-603).
 ];
 
 #[test]
@@ -444,10 +408,36 @@ const SEEDS: &[(&str, &str)] = &[
              VALUES ((SELECT MIN(id) FROM activations), 'x', 'x', 'x', 1, 1);",
     ),
     (
+        // `error` is set exactly when the job `failed`: a queued one has none.
+        "summary_jobs",
+        "INSERT INTO summary_jobs (topic, upto, state, reserve, at)
+             VALUES ((SELECT MIN(id) FROM posts), (SELECT MIN(id) FROM posts), 'queued', 1, 1);",
+    ),
+    (
+        // `recorded_by` and `said_at` are set exactly for an `owner_session`
+        // decision: the generic seed sets both with another kind.
+        "decisions",
+        "INSERT INTO decisions (ticket_id, n, kind, text, at, recorded_by, said_at)
+             VALUES ((SELECT MIN(id) FROM tickets), 1, 'owner_session', 'x', 1, 'x', 1);",
+    ),
+    (
+        // A `spec_gap` miss names a ticket, a finding and what it was against
+        // and no post; any other names a post and none of those.
+        "misses",
+        "INSERT INTO misses (post_id, kind, by, why, at)
+             VALUES ((SELECT MIN(id) FROM posts), 'context', 'x', 'x', 1);",
+    ),
+    (
         // `issue` is 0 unless the kind is `issue`.
         "holds",
         "INSERT INTO holds (ticket_id, kind, issue, until, set_at)
              VALUES ((SELECT MIN(id) FROM tickets), 'sighting', 0, NULL, 1);",
+    ),
+    (
+        // `error` is set exactly when the job `failed`.
+        "summary_jobs",
+        "INSERT INTO summary_jobs (topic, upto, state, reserve, at)
+             VALUES ((SELECT MIN(id) FROM posts), (SELECT MIN(id) FROM posts), 'queued', 0, 1);",
     ),
 ];
 

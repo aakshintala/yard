@@ -50,6 +50,7 @@ use crate::store::{
 use crate::types::{TicketId, Timestamp};
 
 pub mod builds;
+mod cpu;
 pub mod release;
 mod waits;
 pub use waits::{HeldFor, LaneKey, Refusal, Unplaced, placed_word, wait_waiting};
@@ -88,6 +89,13 @@ pub const MAX_ERRORS: u32 = 3;
 pub const SAVED_WORK_KEPT: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 
 pub struct Dispatcher {
+    /// The config file in force, which a reload replaces.
+    live: crate::config::Live,
+    /// The config file as this tick took it from `live`
+    /// (`docs/design/settings.md`, "`yard config reload`").
+    file: Arc<Config>,
+    /// The config in force: `file` with the set values, read again at each
+    /// tick (`docs/design/settings.md`).
     config: Config,
     store: Store,
     clock: Arc<dyn Clock>,
@@ -120,17 +128,21 @@ pub enum DispatchError {
 
 impl Dispatcher {
     pub fn new(
-        config: Config,
+        config: impl Into<crate::config::Live>,
         clock: Arc<dyn Clock>,
         lanes: Arc<dyn Lanes>,
         shared: Arc<Shared>,
     ) -> Result<Dispatcher, StoreError> {
-        let store = Store::open_configured(&config, clock.clone())?;
+        let live = config.into();
+        let file = live.get();
+        let store = Store::open_configured(&file, clock.clone())?;
         // A new run of yardd: rows the last left open end where it was last
         // seen (worker.md section 6b).
         store.start_yardd_run()?;
         let dispatcher = Dispatcher {
-            config,
+            live,
+            config: crate::settings::in_force(&file, &store)?,
+            file,
             store,
             clock,
             lanes,
@@ -154,15 +166,42 @@ impl Dispatcher {
     /// Tick forever, `tick_secs` apart. A tick that panics is logged and
     /// the next tick runs as usual.
     pub fn run(mut self) {
-        let every = Duration::from_secs(self.config.service.tick_secs);
         loop {
             match std::panic::catch_unwind(AssertUnwindSafe(|| self.tick())) {
                 Ok(Ok(_)) => {}
                 Ok(Err(error)) => eprintln!("yardd: dispatcher: {error}"),
                 Err(panic) => eprintln!("yardd: dispatcher: a tick panicked: {}", said(&*panic)),
             }
-            std::thread::sleep(every);
+            std::thread::sleep(Duration::from_secs(self.live.get().service.tick_secs));
         }
+    }
+
+    /// Take the config in force for this tick. After a reload, the store
+    /// is opened again under the new config, so what it was given from the
+    /// file (park routing, `[owner] once_days`, the tools' repo) is the
+    /// file's in force too.
+    fn take_config(&mut self) -> Result<(), StoreError> {
+        let file = self.live.get();
+        if !Arc::ptr_eq(&file, &self.file) {
+            self.store = Store::open_configured(&file, self.clock.clone())?;
+            self.file = file;
+        }
+        // A value `yard set` stored since the last tick is in force from
+        // this one; a pass started before keeps its own.
+        // A store that cannot be read leaves the values of the last tick in
+        // force, and the tick says so.
+        match crate::settings::in_force(&self.file, &self.store) {
+            Ok(config) => {
+                if let Err(error) = self.store.set_routing(config.park_routing()) {
+                    eprintln!("yardd: taking the set alert routing: {error}");
+                }
+                self.config = config;
+            }
+            Err(error) => {
+                eprintln!("yardd: reading the set values: {error}; the last tick's are in force")
+            }
+        }
+        Ok(())
     }
 
     /// Wait for every pass this dispatcher launched to end.
@@ -175,6 +214,7 @@ impl Dispatcher {
     /// One look for work. Returns the tickets it launched a pass for.
     pub fn tick(&mut self) -> Result<Vec<TicketId>, DispatchError> {
         self.passes.retain(|pass| !pass.is_finished());
+        self.take_config()?;
         // The job slots given in the last tick no longer explain a refusal.
         for host in self
             .config
@@ -208,6 +248,7 @@ impl Dispatcher {
             &self.config.service.host,
         ));
         self.activate();
+        self.summarise();
         if let Err(error) = self.release_idle_holders() {
             eprintln!("yardd: releasing idle condition holders: {error}");
         }
@@ -220,6 +261,7 @@ impl Dispatcher {
         self.read_main();
         self.read_releases();
         self.sync_issues();
+        self.ask_triage();
         self.read_hosts();
         // A harness wait on a host whose worker is not connected cannot be
         // told from a gap: that host's own wait alerts (D-164-2).
@@ -243,6 +285,13 @@ impl Dispatcher {
         {
             eprintln!("yardd: sending the owner alerts their role left: {error}");
         }
+        let parks = self.config.parks;
+        if let Err(error) = self
+            .store
+            .alert_stale_parks(parks.stale_hours, parks.absent_minutes)
+        {
+            eprintln!("yardd: sending the owner the parks nobody acts on: {error}");
+        }
         self.delete_old_saves(now);
         self.keep_session_log();
         self.delete_old_spans(now);
@@ -256,6 +305,14 @@ impl Dispatcher {
         self.read_guards();
         backup?;
         Ok(launched?)
+    }
+
+    /// Ask `[console] triage` about the bugs the conductor filed that have
+    /// no milestone after a day (`docs/design/order.md`, O8; D-531-1).
+    fn ask_triage(&self) {
+        if let Err(error) = self.store.ask_triage(self.config.triage()) {
+            eprintln!("yardd: asking triage about bugs with no milestone: {error}");
+        }
     }
 
     /// End and start activations (`docs/design/roles.md`, section 3) on
@@ -276,6 +333,37 @@ impl Dispatcher {
             });
         if let Err(error) = result {
             eprintln!("yardd: activations: {error}");
+        }
+    }
+
+    /// Start, stop and end the console's summary jobs (`docs/design/
+    /// console-api.md`, Summarise) on `[service] host`'s job runner, while
+    /// that host is connected and a job is queued or running.
+    fn summarise(&self) {
+        let host = &self.config.service.host;
+        match self.store.live_summary_jobs() {
+            Ok(live) if live.is_empty() => return,
+            Ok(_) => {}
+            Err(error) => {
+                eprintln!("yardd: summaries: {error}");
+                return;
+            }
+        }
+        if !connected(&self.config, &self.shared, host) {
+            let now = self.clock.now().0;
+            crate::summaries::host_down(&self.store, &self.config, &self.shared, now);
+            return;
+        }
+        let result = self
+            .lanes
+            .activation_jobs()
+            .map_err(|error| error.to_string())
+            .and_then(|jobs| {
+                crate::summaries::tick(&self.store, &self.config, &*jobs)
+                    .map_err(|error| error.to_string())
+            });
+        if let Err(error) = result {
+            eprintln!("yardd: summaries: {error}");
         }
     }
 
@@ -918,6 +1006,7 @@ impl Dispatcher {
         if !self.shared.reads_local_gauges() {
             return;
         }
+        let _disk = self.shared.disk.lock().unwrap_or_else(|e| e.into_inner());
         for (name, host) in &self.config.hosts {
             if !self.config.remote(name) {
                 let gauges = host.guards().read(&self.config.worktrees);
@@ -926,14 +1015,16 @@ impl Dispatcher {
         }
     }
 
-    /// Keep `host:<name>:disk` and `host:<name>:memory` (repos.md section
-    /// 5; D-180-1): open once work waited on a limit the host is past, with
-    /// the tickets placed on the host that it held; closed once the host is
-    /// back within the limit. A host past a limit that nothing waited on
-    /// opens no record.
+    /// Keep `host:<name>:disk`, `host:<name>:memory` and `host:<name>:cpu`
+    /// (repos.md section 5 and Amendment 2026-12-12; D-180-1): open once
+    /// work waited on a limit the host is past, with the tickets placed on
+    /// the host that it held; closed once the host is back within the
+    /// limit. A host past a limit that nothing waited on opens no record.
+    /// Each host's CPU pressure is sampled for `GET /api/system`.
     fn read_guards(&self) {
         for name in self.config.hosts.keys() {
             let slots = self.shared.slots(name);
+            self.sample_cpu_pressure(name);
             for limit in Limit::ALL {
                 let condition = limit.condition(name);
                 let kept = match slots.passed(limit) {
@@ -1057,7 +1148,7 @@ impl Dispatcher {
             }
         }
         // In start order (`docs/design/order.md`, section 3).
-        let ready = self.store.ready_ordered(&self.config.milestones())?;
+        let ready = self.store.ready_ordered()?;
         waiting.extend(ready.iter().map(|(ticket, _)| (ticket.id, None)));
         let ordered = self.lane_order(waiting, &ready)?;
         let keys: BTreeMap<TicketId, LaneKey> =
@@ -1388,8 +1479,9 @@ impl Dispatcher {
     }
 
     /// `waiting`, the tickets that need a lane to start, in the order lanes
-    /// go to them (worker.md section 6a): by effective priority, a red
-    /// main's fix first within it; then a ticket already placed, and not
+    /// go to them (worker.md section 6a): urgent first, a red main's fix
+    /// first within it; then by effective milestone rank for the rest, then
+    /// `normal` before `low` (order.md section 3); then a ticket already placed, and not
     /// parked, ahead of one not yet placed, whether its claim is live or
     /// lapsed, the one that has waited longest first (since its last
     /// unpark, else its placement); then the unplaced in `waiting`'s own
@@ -1402,7 +1494,8 @@ impl Dispatcher {
         ready: &[(Ticket, crate::store::Effective)],
     ) -> Result<Vec<(TicketId, Option<String>, LaneKey)>, StoreError> {
         let effective = self.store.effective_priorities()?;
-        let milestones = self.store.effective_milestones(&self.config.milestones())?;
+        let milestones = self.store.effective_milestones()?;
+        let started = self.store.started()?;
         let mut keyed = Vec::new();
         for (at, (id, host)) in waiting.into_iter().enumerate() {
             let events = self.store.events(id)?;
@@ -1416,10 +1509,12 @@ impl Dispatcher {
                 .find(|(ticket, _)| ticket.id == id)
                 .map(|(_, effective)| effective.urgent_at)
                 .unwrap_or_else(|| level.and_then(|level| level.urgent_at));
+            let normal = level.is_some_and(|level| level.level == crate::types::Priority::Normal);
             let key = LaneKey {
                 level: level.map(|level| level.level),
                 not_fix: level.is_none_or(|level| level.fixes_main_at.is_none()),
                 fixes_main_at: level.and_then(|level| level.fixes_main_at),
+                lead: normal && (resumed.is_some() || started.contains(&id)),
                 unplaced: resumed.is_none(),
                 resumed,
                 at,
@@ -2853,7 +2948,7 @@ impl Dispatcher {
             .filter_map(|row| Event::from_row(row).ok())
             .collect();
         let facts = Facts::fold(&events);
-        let step = match place(Shape::from(ticket), &facts, None).position {
+        let step = match place(self.config.shape(ticket), &facts, None).position {
             Position::Run(step) | Position::Wait { step, .. } => step,
             _ => return None,
         };
@@ -3172,19 +3267,18 @@ pub fn park_stopped(store: &Store, id: TicketId, by: &str, seen: String) -> Resu
 pub type Medians = HashMap<String, RepoSpends>;
 
 /// The spend brake: stop the ticket when its cost passes [`SPEND_FACTOR`]
-/// times the upper median cost of its repo's merged tickets whose latest
-/// build job ran on the model of the ticket's latest build job, by appending
-/// [`SPEND_STOPPED`]. Entries with the same model name are one group across
-/// providers and at any effort (`<model>:<effort>` is recorded). With fewer than [`MIN_MERGED`] such tickets, the median of all
-/// the repo's merged tickets is used (DECISION-t243-1). The ticket's cost
-/// still sums every job across entries, so one that spent on a cheap model
-/// and then fell back to a dearer one is compared with the dearer model's
-/// median while carrying the cheap spend too: that errs toward braking and is
-/// accepted (D-243-1). Cost is each model job's recorded cost, and a started
-/// job with none at the median of its step and tier, else of its step, else
-/// $0 ([`BrakeSpend`]), on both sides. Checked at launch and before each job
-/// starts. Wall time is not spend and is not braked on. Once a role unparks
-/// a ticket the brake stopped, it does not stop that ticket again.
+/// times the upper median cost of its repo's merged tickets of the same
+/// effective tier, by appending [`SPEND_STOPPED`], so it catches a ticket
+/// costing far more than its peers, not a large one. With fewer than
+/// [`MIN_MERGED`] such tickets, the median of all the repo's merged tickets
+/// is used (D-547-1, superseding the same-model grouping of
+/// DECISION-t243-1). A ticket that escalated to a dearer model may now trip
+/// the brake; that is an outlier worth a look. Cost is each model job's
+/// recorded cost, and a started job with none at the median of its step and
+/// tier, else of its step, else $0 ([`BrakeSpend`]), on both sides. Checked
+/// at launch and before each job starts. Wall time is not spend and is not
+/// braked on. Once a role unparks a ticket the brake stopped, it does not
+/// stop that ticket again.
 pub fn brake(store: &Store, ticket: TicketId, medians: &mut Medians) -> Result<bool, StoreError> {
     if store
         .events(ticket)?
@@ -3198,17 +3292,16 @@ pub fn brake(store: &Store, ticket: TicketId, medians: &mut Medians) -> Result<b
         medians.insert(repo.clone(), store.repo_spends(&repo)?);
     }
     let spends = &medians[&repo];
-    let recorded = store.build_model(ticket)?;
-    let model = recorded.as_deref().map(model_name);
-    let same_model: Vec<BrakeSpend> = spends
+    let tier = store.effective_tier(ticket)?;
+    let same_tier: Vec<BrakeSpend> = spends
         .merged
         .iter()
-        .filter(|merged| model.is_some() && merged.build_model.as_deref().map(model_name) == model)
+        .filter(|merged| merged.tier == tier)
         .map(|merged| merged.spend)
         .collect();
     let all: Vec<BrakeSpend> = spends.merged.iter().map(|merged| merged.spend).collect();
-    let (median_of, sample, median) = match median(&same_model) {
-        Some(median) => ("model", same_model.len(), median),
+    let (median_of, sample, median) = match median(&same_tier) {
+        Some(median) => ("tier", same_tier.len(), median),
         None => match median(&all) {
             Some(median) => ("all", all.len(), median),
             None => return Ok(false),
@@ -3227,7 +3320,7 @@ pub fn brake(store: &Store, ticket: TicketId, medians: &mut Medians) -> Result<b
         "cost_usd": spend.cost_usd,
         "median_cost_usd": median.cost_usd,
         "median_of": median_of,
-        "median_model": if median_of == "model" { model } else { None },
+        "median_tier": if median_of == "tier" { Some(tier) } else { None },
         "median_sample": sample,
         "estimated_share": spend.runner_estimated_usd / spend.cost_usd,
         "estimated_jobs": spend.estimated_jobs,
@@ -3235,13 +3328,6 @@ pub fn brake(store: &Store, ticket: TicketId, medians: &mut Medians) -> Result<b
     });
     store.append_event(ticket, SPEND_STOPPED, &payload)?;
     Ok(true)
-}
-
-/// The model name of a recorded model, `<model>:<effort>` or the model alone:
-/// the brake groups entries by name, whatever their effort (D-243-1). A name
-/// that itself holds a colon is cut at its last one.
-fn model_name(recorded: &str) -> &str {
-    recorded.rsplit_once(':').map_or(recorded, |(name, _)| name)
 }
 
 /// A sweep keeps its repo to itself: it does not start beside another lane
@@ -3275,6 +3361,7 @@ mod tests {
     use std::sync::Mutex;
 
     mod builds;
+    mod cpu;
     mod wait_rows;
 
     use super::*;
@@ -3381,6 +3468,41 @@ mod tests {
         assert_eq!(gone.events, 2);
         let kept = store.session_run(&key(open)).unwrap().unwrap();
         assert_eq!(store.session_events(kept.id).unwrap().len(), 2);
+    }
+
+    /// Order O8 (D-531-1): the post goes to `[console] triage`, not to the
+    /// repo's `import.triage`, which defaults to `surveyor`.
+    #[test]
+    fn an_untriaged_bug_is_posted_to_the_console_triage_role() {
+        let dir = TempDir::new("disp", "triage-role");
+        let text = format!(
+            "{}\n[console]\nlisten = \"127.0.0.1:0\"\ntriage = \"flywheel\"\n",
+            crate::config::testing::text("yard.db")
+        );
+        let config = Config::parse(&text, dir.path()).unwrap();
+        let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+        let clock: Arc<dyn Clock> = fake.clone();
+        let store = Store::open(&config.database, clock.clone()).unwrap();
+        let planned = ticket(&store, "planned", &[]).id;
+        store.set_milestone(planned, Some("v1")).unwrap();
+        let from = ticket(&store, "from", &[]).id;
+        let mut new = crate::store::testing::new_ticket("Drops an item", &[]);
+        new.kind = crate::store::TicketKind::Bug;
+        let bug = store.new_ticket(&new).unwrap().id;
+        store
+            .append_event(from, "flake.filed", &serde_json::json!({"ticket": bug}))
+            .unwrap();
+        fake.advance(Duration::from_secs(24 * 60 * 60));
+        let dispatcher =
+            Dispatcher::new(config, clock, Arc::new(Failing), Arc::new(Shared::new(1))).unwrap();
+        dispatcher.ask_triage();
+        let asked = store
+            .events(bug)
+            .unwrap()
+            .into_iter()
+            .find(|event| event.name == crate::store::TRIAGE_ASKED)
+            .unwrap();
+        assert_eq!(asked.payload["to"], "flywheel");
     }
 
     /// With a cap of one, ticket A finishing and ticket B starting never
@@ -6326,7 +6448,7 @@ mod tests {
         store
             .claim(id, &holder(&host), Duration::from_secs(3600))
             .unwrap();
-        (config, shared, store, id, wait, host, dir)
+        (config.clone(), shared, store, id, wait, host, dir)
     }
 
     /// D-164-1: a ticket that waits on a harness holds no lane, so with a

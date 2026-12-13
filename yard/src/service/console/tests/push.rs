@@ -166,12 +166,66 @@ fn an_endpoint_off_the_list_is_refused() {
         "400"
     );
     let mut long = subscription(1, ENDPOINT);
-    long["label"] = json!("x".repeat(61));
+    long["label"] = json!("x".repeat(41));
     assert_eq!(
         write(&world, &phone.session, "/api/push/subscriptions", &long).0,
         "400"
     );
     assert!(world.store.push_devices().unwrap().is_empty());
+}
+
+/// A label is up to 40 characters, not bytes (D-288-1): 40 of a letter
+/// that takes two bytes is taken.
+#[test]
+fn a_label_is_counted_in_characters() {
+    let (world, phone) = console("push-label", true);
+    let mut wide = subscription(1, ENDPOINT);
+    wide["label"] = json!("é".repeat(40));
+    let (code, reply) = write(&world, &phone.session, "/api/push/subscriptions", &wide);
+    assert_eq!(code, "200", "{reply}");
+    let mut empty = subscription(2, ENDPOINT);
+    empty["label"] = json!("  ");
+    assert_eq!(
+        write(&world, &phone.session, "/api/push/subscriptions", &empty).0,
+        "400"
+    );
+}
+
+/// The read gives the key's fingerprint as `yardd` logs it, and when the
+/// pair was made in RFC 3339 (D-288-1); the private half is not in it.
+#[test]
+fn the_read_gives_the_key_fingerprint_and_its_time() {
+    let (world, phone) = console("push-fingerprint", false);
+    let push = read(&world, &phone.session, "/api/push");
+    let key = crate::push::PushKey::open(&crate::push::key_path(&world.config)).unwrap();
+    let shown = push["key_fingerprint"].as_str().unwrap();
+    assert_eq!(shown, key.fingerprint());
+    let groups: Vec<&str> = shown.split(' ').collect();
+    assert_eq!(groups.len(), 4, "{shown}");
+    assert!(
+        groups
+            .iter()
+            .all(|g| g.len() == 4 && g.bytes().all(|b| b.is_ascii_hexdigit())),
+        "{shown}"
+    );
+    let public = URL_SAFE_NO_PAD
+        .decode(push["public_key"].as_str().unwrap())
+        .unwrap();
+    let digest = ring::digest::digest(&ring::digest::SHA256, &public);
+    let hex: String = digest.as_ref()[..8]
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    assert_eq!(shown.replace(' ', ""), hex);
+    assert_eq!(
+        push["key_made_at"],
+        json!(crate::store::format_stamp(key.made_at()))
+    );
+    assert!(
+        crate::store::parse_stamp(push["key_made_at"].as_str().unwrap()).is_some(),
+        "{push}"
+    );
+    assert!(push.get("fingerprint").is_none() && push.get("made_at").is_none());
 }
 
 /// While `push_contact` is unset a subscription is refused 409 `contact`.
@@ -419,4 +473,35 @@ fn world_question(store: &Store) {
             body: "Ship it?".to_string(),
         })
         .unwrap();
+}
+
+/// A pusher that follows the config in force sends under what a reload put
+/// there, not what yardd started with.
+#[test]
+fn a_pusher_follows_the_config_a_reload_puts_in_force() {
+    let (world, _phone) = console("push-reload", true);
+    let live = crate::config::Live::loaded(world.config.clone(), toml::Table::new());
+    let mut pusher = Pusher::new(
+        world.config.clone(),
+        world.clock.clone(),
+        world.shared.push.clone(),
+        Arc::new(Kept::default()),
+        &world.store,
+    )
+    .unwrap()
+    .following(live.clone());
+    let mut changed = world.config.clone();
+    changed.console.as_mut().unwrap().push_contact = Some("mailto:other@example.com".into());
+    live.replace(changed, toml::Table::new());
+    pusher.tick(&world.store).unwrap();
+    assert_eq!(
+        pusher
+            .config
+            .console
+            .as_ref()
+            .unwrap()
+            .push_contact
+            .as_deref(),
+        Some("mailto:other@example.com")
+    );
 }

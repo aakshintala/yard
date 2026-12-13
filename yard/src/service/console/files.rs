@@ -60,10 +60,11 @@ impl Console {
             )
             .answer();
         };
-        let limits = self.config.file_limits();
-        let done = Store::open_configured(&self.config, self.clock.clone())
+        let file = self.config.get();
+        let done = Store::open_configured(&file, self.clock.clone())
             .map_err(writes::Refusal::from)
             .and_then(|store| {
+                let limits = crate::settings::file_limits(&file, &store);
                 by.run(&store, || {
                     let row = store.add_file(&name, request.body, OWNER, &limits)?;
                     let value = json!({
@@ -86,7 +87,7 @@ impl Console {
         let Ok(id) = id.parse::<i64>() else {
             return Answer::error(404, true);
         };
-        let done = Store::open_configured(&self.config, self.clock.clone())
+        let done = Store::open_configured(&self.config.get(), self.clock.clone())
             .map_err(writes::Refusal::from)
             .and_then(|store| {
                 by.run(&store, || {
@@ -107,7 +108,7 @@ impl Console {
         let Ok(id) = id.parse::<i64>() else {
             return Err(Box::new(Answer::error(404, true)));
         };
-        let store = Store::open_configured(&self.config, self.clock.clone());
+        let store = Store::open_configured(&self.config.get(), self.clock.clone());
         let found = store.and_then(|store| match self.signed_in(&store, request)? {
             false => Ok(Err(Box::new(
                 passkey::sign_in("sign in with your passkey").answer(),
@@ -141,7 +142,7 @@ impl Console {
             answer.location = Some(format!("{VIEWER}{}", row.id));
             return answer;
         }
-        let bytes = Store::open_configured(&self.config, self.clock.clone())
+        let bytes = Store::open_configured(&self.config.get(), self.clock.clone())
             .and_then(|store| store.file_bytes(&row));
         let bytes = match bytes {
             Ok(bytes) => bytes,
@@ -160,7 +161,7 @@ impl Console {
         answer.disposition = Some(disposition(how, &row.name));
         match row.kind.is_text() {
             true => {
-                answer.csp = Some(text_csp(&self.config.file_script_hosts()));
+                answer.csp = Some(text_csp(&self.config.get().file_script_hosts()));
                 // Framed by the viewer, on this origin.
                 answer.frame = Some("SAMEORIGIN");
             }
@@ -240,7 +241,7 @@ impl Console {
             return writes::Refusal::new(400, "not a report of a blocked load from a file")
                 .answer();
         };
-        let written = Store::open_configured(&self.config, self.clock.clone())
+        let written = Store::open_configured(&self.config.get(), self.clock.clone())
             .and_then(|store| store.file_blocked(file, &host));
         match written {
             Ok(_) => Answer::json(200, &json!({ "ok": true })),

@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 
 use super::{CliError, Command, FileCommand, Output, escape, named};
 use crate::config::Config;
-use crate::store::{CHUNK_MAX_BYTES, FileRow, Purge, Store};
+use crate::store::{CHUNK_MAX_BYTES, FileRow, Post, Purge, Store, StoreError};
 
 fn base64() -> base64::engine::GeneralPurpose {
     base64::engine::general_purpose::STANDARD
@@ -77,7 +77,12 @@ pub(super) fn file_command(
             Output::new(purge, text)
         }
         FileCommand::Begin { name, size, by } => {
-            let id = store.begin_upload(name, *size, named(by)?, &config.file_limits())?;
+            let id = store.begin_upload(
+                name,
+                *size,
+                named(by)?,
+                &crate::settings::file_limits(config, store),
+            )?;
             Output::new(json!({ "upload": id }), id.to_string())
         }
         FileCommand::Chunk { upload, offset, by } => {
@@ -86,12 +91,22 @@ pub(super) fn file_command(
             let bytes = base64()
                 .decode(text.trim())
                 .map_err(|error| CliError::Usage(format!("a chunk is base64: {error}")))?;
-            let held =
-                store.upload_chunk(*upload, named(by)?, *offset, &bytes, &config.file_limits())?;
+            let held = store.upload_chunk(
+                *upload,
+                named(by)?,
+                *offset,
+                &bytes,
+                &crate::settings::file_limits(config, store),
+            )?;
             Output::new(json!({ "upload": upload, "held": held }), held.to_string())
         }
         FileCommand::End { upload, hash, by } => {
-            let row = store.end_upload(*upload, named(by)?, hash, &config.file_limits())?;
+            let row = store.end_upload(
+                *upload,
+                named(by)?,
+                hash,
+                &crate::settings::file_limits(config, store),
+            )?;
             Output::new(listed(&row), row.id.to_string())
         }
         FileCommand::Read {
@@ -259,6 +274,18 @@ pub(super) fn with_files(
         .collect::<Vec<_>>()
         .join("\n");
     Ok(output)
+}
+
+/// `posts` as JSON the way `yard read` gives them, each with its `files`.
+pub(crate) fn posts_json(store: &Store, posts: &[Post]) -> Result<Value, StoreError> {
+    let ids: Vec<i64> = posts.iter().map(|post| post.id).collect();
+    let mut files = store.post_files(&ids)?;
+    for id in ids {
+        files.entry(id).or_default();
+    }
+    let mut value = serde_json::to_value(posts)?;
+    add_files(&mut value, &files);
+    Ok(value)
 }
 
 /// Put `files` on each post object in `value`: one with an `id` and a

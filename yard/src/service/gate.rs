@@ -12,7 +12,8 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use crate::dispatcher::{Medians, brake, stopped};
-use crate::gauges::{Gauges, Limit};
+use crate::gauges::{Gauges, Limit, START_SPACING};
+use crate::ports::clock::{Clock, SystemClock};
 use crate::ports::job_runner::{
     JobHandle, JobKind, JobResult, JobRunner, JobSpec, JobState, LaneToken, Pick,
 };
@@ -166,6 +167,14 @@ pub struct Need {
     /// For a `yard slot run`: how long the hold waits for its guard to claim
     /// it before it is given back. `None` for a check.
     pub claim_within: Option<Duration>,
+    /// The ticket is its repo's `fixes_main` and main is red: it takes the
+    /// next free slot ahead of every build without the mark that waits on
+    /// the host (order.md, Amendment 2026-12-12).
+    pub fix: bool,
+    /// A merge check (the repo's `merge_check`): it takes the next free slot
+    /// ahead of every build and check waiting, since it is short and its
+    /// result ends a ticket (worker.md section 6, DECISION-mergerecheck-1).
+    pub first: bool,
 }
 
 impl Need {
@@ -180,8 +189,39 @@ impl Need {
             disk_gb: settings.map_or(0, |repo| repo.build_free_gb),
             hold_secs: None,
             claim_within: None,
+            fix: false,
+            first: false,
         }
     }
+
+    /// [`Need::of`], marked as a red main's fix when `ticket` is one now.
+    pub fn of_ticket(
+        config: &crate::config::Config,
+        store: &Store,
+        repo: &str,
+        ticket: TicketId,
+    ) -> Need {
+        Need {
+            fix: fixes_red_main(store, ticket),
+            ..Need::of(config, repo, ticket)
+        }
+    }
+}
+
+/// Whether `ticket` carries the `fixes_main` mark while its repo's main is
+/// red, as the job slots read it ([`job_ask_in`]). A failed read is no fix:
+/// the build then waits in the plain order.
+pub fn fixes_red_main(store: &Store, ticket: TicketId) -> bool {
+    // The repo's own main must be red: the release-aware priority flag of
+    // `effective_priorities` also holds on a green main with a held release.
+    let Ok(ticket) = store.ticket(ticket) else {
+        return false;
+    };
+    ticket.fixes_main
+        && ticket.state == crate::store::TicketState::Open
+        && store
+            .red_mains()
+            .is_ok_and(|red| red.contains(&ticket.repo))
 }
 
 /// How long a `yard slot run`'s hold may go on after its command's timeout
@@ -193,6 +233,10 @@ pub const HOLD_GRACE: Duration = Duration::from_secs(600);
 /// guard's start.
 pub const CLAIM_WITHIN: Duration = Duration::from_secs(60);
 
+/// What a refused first claim says when the host is past its CPU ceiling:
+/// the slot stays held, and the guard asks again.
+pub const CPU_HELD: &str = "the host is past its CPU ceiling";
+
 /// Where a host's slot holds are kept for a restart (repos.md section 3).
 pub trait HoldLedger: Send + Sync {
     /// A slot is being taken: it is taken only if the hold is kept.
@@ -202,7 +246,22 @@ pub trait HoldLedger: Send + Sync {
     fn claimed(&self, key: &str, pid: Option<u32>) -> Result<(), String>;
     /// A slot was freed.
     fn dropped(&self, key: &str);
+    /// The holds kept for `host`, as last written; none when they cannot be
+    /// read.
+    fn holds(&self, _host: &str) -> Vec<crate::store::SlotHold> {
+        Vec::new()
+    }
+    /// The hold of `key` now ends at `until_ms`: its guard still runs.
+    fn extended(&self, _key: &str, _until_ms: i64) {}
+    /// Whether yardd runs `host`, so its processes can be asked after.
+    fn runs_here(&self, _host: &str) -> bool {
+        false
+    }
 }
+
+/// How often a waiting build reads the kept holds for one past its end whose
+/// guard is gone.
+const ENDS_EVERY: Duration = Duration::from_secs(5);
 
 /// Why a build may not start now.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -226,6 +285,13 @@ pub enum HeldBack {
     /// Free space on the lanes disk, less what running builds were
     /// promised, is short of the build's need plus the disk's floor.
     Disk { have_gb: u64, need_gb: u64 },
+    /// A red main's fix that fits the host waits for a slot, and takes it
+    /// first (order.md, Amendment 2026-12-12).
+    MainFix { ticket: Option<TicketId> },
+    /// The host's CPU guard is set and a build started there less than
+    /// [`START_SPACING`] ago: the next waits, so the reading it is admitted
+    /// on holds the last start's load (repos.md, Amendment 2026-12-12).
+    Spacing { left_secs: u64 },
 }
 
 impl HeldBack {
@@ -242,11 +308,16 @@ impl HeldBack {
                 limit: Limit::Memory,
                 ..
             } => "guard_memory",
+            HeldBack::Guard {
+                limit: Limit::Cpu, ..
+            } => "guard_cpu",
             HeldBack::Unread => "unread",
             HeldBack::Clearing { .. } => "clearing",
             HeldBack::Unkept { .. } => "unkept",
             HeldBack::Memory { .. } => "memory",
             HeldBack::Disk { .. } => "disk",
+            HeldBack::MainFix { .. } => "main_fix",
+            HeldBack::Spacing { .. } => "spacing",
         }
     }
 }
@@ -266,6 +337,17 @@ impl std::fmt::Display for HeldBack {
                 write!(f, "{repo}'s build cache is being cleared on this host")
             }
             HeldBack::Unkept { why } => write!(f, "the slot's hold could not be kept: {why}"),
+            HeldBack::MainFix {
+                ticket: Some(ticket),
+            } => {
+                write!(
+                    f,
+                    "a free slot goes first to {ticket}, the fix for red main"
+                )
+            }
+            HeldBack::MainFix { ticket: None } => {
+                write!(f, "a free slot goes first to the fix for red main")
+            }
             HeldBack::Memory { have_mb, need_mb } => write!(
                 f,
                 "{have_mb} MB of memory is free to promise, under the {need_mb} MB the build and the floor need"
@@ -273,6 +355,11 @@ impl std::fmt::Display for HeldBack {
             HeldBack::Disk { have_gb, need_gb } => write!(
                 f,
                 "{have_gb} GB of the lanes disk is free to promise, under the {need_gb} GB the build and the floor need"
+            ),
+            HeldBack::Spacing { left_secs } => write!(
+                f,
+                "a build started on this host less than {} seconds ago; the next may start in {left_secs} s",
+                START_SPACING.as_secs()
             ),
         }
     }
@@ -299,6 +386,9 @@ struct Taken {
     /// them, each with when it is given back if none does. Kept with the hold
     /// (`claim_by_ms`), so a restart restores it with the same end.
     unclaimed: HashMap<String, Instant>,
+    /// When the kept holds were last read for one past its end whose guard
+    /// is gone ([`BuildSlots::reap_ended`]).
+    ends_read: Option<Instant>,
     /// The repos whose build cache is being cleared, each with how many
     /// clears: no build of one takes a slot meanwhile.
     clearing: HashMap<String, usize>,
@@ -329,6 +419,15 @@ struct Taken {
     handles: HashMap<JobHandle, String>,
     /// How many starts are waiting for a slot.
     queued: usize,
+    /// The takes waiting for a slot that are a red main's fix, by key, each
+    /// with its need: while one of them fits, no other take is given a slot.
+    fixes: HashMap<String, Need>,
+    /// Every take waiting for a slot, by key, with its need: read again
+    /// when a slot is free, to see which are a red main's fix as of then.
+    waiting: HashMap<String, Need>,
+    /// How many of `queued` are merge checks ([`Need::first`]): a free slot
+    /// is kept for each of them before any other build takes one.
+    first_queued: usize,
     /// What the host last read of its disks and memory; `None` before its
     /// first reading, and then nothing is guarded.
     gauges: Option<Gauges>,
@@ -342,6 +441,15 @@ struct Taken {
     /// with the tickets placed on the host it held. An entry, even an empty
     /// one, opens the limit's wait condition.
     guarded: BTreeMap<Limit, BTreeSet<TicketId>>,
+    /// When the last build started here, in nanoseconds on `clock`'s
+    /// monotonic time (before its zero for a start a restart remembers):
+    /// on a host that reads its CPU pressure the next waits
+    /// [`START_SPACING`] after it. A check starts as it takes its slot; a
+    /// `yard slot run` when its guard claims the slot.
+    last_start: Option<i128>,
+    /// The clock the start spacing is read on; the system's when none is
+    /// set. A test sets a fake one.
+    clock: Option<Arc<dyn Clock>>,
 }
 
 /// A ticket waiting for a job slot.
@@ -355,6 +463,39 @@ struct Waiter {
 }
 
 impl Taken {
+    /// Now on the spacing clock's monotonic time.
+    fn monotonic(&self) -> Duration {
+        match &self.clock {
+            Some(clock) => clock.monotonic(),
+            None => SystemClock.monotonic(),
+        }
+    }
+
+    /// How long until a build may start after the last, on a host that
+    /// reads its CPU pressure; `None` when it may start now. A slot taken
+    /// for a `yard slot run` whose guard has not claimed it is a start
+    /// that has not happened yet: nothing starts beside it until it does,
+    /// or it is given back.
+    fn spacing_left(&self, gauges: &Gauges) -> Option<Duration> {
+        if !gauges.spaces_starts() {
+            return None;
+        }
+        if !self.unclaimed.is_empty() {
+            return Some(START_SPACING);
+        }
+        let since = self.monotonic().as_nanos() as i128 - self.last_start?;
+        let left = START_SPACING.as_nanos() as i128 - since;
+        u64::try_from(left)
+            .ok()
+            .filter(|left| *left > 0)
+            .map(Duration::from_nanos)
+    }
+
+    /// A build started now.
+    fn started(&mut self) {
+        self.last_start = Some(self.monotonic().as_nanos() as i128);
+    }
+
     /// Give back every slot whose claim is overdue; the keys given back.
     fn reap(&mut self) -> Vec<String> {
         let now = Instant::now();
@@ -365,12 +506,17 @@ impl Taken {
             .map(|(key, _)| key.clone())
             .collect();
         for key in &overdue {
-            self.unclaimed.remove(key);
-            self.keys.remove(key);
-            self.numbers.remove(key);
-            self.handles.retain(|_, held| held != key);
+            self.give_back(key);
         }
         overdue
+    }
+
+    /// Give back the slot `key` holds.
+    fn give_back(&mut self, key: &str) {
+        self.unclaimed.remove(key);
+        self.keys.remove(key);
+        self.numbers.remove(key);
+        self.handles.retain(|_, held| held != key);
     }
 
     /// The lowest slot number, from 1, that no key holds.
@@ -401,8 +547,31 @@ impl Taken {
     /// Why a build needing `need` may not start now, or `None` when it may.
     /// Read, tested and, by the caller, promised under one lock, so two
     /// builds cannot both pass on one reading.
+    /// What holds a build asking `need` now: [`Taken::fits`], and for a
+    /// build that is not a red main's fix, a waiting fix that would fit.
     fn held(&self, cap: u32, need: &Need) -> Option<HeldBack> {
-        if self.keys.len() >= cap as usize {
+        if let Some(why) = self.fits(cap, need) {
+            return Some(why);
+        }
+        if need.fix {
+            return None;
+        }
+        self.fixes
+            .values()
+            .find(|fix| self.fits(cap, fix).is_none())
+            .map(|fix| HeldBack::MainFix { ticket: fix.ticket })
+    }
+
+    /// What holds a build asking `need` on the host alone, waiters aside.
+    fn fits(&self, cap: u32, need: &Need) -> Option<HeldBack> {
+        // A merge check's reserved slot is kept from every build but the
+        // checks and a red main's fix, which goes ahead of them too.
+        let kept = if need.first || need.fix {
+            0
+        } else {
+            self.first_queued
+        };
+        if self.keys.len() + kept >= cap as usize {
             return Some(HeldBack::Full);
         }
         if self.clearing.contains_key(&need.repo) {
@@ -431,6 +600,11 @@ impl Taken {
             if let Some(why) = gauges.passed(limit) {
                 return Some(HeldBack::Guard { limit, why });
             }
+        }
+        if let Some(left) = self.spacing_left(gauges) {
+            return Some(HeldBack::Spacing {
+                left_secs: left.as_secs_f64().ceil() as u64,
+            });
         }
         // debt: a running build's promise counts whole, as if it used none of
         // it yet, since yardd does not read a build's own memory. Upgrade when
@@ -472,6 +646,11 @@ impl BuildSlots {
         }
     }
 
+    /// Read the start spacing on `clock` from now on: a test's fake clock.
+    pub fn set_clock(&self, clock: Arc<dyn Clock>) {
+        self.lock().clock = Some(clock);
+    }
+
     /// Keep this host's holds in `ledger`, so a restart finds them again.
     pub fn keep_in(&self, host: &str, ledger: Arc<dyn HoldLedger>) {
         let _ = self.ledger.set((host.to_string(), ledger));
@@ -504,6 +683,50 @@ impl BuildSlots {
         if let Some((_, ledger)) = self.ledger.get() {
             ledger.dropped(key);
         }
+    }
+
+    /// Give back every claimed slot whose hold is past its end and whose
+    /// guard and command's group are gone, as yardd's start does
+    /// ([`super::reserve_unfinished`]): a guard killed outright never frees
+    /// its slot. A hold whose guard still runs is extended. A hold on a host
+    /// yardd does not run is left alone. Reads the kept
+    /// holds at most every [`ENDS_EVERY`]; whether a slot was given back.
+    fn reap_ended(&self, taken: &mut Taken) -> bool {
+        let Some((host, ledger)) = self.ledger.get() else {
+            return false;
+        };
+        if taken.ends_read.is_some_and(|at| at.elapsed() < ENDS_EVERY) {
+            return false;
+        }
+        taken.ends_read = Some(Instant::now());
+        let now_ms = crate::ports::job_runner::remote::now_ms();
+        let here = ledger.runs_here(host);
+        let mut gave = false;
+        for hold in ledger.holds(host) {
+            let ended = hold.until_ms.is_some_and(|until| until < now_ms);
+            let claimed = hold.claim_by_ms.is_none() && !taken.unclaimed.contains_key(&hold.key);
+            let run = hold.key.contains(super::slot::MARK);
+            if !run || !ended || !claimed || !taken.keys.contains_key(&hold.key) {
+                continue;
+            }
+            // A worker's guard and group cannot be asked after from here:
+            // its hold is kept, as nothing says its command is gone.
+            if !here {
+                continue;
+            }
+            if super::slot::guard_alive(&hold) {
+                let grace = i64::try_from(HOLD_GRACE.as_millis()).unwrap_or(i64::MAX);
+                ledger.extended(&hold.key, now_ms.saturating_add(grace));
+            } else {
+                taken.give_back(&hold.key);
+                ledger.dropped(&hold.key);
+                gave = true;
+            }
+        }
+        if gave {
+            self.changed.notify_all();
+        }
+        gave
     }
 
     /// Change the cap. A job already running keeps its slot; when the cap
@@ -901,25 +1124,101 @@ impl BuildSlots {
         noted: &dyn Fn(&HeldBack),
         gone: &mut dyn FnMut() -> bool,
     ) -> Result<u32, HeldBack> {
+        self.take_refreshing(key, bound, need, noted, gone, &mut |asked| asked.fix)
+    }
+
+    /// [`BuildSlots::take_unless`], asking `fix_now` about once a second
+    /// whether the ticket is still a red main's fix: a mark cleared, or main
+    /// gone green, while the build waits sends it back to the plain order,
+    /// and a mark set since takes it to the front (order.md, Amendment
+    /// 2026-12-12). `fix_now` runs outside the slots' lock.
+    pub fn take_refreshing(
+        &self,
+        key: &str,
+        bound: Duration,
+        need: &Need,
+        noted: &dyn Fn(&HeldBack),
+        gone: &mut dyn FnMut() -> bool,
+        fix_now: &mut dyn FnMut(&Need) -> bool,
+    ) -> Result<u32, HeldBack> {
         let deadline = Instant::now() + bound;
+        let mut need = need.clone();
+        let mut asked = Instant::now();
+        let mut synced = false;
         let mut taken = self.lock();
         if let Some(number) = taken.numbers.get(key) {
             return Ok(*number);
         }
         taken.queued += 1;
+        taken.waiting.insert(key.to_string(), need.clone());
+        if need.fix {
+            taken.fixes.insert(key.to_string(), need.clone());
+        }
+        if need.first {
+            taken.first_queued += 1;
+        }
         self.changed.notify_all();
         let mut cause = None;
         let granted = loop {
+            // Who is a fix is read again when a slot is free for this build
+            // (and about once a second), not only as of when each began to
+            // wait, so the order follows the state as the slot frees.
+            if asked.elapsed() >= Duration::from_secs(1)
+                || (!synced && taken.fits(self.cap(), &need).is_none())
+            {
+                let others: Vec<(String, Need)> = taken
+                    .waiting
+                    .iter()
+                    .map(|(other, waits)| (other.clone(), waits.clone()))
+                    .collect();
+                drop(taken);
+                let mut now = Vec::new();
+                for (other, waits) in others {
+                    let fix = if other == key {
+                        fix_now(&need)
+                    } else {
+                        fix_now(&waits)
+                    };
+                    now.push((other, fix));
+                }
+                taken = self.lock();
+                asked = Instant::now();
+                synced = true;
+                let mut changed = false;
+                for (other, fix) in now {
+                    let Some(waits) = taken.waiting.get_mut(&other) else {
+                        continue;
+                    };
+                    if waits.fix == fix {
+                        continue;
+                    }
+                    waits.fix = fix;
+                    let waits = waits.clone();
+                    if other == key {
+                        need.fix = fix;
+                    }
+                    if fix {
+                        taken.fixes.insert(other, waits);
+                    } else {
+                        taken.fixes.remove(&other);
+                    }
+                    changed = true;
+                }
+                if changed {
+                    self.changed.notify_all();
+                }
+            }
             for reaped in taken.reap() {
                 self.forget(&reaped);
             }
-            let why = match taken.held(self.cap(), need) {
+            let why = match taken.held(self.cap(), &need) {
+                Some(_) if self.reap_ended(&mut taken) => continue,
                 Some(why) => why,
                 None => {
                     // The slot is given only once its hold is kept, so a
                     // restart finds every slot in use.
                     let number = taken.lowest_free();
-                    match self.keep(key, number, need) {
+                    match self.keep(key, number, &need) {
                         Ok(()) => break Ok(number),
                         Err(why) => HeldBack::Unkept { why },
                     }
@@ -941,6 +1240,7 @@ impl BuildSlots {
             }
             // A wait wakes at least this often, to see a caller gone and a
             // claim overdue.
+            synced = false;
             taken = self
                 .changed
                 .wait_timeout(taken, left.min(Duration::from_millis(250)))
@@ -948,7 +1248,15 @@ impl BuildSlots {
                 .0;
         };
         taken.queued -= 1;
+        taken.waiting.remove(key);
+        taken.fixes.remove(key);
+        if need.first {
+            taken.first_queued -= 1;
+        }
         if let Ok(number) = granted {
+            if need.claim_within.is_none() {
+                taken.started();
+            }
             taken.keys.insert(key.to_string(), need.clone());
             taken.numbers.insert(key.to_string(), number);
             if let Some(within) = need.claim_within {
@@ -980,15 +1288,49 @@ impl BuildSlots {
         if !taken.keys.contains_key(key) {
             return Ok(false);
         }
+        // The first claim is the build's start: a host that went past its CPU
+        // ceiling since the slot was granted starts nothing. The hold is kept
+        // unclaimed, its deadline renewed, for the guard to ask again.
+        if taken.unclaimed.contains_key(key)
+            && let Some(why) = taken
+                .gauges
+                .as_ref()
+                .and_then(|gauges| gauges.passed(Limit::Cpu))
+        {
+            // The start waits on the guard, as a build waiting for a slot
+            // does: its ticket opens `host:<name>:cpu`, and the guard, which
+            // goes on asking while the answer says so ([`CPU_HELD`]), claims
+            // once the host is back within the ceiling.
+            let ticket = taken.keys.get(key).and_then(|need| need.ticket);
+            taken.guarded.entry(Limit::Cpu).or_default().extend(ticket);
+            taken
+                .unclaimed
+                .insert(key.to_string(), Instant::now() + CLAIM_WITHIN);
+            return Err(format!("{CPU_HELD}: {why}"));
+        }
         // A claimed hold is written again when its guard names a new `pid`:
         // the command's group, once the command runs.
         if taken.unclaimed.contains_key(key) || pid.is_some() {
             if let Some((_, ledger)) = self.ledger.get() {
                 ledger.claimed(key, pid)?;
             }
+            // Each claim that is kept is the command's start (or, with the
+            // group's pid, its running): the next build waits from the
+            // latest, also for a hold a restart found already claimed.
             taken.unclaimed.remove(key);
+            taken.started();
         }
         Ok(true)
+    }
+
+    /// A build started `ago` before now, as the store kept it across a
+    /// restart: the next start waits out what remains of its 30 seconds.
+    pub fn restore_start(&self, ago: Duration) {
+        let mut taken = self.lock();
+        let at = taken.monotonic().as_nanos() as i128 - ago.as_nanos() as i128;
+        // A start the gate saw since is newer than the oldest build the store
+        // still holds a slot for: a reconnect does not move the clock back.
+        taken.last_start = Some(taken.last_start.map_or(at, |last| last.max(at)));
     }
 
     /// Whether the slot `key` holds waits for its guard to claim it.
@@ -1513,6 +1855,10 @@ impl JobRunner for Gated<'_> {
         self.jobs.can_resume(job)
     }
 
+    fn same_harness(&self, job: &JobHandle, model: &str) -> bool {
+        self.jobs.same_harness(job, model)
+    }
+
     fn tools(&self, job: &JobHandle) -> Option<crate::worker::protocol::JobTools> {
         self.jobs.tools(job)
     }
@@ -1651,9 +1997,15 @@ impl Gated<'_> {
         let mut number = None;
         if slot {
             (self.clear)();
+            // The merge step's check goes ahead of builds waiting.
+            let need = Need {
+                first: spec.command.is_some(),
+                ..(self.need)(spec.ticket)
+            };
+            let fix_now = &mut |asked: &Need| asked.ticket.is_some_and(|t| (self.need)(t).fix);
             match self
                 .slots
-                .take_noting(key, self.queue, &(self.need)(spec.ticket), &noted)
+                .take_refreshing(key, self.queue, &need, &noted, &mut || false, fix_now)
             {
                 Ok(taken) => number = Some(taken),
                 Err(why) => {
@@ -1829,11 +2181,14 @@ impl Gated<'_> {
 }
 
 #[cfg(test)]
+mod cpu_tests;
+
+#[cfg(test)]
 mod tests {
     use std::collections::HashSet;
     use std::path::PathBuf;
     use std::sync::Arc;
-    use std::sync::atomic::{AtomicBool, AtomicUsize};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     use super::*;
     use crate::ports::job_runner::{JobModel, JobOutput};
@@ -1943,12 +2298,14 @@ mod tests {
                 usage: Default::default(),
                 output: JobOutput::None,
                 errors: None,
+                cut: false,
             })
         }
     }
 
     fn spec(kind: JobKind) -> JobSpec {
         JobSpec {
+            models: None,
             command: None,
             quota: Default::default(),
             not_harness: Vec::new(),
@@ -1970,6 +2327,8 @@ mod tests {
             merge_review: None,
             activation: None,
             docs: String::new(),
+            lane: Default::default(),
+            token_limit: None,
             slot: None,
         }
     }
@@ -2076,6 +2435,7 @@ mod tests {
         gated(&jobs, &slots, FOREVER, |gate| {
             let head = crate::types::CommitSha("abc123".to_string());
             let review = JobSpec {
+                models: None,
                 head: Some(head.clone()),
                 ..spec(JobKind::Review)
             };
@@ -2084,6 +2444,8 @@ mod tests {
         });
     }
 
+    /// The gate gives the slot numbers; which checkout a number runs in is the
+    /// live runner's, tested in `two_checks_at_once_run_in_their_slots_own_checkouts`.
     #[test]
     fn two_checks_at_once_get_different_slots_and_a_later_one_reuses_a_freed_one() {
         let jobs = Held::default();
@@ -2359,7 +2721,7 @@ mod tests {
             mem_pressure: None,
             min_avail_mem_pct: 10,
             max_mem_pressure: None,
-            clear_below_gb: 0,
+            ..Default::default()
         }
     }
 
@@ -2372,6 +2734,8 @@ mod tests {
             disk_gb,
             hold_secs: None,
             claim_within: None,
+            fix: false,
+            first: false,
         }
     }
 
@@ -2508,6 +2872,136 @@ mod tests {
             slots.take("b3", Duration::ZERO, &need("small", 0, 0)),
             Ok(2)
         );
+    }
+
+    #[test]
+    fn a_merge_check_takes_the_next_free_slot_ahead_of_a_build_waiting_first() {
+        let slots = Arc::new(BuildSlots::new(1));
+        assert_eq!(slots.take("b1", Duration::ZERO, &need("r", 0, 0)), Ok(1));
+        let build = {
+            let slots = slots.clone();
+            std::thread::spawn(move || slots.take("b2", FOREVER, &need("r", 0, 0)))
+        };
+        slots.until(|taken| taken.queued == 1);
+        let merge = {
+            let slots = slots.clone();
+            let check = Need {
+                first: true,
+                ..need("r", 0, 0)
+            };
+            std::thread::spawn(move || slots.take("m1", FOREVER, &check))
+        };
+        slots.until(|taken| taken.queued == 2);
+
+        slots.free_key("b1");
+        assert_eq!(merge.join().unwrap(), Ok(1));
+        assert_eq!(slots.queued(), 1, "the build still waits");
+        slots.free_key("m1");
+        assert_eq!(build.join().unwrap(), Ok(1));
+    }
+
+    /// order.md, Amendment 2026-12-12: a red main's fix goes ahead of a merge
+    /// check too; the check's reserved slot is not kept from it.
+    #[test]
+    fn a_red_mains_fix_takes_the_next_free_slot_ahead_of_a_merge_check() {
+        let slots = Arc::new(BuildSlots::new(1));
+        assert_eq!(slots.take("b1", Duration::ZERO, &need("r", 0, 0)), Ok(1));
+        let merge = {
+            let slots = slots.clone();
+            let check = Need {
+                first: true,
+                ..need("r", 0, 0)
+            };
+            std::thread::spawn(move || slots.take("m1", FOREVER, &check))
+        };
+        slots.until(|taken| taken.queued == 1);
+        let fix = {
+            let slots = slots.clone();
+            let fix = Need {
+                fix: true,
+                ..need("r", 0, 0)
+            };
+            std::thread::spawn(move || slots.take("f1", FOREVER, &fix))
+        };
+        slots.until(|taken| taken.queued == 2);
+
+        slots.free_key("b1");
+        assert_eq!(fix.join().unwrap(), Ok(1));
+        assert_eq!(slots.queued(), 1, "the merge check still waits");
+        slots.free_key("f1");
+        assert_eq!(merge.join().unwrap(), Ok(1));
+    }
+
+    /// A build is a red main's fix as of when a slot frees, not as of when
+    /// it began to wait: a mark cleared, or main gone green, puts it back
+    /// behind a fix, and a mark set since takes it ahead of a plain build.
+    #[test]
+    fn a_waiting_build_is_a_fix_as_of_when_the_slot_frees() {
+        // (marked when it began to wait, marked later, the one that wins)
+        for (was, now, winner) in [(true, false, "other"), (false, true, "waiter")] {
+            let slots = Arc::new(BuildSlots::new(1));
+            assert_eq!(slots.take("b1", Duration::ZERO, &need("r", 0, 0)), Ok(1));
+            let marked = Arc::new(AtomicBool::new(was));
+            let waiter = {
+                let (slots, marked) = (slots.clone(), marked.clone());
+                std::thread::spawn(move || {
+                    let first = Need {
+                        fix: was,
+                        ticket: Some(TicketId(1)),
+                        ..need("r", 0, 0)
+                    };
+                    slots.take_refreshing(
+                        "waiter",
+                        FOREVER,
+                        &first,
+                        &|_| {},
+                        &mut || false,
+                        &mut |asked| {
+                            asked.ticket != Some(TicketId(1)) && was
+                                || asked.ticket == Some(TicketId(1))
+                                    && marked.load(Ordering::SeqCst)
+                        },
+                    )
+                })
+            };
+            slots.until(|taken| taken.queued == 1);
+            // The other is a fix throughout when the waiter's mark clears,
+            // and a plain build when the waiter's mark is set.
+            let other = {
+                let slots = slots.clone();
+                let marked = marked.clone();
+                let second = Need {
+                    fix: was,
+                    ticket: Some(TicketId(2)),
+                    ..need("r", 0, 0)
+                };
+                std::thread::spawn(move || {
+                    slots.take_refreshing(
+                        "other",
+                        FOREVER,
+                        &second,
+                        &|_| {},
+                        &mut || false,
+                        &mut |asked| {
+                            asked.ticket != Some(TicketId(1)) && was
+                                || asked.ticket == Some(TicketId(1))
+                                    && marked.load(Ordering::SeqCst)
+                        },
+                    )
+                })
+            };
+            slots.until(|taken| taken.queued == 2);
+            // The slot frees at once after the mark changes: nothing waits
+            // for a once-a-second refresh in between.
+            marked.store(now, Ordering::SeqCst);
+            slots.free_key("b1");
+            slots.until(|taken| taken.keys.len() == 1);
+            let held = slots.lock().keys.keys().next().cloned().unwrap();
+            assert_eq!(held, winner, "marked {was} then {now}");
+            slots.free_key(&held);
+            waiter.join().unwrap().unwrap();
+            other.join().unwrap().unwrap();
+        }
     }
 
     #[test]
@@ -2660,6 +3154,7 @@ mod tests {
 
     fn model_job(ticket: TicketId) -> JobSpec {
         JobSpec {
+            models: None,
             ticket,
             ..spec(JobKind::Build)
         }
@@ -2699,6 +3194,7 @@ mod tests {
         // A second model job is held at once, not queued: the pass ends as a
         // wait on yardd and nothing starts.
         let review = JobSpec {
+            models: None,
             ticket: ids[0],
             ..spec(JobKind::Review)
         };
@@ -2713,6 +3209,7 @@ mod tests {
         // A check takes a build slot and no job slot; the model job took
         // no build slot.
         let check = JobSpec {
+            models: None,
             ticket: ids[0],
             ..spec(JobKind::Check)
         };
@@ -2792,6 +3289,25 @@ mod tests {
         assert!(try_job(&gate, fix), "the fix runs over the role's cap");
         assert_eq!(slots.jobs_in_use(), 2);
         assert!(!try_job(&gate, second_fix), "one fix per repo");
+    }
+
+    #[test]
+    fn a_held_release_on_a_green_main_gives_no_fix_first_claim_on_slots() {
+        let (store, ids) = claimed(1);
+        let fix = ids[0];
+        store
+            .set_fixes_main(fix, true, "surveyor", Some("main is red"))
+            .unwrap();
+        let repo = store.ticket(fix).unwrap().repo;
+        store
+            .condition_open(&crate::store::release_condition(&repo), None)
+            .unwrap();
+        assert!(
+            !fixes_red_main(&store, fix),
+            "a release is held, main is green"
+        );
+        store.record_main(&repo, true).unwrap();
+        assert!(fixes_red_main(&store, fix));
     }
 
     #[test]
@@ -2876,6 +3392,7 @@ mod tests {
         let (store, ids) = claimed(1);
         let gate = gate(&jobs, &slots, &store, FOREVER);
         let activation = JobSpec {
+            models: None,
             ticket: ids[0],
             ..spec(JobKind::Activation)
         };
@@ -2897,6 +3414,7 @@ mod tests {
         let (store, ids) = claimed(1);
         let gate = gate(&jobs, &slots, &store, FOREVER);
         let summary = JobSpec {
+            models: None,
             ticket: ids[0],
             ..spec(JobKind::Summarise)
         };
@@ -3083,6 +3601,7 @@ mod tests {
         let (store, ids) = claimed(1);
         let gate = gate(&jobs, &slots, &store, Duration::ZERO);
         let check = JobSpec {
+            models: None,
             ticket: ids[0],
             ..spec(JobKind::Check)
         };
@@ -3103,12 +3622,14 @@ mod tests {
         assert!(!try_job(&gate, first));
         slots.free_key("x");
         let check = JobSpec {
+            models: None,
             ticket: first,
             ..spec(JobKind::Check)
         };
         gate.start("c1", &check).unwrap();
         assert!(slots.job_waiting().is_empty());
         let review = JobSpec {
+            models: None,
             ticket: second,
             ..spec(JobKind::Review)
         };
@@ -3256,6 +3777,7 @@ mod tests {
         let run = store.start_run(ticket, "lane-host").unwrap();
         let job = store.new_job(run, ticket, JobKind::Review).unwrap();
         let spec = JobSpec {
+            models: None,
             ticket,
             ..spec(JobKind::Review)
         };
@@ -3294,6 +3816,7 @@ mod tests {
         match gate.start(
             key,
             &JobSpec {
+                models: None,
                 ticket,
                 ..spec(kind)
             },
@@ -3315,7 +3838,9 @@ mod tests {
             | HeldBack::Clearing { .. }
             | HeldBack::Unkept { .. }
             | HeldBack::Memory { .. }
-            | HeldBack::Disk { .. } => held.cause(),
+            | HeldBack::Disk { .. }
+            | HeldBack::Spacing { .. }
+            | HeldBack::MainFix { .. } => held.cause(),
         };
         let held =
             |slots: &BuildSlots, need: &Need| slots.take("b", Duration::ZERO, need).unwrap_err();
@@ -3385,6 +3910,71 @@ mod tests {
         assert_eq!(told.try_iter().collect::<Vec<_>>(), Vec::<&str>::new());
     }
 
+    /// order.md, Amendment 2026-12-12: a red main's fix takes the next free
+    /// slot ahead of a build without the mark that waited longer; the other
+    /// waits as `main_fix` and takes the slot after it. A fix the host does
+    /// not fit holds nobody back.
+    #[test]
+    fn a_red_mains_fix_takes_the_next_free_slot_first() {
+        let slots = Arc::new(BuildSlots::new(1));
+        slots.reserve("x", None);
+        let (tell, told) = std::sync::mpsc::channel();
+        let plain = {
+            let (slots, tell) = (slots.clone(), tell.clone());
+            std::thread::spawn(move || {
+                let noted = |why: &HeldBack| tell.send(("plain", why.cause())).unwrap();
+                let got = slots.take_noting("plain", FOREVER, &need("small", 0, 0), &noted);
+                tell.send(("plain", "took")).unwrap();
+                got
+            })
+        };
+        assert_eq!(told.recv().unwrap(), ("plain", "full"));
+        let fix = Need {
+            fix: true,
+            ticket: Some(TicketId(2)),
+            ..need("small", 0, 0)
+        };
+        let fixing = {
+            let (slots, tell) = (slots.clone(), tell.clone());
+            std::thread::spawn(move || {
+                let noted = |why: &HeldBack| tell.send(("fix", why.cause())).unwrap();
+                let got = slots.take_noting("fix", FOREVER, &fix, &noted);
+                tell.send(("fix", "took")).unwrap();
+                got
+            })
+        };
+        assert_eq!(told.recv().unwrap(), ("fix", "full"));
+        slots.free_key("x");
+        let mut seen = Vec::new();
+        while seen.last() != Some(&("fix", "took")) {
+            seen.push(told.recv().unwrap());
+        }
+        assert!(!seen.contains(&("plain", "took")), "{seen:?}");
+        assert_eq!(fixing.join().unwrap(), Ok(1));
+        slots.free_key("fix");
+        assert_eq!(plain.join().unwrap(), Ok(1));
+
+        // A fix held by its repo's ceiling does not hold back another repo.
+        let slots = BuildSlots::new(2);
+        let ceiling = Need {
+            builds: Some(1),
+            fix: true,
+            ..need("large", 0, 0)
+        };
+        slots.reserve_with("l1", None, ceiling.clone());
+        let waiting = Arc::new(slots);
+        let fixing = {
+            let slots = waiting.clone();
+            std::thread::spawn(move || slots.take("fix", Duration::from_millis(300), &ceiling))
+        };
+        waiting.until(|taken| taken.fixes.contains_key("fix"));
+        assert_eq!(
+            waiting.take("small", Duration::ZERO, &need("small", 0, 0)),
+            Ok(2)
+        );
+        assert!(fixing.join().unwrap().is_err());
+    }
+
     /// A check held for a build slot waits as `build_slot` on the pass's
     /// host, holding a lane, with the cause; a new cause splits the row, and
     /// the job's start ends it. Build and fix jobs take no build slot.
@@ -3429,6 +4019,7 @@ mod tests {
         gate.start(
             "k",
             &JobSpec {
+                models: None,
                 ticket: id,
                 ..spec(kind)
             },
@@ -3632,6 +4223,65 @@ mod tests {
         }
     }
 
+    /// A job that wraps the one started under a gate, noting the `models`
+    /// override of each spec it is handed.
+    struct SeesModels<'a> {
+        held: &'a Held,
+        seen: Mutex<Vec<Option<JobKind>>>,
+    }
+
+    impl JobRunner for SeesModels<'_> {
+        fn start(&self, key: &str, spec: &JobSpec) -> Result<JobHandle, PortError> {
+            self.seen.lock().unwrap().push(spec.models);
+            self.held.start(key, spec)
+        }
+        fn find(&self, key: &str) -> Result<Option<JobHandle>, PortError> {
+            self.held.find(key)
+        }
+        fn stop(&self, key: &str) -> Result<(), PortError> {
+            self.held.stop(key)
+        }
+        fn wait(&self, job: &JobHandle) -> Result<JobState, PortError> {
+            self.held.wait(job)
+        }
+        fn result(&self, job: &JobHandle) -> Result<JobResult, PortError> {
+            self.held.result(job)
+        }
+    }
+
+    /// A node's `models` override reaches the runner through the gate, so
+    /// the job walks the configured list and not its kind's.
+    #[test]
+    fn the_gate_forwards_a_node_s_models_override_to_the_runner() {
+        let held = Held::default();
+        let slots = Arc::new(BuildSlots::new(1));
+        let (store, _) = store();
+        let id = ticket(&store, "t", &[]).id;
+        store.claim(id, HOLDER, LEASE).unwrap();
+        let peek = SeesModels {
+            held: &held,
+            seen: Mutex::new(Vec::new()),
+        };
+        let gated = Gated {
+            jobs: &peek,
+            ..gate(&held, &slots, &store, FOREVER)
+        };
+        gated
+            .start(
+                "k",
+                &JobSpec {
+                    models: Some(JobKind::Diagnose),
+                    ticket: id,
+                    ..spec(JobKind::Build)
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            peek.seen.lock().unwrap().as_slice(),
+            [Some(JobKind::Diagnose)]
+        );
+    }
+
     /// worker.md 6b: the build slot's row ends when the slot is taken, not
     /// when the launch that follows returns.
     #[test]
@@ -3665,6 +4315,7 @@ mod tests {
             .start(
                 "k",
                 &JobSpec {
+                    models: None,
                     ticket: id,
                     ..spec(JobKind::Check)
                 },

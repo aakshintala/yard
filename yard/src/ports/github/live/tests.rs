@@ -250,6 +250,8 @@ fn read(pull_json: String, runs: String, statuses_json: String) -> Vec<Reply> {
 
 fn open_pr_request() -> OpenPr {
     OpenPr {
+        draft: false,
+        labels: Vec::new(),
         repo: REPO.to_string(),
         branch: "yard/t-1".to_string(),
         head: CommitSha("c1".to_string()),
@@ -363,7 +365,7 @@ fn the_jwt_is_signed_with_the_time_taken_after_the_key_is_read() {
 #[test]
 fn a_401_on_a_jwt_call_is_retried_once_with_a_fresh_jwt() {
     let status = "POST /repos/example/widgets/statuses/c1";
-    // The clock moves ten minutes between the refused JWT and its retry, as a
+    // The clock moves ten seconds between the refused JWT and its retry, as a
     // slow key read or a slow answer would move it.
     let (store, clock) = store();
     let moved = clock.clone();
@@ -373,7 +375,7 @@ fn a_401_on_a_jwt_call_is_retried_once_with_a_fresh_jwt() {
             401,
             r#"{"message": "A JSON web token could not be decoded"}"#,
         )
-        .before_send(move || moved.advance(Duration::from_secs(600))),
+        .before_send(move || moved.advance(Duration::from_secs(10))),
         installation(),
         token(1),
         reply(status, 201, "{}"),
@@ -388,15 +390,15 @@ fn a_401_on_a_jwt_call_is_retried_once_with_a_fresh_jwt() {
     let sent = stub.sent();
     assert_eq!(sent.len(), 4, "{:?}", stub.lines());
     // Times in seconds: the store's clock starts at 1 s, and the retry comes
-    // at 601 s. Each claim is 60 s before `iat` and 540 s after it.
+    // at 11 s. Each claim is 60 s before `iat` and 540 s after it.
     let refused = jwt_claims(&sent[0].authorization);
     assert_eq!(refused["iss"], REVIEWER_APP.to_string());
     assert_eq!(refused["iat"], 1 - 60);
     for retried in [1, 2] {
         let claims = jwt_claims(&sent[retried].authorization);
         assert_eq!(claims["iss"], REVIEWER_APP.to_string());
-        assert_eq!(claims["iat"], 601 - 60, "call {retried}");
-        assert_eq!(claims["exp"], 601 + 540, "call {retried}");
+        assert_eq!(claims["iat"], 11 - 60, "call {retried}");
+        assert_eq!(claims["exp"], 11 + 540, "call {retried}");
     }
     assert_eq!(sent[3].authorization, "Bearer tok-1");
 }
@@ -678,9 +680,10 @@ fn fetch_pr_reads_the_head_the_state_and_both_kinds_of_check() {
                 },
                 check("deploy", CheckState::Pending),
             ],
-            conflicting: false,
+            mergeable: Mergeable::Unknown,
             merge_commit: None,
             behind: false,
+            draft: false,
         }
     );
     let merged = h.github.fetch_pr(REPO, PrNumber(7)).unwrap();
@@ -699,21 +702,31 @@ fn fetch_pr_reads_the_head_the_state_and_both_kinds_of_check() {
 }
 
 #[test]
-fn fetch_pr_reads_a_conflict_and_takes_an_unknown_mergeable_as_no_conflict() {
-    let mergeable = |value: &str| {
-        pull(7, "open", "null", "c1").replacen('{', &format!(r#"{{"mergeable": {value}, "#), 1)
-    };
+fn fetch_pr_reads_the_mergeable_state_and_a_dirty_merge_state_as_a_conflict() {
+    let mergeable =
+        |fields: &str| pull(7, "open", "null", "c1").replacen('{', &format!("{{{fields}, "), 1);
+    let cases = [
+        (r#""mergeable": false"#, Mergeable::Conflicting),
+        (r#""mergeable": null"#, Mergeable::Unknown),
+        (r#""mergeable": true"#, Mergeable::Mergeable),
+        (
+            r#""mergeable": null, "mergeable_state": "dirty""#,
+            Mergeable::Conflicting,
+        ),
+    ];
     let mut script = vec![installation(), token(1)];
-    for value in ["false", "null", "true"] {
-        script.extend(read(mergeable(value), check_runs(&[]), statuses(&[])));
+    for (fields, _) in cases {
+        script.extend(read(mergeable(fields), check_runs(&[]), statuses(&[])));
     }
     let stub = Stub::start(script);
     let h = harness(&stub, "mergeable");
 
-    let seen: Vec<bool> = (0..3)
-        .map(|_| h.github.fetch_pr(REPO, PrNumber(7)).unwrap().conflicting)
+    let seen: Vec<Mergeable> = cases
+        .iter()
+        .map(|_| h.github.fetch_pr(REPO, PrNumber(7)).unwrap().mergeable)
         .collect();
-    assert_eq!(seen, [true, false, false]);
+    let wanted: Vec<Mergeable> = cases.iter().map(|(_, state)| *state).collect();
+    assert_eq!(seen, wanted);
 }
 
 #[test]
@@ -740,21 +753,33 @@ fn merge_squashes_at_the_head_and_tells_a_moved_head_from_an_unmergeable_pr() {
     ]);
     let h = harness(&stub, "merge");
     let head = CommitSha("c1".to_string());
+    let squash = Squash {
+        title: "Widgets fit (#7)".to_string(),
+        message: "Closes #3".to_string(),
+    };
 
-    let moved = h.github.merge(REPO, PrNumber(7), &head).unwrap_err();
+    let moved = h
+        .github
+        .merge(REPO, PrNumber(7), &head, &squash)
+        .unwrap_err();
     assert!(matches!(moved, PortError::HeadMoved { .. }), "{moved}");
-    let blocked = h.github.merge(REPO, PrNumber(7), &head).unwrap_err();
+    let blocked = h
+        .github
+        .merge(REPO, PrNumber(7), &head, &squash)
+        .unwrap_err();
     assert!(
         matches!(blocked, PortError::NotMergeable { .. }),
         "{blocked}"
     );
     assert_eq!(
-        h.github.merge(REPO, PrNumber(7), &head).unwrap(),
+        h.github.merge(REPO, PrNumber(7), &head, &squash).unwrap(),
         CommitSha("m1".to_string())
     );
     let sent: Value = serde_json::from_str(&stub.sent()[2].body).unwrap();
     assert_eq!(sent["sha"], "c1");
     assert_eq!(sent["merge_method"], "squash");
+    assert_eq!(sent["commit_title"], "Widgets fit (#7)");
+    assert_eq!(sent["commit_message"], "Closes #3");
 }
 
 const MARKER: &str = "<!-- yard:resolution t-1 -->";
@@ -1002,6 +1027,92 @@ fn a_secondary_rate_limit_with_no_wait_given_is_waited_out_for_a_minute() {
     );
 }
 
+const DRAFT_PULL: &str = r#"{"number": 7, "state": "open", "merged_at": null, "draft": true,
+    "node_id": "PR_7", "head": {"sha": "c1", "ref": "yard/t-1"}, "base": {"ref": "main"}}"#;
+
+fn graphql_limited() -> Reply {
+    reply(
+        "POST /graphql",
+        200,
+        r#"{"errors": [{"type": "RATE_LIMITED", "message": "API rate limit exceeded for user ID 1."}]}"#,
+    )
+}
+
+#[test]
+fn a_graphql_rate_limit_answered_with_200_is_waited_out_and_retried() {
+    let stub = Stub::start(vec![
+        installation(),
+        token(1),
+        reply("GET /repos/example/widgets/pulls/7", 200, DRAFT_PULL),
+        graphql_limited().header("retry-after", "9"),
+        reply(
+            "POST /graphql",
+            200,
+            r#"{"data": {"markPullRequestReadyForReview": {"pullRequest": {"isDraft": false}}}}"#,
+        ),
+    ]);
+    let h = harness(&stub, "graphql-limit");
+
+    h.github.mark_ready(REPO, PrNumber(7)).unwrap();
+    assert_eq!(*h.slept.borrow(), [Duration::from_secs(9)]);
+}
+
+#[test]
+fn a_graphql_rate_limit_that_outlasts_the_retries_is_a_rate_limit_not_a_failure() {
+    let stub = Stub::start(vec![
+        installation(),
+        token(1),
+        reply("GET /repos/example/widgets/pulls/7", 200, DRAFT_PULL),
+        // No headers: GitHub's minimum, then the repeat goes to the conductor.
+        graphql_limited(),
+        graphql_limited(),
+    ]);
+    let h = harness(&stub, "graphql-limit-twice");
+
+    let error = h.github.mark_ready(REPO, PrNumber(7)).unwrap_err();
+    assert_eq!(*h.slept.borrow(), [Duration::from_secs(60)]);
+    assert!(
+        matches!(&error, PortError::RateLimited { message, .. }
+            if message.contains("200") && message.contains("API rate limit exceeded")),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_graphql_refusal_that_is_no_rate_limit_is_a_failure() {
+    let stub = Stub::start(vec![
+        installation(),
+        token(1),
+        reply("GET /repos/example/widgets/pulls/7", 200, DRAFT_PULL),
+        reply(
+            "POST /graphql",
+            200,
+            r#"{"errors": [{"type": "FORBIDDEN", "message": "Resource not accessible by integration"}]}"#,
+        ),
+    ]);
+    let h = harness(&stub, "graphql-refused");
+
+    let error = h.github.mark_ready(REPO, PrNumber(7)).unwrap_err();
+    assert!(matches!(error, PortError::Failed { .. }), "{error}");
+    assert!(error.to_string().contains("not accessible"), "{error}");
+    assert!(h.slept.borrow().is_empty());
+}
+
+#[test]
+fn the_read_of_a_pr_shows_whether_it_is_a_draft() {
+    let mut script = vec![installation(), token(1)];
+    script.extend(read(DRAFT_PULL.to_string(), check_runs(&[]), statuses(&[])));
+    script.extend(read(
+        pull(7, "open", "null", "c1"),
+        check_runs(&[]),
+        statuses(&[]),
+    ));
+    let stub = Stub::start(script);
+    let h = harness(&stub, "draft-read");
+    assert!(h.github.fetch_pr(REPO, PrNumber(7)).unwrap().draft);
+    assert!(!h.github.fetch_pr(REPO, PrNumber(7)).unwrap().draft);
+}
+
 #[test]
 fn retries_stop_after_a_bound_and_a_plain_403_is_not_retried() {
     let get = "GET /repos/example/widgets/pulls/7";
@@ -1134,7 +1245,9 @@ fn a_5xx_answer_is_a_wait_and_not_a_failure() {
     for error in [
         h.github.fetch_pr(REPO, PrNumber(7)).unwrap_err(),
         h.github.fetch_pr(REPO, PrNumber(7)).unwrap_err(),
-        h.github.merge(REPO, PrNumber(7), &head).unwrap_err(),
+        h.github
+            .merge(REPO, PrNumber(7), &head, &Squash::default())
+            .unwrap_err(),
     ] {
         match error {
             PortError::RateLimited { wait, message, .. } => {
@@ -1148,19 +1261,59 @@ fn a_5xx_answer_is_a_wait_and_not_a_failure() {
     assert_eq!(stub.sent().len(), 5);
 }
 
+/// A stub whose URL every connection to is refused and no listener can take:
+/// binding port 0 hands out some other port, so nothing ever listens on 0.
+/// A freed ephemeral port is no good: a parallel test's stub can be handed
+/// it, and a request meant to be refused eats that stub's script (t-528).
+fn refused_stub() -> Stub {
+    let mut stub = Stub::start(Vec::new());
+    stub.url = "http://127.0.0.1:0".to_string();
+    stub
+}
+
 /// #172: a connection GitHub never answers is a wait too.
 #[test]
 fn a_refused_connection_is_a_wait_and_not_a_failure() {
-    let mut stub = Stub::start(Vec::new());
-    let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    stub.url = format!("http://{}", closed.local_addr().unwrap());
-    drop(closed);
+    let stub = refused_stub();
     let h = harness(&stub, "refused");
 
     match h.github.fetch_pr(REPO, PrNumber(7)).unwrap_err() {
-        PortError::RateLimited { wait, .. } => assert_eq!(wait, OUTAGE_WAIT),
+        PortError::RateLimited { wait, message, .. } => {
+            assert_eq!(wait, OUTAGE_WAIT);
+            assert!(message.contains("GET "), "{message}");
+        }
         other => panic!("expected a wait, got {other}"),
     }
+}
+
+/// The flake behind `instances_sharing_a_cache_make_one_token` (t-528): the
+/// refused test used to free an ephemeral port and send a request to it.
+/// Parallel tests bind port 0 too, so another test's stub could be handed that
+/// port in between, and the request used up the first line of its script. A
+/// listener binding the address `refused_stub` points at must never get that
+/// port, and must see no connection from a request sent to it.
+#[test]
+fn a_refused_connection_test_must_not_reach_a_listener_that_took_its_port() {
+    let stub = refused_stub();
+    let refused_port: u16 = stub.url.rsplit(':').next().unwrap().parse().unwrap();
+    // Another test's stub binds the refused address, as the kernel may hand it out.
+    let taken = std::net::TcpListener::bind(("127.0.0.1", refused_port)).unwrap();
+    assert_ne!(
+        taken.local_addr().unwrap().port(),
+        refused_port,
+        "a listener can take the port the refused test sends to"
+    );
+    taken.set_nonblocking(true).unwrap();
+    let h = harness(&stub, "refused-taken");
+
+    let _ = h.github.fetch_pr(REPO, PrNumber(7));
+
+    // fetch_pr has returned: any connection it made is in the backlog already.
+    let accepted = taken.accept();
+    assert!(
+        matches!(&accepted, Err(e) if e.kind() == std::io::ErrorKind::WouldBlock),
+        "the refused-connection test's request reached another listener: {accepted:?}"
+    );
 }
 
 #[test]
@@ -1217,6 +1370,8 @@ fn a_branch_name_with_an_ampersand_is_searched_whole() {
     ]);
     let h = harness(&stub, "encoded");
     let request = OpenPr {
+        draft: false,
+        labels: Vec::new(),
         branch: "fix/a&b".to_string(),
         ..open_pr_request()
     };
@@ -1361,10 +1516,17 @@ fn one_ticket_router(line: &str) -> Reply {
         "GET /repos/example/widgets/pulls?state=open&head=example%3Ayard%2Ft-1" => ok("[]"),
         "POST /repos/example/widgets/pulls" => reply("", 201, &pull(1, "open", "null", "c1")),
         "GET /repos/example/widgets/pulls/1" => ok(&pull(1, "open", "null", "c1")),
+        // The merge step writes the PR's title and body again (t-644).
+        "PATCH /repos/example/widgets/pulls/1" => ok(&pull(1, "open", "null", "c1")),
         "GET /repos/example/widgets/commits/c1/check-runs?per_page=100&page=1" => {
             ok(&check_runs(&[("ci", "completed", r#""success""#)]))
         }
         "GET /repos/example/widgets/commits/c1/status?per_page=100&page=1" => ok(&statuses(&[])),
+        // The build brief reads main's CI for its known failing tests.
+        "GET /repos/example/widgets/commits/main/check-runs?per_page=100&page=1" => {
+            ok(&check_runs(&[("ci", "completed", r#""success""#)]))
+        }
+        "GET /repos/example/widgets/commits/main/status?per_page=100&page=1" => ok(&statuses(&[])),
         "POST /repos/example/widgets/statuses/c1" => reply("", 201, "{}"),
         "PUT /repos/example/widgets/pulls/1/merge" => ok(r#"{"sha": "m1", "merged": true}"#),
         // Green CI with no rerun recorded asks whether a rerun was lost.
@@ -1380,7 +1542,7 @@ fn one_ticket_router(line: &str) -> Reply {
 /// merge, on fake git and a fake job runner, against the live adapter on the
 /// HTTP stub. Every row logged for the ticket is counted.
 #[test]
-fn one_ticket_from_open_pr_to_merge_logs_twenty_one_calls() {
+fn one_ticket_from_open_pr_to_merge_logs_twenty_five_calls() {
     let stub = Stub::serve(one_ticket_router);
     let h = harness(&stub, "conductor");
     let ticket = h
@@ -1400,12 +1562,14 @@ fn one_ticket_from_open_pr_to_merge_logs_twenty_one_calls() {
     let (git, jobs) = (FakeGit::new(), FakeJobRunner::new());
     let passes = crate::testing::TempDir::new("gh-passes", "conductor");
     let conductor = Conductor {
+        fresh: None,
         store: &h.store,
         github: &h.github,
         jobs: &jobs,
         git: &git,
         config: Config {
             merge_check: None,
+            migrations: None,
             quota: Default::default(),
             holder: "lane-a".to_string(),
             host: "test-host".to_string(),
@@ -1421,8 +1585,16 @@ fn one_ticket_from_open_pr_to_merge_logs_twenty_one_calls() {
             merge: Default::default(),
             receipt_days: 0,
             merge_lock_lease: std::time::Duration::from_secs(60),
+            pull_requests: Default::default(),
             check_timeout: std::time::Duration::from_secs(1800),
+            pipelines: Default::default(),
+            pr_template: Default::default(),
+            briefs: std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("briefs")
+                .into(),
             title_max: 80,
+            failed_test_pattern: None,
+            second_review: None,
         },
     };
 
@@ -1436,7 +1608,9 @@ fn one_ticket_from_open_pr_to_merge_logs_twenty_one_calls() {
         .count();
     // The behaviour review is a second pass at the review step: one more PR read.
     // Green CI with no rerun recorded lists the commit's Actions runs once.
-    assert_eq!(for_ticket, 21, "{:?}", stub.lines());
+    // The build brief reads main's CI once for its known failing tests: two more.
+    // The merge step writes the PR's title and body again: two more.
+    assert_eq!(for_ticket, 25, "{:?}", stub.lines());
     assert_eq!(calls.len(), for_ticket, "a call was logged for no ticket");
 }
 
@@ -1493,7 +1667,13 @@ fn a_merge_whose_lock_is_lost_during_a_rate_limit_sleep_is_not_sent_again() {
     let github = h.github.with_sleep(Box::new(move |_| flag.lose()));
 
     let error = github
-        .merge_unless_lost(REPO, PrNumber(72), &CommitSha("c1".to_string()), &watch)
+        .merge_unless_lost(
+            REPO,
+            PrNumber(72),
+            &CommitSha("c1".to_string()),
+            &Squash::default(),
+            &watch,
+        )
         .unwrap_err();
 
     assert!(matches!(error, PortError::LockLost { .. }), "{error:?}");
@@ -1517,7 +1697,13 @@ fn a_merge_request_pending_when_the_lock_is_lost_is_waited_for() {
 
     let merged = h
         .github
-        .merge_unless_lost(REPO, PrNumber(72), &CommitSha("c1".to_string()), &watch)
+        .merge_unless_lost(
+            REPO,
+            PrNumber(72),
+            &CommitSha("c1".to_string()),
+            &Squash::default(),
+            &watch,
+        )
         .unwrap();
 
     assert_eq!(merged, CommitSha("m1".to_string()));
@@ -1535,7 +1721,13 @@ fn a_merge_is_not_sent_when_the_lease_has_no_more_than_the_request_timeout_left(
 
     let error = h
         .github
-        .merge_unless_lost(REPO, PrNumber(72), &CommitSha("c1".to_string()), &watch)
+        .merge_unless_lost(
+            REPO,
+            PrNumber(72),
+            &CommitSha("c1".to_string()),
+            &Squash::default(),
+            &watch,
+        )
         .unwrap_err();
 
     assert!(matches!(error, PortError::LockLost { .. }), "{error:?}");
@@ -1562,11 +1754,43 @@ fn a_merge_is_not_sent_again_when_the_wait_leaves_the_lease_short() {
         .with_sleep(Box::new(move |_| clock.advance(Duration::from_secs(20))));
 
     let error = github
-        .merge_unless_lost(REPO, PrNumber(72), &CommitSha("c1".to_string()), &watch)
+        .merge_unless_lost(
+            REPO,
+            PrNumber(72),
+            &CommitSha("c1".to_string()),
+            &Squash::default(),
+            &watch,
+        )
         .unwrap_err();
 
     assert!(matches!(error, PortError::LockLost { .. }), "{error:?}");
     assert_eq!(merge_puts(&stub), 1, "{:?}", stub.lines());
+}
+
+/// A post or merge under the review gate is bounded as a whole: a retry whose
+/// start would come after the gated call used its time is not sent.
+#[test]
+fn a_status_post_is_not_sent_again_after_the_gated_call_used_its_time() {
+    let status = "POST /repos/example/widgets/statuses/c1";
+    let stub = Stub::start(vec![
+        installation(),
+        token(1),
+        reply(status, 429, r#"{"message": "Too many requests"}"#).header("retry-after", "5"),
+        reply(status, 201, "{}"),
+    ]);
+    let h = harness(&stub, "gated-deadline");
+    let clock = h.clock.clone();
+    let github = h
+        .github
+        .with_sleep(Box::new(move |_| clock.advance(Duration::from_secs(25))));
+
+    let error = github
+        .post_status(REPO, &CommitSha("c1".to_string()), ReviewStatus::Approved)
+        .unwrap_err();
+
+    assert!(matches!(error, PortError::RateLimited { .. }), "{error:?}");
+    let posts = stub.lines().into_iter().filter(|l| l == status).count();
+    assert_eq!(posts, 1, "{:?}", stub.lines());
 }
 
 /// A lease with more than the timeout left lets the merge go.
@@ -1578,7 +1802,13 @@ fn a_merge_is_sent_when_the_lease_has_more_than_the_request_timeout_left() {
 
     let merged = h
         .github
-        .merge_unless_lost(REPO, PrNumber(72), &CommitSha("c1".to_string()), &watch)
+        .merge_unless_lost(
+            REPO,
+            PrNumber(72),
+            &CommitSha("c1".to_string()),
+            &Squash::default(),
+            &watch,
+        )
         .unwrap();
 
     assert_eq!(merged, CommitSha("m1".to_string()));

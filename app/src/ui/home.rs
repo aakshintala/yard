@@ -1,8 +1,11 @@
 //! Home (console-api.md Amendment (5), with Amendment 2026-12-06 (10)): the header, the Needs you
-//! card, Roles and Channels. Under 900 points it is a screen with the bottom bar; from 900 the
-//! same parts are the left column. A new thread opens as a stub until its ticket merges; System,
-//! a channel and a thread open as themselves.
+//! card, Roles and Channels. Under 900 points it is a screen with the bottom bar, the Settings
+//! gear at its top right, a "Yard" list holding System, and the floating "+" for a new thread
+//! (console-api.md, "The phone, under 900px"); from 900 the same parts are the left column.
+//! Search opens from the bar's tab and the column's foot. A new thread opens as a stub until its
+//! ticket merges; System, a channel and a thread open as themselves.
 
+use crate::ui::Fit as _;
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -38,6 +41,9 @@ pub struct Home {
     armed: bool,
     /// The list's height, as last laid out.
     height: f32,
+    /// The last read got no answer from `yardd`: set by a failed read, cleared by one that lands.
+    /// It outlives a read that kept the last lists, and the Loading of a retry.
+    down: bool,
 }
 
 // Home holds one; its size does not matter.
@@ -65,6 +71,7 @@ impl Home {
             pull: Rc::default(),
             armed: true,
             height: 0.0,
+            down: false,
         }
     }
 
@@ -97,6 +104,29 @@ pub(super) fn nav(st: &mut State) -> Option<&Nav> {
         Read::Ready(lists) => Some(&lists.nav),
         _ => None,
     }
+}
+
+/// [`nav`] for a state that is only read.
+pub(super) fn nav_now(st: &State) -> Option<&Nav> {
+    st.screens.iter().find_map(|(_, s)| match s {
+        Screen::Home(Home {
+            read: Read::Ready(lists),
+            ..
+        }) => Some(&lists.nav),
+        _ => None,
+    })
+}
+
+/// Every configured role the nav gives: those with a Direct row in its order, then any that has
+/// only a mark.
+pub(super) fn role_names(st: &mut State) -> Vec<String> {
+    let Some(nav) = nav(st) else {
+        return Vec::new();
+    };
+    let mut roles: Vec<String> = nav.direct.iter().map(|d| d.role.clone()).collect();
+    let more: Vec<String> = nav.roles.keys().filter(|r| !roles.contains(r)).cloned().collect();
+    roles.extend(more);
+    roles
 }
 
 /// Holds `hash` as the owner's picture in the nav Home has, until the next read gives it.
@@ -138,6 +168,35 @@ pub(super) fn tick(st: &mut State) -> bool {
     true
 }
 
+/// The read while the window is closed (D-307-1, point 6): the nav alone, for the Dock count.
+/// Needs you and System are not asked. Like [`tick`], it waits while a read has not landed.
+/// Returns whether a read started.
+pub(super) fn tick_nav(st: &mut State) -> bool {
+    let attempt = st.attempt;
+    let Some(home) = find(st) else {
+        return false;
+    };
+    if home.reading == Some(attempt) {
+        return false;
+    }
+    let origin = home.origin.clone();
+    home.reading = Some(attempt + 1);
+    super::read(st, origin, nav::get, |st, _, answer| {
+        let Some(home) = find(st) else {
+            return;
+        };
+        home.reading = None;
+        if let Ok(nav) = answer {
+            let count = super::mac::count(&nav);
+            if let Read::Ready(lists) = &mut home.read {
+                lists.nav = nav;
+            }
+            super::mac::badge(st, count);
+        }
+    });
+    true
+}
+
 /// Reads the lists again and changes nothing drawn until the answer lands. The nav is the read
 /// that must answer; Needs you and System keep what they showed when theirs fails.
 fn reread(st: &mut State) {
@@ -161,6 +220,7 @@ fn reread(st: &mut State) {
             return;
         };
         home.reading = None;
+        home.down = answer.is_err();
         match answer {
             Ok(mut lists) => {
                 let origin = home.origin.clone();
@@ -172,6 +232,7 @@ fn reread(st: &mut State) {
                     lists.needs = lists.needs.or_else(|| last.needs.clone());
                     lists.system = lists.system.or_else(|| last.system.clone());
                 }
+                let count = super::mac::count(&lists.nav);
                 if let Some(n) = &lists.needs {
                     let (owed, nav) = (n.topics.clone(), lists.nav.clone());
                     home.read = Read::Ready(lists);
@@ -179,6 +240,7 @@ fn reread(st: &mut State) {
                 } else {
                     home.read = Read::Ready(lists);
                 }
+                super::mac::badge(st, count);
             }
             // A read that fails after one that landed keeps what is drawn.
             Err(_) if matches!(home.read, Read::Ready(_)) => {}
@@ -266,18 +328,22 @@ fn channel(nav: &Nav, work: Option<&str>) -> String {
     }
 }
 
-/// The header: "Yard", the status line under it and, under 900 points, Settings beside it.
+/// The header: "Yard", the status line under it and, under 900 points, the Settings gear at the
+/// top right (console-api.md Amendment 2026-12-09 (23)); from 900 the left column's foot has it.
 fn header(home: &Home, settings: bool, k: &Kit) -> El {
     let title = text("Yard")
         .font(k.ty.body_medium)
         .color(k.c.text_base)
         .key("home-title");
     let top = match settings {
-        true => row()
-            .w_full()
-            .center_y()
-            .child(title.grow(1.0))
-            .child(bar_button("home-settings", "Settings", super::settings::open, k)),
+        true => row().w_full().center_y().child(title.grow(1.0)).child(
+            Button::new("⚙")
+                .variant(ButtonVariant::Ghost)
+                .on_press(super::settings::open)
+                .build(k)
+                .label("Settings")
+                .key("home-settings"),
+        ),
         false => title,
     };
     let mut out = col().w_full().px(16.0).pt(12.0).pb(8.0).gap(2.0).child(top);
@@ -355,7 +421,7 @@ pub fn owed_row(t: &Owed, nav: &Nav, k: &Kit) -> El {
                     text(t.title.clone())
                         .font(k.ty.ui)
                         .color(k.c.text_base)
-                        .truncate(),
+                        .fit(k),
                 )
                 .child(
                     text(format!(
@@ -365,7 +431,7 @@ pub fn owed_row(t: &Owed, nav: &Nav, k: &Kit) -> El {
                     ))
                     .font(k.ty.small)
                     .color(k.c.text_muted)
-                    .truncate(),
+                    .fit(k),
                 ),
         )
         .child(
@@ -463,7 +529,7 @@ pub(super) fn needs_failed(k: &Kit) -> El {
         )
 }
 
-fn open_stub(name: String) -> impl Fn(&mut State) + 'static {
+pub(super) fn open_stub(name: String) -> impl Fn(&mut State) + 'static {
     move |st: &mut State| super::open_place(st, Screen::Stub(Stub::new(name.clone())))
 }
 
@@ -518,7 +584,7 @@ fn roles(nav: &Nav, k: &Kit) -> El {
                     .font(if d.unread > 0 { k.ty.ui_medium } else { k.ty.ui })
                     .color(k.c.text_base)
                     .grow(1.0)
-                    .truncate(),
+                    .fit(k),
             );
         if let Some(a) = activity(&d.role, state, k) {
             line = line.child(a);
@@ -566,7 +632,7 @@ fn channels(nav: &Nav, k: &Kit) -> El {
                 text(sign)
                     .font(k.ty.ui)
                     .color(k.c.text_faint)
-                    .w(22.0)
+                    .w(k.text_size(22.0))
                     .a11y_hidden(),
             )
             .child(
@@ -574,7 +640,7 @@ fn channels(nav: &Nav, k: &Kit) -> El {
                     .font(if unread > 0 { k.ty.ui_medium } else { k.ty.ui })
                     .color(k.c.text_base)
                     .grow(1.0)
-                    .truncate(),
+                    .fit(k),
             );
         if unread > 0 {
             line = line.child(count(unread, k));
@@ -606,10 +672,13 @@ fn not_ready(home: &Home, k: &Kit) -> Option<El> {
                     text(format!("Could not reach Yard at {}", home.origin))
                         .font(k.ty.ui)
                         .color(k.c.text_base)
+                        .wrap()
                         .key("home-error"),
                 )
                 .child(
                     row()
+                        .w_full()
+                        .flex_wrap()
                         .gap(8.0)
                         .child(
                             Button::new("Try again")
@@ -648,41 +717,98 @@ fn list(home: &Home, body: El) -> El {
         .child(body.min_h(home.height + 1.0))
 }
 
-fn bar_button(key: &str, label: &str, open: impl Fn(&mut State) + 'static, k: &Kit) -> El {
-    Button::new(label)
-        .variant(ButtonVariant::Ghost)
-        .on_press(open)
-        .build(k)
-        .key(key.to_owned())
+/// Yard paused or not answering: what the health dot shows beside Home's tab and the System row
+/// (console-api.md, "The health dot"). Nothing is shown while yard runs.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Health {
+    Paused,
+    Down,
 }
 
-fn go_home(st: &mut State) {
-    drop(st.nav.pop_to_root_at(st.clock));
+impl Health {
+    /// The colour of the dot and the word, wherever they are drawn.
+    pub fn colour(self, k: &Kit) -> rune::Color {
+        match self {
+            Health::Paused => k.c.warning.fg,
+            Health::Down => k.c.danger.fg,
+        }
+    }
+
+    pub fn word(self) -> &'static str {
+        match self {
+            Health::Paused => "paused",
+            Health::Down => "down",
+        }
+    }
 }
 
-/// The bottom bar: Home, System and the button that starts a new thread.
-fn bar(k: &Kit) -> El {
+/// Down while Home has no answer from `yardd`, paused while the nav says so, else `None`, for
+/// Home wherever it is in the stack.
+pub(super) fn health(st: &State) -> Option<Health> {
+    st.screens.iter().find_map(|(_, s)| match s {
+        Screen::Home(home) => health_of(home),
+        _ => None,
+    })
+}
+
+/// [`health`] for one Home.
+fn health_of(home: &Home) -> Option<Health> {
+    match &home.read {
+        _ if home.down => Some(Health::Down),
+        Read::Ready(lists) if lists.nav.system.state == "paused" => Some(Health::Paused),
+        _ => None,
+    }
+}
+
+/// Home's "Yard" list under 900 points: System, with the dot and its word while yard is paused
+/// or down.
+fn yard(health: Option<Health>, k: &Kit) -> El {
+    let label = match health {
+        Some(h) => format!("System, {}", h.word()),
+        None => "System".to_owned(),
+    };
+    let mut line = press_row("home-system".into(), label, super::system::open).child(
+        text("System")
+            .font(k.ty.ui)
+            .color(k.c.text_base)
+            .grow(1.0),
+    );
+    if let Some(h) = health {
+        let colour = h.colour(k);
+        line = line
+            .child(el().w(8.0).h(8.0).radius(4.0).fill(colour).a11y_hidden())
+            .child(text(h.word()).font(k.ty.small).color(colour).a11y_hidden());
+    }
+    col().w_full().child(heading("Yard", k)).child(line)
+}
+
+/// New thread under 900 points: a round 52 point "+" floating above the bar at the right, on
+/// home only (console-api.md, "A new thread"). It opens a stub until its screen is built.
+fn new_thread(k: &Kit) -> El {
     col()
-        .w_full()
-        .child(el().w_full().h(1.0).fill(k.c.border_muted).a11y_hidden())
+        .key("home-new")
+        .w(52.0)
+        .h(52.0)
+        .radius(26.0)
+        .items_center()
+        .justify_center()
+        .fill(k.c.bg_base)
+        .border(1.0, k.c.border_muted)
+        .shadow(4.0, 16.0, k.c.text_base.alpha(0.15))
+        .role("button")
+        .label("New thread")
+        .on_press(open_stub("New thread".into()))
         .child(
-            row()
-                .key("home-bar")
-                .w_full()
-                .h(52.0)
-                .px(16.0)
-                .center_y()
-                .child(bar_button("bar-home", "Home", go_home, k))
-                .child(el().grow(1.0))
-                .child(bar_button("bar-system", "System", super::system::open, k))
-                .child(el().grow(1.0))
-                .child(
-                    Button::new("New thread")
-                        .on_press(open_stub("New thread".into()))
-                        .build(k)
-                        .key("bar-new"),
-                ),
+            text("+")
+                .font(k.ty.body_medium)
+                .color(k.c.text_base)
+                .a11y_hidden(),
         )
+        .pin(None, None, Some(16.0), Some(8.0))
+}
+
+pub(super) fn go_home(st: &mut State) {
+    drop(st.nav.pop_to_root_at(st.clock));
 }
 
 /// One fixed line above the rest, which cannot be dismissed: an ended profile is an app that no
@@ -691,41 +817,33 @@ fn warning(device: &Device, k: &Kit) -> Option<El> {
     let line = profile::warning(device.profile, (device.now)(), device.zone)?;
     Some(
         row().w_full().px(16.0).pt(8.0).child(
-            Button::new(line)
-                .variant(ButtonVariant::Warning)
-                .on_press(open_about)
-                .build(k)
+            super::wrapping(line, k, |b| b.variant(ButtonVariant::Warning).on_press(open_about))
                 .key("profile-warning"),
         ),
     )
 }
 
-/// The iPhone's one row at the foot of Home, which opens About; the Mac opens it from the menu.
-fn about_row(device: &Device, k: &Kit) -> Option<El> {
-    device.phone.then(|| {
-        row().w_full().px(16.0).pb(8.0).child(
-            Button::new("About")
-                .variant(ButtonVariant::Ghost)
-                .on_press(open_about)
-                .build(k)
-                .key("about-row"),
-        )
-    })
-}
-
-/// Home under 900 points: the header, the list of the card, Roles and Channels, and the bar.
+/// Home under 900 points: the header with the Settings gear, the list of the card, Roles,
+/// Channels and "Yard", and the floating "+". The bar under it is [`super::bar`]'s.
 pub fn view(home: &Home, k: &Kit, _back: bool, device: &Device) -> El {
-    let body = not_ready(home, k).unwrap_or_else(|| match &home.read {
-        Read::Ready(lists) => col()
+    let health = health_of(home);
+    // The foot keeps the last row clear of the "+" floating over it.
+    let foot = 16.0 + 52.0 + 8.0;
+    let body = match (not_ready(home, k), &home.read) {
+        (None, Read::Ready(lists)) => col()
             .w_full()
-            .pb(16.0)
+            .pb(foot)
             .child(col().w_full().px(12.0).pt(4.0).child(card(lists, k)))
             .child(roles(&lists.nav, k))
-            .child(channels(&lists.nav, k)),
+            .child(channels(&lists.nav, k))
+            .child(yard(health, k)),
+        // Down, with no lists to draw: the System row stays the way to System.
+        (Some(note), _) if health.is_some() => {
+            col().w_full().pb(foot).child(note).child(yard(health, k))
+        }
+        (Some(note), _) => note,
         _ => unreachable!("not_ready covers the other reads"),
-    });
-    // The About row is the last thing in the scrolling list, below the last section.
-    let body = col().w_full().child(body).children(about_row(device, k));
+    };
     col()
         .key("home")
         .w_full()
@@ -733,7 +851,39 @@ pub fn view(home: &Home, k: &Kit, _back: bool, device: &Device) -> El {
         .child(header(home, true, k))
         .children(warning(device, k))
         .child(list(home, body))
-        .child(bar(k))
+        .child(new_thread(k))
+}
+
+/// The search capsule under "Yard" and its health line in the left column (console-api.md,
+/// Amendment 2026-12-09 (23)): "Search" and the shortcut, in the shape of the other floating
+/// controls.
+fn search_capsule(k: &Kit) -> El {
+    row().w_full().px(16.0).pb(8.0).child(
+        row()
+            .key("side-search")
+            .w_full()
+            .h(32.0)
+            .px(12.0)
+            .gap(10.0)
+            .radius(16.0)
+            .fill(k.c.bg_deep)
+            .center_y()
+            .role("button")
+            .label("Search")
+            .on_press(super::search::open)
+            .child(
+                text("Search")
+                    .font(k.ty.ui)
+                    .color(k.c.text_muted)
+                    .grow(1.0),
+            )
+            .child(
+                text("⌘K")
+                    .font(k.ty.small)
+                    .color(k.c.text_faint)
+                    .a11y_hidden(),
+            ),
+    )
 }
 
 /// Home from 900 points: the left column, with a Needs you row and its count in place of the
@@ -770,6 +920,7 @@ pub fn column(home: &Home, k: &Kit, device: &Device) -> El {
         .h_full()
         .fill(k.c.bg_base)
         .child(header(home, false, k))
+        .child(search_capsule(k))
         .children(warning(device, k))
         .child(list(home, body))
         .child(

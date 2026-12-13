@@ -25,6 +25,31 @@ pub struct JobEntry {
     pub tools: Option<String>,
 }
 
+/// The most bytes of job entries a `register` carries: well under yardd's
+/// 16 MiB line limit, so the line fits however many job dirs the worker holds.
+pub const REGISTER_JOBS_BUDGET: usize = 8 << 20;
+
+/// `jobs` cut to [`REGISTER_JOBS_BUDGET`] bytes. Every pending, running or
+/// lost entry stays; ended ones stay newest key first while they fit. An
+/// ended dir left out is one yardd has long had a result for.
+pub fn bounded_jobs(jobs: Vec<JobEntry>, budget: usize) -> Vec<JobEntry> {
+    let size = |job: &JobEntry| serde_json::to_string(job).map_or(0, |text| text.len() + 1);
+    let (mut kept, mut ended): (Vec<_>, Vec<_>) = jobs
+        .into_iter()
+        .partition(|job| job.state != JobDirState::Ended);
+    let mut used: usize = kept.iter().map(size).sum();
+    ended.sort_by(|a, b| b.key.cmp(&a.key));
+    for job in ended {
+        used += size(&job);
+        if used > budget {
+            break;
+        }
+        kept.push(job);
+    }
+    kept.sort_by(|a, b| a.key.cmp(&b.key));
+    kept
+}
+
 /// A tools version a host holds: its name and the deploy number `n` it was
 /// installed for (`docs/design/worker.md`, section 9).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -126,6 +151,10 @@ pub enum CacheCall {
     /// Each slot directory and its size; the reply is a
     /// `[SlotDirSize]`.
     SlotDirs,
+    /// The keys of the `yard slot-guard`s still running; the reply is a
+    /// `[String]`, or null when the host cannot say. The worker cannot enter the lane user's worktrees, so it
+    /// asks the runner, which can.
+    Guards,
 }
 
 /// One `Git` port call: `op` is the method's name, `args` its arguments.
@@ -184,7 +213,22 @@ pub enum GitCall {
     AbortMerge {
         worktree: Worktree,
     },
+    RenumberMigrations {
+        worktree: Worktree,
+        migrations: crate::ports::git::Migrations,
+    },
     Reset {
+        worktree: Worktree,
+        to: CommitSha,
+    },
+    /// [`crate::ports::git::Git::stray_paths`]: the paths a discard would
+    /// remove; the reply is the list.
+    StrayPaths {
+        worktree: Worktree,
+    },
+    /// [`crate::ports::git::Git::discard_strays`]: what a review or verify
+    /// left in the worktree, discarded; the reply is the paths it held.
+    DiscardStrays {
         worktree: Worktree,
         to: CommitSha,
     },
@@ -250,6 +294,11 @@ pub enum GitCall {
         path: String,
         line: String,
     },
+    MainHolds {
+        worktree: Worktree,
+        path: String,
+        quotes: Vec<String>,
+    },
     AheadOfMain {
         worktree: Worktree,
     },
@@ -309,7 +358,10 @@ impl GitCall {
             | GitCall::SaveWip { worktree }
             | GitCall::MergeMain { worktree }
             | GitCall::AbortMerge { worktree }
+            | GitCall::RenumberMigrations { worktree, .. }
             | GitCall::Reset { worktree, .. }
+            | GitCall::StrayPaths { worktree }
+            | GitCall::DiscardStrays { worktree, .. }
             | GitCall::Parents { worktree, .. }
             | GitCall::Tree { worktree, .. }
             | GitCall::ConflictMarkers { worktree, .. }
@@ -326,6 +378,7 @@ impl GitCall {
             | GitCall::WorktreeDiff { worktree }
             | GitCall::OnMain { worktree, .. }
             | GitCall::HasLine { worktree, .. }
+            | GitCall::MainHolds { worktree, .. }
             | GitCall::AheadOfMain { worktree }
             | GitCall::IsAncestor { worktree, .. } => Some(worktree),
             GitCall::Worktree { .. }
@@ -390,6 +443,10 @@ pub const FILES: [&str; 4] = ["text", "stdout", "stderr", "base/stdout"];
 pub struct EventLines {
     pub lines: Vec<serde_json::Value>,
     pub eof: bool,
+    /// The file ends in bytes with no newline: an event cut off or still
+    /// being written, which `lines` leaves out.
+    #[serde(default)]
+    pub partial: bool,
 }
 
 /// A job file and its size when the job ended.
@@ -415,6 +472,10 @@ pub struct Ended {
     #[serde(default)]
     pub usage: Usage,
     pub output: JobOutput,
+    /// The job was cut short ([`crate::ports::job_runner::JobResult::cut`]).
+    /// Absent from a worker that predates it.
+    #[serde(default)]
+    pub cut: bool,
     /// The [`FILES`] the job dir holds.
     pub files: Vec<JobFile>,
 }
@@ -449,7 +510,6 @@ pub enum Message {
         /// The worker's roots, which may differ from `yard.toml`'s.
         clones: PathBuf,
         worktrees: PathBuf,
-        jobs: Vec<JobEntry>,
         /// Whether the host keeps tools versions (`tools` in worker.toml),
         /// and the one its `current` names, if any.
         #[serde(default)]
@@ -460,6 +520,17 @@ pub enum Message {
         /// runs review, behaviour and verify jobs and no lane's work.
         #[serde(default)]
         scope: Scope,
+        /// The keys of the `yard slot-guard`s still running on the host, so
+        /// a restarted yardd keeps their slots held (repos.md section 3).
+        /// Absent from a worker before it: yardd cannot tell which run, so it
+        /// keeps every hold of a guard it cannot check.
+        #[serde(default)]
+        guards: Option<Vec<String>>,
+        /// Every job dir under the worker's jobs root. Last, so that a line
+        /// too long for yardd to read before the token is proven still
+        /// carries everything else in its first `MAX_REGISTER` bytes
+        /// (`service::workers`).
+        jobs: Vec<JobEntry>,
     },
     /// yardd: the worker is accepted.
     Registered {
@@ -519,6 +590,14 @@ pub enum Message {
         /// The tools the job runs with; none when it is unpinned.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         tools: Option<JobTools>,
+        /// From the review worker: the nonce and the head of the order the
+        /// job dir keeps, which `yardd` checks against its job row before it
+        /// writes the job's receipt (identities.md, the amendment of
+        /// 2026-12-06). Absent from a lane host's worker.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        nonce: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        head: Option<String>,
     },
     /// yardd: the job started under `key`, if there is one.
     Find { id: u64, key: String },
@@ -672,9 +751,21 @@ pub enum Message {
         events: Vec<serde_json::Value>,
     },
     /// yardd: the number the next event of `job`'s log must have. The
-    /// worker sends again from it.
+    /// worker sends again from it. `closed` says the job's ticket is closed
+    /// in `yardd`'s store, merged or not (a parked ticket is open): once the
+    /// job has ended and its log is whole, the worker has its directories
+    /// removed (D21).
     #[serde(rename = "log.next")]
-    LogNext { job: String, next: u64 },
+    LogNext {
+        job: String,
+        next: u64,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        closed: bool,
+    },
+    /// Worker to its runner: remove the directories of the job under `key`
+    /// (with a check's base run and rerun), once it and they have ended.
+    /// Refused while any of them has not; the worker asks again later.
+    Remove { id: u64, key: String },
     /// Worker to its runner: the whole lines of the job's `events.jsonl`
     /// from line `from` on, at most about `max` bytes of them and at least
     /// one. The reply carries an [`EventLines`].
@@ -713,7 +804,8 @@ impl Message {
             | Message::ToolsTree { id, .. }
             | Message::Fail { id, .. }
             | Message::Retool { id, .. }
-            | Message::Events { id, .. } => Some(*id),
+            | Message::Events { id, .. }
+            | Message::Remove { id, .. } => Some(*id),
             _ => None,
         }
     }
@@ -739,7 +831,8 @@ impl Message {
             | Message::ToolsTree { id, .. }
             | Message::Fail { id, .. }
             | Message::Retool { id, .. }
-            | Message::Events { id, .. } => *id = to,
+            | Message::Events { id, .. }
+            | Message::Remove { id, .. } => *id = to,
             _ => {}
         }
         self
@@ -755,6 +848,28 @@ impl Message {
 
 #[cfg(test)]
 mod tests {
+    /// A register over any number of ended dirs stays under the budget and
+    /// keeps every unfinished one.
+    #[test]
+    fn bounded_jobs_keeps_unfinished_and_newest_ended() {
+        let entry = |n: usize, state| JobEntry {
+            key: format!("job-directory-key-{n:08}"),
+            state,
+            tools: None,
+        };
+        let mut jobs: Vec<JobEntry> = (0..5000).map(|n| entry(n, JobDirState::Ended)).collect();
+        jobs.push(entry(0, JobDirState::Running));
+        let bounded = bounded_jobs(jobs, 64 * 1024);
+        let bytes: usize = bounded
+            .iter()
+            .map(|job| serde_json::to_string(job).unwrap().len() + 1)
+            .sum();
+        assert!(bytes <= 64 * 1024, "{bytes}");
+        assert!(bounded.iter().any(|j| j.state == JobDirState::Running));
+        assert!(bounded.iter().any(|j| j.key.ends_with("00004999")));
+        assert!(bounded.len() < 5000);
+    }
+
     use super::*;
     use crate::ports::job_runner::live::CheckOrder;
     use crate::types::TicketId;
@@ -774,6 +889,7 @@ mod tests {
             log: "stdout".to_string(),
             tokens: None,
             usage: Usage::default(),
+            cut: false,
             output: JobOutput::Check {
                 failed: vec!["a::b".to_string()],
                 failed_on_base: Vec::new(),
@@ -781,6 +897,8 @@ mod tests {
                 flaky: Vec::new(),
                 running: Vec::new(),
                 base_timed_out: false,
+                token_lost: false,
+                test_report: None,
             },
             files: vec![JobFile {
                 name: "stdout".to_string(),
@@ -802,6 +920,7 @@ mod tests {
             version: VERSION.to_string(),
             clones: PathBuf::from("/c"),
             worktrees: PathBuf::from("/w"),
+            guards: Some(Vec::new()),
             jobs,
             pinned: true,
             tools: Some(ToolsAt {
@@ -811,6 +930,17 @@ mod tests {
             scope: Default::default(),
         };
         round_trip(message, "register");
+    }
+
+    /// A worker from before the guards were reported sends none: that is not
+    /// a worker that runs no guard.
+    #[test]
+    fn a_register_with_no_guards_is_one_whose_guards_are_unknown() {
+        let line = r#"{"type":"register","host":"box","token":"t","version":"1","clones":"/c","worktrees":"/w","pinned":false,"jobs":[]}"#;
+        let Message::Register { guards, .. } = serde_json::from_str(line).unwrap() else {
+            panic!("not a register");
+        };
+        assert_eq!(guards, None);
     }
 
     #[test]
@@ -905,6 +1035,7 @@ mod tests {
             model: None,
             check: Some(CheckOrder {
                 builds: None,
+                build_threads: None,
                 check: "cargo test".to_string(),
                 check_tests: None,
                 base_branch: "main".to_string(),
@@ -914,6 +1045,7 @@ mod tests {
                 failed_test_pattern: None,
                 cache_max_gb: None,
                 running_test_pattern: None,
+                test_report: None,
             }),
             job_timeout_ms: None,
             resume: None,
@@ -921,6 +1053,7 @@ mod tests {
             start_within_secs: Some(60),
             harness: None,
             permission: None,
+            format: None,
             token: Some(crate::ports::job_runner::LaneToken(
                 "yard_lane_x".to_string(),
             )),
@@ -930,8 +1063,13 @@ mod tests {
             }),
             pin_tools: true,
             review: None,
+            restore: None,
+            compact_window_tokens: None,
+            session_keep_days: None,
             slot: None,
             head: None,
+            ending: None,
+            token_limit: None,
         };
         let key = "t-1-check-1-1".to_string();
         let token = Some("yard_lane_x".to_string());
@@ -959,6 +1097,8 @@ mod tests {
                 key,
                 handle,
                 tools,
+                nonce: Some("00ff".to_string()),
+                head: Some("c1".to_string()),
             },
             "started",
         );
@@ -979,8 +1119,24 @@ mod tests {
             Message::LogNext {
                 job: "t-1-build-1-1".to_string(),
                 next: 4,
+                closed: false,
             },
             "log.next",
+        );
+        round_trip(
+            Message::LogNext {
+                job: "t-1-build-1-1".to_string(),
+                next: 4,
+                closed: true,
+            },
+            "log.next",
+        );
+        round_trip(
+            Message::Remove {
+                id: 3,
+                key: "t-1-build-1-1".to_string(),
+            },
+            "remove",
         );
         round_trip(
             Message::Events {
@@ -1090,6 +1246,13 @@ mod tests {
             },
             "cache",
         );
+        round_trip(
+            Message::Cache {
+                id: 7,
+                call: CacheCall::Guards,
+            },
+            "cache",
+        );
         let key = "t-1-check-1-1".to_string();
         let message = Message::Ended {
             key,
@@ -1155,7 +1318,7 @@ mod tests {
             mem_pressure: Some(3),
             min_avail_mem_pct: 10,
             max_mem_pressure: None,
-            clear_below_gb: 0,
+            ..Default::default()
         };
         round_trip(
             Message::Heartbeat {

@@ -32,7 +32,11 @@ fn crate_briefs() -> PathBuf {
 fn install(dir: &Path) -> PathBuf {
     let bin = dir.join("bin");
     fs::create_dir_all(&bin).unwrap();
-    for (program, version) in [("claude", "2.1.337 (Claude Code)"), ("fiber", "0.0.0")] {
+    for (program, version) in [
+        ("claude", "2.1.337 (Claude Code)"),
+        ("fiber", "0.0.0"),
+        ("muse", "Muse Code 1.4.28 (1.4.28-R10562.1)"),
+    ] {
         let file = bin.join(program);
         fs::write(&file, format!("#!/bin/sh\necho '{version}'\n")).unwrap();
         fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).unwrap();
@@ -50,13 +54,18 @@ fn install(dir: &Path) -> PathBuf {
     git(&origin, &["init", "--quiet", "--bare"]);
     let clone = dir.join("clones/example/widgets");
     fs::create_dir_all(&clone).unwrap();
-    git(&clone, &["init", "--quiet"]);
+    git(&clone, &["init", "--quiet", "-b", "main"]);
     git(
         &clone,
         &["remote", "add", "origin", origin.to_str().unwrap()],
     );
     git(&clone, &["config", "user.name", "Yard"]);
     git(&clone, &["config", "user.email", "yard@example.invalid"]);
+    git(
+        &clone,
+        &["commit", "--quiet", "--allow-empty", "-m", "base"],
+    );
+    git(&clone, &["push", "--quiet", "origin", "main"]);
     let path = format!("{}:/usr/bin:/bin", bin.display());
     let text = testing::text("yard.db")
         .replacen("\"briefs\"", &format!("{:?}", crate_briefs()), 1)
@@ -106,6 +115,7 @@ fn a_complete_install_passes_every_check() {
         "[github.agents] key_path",
         "[harness.claude] claude",
         "[harness.fiber] fiber",
+        "[harness.muse] muse",
         "clone example/widgets",
         "example/widgets check: test",
         "example/widgets check_tests: cd",
@@ -155,6 +165,72 @@ fn the_doctor_names_each_missing_piece_and_exits_one() {
         .problem;
     assert!(clone.as_ref().unwrap().contains("no clone"), "{clone:?}");
     assert_eq!(cli(["doctor".into(), "--config".into(), path.into()]), 1);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// A repo whose base branch is `develop`: the clone is checked against
+/// origin's `develop`, not `main`.
+#[test]
+fn the_clone_is_checked_against_the_repos_base_branch() {
+    let dir = temp_dir("develop");
+    let path = install(&dir);
+    let clone = dir.join("clones/example/widgets");
+    git(&clone, &["push", "--quiet", "origin", "main:develop"]);
+    git(&clone, &["push", "--quiet", "origin", "--delete", "main"]);
+    let clone_problem = |config: &Config| {
+        all_checks(config)
+            .into_iter()
+            .find(|check| check.name == "clone example/widgets")
+            .unwrap()
+            .problem
+    };
+    let config = Config::load(&path).unwrap();
+    assert_eq!(config.repos["example/widgets"].base_branch, "main");
+    let problem = clone_problem(&config);
+    assert!(
+        problem
+            .as_ref()
+            .unwrap()
+            .contains("origin has no refs/heads/main"),
+        "{problem:?}"
+    );
+
+    let text = fs::read_to_string(&path).unwrap().replacen(
+        "base_branch = \"main\"",
+        "base_branch = \"develop\"",
+        1,
+    );
+    fs::write(&path, text).unwrap();
+    let config = Config::load(&path).unwrap();
+    assert_eq!(config.repos["example/widgets"].base_branch, "develop");
+    assert_eq!(clone_problem(&config), None);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// `ls-remote` matches a pattern against ref tails: origin's
+/// `other/refs/heads/main` is not its `refs/heads/main`.
+#[test]
+fn a_branch_whose_name_ends_in_the_base_branchs_ref_is_not_the_base_branch() {
+    let dir = temp_dir("nested-ref");
+    let path = install(&dir);
+    let clone = dir.join("clones/example/widgets");
+    git(
+        &clone,
+        &["push", "--quiet", "origin", "main:other/refs/heads/main"],
+    );
+    git(&clone, &["push", "--quiet", "origin", "--delete", "main"]);
+    let config = Config::load(&path).unwrap();
+    let problem = all_checks(&config)
+        .into_iter()
+        .find(|check| check.name == "clone example/widgets")
+        .unwrap()
+        .problem;
+    assert!(
+        problem
+            .as_ref()
+            .is_some_and(|text| text.contains("origin has no refs/heads/main")),
+        "{problem:?}"
+    );
     let _ = fs::remove_dir_all(&dir);
 }
 
@@ -551,6 +627,20 @@ fn each_harness_is_listed_with_its_program_and_version() {
         found.note.as_deref(),
         Some(format!("{}: version 2.1.337 (Claude Code)", claude.display()).as_str())
     );
+    let muse = checks
+        .iter()
+        .find(|check| check.name == "[harness.muse] muse")
+        .unwrap();
+    assert_eq!(
+        muse.note.as_deref(),
+        Some(
+            format!(
+                "{}: version Muse Code 1.4.28 (1.4.28-R10562.1)",
+                dir.join("bin/muse").display()
+            )
+            .as_str()
+        )
+    );
     assert!(!checks.iter().any(|check| check.name.contains("delegate")));
 
     fs::remove_file(&claude).unwrap();
@@ -673,6 +763,55 @@ fn the_doctor_fails_a_config_that_runs_jobs_in_process_with_no_api_address() {
     let skipped = check(&config);
     assert_eq!(skipped.problem, None);
     assert!(skipped.note.unwrap().starts_with("not applicable"));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// The amendment of 2026-12-06: `yard doctor` reports a configured repo
+/// that allows auto-merge, as GitHub answers, as a problem, since
+/// `yard review trust-on` is refused while one does.
+#[test]
+fn doctor_reports_a_repo_that_allows_auto_merge() {
+    use crate::ports::github::fake::FakeGitHub;
+    let github = FakeGitHub::new();
+    github.set_allows_auto_merge("example/open", true);
+    let repos = [
+        (
+            "example/open".to_string(),
+            &github as &dyn crate::ports::github::GitHub,
+        ),
+        ("example/closed".to_string(), &github),
+    ];
+    let checks = auto_merge_checks(&repos);
+    assert_eq!(checks.len(), 2);
+    assert_eq!(checks[0].name, "example/open auto-merge off");
+    let problem = checks[0].problem.as_deref().unwrap();
+    assert!(
+        problem.contains("example/open allows auto-merge"),
+        "{problem}"
+    );
+    assert_eq!(checks[1].name, "example/closed auto-merge off");
+    assert_eq!(checks[1].problem, None);
+    assert_eq!(checks[1].note, None);
+}
+
+#[test]
+fn a_milestones_list_in_the_config_is_named_as_no_longer_read() {
+    let dir = temp_dir("milestones");
+    let path = install(&dir);
+    let mut config = Config::load(&path).unwrap();
+    assert!(
+        !all_checks(&config)
+            .iter()
+            .any(|c| c.name.contains("milestones"))
+    );
+    config.repos.get_mut("example/widgets").unwrap().milestones = vec!["v1".to_string()];
+    let checks = all_checks(&config);
+    let check = checks
+        .iter()
+        .find(|check| check.name == "[repos.\"example/widgets\"] milestones")
+        .unwrap();
+    assert_eq!(check.problem, None);
+    assert!(check.note.as_deref().unwrap().starts_with("no longer read"));
     let _ = fs::remove_dir_all(&dir);
 }
 
@@ -833,4 +972,55 @@ fn a_plain_doctor_reads_the_installed_worker_config() {
         worker_config_path(Some(&named), &installed),
         Some(named.as_path())
     );
+}
+
+#[test]
+fn doctor_reports_an_installation_that_cannot_mark_a_draft_ready() {
+    let grant = |access: &str| {
+        Ok(std::collections::BTreeMap::from([(
+            "pull_requests".to_string(),
+            access.to_string(),
+        )]))
+    };
+    let check = ready_access_check("o/r", grant("write"));
+    assert_eq!(check.problem, None);
+    let check = ready_access_check("o/r", grant("read"));
+    let problem = check.problem.expect("read cannot mark a PR ready");
+    assert!(problem.contains("pull_requests: read"), "{problem}");
+    let check = ready_access_check("o/r", Ok(Default::default()));
+    assert!(
+        check
+            .problem
+            .expect("no grant")
+            .contains("pull_requests: none")
+    );
+    // A key doctor cannot read is a note: yardd may still hold it.
+    let check = ready_access_check("o/r", Err("no key".to_string()));
+    assert_eq!(check.problem, None);
+    assert_eq!(check.note.as_deref(), Some("cannot check: no key"));
+}
+
+/// The check of a repo reads yardd's answer, not GitHub with a key of the
+/// CLI's own: a repo yardd says allows auto-merge is a problem, one it could
+/// not read is a "cannot check", and neither needs `key_path`.
+#[test]
+fn doctor_reports_auto_merge_from_yardds_answer() {
+    let open = auto_merge_check("example/open", Ok(true));
+    assert!(open.problem.unwrap().contains("allows auto-merge"));
+    let closed = auto_merge_check("example/closed", Ok(false));
+    assert_eq!((closed.problem, closed.note), (None, None));
+    let unread = auto_merge_check("example/x", Err("yardd is not answering".to_string()));
+    assert!(unread.note.unwrap().contains("cannot check"));
+
+    let dir = temp_dir("auto-merge-live");
+    let mut config = Config::load(&install(&dir)).unwrap();
+    config.github.agents.key_path = None;
+    config.service.socket = dir.join("none.sock");
+    let lines = auto_merge_live(&config);
+    assert!(lines.iter().all(|c| c.name.ends_with("auto-merge off")));
+    assert!(lines.iter().all(|c| {
+        c.note
+            .as_deref()
+            .is_some_and(|n| n.contains("yardd is not answering"))
+    }));
 }

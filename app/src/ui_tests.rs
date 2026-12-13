@@ -35,7 +35,7 @@ fn utc(ms: i64) -> rune::LocalTime {
 }
 
 /// The device a size stands for, with `profile` and the tests' clock.
-fn device(size: (f32, f32), profile: Profile) -> Device {
+pub(crate) fn device(size: (f32, f32), profile: Profile) -> Device {
     Device {
         phone: size == PHONE,
         profile,
@@ -46,6 +46,7 @@ fn device(size: (f32, f32), profile: Profile) -> Device {
         now: || NOW,
         zone: utc,
         pane: [size.0, size.1],
+        unsaved: false,
     }
 }
 
@@ -217,7 +218,6 @@ fn drawing(rt: &mut Runtime<State>) -> String {
         "try-again",
         "change-address",
         "profile-warning",
-        "about-row",
         "about",
         "about-version",
         "about-commit",
@@ -229,15 +229,39 @@ fn drawing(rt: &mut Runtime<State>) -> String {
         "home-status",
         "home-list",
         "home-bar",
+        "bar-home",
+        "bar-home-dot",
+        "bar-inbox",
+        "bar-tickets",
+        "home-new",
+        "home-system",
         "needs-more",
         "needs",
         "main",
         "rail",
         "side-system",
-        "home-settings",
         "side-settings",
         "settings",
         "settings-picture",
+        "settings-list",
+        "settings-foot",
+        "settings-version",
+        "settings-yardd",
+        "settings-address",
+        "section",
+        "setting",
+        "setting-value",
+        "setting-bound",
+        "setting-refused",
+        "setting-why",
+        "setting-set",
+        "setting-clear",
+        "setting-line",
+        "passkey",
+        "act",
+        "act-why",
+        "act-confirm",
+        "act-line",
         "picture",
         "picture-now",
         "picture-choose",
@@ -267,6 +291,23 @@ fn drawing(rt: &mut Runtime<State>) -> String {
         "compose-panel",
         "compose-line",
         "new-replies",
+        "bar-search",
+        "side-search",
+        "search",
+        "search-capsule",
+        "search-field",
+        "chip-kind",
+        "chip-in",
+        "chip-from",
+        "search-list",
+        "search-loading",
+        "search-empty",
+        "search-more",
+        "result-30",
+        "result-50",
+        "result-t-56",
+        "find-bar",
+        "find-count",
         "needs-recorded",
         "system",
         "system-list",
@@ -365,6 +406,7 @@ pub(crate) fn compare(rt: &mut Runtime<State>, name: &str) {
             path.display()
         );
     }
+    crate::access_tests::check(rt, name);
 }
 
 /// Where `now` first differs from `kept`: the line's number and the two lines, or `None` when
@@ -717,13 +759,31 @@ fn commit_line() -> String {
     "Commit abc123def456".to_owned()
 }
 
-#[test]
-fn about_opens_from_the_foot_of_home_on_the_iphone() {
-    let mut rt = home_with(Profile::Ends(NOW + 200 * DAY), PHONE);
-    assert!(has(&rt, "about-row"));
-    assert!(!has(&rt, "about-version"));
-    rt.click("about-row");
+/// Settings, opened from home's gear, with its reads landed.
+pub(crate) fn settings_open(rt: &mut Runtime<State>) {
+    rt.click("home-settings");
     rt.frame(1.0 / 60.0);
+    until(
+        rt,
+        |st| matches!(st.top(), ui::Screen::Settings(s) if s.read.is_some()),
+    );
+}
+
+/// Opens About from the app's version at the foot of Settings.
+fn about_from_settings(rt: &mut Runtime<State>) {
+    settings_open(rt);
+    rt.click("settings-version");
+    rt.frame(1.0 / 60.0);
+}
+
+#[test]
+fn about_opens_from_the_version_at_the_foot_of_settings_and_not_from_home() {
+    let mut rt = home_with(Profile::Ends(NOW + 200 * DAY), PHONE);
+    assert!(
+        !texts(&rt).contains(&"About".to_owned()),
+        "no About row on Home"
+    );
+    about_from_settings(&mut rt);
     let shown = texts(&rt);
     assert!(shown.contains(&version_line()), "{shown:?}");
     assert!(shown.contains(&commit_line()), "{shown:?}");
@@ -735,42 +795,8 @@ fn about_opens_from_the_foot_of_home_on_the_iphone() {
 }
 
 #[test]
-fn the_about_row_scrolls_with_home_below_the_last_section() {
-    // Short enough that the Roles and Channels run past the bottom of the screen.
-    let short = (PHONE.0, 400.0);
-    let mut rt = runtime_with(
-        &Arc::new(Fake::console()),
-        kept(KEPT),
-        Device {
-            phone: true,
-            ..device(short, Profile::None)
-        },
-        short,
-    );
-    rt.update(|st, _| ui::home::refresh(st));
-    until(&mut rt, home_settled);
-    let list = rect(&rt, "home-list");
-    let about = rect(&rt, "about-row");
-    let last = rt
-        .elements()
-        .into_iter()
-        .filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with("channel-")))
-        .map(|e| e.rect[1] + e.rect[3])
-        .fold(0.0, f32::max);
-    assert!(
-        last > list[1] + list[3],
-        "the sections must overflow the list"
-    );
-    assert!(
-        about[1] >= last,
-        "About at {about:?} is above the last channel's foot {last}"
-    );
-}
-
-#[test]
 fn on_the_mac_about_opens_from_the_menu_not_from_home() {
     let mut rt = home_with(Profile::Ends(NOW + 200 * DAY), MAC);
-    assert!(!has(&rt, "about-row"));
     // The menu item's action.
     rt.update(|st, _| ui::open_about(st));
     rt.frame(1.0 / 60.0);
@@ -782,8 +808,7 @@ fn on_the_mac_about_opens_from_the_menu_not_from_home() {
 fn with_no_profile_about_leaves_the_line_out_and_home_does_not_warn() {
     let mut rt = home_with(Profile::None, PHONE);
     assert!(!has(&rt, "profile-warning"));
-    rt.click("about-row");
-    rt.frame(1.0 / 60.0);
+    about_from_settings(&mut rt);
     assert!(texts(&rt).contains(&version_line()));
     assert!(!has(&rt, "about-profile"));
 }
@@ -792,8 +817,7 @@ fn with_no_profile_about_leaves_the_line_out_and_home_does_not_warn() {
 fn a_profile_that_cannot_be_read_says_so_and_home_does_not_warn() {
     let mut rt = home_with(Profile::Unreadable, PHONE);
     assert!(!has(&rt, "profile-warning"));
-    rt.click("about-row");
-    rt.frame(1.0 / 60.0);
+    about_from_settings(&mut rt);
     assert!(texts(&rt).contains(&"Profile: could not be read".to_owned()));
 }
 
@@ -834,6 +858,7 @@ fn an_open_home_follows_the_clock_when_it_is_drawn_again() {
         now: || CLOCK.load(std::sync::atomic::Ordering::SeqCst),
         zone: utc,
         pane: [PHONE.0, PHONE.1],
+        unsaved: false,
     };
     let mut rt = runtime_with(&fake, kept(KEPT), device, PHONE);
     rt.update(|st, _| ui::home::refresh(st));
@@ -851,7 +876,7 @@ fn open_stub(rt: &mut Runtime<State>, name: &'static str) {
     rt.frame(1.0 / 60.0);
 }
 
-fn shown_stub(rt: &mut Runtime<State>) -> Option<String> {
+pub(crate) fn shown_stub(rt: &mut Runtime<State>) -> Option<String> {
     read(rt, |st| match st.top() {
         Screen::Stub(s) => Some(s.name.clone()),
         _ => None,
@@ -1035,8 +1060,7 @@ fn a_row_opens_its_channel_role_page_or_thread() {
         ("channel-general", "General", false),
         ("channel-eval", "eval", false),
         ("role-surveyor", "Surveyor", false),
-        ("bar-system", "System", false),
-        ("bar-new", "New thread", true),
+        ("home-new", "New thread", true),
     ] {
         rt.click(key);
         rt.frame(1.0 / 60.0);
@@ -1045,7 +1069,6 @@ fn a_row_opens_its_channel_role_page_or_thread() {
         } else {
             read(&mut rt, |st| match st.top() {
                 Screen::Channel(c) => c.place.title(),
-                Screen::System(_) => "System".into(),
                 _ => String::new(),
             })
         };
@@ -1521,17 +1544,15 @@ fn active(path: &str, body: &mut serde_json::Value) {
 }
 
 /// The opacities of the spinner's dots on screen, `d0` to `d24`.
-fn dots(rt: &Runtime<State>) -> Vec<f32> {
-    rt.elements()
-        .into_iter()
-        .filter(|e| {
-            e.key.as_deref().is_some_and(|k| {
-                k.strip_prefix('d')
-                    .is_some_and(|n| n.parse::<u32>().is_ok())
-            })
-        })
-        .map(|e| e.opacity)
-        .collect()
+/// The pixels of the one spinner on screen, a working role's, rendered now; `None` when none.
+fn spinner(rt: &mut Runtime<State>) -> Option<Vec<u8>> {
+    let all = rt.elements();
+    let n = all.iter().filter(|e| e.role == "progressbar").count();
+    assert!(n <= 1, "one spinner");
+    let at = |k: &String| k.starts_with("working-");
+    let key = all.into_iter().find_map(|e| e.key.filter(at))?;
+    let shot = rt.capture_subtree_pixels(&key).expect("renders");
+    (n == 1).then(|| shot.to_rgba().expect("has pixels").2)
 }
 
 #[test]
@@ -1548,10 +1569,9 @@ fn an_active_role_draws_an_indicator_and_no_words() {
     );
     // It moves for the role that is working.
     rt.frame(0.1);
-    let before = dots(&rt);
-    assert_eq!(before.len(), 25, "one spinner");
+    let before = spinner(&mut rt).expect("a spinner");
     rt.frame(0.35);
-    assert_ne!(dots(&rt), before, "the spinner moves");
+    assert_ne!(spinner(&mut rt), Some(before), "the spinner moves");
     // The name the row gives to a reader says the state.
     let labels: Vec<String> = rt.elements().into_iter().filter_map(|e| e.label).collect();
     assert!(
@@ -1566,9 +1586,9 @@ fn an_active_role_draws_an_indicator_and_no_words() {
         }
     }
     let mut rt = home_over(&Console::new(holding), PHONE);
-    assert!(has(&rt, "has-it-flywheel") && dots(&rt).is_empty());
+    assert!(has(&rt, "has-it-flywheel") && spinner(&mut rt).is_none());
     rt.frame(0.35);
-    assert!(dots(&rt).is_empty());
+    assert!(spinner(&mut rt).is_none());
 }
 
 #[test]

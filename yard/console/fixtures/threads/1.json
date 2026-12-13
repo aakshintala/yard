@@ -140,9 +140,16 @@
       "files": []
     }
   ],
-  "summary": null,
+  "summary": {
+    "text": null,
+    "upto": null,
+    "at": null,
+    "pending": false,
+    "error": null
+  },
   "continues": null,
   "ci_failed": null,
+  "park_offer": null,
   "continued_in": [],
   "reading": [],
   "root_text": "Create the 22 eval repos now?",

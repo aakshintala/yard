@@ -853,6 +853,39 @@ fn improve_runs_queued_on_different_ticks_join_one_standup() {
     assert!(runs[0].standup.is_some() && runs[0].standup == runs[1].standup);
 }
 
+/// A bad `--seen` on a closed stand-up is the usage error, as on any closed
+/// topic (D-364-1, 4); a good one still gets `closed`.
+#[test]
+fn a_bad_seen_on_a_closed_standup_is_a_usage_error_not_closed() {
+    use crate::store::StoreError;
+    let mut h = two("");
+    let (_, _, root) = opened(&mut h);
+    h.store.close_topic(root.id, ROLE, None).unwrap();
+    let send = |seen: i64| {
+        let new = NewPost {
+            sender: OTHER.to_string(),
+            addressee: None,
+            kind: PostKind::Reply,
+            ticket: None,
+            reply_to: Some(root.id),
+            body: "late".to_string(),
+        };
+        h.store.write_post_seen(
+            &new,
+            &[],
+            &[],
+            Some("A late reply"),
+            (None, None),
+            None,
+            false,
+            Some(seen),
+            &[],
+        )
+    };
+    assert!(matches!(send(999_999), Err(StoreError::BadSeen(_))));
+    assert!(matches!(send(root.id), Err(StoreError::TopicClosed(_))));
+}
+
 /// F-1804, F-1813: after a compaction a stand-up activation's brief still
 /// ends on the stand-up's text and its own ask, the chair's or a
 /// participant's, with only part 6 replaced.

@@ -4,6 +4,9 @@ You are diagnosing a bug in this worktree. Do not commit. Edit no file, with one
 
 Find the cause of the bug below. Report the cause and the evidence for it: the code path, a failing command or test and its output. Leave the fix to the build job. If the cause is already fixed on this branch, say so and show the evidence.
 
+<!-- t-507: remove this paragraph when the harness raises its own open-file limit. -->
+On macOS, raise the open-file limit in the same command: `ulimit -n 61440 && <the test command>`. A failure that says 'too many open files' is the host's limit, not the change: raise the limit and run it again before reporting it.
+
 {{docs}}
 ## Ticket
 
@@ -11,13 +14,13 @@ Find the cause of the bug below. Report the cause and the evidence for it: the c
 
 ## How to end
 
-End by running `yard job end <outcome> --form <file>` once, where the file holds a JSON object. yard checks the form and says which field is wrong; fix the form and run it again until it says `recorded`. Then stop: your last message is not read. Name no host, user name, token or path outside the repo in any field.
+End the job with `yard job end <outcome> --form <file>`, where the file holds a JSON object. yard checks the form and says which field is wrong; fix the form and run it again until it says `recorded`. Then stop: your last message is not read. Name no host, user name, token or path outside the repo in any field.
 
 `done`, when you found the cause, or when you did not and can say what you ruled out:
 
 - `verdict`: `confirmed` or `not_found`.
 - `symptoms`: what goes wrong, as a user of it sees it.
-- With `confirmed`: `cause` (what is wrong, in plain words), `file` and `line` (where), and `reproduce`, an object with `test` and `command` (a test name and a command that fail on this branch now, one of them `null`), `written` (`true` when you wrote the test; then `command` is `null`; leave it out otherwise), `local` (`true` when it fails where the repo's local check runs) and `ci_job` (when it does not, the CI job in this repo's workflow files that runs where it fails, or `null` when none does).
+- With `confirmed`: `cause` (what is wrong, in plain words), `file` and `line` (where), and `reproduce`, an object with `test` and `command` (a test name and a command that fail on this branch now, one of them `null`), `written` (`true` when you wrote the test; then `command` is `null`; leave it out otherwise), `local` (`true` when the failure reproduces on the host you ran on) and `ci_job` (when `local` is `false`, the CI job in this repo's workflow files whose environment it fails in, or `null` when none does).
 - With `not_found`: `ruled_out`, a list: each thing you ruled out, and how.
 - Optional: `rejected` (causes you weighed and dropped, and why), `traps` (what misled you, for the build), `state`.
 

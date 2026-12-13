@@ -4,12 +4,14 @@
 pub mod builtin;
 pub mod compactions;
 pub mod fake;
+pub mod format;
 pub mod live;
 pub mod permission;
 pub mod reading;
 pub mod remote;
 pub mod slots;
 pub mod supervise;
+pub mod test_report;
 
 use std::fmt;
 use std::path::PathBuf;
@@ -48,8 +50,9 @@ pub enum JobKind {
     /// in `jobs` with no run.
     Helper,
     /// The console's summary of a topic (`console-api.md`, "Summarise"): one
-    /// short model session the owner waits for. It is outside the job cap
-    /// (D-340-1): it takes no job slot and no build slot.
+    /// short model session the owner waits for, its prompt the thread's
+    /// posts. A row in `summary_jobs`, not in `jobs`. It is outside the job
+    /// cap (D-340-1): it takes no job slot and no build slot.
     Summarise,
 }
 
@@ -92,6 +95,25 @@ impl fmt::Debug for ActivationJob {
 impl fmt::Display for JobKind {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.serialize(f)
+    }
+}
+
+/// A command a check job runs in place of the repo's check, under the
+/// check's environment, with no base run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CheckCommand {
+    pub run: String,
+    /// In place of the repo's `check_timeout_secs`; `None` keeps it.
+    pub timeout: Option<std::time::Duration>,
+}
+
+impl CheckCommand {
+    /// `run` under the check's own timeout.
+    pub fn new(run: &str) -> CheckCommand {
+        CheckCommand {
+            run: run.to_string(),
+            timeout: None,
+        }
     }
 }
 
@@ -152,6 +174,9 @@ pub struct JobSpec {
     /// (`docs/design/models.md`, section 3). Empty when no reading is
     /// stored.
     pub quota: QuotaView,
+    /// The step whose model list the job takes, when its pipeline node
+    /// names one (`models = "fix"`); `None` takes the list of `kind`.
+    pub models: Option<JobKind>,
     /// The commit the job is for, when the step names one: the head a
     /// review or verify judges. The review worker fetches it into a
     /// checkout of its own (identities.md ticket 6). `None` otherwise.
@@ -162,14 +187,40 @@ pub struct JobSpec {
     /// that takes none.
     pub slot: Option<u32>,
     /// For a check run at the merge step: the repo's `merge_check`, run in
-    /// place of its check, with no base run. `None` for every other job,
-    /// the local check included.
-    pub command: Option<String>,
+    /// place of its check, with no base run; for a `command` node's run, its
+    /// command. `None` for every other job, the local check included.
+    pub command: Option<CheckCommand>,
     /// The host's build cap in effect as the job starts, which the gate
     /// fills for a job that takes a build slot: a check's runner divides the
     /// host's cores by it for `RUST_TEST_THREADS` and `CARGO_BUILD_JOBS`
     /// (repos.md section 5). `None` before then, and where no gate runs.
     pub builds: Option<u32>,
+    /// What an author's job of the lane's session carries
+    /// (`docs/design/pipeline.md`, section 4). Empty for every other job.
+    pub lane: LaneJob,
+    /// The most input plus output tokens the job may use: its supervisor
+    /// stops it once its turns reach this (a summary job's reserve,
+    /// `console-api.md`, Summarise). `None`: no limit.
+    pub token_limit: Option<u64>,
+}
+
+/// What an author's job carries for the lane's session.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LaneJob {
+    /// The entry the lane's session runs on: a `continue` node's pick takes
+    /// it ahead of the list's order while it may run.
+    pub session_model: Option<String>,
+    /// For a job that resumes the session: the key of the job it continues,
+    /// and what is new on the ticket since the session's last prompt. Its
+    /// prompt is then the node's ask, this, the node's own input and how to
+    /// end, in place of the full brief.
+    pub resume: Option<String>,
+    pub news: Option<String>,
+    /// What the session is given again when the harness compacts it: the
+    /// ticket, every decision on it and the open findings.
+    pub restore: Option<String>,
+    /// The context size the harness compacts the session at.
+    pub compact_window_tokens: Option<u64>,
 }
 
 /// The quota readings as a pick reads them.
@@ -310,6 +361,11 @@ pub struct JobResult {
     /// section 2), never shown as the job's text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub errors: Option<String>,
+    /// The job was cut short: its supervisor, or the host it ran on, went
+    /// with no end recorded (`exit` is `lost`: a restart, a kill, a lost
+    /// worker). A timeout, a stop or a harness that failed is not a cut.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cut: bool,
 }
 
 /// What a question pass's `DESCRIPTION:` line says of a ticket's two
@@ -438,6 +494,11 @@ pub enum JobOutput {
     /// means it approves.
     Review {
         findings: Vec<(String, Cause)>,
+        /// The places in `findings` of those the reviewer marked
+        /// `blocks_main`: the change does not fix its repo's red main
+        /// (order.md, Amendment 2026-12-12).
+        #[serde(default)]
+        blocks_main: Vec<usize>,
     },
     /// A verify: the findings that are still open; new findings on lines
     /// the fix diff changed; of the open ones, the `UNDECIDED` ones whose
@@ -502,6 +563,11 @@ pub enum JobOutput {
     /// leaves the job succeeded with `exit` still the first run's failure:
     /// that is how a check that passed on its rerun is told from one that
     /// passed at once.
+    ///
+    /// `token_lost`: the check ran with a lane token its runner lost in a
+    /// restart (tokens are never on disk), so it got no base run and
+    /// `failed_on_base` is empty. The conductor runs the check again as a new
+    /// job with a fresh token (D-497-1).
     Check {
         failed: Vec<String>,
         failed_on_base: Vec<String>,
@@ -513,6 +579,14 @@ pub enum JobOutput {
         running: Vec<String>,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         base_timed_out: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        token_lost: bool,
+        /// For a repo that sets `test_report`, what was wrong with the
+        /// report its run (or rerun) left: `test report missing` or `test
+        /// report unreadable: <reason>`. Such a run names no test, so none
+        /// is flaky. `None` when the report was read, or none is set.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        test_report: Option<String>,
     },
     /// A diagnosis: the cause confirmed, or what was ruled out
     /// (`docs/design/review-rounds.md`, section 2a).
@@ -653,6 +727,131 @@ impl CheckEnd {
     }
 }
 
+/// Runs a closure with a runner built from the values in force now.
+pub type FreshBuilder<'a> = dyn Fn(&mut dyn FnMut(&dyn JobRunner)) -> bool + 'a;
+
+/// A pass's jobs, with each launch built again from the values in force
+/// then: a model list or timeout `yard set` stored while the pass runs is
+/// the next job's, and a job already started keeps the one it started with
+/// (`docs/design/settings.md`). Every other call goes to `held`, the runner
+/// the pass began with, which finds, waits on and stops the jobs it started.
+pub struct FreshJobs<'a> {
+    pub held: &'a dyn JobRunner,
+    /// Runs the closure it is given with a runner built from the values in
+    /// force now; `false`, with the closure not run, when they cannot be
+    /// read or the runner cannot be built: the launch then goes to `held`.
+    pub fresh: &'a FreshBuilder<'a>,
+}
+
+impl FreshJobs<'_> {
+    fn launching<R>(&self, call: impl FnOnce(&dyn JobRunner) -> R) -> R {
+        let mut call = Some(call);
+        let mut out = None;
+        let ran = (self.fresh)(&mut |runner| {
+            if let Some(call) = call.take() {
+                out = Some(call(runner));
+            }
+        });
+        match (ran, out, call) {
+            (_, Some(out), _) => out,
+            (_, None, Some(call)) => call(self.held),
+            (_, None, None) => unreachable!("a launch ran twice"),
+        }
+    }
+}
+
+impl JobRunner for FreshJobs<'_> {
+    fn pick(&self, spec: &JobSpec) -> Option<Pick> {
+        self.launching(|runner| runner.pick(spec))
+    }
+
+    fn start(&self, key: &str, spec: &JobSpec) -> Result<JobHandle, PortError> {
+        self.launching(|runner| runner.start(key, spec))
+    }
+
+    fn start_routed(
+        &self,
+        key: &str,
+        spec: &JobSpec,
+        review: Option<bool>,
+    ) -> Result<JobHandle, PortError> {
+        self.launching(|runner| runner.start_routed(key, spec, review))
+    }
+
+    fn resume(
+        &self,
+        key: &str,
+        from: &JobHandle,
+        spec: &JobSpec,
+        prompt: &str,
+    ) -> Result<JobHandle, PortError> {
+        self.launching(|runner| runner.resume(key, from, spec, prompt))
+    }
+
+    fn resume_routed(
+        &self,
+        key: &str,
+        from: &JobHandle,
+        spec: &JobSpec,
+        prompt: &str,
+        review: Option<bool>,
+    ) -> Result<JobHandle, PortError> {
+        self.launching(|runner| runner.resume_routed(key, from, spec, prompt, review))
+    }
+
+    fn find(&self, key: &str) -> Result<Option<JobHandle>, PortError> {
+        self.held.find(key)
+    }
+
+    fn stop(&self, key: &str) -> Result<(), PortError> {
+        self.held.stop(key)
+    }
+
+    fn wait(&self, job: &JobHandle) -> Result<JobState, PortError> {
+        self.held.wait(job)
+    }
+
+    fn wait_for(&self, job: &JobHandle, timeout: Duration) -> Result<Option<JobState>, PortError> {
+        self.held.wait_for(job, timeout)
+    }
+
+    fn result(&self, job: &JobHandle) -> Result<JobResult, PortError> {
+        self.held.result(job)
+    }
+
+    fn reported_tokens(&self, job: &JobHandle) -> Result<Option<u64>, PortError> {
+        self.held.reported_tokens(job)
+    }
+
+    fn send(&self, job: &JobHandle, text: &str) -> Result<harness::Sent, PortError> {
+        self.held.send(job, text)
+    }
+
+    fn tools(&self, job: &JobHandle) -> Option<crate::worker::protocol::JobTools> {
+        self.held.tools(job)
+    }
+
+    fn check_command(&self) -> Option<Vec<String>> {
+        self.held.check_command()
+    }
+
+    fn ends_through_tool(&self, kind: JobKind) -> bool {
+        self.held.ends_through_tool(kind)
+    }
+
+    fn can_resume(&self, job: &JobHandle) -> bool {
+        self.held.can_resume(job)
+    }
+
+    fn same_harness(&self, job: &JobHandle, model: &str) -> bool {
+        self.held.same_harness(job, model)
+    }
+
+    fn recorded_by(&self, kind: JobKind) -> Option<String> {
+        self.held.recorded_by(kind)
+    }
+}
+
 pub trait JobRunner {
     /// The entry a job for `spec` starts on, picked from its step's list at
     /// the ticket's tier by the family rules, recorded on the job's row
@@ -774,6 +973,14 @@ pub trait JobRunner {
     fn can_resume(&self, job: &JobHandle) -> bool {
         let _ = job;
         false
+    }
+
+    /// Whether the harness that serves `model` now is the one the ended job
+    /// `job` ran in: a session id is the harness's own, so another harness
+    /// cannot resume it. A runner that keeps one harness says so.
+    fn same_harness(&self, job: &JobHandle, model: &str) -> bool {
+        let _ = (job, model);
+        true
     }
 
     /// The actor the record of a `kind` job's result carries: the identity

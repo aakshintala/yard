@@ -10,7 +10,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
 use super::*;
@@ -27,6 +27,8 @@ struct Seen {
     mode: Option<u32>,
     /// What the shell printed for the command the prompt gave, if any.
     ran: Option<String>,
+    /// The slots held (number to key) while a `Builds` turn's build ran.
+    held: std::collections::BTreeMap<u32, String>,
     /// The hub's own session log: the prompt, and the command the session
     /// ran with its output.
     log: String,
@@ -39,6 +41,9 @@ enum Turn {
     Ends,
     /// It ends the job, and the token file is made unremovable meanwhile.
     TokenHeld,
+    /// It runs a build through the command its prompt gives for `yard slot
+    /// run`, then ends the job.
+    Builds,
     /// It ends nothing, and Fiber exits with an error.
     Fails,
     /// It ends nothing and runs until the job is stopped.
@@ -52,8 +57,16 @@ enum Turn {
 /// completes the turn and exits at `close`. `turn` changes that: see
 /// [`Turn`]. For `TokenHeld` it replaces the token file by a directory that
 /// holds a file, so it cannot be removed; for `Stopped` it completes the
-/// turn only at `cancel`.
-fn hub(home: &Path, token_file: PathBuf, turn: Turn) -> mpsc::Receiver<Seen> {
+/// turn only at `cancel`; for `Builds` it first runs the prompt's build
+/// command with [`BUILD`] as the build, and `ran` holds what both printed.
+/// Its commands run in `worktree`, as a session in the hub would.
+fn hub(
+    home: &Path,
+    token_file: PathBuf,
+    worktree: PathBuf,
+    slots: Arc<crate::service::gate::BuildSlots>,
+    turn: Turn,
+) -> mpsc::Receiver<Seen> {
     fs::create_dir_all(home.join("run")).unwrap();
     let session_log = home.join("sessions").join(format!("{SESSION}.jsonl"));
     let listener = UnixListener::bind(home.join("run/hub")).unwrap();
@@ -89,9 +102,29 @@ fn hub(home: &Path, token_file: PathBuf, turn: Turn) -> mpsc::Receiver<Seen> {
                     let mode = fs::metadata(&token_file)
                         .ok()
                         .map(|meta| meta.permissions().mode() & 0o777);
-                    let ending = ending_command(&prompt);
+                    let ending = match turn {
+                        Turn::Builds => build_command(&prompt)
+                            .zip(ending_command(&prompt))
+                            .map(|(build, end)| format!("{build}\n{end}")),
+                        _ => ending_command(&prompt),
+                    };
+                    let mut held = std::collections::BTreeMap::new();
                     let ran = match turn {
-                        Turn::Ends | Turn::TokenHeld => ending.as_deref().map(run_shell),
+                        Turn::Ends | Turn::TokenHeld => ending
+                            .as_deref()
+                            .map(|script| run_shell(script, &worktree, || {})),
+                        // The build waits for the go-ahead file, which is
+                        // made only once a slot is seen held.
+                        Turn::Builds => ending.as_deref().map(|script| {
+                            run_shell(script, &worktree, || {
+                                let until = std::time::Instant::now() + Duration::from_secs(20);
+                                while held.is_empty() && std::time::Instant::now() < until {
+                                    held = slots.numbers();
+                                    std::thread::sleep(Duration::from_millis(20));
+                                }
+                                fs::write(worktree.join(GO), "").unwrap();
+                            })
+                        }),
                         Turn::Fails | Turn::Stopped => None,
                     };
                     if turn == Turn::TokenHeld {
@@ -113,6 +146,7 @@ fn hub(home: &Path, token_file: PathBuf, turn: Turn) -> mpsc::Receiver<Seen> {
                         prompt,
                         mode,
                         ran,
+                        held,
                         log,
                     })
                     .unwrap();
@@ -181,16 +215,37 @@ fn ending_command(prompt: &str) -> Option<String> {
     )
 }
 
-/// Run `script` as a session in the hub would: a shell with no environment
-/// but `PATH`. What it printed comes back.
-fn run_shell(script: &str) -> String {
-    let out = crate::testing::command("/bin/sh")
+/// The build a `Builds` turn runs in a slot: it prints a line the test
+/// looks for.
+const BUILD: &str = "sh -c 'until [ -e .go-ahead ]; do sleep 0.02; done; echo built-in-a-slot'";
+
+/// The file the build waits for, in the worktree.
+const GO: &str = ".go-ahead";
+
+/// The command the prompt's "Building in a slot" section gives, with
+/// [`BUILD`] as the build.
+fn build_command(prompt: &str) -> Option<String> {
+    let section = prompt.split("## Building in a slot").nth(1)?;
+    let block = section.split("```\n").nth(1)?.split("\n```").next()?;
+    Some(block.replace("<command>", BUILD))
+}
+
+/// Run `script` in `cwd` as a session in the hub would: a shell with no
+/// environment but `PATH`. What it printed comes back.
+/// `during` runs once the shell is started, before it is waited for.
+fn run_shell(script: &str, cwd: &Path, during: impl FnOnce()) -> String {
+    let child = crate::testing::command("/bin/sh")
         .arg("-c")
         .arg(script)
+        .current_dir(cwd)
         .env_clear()
         .env("PATH", "/usr/bin:/bin")
-        .output()
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
         .unwrap();
+    during();
+    let out = child.wait_with_output().unwrap();
     format!(
         "{}{}",
         String::from_utf8_lossy(&out.stdout),
@@ -230,12 +285,26 @@ fn fiber_review(
 
     let dir = world.dir.join("jobs").join(&job.key);
     fs::create_dir_all(&dir).unwrap();
+    // The lane's worktree, where `yard slot run` finds the worktrees root.
+    let worktree = world
+        .config
+        .worktrees
+        .join("example/widgets")
+        .join(ticket.to_string());
+    fs::create_dir_all(&worktree).unwrap();
+    let init = crate::testing::command("git")
+        .args(["init", "-q"])
+        .current_dir(&worktree)
+        .status()
+        .unwrap();
+    assert!(init.success());
     fs::write(dir.join("kind"), "review").unwrap();
     fs::write(dir.join("findings"), "[]").unwrap();
     fs::write(dir.join("prompt.md"), "# Review t-1\n\nReview it.\n").unwrap();
     let order = json!({
-        "kind": "review", "ticket": ticket, "worktree": world.dir.to_path_buf(), "findings": [],
+        "kind": "review", "ticket": ticket, "worktree": worktree, "findings": [],
         "model": "fiber/m", "start_within_secs": null,
+        "ending": include_str!("../../../../briefs/ending.md"),
         "harness": {"name": "fiber", "program": "fiber", "model": "fiber/m",
             "idle_secs": 30, "tool_idle_secs": 30, "carries_env": carries_env},
     });
@@ -247,6 +316,8 @@ fn fiber_review(
     let seen = hub(
         &home,
         dir.join(crate::ports::job_runner::builtin::TOKEN_FILE),
+        worktree,
+        world.shared.slots(&world.config.service.host),
         turn,
     );
     // The supervisor's environment, as the runner sets it for a lane job.
@@ -376,6 +447,36 @@ fn a_fiber_job_that_fails_or_is_stopped_leaves_no_token_file() {
                 assert_ne!(record["status"], "success", "{name}: {record}");
             }
         }
+    }
+}
+
+/// sy#2377: a build through `yard slot run` in a session with none of the
+/// job's environment takes a slot and runs, from what the prompt says.
+#[test]
+fn a_fiber_job_builds_in_a_slot_with_the_command_its_prompt_gives() {
+    let (world, seen, dir, job) = fiber_review("fiber-build", false, Turn::Builds);
+    let job_key = dir.file_name().unwrap().to_string_lossy().to_string();
+    let ran = seen.ran.unwrap_or_else(|| {
+        panic!(
+            "the prompt gives no command to build in a slot:\n{}",
+            seen.prompt
+        )
+    });
+    assert!(ran.contains("built-in-a-slot"), "{ran}\n{}", seen.prompt);
+    // While the build ran, a slot was held, by the job's key.
+    assert!(
+        seen.held.len() == 1 && seen.held.values().all(|key| key.starts_with(&job_key)),
+        "{:?}\n{ran}",
+        seen.held
+    );
+    assert!(ran.trim_end().ends_with("recorded"), "{ran}");
+    let host = world.config.service.host.clone();
+    assert!(world.shared.slots(&host).numbers().is_empty(), "{ran}");
+    assert!(world.store.handoff(job).unwrap().is_some());
+    assert!(!seen.prompt.contains(LANE));
+    assert!(!seen.log.contains(LANE), "{}", seen.log);
+    for (path, text) in every_file(&dir) {
+        assert!(!text.contains(LANE), "{}", path.display());
     }
 }
 

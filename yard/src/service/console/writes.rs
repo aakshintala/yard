@@ -13,7 +13,8 @@ use serde_json::{Value, json};
 
 use crate::store::OWNER;
 use crate::store::{
-    DecisionKind, NewPost, NewWork, PostKind, QuestionBody, Store, StoreError, check_title,
+    DecisionKind, NewPost, NewWork, PostKind, Pressed, QuestionBody, Store, StoreError,
+    SummaryLimits, check_title,
 };
 use crate::types::TicketId;
 
@@ -24,6 +25,8 @@ pub enum Target {
     Open,
     /// `POST /api/works`: open a piece of work or a stream.
     Works,
+    /// `POST /api/works/{slug}/hidden`: hide or show a channel.
+    Hidden(String),
     /// `POST /api/topics/{id}/place`.
     Place(String),
     /// `POST /api/topics/{id}/mute`.
@@ -42,6 +45,8 @@ pub enum Target {
     ParkMove(String),
     /// `POST /api/decisions/{id}/retract`: `id` is the decision's name.
     Retract(String),
+    /// `POST /api/topics/{id}/summary`: Summarise.
+    Summary(String),
     /// `POST /api/decisions/{id}/confirm`: the owner confirms a pending
     /// record; `id` is the decision's name. Signed, as an answer to a
     /// keep-list question is.
@@ -60,6 +65,12 @@ pub enum Target {
     /// `POST /api/permissions/{id}`: the owner's answer to a tool call a
     /// role's session asked for (harness.md, H12; D-283-1, 3).
     Permission(String),
+    /// `POST /api/settings`: the owner's `yard set` (console-api.md,
+    /// Amendment 13). `Console` answers it, not [`run`].
+    Settings,
+    /// `POST /api/passkeys/{id}`: rename or remove a passkey. `Console`
+    /// answers it, not [`run`].
+    Passkey(String),
 }
 
 impl Target {
@@ -71,12 +82,14 @@ impl Target {
             "works" => return Some(Target::Works),
             "picture" => return Some(Target::Picture),
             "files" => return Some(Target::Files),
+            "settings" => return Some(Target::Settings),
             _ => {}
         }
         let parts: Vec<&str> = rest.split('/').collect();
         match parts[..] {
             ["files", id] => return Some(Target::File(id.to_string())),
             ["permissions", id] => return Some(Target::Permission(id.to_string())),
+            ["passkeys", id] => return Some(Target::Passkey(id.to_string())),
             _ => {}
         }
         let [base, id, action] = parts[..] else {
@@ -84,12 +97,14 @@ impl Target {
         };
         let id = id.to_string();
         match (base, action) {
+            ("works", "hidden") => Some(Target::Hidden(id)),
             ("topics", "reply") => Some(Target::Reply(id)),
             ("topics", "place") => Some(Target::Place(id)),
             ("topics", "mute") => Some(Target::Mute(id)),
             ("topics", "seen") => Some(Target::Seen(id)),
             ("topics", "title") => Some(Target::Title(id)),
             ("topics", "close") => Some(Target::Close(id)),
+            ("topics", "summary") => Some(Target::Summary(id)),
             ("topics", "reopen") => Some(Target::Reopen(id)),
             ("questions", "answer") => Some(Target::Answer(id)),
             ("roles", "notes") => Some(Target::Note(id)),
@@ -113,6 +128,9 @@ pub struct Refusal {
     pub status: u16,
     pub error: String,
     pub detail: Option<Value>,
+    /// Fields the body carries beside `error`: `newer` and `seen` of a
+    /// stale reply.
+    pub fields: serde_json::Map<String, Value>,
 }
 
 impl Refusal {
@@ -121,6 +139,7 @@ impl Refusal {
             status,
             error: error.into(),
             detail: None,
+            fields: serde_json::Map::new(),
         }
     }
 
@@ -130,6 +149,7 @@ impl Refusal {
             status,
             error: code.to_string(),
             detail: Some(json!(detail)),
+            fields: serde_json::Map::new(),
         }
     }
 
@@ -140,6 +160,7 @@ impl Refusal {
             status: 409,
             error: "confirm".to_string(),
             detail: Some(json!(reasons)),
+            fields: serde_json::Map::new(),
         }
     }
 
@@ -155,6 +176,9 @@ impl Refusal {
         let mut value = json!({ "ok": false, "error": self.error });
         if let Some(detail) = &self.detail {
             value["detail"] = detail.clone();
+        }
+        for (key, field) in &self.fields {
+            value[key] = field.clone();
         }
         super::Answer::json(self.status, &value)
     }
@@ -192,7 +216,7 @@ impl From<StoreError> for Refusal {
             StoreError::TopicClosed(_) => 409,
             StoreError::TopicOpen(_) => return Refusal::coded(409, "open", &error.to_string()),
             StoreError::NotAParty { .. } | StoreError::MayNotClose { .. } => 403,
-            StoreError::BlankPost | StoreError::BlankWhy => 400,
+            StoreError::BlankPost | StoreError::BlankWhy | StoreError::BadSeen(_) => 400,
             // A board rule refused it: a tag of a name that is no role, say.
             StoreError::Board(_) | StoreError::BadName(_) => 400,
             StoreError::NoTicket(_) => 404,
@@ -237,6 +261,10 @@ struct Reply {
     tags: Vec<String>,
     #[serde(default)]
     cc: Vec<String>,
+    /// The newest post of the thread the owner had read: the reply is
+    /// refused, 409 `stale`, while a newer one by someone else is there.
+    #[serde(default)]
+    seen: Option<i64>,
     /// Uploads to put on the post.
     #[serde(default)]
     files: Vec<i64>,
@@ -301,6 +329,42 @@ pub(super) struct Works {
 struct Mute {
     muted: bool,
 }
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Hidden {
+    hidden: bool,
+}
+
+/// `POST /api/works/{slug}/hidden`: `yard work hide` or `show` by `owner`
+/// (console-api.md, Amendment 2026-12-06 (10)). 404 for a slug no work has,
+/// 400 `general` for General.
+fn hidden_write(store: &Store, slug: &str, body: &[u8]) -> Result<(Value, Option<i64>), Refusal> {
+    let Hidden { hidden } = parse(body)?;
+    if slug == "general" {
+        return Err(Refusal::coded(400, "general", "General cannot be hidden"));
+    }
+    if store.work(slug).is_err() {
+        return Err(Refusal::new(
+            404,
+            format!("no piece of work or stream has slug {slug}"),
+        ));
+    }
+    let work = store.set_hidden(slug, hidden, OWNER)?;
+    let text = match hidden {
+        true => format!("{} is hidden", work.name),
+        false => format!("{} is in the sidebar", work.name),
+    };
+    Ok((
+        json!({ "ok": true, "text": text, "slug": work.slug, "hidden": work.hidden }),
+        None,
+    ))
+}
+
+/// `POST /api/topics/{id}/summary` takes an empty object.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Summarise {}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -450,16 +514,53 @@ pub fn run(
     triage: &str,
     target: &Target,
     body: &[u8],
+    limits: SummaryLimits,
 ) -> Result<(Value, Option<i64>), Refusal> {
     match target {
         Target::Picture => Err(Refusal::new(
             415,
             "send the picture's bytes as Content-Type: application/octet-stream",
         )),
-        Target::Files | Target::File(_) => Err(Refusal::new(405, "Method Not Allowed")),
+        Target::Files | Target::File(_) | Target::Settings | Target::Passkey(_) => {
+            Err(Refusal::new(405, "Method Not Allowed"))
+        }
         Target::Open => open_write(store, roles, triage, body),
         Target::Works => works_write(store, roles, body),
         Target::Place(id) => place_write(store, id, body),
+        Target::Summary(id) => {
+            let Summarise {} = parse(body)?;
+            let id = post_id(id)?;
+            let pressed = store
+                .press_summary(id, limits)
+                .map_err(|error| match error {
+                    StoreError::NoPost(_) | StoreError::NotInTopic(_) => {
+                        Refusal::new(404, format!("topic {id} does not exist"))
+                    }
+                    error => error.into(),
+                })?;
+            let (view, text) = match pressed {
+                Pressed::Current(view) => (view, "The summary is current"),
+                Pressed::Started(view) => (view, "Summarising"),
+                Pressed::Joined(view) => (view, "Already summarising"),
+                Pressed::Capped { used, per_day, .. } => {
+                    return Err(Refusal::coded(
+                        429,
+                        "summary_cap",
+                        &format!(
+                            "summaries may use {per_day} tokens a day and {used} are taken; \
+                             the day ends at 00:00 UTC"
+                        ),
+                    ));
+                }
+            };
+            let reply = json!({
+                "ok": true,
+                "text": text,
+                "job": view.pending,
+                "summary": super::topics::summary_json(&view),
+            });
+            Ok((reply, None))
+        }
         Target::Title(id) => {
             let Title { title } = parse(body)?;
             check_title(&title).map_err(|reason| Refusal::coded(400, "title", &reason))?;
@@ -474,6 +575,7 @@ pub fn run(
                     })?;
             Ok((json!({ "ok": true, "text": "Renamed" }), Some(event.id)))
         }
+        Target::Hidden(slug) => hidden_write(store, slug, body),
         Target::Mute(id) => {
             let Mute { muted } = parse(body)?;
             store.set_muted(post_id(id)?, OWNER, muted)?;
@@ -862,6 +964,7 @@ fn reply_write(store: &Store, id: &str, body: &[u8]) -> Result<(Value, Option<i6
         reply_to,
         tags,
         cc,
+        seen,
         files,
     } = parse(body)?;
     let id = post_id(id)?;
@@ -871,8 +974,10 @@ fn reply_write(store: &Store, id: &str, body: &[u8]) -> Result<(Value, Option<i6
     let quote = reply_to;
     // The owner's reply to a done thread reopens it first, in this
     // write's transaction: the event, then the reply
-    // (console-api.md, Amendment 2026-12-06 (10)).
-    if !store.topic(id)?.open {
+    // (console-api.md, Amendment 2026-12-06 (10)). A reply that carries
+    // `seen` is refused instead: 409 `closed` tells it from 409 `stale`
+    // apart, and a bad `seen` stays a 400.
+    if !store.topic(id)?.open && seen.is_none() {
         store.reopen_topic(id, OWNER, None)?;
     }
     let reply_to = match reply_to {
@@ -890,21 +995,39 @@ fn reply_write(store: &Store, id: &str, body: &[u8]) -> Result<(Value, Option<i6
     };
     // Files alone make a reply, as a screenshot on its own (D-319-1, 1).
     // The quote is stored in the reply's transaction.
-    let post = store.joined(|| -> Result<_, StoreError> {
-        let post = store.new_post_files(
-            &NewPost {
-                sender: OWNER.to_string(),
-                addressee: None,
-                kind: PostKind::Reply,
-                ticket: None,
-                reply_to: Some(reply_to),
-                body: text,
-            },
-            &tags,
-            &cc,
-            &files,
-            OWNER,
-        )?;
+    let post = store.joined(|| -> Result<_, Refusal> {
+        let post = store
+            .new_post_files(
+                &NewPost {
+                    sender: OWNER.to_string(),
+                    addressee: None,
+                    kind: PostKind::Reply,
+                    ticket: None,
+                    reply_to: Some(reply_to),
+                    body: text,
+                },
+                &tags,
+                &cc,
+                &files,
+                OWNER,
+                seen,
+            )
+            .map_err(|error| match error {
+                StoreError::TopicClosed(_) => Refusal::coded(409, "closed", &error.to_string()),
+                // A reply written against a stale read of its thread.
+                StoreError::Stale { newest, newer, .. } => {
+                    match crate::cli::file::posts_json(store, &newer) {
+                        Ok(newer) => {
+                            let mut refusal = Refusal::new(409, "stale");
+                            refusal.fields.insert("newer".into(), newer);
+                            refusal.fields.insert("seen".into(), json!(newest));
+                            refusal
+                        }
+                        Err(error) => error.into(),
+                    }
+                }
+                error => error.into(),
+            })?;
         if let Some(quoted) = quote {
             store.quote_post(&post, quoted)?;
         }

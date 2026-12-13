@@ -147,6 +147,74 @@ fn a_reply_is_refused_with_the_status_the_table_names() {
     );
 }
 
+/// A reply carrying `seen` (t-364): 409 `stale` with the newer posts and
+/// the newest id while another wrote after it, nothing stored; stored when
+/// it names the newest; 400 for a `seen` outside the thread; 409 `closed`
+/// on a closed thread.
+#[test]
+fn a_reply_with_a_stale_seen_gets_409_stale_and_a_bad_one_400() {
+    let (world, phone) = enrolled("w-reply-seen");
+    let note = root(&world, "owner", "surveyor", PostKind::Note, "which?");
+    let theirs = world
+        .store
+        .new_post(&NewPost {
+            sender: "surveyor".to_string(),
+            addressee: None,
+            kind: PostKind::Reply,
+            ticket: None,
+            reply_to: Some(note),
+            body: "A".to_string(),
+        })
+        .unwrap();
+    // A file on the newer post comes with it, as `read --topic` gives it.
+    let chart = world
+        .store
+        .add_file(
+            "chart.png",
+            &crate::store::picture_samples::png(4, 3),
+            "surveyor",
+            &world.config.file_limits(),
+        )
+        .unwrap();
+    world
+        .store
+        .attach_files(theirs.id, &[chart.id], "surveyor")
+        .unwrap();
+    let path = format!("/api/topics/{note}/reply");
+    let stale = format!(r#"{{"text": "B", "seen": {note}}}"#);
+    let (status, value) = post_json(world.addr, &phone, &path, &stale);
+    assert_eq!(status, "409", "{value}");
+    assert_eq!(value["error"], "stale");
+    assert_eq!(value["seen"], theirs.id);
+    assert_eq!(value["newer"][0]["id"], theirs.id);
+    assert_eq!(value["newer"][0]["body"], "A");
+    assert_eq!(value["newer"][0]["files"][0]["id"], chart.id);
+    assert_eq!(value["newer"][0]["files"][0]["name"], "chart.png");
+    assert_eq!(topic(&world, note).replies.len(), 1, "nothing written");
+
+    let other = root(&world, "owner", "flywheel", PostKind::Note, "elsewhere");
+    for seen in [9999, other] {
+        let body = format!(r#"{{"text": "B", "seen": {seen}}}"#);
+        assert_eq!(refused(world.addr, &phone, &path, &body), "400", "{seen}");
+    }
+    assert_eq!(topic(&world, note).replies.len(), 1, "nothing written");
+
+    let fresh = format!(r#"{{"text": "B", "seen": {}}}"#, theirs.id);
+    let (status, value) = post_json(world.addr, &phone, &path, &fresh);
+    assert_eq!(status, "200", "{value}");
+
+    world.store.close_topic(note, "owner", None).unwrap();
+    // A `seen` reply on the closed thread is 409 `closed`, not a reopen:
+    // without one the owner's reply reopens it first.
+    let shut = format!(r#"{{"text": "hi", "seen": {}}}"#, theirs.id);
+    let (status, value) = post_json(world.addr, &phone, &path, &shut);
+    assert_eq!(status, "409", "{value}");
+    assert_eq!(value["error"], "closed");
+    // A bad `seen` on the closed thread is still a 400.
+    let body = r#"{"text": "hi", "seen": 9999}"#;
+    assert_eq!(refused(world.addr, &phone, &path, body), "400");
+}
+
 /// The four write paths, each at a target that would take the write.
 fn write_paths(world: &World) -> [(String, &'static str); 4] {
     let note = root(world, "owner", "surveyor", PostKind::Note, "hello");
@@ -569,6 +637,10 @@ fn a_note_goes_only_to_a_role_the_config_names() {
             "coordinator",
             &Target::Note(name.to_string()),
             br#"{"text": "hi"}"#,
+            crate::store::SummaryLimits {
+                reserve: 1,
+                per_day: 1,
+            },
         )
     };
     assert!(note("coordinator").is_ok());
@@ -1365,7 +1437,7 @@ fn restart_workers_sends_restart_to_each_connected_worker_in_config_order() {
         );
     }
     let console = Console {
-        config,
+        config: config.into(),
         clock: world.clock.clone(),
         shared: world.shared.clone(),
         lanes: world.lanes.clone(),
@@ -1846,6 +1918,7 @@ fn a_check_that_waited_for_its_slot_starts_before_a_stop_parks_it_or_not_at_all(
     let clock: Arc<dyn Clock> = world.clock.clone();
     let shared = world.shared.clone();
     let spec = move |kind| JobSpec {
+        models: None,
         command: None,
         quota: Default::default(),
         not_harness: Vec::new(),
@@ -1867,6 +1940,8 @@ fn a_check_that_waited_for_its_slot_starts_before_a_stop_parks_it_or_not_at_all(
         merge_review: None,
         activation: None,
         docs: String::new(),
+        lane: Default::default(),
+        token_limit: None,
         slot: None,
     };
 

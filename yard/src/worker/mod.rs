@@ -12,6 +12,7 @@
 //! ticket's lock and checks the fences of section 5; the worker keeps the
 //! lease, which the runner and each job read and cannot write.
 
+mod logs;
 pub mod protocol;
 pub mod rotate;
 pub mod runner;
@@ -37,6 +38,7 @@ use crate::ports::PortError;
 use crate::ports::git::live::LiveGit;
 use crate::ports::git::{closed_ref, wip_ref};
 use crate::ports::job_runner::live::{Harnesses, LiveConfig};
+use crate::ports::job_runner::supervise::LEASE_CHECK;
 use crate::ports::job_runner::{self, JobKind};
 use crate::types::TicketId;
 use protocol::{
@@ -64,17 +66,6 @@ pub const LOG_BATCH: u64 = 1 << 20;
 /// again: a reply lost on a connection that dropped.
 pub const LOG_ANSWER: Duration = Duration::from_secs(30);
 
-/// Where the worker stands with one job's session log.
-#[derive(Debug, Default)]
-struct LogCursor {
-    /// The number `yardd` named for the next event; none until it has.
-    next: Option<u64>,
-    /// When the batch waiting on its `log.next` went.
-    asked: Option<Instant>,
-    /// The job has ended and `yardd` has every event of it.
-    done: bool,
-}
-
 /// The first pause before a reconnect, doubled after each failed attempt up
 /// to [`BACKOFF_MAX`].
 pub const BACKOFF_MIN: Duration = Duration::from_secs(1);
@@ -93,7 +84,7 @@ fn epoch_ms(at: SystemTime) -> u128 {
 
 /// `worker.toml`. The keys `url`, `lanes`, `builds`, `only_marked`,
 /// `runner`, `lease`, `tools`, `bare`, `disks`, `min_avail_mem_pct`, `clear_below_gb`,
-/// `max_mem_pressure`, `check_env`, `test_threads`, `refuse_harness`, `review`, `socket`,
+/// `max_mem_pressure`, `max_cpu_pressure`, `build_threads`, `check_env`, `test_threads`, `refuse_harness`, `review`, `socket`,
 /// `remote` and `[skills]` are optional, each with the default its field
 /// names; every other key is required and an unknown key is an error. A
 /// relative path is read against the file's directory.
@@ -147,6 +138,11 @@ pub struct WorkerConfig {
     /// so a lane cannot extend its own lease.
     #[serde(default)]
     pub lease: Option<PathBuf>,
+    /// How often each job's supervisor reads the lease. Not a key of the
+    /// file: always [`LEASE_CHECK`] but in tests, which shorten it to see
+    /// a lease end in milliseconds.
+    #[serde(skip, default = "lease_check")]
+    pub lease_check: Duration,
     /// Optional: where this host keeps its tools' versions, one dir each,
     /// written by the worker (`docs/design/worker.md`, section 9). Absent,
     /// or with no `[tools]` in yard.toml, each job starts unpinned.
@@ -172,6 +168,16 @@ pub struct WorkerConfig {
     /// Optional: the ceiling on memory pressure, Linux only. Default none.
     #[serde(default)]
     pub max_mem_pressure: Option<u32>,
+    /// Optional: the ceiling on the 10-second CPU pressure, Linux only
+    /// (repos.md, Amendment 2026-12-12). Reread on `SIGHUP`. Default none.
+    #[serde(default)]
+    pub max_cpu_pressure: Option<u32>,
+    /// Optional: the `RUST_TEST_THREADS` and `CARGO_BUILD_JOBS` each check
+    /// on this host gets unless its `check_env` names them; none divides
+    /// the cores by the `builds` cap (repos.md section 5). Reread on
+    /// `SIGHUP`. Default none.
+    #[serde(default)]
+    pub build_threads: Option<u32>,
     /// Optional: free space on the lanes disk, in GB, under which `yardd`
     /// clears idle worktrees' build output before a launch (repos.md
     /// section 5). Default 30.
@@ -230,6 +236,21 @@ fn runner_socket() -> PathBuf {
     PathBuf::from(RUNNER_SOCKET)
 }
 
+fn lease_check() -> Duration {
+    LEASE_CHECK
+}
+
+/// How the worker logs a refusal. Before its token is proven yardd says
+/// only `refused` and logs why (contracts.md, the worker listener).
+fn refused_text(reason: &str) -> String {
+    match reason {
+        crate::service::workers::REFUSED => {
+            "yardd refused the register; the reason is in yardd's log".to_string()
+        }
+        reason => format!("yardd refused this worker: {reason}"),
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum WorkerError {
     #[error("worker config {path}: {message}")]
@@ -244,7 +265,7 @@ pub enum WorkerError {
         addr: String,
         source: std::io::Error,
     },
-    #[error("yardd refused this worker: {0}")]
+    #[error("{}", refused_text(.0))]
     Refused(String),
     #[error("yardd: {0}")]
     Protocol(String),
@@ -328,6 +349,7 @@ impl WorkerConfig {
             disks: self.disks.clone(),
             min_avail_mem_pct: self.min_avail_mem_pct,
             max_mem_pressure: self.max_mem_pressure,
+            max_cpu_pressure: self.max_cpu_pressure,
             clear_below_gb: self.clear_below_gb,
         }
         .read(&self.worktrees)
@@ -346,14 +368,15 @@ impl WorkerConfig {
     pub(crate) fn live(&self) -> LiveConfig {
         LiveConfig {
             builds: None,
-            lease: Some(self.lease()),
+            lease: Some((self.lease(), self.lease_check)),
             yard: self.yard.clone(),
             path: self.path.clone().into(),
             state: self.state.clone(),
-            briefs: PathBuf::new(),
+            briefs: PathBuf::new().into(),
             models: Default::default(),
             check: "false".to_string(),
             check_tests: None,
+            format: None,
             base_branch: "main".to_string(),
             clones: self.clones.clone(),
             worktrees: self.worktrees.clone(),
@@ -363,7 +386,9 @@ impl WorkerConfig {
             base_timeout: Duration::ZERO,
             failed_test_pattern: None,
             running_test_pattern: None,
+            test_report: None,
             job_timeout: None,
+            session_keep_days: crate::config::DEFAULT_SESSION_KEEP_DAYS,
             harness: Harnesses {
                 refuse: self.refuse_harness.clone(),
                 ..Harnesses::default()
@@ -552,13 +577,16 @@ pub fn repos(clones: &Path) -> Vec<String> {
     repos
 }
 
-/// The ceilings and `only_marked` a worker's `capacity` sends.
+/// The ceilings and `only_marked` a worker's `capacity` sends, and the
+/// CPU ceiling and build threads, which a `SIGHUP` rereads with them.
 #[derive(Debug, Clone, Copy)]
 struct Ceiling {
     lanes: Option<u32>,
     builds: Option<u32>,
     jobs: Option<u32>,
     only_marked: bool,
+    max_cpu_pressure: Option<u32>,
+    build_threads: Option<u32>,
 }
 
 impl Ceiling {
@@ -568,6 +596,8 @@ impl Ceiling {
             builds: config.builds,
             jobs: config.jobs,
             only_marked: config.only_marked,
+            max_cpu_pressure: config.max_cpu_pressure,
+            build_threads: config.build_threads,
         }
     }
 }
@@ -668,6 +698,10 @@ pub struct Worker {
     connections: AtomicU64,
     /// The live connection's writer, by its number.
     writer: Mutex<Option<(u64, TcpStream)>>,
+    /// Each `finished` for a job that ended while the connection was still
+    /// registering: its `register` may have listed the job running, so it
+    /// goes once the writer is in. Taken under `writer`'s lock, after it.
+    unsent: Mutex<Vec<Message>>,
     /// The connection being registered, by its number, until it is the live
     /// one: a rotate that starts meanwhile hangs up on it.
     registering: Mutex<Option<(u64, TcpStream)>>,
@@ -693,7 +727,7 @@ pub struct Worker {
     /// ack renews the lease from that time.
     beats: Mutex<std::collections::HashMap<u64, SystemTime>>,
     /// Each job's session log as sent on the live connection, by key.
-    logs: Mutex<std::collections::HashMap<String, LogCursor>>,
+    logs: Mutex<std::collections::HashMap<String, logs::LogCursor>>,
     /// How often the session logs are read; [`LOG_EVERY`] but in tests.
     pub log_every: Duration,
     /// How often a heartbeat goes out, and how long a silent yardd is
@@ -744,6 +778,10 @@ struct Rotation {
     /// before the next: [`backoff`]'s.
     failed: Option<(Instant, Duration)>,
     busy: bool,
+    /// A rotate got its new token and is writing `.next` or has hung up, and
+    /// the register that follows has not been answered yet: an ack still read from the old connection
+    /// meanwhile, with the old token's expiry, begins no other rotate.
+    registering: bool,
 }
 
 /// Tests: asks yardd to rotate the token given, and returns the new one.
@@ -909,6 +947,7 @@ impl Worker {
             live: AtomicU64::new(0),
             connections: AtomicU64::new(0),
             writer: Mutex::new(None),
+            unsent: Mutex::new(Vec::new()),
             registering: Mutex::new(None),
             current_link: Mutex::new(None),
             unsynced: AtomicBool::new(false),
@@ -948,9 +987,15 @@ impl Worker {
     /// attempts fail; a connection that registered starts the pause again.
     /// `Ok` means yardd sent `restart` and every call has answered.
     pub fn run(self: &Arc<Worker>) -> Result<(), WorkerError> {
+        self.run_logging(&mut std::io::stderr())
+    }
+
+    /// [`Worker::run`], its `yard worker:` lines written to `log`.
+    pub fn run_logging(self: &Arc<Worker>, log: &mut impl Write) -> Result<(), WorkerError> {
         if let Some(note) = rotate::cannot_rotate(&self.config.token_file) {
-            eprintln!("yard worker: {note}");
+            let _ = writeln!(log, "yard worker: {note}");
         }
+        log_start_notes(&self.config, log);
         let mut pause = None;
         loop {
             let before = self.connections.load(Ordering::SeqCst);
@@ -963,8 +1008,8 @@ impl Worker {
                 // rotate left half done, or a new token written by hand,
                 // registers on a later try.
                 Err(error @ WorkerError::ToolsWritable(_)) => return Err(error),
-                Err(error) => eprintln!("yard worker: {error}"),
-                Ok(()) => eprintln!("yard worker: yardd closed the connection"),
+                Err(error) => drop(writeln!(log, "yard worker: {error}")),
+                Ok(()) => drop(writeln!(log, "yard worker: yardd closed the connection")),
             }
             if self.registered.load(Ordering::SeqCst) > before {
                 pause = None;
@@ -993,7 +1038,7 @@ impl Worker {
                 finished.count += 1;
                 let number = finished.count;
                 finished.keys.insert(key.clone(), number);
-                worker.send(&Message::Finished {
+                worker.send_finished(Message::Finished {
                     key: key.clone(),
                     ended,
                 });
@@ -1079,6 +1124,9 @@ impl Worker {
             .set_read_timeout(Some(self.silence))
             .map_err(protocol)?;
         let mut writer = stream.try_clone().map_err(protocol)?;
+        // What an earlier connection held back is this one's `register`'s
+        // to report, from the runner's jobs.
+        self.lock_unsent().clear();
         *self
             .registering
             .lock()
@@ -1087,6 +1135,9 @@ impl Worker {
         let jobs = self
             .jobs(link)
             .map_err(|e| WorkerError::Protocol(format!("listing the runner's jobs: {e}")))?;
+        let guards = self
+            .guards(link)
+            .map_err(|e| WorkerError::Protocol(format!("listing the runner's guards: {e}")))?;
         let sent = SystemTime::now();
         let (token, from_next) = self.presented();
         // A rotate's new token: no push uses the old one from here until the
@@ -1107,7 +1158,8 @@ impl Worker {
                 .tools
                 .as_ref()
                 .and_then(|root| Tools::new(root).current()),
-            jobs,
+            guards,
+            jobs: protocol::bounded_jobs(jobs, protocol::REGISTER_JOBS_BUDGET),
             scope: protocol::Scope {
                 review: self.config.review,
             },
@@ -1173,7 +1225,13 @@ impl Worker {
             }
         }
         self.lock_beats().clear();
-        *self.lock_writer() = Some((number, writer.try_clone().map_err(protocol)?));
+        let mut live = writer.try_clone().map_err(protocol)?;
+        let mut held = self.lock_writer();
+        for message in self.lock_unsent().drain(..) {
+            let _ = live.write_all(message.line().as_bytes());
+        }
+        *held = Some((number, live));
+        drop(held);
         self.live.store(number, Ordering::SeqCst);
         // A `SIGHUP` while no connection was live is still owed its reread:
         // the first `capacity` of this connection must carry the new ceiling.
@@ -1210,11 +1268,8 @@ impl Worker {
                     self.acks_taken.fetch_add(1, Ordering::SeqCst);
                     continue;
                 }
-                Message::LogNext { job, next } => {
-                    let mut logs = self.lock_logs();
-                    let cursor = logs.entry(job).or_default();
-                    cursor.next = Some(next);
-                    cursor.asked = None;
+                Message::LogNext { job, next, closed } => {
+                    self.log_next(job, next, closed);
                     continue;
                 }
                 _ => {}
@@ -1322,6 +1377,7 @@ impl Worker {
             let mut rotation = self.rotation.lock().unwrap_or_else(PoisonError::into_inner);
             rotation.succeeded = Some(Instant::now());
             rotation.failed = None;
+            rotation.registering = false;
             drop(rotation);
             self.fault("rename")
                 .and_then(|()| fs::rename(&next, file))
@@ -1333,6 +1389,14 @@ impl Worker {
                 return Err(error);
             }
         } else {
+            // Registered with `token_file` after a rotate hung up: its
+            // `.next` was not taken, so the rotate failed.
+            let mut rotation = self.rotation.lock().unwrap_or_else(PoisonError::into_inner);
+            if std::mem::take(&mut rotation.registering) {
+                let pause = backoff(rotation.failed.map(|(_, pause)| pause));
+                rotation.failed = Some((Instant::now(), pause));
+            }
+            drop(rotation);
             if self.unsynced.load(Ordering::SeqCst) {
                 sync()?;
                 self.unsynced.store(false, Ordering::SeqCst);
@@ -1368,7 +1432,7 @@ impl Worker {
         let pausing = rotation
             .failed
             .is_some_and(|(at, pause)| at.elapsed() < pause);
-        if rotation.busy || rested || pausing {
+        if rotation.busy || rotation.registering || rested || pausing {
             return;
         }
         rotation.busy = true;
@@ -1398,6 +1462,12 @@ impl Worker {
         self.gate.begin();
         let file = &self.config.token_file;
         let rotated = self.ask_rotate().and_then(|token| {
+            // Before `.next` exists, so the register that takes it, however
+            // soon, finds this set and clears it.
+            self.rotation
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .registering = true;
             self.fault("write")
                 .and_then(|()| rotate::write_next_with(file, &token, |step| self.fault(step)))
                 .map_err(|e| format!("writing {}: {e}", rotate::next_path(file).display()))
@@ -1409,6 +1479,10 @@ impl Worker {
                 true
             }
             Err(error) => {
+                self.rotation
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .registering = false;
                 eprintln!("yard worker: rotating the worker token: {error}");
                 self.gate.end();
                 false
@@ -1492,6 +1566,22 @@ impl Worker {
         }
     }
 
+    fn lock_unsent(&self) -> MutexGuard<'_, Vec<Message>> {
+        self.unsent.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Send a job's `finished` on the live connection, or hold it for the
+    /// connection being registered to send once it is live.
+    fn send_finished(&self, message: Message) {
+        let mut writer = self.lock_writer();
+        match writer.as_mut() {
+            Some((_, live)) => {
+                let _ = live.write_all(message.line().as_bytes());
+            }
+            None => self.lock_unsent().push(message),
+        }
+    }
+
     /// Send on the live connection; dropped when there is none.
     fn send(&self, message: &Message) {
         if let Some((_, writer)) = self.lock_writer().as_mut() {
@@ -1507,6 +1597,7 @@ impl Worker {
             builds,
             jobs,
             only_marked,
+            ..
         } = *self.ceiling.lock().unwrap_or_else(PoisonError::into_inner);
         let repos = link
             .value(Message::Repos { id: 0 })
@@ -1530,8 +1621,29 @@ impl Worker {
         });
     }
 
-    /// Reread the config's ceilings and `only_marked`: on a `SIGHUP`, from
-    /// the file it came from. Other keys take a restart. A config that no longer loads keeps
+    /// What this host reads of its disks, memory and CPU now, under the CPU
+    /// ceiling as last read.
+    fn gauges(&self) -> crate::gauges::Gauges {
+        let mut gauges = self.config.gauges();
+        gauges.max_cpu_pressure = self.ceiling().max_cpu_pressure;
+        gauges
+    }
+
+    fn ceiling(&self) -> Ceiling {
+        *self.ceiling.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// A check's threads are this host's `build_threads` as last read
+    /// (repos.md, Amendment 2026-12-12), whatever yardd's order carried.
+    fn set_build_threads(&self, order: &mut crate::ports::job_runner::live::Order) {
+        if let Some(check) = order.check.as_mut() {
+            check.build_threads = self.ceiling().build_threads;
+        }
+    }
+
+    /// Reread the config's ceilings, `only_marked`, `max_cpu_pressure` and
+    /// `build_threads`: on a `SIGHUP`, from the file it came from. Other
+    /// keys take a restart. A config that no longer loads keeps
     /// the ceilings it had.
     fn reload(&self) {
         let Some(path) = &self.path else {
@@ -1605,7 +1717,7 @@ impl Worker {
                     .filter(|job| job.state == JobDirState::Running)
                     .map(|job| job.key)
                     .collect();
-                let gauges = Some(worker.config.gauges());
+                let gauges = Some(worker.gauges());
                 #[cfg(test)]
                 if !running.is_empty() {
                     let held = worker
@@ -1643,7 +1755,7 @@ impl Worker {
         });
     }
 
-    fn lock_logs(&self) -> MutexGuard<'_, std::collections::HashMap<String, LogCursor>> {
+    fn lock_logs(&self) -> MutexGuard<'_, std::collections::HashMap<String, logs::LogCursor>> {
         self.logs.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -1662,84 +1774,23 @@ impl Worker {
         });
     }
 
-    /// One look at the session logs (`docs/design/harness.md`, section 3):
-    /// for each model job, the events from the number yardd named, read
-    /// through the runner, which holds the job dirs. A job yardd has named
-    /// no number for yet is asked for one with an empty batch. One batch per
-    /// job is out at a time; its `log.next` moves the job on. A job that has
-    /// ended, with no event left past the number yardd named, is done.
-    fn ship_logs_once(&self, link: &Link) {
-        let Ok(jobs) = self.jobs(link) else {
-            return;
-        };
-        let mut due = Vec::new();
-        {
-            let mut logs = self.lock_logs();
-            logs.retain(|key, _| jobs.iter().any(|job| &job.key == key));
-            for job in &jobs {
-                let model = key_kind(&job.key).is_some_and(|kind| kind != JobKind::Check);
-                if !model || job.state == JobDirState::Pending {
-                    continue;
-                }
-                let cursor = logs.entry(job.key.clone()).or_default();
-                let waiting = cursor.asked.is_some_and(|at| at.elapsed() < LOG_ANSWER);
-                if cursor.done || waiting {
-                    continue;
-                }
-                let ended = matches!(job.state, JobDirState::Ended | JobDirState::Lost);
-                due.push((job.key.clone(), cursor.next, ended));
-            }
-        }
-        for (key, next, ended) in due {
-            let message = match next {
-                None => Message::LogAppend {
-                    job: key.clone(),
-                    from: 0,
-                    events: Vec::new(),
-                },
-                Some(from) => {
-                    let read = link
-                        .value(Message::Events {
-                            id: 0,
-                            key: key.clone(),
-                            from,
-                            max: LOG_BATCH,
-                        })
-                        .and_then(|lines| {
-                            serde_json::from_value::<protocol::EventLines>(lines)
-                                .map_err(|e| failed(format!("the runner's events: {e}")))
-                        });
-                    let lines = match read {
-                        Ok(lines) => lines,
-                        Err(error) => {
-                            eprintln!("yard worker: reading the session log of {key}: {error}");
-                            continue;
-                        }
-                    };
-                    if lines.lines.is_empty() {
-                        if ended {
-                            self.lock_logs().entry(key).or_default().done = true;
-                        }
-                        continue;
-                    }
-                    Message::LogAppend {
-                        job: key.clone(),
-                        from,
-                        events: lines.lines,
-                    }
-                }
-            };
-            self.lock_logs().entry(key).or_default().asked = Some(Instant::now());
-            self.send(&message);
-        }
-    }
-
     /// Every job dir the runner has and how it stands. A `launch` still
     /// held from a connection that dropped is not listed: the runner refuses
     /// it once it reaches the lock, because its connection is closed.
     fn jobs(&self, link: &Link) -> Result<Vec<JobEntry>, PortError> {
         let listed = link.value(Message::Jobs { id: 0 })?;
         serde_json::from_value(listed).map_err(|e| failed(format!("the runner's jobs: {e}")))
+    }
+
+    /// The keys of the slot guards the runner finds running, or `None` when
+    /// it could not tell. Only the runner can enter the lane user's
+    /// worktrees, where their files are.
+    fn guards(&self, link: &Link) -> Result<Option<Vec<String>>, PortError> {
+        let listed = link.value(Message::Cache {
+            id: 0,
+            call: protocol::CacheCall::Guards,
+        })?;
+        serde_json::from_value(listed).map_err(|e| failed(format!("the runner's guards: {e}")))
     }
 
     /// Forward one of yardd's calls to the runner and send its reply back
@@ -1758,10 +1809,14 @@ impl Worker {
                     let spent = arrived.elapsed().as_secs_f64().ceil() as u64;
                     *within = within.saturating_sub(spent);
                 }
-                if let Err(error) = self.fetch_token(&mut order) {
+                self.set_build_threads(&mut order);
+                if let Err(error) = self.review_order(&order) {
                     let error = CallError::from_port(&error);
                     self.answer(number, Message::Error { id, error });
                     return;
+                }
+                if self.config.review {
+                    return self.launch_review(number, link, id, key, *order, token);
                 }
                 self.launch(link, id, key, *order, token)
             }
@@ -2133,30 +2188,77 @@ impl Worker {
         }
     }
 
-    /// For the review worker, the order with the fetch token its runner
-    /// fetches the head with: a 1-hour `contents` read token for the repo,
-    /// asked of `yardd` with this worker's own token, which `yardd` gives
-    /// only for a repo it sent a review or verify job of (identities.md
-    /// ticket 6). The review worker takes only review orders, and a lane
-    /// host's worker none.
-    fn fetch_token(&self, order: &mut job_runner::live::Order) -> Result<(), PortError> {
-        let review = match (self.config.review, order.review.as_mut()) {
-            (false, None) => return Ok(()),
-            (true, Some(review)) => review,
-            (true, None) => {
-                return Err(failed(
-                    "the review worker takes only an order with a head to fetch".to_string(),
-                ));
-            }
-            (false, Some(_)) => {
-                return Err(failed(
-                    "a lane host's worker takes no review order".to_string(),
-                ));
-            }
+    /// Whether `order` is one this worker takes: the review worker takes
+    /// only an order with a head to fetch, and a lane host's worker none.
+    fn review_order(&self, order: &job_runner::live::Order) -> Result<(), PortError> {
+        match (self.config.review, order.review.is_some()) {
+            (false, false) | (true, true) => Ok(()),
+            (true, false) => Err(failed(
+                "the review worker takes only an order with a head to fetch".to_string(),
+            )),
+            (false, true) => Err(failed(
+                "a lane host's worker takes no review order".to_string(),
+            )),
+        }
+    }
+
+    /// The review worker's launch (identities.md, the amendment of
+    /// 2026-12-06). The runner first keeps the order, with no fetch token,
+    /// and the worker answers `started` with the order's nonce and head, from
+    /// which `yardd` writes the job's receipt. Only then does the worker ask
+    /// `yardd` for the fetch token, naming the job, and send the launch again
+    /// with it, which fetches the head and starts the job. A token refused,
+    /// or a launch that fails after `started` went out, ends the job: it is
+    /// stopped under its key, so it ends failed and the pass takes the
+    /// normal retry.
+    fn launch_review(
+        &self,
+        number: u64,
+        link: &Link,
+        id: u64,
+        key: String,
+        order: job_runner::live::Order,
+        token: Option<String>,
+    ) {
+        let mut kept = order.clone();
+        if let Some(review) = kept.review.as_mut() {
+            review.fetch_token = None;
+        }
+        let reply = self.launch(link, id, key.clone(), kept, token.clone());
+        let started = matches!(reply, Message::Started { .. });
+        self.answer(number, reply);
+        if !started {
+            return;
+        }
+        // A job that runs already (a launch sent again) needs no second one.
+        let found = link.value(Message::Find {
+            id: 0,
+            key: key.clone(),
+        });
+        if found.is_ok_and(|found| !found.is_null()) {
+            return;
+        }
+        let Some(repo) = order.review.as_ref().map(|review| review.repo.clone()) else {
+            return;
         };
-        let issued = fetch_token_from(&self.config, &self.token(), &review.repo)?;
-        review.fetch_token = Some(job_runner::LaneToken(issued));
-        Ok(())
+        let issued = fetch_token_from(&self.config, &self.token(), &repo, &key);
+        let launched = issued.and_then(|issued| {
+            let mut order = order;
+            if let Some(review) = order.review.as_mut() {
+                review.fetch_token = Some(job_runner::LaneToken(issued));
+            }
+            match self.launch(link, id, key.clone(), order, token) {
+                Message::Started { .. } => Ok(()),
+                Message::Error { error, .. } => Err(failed(error.message)),
+                other => Err(failed(format!("unexpected reply to launch: {other:?}"))),
+            }
+        });
+        if let Err(error) = launched {
+            eprintln!("yard worker: launching {key} after its start was answered: {error}");
+            if let Err(error) = stop_named(link, &key) {
+                eprintln!("yard worker: stopping {key}, which could not launch: {error}");
+            }
+        }
     }
 
     /// Where the branch yardd imported `ticket` on is kept: the worker's own
@@ -2389,18 +2491,53 @@ impl Worker {
     }
 }
 
-/// A 1-hour `contents` read token for `repo`, asked of `yardd` with the
-/// review worker's own `token`: by the network API at `config.url` when it is
-/// set, else on the socket `config.socket` names, which a review worker with
-/// no network API uses (identities.md section 1).
-fn fetch_token_from(config: &WorkerConfig, token: &str, repo: &str) -> Result<String, PortError> {
-    let command = crate::cli::Command::GhToken {
-        repo: repo.to_string(),
-        workflows: false,
-        read_only: false,
-    };
-    ask_yardd(config, token, command)
-        .map_err(|error| failed(format!("the fetch token for {repo}: {error}")))
+/// How long the review worker keeps asking for a fetch token its job's
+/// receipt grants: `yardd` writes the receipt as it reads the worker's
+/// `started`, which may come a moment after the request.
+const FETCH_TOKEN_TRIES: [Duration; 6] = [
+    Duration::ZERO,
+    Duration::from_millis(100),
+    Duration::from_millis(200),
+    Duration::from_millis(400),
+    Duration::from_millis(800),
+    Duration::from_millis(1600),
+];
+
+/// A 1-hour `contents` read token for `repo`, for the job under `job`,
+/// asked of `yardd` with the review worker's own `token`: by the network API
+/// at `config.url` when it is set, else on the socket `config.socket` names,
+/// which a review worker with no network API uses (identities.md section 1).
+/// `yardd` gives it only from the job's receipt.
+fn fetch_token_from(
+    config: &WorkerConfig,
+    token: &str,
+    repo: &str,
+    job: &str,
+) -> Result<String, PortError> {
+    if config.url.is_none() && config.socket.is_none() {
+        return Err(failed(
+            "the review worker has neither `socket` nor `url` to ask for its fetch token"
+                .to_string(),
+        ));
+    }
+    let mut last = None;
+    for pause in FETCH_TOKEN_TRIES {
+        std::thread::sleep(pause);
+        let command = crate::cli::Command::GhToken {
+            repo: repo.to_string(),
+            workflows: false,
+            read_only: false,
+            job: Some(job.to_string()),
+        };
+        match ask_yardd(config, token, command) {
+            Ok(issued) => return Ok(issued),
+            Err(error) => last = Some(error),
+        }
+    }
+    let error = last.unwrap_or_default();
+    Err(failed(format!(
+        "the fetch token for {repo}, job {job}: {error}"
+    )))
 }
 
 /// The trimmed text of `command`'s answer, asked of `yardd` with `token`: by
@@ -2549,6 +2686,25 @@ pub fn cli(args: impl IntoIterator<Item = std::ffi::OsString>) -> Result<(), Wor
     Err(WorkerError::Restart(
         std::process::Command::new(program).args(argv).exec(),
     ))
+}
+
+/// The warnings a worker logs at startup about its own `worker.toml`: the
+/// notes `yard doctor --worker` gives for it, in the same words, such as a
+/// `clear_below_gb` under the lanes disk's `min_free_gb` (t-560, D-560-1).
+/// The config loads and the worker starts either way.
+pub fn start_notes(config: &WorkerConfig) -> Vec<String> {
+    crate::cli::doctor::worker_checks(config)
+        .into_iter()
+        .filter_map(|check| check.note)
+        .collect()
+}
+
+/// Write each of [`start_notes`] to `out` as a `yard worker: <note>` line;
+/// `Worker::run` calls it with stderr before its first connection.
+pub fn log_start_notes(config: &WorkerConfig, out: &mut impl Write) {
+    for note in start_notes(config) {
+        let _ = writeln!(out, "yard worker: {note}");
+    }
 }
 
 /// The oldest git a worker runs on: `git merge-tree --write-tree` reads

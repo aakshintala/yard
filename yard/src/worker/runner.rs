@@ -49,6 +49,8 @@ use crate::ports::job_runner::supervise::{self, STOPPED, lease_past};
 use crate::ports::job_runner::{JobHandle, JobKind, JobRunner};
 use crate::types::TicketId;
 
+mod remove;
+
 /// How long `watch` gives a job dir's supervisor to take its lock.
 const LOCK_WAIT: Duration = Duration::from_secs(10);
 
@@ -344,18 +346,24 @@ impl Runner {
                 (id, self.retool_if(&key, to.as_deref(), || peer.open()))
             }
             Message::Events { id, key, from, max } => (id, self.events(&key, from, max)),
+            Message::Remove { id, key } => (id, self.remove(&key)),
             other => {
                 eprintln!("yard runner: unexpected message: {other:?}");
                 return;
             }
         };
         let reply = match answer {
-            Ok(Answer::Started(key)) => Message::Started {
-                id,
-                tools: self.job_tools(&key),
-                handle: key.clone(),
-                key,
-            },
+            Ok(Answer::Started(key)) => {
+                let (nonce, head) = self.review_answer(&key).unzip();
+                Message::Started {
+                    id,
+                    tools: self.job_tools(&key),
+                    handle: key.clone(),
+                    key,
+                    nonce,
+                    head,
+                }
+            }
             Ok(Answer::Value(ok)) => Message::Reply { id, ok },
             Err(error) => Message::Error {
                 id,
@@ -376,6 +384,14 @@ impl Runner {
             }
             super::protocol::CacheCall::SlotDirs => {
                 serde_json::to_value(slots::slot_dirs(&self.config.worktrees))
+            }
+            super::protocol::CacheCall::Guards => {
+                // Null when the host cannot say (no guard directory, no
+                // process list): yardd then keeps every hold.
+                let guards = slots::running_guards(&self.config.worktrees)
+                    .inspect_err(|error| eprintln!("yard runner: listing the slot guards: {error}"))
+                    .ok();
+                serde_json::to_value(guards)
             }
         };
         value
@@ -630,6 +646,28 @@ impl Runner {
             if self.closed(&ticket).exists() {
                 return Err(failed(format!("launch {key}: {ticket} is closed")));
             }
+            // The review worker's launch comes in two (identities.md, the
+            // amendment of 2026-12-06): first with no fetch token, which only
+            // keeps the order, so the worker can answer `started` with its
+            // nonce and head and `yardd` write the receipt; then with the
+            // token that receipt grants, which fetches and starts the job.
+            let held = match &order.review {
+                Some(_) if self.live(key).find(key)?.is_some() => {
+                    return Ok(Some(JobHandle(key.to_string())));
+                }
+                Some(review) if review.fetch_token.is_none() => {
+                    self.hold(key, order)?;
+                    return Ok(None);
+                }
+                Some(review) => self.held(key)?.map(|mut held| {
+                    if let Some(kept) = held.review.as_mut() {
+                        kept.fetch_token = review.fetch_token.clone();
+                    }
+                    held
+                }),
+                None => None,
+            };
+            let order = held.as_ref().unwrap_or(order);
             let order = match &order.review {
                 Some(review) => self.review_checkout(order, review)?,
                 None => order.clone(),
@@ -648,12 +686,81 @@ impl Runner {
             };
             let mut order = order.clone();
             order.tools = self.pick_tools(key, &order)?;
-            LiveJobRunner::new(config)
+            let started = LiveJobRunner::new(config)
                 .with_tokens(self.tokens.clone())
-                .launch(key, &order)
+                .launch(key, &order)?;
+            if held.is_some() {
+                self.unhold(key)?;
+            }
+            Ok::<_, PortError>(Some(started))
         })??;
-        self.watch_in_thread(&started.0);
+        // A held order has no job yet: nothing to wait on.
+        let Some(started) = started else {
+            return Ok(Answer::Started(key.to_string()));
+        };
+        if self.live(key).find(key)?.is_some() {
+            self.watch_in_thread(&started.0);
+        }
         Ok(Answer::Started(started.0))
+    }
+
+    /// Where the review runner keeps the order of a launch whose fetch token
+    /// has not come yet: outside the job dirs, so no job is listed for it.
+    fn held_path(&self, key: &str) -> PathBuf {
+        self.config.state.join("held").join(key)
+    }
+
+    /// Keep `order` for `key` until its second launch: the newest order
+    /// under a key replaces an older one that never started.
+    fn hold(&self, key: &str, order: &Order) -> Result<(), PortError> {
+        check_key(key)?;
+        let path = self.held_path(key);
+        let io = |error: std::io::Error| failed(format!("{}: {error}", path.display()));
+        if let Some(parent) = path.parent() {
+            private_dir(parent).map_err(io)?;
+        }
+        let text = serde_json::to_string(order).map_err(|e| failed(format!("an order: {e}")))?;
+        supervise::write_atomic(&path, &text).map_err(|e| failed(format!("{key}: {e}")))
+    }
+
+    /// The order held for `key`, if any.
+    fn held(&self, key: &str) -> Result<Option<Order>, PortError> {
+        let path = self.held_path(key);
+        match fs::read_to_string(&path) {
+            Ok(text) => serde_json::from_str(&text)
+                .map(Some)
+                .map_err(|e| failed(format!("{}: {e}", path.display()))),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(failed(format!("{}: {error}", path.display()))),
+        }
+    }
+
+    fn unhold(&self, key: &str) -> Result<(), PortError> {
+        let path = self.held_path(key);
+        match fs::remove_file(&path) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                Err(failed(format!("{}: {error}", path.display())))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// The nonce and head of the order the review runner keeps for `key`:
+    /// the started job's own, else the held one's. `None` on a lane host's
+    /// runner, or for a key with neither.
+    pub(crate) fn review_answer(&self, key: &str) -> Option<(String, String)> {
+        if !self.config.review || check_key(key).is_err() {
+            return None;
+        }
+        let recorded = fs::read_to_string(self.config.state.join(key).join(ORDER))
+            .ok()
+            .and_then(|text| serde_json::from_str::<Order>(&text).ok());
+        let order = match recorded {
+            Some(order) => order,
+            None => self.held(key).ok()??,
+        };
+        let review = order.review?;
+        Some((review.nonce?, review.commit.0))
     }
 
     /// The tools a job under `key` runs with, whose version must be on the
@@ -1022,6 +1129,7 @@ impl Runner {
             tokens: result.tokens,
             usage: result.usage,
             output: result.output,
+            cut: result.cut,
             files,
         }))
     }
@@ -1052,21 +1160,38 @@ impl Runner {
     /// The whole lines of the job's `events.jsonl` from line `from` on: at
     /// least one, and no more once `max` bytes are read. A line still being
     /// written, with no newline yet, is left for the next call.
-    fn events(&self, key: &str, from: u64, max: u64) -> Result<Answer, PortError> {
+    pub(crate) fn events(&self, key: &str, from: u64, max: u64) -> Result<Answer, PortError> {
         check_key(key)?;
         let dir = self.config.state.join(key);
         let (lines, eof) = crate::ports::job_runner::builtin::read_events(&dir, from, max)
             .map_err(|error| failed(format!("events {key}: {error}")))?;
-        serde_json::to_value(EventLines { lines, eof })
-            .map(Answer::Value)
-            .map_err(|e| failed(e.to_string()))
+        let partial =
+            fs::read(dir.join("events.jsonl")).is_ok_and(|b| b.last().is_some_and(|c| *c != b'\n'));
+        serde_json::to_value(EventLines {
+            lines,
+            eof,
+            partial,
+        })
+        .map(Answer::Value)
+        .map_err(|e| failed(e.to_string()))
     }
 
+    /// The review runner answers a job it has with `{handle, nonce, head}`,
+    /// so `yardd` can write the job's receipt from a `find` that returns its
+    /// start early; a lane host's runner with the handle alone.
     fn find(&self, key: &str) -> Result<Answer, PortError> {
         let found = self.live(key).find(key)?;
-        Ok(Answer::Value(
-            found.map_or(serde_json::Value::Null, |h| h.0.into()),
-        ))
+        let Some(handle) = found else {
+            return Ok(Answer::Value(serde_json::Value::Null));
+        };
+        Ok(Answer::Value(match self.review_answer(key) {
+            Some((nonce, head)) => serde_json::json!({
+                "handle": handle.0,
+                "nonce": nonce,
+                "head": head,
+            }),
+            None => handle.0.into(),
+        }))
     }
 
     /// What the job under `key` has reported so far, or null.
@@ -1079,20 +1204,32 @@ impl Runner {
         ))
     }
 
+    /// A job that ended, with the nonce and head of its order beside the
+    /// fields of [`Ended`] when the review runner holds it: `yardd` writes a
+    /// receipt from it for a job that ended while it was down.
     fn result(&self, key: &str) -> Result<Answer, PortError> {
         let Some(ended) = self.ended(key)? else {
             return Ok(Answer::Value(serde_json::Value::Null));
         };
-        serde_json::to_value(ended)
-            .map(Answer::Value)
-            .map_err(|e| failed(e.to_string()))
+        let mut value = serde_json::to_value(ended).map_err(|e| failed(e.to_string()))?;
+        if let (Some((nonce, head)), Some(fields)) =
+            (self.review_answer(key), value.as_object_mut())
+        {
+            fields.insert("nonce".to_string(), nonce.into());
+            fields.insert("head".to_string(), head.into());
+        }
+        Ok(Answer::Value(value))
     }
 
     /// Under the ticket's lock: stop the job, or tombstone a key that has
     /// none (and a check's base key), so a later `launch` starts nothing.
     fn cancel(&self, key: &str, kind: JobKind) -> Result<Answer, PortError> {
         let ticket = key_ticket(key).ok_or_else(|| failed(format!("key {key} names no ticket")))?;
-        self.locked(ticket, || self.live(key).tombstone(key, kind))??;
+        self.locked(ticket, || {
+            // A held review order never starts once its key is stopped.
+            self.unhold(key)?;
+            self.live(key).tombstone(key, kind)
+        })??;
         Ok(Answer::Value(serde_json::Value::Null))
     }
 
@@ -1192,8 +1329,20 @@ impl Runner {
                 GitCall::AbortMerge { worktree } => {
                     json(serde_json::to_value(git.abort_merge(&worktree)?))
                 }
+                GitCall::RenumberMigrations {
+                    worktree,
+                    migrations,
+                } => json(serde_json::to_value(
+                    git.renumber_migrations(&worktree, &migrations)?,
+                )),
                 GitCall::Reset { worktree, to } => {
                     json(serde_json::to_value(git.reset(&worktree, &to)?))
+                }
+                GitCall::StrayPaths { worktree } => {
+                    json(serde_json::to_value(git.stray_paths(&worktree)?))
+                }
+                GitCall::DiscardStrays { worktree, to } => {
+                    json(serde_json::to_value(git.discard_strays(&worktree, &to)?))
                 }
                 GitCall::Tree { worktree, commit } => {
                     json(serde_json::to_value(git.tree(&worktree, &commit)?))
@@ -1255,6 +1404,13 @@ impl Runner {
                     line,
                 } => json(serde_json::to_value(
                     git.has_line(&worktree, &commit, &path, &line)?,
+                )),
+                GitCall::MainHolds {
+                    worktree,
+                    path,
+                    quotes,
+                } => json(serde_json::to_value(
+                    git.main_holds(&worktree, &path, &quotes)?,
                 )),
                 GitCall::AheadOfMain { worktree } => {
                     json(serde_json::to_value(git.ahead_of_main(&worktree)?))
@@ -1588,6 +1744,12 @@ mod tests {
         theirs.write_all(b"{\"queued\":1}\n").unwrap();
         assert!(peer.open(), "a live peer reads as open");
         drop(theirs);
+        // macOS's kqueue may not see the close the instant `drop` returns:
+        // poll for up to 5s; an end that stays hidden still fails.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while peer.open() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
         assert!(!peer.open(), "unread bytes hid the peer's end");
     }
 }
