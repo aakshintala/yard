@@ -592,6 +592,10 @@ pub enum Event {
         /// `harness`, `worktree`, `refused` or `reset`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         why: Option<String>,
+        /// The role whose `yard unpark --model` pinned the step to this
+        /// entry (models.md, section 3); absent for a pick over the list.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        chosen_by: Option<String>,
     },
     /// `yard job stop` stopped the job `job`, which had not ended: when it
     /// ends, failed or not, the conductor parks with `stopped` and no retry

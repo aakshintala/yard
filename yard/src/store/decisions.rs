@@ -6,6 +6,7 @@ use serde_json::Value;
 
 use super::{EventRow, Store, StoreError, text};
 use crate::conductor::{Event, ParkReason};
+use crate::ports::job_runner::JobKind;
 use crate::types::{FindingId, TicketId, Timestamp};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -49,7 +50,7 @@ fn open_park(rows: &[EventRow]) -> Option<ParkReason> {
 }
 
 /// The park an unpark would release, as [`open_park`] finds it.
-fn open_park_report(rows: &[EventRow]) -> Option<crate::conductor::ParkReport> {
+pub(super) fn open_park_report(rows: &[EventRow]) -> Option<crate::conductor::ParkReport> {
     let open = rows
         .iter()
         .rposition(|row| crate::dispatcher::RELEASES.contains(&row.name.as_str()))
@@ -320,6 +321,20 @@ impl Store {
         recheck: bool,
         check: impl FnOnce() -> Result<(), String>,
     ) -> Result<EventRow, StoreError> {
+        self.unpark_moving(ticket, by, recheck, None, check)
+    }
+
+    /// [`Store::unpark_rechecking`], with `moved` for `yard unpark
+    /// --model`: the `unparked` carries the parked step's list as `step`
+    /// and the entry chosen on it as `model` (models.md, section 3).
+    pub(super) fn unpark_moving(
+        &self,
+        ticket: TicketId,
+        by: &str,
+        recheck: bool,
+        moved: Option<(JobKind, &str)>,
+        check: impl FnOnce() -> Result<(), String>,
+    ) -> Result<EventRow, StoreError> {
         let tx = self.join()?;
         check().map_err(|reason| StoreError::Refused { ticket, reason })?;
         let rows = self.events(ticket)?;
@@ -371,6 +386,10 @@ impl Store {
         }
         if recheck {
             payload["recheck"] = Value::Bool(true);
+        }
+        if let Some((step, model)) = moved {
+            payload["step"] = serde_json::to_value(step)?;
+            payload["model"] = Value::String(model.to_string());
         }
         for (name, payload) in pushed.iter().chain(&acknowledged) {
             self.append_event(ticket, name, payload)?;

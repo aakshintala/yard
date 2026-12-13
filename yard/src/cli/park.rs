@@ -1,5 +1,8 @@
 use super::*;
 
+mod model;
+pub(super) use model::unpark_to_model;
+
 pub(super) fn unpark_command(
     command: &Command,
     store: &Store,
@@ -537,6 +540,7 @@ pub fn check_unpark_flags(command: &Command) -> Result<(), CliError> {
         ci_job,
         waive_proof,
         recheck,
+        model,
         ..
     }) = command
     else {
@@ -544,6 +548,22 @@ pub fn check_unpark_flags(command: &Command) -> Result<(), CliError> {
     };
     let ruled = ruling.is_some() || ruling_file.is_some();
     let proof = ci_job.is_some() || *waive_proof;
+    // A socket request skips clap: `--model` is a bare unpark's alone.
+    if model.is_some()
+        && (*overrides
+            || ruled
+            || doc.is_some()
+            || body.is_some()
+            || *not_a_gap
+            || proof
+            || *recheck)
+    {
+        return Err(CliError::Usage(
+            "--model takes no --override, --ruling, --ruling-file, --doc, --body, --not-a-gap, \
+             --ci-job, --waive-proof or --recheck"
+                .to_string(),
+        ));
+    }
     if *overrides && (ruled || doc.is_some() || body.is_some() || *not_a_gap || proof || *recheck) {
         return Err(CliError::Usage(
             "--override takes no --ruling, --ruling-file, --doc, --body, --not-a-gap, --ci-job, \

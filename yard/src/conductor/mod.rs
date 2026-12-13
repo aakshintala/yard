@@ -26,7 +26,7 @@ pub use drive::{
     Conductor, ConductorError, Config, EXISTING_WORK_BRIEF, Report, checks_queued, ends_by_form,
     ends_only_through_tool, is_reviewer, run_outcome,
 };
-pub(crate) use drive::{amendment_items, decision_amendment};
+pub(crate) use drive::{ParkedJob, amendment_items, decision_amendment, parked_job};
 pub use event::{Event, default_review_node};
 pub use measure::{Full, Measured, measure};
 pub use pipeline::Pipeline;
