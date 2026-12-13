@@ -552,8 +552,8 @@ impl Listener {
             }
             Message::LogAppend { job, from, events } => {
                 match self.log_append(log_store, host, &job, from, &events) {
-                    Ok(next) => {
-                        let _ = connection.send(&Message::LogNext { job, next });
+                    Ok((next, closed)) => {
+                        let _ = connection.send(&Message::LogNext { job, next, closed });
                     }
                     Err(error) => {
                         eprintln!("yardd: storing {host}'s session log of {job}: {error}")
@@ -698,7 +698,7 @@ impl Listener {
         job: &str,
         from: u64,
         events: &[serde_json::Value],
-    ) -> Result<u64, String> {
+    ) -> Result<(u64, bool), String> {
         if store.is_none() {
             let opened = Store::open_configured(&self.config.get(), Arc::new(SystemClock))
                 .map_err(|e| e.to_string())?;
@@ -724,7 +724,8 @@ impl Listener {
             true => store.log_next(job),
             false => store.log_append(job, from, events),
         };
-        stored.map_err(|e| e.to_string())
+        let closed = stored.and_then(|next| Ok((next, store.job_ticket_closed(job)?)));
+        closed.map_err(|e| e.to_string())
     }
 
     /// The keys of `jobs`, as a `register` lists them, that the worker must

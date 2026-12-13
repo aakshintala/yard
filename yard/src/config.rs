@@ -28,6 +28,11 @@ pub struct Config {
     /// every step, so it must outlast the longest job.
     #[serde(default = "default_lease_secs")]
     pub lease_secs: u64,
+    /// The claim's lease in place of `lease_secs`, which counts whole
+    /// seconds. Not a key of the file: `None` but in tests, which shorten
+    /// the lease to milliseconds.
+    #[serde(skip)]
+    pub lease_override: Option<Duration>,
     /// How long a repo's merge lock lasts without renewal (contracts.md,
     /// the merge step; t-473). Its holder renews it at a third of this, so
     /// a dead holder frees the repo within one lease. From 60 to 600: a merge
@@ -4006,7 +4011,8 @@ impl Config {
     }
 
     pub fn lease(&self) -> Duration {
-        Duration::from_secs(self.lease_secs)
+        self.lease_override
+            .unwrap_or(Duration::from_secs(self.lease_secs))
     }
 
     pub fn merge_lock_lease(&self) -> Duration {

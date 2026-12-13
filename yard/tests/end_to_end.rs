@@ -23,7 +23,7 @@ use yard::ports::git::{
 use yard::ports::github::fake::FakeGitHub;
 use yard::ports::github::{
     BaseCi, Check, CheckState, GitHub, IssueClose, Mergeable, OpenPr, PrSnapshot, PrState, PrWait,
-    Rerun, Reruns, ReviewStatus,
+    Rerun, Reruns, ReviewStatus, Squash,
 };
 use yard::ports::job_runner::fake::FakeJobRunner;
 use yard::ports::job_runner::{
@@ -2186,7 +2186,13 @@ impl GitHub for Limited<'_> {
         self.inner.mark_ready(repo, pr)
     }
 
-    fn merge(&self, repo: &str, pr: PrNumber, head: &CommitSha) -> Result<CommitSha, PortError> {
+    fn merge(
+        &self,
+        repo: &str,
+        pr: PrNumber,
+        head: &CommitSha,
+        squash: &Squash,
+    ) -> Result<CommitSha, PortError> {
         (self.before_merge)();
         if self.refusals.get() > 0 {
             self.refusals.set(self.refusals.get() - 1);
@@ -2195,7 +2201,7 @@ impl GitHub for Limited<'_> {
                 message: "Base branch was modified".to_string(),
             });
         }
-        self.inner.merge(repo, pr, head)
+        self.inner.merge(repo, pr, head, squash)
     }
 
     fn post_resolution(
@@ -13432,10 +13438,10 @@ fn an_edit_while_the_pr_opens_reaches_its_title() {
     };
     conductor.run(ticket).unwrap();
     assert_eq!(world.github.opened()[0].title, "Add the widget");
-    assert_eq!(
-        world.github.titles(),
-        [(PrNumber(1), "The widget holds four items".to_string())]
-    );
+    // The first write is the PR step's; the second is the merge step's,
+    // which writes the PR's title again from the ticket (t-644).
+    let edited = (PrNumber(1), "The widget holds four items".to_string());
+    assert_eq!(world.github.titles(), [edited.clone(), edited]);
 }
 
 /// A title edit made while an earlier pass opened the PR, which died before
@@ -13457,10 +13463,10 @@ fn a_retry_of_the_pr_step_sets_the_edited_title_on_the_pr_it_finds() {
     world.store.edit_ticket(ticket, &edit).unwrap();
 
     assert_eq!(world.run(ticket), done());
-    assert_eq!(
-        world.github.titles(),
-        [(pr, "The widget holds four items".to_string())]
-    );
+    // The first write is the retried PR step's; the second is the merge
+    // step's, which writes the PR's title again from the ticket (t-644).
+    let edited = (pr, "The widget holds four items".to_string());
+    assert_eq!(world.github.titles(), [edited.clone(), edited]);
 }
 
 /// A check has no model to pick, so its start is `job.started`: the check's
@@ -16510,6 +16516,26 @@ fn a_base_that_moves_while_the_merge_check_runs_waits_instead_of_merging() {
     assert!(!record.contains(&"merge.done".to_string()));
     // The base is re-read right before the merge call, after the status post.
     assert!(!world.github.statuses().is_empty());
+}
+
+/// The merge step writes the PR's title and body before it first reads the
+/// base, so a base that moves during those writes is still seen by the
+/// merge-time reads.
+#[test]
+fn the_merge_step_writes_the_pr_before_it_reads_the_base() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+
+    let outcome = drive_with(&world, &merge_checked(&world), ticket);
+
+    assert_eq!(outcome, Outcome::Done);
+    let order = world.github.write_and_base_order();
+    let first_base = order.iter().position(|call| *call == "base").unwrap();
+    assert!(
+        !order[first_base..].contains(&"write"),
+        "a PR write came after a base read: {order:?}"
+    );
+    assert!(order[..first_base].contains(&"write"), "{order:?}");
 }
 
 /// Hold `ticket`'s merge, by flywheel, as the CLI does.

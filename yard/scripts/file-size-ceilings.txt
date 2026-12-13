@@ -39,6 +39,11 @@
 # t-232 pipelines load from config: grew with the merge of main and its review fixes
 # t-232 pipelines load from config: review fixes for PR readers, lost-run streak and park rounds
 9718 yard/src/conductor/drive.rs
+# t-644: plus this ticket's lines (squash commit_title/commit_message, and the merge-time rewrite of the PR title and body)
+# t-644: review fix: the squash is built before the base is read
+# t-644: after merging main (origin/main grew the file too)
+# t-644: after merging main (D-644-4)
+9367 yard/src/conductor/drive.rs
 # t-596: the PR mergeable state is three-valued (UNKNOWN names itself in a ci_missing park), with tests
 # t-232 pipelines load from config: grew with the merge of main and its review fixes
 # t-232 pipelines load from config: review fixes for PR readers, lost-run streak and park rounds
@@ -70,6 +75,18 @@
 # t-232 pipelines load from config: this file grew with the pipeline loader, command node, placement and their tests; review fixes added a concurrency test and a pick test
 6692 yard/src/ports/git/live.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
+# t-608: lease_override lets tests run a claim lease of milliseconds
+# t-649: briefs per repo; raised to the size after the change
+# O10 adds red_main_holds_merges (config, reload, hold, status, tests); the key must live beside the other repo keys
+6799 yard/src/config.rs
+7393 yard/src/dispatcher.rs
+# t-644: main was already past this ceiling; plus this ticket's lines (squash commit_title/commit_message)
+2612 yard/src/import.rs
+6636 yard/src/ports/git/live.rs
+# reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
+# t-644: main was already past this ceiling; plus this ticket's lines (squash commit_title/commit_message)
+# t-644: after merging main (D-644-4)
+2634 yard/src/ports/github/live.rs
 # t-664: #1161 grew it before the ratchet saw it; rate-limit guard fix
 # t-596: the PR mergeable state is three-valued (UNKNOWN names itself in a ci_missing park), with tests
 2622 yard/src/ports/github/live.rs
@@ -77,15 +94,24 @@
 # t-649: briefs per repo; raised to the size after the change
 # t-232 pipelines load from config: grew with the merge of main and its review fixes
 2829 yard/src/ports/github/live/tests.rs
+# t-644: main was already past this ceiling; plus this ticket's lines (squash commit_title/commit_message)
+# t-644: review fix: the live one-ticket router answers the merge-time PATCH
+# t-644: after merging main
+# t-644: after merging main (D-644-4)
+2875 yard/src/ports/github/live/tests.rs
 # t-596: the PR mergeable state is three-valued (UNKNOWN names itself in a ci_missing park), with tests
 # t-232 pipelines load from config: grew with the merge of main and its review fixes
 2829 yard/src/ports/github/live/tests.rs
 # t-643: the slot-run command env drops the Fiber session variables (5 lines in the runner's env setup)
 3584 yard/src/ports/job_runner/live.rs
+# t-608: the lease-check interval beside the lease, its --lease-check-ms flag, and the call to the test-only sccache guard
 # raised for t-623 (DECISION-trial-1): red-main fix gets one review round and first claim on build slots
+3586 yard/src/ports/job_runner/live.rs
 # t-529: the sccache aggregate test asserts its child run reached the summary line, with a unit test of that check
 # t-649: briefs per repo; raised to the size after the change
 7031 yard/src/ports/job_runner/live/tests.rs
+# t-608: the sccache guard test also checks a non-executable lookup hit, a symlink and a climbing path
+6959 yard/src/ports/job_runner/live/tests.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # t-643: the slot-run command env drops the Fiber session variables (5 lines in the runner's env setup)
 # t-529: the sccache aggregate test asserts its child run reached the summary line, with a unit test of that check
@@ -125,6 +151,9 @@
 # t-232 pipelines load from config: grew with the merge of main and its review fixes
 1992 yard/src/settings.rs
 3026 yard/src/service/workers.rs
+# t-620: log.next carries whether the job's ticket is closed
+3027 yard/src/service/workers.rs
+1615 yard/src/settings.rs
 # the owner hold, one-way keys moved either way by the owner, and the three file settings with their bounds (t-324)
 # t-232 pipelines load from config: grew with the merge of main and its review fixes
 1992 yard/src/settings.rs
@@ -150,13 +179,19 @@
 2716 yard/src/store/tickets.rs
 1807 yard/src/sync/tests.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
-2740 yard/src/worker/mod.rs
+# t-608: the worker config's lease_check, a field tests shorten and no file sets
+2750 yard/src/worker/mod.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 1734 yard/src/worker/runner.rs
+# t-620: the runner's call table gains `remove` (body in runner/remove.rs) and its `events` reports a trailing partial event
+1743 yard/src/worker/runner.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # t-232 pipelines load from config: this file grew with the pipeline loader, command node, placement and their tests
 # t-649: the Order literal gains the order's ending brief field
 9354 yard/src/worker/tests.rs
+9346 yard/src/worker/tests.rs
+# t-620: log.next gains `closed` in the session-log stand-in; new tests live in tests/job_dirs.rs
+9348 yard/src/worker/tests.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # t-232 pipelines load from config: this file grew with the pipeline loader, command node, placement and their tests
 # raised for t-623 (DECISION-trial-1): red-main fix gets one review round and first claim on build slots
@@ -174,6 +209,13 @@
 # t-596: the PR mergeable state is three-valued (UNKNOWN names itself in a ci_missing park), with tests
 # t-232 pipelines load from config: grew with the merge of main and its review fixes
 18122 yard/tests/end_to_end.rs
+# t-644: plus this ticket's lines (the merge call's new squash argument in the end-to-end fakes)
+# t-644: review fix: two title writes in two tests, and the base-read order test
+# t-644: after merging main
+17528 yard/tests/end_to_end.rs
+# t-596: the PR mergeable state is three-valued (UNKNOWN names itself in a ci_missing park), with tests
+# t-644: after merging main (D-644-4)
+17599 yard/tests/end_to_end.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # t-649: briefs per repo; raised to the size after the change
 2424 yard/tests/job_end.rs
