@@ -19,6 +19,8 @@
 # raised for console-api Amendment 27 (park post copy)
 # t-255: question cards grew this file
 3272 yard/docs/design/console-api.md
+# raised for console-api Amendment 28 (the board as a chat)
+3325 yard/docs/design/console-api.md
 3200 yard/harness/src/fiber/hub.rs
 # t-649: briefs per repo; raised to the size after the change
 5844 yard/src/activations.rs
