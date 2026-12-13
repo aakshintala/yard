@@ -5,8 +5,10 @@
       "layers": [
         {
           "name": "sleepers",
-          "image-name": "sleepers-light.svg",
           "image-name-specializations": [
+            {
+              "value": "sleepers-light.svg"
+            },
             {
               "appearance": "dark",
               "value": "sleepers-dark.svg"
@@ -20,8 +22,10 @@
         },
         {
           "name": "inner-y",
-          "image-name": "inner-y-light.svg",
           "image-name-specializations": [
+            {
+              "value": "inner-y-light.svg"
+            },
             {
               "appearance": "dark",
               "value": "inner-y-dark.svg"
@@ -35,8 +39,10 @@
         },
         {
           "name": "y",
-          "image-name": "y-light.svg",
           "image-name-specializations": [
+            {
+              "value": "y-light.svg"
+            },
             {
               "appearance": "dark",
               "value": "y-dark.svg"
@@ -64,8 +70,10 @@
       "layers": [
         {
           "name": "background",
-          "image-name": "background-light.svg",
           "image-name-specializations": [
+            {
+              "value": "background-light.svg"
+            },
             {
               "appearance": "dark",
               "value": "background-dark.svg"

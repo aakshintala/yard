@@ -678,7 +678,8 @@ fn the_run_scripts_record_the_commit_in_the_bundle() {
         );
         // actool compiles the Icon Composer file itself, and names the icon after it.
         let log = std::fs::read_to_string(bin.join("xcrun.log")).unwrap();
-        let icon = dir.join("icon/AppIcon.icon");
+        // The script runs from the resolved path (macOS temp dirs sit behind /var -> /private/var).
+        let icon = dir.canonicalize().unwrap().join("icon/AppIcon.icon");
         assert!(
             log.lines().any(
                 |l| l.starts_with(&format!("actool {} --compile", icon.display()))
@@ -712,21 +713,28 @@ fn icon_layers() -> Vec<(String, [String; 3])> {
     let mut out = Vec::new();
     for group in doc["groups"].as_array().unwrap() {
         for layer in group["layers"].as_array().unwrap() {
-            let special = |look: &str| {
+            // Xcode reads a layer's image only from this list, whose first entry names no
+            // appearance and is the light image; a bare "image-name" key is ignored for the dark
+            // and tinted looks.
+            assert!(
+                layer.get("image-name").is_none(),
+                "{layer}: bare image-name"
+            );
+            let special = |look: Option<&str>| {
                 let found = layer["image-name-specializations"]
                     .as_array()
                     .unwrap()
                     .iter()
-                    .find(|s| s["appearance"] == look)
-                    .unwrap_or_else(|| panic!("{layer}: no {look} image"));
+                    .find(|s| s["appearance"].as_str() == look)
+                    .unwrap_or_else(|| panic!("{layer}: no {look:?} image"));
                 found["value"].as_str().unwrap().to_string()
             };
             out.push((
                 layer["name"].as_str().unwrap().to_string(),
                 [
-                    layer["image-name"].as_str().unwrap().to_string(),
-                    special("dark"),
-                    special("tinted"),
+                    special(None),
+                    special(Some("dark")),
+                    special(Some("tinted")),
                 ],
             ));
         }
@@ -753,6 +761,15 @@ fn the_icon_file_holds_each_layer_in_each_look() {
                 !svg.contains("<filter") && !svg.contains("<mask"),
                 "{look} {name}: draws its own glass"
             );
+            // The Y is stroked in straight segments, one per subpath: Icon Composer fills the
+            // gap between the arms when a light Y is one open path through both arm tops.
+            if name == "y" {
+                assert_eq!(
+                    svg.matches('M').count(),
+                    svg.matches('L').count(),
+                    "{look} {name}: a subpath with more than one segment"
+                );
+            }
             let tree = usvg::Tree::from_str(&svg, &usvg::Options::default()).unwrap();
             assert_eq!(tree.size().width(), 1024.0, "{look} {name}");
             resvg::render(
@@ -935,5 +952,17 @@ fn the_mac_bundle_holds_a_dark_icon() {
         e["Name"] == "AppIcon" && e["Appearance"].as_str().is_some_and(|a| a.contains("Dark"))
     });
     assert!(dark, "no dark AppIcon rendition in Assets.car: {entries:#}");
+    // The dark looks' own drawings are compiled in, not only the light ones.
+    for layer in ["background", "y", "inner-y", "sleepers"] {
+        let name = format!("AppIcon_Assets/{layer}-dark");
+        assert!(
+            entries
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|e| e["Name"] == name.as_str()),
+            "no {name} in Assets.car: {entries:#}"
+        );
+    }
     std::fs::remove_dir_all(dir).ok();
 }
