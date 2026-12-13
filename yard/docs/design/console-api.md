@@ -1204,7 +1204,7 @@ Inbox is a page at every width. Its route is `#inbox`, and `#needs` opens it. It
 | The tick | On the owner's posts, beside the time (under "Pick-ups") |
 | Days | A line for each day between posts |
 | Activity | The activity line (under "Pick-ups") sits after the last post |
-| Where the thread stands | A thread opens at its newest post. While the newest post is in view, a new one is scrolled to. When the owner has scrolled up, nothing moves, and a "New messages" button at the foot goes to the newest |
+| Where the thread stands | A thread opens at its newest post. While the newest post is in view, a new one is scrolled to. When the owner has scrolled up, nothing moves, and a "New messages" button at the foot goes to the newest. A thread or channel whose posts do not fill the screen draws them at the foot, against the box, on the page and in the app |
 | Posts that arrive while typing | A new post is added to the thread without redrawing the box: the draft, the cursor, the selection and a half-typed character of an input method are untouched |
 | Unread | Unread is `yardd`'s: a row shows it when `unread` is true. The page sends `POST /api/topics/{id}/seen` with the newest post it shows when a thread opens and when a post arrives in the open thread, and the open thread's row shows no mark meanwhile. Nothing about it is kept in the browser |
 | The root | A thread's root carries no Reply, in the hover bar, the menu or the sheet, since replying to the thread is the box itself. Quote on text selected in the root stays. In a Direct conversation every message keeps Reply |
