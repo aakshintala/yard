@@ -53,4 +53,9 @@ impl Clock for FakeClock {
     fn utc_offset_ms(&self, _at: Timestamp) -> i64 {
         self.offset.load(Ordering::Relaxed)
     }
+
+    /// No real time passes: the clock moves on by `duration`.
+    fn sleep(&self, duration: Duration) {
+        self.advance(duration);
+    }
 }
