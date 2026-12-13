@@ -66,7 +66,7 @@ ticket-rail "" 860 76 240 644 bg=#e0e0e0 ink=#202020
 - "●" 876 98 12 20 bg=#e0e0e0 ink=#806000 label="Parked"
 - "Parked" 894 98 43 20 bg=#e0e0e0 ink=#202020
 - "Threads" 876 130 208 12 bg=#e0e0e0 ink=#606060
-- "Renamed panes (t-49) is stopped: The builder has questions before it can go on" 876 144 208 60 bg=#e0e0e0 ink=#202020 label="Renamed panes (t-49) is stopped: The builder has questions before it can go on"
+- "t-49 stopped in questions: The builder has questions before it can go on" 876 144 208 60 bg=#e0e0e0 ink=#202020 label="t-49 stopped in questions: The builder has questions before it can go on"
 - "Filed" 876 216 208 12 bg=#e0e0e0 ink=#606060
 - "2 Dec 10:40" 876 230 208 20 bg=#e0e0e0 ink=#202020
 - "Issue #5290" 876 262 76 20 bg=#e0e0e0 ink=#202020 label="Issue #5290"
