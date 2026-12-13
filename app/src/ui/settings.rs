@@ -548,7 +548,7 @@ mod tests {
             "Add a device",
             "What you see",
             "How Yard runs",
-            "240 MB of 1 GB used",
+            "240 MB of 4.7 GB used",
             "The record",
             "Stopping things",
             "Yard 7.8.9",
@@ -628,11 +628,11 @@ mod tests {
         assert_eq!(typed.as_deref(), Some(KEPT));
     }
 
-    /// Limits and timeouts, then `limits.pass_errors`.
+    /// Limits and timeouts, then `jobs.job_timeout_secs`.
     fn pass_errors(fake: &Arc<Fake>) -> Runtime<State> {
         let mut rt = settings(fake);
         click(&mut rt, "settings-limits");
-        click(&mut rt, "setting-limits.pass_errors");
+        click(&mut rt, "setting-jobs.job_timeout_secs");
         assert!(has(&rt, "setting"));
         rt
     }
@@ -642,7 +642,7 @@ mod tests {
         let fake = Arc::new(Fake::console());
         let mut rt = pass_errors(&fake);
         let shown = texts(&rt);
-        assert!(shown.contains(&"1 to 20".to_owned()), "the bound beside a number: {shown:?}");
+        assert!(shown.contains(&"60 to 86400".to_owned()), "the bound beside a number: {shown:?}");
         compare(&mut rt, "setting-phone");
         fill(&mut rt, "setting-value", "4");
         fill(&mut rt, "setting-why", "calmer");
@@ -655,8 +655,8 @@ mod tests {
         assert_eq!(
             sent(&fake),
             [
-                (url.clone(), json!({"key": "limits.pass_errors", "value": "4", "why": "calmer"})),
-                (url, json!({"key": "limits.pass_errors", "clear": true, "why": "back to normal"})),
+                (url.clone(), json!({"key": "jobs.job_timeout_secs", "value": 4, "why": "calmer"})),
+                (url, json!({"key": "jobs.job_timeout_secs", "clear": true, "why": "back to normal"})),
             ]
         );
     }
@@ -675,7 +675,7 @@ mod tests {
         let fake = Arc::new(Fake::console());
         fake.answer_writes(
             400,
-            r#"{"ok":false,"error":"refused","detail":"limits.pass_errors must be 1 to 20"}"#,
+            r#"{"ok":false,"error":"refused","detail":"jobs.job_timeout_secs must be 60 to 86400"}"#,
         );
         let mut rt = pass_errors(&fake);
         fill(&mut rt, "setting-value", "99");
@@ -683,7 +683,7 @@ mod tests {
         click(&mut rt, "setting-set");
         settled(&mut rt);
         assert!(has(&rt, "setting-refused"));
-        assert!(texts(&rt).contains(&"limits.pass_errors must be 1 to 20".to_owned()));
+        assert!(texts(&rt).contains(&"jobs.job_timeout_secs must be 60 to 86400".to_owned()));
         compare(&mut rt, "setting-refused-phone");
     }
 
@@ -900,8 +900,8 @@ mod tests {
         let mut rt = settings(&fake);
         for (row, name, words) in [
             ("settings-models", "section-models-phone", "roles.surveyor.model"),
-            ("settings-limits", "section-limits-phone", "limits.pass_errors"),
-            ("settings-files", "section-files-phone", "240 MB of 1 GB used"),
+            ("settings-limits", "section-limits-phone", "jobs.job_timeout_secs"),
+            ("settings-files", "section-files-phone", "240 MB of 4.7 GB used"),
             ("settings-answers", "section-answers-phone", "Not what I said"),
             ("settings-backups", "section-backups-phone", "Copies go to"),
         ] {
@@ -948,16 +948,16 @@ mod tests {
         let mut rt = settings(&fake);
         click(&mut rt, "settings-limits");
         // A setting nobody has set has no "Use the default".
-        click(&mut rt, "setting-jobs.job_timeout_secs");
+        click(&mut rt, "setting-waits.ci_minutes");
         assert!(!has(&rt, "setting-clear"));
-        fake.after_write("/api/settings", with("jobs.job_timeout_secs", json!(7200), json!("owner")));
-        fill(&mut rt, "setting-value", "7200");
+        fake.after_write("/api/settings", with("waits.ci_minutes", json!(45), json!("owner")));
+        fill(&mut rt, "setting-value", "45");
         fill(&mut rt, "setting-why", "long builds");
         click(&mut rt, "setting-set");
         settled(&mut rt);
         assert!(has(&rt, "setting-clear"), "it is set now, so it can go back to the default");
         // Clearing it: the editor shows the file's value again and the button goes.
-        fake.after_write("/api/settings", with("jobs.job_timeout_secs", json!(3600), Value::Null));
+        fake.after_write("/api/settings", with("waits.ci_minutes", json!(30), Value::Null));
         fill(&mut rt, "setting-why", "back to normal");
         click(&mut rt, "setting-clear");
         settled(&mut rt);
@@ -966,12 +966,12 @@ mod tests {
             Screen::Setting(s) => (s.value.text.clone(), s.op.set_by.clone()),
             _ => unreachable!("still on the setting"),
         });
-        assert_eq!(shown, ("3600".to_owned(), None));
+        assert_eq!(shown, ("30".to_owned(), None));
         // A setting that starts set: clearing it shows the default and removes the button.
         click(&mut rt, "back");
-        click(&mut rt, "setting-limits.pass_errors");
+        click(&mut rt, "setting-jobs.job_timeout_secs");
         assert!(has(&rt, "setting-clear"));
-        fake.after_write("/api/settings", with("limits.pass_errors", json!(3), Value::Null));
+        fake.after_write("/api/settings", with("jobs.job_timeout_secs", json!(3600), Value::Null));
         fill(&mut rt, "setting-why", "done with it");
         click(&mut rt, "setting-clear");
         settled(&mut rt);
@@ -980,7 +980,7 @@ mod tests {
             Screen::Setting(s) => s.value.text.clone(),
             _ => String::new(),
         });
-        assert_eq!(held, "3");
+        assert_eq!(held, "3600");
     }
 
     #[test]
@@ -991,7 +991,7 @@ mod tests {
         fill(&mut rt, "setting-why", "calmer");
         // The console reads 4 once the write is stored; that read is held until the owner has
         // typed again.
-        fake.after_write("/api/settings", with("limits.pass_errors", json!(4), json!("owner")));
+        fake.after_write("/api/settings", with("jobs.job_timeout_secs", json!(4), json!("owner")));
         fake.hold_reads("/api/settings");
         click(&mut rt, "setting-set");
         until(&mut rt, |st| matches!(st.top(), Screen::Setting(s) if !s.busy));
@@ -1014,7 +1014,7 @@ mod tests {
         let fake = Arc::new(Fake::console());
         let mut rt = settings(&fake);
         let before = read(&mut rt, |st| super::last(st).0.unwrap().files.used_bytes);
-        let mut older: Read = serde_json::from_str(&with("limits.pass_errors", json!(9), json!("owner"))).unwrap();
+        let mut older: Read = serde_json::from_str(&with("jobs.job_timeout_secs", json!(9000), json!("owner"))).unwrap();
         older.files.used_bytes = 1;
         let newest = read(&mut rt, |st| st.settings_read);
         // An older read of Settings ends after the newest.
@@ -1040,14 +1040,14 @@ mod tests {
         assert!(busy, "the write is out and unanswered");
         // Back, and another setting opens while that write is still out.
         click(&mut rt, "back");
-        click(&mut rt, "setting-jobs.job_timeout_secs");
+        click(&mut rt, "setting-waits.ci_minutes");
         fake.release_writes();
         until(&mut rt, |st| !fake.written().is_empty() && st.settings_landed == st.settings_read);
         let other = read(&mut rt, |st| match st.top() {
             Screen::Setting(s) => Some((s.op.key.clone(), s.busy, s.line.clone(), s.refused.clone())),
             _ => None,
         });
-        assert_eq!(other, Some(("jobs.job_timeout_secs".to_owned(), false, None, None)));
+        assert_eq!(other, Some(("waits.ci_minutes".to_owned(), false, None, None)));
     }
 
     #[test]
@@ -1211,7 +1211,7 @@ mod tests {
         settled(&mut rt);
         let write = (
             format!("{KEPT}/api/settings"),
-            json!({"key": "limits.pass_errors", "value": "4", "why": "calmer"}),
+            json!({"key": "jobs.job_timeout_secs", "value": 4, "why": "calmer"}),
         );
         assert_eq!(
             api_writes(&fake),
