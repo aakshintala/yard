@@ -208,7 +208,8 @@
 # t-660 (D7): tests that a closed ticket's decisions, console posts and close reason reach neither the issue nor the PR
 17650 yard/tests/end_to_end.rs
 # t-640: the wip-save-after-every-job test skips reviewers, which save nothing
-17657 yard/tests/end_to_end.rs
+# t-618: a ruling on a held head already pushed is refused, and the tests for it
+17661 yard/tests/end_to_end.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # t-649: briefs per repo; raised to the size after the change
 2424 yard/tests/job_end.rs

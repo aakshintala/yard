@@ -276,6 +276,16 @@ impl Store {
         let repo = self.ticket(ticket).map_err(|e| e.to_string())?.repo;
         let now = heads(&repo, branch)?.map(|head| head.0);
         if now.as_deref() == Some(commit) {
+            // A ruling says the change should not go on, and the held head
+            // is on the remote already: sending it back would not undo that,
+            // and recording the push would go on against the ruling.
+            if ruling {
+                return Err(format!(
+                    "{ticket}'s held head {commit} is already on the remote branch {branch}, so \
+                     a ruling cannot send the change back: unpark without a ruling to record \
+                     the push and go on, or close the ticket"
+                ));
+            }
             if let Some(question) = held.payload["question"].as_i64()
                 && !self
                     .owner_approved(ticket, question)
