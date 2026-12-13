@@ -1035,6 +1035,7 @@ mod tests {
             model: None,
             check: Some(CheckOrder {
                 builds: None,
+                build_threads: None,
                 check: "cargo test".to_string(),
                 check_tests: None,
                 base_branch: "main".to_string(),
@@ -1317,7 +1318,7 @@ mod tests {
             mem_pressure: Some(3),
             min_avail_mem_pct: 10,
             max_mem_pressure: None,
-            clear_below_gb: 0,
+            ..Default::default()
         };
         round_trip(
             Message::Heartbeat {

@@ -1,6 +1,8 @@
 //! yardd in-process: the dispatcher and the socket server over the fakes,
 //! with a clock the test moves.
 
+#[path = "service/cpu.rs"]
+mod cpu;
 #[path = "../src/testing/hermetic.rs"]
 mod hermetic;
 #[path = "../src/test_wait.rs"]
@@ -10127,7 +10129,7 @@ fn a_host_below_its_disk_floor_gets_no_placement_and_one_alert_until_space_retur
         mem_pressure: None,
         min_avail_mem_pct: 10,
         max_mem_pressure: None,
-        clear_below_gb: 0,
+        ..Default::default()
     };
     let slots = world.shared.slots("lane-host");
     slots.set_gauges(Some(reading(5)));
@@ -10191,7 +10193,7 @@ fn a_host_past_its_floor_with_no_work_waiting_opens_no_condition() {
         mem_pressure: None,
         min_avail_mem_pct: 10,
         max_mem_pressure: None,
-        clear_below_gb: 0,
+        ..Default::default()
     }));
     world.tick();
     let status = world.ask(&["status"]).value;
@@ -10250,7 +10252,7 @@ fn a_placed_ticket_held_by_a_host_below_its_floor_is_one_of_the_conditions_ticke
         mem_pressure: None,
         min_avail_mem_pct: 10,
         max_mem_pressure: None,
-        clear_below_gb: 0,
+        ..Default::default()
     }));
     assert_eq!(world.tick(), []);
     let status = world.ask(&["status"]);
@@ -10285,7 +10287,7 @@ fn a_worker_host_with_no_reading_yet_takes_no_ticket_until_one_arrives() {
         mem_pressure: None,
         min_avail_mem_pct: 10,
         max_mem_pressure: None,
-        clear_below_gb: 0,
+        ..Default::default()
     }));
     assert_eq!(world.tick(), [b]);
     assert_eq!(placed_on(&world, b).as_deref(), Some("far-host"));
