@@ -959,6 +959,10 @@ pub enum SlotCommand {
         /// `YARD_JOB`.
         #[arg(long, env = "YARD_JOB")]
         job: String,
+        /// Give up, exit 75 and say to run it again, past this many seconds
+        /// waiting before the command starts; 0: no cap (repos.md section 3).
+        #[arg(long, env = "CARGO_SLOT_MAX_WAIT", default_value_t = slot_run::MAX_WAIT_SECS)]
+        max_wait: u64,
         /// The command and its arguments, after `--`.
         #[arg(last = true, required = true)]
         command: Vec<String>,
@@ -968,6 +972,10 @@ pub enum SlotCommand {
     Take {
         #[arg(long, env = "YARD_JOB")]
         job: String,
+        /// Wait at most this many milliseconds, if under yardd's own bound.
+        #[arg(long)]
+        #[serde(default)]
+        wait_ms: Option<u64>,
     },
     /// Claim the slot `slot run` took, as its guard; refused once it was
     /// given back. yardd only.
@@ -3175,8 +3183,13 @@ pub fn run(cli: &Cli) -> Result<Output, CliError> {
     // client reads and writes the local file, never yardd.
     match &cli.command {
         Command::Build(BuildCommand::Slot {
-            command: SlotCommand::Run { job, command },
-        }) => return slot_run::run(job, command, cli.config.as_deref(), &mut ask),
+            command:
+                SlotCommand::Run {
+                    job,
+                    command,
+                    max_wait,
+                },
+        }) => return slot_run::run(job, command, *max_wait, cli.config.as_deref(), &mut ask),
         Command::File {
             command: FileCommand::Get { id, out, by },
         } => return file::get(*id, out, by.clone(), &mut ask),

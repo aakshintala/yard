@@ -281,7 +281,7 @@ A receipt is never written for a failure, and never read across repos. `yard che
 
 ### A check that could not run
 
-A `check` or `command` that exits 75 did not run: the build slot's wait ran out (`CARGO_SLOT_MAX_WAIT`). One that a signal killed, other than yard's own timeout, did not finish: the host ran out of memory or something stopped it. Either is recorded as `check.lost`, the node runs again, and no repair starts. Three in a row on one head park the ticket `environment`.
+A `check` or `command` that exits 75 did not run: the build slot's wait ran out (`yard slot run`'s cap, `CARGO_SLOT_MAX_WAIT` among its sources: repos.md section 3, the command row). One that a signal killed, other than yard's own timeout, did not finish: the host ran out of memory or something stopped it. Either is recorded as `check.lost`, the node runs again, and no repair starts. Three in a row on one head park the ticket `environment`.
 
 ### Narrow locally, full in CI
 

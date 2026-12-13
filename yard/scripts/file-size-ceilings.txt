@@ -614,3 +614,9 @@
 7174 yard/src/ports/job_runner/live/tests.rs
 # t-683: each JobOutput::Verify literal names the new blocks_main field, on top of merges of main
 18583 yard/src/cli.rs
+# t-646 (D-646-1): slot run's --max-wait flag (CARGO_SLOT_MAX_WAIT) and the take's hidden wait bound
+18596 yard/src/cli.rs
+# t-646 (D-646-1): a slot take waits no longer than what is left of slot run's cap
+3385 yard/src/service/server.rs
+# t-646 (D-646-1): the slot run wait-cap test sits in its own module; service.rs only names it
+12648 yard/tests/service.rs

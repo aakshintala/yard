@@ -12,6 +12,11 @@
 //! the guard kills the command's group, waits until no process of it is left,
 //! and only then frees the slot. On a normal exit it does the same for
 //! anything the command left running.
+//!
+//! The wait before the command starts is capped (D-646-1): past
+//! `--max-wait`, else `CARGO_SLOT_MAX_WAIT`, else [`MAX_WAIT_SECS`], it gives
+//! up its place, says to run it again and exits [`EXIT_NO_SLOT`], so a
+//! harness's tool timeout never kills a build that only waited.
 
 use std::io::Read;
 use std::os::fd::{AsRawFd, FromRawFd};
@@ -19,7 +24,7 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command as Process, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
 
@@ -33,30 +38,61 @@ use crate::service::gate::CPU_HELD;
 pub const EXIT_TIMEOUT: i32 = 124;
 /// The exit code when the caller died and the command was killed.
 pub const EXIT_CALLER_GONE: i32 = 137;
+/// The exit code when no slot came within the cap: `EX_TEMPFAIL`, run it
+/// again.
+pub const EXIT_NO_SLOT: i32 = 75;
+/// The cap on the wait before the command starts when the caller sets none:
+/// under a harness's ~600 s tool timeout, with room for the command's start.
+pub const MAX_WAIT_SECS: u64 = 540;
 /// The descriptor the guard reads to see the caller die: the read end of a
 /// pipe whose write end only `yard slot run` holds.
 const LIVENESS_FD: i32 = 3;
 
+/// The line `yard slot run` ends with when no slot came within `secs`,
+/// naming what it was still waiting on.
+pub fn no_slot_line(secs: u64, why: &str) -> String {
+    format!("yard: no build slot within {secs} s; run it again (still waiting: {why})")
+}
+
 /// `yard slot run`: take a slot through `ask`, waiting while every slot is
 /// held, then run `command` under a guard and answer with its exit code.
+/// Past `max_wait` seconds before the command starts (0: no cap) it asks for
+/// no slot again, says so and answers [`EXIT_NO_SLOT`].
 pub fn run(
     job: &str,
     command: &[String],
+    max_wait: u64,
     config: Option<&Path>,
     ask: &mut dyn FnMut(Command, String) -> Result<Output, CliError>,
 ) -> Result<Output, CliError> {
-    let take = Command::Build(BuildCommand::Slot {
-        command: SlotCommand::Take {
-            job: job.to_string(),
-        },
-    });
+    let deadline = (max_wait > 0).then(|| Instant::now() + Duration::from_secs(max_wait));
+    let left = || deadline.map(|deadline| deadline.saturating_duration_since(Instant::now()));
     let mut said = None;
-    let taken = loop {
-        let answer = ask(take.clone(), String::new())?.value;
+    let mut taken = loop {
+        // Each take waits no longer than what is left of the cap, at least a
+        // millisecond: one ask always goes.
+        let wait_ms = left().map(|left| u64::try_from(left.as_millis()).unwrap_or(u64::MAX).max(1));
+        let take = Command::Build(BuildCommand::Slot {
+            command: SlotCommand::Take {
+                job: job.to_string(),
+                wait_ms,
+            },
+        });
+        let answer = ask(take, String::new())?.value;
         match answer["held"].as_str() {
             None => break answer,
-            Some(_) => {
+            Some(held) => {
                 let why = answer["why"].as_str().unwrap_or_default().to_string();
+                if left() == Some(Duration::ZERO) {
+                    eprintln!("{}", no_slot_line(max_wait, &why));
+                    return Ok(Output {
+                        value: serde_json::json!({ "held": held, "code": EXIT_NO_SLOT }),
+                        text: String::new(),
+                        code: EXIT_NO_SLOT as u8,
+                        raw: false,
+                        notes: Vec::new(),
+                    });
+                }
                 if said.as_ref() != Some(&why) {
                     eprintln!("yard: waiting for a build slot: {why}");
                     said = Some(why);
@@ -64,6 +100,15 @@ pub fn run(
             }
         }
     };
+    // The guard's claim, which the host's CPU pressure may hold, counts
+    // against the same cap: it reads the deadline as wall-clock time.
+    if let Some(deadline) = deadline {
+        let until = SystemTime::now() + deadline.saturating_duration_since(Instant::now());
+        let until_ms = until
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis());
+        taken["max_wait"] = serde_json::json!({ "secs": max_wait, "until_ms": until_ms as u64 });
+    }
     let field = |name: &str| {
         taken[name]
             .as_str()
@@ -314,6 +359,36 @@ fn retried(tries: u32, pause: Duration, mut attempt: impl FnMut() -> Result<(), 
     false
 }
 
+/// Whether the cap `yard slot run` put in its answer to the take
+/// (`max_wait`) has passed; when it has, say so, naming `why`.
+fn out_of_time(taken: &std::ffi::OsStr, why: &str) -> bool {
+    let taken = serde_json::from_str::<Value>(&taken.to_string_lossy()).unwrap_or_default();
+    let (Some(secs), Some(until_ms)) = (
+        taken["max_wait"]["secs"].as_u64(),
+        taken["max_wait"]["until_ms"].as_u64(),
+    ) else {
+        return false;
+    };
+    let now_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
+    if now_ms < until_ms {
+        return false;
+    }
+    eprintln!("{}", no_slot_line(secs, why));
+    true
+}
+
+/// How a guard's claim of its slot ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Claimed {
+    Taken,
+    /// Refused, or the caller left: the hold, unclaimed, is given back.
+    Refused,
+    /// Still held for the host's CPU pressure past the caller's cap.
+    OutOfTime,
+}
+
 /// How long a guard waits between asks while its claim is held for the
 /// host's CPU pressure.
 const CPU_HELD_PAUSE: Duration = Duration::from_secs(2);
@@ -321,20 +396,25 @@ const CPU_HELD_PAUSE: Duration = Duration::from_secs(2);
 /// The guard's claim: up to three tries, one second apart, as [`retried`]
 /// does, except that an answer saying the host is past its CPU ceiling
 /// ([`CPU_HELD`]) keeps the slot held and is asked again every `pause`
-/// until the host is back within it, or `gone` says the caller left. Whether
-/// the slot was claimed.
+/// until the host is back within it, `gone` says the caller left, or
+/// `out_of_time`, given the reason, says the caller's cap has passed.
 fn claim_waiting(
     pause: Duration,
     gone: &dyn Fn() -> bool,
+    out_of_time: &dyn Fn(&str) -> bool,
     mut attempt: impl FnMut() -> Result<(), CliError>,
-) -> bool {
+) -> Claimed {
     let mut failed = 0;
     loop {
         match attempt() {
-            Ok(()) => return true,
+            Ok(()) => return Claimed::Taken,
             Err(error) if error.to_string().contains(CPU_HELD) => {
                 if gone() {
-                    return false;
+                    return Claimed::Refused;
+                }
+                let text = error.to_string();
+                if out_of_time(text.find(CPU_HELD).map_or(&text[..], |at| &text[at..])) {
+                    return Claimed::OutOfTime;
                 }
                 std::thread::sleep(pause);
             }
@@ -342,7 +422,7 @@ fn claim_waiting(
                 failed += 1;
                 if failed == 3 {
                     eprintln!("yard slot-guard: {error}");
-                    return false;
+                    return Claimed::Refused;
                 }
                 std::thread::sleep(Duration::from_secs(1));
             }
@@ -452,6 +532,7 @@ pub fn guard_main(args: &[std::ffi::OsString]) -> i32 {
                 claim_waiting(
                     CPU_HELD_PAUSE,
                     &|| !matches!(caller_gone.try_recv(), Err(mpsc::TryRecvError::Empty)),
+                    &|why| out_of_time(taken, why),
                     || slot_call(config, "claim", &key, &pid),
                 )
             },
@@ -526,7 +607,7 @@ struct Steps<'a> {
     /// Record the guard itself as running, before anything else; whether it
     /// was recorded.
     record: &'a dyn Fn() -> bool,
-    claim: &'a dyn Fn() -> bool,
+    claim: &'a dyn Fn() -> Claimed,
     env: &'a dyn Fn() -> Result<Vec<String>, CliError>,
     /// The command's process group is running: its id. Whether it was
     /// recorded.
@@ -550,9 +631,17 @@ fn run_guarded(
         (steps.free)();
         return 1;
     }
-    if !(steps.claim)() {
-        eprintln!("yard slot-guard: the slot was not claimed: the command did not run");
-        return 1;
+    match (steps.claim)() {
+        Claimed::Taken => {}
+        Claimed::Refused => {
+            eprintln!("yard slot-guard: the slot was not claimed: the command did not run");
+            return 1;
+        }
+        // Its place is given up at once, not left to the claim deadline.
+        Claimed::OutOfTime => {
+            (steps.free)();
+            return EXIT_NO_SLOT;
+        }
     }
     let env = match (steps.env)() {
         Ok(env) => env,
@@ -621,27 +710,111 @@ mod tests {
             )))
         };
         let mut asks = 0;
-        let claimed = claim_waiting(Duration::ZERO, &|| false, || {
+        let claimed = claim_waiting(Duration::ZERO, &|| false, &|_| false, || {
             asks += 1;
             if asks < 6 { held() } else { Ok(()) }
         });
-        assert!(claimed);
+        assert_eq!(claimed, Claimed::Taken);
         assert_eq!(asks, 6);
 
         let asks = std::cell::Cell::new(0);
-        let claimed = claim_waiting(Duration::ZERO, &|| asks.get() >= 2, || {
+        let claimed = claim_waiting(Duration::ZERO, &|| asks.get() >= 2, &|_| false, || {
             asks.set(asks.get() + 1);
             held()
         });
-        assert!(!claimed, "the caller left");
+        assert_eq!(claimed, Claimed::Refused, "the caller left");
 
         let mut asks = 0;
-        let claimed = claim_waiting(Duration::ZERO, &|| false, || {
+        let claimed = claim_waiting(Duration::ZERO, &|| false, &|_| false, || {
             asks += 1;
             Err(CliError::Service("given back".to_string()))
         });
-        assert!(!claimed);
+        assert_eq!(claimed, Claimed::Refused);
         assert_eq!(asks, 3);
+    }
+
+    /// D-646-1: a claim still held for CPU pressure past the caller's cap
+    /// ends, told the reason; the guard frees the slot, runs nothing and
+    /// exits 75.
+    #[test]
+    fn a_claim_held_past_the_cap_gives_up_and_the_guard_exits_75() {
+        let reasons = std::cell::RefCell::new(Vec::new());
+        let asks = std::cell::Cell::new(0);
+        let claimed = claim_waiting(
+            Duration::ZERO,
+            &|| false,
+            &|why| {
+                reasons.borrow_mut().push(why.to_string());
+                asks.get() >= 3
+            },
+            || {
+                asks.set(asks.get() + 1);
+                Err(CliError::Service(format!(
+                    "keeping the claim: {CPU_HELD}: 80"
+                )))
+            },
+        );
+        assert_eq!(claimed, Claimed::OutOfTime);
+        assert_eq!(asks.get(), 3);
+        assert_eq!(reasons.borrow().last().unwrap(), &format!("{CPU_HELD}: 80"));
+
+        let (code, events) = steps_run_claimed(Claimed::OutOfTime, Ok(vec![]), false, "exit 0");
+        assert_eq!(code, EXIT_NO_SLOT);
+        assert_eq!(events, ["claim", "free"]);
+    }
+
+    /// The cap's deadline rides in the take's answer to the guard; past it
+    /// the guard is out of time, before it, or with none, it is not.
+    #[test]
+    fn the_guard_reads_the_cap_from_the_take_s_answer() {
+        let now_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as u64;
+        let answer = |until_ms: u64| {
+            std::ffi::OsString::from(
+                serde_json::json!({ "max_wait": { "secs": 2, "until_ms": until_ms } }).to_string(),
+            )
+        };
+        assert!(out_of_time(&answer(now_ms - 1), "held"));
+        assert!(!out_of_time(&answer(now_ms + 60_000), "held"));
+        assert!(!out_of_time(std::ffi::OsStr::new("{}"), "held"));
+    }
+
+    /// D-646-1: with every take answered "held", `run` stops asking at the
+    /// cap and answers 75, having asked each take to wait no longer than
+    /// what was left.
+    #[test]
+    fn a_slot_run_with_every_slot_held_answers_75_at_its_cap() {
+        let mut waits = Vec::new();
+        let mut ask = |command: Command, _: String| {
+            let Command::Build(BuildCommand::Slot {
+                command: SlotCommand::Take { wait_ms, .. },
+            }) = command
+            else {
+                panic!("asked {command:?}");
+            };
+            waits.push(wait_ms.unwrap());
+            std::thread::sleep(Duration::from_millis(wait_ms.unwrap().min(400)));
+            Ok(Output {
+                value: serde_json::json!({ "held": "slots", "why": "both slots are held" }),
+                text: String::new(),
+                code: 0,
+                raw: false,
+                notes: Vec::new(),
+            })
+        };
+        let started = Instant::now();
+        let output = run("job", &["true".to_string()], 1, None, &mut ask).unwrap();
+        assert_eq!(output.code, 75);
+        assert_eq!(output.value["held"], "slots");
+        assert!(started.elapsed() < Duration::from_secs(3));
+        assert!(waits.iter().all(|wait| *wait <= 1000), "{waits:?}");
+        assert!(waits.len() >= 2, "{waits:?}");
+        assert_eq!(
+            no_slot_line(1, "both slots are held"),
+            "yard: no build slot within 1 s; run it again (still waiting: both slots are held)"
+        );
     }
 
     /// Whether any process of `group` is left.
@@ -772,13 +945,30 @@ mod tests {
     ) -> (i32, Vec<String>) {
         let mut command = Process::new("sh");
         command.args(["-c", script]);
+        let claimed = if claimed {
+            Claimed::Taken
+        } else {
+            Claimed::Refused
+        };
+        steps_run_in(&mut command, claimed, env, caller_gone)
+    }
+
+    /// As [`steps_run`], with the claim ending as `claimed`.
+    fn steps_run_claimed(
+        claimed: Claimed,
+        env: Result<Vec<String>, CliError>,
+        caller_gone: bool,
+        script: &str,
+    ) -> (i32, Vec<String>) {
+        let mut command = Process::new("sh");
+        command.args(["-c", script]);
         steps_run_in(&mut command, claimed, env, caller_gone)
     }
 
     /// As [`steps_run`], for a command the test has given a caller environment.
     fn steps_run_in(
         command: &mut Process,
-        claimed: bool,
+        claimed: Claimed,
         env: Result<Vec<String>, CliError>,
         caller_gone: bool,
     ) -> (i32, Vec<String>) {
@@ -836,7 +1026,12 @@ mod tests {
 
     #[test]
     fn the_command_sees_no_fiber_session_but_the_slot_env_and_other_variables() {
-        let (code, _) = steps_run_in(&mut caller_command(), true, Ok(vec!["X=1".into()]), false);
+        let (code, _) = steps_run_in(
+            &mut caller_command(),
+            Claimed::Taken,
+            Ok(vec!["X=1".into()]),
+            false,
+        );
         assert_eq!(code, 0);
     }
 
@@ -847,7 +1042,7 @@ mod tests {
             "FIBER_SESSION_ID=collision".to_string(),
             "FIBER_HUB_SESSION=collision".to_string(),
         ];
-        let (code, _) = steps_run_in(&mut caller_command(), true, Ok(env), false);
+        let (code, _) = steps_run_in(&mut caller_command(), Claimed::Taken, Ok(env), false);
         assert_eq!(code, 0);
     }
 
@@ -871,7 +1066,7 @@ mod tests {
                 record: &|| record_guard(&root, "job.slot.1-1", &[1]),
                 claim: &|| {
                     note("claim");
-                    true
+                    Claimed::Taken
                 },
                 env: &|| {
                     note("env");

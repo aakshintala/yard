@@ -5,6 +5,8 @@
 mod cpu;
 #[path = "../src/testing/hermetic.rs"]
 mod hermetic;
+#[path = "service/slot_wait.rs"]
+mod slot_wait;
 #[path = "../src/test_wait.rs"]
 mod test_wait;
 use test_wait::wait_until;
