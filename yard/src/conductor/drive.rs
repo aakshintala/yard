@@ -24,8 +24,8 @@ use crate::dispatcher::{PLACED, UNPARKED, placed};
 use crate::ports::PortError;
 use crate::ports::git::{Git, Located, MergeMain, Resolution, Start, Worktree};
 use crate::ports::github::{
-    BaseCi, Check, CheckState, FailedLog, GitHub, IssueClose, OpenPr, PrRead, PrSnapshot, PrState,
-    PrWait, Rerun, Reruns, ReviewStatus, Squash,
+    BaseCi, Check, CheckState, FailedLog, GitHub, IssueClose, Mergeable, OpenPr, PrRead,
+    PrSnapshot, PrState, PrWait, Rerun, Reruns, ReviewStatus, Squash,
 };
 use crate::ports::job_runner::live::unusable as no_entry;
 use crate::ports::job_runner::{
@@ -586,8 +586,8 @@ impl Conductor<'_> {
             let position = match derived.position {
                 Position::Wait {
                     step: Step::WaitCi,
-                    on: Wait::Pr(PrWait::NoChecks),
-                } => match self.park_ci_missing(ticket.id, &facts)? {
+                    on: Wait::Pr(PrWait::NoChecks { mergeable }),
+                } => match self.park_ci_missing(ticket.id, &facts, mergeable)? {
                     Some(report) => {
                         return Ok(Report {
                             outcome: Outcome::Park(report),
@@ -1225,11 +1225,14 @@ impl Conductor<'_> {
     /// read and the park written in one transaction under the claim, so an
     /// unpark either is in that read or lands after the park.
     /// `seen` starts with why no check exists, read from the workflows before
-    /// the transaction, once the window has run out.
+    /// the transaction, once the window has run out. A PR whose mergeable
+    /// state GitHub has still not worked out says so at the end (D-596-1): a
+    /// conflict would have gone to a merge of main instead.
     fn park_ci_missing(
         &self,
         ticket: TicketId,
         facts: &Facts,
+        mergeable: Mergeable,
     ) -> Result<Option<ParkReport>, ConductorError> {
         let Some(commit) = facts.pushed.as_ref() else {
             return Ok(None);
@@ -1254,6 +1257,9 @@ impl Conductor<'_> {
                 return Ok(None);
             };
             report.seen = format!("{cause}; {}", report.seen);
+            if mergeable == Mergeable::Unknown {
+                report.seen = format!("{}; mergeable state: {}", report.seen, mergeable.word());
+            }
             let (name, payload) = self.parked_row(&mut report)?;
             parked = Some(report);
             Ok(Some((name, payload)))
@@ -1933,7 +1939,7 @@ impl Conductor<'_> {
                 // A conflicting PR gets no checks, so it waits on none.
                 if let PrRead::Ready(snapshot) = &mut read
                     && snapshot.state == PrState::Open
-                    && !snapshot.conflicting
+                    && !snapshot.conflicting()
                 {
                     let config = self.config();
                     snapshot.expect(
@@ -2863,7 +2869,7 @@ impl Conductor<'_> {
         // GitHub's refusals bound these merges, and a read of
         // `behind` that is stale is a refused merge to try again, not
         // a conflict (#172).
-        let behind = matches!(pr, Some(PrRead::Ready(read)) if read.behind && !read.conflicting);
+        let behind = matches!(pr, Some(PrRead::Ready(read)) if read.behind && !read.conflicting());
         let seen = match self.git.merge_main(worktree)? {
             MergeMain::Merged(commit) => {
                 self.append_new_merge(ticket.id, worktree, &commit, |commit| Event::MainMerged {

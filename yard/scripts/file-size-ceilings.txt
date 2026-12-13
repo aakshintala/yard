@@ -9,34 +9,39 @@
 2003 app/src/ui/search.rs
 2786 app/src/ui/thread.rs
 1654 app/src/ui_tests.rs
+# the Settings screen (t-324): five groups, the foot, passkey rename/remove and the stopping controls
+3808 yard/console/app.js
+# tests for the Settings screen (t-324) beside the screens they share helpers with
+6098 yard/console/app.test.js
+# rendered Settings tests at 390px and 1280px (t-324)
+2114 yard/console/browser.test.js
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
-3629 yard/console/app.js
-# reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
-5911 yard/console/app.test.js
-# reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
-2050 yard/console/browser.test.js
-# reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
-# raised for console-api Amendment 27 (park post copy)
-3271 yard/docs/design/console-api.md
+# raised for console-api Amendment 28 follow-up (lanes, the documents it touches)
+3327 yard/docs/design/console-api.md
 3200 yard/harness/src/fiber/hub.rs
 # t-649: briefs per repo; raised to the size after the change
 5844 yard/src/activations.rs
 4964 yard/src/brief.rs
+# yard set and yard settings show the owner as holder and the file settings (t-324)
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # t-649: briefs per repo; raised to the size after the change
 # O10 adds red_main_holds_merges (config, reload, hold, status, tests); the key must live beside the other repo keys
 # raised for t-623 (DECISION-trial-1): red-main fix gets one review round and first claim on build slots
-17903 yard/src/cli.rs
+17908 yard/src/cli.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # t-649: briefs per repo; raised to the size after the change
 # raised for t-623 (DECISION-trial-1): red-main fix gets one review round and first claim on build slots
 # t-644: plus this ticket's lines (squash commit_title/commit_message, and the merge-time rewrite of the PR title and body)
 # t-644: review fix: the squash is built before the base is read
 # t-644: after merging main (origin/main grew the file too)
-9361 yard/src/conductor/drive.rs
+# t-644: after merging main (D-644-4)
+9367 yard/src/conductor/drive.rs
+# t-596: the PR mergeable state is three-valued (UNKNOWN names itself in a ci_missing park), with tests
+9317 yard/src/conductor/drive.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # raised for t-623 (DECISION-trial-1): red-main fix gets one review round and first claim on build slots
-4764 yard/src/conductor/position.rs
+# t-596: the PR mergeable state is three-valued (UNKNOWN names itself in a ci_missing park), with tests
+4772 yard/src/conductor/position.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # t-649: briefs per repo; raised to the size after the change
 # O10 adds red_main_holds_merges (config, reload, hold, status, tests); the key must live beside the other repo keys
@@ -47,15 +52,20 @@
 6636 yard/src/ports/git/live.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # t-644: main was already past this ceiling; plus this ticket's lines (squash commit_title/commit_message)
-2623 yard/src/ports/github/live.rs
+# t-644: after merging main (D-644-4)
+2634 yard/src/ports/github/live.rs
 # t-664: #1161 grew it before the ratchet saw it; rate-limit guard fix
-2612 yard/src/ports/github/live.rs
+# t-596: the PR mergeable state is three-valued (UNKNOWN names itself in a ci_missing park), with tests
+2622 yard/src/ports/github/live.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # t-649: briefs per repo; raised to the size after the change
 # t-644: main was already past this ceiling; plus this ticket's lines (squash commit_title/commit_message)
 # t-644: review fix: the live one-ticket router answers the merge-time PATCH
 # t-644: after merging main
-2865 yard/src/ports/github/live/tests.rs
+# t-644: after merging main (D-644-4)
+2875 yard/src/ports/github/live/tests.rs
+# t-596: the PR mergeable state is three-valued (UNKNOWN names itself in a ci_missing park), with tests
+2828 yard/src/ports/github/live/tests.rs
 # t-643: the slot-run command env drops the Fiber session variables (5 lines in the runner's env setup)
 3577 yard/src/ports/job_runner/live.rs
 # raised for t-623 (DECISION-trial-1): red-main fix gets one review round and first claim on build slots
@@ -64,8 +74,9 @@
 6958 yard/src/ports/job_runner/live/tests.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 2207 yard/src/service/authz.rs
+# routes for GET/POST /api/settings and POST /api/passkeys/{id} (t-324)
 # O10 adds red_main_holds_merges (config, reload, hold, status, tests); the key must live beside the other repo keys
-1683 yard/src/service/console.rs
+1705 yard/src/service/console.rs
 1694 yard/src/service/console/tests/passkey.rs
 2766 yard/src/service/console/tests/threads.rs
 2179 yard/src/service/console/tests/writes.rs
@@ -84,7 +95,8 @@
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # raised for t-623 (DECISION-trial-1): red-main fix gets one review round and first claim on build slots
 3026 yard/src/service/workers.rs
-1615 yard/src/settings.rs
+# the owner hold, one-way keys moved either way by the owner, and the three file settings with their bounds (t-324)
+1991 yard/src/settings.rs
 1671 yard/src/store/activations.rs
 1972 yard/src/store/commitments.rs
 1602 yard/src/store/conditions.rs
@@ -115,10 +127,14 @@
 # t-644: review fix: two title writes in two tests, and the base-read order test
 # t-644: after merging main
 17528 yard/tests/end_to_end.rs
+# t-596: the PR mergeable state is three-valued (UNKNOWN names itself in a ci_missing park), with tests
+# t-644: after merging main (D-644-4)
+17599 yard/tests/end_to_end.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # t-649: briefs per repo; raised to the size after the change
 2424 yard/tests/job_end.rs
-1929 yard/tests/position_fold.rs
+# t-596: the PR mergeable state is three-valued (UNKNOWN names itself in a ci_missing park), with tests
+1938 yard/tests/position_fold.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # raised for t-623 (DECISION-trial-1): red-main fix gets one review round and first claim on build slots
 # O10 adds red_main_holds_merges (config, reload, hold, status, tests); the key must live beside the other repo keys

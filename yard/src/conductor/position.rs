@@ -1490,7 +1490,7 @@ pub fn place(shape: Shape, facts: &Facts, pr: Option<&PrRead>) -> Derived {
                 ),
             ),
             Step::Merge => match trusted(Step::Merge, pr) {
-                Ok(snapshot) if snapshot.conflicting => Position::Run(Step::MergeMain),
+                Ok(snapshot) if snapshot.conflicting() => Position::Run(Step::MergeMain),
                 // Checks can go red, or be created, after `wait_ci.done`:
                 // the merge judges them again as the CI wait does, before a
                 // branch behind main merges it, since a stale `behind` goes
@@ -1637,7 +1637,7 @@ pub const MERGE_REFUSALS: u32 = 5;
 /// cannot be rerun: the rerun step parks on it once main is in the branch.
 fn judge_ci(facts: &Facts, pr: Option<&PrRead>) -> Position {
     match trusted(Step::WaitCi, pr) {
-        Ok(snapshot) if snapshot.conflicting => Position::Run(Step::MergeMain),
+        Ok(snapshot) if snapshot.conflicting() => Position::Run(Step::MergeMain),
         Ok(snapshot) => match judge_checks(Step::WaitCi, facts, snapshot) {
             Position::Run(Step::WaitCi) => proven(facts, snapshot),
             position => position,
@@ -1861,7 +1861,7 @@ mod tests {
 
     use super::*;
     use crate::conductor::pipeline::Pipeline;
-    use crate::ports::github::{Check, PrWait};
+    use crate::ports::github::{Check, Mergeable, PrWait};
     use crate::store::Cause;
     use crate::types::{JobId, ReviewId, TicketId};
 
@@ -2071,7 +2071,7 @@ mod tests {
             head: sha(head),
             state,
             checks: checks.collect(),
-            conflicting: false,
+            mergeable: Mergeable::Mergeable,
             merge_commit: None,
             behind: false,
             draft: false,
@@ -2623,8 +2623,12 @@ mod tests {
             (None, Wait::PrNotRead),
             (Some(PrRead::Wait(stale.clone())), Wait::Pr(stale)),
             (
-                Some(PrRead::Wait(PrWait::NoChecks)),
-                Wait::Pr(PrWait::NoChecks),
+                Some(PrRead::Wait(PrWait::NoChecks {
+                    mergeable: Mergeable::Unknown,
+                })),
+                Wait::Pr(PrWait::NoChecks {
+                    mergeable: Mergeable::Unknown,
+                }),
             ),
         ];
         for (pr, on) in cases {
@@ -3342,8 +3346,12 @@ mod tests {
             (None, Wait::PrNotRead),
             (Some(PrRead::Wait(stale.clone())), Wait::Pr(stale)),
             (
-                Some(PrRead::Wait(PrWait::NoChecks)),
-                Wait::Pr(PrWait::NoChecks),
+                Some(PrRead::Wait(PrWait::NoChecks {
+                    mergeable: Mergeable::Unknown,
+                })),
+                Wait::Pr(PrWait::NoChecks {
+                    mergeable: Mergeable::Unknown,
+                }),
             ),
             (
                 Some(pr_read("c1", PrState::Open, &pending)),
@@ -3601,7 +3609,7 @@ mod tests {
             head: sha("c1"),
             state: PrState::Open,
             checks: Vec::new(),
-            conflicting: true,
+            mergeable: Mergeable::Conflicting,
             merge_commit: None,
             behind: false,
             draft: false,
@@ -4044,7 +4052,7 @@ mod tests {
         else {
             unreachable!()
         };
-        snapshot.conflicting = true;
+        snapshot.mergeable = Mergeable::Conflicting;
         PrRead::Ready(snapshot)
     }
 

@@ -2,8 +2,8 @@ use std::cell::{Cell, RefCell};
 
 use super::{
     BaseCi, Check, CheckState, CommentWrite, FailedLog, GitHub, Issue, IssueClose, IssueComment,
-    IssueState, IssueWrite, NewIssue, OpenPr, PolledIssue, PrSnapshot, PrState, Rerun, Reruns,
-    ReviewStatus, RunAttempt, RunJob, Squash, WorkflowRun,
+    IssueState, IssueWrite, Mergeable, NewIssue, OpenPr, PolledIssue, PrSnapshot, PrState, Rerun,
+    Reruns, ReviewStatus, RunAttempt, RunJob, Squash, WorkflowRun,
 };
 use crate::ports::PortError;
 use crate::types::{CommitSha, IssueNumber, PrNumber, Timestamp};
@@ -336,7 +336,7 @@ impl FakeGitHub {
                 platform: None,
                 conclusion: state.conclusion(),
             }],
-            conflicting: false,
+            mergeable: Mergeable::Mergeable,
             merge_commit: None,
             behind: false,
             draft: false,
@@ -795,7 +795,7 @@ impl GitHub for FakeGitHub {
                 message: format!("#{pr} is at {}, not {head}", snapshot.head),
             });
         }
-        if snapshot.state != PrState::Open || !green || !approved || snapshot.conflicting {
+        if snapshot.state != PrState::Open || !green || !approved || snapshot.conflicting() {
             return Err(PortError::NotMergeable {
                 port: "github",
                 message: format!(

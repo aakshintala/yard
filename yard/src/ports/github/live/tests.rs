@@ -680,7 +680,7 @@ fn fetch_pr_reads_the_head_the_state_and_both_kinds_of_check() {
                 },
                 check("deploy", CheckState::Pending),
             ],
-            conflicting: false,
+            mergeable: Mergeable::Unknown,
             merge_commit: None,
             behind: false,
             draft: false,
@@ -702,21 +702,31 @@ fn fetch_pr_reads_the_head_the_state_and_both_kinds_of_check() {
 }
 
 #[test]
-fn fetch_pr_reads_a_conflict_and_takes_an_unknown_mergeable_as_no_conflict() {
-    let mergeable = |value: &str| {
-        pull(7, "open", "null", "c1").replacen('{', &format!(r#"{{"mergeable": {value}, "#), 1)
-    };
+fn fetch_pr_reads_the_mergeable_state_and_a_dirty_merge_state_as_a_conflict() {
+    let mergeable =
+        |fields: &str| pull(7, "open", "null", "c1").replacen('{', &format!("{{{fields}, "), 1);
+    let cases = [
+        (r#""mergeable": false"#, Mergeable::Conflicting),
+        (r#""mergeable": null"#, Mergeable::Unknown),
+        (r#""mergeable": true"#, Mergeable::Mergeable),
+        (
+            r#""mergeable": null, "mergeable_state": "dirty""#,
+            Mergeable::Conflicting,
+        ),
+    ];
     let mut script = vec![installation(), token(1)];
-    for value in ["false", "null", "true"] {
-        script.extend(read(mergeable(value), check_runs(&[]), statuses(&[])));
+    for (fields, _) in cases {
+        script.extend(read(mergeable(fields), check_runs(&[]), statuses(&[])));
     }
     let stub = Stub::start(script);
     let h = harness(&stub, "mergeable");
 
-    let seen: Vec<bool> = (0..3)
-        .map(|_| h.github.fetch_pr(REPO, PrNumber(7)).unwrap().conflicting)
+    let seen: Vec<Mergeable> = cases
+        .iter()
+        .map(|_| h.github.fetch_pr(REPO, PrNumber(7)).unwrap().mergeable)
         .collect();
-    assert_eq!(seen, [true, false, false]);
+    let wanted: Vec<Mergeable> = cases.iter().map(|(_, state)| *state).collect();
+    assert_eq!(seen, wanted);
 }
 
 #[test]
