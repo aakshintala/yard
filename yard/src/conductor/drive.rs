@@ -4505,6 +4505,7 @@ impl Conductor<'_> {
             merge_review: None,
             activation: None,
             docs: String::new(),
+            token_limit: None,
         };
         let (job, state, result, _) =
             self.run_job(Step::Command, run, &spec, Some(&commit), false)?;

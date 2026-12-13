@@ -453,3 +453,27 @@
 # t-535: merged with main again; the JobSpec token_limit field and the summary stop retry add lines on top of main
 # t-232 pipelines load from config: this file grew with the pipeline work and merges of main
 12638 yard/tests/service.rs
+# t-535: names the new token_limit field in JobSpec literals, and merges of main
+5848 yard/src/activations.rs
+# t-535: names the new token_limit field in JobSpec literals, and merges of main
+18555 yard/src/cli.rs
+# t-535: names the new token_limit field in JobSpec literals, and merges of main
+9775 yard/src/conductor/drive.rs
+# t-535: names the new token_limit field in JobSpec literals, and merges of main
+7125 yard/src/ports/job_runner/live/tests.rs
+# t-535: names the new token_limit field in JobSpec literals, and merges of main
+2181 yard/src/service/console/tests/writes.rs
+# t-535: names the new token_limit field in JobSpec literals, and merges of main
+4258 yard/src/service/gate.rs
+# t-535: names the new token_limit field in JobSpec literals, and merges of main
+2741 yard/src/service/mod.rs
+# t-535: names the new token_limit field in JobSpec literals, and merges of main
+3029 yard/src/service/workers.rs
+# t-535: names the new token_limit field in JobSpec literals, and merges of main
+2027 yard/src/settings.rs
+# t-535: names the new token_limit field in JobSpec literals, and merges of main
+9365 yard/src/worker/tests.rs
+# t-535: names the new token_limit field in JobSpec literals, and merges of main
+18217 yard/tests/end_to_end.rs
+# t-535: names the new token_limit field in JobSpec literals, and merges of main
+12641 yard/tests/service.rs
