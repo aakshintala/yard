@@ -111,7 +111,7 @@ async function load(name) {
 function listSource(view = state.view) {
   if (view === "system") return "system";
   if (view === "settings") return "settings";
-  if (view === "search") return "nav";   // search reads on each key, not on the poll
+  if (view === "search" || view === "hidden") return "nav";   // search reads on each key, not on the poll
   if (view.startsWith("dm/")) return `direct/${encodeURIComponent(view.slice(3))}`;
   // A channel reads as a chat: every thread, open or done, by when it started (Amendment 2026-12-05 (5), (10)).
   if (view.startsWith("w/")) return `topics?work=${encodeURIComponent(view.slice(2))}&state=any&order=started`;
@@ -509,6 +509,7 @@ function renderNav() {
     ${row("general", "General", d.general)}
     <button type="button" class="add" data-go="new-work" ${newWork("work") ? 'aria-current="true"' : ""}>New channel</button>
     <button type="button" class="add" data-go="new-stream" ${newWork("stream") ? 'aria-current="true"' : ""}>New standing channel</button>
+    ${hiddenWorks().length ? navButton("hidden", "Hidden channels", hiddenWorks().length, { cls: "hid" }) : ""}
     <h2>Direct</h2>
     ${d.direct.map(r => row(`dm/${r.role}`, nameOf(r.role), r, { cls: "dm", after: roleActivity(r),
       extra: `<i class="dot${r.reading ? " live" : ""}" data-role="${esc(r.role)}"${roleStyle(r.role)} aria-hidden="true"></i>${r.reading ? SR("In a session: ") : ""}` })).join("")}
@@ -800,7 +801,15 @@ function chatLine() {
 }
 /* The pane: the channel's name and line, the new-replies button, the entries, then the box. */
 const newRepliesButton = () => `<button type="button" class="new nr" data-unread-step hidden>Threads with new replies</button>`;
-const chatHead = () => `<header><div><h2>${esc(chatTitle())}</h2><p class="where">${chatLine()}</p></div><div class="chattools">${newRepliesButton()}<button type="button" class="new" data-go="${esc(state.view)}/new/thread">New thread</button></div></header>`;
+/* A piece of work or a stream can be hidden: More holds Hide, and a hidden channel's header offers "Show in sidebar". */
+function hideTool() {
+  const v = state.view, w = v.startsWith("w/") ? workOf(v.slice(2)) : null;
+  if (!w) return "";
+  return w.hidden ? `<button type="button" class="new" data-hide="${esc(w.slug)}" data-hide-to="false">Show in sidebar</button>`
+    : `<button type="button" class="ico dots" data-chanmore="${esc(w.slug)}" aria-haspopup="dialog" aria-label="More" title="More"><span aria-hidden="true">⋯</span></button>`;
+}
+const chanSheet = slug => { const w = workOf(slug); if (w) actionSheet(w.name, `<button type="button" class="new" data-hide="${esc(w.slug)}" data-hide-to="true">Hide</button>`); };
+const chatHead = () => `<header><div><h2>${esc(chatTitle())}</h2><p class="where">${chatLine()}</p></div><div class="chattools">${newRepliesButton()}<button type="button" class="new" data-go="${esc(state.view)}/new/thread">New thread</button>${hideTool()}</div></header>`;
 function chatHtml(d) {
   return `${chatHead()}<div class="posts chat" id="chat-posts">${chatEntriesHtml(d)}</div>${composerHtml(composerCtx())}`;
 }
@@ -910,7 +919,7 @@ function restoreFocus(sel, regions) {
 }
 const wide = () => !!(window.matchMedia && window.matchMedia("(min-width: 900px)").matches);
 const touch = () => !!(window.matchMedia && window.matchMedia("(pointer: coarse)").matches);
-const pane = () => state.view === "system" || state.view === "settings" || chatView();   // System, Settings, and a channel or a role's page, span both right columns
+const pane = () => state.view === "system" || state.view === "settings" || state.view === "hidden" || chatView();   // System, Settings, and a channel or a role's page, span both right columns
 /* ---------- the columns' widths, from 900px (Amendment 2026-12-07 (20), "The thread beside its channel"; Amendment
    2026-12-09 (23), "Two cards") ----------
    With no thread open a channel fills the window beside the left column. A thread opens as a second card beside its
@@ -1041,7 +1050,7 @@ function renderPane() {
   const held = focusKey([col]);   // a rewrite of the pane (System's poll) keeps keyboard focus on the same control
   const draft = pkDraft(col);
   col.dataset.pane = d && chat ? state.view : ""; col.dataset.topic = "";
-  col.innerHTML = !d ? failed(name) : state.view === "system" ? `<div class="screen">${systemHtml(d)}</div>` : state.view === "settings" ? `<div class="screen settings">${settingsHtml(d)}</div>` : chatHtml(d);
+  col.innerHTML = !d ? failed(name) : state.view === "system" ? `<div class="screen">${systemHtml(d)}</div>` : state.view === "settings" ? `<div class="screen settings">${settingsHtml(d)}</div>` : state.view === "hidden" ? `<div class="screen settings">${hiddenHtml()}</div>` : chatHtml(d);
   pkDraftBack(col, draft);
   restoreFocus(held, [col]);
   fitBox();
@@ -1928,7 +1937,7 @@ function renderOpen(full) {
 /* ---------- routing ----------
    The hash names the view and the open item: #inbox (#needs opens it too), #w/eval/topic/1, #general/new/thread, #dm/design/r/design.
    Every change goes through it, so a reload or a pasted link restores the view and Back works. */
-const VIEWS = ["inbox", "general", "system", "settings", "all", "search"];
+const VIEWS = ["inbox", "general", "system", "settings", "all", "search", "hidden"];
 const KINDS = ["topic", "new", "t", "r", "s"];
 function parseRoute(hash) {
   // ?solo=1 after the route: the open thread by itself (Amendment 2026-12-07 (20), "The thread by itself").
@@ -2167,7 +2176,10 @@ function settingsHtml(d) {
   const foot = `<footer class="sfoot"><p>yardd ${sys && sys.version ? esc(sys.version) : "version not known"}</p><p>${esc(String(location.href).split("#")[0])}</p></footer>`;
   return `<h2>Settings</h2>${sgroup("This device and your others", devices)}${sgroup("What you see", see)}${sgroup("How Yard runs", runs)}${sgroup("The record", record)}${sgroup("Stopping things", stops)}${foot}`;
 }
-const hiddenWorks = () => ((data.nav || {}).works || []).filter(w => w.hidden);
+/* Hidden channels (Amendment 2026-12-06 (10)), by latest post: a row at the foot of Channels while any is hidden, and a
+   row of Settings. A press opens the channel, whose header offers "Show in sidebar". */
+const hiddenWorks = () => ((data.nav || {}).works || []).filter(w => w.hidden).sort((a, b) => (b.last_at || 0) - (a.last_at || 0));
+const hiddenHtml = () => { const hs = hiddenWorks(); return `<h2>Hidden channels</h2>${hs.length ? `<div class="srows">${hs.map(w => srow(`w/${w.slug}`, w.name, w.last_at ? `Last post ${when(w.last_at)}` : w.kind === "stream" ? "Standing" : "")).join("")}</div>` : "<p>No hidden channels.</p>"}`; };
 /* One operating setting: its value, the default, the bound, who set it and why; Change opens its sheet. */
 function settingRowHtml(s) {
   const set = s.set_by != null;
@@ -2191,10 +2203,7 @@ function settingsRowHtml(d, row) {
       <div class="linkrow"><button type="button" class="new" data-pk-rename="${esc(k.id)}">Rename</button><button type="button" class="new danger" data-pk-remove="${esc(k.id)}" ${only ? "disabled" : ""}>Remove</button></div>
       ${only ? `<p class="note">This is your only passkey. Add another before you remove it.</p>` : ""}`;
   }
-  if (kind === "hidden") {
-    const hs = hiddenWorks();
-    return `<h2>Hidden channels</h2>${hs.length ? `<div class="srows">${hs.map(w => srow(`w/${w.slug}`, w.name, w.kind === "stream" ? "Standing" : "")).join("")}</div>` : "<p>No hidden channels.</p>"}`;
-  }
+  if (kind === "hidden") return hiddenHtml();
   if (SETTING_GROUPS[kind]) {
     const [title, pick] = SETTING_GROUPS[kind], rows = ops.filter(pick);
     let lead = "";
@@ -3521,6 +3530,8 @@ document.addEventListener("click", async e => {
   if (d.mute) { const m = d.muted === "true"; if ($("#sheet").open) $("#sheet").close(); await send(`topics/${d.mute}/mute`, { muted: !m }, m ? "Unmuted" : "Muted"); return; }
   if (d.done) { await done(d.done); return; }
   if (d.more) { moreSheet(d.more); return; }
+  if (d.chanmore) { chanSheet(d.chanmore); return; }
+  if (d.hide) { const to = d.hideTo === "true"; if ($("#sheet").open) $("#sheet").close(); await send(`works/${encodeURIComponent(d.hide)}/hidden`, { hidden: to }, to ? "Hidden" : "In the sidebar"); return; }
   if (d.rowmenu) { rowSheet(d.rowmenu); return; }
   if (d.rename) { renameSheet(d.rename); return; }
   if (d.move) { moveSheet(d.move); return; }
