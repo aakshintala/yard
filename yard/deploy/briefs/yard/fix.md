@@ -22,7 +22,7 @@ The ticket ends with its amendments, which override its text.
 
 ## How to end
 
-End the job with `yard job end <outcome> --form <file>`, where the file holds a JSON object. yard checks the form and says which field is wrong; fix the form and run it again until it says `recorded`. Then stop: your last message is not read. Name no host, user name, token or path outside the repo in any field.
+End the job with `yard job end <outcome> --form <file>`, where the file holds a JSON object. Write the form, and every log, patch or other scratch file, under `$TMPDIR`, never in the worktree: yard commits every file left in the worktree, and `yard job end` refuses a form inside it. yard checks the form and says which field is wrong; fix the form and run it again until it says `recorded`. Then stop: your last message is not read. Name no host, user name, token or path outside the repo in any field.
 
 `done`, when every finding is fixed, refuted or proposed and the tests pass, or fail only in a test that also fails on main, named in `check`. Each text field is plain words a reader who has not seen the code follows, for the branch as it now stands (they replace the build's):
 
