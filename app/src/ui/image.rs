@@ -386,7 +386,7 @@ fn file_row(origin: &str, f: &File, k: &Kit) -> El {
         .border(1.0, k.c.border_muted)
         .role("link")
         .label(format!("{}, {}", f.name, attach::size(f.size)))
-        .on_press_tx(move |_: &mut State, tx: &mut Tx| crate::platform::open_url(tx, &url))
+        .on_press(move |_: &mut State, tx: &mut Tx| crate::platform::open_url(tx, &url))
         .child(
             text(f.kind.to_uppercase())
                 .font(k.ty.text_xsmall)

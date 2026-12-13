@@ -224,7 +224,8 @@ impl ParkRouting {
             "workflow_edit" => self.workflows.first().map_or(super::OWNER, String::as_str),
             // job_failed, finding_stuck, ci_failed, merge_conflict,
             // merge_refused, head_moved, round_limit, no_progress,
-            // spend.stopped, stopped, and a reason this build does not know:
+            // spend.stopped, stopped, pipeline_changed (pipeline.md), and a
+            // reason this build does not know:
             // the lane cannot go on.
             _ => "flywheel",
         };
@@ -350,6 +351,12 @@ impl Store {
             .iter()
             .map(|(name, repo)| (name.clone(), repo.environment_hints.clone()))
             .collect();
+        self
+    }
+
+    /// The store with the `[forms.<name>]` of `config`.
+    pub fn with_forms(mut self, config: &crate::config::Config) -> Store {
+        self.forms = config.pipelines.forms.clone();
         self
     }
 
@@ -708,7 +715,7 @@ impl Store {
         detail: String,
     ) -> Result<super::cards::Card, StoreError> {
         let title = self.ticket(ticket)?.title;
-        Ok(super::cards::park_card(
+        let mut card = super::cards::park_card(
             &title,
             ticket,
             park_headline(reason),
@@ -716,7 +723,14 @@ impl Store {
             moved,
             self.now(),
             detail,
-        ))
+        );
+        // A park a bare continue cannot end offers what can (t-618).
+        if taker == super::OWNER
+            && let Some(act) = self.park_offer(ticket)?.owner_controls()
+        {
+            card.act = act;
+        }
+        Ok(card)
     }
 
     /// The detail of a park topic: the ticket and its title, the reason, the
@@ -1144,6 +1158,7 @@ pub fn park_headline(reason: &str) -> &'static str {
         "host_fit" => "Its host can run no model entry of the next step",
         "workflow_edit" => "The change edits a workflow file",
         "imported" => "Imported: say what this ticket waits on, or unpark it",
+        "pipeline_changed" => "Its pipeline changed under it: place it at a node",
         _ => "Work stopped and needs a decision",
     }
 }
@@ -1195,6 +1210,35 @@ mod tests {
             "{detail}"
         );
         assert!(!root.body.contains("ci red"), "seen stays in the detail");
+    }
+
+    #[test]
+    fn a_workflow_edit_park_whose_push_is_not_done_offers_no_bare_continue() {
+        let (store, _) = store();
+        let id = ticket(&store, "Fix it", &[]).id;
+        store
+            .append_event(
+                id,
+                "push.held",
+                &json!({"commit": "a".repeat(40), "branch": "b", "remote": null}),
+            )
+            .unwrap();
+        park(
+            &store,
+            id,
+            "workflow_edit",
+            "edits .github/workflows/ci.yml",
+        );
+        store
+            .move_park(id, OWNER, "flywheel", "no grant holder", || Ok(()))
+            .unwrap();
+        let root = store.open_park(id).unwrap().unwrap();
+        assert_eq!(root.addressee, OWNER);
+        assert!(
+            !root.body.contains("Let it continue"),
+            "a continue that cannot complete is offered: {}",
+            root.body
+        );
     }
 
     #[test]
@@ -1355,6 +1399,7 @@ mod tests {
             ("round_limit", "flywheel"),
             ("no_progress", "flywheel"),
             ("stopped", "flywheel"),
+            ("pipeline_changed", "flywheel"),
             ("ci_missing", "switchyard"),
             ("environment", "switchyard"),
             ("denied", "switchyard"),
