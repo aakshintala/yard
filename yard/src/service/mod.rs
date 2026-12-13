@@ -1773,7 +1773,7 @@ impl LiveLanes {
         ticket: TicketId,
         shared: &Shared,
         repo: &str,
-        host: &String,
+        host: &str,
         github: &dyn GitHub,
         git: &dyn Git,
         local: &dyn Fn(LiveJobRunner) -> Box<dyn JobRunner>,
@@ -1792,7 +1792,7 @@ impl LiveLanes {
             Ok(match remote {
                 true => Box::new(RemoteJobRunner {
                     workers: self.workers.clone(),
-                    host: host.clone(),
+                    host: host.to_owned(),
                     lane_token: self.lane_token(),
                     policy: jobs,
                     review: None,
