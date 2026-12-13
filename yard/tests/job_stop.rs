@@ -156,6 +156,7 @@ impl World {
                 docs: Default::default(),
                 merge: Default::default(),
                 receipt_days: 0,
+                pipelines: Default::default(),
                 merge_lock_lease: std::time::Duration::from_secs(60),
                 pull_requests: Default::default(),
                 check_timeout: std::time::Duration::from_secs(1800),
@@ -226,6 +227,7 @@ fn a_stopped_check_parks_and_starts_no_repair() {
         running: Vec::new(),
         base_timed_out: false,
         token_lost: false,
+        test_report: None,
     };
 
     let outcome = world.run_stopping(ticket, JobKind::Check, JobState::Failed, output);
@@ -282,6 +284,7 @@ struct InWorktree<'a> {
 impl InWorktree<'_> {
     fn spec(&self, spec: &JobSpec) -> JobSpec {
         JobSpec {
+            models: None,
             worktree: self.worktree.clone(),
             ..spec.clone()
         }
@@ -377,6 +380,7 @@ fn a_build_that_never_ends_parks_with_job_failed_after_the_timeout() {
         refuse: Vec::new(),
         session_log: Default::default(),
     };
+    hermetic::no_rustc_wrapper(&root);
     let jobs = LiveJobRunner::new(LiveConfig {
         builds: None,
         lease: None,
@@ -407,6 +411,7 @@ fn a_build_that_never_ends_parks_with_job_failed_after_the_timeout() {
         base_timeout: Duration::from_secs(60),
         failed_test_pattern: None,
         running_test_pattern: None,
+        test_report: None,
         job_timeout: Some(Duration::from_secs(2)),
         session_keep_days: 60,
         harness,

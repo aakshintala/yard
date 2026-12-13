@@ -108,6 +108,8 @@ pub(crate) fn worker_config(dir: &Path, yardd: &str, token: &str) -> WorkerConfi
         }],
         min_avail_mem_pct: 10,
         max_mem_pressure: None,
+        max_cpu_pressure: None,
+        build_threads: None,
         clear_below_gb: 30,
         check_env: Vec::new(),
         test_threads: 4,
@@ -269,6 +271,7 @@ fn check_order(lane: &Path) -> Order {
         model: None,
         check: Some(CheckOrder {
             builds: None,
+            build_threads: None,
             check: "touch ran; sleep 30".to_string(),
             check_tests: None,
             base_branch: "main".to_string(),
@@ -278,6 +281,7 @@ fn check_order(lane: &Path) -> Order {
             failed_test_pattern: None,
             cache_max_gb: None,
             running_test_pattern: None,
+            test_report: None,
         }),
         job_timeout_ms: None,
         resume: None,
@@ -295,6 +299,7 @@ fn check_order(lane: &Path) -> Order {
         session_keep_days: None,
         slot: None,
         ending: None,
+        token_limit: None,
         head: None,
     }
 }
@@ -898,6 +903,7 @@ fn a_job_of_a_remote_worker_clones_through_the_helper_and_its_push_is_refused() 
     // The job: started through the real runner, with the token the store
     // issued for this claim.
     let spec = JobSpec {
+        models: None,
         command: None,
         quota: Default::default(),
         not_harness: Vec::new(),
@@ -920,6 +926,7 @@ fn a_job_of_a_remote_worker_clones_through_the_helper_and_its_push_is_refused() 
         activation: None,
         token: None,
         lane: Default::default(),
+        token_limit: None,
         slot: None,
     };
     lane.jobs.start("t-1-check-1000-1", &spec).unwrap();
@@ -1035,6 +1042,7 @@ fn a_launch_whose_lane_token_cannot_be_issued_is_not_sent() {
     let error = worktree.unwrap_err().to_string();
     assert!(error.contains("no token for t-1"), "{error}");
     let spec = JobSpec {
+        models: None,
         command: None,
         quota: Default::default(),
         not_harness: Vec::new(),
@@ -1057,6 +1065,7 @@ fn a_launch_whose_lane_token_cannot_be_issued_is_not_sent() {
         activation: None,
         token: None,
         lane: Default::default(),
+        token_limit: None,
         slot: None,
     };
     let error = lane.jobs.start("t-1-check-1000-1", &spec).unwrap_err();
@@ -1928,6 +1937,7 @@ fn concurrent_ended_calls_on_a_failed_check_add_the_base_checkout_once_and_run_a
     let mut order = check_order(&worktree);
     order.check = Some(CheckOrder {
         builds: None,
+        build_threads: None,
         check: command.clone(),
         check_tests: Some(command),
         base_branch: "main".to_string(),
@@ -1937,6 +1947,7 @@ fn concurrent_ended_calls_on_a_failed_check_add_the_base_checkout_once_and_run_a
         failed_test_pattern: None,
         cache_max_gb: None,
         running_test_pattern: None,
+        test_report: None,
     });
 
     let key = "t-1-check-1000-1";
@@ -2007,6 +2018,7 @@ fn a_base_run_started_by_a_waiting_runner_gets_the_token_its_check_was_launched_
     let mut order = check_order(&worktree);
     order.check = Some(CheckOrder {
         builds: None,
+        build_threads: None,
         check: command.clone(),
         check_tests: Some(command),
         base_branch: "main".to_string(),
@@ -2016,6 +2028,7 @@ fn a_base_run_started_by_a_waiting_runner_gets_the_token_its_check_was_launched_
         failed_test_pattern: None,
         cache_max_gb: None,
         running_test_pattern: None,
+        test_report: None,
     });
     order.token = Some(crate::ports::job_runner::LaneToken(
         "yard_lane_w".to_string(),
@@ -2487,6 +2500,7 @@ fn runner_with_files(
                             running: Vec::new(),
                             base_timed_out: false,
                             token_lost: false,
+                            test_report: None,
                         },
                         files: files
                             .iter()
@@ -3279,6 +3293,7 @@ fn a_worker_never_gets_a_file_it_names_read_back_in_a_prompt() {
                             running: Vec::new(),
                             base_timed_out: false,
                             token_lost: false,
+                            test_report: None,
                         },
                         files: Vec::new(),
                     };
@@ -3357,6 +3372,7 @@ fn a_worker_never_gets_a_file_it_names_read_back_in_a_prompt() {
     assert!(error.to_string().contains("is not a job file"), "{error}");
 
     let spec = JobSpec {
+        models: None,
         command: None,
         quota: Default::default(),
         not_harness: Vec::new(),
@@ -3383,6 +3399,7 @@ fn a_worker_never_gets_a_file_it_names_read_back_in_a_prompt() {
         activation: None,
         docs: String::new(),
         lane: Default::default(),
+        token_limit: None,
         slot: None,
     };
     runner.start("t-1-build-1001-2", &spec).unwrap();
@@ -3729,6 +3746,7 @@ fn a_worker_with_no_builds_that_connects_as_a_build_starts_launches_nothing() {
             retry: Duration::from_secs(60),
         };
         let spec = crate::ports::job_runner::JobSpec {
+            models: None,
             command: None,
             quota: Default::default(),
             not_harness: Vec::new(),
@@ -3751,6 +3769,7 @@ fn a_worker_with_no_builds_that_connects_as_a_build_starts_launches_nothing() {
             activation: None,
             docs: String::new(),
             lane: Default::default(),
+            token_limit: None,
             slot: None,
         };
         let case = format!("reconnect: {reconnect}");
@@ -7845,6 +7864,7 @@ fn a_launch_says_whether_yardd_has_tools_and_tools_of_asks_the_worker() {
         send_mid_run: true,
     };
     let spec = JobSpec {
+        models: None,
         command: None,
         quota: Default::default(),
         head: None,
@@ -7867,6 +7887,7 @@ fn a_launch_says_whether_yardd_has_tools_and_tools_of_asks_the_worker() {
         docs: String::new(),
         not_harness: Vec::new(),
         lane: Default::default(),
+        token_limit: None,
         slot: None,
     };
     runner.start("t-1-check-1000-1", &spec).unwrap();
@@ -8399,6 +8420,7 @@ fn a_trust_on_during_a_pass_sends_the_next_review_to_the_review_worker() {
         store: &store,
     };
     let spec = JobSpec {
+        models: None,
         command: None,
         quota: Default::default(),
         head: Some(crate::types::CommitSha("0123456789abcdef".to_string())),
@@ -8421,6 +8443,7 @@ fn a_trust_on_during_a_pass_sends_the_next_review_to_the_review_worker() {
         not_harness: Vec::new(),
         token: None,
         lane: Default::default(),
+        token_limit: None,
         slot: None,
     };
     router.start(&before.key, &spec).unwrap();
@@ -8523,6 +8546,7 @@ fn once_trust_is_on_review_jobs_go_to_the_review_worker() {
         store: &store,
     };
     let spec = |kind: JobKind| JobSpec {
+        models: None,
         command: None,
         quota: Default::default(),
         head: Some(crate::types::CommitSha("0123456789abcdef".to_string())),
@@ -8547,6 +8571,7 @@ fn once_trust_is_on_review_jobs_go_to_the_review_worker() {
             "a-lane-token".to_string(),
         )),
         lane: Default::default(),
+        token_limit: None,
         slot: None,
     };
     for kind in [JobKind::Review, JobKind::Behaviour, JobKind::Verify] {
@@ -8743,6 +8768,7 @@ fn a_host_refusing_a_harness_is_offered_none_of_its_jobs() {
         send_mid_run: true,
     };
     let spec = JobSpec {
+        models: None,
         command: None,
         quota: Default::default(),
         not_harness: Vec::new(),
@@ -8765,6 +8791,7 @@ fn a_host_refusing_a_harness_is_offered_none_of_its_jobs() {
         activation: None,
         docs: String::new(),
         lane: Default::default(),
+        token_limit: None,
         slot: None,
     };
     let pick = runner.pick(&spec).unwrap();
@@ -8799,7 +8826,8 @@ fn serve_logs(yardd: &mut FakeYardd, store: &Store, mut done: impl FnMut(&Store)
                 true => store.log_next(&job).unwrap(),
                 false => store.log_append(&job, from, &events).unwrap(),
             };
-            yardd.send(&Message::LogNext { job, next });
+            let closed = store.job_ticket_closed(&job).unwrap();
+            yardd.send(&Message::LogNext { job, next, closed });
         }
     }
 }
@@ -8957,7 +8985,7 @@ fn yardd_stores_a_hosts_own_session_log_and_no_other() {
             stream.write_all(append.line().as_bytes()).unwrap();
             loop {
                 match read(&mut reader).unwrap().unwrap() {
-                    Message::LogNext { job: got, next } => break (got, next),
+                    Message::LogNext { job: got, next, .. } => break (got, next),
                     _ => continue,
                 }
             }
@@ -9064,10 +9092,13 @@ fn two_sends_reach_the_supervisor_in_the_order_they_arrived() {
     let _ = fs::remove_file(&socket);
 }
 
+mod cpu;
 mod fit_pick;
+mod job_dirs;
 mod park_bundle;
 mod rotation;
 mod serving;
+mod start_notes;
 
 /// The pid of a process that has ended, for a `lock` whose supervisor died.
 fn dead_pid() -> u32 {
