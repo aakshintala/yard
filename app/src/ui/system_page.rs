@@ -549,6 +549,7 @@ fn facts(sys: &client::System, k: &Kit) -> Option<El> {
         text(parts.join(", "))
             .font(k.ty.small)
             .color(k.c.text_faint)
+            .wrap()
             .key("system-facts")
     })
 }
@@ -565,7 +566,8 @@ fn attention_card(sys: &client::System, now: i64, k: &Kit) -> El {
         return card.padding(12.0).child(
             text("Nothing needs attention.")
                 .font(k.ty.ui)
-                .color(k.c.text_muted),
+                .color(k.c.text_muted)
+                .wrap(),
         );
     }
     for (n, r) in rows.into_iter().enumerate() {
@@ -909,6 +911,11 @@ fn work(s: &System, sys: &client::System, now: i64, down: Option<i64>, at: i64, 
         (List::Waiting, "Waiting", ready.len()),
     ];
     let mut switch = row().key("work-switch").gap(2.0);
+    // Larger text leaves the three buttons no room on the heading's line: they take a line of
+    // their own and wrap onto more, none hidden.
+    if k.text_scale() > 1.0 {
+        switch = switch.w_full().flex_wrap();
+    }
     for (list, name, n) in counts {
         switch = switch.child(
             Button::new(format!("{name} {n}"))
@@ -927,7 +934,12 @@ fn work(s: &System, sys: &client::System, now: i64, down: Option<i64>, at: i64, 
         );
     }
     let mut body = col().w_full().gap(2.0);
-    let empty = |words: &str| text(words.to_owned()).font(k.ty.ui).color(k.c.text_muted);
+    let empty = |words: &str| {
+        text(words.to_owned())
+            .font(k.ty.ui)
+            .color(k.c.text_muted)
+            .wrap()
+    };
     match s.list {
         List::Running => {
             for r in &sys.running {
@@ -1052,7 +1064,7 @@ fn fuel(sys: &client::System, now: i64, wide: bool, down: Option<i64>, at: i64, 
         .count();
     let mut body = col().w_full().gap(8.0);
     if quota.is_empty() {
-        body = body.child(text("Not known").font(k.ty.ui).color(k.c.text_muted));
+        body = body.child(text("Not known").font(k.ty.ui).color(k.c.text_muted).wrap());
     }
     let mut first = true;
     for q in quota {
