@@ -6,7 +6,7 @@ const os = require("node:os");
 const path = require("node:path");
 const assert = require("node:assert/strict");
 const { execFileSync } = require("node:child_process");
-const { dumpDom, launchDevtools } = require("./chrome_dump.js");
+const { dumpDom, launchDevtools, launchFailed } = require("./chrome_dump.js");
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "yard-chrome-dump-"));
 // A fake Chrome that fails its first `fails` launches with `stderr` and exit 1, then prints the DOM.
@@ -33,12 +33,18 @@ exec sleep 60
 `, { mode: 0o755 });
   return { file, launches: () => Number(fs.readFileSync(count, "utf8")) };
 };
-const launch = async (c, tries = 3, portMs) => {
+const launch = async c => {
   const prof = fs.mkdtempSync(path.join(dir, "prof-"));
-  const { proc, port } = await launchDevtools(c.file, [`--user-data-dir=${prof}`], prof, tries, quiet, portMs);
-  proc.kill();
+  const { port, stop } = await launchDevtools(c.file, [`--user-data-dir=${prof}`], prof, { log: quiet });
+  await stop();
   return port;
 };
+// Waits for a fake to write its ready marker. Each fake writes it first, then execs sleep, so a test acts on a
+// process that is up, and nothing here is a timer racing the fake's start.
+const marker = async file => {
+  for (let i = 0; !fs.existsSync(file); i++) { assert.ok(i < 400, `${path.basename(file)}: the fake started within 10 s`); await new Promise(r => setTimeout(r, 25)); }
+};
+const alive = pid => { try { process.kill(pid, 0); return true; } catch { return false; } };
 
 (async () => {
   try {
@@ -72,8 +78,8 @@ const launch = async (c, tries = 3, portMs) => {
     await assert.rejects(launch(dtOther), /SEGV_MAPERR/, "devtools: any other crash fails at once");
     assert.equal(dtOther.launches(), 1, "devtools: it is not retried");
 
-    // A dump that is aborted is not retried, even when its stderr carries a launch-failure line. The fake says it has
-    // written that line by creating a file, and the test aborts the dump then, so no timer races the fake's start.
+    // A dump that is aborted is not retried, even when its stderr carries a launch-failure line. The fake writes that
+    // line, then its marker; the test aborts once the marker is there.
     const slow = path.join(dir, "slow"), slowReady = path.join(dir, "slow.ready");
     fs.writeFileSync(slow, `#!/bin/bash
 echo 'Teardown watchdog expired; recording dump and terminating.' >&2
@@ -81,36 +87,40 @@ touch '${slowReady}'
 exec sleep 30
 `, { mode: 0o755 });
     const abort = new AbortController(), retries = [];
-    const killed = dumpDom(slow, [], { signal: abort.signal }, 3, line => retries.push(line));
-    const rejected = assert.rejects(killed, e => e.code === "ABORT_ERR" && /Teardown watchdog expired/.test(e.stderr), "an aborted dump fails, with the launch-failure line on its stderr");
-    for (let i = 0; !fs.existsSync(slowReady); i++) { assert.ok(i < 400, "the fake dump started"); await new Promise(r => setTimeout(r, 25)); }
+    const aborted = assert.rejects(dumpDom(slow, [], { signal: abort.signal }, 3, line => retries.push(line)), e => e.code === "ABORT_ERR" && /Teardown watchdog expired/.test(e.stderr), "an aborted dump fails, with the launch-failure line on its stderr");
+    await marker(slowReady);
     abort.abort();
-    await rejected;
+    await aborted;
     assert.deepEqual(retries, [], "an aborted dump is not retried");
 
-    // The same for a dump that times out. The fake execs sleep, so killing it closes the pipes at once. The 3 s limit
-    // is long next to the fake's start, and the assertion on stderr fails the test if the fake had not started.
-    const hang = path.join(dir, "hang");
-    fs.writeFileSync(hang, `#!/bin/bash
-echo 'Teardown watchdog expired; recording dump and terminating.' >&2
-exec sleep 30
-`, { mode: 0o755 });
-    const timedOut = [];
-    await assert.rejects(dumpDom(hang, [], { timeout: 3000 }, 3, line => timedOut.push(line)), e => e.killed && /Teardown watchdog expired/.test(e.stderr), "a timed-out dump fails, with the launch-failure line on its stderr");
-    assert.deepEqual(timedOut, [], "a timed-out dump is not retried");
+    // The other ways a dump ends without Chrome's own exit are not launch failures either, with the line on stderr.
+    const line = "Teardown watchdog expired; recording dump and terminating.";
+    assert.ok(launchFailed({ code: 1, stderr: line }), "a plain exit with the line is a launch failure");
+    assert.ok(!launchFailed({ killed: true, signal: "SIGTERM", stderr: line }), "a timed-out dump (execFile kills it, so killed is set) is not");
+    assert.ok(!launchFailed({ code: "ETIMEDOUT", stderr: line }), "ETIMEDOUT is not");
+    assert.ok(!launchFailed({ code: "ABORT_ERR", stderr: line }), "an abort is not");
 
-    // A DevTools launch that never writes its port rejects, and Chrome is gone when it does, even one that ignores
-    // SIGTERM (an ignored signal stays ignored across exec). The 3 s port wait is long next to the fake's start.
-    const pidFile = path.join(dir, "silent.pid"), silent = path.join(dir, "silent");
+    // A DevTools launch that never writes its port rejects once Chrome and its helper are gone, though they ignore
+    // SIGTERM (an ignored signal is inherited, and stays ignored across exec). The fake writes its helper's pid, then
+    // its own as the marker; the test ends the wait for the port once the marker is there.
+    const pidFile = path.join(dir, "silent.pid"), childFile = path.join(dir, "silent.child"), silent = path.join(dir, "silent");
     fs.writeFileSync(silent, `#!/bin/bash
 trap '' TERM
+sleep 60 &
+echo $! > '${childFile}'
 echo $$ > '${pidFile}'
-exec sleep 60
+wait
 `, { mode: 0o755 });
     const prof = fs.mkdtempSync(path.join(dir, "prof-"));
-    await assert.rejects(launchDevtools(silent, [`--user-data-dir=${prof}`], prof, 3, quiet, 3000, 200), /not complete after 3000 ms/, "devtools: no port in time rejects");
-    const pid = Number(fs.readFileSync(pidFile, "utf8"));
-    assert.throws(() => process.kill(pid, 0), { code: "ESRCH" }, "devtools: Chrome has exited when the timeout rejects, though it ignored SIGTERM");
+    const give = new AbortController();
+    const silentLaunch = assert.rejects(launchDevtools(silent, [`--user-data-dir=${prof}`], prof, { log: quiet, graceMs: 200, signal: give.signal }), /wait cancelled/, "devtools: no port rejects");
+    await marker(pidFile);
+    give.abort();
+    await silentLaunch;
+    assert.ok(!alive(Number(fs.readFileSync(pidFile, "utf8"))), "devtools: Chrome is dead when the launch rejects, though it ignored SIGTERM");
+    const helper = Number(fs.readFileSync(childFile, "utf8"));
+    for (let i = 0; alive(helper) && i < 200; i++) await new Promise(r => setTimeout(r, 25)); // init reaps it a moment after the kill
+    assert.ok(!alive(helper), "devtools: Chrome's helper process is dead too");
 
     // A launch that dies and is retried, or fails for good, leaves nothing polling for the port: a process that runs
     // one launch and nothing else ends at once, not after the 20 s port wait.
