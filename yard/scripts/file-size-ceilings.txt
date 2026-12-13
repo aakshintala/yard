@@ -39,8 +39,7 @@
 # t-644: after merging main (D-644-4)
 9367 yard/src/conductor/drive.rs
 # t-596: the PR mergeable state is three-valued (UNKNOWN names itself in a ci_missing park), with tests
-# t-640: after a review or verify the worktree is reset, not saved (the call site; the rest is in drive/strays.rs); size after merging main
-9375 yard/src/conductor/drive.rs
+9317 yard/src/conductor/drive.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # raised for t-623 (DECISION-trial-1): red-main fix gets one review round and first claim on build slots
 # t-596: the PR mergeable state is three-valued (UNKNOWN names itself in a ci_missing park), with tests
@@ -51,15 +50,13 @@
 # t-649: briefs per repo; raised to the size after the change
 # O10 adds red_main_holds_merges (config, reload, hold, status, tests); the key must live beside the other repo keys
 6799 yard/src/config.rs
-7393 yard/src/dispatcher.rs
-2603 yard/src/import.rs
-# t-640: the Git port's discard_strays (the trait method; the body is in live/strays.rs)
-6645 yard/src/ports/git/live.rs
 # t-550: the local gauge read takes the shared disk lock, so a clear's credit is not counted twice
 7394 yard/src/dispatcher.rs
 # t-644: main was already past this ceiling; plus this ticket's lines (squash commit_title/commit_message)
 2612 yard/src/import.rs
 6636 yard/src/ports/git/live.rs
+# t-640: the Git port's discard_strays (the trait method; the body is in live/strays.rs)
+6638 yard/src/ports/git/live.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # t-644: main was already past this ceiling; plus this ticket's lines (squash commit_title/commit_message)
 # t-644: after merging main (D-644-4)
@@ -124,6 +121,7 @@
 1685 yard/src/store/mod.rs
 1517 yard/src/store/owner_said.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
+2301 yard/src/store/parks.rs
 # t-640: a move needs no save after a review or verify, which saves nothing
 2319 yard/src/store/parks.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
@@ -134,13 +132,11 @@
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # t-608: the worker config's lease_check, a field tests shorten and no file sets
 2750 yard/src/worker/mod.rs
-# reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
-# t-640: the worker runs the new discard_strays git call; size after merging main
-1746 yard/src/worker/runner.rs
-1734 yard/src/worker/runner.rs
 # t-620: the runner's call table gains `remove` (body in runner/remove.rs) and its `events` reports a trailing partial event
 # t-614: the unread-bytes peer test polls with a bound for the peer's end, which macOS kqueue may not show at once
 1749 yard/src/worker/runner.rs
+# t-640: the worker runs the new discard_strays git call
+1752 yard/src/worker/runner.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # t-649: the Order literal gains the order's ending brief field
 9346 yard/src/worker/tests.rs
@@ -154,14 +150,15 @@
 # t-644: after merging main
 17528 yard/tests/end_to_end.rs
 # t-596: the PR mergeable state is three-valued (UNKNOWN names itself in a ci_missing park), with tests
-# t-640: the wip-save-after-every-job test skips reviewers, which save nothing; size after merging main
-17606 yard/tests/end_to_end.rs
 # t-644: after merging main (D-644-4)
 17599 yard/tests/end_to_end.rs
 # t-660 (D7): tests that a closed ticket's decisions, console posts and close reason reach neither the issue nor the PR
 17650 yard/tests/end_to_end.rs
+# t-640: the wip-save-after-every-job test skips reviewers, which save nothing
+17657 yard/tests/end_to_end.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # t-649: briefs per repo; raised to the size after the change
+2424 yard/tests/job_end.rs
 # t-640: a reviewer's stray files are discarded and named, on a real worktree; failed reviewers of each kind too
 2564 yard/tests/job_end.rs
 # t-596: the PR mergeable state is three-valued (UNKNOWN names itself in a ci_missing park), with tests
@@ -169,5 +166,6 @@
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # raised for t-623 (DECISION-trial-1): red-main fix gets one review round and first claim on build slots
 # O10 adds red_main_holds_merges (config, reload, hold, status, tests); the key must live beside the other repo keys
+12606 yard/tests/service.rs
 # t-640: a move after a review needs only the save after the build
 12635 yard/tests/service.rs
