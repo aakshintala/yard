@@ -30,6 +30,7 @@
   "owes": [
     "owner"
   ],
+  "park_offer": null,
   "posts": [
     {
       "answered": null,
