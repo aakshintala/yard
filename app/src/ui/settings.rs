@@ -282,7 +282,7 @@ fn devices(system: Option<&System>, k: &Kit) -> El {
         }
     }
     out.child(
-        line("settings-add-device".into(), "Add a device", None, false, k).on_press_tx(add_device),
+        line("settings-add-device".into(), "Add a device", None, false, k).on_press(add_device),
     )
 }
 
