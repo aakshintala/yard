@@ -1,0 +1,10 @@
+{
+  "source": "gh api repos/<this repo>/commits/2765cacc2b7178e19ec4ae03cc8393e43c60a9db/status?per_page=1, trimmed",
+  "status": 200,
+  "body": {
+    "sha": "2765cacc2b7178e19ec4ae03cc8393e43c60a9db",
+    "state": "pending",
+    "total_count": 0,
+    "statuses": []
+  }
+}

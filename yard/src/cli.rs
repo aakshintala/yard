@@ -13302,6 +13302,15 @@ printf '%s\n' "{\"type\":\"result\",\"is_error\":false,\"session_id\":\"s-$$\",\
             "GET /repos/example/widgets/commits/main/status?per_page=100&page=1" => {
                 reply("", 200, r#"{"state": "success", "statuses": []}"#)
             }
+            // Main's head, and its push runs: none unfinished (t-717).
+            "GET /repos/example/widgets/commits/main/status?per_page=1" => reply(
+                "",
+                200,
+                r#"{"sha": "m1", "state": "success", "statuses": []}"#,
+            ),
+            "GET /repos/example/widgets/actions/runs?branch=main&event=push&head_sha=m1&per_page=100&page=1" => {
+                reply("", 200, r#"{"total_count": 0, "workflow_runs": []}"#)
+            }
             other => reply("", 404, &format!("unexpected `{other}`")),
         }
     }
