@@ -34,7 +34,9 @@
 # The ceilings file holds one line per file, `<ceiling> <path>`, path from
 # the repo root; blank lines and lines starting with # are skipped. It was
 # seeded with each file's size when the ratchet began. A ceiling naming a
-# file no longer counted is reported and fails nothing.
+# file no longer counted is reported and fails nothing. The repo's
+# .gitattributes merges the ceilings file with merge=union (t-684), so after a
+# merge one path may have several lines: the largest ceiling wins.
 #
 # Usage: file-size.sh [<repo root> [<file list>]]
 #   <repo root>  default: the repo this script is in.
@@ -145,7 +147,8 @@ printf '%s\n' "$counted" | tr '\n' '\0' | xargs -0 wc -l | changed="$changed" ba
     }
     path = $0
     sub(/^[[:space:]]*[0-9]+[[:space:]]+/, "", path)
-    ceiling[path] = $1 + 0
+    # Union merges (t-684) leave several lines for one path: the largest wins.
+    if (!(path in ceiling) || $1 + 0 > ceiling[path]) ceiling[path] = $1 + 0
     next
   }
   {
