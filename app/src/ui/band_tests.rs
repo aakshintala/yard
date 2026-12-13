@@ -147,80 +147,143 @@ fn every_screen(size: (f32, f32)) -> Vec<(&'static str, Runtime<State>)> {
     settled(&mut rt);
     out.push(("system", rt));
     out.push(("thread", opened(&Arc::new(Fake::console()), size, 500)));
+    let fake = Arc::new(Fake::console());
+    with_files(&fake);
+    let mut rt = opened(&fake, size, 500);
+    image_open(&mut rt);
+    out.push(("image", rt));
     out
 }
 
+/// Rune's chrome insets as a Mac window reports them: the buttons' room at the leading edge
+/// and, while full screen shows the menu bar, `top` points at the top.
+fn mac_window(rt: &mut Runtime<State>, top: f32) {
+    let mut insets = rt.chrome_insets();
+    insets.leading = 67.0;
+    rt.set_chrome_insets(insets.with_top(top));
+    for _ in 0..3 {
+        rt.frame(1.0 / 60.0);
+    }
+}
+
+/// The element paths that hold the screen: they run under the band by design, since the screen
+/// is padded below it.
+fn holds_the_screen(rt: &Runtime<State>, path: &str) -> bool {
+    rt.elements()
+        .iter()
+        .find(|e| e.key.as_deref() == Some("screen"))
+        .is_some_and(|s| s.path == path || s.path.starts_with(&format!("{path}/")))
+}
+
 #[test]
-fn no_screen_draws_text_or_a_control_under_the_buttons_at_600_and_1200() {
+fn no_screen_draws_anything_in_the_band_at_600_and_1200() {
     let lights = Chrome::DEFAULT
         .traffic_light_rects()
         .expect("the Mac's buttons");
-    for size in [(600.0, 800.0), WIDE] {
-        let screens = every_screen(size);
-        // Every Screen variant but Image, which covers the window (D-430-1) and has its own test.
-        let shown: Vec<&str> = screens.iter().map(|(n, _)| *n).collect();
-        assert_eq!(shown.len(), 14, "{shown:?}");
-        for (name, mut rt) in screens {
-            let top = crate::ui_tests::read(&mut rt, |st| match st.top() {
-                Screen::Act(_) => "act",
-                Screen::Channel(_) => "channel",
-                Screen::Field(_) => "field",
-                Screen::Home(_) => "home",
-                Screen::Image(_) => "image",
-                Screen::Needs(_) => "needs",
-                Screen::Passkey(_) => "passkey",
-                Screen::Picture(_) => "picture",
-                Screen::Search(_) => "search",
-                Screen::Section(_) => "section",
-                Screen::Setting(_) => "setting",
-                Screen::Settings(_) => "settings",
-                Screen::Stub(_) => "stub",
-                Screen::System(_) => "system",
-                Screen::Thread(_) => "thread",
-                Screen::Hidden(_) => "hidden",
-                Screen::Sheet(_) => "sheet",
-            });
-            assert_eq!(top, name, "the screen opened at {size:?}");
-            assert!(has(&rt, "window-band"), "{name} at {size:?}");
-            let mut seen = 0;
-            for e in rt.elements().into_iter().filter(|e| !e.exiting) {
-                if !(e.text.is_some() || e.focusable) {
-                    continue;
+    // The window as it is, and with full screen's menu bar revealed above the content.
+    for (top, band) in [(0.0, 28.0), (40.0, 40.0)] {
+        for size in [(600.0, 800.0), WIDE] {
+            let screens = every_screen(size);
+            let shown: Vec<&str> = screens.iter().map(|(n, _)| *n).collect();
+            assert_eq!(
+                shown.len(),
+                15,
+                "every Screen variant but Hidden and Sheet: {shown:?}"
+            );
+            for (name, mut rt) in screens {
+                mac_window(&mut rt, top);
+                let opened = crate::ui_tests::read(&mut rt, |st| match st.top() {
+                    Screen::Act(_) => "act",
+                    Screen::Channel(_) => "channel",
+                    Screen::Field(_) => "field",
+                    Screen::Home(_) => "home",
+                    Screen::Image(_) => "image",
+                    Screen::Needs(_) => "needs",
+                    Screen::Passkey(_) => "passkey",
+                    Screen::Picture(_) => "picture",
+                    Screen::Search(_) => "search",
+                    Screen::Section(_) => "section",
+                    Screen::Setting(_) => "setting",
+                    Screen::Settings(_) => "settings",
+                    Screen::Stub(_) => "stub",
+                    Screen::System(_) => "system",
+                    Screen::Thread(_) => "thread",
+                    Screen::Hidden(_) => "hidden",
+                    Screen::Sheet(_) => "sheet",
+                });
+                assert_eq!(opened, name, "the screen opened at {size:?}");
+                let image = name == "image";
+                // The image covers the window with the buttons over it (D-430-1): it has no
+                // band, and only what it draws on top of the picture stays clear of them.
+                assert_eq!(has(&rt, "window-band"), !image, "{name} at {size:?}");
+                let mut seen = 0;
+                for e in rt.elements().into_iter().filter(|e| !e.exiting) {
+                    let key = e.key.clone().unwrap_or_default();
+                    if key == "window-band" || holds_the_screen(&rt, &e.path) {
+                        continue;
+                    }
+                    seen += 1;
+                    if image {
+                        if (e.text.is_some() || e.focusable)
+                            && !(e.rect[2] >= size.0 && e.rect[3] > 200.0)
+                        {
+                            for l in lights {
+                                assert!(
+                                    !overlap(e.rect, l),
+                                    "{name} {key:?} {:?} is under the buttons at {size:?}",
+                                    e.rect
+                                );
+                            }
+                        }
+                    } else {
+                        assert!(
+                            !overlap(e.rect, [0.0, 0.0, size.0, band]),
+                            "{name} {key:?} {:?} is in the band at {size:?}, top {top}",
+                            e.rect
+                        );
+                    }
                 }
-                seen += 1;
-                for l in lights {
-                    assert!(
-                        !overlap(e.rect, l),
-                        "{name} {:?} {:?} is under the buttons at {size:?}",
-                        e.key,
-                        e.rect
-                    );
-                }
+                assert!(seen > 0, "{name} at {size:?} drew nothing");
             }
-            assert!(seen > 0, "{name} at {size:?} drew nothing");
+        }
+    }
+}
+
+#[test]
+fn the_phone_has_no_band_on_any_screen_and_its_content_starts_at_the_top() {
+    for (name, rt) in every_screen(PHONE) {
+        assert!(!has(&rt, "window-band"), "{name}");
+        let [_, y, _, _] = rect(&rt, "screen");
+        assert_eq!(y, 0.0, "{name}");
+        match name {
+            "image" => assert_eq!(rect(&rt, "image-bar")[1], 0.0),
+            "home" => assert_eq!(rect(&rt, "home-title")[1].round(), 14.0, "as before t-430"),
+            _ => {}
         }
     }
 }
 
 #[test]
 fn the_mac_image_screen_keeps_its_close_control_clear_of_the_window_controls() {
-    let fake = Arc::new(Fake::console());
-    with_files(&fake);
-    let mut rt = opened(&fake, WIDE, 500);
-    image_open(&mut rt);
-    assert!(
-        !has(&rt, "window-band"),
-        "the image covers the whole window"
-    );
-    assert_eq!(rect(&rt, "image-bar")[1], 0.0);
-    let back = rect(&rt, "back");
-    for l in Chrome::DEFAULT
-        .traffic_light_rects()
-        .expect("the Mac's buttons")
-    {
+    for size in [(600.0, 800.0), WIDE] {
+        let fake = Arc::new(Fake::console());
+        with_files(&fake);
+        let mut rt = opened(&fake, size, 500);
+        image_open(&mut rt);
         assert!(
-            !overlap(back, l),
-            "back {back:?} is under the button at {l:?}"
+            !has(&rt, "window-band"),
+            "the image covers the whole window at {size:?}"
         );
+        assert_eq!(rect(&rt, "image-bar")[1], 0.0);
+        let back = rect(&rt, "back");
+        for l in Chrome::DEFAULT
+            .traffic_light_rects()
+            .expect("the Mac's buttons")
+        {
+            assert!(
+                !overlap(back, l),
+                "back {back:?} is under the button at {l:?} at {size:?}"
+            );
+        }
     }
 }
