@@ -1530,7 +1530,9 @@ fn one_ticket_router(line: &str) -> Reply {
         "GET /repos/example/widgets/commits/m0/status?per_page=100&page=1" => ok(&statuses(&[])),
         "GET /repos/example/widgets/commits/main/status?per_page=1" => ok(r#"{"sha": "m0"}"#),
         "GET /repos/example/widgets/actions/runs?branch=main&event=push&head_sha=m0&per_page=100&page=1" => {
-            ok(r#"{"total_count": 1, "workflow_runs": [{"head_sha": "m0", "status": "completed", "conclusion": "success"}]}"#)
+            ok(
+                r#"{"total_count": 1, "workflow_runs": [{"head_sha": "m0", "status": "completed", "conclusion": "success"}]}"#,
+            )
         }
         "POST /repos/example/widgets/statuses/c1" => reply("", 201, "{}"),
         "PUT /repos/example/widgets/pulls/1/merge" => ok(r#"{"sha": "m1", "merged": true}"#),
