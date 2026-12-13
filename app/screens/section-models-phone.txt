@@ -2,8 +2,8 @@ section "" 0 0 390 778 bg=#e0e0e0 ink=#202020
 back "" 16 12 55 24 bg=#e0e0e0 ink=#202020 label="Back"
 - "Back" 28 14 31 20 bg=#e0e0e0 ink=#202020
 - "Models" 79 14 295 21 bg=#e0e0e0 ink=#202020
-- "models.fix" 16 66 81 20 bg=#e0e0e0 ink=#202020
-- "[\"fiber/codex/gpt-6.1-terra\",\"claude-sonnet-5-5\"]" 105 70 256 12 bg=#e0e0e0 ink=#606060
+- "models.fix" 16 66 211 20 bg=#e0e0e0 ink=#202020
+- "[\"fiber/codex/gpt-6.1-t…" 235 70 126 12 bg=#e0e0e0 ink=#606060
 - "›" 369 66 5 20 bg=#e0e0e0 ink=#808080
 - "Default [\"claude-sonnet-5-5\"]. Set by flywheel: claude weekly at 9%, resets Thursday" 0 96 390 32 bg=#e0e0e0 ink=#606060
 - "roles.surveyor.model" 16 138 230 20 bg=#e0e0e0 ink=#202020

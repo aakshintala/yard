@@ -1010,6 +1010,15 @@ function render() {
   restoreFocus(key, regions);
 }
 /* System and a chat have no list: they take the list and thread columns together. */
+/* A passkey's name being typed in Settings survives a poll that redraws the pane. */
+function pkDraft(col) {
+  const t = col.querySelector("#pk-label"), b = col.querySelector("[data-pk-rename]");
+  return t && b ? { id: b.dataset.pkRename, text: t.value, was: t.dataset.was } : null;
+}
+function pkDraftBack(col, draft) {
+  const t = col.querySelector("#pk-label"), b = col.querySelector("[data-pk-rename]");
+  if (draft && t && b && b.dataset.pkRename === draft.id && draft.text !== draft.was) t.value = draft.text;
+}
 function renderPane() {
   const name = listSource(), d = data[name], col = $("#thread");
   const chat = chatView(), posts = col.querySelector("#chat-posts"), skey = `chat:${state.view}`;
@@ -1025,8 +1034,10 @@ function renderPane() {
     return;
   }
   const held = focusKey([col]);   // a rewrite of the pane (System's poll) keeps keyboard focus on the same control
+  const draft = pkDraft(col);
   col.dataset.pane = d && chat ? state.view : ""; col.dataset.topic = "";
   col.innerHTML = !d ? failed(name) : state.view === "system" ? `<div class="screen">${systemHtml(d)}</div>` : state.view === "settings" ? `<div class="screen settings">${settingsHtml(d)}</div>` : chatHtml(d);
+  pkDraftBack(col, draft);
   restoreFocus(held, [col]);
   fitBox();
   if (d && chat) { standAfter(skey, chatSnap(d), was); afterChat(); }
@@ -2099,7 +2110,7 @@ function settingsHtml(d) {
   const files = d.files || {}, total = totalOf();
   const devices = (keys.length ? keys.map(k => srow(`settings/passkey/${k.id}`, k.label, k.last_used_at ? `Used ${when(k.last_used_at)}` : "Not used yet")).join("") : srow("settings/passkeys", "Passkeys", sys ? "None registered" : "Not loaded"))
     + `<a class="srow" href="enrol"><span class="title">Add a device</span></a>`;
-  const see = srow("settings/notifications", "Notifications", "")
+  const see = `<button type="button" class="srow" data-push="sheet"><span class="title">Notifications</span></button>`
     + srow("settings/hidden", "Hidden channels", hiddenWorks().length ? plural(hiddenWorks().length, "channel", "channels") : "None")
     + `<button type="button" class="srow" data-picture="sheet"><span class="title">Your picture</span><span class="meta">${ownPicture() ? "Set" : "None: your mark is shown"}</span></button>`;
   const runs = srow("settings/models", "Models", count("models") ? plural(count("models"), "setting", "settings") : "None")
@@ -2133,11 +2144,10 @@ function settingsRowHtml(d, row) {
     if (!k) return `<h2>Passkeys</h2><p>${sys ? "No such passkey: it may have been removed." : "Could not load the passkeys."}</p><p><a href="enrol">Add a device</a></p>`;
     const only = keys.length === 1;
     return `<h2>${esc(k.label)}</h2><dl>${k.kind && k.kind !== "unknown" ? `<dt>Kind</dt><dd>${PASSKEY_KIND[k.kind] || ""}</dd>` : ""}<dt>Added</dt><dd>${when(k.created_at)}</dd><dt>Last used</dt><dd>${k.last_used_at ? when(k.last_used_at) : "Not used yet"}</dd></dl>
-      <div class="field"><label for="pk-label">Name</label><input id="pk-label" type="text" maxlength="64" value="${esc(k.label)}"></div>
+      <div class="field"><label for="pk-label">Name</label><textarea id="pk-label" rows="1" maxlength="64" data-was="${esc(k.label)}">${esc(k.label)}</textarea></div>
       <div class="linkrow"><button type="button" class="new" data-pk-rename="${esc(k.id)}">Rename</button><button type="button" class="new danger" data-pk-remove="${esc(k.id)}" ${only ? "disabled" : ""}>Remove</button></div>
       ${only ? `<p class="note">This is your only passkey. Add another before you remove it.</p>` : ""}`;
   }
-  if (kind === "notifications") return `<h2>Notifications</h2><p>Turning notifications on for this device is not in this page yet. When it is, its sheet opens here.</p>`;
   if (kind === "hidden") {
     const hs = hiddenWorks();
     return `<h2>Hidden channels</h2>${hs.length ? `<div class="srows">${hs.map(w => srow(`w/${w.slug}`, w.name, w.kind === "stream" ? "Standing" : "")).join("")}</div>` : "<p>No hidden channels.</p>"}`;
@@ -2172,7 +2182,7 @@ function settingsRowHtml(d, row) {
 /* Change one operating setting: its value and why, sent as the owner's yard set; "Use the default" clears it. */
 const setWhy = () => { const t = $("#set-why"); return t ? t.value.replace(/\s+/g, " ").trim() : ""; };
 function settingValueOf(s, text) {
-  const t = text.trim(), was = s.value != null ? s.value : s.default;
+  const t = text.replace(/\s+/g, " ").trim(), was = s.value != null ? s.value : s.default;
   if (Array.isArray(was)) return t.split(",").map(x => x.trim()).filter(Boolean);
   if (typeof was === "number") return /^-?\d+$/.test(t) ? Number(t) : t;
   return t;
@@ -2187,7 +2197,7 @@ function settingSheet(key) {
     $("#set-why").focus(); toast("Say why you are changing it"); return false;
   };
   openSheet(`<h3 id="sheet-title">${esc(key)}</h3><p class="note">Now ${esc(settingValue(key, s.value))}; the default is ${esc(settingValue(key, s.default))}.${s.bound ? ` Bound: ${esc(s.bound)}.` : ""}</p>
-    <div class="field"><label for="set-value">Value${Array.isArray(s.value) ? ' <span class="note">a list, separated by commas</span>' : ""}</label><input id="set-value" type="text" value="${esc(shown)}"></div>
+    <div class="field"><label for="set-value">Value${Array.isArray(s.value) ? ' <span class="note">a list, separated by commas</span>' : ""}</label><textarea id="set-value" rows="1">${esc(shown)}</textarea></div>
     <div class="field"><label for="set-why">Why? <span class="note">Kept with the value, and shown to the roles.</span></label><textarea id="set-why" rows="2" maxlength="200"></textarea></div>
     ${s.set_by != null ? `<div class="linkrow"><button type="button" class="new" data-set-clear="${esc(key)}">Use the default</button></div>` : ""}`,
   () => send("settings", { key, value: settingValueOf(s, $("#set-value").value), why: setWhy() }, `${key} is set`), "Set", true, check);
@@ -3538,7 +3548,7 @@ document.addEventListener("click", async e => {
     return;
   }
   if (d.pkRename) {
-    const label = ($("#pk-label").value || "").trim();
+    const label = ($("#pk-label").value || "").replace(/\s+/g, " ").trim();
     if (!label) { $("#pk-label").focus(); toast("Give the passkey a name"); return; }
     await send(`passkeys/${d.pkRename}`, { label }, "Renamed");
     return;

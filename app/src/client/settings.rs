@@ -89,7 +89,17 @@ fn post(fetch: &dyn Fetch, origin: &str, path: &str, body: Value) -> Result<Stri
     .map(|w| w.text)
 }
 
-/// `POST /api/settings`: `value` as typed, as `yard set` takes it.
+/// `value` as the typed JSON the console takes: a number or a list as it is, a name as a string.
+/// A name typed bare (`switchyard`) is not JSON, and goes as the string it is.
+fn typed_json(value: &str) -> Value {
+    let value = value.trim();
+    match serde_json::from_str::<Value>(value) {
+        Ok(v @ (Value::Number(_) | Value::String(_) | Value::Array(_))) => v,
+        _ => Value::String(value.to_owned()),
+    }
+}
+
+/// `POST /api/settings`: `value` as typed, sent as the typed JSON the console takes.
 pub fn set(
     fetch: &dyn Fetch,
     origin: &str,
@@ -101,7 +111,7 @@ pub fn set(
         fetch,
         origin,
         "/api/settings",
-        json!({"key": key, "value": value, "why": why}),
+        json!({"key": key, "value": typed_json(value), "why": why}),
     )
 }
 
@@ -276,6 +286,14 @@ mod tests {
     }
 
     #[test]
+    fn a_typed_value_goes_as_json_a_number_a_list_or_a_name() {
+        assert_eq!(typed_json("7200"), json!(7200));
+        assert_eq!(typed_json(r#"["a", "b"]"#), json!(["a", "b"]));
+        assert_eq!(typed_json(r#""switchyard""#), json!("switchyard"));
+        assert_eq!(typed_json("switchyard"), json!("switchyard"));
+    }
+
+    #[test]
     fn each_write_sends_its_body() {
         let fake = Fake::console();
         set(&fake, ORIGIN, "jobs.job_timeout_secs", "4", "calmer").unwrap();
@@ -283,7 +301,7 @@ mod tests {
             sent(&fake),
             (
                 format!("{ORIGIN}/api/settings"),
-                json!({"key": "jobs.job_timeout_secs", "value": "4", "why": "calmer"})
+                json!({"key": "jobs.job_timeout_secs", "value": 4, "why": "calmer"})
             )
         );
         clear(&fake, ORIGIN, "jobs.job_timeout_secs", "done").unwrap();

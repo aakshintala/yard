@@ -26,9 +26,9 @@ back "" 16 12 55 24 bg=#e0e0e0 ink=#202020 label="Back"
 - "5000000000" 292 370 69 12 bg=#e0e0e0 ink=#606060
 - "›" 369 366 5 20 bg=#e0e0e0 ink=#808080
 - "Default 5000000000. The file's value" 0 396 390 20 bg=#e0e0e0 ink=#606060
-- "console.file_kinds" 16 426 0 20 empty
-- "[\"png\",\"jpeg\",\"webp\",\"gif\",\"pdf\",\"html\",\"svg\",\"markdown\",\"csv\",\"json\",\"text\"]" 24 430 391 12 bg=#e0e0e0 ink=#606060
-- "›" 423 426 5 20 empty
+- "console.file_kinds" 16 426 206 20 bg=#e0e0e0 ink=#202020
+- "[\"png\",\"jpeg\",\"webp\",\"g…" 230 430 131 12 bg=#e0e0e0 ink=#606060
+- "›" 369 426 5 20 bg=#e0e0e0 ink=#808080
 - "Default [\"png\",\"jpeg\",\"webp\",\"gif\",\"pdf\",\"html\",\"svg\",\"markdown\",\"csv\",\"json\",\"text\"]. The file's value" 0 456 390 44 bg=#e0e0e0 ink=#606060
 home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#202020
 bar-home "" 16 786 72 44 bg=#e0e0e0 ink=#202020 label="Home"

@@ -655,7 +655,7 @@ mod tests {
         assert_eq!(
             sent(&fake),
             [
-                (url.clone(), json!({"key": "jobs.job_timeout_secs", "value": "4", "why": "calmer"})),
+                (url.clone(), json!({"key": "jobs.job_timeout_secs", "value": 4, "why": "calmer"})),
                 (url, json!({"key": "jobs.job_timeout_secs", "clear": true, "why": "back to normal"})),
             ]
         );
@@ -1211,7 +1211,7 @@ mod tests {
         settled(&mut rt);
         let write = (
             format!("{KEPT}/api/settings"),
-            json!({"key": "jobs.job_timeout_secs", "value": "4", "why": "calmer"}),
+            json!({"key": "jobs.job_timeout_secs", "value": 4, "why": "calmer"}),
         );
         assert_eq!(
             api_writes(&fake),

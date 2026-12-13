@@ -6,9 +6,9 @@
 2786 app/src/ui/thread.rs
 1654 app/src/ui_tests.rs
 # the Settings screen (t-324): five groups, the foot, passkey rename/remove and the stopping controls
-3798 yard/console/app.js
+3808 yard/console/app.js
 # tests for the Settings screen (t-324) beside the screens they share helpers with
-6082 yard/console/app.test.js
+6098 yard/console/app.test.js
 # rendered Settings tests at 390px and 1280px (t-324)
 2114 yard/console/browser.test.js
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran

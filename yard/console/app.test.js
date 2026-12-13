@@ -2571,7 +2571,8 @@ test("#settings opens Settings: five groups, then the foot with yardd's version 
     assert.match(html, /href="#settings\/passkey\/2"><span class="title">laptop<\/span><span class="meta">Not used yet<\/span>/);
     assert.match(html, /href="#settings\/passkey\/1"><span class="title">phone<\/span><span class="meta">Used /);
     assert.match(html, /href="enrol"><span class="title">Add a device/);
-    for (const row of ["notifications", "hidden", "models", "limits", "files", "roles", "answers", "backups"]) assert.match(html, new RegExp(`href="#settings/${row}"`), row);
+    assert.match(html, /data-push="sheet"><span class="title">Notifications</, "Notifications opens its sheet");
+    for (const row of ["hidden", "models", "limits", "files", "roles", "answers", "backups"]) assert.match(html, new RegExp(`href="#settings/${row}"`), row);
     assert.match(html, /data-picture="sheet"><span class="title">Your picture/);
     assert.match(html, /Files<\/span><span class="meta">240\.0 MB of 4768\.4 MB used/);
     // The stopping controls, the last two in red.
@@ -2617,7 +2618,10 @@ test("the gear goes to #settings, and each Settings row opens a screen of its ow
   await screen("answers", /<h2>Answers recorded for you<\/h2>/, /Not what I said/);
   await screen("roles", /href="#settings\/r\/flywheel"/);
   await screen("hidden", /<h2>Hidden channels<\/h2>/);
-  await screen("notifications", /<h2>Notifications<\/h2>/);
+  page.go("#settings"); await settle();
+  await page.click({ dataset: { push: "sheet" } });
+  assert.equal(page.el("#sheet").open, true, "Notifications opens the notification sheet");
+  assert.match(page.el("#sheet-body").innerHTML, /Send a notification when/);
   // A role opens its sheet from Settings.
   assert.deepEqual(JSON.parse(page.run(`JSON.stringify(parseRoute("#settings/r/flywheel"))`)), { view: "settings", open: { kind: "r", id: "flywheel" } });
   assert.deepEqual(JSON.parse(page.run(`JSON.stringify(parseRoute("#settings/passkey/3"))`)), { view: "settings", open: null, row: "passkey/3" });
@@ -2679,6 +2683,18 @@ test("a passkey's screen renames it and removes it behind a sheet", async () => 
   await page.click({ dataset: { sheet: "ok" } });
   assert.deepEqual(posts.pop(), ["api/passkeys/2", { remove: true }, false]);
   assert.equal(page.ctx.location.hash, "settings", "back to Settings once it is gone");
+});
+
+test("a passkey's name being typed survives a poll, and the name and a setting's value are plain textareas", async () => {
+  const page = await liveAt("#settings/passkey/2", []);
+  assert.match(page.el("#thread").innerHTML, /<textarea id="pk-label"/);
+  page.el("#pk-label").value = "typing a new na";
+  page.run("renderPane()");
+  assert.equal(page.el("#pk-label").value, "typing a new na", "the redraw kept the draft");
+  const posts = [];
+  const p2 = await liveAt("#settings/files", posts);
+  await p2.click({ dataset: { setting: "console.file_kinds" } });
+  assert.match(p2.el("#sheet-body").innerHTML, /<textarea id="set-value"/);
 });
 
 test("the three stopping controls work from Settings with the sheets they have today", async () => {
