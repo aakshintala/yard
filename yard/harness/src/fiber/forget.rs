@@ -1,0 +1,371 @@
+//! Deleting the Fiber sessions a worktree ran, once after-merge removes it
+//! (`docs/design/pipeline.md`, section 4). Fiber keeps its sessions in its
+//! hub's home, not in a directory named for the worktree, and a session is
+//! deleted through the hub (Fiber's docs/invocation.md, "Deleting and
+//! pruning"): the hub's `sessions` lists every exited session with the
+//! `workspace` it ran in, archived ones when asked, and `delete` removes
+//! one with its log and artifacts. A running session is listed apart and
+//! not deleted; after merge none of the ticket's runs.
+
+use super::hub;
+use serde_json::{Value, json};
+use std::io::{BufRead, BufReader, ErrorKind, Write};
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+/// How long one answer from the hub may take.
+const WAIT: Duration = Duration::from_secs(30);
+
+/// Delete every exited Fiber session whose workspace is `cwd`, through the
+/// hub of the Fiber home `var` names (`FIBER_HOME`, else `~/.fiber`). No
+/// hub listening there is nothing to delete: Fiber has not run on this
+/// host, or its hub is stopped and a later merge's call finds them. A
+/// session the hub cannot find is already gone.
+pub fn forget(cwd: &Path, var: &dyn Fn(&str) -> Option<String>) -> Result<(), String> {
+    let home = match var("FIBER_HOME") {
+        Some(value) => hub::fiber_home_from(Some(value.into()))?,
+        None => match var("HOME") {
+            Some(home) => PathBuf::from(home).join(".fiber"),
+            None => return Ok(()),
+        },
+    };
+    let socket = hub::hub_socket_path(&home)?;
+    let stream = match UnixStream::connect(&socket) {
+        Ok(stream) => stream,
+        Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::ConnectionRefused) => {
+            // A stopped hub does not mean no sessions: they persist in its
+            // home. Only a home that never recorded the worktree has
+            // nothing to delete; otherwise the error is retryable.
+            let recent = std::fs::read_to_string(home.join("recent.jsonl")).unwrap_or_default();
+            let quoted = json!(cwd.to_string_lossy()).to_string();
+            return if recent.contains(&quoted) {
+                Err(format!(
+                    "Fiber's hub at {} is not running and its sessions for {} remain; start it and retry",
+                    socket.display(),
+                    cwd.display()
+                ))
+            } else {
+                Ok(())
+            };
+        }
+        Err(e) => return Err(format!("cannot connect to {}: {e}", socket.display())),
+    };
+    let mut hub = Hub::new(stream)?;
+    let workspace = cwd.to_string_lossy();
+    let mut ids = Vec::new();
+    for archived in [false, true] {
+        let listed = hub
+            .ask("sessions", json!({ "archived": archived }))?
+            .map_err(|(code, message)| format!("the hub refused sessions: {code}: {message}"))?;
+        let exited = listed.get("exited").and_then(Value::as_array);
+        for row in exited.into_iter().flatten() {
+            if row.get("workspace").and_then(Value::as_str) == Some(&*workspace)
+                && let Some(id) = row.get("session_id").and_then(Value::as_str)
+            {
+                ids.push(id.to_string());
+            }
+        }
+    }
+    // A cascade follows forks, rewinds and moves, even into other
+    // workspaces: preview it, and delete only when it stays inside the
+    // selected set. The delete then names that set in `expect`.
+    let mut kept = Vec::new();
+    for id in &ids {
+        let preview = match hub.ask(
+            "delete",
+            json!({ "session": id, "cascade": true, "dry_run": true }),
+        )? {
+            Ok(preview) => preview,
+            Err((code, _)) if code == "session_not_found" => continue,
+            Err((code, message)) => {
+                return Err(format!("the hub refused to delete {id}: {code}: {message}"));
+            }
+        };
+        let would: Vec<String> = preview
+            .get("sessions")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|v| {
+                v.as_str()
+                    .or_else(|| v.get("session_id").and_then(Value::as_str))
+                    .map(String::from)
+            })
+            .collect();
+        if let Some(outside) = would.iter().find(|w| !ids.contains(w)) {
+            kept.push(format!("{id} (a cascade would remove {outside})"));
+            continue;
+        }
+        let args = json!({ "session": id, "cascade": true, "expect": would });
+        match hub.ask("delete", args)? {
+            Ok(_) => {}
+            Err((code, _)) if code == "session_not_found" => {}
+            Err((code, message)) => {
+                return Err(format!("the hub refused to delete {id}: {code}: {message}"));
+            }
+        }
+    }
+    if kept.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "kept sessions other workspaces depend on: {}",
+            kept.join(", ")
+        ))
+    }
+}
+
+/// One connection to the hub, past its `hub_hello`.
+struct Hub {
+    reader: BufReader<UnixStream>,
+    writer: UnixStream,
+    next: u32,
+}
+
+/// A rejection's code and message.
+type Refused = (String, String);
+
+impl Hub {
+    fn new(stream: UnixStream) -> Result<Hub, String> {
+        stream
+            .set_read_timeout(Some(WAIT))
+            .map_err(|e| e.to_string())?;
+        let writer = stream.try_clone().map_err(|e| e.to_string())?;
+        let mut hub = Hub {
+            reader: BufReader::new(stream),
+            writer,
+            next: 0,
+        };
+        let hello = hub.line()?;
+        if hello.get("kind").and_then(Value::as_str) != Some("hub_hello") {
+            return Err(format!("the hub's first line is not hub_hello: {hello}"));
+        }
+        Ok(hub)
+    }
+
+    /// The next line, as JSON.
+    fn line(&mut self) -> Result<Value, String> {
+        let mut line = String::new();
+        match self.reader.read_line(&mut line) {
+            Ok(0) => Err("the hub closed the connection".to_string()),
+            Ok(_) => serde_json::from_str(&line)
+                .map_err(|e| format!("the hub sent a line that is not JSON ({e}): {line}")),
+            Err(e) => Err(format!("no answer from the hub: {e}")),
+        }
+    }
+
+    /// Send hub command `command` with `args`: its result when accepted,
+    /// its code and message when rejected.
+    fn ask(&mut self, command: &str, args: Value) -> Result<Result<Value, Refused>, String> {
+        self.next += 1;
+        let id = format!("c_forget_{}", self.next);
+        let line = json!({ "id": id, "command": command, "args": args });
+        writeln!(self.writer, "{line}").map_err(|e| format!("cannot write to the hub: {e}"))?;
+        loop {
+            let answer = self.line()?;
+            let payload = answer.get("payload").cloned().unwrap_or(Value::Null);
+            if payload.get("command_id").and_then(Value::as_str) != Some(&id) {
+                continue;
+            }
+            let text = |key: &str| {
+                payload
+                    .get(key)
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string()
+            };
+            match answer.get("kind").and_then(Value::as_str) {
+                Some("command_accepted") => {
+                    return Ok(Ok(payload.get("result").cloned().unwrap_or(Value::Null)));
+                }
+                Some("command_rejected") => return Ok(Err((text("code"), text("message")))),
+                _ => {}
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::net::UnixListener;
+    use std::sync::{Arc, Mutex};
+
+    /// A short scratch Fiber home: a socket path has a 103-byte limit.
+    fn home(name: &str) -> PathBuf {
+        let dir = PathBuf::from("/tmp").join(format!("yf-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("run")).unwrap();
+        dir
+    }
+
+    /// A fake hub that lists `exited` (and `archived` when asked for
+    /// archived sessions), refuses a delete of `gone` as not found, and
+    /// records the ids it was asked to delete.
+    fn hub(
+        home: &Path,
+        exited: Value,
+        archived: Value,
+        gone: &'static str,
+    ) -> Arc<Mutex<Vec<Value>>> {
+        let listener = UnixListener::bind(home.join("run/hub")).unwrap();
+        let deleted = Arc::new(Mutex::new(Vec::new()));
+        let log = Arc::clone(&deleted);
+        std::thread::spawn(move || {
+            let (conn, _) = listener.accept().unwrap();
+            let mut out = conn.try_clone().unwrap();
+            writeln!(
+                out,
+                "{}",
+                json!({"kind":"hub_hello","schema_version":1,"payload":{}})
+            )
+            .unwrap();
+            for line in BufReader::new(conn).lines() {
+                let cmd: Value = serde_json::from_str(&line.unwrap()).unwrap();
+                let id = cmd["id"].clone();
+                let id_of = |c: &Value| c["id"].clone();
+                let answer = match cmd["command"].as_str().unwrap() {
+                    "sessions" => {
+                        let rows = if cmd["args"]["archived"] == true {
+                            &archived
+                        } else {
+                            &exited
+                        };
+                        json!({"kind":"command_accepted","payload":{"command_id":id,
+                            "result":{"live":[{"session_id":"s_live","status":{}}],"exited":rows}}})
+                    }
+                    "delete" if cmd["args"]["session"] == gone => {
+                        json!({"kind":"command_rejected","payload":{"command_id":id,
+                            "code":"session_not_found","message":"gone"}})
+                    }
+                    "delete" if cmd["args"]["dry_run"] == true => {
+                        let id = cmd["args"]["session"].clone();
+                        let mut would = vec![id.clone()];
+                        if id == "s_fork" {
+                            would.push(json!("s_elsewhere"));
+                        }
+                        json!({"kind":"command_accepted","payload":{"command_id":id_of(&cmd),
+                            "result":{"sessions":would}}})
+                    }
+                    "delete" => {
+                        log.lock().unwrap().push(cmd["args"].clone());
+                        json!({"kind":"command_accepted","payload":{"command_id":id,"result":{}}})
+                    }
+                    _ => unreachable!(),
+                };
+                // A line for another command is skipped.
+                writeln!(out, "{}", json!({"kind":"notice","payload":{}})).unwrap();
+                writeln!(out, "{answer}").unwrap();
+            }
+        });
+        deleted
+    }
+
+    #[test]
+    fn the_worktrees_sessions_are_deleted_in_the_hub_and_no_others() {
+        let home = home("ours");
+        let row = |id: &str, workspace: &str| json!({"session_id": id, "workspace": workspace});
+        let deleted = hub(
+            &home,
+            json!([
+                row("s_build", "/w/t-7"),
+                row("s_other", "/w/t-8"),
+                row("s_gone", "/w/t-7")
+            ]),
+            json!([row("s_old", "/w/t-7")]),
+            "s_gone",
+        );
+        let fiber_home = home.display().to_string();
+        let var = |name: &str| (name == "FIBER_HOME").then(|| fiber_home.clone());
+        forget(Path::new("/w/t-7"), &var).unwrap();
+        assert_eq!(
+            *deleted.lock().unwrap(),
+            vec![
+                json!({"session": "s_build", "cascade": true, "expect": ["s_build"]}),
+                json!({"session": "s_old", "cascade": true, "expect": ["s_old"]}),
+            ]
+        );
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn a_cascade_into_another_workspace_deletes_nothing() {
+        let home = home("fork");
+        let row = |id: &str, workspace: &str| json!({"session_id": id, "workspace": workspace});
+        let deleted = hub(
+            &home,
+            json!([row("s_fork", "/w/t-7"), row("s_ok", "/w/t-7")]),
+            json!([]),
+            "none",
+        );
+        let fiber_home = home.display().to_string();
+        let var = |name: &str| (name == "FIBER_HOME").then(|| fiber_home.clone());
+        let error = forget(Path::new("/w/t-7"), &var).unwrap_err();
+        assert!(
+            error.contains("s_fork") && error.contains("s_elsewhere"),
+            "{error}"
+        );
+        let sent = deleted.lock().unwrap().clone();
+        assert_eq!(
+            sent,
+            vec![json!({"session": "s_ok", "cascade": true, "expect": ["s_ok"]})]
+        );
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn a_stopped_hub_with_sessions_left_is_an_error() {
+        let home = home("down");
+        std::fs::write(home.join("recent.jsonl"), "{\"workspace\":\"/w/t-7\"}\n").unwrap();
+        let fiber_home = home.display().to_string();
+        let var = |name: &str| (name == "FIBER_HOME").then(|| fiber_home.clone());
+        let error = forget(Path::new("/w/t-7"), &var).unwrap_err();
+        assert!(error.contains("not running"), "{error}");
+        // A worktree the home never recorded has nothing to delete.
+        forget(Path::new("/w/t-9"), &var).unwrap();
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn no_hub_is_nothing_to_delete() {
+        let home = home("none");
+        let fiber_home = home.display().to_string();
+        let var = |name: &str| (name == "FIBER_HOME").then(|| fiber_home.clone());
+        forget(Path::new("/w/t-7"), &var).unwrap();
+        // Neither FIBER_HOME nor HOME: no Fiber home to look in.
+        forget(Path::new("/w/t-7"), &|_| None).unwrap();
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn a_refused_delete_is_an_error() {
+        let home = home("held");
+        let listener = UnixListener::bind(home.join("run/hub")).unwrap();
+        std::thread::spawn(move || {
+            let (conn, _) = listener.accept().unwrap();
+            let mut out = conn.try_clone().unwrap();
+            writeln!(out, "{}", json!({"kind":"hub_hello","payload":{}})).unwrap();
+            for line in BufReader::new(conn).lines() {
+                let cmd: Value = serde_json::from_str(&line.unwrap()).unwrap();
+                let id = cmd["id"].clone();
+                let answer = match cmd["command"].as_str().unwrap() {
+                    "sessions" => json!({"kind":"command_accepted","payload":{"command_id":id,
+                        "result":{"live":[],"exited":[{"session_id":"s_1","workspace":"/w/t-7"}]}}}),
+                    "delete" if cmd["args"]["dry_run"] == true => {
+                        json!({"kind":"command_accepted","payload":{"command_id":id,
+                            "result":{"sessions":["s_1"]}}})
+                    }
+                    _ => json!({"kind":"command_rejected","payload":{"command_id":id,
+                        "code":"session_held","message":"held"}}),
+                };
+                writeln!(out, "{answer}").unwrap();
+            }
+        });
+        let fiber_home = home.display().to_string();
+        let var = |name: &str| (name == "FIBER_HOME").then(|| fiber_home.clone());
+        let error = forget(Path::new("/w/t-7"), &var).unwrap_err();
+        assert!(error.contains("s_1: session_held"), "{error}");
+        let _ = std::fs::remove_dir_all(&home);
+    }
+}
