@@ -1,0 +1,165 @@
+//! The thread's bar: Back, "Thread" and the place, with no title (console-api.md, The thread's
+//! bar; D-734-1).
+
+use rune::{El, el, row, text};
+use rune_kit::{Button, ButtonVariant, Kit};
+
+use super::Thread;
+use crate::client::thread as client;
+use crate::client::topics::Channel;
+use crate::ui::Fit as _;
+use crate::ui::channel::{self, Place};
+use crate::ui::{State, home};
+
+/// Where the thread is: its channel, the role of a Direct thread, or General, and the screen
+/// that opens it (console-api.md, The thread's bar, The place).
+fn place(t: &Thread, thread: &client::Thread) -> (String, Place) {
+    if let Some(slug) = &thread.work {
+        let name = t
+            .nav
+            .as_ref()
+            .and_then(|n| n.works.iter().find(|w| &w.slug == slug))
+            .map_or_else(|| slug.clone(), |w| w.name.clone());
+        let shown = format!("#{slug}");
+        return (shown, Place::Channel(Channel::Work(slug.clone()), name));
+    }
+    if let Some(role) = thread.direct_role() {
+        return (home::name(role), Place::Role(role.to_owned()));
+    }
+    (
+        "General".to_owned(),
+        Place::Channel(Channel::General, "General".to_owned()),
+    )
+}
+
+/// The header: Back, "Thread" and the place, which opens it. No title (D-734-1).
+pub(super) fn bar(t: &Thread, thread: Option<&client::Thread>, back: bool, k: &Kit) -> El {
+    let mut bar = row()
+        .key("thread-bar")
+        .w_full()
+        .min_h(48.0)
+        .px(16.0)
+        .gap(8.0)
+        .center_y();
+    if back {
+        bar = bar.child(
+            Button::new("Back")
+                .variant(ButtonVariant::Ghost)
+                .on_press(crate::ui::back)
+                .build(k)
+                .key("back"),
+        );
+    }
+    bar = bar.child(
+        text("Thread")
+            .font(k.ty.body_medium)
+            .color(k.c.text_base)
+            .key("thread-heading"),
+    );
+    if let Some(thread) = thread {
+        let (shown, to) = place(t, thread);
+        bar = bar.child(
+            text(shown.clone())
+                .font(k.ty.ui)
+                .color(k.c.text_muted)
+                .min_w(0.0)
+                .fit(k)
+                .key("thread-place")
+                .role("link")
+                .label(shown)
+                .on_press(move |st: &mut State| {
+                    // Under 900 points the thread is drawn alone: it closes so the place shows.
+                    if st.width.get() < crate::ui::WIDE {
+                        crate::ui::back(st);
+                    }
+                    channel::open(st, to.clone());
+                }),
+        );
+    }
+    bar.child(el().grow(1.0))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use rune::Runtime;
+
+    use super::*;
+    use crate::fixtures::Fake;
+    use crate::ui::Screen;
+    use crate::ui::thread::tests::opened;
+    use crate::ui_tests::{PHONE, WIDE, has, read, rect, texts};
+
+    /// The texts drawn inside the thread's bar.
+    fn bar_texts(rt: &Runtime<State>) -> Vec<String> {
+        let [x, y, w, h] = rect(rt, "thread-bar");
+        rt.elements()
+            .into_iter()
+            .filter(|e| !e.exiting)
+            .filter(|e| {
+                let [ex, ey, ew, eh] = e.rect;
+                ex >= x && ey >= y && ex + ew <= x + w + 0.5 && ey + eh <= y + h + 0.5
+            })
+            .filter_map(|e| e.text)
+            .filter(|t| !t.is_empty())
+            .collect()
+    }
+
+    #[test]
+    fn the_bar_reads_thread_and_the_place_and_no_screen_draws_the_title() {
+        let fake = Arc::new(Fake::console());
+        for size in [WIDE, PHONE] {
+            let rt = opened(&fake, size, 10);
+            assert_eq!(rect(&rt, "thread-bar")[3], 48.0);
+            let bar = bar_texts(&rt);
+            assert!(bar.contains(&"Thread".to_owned()), "{bar:?}");
+            assert!(bar.contains(&"#identities".to_owned()), "{bar:?}");
+            let title = "Touch ID on every answer";
+            assert!(!bar.iter().any(|t| t.contains(title)), "the bar holds no title: {bar:?}");
+            assert!(!has(&rt, "thread-whole-title"), "the first block holds no title");
+            let top = rect(&rt, "thread-top");
+            assert!(top[1] < rect(&rt, "day-10")[1], "the first block comes first");
+            let members = rt
+                .elements()
+                .into_iter()
+                .find(|e| e.key.as_deref() == Some("thread-members"))
+                .and_then(|e| e.text)
+                .unwrap();
+            assert!(members.contains("Surveyor") && members.contains("Design"), "{members}");
+        }
+    }
+
+    #[test]
+    fn the_place_is_the_channel_the_direct_role_or_general_and_opens_it() {
+        let fake = Arc::new(Fake::console());
+        let identities = Place::Channel(Channel::Work("identities".into()), "Identities".into());
+        // Under 900 points the thread closes and the channel shows; from 900 the channel
+        // takes the main column and the thread stays in the rail.
+        for (size, rail) in [(PHONE, false), (WIDE, true)] {
+            let mut rt = opened(&fake, size, 10);
+            rt.click("thread-place");
+            rt.frame(1.0 / 60.0);
+            let (channel, thread) = read(&mut rt, |st| {
+                let channel = st.open().any(|s| matches!(s, Screen::Channel(c) if c.place == identities));
+                (channel, matches!(st.top(), Screen::Thread(_)))
+            });
+            assert!(channel, "the channel opens at {size:?}");
+            assert_eq!(thread, rail, "the thread stays in the rail only from 900: {size:?}");
+        }
+        let base = serde_json::json!({"id": 500, "title": "T", "state": "open", "posts": []});
+        let mut direct = base.clone();
+        direct["members"] = serde_json::json!(["owner", "design"]);
+        direct["ticket"] = serde_json::json!("t-9");
+        fake.serve("/api/topics/500", direct.to_string());
+        let rt = opened(&fake, PHONE, 500);
+        assert!(bar_texts(&rt).contains(&"Design".to_owned()));
+        assert!(texts(&rt).contains(&"About t-9.".to_owned()));
+        let mut note = direct.clone();
+        note["triage_note"] = serde_json::json!(true);
+        note["root_tags"] = serde_json::json!(["design"]);
+        fake.serve("/api/topics/500", note.to_string());
+        let rt = opened(&fake, PHONE, 500);
+        assert!(bar_texts(&rt).contains(&"General".to_owned()));
+    }
+}

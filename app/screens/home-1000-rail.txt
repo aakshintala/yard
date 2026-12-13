@@ -43,10 +43,10 @@ thread "" 300 28 700 772 bg=#e0e0e0 ink=#202020
 thread-bar "" 300 28 700 48 bg=#e0e0e0 ink=#202020
 back "" 316 40 55 24 bg=#e0e0e0 ink=#202020 label="Back"
 - "Back" 328 42 31 20 bg=#e0e0e0 ink=#202020
-thread-title "Create the 22 eval repos now?" 379 42 605 21 bg=#e0e0e0 ink=#202020
+thread-heading "Thread" 379 42 48 21 bg=#e0e0e0 ink=#202020
+thread-place "#eval" 434 42 33 20 bg=#e0e0e0 ink=#606060 label="#eval"
 thread-posts "" 300 76 700 652 bg=#e0e0e0 ink=#202020
-thread-top "" 316 -181 668 53 empty
-thread-whole-title "Create the 22 eval repos now?" 316 -169 668 21 empty
+thread-top "" 316 -156 668 28 empty
 thread-members "Coordinator, You" 316 -144 668 12 empty
 - "Wed 2 Dec 2026" 606 -116 88 12 empty
 - "Coordinator" 354 -88 74 20 empty

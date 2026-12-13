@@ -2,10 +2,10 @@ thread "" 0 28 390 2306 bg=#e0e0e0 ink=#202020
 thread-bar "" 0 28 390 48 bg=#e0e0e0 ink=#202020
 back "" 16 40 55 24 bg=#e0e0e0 ink=#202020 label="Back"
 - "Back" 28 42 31 20 bg=#e0e0e0 ink=#202020
-thread-title "Moving the merge queue to the box" 79 42 295 21 bg=#e0e0e0 ink=#202020
+thread-heading "Thread" 79 42 48 21 bg=#e0e0e0 ink=#202020
+thread-place "#fiber-cutover" 134 42 88 20 bg=#e0e0e0 ink=#606060 label="#fiber-cutover"
 thread-posts "" 0 76 390 2186 bg=#e0e0e0 ink=#202020
-thread-top "" 16 1441 358 53 bg=#e0e0e0 ink=#202020
-thread-whole-title "Moving the merge queue to the box" 16 1453 358 21 bg=#e0e0e0 ink=#202020
+thread-top "" 16 1466 358 28 bg=#e0e0e0 ink=#606060
 thread-members "You, Surveyor, Flywheel, Switchyard, Coordinator, Design" 16 1478 358 12 bg=#e0e0e0 ink=#606060
 - "Wed 2 Dec 2026" 151 1506 88 12 bg=#e0e0e0 ink=#606060
 mark-owner "" 16 1534 28 28 bg=#e0e0e0 ink=#202020

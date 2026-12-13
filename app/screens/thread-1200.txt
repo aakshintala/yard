@@ -54,10 +54,10 @@ thread "" 760 28 440 772 bg=#e0e0e0 ink=#202020
 thread-bar "" 760 28 440 48 bg=#e0e0e0 ink=#202020
 back "" 776 40 55 24 bg=#e0e0e0 ink=#202020 label="Back"
 - "Back" 788 42 31 20 bg=#e0e0e0 ink=#202020
-thread-title "Touch ID on every answer" 839 42 345 21 bg=#e0e0e0 ink=#202020
+thread-heading "Thread" 839 42 48 21 bg=#e0e0e0 ink=#202020
+thread-place "#identities" 894 42 64 20 bg=#e0e0e0 ink=#606060 label="#identities"
 thread-posts "" 760 76 440 652 bg=#e0e0e0 ink=#202020
-thread-top "" 776 -1681 408 53 empty
-thread-whole-title "Touch ID on every answer" 776 -1669 408 21 empty
+thread-top "" 776 -1656 408 28 empty
 thread-members "You, Surveyor, Design, Switchyard, Flywheel, Coordinator" 776 -1644 408 12 empty
 - "Wed 2 Dec 2026" 936 -1616 88 12 empty
 mark-owner "" 776 -1588 28 28 empty

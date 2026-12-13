@@ -273,9 +273,12 @@ fn drawing(rt: &mut Runtime<State>) -> String {
         "mark-owner",
         "thread",
         "thread-bar",
-        "thread-title",
+        "thread-heading",
+        "thread-place",
         "thread-top",
-        "thread-whole-title",
+        "thread-about",
+        "thread-continues",
+        "thread-continued-in",
         "thread-members",
         "thread-posts",
         "thread-loading",
@@ -1150,7 +1153,7 @@ fn the_card_holds_five_and_more_opens_every_owed_thread() {
     assert!(has(&rt, "owed-1") && has(&rt, "owed-7"));
     rt.click("owed-7");
     rt.frame(1.0 / 60.0);
-    assert!(texts(&rt).contains(&"Owed thread 7".to_owned()));
+    assert!(has(&rt, "thread-heading"), "the thread opens");
     assert_eq!(read(&mut rt, State::depth), 3);
 
     // On the Mac the Needs you row opens the same list in the main column.

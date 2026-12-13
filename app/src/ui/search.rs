@@ -1448,20 +1448,8 @@ mod tests {
         until(rt, thread_ready);
     }
 
-    /// The words marked in the open thread's title.
-    fn marked_title(rt: &mut Runtime<State>) -> Vec<String> {
-        read(rt, |st| {
-            st.open()
-                .find_map(|s| match s {
-                    Screen::Thread(t) => Some(thread::title_marked(t)),
-                    _ => None,
-                })
-                .unwrap()
-        })
-    }
-
     #[test]
-    fn a_title_only_hit_opens_at_the_newest_posts_with_the_title_marked() {
+    fn a_title_only_hit_opens_at_the_newest_posts_and_says_it_matched_the_title() {
         let fake = Arc::new(Fake::console());
         found(&fake, "merge queue", "Moving the merge queue", json!([]), None);
         // The search answers with thread 30 as a hit on its title alone: no post matches.
@@ -1480,7 +1468,10 @@ mod tests {
         until(&mut rt, thread_ready);
         rt.frame(1.0 / 60.0);
         assert_eq!(find_count(&mut rt), "Matched the title");
-        assert_eq!(marked_title(&mut rt), ["merge", "queue"]);
+        assert!(
+            !texts(&rt).iter().any(|t| t.contains("Moving the merge queue")),
+            "the thread draws no title (D-734-1)"
+        );
         assert!(!has(&rt, "mark-30-0"), "no post is marked");
         rt.click("find-next");
         rt.frame(1.0 / 60.0);
@@ -1502,28 +1493,25 @@ mod tests {
         open_found(&mut rt, "merge tests");
         rt.frame(1.0 / 60.0);
         assert_eq!(find_count(&mut rt), "No matches");
-        assert_eq!(marked_title(&mut rt), ["merge"], "the word it holds is still marked");
     }
 
     #[test]
-    fn a_hit_on_the_posts_alone_marks_the_posts_and_not_the_title() {
+    fn a_hit_on_the_posts_alone_marks_the_posts() {
         let fake = Arc::new(Fake::console());
         let mut rt = home(&fake, PHONE);
         open_found(&mut rt, "tests");
         rt.frame(1.0 / 60.0);
         assert_eq!(find_count(&mut rt), "1 of 1");
-        assert!(marked_title(&mut rt).is_empty());
         assert!(has(&rt, "mark-32-0"));
     }
 
     #[test]
-    fn a_hit_on_the_title_and_the_posts_opens_at_the_first_post_and_marks_both() {
+    fn a_hit_on_the_title_and_the_posts_opens_at_the_first_post_and_marks_it() {
         let fake = Arc::new(Fake::console());
         let mut rt = home(&fake, PHONE);
         open_found(&mut rt, "box");
         rt.frame(1.0 / 60.0);
         assert_eq!(find_count(&mut rt), "1 of 4");
-        assert_eq!(marked_title(&mut rt), ["box"]);
         assert!(has(&rt, "mark-30-0"));
     }
 

@@ -131,6 +131,49 @@ pub struct Thread {
     /// With `?q=`: the posts that hold the words, oldest first.
     #[serde(default)]
     pub matches: Vec<u64>,
+    /// The slug of its channel; none for General and Direct.
+    #[serde(default)]
+    pub work: Option<String>,
+    /// The ticket it is about.
+    #[serde(default)]
+    pub ticket: Option<String>,
+    /// Sent with no role named, so it went to the triage role.
+    #[serde(default)]
+    pub triage_note: bool,
+    /// The names the root tagged.
+    #[serde(default)]
+    pub root_tags: Vec<String>,
+    /// The thread its root points at.
+    #[serde(default)]
+    pub continues: Option<Linked>,
+    /// The threads that continue it.
+    #[serde(default)]
+    pub continued_in: Vec<Linked>,
+}
+
+/// Another thread named by this one.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Linked {
+    pub id: u64,
+    pub title: String,
+}
+
+impl Thread {
+    /// The role of a Direct thread: no channel, the owner and one role, and not a triage note
+    /// whose root tags a role (console-api.md, `topics[].triage_note`).
+    pub fn direct_role(&self) -> Option<&str> {
+        let tagged = self.triage_note && self.root_tags.iter().any(|n| n != "owner");
+        if self.work.is_some() || self.members.len() != 2 || tagged {
+            return None;
+        }
+        if !self.members.iter().any(|m| m == "owner") {
+            return None;
+        }
+        self.members
+            .iter()
+            .find(|m| *m != "owner")
+            .map(String::as_str)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
