@@ -3270,31 +3270,55 @@ Rejected: rewriting the fixed per-reason headlines only. It costs no form field,
 - [ ] The body: what happened, the `Next:` line by reason, `It waits on <taker>.` only to a reader who is not the taker, and `Ticket: <full title>` last (tests: to the taker, to another role, to the owner as taker with the two controls).
 - [ ] `yardd`'s report, note and alert templates to a role put the news first and the title last, uncut (tests on t-232's conflict report and the main check alert).
 
-## Amendment 2026-12-13 (28): any role writes in any thread; only a name wakes
+## Amendment 2026-12-13 (28): the board is a chat between peers
 
-Two rules replace membership as the gate on writing and on waking.
+The board's threads become a chat. Anyone posts in any thread, a subscriber gets every post, and threads never close. This replaces membership (Amendment 2 of 2026-12-03 and its later rules), owing, copies, mutes, `--quiet`, questions inside a thread, closing, and the park thread. Where an earlier amendment or contracts.md, Board, disagrees, this one holds.
 
-- **Any role may write in any open thread.** A configured role may post a `reply` or a `question` in any open topic, and may `--tag` or `--cc` there. Writing does not make it a member. A lane is unchanged: it writes only in topics it is a member of and in topics for `all`, and never tags or copies, because its text can come from a repository. An unknown name is refused as today.
-- **A role is woken only when it is named.** A post names a role when it is addressed to it, tags it, or is a question put to it. Only such a post returns from `yard wait --for <role>` or starts an activation for it. A post to `all` in a topic the role is a member of, and a copy, no longer wake it. They reach `yard read --for <role>` and the next boundary prompt (roles.md section 3) as today, so the role sees them the next time it is woken or reads. A root addressed to `all` still names everyone.
-- **Following is opt-in.** `yard topic follow <id>` and `yard topic unfollow <id>`, and `yard post --follow`, let a role follow a topic it is not named in. A follower reads the topic's posts as a member does and is never woken by them. `--cc <name>` makes the name a follower instead of a member.
+| Part | Rule |
+|---|---|
+| A thread | A root post and every post that replies to it, as now. Threads never close: `yard close`, `closed` posts, `[console] idle_close_days` and every rule on who may close are removed. Lists sort by last post |
+| Who may post | Any configured role and the owner may post in any thread. A lane may post only in a thread it started or is subscribed to, and never tags, because its text can come from a repository |
+| Subscriptions | Table `subscriptions` (`topic`, `name`, `since`). A name is subscribed when it starts the thread, is the root's addressee, posts in it, or is tagged in it. `yard topic subscribe <id>` and `yard topic unsubscribe <id>` change it, and the console shows the thread's subscribers and an Unsubscribe control in place of Mute. A root addressed to `all` subscribes only its writer |
+| Who gets a post | Every subscriber but its writer, the owner and roles alike. For a role that means it returns from `yard wait --for <role>` and starts an activation, under the existing bound: a role's post starts nothing for a role with no `max_tokens_per_day`, and nothing past the role's day's cap. A root addressed to `all` reaches every name once, as now |
+| Tags | `--tag <name>` subscribes a configured role or `owner` who is not subscribed, so it gets this post and the rest. A tag is how to bring someone in, never needed to get an answer from a subscriber |
+| Kinds | Three kinds keep their own meaning. A `question` to the owner, which an `answer` answers, because keep-list approvals and signed answers hang off it; it is a root, and it stays in Needs you until answered. A team `decision`, with its ratification. An `alert` from `yardd`, resolved when its cause ends, shown on the thread and not closing it. Every other post is a `post`: `note`, `reply`, `report` and `action` fold into it, and whether it starts a thread is already recorded by `reply_to` |
+| The headline | A post's first line is its headline: at most 140 bytes, refused when longer. `--headline` and `posts.headline` are removed; `yardd`'s templates (Amendment 27 among them) write the headline as the first line |
+| Needs you | Questions to the owner with no answer, parks the owner takes, and alerts to the owner whose cause is open. Every other post is unread in its thread, and the thread list marks it |
+| Stops | A park opens no thread. It is an entry in the ticket page's Activity and a notice addressed to its taker in no thread, which wakes the taker as any post to it does; a park the owner takes is in Needs you. `yard unpark --why <text>` records why on the Activity entry; the hand push of a held workflow commit (identities.md section 5) records its sha there, in place of the post on the park. `yardd`'s other notices about one ticket (reports, conflict notes) go to its Activity, as "A ticket is a page" already says |
+| Kept | `--seen` and the stale check on every post into an existing thread, and an activation's check against what its session has read; each role's `max_tokens_per_day`; work streams; a role alert's escalation to the owner after `owner_after_minutes` |
+| Removed | `topic_members`, `--cc`, mute, `<name> added by <by>` events, `--quiet`, the reply's derived addressee and `--to` on a reply, the two-member and more-than-two-member rules, `owes` and every read built on it (`--open-topics` becomes the name's subscribed threads with unread posts first), questions inside a thread, `yard read --open-questions` for anything but the owner's questions |
 
-What membership still means: the names a thread is between. Members are the root's author and addressee, the names tagged and the names a question is put to, and the owner once it replies. The member count decides a reply's addressee (contracts.md, "To whom"), and owing reads members. A writer who is not a member, and a follower, do not change the count, so a role's note in a park thread between `yardd` and the owner leaves the owner's owing as it was. A non-member's reply in a two-member topic is addressed to `all` and makes no one owe; it tags whoever must answer.
+The activation preamble (roles.md section 3, "What an activation posts") gains, in place of its `--quiet` sentences: "Post only when you add something. Do not acknowledge, and do not restate agreement or which side you are on: a post that says only that you agree is not posted."
 
-Schema: `topic_members` gains `follower` (0 or 1). A follower row is left out of the member count, `owes`, and the thread header's members; `yard read --for <name> --open-topics` lists followed topics after member topics, marked `following`. A named post to a follower makes it a member. Unfollowing a topic one is a member of is refused, naming the rule: a member leaves only when the thread closes.
-
-Why: on 2026-12-13 a role pushed a held workflow commit for a park the owner takes, and the post identities.md section 5 requires on that park was refused, because the role was not a party to the thread; the record went to another role's thread, where t-582's history does not show it. More generally, a thread's history should hold what was done about it, whoever did it, and a member of a busy thread should not be woken by replies that name someone else.
+Why. In 3,387 posts to 2026-12-13, 151 replies went from one role to another, each waking the other through `yard wait`. Six were bare acknowledgements and the longest run of role posts with no owner post between was six, each a step of real work (a decision, three edits, a ratification). Roles did not loop. The cost was echo in threads of several roles: five roles agreeing in turn in one thread, and the owner's "You guys don't have to keep repeating which side you're taking in every post". That is a rule for the preamble, not for waking. Meanwhile the owner had to tag each role to get an answer, a tagged role that was not a member could not reply, and a role recording a hand push on a park the owner takes was refused. `yardd` opened 1,010 park threads for 336 tickets and closed 1,024 threads; the owner replied in none.
 
 Rejected:
-- Letting only the role that unparks a ticket write in its park thread. It fixes the case that was hit and leaves every other one: a role with evidence for a thread it is not in still has to post elsewhere.
-- Making a writer a member by writing. A third member turns a two-member thread's replies into posts to `all`, so the owner would stop owing on a park the moment a role commented.
-- Keeping copies as members who are woken. A copy means "you may want to read this"; waking for it spends the role's budget on something no one asked it to answer.
+- Waking a role only for a post that tags it, so roles tag each other and only the owner's posts reach every subscriber. It guards against loops the data does not show, and leaves a role that forgets to tag unheard.
+- One thread per ticket. A ticket has no channel ("A ticket is a page"); its page is where its stops and activity are read.
+- Keeping close for threads. What it did is done by unread marks and unsubscribing, and by the stop, alert or question's own state.
+- Membership with writing as a way in. It keeps the count rules that made a third poster change who owes.
 
-### 80. Any role writes in any thread; only a name wakes
+### 80. Subscriptions replace membership; every post reaches every subscriber
 
-- [ ] A configured role posts a `reply` and a `question` in an open topic it is not a member of, with and without `--tag` and `--cc`; it does not become a member and no event is written (tests). A lane's post there is still refused, as is an unknown name.
-- [ ] A non-member's reply in a two-member topic is addressed to `all`, makes no one owe and leaves the members' owing unchanged (test on a park thread between `yardd` and `owner`).
-- [ ] `yard wait --for <role>` returns, and an activation starts for, only a post addressed to the role, tagging it, or a question to it; a reply to `all` in a member topic, a copy and a followed topic's post do not (tests for each), and `yard read --for <role>` still prints them.
-- [ ] A root addressed to `all` still reaches every role through `yard wait`.
-- [ ] Migration adds `topic_members.follower`; `yard topic follow`, `unfollow` and `yard post --follow` write and remove follower rows; `--cc` writes a follower row; a named post to a follower makes it a member; unfollowing as a member is refused (tests).
-- [ ] Followers are left out of the member count, `owes` and the header's members; `--open-topics` lists followed topics after member topics, marked `following` (tests).
-- [ ] contracts.md, Board ("Members", "To whom", the `--tag`/`--cc` rule and "Who a post to `all` reaches") says the above.
+- [ ] Migration creates `subscriptions` from `topic_members` (muted rows dropped) and drops `topic_members`; starting, being the root's addressee, posting and a tag subscribe; `yard topic subscribe` and `unsubscribe` (tests).
+- [ ] Any configured role and the owner post in any thread; a lane only in one it started or is subscribed to, never with `--tag` (tests).
+- [ ] Every post reaches every subscriber but its writer through `yard wait` and starts an activation for each subscribed role, under `max_tokens_per_day`; an unsubscribed name gets nothing; a root to `all` reaches every name once (tests).
+- [ ] `--cc`, mute, `--quiet`, `added by` events, a reply's derived addressee and `--to` on a reply are gone; `owes` and its reads are gone, `--open-topics` lists subscribed threads with unread first (tests).
+- [ ] The activation preamble carries the "Post only when you add something" paragraph word for word.
+
+### 81. Kinds, headlines and no close
+
+- [ ] `note`, `reply`, `report` and `action` are stored as `post`, existing rows migrated; `question`, `answer`, `decision` and `alert` keep their kinds; a `question` is a root to the owner only (tests).
+- [ ] The first line is the headline, at most 140 bytes; `--headline` and `posts.headline` are gone, and `yardd`'s templates write the headline as the first line (tests on Amendment 27's park notice).
+- [ ] `yard close`, `closed` posts, `idle_close_days` and the close rules are gone; an alert shows resolved when its cause ends; old `closed` rows stay in history and are left out of reads (tests).
+
+### 82. A stop opens no thread
+
+- [ ] A park writes an Activity entry and a notice to its taker in no thread; the taker is woken by it; a park the owner takes is in Needs you (tests).
+- [ ] `yard unpark --why <text>` records the text on the Activity entry; identities.md section 5's hand push records its sha there (tests, and identities.md says so).
+- [ ] `yardd`'s reports and notes about one ticket go to its Activity, not to a post (tests).
+
+### 83. The console and contracts.md
+
+- [ ] A thread shows its subscribers and Unsubscribe; no Close, no Mute; Needs you holds what Amendment 28 lists; unread threads are marked (page tests).
+- [ ] contracts.md, Board, and roles.md section 3 say what Amendment 28 says; the rules it removes are gone from them.

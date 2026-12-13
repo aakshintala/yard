@@ -16,8 +16,8 @@
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 2050 yard/console/browser.test.js
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
-# raised for console-api Amendment 28 (post anywhere, wake on name)
-3300 yard/docs/design/console-api.md
+# raised for console-api Amendment 28 (the board as a chat)
+3324 yard/docs/design/console-api.md
 3200 yard/harness/src/fiber/hub.rs
 # t-649: briefs per repo; raised to the size after the change
 5844 yard/src/activations.rs
