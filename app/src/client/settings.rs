@@ -62,7 +62,11 @@ impl Settings {
     /// The value of `key`, whether the console lists it as an operating setting (the file size,
     /// total and kinds are) or as a kept one.
     pub fn kept(&self, key: &str) -> Option<&Value> {
-        let operating = self.operating.iter().find(|o| o.key == key).map(|o| &o.value);
+        let operating = self
+            .operating
+            .iter()
+            .find(|o| o.key == key)
+            .map(|o| &o.value);
         operating.or_else(|| self.kept.iter().find(|k| k.key == key).map(|k| &k.value))
     }
 }
