@@ -2468,8 +2468,7 @@ impl Conductor<'_> {
                         self.append(ticket.id, &event)?;
                         return Err(Halt::Wait(Step::Merge, Wait::MergeRefused(message)));
                     }
-                    // No clear refusal: GitHub may have merged. The PR is
-                    // read back, the lock held, before it is let go (t-565).
+                    // No clear refusal: read the PR back under the lock (t-565).
                     Err(error) if merge_readback::unanswered(&error) => match &lock {
                         Some(held) => self.read_back_merge(ticket, pr, held, error)?,
                         None => return Err(error.into()),
