@@ -87,7 +87,7 @@
   "threads": [
     {
       "place": "General",
-      "title": "Renamed panes (t-49) is stopped: The builder has questions before it can go on",
+      "title": "t-49 stopped in questions: The builder has questions before it can go on",
       "topic": 1
     }
   ],

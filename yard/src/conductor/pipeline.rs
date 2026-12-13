@@ -16,6 +16,9 @@ use super::rounds::Limit;
 use super::step::{ParkReason, Step};
 use crate::store::ReviewKind;
 
+/// The pipeline node of the second review for named paths.
+pub const SECOND_REVIEW: &str = "second_review";
+
 /// The brief a `job` node runs. Each has its own rule for being done.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Brief {
@@ -715,6 +718,33 @@ impl Pipeline {
             .iter()
             .find(|node| node.kind == NodeType::Review(kind))
             .map_or_else(|| default_review_node(kind), |node| node.name.as_str())
+    }
+
+    /// The `review` node a review job runs as now, the one its dispatch stop
+    /// is keyed under: a behaviour review (`behaviour`) or any other. It is
+    /// the next one unread, else the merge review when a merge resolution
+    /// is unread, else the second review when it is due and not yet
+    /// recorded, else the node of the job's own kind.
+    pub fn reviewer_node(&self, shape: Shape, facts: &Facts, behaviour: bool) -> String {
+        if let Some(node) = self.review_due(shape, facts) {
+            return node.name.clone();
+        }
+        if !facts.resolution.is_empty() {
+            return self.review_node(ReviewKind::Merge).to_string();
+        }
+        if facts.second_review_runs()
+            && !facts
+                .reviewed_nodes
+                .iter()
+                .any(|node| node == SECOND_REVIEW)
+        {
+            return SECOND_REVIEW.to_string();
+        }
+        let kind = match behaviour {
+            true => ReviewKind::Behaviour,
+            false => ReviewKind::Code,
+        };
+        self.review_node(kind).to_string()
     }
 
     /// The `review` node the verify of the fix awaiting it is the job of:
