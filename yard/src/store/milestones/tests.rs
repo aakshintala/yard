@@ -305,17 +305,26 @@ fn production_text(relative: &std::path::Path, text: &str) -> Option<String> {
             kept.push(line);
             continue;
         }
-        // The item the attribute gates: one line, or (rustfmt'd) a block
-        // that ends at a `}` with the attribute's indent.
-        let Some(item) = lines.next() else { break };
-        if item.trim_end().ends_with('{') {
-            let indent = &line[..line.len() - line.trim_start().len()];
-            let end = format!("{indent}}}");
-            for inner in lines.by_ref() {
-                if inner.trim_end() == end {
-                    break;
-                }
+        // The item the attribute gates, rustfmt'd: more attributes, then
+        // lines up to one that closes it. A one-line item ends in `;` or
+        // `}`; otherwise the close is a line at the attribute's indent that
+        // starts with `}`, or with `)` or `]` and ends in `;`.
+        let indent = &line[..line.len() - line.trim_start().len()];
+        let mut first = true;
+        for inner in lines.by_ref() {
+            let trimmed = inner.trim_end();
+            if first && inner.trim_start().starts_with("#[") {
+                continue;
             }
+            let at_indent = trimmed.strip_prefix(indent).filter(|r| !r.starts_with(' '));
+            let closes = at_indent.is_some_and(|rest| {
+                rest.starts_with('}')
+                    || ((rest.starts_with(')') || rest.starts_with(']')) && rest.ends_with(';'))
+            });
+            if closes || (first && (trimmed.ends_with(';') || trimmed.ends_with('}'))) {
+                break;
+            }
+            first = false;
         }
     }
     Some(kept.join("\n"))
@@ -356,6 +365,20 @@ fn the_label_scan_skips_test_fixtures_but_not_production_code() {
 
     let one_line = "#[cfg(test)]\nuse labels;\nfn run() {}\n";
     assert!(!names(&production_text(file, one_line).unwrap(), "labels"));
+
+    // Multiline gated items end where they close, not at the next bare `}`.
+    let tail = "fn read(t: &Ticket) -> usize {\n    t.labels.len()\n}\n";
+    for gated in [
+        "#[cfg(test)]\nuse crate::{\n    Foo,\n};\n",
+        "#[cfg(test)]\nconst F: Foo = Foo {\n    labels: 1,\n};\n",
+        "#[cfg(test)]\n#[allow(dead_code)]\nmod fixtures {\n    fn f() { let labels = 1; }\n}\n",
+        "#[cfg(test)]\nfn f(\n    labels: u8,\n) -> u8 {\n    labels\n}\n",
+        "#[cfg(test)]\nconst G: Foo = make(\n    labels,\n);\n",
+    ] {
+        let code = production_text(file, &format!("{gated}{tail}")).unwrap();
+        assert!(code.contains("t.labels"), "{gated}: {code}");
+        assert_eq!(code.matches("labels").count(), 1, "{gated}: {code}");
+    }
 
     let production = "fn read(ticket: &Ticket) -> usize {\n    ticket.labels.len()\n}\n";
     assert!(names(&production_text(file, production).unwrap(), "labels"));
