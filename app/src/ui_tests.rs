@@ -46,6 +46,8 @@ pub(crate) fn device(size: (f32, f32), profile: Profile) -> Device {
         now: || NOW,
         zone: utc,
         pane: [size.0, size.1],
+        controls: 0.0,
+        band: 0.0,
         unsaved: false,
     }
 }
@@ -395,6 +397,36 @@ fn drawing(rt: &mut Runtime<State>) -> String {
     out
 }
 
+/// On the Mac, no text or control of any screen but the full-size image (D-430-1) is under the
+/// window's close, minimise and zoom buttons (t-430). Every kept drawing passes through here,
+/// so every screen the drawings cover is checked at the widths they are drawn at.
+fn clear_of_the_window_buttons(rt: &mut Runtime<State>, name: &str) {
+    let phone = rt
+        .elements()
+        .iter()
+        .any(|e| e.key.as_deref() == Some("screen") && e.rect[2] == PHONE.0);
+    if phone || read(rt, |st| matches!(st.top(), ui::Screen::Image(_))) {
+        return;
+    }
+    let lights = rune::Chrome::DEFAULT
+        .traffic_light_rects()
+        .expect("the Mac's buttons");
+    for e in rt.elements().into_iter().filter(|e| !e.exiting) {
+        if !(e.text.is_some() || e.focusable) {
+            continue;
+        }
+        let [x, y, w, h] = e.rect;
+        for [lx, ly, lw, lh] in lights {
+            assert!(
+                !(x < lx + lw && lx < x + w && y < ly + lh && ly < y + h),
+                "{name}: {:?} {:?} is under the window's buttons",
+                e.key,
+                e.rect
+            );
+        }
+    }
+}
+
 pub(crate) fn compare(rt: &mut Runtime<State>, name: &str) {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("screens")
@@ -405,6 +437,7 @@ pub(crate) fn compare(rt: &mut Runtime<State>, name: &str) {
             break;
         }
     }
+    clear_of_the_window_buttons(rt, name);
     let now = drawing(rt);
     if std::env::var_os("UPDATE_SCREENS").is_some() {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -875,6 +908,8 @@ fn an_open_home_follows_the_clock_when_it_is_drawn_again() {
         now: || CLOCK.load(std::sync::atomic::Ordering::SeqCst),
         zone: utc,
         pane: [PHONE.0, PHONE.1],
+        controls: 0.0,
+        band: 0.0,
         unsaved: false,
     };
     let mut rt = runtime_with(&fake, kept(KEPT), device, PHONE);
@@ -987,7 +1022,7 @@ impl Fetch for Owing {
     }
 }
 
-fn home_owing(n: usize, size: (f32, f32)) -> Runtime<State> {
+pub(crate) fn home_owing(n: usize, size: (f32, f32)) -> Runtime<State> {
     let mut rt = headless(
         ui::app(
             Arc::new(Owing(n)) as _,
@@ -1668,4 +1703,18 @@ fn an_owed_row_names_its_channel_and_a_hidden_one_is_not_listed() {
     assert!(!shown.contains(&"Secret".to_owned()));
     let rt = home_over(&Console::new(placed_and_hidden), WIDE);
     assert!(has(&rt, "channel-eval") && !has(&rt, "channel-secret"));
+}
+
+#[test]
+fn mac_home_title_sits_below_the_window_controls_at_600_and_1200() {
+    for size in [(600.0, 800.0), WIDE] {
+        let mut rt = home_ready(size);
+        rt.set_chrome_insets(rune::ChromeInsets::default().with_top(28.0));
+        rt.frame(0.0);
+        let [_, y, _, _] = rect(&rt, "home-title");
+        assert!(
+            y >= 28.0,
+            "home-title top {y} is under the controls at {size:?}"
+        );
+    }
 }
