@@ -55,8 +55,9 @@ pub(super) struct IdleWorktree {
     /// Its repo's `park_clean_after`: how long a park keeps them.
     pub after: Duration,
     /// Each `build.cleared` since its last job ended: its `why`, when, and
-    /// how many listed paths it left whole (`left`, absent when none).
-    pub cleared: Vec<(String, Timestamp, u64)>,
+    /// how many listed paths it left whole (`left`, absent when none), and
+    /// whether it came after the park record of the current run of stops.
+    pub cleared: Vec<(String, Timestamp, u64, bool)>,
 }
 
 impl IdleWorktree {
@@ -68,11 +69,13 @@ impl IdleWorktree {
         let after = self.after.as_millis() as i64;
         // A park's clear that left a path whole is repeated each delay.
         let settled = |at: Timestamp| (now.0 - at.0) < after;
+        // Only a park clear of the current run of stops counts: an unpark
+        // ends the run, and a later park starts a new clock.
         let park_done = self
             .cleared
             .iter()
-            .filter(|(why, ..)| why == "park")
-            .any(|(_, at, left)| *left == 0 || settled(*at));
+            .filter(|(why, _, _, in_run)| why == "park" && *in_run)
+            .any(|(_, at, left, _)| *left == 0 || settled(*at));
         match self.idle {
             Idle::Closing if !done("closed") => Some("closed"),
             Idle::Parked if !done("closed") && !park_done && now.0 - self.since.0 >= after => {
@@ -80,6 +83,18 @@ impl IdleWorktree {
             }
             _ => None,
         }
+    }
+}
+
+impl IdleWorktree {
+    /// Whether a low disk has nothing more to take here at `now`: a clear
+    /// since its last job left no path whole, or one that did is not yet a
+    /// delay old (a path it left may become eligible, and is tried again then).
+    fn low_disk_done(&self, now: Timestamp) -> bool {
+        let after = self.after.as_millis() as i64;
+        self.cleared
+            .iter()
+            .any(|(_, at, left, _)| *left == 0 || (now.0 - at.0) < after)
     }
 }
 
@@ -135,16 +150,22 @@ fn idle_worktree(
         .max()
         .unwrap_or(events[made].at)
         .max(events[made].at);
+    let (idle, since, run) = standing(&events, last_end, ticket.state == TicketState::Closed);
     let cleared = events
         .iter()
-        .filter(|event| event.name == BUILD_CLEARED && event.at >= last_end)
-        .filter_map(|event| {
+        .enumerate()
+        .filter(|(_, event)| event.name == BUILD_CLEARED && event.at >= last_end)
+        .filter_map(|(at, event)| {
             let why = event.payload.get("why")?.as_str()?.to_string();
             let left = event.payload.get("left").and_then(|n| n.as_u64());
-            Some((why, event.at, left.unwrap_or(0)))
+            Some((
+                why,
+                event.at,
+                left.unwrap_or(0),
+                run.is_some_and(|run| at > run),
+            ))
         })
         .collect();
-    let (idle, since) = standing(&events, last_end, ticket.state == TicketState::Closed);
     let repo = config.repos.get(&ticket.repo);
     Ok(Some(IdleWorktree {
         ticket: ticket.id,
@@ -163,7 +184,11 @@ fn idle_worktree(
 /// Whether the ticket is closing, parked or waiting, and since when. A close
 /// request ends when the close parks, as [`Store::close_requested`] reads it:
 /// an unpark after that is ordinary work again.
-fn standing(events: &[EventRow], last_end: Timestamp, closed: bool) -> (Idle, Timestamp) {
+fn standing(
+    events: &[EventRow],
+    last_end: Timestamp,
+    closed: bool,
+) -> (Idle, Timestamp, Option<usize>) {
     let reopened = events
         .iter()
         .rposition(|event| event.name == "ticket.reopened");
@@ -177,7 +202,11 @@ fn standing(events: &[EventRow], last_end: Timestamp, closed: bool) -> (Idle, Ti
         .filter(|at| !events[at + 1..].iter().any(|event| event.name == "parked"));
     let closing = request.into_iter().chain(last("merge.done")).max();
     if closed || closing.is_some() {
-        return (Idle::Closing, closing.map_or(last_end, |at| events[at].at));
+        return (
+            Idle::Closing,
+            closing.map_or(last_end, |at| events[at].at),
+            None,
+        );
     }
     if super::stopped(events).is_some() {
         // The first stop since the last release: a park the next pass
@@ -186,13 +215,14 @@ fn standing(events: &[EventRow], last_end: Timestamp, closed: bool) -> (Idle, Ti
             .iter()
             .rposition(|event| RELEASES.contains(&event.name.as_str()))
             .map_or(0, |at| at + 1);
-        let since = events[from..]
+        let first = events[from..]
             .iter()
-            .find(|event| STOPS.contains(&event.name.as_str()))
-            .map_or(last_end, |event| event.at);
-        return (Idle::Parked, since);
+            .position(|event| STOPS.contains(&event.name.as_str()))
+            .map(|at| from + at);
+        let since = first.map_or(last_end, |at| events[at].at);
+        return (Idle::Parked, since, first);
     }
-    (Idle::Waiting, last_end)
+    (Idle::Waiting, last_end, None)
 }
 
 /// Deletes the build output at the given paths in a ticket's worktree:
@@ -253,7 +283,8 @@ impl Clearing<'_> {
                 return;
             }
         };
-        idle.retain(|worktree| worktree.host == host && worktree.cleared.is_empty());
+        let now = self.store.now();
+        idle.retain(|worktree| worktree.host == host && !worktree.low_disk_done(now));
         idle.sort_by_key(|worktree| (worktree.idle, worktree.last_end));
         for worktree in idle {
             if !low() {
@@ -262,7 +293,7 @@ impl Clearing<'_> {
             // Asked again under the disk lock, so a clear on a host sharing
             // the disk that finished meanwhile counts.
             self.clear_one(worktree.ticket, |now_idle| {
-                (now_idle.cleared.is_empty() && low()).then_some("low disk")
+                (!now_idle.low_disk_done(self.store.now()) && low()).then_some("low disk")
             });
         }
     }

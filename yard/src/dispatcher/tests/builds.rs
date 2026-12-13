@@ -358,6 +358,48 @@ fn a_path_skipped_at_a_park_is_tried_again_at_close() {
     assert_eq!(rig.clear(), Vec::<TicketId>::new());
 }
 
+/// A park that was cleaned, then unparked and parked again with no job
+/// between, is a new park with its own clock: it clears again.
+#[test]
+fn a_repark_without_a_job_clears_again_after_the_delay() {
+    let rig = rig_with("builds-repark", 0, |repo| {
+        repo.park_clean_after = ParkCleanAfter(Duration::from_secs(6 * HOUR));
+    });
+    let id = rig.worktree("reparked");
+    rig.park(id);
+    rig.advance(6 * HOUR);
+    assert_eq!(rig.clear(), vec![id]);
+    rig.event(id, "unparked", json!({}));
+    rig.park(id);
+    rig.advance(5 * HOUR);
+    assert_eq!(rig.clear(), Vec::<TicketId>::new());
+    rig.advance(HOUR);
+    assert_eq!(rig.clear(), vec![id]);
+}
+
+/// A low-disk clear that left every path whole does not shut the worktree
+/// out of the next ones: it is tried again once a delay has passed.
+#[test]
+fn a_low_disk_clear_that_skipped_every_path_is_tried_again_later() {
+    let rig = rig("builds-low-retry", 0);
+    let id = rig.worktree("skipped");
+    rig.disk(10);
+    let skip = |_: TicketId, paths: &[String]| {
+        Ok(paths
+            .iter()
+            .map(|path| ClearedPath {
+                path: path.clone(),
+                bytes: 0,
+                skipped: Some("holds no CACHEDIR.TAG at its top".to_string()),
+            })
+            .collect())
+    };
+    rig.clearing(&skip).low_disk("lane-host");
+    assert_eq!(rig.clear_low(), Vec::<TicketId>::new());
+    rig.advance(24 * HOUR);
+    assert_eq!(rig.clear_low(), vec![id]);
+}
+
 /// An unpark within the day keeps the build; a stop counts as a park.
 #[test]
 fn an_unpark_within_the_day_keeps_the_build() {
