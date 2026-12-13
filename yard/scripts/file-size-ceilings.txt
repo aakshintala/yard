@@ -559,3 +559,7 @@
 9370 yard/src/worker/tests.rs
 # t-683: each JobOutput::Verify literal names the new blocks_main field
 18234 yard/tests/end_to_end.rs
+# t-683: each JobOutput::Verify literal names the new blocks_main field, on top of merges of main
+18283 yard/tests/end_to_end.rs
+# t-683: each JobOutput::Verify literal names the new blocks_main field, on top of merges of main
+12646 yard/tests/service.rs
