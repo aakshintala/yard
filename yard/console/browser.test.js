@@ -44,13 +44,13 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const assert = require("node:assert/strict");
-const { execFile } = require("node:child_process");
+const { dumpDom, launchDevtools } = require("./chrome_dump.js"); // retries a Chrome launch that dies for its own reasons (t-533)
 
 const chrome = [process.env.CHROME, "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "/usr/bin/google-chrome", "/usr/bin/chromium", "/usr/bin/chromium-browser"]
   .find(p => p && fs.existsSync(p));
 if (!chrome) { console.log("browser.test.js: no Chrome found, skipping"); process.exit(0); }
 
-const { readyFile, devtoolsPort, parseDevtoolsActivePort } = require("./ready_file.js");
+const { readyFile, parseDevtoolsActivePort } = require("./ready_file.js");
 
 /* The one wait these tests share, in the shape of yard's Rust tests' (src/test_wait.rs): wait for a named condition under
    one generous bound, and fail naming it. YARD_TEST_WAIT_SECS raises the bound on a slow host. A condition that never
@@ -1181,8 +1181,8 @@ function olderPage(d) {
   });
   const base = `http://127.0.0.1:${near.address().port}`;
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), "yard-chrome-"));
-  const dump = (url, ...flags) => new Promise((resolve, reject) => execFile(chrome, ["--headless=new", "--disable-gpu", "--no-sandbox", "--no-first-run", `--user-data-dir=${profile}`, "--virtual-time-budget=8000", ...flags, "--dump-dom", url],
-    { timeout: WAIT_MS, maxBuffer: 1 << 24 }, (e, out) => e ? reject(e) : resolve(out)));
+  const dump = (url, ...flags) => dumpDom(chrome, ["--headless=new", "--disable-gpu", "--no-sandbox", "--no-first-run", `--user-data-dir=${profile}`, "--virtual-time-budget=8000", ...flags, "--dump-dom", url],
+    { timeout: WAIT_MS, maxBuffer: 1 << 24 });
   let failed = null;
   try {
     // Control: a raw <img> to the far origin is seen by the far server, so an empty log below means something.
@@ -1787,11 +1787,9 @@ function olderPage(d) {
     console.log("ok   headless Chrome: at 390px a card's detail is closed under Show the detail, fixed-width, and scrolls inside the post");
     // Real keys (D-362-1): Tab reaches each control, Enter and Space open and close it, sent as trusted key events over the DevTools protocol.
     {
-      const { spawn } = require("node:child_process");
       const prof = fs.mkdtempSync(path.join(os.tmpdir(), "yard-chrome-keys-"));
-      const proc = spawn(chrome, ["--headless=new", "--disable-gpu", "--no-sandbox", "--no-first-run", `--user-data-dir=${prof}`, "--remote-debugging-port=0", "--window-size=1280,800", "about:blank"], { stdio: "ignore" });
+      const { proc, port } = await launchDevtools(chrome, ["--headless=new", "--disable-gpu", "--no-sandbox", "--no-first-run", `--user-data-dir=${prof}`, "--remote-debugging-port=0", "--window-size=1280,800", "about:blank"], prof);
       try {
-        const port = await devtoolsPort(prof);
         const tabs = await (await fetch(`http://127.0.0.1:${port}/json`)).json();
         const ws = new WebSocket(tabs.find(t => t.type === "page").webSocketDebuggerUrl);
         await new Promise((res, rej) => { ws.onopen = res; ws.onerror = () => rej(new Error("DevTools socket failed")); });
@@ -1827,11 +1825,9 @@ function olderPage(d) {
     }
     // A post's actions (Amendment 2026-12-07 (20), D-389-1): a real pointer, real keys and a real long press, over the DevTools protocol.
     {
-      const { spawn } = require("node:child_process");
       const prof = fs.mkdtempSync(path.join(os.tmpdir(), "yard-chrome-acts-"));
-      const proc = spawn(chrome, ["--headless=new", "--disable-gpu", "--no-sandbox", "--no-first-run", `--user-data-dir=${prof}`, "--remote-debugging-port=0", "--window-size=1280,800", "about:blank"], { stdio: "ignore" });
+      const { proc, port } = await launchDevtools(chrome, ["--headless=new", "--disable-gpu", "--no-sandbox", "--no-first-run", `--user-data-dir=${prof}`, "--remote-debugging-port=0", "--window-size=1280,800", "about:blank"], prof);
       try {
-        const port = await devtoolsPort(prof);
         const tabs = await (await fetch(`http://127.0.0.1:${port}/json`)).json();
         const ws = new WebSocket(tabs.find(t => t.type === "page").webSocketDebuggerUrl);
         await new Promise((res, rej) => { ws.onopen = res; ws.onerror = () => rej(new Error("DevTools socket failed")); });
