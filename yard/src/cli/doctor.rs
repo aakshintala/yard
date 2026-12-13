@@ -261,6 +261,7 @@ pub fn all_checks(config: &Config) -> Vec<Check> {
                 installation_permissions(config, name),
             ));
         }
+        git.main = repo.base_branch.clone();
         let clone = git.check_clone(name).map_err(|error| error.to_string());
         checks.push(Check::new(format!("clone {name}"), clone));
         let mut commands = vec![("check", &repo.check)];
