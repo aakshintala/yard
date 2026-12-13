@@ -130,7 +130,7 @@ mod tests {
         ("ports/git/live.rs", "main: \"main\".to_string()", "default"),
         // `live_ports` with no ticket, or one in a repo the config does not
         // name: nothing runs that reads the base branch.
-        ("cli.rs", "base_branch: \"main\".to_string()", "default"),
+        ("cli/live.rs", "base_branch: \"main\".to_string()", "default"),
         // The worker's config with no repo's settings: each order brings
         // its own base branch.
         (
