@@ -672,3 +672,5 @@
 6763 yard/src/ports/git/live.rs
 # t-683: each JobOutput::Verify literal names the new blocks_main field, on top of merges of main
 18583 yard/src/cli.rs
+# t-659: cli.rs as merged with main again
+18585 yard/src/cli.rs
