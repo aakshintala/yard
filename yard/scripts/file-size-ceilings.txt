@@ -496,3 +496,17 @@
 18217 yard/tests/end_to_end.rs
 # t-535: names the new token_limit field in JobSpec literals, and merges of main
 12641 yard/tests/service.rs
+# t-638: test_report setting and its fields, on top of merges of main
+18557 yard/src/cli.rs
+# t-638: test_report setting and its fields, on top of merges of main
+7065 yard/src/config.rs
+# t-638: test_report setting and its fields, on top of merges of main
+3634 yard/src/ports/job_runner/live.rs
+# t-638: test_report setting and its fields, on top of merges of main
+7143 yard/src/ports/job_runner/live/tests.rs
+# t-638: test_report setting and its fields, on top of merges of main
+3030 yard/src/service/workers.rs
+# t-638: test_report setting and its fields, on top of merges of main
+9370 yard/src/worker/tests.rs
+# t-638: test_report setting and its fields, on top of merges of main
+18221 yard/tests/end_to_end.rs
