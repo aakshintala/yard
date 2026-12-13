@@ -26,6 +26,7 @@ const LEASE: Duration = Duration::from_secs(600);
 struct Slow<'a> {
     inner: FakeJobRunner,
     building: Cell<Option<JobHandle>>,
+    slow: JobKind,
     slices: Cell<u32>,
     during: &'a dyn Fn(Duration),
 }
@@ -33,7 +34,7 @@ struct Slow<'a> {
 impl JobRunner for Slow<'_> {
     fn start(&self, key: &str, spec: &JobSpec) -> Result<JobHandle, PortError> {
         let handle = self.inner.start(key, spec)?;
-        if spec.kind == JobKind::Build {
+        if spec.kind == self.slow {
             self.building.set(Some(handle.clone()));
         }
         Ok(handle)
@@ -186,6 +187,7 @@ fn a_build_longer_than_the_lease_keeps_the_claim_and_finishes() {
     let jobs = Slow {
         inner: FakeJobRunner::new(),
         building: Cell::new(None),
+        slow: JobKind::Build,
         slices: Cell::new(5),
         during: &during,
     };
@@ -207,6 +209,7 @@ fn a_wait_whose_claim_lapsed_and_was_taken_ends_the_pass_with_claim_lost() {
     let jobs = Slow {
         inner: FakeJobRunner::new(),
         building: Cell::new(None),
+        slow: JobKind::Build,
         slices: Cell::new(1),
         during: &during,
     };
@@ -253,6 +256,7 @@ fn a_mark_set_while_a_build_runs_ends_the_pass_at_the_next_renewal() {
     let jobs = Slow {
         inner: FakeJobRunner::new(),
         building: Cell::new(None),
+        slow: JobKind::Build,
         slices: Cell::new(2),
         during: &during,
     };
@@ -287,6 +291,7 @@ fn a_mark_cleared_while_a_build_runs_on_an_only_marked_host_stops_the_build() {
     let jobs = Slow {
         inner: FakeJobRunner::new(),
         building: Cell::new(None),
+        slow: JobKind::Build,
         slices: Cell::new(2),
         during: &during,
     };
@@ -299,4 +304,85 @@ fn a_mark_cleared_while_a_build_runs_on_an_only_marked_host_stops_the_build() {
     }
     assert_eq!(jobs.inner.stopped().len(), 1);
     assert!(world.store.unfinished_jobs(ticket).unwrap().is_empty());
+}
+
+/// D-640-1: a review stopped because the host mark changed under it still
+/// has its worktree put back, and `worktree.reset` names what it left.
+#[test]
+fn a_review_stopped_by_a_mark_has_its_strays_discarded_and_named() {
+    let world = World::new();
+    let ticket = world.ticket();
+    let during = |_| {
+        world
+            .store
+            .set_host_mark(ticket, Some("elsewhere"), "surveyor")
+            .unwrap();
+    };
+    let jobs = Slow {
+        inner: FakeJobRunner::new(),
+        building: Cell::new(None),
+        slow: JobKind::Review,
+        slices: Cell::new(2),
+        during: &during,
+    };
+    world.git.set_strays(&["review-notes.md"]);
+
+    let result = world.run(ticket, &jobs);
+
+    assert!(matches!(
+        result,
+        Err(ConductorError::Store(StoreError::Refused { .. }))
+    ));
+    assert_eq!(world.git.discards().len(), 1);
+    let resets: Vec<_> = world
+        .store
+        .events(ticket)
+        .unwrap()
+        .into_iter()
+        .filter(|event| event.name == "worktree.reset")
+        .collect();
+    assert_eq!(resets.len(), 1);
+    assert_eq!(
+        resets[0].payload["paths"],
+        serde_json::json!(["review-notes.md"])
+    );
+}
+
+/// D-640-1: `worktree.reset` is written before the discard, so a discard cut
+/// off after it began cannot lose the record: the paths cannot be found again
+/// once the files are gone.
+#[test]
+fn worktree_reset_is_recorded_before_the_discard_runs() {
+    let world = World::new();
+    let ticket = world.ticket();
+    let during = |_| {
+        world
+            .store
+            .set_host_mark(ticket, Some("elsewhere"), "surveyor")
+            .unwrap();
+    };
+    let jobs = Slow {
+        inner: FakeJobRunner::new(),
+        building: Cell::new(None),
+        slow: JobKind::Review,
+        slices: Cell::new(2),
+        during: &during,
+    };
+    world.git.set_strays(&["review-notes.md"]);
+    world.git.fail_next_discard();
+
+    let _ = world.run(ticket, &jobs);
+
+    let resets: Vec<_> = world
+        .store
+        .events(ticket)
+        .unwrap()
+        .into_iter()
+        .filter(|event| event.name == "worktree.reset")
+        .collect();
+    assert_eq!(resets.len(), 1);
+    assert_eq!(
+        resets[0].payload["paths"],
+        serde_json::json!(["review-notes.md"])
+    );
 }

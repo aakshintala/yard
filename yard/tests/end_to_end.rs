@@ -12960,9 +12960,10 @@ fn a_blocked_job_of_each_kind_parks_to_switchyard_and_starts_no_fix() {
     }
 }
 
-/// parks.md section 3: after every job the worktree is saved to the wip ref
-/// and the save is recorded; the branch itself is pushed only at the push
-/// step.
+/// parks.md section 3: after every job but a review or verify the worktree
+/// is saved to the wip ref and the save is recorded (a reviewer's strays are
+/// discarded, never saved: pipeline.md, D-640-1); the branch itself is
+/// pushed only at the push step.
 #[test]
 fn every_job_is_followed_by_a_wip_save_and_the_branch_is_pushed_once() {
     let world = World::new();
@@ -12972,14 +12973,20 @@ fn every_job_is_followed_by_a_wip_save_and_the_branch_is_pushed_once() {
 
     let events = world.store.events(ticket).unwrap();
     let saves: Vec<_> = events.iter().filter(|e| e.name == "wip.saved").collect();
-    let jobs = world.job_kinds().len();
-    assert_eq!(saves.len(), jobs);
-    assert_eq!(world.git.wip_saves().len(), jobs);
+    let kinds = world.job_kinds();
+    let authors: Vec<_> = (1..=kinds.len() as i64)
+        .zip(&kinds)
+        .filter(|(_, kind)| !matches!(kind, JobKind::Review | JobKind::Behaviour | JobKind::Verify))
+        .map(|(job, _)| Some(job))
+        .collect();
+    assert!(authors.len() < kinds.len(), "{kinds:?}");
+    assert_eq!(saves.len(), authors.len());
+    assert_eq!(world.git.wip_saves().len(), authors.len());
     let after: Vec<_> = saves
         .iter()
         .map(|e| e.payload["after_job"].as_i64())
         .collect();
-    assert_eq!(after, (1..=jobs as i64).map(Some).collect::<Vec<_>>());
+    assert_eq!(after, authors);
     assert!(saves.iter().all(|e| e.payload["commit"].is_string()));
     assert_eq!(world.git.pushed(), [sha("c1")]);
 }
