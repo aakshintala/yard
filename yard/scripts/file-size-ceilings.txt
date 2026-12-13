@@ -361,31 +361,34 @@
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # t-667 (repos.md S7): the cpu_readings module and its export
 # t-232 pipelines load from config: this file grew with the pipeline loader, command node, placement and their tests
-1694 yard/src/store/mod.rs
+1538 yard/src/store/mod.rs
 # t-149: declares the new store module stale_parks
 # t-618: the park bar and card draw a workflow_edit park from its state (park_offer), as merged with main
-1687 yard/src/store/mod.rs
+1538 yard/src/store/mod.rs
 # t-634: the supersede module and the migration's data step add two lines
 # t-667 (repos.md S7): the cpu_readings module and its re-export, after the merge with main, beside the t-149 stale_parks line
 1689 yard/src/store/mod.rs
 # t-618: the park_offers module
-1686 yard/src/store/mod.rs
+# t-603: folding checks (unknown newer migration, squash generation) and their backup rule
+1584 yard/src/store/mod.rs
 1517 yard/src/store/owner_said.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # t-232 pipelines load from config: this file grew with the pipeline loader, command node, placement and their tests
-2315 yard/src/store/parks.rs
+2189 yard/src/store/parks.rs
 # t-618: the park card takes its owner controls from the park's state, and the diagnosis's test of it
 # t-618: the park bar and card draw a workflow_edit park from its state (park_offer), as merged with main
 # t-232 pipelines load from config: this file grew with the pipeline_changed park and merges of main
+2189 yard/src/store/parks.rs
+2189 yard/src/store/parks.rs
 # t-652: a spec_gap park on an unfiled ticket goes to its repo's import.triage role; the routing and its test live beside the other park takers
 2457 yard/src/store/parks.rs
 2301 yard/src/store/parks.rs
 # t-640: a move needs no save after a review or verify, which saves nothing
 # t-232 pipelines load from config: this file grew with the pipeline work and merges of main
-2330 yard/src/store/parks.rs
+2189 yard/src/store/parks.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # t-232 pipelines load from config: this file grew with the pipeline loader, command node, placement and their tests
-6029 yard/src/store/posts.rs
+5762 yard/src/store/posts.rs
 1864 yard/src/store/standup.rs
 2716 yard/src/store/tickets.rs
 1807 yard/src/sync/tests.rs
