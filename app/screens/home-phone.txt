@@ -39,8 +39,8 @@ needs-recorded "" 12 66 366 56 bg=#e0e0e0 ink=#202020 label="An answer a role re
 - "≈" 16 718 22 20 bg=#e0e0e0 ink=#808080
 - "Flaky tests" 48 718 326 20 bg=#e0e0e0 ink=#202020
 - "Yard" 0 746 390 32 bg=#e0e0e0 ink=#202020
-home-system "" 0 778 390 36 bg=#e0e0e0 ink=#202020 label="System"
-- "System" 16 786 358 20 bg=#e0e0e0 ink=#202020
+home-system "" 0 778 390 36 under the bar label="System"
+- "System" 16 786 358 20 under the bar
 home-new "" 322 718 52 52 bg=#e0e0e0 ink=#202020 label="New thread"
 - "+" 343 734 9 21 bg=#e0e0e0 ink=#202020
 home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#202020

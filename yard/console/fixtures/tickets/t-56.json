@@ -1,5 +1,7 @@
 {
   "after": null,
+  "blocked_by": [],
+  "blocks": [],
   "decisions": [],
   "threads": [],
   "done_when": [],
