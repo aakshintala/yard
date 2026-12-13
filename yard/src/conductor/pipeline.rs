@@ -482,7 +482,11 @@ impl Pipeline {
     /// review without a walk). None when every one is read.
     pub fn review_due(&self, shape: Shape, facts: &Facts) -> Option<&Node> {
         let unread = |node: &Node| {
-            matches!(node.kind, NodeType::Review(_)) && !facts.reviewed_nodes.contains(&node.name)
+            matches!(node.kind, NodeType::Review(_))
+                && !facts.reviewed_nodes.contains(&node.name)
+                // A second review is its own step (`second_review_step`), not
+                // one of the reviews this names.
+                && node.when != Some(When::SecondReview)
         };
         match self.walk_to(shape, facts) {
             (Step::Review, Some(node)) if unread(node) => Some(node),
@@ -539,13 +543,6 @@ impl Pipeline {
                     1
                 }
             };
-            // No cap on the laps: each visit uses up one record of its node,
-            // records are finite, and a visit with none left is the position
-            // (the node runs, its limit checked as that run starts). This
-            // bound is only a stop for a pipeline load should have refused.
-            if count > 10_000 {
-                return (self.guard(facts), None);
-            }
             if at.kind == NodeType::Park {
                 parks += 1;
                 if facts.park_releases < parks {
@@ -567,6 +564,10 @@ impl Pipeline {
     fn state(&self, node: &Node, shape: Shape, facts: &Facts, visit: u32) -> State {
         let again = visit > 1;
         let head = facts.head.as_ref();
+        // A revisit of a job node needs its own record: the work it did
+        // before is not the work this visit asks for.
+        let runs =
+            |brief: &str| visit == 1 || facts.node_runs.get(brief).copied().unwrap_or(0) >= visit;
         match node.kind {
             // An answer sent the ticket back here: it runs again, whatever
             // its rule says (its `when` too), until a job of it ends done.
@@ -589,24 +590,31 @@ impl Pipeline {
                 let diagnosed = facts.diagnosis.is_some()
                     && facts.cause_not_found().is_none()
                     && !facts.no_ci_job();
-                if head.is_some() || diagnosed {
+                if (head.is_some() || diagnosed) && runs("diagnose") {
                     State::Done("done")
                 } else {
                     State::Run(Step::Diagnose)
                 }
             }
             NodeType::Job(Brief::Build) => match head {
-                Some(_) => State::Done("done"),
-                None => State::Run(Step::Build),
+                Some(_) if runs("build") => State::Done("done"),
+                _ => State::Run(Step::Build),
             },
             // Reached only on a check failed on the head: the check step
             // runs the repair.
             NodeType::Job(Brief::Repair) => State::Run(Step::Check),
-            NodeType::Job(Brief::Fix) if facts.fix_unverified => State::Done("done"),
+            NodeType::Job(Brief::Fix) if facts.fix_unverified && runs("fix") => State::Done("done"),
             NodeType::Job(Brief::Fix) => State::Run(Step::Fix),
             // A visit in a cycle is done by its own record: the k-th visit
             // needs the k-th check that ended on the head.
-            NodeType::Check if facts.check_records < visit => State::Run(Step::Check),
+            NodeType::Check if !facts.check_results.is_empty() => {
+                match facts.check_results.get(visit as usize - 1) {
+                    Some(true) => State::Done("pass"),
+                    Some(false) => State::Done("fail"),
+                    None => State::Run(Step::Check),
+                }
+            }
+            NodeType::Check if again => State::Run(Step::Check),
             NodeType::Check if facts.checked.as_ref() == head => State::Done("pass"),
             NodeType::Check if facts.failed_here(None) => State::Done("fail"),
             NodeType::Check => State::Run(Step::Check),
@@ -629,7 +637,7 @@ impl Pipeline {
                         .skip(skip)
                         .filter(|(name, commit)| *name == node.name && commit == head)
                         .count() as u32;
-                    passes >= if receipted { 1 } else { visit }
+                    passes >= visit
                 }) =>
             {
                 State::Done("pass")

@@ -293,9 +293,10 @@ pub struct Facts {
     /// node by its brief's name (`build`, `diagnose`, `questions`), a
     /// `command` node by its own name, counted when its command passed or failed.
     pub node_runs: std::collections::BTreeMap<String, u32>,
-    /// How many checks ended on the head, passed or failed: each visit of a
-    /// `check` node in a cycle uses up one.
-    pub check_records: u32,
+    /// The checks that ended on the head since the last unpark or
+    /// placement, in order, `true` for a pass: each visit of a `check` node
+    /// in a cycle is the outcome of its own.
+    pub check_results: Vec<bool>,
 }
 
 /// The end of the `seen` of the `merge_conflict` park of a repaired merge
@@ -1442,15 +1443,26 @@ impl Facts {
                 facts.lost.clear();
                 facts.token_lost.clear();
             }
-            if facts.head != head {
-                facts.check_records = 0;
+            if facts.head != head
+                || matches!(&event, Event::Unparked { .. } | Event::TicketPlaced { .. })
+            {
+                facts.check_results.clear();
             }
-            if matches!(
-                &event,
-                Event::Checked { commit, .. } | Event::CheckFailed { commit, .. }
-                    if Some(commit) == facts.head.as_ref()
-            ) {
-                facts.check_records += 1;
+            match &event {
+                Event::Checked { commit, .. } if Some(commit) == facts.head.as_ref() => {
+                    facts.check_results.push(true);
+                }
+                Event::CheckFailed { commit, .. } if Some(commit) == facts.head.as_ref() => {
+                    facts.check_results.push(false);
+                }
+                _ => {}
+            }
+            // A record the fold no longer holds (a head adopted again, a
+            // failure dropped by an unpark) is not one.
+            match facts.check_results.last() {
+                Some(true) if facts.checked != facts.head => facts.check_results.clear(),
+                Some(false) if !facts.failed_here(None) => facts.check_results.clear(),
+                _ => {}
             }
         }
         facts.repeated = repeated.map(|(event, count)| (event.clone(), count));
@@ -5032,9 +5044,12 @@ mod tests {
     fn a_cycle_through_a_park_node_released_twice_holds_at_the_park_on_the_third_lap() {
         use super::super::pipeline::{Node, NodeType};
         let mut pipeline = edited("build", &[("done", "hold")]);
-        let mut hold = Node::new("hold", NodeType::Park, &[("released", "build")]);
+        let mut hold = Node::new("hold", NodeType::Park, &[("released", "hold_two")]);
         hold.reason = Some(ParkReason::Environment);
+        let mut hold_two = Node::new("hold_two", NodeType::Park, &[("released", "hold")]);
+        hold_two.reason = Some(ParkReason::Environment);
         pipeline.nodes.insert(3, hold);
+        pipeline.nodes.insert(4, hold_two);
         let pipeline: &'static Pipeline = Pipeline::keep(pipeline);
         let mut events = built_to("c1");
         let release = |events: &mut Vec<Event>| {
@@ -5047,10 +5062,10 @@ mod tests {
             events.push(unparked(None));
         };
         release(&mut events);
-        // One release: the second lap holds at the park.
+        // One release: the second park holds.
         assert_eq!(walked(pipeline, &events), Step::Park);
         release(&mut events);
-        // Two: the third lap does.
+        // Two: the first park, come to again on the next lap, does.
         assert_eq!(walked(pipeline, &events), Step::Park);
         let at = pipeline.park_due(TicketKind::Task.into(), &Facts::fold(&events));
         assert_eq!(at.map(|node| node.name.as_str()), Some("hold"));
@@ -5346,6 +5361,82 @@ mod tests {
         let facts = Facts::fold(&events);
         let hit = pipeline.limit_hit(TicketKind::Task.into(), &facts, Step::Command);
         assert_eq!(hit.map(|(reason, _)| reason), Some(ParkReason::RoundLimit));
+    }
+
+    /// A receipted command in a cycle still uses up one record per visit:
+    /// its first pass does not answer the later laps, so the walk comes to
+    /// it again and its limit is enforced; no walk leaves the graph.
+    #[test]
+    fn a_receipted_command_cycle_on_pass_reaches_its_limit() {
+        use super::super::rounds::Limit;
+        let mut pipeline = with_format();
+        let format = pipeline
+            .nodes
+            .iter_mut()
+            .find(|n| n.name == "format")
+            .unwrap();
+        format.edges = vec![
+            ("pass".to_string(), "format".to_string()),
+            ("fail".to_string(), "repair".to_string()),
+        ];
+        format.command.as_mut().unwrap().receipt = true;
+        format.limit = Some(Limit {
+            alert: None,
+            park: 3,
+            reason: ParkReason::RoundLimit,
+        });
+        let mut events = built_to("c1");
+        for job in [4, 5] {
+            events.push(Event::CommandPassed {
+                job: JobId(job),
+                commit: sha("c1"),
+                node: "format".to_string(),
+                receipt: (job == 5).then_some(JobId(4)),
+            });
+        }
+        assert_eq!(walked(&pipeline, &events), Step::Command);
+        let facts = Facts::fold(&events);
+        let hit = pipeline.limit_hit(TicketKind::Task.into(), &facts, Step::Command);
+        assert_eq!(hit.map(|(reason, _)| reason), Some(ParkReason::RoundLimit));
+    }
+
+    /// Two checks on one head, a failure and then a pass, are two visits of
+    /// the `check` node: the first follows its `fail` edge, so the command
+    /// it leads to runs again before the pass is reached.
+    #[test]
+    fn a_check_visit_follows_its_own_result_when_a_head_was_checked_twice() {
+        let mut pipeline = with_format();
+        pipeline
+            .nodes
+            .iter_mut()
+            .find(|n| n.name == "check")
+            .unwrap()
+            .edges = vec![
+            ("pass".to_string(), "publish".to_string()),
+            ("fail".to_string(), "format".to_string()),
+        ];
+        let mut events = built_to("c1");
+        events.push(Event::CommandPassed {
+            job: JobId(4),
+            commit: sha("c1"),
+            node: "format".to_string(),
+            receipt: None,
+        });
+        events.push(Event::CheckFailed {
+            job: JobId(5),
+            commit: sha("c1"),
+            tests: Vec::new(),
+            running: None,
+            log: "failed".to_string(),
+        });
+        events.push(Event::Checked {
+            job: JobId(6),
+            commit: sha("c1"),
+            receipt: None,
+        });
+        // The failure's edge leads back to the command, which has passed
+        // once and is owed a second pass before the second check counts.
+        assert_eq!(walked(&pipeline, &events), Step::Command);
     }
 
     /// `when = "bug"` runs a node for a bug only; the default's
