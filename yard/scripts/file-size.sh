@@ -119,11 +119,6 @@ counted=$(printf '%s\n' "$tracked" \
   | grep -E '^(yard|app)/.*\.(rs|js|md)$' \
   | grep -vE '^yard/console/fixtures/|(^|/)vendor/|\.min\.js$' || true)
 
-if [ -z "$counted" ]; then
-  echo "file-size.sh: no files counted"
-  exit 0
-fi
-
 [ -f "$ceilings" ] || ceilings=/dev/null
 
 # Each touched, counted file's size at the merge-base, `<lines> <path>` per
@@ -149,7 +144,7 @@ fi
 
 # wc prints `<lines> <path>` per file, then a total line, which awk skips
 # (xargs may split a long list into several runs, each with its own total).
-printf '%s\n' "$counted" | tr '\n' '\0' | xargs -0 wc -l | changed="$changed" base_sizes="$base_sizes" base_ceilings="$base_ceilings" awk \
+{ [ -z "$counted" ] || { printf '%s\n' "$counted" | tr '\n' '\0' | xargs -0 wc -l; }; } | changed="$changed" base_sizes="$base_sizes" base_ceilings="$base_ceilings" awk \
   -v mode="$mode" -v judge_all="$judge_all" -v check_entries="$check_entries" -v warn_at="$warn_at" -v fail_at="$fail_at" -v ceilings_name="yard/scripts/file-size-ceilings.txt" '
   BEGIN {
     # changed comes through the environment: BSD awk refuses a newline in -v.
@@ -263,8 +258,22 @@ printf '%s\n' "$counted" | tr '\n' '\0' | xargs -0 wc -l | changed="$changed" ba
         if (c > n)
           entry_fail(path, sprintf("%s, above its %d lines; a ceiling may go up to the file'"'"'s size and no higher", from, n))
         r = reason[path]
-        if (r !~ /^[[:space:]]*#/ || (had && r == base_reason[path]) || (!had && cur_count[r] <= base_count[r]))
+        if (r !~ /^[[:space:]]*#+[[:space:]]*[^#[:space:]]/ || (had && r == base_reason[path]) || (!had && cur_count[r] <= base_count[r]))
           entry_fail(path, sprintf("%s with no new reason; write why this PR raised it on a `# reason` line directly above the entry", from))
+      }
+      # Each entry line of the merge-base that is gone, for a file this PR did
+      # not change and that is still counted: a smaller duplicate may not go
+      # either. Only the largest entry may be replaced, by a raise.
+      for (line in base_count) {
+        if (line ~ /^[[:space:]]*(#|$)/) continue
+        split(line, f, " ")
+        if (f[1] !~ /^[0-9]+$/ || f[2] == "" || cur_count[line] >= base_count[line]) continue
+        p = line
+        sub(/^[[:space:]]*[0-9]+[[:space:]]+/, "", p)
+        if ((p in touched) || !(p in seen)) continue
+        if ((p in ceiling) && f[1] + 0 == base_ceiling[p] && ceiling[p] > base_ceiling[p]) continue
+        if ((p in ceiling) && f[1] + 0 == base_ceiling[p] && ceiling[p] < base_ceiling[p]) continue
+        entry_fail(p, sprintf("line `%s` was removed or changed, but this PR did not change the file; a PR never lowers or deletes the entries of files it did not change", line))
       }
       # Lowered or deleted entries.
       for (path in base_ceiling) {

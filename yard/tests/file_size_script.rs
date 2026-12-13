@@ -604,3 +604,44 @@ fn on_main_files_over_their_ceiling_get_one_warning_annotation() {
     assert!(ok, "{text}");
     assert!(!text.contains("::warning"), "{text}");
 }
+
+#[test]
+fn on_a_pr_dropping_a_smaller_duplicate_entry_of_an_unchanged_file_fails() {
+    let (ok, text) = ceilings_change(
+        "drop-duplicate",
+        1700,
+        "1600 yard/src/big.rs\n1700 yard/src/big.rs\n",
+        1700,
+        "1700 yard/src/big.rs\n",
+    );
+    assert!(!ok, "{text}");
+    assert!(text.contains("did not change the file"), "{text}");
+}
+
+#[test]
+fn a_bare_hash_line_is_not_a_reason() {
+    for (name, bare) in [("bare-hash", "#"), ("bare-hash-space", "#  ")] {
+        let (ok, text) = ceilings_change(
+            name,
+            1600,
+            "1600 yard/src/big.rs\n",
+            1650,
+            &format!("{bare}\n1650 yard/src/big.rs\n"),
+        );
+        assert!(!ok, "{text}");
+        assert!(text.contains("with no new reason"), "{text}");
+    }
+}
+
+#[test]
+fn a_pr_with_no_counted_files_still_has_its_ceiling_entries_checked() {
+    let repo = Repo::new("no-counted");
+    repo.file("yard/src/data.txt", 10, true)
+        .ceilings("1600 yard/src/big.rs\n");
+    repo.commit("base");
+    repo.ceilings("# a reason\n1900 yard/src/big.rs\n");
+    repo.commit("pr");
+    let (ok, text) = repo.run_env(&[("FILE_SIZE_BASE", "HEAD~1")]);
+    assert!(!ok, "{text}");
+    assert!(text.contains("was raised from 1600 to 1900"), "{text}");
+}
