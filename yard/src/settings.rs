@@ -1366,6 +1366,7 @@ mod tests {
             activation: None,
             docs: String::new(),
             lane: Default::default(),
+            token_limit: None,
         }
     }
 
