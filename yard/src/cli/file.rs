@@ -77,7 +77,12 @@ pub(super) fn file_command(
             Output::new(purge, text)
         }
         FileCommand::Begin { name, size, by } => {
-            let id = store.begin_upload(name, *size, named(by)?, &config.file_limits())?;
+            let id = store.begin_upload(
+                name,
+                *size,
+                named(by)?,
+                &crate::settings::file_limits(config, store),
+            )?;
             Output::new(json!({ "upload": id }), id.to_string())
         }
         FileCommand::Chunk { upload, offset, by } => {
@@ -86,12 +91,22 @@ pub(super) fn file_command(
             let bytes = base64()
                 .decode(text.trim())
                 .map_err(|error| CliError::Usage(format!("a chunk is base64: {error}")))?;
-            let held =
-                store.upload_chunk(*upload, named(by)?, *offset, &bytes, &config.file_limits())?;
+            let held = store.upload_chunk(
+                *upload,
+                named(by)?,
+                *offset,
+                &bytes,
+                &crate::settings::file_limits(config, store),
+            )?;
             Output::new(json!({ "upload": upload, "held": held }), held.to_string())
         }
         FileCommand::End { upload, hash, by } => {
-            let row = store.end_upload(*upload, named(by)?, hash, &config.file_limits())?;
+            let row = store.end_upload(
+                *upload,
+                named(by)?,
+                hash,
+                &crate::settings::file_limits(config, store),
+            )?;
             Output::new(listed(&row), row.id.to_string())
         }
         FileCommand::Read {
