@@ -157,7 +157,8 @@
 # t-301: the four [console] apns_* settings (Apple push key file, key id, team, topic) beside push_contact, their path resolution, and parse_with's deserializing in its own frame; set to the size after merging main
 7117 yard/src/config.rs
 # t-548: merge of main; set to the size after the merge (the dispatch stop adds its field, reason, command and tests here)
-7120 yard/src/config.rs
+# t-301: merge of main; set to the size after the merge (the four [console] apns_* settings and their path resolution live here)
+7150 yard/src/config.rs
 # t-667 (repos.md S7): the guard tick samples each host's CPU pressure where it keeps the host conditions
 # t-717: declares the main-read test module (its tests live in dispatcher/tests/main_read.rs)
 7408 yard/src/dispatcher.rs
