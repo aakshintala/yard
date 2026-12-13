@@ -14,7 +14,7 @@ These are the final mock rounds of the console's look, from December 2026. They 
 
 | File | Draws | console-api.md sections |
 |---|---|---|
-| `mac/mock-mac.html` | The Mac's shell, a channel, a thread beside it, Inbox, the "+" on Channels | Screens: The Mac's shell, from 900px; The thread beside its channel, from 900px; A channel and a role's page; Inbox; The thread's bar; The thread; The box |
+| `mac/mock-mac.html` | The Mac's shell, a channel, a thread beside it, Inbox, the "+" on Channels; `?pill=1` adds older unread threads and the unread pill | Screens: The Mac's shell, from 900px; The thread beside its channel, from 900px; A channel and a role's page; Inbox; The thread's bar; The thread; The box |
 | `mac/mock-tickets.html` | The Tickets place: the list, grouped by milestone, the state menu, the side card | Tickets: The Tickets place |
 | `mac/mock-ticket.html` | One ticket's page, parked and with every phase open | Tickets: The ticket page |
 | `mac/mock-reports.html` | Reports: Yard, Fiber, the week | Reports |

@@ -96,6 +96,12 @@ body.resizing, body.resizing * { cursor: col-resize !important; user-select: non
 .rp .mk { margin-right: 2px; } .rp b { color: var(--owner); margin: 0 8px 0 4px; } .rp .lr { color: var(--quiet); }
 .rp .more { color: var(--quiet); margin-left: 3px; } .rp b, .rp .lr { white-space: nowrap; }
 .rp .unr { width: 7px; height: 7px; border-radius: 50%; background: var(--tick); margin-left: 8px; }
+/* The unread pill (?pill=1): floats at the top of a channel while unread threads sit above the view. */
+.pill { position: absolute; top: 62px; left: 50%; transform: translateX(-50%); z-index: 3; display: flex; align-items: center; height: 32px; border-radius: 16px; background: var(--tick); color: #fff; box-shadow: 0 4px 14px rgba(0,0,0,.18); font-size: 13px; font-weight: 600; white-space: nowrap; }
+.pill[hidden] { display: none; }
+.pill button { border: 0; background: none; color: inherit; font: inherit; height: 32px; padding: 0 14px; border-radius: 16px; cursor: pointer; }
+.pill button:hover { background: rgba(255,255,255,.14); } .pill button:focus-visible { outline: 2px solid #fff; outline-offset: -3px; }
+.pill .sep { width: 1px; height: 16px; background: rgba(255,255,255,.4); }
 .ev { color: var(--quiet); font-size: 13px; padding: 2px 20px 2px 66px; }
 /* thread */
 .post { display: flex; gap: 12px; padding: 6px 20px; position: relative; }
@@ -187,6 +193,17 @@ const T = [
   { id: 5, day: "Today", at: "14:20", by: "design", title: "Slack style throughout", needs: true,
     text: "The console started as a forum and became a chat, and some forum rules are still in force:\n- done threads dim\n- entries are plain text cut at 600 bytes\n- the box starts with `#general` or `@role` typed in\n\nShould a done thread look like any other?", reps: ["owner"], n: 3, last: "15:12", unread: true },
 ];
+// ?pill=1: older threads with unread replies above the view, so the unread pill shows.
+const PILL = QS.get("pill") === "1"; let pillGone = false;
+if (PILL) { T[3].unread = true; T.unshift(
+  { id: 11, day: "Thursday 4 December", at: "09:12", by: "surveyor", title: "Search reads", unread: true,
+    text: "Search now covers titles. Anything else it should read before Console 40 starts?", reps: ["design", "coordinator"], n: 5, last: "Today 13:58" },
+  { id: 12, day: "Thursday 4 December", at: "15:40", by: "coordinator", title: "Console 38 merged",
+    text: "Console 38 (#790) is merged at `9f02c1aa`. The left column remembers its width.", reps: [], n: 0 },
+  { id: 13, day: "Friday 5 December", at: "10:03", by: "flywheel", title: "Two lanes on console", unread: true,
+    text: "Console has two lanes from today. t-372 and t-374 run side by side; they touch different files.", reps: ["surveyor"], n: 3, last: "Today 12:20" },
+  { id: 14, day: "Friday 5 December", at: "17:25", by: "design", title: "Day lines",
+    text: "Day lines sit between entries, quiet and left-aligned, as **Spacing** draws them.", reps: ["owner"], n: 2, last: "Fri 18:01" }); }
 const POSTS = [
   { by: "design", at: "14:20", md: T[4].text },
   { by: "owner", at: "14:41", md: "Yeah, in Slack finished messages don't dim or go away, they're just there. You scroll up to see them." },
@@ -236,7 +253,7 @@ function side() {
 }
 const hov = `<div class="hov"><button title="Agreed (+1)" data-react="+1">+1</button><button title="Seen 👍" data-react="👍">👍</button><button title="React 👀" data-react="👀">👀</button><button title="Add reaction" aria-label="Add reaction" data-pick>☺︎+</button><span class="sep"></span><button title="Reply in thread" aria-label="Reply in thread" data-rit>💬</button><button title="Forward" aria-label="Forward" data-fwd>↪︎</button><button title="More" aria-label="More" data-menu>⋮</button></div>`;
 function entry(t, o = {}) {
-  return `<div class="ent${open === t.id ? " sel" : ""}" data-open="${t.id}" data-ctx data-k="e${t.id}">${av(t.by)}<div class="eb">
+  return `<div class="ent${open === t.id ? " sel" : ""}${t.unread ? " is-unread" : ""}" data-open="${t.id}" data-ctx data-k="e${t.id}">${av(t.by)}<div class="eb">
     ${TT ? `<div class="et">${esc(t.title)}${t.needs ? ' <span class="need">Needs you</span>' : ""}</div><div class="wh sm"><b>${NAME(t.by)}</b><time>${t.at}</time></div>` : `<div class="wh"><b>${NAME(t.by)}</b><time>${t.at}</time>${o.ch ? `<span class="pl">${o.ch}</span>` : ""}${t.needs ? '<span class="need">Needs you</span>' : ""}</div>`}
     <div class="md${o.c2 ? " clamp two" : t.needs ? "" : TT ? " clamp two" : " c8"}">${md(t.text)}</div>${o.c2 ? `<div class="lst"><b>${NAME(t.lastBy)}:</b> ${esc(t.lastText)}</div>` : ""}${rxHtml("e" + t.id)}
     ${t.n ? `<div class="rp">${t.reps.slice(0, 3).map(mk).join("")}${t.reps.length > 3 ? `<span class="more num">+${t.reps.length - 3}</span>` : ""}<b>${t.n} ${t.n === 1 ? "reply" : "replies"}</b><span class="lr">Last reply ${t.last}</span>${t.unread && !o.c2 ? '<i class="unr"></i>' : ""}</div>` : ""}
@@ -251,8 +268,25 @@ function channel() {
   if (p.id !== "console") return `<div class="top"><h1>${placeName(p)}</h1></div><div class="scroll"><div class="empty">Only #console has threads in this mock.</div></div>${box(ph(p))}`;
   let day = "", rows = "";
   for (const t of T) { if (t.day !== day) { rows += `<div class="day">${t.day}</div>`; day = t.day; } rows += entry(t); }
-  return `<div class="top"><div class="tp"><h1>#console</h1><span class="sub">5 threads, 1 needs you</span></div><span class="sp"></span><button class="ib" aria-label="Channel actions" data-menu="ch">⋯</button></div>
+  return `<div class="top"><div class="tp"><h1>#console</h1><span class="sub">${T.length} threads, 1 needs you</span></div><span class="sp"></span><button class="ib" aria-label="Channel actions" data-menu="ch">⋯</button></div>
+    ${PILL ? `<div class="pill" role="status" hidden><button data-pill-jump></button><span class="sep"></span><button data-pill-read>Mark all read</button></div>` : ""}
     <div class="scroll" data-bottom><div class="col">${rows}</div></div>${box(ph(p))}`;
+}
+// The unread pill counts unread threads whose entry sits above the view. Scrolling up past the
+// oldest one hides it; the count is the jump, Mark all read clears every unread thread in the channel.
+function pillWire(app) {
+  const pill = app.querySelector(".pill"); if (!pill) return;
+  const sc = pill.parentElement.querySelector(".scroll");
+  const sync = () => { const top = sc.getBoundingClientRect().top;
+    const above = [...sc.querySelectorAll(".ent.is-unread")].filter(e => e.getBoundingClientRect().bottom < top + 8);
+    pill.hidden = pillGone || !above.length;
+    pill.querySelector("[data-pill-jump]").textContent = `↑ ${above.length} unread ${above.length === 1 ? "thread" : "threads"}`;
+    pill._first = above[0]; };
+  sc.addEventListener("scroll", sync); sync();
+  pill.querySelector("[data-pill-jump]").onclick = () => pill._first?.scrollIntoView({ block: "start", behavior: "smooth" });
+  pill.querySelector("[data-pill-read]").onclick = () => { pillGone = true; T.forEach(t => t.unread = false); P("console").unread = false;
+    sc.querySelectorAll(".unr").forEach(u => u.remove()); sc.querySelectorAll(".is-unread").forEach(e => e.classList.remove("is-unread"));
+    app.querySelector('.it[data-go="console"]')?.classList.remove("unread"); pill.hidden = true; };
 }
 function box(placeholder, hint = "") {
   return `<div class="box"><div class="in"><textarea placeholder="${esc(placeholder)}" aria-label="${esc(placeholder)}"></textarea><button class="send">Send</button></div><div class="hint">${hint}</div></div>`;
@@ -294,6 +328,7 @@ function render() {
   showMore(app);
   app.querySelectorAll("[data-bottom]").forEach(s => s.scrollTop = s.scrollHeight);
   app.querySelectorAll(".scroll").forEach(s => s.onscroll = () => s.previousElementSibling?.classList.toggle("scrolled", s.scrollTop > 0));
+  pillWire(app);
   app.querySelectorAll(".box").forEach(b => { const ta = b.querySelector("textarea"); ta.oninput = () => {
     b.classList.toggle("has", !!ta.value.trim()); const b0 = 22; ta.style.height = b0 + "px"; ta.style.height = Math.min(176, Math.max(b0, ta.scrollHeight)) + "px";
     const m = ta.value.match(/@(surveyor|flywheel|switchyard|coordinator|design)\b/gi);
