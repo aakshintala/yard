@@ -29,6 +29,9 @@
 # raised for t-623 (DECISION-trial-1): red-main fix gets one review round and first claim on build slots
 # t-645: one `mod form_path;` line; the form-path check itself lives in src/cli/form_path.rs
 17909 yard/src/cli.rs
+17908 yard/src/cli.rs
+# t-660 (D7): the shipped PR body holds no decisions; its test, and a repo's own pr.md for the tests of {decisions}, beside the unpark-note tests they share helpers with
+17977 yard/src/cli.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # t-649: briefs per repo; raised to the size after the change
 # raised for t-623 (DECISION-trial-1): red-main fix gets one review round and first claim on build slots
@@ -146,6 +149,8 @@
 # t-596: the PR mergeable state is three-valued (UNKNOWN names itself in a ci_missing park), with tests
 # t-644: after merging main (D-644-4)
 17599 yard/tests/end_to_end.rs
+# t-660 (D7): tests that a closed ticket's decisions, console posts and close reason reach neither the issue nor the PR
+17650 yard/tests/end_to_end.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # t-649: briefs per repo; raised to the size after the change
 2424 yard/tests/job_end.rs
