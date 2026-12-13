@@ -1293,6 +1293,12 @@ impl BuildSlots {
                 .as_ref()
                 .and_then(|gauges| gauges.passed(Limit::Cpu))
         {
+            // The start waits on the guard, as a build waiting for a slot
+            // does: its ticket opens `host:<name>:cpu`, and the guard's next
+            // `yard slot run` takes a slot again once the host is back within
+            // the ceiling.
+            let ticket = taken.keys.get(key).and_then(|need| need.ticket);
+            taken.guarded.entry(Limit::Cpu).or_default().extend(ticket);
             taken.give_back(key);
             self.forget(key);
             self.changed.notify_all();

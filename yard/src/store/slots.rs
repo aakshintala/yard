@@ -85,6 +85,16 @@ impl Store {
         )?)
     }
 
+    /// Give an unclaimed hold a new deadline, `claim_by_ms`: its guard runs
+    /// and has not claimed it yet.
+    pub fn renew_slot_claim(&self, key: &str, claim_by_ms: i64) -> Result<(), StoreError> {
+        self.conn.execute(
+            "UPDATE slot_holds SET claim_by_ms = ?2 WHERE key = ?1 AND claim_by_ms IS NOT NULL",
+            params![key, claim_by_ms],
+        )?;
+        Ok(())
+    }
+
     /// Move a hold's end to `until_ms`.
     pub fn extend_slot_hold(&self, key: &str, until_ms: i64) -> Result<(), StoreError> {
         self.conn.execute(

@@ -198,6 +198,11 @@ fn a_claim_past_the_cpu_ceiling_is_refused_and_gives_the_slot_back() {
         "{refused}"
     );
     assert_eq!(slots.number("run1"), None);
+    // Its ticket is recorded for `host:<name>:cpu`.
+    assert_eq!(
+        slots.guarded(Limit::Cpu),
+        Some(std::collections::BTreeSet::from([TicketId(1)]))
+    );
     assert_eq!(slots.claim("run1", Some(7)), Ok(false));
     slots.set_gauges(Some(reading(Some(30), Some(40))));
     assert_eq!(slots.take("run2", Duration::ZERO, &run), Ok(1));

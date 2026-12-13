@@ -935,9 +935,11 @@ pub fn reserve_unfinished(
     // whose guard has not claimed it keeps its deadline. One past its
     // deadline or its end is dropped unless its guard is still running: one
     // found by its key in `guards`, or, on a host yardd runs, by the pid it
-    // claimed with. An unclaimed hold whose guard is found running is kept as
-    // claimed, with no deadline to give it back at: the guard claims or frees
-    // it, whenever it gets to.
+    // claimed with. An unclaimed hold whose guard is found running stays
+    // unclaimed: the guard has not started its command, so the 30 seconds
+    // between build starts run from its real claim, which checks the CPU
+    // guard as any first claim does (repos.md section 5). One whose deadline
+    // passed while yardd was down gets a fresh one, as the guard is alive.
     let kept = store.slot_holds(host)?;
     let now_ms = crate::ports::job_runner::remote::now_ms();
     for hold in kept.iter().filter(|hold| hold.key.contains(slot::MARK)) {
@@ -951,8 +953,10 @@ pub fn reserve_unfinished(
                 store.drop_slot_hold(&hold.key)?;
                 continue;
             }
-            if runs && unclaimed_for.take().is_some() {
-                store.claim_slot_hold(&hold.key, hold.guard_pid)?;
+            if runs && overdue {
+                let within = i64::try_from(gate::CLAIM_WITHIN.as_millis()).unwrap_or(i64::MAX);
+                store.renew_slot_claim(&hold.key, now_ms.saturating_add(within))?;
+                unclaimed_for = Some(within);
             }
         }
         if ended {

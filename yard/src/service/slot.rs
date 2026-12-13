@@ -963,6 +963,112 @@ mod tests {
         );
     }
 
+    /// A guard running at a restart that has not claimed its slot leaves the
+    /// hold unclaimed: nothing else starts beside it, and the 30 seconds
+    /// between build starts run from the guard's real claim, ten seconds
+    /// later here (repos.md section 5).
+    #[test]
+    fn a_restart_leaves_a_running_guards_unclaimed_hold_and_spaces_from_its_claim() {
+        let config = config(Path::new("/tmp/yard-none"));
+        let (store, clock) = store();
+        let host = config.service.host.clone();
+        let (id, job) = lane(&store, &host);
+        let key = format!("{job}{MARK}1-1");
+        store
+            .keep_slot_hold(&SlotHold {
+                key: key.clone(),
+                host: host.clone(),
+                ticket: Some(id.0),
+                repo: "example/widgets".to_string(),
+                slot: 1,
+                builds: None,
+                mem_mb: 0,
+                disk_gb: 0,
+                until_ms: Some(i64::MAX),
+                claim_by_ms: Some(crate::ports::job_runner::remote::now_ms() + 50_000),
+                guard_pid: None,
+            })
+            .unwrap();
+        let shared = Shared::new(4);
+        let slots = shared.slots(&host);
+        slots.set_clock(clock.clone());
+        slots.set_gauges(Some(crate::gauges::Gauges {
+            cpu_pressure: Some(5),
+            ..Default::default()
+        }));
+        let jobs = crate::ports::job_runner::fake::FakeJobRunner::new();
+        let found = [key.clone()];
+        crate::service::reserve_unfinished(
+            &store,
+            &config,
+            &host,
+            &shared,
+            &jobs,
+            None,
+            Some(&found),
+        )
+        .unwrap();
+        assert!(slots.is_unclaimed(&key));
+        let need = Need::of(&config, "example/widgets", id);
+        let held = crate::service::gate::HeldBack::Spacing { left_secs: 30 };
+        assert_eq!(slots.take("next", Duration::ZERO, &need), Err(held.clone()));
+        clock.advance(Duration::from_secs(10));
+        assert_eq!(slots.claim(&key, Some(7)), Ok(true));
+        assert_eq!(slots.take("next", Duration::ZERO, &need), Err(held));
+        clock.advance(Duration::from_secs(29));
+        assert!(slots.take("next", Duration::ZERO, &need).is_err());
+        clock.advance(Duration::from_secs(1));
+        assert_eq!(slots.take("next", Duration::ZERO, &need), Ok(2));
+    }
+
+    /// The first claim of a guard a restart found running checks the CPU
+    /// guard as any first claim does: past the ceiling it is refused.
+    #[test]
+    fn a_recovered_guards_first_claim_is_refused_past_the_cpu_ceiling() {
+        let config = config(Path::new("/tmp/yard-none"));
+        let (store, _clock) = store();
+        let host = config.service.host.clone();
+        let (id, job) = lane(&store, &host);
+        let key = format!("{job}{MARK}1-1");
+        store
+            .keep_slot_hold(&SlotHold {
+                key: key.clone(),
+                host: host.clone(),
+                ticket: Some(id.0),
+                repo: "example/widgets".to_string(),
+                slot: 1,
+                builds: None,
+                mem_mb: 0,
+                disk_gb: 0,
+                until_ms: Some(i64::MAX),
+                claim_by_ms: Some(crate::ports::job_runner::remote::now_ms() + 50_000),
+                guard_pid: None,
+            })
+            .unwrap();
+        let shared = Shared::new(4);
+        let slots = shared.slots(&host);
+        slots.set_gauges(Some(crate::gauges::Gauges {
+            cpu_pressure: Some(80),
+            max_cpu_pressure: Some(40),
+            ..Default::default()
+        }));
+        let jobs = crate::ports::job_runner::fake::FakeJobRunner::new();
+        let found = [key.clone()];
+        crate::service::reserve_unfinished(
+            &store,
+            &config,
+            &host,
+            &shared,
+            &jobs,
+            None,
+            Some(&found),
+        )
+        .unwrap();
+        let refused = slots.claim(&key, Some(7)).unwrap_err();
+        assert!(refused.contains("CPU"), "{refused}");
+        assert_eq!(slots.number(&key), None);
+    }
+
     /// A hold taken before a restart and not yet claimed by its guard keeps
     /// its deadline, so a guard that died is given up on as before; one past
     /// its deadline, or past its end with its guard gone, is dropped, and one
@@ -1170,7 +1276,7 @@ mod tests {
         assert_eq!(slots.number(&gone.key), None);
         for running in [&overdue, &soon] {
             assert_eq!(slots.number(&running.key), Some(running.slot));
-            assert!(!slots.is_unclaimed(&running.key), "{}", running.key);
+            assert!(slots.is_unclaimed(&running.key), "{}", running.key);
         }
         assert!(slots.is_unclaimed(&waiting.key));
         let kept = store.slot_holds(&host).unwrap();
@@ -1179,8 +1285,10 @@ mod tests {
                 .find(|hold| hold.key == key)
                 .map(|hold| hold.claim_by_ms)
         };
-        assert_eq!(claim_by(&overdue.key), Some(None));
-        assert_eq!(claim_by(&soon.key), Some(None));
+        // A guard found running has not claimed yet: its hold stays
+        // unclaimed, the overdue one with a fresh deadline.
+        assert!(claim_by(&overdue.key).flatten().is_some_and(|by| by > now));
+        assert_eq!(claim_by(&soon.key), Some(Some(now + 5_000)));
         assert_eq!(claim_by(&gone.key), None);
         assert!(claim_by(&waiting.key).flatten().is_some());
         // The guard that gets to its claim later still finds its slot.
