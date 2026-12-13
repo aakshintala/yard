@@ -33,16 +33,21 @@ function dumpDom(chrome, args, options, tries = 3, log = console.log) {
 /* Starts Chrome with `args`, which name `profile` as its --user-data-dir, and resolves to { proc, port } once it
    writes its DevTools port. A launch that exits first with a launch failure on stderr is retried; any other exit, or
    no port in time, rejects. The caller kills `proc`. */
-function launchDevtools(chrome, args, profile, tries = 3, log = console.log) {
+function launchDevtools(chrome, args, profile, tries = 3, log = console.log, portMs = 20000) {
   const attempt = async n => {
     fs.rmSync(path.join(profile, "DevToolsActivePort"), { force: true });
     const proc = spawn(chrome, args, { stdio: ["ignore", "ignore", "pipe"] });
     let err = "";
     proc.stderr.on("data", d => { if (err.length < 1 << 16) err += d; });
     const exited = new Promise(r => proc.once("exit", (code, signal) => r({ code, signal })));
-    const got = await Promise.race([devtoolsPort(profile).then(port => ({ port }), error => ({ error })), exited.then(exit => ({ exit }))]);
+    const got = await Promise.race([devtoolsPort(profile, portMs).then(port => ({ port }), error => ({ error })), exited.then(exit => ({ exit }))]);
     if (got.port) return { proc, port: got.port };
-    if (got.error) { proc.kill(); throw got.error; }
+    if (got.error) {
+      // No port in time: stop Chrome and wait for it to go, so no process outlives the caller's profile cleanup.
+      proc.kill();
+      await Promise.race([exited, new Promise(r => setTimeout(r, 5000))]);
+      throw got.error;
+    }
     // Let stderr drain after the exit, without waiting on a helper that may hold it open.
     await Promise.race([new Promise(r => proc.once("close", r)), new Promise(r => setTimeout(r, 1000))]);
     const e = new Error(`Chrome exited (code ${got.exit.code}, signal ${got.exit.signal}) before its DevTools port: ${err.trim().slice(-2000)}`);

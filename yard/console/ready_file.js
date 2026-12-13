@@ -26,6 +26,6 @@ const parseDevtoolsActivePort = text => {
   const [port, socket] = text.split("\n");
   return /^[1-9]\d*$/.test(port) && /^\/devtools\/browser\/./.test(socket || "") ? Number(port) : undefined;
 };
-const devtoolsPort = profile => readyFile(path.join(profile, "DevToolsActivePort"), parseDevtoolsActivePort);
+const devtoolsPort = (profile, ms) => readyFile(path.join(profile, "DevToolsActivePort"), parseDevtoolsActivePort, ms);
 
 module.exports = { readyFile, devtoolsPort, parseDevtoolsActivePort };

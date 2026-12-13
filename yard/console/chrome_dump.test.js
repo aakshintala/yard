@@ -32,9 +32,9 @@ exec sleep 60
 `, { mode: 0o755 });
   return { file, launches: () => Number(fs.readFileSync(count, "utf8")) };
 };
-const launch = async (c, tries = 3) => {
+const launch = async (c, tries = 3, portMs) => {
   const prof = fs.mkdtempSync(path.join(dir, "prof-"));
-  const { proc, port } = await launchDevtools(c.file, [`--user-data-dir=${prof}`], prof, tries, quiet);
+  const { proc, port } = await launchDevtools(c.file, [`--user-data-dir=${prof}`], prof, tries, quiet, portMs);
   proc.kill();
   return port;
 };
@@ -43,6 +43,7 @@ const launch = async (c, tries = 3) => {
   try {
     for (const [name, err] of [
       ["watchdog", "Teardown watchdog expired; recording dump and terminating."],
+      ["allocator", "[1:1:ERROR:allocator_shim] Trying to load the allocator multiple times. This is *not* supported."],
       ["dyld", "dyld: Library not loaded: @executable_path/../Frameworks/Google Chrome Framework.framework/Versions/1/Google Chrome Framework"],
     ]) {
       const c = fake(name, 1, err);
@@ -69,6 +70,27 @@ const launch = async (c, tries = 3) => {
     const dtOther = fakeDevtools("dtother", 1, "Received signal 11 SEGV_MAPERR");
     await assert.rejects(launch(dtOther), /SEGV_MAPERR/, "devtools: any other crash fails at once");
     assert.equal(dtOther.launches(), 1, "devtools: it is not retried");
+
+    // A launch that times out is not retried, even when its stderr carries a launch-failure line.
+    const slow = path.join(dir, "slow"), slowCount = path.join(dir, "slow.count");
+    fs.writeFileSync(slow, `#!/bin/bash
+n=$(cat '${slowCount}' 2>/dev/null || echo 0); echo $((n + 1)) > '${slowCount}'
+echo 'Teardown watchdog expired; recording dump and terminating.' >&2
+sleep 30
+`, { mode: 0o755 });
+    await assert.rejects(dumpDom(slow, [], { timeout: 300 }, 3, quiet), /Command failed/, "a timed-out dump fails");
+    assert.equal(fs.readFileSync(slowCount, "utf8").trim(), "1", "a timed-out dump is not retried");
+
+    // A DevTools launch that never writes its port rejects, and Chrome is gone when it does.
+    const pidFile = path.join(dir, "silent.pid"), silent = path.join(dir, "silent");
+    fs.writeFileSync(silent, `#!/bin/bash
+echo $$ > '${pidFile}'
+exec sleep 60
+`, { mode: 0o755 });
+    const prof = fs.mkdtempSync(path.join(dir, "prof-"));
+    await assert.rejects(launchDevtools(silent, [`--user-data-dir=${prof}`], prof, 3, quiet, 300), /not complete after 300 ms/, "devtools: no port in time rejects");
+    const pid = Number(fs.readFileSync(pidFile, "utf8"));
+    assert.throws(() => process.kill(pid, 0), { code: "ESRCH" }, "devtools: Chrome has exited when the timeout rejects");
 
     console.log("chrome_dump.test.js: ok");
   } catch (e) {
