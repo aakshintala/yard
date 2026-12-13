@@ -692,6 +692,7 @@ pub(crate) mod tests {
         ticket: crate::types::TicketId,
     ) -> crate::ports::job_runner::JobSpec {
         crate::ports::job_runner::JobSpec {
+            models: None,
             lane: Default::default(),
             command: None,
             slot: None,

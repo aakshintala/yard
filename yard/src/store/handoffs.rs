@@ -68,6 +68,8 @@ pub struct Field {
     shape: Shape,
     need: Need,
     max_lines: Option<usize>,
+    /// A configured form's limit in bytes.
+    max_bytes: Option<usize>,
     pub readers: &'static [Reader],
 }
 
@@ -82,6 +84,7 @@ const fn text(
         shape: Shape::Text,
         need,
         max_lines,
+        max_bytes: None,
         readers,
     }
 }
@@ -96,6 +99,7 @@ const fn shaped(name: &'static str, shape: Shape, need: Need, readers: &'static 
         shape,
         need,
         max_lines: None,
+        max_bytes: None,
         readers,
     }
 }
@@ -149,6 +153,7 @@ const ENDS: [Field; 4] = [
         shape: Shape::Word(QUESTION_KINDS),
         need: Need::No,
         max_lines: None,
+        max_bytes: None,
         readers: &[Role],
     },
     text("checked", Need::No, None, &[Role]),
@@ -157,6 +162,7 @@ const ENDS: [Field; 4] = [
         shape: Shape::Blocked,
         need: Need::No,
         max_lines: None,
+        max_bytes: None,
         readers: &[Role],
     },
 ];
@@ -168,6 +174,9 @@ pub struct Form {
     pub outcomes: &'static [&'static str],
     pub fields: Vec<Field>,
 }
+
+/// The prefix of the node a job records when its node names a `[forms.<name>]`.
+pub const CONFIGURED_FORM: &str = "form:";
 
 const AUTHOR: &[&str] = &["done", "question", "blocked"];
 /// Who reads a diagnosis's fields: the builder, reviewers and roles.
@@ -297,6 +306,55 @@ pub fn validate(node: &str, outcome: &str, form_text: &str) -> Result<Value, Vec
     let Some(shape) = form(node) else {
         return Err(vec![format!("the {node} node has no form")]);
     };
+    validate_against(shape, node, outcome, form_text)
+}
+
+/// A `[forms.<name>]` of config as a form: its own fields, each text, and the
+/// fields a `question` or `blocked` end carries. A field that is `required`
+/// is filled with a `done`. Leaks its names: config loads once.
+pub fn configured_form(name: &str, spec: &crate::conductor::pipeline_load::FormSpec) -> Form {
+    fn leak(text: &str) -> &'static str {
+        Box::leak(text.to_string().into_boxed_str())
+    }
+    let reader = |name: &str| match name {
+        "pr" => Pr,
+        "reviewer" => Reviewer,
+        "author" => Author,
+        _ => Role,
+    };
+    let own = spec.iter().map(|(field, given)| Field {
+        name: leak(field),
+        shape: Shape::Text,
+        need: if given.required {
+            Need::Filled
+        } else {
+            Need::No
+        },
+        max_lines: given.max_lines,
+        max_bytes: given.max_bytes,
+        readers: Box::leak(
+            given
+                .readers
+                .iter()
+                .map(|r| reader(r))
+                .collect::<Vec<_>>()
+                .into_boxed_slice(),
+        ),
+    });
+    Form {
+        name: leak(name),
+        outcomes: AUTHOR,
+        fields: own.chain(ENDS).collect(),
+    }
+}
+
+/// [`validate`] against `shape`, the form of `node`.
+pub fn validate_against(
+    shape: Form,
+    node: &str,
+    outcome: &str,
+    form_text: &str,
+) -> Result<Value, Vec<String>> {
     if form_text.len() > MAX_FORM_BYTES {
         return Err(vec![format!(
             "the form is {} bytes, at most {MAX_FORM_BYTES}",
@@ -343,6 +401,11 @@ pub fn validate(node: &str, outcome: &str, form_text: &str) -> Result<Value, Vec
                     && lines > max
                 {
                     faults.push(format!("`{name}`: {lines} lines, at most {max}"));
+                }
+                if let Some(max) = field.max_bytes
+                    && text.len() > max
+                {
+                    faults.push(format!("`{name}`: {} bytes, at most {max}", text.len()));
                 }
             }
             Shape::Word(words) => match value.as_str() {
@@ -634,7 +697,11 @@ pub const DIAGNOSIS_CLAIMS: [&str; 3] = ["symptoms", "cause", "verdict"];
 /// read, and each only where its form gives the reviewer as a reader: what
 /// the author says of its own reasoning (`approach`, `rejected`, `traps`,
 /// `state`) is never sent.
-pub fn reviewer_claims(author: Option<&Handoff>, diagnosis: Option<&Handoff>) -> String {
+pub fn reviewer_claims(
+    author: Option<&Handoff>,
+    diagnosis: Option<&Handoff>,
+    configured: &dyn Fn(&Handoff) -> Option<Vec<String>>,
+) -> String {
     let mut section = String::from(
         "## The author's claims\n\nWhat the author says of the branch, from its handoff. \
          These are claims to run and check, not facts. A `check` that does not give the \
@@ -643,13 +710,21 @@ pub fn reviewer_claims(author: Option<&Handoff>, diagnosis: Option<&Handoff>) ->
          ignores a test or loosens an assertion, is a finding.\n",
     );
     let fields = |handoff: &Handoff, names: &[&str], section: &mut String| {
+        // A handoff of a job node's configured form is read by that form's
+        // readers: the fields it marks for the reviewer, whatever their names.
+        let own = configured(handoff);
         let form = form(&handoff.node);
-        for name in names {
-            let for_reviewer = form.as_ref().is_some_and(|form| {
-                form.fields
-                    .iter()
-                    .any(|field| field.name == *name && field.readers.contains(&Reader::Reviewer))
-            });
+        let names: Vec<&str> = match &own {
+            Some(fields) => fields.iter().map(String::as_str).collect(),
+            None => names.to_vec(),
+        };
+        for name in &names {
+            let for_reviewer = own.is_some()
+                || form.as_ref().is_some_and(|form| {
+                    form.fields.iter().any(|field| {
+                        field.name == *name && field.readers.contains(&Reader::Reviewer)
+                    })
+                });
             if !for_reviewer {
                 continue;
             }
@@ -818,8 +893,17 @@ impl Store {
                 None => return Err(refuse(format!("a {kind} job does not end with a form"))),
             },
         };
-        let form =
-            validate(node, outcome, form_text).map_err(|faults| refuse(faults.join("\n")))?;
+        // A job node's configured form: the form its fields are checked
+        // against; the handoff is kept under the job's own node.
+        let configured = recorded
+            .as_deref()
+            .and_then(|recorded| recorded.strip_prefix(CONFIGURED_FORM))
+            .and_then(|name| self.forms.get(name).map(|spec| configured_form(name, spec)));
+        let form = match configured {
+            Some(shape) => validate_against(shape, node, outcome, form_text),
+            None => validate(node, outcome, form_text),
+        }
+        .map_err(|faults| refuse(faults.join("\n")))?;
         // A reviewer's findings, and its outcome against them. A verify was
         // sent every open finding of the ticket.
         let sent: Vec<_> = match node {
@@ -916,6 +1000,33 @@ impl Store {
                 handoff_from,
             )
             .optional()?)
+    }
+
+    /// The fields a handoff's configured form marks for the reviewer, when
+    /// its job's node named a `[forms.<name>]` that config still holds.
+    pub fn configured_reviewer_fields(&self, handoff: &Handoff) -> Option<Vec<String>> {
+        self.configured_fields(handoff, "reviewer")
+    }
+
+    /// The fields a handoff's configured form marks for `reader`, when its
+    /// job's node named a `[forms.<name>]` that config still holds.
+    pub fn configured_fields(&self, handoff: &Handoff, reader: &str) -> Option<Vec<String>> {
+        let recorded: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT node FROM jobs WHERE id = ?1",
+                [handoff.job.0],
+                |row| row.get(0),
+            )
+            .optional()
+            .ok()??;
+        let spec = self.forms.get(recorded?.strip_prefix(CONFIGURED_FORM)?)?;
+        Some(
+            spec.iter()
+                .filter(|(_, field)| field.readers.iter().any(|r| r == reader))
+                .map(|(name, _)| name.clone())
+                .collect(),
+        )
     }
 
     /// The ticket's newest handoff from `node` that ended `done`.
@@ -1310,6 +1421,7 @@ mod tests {
         let text = reviewer_claims(
             Some(&handoff("build", build)),
             Some(&handoff("diagnose", diagnose)),
+            &|_| None,
         );
         for claim in [
             "CHANGED-x",
@@ -1325,7 +1437,7 @@ mod tests {
         for word in ["APPROACH", "REJECTED", "TRAPS", "STATE", "REPRODUCE"] {
             assert!(!text.contains(word), "{word}: {text}");
         }
-        let none = reviewer_claims(None, None);
+        let none = reviewer_claims(None, None, &|_| None);
         assert!(none.contains("recorded no handoff"), "{none}");
     }
 
@@ -1532,6 +1644,91 @@ mod tests {
             .end_job_with_form(ticket, Some(&key), &key, "done", "{}")
             .unwrap();
         assert_eq!(handoff.node, "merge");
+    }
+
+    /// A job node's configured form checks the job's end: its required field
+    /// is needed and its limit holds, and the shipped fields are no longer
+    /// asked for.
+    #[test]
+    fn a_job_node_s_configured_form_is_what_its_end_is_checked_against() {
+        let (mut store, _) = store();
+        let spec: crate::conductor::pipeline_load::FormSpec =
+            toml::from_str("[summary]\nrequired = true\nmax_lines = 1\n[notes]\nmax_bytes = 5\n")
+                .unwrap();
+        store.forms.insert("short".to_string(), spec);
+        let (ticket, key) = running_of(&store, JobKind::Build);
+        let job = store.jobs(ticket).unwrap()[0].id;
+        store.set_job_node(job, "form:short").unwrap();
+        // The shipped build fields are not the form's.
+        let reason = refusal(store.end_job_with_form(ticket, Some(&key), &key, "done", GOOD));
+        assert!(reason.contains("`changed`: not a field"), "{reason}");
+        let reason = refusal(store.end_job_with_form(
+            ticket,
+            Some(&key),
+            &key,
+            "done",
+            r#"{"notes": "too long"}"#,
+        ));
+        assert!(reason.contains("`summary`: required"), "{reason}");
+        assert!(reason.contains("`notes`: 8 bytes, at most 5"), "{reason}");
+        store
+            .end_job_with_form(ticket, Some(&key), &key, "done", r#"{"summary": "ok"}"#)
+            .unwrap();
+    }
+
+    /// A configured form's `pr` readers choose the fields a PR body gets.
+    #[test]
+    fn a_configured_form_s_pr_readers_choose_the_pr_fields() {
+        let (mut store, _) = store();
+        let spec: crate::conductor::pipeline_load::FormSpec =
+            toml::from_str("[changed]\nreaders = [\"author\"]\n[check]\nreaders = [\"pr\"]\n")
+                .unwrap();
+        store.forms.insert("short".to_string(), spec);
+        let (ticket, key) = running_of(&store, JobKind::Build);
+        let job = store.jobs(ticket).unwrap()[0].id;
+        store.set_job_node(job, "form:short").unwrap();
+        let handoff = store
+            .end_job_with_form(
+                ticket,
+                Some(&key),
+                &key,
+                "done",
+                r#"{"changed": "CHANGED-x", "check": "CHECK-x"}"#,
+            )
+            .unwrap();
+        assert_eq!(
+            store.configured_fields(&handoff, "pr"),
+            Some(vec!["check".to_string()])
+        );
+    }
+
+    /// A handoff of a configured form is sent to a reviewer by that form's
+    /// readers: its `reviewer` fields, not the shipped build form's.
+    #[test]
+    fn a_configured_form_s_readers_choose_what_a_reviewer_is_sent() {
+        let (mut store, _) = store();
+        let spec: crate::conductor::pipeline_load::FormSpec = toml::from_str(
+            "[changed]\nreaders = [\"author\"]\n[summary]\nreaders = [\"reviewer\"]\n",
+        )
+        .unwrap();
+        store.forms.insert("short".to_string(), spec);
+        let (ticket, key) = running_of(&store, JobKind::Build);
+        let job = store.jobs(ticket).unwrap()[0].id;
+        store.set_job_node(job, "form:short").unwrap();
+        let handoff = store
+            .end_job_with_form(
+                ticket,
+                Some(&key),
+                &key,
+                "done",
+                r#"{"changed": "CHANGED-x", "summary": "SUMMARY-x"}"#,
+            )
+            .unwrap();
+        let text = reviewer_claims(Some(&handoff), None, &|h| {
+            store.configured_reviewer_fields(h)
+        });
+        assert!(text.contains("SUMMARY-x"), "{text}");
+        assert!(!text.contains("CHANGED-x"), "{text}");
     }
 
     #[test]
