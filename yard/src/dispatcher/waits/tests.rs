@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use super::*;
-use crate::ports::github::PrWait;
+use crate::ports::github::{Mergeable, PrWait};
 use crate::ports::job_runner::JobKind;
 
 fn t(n: i64) -> TicketId {
@@ -242,7 +242,14 @@ fn every_wait_maps_to_its_reason() {
     let secs = Duration::from_secs(60);
     let held = |held_by| Wait::Held(secs, held_by);
     let cases = [
-        (Wait::Pr(PrWait::NoChecks), false, Reason::Github, None),
+        (
+            Wait::Pr(PrWait::NoChecks {
+                mergeable: Mergeable::Unknown,
+            }),
+            false,
+            Reason::Github,
+            None,
+        ),
         (Wait::PrNotRead, false, Reason::Github, None),
         (Wait::MergeRefused("no".into()), false, Reason::Merge, None),
         (Wait::ChecksPending, false, Reason::Ci, None),

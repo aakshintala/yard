@@ -6983,7 +6983,7 @@ fn waiting_on(wait: &Wait) -> String {
         Wait::Pr(PrWait::StaleHead { seen, pushed }) => {
             format!("GitHub shows head {seen}, not the pushed {pushed}")
         }
-        Wait::Pr(PrWait::NoChecks) => "the PR has no checks yet".to_string(),
+        Wait::Pr(PrWait::NoChecks { .. }) => "the PR has no checks yet".to_string(),
         Wait::PrNotRead => "the PR was not read".to_string(),
         Wait::MergeRefused(message) => format!("GitHub refused the merge: {message}"),
         Wait::MergeHeld(held) => format!("a merge hold, {held}"),
