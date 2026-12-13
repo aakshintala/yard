@@ -53,7 +53,7 @@ use serde_json::{Value, json};
 
 use super::live::{ORDER, Order};
 use super::permission;
-use super::supervise::{self, LEASE_CHECK, LOST, STOPPED, TIMED_OUT};
+use super::supervise::{self, LOST, STOPPED, TIMED_OUT};
 use crate::session_log;
 
 /// The file the result is kept in.
@@ -77,12 +77,14 @@ fn invalid(message: String) -> io::Error {
 /// Run the job in `dir` on its builtin harness and return how it ended, as
 /// `exit` records it: `0` when the harness ran to its end (the record
 /// says how it went), [`TIMED_OUT`], [`LOST`] or [`STOPPED`].
+/// With `lease`, the host's lease file is read every so often, the duration
+/// beside it, and a lease that has ended stops the job as [`LOST`].
 /// With `own_uid_sends` a `send` on `ctl` is taken from the supervisor's
 /// own user too. With `send_socket` the supervisor listens there as well,
 /// for a worker that cannot enter the job's directory.
 pub fn run(
     dir: &Path,
-    lease: Option<&Path>,
+    lease: Option<(&Path, Duration)>,
     job_timeout: Option<Duration>,
     own_uid_sends: bool,
     send_socket: Option<&Path>,
@@ -173,7 +175,7 @@ pub fn run(
         spec.prompt_tool = Some(permission::prompt_tool(&exe, &socket, permission.wait_secs));
     }
     let lost = Arc::new(AtomicBool::new(false));
-    if let Some(lease) = lease {
+    if let Some((lease, every)) = lease {
         let (lease, handle, lost) = (lease.to_path_buf(), handle.clone(), Arc::clone(&lost));
         thread::spawn(move || {
             loop {
@@ -182,7 +184,7 @@ pub fn run(
                     handle.stop();
                     return;
                 }
-                thread::sleep(LEASE_CHECK);
+                thread::sleep(every);
             }
         });
     }

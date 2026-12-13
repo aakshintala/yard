@@ -1298,6 +1298,7 @@ mod push;
 mod roles;
 mod rounds;
 mod sessions;
+mod settings;
 mod system;
 mod threads;
 mod tickets;
