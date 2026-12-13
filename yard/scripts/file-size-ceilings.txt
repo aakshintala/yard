@@ -634,14 +634,8 @@
 7174 yard/src/ports/job_runner/live/tests.rs
 # t-304: GET /api/system serves running[].stuck beside the ticket row it already builds
 1720 yard/src/service/console.rs
-# t-304: the park cause tests drive real server-written stops, and one end-to-end test covers the cause order
-18648 yard/tests/end_to_end.rs
 # t-304: after merging main, the drawing walk holds this branch's covers list beside main's under-the-bar mask
 1674 app/src/ui_tests.rs
-# t-304: after merging main, this branch's park cause tests sit on top of main's new tests
-18661 yard/tests/end_to_end.rs
-# t-304: after merging main again, this branch's park cause tests sit on top of main's new tests
-18683 yard/tests/end_to_end.rs
 # t-639: head.adopted gains rewritten and abandoned, named in the fold test's HeadAdopted fixture
 5555 yard/src/conductor/position.rs
 # t-639: Lanes::adopt gains a rewritten parameter, one line in each of the 20 test fakes here
@@ -681,3 +675,5 @@
 2216 yard/src/cli.rs
 # t-639: after merging main, the head count of the file
 18407 yard/tests/end_to_end.rs
+# t-304: the park cause tests drive real server-written stops, and one end-to-end test covers the cause order
+18467 yard/tests/end_to_end.rs
