@@ -11002,6 +11002,50 @@ fn a_stop_recorded_after_the_pick_keeps_the_job_from_starting() {
     assert_eq!(count(&world, JobKind::Review), 0);
 }
 
+/// The second review is its own step: its instant failures stop
+/// `second_review` on the model, not `code_review` on it, which keeps
+/// running for other tickets.
+#[test]
+fn second_review_failures_stop_their_own_step_not_the_code_review() {
+    use yard::ports::job_runner::JobOutput;
+    let world = second_review_world(&[("b-1", "b"), ("c-1", "c")]);
+    world
+        .git
+        .set_changed_paths(&["crates/loop/src/reviewer/mod.rs"]);
+    let mut last = None;
+    for _ in 0..2 {
+        // The first review ends well; the second fails before a model turn.
+        world.jobs.script(
+            JobKind::Review,
+            JobState::Succeeded,
+            JobOutput::Review {
+                findings: Vec::new(),
+            },
+        );
+        world.jobs.script_errors(JobKind::Review, "");
+        fail_with(&world, JobKind::Review, "this host refuses harness fiber");
+        let ticket = world.ticket(TicketKind::Task, &[]);
+        let mut conductor = second_review_conductor(&world);
+        conductor.config.dispatch_stop_after = 2;
+        last = Some(conductor.run(ticket).unwrap());
+    }
+    let last = last.unwrap();
+    assert!(stopped_at(&last, JobKind::Review), "{last:?}");
+    let stops = world.store.dispatch_stops().unwrap();
+    assert_eq!(stops.len(), 1);
+    assert_eq!(
+        (stops[0].node.as_str(), stops[0].model.as_str()),
+        ("second_review", "c-1")
+    );
+    assert!(
+        world
+            .store
+            .dispatch_stop("test-host", "code_review", "c-1")
+            .unwrap()
+            .is_none()
+    );
+}
+
 /// A pass that dies just after the review's retry has started, with
 /// `job.retried` in the record.
 fn dies_once_the_retry_starts(world: &World, ticket: TicketId) {

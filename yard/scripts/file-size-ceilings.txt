@@ -20,7 +20,7 @@
 # t-548: the dispatch stop (models.md, amendment 2026-12-11) adds its config field, wait reason, command and test plumbing here
 17657 yard/src/cli.rs
 # t-548: the dispatch stop (models.md, amendment 2026-12-11) adds its config field, wait reason, command and test plumbing here
-9249 yard/src/conductor/drive.rs
+9255 yard/src/conductor/drive.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 4740 yard/src/conductor/position.rs
 # t-548: the dispatch stop (models.md, amendment 2026-12-11) adds its config field, wait reason, command and test plumbing here
@@ -76,7 +76,7 @@
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 9345 yard/src/worker/tests.rs
 # t-548: the dispatch stop (models.md, amendment 2026-12-11) adds its config field, wait reason, command and test plumbing here
-18050 yard/tests/end_to_end.rs
+18094 yard/tests/end_to_end.rs
 # t-548: the dispatch stop (models.md, amendment 2026-12-11) adds its config field, wait reason, command and test plumbing here
 2420 yard/tests/job_end.rs
 1929 yard/tests/position_fold.rs

@@ -6235,9 +6235,15 @@ impl Conductor<'_> {
             self.save_wip(spec.ticket, job)?;
         }
         if let Some((_, by)) = stopped {
+            let went_on = reached_model(&result);
             let spent = (result.tokens, result.usage);
             self.store
                 .end_job_with_next_write(spec.ticket, job, state, &result.log, spent);
+            // A job stopped after a model turn ends the run of instant
+            // failures; one stopped before it neither counts nor resets.
+            if went_on {
+                self.dispatch_went_on(spec, job, true)?;
+            }
             return Err(Halt::Park(ParkReport {
                 step,
                 reason: ParkReason::Stopped,
@@ -8485,7 +8491,7 @@ fn answered_park(
 }
 
 mod dispatch_stop;
-use dispatch_stop::Counted;
+use dispatch_stop::{Counted, reached_model};
 
 #[cfg(test)]
 mod tests {

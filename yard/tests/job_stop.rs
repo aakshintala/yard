@@ -34,6 +34,10 @@ struct Stopped<'a> {
 }
 
 impl JobRunner for Stopped<'_> {
+    fn pick(&self, spec: &JobSpec) -> Option<Pick> {
+        self.inner.pick(spec)
+    }
+
     fn start(&self, key: &str, spec: &JobSpec) -> Result<JobHandle, PortError> {
         let handle = self.inner.start(key, spec)?;
         if spec.kind == self.kind {
@@ -112,6 +116,18 @@ impl World {
         state: JobState,
         output: JobOutput,
     ) -> Outcome {
+        self.run_stopping_with(ticket, kind, state, output, &|_| {})
+    }
+
+    /// [`World::run_stopping`] with `setup` run on the runner first.
+    fn run_stopping_with(
+        &self,
+        ticket: TicketId,
+        kind: JobKind,
+        state: JobState,
+        output: JobOutput,
+        setup: &dyn Fn(&FakeJobRunner),
+    ) -> Outcome {
         let during = |inner: &FakeJobRunner| {
             let by = Some("admin".to_string());
             stop_jobs(&self.store, ticket, &by, "testing", None, &|key| {
@@ -126,6 +142,7 @@ impl World {
             waited: Cell::new(false),
             during: &during,
         };
+        setup(&jobs.inner);
         jobs.inner.script(kind, state, output);
         let outcome = self.run(ticket, &jobs);
         assert_eq!(jobs.inner.stopped().len(), 1);
@@ -902,4 +919,54 @@ fn the_stop_report_goes_to_the_taker_an_open_stopped_park_keeps() {
             .len()
     };
     assert_eq!((reports("flywheel"), reports("switchyard")), (1, 0));
+}
+
+/// A job stopped after a model turn went past one: it ends the run of
+/// instant failures of its step, so four in all, with it between, leave the
+/// next identical failure the first of a new run, not the fifth.
+#[test]
+fn a_job_stopped_after_a_model_turn_ends_the_run_of_instant_failures() {
+    let world = World::new("run");
+    let ticket = world.ticket();
+    let failed = |job: i64, after: u32| {
+        world
+            .store
+            .dispatch_failed(
+                "test-host",
+                "build",
+                "m-1",
+                yard::types::JobId(1000 + job),
+                "this host refuses harness fiber",
+                after,
+            )
+            .unwrap()
+    };
+    for job in 1..=4 {
+        assert!(failed(job, 5).is_none());
+    }
+    let outcome = world.run_stopping_with(
+        ticket,
+        JobKind::Build,
+        JobState::Failed,
+        JobOutput::None,
+        &|inner| {
+            inner.use_list(
+                JobKind::Build,
+                Tier::Normal,
+                vec![yard::ports::job_runner::live::Model {
+                    harness: None,
+                    model: "m-1".to_string(),
+                    effort: None,
+                    family: "a".to_string(),
+                    provider: "p-a".to_string(),
+                }],
+            );
+            inner.use_tokens(Some(100));
+        },
+    );
+    assert!(matches!(outcome, Outcome::Park(_)), "{outcome:?}");
+    assert_eq!(the_park(&world, ticket).reason, ParkReason::Stopped);
+    // The fifth identical failure is the first of a new run.
+    assert!(failed(5, 5).is_none());
+    assert!(world.store.dispatch_stops().unwrap().is_empty());
 }

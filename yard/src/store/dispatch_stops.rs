@@ -19,9 +19,6 @@ use crate::types::{JobId, Timestamp};
 /// The longest error a stop shows, in bytes.
 const ERROR_MAX: usize = 300;
 
-/// How much of an error is compared, in bytes: past it two errors are one.
-const KEY_MAX: usize = 16 * 1024;
-
 /// One stop in force, or one ended by a resume.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct DispatchStop {
@@ -75,7 +72,7 @@ pub fn stopped_why(host: &str, error: &str) -> String {
 /// `text` with its ids and numbers stripped: each run of digits reads `#`,
 /// and so does a word that is a hex id (6 or more hex digits and dashes
 /// holding a digit), whose letters would otherwise tell two ids apart. The
-/// text is kept whole, its lines joined by one space, up to [`KEY_MAX`].
+/// text is kept whole, its lines joined by one space.
 /// Two failures are the same error when this is equal.
 pub fn error_key(text: &str) -> String {
     let mut key = String::new();
@@ -101,11 +98,7 @@ pub fn error_key(text: &str) -> String {
                 }
             }
         }
-        if key.len() >= KEY_MAX {
-            break;
-        }
     }
-    cut(&mut key, KEY_MAX);
     key
 }
 
@@ -155,7 +148,8 @@ impl Store {
     /// when it is not. At `after` in a row, the step is stopped on the host:
     /// `dispatch.stopped` is appended, the role `[alerts] host` names gets
     /// one alert, and the stop is returned. Nothing new while a stop of the
-    /// step on the host is in force, or for a job already counted.
+    /// step on the host is in force, or for a job already counted in the run
+    /// (however many other jobs were counted since).
     pub fn dispatch_failed(
         &self,
         host: &str,
@@ -170,27 +164,32 @@ impl Store {
             if self.dispatch_stop(host, node, model)?.is_some() {
                 return Ok(None);
             }
-            let before: Option<(String, i64, u32)> = self
+            let before: Option<(String, String, u32)> = self
                 .conn
                 .query_row(
-                    "SELECT key, job, count FROM dispatch_streaks
+                    "SELECT key, jobs, count FROM dispatch_streaks
                      WHERE host = ?1 AND node = ?2 AND model = ?3",
                     params![host, node, model],
                     |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
                 )
                 .optional()?;
-            let count = match before {
-                Some((_, counted, _)) if counted == job.0 => return Ok(None),
-                Some((was, _, count)) if was == key => count + 1,
-                _ => 1,
+            // The ids of the jobs counted in the run this failure is part of.
+            let (count, jobs) = match before {
+                Some((was, jobs, count)) if was == key => {
+                    if jobs.split(',').any(|counted| counted == job.0.to_string()) {
+                        return Ok(None);
+                    }
+                    (count + 1, format!("{jobs},{}", job.0))
+                }
+                _ => (1, job.0.to_string()),
             };
             if count < after.max(1) {
                 self.conn.execute(
-                    "INSERT INTO dispatch_streaks (host, node, model, key, error, job, count)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                    "INSERT INTO dispatch_streaks (host, node, model, key, error, job, jobs, count)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
                      ON CONFLICT (host, node, model)
-                     DO UPDATE SET key = ?4, error = ?5, job = ?6, count = ?7",
-                    params![host, node, model, key, error, job.0, count],
+                     DO UPDATE SET key = ?4, error = ?5, job = ?6, jobs = ?7, count = ?8",
+                    params![host, node, model, key, error, job.0, jobs, count],
                 )?;
                 return Ok(None);
             }
@@ -425,6 +424,9 @@ mod tests {
         );
         let long = |tail: &str| format!("{} {tail}", "x".repeat(400));
         assert_ne!(error_key(&long("a")), error_key(&long("b")));
+        // Nor after the 16 KiB a key once held.
+        let huge = |tail: &str| format!("{} {tail}", "x".repeat(20_000));
+        assert_ne!(error_key(&huge("because a")), error_key(&huge("because b")));
         // What a stop shows is still the first line, cut short.
         assert_eq!(error_shown("\n first 12 line\nsecond"), "first # line");
         assert!(error_shown(&long("a")).len() <= ERROR_MAX);
@@ -445,6 +447,28 @@ mod tests {
         assert!(
             store
                 .dispatch_failed("box", "fix", "m", JobId(2), "error a", 2)
+                .unwrap()
+                .is_some()
+        );
+    }
+
+    /// Two jobs offered again and again, in turn, are still two jobs.
+    #[test]
+    fn jobs_offered_in_turn_count_once_each() {
+        let (store, _) = store();
+        for _ in 0..4 {
+            for job in [JobId(1), JobId(2)] {
+                assert_eq!(
+                    store
+                        .dispatch_failed("box", "fix", "m", job, "error a", 3)
+                        .unwrap(),
+                    None
+                );
+            }
+        }
+        assert!(
+            store
+                .dispatch_failed("box", "fix", "m", JobId(3), "error a", 3)
                 .unwrap()
                 .is_some()
         );

@@ -5,8 +5,8 @@
 use std::fs::File;
 
 use super::{
-    Conductor, Facts, Halt, JobId, JobKind, JobResult, JobSpec, JobState, Pipeline, Step,
-    StoreError, Wait, author_node, is_reviewer, never_reached_model,
+    Conductor, Facts, Halt, JobId, JobKind, JobResult, JobSpec, JobState, Pipeline, REVIEWS,
+    SECOND_REVIEW, Step, StoreError, Wait, author_node, is_reviewer, never_reached_model,
 };
 
 impl Conductor<'_> {
@@ -32,16 +32,7 @@ impl Conductor<'_> {
             .as_deref()
             .map(read_capped)
             .unwrap_or_default();
-        let usage = &result.usage;
-        let used = result.tokens.unwrap_or(0) > 0
-            || [
-                usage.input_tokens,
-                usage.output_tokens,
-                usage.cache_read_tokens,
-                usage.cache_write_tokens,
-            ]
-            .iter()
-            .any(|count| count.unwrap_or(0) > 0);
+        let used = reached_model(result);
         let known = never_reached_model(state, &text).is_some();
         let error = match text.trim().is_empty() {
             false => text,
@@ -71,11 +62,28 @@ impl Conductor<'_> {
 
     /// The pipeline node whose step a job of `spec` belongs to: an author's
     /// own (`repair` and `merge` apart from `build` and `fix`), else its
-    /// review node, a verify's being the node it closes the findings of.
+    /// review node, a verify's being the node it closes the findings of. A
+    /// review is the second review's when `review_step` would run it as that:
+    /// the first reviews are done, and the second review is due and not yet
+    /// recorded; else it is the code review's.
     pub(super) fn stop_node(&self, spec: &JobSpec) -> Result<String, Halt> {
         Ok(match (author_node(spec), spec.kind) {
             (Some(node), _) => node.to_string(),
-            (None, JobKind::Review) => "code_review".to_string(),
+            (None, JobKind::Review) => {
+                let facts = Facts::fold(&self.events(spec.ticket)?);
+                let second = REVIEWS.iter().all(|kind| facts.reviewed.contains(kind))
+                    && facts.resolution.is_empty()
+                    && facts.second_review_runs()
+                    && !facts
+                        .reviewed_nodes
+                        .iter()
+                        .any(|node| node == SECOND_REVIEW);
+                match second {
+                    true => SECOND_REVIEW,
+                    false => "code_review",
+                }
+                .to_string()
+            }
             (None, JobKind::Behaviour) => "behaviour_review".to_string(),
             (None, JobKind::Verify) => Pipeline::default_pipeline()
                 .verify_node(&Facts::fold(&self.events(spec.ticket)?))
@@ -148,6 +156,20 @@ impl Conductor<'_> {
         }
         Ok(())
     }
+}
+
+/// Whether `result`'s tokens or usage say its job reached a model.
+pub(super) fn reached_model(result: &JobResult) -> bool {
+    let usage = &result.usage;
+    result.tokens.unwrap_or(0) > 0
+        || [
+            usage.input_tokens,
+            usage.output_tokens,
+            usage.cache_read_tokens,
+            usage.cache_write_tokens,
+        ]
+        .iter()
+        .any(|count| count.unwrap_or(0) > 0)
 }
 
 /// What counting a failure toward a dispatch stop did.
