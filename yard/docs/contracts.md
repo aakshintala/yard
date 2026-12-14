@@ -312,7 +312,7 @@ Edit it for: Nothing but the entry.
 
 ### `src/cli/doctor.rs`
 
-Holds: `yard doctor` and the checks `yardd` will not start without.
+Holds: `yard doctor` and the checks `yardd` will not start without. They open no descriptor on the store: `yard config reload` runs them in a running `yardd`, where closing one drops its connections' locks (t-745).
 
 Edit it for: What an install must have before a ticket runs.
 
@@ -363,6 +363,12 @@ Edit it for: A key joining the list, a bound.
 Holds: The stored rows, admin's rule and the `setting.*` events.
 
 Edit it for: How a set value is stored.
+
+### `src/service/quick_check.rs`
+
+Holds: `pragma quick_check` on the store at `yardd`'s start (D-745-1): before anything writes the store, a failure writes `<store>.quick_check_failed` beside it and exits 3; the next start that passes alerts the owner and the coordinator and renames the marker to `<store>.quick_check_failed.<unix ms>`.
+
+Edit it for: What `yardd` checks of the store before it opens it.
 
 ### `src/service/actor.rs`
 

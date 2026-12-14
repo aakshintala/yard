@@ -382,3 +382,35 @@ fn yardd_refuses_to_start_on_a_pipeline_that_would_park_an_open_ticket() {
     assert!(line.contains("will park pipeline_changed: t-1"), "{line}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A store that fails `pragma quick_check` stops `yardd` at start with exit
+/// 3, its bytes untouched and the marker written beside it (t-745,
+/// D-745-1).
+#[test]
+fn yardd_exits_3_on_a_store_that_fails_quick_check() {
+    let dir = PathBuf::from("/tmp").join(format!("yardd-quick-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let text = include_str!("../yard.example.toml");
+    std::fs::write(dir.join("yard.toml"), text).unwrap();
+    let config = yard::config::Config::parse(text, &dir).unwrap();
+    drop(Store::open(&config.database, Arc::new(SystemClock)).unwrap());
+    let mut bytes = std::fs::read(&config.database).unwrap();
+    let page = u16::from_be_bytes([bytes[16], bytes[17]]) as usize;
+    bytes[page..page + 64].fill(0xff);
+    std::fs::write(&config.database, &bytes).unwrap();
+
+    let out = hermetic::command(env!("CARGO_BIN_EXE_yardd"))
+        .arg("--config")
+        .arg(dir.join("yard.toml"))
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(3), "{stderr}");
+    assert!(stderr.contains("fails quick_check"), "{stderr}");
+    assert_eq!(std::fs::read(&config.database).unwrap(), bytes);
+    let marker = yard::service::quick_check::marker(&config.database);
+    assert!(marker.exists(), "{stderr}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

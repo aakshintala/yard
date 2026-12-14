@@ -1024,3 +1024,72 @@ fn doctor_reports_auto_merge_from_yardds_answer() {
             .is_some_and(|n| n.contains("yardd is not answering"))
     }));
 }
+
+/// Whether another process finds a read lock on the store's main file in the
+/// range SQLite's SHARED lock takes (`PENDING_BYTE + 2`, 510 bytes). It asks
+/// from a forked child with a descriptor of its own: `F_GETLK` skips the
+/// asker's own locks.
+fn shared_lock_held(database: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    let name = std::ffi::CString::new(database.as_os_str().as_bytes()).unwrap();
+    // SAFETY: the child calls only async-signal-safe functions before
+    // `_exit`, as `fork` in a threaded process requires.
+    unsafe {
+        match libc::fork() {
+            -1 => panic!("fork failed"),
+            0 => {
+                let fd = libc::open(name.as_ptr(), libc::O_RDWR);
+                let mut lock: libc::flock = std::mem::zeroed();
+                lock.l_type = libc::F_WRLCK as _;
+                lock.l_whence = libc::SEEK_SET as _;
+                lock.l_start = 0x4000_0002;
+                lock.l_len = 510;
+                let asked = fd >= 0 && libc::fcntl(fd, libc::F_GETLK, &mut lock) == 0;
+                libc::_exit(match (asked, lock.l_type as i32 == libc::F_UNLCK as i32) {
+                    (false, _) => 2,
+                    (true, true) => 0,
+                    (true, false) => 1,
+                })
+            }
+            child => {
+                let mut status = 0;
+                assert_eq!(libc::waitpid(child, &mut status, 0), child);
+                assert!(libc::WIFEXITED(status));
+                match libc::WEXITSTATUS(status) {
+                    0 => false,
+                    1 => true,
+                    other => panic!("the lock probe failed with {other}"),
+                }
+            }
+        }
+    }
+}
+
+/// t-745: `yard config reload` runs the start checks inside the running
+/// `yardd`, and the check of the database opens it for writing and closes
+/// that descriptor. POSIX drops every lock a process holds on a file when
+/// the process closes any descriptor of it, so a connection of `yardd`'s own
+/// loses the SHARED lock that keeps another process out of a WAL store
+/// (sqlite.org/howtocorrupt.html, 2.2).
+#[test]
+fn the_start_checks_leave_a_store_connections_locks_alone() {
+    let dir = temp_dir("lock-kept");
+    let path = install(&dir);
+    let config = Config::load(&path).unwrap();
+    let store = crate::store::Store::open(
+        &config.database,
+        std::sync::Arc::new(crate::ports::clock::SystemClock),
+    )
+    .unwrap();
+    assert!(
+        shared_lock_held(&config.database),
+        "an open WAL connection holds the SHARED lock"
+    );
+    let _ = start_checks(&config);
+    assert!(
+        shared_lock_held(&config.database),
+        "start_checks closed a descriptor of the store and dropped the connection's lock"
+    );
+    drop(store);
+    let _ = fs::remove_dir_all(&dir);
+}

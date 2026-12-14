@@ -115,13 +115,16 @@ pub fn start_checks(config: &Config) -> Vec<Check> {
         .iter()
         .map(|(key, dir)| Check::new(*key, writable(dir)))
         .collect();
-    // The database itself, when it is there already.
+    // The database itself, when it is there already. Asked with `access`,
+    // which opens no descriptor: `yard config reload` runs these checks in
+    // a running `yardd`, and closing any descriptor of the store drops every
+    // lock its SQLite connections hold on it (t-745;
+    // sqlite.org/howtocorrupt.html, 2.2).
     if config.database.exists() {
-        let open = OpenOptions::new().write(true).open(&config.database);
-        let open = open
-            .map(drop)
-            .map_err(|error| format!("{}: {error}", config.database.display()));
-        checks[0].problem = checks[0].problem.take().or(open.err());
+        checks[0].problem = checks[0]
+            .problem
+            .take()
+            .or(may_write(&config.database).err());
     }
     for file in brief_files() {
         let path = config.jobs.briefs.join(&file);
@@ -131,6 +134,23 @@ pub fn start_checks(config: &Config) -> Vec<Check> {
         checks.push(Check::new(format!("[jobs] briefs {file}"), read));
     }
     checks
+}
+
+/// Whether this process may write `path`, asked of the kernel with no
+/// descriptor opened on it.
+fn may_write(path: &Path) -> Result<(), String> {
+    use std::os::unix::ffi::OsStrExt;
+    let name = std::ffi::CString::new(path.as_os_str().as_bytes())
+        .map_err(|error| format!("{}: {error}", path.display()))?;
+    // SAFETY: `name` is a NUL-terminated string that outlives the call.
+    match unsafe { libc::access(name.as_ptr(), libc::W_OK) } {
+        0 => Ok(()),
+        _ => Err(format!(
+            "{}: {}",
+            path.display(),
+            std::io::Error::last_os_error()
+        )),
+    }
 }
 
 /// `files/` against the database (console-api.md, Amendment 2026-12-06
