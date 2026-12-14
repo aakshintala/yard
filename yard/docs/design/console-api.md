@@ -919,7 +919,7 @@ Five cards describe faults a role repairs. They go to that role, and reach the o
 | A role reached its day's token cap | The role that paces the work | `[alerts] token_cap = "flywheel"` |
 | An activation ended badly twice | The role that runs the machines | `[alerts] activation_failed = "switchyard"` |
 
-Each role key takes a role's name or a list of names: the first takes the alert and the rest get a copy. A name that is not a configured role, or an empty list, fails config load.
+Each role key takes a role's name or a list of names: the first takes the alert and the rest get a copy. A name that is not a configured role, or an empty list, fails config load. A role listed twice counts once. Yard records each copy when it writes it, so the alert's end closes every copy, whatever the list says by then.
 
 The same table routes the condition alerts of parks.md section 1, which are not among the five and get no owner card:
 

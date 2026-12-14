@@ -9,8 +9,8 @@ use serde::{Deserialize, Deserializer};
 use super::Config;
 
 /// One role or a list of roles, as an `[alerts]` key takes them. The first
-/// takes the alert; a condition's alert and clearing line go to each of
-/// the others too.
+/// takes the alert; each of the others gets a copy, and the copy is closed
+/// with the alert. A role named twice counts once.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RoleList(Vec<String>);
 
@@ -32,6 +32,14 @@ impl RoleList {
     pub fn names(&self) -> &[String] {
         &self.0
     }
+
+    /// The list as the file writes it: a name alone, or an array of names.
+    pub fn value(&self) -> toml::Value {
+        match self.0.as_slice() {
+            [name] => toml::Value::String(name.clone()),
+            names => toml::Value::Array(names.iter().cloned().map(toml::Value::String).collect()),
+        }
+    }
 }
 
 impl PartialEq<&str> for RoleList {
@@ -48,12 +56,19 @@ impl<'de> Deserialize<'de> for RoleList {
             One(String),
             Many(Vec<String>),
         }
-        let names = match OneOrMany::deserialize(deserializer)
+        let listed = match OneOrMany::deserialize(deserializer)
             .map_err(|_| D::Error::custom("a role's name or a list of role names"))?
         {
             OneOrMany::One(name) => vec![name],
             OneOrMany::Many(names) => names,
         };
+        // A role named twice takes one alert and one copy.
+        let mut names: Vec<String> = Vec::with_capacity(listed.len());
+        for name in listed {
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        }
         if names.is_empty() {
             return Err(D::Error::custom("an empty list names no role"));
         }
@@ -354,6 +369,21 @@ mod tests {
         let routing = config.park_routing();
         assert_eq!(routing.questions, config.questions);
         assert_eq!(routing.ratifiers, ratifiers);
+    }
+
+    #[test]
+    fn a_role_named_twice_in_a_list_counts_once() {
+        let config = parse("[alerts]\nmain = [\"flywheel\", \"flywheel\"]\n").unwrap();
+        assert_eq!(config.alerts.main, "flywheel");
+        let config = parse(
+            "[roles.ops]\n\n[alerts]\nmain = [\"flywheel\", \"ops\", \"flywheel\", \"ops\"]\n",
+        )
+        .unwrap();
+        assert_eq!(config.alerts.main.names(), ["flywheel", "ops"]);
+        assert_eq!(
+            config.alerts.main.value(),
+            toml::Value::Array(vec!["flywheel".into(), "ops".into()])
+        );
     }
 
     #[test]

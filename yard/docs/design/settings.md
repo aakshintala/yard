@@ -56,7 +56,7 @@ Operating settings, the whole list:
 | `console.stuck_minutes` | 60 | At least 5. When a running job is called stuck |
 | `console.quota_warn_pct` | 20 | 1 to 100. Under this percent left, System names the subscription that runs out first (console-api.md (System)) |
 | `console.silent_minutes` | 120 | 10 to 1440. Minutes a post a role owes on may wait before System calls the role silent (console-api.md (System)) |
-| `alerts.host`, `alerts.github_repo`, `alerts.ci_queued`, `alerts.activation_failed` | `switchyard` | A configured role's name. Who gets that alert from `yardd` (console-api.md (Alerts a role acts on)) |
+| `alerts.host`, `alerts.github_repo`, `alerts.ci_queued`, `alerts.activation_failed` | `switchyard` | A configured role's name, or a list of them: the first takes the alert and the rest get a copy. Who gets that alert from `yardd` (console-api.md (Alerts a role acts on)) |
 | `alerts.token_cap` | `flywheel` | The same |
 | `alerts.owner_after_minutes` | 60 | At least 1. Minutes an alert may go unanswered by its role before the owner gets it |
 | `console.yardd_replies_to` | The role `unknown_filer` names | A configured role's name. Who reads the owner's reply to a post from `yardd` (console-api.md (A reply to `yardd`)) |

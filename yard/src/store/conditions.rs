@@ -856,13 +856,26 @@ impl Store {
     /// with `body`. An alert from before alerts to a role were topics gets
     /// the clearing line as a note replying to it, as it did then.
     fn clear_alert(&self, name: &str, alert: i64, body: &str) -> Result<(), StoreError> {
+        // The roles the alert went to, as it was raised: its own addressee
+        // and each copy kept for it, then the roles `[alerts]` names now,
+        // for a copy written before copies were kept.
         let (role, also) = self.condition_roles_now(name);
-        for to in std::iter::once(role.as_str()).chain(also.iter().map(String::as_str)) {
-            let root = match to == role {
-                true => Some(alert),
-                false => self.alert_copy(alert, to)?,
+        let mut roots = vec![(self.post(alert)?.addressee, alert)];
+        for copy in self.alert_copies(name)? {
+            roots.push((self.post(copy)?.addressee, copy));
+        }
+        for to in &also {
+            if let Some(copy) = self.alert_copy(alert, to)?
+                && !roots.iter().any(|(_, root)| *root == copy)
+            {
+                roots.push((to.clone(), copy));
+            }
+        }
+        for (to, root) in roots {
+            let to = match to.is_empty() {
+                true => role.clone(),
+                false => to,
             };
-            let Some(root) = root else { continue };
             let post = self.post(root)?;
             match self.is_root(&post)? {
                 true if self.refuse_closed(root).is_ok() => {
@@ -872,7 +885,7 @@ impl Store {
                 false => {
                     self.new_post(&NewPost {
                         sender: "yardd".to_string(),
-                        addressee: Some(to.to_string()),
+                        addressee: Some(to),
                         kind: PostKind::Note,
                         ticket: None,
                         reply_to: Some(root),
@@ -881,6 +894,8 @@ impl Store {
                 }
             }
         }
+        self.conn
+            .execute("DELETE FROM alert_copies WHERE key = ?1", [name])?;
         Ok(())
     }
 
@@ -1088,8 +1103,12 @@ impl Store {
                 &[],
                 headline.as_deref(),
             )?;
-            if to == role {
-                first = post.id;
+            match to == role {
+                true => first = post.id,
+                // Kept, so the clearing finds it whatever `[alerts]` says
+                // by then.
+                false if kind == PostKind::Alert => self.keep_alert_copy(name, post.id)?,
+                false => {}
             }
         }
         Ok(first)
@@ -1166,6 +1185,93 @@ mod tests {
             .into_iter()
             .filter(|post| post.addressee == addressee)
             .collect()
+    }
+
+    /// The routing of a config with roles `ops`, `pace` and `design` added,
+    /// and `[alerts]` set by `alerts`.
+    fn routed(alerts: &str) -> crate::store::ParkRouting {
+        let text = format!(
+            "{}\n[roles.ops]\n\n[roles.pace]\n\n[roles.design]\n\n[alerts]\n{alerts}\n",
+            crate::config::testing::text("yard.db")
+        );
+        crate::config::Config::parse(&text, std::path::Path::new(""))
+            .unwrap()
+            .park_routing()
+    }
+
+    fn open_alerts(store: &Store, roles: &[&str]) -> Vec<bool> {
+        roles
+            .iter()
+            .map(|role| {
+                let [alert] = posts_to(store, role)
+                    .into_iter()
+                    .filter(|post| post.kind == PostKind::Alert)
+                    .collect::<Vec<_>>()
+                    .try_into()
+                    .unwrap_or_else(|posts| panic!("{role} has one alert: {posts:?}"));
+                store.topic(alert.id).unwrap().open
+            })
+            .collect()
+    }
+
+    /// console-api.md (Alerts a role acts on): each role a key lists after
+    /// the first gets a copy of the alert, and the alert's end closes every
+    /// copy, whatever `[alerts]` says by then.
+    #[test]
+    fn a_condition_alert_closes_the_copies_it_wrote_after_the_routes_change() {
+        let (mut store, _) = store();
+        store
+            .set_routing(routed("main = [\"ops\", \"pace\"]"))
+            .unwrap();
+        let t = ticket(&store, "a", &[]).id;
+        store.condition_hold("main:r", t).unwrap();
+        assert!(store.condition_alert("main:r", 0, Some("test")).unwrap());
+        assert_eq!(open_alerts(&store, &["ops", "pace"]), [true, true]);
+        // A reload drops pace from the key, and adds design.
+        store
+            .set_routing(routed("main = [\"ops\", \"design\"]"))
+            .unwrap();
+        assert!(store.condition_release("main:r", t).unwrap());
+        assert_eq!(open_alerts(&store, &["ops", "pace"]), [false, false]);
+        assert!(
+            posts_to(&store, "design").is_empty(),
+            "no copy was written to design, so nothing clears there"
+        );
+    }
+
+    /// The five alerts that are not conditions' own: a key's list reaches
+    /// every role, and the cause's end closes each copy.
+    #[test]
+    fn a_role_alert_goes_to_every_role_its_key_lists_and_ends_with_all_of_them() {
+        let (mut store, _) = store();
+        store
+            .set_routing(routed("host = [\"ops\", \"pace\", \"ops\"]"))
+            .unwrap();
+        store.waiter_opened("ops", None).unwrap();
+        let raise = || crate::store::alerts::Raise {
+            kind: crate::store::alerts::AlertKind::Host,
+            key: "host box".to_string(),
+            card: crate::store::cards::Card {
+                first: "Box is down".to_string(),
+                means: "One ticket waits.".to_string(),
+                act: Vec::new(),
+                evidence: Vec::new(),
+                detail: None,
+                key: None,
+            },
+            ticket: None,
+            subject: None,
+            away: None,
+        };
+        store.raise_alert(raise()).unwrap().expect("an alert");
+        assert_eq!(open_alerts(&store, &["ops", "pace"]), [true, true]);
+        // The copy is a fault alert too: its holder cannot close it early.
+        let copy = posts_to(&store, "pace")[0].id;
+        assert!(store.close_topic(copy, "pace", Some("done")).is_err());
+        // The routes change before the cause ends.
+        store.set_routing(routed("host = \"ops\"")).unwrap();
+        assert_eq!(store.end_alerts("host box", "Box is back").unwrap(), 1);
+        assert_eq!(open_alerts(&store, &["ops", "pace"]), [false, false]);
     }
 
     #[test]
