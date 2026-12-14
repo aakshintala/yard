@@ -37,7 +37,8 @@ side-settings "" 0 764 300 36 bg=#e0e0e0 ink=#202020 label="Settings"
 - "Settings" 16 772 50 20 bg=#e0e0e0 ink=#202020
 main "" 300 28 900 772 bg=#e0e0e0 ink=#202020
 channel "" 300 28 900 772 bg=#e0e0e0 ink=#202020
-- "Identities" 316 42 804 21 bg=#e0e0e0 ink=#202020
+- "Identities" 316 36 804 21 bg=#e0e0e0 ink=#202020
+channel-counts "4 threads, 1 needs you" 316 57 804 12 bg=#e0e0e0 ink=#808080
 - "More" 1140 42 32 20 bg=#e0e0e0 ink=#202020
 channel-list "" 300 77 900 663 bg=#e0e0e0 ink=#202020
 - "2 Dec" 735 164 30 12 bg=#e0e0e0 ink=#808080
@@ -57,14 +58,13 @@ mark-owner "" 316 268 28 28 bg=#e0e0e0 ink=#202020
 - "2 replies" 354 318 44 12 bg=#e0e0e0 ink=#606060
 - "Last reply 12:01" 426 318 80 12 bg=#e0e0e0 ink=#808080
 - "29 Nov" 731 352 38 12 bg=#e0e0e0 ink=#808080
-mark-owner "" 316 376 28 28 bg=#e0e0e0 ink=#808080
-- "Y" 326 384 8 12 bg=#e0e0e0 ink=#808080
-- "You" 354 376 24 20 bg=#e0e0e0 ink=#808080
-- "Done" 386 380 28 12 bg=#e0e0e0 ink=#a0a0a0
-- "18:20" 421 380 28 12 bg=#e0e0e0 ink=#c0c0c0
-- "The sign-in page reads like a legal notice." 354 400 830 20 bg=#e0e0e0 ink=#808080
-- "2 replies" 354 426 44 12 bg=#e0e0e0 ink=#a0a0a0
-- "Last reply 18:40" 426 426 82 12 bg=#e0e0e0 ink=#c0c0c0
+mark-owner "" 316 376 28 28 bg=#e0e0e0 ink=#202020
+- "Y" 326 384 8 12 bg=#e0e0e0 ink=#202020
+- "You" 354 376 24 20 bg=#e0e0e0 ink=#202020
+- "18:20" 386 380 28 12 bg=#e0e0e0 ink=#808080
+- "The sign-in page reads like a legal notice." 354 400 830 20 bg=#e0e0e0 ink=#202020
+- "2 replies" 354 426 44 12 bg=#e0e0e0 ink=#606060
+- "Last reply 18:40" 426 426 82 12 bg=#e0e0e0 ink=#808080
 - "2 Dec" 735 460 30 12 bg=#e0e0e0 ink=#808080
 mark-owner "" 316 484 28 28 bg=#e0e0e0 ink=#202020
 - "Y" 326 492 8 12 bg=#e0e0e0 ink=#202020
