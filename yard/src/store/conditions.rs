@@ -728,12 +728,15 @@ impl Store {
     }
 
     /// [`Self::alert_due_conditions`], leaving out each condition `skip`
-    /// names: one whose cause cannot be read now.
+    /// names: one whose cause cannot be read now. The first alert step of
+    /// the dispatcher's pass: the owner's cards of the pass's alerts wait
+    /// for [`Store::alert_owner_quiet`], so more than three go as one.
     pub fn alert_due_conditions_except(
         &self,
         after_minutes: u32,
         skip: &dyn Fn(&str) -> bool,
     ) -> Result<usize, StoreError> {
+        self.hold_owner_cards();
         let mut written = 0;
         for open in self.open_conditions()? {
             if open.alerted || skip(&open.name) {

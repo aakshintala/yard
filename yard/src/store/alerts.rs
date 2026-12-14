@@ -154,9 +154,14 @@ impl Store {
                 )),
                 false => None,
             };
+            // In a dispatcher pass the owner's cards wait for its end, so
+            // more than three go as one ([`Store::alert_owner_quiet`]).
+            let held = self.hold_owner.get()
+                && opening.is_some()
+                && raise.kind != AlertKind::ActivationFailed;
             self.conn.execute(
-                "INSERT INTO role_alerts (kind, key, role, ticket, card, at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                "INSERT INTO role_alerts (kind, key, role, ticket, card, at, away, opening)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
                 params![
                     raise.kind.word(),
                     raise.key,
@@ -164,9 +169,14 @@ impl Store {
                     raise.ticket.map(|ticket| ticket.0),
                     serde_json::to_string(&raise.card)?,
                     self.now().0,
+                    raise.away,
+                    opening.as_ref().filter(|_| held),
                 ],
             )?;
             let id = self.conn.last_insert_rowid();
+            if held {
+                return Ok(None);
+            }
             let post = match opening {
                 Some(opening) => self.owner_card_of(id, &opening, None)?,
                 None => {
@@ -267,7 +277,7 @@ impl Store {
     pub fn connected(&self, name: &str, away: Option<&str>) -> Result<bool, StoreError> {
         Ok(self.conn.query_row(
             "SELECT EXISTS (SELECT 1 FROM waiters WHERE name = ?1
-               AND (closed_at IS NULL OR closed_at >= ?2)
+               AND (closed_at IS NULL OR (closed_at >= ?2 AND NOT lost))
                AND (?3 IS NULL OR addr IS NULL OR (?3 <> ?4 AND addr <> ?3)))",
             params![name, self.now().0 - WAIT_GRACE_MS, away, ANY_REMOTE],
             |row| row.get(0),
@@ -306,9 +316,21 @@ impl Store {
     /// `yardd` started: the connection of each wait an earlier run left open
     /// is gone, so none counts as connected, not even for the grace after.
     pub fn waiters_reset(&self) -> Result<(), StoreError> {
-        self.conn
-            .execute("DELETE FROM waiters WHERE closed_at IS NULL", [])?;
+        // The wait ended when `yardd` was last seen: a role's last wait
+        // ended time stays in the store for `present_minutes`.
+        self.conn.execute(
+            "UPDATE waiters SET lost = 1,
+               closed_at = MAX(opened_at, COALESCE((SELECT MAX(last_seen_at) FROM yardd_runs), 0))
+             WHERE closed_at IS NULL",
+            [],
+        )?;
         Ok(())
+    }
+
+    /// Hold the owner's cards of alerts raised from now until the next
+    /// [`Store::alert_owner_quiet`]: the dispatcher's pass sets it first.
+    pub fn hold_owner_cards(&self) {
+        self.hold_owner.set(true);
     }
 
     /// Whether the job runner that starts activations is up: `yardd`'s

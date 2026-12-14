@@ -921,3 +921,7 @@
 2774 yard/src/service/mod.rs
 # t-793: alerts.present_minutes joins FIXED, the key list and the shown values, with its bound and tests
 2054 yard/src/settings.rs
+# t-793: the hold_owner flag of a dispatcher pass, so owner cards of one pass can go as one
+1658 yard/src/store/mod.rs
+# t-793: alert_due_conditions_except opens the pass's hold on the owner cards
+1616 yard/src/store/conditions.rs

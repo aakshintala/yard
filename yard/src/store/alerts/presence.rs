@@ -167,4 +167,17 @@ mod tests {
         clock.advance(5 * MINUTE);
         assert!(store.present("flywheel", None).unwrap());
     }
+
+    #[test]
+    fn a_wait_open_at_a_restart_ended_there_and_keeps_its_role_present() {
+        let (store, clock) = store();
+        store.waiter_opened("flywheel", None).unwrap();
+        store.waiters_reset().unwrap();
+        // Its connection is gone: no grace, but it counts as a last wait.
+        assert!(!store.connected("flywheel", None).unwrap());
+        clock.advance(5 * MINUTE);
+        assert!(store.present("flywheel", None).unwrap());
+        clock.advance(16 * MINUTE);
+        assert!(!store.present("flywheel", None).unwrap());
+    }
 }

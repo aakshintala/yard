@@ -6,7 +6,7 @@
 use rusqlite::params;
 
 use super::{ROW, row_alert};
-use crate::store::cards::{Card, cap};
+use crate::store::cards::{BODY_MAX_BYTES, Card, cap, cut};
 use crate::store::posts::{OWNER, Post, PostKind};
 use crate::store::{Store, StoreError};
 
@@ -21,8 +21,10 @@ impl Store {
     /// on it, whichever is later. More than three go as one card. Returns
     /// the cards written.
     pub fn alert_owner_quiet(&self, minutes: u32) -> Result<Vec<Post>, StoreError> {
+        self.hold_owner.set(false);
         self.joined(|| {
-            let mut due = self.due_after_start()?;
+            let mut due = self.due_held()?;
+            due.extend(self.due_after_start()?);
             let ids: Vec<i64> = self
                 .conn
                 .prepare(
@@ -45,8 +47,22 @@ impl Store {
                     .map(|(id, opening)| self.owner_card_of(*id, opening, None))
                     .collect();
             }
-            Ok(vec![self.owner_batch(&due)?])
+            self.owner_batches(&due)
         })
+    }
+
+    /// The alerts the owner's card of which this pass held back, with its
+    /// opening ([`Store::hold_owner_cards`]).
+    fn due_held(&self) -> Result<Vec<(i64, String)>, StoreError> {
+        Ok(self
+            .conn
+            .prepare(
+                "SELECT id, opening FROM role_alerts
+                 WHERE ended_at IS NULL AND owner IS NULL AND post IS NULL
+                   AND opening IS NOT NULL ORDER BY id",
+            )?
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<Result<_, _>>()?)
     }
 
     /// The alerts raised to a role in the window after `yardd` started,
@@ -59,18 +75,18 @@ impl Store {
         if self.now().0 < started + self.present_ms() {
             return Ok(Vec::new());
         }
-        let alerts: Vec<(i64, String)> = self
+        let alerts: Vec<(i64, String, Option<String>)> = self
             .conn
             .prepare(
-                "SELECT id, role FROM role_alerts
-                 WHERE ended_at IS NULL AND owner IS NULL AND post IS NOT NULL AND at >= ?1
+                "SELECT id, role, away FROM role_alerts
+                 WHERE ended_at IS NULL AND owner IS NULL AND post IS NOT NULL
                  ORDER BY id",
             )?
-            .query_map([started], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
             .collect::<Result<_, _>>()?;
         let mut due = Vec::new();
-        for (id, role) in alerts {
-            if !self.reachable(&role, None)? {
+        for (id, role, away) in alerts {
+            if !self.reachable(&role, away.as_deref())? {
                 due.push((
                     id,
                     format!("{} would have had this and is not running.", cap(&role)),
@@ -82,10 +98,39 @@ impl Store {
         Ok(due)
     }
 
-    /// One owner's card for every alert of `due`: "<n> things wait on you",
-    /// a line per alert with its first line, its opening and a link to the
-    /// role's thread, where its controls are. Each alert counts as sent.
-    fn owner_batch(&self, due: &[(i64, String)]) -> Result<Post, StoreError> {
+    /// The owner's cards for `due`: more than one alert is "<n> things wait
+    /// on you", a line per alert with its first line, its opening and a link
+    /// to the role's thread. Each alert counts as sent.
+    fn owner_batches(&self, due: &[(i64, String)]) -> Result<Vec<Post>, StoreError> {
+        // A card keeps `BODY_MAX_BYTES`: lines that would not fit go on
+        // the next card, so none is cut away.
+        let mut chunks: Vec<Vec<(i64, String)>> = Vec::new();
+        let mut size = 0;
+        for (id, line) in self.batch_lines(due)? {
+            size += line.len() + 4;
+            match chunks.last_mut() {
+                Some(chunk) if size <= BODY_MAX_BYTES / 2 => chunk.push((id, line)),
+                _ => {
+                    size = line.len() + 4;
+                    chunks.push(vec![(id, line)]);
+                }
+            }
+        }
+        chunks
+            .iter()
+            .map(|chunk| match chunk.as_slice() {
+                [(id, _)] => {
+                    let opening = due.iter().find(|(due, _)| due == id).map(|(_, o)| o);
+                    self.owner_card_of(*id, opening.map_or("", String::as_str), None)
+                }
+                _ => self.owner_batch(chunk),
+            })
+            .collect()
+    }
+
+    /// The line of each alert of `due`: its card's first line, its opening
+    /// and a link to the role's thread, cut so that the link stays.
+    fn batch_lines(&self, due: &[(i64, String)]) -> Result<Vec<(i64, String)>, StoreError> {
         let mut lines = Vec::new();
         for (id, opening) in due {
             let alert = self.conn.query_row(
@@ -100,8 +145,16 @@ impl Store {
                     })?;
             let card: Card = serde_json::from_str(&card)?;
             let link = alert.post.map_or(String::new(), |post| format!(" #{post}"));
-            lines.push(format!("{}: {opening}{link}", card.first));
+            let text = format!("{}: {}", cut(&card.first, 600), cut(opening, 300));
+            lines.push((*id, format!("{text}{link}")));
         }
+        Ok(lines)
+    }
+
+    /// One owner's card for the alerts `lines`: "<n> things wait on you".
+    fn owner_batch(&self, lines: &[(i64, String)]) -> Result<Post, StoreError> {
+        let due = lines;
+        let lines: Vec<String> = lines.iter().map(|(_, line)| line.clone()).collect();
         let ids: Vec<String> = due.iter().map(|(id, _)| id.to_string()).collect();
         let card = Card {
             first: format!("{} things wait on you", due.len()),
@@ -255,6 +308,111 @@ mod tests {
             store.end_alerts(key, "GitHub answers again").unwrap();
         }
         assert!(!store.topic(card.id).unwrap().open);
+    }
+
+    #[test]
+    fn four_alerts_straight_to_the_owner_in_one_pass_go_as_one_card() {
+        let (store, _clock) = store();
+        // No wait, no activation: the role is not there, and no window holds.
+        store.hold_owner_cards();
+        for key in ["github:a", "github:b", "github:c", "github:d"] {
+            assert!(raise(&store, key).unwrap().is_none(), "held to the pass");
+        }
+        assert!(owner_alerts(&store).is_empty());
+        let [card] = store.alert_owner_quiet(60).unwrap().try_into().unwrap();
+        assert!(
+            card.body.starts_with("4 things wait on you"),
+            "{}",
+            card.body
+        );
+        assert!(
+            card.body
+                .contains("Switchyard would have had this and is not running.")
+        );
+        assert_eq!(owner_alerts(&store).len(), 1);
+        assert!(store.alert_owner_quiet(60).unwrap().is_empty());
+        // Outside a pass an alert goes at once.
+        assert!(raise(&store, "github:e").unwrap().is_some());
+    }
+
+    #[test]
+    fn two_held_alerts_go_one_by_one() {
+        let (store, _clock) = store();
+        store.hold_owner_cards();
+        for key in ["github:a", "github:b"] {
+            raise(&store, key).unwrap();
+        }
+        assert_eq!(store.alert_owner_quiet(60).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn a_host_alerts_away_address_still_counts_after_the_start_window() {
+        let (store, clock) = store();
+        store.service_started().unwrap();
+        let wait = store.waiter_opened("switchyard", Some("10.0.0.2")).unwrap();
+        store
+            .raise_alert(Raise {
+                kind: AlertKind::GithubRepo,
+                key: "github:a".to_string(),
+                card: Card {
+                    first: "a host".to_string(),
+                    means: "x".to_string(),
+                    act: vec!["Nothing.".to_string()],
+                    ..Card::default()
+                },
+                ticket: None,
+                subject: None,
+                away: Some("10.0.0.2".to_string()),
+            })
+            .unwrap();
+        clock.advance(10 * MINUTE);
+        let _ = wait; // still open: the remote waiter is the failed host's
+        clock.advance(11 * MINUTE);
+        let [card] = store.alert_owner_quiet(60).unwrap().try_into().unwrap();
+        assert!(card.body.contains("not running"), "{}", card.body);
+    }
+
+    #[test]
+    fn an_alert_from_before_the_restart_is_judged_when_the_window_ends() {
+        let (store, clock) = store();
+        store.waiter_opened("switchyard", None).unwrap();
+        raise(&store, "github:a").unwrap().unwrap();
+        // The restart: the wait is gone and the role does not come back.
+        store.waiters_reset().unwrap();
+        store.service_started().unwrap();
+        clock.advance(21 * MINUTE);
+        let [card] = store.alert_owner_quiet(60).unwrap().try_into().unwrap();
+        assert!(card.body.contains("not running"), "{}", card.body);
+    }
+
+    #[test]
+    fn a_batch_too_long_for_a_card_goes_on_a_second_card_with_every_link() {
+        let (store, _clock) = store();
+        store.hold_owner_cards();
+        for n in 0..40 {
+            store
+                .raise_alert(Raise {
+                    kind: AlertKind::GithubRepo,
+                    key: format!("github:{n}"),
+                    card: Card {
+                        first: format!("{n} {}", "long ".repeat(200)),
+                        means: "x".to_string(),
+                        act: vec!["Nothing.".to_string()],
+                        ..Card::default()
+                    },
+                    ticket: None,
+                    subject: None,
+                    away: None,
+                })
+                .unwrap();
+        }
+        let cards = store.alert_owner_quiet(60).unwrap();
+        assert!(cards.len() > 1);
+        let count: usize = cards
+            .iter()
+            .map(|card| card.body.matches("not running.").count())
+            .sum();
+        assert_eq!(count, 40);
     }
 
     #[test]
