@@ -96,8 +96,11 @@ sub roots {
     die "hermetic.sh: $root/Cargo.toml has no [workspace]\n" unless defined $section;
     my ($list) = $section =~ /^\s*members\s*=\s*\[(.*?)\]/ms;
     die "hermetic.sh: $root/Cargo.toml names no workspace members\n" unless defined $list;
+    my @members = map { /^"(.*)"$/s ? $1 : /^'(.*)'$/s ? $1 : () }
+        $list =~ /("[^"]*"|'[^']*')/g;
+    die "hermetic.sh: $root/Cargo.toml names no workspace members\n" unless @members;
     my @dirs;
-    for my $member ($list =~ /"([^"]*)"/g) {
+    for my $member (@members) {
         for my $sub ("src", "tests") {
             my $dir = normalize("$root/$member/$sub");
             push @dirs, $dir if -d $dir;

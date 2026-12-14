@@ -415,6 +415,25 @@ mod tests {
         root
     }
 
+    /// A workspace whose manifest lists its members with single quotes, a
+    /// valid TOML string, is still scanned: its test file's break is flagged.
+    #[test]
+    fn the_lint_reads_single_quoted_workspace_members() {
+        let root = workspace(
+            "single-quoted",
+            &[
+                ("Cargo.toml", "[workspace]\nmembers = ['.']\n"),
+                (
+                    "tests/t.rs",
+                    "fn t() { let _ = std::process::Command::new(\"x\"); }\n",
+                ),
+            ],
+        );
+        let (passed, stdout) = lint(&root);
+        assert!(!passed, "{stdout}");
+        assert!(!breaks(&stdout, "tests/t.rs").is_empty(), "{stdout}");
+    }
+
     /// The breaks the lint printed for `file`, as `(line from 0, what)`.
     fn breaks(stdout: &str, file: &str) -> Vec<(usize, String)> {
         stdout
