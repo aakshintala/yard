@@ -863,7 +863,7 @@ impl Console {
         };
         // A wait holds its connection and a thread for as long as it lasts, so
         // only so many at once: the rest of the slots stay for everything else.
-        let waiting = matches!(request.command, crate::cli::Command::Wait { .. });
+        let waiting = matches!(request.command, crate::cli::Command::Wait(_));
         if waiting && waits.fetch_add(1, Ordering::SeqCst) >= MAX_WAITS {
             waits.fetch_sub(1, Ordering::SeqCst);
             return error(503, "busy: too many waits at once, retry");
