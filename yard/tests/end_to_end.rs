@@ -18254,6 +18254,62 @@ fn a_recovered_build_keeps_the_node_it_was_sent_for_when_the_config_renamed_it()
     );
 }
 
+/// t-530: a build job still running when the daemon stopped, found again on
+/// a config that renamed its node, is reattached to, and its result is of the
+/// node it was sent for, not the one the config now names.
+#[test]
+fn a_build_reattached_to_after_a_rename_keeps_the_node_it_was_sent_for() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    for event in [
+        Event::Claimed {
+            holder: "lane-a".to_string(),
+            worktree: world.worktree(ticket),
+        },
+        Event::QuestionsAsked {
+            job: JobId(1),
+            questions: Vec::new(),
+            description: Default::default(),
+            warning: None,
+            node: None,
+        },
+    ] {
+        append(&world, ticket, &event);
+    }
+    let run = world.store.start_run(ticket, "test-host").unwrap();
+    let asked = world
+        .store
+        .new_job(run, ticket, JobKind::Questions)
+        .unwrap();
+    world
+        .store
+        .finish_job(asked.id, JobState::Succeeded, &empty_report(&world), None)
+        .unwrap();
+    // The build job was sent for `make` and had not ended.
+    let left = world.store.new_job(run, ticket, JobKind::Build).unwrap();
+    world.store.set_job_producer(left.id, "make").unwrap();
+    world.git.set_head(sha("B"));
+    world.git.leave_unchanged();
+    // The daemon restarts on a config that names the node `forge`.
+    let mut conductor = world.conductor("lane-a");
+    conductor.config.pipelines = build_named("forge");
+
+    conductor.run(ticket).unwrap();
+
+    let events = world.store.events(ticket).unwrap();
+    let built = events.iter().find(|e| e.name == "build.done").unwrap();
+    assert_eq!(built.payload["job"], left.id.0);
+    assert_eq!(built.payload["node"], "make");
+    assert_eq!(
+        world.store.job_producer(left.id).unwrap().as_deref(),
+        Some("make")
+    );
+    assert_eq!(
+        gone_at_build(&world, ticket, &build_named("forge")).as_deref(),
+        Some("make")
+    );
+}
+
 /// Drive `ticket` on `pipelines`, with receipts on as [`drive_receipts`]
 /// has them, and `at_start` called as each job starts.
 fn drive_on(

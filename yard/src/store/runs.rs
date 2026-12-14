@@ -461,10 +461,12 @@ impl Store {
     }
 
     /// Record the name of the `job` node the conductor sent `job` for, when
-    /// it is dispatched.
+    /// it is dispatched. The first name stays: a pass that finds the job
+    /// still running after a restart on a changed config is not sending it
+    /// again.
     pub fn set_job_producer(&self, job: JobId, node: &str) -> Result<(), StoreError> {
         self.conn.execute(
-            "UPDATE jobs SET producer = ?2 WHERE id = ?1",
+            "UPDATE jobs SET producer = COALESCE(producer, ?2) WHERE id = ?1",
             params![job.0, node],
         )?;
         Ok(())

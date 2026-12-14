@@ -2668,17 +2668,12 @@ impl Conductor<'_> {
             .filter(|job| !self.asked_question(job.id))
             .filter(|job| Some(job.id.0) > last)
             .filter(|job| !spent.contains(&job.log.as_deref().unwrap_or_default()));
-        // A taken job's result is of the node it was sent for, not of what
-        // the config names now.
-        let (job, log, sent_for) = match done {
-            Some(done) => {
-                let sent_for = self.store.job_producer(done.id)?;
-                (done.id, done.log.unwrap_or_default(), sent_for)
-            }
+        let (job, log) = match done {
+            Some(done) => (done.id, done.log.unwrap_or_default()),
             None => {
                 let (job, result) =
                     self.step_job(at, JobKind::Build, worktree, brief, Vec::new(), None)?;
-                (job, result.log, None)
+                (job, result.log)
             }
         };
         // As in a fix: a pass that died after the commit leaves
@@ -2702,7 +2697,14 @@ impl Conductor<'_> {
             false => self.git.current_head(worktree)?,
         };
         self.save_wip(ticket.id, job)?;
-        let node = sent_for.or_else(|| self.job_node(ticket, facts, step, Brief::Build));
+        // The result is of the node the job was sent for, which a restart on
+        // a changed config does not change, whether the job was taken or
+        // reattached to; a job from before it was recorded is of the node
+        // the config names now.
+        let node = self
+            .store
+            .job_producer(job)?
+            .or_else(|| self.job_node(ticket, facts, step, Brief::Build));
         Ok(self.append(ticket.id, &Event::Built { job, commit, node })?)
     }
 
