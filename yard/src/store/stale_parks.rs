@@ -59,12 +59,12 @@ impl Store {
         Ok(written)
     }
 
-    /// Close the stale alert `root`, keyed `key`, for the park whose topic is
-    /// `topic`, when that park is no longer open, its ticket is closed, or
-    /// its taker acted after the alert. The clearing line closes the alert's
-    /// thread, as every `yardd` card's does (console-api.md, "When it
-    /// ends"): an owner owes an alert's root until the topic closes, so
-    /// closing is what takes it out of Needs you. Run inside one
+    /// Resolve the stale alert `root`, keyed `key`, for the park whose topic
+    /// is `topic`, when that park is no longer open, its ticket is closed, or
+    /// its taker acted after the alert. The clearing line goes on the
+    /// alert's thread as an `event` and takes the alert out of Needs you; the
+    /// thread stays open, so a reply still reaches the taker (console-api.md,
+    /// "When it ends": resolving closes nothing). Run inside one
     /// transaction.
     fn resolve_if_ended(&self, key: &str, root: i64, topic: i64) -> Result<(), StoreError> {
         let park = self.parks()?.into_iter().find(|park| park.topic == topic);
@@ -88,7 +88,7 @@ impl Store {
             }
         };
         if let Some(why) = why {
-            self.close_card(key, None, &why)?;
+            self.resolve_card(key, &why)?;
         }
         Ok(())
     }
@@ -481,7 +481,8 @@ mod tests {
     }
 
     /// The clearing line `yardd` wrote on the alert for `topic`: the body of
-    /// the `closed` post in the alert's own thread.
+    /// the resolving `event` in the alert's own thread. The thread stays
+    /// open and the owner owes nothing on it.
     fn clearing_line(store: &Store, topic: i64) -> String {
         let root = store
             .conn
@@ -496,10 +497,19 @@ mod tests {
         let line = thread
             .replies
             .iter()
-            .find(|post| post.kind == PostKind::Closed)
-            .expect("a clearing post on the alert's thread");
+            .find(|post| post.kind == PostKind::Event && post.detail.is_some())
+            .expect("a clearing line on the alert's thread");
         assert_eq!(line.sender, "yardd");
         assert!(!line.body.trim().is_empty(), "a nonempty clearing line");
+        assert!(
+            thread
+                .replies
+                .iter()
+                .all(|post| post.kind != PostKind::Closed),
+            "resolving closes nothing"
+        );
+        assert!(thread.open, "the thread stays open");
+        assert!(!thread.owed_by(OWNER), "the owner owes nothing on it");
         line.body.clone()
     }
 
@@ -573,6 +583,39 @@ mod tests {
             .unwrap();
         assert!(open_alert(&store, topic).is_none(), "the taker acted");
         assert_eq!(clearing_line(&store, topic), "Flywheel acted on the park.");
+    }
+
+    /// Resolving closes nothing: the taker acts, the ticket stays parked,
+    /// and the owner and the taker can still reply in the alert's thread.
+    #[test]
+    fn a_resolved_alerts_thread_still_takes_replies() {
+        let (store, clock) = store();
+        let (id, topic) = parked(&store);
+        clock.advance(MINUTE * 30);
+        assert_eq!(alerts(&store).len(), 1, "the alert fired");
+        let alert = open_alert(&store, topic).expect("the alert is open");
+        store
+            .append_event(id, "note", &json!({"by": "flywheel"}))
+            .unwrap();
+        assert!(open_alert(&store, topic).is_none(), "the taker acted");
+        assert_eq!(clearing_line(&store, topic), "Flywheel acted on the park.");
+        assert_eq!(
+            store.parks().unwrap().len(),
+            1,
+            "the ticket is still parked"
+        );
+        for sender in [OWNER, "flywheel"] {
+            store
+                .new_post(&NewPost {
+                    sender: sender.into(),
+                    addressee: None,
+                    kind: PostKind::Reply,
+                    ticket: Some(id),
+                    reply_to: Some(alert),
+                    body: "still here".into(),
+                })
+                .unwrap_or_else(|error| panic!("{sender} replies: {error}"));
+        }
     }
 
     /// The clock does not move between the alert and the taker's action, so
