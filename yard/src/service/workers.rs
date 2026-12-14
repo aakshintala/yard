@@ -421,10 +421,20 @@ impl Listener {
             return;
         }
         self.shared.workers.ack(&host);
+        // The guards the register named, then those of each heartbeat the
+        // cleanup takes: what the next heartbeat's guards are judged against.
+        let mut named = guards.clone();
         // Before the connection is anyone's to call through.
         let early = match review {
             true => Ok(Vec::new()),
-            false => self.clean_forgotten(&host, &connection, &mut reader, expires_at, &proof),
+            false => self.clean_forgotten(
+                &host,
+                &connection,
+                &mut reader,
+                expires_at,
+                &proof,
+                &mut named,
+            ),
         };
         let early = match early {
             Ok(early) => early,
@@ -463,7 +473,6 @@ impl Listener {
                 return;
             }
         }
-        let mut named = None;
         if !review {
             self.apply_ceiling(&host);
             // A hold kept while the guards were unknown is checked each time
@@ -479,7 +488,6 @@ impl Listener {
                     eprintln!("yardd: freeing {host}'s dead holds: {error}");
                 }
             }
-            named.clone_from(&guards);
             self.reserve(&host, connection.clone(), jobs, guards);
         }
         // Opened at the first `log.append` or heartbeat that names guards, and
@@ -813,6 +821,7 @@ impl Listener {
         reader: &mut impl BufRead,
         expires_at: Option<i64>,
         proof: &Proof,
+        named: &mut Option<Vec<String>>,
     ) -> Result<Vec<Message>, String> {
         let dead = || "the worker's token is no longer live".to_string();
         let store = Store::open_configured(&self.config.get(), Arc::new(SystemClock))
@@ -824,6 +833,7 @@ impl Listener {
             }
         }
         let mut early = Vec::new();
+        let mut beats_store = None;
         for ticket in tickets {
             let repo = store.ticket(ticket).map_err(|e| e.to_string())?.repo;
             let id = connection.next_id();
@@ -849,7 +859,12 @@ impl Listener {
                 let step = connection
                     .gated(|| -> Result<bool, String> {
                         match message {
-                            Message::Heartbeat { seq, gauges, .. } => {
+                            Message::Heartbeat {
+                                seq,
+                                gauges,
+                                guards,
+                                ..
+                            } => {
                                 connection
                                     .send(&Message::HeartbeatAck {
                                         seq,
@@ -863,6 +878,18 @@ impl Listener {
                                 if gauges.is_some() {
                                     self.shared.slots(host).set_gauges(gauges);
                                 }
+                                // And its guards, so the hold of one that
+                                // ends meanwhile is freed at this heartbeat or
+                                // the next.
+                                let config = self.config.get();
+                                super::dead_holds::beat(
+                                    &config,
+                                    &self.shared,
+                                    host,
+                                    guards,
+                                    &mut beats_store,
+                                    named,
+                                );
                                 Ok(false)
                             }
                             Message::Reply { id: got, .. } if got == id => Ok(true),

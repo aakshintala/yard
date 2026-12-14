@@ -9144,6 +9144,7 @@ fn two_sends_reach_the_supervisor_in_the_order_they_arrived() {
 
 mod cpu;
 mod fit_pick;
+mod heartbeat_guards;
 mod job_dirs;
 mod park_bundle;
 mod rotation;

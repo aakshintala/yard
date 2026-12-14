@@ -8,9 +8,17 @@ use crate::store::{Store, StoreError};
 use std::sync::Arc;
 
 /// Take a heartbeat's `guards`: free `host`'s holds whose guard is gone, and
-/// keep them in `named`, the guards the worker last named on this connection.
-/// A heartbeat that names none drops nothing and forgets nothing (repos.md,
-/// The command). `store` is opened at the first call and kept.
+/// keep them in `named`, the guards the worker has named on this connection
+/// that no sweep has yet judged. A heartbeat that names none drops nothing and
+/// forgets nothing (repos.md, The command). `store` is opened at the first
+/// call and kept.
+///
+/// Nothing is dropped while the host's `reserve` is in flight (`awaiting`): it
+/// reads the store's holds before it puts them in the slots, so a hold dropped
+/// between would be put back with nothing left to free it. The guards are
+/// still remembered. A sweep that fails (the store will not open, or a hold
+/// will not drop) keeps what was named before as well as this list, so the
+/// next heartbeat judges the same evidence again.
 pub fn beat(
     config: &crate::config::Config,
     shared: &Shared,
@@ -22,19 +30,31 @@ pub fn beat(
     let Some(guards) = guards else {
         return;
     };
-    let earlier = named.replace(guards).unwrap_or_default();
-    let guards = named.as_deref().unwrap_or_default();
-    if store.is_none() {
-        *store = Store::open_configured(config, Arc::new(SystemClock))
-            .inspect_err(|error| eprintln!("yardd: opening the store for {host}: {error}"))
-            .ok();
+    let mut earlier = named.take().unwrap_or_default();
+    let reserving = shared.lock().awaiting.contains(host);
+    let swept = !reserving && {
+        if store.is_none() {
+            *store = Store::open_configured(config, Arc::new(SystemClock))
+                .inspect_err(|error| eprintln!("yardd: opening the store for {host}: {error}"))
+                .ok();
+        }
+        store.as_ref().is_some_and(|store| {
+            drop_dead_holds(store, shared, host, &guards, &earlier)
+                .inspect_err(|error| eprintln!("yardd: freeing {host}'s dead holds: {error}"))
+                .is_ok()
+        })
+    };
+    if !swept {
+        for key in &guards {
+            if !earlier.contains(key) {
+                earlier.push(key.clone());
+            }
+        }
     }
-    let freed = store
-        .as_ref()
-        .map(|store| drop_dead_holds(store, shared, host, guards, &earlier));
-    if let Some(Err(error)) = freed {
-        eprintln!("yardd: freeing {host}'s dead holds: {error}");
-    }
+    *named = Some(match swept {
+        true => guards,
+        false => earlier,
+    });
 }
 
 /// Free each claimed hold of `host` taken by a `yard slot run` whose key is
@@ -178,5 +198,132 @@ mod tests {
             .map(|held| held.key)
             .collect();
         assert_eq!(kept, vec![live.key, unseen.key]);
+    }
+
+    /// A heartbeat whose sweep fails (here the store will not open) keeps what
+    /// the connection named before as well as its own list, so the heartbeat
+    /// that comes when the store is back still sees a guard it named earlier
+    /// and frees the hold of one now gone.
+    #[test]
+    fn a_failed_sweep_keeps_the_guards_seen_for_the_next_heartbeat() {
+        let dir = crate::testing::temp_path("beat-failed-sweep");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        crate::testing::remove_at_exit(&dir);
+        let config =
+            crate::config::Config::parse(&crate::config::testing::text("yard.db"), &dir).unwrap();
+        // A directory where the database should be: opening it fails.
+        std::fs::create_dir(&config.database).unwrap();
+        let host = "box";
+        let shared = Shared::new(8);
+        let key = |tag: &str| format!("t-1-build-1{}{tag}", slot::MARK);
+        let (gone, live) = (key("gone"), key("live"));
+        // The register named both; this heartbeat names the live one only.
+        let (mut store, mut named) = (None, Some(vec![gone.clone(), live.clone()]));
+        beat(
+            &config,
+            &shared,
+            host,
+            Some(vec![live.clone()]),
+            &mut store,
+            &mut named,
+        );
+        assert!(store.is_none());
+        assert_eq!(named, Some(vec![gone.clone(), live.clone()]));
+        // The store is back, and holds a hold per guard, neither ended.
+        std::fs::remove_dir(&config.database).unwrap();
+        let opened = Store::open_configured(&config, Arc::new(SystemClock)).unwrap();
+        let id = ticket(&opened, "t", &[]).id;
+        for (key, slot) in [(&gone, 1), (&live, 2)] {
+            opened
+                .keep_slot_hold(&SlotHold {
+                    key: key.clone(),
+                    host: host.to_string(),
+                    ticket: Some(id.0),
+                    repo: "example/widgets".to_string(),
+                    slot,
+                    builds: None,
+                    mem_mb: 0,
+                    disk_gb: 0,
+                    until_ms: Some(i64::MAX),
+                    claim_by_ms: None,
+                    guard_pid: None,
+                })
+                .unwrap();
+        }
+        beat(
+            &config,
+            &shared,
+            host,
+            Some(vec![live.clone()]),
+            &mut store,
+            &mut named,
+        );
+        let kept: Vec<String> = opened
+            .slot_holds(host)
+            .unwrap()
+            .into_iter()
+            .map(|held| held.key)
+            .collect();
+        assert_eq!(kept, vec![live.clone()]);
+        assert_eq!(named, Some(vec![live]));
+    }
+
+    /// While the host's reserve is in flight a heartbeat drops nothing, since
+    /// the reserve would put the hold back in the slots; it remembers the
+    /// guards, and the first heartbeat after the reserve frees the hold.
+    #[test]
+    fn a_beat_while_the_reserve_is_in_flight_drops_nothing_and_remembers() {
+        let (store, _) = store();
+        let host = "box";
+        let id = ticket(&store, "t", &[]).id;
+        let run = store.start_run(id, host).unwrap();
+        let job = store.new_job(run, id, JobKind::Build).unwrap().key;
+        let hold = |tag: &str, slot: u32| SlotHold {
+            key: format!("{job}{}{tag}", slot::MARK),
+            host: host.to_string(),
+            ticket: Some(id.0),
+            repo: "example/widgets".to_string(),
+            slot,
+            builds: None,
+            mem_mb: 0,
+            disk_gb: 0,
+            until_ms: Some(i64::MAX),
+            claim_by_ms: None,
+            guard_pid: None,
+        };
+        let (gone, live) = (hold("gone", 1), hold("live", 2));
+        for held in [&gone, &live] {
+            store.keep_slot_hold(held).unwrap();
+        }
+        let shared = Shared::new(8);
+        shared.lock().awaiting.insert(host.to_string());
+        let config = crate::config::Config::parse(
+            &crate::config::testing::text("yard.db"),
+            std::path::Path::new("."),
+        )
+        .unwrap();
+        // `store` is given, so the config's database is never opened.
+        let mut kept = Some(store);
+        let mut named = Some(vec![gone.key.clone()]);
+        let listed = |kept: &Option<Store>| -> Vec<String> {
+            let holds = kept.as_ref().unwrap().slot_holds(host).unwrap();
+            holds.into_iter().map(|held| held.key).collect()
+        };
+        let live_only = Some(vec![live.key.clone()]);
+        beat(
+            &config,
+            &shared,
+            host,
+            live_only.clone(),
+            &mut kept,
+            &mut named,
+        );
+        assert_eq!(named, Some(vec![gone.key.clone(), live.key.clone()]));
+        assert_eq!(listed(&kept), vec![gone.key.clone(), live.key.clone()]);
+        shared.lock().awaiting.clear();
+        beat(&config, &shared, host, live_only, &mut kept, &mut named);
+        assert_eq!(named, Some(vec![live.key.clone()]));
+        assert_eq!(listed(&kept), vec![live.key.clone()]);
     }
 }
