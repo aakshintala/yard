@@ -2668,12 +2668,17 @@ impl Conductor<'_> {
             .filter(|job| !self.asked_question(job.id))
             .filter(|job| Some(job.id.0) > last)
             .filter(|job| !spent.contains(&job.log.as_deref().unwrap_or_default()));
-        let (job, log) = match done {
-            Some(done) => (done.id, done.log.unwrap_or_default()),
+        // A taken job's result is of the node it was sent for, not of what
+        // the config names now.
+        let (job, log, sent_for) = match done {
+            Some(done) => {
+                let sent_for = self.store.job_producer(done.id)?;
+                (done.id, done.log.unwrap_or_default(), sent_for)
+            }
             None => {
                 let (job, result) =
                     self.step_job(at, JobKind::Build, worktree, brief, Vec::new(), None)?;
-                (job, result.log)
+                (job, result.log, None)
             }
         };
         // As in a fix: a pass that died after the commit leaves
@@ -2697,7 +2702,7 @@ impl Conductor<'_> {
             false => self.git.current_head(worktree)?,
         };
         self.save_wip(ticket.id, job)?;
-        let node = self.job_node(ticket, facts, step, Brief::Build);
+        let node = sent_for.or_else(|| self.job_node(ticket, facts, step, Brief::Build));
         Ok(self.append(ticket.id, &Event::Built { job, commit, node })?)
     }
 
@@ -6618,6 +6623,13 @@ impl Conductor<'_> {
                 use crate::conductor::pipeline::{Brief, NodeType};
                 let ticket = self.store.ticket(spec.ticket)?;
                 let facts = Facts::fold(&self.events(spec.ticket)?);
+                // A build's result is of the node it was sent for, which a
+                // restart on a changed config must still read back.
+                if author == "build"
+                    && let Some(node) = self.job_node(&ticket, &facts, step, Brief::Build)
+                {
+                    self.store.set_job_producer(job.id, &node)?;
+                }
                 let shape = self.shape(&ticket);
                 let named = match author {
                     "merge" => None,

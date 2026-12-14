@@ -761,7 +761,7 @@
 19241 yard/tests/end_to_end.rs
 # t-530: job result event literals gain their `node` field
 1964 yard/tests/position_fold.rs
-# t-530: the conductor writes the job node's name into each job result, with the merge of main
-9841 yard/src/conductor/drive.rs
-# t-530: job result event literals gain their `node` field, with the merge of main
-19406 yard/tests/end_to_end.rs
+# t-530: the conductor writes the job node's name into each job result and records a build's node when it is sent, with the merge of main
+9853 yard/src/conductor/drive.rs
+# t-530: job result event literals gain their `node` field, and the tests of a build's recorded node, with the merge of main
+19528 yard/tests/end_to_end.rs

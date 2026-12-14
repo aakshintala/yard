@@ -18132,6 +18132,128 @@ fn format_pipelines(receipt: bool) -> yard::conductor::pipeline_load::RepoPipeli
     }
 }
 
+/// [`FORMAT_PIPELINE`] with its build node named `name`, brief kept.
+fn build_named(name: &str) -> yard::conductor::pipeline_load::RepoPipelines {
+    let text = FORMAT_PIPELINE
+        .replace("RECEIPT", "receipt = false")
+        .replace("[pipeline.fmt.build]", &format!("[pipeline.fmt.{name}]"))
+        .replace("done = \"build\"", &format!("done = \"{name}\""));
+    yard::conductor::pipeline_load::RepoPipelines {
+        loaded: yard::conductor::pipeline_load::load(&text).unwrap(),
+        setting: Some(yard::conductor::pipeline_load::PipelineSetting::One(
+            "fmt".to_string(),
+        )),
+    }
+}
+
+/// The node the ticket's record, up to its `build.done`, names as gone on
+/// `pipelines`.
+fn gone_at_build(
+    world: &World,
+    ticket: TicketId,
+    pipelines: &yard::conductor::pipeline_load::RepoPipelines,
+) -> Option<String> {
+    let mut events = Vec::new();
+    for row in world.store.events(ticket).unwrap() {
+        let done = row.name == "build.done";
+        events.push(Event::from_row(&row).unwrap());
+        if done {
+            break;
+        }
+    }
+    let facts = yard::conductor::Facts::fold(&events);
+    pipelines.loaded.get("fmt").unwrap().gone(&facts)
+}
+
+/// t-530: a build the conductor ran in a node named `make` records that
+/// name, so the pipeline unchanged has no node gone, and the node renamed
+/// (its brief kept), or named back `build`, is gone for the ticket.
+#[test]
+fn a_build_result_names_the_node_that_ran_and_a_rename_makes_it_gone() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+
+    assert_eq!(
+        drive_on(&world, ticket, build_named("make"), &|_| {}),
+        Outcome::Done
+    );
+
+    let events = world.store.events(ticket).unwrap();
+    let built = events.iter().find(|e| e.name == "build.done").unwrap();
+    assert_eq!(built.payload["node"], "make");
+    // The node is written when the job is sent, for a restart to read.
+    assert_eq!(
+        world
+            .store
+            .job_producer(JobId(built.payload["job"].as_i64().unwrap()))
+            .unwrap()
+            .as_deref(),
+        Some("make")
+    );
+    assert_eq!(gone_at_build(&world, ticket, &build_named("make")), None);
+    for renamed in ["build", "forge"] {
+        assert_eq!(
+            gone_at_build(&world, ticket, &build_named(renamed)).as_deref(),
+            Some("make"),
+            "{renamed}"
+        );
+    }
+}
+
+/// t-530: a build job that ended with no `build.done`, taken after a restart
+/// on a config that renamed its node, is of the node it was sent for.
+#[test]
+fn a_recovered_build_keeps_the_node_it_was_sent_for_when_the_config_renamed_it() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    for event in [
+        Event::Claimed {
+            holder: "lane-a".to_string(),
+            worktree: world.worktree(ticket),
+        },
+        Event::QuestionsAsked {
+            job: JobId(1),
+            questions: Vec::new(),
+            description: Default::default(),
+            warning: None,
+            node: None,
+        },
+    ] {
+        append(&world, ticket, &event);
+    }
+    let run = world.store.start_run(ticket, "test-host").unwrap();
+    let asked = world
+        .store
+        .new_job(run, ticket, JobKind::Questions)
+        .unwrap();
+    let left = world.store.new_job(run, ticket, JobKind::Build).unwrap();
+    for job in [asked.id, left.id] {
+        world
+            .store
+            .finish_job(job, JobState::Succeeded, &empty_report(&world), None)
+            .unwrap();
+    }
+    // The job was sent for `make`; the config the daemon restarts on names
+    // that node `forge`.
+    world.store.set_job_producer(left.id, "make").unwrap();
+    world.git.set_head(sha("B"));
+    world.git.leave_unchanged();
+    let mut conductor = world.conductor("lane-a");
+    conductor.config.pipelines = build_named("forge");
+
+    conductor.run(ticket).unwrap();
+
+    assert!(jobs_of(&world, JobKind::Build).is_empty());
+    let events = world.store.events(ticket).unwrap();
+    let built = events.iter().find(|e| e.name == "build.done").unwrap();
+    assert_eq!(built.payload["job"], left.id.0);
+    assert_eq!(built.payload["node"], "make");
+    assert_eq!(
+        gone_at_build(&world, ticket, &build_named("forge")).as_deref(),
+        Some("make")
+    );
+}
+
 /// Drive `ticket` on `pipelines`, with receipts on as [`drive_receipts`]
 /// has them, and `at_start` called as each job starts.
 fn drive_on(
