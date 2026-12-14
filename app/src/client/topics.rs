@@ -81,6 +81,9 @@ pub struct Row {
     pub root_text: String,
     #[serde(default)]
     pub root_more: bool,
+    /// The root's files, in the shape of a post's (console-api.md, `topics[].root_files`).
+    #[serde(default)]
+    pub root_files: Vec<super::files::File>,
     /// Up to three roles that replied, the latest first.
     #[serde(default)]
     pub repliers: Vec<String>,

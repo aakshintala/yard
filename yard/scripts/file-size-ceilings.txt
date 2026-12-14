@@ -12,6 +12,8 @@
 2057 app/src/ui/channel.rs
 # t-785: the channel lists strictly by start with no Done; the diagnosis's order test, the closed-thread test and the header count test stay with the channel's test helpers (the header itself moved to channel/head.rs)
 2073 app/src/ui/channel.rs
+# t-775: a thread's entry draws its root's files, read from the console its rows came from (the origin kept on the channel); its tests are in channel_files_tests.rs
+2068 app/src/ui/channel.rs
 # t-308: the Fit import for labels that wrap at large text
 2004 app/src/ui/search.rs
 # t-604: the regression tests for the fake console's write wait must stay beside the restart helper
@@ -608,6 +610,8 @@
 2923 yard/src/service/console/tests/threads.rs
 # t-448: the unread rule counts a reaction to the owner's post, and thread reads draw each post's reactions
 1890 yard/src/service/console/topics.rs
+# t-775: a thread row carries `root_files`, its root's files in the shape of `posts[].files`
+1896 yard/src/service/console/topics.rs
 # t-448: the two reaction routes (POST and DELETE /api/posts/{id}/reactions)
 3416 yard/src/service/server.rs
 # t-448: the reactions module and its public items are declared and re-exported here
@@ -953,3 +957,5 @@
 1691 yard/src/store/mod.rs
 # t-778: the tests that unpark refuses a questions park, with or without a ruling or --recheck, stay beside the parked_on_questions tests
 2363 yard/src/cli/tests/parks.rs
+# t-785: the merge of main kept both the root files of t-775 and the no-Done entry
+2085 app/src/ui/channel.rs
