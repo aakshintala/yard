@@ -66,7 +66,7 @@ The menu bar is Rune's `native_menu`, with the standard items and these commands
 
 | Command | Key | What it does |
 |---|---|---|
-| New thread | Command-N | In a channel or a role's page, focuses its new-thread box. On Home, Inbox and System, opens General with its box focused. "No other screen offers it" is about controls on the screen; a menu command is not one. |
+| New thread | Command-N | In a channel or a role's page, focuses its new-thread box. On Home, Inbox and System, opens General with its box focused; that box reads "New thread" (console-api.md, the composer) and sends to General. "No other screen offers it" is about controls on the screen; a menu command is not one. |
 | Next thread, Previous thread | Option-Down, Option-Up | Walks the list the open thread was reached from (a channel, a role's page or Inbox), the list Back returns to. With no thread open, opens the first thread of the list on screen. Neither wraps. Disabled on Home and System, which hold no list of threads. |
 | Next thread that needs you | Option-Shift-Down | Opens the next Needs you entry that opens a thread, in Needs you order, from the open thread's place, wrapping at the end. Ticket pages are skipped. With none left it does nothing, and VoiceOver hears "Nothing needs you". |
 | Reply | Command-R | Focuses the open thread's reply box, with the selected post quoted above it, else the last post that is not an event: the reply carries `reply_to`, and Clear on the quote drops it. A thread's root is not quoted (console-api.md, "The root"), so a thread of one post is answered whole. The app has no post selection yet, so the last post is the one quoted. |
@@ -233,10 +233,26 @@ A device that holds both the installed page and the app would be sent each notif
 
 - An image draws within the console's bounds and reserves its space. A press opens it at full size: a screen pushed on the stack, the image fitted, closed by Back and the back swipe. On iPhone a pinch zooms and a drag pans; on the Mac a trackpad pinch zooms.
 - Another kind draws as a row. A press opens the viewer's address in the system's browser.
-- The reply box and the new-thread box attach a photo, a file and a pasted image. On iPhone they come from the photo library, the Files picker and the system's paste control in the box. On the Mac they come from a picker, a paste (image data or copied files) and a drop on the window. A pasted image is named `pasted-<n>.png`.
+- The reply box and the new-thread box attach a photo, a file and a pasted image. On iPhone they come from the photo library and the Files picker through the box's + menu (The box on iPhone, t-777), and from the system's paste control in the box. On the Mac they come from a picker, a paste (image data or copied files) and a drop on the window. A pasted image is named `pasted-<n>.png`.
 - A drop on the Mac goes to the box under the pointer. A drop elsewhere in the window goes to the open thread's reply box, else to the new-thread box, when one is on screen. With neither, nothing is attached, and a notice reads "Open a thread or a channel to attach files." for 4 seconds.
 - Attached files belong to the draft. They are kept on the device with its text and picks through leaving the thread and a restart, and uploaded only on Send, each chip showing progress. The post is written once every upload succeeds. A failed upload keeps the post unsent, with Retry on its chip.
 - The page uploads a file when it is picked; the app waits for Send. `yardd` drops an upload not put on a post within an hour, and a draft on the device can wait longer than that.
+
+## The box on iPhone
+
+The reply box and the new-thread box on iPhone take the whole width, so the text has room. Its controls are icons, and Photo and File sit in a + menu.
+
+| State | What shows |
+|---|---|
+| Not focused | One capsule the width of the screen, with a hairline border and a soft shadow, floating above the tab bar. At its left, + in a filled grey circle; then the text field with the placeholder "Message <name>"; at its right end one slot that holds the paste control while the box is empty, and Send as an arrow icon once it holds text or a file. A draft longer than one line shows its first line, cut with an ellipsis |
+| Focused | The box grows upward into a card the width of the screen. The text field is on top, at full width, and grows as text is typed, up to 40% of the screen's height. Under it is one row of controls: + at the left, then the paste control, and Send at the right as an arrow icon, dimmed while the box holds no text and no file. The tab bar is hidden while the box is focused, and only then: another field's keyboard, such as Search's, leaves it shown |
+| Leaving the card | A tap outside the card, a scroll of the thread or channel, or the keyboard's own dismissal ends focus and returns the box to its one row. The draft, its text and its files, stays |
+| The + menu | Rune's menu, anchored to +: "Photo" (the photo library) and "File" (the Files picker). A later attach source joins this menu, not the row |
+| Attached files | Their chips show above the box in both states: above the one row, and inside the card above the text field |
+
+- Every control in the row is an icon of 22px with a target of at least 44 by 44 points, and a VoiceOver label: "Attach", "Paste" and "Send".
+- The paste control stays in the row and never goes in the menu, because the system draws it and requires it to be on screen.
+- The Mac keeps its box as it is: it attaches by its picker, paste and drop (Files on a post in the app).
 
 ## Search in the app
 

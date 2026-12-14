@@ -25,7 +25,7 @@ pub fn by_of(command: &mut Command) -> Option<&mut Option<String>> {
             ..
         }
         | Command::Answer(AnswerArgs { by, .. })
-        | Command::Settle { by, .. }
+        | Command::Settle(SettleArgs { by, .. })
         | Command::Decision {
             command:
                 DecisionCommand::Record { by, .. }
