@@ -1,6 +1,6 @@
 # The Yard app: Mac and iPhone
 
-`console-api.md` is the console's contract and stands. This page adds a second client of it: a native app for the Mac and the iPhone, in one Rust codebase. The page in the browser stays, as the place a layout is tried first and as the fallback.
+`console-api.md` is the console's contract and stands. This page adds a client of it: a native app for the Mac and the iPhone, in one Rust codebase. The page in the browser takes no new work and is deleted once the app covers it, except three break-glass pages (console-api.md, The page's end).
 
 This replaces two lines of `console-cards.md`: that the app waits until the screens are settled, and that its toolkit is not chosen.
 
@@ -20,7 +20,7 @@ The Mac is the owner's main device: several threads in view, the keyboard, long 
 
 ## What is fixed and what is not
 
-The app draws what the page draws, by `console-api.md`. A screen's layout is decided on the page and in that document; this one never restates it. Where the app cannot do what the page does, the ticket says so and the difference is recorded here.
+The app draws what `console-api.md` describes. A screen's layout is decided in that document and in the phone mock (`mocks/phone/index.html` and its `INVENTORY.md`); this one never restates it. Where the document and the mock disagree, the document decides. Where the app cannot do what the page does, the ticket says so and the difference is recorded here.
 
 A change to what a screen shows is made in `console-api.md` and reaches both clients. The app adds no endpoint of its own except the three under Server.
 
@@ -59,6 +59,24 @@ What each control does is `console-api.md`'s: The thread's bar, A post's actions
 - Reply quotes the post, and the reply carries `reply_to`. A thread's root has no Reply in the swipe, sheet, hover bar or menu, except in a Direct conversation (`console-api.md`, "The root").
 - Selecting text in one post offers Quote: on iPhone just below the selection, on the Mac above it and in the right-click menu.
 - Each write and each platform's way in has a test.
+
+## Glyphs and words on buttons
+
+A button whose action every phone user knows is a glyph, on iPhone and on the Mac. A button that answers, confirms or changes something keeps its words.
+
+| Action | Glyph |
+|---|---|
+| Send | an arrow pointing up |
+| Back | a chevron pointing left |
+| Attach, and Photo and File behind it | + opening its menu (The box on iPhone); the menu's rows keep their words |
+| Previous and Next, in search's bar | chevrons pointing up and down |
+| Close | × |
+| Retry, on a file or image that failed | a circular arrow |
+| Search and Settings | a magnifier and a gear |
+
+- Words stay on a card's answers and options, on Answer, and on Sign in and Cancel. A glyph there would hide what is being agreed to or sent.
+- Every glyph is drawn in the mock's style: a 24-unit outline with a stroke of 2 and round ends, at 20 to 22px in the text's colour, from the same folder as the tab icons. A glyph is never a text character such as ⚙, ×, ⋯ or ›: those draw at the text's size, too small to see or hit. The same holds for marks that are not buttons, such as a row's › and a ✓.
+- Every glyph keeps its action's name as its VoiceOver label, shows it as a tooltip on the Mac while the pointer rests on it, and has a target of at least 44 by 44 points.
 
 ## On the Mac
 
@@ -221,7 +239,7 @@ A device that holds both the installed page and the app would be sent each notif
 - The form card of `console-cards.md` version 1, its six field kinds, buttons, starting values and 24 KB bound, under the options question card of console-api.md (The question card). A card above version 1, or with a field kind the app does not know, shows its `card_text` and "This card needs a newer Yard to draw it. Answer it in a reply." A `date` field is a text box that takes `YYYY-MM-DD`, or `YYYY-MM-DDTHH:MM` with `time`, until Rune's date picker can be drawn inside a card.
 - A question has no expiry. Answered, it folds to one row: a tick, the question, the option chosen and Show. Never answered in a closed thread, it is drawn read-only with "Not answered", as a permission card is.
 - The cards `yardd` writes to the owner (console-api.md, One rule for every card to the owner) are drawn with their controls, as the page draws them: "Ask <role>", a park's "Let it continue" and "Hand to a role", and an alert's "Dismiss", each with its line on its effect. Inbox's Needs you carries Dismiss on each alert and "Dismiss alerts" in its heading (console-api.md, Needs you, Dismiss). A card's text form stays under "Show the detail".
-- The confirm card is one component, drawn on System under "Answers recorded for you"; Needs you opens it there. The thread shows the recorded answer's event as the page does, with no card. A confirm card that is not pending stays drawn, with no buttons and one line for its state: `holds` "Holds", `used` "Confirmed", `retracted` "Not what I said", `expired` "Expired <time>", `ended` "Ended", `replaced` "Replaced by a later answer".
+- The confirm card is one component, drawn in Settings under "The record", "Answers recorded for you" (console-api.md, Settings), and not on System; Needs you opens it there. The thread shows the recorded answer's event as the page does, with no card. A confirm card that is not pending stays drawn, with no buttons and one line for its state: `holds` "Holds", `used` "Confirmed", `retracted` "Not what I said", `expired` "Expired <time>", `ended` "Ended", `replaced` "Replaced by a later answer".
 - How the cards write: an answer to a question goes out as a session write, and when the console refuses it as needing a challenge (a `keep_list` question: `challenge_required` or `assertion_required`) the app asks `POST /auth/challenge` for that request's method, path and body, then sends the same body again with `X-Yard-Challenge`, or with `X-Yard-Assertion` when the challenge asks for one. Confirm is always signed that way; "Not what I said" and a permission answer are session writes. The assertion is the device's passkey, the call sign-in uses: the app has it sign the challenge and sends the credential as `X-Yard-Assertion`. A card's write answered 401 `sign_in` (a form answer, a permission answer, a Confirm or a "Not what I said") opens the sign-in sheet and, once the owner has signed in, sends the same submission once more, as an option answer and a reply do; a second 401 shows "Not sent". A permission's input is cut at 2,000 bytes with `input_more`: "Show all" reads the rest from `GET /api/permissions/{id}` and, until it has, the card says so. A number or a date is checked against its `min` and `max`, and a date against the calendar, before it is sent. An option answer carries the files attached in the reply box, as a reply does. An answer that gets no reply reads "Not sent" only once the next read shows its card still waiting, and a read that shows it taken clears the note and files it sent from the reply box, keeping what the owner wrote since; an option answer with no reply is kept with the app's settings until a read says, so leaving the thread or the app does not turn its note and files into a reply to send again; a Confirm or "Not what I said" is checked the same way against System, which reads again on Home's schedule while it is open, and a check whose read fails stays uncertain (never "Not sent") until a read lands; a card the read shows answered, expired or closed loses its pick and its error.
 - While the server sends `card` as a boolean, with no form card's read (`card`, `card_text`, `card_answer`), the app draws the post's text.
 
@@ -250,7 +268,7 @@ The reply box and the new-thread box on iPhone take the whole width, so the text
 
 - Every control in the row is an icon of 22px with a target of at least 44 by 44 points, and a VoiceOver label: "Attach", "Paste" and "Send".
 - The paste control stays in the row and never goes in the menu, because the system draws it and requires it to be on screen.
-- The Mac keeps its box as it is: it attaches by its picker, paste and drop (Files on a post in the app).
+- The Mac keeps its box's layout: it attaches by its picker, paste and drop (Files on a post in the app). Its Send is the arrow glyph (Glyphs and words on buttons).
 
 ## Search in the app
 

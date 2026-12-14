@@ -115,14 +115,16 @@ pub fn start_checks(config: &Config) -> Vec<Check> {
         .iter()
         .map(|(key, dir)| Check::new(*key, writable(dir)))
         .collect();
-    // The database itself, when it is there already. It is asked with
-    // access(2), never opened: `yardd` runs these checks on reload with its
-    // store open, and closing any fd on the file drops every fcntl lock the
-    // process's SQLite connections hold on it (t-781).
+    // The database itself, when it is there already. Asked with `access`,
+    // which opens no descriptor: `yard config reload` runs these checks in
+    // a running `yardd`, and closing any descriptor of the store drops every
+    // lock its SQLite connections hold on it (t-745;
+    // sqlite.org/howtocorrupt.html, 2.2).
     if config.database.exists() {
-        let open = writable_file(&config.database)
-            .map_err(|error| format!("{}: {error}", config.database.display()));
-        checks[0].problem = checks[0].problem.take().or(open.err());
+        checks[0].problem = checks[0]
+            .problem
+            .take()
+            .or(may_write(&config.database).err());
     }
     for file in brief_files() {
         let path = config.jobs.briefs.join(&file);
@@ -132,6 +134,23 @@ pub fn start_checks(config: &Config) -> Vec<Check> {
         checks.push(Check::new(format!("[jobs] briefs {file}"), read));
     }
     checks
+}
+
+/// Whether this process may write `path`, asked of the kernel with no
+/// descriptor opened on it.
+fn may_write(path: &Path) -> Result<(), String> {
+    use std::os::unix::ffi::OsStrExt;
+    let name = std::ffi::CString::new(path.as_os_str().as_bytes())
+        .map_err(|error| format!("{}: {error}", path.display()))?;
+    // SAFETY: `name` is a NUL-terminated string that outlives the call.
+    match unsafe { libc::access(name.as_ptr(), libc::W_OK) } {
+        0 => Ok(()),
+        _ => Err(format!(
+            "{}: {}",
+            path.display(),
+            std::io::Error::last_os_error()
+        )),
+    }
 }
 
 /// `files/` against the database (console-api.md, Amendment 2026-12-06
@@ -585,10 +604,12 @@ fn executable(program: &Path, path: &OsString) -> Result<(), String> {
 pub fn token_checks(config: &Config, worker: Option<&crate::worker::WorkerConfig>) -> Vec<Check> {
     use crate::service::workers::{TokenState, token_state};
     let mut checks = Vec::new();
-    // Opened only once yardd has made it: doctor writes no store.
+    // Opened only once yardd has made it, and read-only: opening it as
+    // `yardd` does would migrate and write a store that `yardd` may be
+    // running on (contracts.md, Rules 1).
     let store = match config.database.exists() {
-        true => crate::store::Store::open_configured(
-            config,
+        true => crate::store::Store::open_read_only(
+            &config.database,
             std::sync::Arc::new(crate::ports::clock::SystemClock),
         )
         .map_err(|e| e.to_string()),
@@ -752,11 +773,11 @@ fn key_check(
 /// The App keys the running `yardd` loaded, from its status.
 fn yardd_keys(config: &Config) -> Result<Vec<String>, String> {
     let request = crate::service::server::Request {
-        command: crate::cli::Command::Status {
+        command: crate::cli::Command::Status(crate::cli::StatusArgs {
             role: None,
             doing: None,
             waiting: Vec::new(),
-        },
+        }),
         stdin: String::new(),
         token: None,
     };
@@ -808,18 +829,6 @@ fn on_path(program: &OsString, path: &OsString) -> Result<(), String> {
 
 /// Whether this process can make files in `dir`, or, if it does not exist
 /// yet, in the nearest directory above it that does. Leaves nothing behind.
-/// Whether this process may write `file`, asked without opening it.
-fn writable_file(file: &Path) -> std::io::Result<()> {
-    use std::os::unix::ffi::OsStrExt;
-    let c_path = std::ffi::CString::new(file.as_os_str().as_bytes())
-        .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidInput, error))?;
-    // SAFETY: `c_path` is a NUL-terminated string that outlives the call.
-    match unsafe { libc::access(c_path.as_ptr(), libc::W_OK) } {
-        0 => Ok(()),
-        _ => Err(std::io::Error::last_os_error()),
-    }
-}
-
 fn writable(dir: &Path) -> Result<(), String> {
     let mut at = dir;
     while !at.exists() {

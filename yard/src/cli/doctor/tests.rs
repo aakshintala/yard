@@ -1025,42 +1025,190 @@ fn doctor_reports_auto_merge_from_yardds_answer() {
     }));
 }
 
-/// POSIX locks this process holds on `path`'s inode, from /proc/locks.
-fn posix_locks_held(path: &Path) -> usize {
-    use std::os::unix::fs::MetadataExt;
-    let inode = fs::metadata(path).unwrap().ino();
-    let pid = std::process::id().to_string();
-    fs::read_to_string("/proc/locks")
+/// Whether another process finds a read lock on the store's main file in the
+/// range SQLite's SHARED lock takes (`PENDING_BYTE + 2`, 510 bytes). It asks
+/// from a forked child with a descriptor of its own: `F_GETLK` skips the
+/// asker's own locks.
+fn shared_lock_held(database: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    let name = std::ffi::CString::new(database.as_os_str().as_bytes()).unwrap();
+    // SAFETY: the child calls only async-signal-safe functions before
+    // `_exit`, as `fork` in a threaded process requires.
+    unsafe {
+        match libc::fork() {
+            -1 => panic!("fork failed"),
+            0 => {
+                let fd = libc::open(name.as_ptr(), libc::O_RDWR);
+                let mut lock: libc::flock = std::mem::zeroed();
+                lock.l_type = libc::F_WRLCK as _;
+                lock.l_whence = libc::SEEK_SET as _;
+                lock.l_start = 0x4000_0002;
+                lock.l_len = 510;
+                let asked = fd >= 0 && libc::fcntl(fd, libc::F_GETLK, &mut lock) == 0;
+                let unlocked: libc::c_short = libc::F_UNLCK as _;
+                libc::_exit(match (asked, lock.l_type == unlocked) {
+                    (false, _) => 2,
+                    (true, true) => 0,
+                    (true, false) => 1,
+                })
+            }
+            child => {
+                let mut status = 0;
+                assert_eq!(libc::waitpid(child, &mut status, 0), child);
+                assert!(libc::WIFEXITED(status));
+                match libc::WEXITSTATUS(status) {
+                    0 => false,
+                    1 => true,
+                    other => panic!("the lock probe failed with {other}"),
+                }
+            }
+        }
+    }
+}
+
+/// t-745: `yard config reload` runs the start checks inside the running
+/// `yardd`, and the check of the database opens it for writing and closes
+/// that descriptor. POSIX drops every lock a process holds on a file when
+/// the process closes any descriptor of it, so a connection of `yardd`'s own
+/// loses the SHARED lock that keeps another process out of a WAL store
+/// (sqlite.org/howtocorrupt.html, 2.2).
+#[test]
+fn the_token_checks_migrate_and_write_no_store() {
+    let dir = temp_dir("token-checks-read-only");
+    let text = testing::text("yard.db")
+        .replacen(
+            "[hosts.lane-host]\n",
+            "[hosts.lane-host]\nworker_token = \"yardd-worker.token\"\n",
+            1,
+        )
+        .replacen(
+            "\n[service]\n",
+            "\n[service]\nworker_listen = \"127.0.0.1:0\"\n",
+            1,
+        );
+    let config = Config::parse(&text, &dir).unwrap();
+    // A database file with no schema: opened as yardd opens it, it would
+    // be migrated and written.
+    std::fs::create_dir_all(config.database.parent().unwrap()).unwrap();
+    drop(rusqlite::Connection::open(&config.database).unwrap());
+    let checks = token_checks(&config, None);
+    assert!(
+        checks.iter().any(|check| check
+            .note
+            .as_deref()
+            .is_some_and(|n| n.contains("cannot check"))),
+        "{checks:?}"
+    );
+    let tables: i64 = rusqlite::Connection::open(&config.database)
         .unwrap()
-        .lines()
-        .filter(|line| line.contains("POSIX") && line.split_whitespace().nth(4) == Some(&pid))
-        .filter(|line| {
-            line.split_whitespace()
-                .nth(5)
-                .is_some_and(|id| id.rsplit(':').next() == Some(&inode.to_string()))
-        })
-        .count()
+        .query_row("SELECT count(*) FROM sqlite_schema", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(tables, 0, "doctor wrote the store");
+}
+
+/// Everything a write would change in a store: each schema entry, the
+/// `user_version`, and every table's rows.
+fn snapshot(path: &Path) -> Vec<String> {
+    let conn =
+        rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .unwrap();
+    let version: i64 = conn
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .unwrap();
+    let mut out = vec![format!("user_version {version}")];
+    let mut schema = conn
+        .prepare("SELECT type, name, sql FROM sqlite_schema ORDER BY name")
+        .unwrap();
+    let entries: Vec<(String, String, Option<String>)> = schema
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    for (kind, name, sql) in entries {
+        out.push(format!("{kind} {name} {sql:?}"));
+        if kind == "table"
+            && !name.starts_with("sqlite_")
+            && sql.is_some_and(|s| !s.contains("VIRTUAL"))
+        {
+            let rows: Vec<String> = conn
+                .prepare(&format!("SELECT * FROM \"{name}\""))
+                .unwrap()
+                .query_map([], |row| {
+                    let n = row.as_ref().column_count();
+                    Ok((0..n)
+                        .map(|i| format!("{:?}", row.get_ref(i).unwrap()))
+                        .collect::<Vec<_>>()
+                        .join(","))
+                })
+                .unwrap()
+                .map(Result::unwrap)
+                .collect();
+            out.push(format!("{name}: {rows:?}"));
+        }
+    }
+    out
+}
+
+/// Against a live store, one `yardd` has made and holds, the token checks
+/// change nothing in it: no schema change, no row (t-745).
+#[test]
+fn the_token_checks_write_nothing_to_a_live_store() {
+    let dir = temp_dir("token-checks-live");
+    let text = testing::text("yard.db")
+        .replacen(
+            "[hosts.lane-host]\n",
+            "[hosts.lane-host]\nworker_token = \"yardd-worker.token\"\n",
+            1,
+        )
+        .replacen(
+            "\n[service]\n",
+            "\n[service]\nworker_listen = \"127.0.0.1:0\"\n",
+            1,
+        );
+    let config = Config::parse(&text, &dir).unwrap();
+    let clock: std::sync::Arc<dyn crate::ports::clock::Clock> =
+        std::sync::Arc::new(crate::ports::clock::SystemClock);
+    let live = crate::store::Store::open_configured(&config, clock).unwrap();
+    live.new_post(&crate::store::NewPost {
+        sender: crate::store::OWNER.to_string(),
+        addressee: Some("coordinator".to_string()),
+        kind: crate::store::PostKind::Note,
+        ticket: None,
+        reply_to: None,
+        body: "live".to_string(),
+    })
+    .unwrap();
+    let before = snapshot(&config.database);
+    assert!(before.len() > 20, "the snapshot saw a schema: {before:?}");
+    let checks = token_checks(&config, None);
+    assert!(
+        checks.iter().all(|check| check
+            .note
+            .as_deref()
+            .is_none_or(|n| !n.contains("cannot check"))),
+        "{checks:?}"
+    );
+    assert_eq!(snapshot(&config.database), before, "doctor wrote the store");
 }
 
 #[test]
-fn the_start_checks_leave_an_open_stores_sqlite_locks_alone() {
-    let dir = temp_dir("database-locks");
+fn the_start_checks_leave_a_store_connections_locks_alone() {
+    let dir = temp_dir("lock-kept");
     let path = install(&dir);
     let config = Config::load(&path).unwrap();
-    let clock: std::sync::Arc<dyn crate::ports::clock::Clock> = std::sync::Arc::new(
-        crate::ports::clock::fake::FakeClock::new(crate::types::Timestamp(1_000)),
-    );
-    let store = crate::store::Store::open(&config.database, clock).unwrap();
-    let before = posix_locks_held(&config.database);
+    let store = crate::store::Store::open(
+        &config.database,
+        std::sync::Arc::new(crate::ports::clock::SystemClock),
+    )
+    .unwrap();
     assert!(
-        before > 0,
-        "the open store holds no lock; the probe is blind"
+        shared_lock_held(&config.database),
+        "an open WAL connection holds the SHARED lock"
     );
-    start_checks(&config);
-    assert_eq!(
-        posix_locks_held(&config.database),
-        before,
-        "start_checks dropped the store's fcntl locks"
+    let _ = start_checks(&config);
+    assert!(
+        shared_lock_held(&config.database),
+        "start_checks closed a descriptor of the store and dropped the connection's lock"
     );
     drop(store);
     let _ = fs::remove_dir_all(&dir);
