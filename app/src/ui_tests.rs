@@ -271,6 +271,8 @@ fn drawing(rt: &mut Runtime<State>) -> String {
         "settings-version",
         "settings-yardd",
         "settings-address",
+        "notifications",
+        "notifications-off",
         "section",
         "setting",
         "setting-value",

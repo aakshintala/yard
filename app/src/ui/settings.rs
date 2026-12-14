@@ -1,7 +1,7 @@
 //! Settings (console-api.md Amendment (13)), reached from the bottom bar under 900 points
 //! (Amendment 2026-12-08 (21)), from the left column from 900, and from "Settings…" in the Mac's
-//! menu. It reads `GET /api/settings` and `GET /api/system` and draws five groups, each row
-//! opening its screen, and a foot with the two versions and "Change address".
+//! menu. It reads `GET /api/settings`, `GET /api/system` and `GET /api/push` and draws five
+//! groups, each row opening its screen, and a foot with the two versions and "Change address".
 
 use crate::ui::Fit as _;
 use std::sync::Arc;
@@ -11,18 +11,23 @@ use rune_kit::{Button, ButtonVariant, Kit};
 
 use super::act::{self, Stopping};
 use super::passkey::Passkey;
+use super::notifications::Notifications;
 use super::picture::Picture;
 use super::section::{self, Kind};
 use super::stub::Stub;
 use super::{Device, Screen, State, field, open_about};
 use crate::client::Fetch;
 use crate::client::picture::WriteError;
+use crate::client::push;
 use crate::client::settings::{self as client, Settings as Read};
 use crate::client::system::{self, System};
 
 pub struct Settings {
     /// `None` until the reads land; then each read, `None` when it failed.
     pub read: Option<(Option<Read>, Option<System>)>,
+    /// `GET /api/push`'s `app_off`: why push to the app is off, as `yardd` words it. `None`
+    /// while it is on, or when the read failed.
+    pub app_off: Option<String>,
 }
 
 /// A screen's head: Back when a screen is under it, then its title.
@@ -50,7 +55,7 @@ pub(super) fn head(title: &str, back: bool, k: &Kit) -> El {
 /// Opens Settings: from the gear at the top right of home under 900 points, from the foot of
 /// the left column from 900, and from the Mac's menu.
 pub fn open(st: &mut State) {
-    super::open_place(st, Screen::Settings(Settings { read: None }));
+    super::open_place(st, Screen::Settings(Settings { read: None, app_off: None }));
     load(st);
 }
 
@@ -75,8 +80,11 @@ pub(super) fn load(st: &mut State) {
     let from = origin.clone();
     super::run(
         st,
-        move |f| (client::get(f, &origin).ok(), system::get(f, &origin).ok()),
-        move |st, (read, system), _| land_read(st, this, &from, read, system),
+        move |f| {
+            let off = push::get(f, &origin).ok().and_then(|p| p.app_off);
+            ((client::get(f, &origin).ok(), system::get(f, &origin).ok()), off)
+        },
+        move |st, ((read, system), off), _| land_read(st, this, &from, read, system, off),
     );
 }
 
@@ -88,6 +96,7 @@ fn land_read(
     from: &str,
     read: Option<Read>,
     system: Option<System>,
+    app_off: Option<String>,
 ) {
     if st.settings_read != this || st.kept().as_deref() != Some(from) {
         return;
@@ -98,7 +107,10 @@ fn land_read(
     }
     for (_, screen) in &mut st.screens {
         match screen {
-            Screen::Settings(p) => p.read = Some((read.clone(), system.clone())),
+            Screen::Settings(p) => {
+                p.read = Some((read.clone(), system.clone()));
+                p.app_off.clone_from(&app_off);
+            }
             Screen::Section(s) => s.refresh(read.clone(), system.clone()),
             Screen::Setting(s) => s.refresh(read.as_ref()),
             _ => {}
@@ -200,8 +212,13 @@ fn open_picture(st: &mut State) {
     super::push(st, Screen::Picture(Picture::new(hash)));
 }
 
-fn open_stub(name: &'static str) -> impl Fn(&mut State) + 'static {
-    move |st: &mut State| super::push(st, Screen::Stub(Stub::new(name)))
+/// Notifications: the line `yardd` sends while push to the app is off, else the stub that stands
+/// for t-306's sheet.
+fn open_notifications(off: Option<String>) -> impl Fn(&mut State) + 'static {
+    move |st: &mut State| match off.clone() {
+        Some(off) => super::push(st, Screen::Notifications(Notifications { off })),
+        None => super::push(st, Screen::Stub(Stub::new("Notifications"))),
+    }
 }
 
 fn open_section(kind: Kind) -> impl Fn(&mut State) + 'static {
@@ -409,7 +426,7 @@ pub fn view(p: &Settings, k: &Kit, back: bool, device: &Device) -> El {
         .child(heading("What you see", k))
         .child(
             line("settings-notifications".into(), "Notifications", None, false, k)
-                .on_press(open_stub("Notifications")),
+                .on_press(open_notifications(p.app_off.clone())),
         )
         .child(
             line("settings-hidden".into(), "Hidden channels", None, false, k)
@@ -542,6 +559,8 @@ mod tests {
     #[test]
     fn settings_holds_its_groups_and_each_row_opens_its_screen() {
         let fake = Arc::new(Fake::console());
+        // Push to the app is on: Notifications is t-306's sheet, a stub until it merges.
+        fake.serve("/api/push", json!({"app_off": null, "app_key_refused": false, "devices": []}).to_string());
         let mut rt = settings(&fake);
         let shown = texts(&rt);
         for words in [
@@ -585,6 +604,29 @@ mod tests {
         click(&mut rt, "settings-notifications");
         assert!(texts(&rt).contains(&"Not built yet".to_owned()), "Notifications is a stub");
         assert!(fake.written().is_empty(), "opening a row sends nothing");
+    }
+
+    #[test]
+    fn notifications_with_push_to_the_app_off_shows_the_line_yardd_sends() {
+        let fake = Arc::new(Fake::console());
+        let off = "Push to the app is off: set apns_key_id, apns_topic in [console]";
+        fake.serve(
+            "/api/push",
+            json!({"app_off": off, "app_key_refused": false, "devices": [
+                {"id": 1, "kind": "web", "label": "iPhone, Safari", "added_at": 1_796_198_400_000_i64,
+                 "last_sent_at": null, "failing": false}
+            ]})
+            .to_string(),
+        );
+        let mut rt = settings(&fake);
+        reach(&mut rt, "settings-notifications");
+        click(&mut rt, "settings-notifications");
+        let shown = texts(&rt);
+        assert!(shown.contains(&off.to_owned()), "the sheet draws app_off: {shown:?}");
+        assert!(!shown.contains(&"Not built yet".to_owned()), "not the stub: {shown:?}");
+        assert!(has(&rt, "notifications"), "the sheet is open: {shown:?}");
+        assert!(!shown.contains(&"iPhone, Safari".to_owned()), "no device list: {shown:?}");
+        assert!(!shown.contains(&"Turn on".to_owned()), "no Turn on: {shown:?}");
     }
 
     #[test]
@@ -1020,13 +1062,13 @@ mod tests {
         older.files.used_bytes = 1;
         let newest = read(&mut rt, |st| st.settings_read);
         // An older read of Settings ends after the newest.
-        rt.update(|st, _| land_read(st, newest - 1, KEPT, Some(older.clone()), None));
+        rt.update(|st, _| land_read(st, newest - 1, KEPT, Some(older.clone()), None, None));
         assert_eq!(read(&mut rt, |st| super::last(st).0.unwrap().files.used_bytes), before);
         // One made for the address before the owner changed it.
-        rt.update(|st, _| land_read(st, newest, "https://old.example.ts.net", Some(older.clone()), None));
+        rt.update(|st, _| land_read(st, newest, "https://old.example.ts.net", Some(older.clone()), None, None));
         assert_eq!(read(&mut rt, |st| super::last(st).0.unwrap().files.used_bytes), before);
         // The newest, for the kept address, lands.
-        rt.update(|st, _| land_read(st, newest, KEPT, Some(older.clone()), None));
+        rt.update(|st, _| land_read(st, newest, KEPT, Some(older.clone()), None, None));
         assert_eq!(read(&mut rt, |st| super::last(st).0.unwrap().files.used_bytes), 1);
     }
 
