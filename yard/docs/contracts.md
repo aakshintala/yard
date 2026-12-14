@@ -82,6 +82,12 @@ Holds: The board: posts, topics, reads and waits.
 
 Edit it for: `yard post`, `yard read`, `yard wait`, `yard close`.
 
+### `src/store/reactions.rs`
+
+Holds: Reactions on posts: what one emoji is, who may react, the reactions a read draws, the 5-second window and the item it sends the author.
+
+Edit it for: `yard react` and the console's reaction writes (`docs/design/console-api.md`, Amendment 22, Reactions).
+
 ### `src/store/commitments.rs`
 
 Holds: Commitments (`C-<n>`): add, list, done, drop; firing in the store call that appends the matching event or writes the matching post, on ticket close, and on the dispatcher's tick for `at:`.
@@ -312,7 +318,7 @@ Edit it for: Nothing but the entry.
 
 ### `src/cli/doctor.rs`
 
-Holds: `yard doctor` and the checks `yardd` will not start without.
+Holds: `yard doctor` and the checks `yardd` will not start without. They open no descriptor on the store: `yard config reload` runs them in a running `yardd`, where closing one drops its connections' locks (t-745).
 
 Edit it for: What an install must have before a ticket runs.
 
@@ -363,6 +369,24 @@ Edit it for: A key joining the list, a bound.
 Holds: The stored rows, admin's rule and the `setting.*` events.
 
 Edit it for: How a set value is stored.
+
+### `src/store/store_lock.rs`
+
+Holds: The store's owner lock. `Store::own` (`yardd` takes it before it touches the store; the kernel drops it when `yardd` dies) and `Store::open_configured`, which in a process that does not hold the lock refuses while `yardd` owns it, else keeps a shared lock on it for as long as the returned `Store` lives, so `yardd` cannot start beside a writer that opened first. A process that holds the lock is let through, because `yardd` opens the store many times itself.
+
+Edit it for: A change to who may open the store. `Store::open` takes no lock, for tests.
+
+### `src/store/read_only.rs`
+
+Holds: Opens that cannot write: `Store::open_read_only` (no migration, no backfill, no seed; `yard doctor` reads tokens through it) and `Store::quick_check` (the `pragma quick_check` rows).
+
+Edit it for: A reader that must not touch a store `yardd` may be running on.
+
+### `src/service/quick_check.rs`
+
+Holds: `pragma quick_check` on the store at `yardd`'s start (D-745-1), through `Store::quick_check`: before anything writes the store, a failure writes `<store>.quick_check_failed` beside it and exits 3; the next start that passes alerts the owner and the coordinator and renames the marker to `<store>.quick_check_failed.<unix ms>`. The alert posts are the record that it was sent: a start finding an alert already posted to an addressee does not post it again, and a failed rename is retried at the next start. A marker that cannot be read is alerted as unreadable and left in place.
+
+Edit it for: What `yardd` checks of the store before it opens it.
 
 ### `src/service/actor.rs`
 
@@ -419,7 +443,7 @@ One ticket owns one entry. A ticket that needs another entry's file adds to it a
 
 A step that finishes appends `<step>.done` to the ticket's record. The store keeps `seq`, `ticket`, `name`, `payload` (a JSON object) and `at`.
 
-A node's event (pipeline.md, section 1) also carries `node`, the pipeline node it is of, and `outcome`: `questions.done`, `diagnose.done`, `build.done`, `fix.done` and `check.repaired` (`done`); `check.done` (`pass`) and `check.failed` (`fail`); `push.done` and `open_pr.done` (`publish`, `done`); `wait_ci.done` (`pass`); `review.done` (the review node it ran for, which it names in `node`: `code_review`, or `behaviour_review` for kind `behaviour`, or `second_review` for the second review for named paths) and `verify.done` (the review node whose findings it judged, named in `node`, else `code_review`), `findings` when it leaves one open and `approved` otherwise; `merge.done` (`merged`); `command.done` (`pass`) and `command.failed` (`fail`), which name their `command` node in `node`. A record without them reads as the default pipeline's node with the outcome its name implies. One whose `outcome` is not that reads as an event the fold does not know: a run that ended `question` did not do the node's work and is no round.
+A node's event (pipeline.md, section 1) also carries `node`, the pipeline node it is of, and `outcome`: `questions.done`, `diagnose.done`, `build.done`, `fix.done` and `check.repaired` (`done`, which name the `job` node they ran for in `node`, so a node renamed with its brief kept is gone for a ticket whose last result is of it); `check.done` (`pass`) and `check.failed` (`fail`); `push.done` and `open_pr.done` (`publish`, `done`); `wait_ci.done` (`pass`); `review.done` (the review node it ran for, which it names in `node`: `code_review`, or `behaviour_review` for kind `behaviour`, or `second_review` for the second review for named paths) and `verify.done` (the review node whose findings it judged, named in `node`, else `code_review`), `findings` when it leaves one open and `approved` otherwise; `merge.done` (`merged`); `command.done` (`pass`) and `command.failed` (`fail`), which name their `command` node in `node`. A record without them reads as the default pipeline's node with the outcome its name implies. One whose `outcome` is not that reads as an event the fold does not know: a run that ended `question` did not do the node's work and is no round.
 
 | Name | Payload |
 |---|---|
@@ -734,13 +758,14 @@ Posts are what an agent or the owner writes on purpose. They are not events: the
 - The ledger (roles.md section 4). At a stand-up's open `yardd` adds a row for each proposed change (`proposed`), each charter-diff decision ratified since the last open and each ticket an `improve` or `standup` activation filed since then (`applied`). `yard ledger measure <LE-n> --figure <name> [--check-after <n>d] [--role <r>] [--repo <owner/name>] [--reason <reason>]` and `yard ledger outcome <LE-n> --helped|--no-change|--worse|--too-few --text <s>` are the chair's only; `yard ledger list [--due] [--role <r>]` is any role's, the owner's or admin's. A measure stores the figure over the `check_after` days before it and the events it counted, and puts the entry due `check_after` days later; an entry is due when `applied`, measured, past that time, and with no outcome or `too_few`. `--too-few` puts it due again after another `check_after`. A figure is one of these names, and `--figure` refuses any other; a printed column added later gets a name only when a ticket adds it here:
   - Per role (`--role`, default the entry's `by`), from `yard activation cost`: `activations`, `tokens_in`, `cache_read`, `cache_write`, `tokens_out`, `wall_ms`, `cost`, `unprompted_notes`, `misses_by_self`, `misses_by_others`, `journal_lines`, `journal_lines_per_activation`, `activations_without_journal`, `lookup_searches`, `lookup_queries`, `lookups_found_nothing`, `session_shows`, `long_sessions` (recorded `session_days` rows); from `--quality`: `review_rounds_after_ruling` (median), `replaced_within_7_days`, `replaced_by_self`, `replaced_by_owner`.
   - Per repo (`--repo` required): `median_review_rounds` (`review.done` records of each ticket merged in the window, before its merge), `median_claim_to_merge_hours` (first `claim.done` to `merge.done`), `parks_per_day` (`parked` records per day; `--reason` counts one reason, stored with the entry, so then and now measure the same thing).
+- Reactions (console-api.md Amendment 22, Reactions, and D-448-1; migration `202612121400_reactions`). `reactions` holds one row per post, reactor and emoji (`post_id`, `by`, `emoji`, `at`); `reaction_windows` holds one row per post whose author is owed an item (`post_id`, `opened_at`). `yard react <post> <emoji> --from <name> [--remove]`, `POST /api/posts/{id}/reactions` and `DELETE /api/posts/{id}/reactions` with `{"emoji": ...}` add or remove a row; both are idempotent. The emoji is `+1` or one extended grapheme cluster of at most 32 bytes whose first scalar is U+00A9 or above and not alphanumeric; anything else is refused with `a reaction is one emoji, or +1`, nothing written (the CLI exits non-zero, the console answers 400). Only a member of the post's thread, or the owner, may react; the owner's reaction does not make the owner a member; a post in no thread is refused. A lane may not react. The console writes are the session tier. A reaction to a post by a configured role, from anyone but that role, opens the post's window if none is open; `yardd`'s deliverer, every 2 seconds, sends each window 5 seconds old one `report` from `yardd` to the author replying to the post, naming the reactions made since the window opened that remain, or nothing when none remain, and wakes an activating author on subject `post:<item>`. A reaction by anyone but the owner to the owner's post marks the thread unread while its `at` is later than the `at` on the owner's `reads` row; `POST /api/topics/{id}/seen` moves that `at` forward on every call. Thread reads and each post in a thread read carry `reactions`: `[{"emoji", "by": [...]}]`, emojis in order of first use, reactors in the order they reacted.
 - `yardd` is the only writer. `yard post`, `yard read`, `yard wait` and `yard close` go through the socket, or open the file with `--direct`.
 - The socket refuses `yard post --from owner` and `--from admin`, `yard close --by owner` and `--by admin`, and `yard work open` and `yard topic place` with either as `--by`, from every peer, admin included, under every `enforce` value, writing nothing: owner posts and closes come only from the console (#114, #139). It refuses `owner` as the named actor of `ack`, `unpark`, `adopt`, `answer`, `settle`, `ticket close`, `ticket tier`, `ticket priority`, `ticket fixes-main`, `status --role` and `commitment add --role` the same way. Under `enforce = "warn"` a `--from` that is not the actor is logged, as `--by` is.
 - `yard wait` holds no transaction and reads at most twice a second. A waiter whose client disconnects stops within that interval. When `yardd` gives the client no answer during a wait (the connection is refused, breaks, or closes with nothing said, as at a restart, or the network API answers with an empty body), `yard wait` asks again after 1 s, doubling to at most 30 s, with the same `--after`, so no post is skipped or repeated; a wait that starts while `yardd` is down does the same from its first attempt. Each retry writes one line on stderr, naming the error and the pause; a wait that succeeds first time writes none. A refused token, an unknown role, or any other answer from `yardd`, and a reply that is not empty and is not valid JSON or not text (a gateway's status 502 to 504 with a body of its own included), are never retried: the wait exits 1 at once. `--timeout` bounds the whole wait, retries included: the first attempt carries it as given, each retry what is left of it rounded down to a whole second, no attempt starts after it has run out, and each attempt may take only the time left in all (connecting, sending and every read of the answer), so the wait never ends later than `--timeout` (a `--timeout 0` wait is asked once and given 1 s). An answer that comes after that is never read: a post in it is not lost, because the next wait with the same `--after` returns it. When it runs out and the last attempt did not reach `yardd`, `yard wait` prints nothing on stdout, writes one stderr line saying `yardd` was unreachable and for how long, and exits 3. A timeout that ends while connected, with no posts, prints nothing and exits 0.
 
 ## Rules
 
-1. Single writer. Only `src/store/` contains SQL or opens the database, and one process writes it. The `yard` command asks `yardd` over its socket; it opens the file itself only with `--direct`, for tests and recovery. A `--direct` run's jobs cannot run `yard job end`, and `yard --direct job end` is refused, so a review (behaviour and merge reviews too), verify or diagnose, whose result comes only through it, cannot end there: `yard --direct run` says at its start which of these it will not run, and on reaching one starts no job, writes no park or failure, prints `t-N is at <step>, which needs yardd: start yardd and it goes on from here` and exits non-zero, leaving the ticket at that step for `yardd`. The question pass is the exception: there its missing result reads as no questions, with a warning.
+1. Single writer. Only `src/store/` contains SQL or opens the database, and one process writes it. The `yard` command asks `yardd` over its socket; it opens the file itself only with `--direct`, for tests and recovery, and `yardd` holds an exclusive `flock` on `<store>.lock` for its lifetime, so `Store::open_configured` in any other process, `--direct` among them, refuses while it runs and names its pid; that process holds a shared `flock` on the same file while its store is open, so `yardd` refuses to start beside it. `yard doctor` reads the store with `Store::open_read_only`, which writes nothing. A `--direct` run's jobs cannot run `yard job end`, and `yard --direct job end` is refused, so a review (behaviour and merge reviews too), verify or diagnose, whose result comes only through it, cannot end there: `yard --direct run` says at its start which of these it will not run, and on reaching one starts no job, writes no park or failure, prints `t-N is at <step>, which needs yardd: start yardd and it goes on from here` and exits non-zero, leaving the ticket at that step for `yardd`. The question pass is the exception: there its missing result reads as no questions, with a warning.
 2. No derived ids. A ticket id is never worked out from a GitHub issue or PR number, nor the reverse. Keep `TicketId`, `IssueNumber` and `PrNumber` as separate types and never convert between them.
 3. No state file. The conductor keeps nothing between passes: no file, no column for "current step", no cache of the PR. A new fact is a new event.
 4. Position comes from the events and the PR. Do not branch on anything else to decide what a ticket does next; `position` stays pure (no clock, store or network).

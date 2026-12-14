@@ -26,25 +26,12 @@ for t in "${targets[@]}"; do
   [ -e "$t" ] || { echo "leak-scan: no such path: $t" >&2; exit 2; }
 done
 
-names=()
-patterns=()
-add() { [ -n "${2:-}" ] && { names+=("$1"); patterns+=("$2"); } ; }
-[ -n "${USER:-}" ] && add "home-dir" "/Users/$USER" && add "home-dir" "/home/$USER"
-for m in PONYTAIL QuotaBar 'Global instructions' 'commit freely' mcp__claude_ai Gmail; do
-  names+=("marker:$m")
-  patterns+=("$m")
-done
-[ "${#patterns[@]}" -gt 0 ] || exit 0
-
-# grep exits 0 on a match, 1 on none, 2 on an error. An error fails the
-# scan: an unread file is not a clean file.
-hit=0
-for i in "${!patterns[@]}"; do
-  files=$(grep -rFl -- "${patterns[$i]}" "${targets[@]}")
-  case $? in
-    0) printf '%s\n' "$files" | sed "s|\$|: ${names[$i]}|"; hit=1 ;;
-    1) ;;
-    *) echo "leak-scan: grep failed for pattern ${names[$i]}" >&2; exit 2 ;;
-  esac
-done
-[ "$hit" -eq 0 ]
+# The scan is `leak_scan` in scripts/repo-checks.sh (its header has the
+# patterns), which also runs it over its once-listed files. Run alone, this
+# lists the targets once, with one find.
+list=$(mktemp)
+trap 'rm -f "$list"' EXIT
+find "${targets[@]}" -type f >"$list" || { echo "leak-scan: find failed" >&2; exit 2; }
+REPO_CHECKS_LIB=1
+. "$here/../../scripts/repo-checks.sh"
+leak_scan "$list"

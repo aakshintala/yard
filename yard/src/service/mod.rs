@@ -10,11 +10,13 @@ pub mod actor;
 pub mod authz;
 pub mod console;
 pub mod dead_holds;
+pub mod deploy_pick;
 pub mod gate;
 pub mod hold;
 pub mod hosts;
 mod lines;
 pub mod owner;
+pub mod quick_check;
 pub mod reload;
 pub mod roles_d;
 pub mod server;
@@ -1999,6 +2001,8 @@ pub enum ServiceError {
     Exe(std::io::Error),
     #[error("this install cannot run a ticket (see `yard doctor`):\n{0}")]
     Install(String),
+    #[error("{0}")]
+    QuickCheck(String),
 }
 
 /// Bind the CLI's socket. A socket file nobody answers on is left from a
@@ -2264,11 +2268,14 @@ pub fn main() -> Result<(), ServiceError> {
     // SAFETY: called from `main` before a thread starts, so nothing else
     // reads or writes the environment while it changes.
     unsafe { std::env::set_var("PATH", &config.jobs.path) };
+    Store::own(&config.database)?;
+    quick_check::at_start(&config.database, SystemClock.now()).map_err(ServiceError::QuickCheck)?;
     check_install(&config)?;
     let keys = load_keys(&config).map_err(ServiceError::Key)?;
     let yard = std::env::current_exe().map_err(ServiceError::Exe)?;
     let clock: Arc<dyn Clock> = Arc::new(SystemClock);
     let store = Store::open_configured(&config, clock.clone())?;
+    quick_check::alert_earlier(&store, &config.database, clock.now())?;
     workers::check_tokens(&config, &store).map_err(ServiceError::WorkerToken)?;
     if store.review_trusted()?
         && let Some(why) = config.review_trust_refusal()

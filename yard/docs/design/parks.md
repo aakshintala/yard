@@ -165,7 +165,7 @@ What a role does with a park, all of it existing commands:
 | Move | Command |
 |---|---|
 | Send the lane back with guidance | `yard unpark <ticket> --note <text>` (#109): the note reaches the next job's brief and the PR body |
-| Settle a question or a finding | `yard answer` (releases a `questions` park), `yard settle` (releases a `round_limit` or `surveyor` park when no open finding is left, a `finding_stuck` park when no stuck finding is left, a `spec_gap` park when no unanswered `spec_gap` finding is left), `yard unpark --ruling`. On a `spec_gap` park the one command that rules is `yard unpark <ticket> --ruling <text>`, and its alert names it: the ruling decides every gap the park names, a surveyor hold on one included, the findings stay open for the fix, and no `yard settle` follows (t-616) |
+| Settle a question or a finding | `yard answer` (releases a `questions` park; `yard unpark` refuses one and names `yard answer`, since the questions would stay unanswered and it would park again at once), `yard settle` (releases a `round_limit` or `surveyor` park when no open finding is left, a `finding_stuck` park when no stuck finding is left, a `spec_gap` park when no unanswered `spec_gap` finding is left), `yard unpark --ruling`. On a `spec_gap` park the one command that rules is `yard unpark <ticket> --ruling <text>`, and its alert names it: the ruling decides every gap the park names, a surveyor hold on one included, the findings stay open for the fix, and no `yard settle` follows (t-616) |
 | Send the lane to repair with a ruling | `yard unpark <ticket> --ruling <text>` on a park where a check ran and failed, or on a `merge_conflict` park; section 3a says what runs. A plain `yard unpark` runs as before |
 | Run a failed check again: the host failed it, not the change | `yard unpark <ticket> --recheck`, with or without `--ruling`, on a `job_failed` park at the check step: the check runs again before any repair; a pass goes on to push, a failure sends the lane to repair. Refused on any other park, naming its reason and step. Section 3a |
 | Lift a brake | `yard unpark` for `round_limit`, `spend.stopped` and `no_progress`. An unpark of a `round_limit` park is the acknowledgement: the ticket runs its next round, and every later one, with no `yard ack` (`yard ack` alone leaves the ticket stopped) |
@@ -202,6 +202,17 @@ Saving work after each job. A commit that exists on one host only is lost when t
 | Who can read it | Anyone who can read the repo, as with a pushed branch. A saved head can hold half-finished work |
 | Name | The ref is named for the ticket's own branch (`yard/t-<id>`), not for an imported remote branch it tracks |
 | Removed | With the remote branch, after merge or close: the ref under the ticket's own branch name is deleted, whichever remote branch was |
+
+A rewritten pushed head (t-798). A job that amends or rebases a commit already on the remote branch leaves a head the push step can never push as a fast-forward, and a role cannot repair it without git in the lane's worktree. Seen on t-233: a fix job amended a pushed merge, adding eight lines, and three passes failed.
+
+| Rule | Detail |
+|---|---|
+| The briefs | The build and fix briefs gain one line: "Add new commits. Never amend or rebase a commit that is already on the remote branch." |
+| When the push step rebuilds | The remote branch's head, as the push step reads it, is not an ancestor of the head to push, and it is the head this ticket last pushed, so no one else has pushed since. The lane's worktree held that head or a descendant of it, so the job's tree is its answer to it |
+| How | The conductor writes one commit in the lane's worktree with `git commit-tree`, which runs no hook: the tree, message and author of the head to push, with the remote head as its only parent. It moves the local branch to that commit with `git update-ref`; the worktree's files and index do not change. It pushes that commit as any head, and appends `push.rebuilt` with the head it replaced, the remote head and the new commit |
+| The check | Not run again: the new commit's tree is the tree the local check passed, and a receipt is for a tree (pipeline.md) |
+| Someone else pushed | The remote head is not the one this ticket last pushed: the ticket parks `head_moved`, as today |
+| A ticket already stranded | `yard unpark` with no ruling. The next push step rebuilds the head; no role runs git (t-233) |
 
 Moving a placed ticket. A lapsed claim never sends a lane elsewhere, so that two hosts cannot work one ticket. Two things move one: a role's mark, by the rules below, and `yardd` after a long wait for a lane, by the same rules (Moved after a lane wait, after this table):
 

@@ -408,6 +408,7 @@ fn asked(world: &World) {
             questions: vec!["which one".to_string()],
             description: Default::default(),
             warning: None,
+            node: None,
         },
         Event::Parked(ParkReport {
             step: Step::Questions,
