@@ -24,6 +24,24 @@ fn checkout(root: &Path, migration: &str) {
     )
     .unwrap();
     std::fs::write(migrations.join(format!("{migration}.sql")), "SELECT 1;\n").unwrap();
+    git(root, &["init", "-q", "-b", "main"]);
+    git(root, &["add", "."]);
+    git(root, &["commit", "-q", "-m", migration]);
+}
+
+/// Runs git in `dir` and returns its trimmed stdout.
+fn git(dir: &Path, args: &[&str]) -> String {
+    let out = hermetic::command("git")
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .expect("git runs");
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
 }
 
 #[test]
@@ -35,6 +53,9 @@ fn a_build_script_compiled_in_one_checkout_reads_the_checkout_it_runs_for() {
     std::fs::create_dir_all(&out_dir).unwrap();
     checkout(&first, "0001_first");
     checkout(&second, "0002_second");
+    let first_commit = git(&first, &["rev-parse", "--short=12", "HEAD"]);
+    let second_commit = git(&second, &["rev-parse", "--short=12", "HEAD"]);
+    assert_ne!(first_commit, second_commit);
 
     let script = scratch.join("build-script");
     let compiled = hermetic::toolchain_command("rustc")
@@ -74,6 +95,20 @@ fn a_build_script_compiled_in_one_checkout_reads_the_checkout_it_runs_for() {
         second.join("src/store/migrations").display()
     );
     assert!(stdout.contains(&watched), "{stdout}");
+    // The stamp and the watched git paths are the second checkout's.
+    assert!(
+        stdout.contains(&format!("cargo:rustc-env=YARD_BUILD={second_commit}")),
+        "{stdout}"
+    );
+    assert!(!stdout.contains(&first_commit), "{stdout}");
+    assert!(
+        stdout.contains("cargo:rerun-if-changed=.git/HEAD"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("cargo:rerun-if-changed=.git/refs/heads/main"),
+        "{stdout}"
+    );
     let listed = std::fs::read_to_string(out_dir.join("migrations.rs")).unwrap();
     assert!(listed.contains("\"0002_second\""), "{listed}");
     assert!(!listed.contains("0001_first"), "{listed}");
