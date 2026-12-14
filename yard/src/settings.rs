@@ -31,7 +31,7 @@ const STEPS: [&str; 7] = [
 ];
 
 /// The keys that are numbers or role names, with their bounds.
-const FIXED: [(&str, Bound); 18] = [
+const FIXED: [(&str, Bound); 19] = [
     ("jobs.job_timeout_secs", Bound::Range(60, 86_400)),
     ("jobs.check_timeout_secs", Bound::Range(60, 86_400)),
     ("waits.alert_after_minutes", Bound::AtLeast(1)),
@@ -44,6 +44,7 @@ const FIXED: [(&str, Bound); 18] = [
     ("alerts.activation_failed", Bound::Role),
     ("alerts.token_cap", Bound::Role),
     ("alerts.owner_after_minutes", Bound::AtLeast(1)),
+    ("alerts.present_minutes", Bound::AtLeast(1)),
     ("store.wait_days", Bound::Range(1, 90)),
     // `Limits::BOUNDS`, which a load holds; a test keeps the two alike.
     ("limits.pass_errors", Bound::Range(1, 20)),
@@ -74,8 +75,9 @@ pub const LIST: &str = "models.<step> and models.<step>.<small|normal|deep> (ste
      jobs.job_timeout_secs, jobs.check_timeout_secs, waits.alert_after_minutes, \
      waits.ci_minutes, parks.absent_minutes, service.host_alert_secs, \
      repos.<name>.ci_start_minutes, alerts.host, alerts.github_repo, alerts.ci_queued, \
-     alerts.activation_failed, alerts.token_cap, alerts.owner_after_minutes, store.wait_days, \
-     limits.pass_errors, limits.no_progress, limits.merge_refusals, limits.spend_factor, \
+     alerts.activation_failed, alerts.token_cap, alerts.owner_after_minutes, \
+     alerts.present_minutes, store.wait_days, limits.pass_errors, limits.no_progress, \
+     limits.merge_refusals, limits.spend_factor, \
      console.stuck_minutes, console.file_max_bytes, console.files_max_total_bytes, console.file_kinds, \
      dispatch_stop_after";
 
@@ -868,6 +870,7 @@ fn shown(config: &Config, key: &Key) -> String {
         ["parks", "absent_minutes"] => config.parks.absent_minutes.to_string(),
         ["service", "host_alert_secs"] => config.service.host_alert_secs.to_string(),
         ["alerts", "owner_after_minutes"] => config.alerts.owner_after_minutes.to_string(),
+        ["alerts", "present_minutes"] => config.alerts.present_minutes.to_string(),
         ["alerts", role] => config
             .alerts
             .roles()
@@ -1182,6 +1185,7 @@ mod tests {
             ("service.host_alert_secs", &["1"], &["0"]),
             ("repos.example/widgets.ci_start_minutes", &["1"], &["0"]),
             ("alerts.owner_after_minutes", &["1"], &["0"]),
+            ("alerts.present_minutes", &["1", "20"], &["0", "-1"]),
             ("store.wait_days", &["1", "90"], &["0", "91"]),
             ("dispatch_stop_after", &["2", "50"], &["1", "51"]),
             (
@@ -1300,6 +1304,7 @@ mod tests {
             "{shown}"
         );
         assert!(shown.contains("models.fix = "), "{shown}");
+        assert!(shown.contains("alerts.present_minutes = 20"), "{shown}");
         set(&file, &store, "waits.ci_minutes", None, "flywheel", "green").unwrap();
         assert_eq!(
             in_force(&file, &store).unwrap().waits.ci_minutes,

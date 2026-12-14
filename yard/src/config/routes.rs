@@ -122,6 +122,10 @@ pub struct Alerts {
     /// it. At least 1.
     #[serde(default = "owner_after_minutes")]
     pub owner_after_minutes: u32,
+    /// Minutes a role counts as present after its last `yard wait` ended or
+    /// its last write, and every role after `yardd` starts. At least 1.
+    #[serde(default = "present_minutes")]
+    pub present_minutes: u32,
 }
 
 impl Default for Alerts {
@@ -140,6 +144,7 @@ impl Default for Alerts {
             github: github(),
             check_outside_main: pacing(),
             owner_after_minutes: owner_after_minutes(),
+            present_minutes: present_minutes(),
         }
     }
 }
@@ -197,6 +202,10 @@ fn github() -> RoleList {
 
 fn owner_after_minutes() -> u32 {
     60
+}
+
+fn present_minutes() -> u32 {
+    20
 }
 
 /// `[questions]` (pipeline.md section 2): the role a job's question of each
