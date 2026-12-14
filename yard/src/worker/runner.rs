@@ -1365,6 +1365,9 @@ impl Runner {
                     &migrations,
                     &merge,
                 )?)),
+                GitCall::UndoRenumber { worktree, head } => {
+                    json(serde_json::to_value(git.undo_renumber(&worktree, &head)?))
+                }
                 GitCall::Reset { worktree, to } => {
                     json(serde_json::to_value(git.reset(&worktree, &to)?))
                 }

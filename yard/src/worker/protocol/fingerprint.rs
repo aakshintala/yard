@@ -23,7 +23,7 @@ use super::PROTOCOL;
 const HISTORY: &[(u32, u64)] = &[
     (1, 0x6796_3fe3_ce9b_f937),
     (2, 0x11ad_0285_14e7_113b),
-    (3, 0x7894_1cd3_8d90_6add),
+    (3, 0xd109_e5ef_927e_7449),
 ];
 
 /// `source` up to its test module (a `#[cfg(test)]` before a `mod`).

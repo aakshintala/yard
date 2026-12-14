@@ -285,7 +285,16 @@ impl Conductor<'_> {
         } else if self.git.changed(worktree)? {
             Some("the repair left uncommitted changes".to_string())
         } else {
-            let commit = self.git.current_head(worktree)?;
+            let mut commit = self.git.current_head(worktree)?;
+            // A pass that stopped after yard's renumber commit and before
+            // the record of it left that commit as the head: the job's own
+            // head is judged, and renumbered again, not yard's commit read
+            // as the job's (t-802).
+            if commit != *head
+                && let Some(job) = self.git.undo_renumber(worktree, &commit)?
+            {
+                commit = job;
+            }
             let markers = self.git.conflict_markers(worktree, &pending.files)?;
             // The job may merge a newer main than the one asked for: a second
             // parent whose history holds `main` is accepted, whether or not

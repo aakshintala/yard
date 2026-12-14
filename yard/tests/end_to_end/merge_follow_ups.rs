@@ -373,3 +373,42 @@ fn a_repair_pass_that_fails_after_the_renumber_commit_renumbers_again() {
         "{resolved}"
     );
 }
+
+#[test]
+fn a_repair_that_died_after_the_renumber_commit_judges_the_jobs_head_and_renumbers() {
+    let world = World::new();
+    let ticket = conflicting_at_ci_wait(&world);
+    conflict_in_widget(&world);
+    let (renumbers, migrations) = renumbering();
+    world.git.set_renumber(renumbers.clone());
+    world.github.fail_next_set_pr_body();
+
+    let first = repair_try(&world, ticket, Some(migrations.clone()), &|| {
+        commit_on_top(&world)
+    });
+    assert!(first.is_err(), "{first:?}");
+    // yardd died where the pass failed, before it put the job's head back:
+    // yard's renumber commit (c4) is the head and nothing records it.
+    world.git.set_head(sha("c4"));
+
+    world.git.set_renumber(renumbers);
+    world.git.leave_unchanged();
+    let mut conductor = world.conductor("lane-a");
+    conductor.config.migrations = Some(migrations);
+    let report = conductor.run(ticket).unwrap();
+
+    assert!(waits_for_ci(&report), "{report:?}");
+    let events = world.store.events(ticket).unwrap();
+    let renumbered = events
+        .iter()
+        .find(|event| event.name == "migration.renumbered")
+        .expect("a migration.renumbered");
+    assert_eq!(renumbered.payload["commit"], "c5", "{renumbered:?}");
+    // Yard's commit is not listed as the job's.
+    let resolved = last_resolved(&world, ticket);
+    assert_eq!(
+        resolved["follow_ups"],
+        serde_json::json!(["c3"]),
+        "{resolved}"
+    );
+}

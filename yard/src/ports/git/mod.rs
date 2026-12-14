@@ -382,6 +382,18 @@ pub trait Git {
         merge: &CommitSha,
     ) -> Result<Option<Renumbered>, PortError>;
 
+    /// When `head` is a renumber commit yard added on top of a job's commits
+    /// ([`RENUMBER_MESSAGE`], one parent), put the branch and the worktree
+    /// back on its parent and return it; `None`, with nothing changed,
+    /// otherwise. A pass that stopped after the renumber commit and before
+    /// the record of it left the commit as the head: the job's own head is
+    /// judged and renumbered again (t-802).
+    fn undo_renumber(
+        &self,
+        worktree: &Worktree,
+        head: &CommitSha,
+    ) -> Result<Option<CommitSha>, PortError>;
+
     /// Drop a merge left in progress, if any: the worktree is back at its head.
     fn abort_merge(&self, worktree: &Worktree) -> Result<(), PortError>;
 

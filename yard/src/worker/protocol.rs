@@ -237,6 +237,12 @@ pub enum GitCall {
         migrations: crate::ports::git::Migrations,
         merge: CommitSha,
     },
+    /// [`crate::ports::git::Git::undo_renumber`]: the reply is the commit
+    /// the worktree went back to, if it did.
+    UndoRenumber {
+        worktree: Worktree,
+        head: CommitSha,
+    },
     Reset {
         worktree: Worktree,
         to: CommitSha,
@@ -387,6 +393,7 @@ impl GitCall {
             | GitCall::MergeMain { worktree }
             | GitCall::AbortMerge { worktree }
             | GitCall::RenumberMigrations { worktree, .. }
+            | GitCall::UndoRenumber { worktree, .. }
             | GitCall::Reset { worktree, .. }
             | GitCall::StrayPaths { worktree }
             | GitCall::DiscardStrays { worktree, .. }

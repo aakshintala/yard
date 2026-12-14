@@ -167,6 +167,18 @@ impl Git for RemoteGit {
         self.in_worktree(worktree, |worktree| GitCall::AbortMerge { worktree })
     }
 
+    fn undo_renumber(
+        &self,
+        worktree: &Worktree,
+        head: &CommitSha,
+    ) -> Result<Option<CommitSha>, PortError> {
+        let head = head.clone();
+        self.in_worktree(worktree, |worktree| GitCall::UndoRenumber {
+            worktree,
+            head,
+        })
+    }
+
     fn reset(&self, worktree: &Worktree, to: &CommitSha) -> Result<(), PortError> {
         let to = to.clone();
         self.in_worktree(worktree, |worktree| GitCall::Reset { worktree, to })

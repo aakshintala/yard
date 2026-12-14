@@ -372,3 +372,38 @@ fn a_renumber_that_fails_part_way_is_rolled_back() {
     let search = fs::read_to_string(path.join(other)).unwrap();
     assert!(search.contains("202612111100_second"), "{search}");
 }
+
+/// A pass that stopped after yard's renumber commit left it as the head:
+/// `undo_renumber` puts the job's own head back, and touches nothing else
+/// (t-802).
+#[test]
+fn yards_renumber_commit_is_undone_and_a_job_commit_is_not() {
+    let (sandbox, worktree, _, merged) = two_branches_at_one_version();
+    let path = &worktree.path;
+    sandbox.write(path, "README.md", "formatted\n");
+    let follow = sandbox.git.commit(&worktree, "t-7: format").unwrap();
+
+    // The job's own commit, and the merge: neither is yard's.
+    assert_eq!(sandbox.git.undo_renumber(&worktree, &follow).unwrap(), None);
+    assert_eq!(sandbox.git.undo_renumber(&worktree, &merged).unwrap(), None);
+    assert_eq!(sandbox.git.head(path).unwrap(), follow);
+
+    let done = sandbox
+        .git
+        .renumber_migrations(&worktree, &migrations_rule(), &merged)
+        .unwrap()
+        .expect("a renumber");
+    assert_eq!(sandbox.git.head(path).unwrap(), done.commit);
+
+    let back = sandbox.git.undo_renumber(&worktree, &done.commit).unwrap();
+    assert_eq!(back, Some(follow.clone()));
+    assert_eq!(sandbox.git.head(path).unwrap(), follow);
+    assert!(!sandbox.git.changed(&worktree).unwrap());
+    // The renumber can be made again, the same as the first time.
+    let again = sandbox
+        .git
+        .renumber_migrations(&worktree, &migrations_rule(), &merged)
+        .unwrap()
+        .expect("a renumber again");
+    assert_eq!(again.renumbers, done.renumbers);
+}

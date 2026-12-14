@@ -43,6 +43,8 @@ pub struct FakeGit {
     renumber: RefCell<Vec<Renumber>>,
     /// How many times `renumber_migrations` was called.
     renumber_calls: Cell<u32>,
+    /// The commits [`Git::renumber_migrations`] put on top of a job's.
+    renumber_commits: RefCell<Vec<CommitSha>>,
     removed: RefCell<Vec<Worktree>>,
     /// Each ticket whose build output `clear_build` deleted, in order.
     cleared: RefCell<Vec<TicketId>>,
@@ -207,6 +209,7 @@ impl FakeGit {
             main_merges: RefCell::new(HashMap::new()),
             renumber: RefCell::new(Vec::new()),
             renumber_calls: Cell::new(0),
+            renumber_commits: RefCell::new(Vec::new()),
             removed: RefCell::new(Vec::new()),
             cleared: RefCell::new(Vec::new()),
             fail_remove: Cell::new(false),
@@ -1179,6 +1182,7 @@ impl Git for FakeGit {
         if &head != merge {
             // A commit on top of the job's commits: a plain one.
             *self.head.borrow_mut() = Some(commit.clone());
+            self.renumber_commits.borrow_mut().push(commit.clone());
             return Ok(Some(Renumbered { commit, renumbers }));
         }
         if let Some(onto) = onto {
@@ -1192,6 +1196,21 @@ impl Git for FakeGit {
         }
         *self.head.borrow_mut() = Some(commit.clone());
         Ok(Some(Renumbered { commit, renumbers }))
+    }
+
+    fn undo_renumber(
+        &self,
+        worktree: &Worktree,
+        head: &CommitSha,
+    ) -> Result<Option<CommitSha>, PortError> {
+        if !self.renumber_commits.borrow().contains(head) {
+            return Ok(None);
+        }
+        let Some(parent) = self.parents.borrow().get(head).cloned() else {
+            return Ok(None);
+        };
+        self.reset(worktree, &parent)?;
+        Ok(Some(parent))
     }
 
     fn abort_merge(&self, _worktree: &Worktree) -> Result<(), PortError> {

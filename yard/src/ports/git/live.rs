@@ -2155,6 +2155,26 @@ impl Git for LiveGit {
         Ok(())
     }
 
+    fn undo_renumber(
+        &self,
+        worktree: &Worktree,
+        head: &CommitSha,
+    ) -> Result<Option<CommitSha>, PortError> {
+        let path = &worktree.path;
+        let message = self.git(path, &["log", "-1", "--format=%B", head.0.as_str()])?;
+        if message.trim_end() != RENUMBER_MESSAGE {
+            return Ok(None);
+        }
+        let parents = self.git(path, &["log", "-1", "--format=%P", head.0.as_str()])?;
+        let mut parents = parents.split_whitespace();
+        let (Some(parent), None) = (parents.next(), parents.next()) else {
+            return Ok(None);
+        };
+        let parent = CommitSha(parent.to_string());
+        self.reset(worktree, &parent)?;
+        Ok(Some(parent))
+    }
+
     fn reset(&self, worktree: &Worktree, to: &CommitSha) -> Result<(), PortError> {
         self.git(
             &worktree.path,
@@ -2467,7 +2487,19 @@ impl Git for LiveGit {
                 })
             })
             .collect();
-        let diff = self.git(path, &["diff", "--no-renames", merge, head])?;
+        // No external diff and no color: a configured `diff.external` or
+        // `color.diff` must not blank or decorate what the reviewer reads.
+        let diff = self.git(
+            path,
+            &[
+                "diff",
+                "--no-renames",
+                "--no-ext-diff",
+                "--no-color",
+                merge,
+                head,
+            ],
+        )?;
         let range = format!("{merge}..{head}");
         let log = self.git(
             path,

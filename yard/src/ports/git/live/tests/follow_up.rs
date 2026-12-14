@@ -61,3 +61,25 @@ fn a_leftover_separator_is_a_marker_with_a_commit_after_the_merge_too() {
         ["notes.md"]
     );
 }
+
+#[test]
+fn a_configured_external_diff_does_not_blank_the_follow_up_patch() {
+    let sandbox = Sandbox::new();
+    let (worktree, merge) = merged_conflict(&sandbox, "README", "mine\ntheirs\n");
+    // An external diff that prints nothing, and color forced on.
+    for (key, value) in [("diff.external", "/usr/bin/true"), ("color.diff", "always")] {
+        let set = std::process::Command::new("git")
+            .current_dir(&worktree.path)
+            .args(["config", key, value])
+            .status()
+            .unwrap();
+        assert!(set.success());
+    }
+    sandbox.write(&worktree.path, "format.txt", "formatted\n");
+    let follow = sandbox.git.commit(&worktree, "t-7: format").unwrap();
+
+    let shown = sandbox.git.follow_up(&worktree, &merge, &follow).unwrap();
+
+    assert!(shown.diff.contains("+formatted"), "{}", shown.diff);
+    assert!(!shown.diff.contains('\u{1b}'), "{}", shown.diff);
+}
