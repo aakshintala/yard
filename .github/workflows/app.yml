@@ -70,9 +70,9 @@ jobs:
       - if: steps.scope.outputs.skip != 'true'
         run: cargo test --locked
 
-  # The app's Apple platform code (macOS and iOS) compiles only on a Mac:
-  # `cargo check` for the host and for iOS. Runs when app/ changes; not a
-  # required check, so a skipped or failed run blocks no merge.
+  # The app's Apple platform code (macOS and iOS) compiles and runs only on a
+  # Mac: `cargo check` for iOS, and the app's whole test suite on macOS. Runs
+  # when app/ changes; on any other PR it ends early and reports success.
   platform:
     runs-on: macos-latest
     timeout-minutes: 30
@@ -104,11 +104,9 @@ jobs:
           workspaces: app
           save-if: ${{ github.event_name == 'push' }}
       - if: steps.scope.outputs.skip != 'true'
-        run: cargo check --locked
-      - if: steps.scope.outputs.skip != 'true'
         run: cargo check --locked --target aarch64-apple-ios
-      # Every selector the iPhone code sends is in the iPhone SDK's headers, by its receiver's
-      # class; the Linux job skips that test for want of the SDK, but runs the one that holds the
-      # paste target on the control, not its configuration (t-727).
+      # The whole suite on macOS, so the Apple-only code paths are tested before merge. It
+      # includes ios_selectors: every selector the iPhone code sends is in the iPhone SDK's
+      # headers, by its receiver's class, which the Linux job skips for want of the SDK (t-727).
       - if: steps.scope.outputs.skip != 'true'
-        run: cargo test --locked --test ios_selectors
+        run: cargo test --locked
