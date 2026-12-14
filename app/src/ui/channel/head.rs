@@ -31,7 +31,7 @@ pub(super) fn head(c: &Channel, back: bool, k: &Kit) -> El {
         bar = bar.child(
             Button::new("Back")
                 .variant(ButtonVariant::Ghost)
-                .on_press(super::back)
+                .on_press(crate::ui::back)
                 .build(k)
                 .key("back"),
         );
