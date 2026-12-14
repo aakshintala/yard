@@ -24,7 +24,12 @@ fn main() -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             let _ = writeln!(std::io::stderr(), "yardd: {error}");
-            ExitCode::FAILURE
+            match error {
+                yard::service::ServiceError::QuickCheck(_) => {
+                    ExitCode::from(yard::service::quick_check::EXIT)
+                }
+                _ => ExitCode::FAILURE,
+            }
         }
     }
 }

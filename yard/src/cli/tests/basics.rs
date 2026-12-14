@@ -578,3 +578,27 @@ fn yard_url_decides_without_a_config_and_for_gh_token_only_with_one() {
     );
     assert_eq!(url(Some(&without), &gh_token, Some(String::new())), None);
 }
+
+/// `--direct` opens the store as `yardd` does; while `yardd` holds the
+/// store's owner lock it is the one writer, so `--direct` is refused (t-745).
+#[test]
+fn direct_is_refused_while_yardd_owns_the_store_and_runs_when_nothing_does() {
+    let world = World::new("direct-refused");
+    let path = world.dir.join("yard.toml");
+    let direct = |args: &[&str]| {
+        let base = ["yard", "--direct", "--config", path.to_str().unwrap()];
+        run(&Cli::try_parse_from(base.iter().chain(args)).unwrap())
+    };
+    let owner = crate::store::held_elsewhere(&world.config.database, 4242);
+    let error = direct(&["ticket", "list"]).unwrap_err().to_string();
+    assert!(error.contains("yardd (pid 4242) owns the store"), "{error}");
+    drop(owner);
+    assert!(
+        direct(&["ticket", "list"])
+            .unwrap()
+            .value
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+}
