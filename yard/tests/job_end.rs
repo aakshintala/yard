@@ -2518,6 +2518,14 @@ fn a_resume_refused_on_stderr_with_empty_text_is_retried_as_a_new_session() {
 
 /// `args` of `yard`, run against `store` as the command line runs them.
 fn yard_command(dir: &std::path::Path, store: &Store, args: &[&str]) -> yard::cli::Output {
+    try_yard_command(dir, store, args).unwrap()
+}
+
+fn try_yard_command(
+    dir: &std::path::Path,
+    store: &Store,
+    args: &[&str],
+) -> Result<yard::cli::Output, yard::cli::CliError> {
     let example = include_str!("../yard.example.toml")
         .replace("worker_token = \"keys/lane-host.token\"\n", "")
         .replace("worker_listen = \"100.64.0.1:7879\"\n", "");
@@ -2527,7 +2535,7 @@ fn yard_command(dir: &std::path::Path, store: &Store, args: &[&str]) -> yard::cl
     let cli =
         yard::cli::Cli::try_parse_from(["yard", "--config", "unused.toml"].iter().chain(args))
             .unwrap();
-    yard::cli::execute_store(&cli.command, store, &config, &mut "".as_bytes()).unwrap()
+    yard::cli::execute_store(&cli.command, store, &config, &mut "".as_bytes())
 }
 
 /// t-701: stderr that holds the refusal beside a byte that is not UTF-8 is
@@ -2645,7 +2653,35 @@ fn a_refused_resume_with_its_retry_spent_still_drops_the_lane_session() {
 /// next `continue` job start new, with why `reset`.
 #[test]
 fn a_reset_lane_session_starts_the_next_author_job_new() {
-    let world = World::new("lane-reset");
+    reset_lane_then_fix("lane-reset", |_, session| format!("S-{session}"));
+}
+
+/// t-703: `yard session reset t-<n>` names the ticket's lane session.
+#[test]
+fn a_reset_by_ticket_id_starts_the_next_author_job_new() {
+    reset_lane_then_fix("lane-reset-ticket", |ticket, _| ticket.to_string());
+}
+
+/// D-703-1: a ticket with no lane session yet has none to reset: the reset
+/// fails with one line and records nothing.
+#[test]
+fn a_reset_of_a_ticket_with_no_session_is_refused() {
+    let world = World::new("lane-reset-none");
+    let ticket = world.ticket();
+    let id = ticket.to_string();
+    let args = ["session", "reset", &id, "--by", "flywheel", "--why", "x"];
+    let error = try_yard_command(&world.dir, &world.store, &args).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        format!("{ticket} has no session to reset; its first job starts a new one")
+    );
+    assert_eq!(world.store.lane_session(ticket).unwrap(), None);
+}
+
+/// Build, a review during which a role resets the lane's session as `target`
+/// names it (from the ticket and the session id), then the fix.
+fn reset_lane_then_fix(name: &str, target: fn(TicketId, i64) -> String) {
+    let world = World::new(name);
     let ticket = world.ticket();
     world.jobs.resumable();
     world.jobs.use_model(JobKind::Build, "example/a-1", "a");
@@ -2663,7 +2699,7 @@ fn a_reset_lane_session_starts_the_next_author_job_new() {
             &[
                 "session",
                 "reset",
-                &format!("S-{}", lane.id),
+                &target(ticket, lane.id),
                 "--by",
                 "flywheel",
                 "--why",
