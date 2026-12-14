@@ -60,9 +60,6 @@ pub use waits::{HeldFor, LaneKey, Refusal, Unplaced, placed_word, wait_waiting};
 /// A day, in ms.
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 
-/// The role a red check outside `main_checks` alerts.
-const FLYWHEEL: &str = "flywheel";
-
 /// Event names that stop a ticket until one of [`RELEASES`] follows.
 pub const STOPS: [&str; 2] = ["parked", SPEND_STOPPED];
 /// Event names that release a stop: an unpark, or a close request, which
@@ -649,8 +646,10 @@ impl Dispatcher {
                 check.name,
                 check.named()
             );
-            if let Err(error) = self.store.alert_once(FLYWHEEL, None, &key, &body) {
-                eprintln!("yardd: alerting {key}: {error}");
+            for role in self.store.alerts().check_outside_main.names() {
+                if let Err(error) = self.store.alert_once(role, None, &key, &body) {
+                    eprintln!("yardd: alerting {key}: {error}");
+                }
             }
         }
         Some(!inside.is_empty())
@@ -5859,7 +5858,7 @@ mod tests {
         let open = store.open_conditions().unwrap();
         assert_eq!(open.len(), 1, "{open:?}");
         assert_eq!(open[0].name, "fit:review");
-        assert_eq!(open[0].role, config.alerts.host);
+        assert_eq!(open[0].role, config.alerts.host.first());
         assert_eq!(open[0].tickets, [id]);
         let detail = open[0].detail.as_deref().unwrap();
         assert!(detail.contains(&host), "{detail}");
@@ -5872,7 +5871,7 @@ mod tests {
         assert_eq!(dispatcher.tick().unwrap(), []);
         let posts = fit_posts(&store);
         assert_eq!(posts.len(), 1, "{posts:?}");
-        assert_eq!(posts[0].addressee, config.alerts.host);
+        assert_eq!(posts[0].addressee, config.alerts.host.first());
         assert!(posts[0].body.contains("review"), "{}", posts[0].body);
         assert!(posts[0].body.contains("codex"), "{}", posts[0].body);
 

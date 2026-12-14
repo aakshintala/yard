@@ -132,8 +132,8 @@ pub use commitments::{
     days_from_civil, format_at, format_stamp, parse_at, parse_day, parse_stamp, stamp_before,
 };
 pub use conditions::{
-    OpenCondition, WaitStat, condition_roles, harness_condition, harness_host, release_cleared,
-    release_condition, release_headline,
+    OpenCondition, WaitStat, harness_condition, harness_host, release_cleared, release_condition,
+    release_headline,
 };
 pub use cpu_readings::{CPU_READING_DAYS, CpuPressure};
 pub use decisions::{

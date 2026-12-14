@@ -208,7 +208,7 @@ impl Store {
                     "error": error, "count": count,
                 }),
             )?;
-            let role = self.routing.alerts.host.clone();
+            let role = self.routing.alerts.host.first().to_string();
             let body = format!(
                 "Dispatch stopped: {node}:{model} on {host}. {count} {node} jobs in a row \
                  failed there before any model turn, with the same error: {error}\n\n\

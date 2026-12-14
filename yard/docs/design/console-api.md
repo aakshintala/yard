@@ -919,7 +919,21 @@ Five cards describe faults a role repairs. They go to that role, and reach the o
 | A role reached its day's token cap | The role that paces the work | `[alerts] token_cap = "flywheel"` |
 | An activation ended badly twice | The role that runs the machines | `[alerts] activation_failed = "switchyard"` |
 
-Each role key is refused at load unless it names a configured role. The post to the role is the owner's card less the lines written to the owner ("Nothing is needed from you"): the same first line, what it means, and the detail. It is an `alert`, posted once.
+Each role key takes a role's name or a list of names: the first takes the alert and the rest get a copy. A name that is not a configured role, or an empty list, fails config load.
+
+The same table routes the condition alerts of parks.md section 1, which are not among the five and get no owner card:
+
+| Condition | Key, with its default |
+|---|---|
+| `main:<repo>` | `main = "flywheel"` |
+| `release:<repo>` | `release = "flywheel"` |
+| `quota:<step>` | `quota = "flywheel"` |
+| `ci:<repo>` | `ci = "switchyard"` |
+| `fit:<step>` | `fit`, unset: the role `host` names |
+| `github` | `github = ["switchyard", "flywheel"]` |
+| A failed check outside the repo's main checks (dispatcher) | `check_outside_main = "flywheel"` |
+
+The post to the role is the owner's card less the lines written to the owner ("Nothing is needed from you"): the same first line, what it means, and the detail. It is an `alert`, posted once.
 
 One alert stands for a dead host: worker.md's, raised after `host_alert_secs`. parks.md section 1's `host:<name>` condition still holds the tickets that need the host and counts in the rounds report, but it raises no alert of its own. The host's other conditions, `host:<name>:disk`, `:memory` and `:harness`, keep their alerts after `[waits] alert_after_minutes`, and those go to the role `[alerts] host` names. They are not among the five alerts, so they get no owner card, hand-on or time limit.
 

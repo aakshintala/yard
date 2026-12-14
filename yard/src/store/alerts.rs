@@ -50,7 +50,7 @@ impl AlertKind {
         }
     }
 
-    /// The role `[alerts]` sends it to.
+    /// The role `[alerts]` sends it to: the first its key names.
     pub fn role(self, alerts: &crate::config::Alerts) -> &str {
         match self {
             AlertKind::Host => &alerts.host,
@@ -59,6 +59,7 @@ impl AlertKind {
             AlertKind::TokenCap => &alerts.token_cap,
             AlertKind::ActivationFailed => &alerts.activation_failed,
         }
+        .first()
     }
 
     /// Whether `yardd` sees its cause end. A failed activation has no end

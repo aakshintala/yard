@@ -2,22 +2,22 @@
 //! that clears by itself and holds tickets while it lasts. One record per
 //! condition, not per ticket; each ticket that waits on it is a holder. Its
 //! alert and the note that clears it are `yardd`'s posts to the role that
-//! can act, named by [`condition_roles`].
+//! can act, named by `[alerts]` (`config::Alerts::condition`).
 //!
 //! | Name | Waits on | Reaches |
 //! |---|---|---|
-//! | `github` | GitHub not answering | switchyard, and flywheel as well |
+//! | `github` | GitHub not answering | `[alerts] github` |
 //! | `github:<repo>` | GitHub not answering for the repo | `[alerts] github_repo` |
 //! | `host:<name>` | the host's worker not connected | no alert: worker.md's host alert covers it (D-341-1) |
 //! | `host:<name>:disk` | the host's disk under its floor, with work waiting | `[alerts] host` |
 //! | `host:<name>:memory` | the host's memory under its floor, with work waiting | `[alerts] host` |
 //! | `host:<name>:harness` | a ticket marked for the host whose step has no harness entry the host can run (D-164-1) | `[alerts] host` |
-//! | `main:<repo>` | the repo's main red | flywheel |
-//! | `release:<repo>` | the repo's newest counting release run red (order.md, Amendment 2026-12-09) | flywheel |
-//! | `ci:<repo>` | a ticket's head checks past `[waits] ci_minutes` | switchyard |
+//! | `main:<repo>` | the repo's main red | `[alerts] main` |
+//! | `release:<repo>` | the repo's newest counting release run red (order.md, Amendment 2026-12-09) | `[alerts] release` |
+//! | `ci:<repo>` | a ticket's head checks past `[waits] ci_minutes` | `[alerts] ci` |
 //! | `ci-queued:<repo>` | a required check queued past `ci_minutes` | `[alerts] ci_queued` |
-//! | `quota:<step>` | no entry of the step's model list may run on quota | flywheel |
-//! | `fit:<step>` | a ready ticket no host can run every step of: `<step>` is the earliest step any host cannot run, and each host is named with its own first such step (models.md M6) | `[alerts] host` |
+//! | `quota:<step>` | no entry of the step's model list may run on quota | `[alerts] quota` |
+//! | `fit:<step>` | a ready ticket no host can run every step of: `<step>` is the earliest step any host cannot run, and each host is named with its own first such step (models.md M6) | `[alerts] fit`, else `[alerts] host` |
 //!
 //! Each alert to a role is the root of a topic, which `yardd` closes with
 //! the clearing line when the condition ends (console-api.md Amendment 15).
@@ -66,18 +66,6 @@ pub struct WaitStat {
     pub open_secs: i64,
     /// The most tickets it held at once, over its spans in the window.
     pub peak_tickets: u32,
-}
-
-/// Who hears of condition `name` where no setting says: the role its
-/// alert and clearing line go to, and the other roles sent the same. The
-/// roles `[alerts]` names come from [`Store::condition_role`].
-pub fn condition_roles(name: &str) -> (&'static str, &'static [&'static str]) {
-    match name.split_once(':').map_or(name, |(kind, _)| kind) {
-        "github" if name == "github" => ("switchyard", &["flywheel"]),
-        "host" | "ci" | "fit" => ("switchyard", &[]),
-        "main" | "release" | "quota" => ("flywheel", &[]),
-        _ => (OWNER, &[]),
-    }
 }
 
 /// Which of Amendment 15's five alerts condition `name` raises, if one.
@@ -869,7 +857,7 @@ impl Store {
     /// the clearing line as a note replying to it, as it did then.
     fn clear_alert(&self, name: &str, alert: i64, body: &str) -> Result<(), StoreError> {
         let (role, also) = self.condition_roles_now(name);
-        for to in std::iter::once(role.as_str()).chain(also.iter().copied()) {
+        for to in std::iter::once(role.as_str()).chain(also.iter().map(String::as_str)) {
             let root = match to == role {
                 true => Some(alert),
                 false => self.alert_copy(alert, to)?,
@@ -896,22 +884,18 @@ impl Store {
         Ok(())
     }
 
-    /// The role condition `name`'s alert goes to: the one `[alerts]` names
-    /// for a host's guards, a repo's GitHub outage and a queued check, else
-    /// [`condition_roles`]'s.
+    /// The role condition `name`'s alert goes to: the first `[alerts]`
+    /// names for it, the owner when no key routes it.
     pub fn condition_role(&self, name: &str) -> String {
-        let alerts = &self.routing.alerts;
-        match alert_kind(name) {
-            Some(kind) => kind.role(alerts).to_string(),
-            None if name.starts_with("host:") && !host_wait(name) => alerts.host.clone(),
-            None if name.starts_with("fit:") => alerts.host.clone(),
-            None => condition_roles(name).0.to_string(),
-        }
+        self.condition_roles_now(name).0
     }
 
     /// [`Self::condition_role`] and the other roles sent the same.
-    fn condition_roles_now(&self, name: &str) -> (String, &'static [&'static str]) {
-        (self.condition_role(name), condition_roles(name).1)
+    fn condition_roles_now(&self, name: &str) -> (String, Vec<String>) {
+        match self.routing.alerts.condition(name) {
+            Some(list) => (list.first().to_string(), list.rest().to_vec()),
+            None => (OWNER.to_string(), Vec::new()),
+        }
     }
 
     /// Raise the open span of condition `name` to the tickets holding the
@@ -1064,7 +1048,7 @@ impl Store {
     }
 
     /// Write `yardd`'s `kind` post for condition `name` to its role and to
-    /// each other role [`condition_roles`] names, one post each: an alert
+    /// each other role `[alerts]` names for it, one post each: an alert
     /// is no topic, so it takes no copies. A clearing note replies to the
     /// alert its role was sent. Returns the role's post id.
     fn condition_post(
@@ -1081,7 +1065,7 @@ impl Store {
         // redactor's host mask would read "[host]" for each (models.md M6).
         self.keep_hosts.set(name.starts_with("fit:"));
         let _reset = ResetFlag(&self.keep_hosts);
-        for to in std::iter::once(role).chain(also.iter().copied()) {
+        for to in std::iter::once(role).chain(also.iter().map(String::as_str)) {
             let reply_to = match alert {
                 Some(alert) if to != role => self.alert_copy(alert, to)?,
                 alert => alert,
