@@ -18,7 +18,8 @@
 # t-605: a failed settings write shows a line by the reply box; its tests use the thread tests' private helpers; one test per write path (send record, unsure answer, removal, attached files)
 # t-307: Command-R quotes the last post (the quote line, quote_last and its test stay with the thread's private helpers)
 # t-736: the reply box's empty text is tested on the rendered field
-2944 app/src/ui/thread.rs
+# t-810: grew 2944 -> 2959 lines: a thread opened at a post (goto, its mark) and the post's menu; the rest is in thread/post_link.rs
+2959 app/src/ui/thread.rs
 # t-605: every test Device names the new unsaved field
 1656 app/src/ui_tests.rs
 # t-304: the drawing helper leaves out the words a dialog covers (the Pause sheet)

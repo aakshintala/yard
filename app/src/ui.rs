@@ -50,6 +50,7 @@ screens! {
     Home: home,
     Image: image,
     Needs: needs,
+    NoPost: no_post,
     Notifications: notifications,
     Passkey: passkey,
     Picture: picture,
@@ -70,13 +71,13 @@ pub mod bar;
 pub mod cards;
 pub mod compose;
 mod hide;
+pub mod links;
 pub mod mac;
 pub mod mark;
 mod pause;
 pub mod signin;
 pub mod split;
 mod system_page;
-pub mod ticket_link;
 
 #[cfg(test)]
 mod foot_tests;
@@ -165,6 +166,8 @@ pub struct State {
     next: u64,
     /// The frame clock, in seconds, at the last frame.
     clock: f64,
+    /// The post whose menu is open, and where it opened.
+    post_menu: Option<(u64, rune::PointerPress)>,
     /// When Home reads again by itself.
     due: Option<f64>,
     /// Where pictures are kept between launches, by their hash.
@@ -285,6 +288,7 @@ impl State {
             screens: vec![(0, screen)],
             next: 1,
             clock: 0.0,
+            post_menu: None,
             due: None,
             opened: 0,
             thread_due: None,
@@ -435,6 +439,7 @@ fn poll(st: &mut State, now: f64, tx: &mut Tx) -> bool {
     st.prune();
     changed |= st.screens.len() != held;
     changed |= thread::reveal(st, tx);
+    changed |= thread::fade(st, now);
     changed |= system::reveal(st, tx);
     changed |= search::tick(st, now, tx);
     mac::sync(st);
@@ -715,6 +720,7 @@ pub fn view(st: &State, cx: &mut Cx<State>) -> El {
     search::picker(st, &k, width, &mut layer);
     pause::layer(st, &k, width, &mut layer);
     hide::layer(st, &k, &mut layer);
+    thread::menu(st, &k, &mut layer);
     signin::sheet(st, &k, cx.window_size().0, &mut layer);
     rune_kit::root(body, layer)
 }

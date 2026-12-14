@@ -32,6 +32,8 @@ pub struct Ticket {
     pub line: Option<String>,
     /// The roles' marks and pictures, from Home's nav when the page opened and each read since.
     nav: Option<Nav>,
+    /// The decision a `D-<t>-<n>` link opened the page at, until the first read lands.
+    goto: Option<String>,
 }
 
 pub enum Read {
@@ -45,6 +47,12 @@ pub enum Read {
 
 /// Opens ticket `id`'s page over what is drawn, and reads it.
 pub fn open(st: &mut State, id: String) {
+    open_at(st, id, None);
+}
+
+/// [`open`], scrolled to `decision` once the read lands, or at the top when the page does not
+/// list it (app.md, Links in a post).
+pub fn open_at(st: &mut State, id: String, decision: Option<String>) {
     let Some(origin) = st.kept() else { return };
     let nav = home::nav(st).cloned();
     let page = Ticket {
@@ -58,6 +66,7 @@ pub fn open(st: &mut State, id: String) {
         more: false,
         line: None,
         nav,
+        goto: decision,
     };
     super::push(st, Screen::Ticket(page));
     let at = *st.nav.top();
@@ -87,9 +96,9 @@ pub(super) fn refresh(st: &mut State, at: u64) {
         };
         (detail, runs)
     };
-    let started = super::run(st, work, move |st, (detail, runs), _| landed(st, at, detail.ok(), runs));
+    let started = super::run(st, work, move |st, (detail, runs), tx| landed(st, at, detail.ok(), runs, tx));
     if !started {
-        landed(st, at, None, None);
+        landed(st, at, None, None, &mut Tx::default());
     }
 }
 
@@ -105,7 +114,7 @@ pub(super) fn tick(st: &mut State) -> bool {
     }
 }
 
-fn landed(st: &mut State, at: u64, detail: Option<Option<Detail>>, runs: Option<Vec<Run>>) {
+fn landed(st: &mut State, at: u64, detail: Option<Option<Detail>>, runs: Option<Vec<Run>>, tx: &mut Tx) {
     let roles = home::role_names(st);
     let nav = home::nav_now(st).cloned();
     let Some(t) = find(st, at) else { return };
@@ -120,6 +129,9 @@ fn landed(st: &mut State, at: u64, detail: Option<Option<Detail>>, runs: Option<
             t.taker = taker(&d, &roles);
             if runs.is_some() || t.runs.is_none() {
                 t.runs = runs;
+            }
+            if let Some(g) = t.goto.take().filter(|g| d.decisions.iter().any(|dec| &dec.id == g)) {
+                tx.scroll_into_view(format!("decision-{g}"));
             }
             t.read = Read::Ready(Box::new(d));
         }
@@ -640,6 +652,7 @@ fn sections(t: &Ticket, d: &Detail, at: u64, k: &Kit) -> El {
             let ink = if dec.replaced_by.is_some() { k.c.text_muted } else { k.c.text_base };
             s = s.child(
                 col()
+                    .key(format!("decision-{}", dec.id))
                     .w_full()
                     .gap(2.0)
                     .child(text(format!("{}: {}", dec.id, dec.text)).font(k.ty.ui).color(ink).wrap())
