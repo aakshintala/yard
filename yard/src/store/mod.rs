@@ -1061,6 +1061,47 @@ pub(crate) mod testing {
         store.conn.execute_batch("DROP TABLE settings").unwrap();
     }
 
+    /// Make post `post` name `replaces` as the post it replaces, past the
+    /// store's refusal of a second replacement: data from before it.
+    pub(crate) fn set_replaces(store: &Store, post: i64, replaces: i64) {
+        store
+            .conn
+            .execute(
+                "UPDATE posts SET replaces = ?2 WHERE id = ?1",
+                [post, replaces],
+            )
+            .unwrap();
+    }
+
+    /// A `yardd` card in the thread of `topic`, with its headline and
+    /// detail stored apart from its body, as a park's notice is.
+    pub(crate) fn yardd_reply(
+        store: &Store,
+        topic: i64,
+        to: &str,
+        (headline, body, detail): (&str, &str, &str),
+    ) -> super::Post {
+        store
+            .insert_post(super::Post {
+                id: 0,
+                at: store.now(),
+                sender: super::YARDD.to_string(),
+                addressee: to.to_string(),
+                kind: super::PostKind::Reply,
+                ticket: None,
+                reply_to: Some(topic),
+                body: body.to_string(),
+                topic: Some(topic),
+                tags: Vec::new(),
+                cc: Vec::new(),
+                decision: None,
+                headline: Some(headline.to_string()),
+                quiet: false,
+                detail: Some(detail.to_string()),
+            })
+            .unwrap()
+    }
+
     pub(crate) fn store() -> (Store, Arc<FakeClock>) {
         let clock = Arc::new(FakeClock::new(Timestamp(1_000)));
         let store = Store::in_memory(clock.clone()).unwrap();
