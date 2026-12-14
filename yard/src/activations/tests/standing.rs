@@ -222,3 +222,27 @@ fn a_note_to_a_removed_role_is_refused_though_its_standing_topic_stays() {
     assert!(refused.contains("was removed as a role"), "{refused}");
     assert_eq!(h.store.topic(root).unwrap().replies.len(), 0);
 }
+
+#[test]
+fn an_owner_note_after_a_third_member_joined_still_owes_the_role() {
+    let (h, root) = standing();
+    // The role tags another role into its standing topic.
+    h.jobs.resumable();
+    note(&h, None, &[], None);
+    let tag = NewPost {
+        sender: ROLE.to_string(),
+        addressee: None,
+        kind: PostKind::Reply,
+        ticket: None,
+        reply_to: Some(root),
+        body: "bring in surveyor".to_string(),
+    };
+    h.store
+        .new_post_placed(&tag, &[OTHER.to_string()], &[], None, None)
+        .unwrap();
+    assert_eq!(h.store.members(root).unwrap().len(), 3);
+    let later = note(&h, None, &[], None);
+    assert_eq!((later.topic, later.addressee.as_str()), (Some(root), "all"));
+    let owes = h.store.topic(root).unwrap().owes.unwrap_or_default();
+    assert!(owes.split(',').any(|name| name == ROLE), "owes: {owes}");
+}

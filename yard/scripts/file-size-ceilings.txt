@@ -808,8 +808,6 @@
 2303 yard/src/cli/tests/parks.rs
 # split from cli.rs by t-544
 2112 yard/src/cli/tests/tickets.rs
-# t-208 (roles.md R17): restore adds the standing topic's line for a dm session, and the tests module names its standing tests
-5852 yard/src/activations.rs
 # t-208 (roles.md R17): yardd opens each role's standing topic with the owner when it starts, on top of main's growth after merging it
 2766 yard/src/service/mod.rs
 # t-208 (roles.md R17): the standing topic module and the flag that keeps a triage note out of it, on top of main's growth after merging it
@@ -1054,6 +1052,12 @@
 # t-208 (roles.md R17): as merged with main, the standing topic accessors
 1697 yard/src/store/mod.rs
 # t-208 (roles.md R17): as merged with main, the standing-topic redirect in write_post_seen
-5939 yard/src/store/posts.rs
+5934 yard/src/store/posts.rs
 # t-181: the merges of main with the builds measures grew the store module past main's ceiling
 1693 yard/src/store/mod.rs
+# t-208 (roles.md R17): as merged with main again, the standing topic's share of this file
+1905 yard/src/service/console/topics.rs
+# t-208 (roles.md R17): as merged with main again, the standing topic's share of this file
+2788 yard/src/service/mod.rs
+# t-208 (roles.md R17): as merged with main again, the standing topic's share of this file
+1699 yard/src/store/mod.rs
