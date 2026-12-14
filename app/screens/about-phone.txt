@@ -52,18 +52,14 @@ settings-version "" 16 746 85 24 bg=#c0c0c0 ink=#202020 label="Yard 7.8.9"
 settings-yardd "yardd 0.1.0" 109 752 56 12 bg=#c0c0c0 ink=#404040
 settings-address "" 248 746 126 24 bg=#c0c0c0 ink=#202020 label="Change address"
 - "Change address" 260 748 102 20 bg=#c0c0c0 ink=#202020
-home-bar "" 0 778 390 66 bg=#c0c0c0 ink=#202020
-bar-home "" 16 786 90 44 bg=#a0a0a0 ink=#202020 label="Home"
-- "⌂" 56 792 9 21 bg=#a0a0a0 ink=#202020
-- "Home" 45 813 31 12 bg=#a0a0a0 ink=#202020
-bar-inbox "" 106 786 90 44 bg=#c0c0c0 ink=#202020 label="Inbox"
-- "✉" 146 792 9 21 bg=#c0c0c0 ink=#202020
+home-bar "" 0 778 390 66 bg=#c0c0c0 ink=#404040
+bar-home "" 16 786 90 44 bg=#a0a0a0 ink=#2060a0 label="Home"
+- "Home" 45 813 31 12 bg=#a0a0a0 ink=#2060a0
+bar-inbox "" 106 786 90 44 bg=#c0c0c0 ink=#404040 label="Inbox"
 - "Inbox" 136 813 29 12 bg=#c0c0c0 ink=#404040
-bar-tickets "" 195 786 90 44 bg=#c0c0c0 ink=#202020 label="Tickets"
-- "◇" 232 792 15 21 bg=#c0c0c0 ink=#202020
+bar-tickets "" 195 786 90 44 bg=#c0c0c0 ink=#404040 label="Tickets"
 - "Tickets" 221 813 38 12 bg=#c0c0c0 ink=#404040
-bar-search "" 285 786 90 44 bg=#c0c0c0 ink=#202020 label="Search"
-- "⌕" 325 792 9 21 bg=#c0c0c0 ink=#202020
+bar-search "" 285 786 90 44 bg=#c0c0c0 ink=#404040 label="Search"
 - "Search" 311 813 37 12 bg=#c0c0c0 ink=#404040
 - "About Yard" 47 367 278 16 bg=#e0e0e0 ink=#202020
 about-version "Version 7.8.9" 47 401 296 20 bg=#e0e0e0 ink=#202020
