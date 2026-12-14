@@ -194,10 +194,10 @@ fn next_needing(st: &mut State, tx: &mut Tx) {
 }
 
 /// New thread (D-307-1, point 3): in a channel or a role's page, its box; anywhere else, the
-/// box of General.
+/// box of General, which reads "New thread" as Home's box does.
 fn new_thread(st: &mut State, tx: &mut Tx) {
     if !matches!(base(st), Screen::Channel(_)) {
-        channel::open(st, Place::Channel(Channel::General, "General".into()));
+        channel::open_bare(st, Place::Channel(Channel::General, "General".into()));
     }
     // A thread drawn over the channel goes, so its box shows.
     if super::rail_covers(st) {
@@ -321,8 +321,12 @@ mod tests {
     use rune::Runtime;
 
     use super::*;
+    use crate::client::Method;
     use crate::fixtures::Fake;
-    use crate::ui_tests::{KEPT, PHONE, home_settled, kept, read, runtime, until};
+    use crate::ui_tests::{
+        KEPT, PHONE, home_settled, kept, placeholder, press, read, runtime, until,
+    };
+    use rune::Key;
 
     fn rows(ids: &[u64]) -> Vec<(u64, String)> {
         ids.iter().map(|i| (*i, format!("t{i}"))).collect()
@@ -566,6 +570,41 @@ mod tests {
             .find(|e| e.focused)
             .map(|e| e.path);
         assert!(focused.is_some_and(|p| p.contains("compose-text")));
+    }
+
+    #[test]
+    fn the_box_new_thread_opens_from_home_reads_new_thread_and_sends_to_general() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = home(&fake);
+        rt.update(new_thread);
+        for _ in 0..3 {
+            rt.frame(1.0 / 60.0);
+        }
+        assert_eq!(
+            placeholder(&rt, "compose-text").as_deref(),
+            Some("New thread")
+        );
+        for c in "look".chars() {
+            press(&mut rt, Key::Text(c.to_string()));
+        }
+        rt.click("compose-send");
+        until(
+            &mut rt,
+            |st| matches!(st.top(), Screen::Channel(c) if !c.sending),
+        );
+        let sent: Vec<serde_json::Value> = fake
+            .written()
+            .into_iter()
+            .filter(|(m, url, _)| *m == Method::Json && url == &format!("{KEPT}/api/topics"))
+            .map(|(_, _, body)| serde_json::from_slice(&body).unwrap())
+            .collect();
+        assert_eq!(
+            sent,
+            [serde_json::json!({
+                "text": "look",
+                "work": null, "to": null, "tags": [], "cc": [], "files": [],
+            })]
+        );
     }
 
     #[test]
