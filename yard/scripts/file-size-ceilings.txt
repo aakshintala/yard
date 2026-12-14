@@ -311,7 +311,7 @@
 2766 yard/src/service/console/tests/threads.rs
 # t-232 pipelines load from config: this file grew with the pipeline loader, command node, placement and their tests
 # t-255: question cards (post, check, answer, reads, console) grew this file; the card code is its own module where it can be
-2412 yard/src/service/console/tests/writes.rs
+2413 yard/src/service/console/tests/writes.rs
 # t-255: question cards (post, check, answer, reads, console) grew this file; the card code is its own module where it can be
 1877 yard/src/service/console/topics.rs
 3838 yard/src/service/gate.rs
@@ -451,7 +451,7 @@
 2189 yard/src/store/parks.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # t-255: merge of main; the question card (card, card_text, card_answer on a post) sits on top of main
-5890 yard/src/store/posts.rs
+5911 yard/src/store/posts.rs
 # t-255: question cards (post, check, answer, reads, console) grew this file; the card code is its own module where it can be
 1870 yard/src/store/standup.rs
 # t-232 pipelines load from config: this file grew with the pipeline loader, command node, placement and their tests
@@ -573,7 +573,7 @@
 # O10 adds red_main_holds_merges (config, reload, hold, status, tests); the key must live beside the other repo keys
 # t-667 (repos.md S7): the CPU guard's placement test module, in tests/service/cpu.rs
 # t-255: question cards (post, check, answer, reads, console) grew this file; the card code is its own module where it can be
-12708 yard/tests/service.rs
+12757 yard/tests/service.rs
 12637 yard/tests/service.rs
 # t-640: a move after a review needs only the save after the build
 12637 yard/tests/service.rs
@@ -814,7 +814,7 @@
 # t-740: yardd renders `export --topic`; names_a_path names its --out
 3413 yard/src/service/server.rs
 # t-255: merge of main; the question-card module and the card fields in the post test helpers add these lines on top of main
-1650 yard/src/store/mod.rs
+1652 yard/src/store/mod.rs
 # t-740: testing::yardd_reply and set_replaces, test fixtures for the export tests
 1645 yard/src/store/mod.rs
 # t-702: grew 9815 -> 9822 lines: check_failed calls yard's own ceiling raise, and the check step puts back a raise a dead pass left, on top of the merges of main
