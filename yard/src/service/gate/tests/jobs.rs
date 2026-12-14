@@ -427,6 +427,128 @@ fn the_gate_brakes_by_the_spend_factor_it_was_given() {
     assert_eq!(stop.map(|e| e.payload["factor"].clone()), Some(2.into()));
 }
 
+/// After an unpark the brake is armed again: it stops the ticket once more
+/// when its cost passes its cost at the last `spend.stopped` plus the limit.
+#[test]
+fn the_brake_stops_a_ticket_again_after_an_unpark() {
+    use crate::ports::job_runner::{JobModel, JobState, Usage};
+    let (store, ids) = claimed(5);
+    let spend = |id: TicketId, cost: f64| {
+        let run = store.start_run(id, "lane-host").unwrap();
+        let job = store.new_job(run, id, JobKind::Build).unwrap();
+        let model = JobModel::of("example/large", "example");
+        store
+            .set_job_model(job.id, &model, crate::types::Tier::Normal)
+            .unwrap();
+        store.set_job_handle(job.id, "job").unwrap();
+        let usage = Usage {
+            cost_usd: Some(cost),
+            cost_estimated: Some(false),
+            ..Usage::default()
+        };
+        store
+            .finish_job_using(job.id, JobState::Succeeded, "log", Some(100), &usage)
+            .unwrap();
+        store.end_run(run, "done").unwrap();
+    };
+    for merged in &ids[..3] {
+        spend(*merged, 1.0);
+        let merge = serde_json::json!({"pr": 1, "commit": "m"});
+        store.append_event(*merged, "merge.done", &merge).unwrap();
+        store.close_ticket(*merged).unwrap();
+    }
+    let costly = ids[3];
+    let brake = || {
+        let mut medians = crate::dispatcher::Medians::new();
+        crate::dispatcher::brake(&store, costly, &mut medians, 2).unwrap()
+    };
+    spend(costly, 2.5);
+    assert!(brake(), "$2.5 passes 2 times $1");
+    store
+        .append_event(
+            costly,
+            "unparked",
+            &serde_json::json!({"by": "coordinator"}),
+        )
+        .unwrap();
+    spend(costly, 1.0);
+    assert!(
+        !brake(),
+        "$3.5 is under the stop cost $2.5 plus the limit $2"
+    );
+    spend(costly, 2.0);
+    assert!(brake(), "$5.5 passes $4.5, so the second stop comes");
+}
+
+/// Each unpark grants one more limit's worth, measured from the last stop:
+/// after two unparks the third stop comes at the second stop's cost plus the
+/// limit. A stop not yet unparked is not appended again.
+#[test]
+fn the_third_stop_is_measured_from_the_second() {
+    use crate::ports::job_runner::{JobModel, JobState, Usage};
+    let (store, ids) = claimed(5);
+    let spend = |id: TicketId, cost: f64| {
+        let run = store.start_run(id, "lane-host").unwrap();
+        let job = store.new_job(run, id, JobKind::Build).unwrap();
+        let model = JobModel::of("example/large", "example");
+        store
+            .set_job_model(job.id, &model, crate::types::Tier::Normal)
+            .unwrap();
+        store.set_job_handle(job.id, "job").unwrap();
+        let usage = Usage {
+            cost_usd: Some(cost),
+            cost_estimated: Some(false),
+            ..Usage::default()
+        };
+        store
+            .finish_job_using(job.id, JobState::Succeeded, "log", Some(100), &usage)
+            .unwrap();
+        store.end_run(run, "done").unwrap();
+    };
+    for merged in &ids[..3] {
+        spend(*merged, 1.0);
+        let merge = serde_json::json!({"pr": 1, "commit": "m"});
+        store.append_event(*merged, "merge.done", &merge).unwrap();
+        store.close_ticket(*merged).unwrap();
+    }
+    let costly = ids[3];
+    let brake = || {
+        let mut medians = crate::dispatcher::Medians::new();
+        crate::dispatcher::brake(&store, costly, &mut medians, 2).unwrap()
+    };
+    let unpark = || {
+        store
+            .append_event(
+                costly,
+                "unparked",
+                &serde_json::json!({"by": "coordinator"}),
+            )
+            .unwrap();
+    };
+    spend(costly, 2.5);
+    assert!(brake(), "$2.5 passes 2 times $1");
+    assert!(!brake(), "a stop not unparked is not appended again");
+    unpark();
+    spend(costly, 2.0);
+    assert!(!brake(), "$4.5 does not pass $2.5 plus $2");
+    spend(costly, 0.5);
+    assert!(brake(), "$5 passes $4.5: the second stop");
+    unpark();
+    spend(costly, 1.8);
+    assert!(!brake(), "$6.8 is under the second stop $5 plus $2");
+    spend(costly, 0.4);
+    assert!(brake(), "$7.2 passes $7: the third stop");
+    let stops: Vec<f64> = store
+        .events(costly)
+        .unwrap()
+        .iter()
+        .filter(|e| e.name == "spend.stopped")
+        .map(|e| e.payload["cost_usd"].as_f64().unwrap())
+        .collect();
+    assert_eq!(stops.len(), 3);
+    assert!((stops[2] - 7.2).abs() < 1e-9, "{stops:?}");
+}
+
 /// With `wait_secs = 0` a refused job asks again at once; its place does
 /// not end by a clock (D-340-2). The slot frees, the normal ticket asks
 /// first and is refused, and the urgent one gets it.
