@@ -675,6 +675,12 @@
 # t-535: merged with main again; the JobSpec token_limit field and the summary stop retry add lines on top of main
 # t-232 pipelines load from config: this file grew with the pipeline work and merges of main
 12638 yard/tests/service.rs
+# t-659: Repo gains park_clean and park_clean_after (parsing in config/park_clean.rs) and load checks the paths
+7040 yard/src/config.rs
+# t-659: clear_build takes the park_clean paths (body in live/clear.rs); its test covers skipped tracked, untagged and symlinked paths
+6711 yard/src/ports/git/live.rs
+# t-659: Lanes::clear_build takes the park_clean paths and returns each path cleared or skipped
+2750 yard/src/service/mod.rs
 # t-535: names the new token_limit field in JobSpec literals, and merges of main
 5848 yard/src/activations.rs
 # t-683: each JobOutput::Verify literal names the new blocks_main field (the new test lives in src/cli/tests/red_main_verify.rs), and a merge of main
@@ -751,6 +757,14 @@
 12652 yard/tests/service.rs
 # t-638: test_report setting and its fields, on top of merges of main
 18221 yard/tests/end_to_end.rs
+# t-659: Repo gains park_clean and park_clean_after and load checks the paths, as merged with main
+7077 yard/src/config.rs
+# t-659: clear_build takes the park_clean paths and its test covers skipped paths, as merged with main (D-659-2)
+6716 yard/src/ports/git/live.rs
+# t-659: Lanes::clear_build takes the park_clean paths, as merged with main (D-659-2)
+2751 yard/src/service/mod.rs
+# t-659: parse_with's deserialize moves into a boxed, non-inlined read_config to keep its frame under clippy's stack threshold (D-659-3)
+7084 yard/src/config.rs
 # t-682: merged with main; the conflict-repair report's whole title and the main_red note's summary add these lines on top of main
 9811 yard/src/conductor/drive.rs
 # t-682: merged with main; the news-first main-check alert and its pinned first line add these lines on top of main; the bounded check name and its test (F-3158)
@@ -782,6 +796,16 @@
 3666 yard/src/ports/job_runner/live.rs
 # t-714: the diagnosis's reproduction test for a root behind a link sits beside the_check_is_told_its_worktree, which it mirrors
 7174 yard/src/ports/job_runner/live/tests.rs
+# t-659: park_clean keys and the boxed read_config, as merged with main again
+7106 yard/src/config.rs
+# t-659: Lanes::clear_build takes the park_clean paths, as merged with main again
+2767 yard/src/service/mod.rs
+# t-659: the clear_build test covers a symlinked parent and a glob-named directory
+6733 yard/src/ports/git/live.rs
+# t-659: a test that a failed delete keeps the earlier path's result
+6757 yard/src/ports/git/live.rs
+# t-659: live.rs after rustfmt of its tests
+6763 yard/src/ports/git/live.rs
 # t-646 (D-646-1): a slot take waits no longer than what is left of slot run's cap
 3385 yard/src/service/server.rs
 # t-646 (D-646-1): the slot run wait-cap test sits in its own module; service.rs only names it
@@ -864,6 +888,8 @@
 2216 yard/src/cli.rs
 # t-639: after merging main, the head count of the file
 18407 yard/tests/end_to_end.rs
+# t-659: Lanes::clear_build takes the park_clean paths, as merged with main once more (D-659-8)
+2772 yard/src/service/mod.rs
 # t-304: the park cause tests drive real server-written stops, and one end-to-end test covers the cause order
 18467 yard/tests/end_to_end.rs
 # t-702: the fold counts check.ceilings_raised as a passed check whose commit is the new head
@@ -872,6 +898,10 @@
 18410 yard/tests/end_to_end.rs
 # t-726: the surveyor park needs an open finding (one more guard line after rustfmt); its tests live in conductor/position/tests/empty_surveyor.rs
 5557 yard/src/conductor/position.rs
+# t-659: park_clean keys and the boxed read_config, as merged with main (D-659-9)
+7139 yard/src/config.rs
+# t-659: Lanes::clear_build takes the park_clean paths, as merged with main (D-659-9)
+2773 yard/src/service/mod.rs
 # t-304: the park cause tests drive real server-written stops, and one end-to-end test covers the cause order
 19292 yard/tests/end_to_end.rs
 # t-181: the System tab's builds table for each repo and host
@@ -1033,6 +1063,18 @@
 19425 yard/tests/end_to_end.rs
 # t-554: after merging main, the notes field and module sit on top of main's growth
 12650 yard/tests/service.rs
+# t-659: park_clean keys, the boxed read_config and the repark and low-disk retry fixes, as merged with main (D-659-10)
+7198 yard/src/config.rs
+# t-659: Lanes::clear_build takes the park_clean paths, as merged with main (D-659-10)
+2779 yard/src/service/mod.rs
+# t-659: park_clean keys and settings load, as merged with main again
+7174 yard/src/config.rs
+# t-659: Lanes::clear_build takes the park_clean paths, as merged with main again
+2781 yard/src/service/mod.rs
+# t-659: config.rs holds park_clean as an Option (unset means every tagged target, D-659-11)
+7174 yard/src/config.rs
+# t-659: the unset park_clean clear and its test, beside the listed-paths clear (D-659-11)
+6790 yard/src/ports/git/live.rs
 # t-646 (D-646-1): slot run's CLI dispatch lives in cli/slot_run/bound.rs, which slot_run.rs declares
 1514 yard/src/cli/slot_run.rs
 # t-646 (D-646-1): service.rs names the slot_wait test module; set to the size after the merge of main
@@ -1111,6 +1153,8 @@
 1691 yard/src/store/mod.rs
 # t-778: the tests that unpark refuses a questions park, with or without a ruling or --recheck, stay beside the parked_on_questions tests
 2363 yard/src/cli/tests/parks.rs
+# t-659: Lanes::clear_build takes the park_clean paths, as merged with main again (D-659-11)
+2788 yard/src/service/mod.rs
 # t-793: started() records when yardd started, so every role is present for alerts.present_minutes after it
 2774 yard/src/service/mod.rs
 # t-793: alerts.present_minutes joins FIXED, the key list and the shown values, with its bound and tests
@@ -1135,6 +1179,10 @@
 1808 app/src/ui_tests.rs
 # t-181: the merges of main with the builds measures grew the store module past main's ceiling
 1693 yard/src/store/mod.rs
+# t-659: the unset park_clean clear skips a target holding tracked files, and its test (F-3512)
+6798 yard/src/ports/git/live.rs
+# t-659: Lanes::clear_build takes the park_clean paths, as merged with main again
+2796 yard/src/service/mod.rs
 # t-646 (D-646-1): take_wait bounds a slot take by what is left of slot run's cap
 1525 yard/src/service/slot.rs
 # t-208 (roles.md R17): as merged with main again, the standing topic's share of this file
