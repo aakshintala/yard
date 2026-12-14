@@ -805,10 +805,10 @@ fn wide(
         }
     }
     out = out.child(middle);
-    let mut handles = vec![split::left_handle(left)];
+    let mut handles = vec![split::left_handle(k, &st.widths, width, left)];
     if let Some((drawn, x)) = beside {
         out = out.child(drawn);
-        handles.push(split::thread_handle(x));
+        handles.push(split::thread_handle(k, &st.widths, width, x));
     }
     // The handles come last, so they lie over the panes they divide.
     (out.children(handles), to)

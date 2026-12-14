@@ -1,0 +1,6 @@
+[
+  {"t": 10.0, "type": "click", "key": "owed-1"},
+  {"t": 13.5, "type": "drag", "key": "left-handle", "dx": -50, "dur": 0.5},
+  {"t": 15.0, "type": "drag", "key": "thread-handle", "dx": -1000, "dur": 0.5},
+  {"t": 17.0, "type": "mark", "name": "done"}
+]
