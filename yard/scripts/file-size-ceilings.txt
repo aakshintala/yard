@@ -10,6 +10,8 @@
 2253 app/src/ui/cards.rs
 # t-736: the box starts empty, tested by one test per place's empty text read from the rendered field and one for a send from an empty-addressed channel box; the channel drawing keeps the full fixture's long, clipped row
 2057 app/src/ui/channel.rs
+# t-775: a thread's entry draws its root's files, read from the console its rows came from (the origin kept on the channel); its tests are in channel_files_tests.rs
+2068 app/src/ui/channel.rs
 # t-308: the Fit import for labels that wrap at large text
 2004 app/src/ui/search.rs
 # t-604: the regression tests for the fake console's write wait must stay beside the restart helper
@@ -604,6 +606,8 @@
 2923 yard/src/service/console/tests/threads.rs
 # t-448: the unread rule counts a reaction to the owner's post, and thread reads draw each post's reactions
 1890 yard/src/service/console/topics.rs
+# t-775: a thread row carries `root_files`, its root's files in the shape of `posts[].files`
+1896 yard/src/service/console/topics.rs
 # t-448: the two reaction routes (POST and DELETE /api/posts/{id}/reactions)
 3416 yard/src/service/server.rs
 # t-448: the reactions module and its public items are declared and re-exported here
