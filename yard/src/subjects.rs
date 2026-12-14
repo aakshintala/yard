@@ -30,7 +30,11 @@ pub struct Subject {
 
 impl Default for Subject {
     fn default() -> Subject {
-        Subject::parse(DEFAULT_PR_TITLE).expect("the default parses")
+        // DEFAULT_PR_TITLE, `{title}`, built directly; a test pins the two
+        // equal.
+        Subject {
+            pieces: vec![Piece::Title],
+        }
     }
 }
 
@@ -180,6 +184,10 @@ mod tests {
         assert_eq!(
             Subject::default().render(ID, title, None, 80).unwrap(),
             title
+        );
+        assert_eq!(
+            Subject::default(),
+            Subject::parse(DEFAULT_PR_TITLE).unwrap()
         );
     }
 
