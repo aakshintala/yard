@@ -291,3 +291,24 @@ fn a_park_thread_says_what_the_owners_park_bar_offers() {
     let root = world.store.open_park(held).unwrap().unwrap().id;
     assert_eq!(read(&format!("/api/topics/{root}"))["park_offer"], "push");
 }
+
+/// A stale-park alert leaves Needs you once its park ends (t-758).
+#[test]
+fn an_unparked_tickets_stale_alert_leaves_needs_you() {
+    let world = world("stale-unparked", Duration::from_secs(5));
+    let read =
+        |path: &str| -> Value { serde_json::from_str(body(&get(world.addr, path))).unwrap() };
+    let id = parked(&world, &[]);
+    world.clock.advance(Duration::from_secs(30 * 60));
+    assert_eq!(world.store.alert_stale_parks(4, 30).unwrap().len(), 1);
+    let needs = read("/api/needs-you");
+    assert_eq!(needs["topics"][0]["kind"], "alert", "{needs}");
+    let before = read("/api/nav")["needs_you"].clone();
+    world.store.unpark(id, "flywheel", || Ok(())).unwrap();
+    world.store.alert_stale_parks(4, 30).unwrap();
+    let needs = read("/api/needs-you");
+    assert_eq!(needs["topics"], json!([]), "{needs}");
+    assert_eq!(needs["alerts"], json!([]), "{needs}");
+    let after = read("/api/nav")["needs_you"].clone();
+    assert_ne!(after, before, "nav.needs_you drops the alert");
+}

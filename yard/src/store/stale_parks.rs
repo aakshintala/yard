@@ -12,13 +12,15 @@ use rusqlite::params;
 
 use super::cards::{Card, cap, duration_words};
 use super::posts::{OWNER, PostKind};
-use super::{Park, Post, Store, StoreError};
+use super::{Park, Post, Store, StoreError, TicketState};
 
 /// The key of the owner's alert for the park whose topic is `topic`: one
 /// per topic, so one per taker.
 pub fn stale_park_key(topic: i64) -> String {
-    format!("park stale {topic}")
+    format!("{STALE_PARK_PREFIX}{topic}")
 }
+
+const STALE_PARK_PREFIX: &str = "park stale ";
 
 impl Store {
     /// Alert the owner of each park whose taker has not acted on it for
@@ -26,11 +28,25 @@ impl Store {
     /// activation and no connected `yard wait`. A park the owner takes is
     /// skipped: it is already the owner's (D-149-1). One alert per park
     /// topic, never repeated. Returns the alerts written.
+    ///
+    /// First it resolves each open alert whose cause has ended: its park
+    /// was unparked, moved or settled, its ticket closed, or its taker acted
+    /// on it since the alert. It looks at open alerts, not at transitions,
+    /// so alerts left open before this pass existed are resolved too.
     pub fn alert_stale_parks(
         &self,
         stale_hours: u32,
         absent_minutes: u32,
     ) -> Result<Vec<Post>, StoreError> {
+        for (key, root) in self.open_cards(STALE_PARK_PREFIX)? {
+            let Some(topic) = key
+                .strip_prefix(STALE_PARK_PREFIX)
+                .and_then(|n| n.parse().ok())
+            else {
+                continue;
+            };
+            self.joined(|| self.resolve_if_ended(&key, root, topic))?;
+        }
         let mut written = Vec::new();
         for park in self.parks()? {
             // Each park is decided and written in one transaction that takes
@@ -41,6 +57,32 @@ impl Store {
             written.extend(alert);
         }
         Ok(written)
+    }
+
+    /// Close the stale alert `root`, keyed `key`, for the park whose topic is
+    /// `topic`, when that park is no longer open, its ticket is closed, or
+    /// its taker acted after the alert. Run inside one transaction.
+    fn resolve_if_ended(&self, key: &str, root: i64, topic: i64) -> Result<(), StoreError> {
+        let park = self.parks()?.into_iter().find(|park| park.topic == topic);
+        let why = match park {
+            None => Some("The park ended.".to_string()),
+            Some(park) if self.ticket(park.ticket)?.state == TicketState::Closed => {
+                Some("The ticket closed.".to_string())
+            }
+            Some(park) => {
+                let alerted: i64 =
+                    self.conn
+                        .query_row("SELECT at FROM posts WHERE id = ?1", [root], |row| {
+                            row.get(0)
+                        })?;
+                (self.last_taker_action(&park)? > alerted)
+                    .then(|| format!("{} acted on the park.", cap(&park.taker)))
+            }
+        };
+        if let Some(why) = why {
+            self.close_card(key, None, &why)?;
+        }
+        Ok(())
     }
 
     /// The alert for the park whose topic is `topic`, if it is still open
@@ -54,7 +96,7 @@ impl Store {
         let Some(park) = self.parks()?.into_iter().find(|park| park.topic == topic) else {
             return Ok(None);
         };
-        if park.taker == OWNER {
+        if park.taker == OWNER || self.ticket(park.ticket)?.state == TicketState::Closed {
             return Ok(None);
         }
         let running = self
@@ -428,5 +470,102 @@ mod tests {
             }
         }
         assert!(landed_once, "some step let the post land");
+    }
+
+    #[test]
+    fn an_unparked_ticket_resolves_its_stale_alert() {
+        let (store, clock) = store();
+        let (id, topic) = parked(&store);
+        store.waiter_opened("flywheel", None).unwrap();
+        clock.advance(HOUR * 4);
+        assert_eq!(alerts(&store).len(), 1, "the alert fired");
+        let key = super::stale_park_key(topic);
+        assert!(
+            store.open_card(&key).unwrap().is_some(),
+            "the alert is open"
+        );
+        store.unpark(id, "flywheel", || Ok(())).unwrap();
+        alerts(&store);
+        assert!(
+            store.open_card(&key).unwrap().is_none(),
+            "the park ended: the stale alert must be resolved"
+        );
+    }
+
+    /// The open stale alert for `topic`, after a pass.
+    fn open_alert(store: &Store, topic: i64) -> Option<i64> {
+        alerts(store);
+        store.open_card(&super::stale_park_key(topic)).unwrap()
+    }
+
+    #[test]
+    fn a_moved_park_resolves_the_old_takers_alert() {
+        let (store, clock) = store();
+        let (id, topic) = parked(&store);
+        clock.advance(MINUTE * 30);
+        assert_eq!(alerts(&store).len(), 1, "the alert fired");
+        assert!(open_alert(&store, topic).is_some(), "still parked: open");
+        store
+            .move_park(id, "surveyor", "flywheel", "a judgement", || Ok(()))
+            .unwrap();
+        assert!(open_alert(&store, topic).is_none(), "the move resolves it");
+    }
+
+    #[test]
+    fn a_closed_ticket_resolves_its_stale_alert() {
+        let (store, clock) = store();
+        let (id, topic) = parked(&store);
+        clock.advance(MINUTE * 30);
+        assert_eq!(alerts(&store).len(), 1, "the alert fired");
+        store.close_ticket(id).unwrap();
+        assert!(open_alert(&store, topic).is_none(), "the close resolves it");
+    }
+
+    #[test]
+    fn a_taker_action_after_the_alert_resolves_it() {
+        let (store, clock) = store();
+        let (id, topic) = parked(&store);
+        clock.advance(MINUTE * 30);
+        assert_eq!(alerts(&store).len(), 1, "the alert fired");
+        clock.advance(MINUTE);
+        assert!(open_alert(&store, topic).is_some(), "no action: open");
+        store
+            .append_event(id, "note", &json!({"by": "surveyor"}))
+            .unwrap();
+        assert!(open_alert(&store, topic).is_some(), "not the taker: open");
+        store
+            .append_event(id, "note", &json!({"by": "flywheel"}))
+            .unwrap();
+        assert!(open_alert(&store, topic).is_none(), "the taker acted");
+    }
+
+    /// Alerts written before resolving existed, for parks that ended with no
+    /// pass between: the first pass resolves each, one per topic.
+    #[test]
+    fn the_first_pass_resolves_alerts_whose_parks_already_ended() {
+        let (store, clock) = store();
+        let (id, first) = parked(&store);
+        clock.advance(MINUTE * 30);
+        assert_eq!(alerts(&store).len(), 1);
+        store
+            .move_park(id, "surveyor", "flywheel", "a judgement", || Ok(()))
+            .unwrap();
+        let second = store.open_park(id).unwrap().unwrap().id;
+        clock.advance(MINUTE * 30);
+        // Written as the old pass did: the alert alone, no resolving.
+        let park = store.parks().unwrap().into_iter().next().unwrap();
+        store.stale_park_alert(&park, false, 0).unwrap().unwrap();
+        store
+            .append_event(id, "unparked", &json!({"by": "owner"}))
+            .unwrap();
+        for topic in [first, second] {
+            let key = super::stale_park_key(topic);
+            assert!(store.open_card(&key).unwrap().is_some(), "{topic} open");
+        }
+        assert!(alerts(&store).is_empty(), "the first pass alerts nothing");
+        for topic in [first, second] {
+            let key = super::stale_park_key(topic);
+            assert!(store.open_card(&key).unwrap().is_none(), "{topic} resolved");
+        }
     }
 }
