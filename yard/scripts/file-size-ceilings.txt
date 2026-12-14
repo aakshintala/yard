@@ -682,7 +682,7 @@
 # t-719: the protocol refusal, the close-reason logs and their tests (with yard status); every Register literal names protocol and build
 3272 yard/src/service/workers.rs
 # t-719: each Register literal names protocol and build (on top of main's 9420)
-9427 yard/src/worker/tests.rs
+9412 yard/src/worker/tests.rs
 # t-719: the worker's register names its protocol and build (on top of main's 2759)
 2761 yard/src/worker/mod.rs
 # t-639: head.adopted gains rewritten and abandoned, named in the fold test's HeadAdopted fixture

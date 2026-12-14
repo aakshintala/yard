@@ -584,25 +584,9 @@ fn the_macs_documented_worker_toml_registers_with_an_issued_token_and_takes_only
 /// Connect to `addr` and send a `register` for `lane-host`; return yardd's
 /// first reply. The stream is returned so the caller decides when it closes.
 fn register(dir: &Path, addr: &str) -> (TcpStream, Message) {
-    let config = worker_config(dir, addr, RIGHT);
-    let mut stream = TcpStream::connect(addr).unwrap();
-    let message = Message::Register {
-        host: config.host,
-        token: RIGHT.to_string(),
-        version: protocol::VERSION.to_string(),
-        protocol: protocol::PROTOCOL,
-        build: protocol::BUILD.to_string(),
-        clones: config.clones,
-        worktrees: config.worktrees,
-        guards: Some(Vec::new()),
-        jobs: Vec::new(),
-        pinned: false,
-        tools: None,
-        scope: Default::default(),
-    };
-    stream.write_all(message.line().as_bytes()).unwrap();
-    let mut reader = BufReader::new(stream.try_clone().unwrap());
-    (stream, read(&mut reader).unwrap().unwrap())
+    let mut worker = register_raw_with(dir, addr, RIGHT);
+    let reply = read(&mut worker.reader).unwrap().unwrap();
+    (worker.stream, reply)
 }
 
 #[test]
