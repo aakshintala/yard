@@ -14,6 +14,25 @@ What it is for:
 
 This page is the first client of the API, and the API is written so a second client needs nothing from the first. The native app (app.md) is the second.
 
+## The page's end
+
+The page in `yard/console/` takes no new work. A ticket that would add to it is moved to the app or closed, and the page is fixed only where one of the break-glass pages below breaks. The sections on screens stay as the layout the app follows.
+
+The page is deleted, with its tests and its notifications (`sw.js`, the manifest), once both hold:
+
+- the app enrols a passkey from a one-time code and adds one from Settings ("Add a device");
+- every screen this document describes is reachable in the app.
+
+Three break-glass pages stay, served by `yardd` from plain HTML with no framework. Each is for when the app cannot be used, the action cannot wait, and a phone has no other way to do it:
+
+| Page | What it does |
+|---|---|
+| `/enrol` | Trades a one-time code from `yard owner enroll` for a passkey on this device, as today |
+| `/pause` (not built, t-789) | Passkey sign-in, then launching's state in one line ("Running", or "Paused by <who> since <time>: <reason>"), Pause with an optional reason (`POST /api/actions/pause`) and Resume (`POST /api/actions/resume`, with its confirm step) |
+| `/files/{id}` | The file viewer (Files on a post), which the app opens in the browser |
+
+The API, the fixtures and `contract.sh` stay: the app's tests read the fixtures.
+
 ## Rules
 
 - `yardd` serves the console's static files and this API on the tailnet, under one origin: `/` for the files, `/api/` for the endpoints.
