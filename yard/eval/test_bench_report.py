@@ -35,11 +35,13 @@ class Fixture:
         with open(os.path.join(self.results, rel), "w") as f:
             json.dump(value, f)
 
-    def ticket(self, t, conf, outcome="merged", cost=1.0, scores=None, judges=True):
+    def ticket(self, t, conf, outcome="merged", cost=1.0, scores=None, judges=True, known=False, extra=None, unfilled=None):
         """A run suite's ticket that ended: measure.py row's file, and judges with every
         item scored `scores` (a, b) when it merged."""
         self.log["ran"].append({"ticket": t, "configuration": conf})
-        self.write("%s.%s.json" % (t, conf), {"arm": "yard", "ticket": "01", "fields": {"outcome": outcome, "fix_rounds": 1, "cost_usd": cost}, "unfilled": {}})
+        fields = {"outcome": outcome, "fix_rounds": 1, ("cost_usd_known" if known else "cost_usd"): cost}
+        fields.update(extra or {})
+        self.write("%s.%s.json" % (t, conf), {"arm": "yard", "ticket": "01", "fields": fields, "unfilled": unfilled or {}})
         if outcome == "merged" and judges:
             a, b = scores or ([2] * 5, [2] * 5)
             self.write("judges/%s.%s.json" % (t, conf), {"a": a, "b": b})
@@ -47,8 +49,8 @@ class Fixture:
     def stop(self, t, conf, reason):
         self.log["stopped"].append({"ticket": t, "configuration": conf, "step": "build", "reason": reason})
 
-    def diff(self, t, conf, found, of=2, false=0, cost=1.0, moved=False, unknown=1, judged=True):
-        j = {"recall": {"found": found, "of": of}, "false_findings": false, "new_findings": []} if judged else None
+    def diff(self, t, conf, found, of=2, false=0, cost=1.0, moved=False, unknown=1, judged=True, new=()):
+        j = {"recall": {"found": found, "of": of}, "false_findings": false, "new_findings": list(new)} if judged else None
         self.write("%s.%s.json" % (t, conf), {"ticket": t, "configuration": conf, "head": "h", "reviewed": "h", "head_moved": moved,
                                                "filed": found + false, "cost_usd": cost, "known": {}, "unknown": unknown, "judged": j})
 
@@ -74,6 +76,46 @@ def all_merged(fx, inc_cost=2.0, cand_cost=1.0, cand_scores=None, confs=("candid
 
 
 class RunSuite(unittest.TestCase):
+    def mixed_costs(self, inc_known, cand_known_ticket_count):
+        """Eight pairs, the incumbent at 2.0 and the candidate at 1.0; the first
+        `cand_known_ticket_count` candidate costs are lower bounds."""
+        fx = Fixture("run")
+        for n, t in enumerate(TICKETS):
+            fx.ticket(t, "incumbent", cost=2.0, known=inc_known)
+            fx.ticket(t, "candidate", cost=1.0, known=n < cand_known_ticket_count)
+        return fx
+
+    def test_a_candidate_cost_that_is_only_a_lower_bound_is_not_replace(self):
+        fx = self.mixed_costs(False, 5)  # the median pair's candidate cost is incomplete
+        self.assertEqual(fx.run(), 0, fx.err)
+        self.assertIn("## candidate against incumbent: Fallback", fx.text)
+        self.assertIn("its true median cost is not shown to be lower", fx.text)
+        self.assertIn("candidate 5 of 8", fx.text)  # incomplete costs counted per configuration
+
+    def test_an_incumbent_with_incomplete_costs_loses_to_a_complete_cheaper_candidate(self):
+        fx = self.mixed_costs(True, 0)
+        self.assertEqual(fx.run(), 0, fx.err)
+        self.assertIn("## candidate against incumbent: Replace", fx.text)
+        self.assertIn("incumbent 8 of 8", fx.text)
+
+    def test_the_summary_prints_a_median_with_a_lower_bound_as_at_least(self):
+        fx = self.mixed_costs(True, 5)
+        self.assertEqual(fx.run(), 0, fx.err)
+        self.assertIn("Median cost over those pairs: candidate >= 1.00, incumbent >= 2.00", fx.text)
+
+    def test_a_few_incomplete_candidate_costs_below_the_median_still_replace(self):
+        fx = self.mixed_costs(False, 3)  # the median of eight is a complete cost
+        self.assertEqual(fx.run(), 0, fx.err)
+        self.assertIn("## candidate against incumbent: Replace", fx.text)
+
+    def test_the_layer_a_measures_and_their_unfilled_reasons_are_in_the_report(self):
+        fx = Fixture("run")
+        all_merged(fx)
+        fx.ticket("t-1", "candidate", extra={"hands": 3, "rulings_asked": 2, "role_wakes": 7, "wall_seconds": 900, "mutants": "success", "ci_green_first_push": True},
+                  unfilled={"files_outside_plan": "no plan's file list given"})
+        self.assertEqual(fx.run(), 0, fx.err)
+        self.assertIn("| t-1 | candidate | 3 | 2 | 7 | 900 | success | ci_green_first_push=True | files_outside_plan: no plan's file list given |", fx.text)
+
     def test_replace(self):
         fx = Fixture("run")
         all_merged(fx)
@@ -217,6 +259,14 @@ class ReviewSuite(unittest.TestCase):
         self.assertIn(": Replace", fx.text)
         self.assertIn("Unknown known findings in that set, counted in neither recall nor false findings: 12", fx.text)
         self.assertIn("12 diffs show a large difference", fx.text)
+
+    def test_new_findings_are_listed_per_diff_and_configuration(self):
+        fx = Fixture("review")
+        review_all(fx)
+        fx.diff("t-2", "candidate", found=2, cost=1.0, new=["f-7", "f-9"])
+        self.assertEqual(fx.run(), 0, fx.err)
+        self.assertIn("| t-2 | candidate | 2 | 2 of 2 | 0 | f-7, f-9 | 1.00 | reviewed |", fx.text)
+        self.assertIn("| t-2 | incumbent | 2 | 2 of 2 | 0 | none | 2.00 | reviewed |", fx.text)
 
     def test_fallback_one_finding_fewer_in_total(self):
         fx = Fixture("review")
