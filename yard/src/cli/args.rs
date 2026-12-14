@@ -336,6 +336,10 @@ pub enum SlotCommand {
         /// `YARD_JOB`.
         #[arg(long, env = "YARD_JOB")]
         job: String,
+        /// Give up, exit 75 and say to run it again, past this many seconds
+        /// waiting before the command starts; 0: no cap (repos.md section 3).
+        #[arg(long, env = "CARGO_SLOT_MAX_WAIT", default_value_t = super::slot_run::MAX_WAIT_SECS)]
+        max_wait: u64,
         /// The command and its arguments, after `--`.
         #[arg(last = true, required = true)]
         command: Vec<String>,
@@ -345,6 +349,10 @@ pub enum SlotCommand {
     Take {
         #[arg(long, env = "YARD_JOB")]
         job: String,
+        /// Wait at most this many milliseconds, if under yardd's own bound.
+        #[arg(long)]
+        #[serde(default)]
+        wait_ms: Option<u64>,
     },
     /// Claim the slot `slot run` took, as its guard; refused once it was
     /// given back. yardd only.
