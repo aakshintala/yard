@@ -4,35 +4,193 @@
 //! changes the fingerprint, and the test fails until `PROTOCOL` is raised and
 //! the new pair recorded. A change to a comment changes nothing.
 //!
-//! Types a message carries from another module (an order, a job's output)
-//! are not in the fingerprint: a change to one that a worker of the last
-//! build cannot read raises `PROTOCOL` by hand.
+//! Types a message carries from another module (an order, a job's output,
+//! a git start) are in it too: from the names this module's code uses, the
+//! fingerprint follows every `struct` and `enum` named in `src/` (before its
+//! tests), and the types those name in turn, so a field added to one of them
+//! changes the fingerprint. A name defined twice counts every definition.
 
 use super::PROTOCOL;
 
 /// Each protocol number and the fingerprint of the messages it names, oldest
 /// first. A change to the messages appends `(PROTOCOL + 1, its fingerprint)`
 /// and raises `PROTOCOL` to match; an entry is never edited.
-const HISTORY: &[(u32, u64)] = &[(1, 0x814c_8c11_a2ec_aecc)];
+const HISTORY: &[(u32, u64)] = &[(1, 0x85d6_c21d_6a70_5e95)];
+
+/// `source` up to its test module (a `#[cfg(test)]` before a `mod`).
+fn before_tests(source: &str) -> &str {
+    let mut at = 0;
+    while let Some(found) = source[at..].find("#[cfg(test)]") {
+        let start = at + found;
+        let after = source[start + "#[cfg(test)]".len()..].trim_start();
+        if after.starts_with("mod ") || after.starts_with("pub mod ") {
+            return &source[..start];
+        }
+        at = start + 1;
+    }
+    source
+}
 
 /// The fingerprint of `source`'s code before its tests: comments, whitespace
 /// and the line that sets `PROTOCOL` left out, FNV-1a over what is left.
 fn fingerprint(source: &str) -> u64 {
-    let code = source.split("#[cfg(test)]").next().unwrap_or_default();
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    let code = before_tests(source);
+    let mut hash = FNV_START;
     for line in code.lines() {
         if line.trim_start().starts_with("pub const PROTOCOL") {
             continue;
         }
-        for byte in without_comment(line).bytes() {
-            if byte.is_ascii_whitespace() {
-                continue;
-            }
-            hash ^= u64::from(byte);
-            hash = hash.wrapping_mul(0x0100_0000_01b3);
-        }
+        hash = feed(hash, without_comment(line));
     }
     hash
+}
+
+const FNV_START: u64 = 0xcbf2_9ce4_8422_2325;
+
+/// `hash` after FNV-1a over `text`'s bytes, whitespace left out.
+fn feed(mut hash: u64, text: &str) -> u64 {
+    for byte in text.bytes() {
+        if byte.is_ascii_whitespace() {
+            continue;
+        }
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    hash
+}
+
+/// Each `struct` and `enum` in `source` before its tests, by name: its
+/// attributes and body, comments left out.
+fn items(source: &str) -> Vec<(String, String)> {
+    let code = before_tests(source);
+    let lines: Vec<&str> = code.lines().map(without_comment).collect();
+    let mut found = Vec::new();
+    for (at, line) in lines.iter().enumerate() {
+        let line = line.trim_start();
+        let rest = line
+            .strip_prefix("pub(crate) ")
+            .or_else(|| line.strip_prefix("pub "))
+            .unwrap_or(line);
+        let Some(rest) = rest
+            .strip_prefix("struct ")
+            .or_else(|| rest.strip_prefix("enum "))
+        else {
+            continue;
+        };
+        let name: String = rest
+            .chars()
+            .take_while(|c| c.is_alphanumeric() || *c == '_')
+            .collect();
+        if name.is_empty() {
+            continue;
+        }
+        let mut first = at;
+        while first > 0 && lines[first - 1].trim_start().starts_with("#[") {
+            first -= 1;
+        }
+        let mut text = String::new();
+        let mut depth = 0i32;
+        for line in &lines[first..] {
+            text.push_str(line);
+            text.push('\n');
+            let line = strip_strings(line);
+            depth += line.matches('{').count() as i32 - line.matches('}').count() as i32;
+            if depth <= 0 && (line.contains('}') || line.trim_end().ends_with(';')) {
+                break;
+            }
+        }
+        found.push((name, text));
+    }
+    found
+}
+
+/// `line` with what is inside double quotes emptied.
+fn strip_strings(line: &str) -> String {
+    let (mut out, mut in_string) = (String::new(), false);
+    for c in line.chars() {
+        if c == '"' {
+            in_string = !in_string;
+        }
+        if !in_string {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// The capitalized names in `text`, outside strings.
+fn names(text: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    for word in strip_strings(text).split(|c: char| !(c.is_alphanumeric() || c == '_')) {
+        if word.starts_with(|c: char| c.is_ascii_uppercase()) {
+            found.push(word.to_string());
+        }
+    }
+    found
+}
+
+/// Every `.rs` file under `dir`, apart from test files.
+fn sources(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+    let mut entries: Vec<_> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    entries.sort();
+    for path in entries {
+        let file = path.file_name().unwrap().to_string_lossy().to_string();
+        if path.is_dir() {
+            if file != "tests" {
+                sources(&path, out);
+            }
+        } else if file.ends_with(".rs") && file != "tests.rs" {
+            out.push(path);
+        }
+    }
+}
+
+/// The fingerprint of the messages in `protocol` and of every type they name,
+/// found among `defined` (the items of all of `src/`), and the types those
+/// name in turn.
+fn fingerprint_with(protocol: &str, defined: &[(String, String)]) -> (u64, Vec<String>) {
+    let mut seen: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    let mut texts: std::collections::BTreeSet<(String, String)> = Default::default();
+    let mut todo: Vec<String> = before_tests(protocol)
+        .lines()
+        .filter(|line| line.contains("crate::"))
+        .flat_map(names)
+        .collect();
+    while let Some(name) = todo.pop() {
+        if !seen.insert(name.clone()) {
+            continue;
+        }
+        for (defined_name, text) in defined {
+            if *defined_name == name && texts.insert((name.clone(), text.clone())) {
+                todo.extend(names(text));
+            }
+        }
+    }
+    let mut hash = fingerprint(protocol);
+    for (name, text) in &texts {
+        hash = feed(hash, name);
+        hash = feed(hash, text);
+    }
+    let named = texts.iter().map(|(name, _)| name.clone()).collect();
+    (hash, named)
+}
+
+/// The fingerprint of the messages as the tree holds them now.
+fn current() -> (u64, Vec<String>) {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files = Vec::new();
+    sources(&root, &mut files);
+    let mut defined = Vec::new();
+    for file in files {
+        if file.ends_with("worker/protocol.rs") {
+            continue;
+        }
+        defined.extend(items(&std::fs::read_to_string(file).unwrap()));
+    }
+    fingerprint_with(include_str!("../protocol.rs"), &defined)
 }
 
 /// `line` up to a `//` that is not inside a string.
@@ -54,7 +212,7 @@ fn without_comment(line: &str) -> &str {
 /// The messages are the ones `PROTOCOL` was recorded with.
 #[test]
 fn protocol_is_raised_when_the_messages_change() {
-    let now = fingerprint(include_str!("../protocol.rs"));
+    let (now, _) = current();
     let &(last, recorded) = HISTORY.last().unwrap();
     assert_eq!(
         (last, recorded),
@@ -95,4 +253,35 @@ fn the_fingerprint_follows_the_code_not_its_comments() {
     assert_ne!(fingerprint(in_string), fingerprint("const A: &str = \"a\n"));
     let tested = format!("{base}#[cfg(test)]\nmod tests {{ fn more() {{}} }}\n");
     assert_eq!(fingerprint(base), fingerprint(&tested));
+}
+
+/// A field added to a type a message carries from another module changes the
+/// fingerprint; a change to a type no message names does not.
+#[test]
+fn the_fingerprint_follows_the_types_a_message_carries() {
+    let protocol = "pub enum Message {\n    Run { order: crate::Order },\n}\n";
+    let order =
+        "#[derive(Serialize)]\npub struct Order {\n    pub id: i64,\n    pub at: Stamp,\n}\n";
+    let stamp = "pub struct Stamp(pub i64);\n";
+    let other = "pub struct Unrelated {\n    pub id: i64,\n}\n";
+    let defined = |parts: &[&str]| -> Vec<(String, String)> {
+        parts.iter().flat_map(|part| items(part)).collect()
+    };
+    let base = fingerprint_with(protocol, &defined(&[order, stamp, other]));
+    assert_eq!(base.1, ["Order", "Stamp"]);
+    let field = order.replace("pub id: i64,", "pub id: i64,\n    pub extra: u32,");
+    assert_ne!(
+        base.0,
+        fingerprint_with(protocol, &defined(&[&field, stamp, other])).0
+    );
+    let nested = "pub struct Stamp(pub i64, pub u8);\n";
+    assert_ne!(
+        base.0,
+        fingerprint_with(protocol, &defined(&[order, nested, other])).0
+    );
+    let unrelated = other.replace("pub id: i64,", "pub id: i64,\n    pub more: u8,");
+    assert_eq!(
+        base.0,
+        fingerprint_with(protocol, &defined(&[order, stamp, &unrelated])).0
+    );
 }

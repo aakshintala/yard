@@ -7,7 +7,7 @@ use crate::config::Config;
 use crate::dispatcher;
 use crate::ports::job_runner::Usage;
 use crate::store::alerts::{ANY_REMOTE, AlertKind, Raise};
-use crate::store::cards::{host_back, host_card, host_legacy_prefix};
+use crate::store::cards::{host_back, host_card, host_legacy_prefix, host_refused};
 use crate::store::{EventRow, REVIEW_WORKER, Store, StoreError, TicketState};
 use crate::types::{TicketId, Timestamp};
 
@@ -179,6 +179,11 @@ pub fn alert_down(store: &Store, config: &Config, shared: &Shared, now: i64) {
             waiting,
             &forgetter,
         );
+        // A worker yardd refused (another protocol) is down for that reason.
+        let card = match shared.workers.sent(host).and_then(|sent| sent.refused) {
+            Some(reason) => host_refused(card, &reason),
+            None => card,
+        };
         eprintln!("yardd: alert: {}", card.first);
         // An alert or a card already open for this host, from before a
         // restart, stands.

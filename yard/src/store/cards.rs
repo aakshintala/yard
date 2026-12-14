@@ -687,6 +687,15 @@ pub fn host_card(
     }
 }
 
+/// `card` for a host whose worker `yardd` refused at `register`: the reason
+/// is the card's evidence and its meaning, so the alert says what to do
+/// (t-719).
+pub fn host_refused(mut card: Card, reason: &str) -> Card {
+    card.means = format!("{} Its worker was refused: {reason}.", card.means);
+    card.evidence.push(format!("Refused: {reason}"));
+    card
+}
+
 /// How a host alert written before cards had a detail starts.
 pub fn host_legacy_prefix(host: &str, review: bool) -> String {
     match review {
@@ -1243,6 +1252,23 @@ mod tests {
             ]
         );
         assert_eq!(card.detail.as_deref(), Some("reason: ci_failed"));
+    }
+
+    #[test]
+    fn a_host_card_names_why_its_worker_was_refused() {
+        let since = Timestamp(NOW.0 - 2 * HOUR);
+        let why = "worker build a speaks protocol 0; yardd b needs 1: upgrade the worker";
+        let card = host_refused(
+            host_card("lane-host", false, since, NOW, 3, "switchyard"),
+            why,
+        );
+        assert!(
+            card.means
+                .ends_with(&format!("Its worker was refused: {why}.")),
+            "{}",
+            card.means
+        );
+        assert_eq!(card.evidence.last().unwrap(), &format!("Refused: {why}"));
     }
 
     #[test]
