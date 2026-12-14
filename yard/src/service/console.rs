@@ -1130,7 +1130,7 @@ impl Console {
                     &store,
                     *ticket,
                     name,
-                    Timestamp(self.clock.now().0 - STUCK_MS),
+                    Timestamp(self.clock.now().0 - stuck_ms),
                 )?);
             }
             hosts.push(json!({
