@@ -58,9 +58,18 @@ fn a_read_write_connection_opens_and_closes() {
         c"unix-excl",
     )
     .unwrap();
-    let _ = closer.query_row("SELECT count(*) FROM tickets", [], |row| {
+    // Refused for a lock is right; any other failure is not.
+    match closer.query_row("SELECT count(*) FROM tickets", [], |row| {
         row.get::<_, i64>(0)
-    });
+    }) {
+        Ok(_) => {}
+        Err(rusqlite::Error::SqliteFailure(error, _))
+            if matches!(
+                error.code,
+                rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked
+            ) => {}
+        Err(error) => panic!("the closer's query failed for another reason: {error}"),
+    }
 }
 
 #[test]
@@ -76,9 +85,15 @@ fn a_reload_under_write_load_next_to_a_read_write_closer_keeps_the_store_whole()
     // The writer: `yardd`'s store, open and writing for the whole test.
     let stop = Arc::new(AtomicBool::new(false));
     let written = Arc::new(AtomicUsize::new(0));
+    // The closer's window: `pause` asks the writer to stop between writes,
+    // `idle` says it has, its store still open.
+    let pause = Arc::new(AtomicBool::new(false));
+    let idle = Arc::new(AtomicBool::new(false));
     let writer = {
-        let (stop, written, database, clock) = (
+        let (stop, pause, idle, written, database, clock) = (
             stop.clone(),
+            pause.clone(),
+            idle.clone(),
             written.clone(),
             database.clone(),
             clock.clone(),
@@ -86,6 +101,12 @@ fn a_reload_under_write_load_next_to_a_read_write_closer_keeps_the_store_whole()
         std::thread::spawn(move || {
             let store = Store::open(&database, clock).unwrap();
             while !stop.load(Ordering::SeqCst) {
+                if pause.load(Ordering::SeqCst) {
+                    idle.store(true, Ordering::SeqCst);
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                    continue;
+                }
+                idle.store(false, Ordering::SeqCst);
                 let n = written.load(Ordering::SeqCst);
                 let name = format!("written-{n}");
                 store
@@ -98,11 +119,19 @@ fn a_reload_under_write_load_next_to_a_read_write_closer_keeps_the_store_whole()
             store
         })
     };
-    let wait_for = |more: usize| {
-        let target = written.load(Ordering::SeqCst) + more;
-        while written.load(Ordering::SeqCst) < target {
+    // A writer that ended (a panic, a failed write) fails the test here
+    // instead of leaving it waiting.
+    let until = |what: &str, done: &dyn Fn() -> bool| {
+        while !done() {
+            assert!(!writer.is_finished(), "the writer ended while {what}");
             std::thread::yield_now();
         }
+    };
+    let wait_for = |more: usize| {
+        let target = written.load(Ordering::SeqCst) + more;
+        until("the test waited for writes", &|| {
+            written.load(Ordering::SeqCst) >= target
+        });
     };
     wait_for(20);
 
@@ -112,7 +141,12 @@ fn a_reload_under_write_load_next_to_a_read_write_closer_keeps_the_store_whole()
     }
     wait_for(20);
 
+    pause.store(true, Ordering::SeqCst);
+    until("the test waited for it to idle", &|| {
+        idle.load(Ordering::SeqCst)
+    });
     close_from_another_process(&database);
+    pause.store(false, Ordering::SeqCst);
     wait_for(20);
     assert!(
         wal.exists(),
