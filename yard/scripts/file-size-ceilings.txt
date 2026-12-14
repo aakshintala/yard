@@ -960,9 +960,9 @@
 # t-181: a slot take reports how long the build waited, kept across takes; the split tickets cut it after this lands (D-181-3)
 4751 yard/src/service/gate.rs
 # t-181: the hold ledger records a build's wait; the split tickets cut it after this lands (D-181-3)
-2780 yard/src/service/mod.rs
+2786 yard/src/service/mod.rs
 # t-181: a slot free carries the build's peak memory; the split tickets cut it after this lands (D-181-3)
-3442 yard/src/service/server.rs
+3440 yard/src/service/server.rs
 # t-181: slot holds record a build's origin, claim and peak memory; the split tickets cut it after this lands (D-181-3)
 1519 yard/src/service/slot.rs
 # t-181: the store exports the builds measures; the split tickets cut it after this lands (D-181-3)
@@ -973,3 +973,5 @@
 1691 yard/src/store/mod.rs
 # t-778: the tests that unpark refuses a questions park, with or without a ruling or --recheck, stay beside the parked_on_questions tests
 2363 yard/src/cli/tests/parks.rs
+# t-181: the merges of main with the builds measures grew the store module past main's ceiling
+1693 yard/src/store/mod.rs

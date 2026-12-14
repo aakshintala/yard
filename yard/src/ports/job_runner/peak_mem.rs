@@ -114,7 +114,7 @@ mod tests {
     /// gone.
     #[test]
     fn ps_reads_a_running_group_and_none_once_it_is_gone() {
-        let mut child = Command::new("sleep")
+        let mut child = crate::testing::command("sleep")
             .arg("60")
             .process_group(0)
             .spawn()
