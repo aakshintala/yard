@@ -2438,7 +2438,7 @@ fn ask(subject: Subject, about: &About, repeating: bool) -> Part {
         ),
         SubjectKind::Due if subject.wake.is_some() => format!(
             "A `wake_on` trigger of yours matched {}{ticket}: do what your charter asks of it. \
-             Stop once you have acted, or when it needs nothing.",
+             Stop once you have acted, or when it needs nothing; a reaction report asks no reply.",
             subject.written_id().unwrap_or_default()
         ),
         SubjectKind::Due => format!(
@@ -2898,6 +2898,26 @@ mod tests {
 
     fn doc_ticket(post: &Post) -> TicketId {
         post.decision.as_ref().unwrap().doc_ticket.unwrap()
+    }
+
+    /// Every role's brief carries one line on reactions (console-api.md
+    /// Amendment 22): `+1` instead of a post of agreement, sparingly, and
+    /// the command.
+    #[test]
+    fn the_preamble_carries_the_reaction_line() {
+        let lines: Vec<&str> = PREAMBLE
+            .lines()
+            .filter(|line| line.contains("React"))
+            .collect();
+        assert_eq!(lines.len(), 1, "{lines:#?}");
+        let line = lines[0];
+        for said in [
+            "React +1 to agree instead of posting agreement",
+            "react as a person would, sparingly",
+            "`yard react <post> +1 --from <role>`",
+        ] {
+            assert!(line.contains(said), "{said}\n{line}");
+        }
     }
 
     #[test]

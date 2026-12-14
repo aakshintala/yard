@@ -357,6 +357,11 @@ pub enum Command {
         #[arg(long)]
         seen: Option<i64>,
     },
+    /// React to a post in a thread with one emoji, or `+1` to agree
+    /// (console-api.md Amendment 22): the post's author gets one item for
+    /// the reactions of 5 seconds. Reacting twice with one emoji does
+    /// nothing.
+    React(ReactArgs),
     /// Open and list pieces of work and streams.
     Work {
         #[command(subcommand)]
@@ -1835,6 +1840,22 @@ pub fn execute_store_on(
         }
         Command::Post(PostArgs { .. }) => post_command(command, store, config, stdin),
         Command::Read(ReadArgs { .. }) => read_command(command, store),
+        Command::React(ReactArgs {
+            post,
+            emoji,
+            from,
+            remove,
+        }) => {
+            let (done, word) = match remove {
+                true => (store.unreact(*post, from, emoji), "removed"),
+                false => (store.react(*post, from, emoji), "reacted"),
+            };
+            done?;
+            Output::new(
+                serde_json::json!({ "post": post, "emoji": emoji, "by": from, "removed": remove }),
+                format!("{word} {emoji} on {post}"),
+            )
+        }
         Command::Close { id, by, text, seen } => {
             let post = match store.close_topic_seen(*id, by, text.as_deref(), *seen) {
                 Err(StoreError::Stale {

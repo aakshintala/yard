@@ -137,7 +137,8 @@
       "to": "owner",
       "picked_up": [],
       "picked_up_by_all": false,
-      "files": []
+      "files": [],
+      "reactions": []
     }
   ],
   "summary": {
@@ -156,5 +157,6 @@
   "root_more": false,
   "repliers": [],
   "unread": true,
+  "reactions": [],
   "activity": []
 }

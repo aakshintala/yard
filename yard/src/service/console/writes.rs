@@ -62,6 +62,13 @@ pub enum Target {
     Files,
     /// `DELETE /api/files/{id}`: remove a file. `Console` answers it.
     File(String),
+    /// `POST /api/posts/{id}/reactions`: the owner reacts to a post
+    /// (console-api.md Amendment 22).
+    React(String),
+    /// `DELETE /api/posts/{id}/reactions`: the owner takes a reaction back.
+    /// [`Target::of`] names the path [`Target::React`]; the route makes a
+    /// `DELETE` of it this.
+    Unreact(String),
     /// `POST /api/permissions/{id}`: the owner's answer to a tool call a
     /// role's session asked for (harness.md, H12; D-283-1, 3).
     Permission(String),
@@ -113,6 +120,7 @@ impl Target {
             ("decisions", "retract") => Some(Target::Retract(id)),
             ("decisions", "confirm") => Some(Target::Confirm(id)),
             ("decisions", "end") => Some(Target::End(id)),
+            ("posts", "reactions") => Some(Target::React(id)),
             _ => None,
         }
     }
@@ -368,6 +376,12 @@ struct Summarise {}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct Reaction {
+    emoji: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Seen {
     post: i64,
 }
@@ -584,6 +598,16 @@ pub fn run(
                 false => "Unmuted",
             };
             Ok((json!({ "ok": true, "text": text }), None))
+        }
+        Target::React(id) => {
+            let Reaction { emoji } = parse(body)?;
+            store.react(post_id(id)?, OWNER, &emoji)?;
+            Ok((json!({ "ok": true, "text": "Reacted" }), None))
+        }
+        Target::Unreact(id) => {
+            let Reaction { emoji } = parse(body)?;
+            store.unreact(post_id(id)?, OWNER, &emoji)?;
+            Ok((json!({ "ok": true, "text": "Removed" }), None))
         }
         Target::Seen(id) => {
             let Seen { post } = parse(body)?;
