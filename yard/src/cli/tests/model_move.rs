@@ -62,6 +62,7 @@ fn parked_on_fix_of(name: &str, built: Option<&str>) -> World {
             Cause::Implementation,
         )],
         blocks_main: Vec::new(),
+        notes: Vec::new(),
     };
     world
         .jobs
@@ -233,6 +234,7 @@ fn parked_on_behaviour(name: &str) -> World {
     let approved = JobOutput::Review {
         findings: Vec::new(),
         blocks_main: Vec::new(),
+        notes: Vec::new(),
     };
     world
         .jobs
@@ -458,6 +460,7 @@ fn a_keyed_entry_is_barred_by_its_own_quota_reading() {
             Cause::Implementation,
         )],
         blocks_main: Vec::new(),
+        notes: Vec::new(),
     };
     world
         .jobs
