@@ -8,6 +8,8 @@
 //! goes quiet past `[alerts] owner_after_minutes`. The card is the one
 //! Amendment 14 gives, its "what it means" opening with why it came.
 
+pub(super) mod writes_list;
+
 use rusqlite::{OptionalExtension, params};
 
 use super::cards::{Card, cap, duration_words};

@@ -4,9 +4,9 @@
 //! kind, and a grouped list still too long for the detail continued in
 //! replies in the alert's topic, whole lines only (D-527-1).
 
-use super::cards::{BODY_MAX_BYTES, Card, POST_MAX_BYTES, Part, cap, first_line, words};
-use super::posts::{NewPost, Post, PostKind};
-use super::{Store, StoreError};
+use crate::store::cards::{BODY_MAX_BYTES, Card, POST_MAX_BYTES, Part, cap, first_line, words};
+use crate::store::posts::{NewPost, Post, PostKind};
+use crate::store::{Store, StoreError};
 
 /// The most of an activation's writes the evidence line of its alert lists;
 /// a longer list is whole under the detail, since the card's text is cut
@@ -201,7 +201,10 @@ pub fn compacted_card(
     doing: Vec<Part>,
     writes: &[String],
 ) -> (Card, Vec<String>) {
-    let mut parts = vec![super::cards::fill(cap(role)), words(" was compacted on ")];
+    let mut parts = vec![
+        crate::store::cards::fill(cap(role)),
+        words(" was compacted on "),
+    ];
     parts.extend(doing);
     parts.push(words(" and was started again fresh"));
     let mut card = Card {
@@ -229,28 +232,32 @@ impl Store {
     /// ([`Store::continue_card`]), in the order written: what a card copied
     /// to the owner carries over, so that its "Continued in n more posts"
     /// is true in its own topic (D-527-1).
-    pub(super) fn continuations(&self, root: i64) -> Result<Vec<String>, StoreError> {
+    pub(in crate::store) fn continuations(&self, root: i64) -> Result<Vec<String>, StoreError> {
         let mut statement = self.conn.prepare(
             "SELECT body FROM posts
              WHERE topic = ?1 AND reply_to = ?1 AND kind = 'reply' AND sender = ?2
                AND body GLOB 'Part [0-9]* of [0-9]*.*'
              ORDER BY id",
         )?;
-        let bodies = statement
-            .query_map(rusqlite::params![root, super::commitments::YARDD], |row| {
-                row.get(0)
-            })?;
+        let bodies = statement.query_map(
+            rusqlite::params![root, crate::store::commitments::YARDD],
+            |row| row.get(0),
+        )?;
         Ok(bodies.collect::<Result<_, _>>()?)
     }
 
     /// Write each of `more` as a reply from `yardd` to the card `post`, in
     /// its topic and to the same role, in the caller's transaction, so that
     /// the role the card wakes finds its list whole (D-527-1).
-    pub(super) fn continue_card(&self, post: &Post, more: &[String]) -> Result<(), StoreError> {
+    pub(in crate::store) fn continue_card(
+        &self,
+        post: &Post,
+        more: &[String],
+    ) -> Result<(), StoreError> {
         self.joined(|| {
             for text in more {
                 self.new_post(&NewPost {
-                    sender: super::commitments::YARDD.to_string(),
+                    sender: crate::store::commitments::YARDD.to_string(),
                     addressee: None,
                     kind: PostKind::Reply,
                     ticket: post.ticket,

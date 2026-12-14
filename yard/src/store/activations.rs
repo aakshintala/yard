@@ -1319,13 +1319,13 @@ impl Store {
                     let mut more = Vec::new();
                     if let Some(writes) = &writes {
                         card.evidence
-                            .push(super::writes_list::writes_evidence(id, writes));
+                            .push(super::alerts::writes_list::writes_evidence(id, writes));
                         let held = card.detail.as_ref().map_or(0, |detail| detail.len() + 2);
                         let room =
                             super::cards::POST_MAX_BYTES.saturating_sub(card.body().len() + held);
                         if let (Some(detail), Some(list)) = (
                             &mut card.detail,
-                            super::writes_list::writes_detail(id, writes, room),
+                            super::alerts::writes_list::writes_detail(id, writes, room),
                         ) {
                             detail.push_str(&format!("\n\n{}", list.detail));
                             more = list.more;
@@ -1347,7 +1347,7 @@ impl Store {
                 }
                 false => {
                     if let Some(writes) = &writes {
-                        let (card, more) = super::writes_list::compacted_card(
+                        let (card, more) = super::alerts::writes_list::compacted_card(
                             &row.role,
                             id,
                             self.subject_words(subject, row.ticket)?,
