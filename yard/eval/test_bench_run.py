@@ -971,7 +971,7 @@ class Defaults(unittest.TestCase):
         args = b.main.__globals__["argparse"].Namespace(**{k: None for k in ("product", "owner", "clone", "branch", "run_dir", "base_config", "repo_template", "agents_app", "reviewer_app", "quota_feed", "rulings_log", "poll_secs", "coordinator", "from_name")})
         b.resolve(w, args, r.cfgd["bench"]["run"])
         self.assertEqual((args.branch, args.poll_secs, args.coordinator, args.from_name), ("main", 60.0, "coordinator", "bench"))
-        self.assertEqual(args.run_dir, os.path.expanduser("~/yard-bench"))
+        self.assertEqual(args.run_dir, os.path.expandvars("$HOME/yard-bench"))
         self.assertEqual(args.repo_template, os.path.join(HERE, "bench-repo.toml"))
         self.assertTrue(os.path.exists(args.repo_template))
         with open(args.repo_template) as f:
