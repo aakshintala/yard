@@ -18,6 +18,15 @@
 # reason on it (a `# reason` line above the entry). A lane never lowers or
 # deletes another file's entry; splits are their own tickets.
 #
+# Yard writes the raise (t-702, D-702-1; yard/docs/design/pipeline.md,
+# section 5, "A check failed only on file size"). When the local check's
+# only named failure is this script's growth failure, yard runs
+# file-size-raise.sh, which raises each file's entry to its size under a new
+# reason line, `# <ticket>: grew <old> -> <new> lines`. Yard commits the
+# raise on the branch, with no model job, and runs the check again in full. The
+# 3,000-line stop: a file whose new size is over 3,000 lines is never raised
+# by yard. Its failure says to split it or ask, and goes to a fix job.
+#
 # Changes to the ceilings file (D-663-1), checked on a pull request against
 # the ceilings file at the merge-base:
 #   - Raising (or adding) an entry: it may go up to the file's size in the
@@ -67,6 +76,7 @@ set -euo pipefail
 
 warn_at=800
 fail_at=1500
+stop_at=3000
 
 root="${1:-$(cd "$(dirname "$0")/../.." && pwd)}"
 list="${2:-}"
@@ -145,7 +155,7 @@ fi
 # wc prints `<lines> <path>` per file, then a total line, which awk skips
 # (xargs may split a long list into several runs, each with its own total).
 { [ -z "$counted" ] || { printf '%s\n' "$counted" | tr '\n' '\0' | xargs -0 wc -l; }; } | changed="$changed" base_sizes="$base_sizes" base_ceilings="$base_ceilings" awk \
-  -v mode="$mode" -v judge_all="$judge_all" -v check_entries="$check_entries" -v warn_at="$warn_at" -v fail_at="$fail_at" -v ceilings_name="yard/scripts/file-size-ceilings.txt" '
+  -v mode="$mode" -v judge_all="$judge_all" -v check_entries="$check_entries" -v warn_at="$warn_at" -v fail_at="$fail_at" -v stop_at="$stop_at" -v ceilings_name="yard/scripts/file-size-ceilings.txt" '
   BEGIN {
     # changed comes through the environment: BSD awk refuses a newline in -v.
     m = split(ENVIRON["changed"], parts, "\n")
@@ -223,6 +233,9 @@ fi
       if (mode == "pr" && (judge_all || path in touched) && n > held) {
         if (held > limit)
           what = sprintf("%d lines, grew past max(its limit of %d, its %d lines at the merge-base); raise the ceiling with a reason in %s in this PR", n, limit, held, ceilings_name)
+        # Past the stop yard raises nothing (t-702): the author splits it or asks.
+        if (n > stop_at)
+          what = sprintf("%s; it is over %d lines, so yard does not raise it: split it, or ask", what, stop_at)
         printf "FAIL %s: %s\n", path, what
         failed++
       } else {

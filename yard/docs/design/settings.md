@@ -46,6 +46,7 @@ Operating settings, the whole list:
 | `roles.<name>.model` | The file's | As above |
 | `jobs.job_timeout_secs`, `jobs.check_timeout_secs` | The file's | 60 to 86400 |
 | `waits.alert_after_minutes`, `waits.ci_minutes`, `parks.absent_minutes`, `service.host_alert_secs`, `repos.<name>.ci_start_minutes` | The file's | At least 1 |
+| `service.lane_wait_move_secs` | 1800 | 0, which turns the move off, or 300 to 86400. How long a placed ticket waits for a lane on its host before `yardd` moves it to a host with a free one (parks.md section 3, Moved after a lane wait) |
 | `limits.pass_errors` | 3 | 1 to 20. Errors in a row before `pass_failed`. A role may only lower it |
 | `limits.no_progress` | 3 | 2 to 20. Equal events in a row before `no_progress`. A role may only lower it |
 | `limits.merge_refusals` | 5 | 1 to 50. A role may only lower it |
