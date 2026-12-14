@@ -65,8 +65,11 @@ pub struct Version {
 }
 
 /// The files and directories the source hash reads, under the package.
-const SOURCES: [&str; 7] = [
+const SOURCES: [&str; 8] = [
     "src",
+    // The path dependency `harness` is built into yardd and a worker, so a
+    // change there is a change of the build.
+    "harness",
     "console",
     "deploy",
     "briefs",

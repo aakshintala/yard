@@ -97,6 +97,24 @@ fn a_build_with_no_git_names_its_sources() {
     assert!(Version::of(&tree.0).watch.contains(&src));
 }
 
+/// The `harness` crate is a path dependency of `yardd` and the worker: a
+/// change confined to it still changes the version, and is watched.
+#[test]
+fn a_build_with_no_git_names_a_change_to_the_harness_crate() {
+    let tree = Dir::new("archive-harness");
+    let src = tree.0.join("src");
+    let harness = tree.0.join("harness/src");
+    std::fs::create_dir_all(&src).unwrap();
+    std::fs::create_dir_all(&harness).unwrap();
+    std::fs::write(src.join("lib.rs"), "fn one() {}").unwrap();
+    std::fs::write(harness.join("lib.rs"), "fn one() {}").unwrap();
+    let one = Version::of(&tree.0);
+    std::fs::write(harness.join("lib.rs"), "fn two() {}").unwrap();
+    let two = Version::of(&tree.0);
+    assert_ne!(one.text, two.text);
+    assert!(two.watch.contains(&tree.0.join("harness")));
+}
+
 /// A build run from a git hook has `GIT_DIR` set to the repository being
 /// committed to, which `git -C` does not override. The two tests above run
 /// again in a child with it set to another repository: each must still see
