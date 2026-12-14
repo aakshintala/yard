@@ -60,6 +60,7 @@ Operating settings, the whole list:
 | `alerts.host`, `alerts.github_repo`, `alerts.ci_queued`, `alerts.activation_failed` | `switchyard` | A configured role's name, or a list of them: the first takes the alert and the rest get a copy. Who gets that alert from `yardd` (console-api.md (Alerts a role acts on)) |
 | `alerts.token_cap` | `flywheel` | The same |
 | `alerts.owner_after_minutes` | 60 | At least 1. Minutes an alert may go unanswered by its role before the owner gets it |
+| `alerts.present_minutes` | 20 | At least 1. Minutes a role counts as present after its last `yard wait` or write, and after `yardd` starts (console-api.md, Alerts a role acts on) |
 | `console.yardd_replies_to` | The role `unknown_filer` names | A configured role's name. Who reads the owner's reply to a post from `yardd` (console-api.md (A reply to `yardd`)) |
 | `console.workflow_diff_max_lines` | 200 | At least 20. Lines of a workflow file's diff a permissions question shows (console-api.md (The `permissions:` question)) |
 | `merge_lock_lease_secs` | 60 | From 60 to 600: the merge call sends a 30 second request only with more than 30 seconds of the lease left. How long a repo's merge lock lasts without renewal; its holder's keeper thread renews it at a third of this, from the take until the release (contracts.md, the merge step; t-473) |

@@ -1718,6 +1718,9 @@ impl Worker {
                     .map(|job| job.key)
                     .collect();
                 let gauges = Some(worker.gauges());
+                // A listing that failed names no guards, and yardd drops
+                // no hold on it.
+                let guards = worker.guards(&link).ok().flatten();
                 #[cfg(test)]
                 if !running.is_empty() {
                     let held = worker
@@ -1749,6 +1752,7 @@ impl Worker {
                     seq,
                     running,
                     gauges,
+                    guards,
                 });
                 drop(finished);
             }

@@ -66,7 +66,11 @@ mod push;
 mod question_card;
 mod quota;
 mod reach;
+mod store_lock;
+#[cfg(test)]
+pub(crate) use store_lock::held_elsewhere;
 mod reactions;
+mod read_only;
 mod receipts;
 mod reloads;
 mod review_trust;
@@ -263,6 +267,27 @@ fn data_step(tx: &Transaction<'_>, name: &str, now: Timestamp) -> Result<(), Sto
 pub enum StoreError {
     #[error("sqlite: {0}")]
     Sqlite(#[from] rusqlite::Error),
+    #[error(
+        "yardd{} owns the store {}: it is the one writer, so run this without --direct, \
+         or stop yardd first",
+        .pid.map(|pid| format!(" (pid {pid})")).unwrap_or_default(),
+        .path.display()
+    )]
+    Owned {
+        path: std::path::PathBuf,
+        pid: Option<u32>,
+    },
+    #[error(
+        "another process has the store {} open for writing, such as a `yard --direct` command: \
+         wait for it to end, then start yardd",
+        .path.display()
+    )]
+    OpenElsewhere { path: std::path::PathBuf },
+    #[error("the store's owner lock {} cannot be used: {source}", path.display())]
+    OwnerLock {
+        path: std::path::PathBuf,
+        source: std::io::Error,
+    },
     #[error("json: {0}")]
     Json(#[from] serde_json::Error),
     #[error("the backup before a migration could not be made in {}: {source}", path.display())]
@@ -576,6 +601,9 @@ pub struct Store {
     /// `[owner] once_days`: how long a topic's `once` record, or a pending
     /// one, holds from when it was written.
     once_days: i64,
+    /// The shared owner lock a writer other than `yardd` holds while this
+    /// store is open, so `yardd` cannot start beside it (t-745).
+    share: Option<store_lock::Share>,
 }
 
 /// A number no other store of this process has.
@@ -628,7 +656,9 @@ impl Store {
         config: &crate::config::Config,
         clock: Arc<dyn Clock>,
     ) -> Result<Store, StoreError> {
-        let store = Store::open_backed_up(&config.database, clock, &config.service.backup_dir)?;
+        let share = store_lock::share(&config.database)?;
+        let mut store = Store::open_backed_up(&config.database, clock, &config.service.backup_dir)?;
+        store.share = share;
         // Who gets each alert, as `yard set` left it
         // (`docs/design/settings.md`).
         let routing = match store.settings()?.iter().any(|row| row.ignored.is_none()) {
@@ -686,6 +716,13 @@ impl Store {
     }
 
     fn prepare(conn: Connection, clock: Arc<dyn Clock>) -> Result<Store, StoreError> {
+        let store = Store::bare(conn, clock)?;
+        store.migrate()?;
+        Ok(store)
+    }
+
+    /// A store over `conn` as it is: nothing migrated, nothing written.
+    fn bare(conn: Connection, clock: Arc<dyn Clock>) -> Result<Store, StoreError> {
         conn.busy_timeout(Duration::from_secs(5))?;
         conn.pragma_update(None, "foreign_keys", true)?;
         let store = Store {
@@ -709,8 +746,8 @@ impl Store {
             caller_job: None,
             quota: Default::default(),
             once_days: i64::from(decision_life::ONCE_DAYS),
+            share: None,
         };
-        store.migrate()?;
         Ok(store)
     }
 
