@@ -1316,20 +1316,22 @@ impl Store {
                     ));
                     // The last stop of a compacted chain: one alert carries
                     // both the failure and the writes (D-207-1).
+                    let mut more = Vec::new();
                     if let Some(writes) = &writes {
                         card.evidence
-                            .push(super::cards::writes_evidence(id, writes));
+                            .push(super::writes_list::writes_evidence(id, writes));
                         let held = card.detail.as_ref().map_or(0, |detail| detail.len() + 2);
                         let room =
                             super::cards::POST_MAX_BYTES.saturating_sub(card.body().len() + held);
                         if let (Some(detail), Some(list)) = (
                             &mut card.detail,
-                            super::cards::writes_detail(id, writes, room),
+                            super::writes_list::writes_detail(id, writes, room),
                         ) {
-                            detail.push_str(&format!("\n\n{list}"));
+                            detail.push_str(&format!("\n\n{}", list.detail));
+                            more = list.more;
                         }
                     }
-                    self.raise_alert(super::alerts::Raise {
+                    let post = self.raise_alert(super::alerts::Raise {
                         kind: super::alerts::AlertKind::ActivationFailed,
                         key: failed_key(&row.role, subject),
                         card,
@@ -1337,16 +1339,25 @@ impl Store {
                         subject: Some(row.role.clone()),
                         away: None,
                     })?;
+                    // A list too long for the detail goes on in the alert's
+                    // topic (D-527-1).
+                    if let Some(post) = post {
+                        self.continue_card(&post, &more)?;
+                    }
                 }
                 false => {
                     if let Some(writes) = &writes {
-                        let card = super::cards::compacted_card(
+                        let (card, more) = super::writes_list::compacted_card(
                             &row.role,
                             id,
                             self.subject_words(subject, row.ticket)?,
                             writes,
                         );
-                        self.write_card(PostKind::Alert, &row.role, row.ticket, None, &card)?;
+                        let post =
+                            self.write_card(PostKind::Alert, &row.role, row.ticket, None, &card)?;
+                        // A list too long for the detail goes on in the
+                        // alert's topic, before the end is recorded (D-527-1).
+                        self.continue_card(&post, &more)?;
                     }
                     if !attached {
                         let retry = self.insert_activation(

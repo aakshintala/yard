@@ -105,6 +105,7 @@ mod wal;
 mod workflow_edits;
 mod workflow_question;
 mod works;
+mod writes_list;
 
 use std::path::Path;
 use std::sync::Arc;

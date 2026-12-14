@@ -728,3 +728,7 @@
 7175 yard/src/ports/job_runner/live/tests.rs
 # t-730: the test order literal gains the new `every_job` field
 9424 yard/src/worker/tests.rs
+# t-527: the compacted and failed-twice alerts post the rest of a long write list as replies
+1682 yard/src/store/activations.rs
+# t-527: registering writes_list.rs
+1600 yard/src/store/mod.rs
