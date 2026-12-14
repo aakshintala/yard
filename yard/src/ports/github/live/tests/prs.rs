@@ -201,7 +201,11 @@ fn fetch_pr_counts_an_in_progress_check_with_a_conclusion_as_finished() {
     let h = harness(&stub, "fetch-in-progress-conclusion");
 
     let pr = h.github.fetch_pr(REPO, PrNumber(7)).unwrap();
-    let states: Vec<_> = pr.checks.iter().map(|c| (c.name.as_str(), c.state)).collect();
+    let states: Vec<_> = pr
+        .checks
+        .iter()
+        .map(|c| (c.name.as_str(), c.state))
+        .collect();
     assert_eq!(
         states,
         [("ok", CheckState::Passed), ("bad", CheckState::Failed)]

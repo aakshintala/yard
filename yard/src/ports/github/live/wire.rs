@@ -217,7 +217,11 @@ impl Job {
     /// Whether this job failed. A job whose run has finished has finished
     /// too, whatever its own status says.
     pub(super) fn failed(&self, run_finished: bool) -> bool {
-        let status = if run_finished { "completed" } else { self.status.as_str() };
+        let status = if run_finished {
+            "completed"
+        } else {
+            self.status.as_str()
+        };
         failed_conclusion(status, self.conclusion.as_deref())
     }
 }

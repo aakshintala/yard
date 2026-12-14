@@ -459,7 +459,10 @@ impl GitHub for LiveGitHub {
         for run in &runs {
             if run.run_attempt == 1
                 && !finished(&run.status, run.conclusion.as_deref())
-                && self.jobs(repo, run.id, 1)?.iter().any(|job| job.failed(false))
+                && self
+                    .jobs(repo, run.id, 1)?
+                    .iter()
+                    .any(|job| job.failed(false))
             {
                 return Ok(Rerun::NotYet);
             }
