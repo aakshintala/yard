@@ -433,7 +433,8 @@
 2189 yard/src/store/parks.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # t-232 pipelines load from config: this file grew with the pipeline loader, command node, placement and their tests
-5762 yard/src/store/posts.rs
+# t-758 a resolved alert is owed by no one: the resolving event's marker and the owes_for check live beside the owing rules
+5783 yard/src/store/posts.rs
 1864 yard/src/store/standup.rs
 # t-327: the ticket read's blocked_by/blocks edges (D-327-4) are read beside the store's other dependency reads
 2750 yard/src/store/tickets.rs
@@ -555,9 +556,13 @@
 # t-232 pipelines load from config: this file grew with the pipeline work and merges of main
 12609 yard/tests/service.rs
 12606 yard/tests/service.rs
+# t-735: every kept drawing is checked for side-by-side panes of different heights, before a rewrite as well as a compare
+1721 app/src/ui_tests.rs
 # the reproduction of t-430 (Home's title under the Mac's window controls) is named ui_tests::, and Device gained a field its fixtures set; every kept drawing is checked there for text under the window buttons
 # t-734: the thread's bar draws "Thread" and its place, and its first block "About" and the Continues lines; their five keys join KEYS, one line each as app/AGENTS.md asks, and the owed-7 test asserts the opened thread's id
 1726 app/src/ui_tests.rs
+# t-735: the merge of main left this file one line over; the ticket's side-by-side height check stays with the shared test helpers
+1727 app/src/ui_tests.rs
 # t-535: each JobSpec literal names the new token_limit field (a summary job's hard token limit)
 12609 yard/tests/service.rs
 # t-640: a move after a review needs only the save after the build
@@ -710,10 +715,26 @@
 2303 yard/src/cli/tests/parks.rs
 # split from cli.rs by t-544
 2112 yard/src/cli/tests/tickets.rs
+# t-554: each JobOutput::Review literal names the new notes field (a reviewer's non-blocking notes)
+2313 yard/src/cli/tests/parks.rs
+# t-554: each JobOutput::Review literal names the new notes field (a reviewer's non-blocking notes)
+2116 yard/src/cli/tests/tickets.rs
+# t-554: each JobOutput::Review literal names the new notes field (a reviewer's non-blocking notes)
+3031 yard/src/service/workers.rs
+# t-554: declares the severity module and re-exports Marks and Severity
+1594 yard/src/store/mod.rs
+# t-554: each JobOutput::Review literal names the new notes field (a reviewer's non-blocking notes)
+12649 yard/tests/service.rs
+# t-554: the merge review brief's example form now holds a blocking finding and a note
+7181 yard/src/ports/job_runner/live/tests.rs
 # t-639: after merging main's split of cli.rs, the rewritten flag and the adopted() line sit on top of it
 2216 yard/src/cli.rs
 # t-639: after merging main, the head count of the file
 18407 yard/tests/end_to_end.rs
+# t-702: the fold counts check.ceilings_raised as a passed check whose commit is the new head
+5563 yard/src/conductor/position.rs
+# t-702: includes the tests of yard's own ceiling raise (end_to_end/ceilings_raise.rs)
+18410 yard/tests/end_to_end.rs
 # t-726: the surveyor park needs an open finding (one more guard line after rustfmt); its tests live in conductor/position/tests/empty_surveyor.rs
 5557 yard/src/conductor/position.rs
 # t-183: models M3 (readings from a feed): the feed reader, quota_key, the merge of main and the review fixes
@@ -760,5 +781,27 @@
 3413 yard/src/service/server.rs
 # t-740: testing::yardd_reply and set_replaces, test fixtures for the export tests
 1645 yard/src/store/mod.rs
+# t-702: grew 9815 -> 9822 lines: check_failed calls yard's own ceiling raise, and the check step puts back a raise a dead pass left, on top of the merges of main
+9822 yard/src/conductor/drive.rs
+# t-702: the fold skips check.file_size_only and takes check.ceilings_raised as the new head, not a passed check
+5573 yard/src/conductor/position.rs
+# t-702: the ceiling-raise end-to-end tests, on top of the merges of main
+19387 yard/tests/end_to_end.rs
+# t-744: the hand-commit test asserts check.failed then parked, as t-711 built it
+19390 yard/tests/end_to_end.rs
 # t-718: a worker's register frees its dead holds each time it names its guards, and a test drives it over a real connection
 3131 yard/src/service/workers.rs
+# t-554: after merging main, the notes field and module sit on top of main's growth
+2314 yard/src/cli/tests/parks.rs
+# t-554: after merging main, the notes field and module sit on top of main's growth
+9818 yard/src/conductor/drive.rs
+# t-554: after merging main, the notes field and module sit on top of main's growth
+7184 yard/src/ports/job_runner/live/tests.rs
+# t-554: after merging main, the notes field and module sit on top of main's growth
+3132 yard/src/service/workers.rs
+# t-554: after merging main, the notes field and module sit on top of main's growth
+1647 yard/src/store/mod.rs
+# t-554: after merging main, the notes field and module sit on top of main's growth
+19425 yard/tests/end_to_end.rs
+# t-554: after merging main, the notes field and module sit on top of main's growth
+12650 yard/tests/service.rs
