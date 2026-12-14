@@ -361,10 +361,10 @@ impl Git for RemoteGit {
         &self,
         repo: &str,
         ticket: TicketId,
-        paths: &[String],
+        paths: Option<&[String]>,
     ) -> Result<Vec<crate::ports::git::ClearedPath>, PortError> {
         let repo = repo.to_string();
-        let paths = paths.to_vec();
+        let paths = paths.map(<[String]>::to_vec);
         self.call(ticket, GitCall::ClearBuild { repo, paths })
     }
 

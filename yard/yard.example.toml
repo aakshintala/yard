@@ -121,7 +121,8 @@ merge_uncounted = ["Cargo.lock"]
 # worktree loses when its ticket closes, after a park of park_clean_after
 # (<n>h or <n>d), or on a low disk. Each must be a real directory holding
 # cargo's CACHEDIR.TAG with no tracked file under it. An absolute path, or one
-# with `..`, fails config load. Default ["target"] and "24h". Yard's own repo:
+# with `..`, fails config load. Unset, every cargo-tagged `target` directory at
+# any depth goes; park_clean_after defaults to "24h". Yard's own repo:
 #   park_clean = ["yard/target", "app/target"]
 # park_clean = ["target"]
 # park_clean_after = "24h"

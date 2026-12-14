@@ -1918,9 +1918,10 @@ pub struct Repo {
     #[serde(default)]
     pub cache_max_gb: Option<u64>,
     /// The build directories, relative to the worktree, an idle worktree
-    /// loses (repos.md section 5). Default `["target"]`.
-    #[serde(default = "park_clean::default_park_clean")]
-    pub park_clean: Vec<String>,
+    /// loses (repos.md section 5). Unset: every cargo-tagged `target`
+    /// directory at any depth, as before the key.
+    #[serde(default)]
+    pub park_clean: Option<Vec<String>>,
     /// How long a park keeps them. Default 24 hours.
     #[serde(default)]
     pub park_clean_after: park_clean::ParkCleanAfter,
@@ -3769,7 +3770,7 @@ impl Config {
                     serde::de::Error::custom(format!("[repos.{name:?}.second_review] {error}"))
                 })?;
             }
-            park_clean::check_park_clean(&repo.park_clean)
+            park_clean::check_park_clean(repo.park_clean.as_deref().unwrap_or_default())
                 .map_err(|error| serde::de::Error::custom(format!("[repos.{name:?}] {error}")))?;
             if let Some(patterns) = &repo.failed_test_pattern {
                 patterns.compile().map_err(|error| {
@@ -5433,7 +5434,7 @@ type = "merge"
             briefs: None,
             job_build_dir: JobBuildDir::Slot,
             cache_max_gb: None,
-            park_clean: park_clean::default_park_clean(),
+            park_clean: None,
             park_clean_after: Default::default(),
         };
         let touches = |paths: &[&str]| {

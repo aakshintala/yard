@@ -7,11 +7,6 @@ use std::time::Duration;
 
 use serde::{Deserialize, Deserializer};
 
-/// The default `park_clean`: cargo's directory at the worktree's root.
-pub fn default_park_clean() -> Vec<String> {
-    vec!["target".to_string()]
-}
-
 /// How long a park keeps its build output: `park_clean_after`, read as
 /// `<n>h` or `<n>d` and never zero. Default 24 hours.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -79,12 +74,15 @@ mod tests {
     fn the_keys_load_with_defaults_and_refuse_a_bad_path_or_delay() {
         let config = parse("").unwrap();
         let repo = &config.repos["example/widgets"];
-        assert_eq!(repo.park_clean, ["target"]);
+        assert_eq!(repo.park_clean, None);
         assert_eq!(repo.park_clean_after.0, Duration::from_secs(24 * 3600));
         let config =
             parse("park_clean = [\"target\", \"app/target\"]\npark_clean_after = \"6h\"").unwrap();
         let repo = &config.repos["example/widgets"];
-        assert_eq!(repo.park_clean, ["target", "app/target"]);
+        assert_eq!(
+            repo.park_clean.as_deref(),
+            Some(&["target".to_string(), "app/target".to_string()][..])
+        );
         assert_eq!(repo.park_clean_after.0, Duration::from_secs(6 * 3600));
         for bad in [
             "park_clean = [\"/tmp/target\"]",

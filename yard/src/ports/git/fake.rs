@@ -1306,7 +1306,7 @@ impl Git for FakeGit {
         &self,
         _repo: &str,
         ticket: TicketId,
-        _paths: &[String],
+        _paths: Option<&[String]>,
     ) -> Result<Vec<super::ClearedPath>, PortError> {
         self.cleared.borrow_mut().push(ticket);
         Ok(Vec::new())

@@ -1455,7 +1455,7 @@ impl Runner {
                     json(serde_json::to_value(git.remove_worktree(&repo, ticket)?))
                 }
                 GitCall::ClearBuild { repo, paths } => json(serde_json::to_value(
-                    git.clear_build(&repo, ticket, &paths)?,
+                    git.clear_build(&repo, ticket, paths.as_deref())?,
                 )),
                 GitCall::State { repo } => json(serde_json::to_value(git.state(&repo, ticket)?)),
                 GitCall::Bundle {

@@ -315,8 +315,8 @@ pub enum GitCall {
     /// ([`crate::ports::git::Git::clear_build`]).
     ClearBuild {
         repo: String,
-        #[serde(default = "crate::config::park_clean::default_park_clean")]
-        paths: Vec<String>,
+        #[serde(default)]
+        paths: Option<Vec<String>>,
     },
     DeleteBranch {
         repo: String,

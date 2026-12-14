@@ -20,7 +20,7 @@ use std::time::Duration;
 
 use serde_json::json;
 
-use crate::config::park_clean::{ParkCleanAfter, default_park_clean};
+use crate::config::park_clean::ParkCleanAfter;
 use crate::ports::git::ClearedPath;
 
 use super::{Dispatcher, PLACED, RELEASES, STOPS, connected, forgotten, pinned, running_jobs};
@@ -50,8 +50,9 @@ pub(super) struct IdleWorktree {
     pub since: Timestamp,
     /// When its last job ended, or the worktree was made if none has.
     pub last_end: Timestamp,
-    /// Its repo's `park_clean`: the directories a clear deletes.
-    pub paths: Vec<String>,
+    /// Its repo's `park_clean`: the directories a clear deletes; unset, every
+    /// tagged `target` at any depth.
+    pub paths: Option<Vec<String>>,
     /// Its repo's `park_clean_after`: how long a park keeps them.
     pub after: Duration,
     /// Each `build.cleared` since its last job ended: its `why`, when, and
@@ -173,7 +174,7 @@ fn idle_worktree(
         idle,
         since,
         last_end,
-        paths: repo.map_or_else(default_park_clean, |repo| repo.park_clean.clone()),
+        paths: repo.and_then(|repo| repo.park_clean.clone()),
         after: repo
             .map_or_else(ParkCleanAfter::default, |repo| repo.park_clean_after)
             .0,
@@ -227,7 +228,7 @@ fn standing(
 
 /// Deletes the build output at the given paths in a ticket's worktree:
 /// each path cleared or skipped.
-pub type ClearFn<'a> = dyn Fn(TicketId, &[String]) -> Result<Vec<ClearedPath>, String> + 'a;
+pub type ClearFn<'a> = dyn Fn(TicketId, Option<&[String]>) -> Result<Vec<ClearedPath>, String> + 'a;
 
 /// Deletes idle worktrees' build output at the paths given, through
 /// `clear` (each path cleared or skipped), and records each clear.
@@ -319,7 +320,7 @@ impl Clearing<'_> {
                 return;
             }
         };
-        let cleared = (self.clear)(ticket, &worktree.paths).and_then(|paths| {
+        let cleared = (self.clear)(ticket, worktree.paths.as_deref()).and_then(|paths| {
             self.record(ticket, why, &paths)
                 .map_err(|error| error.to_string())
         });
@@ -400,7 +401,7 @@ impl Dispatcher {
     /// no build would reach the clear that also runs before each build
     /// takes its slot.
     pub(super) fn clear_builds(&self, now: Timestamp) {
-        let clear = |ticket, paths: &[String]| {
+        let clear = |ticket, paths: Option<&[String]>| {
             self.lanes
                 .clear_build(ticket, paths)
                 .map_err(|error| error.to_string())

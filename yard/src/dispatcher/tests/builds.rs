@@ -16,7 +16,7 @@ struct FakeLanes {
     bytes: u64,
     cleared: Mutex<Vec<TicketId>>,
     /// The paths each clear was given.
-    paths: Mutex<Vec<Vec<String>>>,
+    paths: Mutex<Vec<Option<Vec<String>>>>,
     /// Each ticket a pass started for.
     passes: Mutex<Vec<TicketId>>,
 }
@@ -51,11 +51,14 @@ impl Lanes for FakeLanes {
     fn clear_build(
         &self,
         ticket: TicketId,
-        paths: &[String],
+        paths: Option<&[String]>,
     ) -> Result<Vec<ClearedPath>, ConductorError> {
         self.cleared.lock().unwrap().push(ticket);
-        self.paths.lock().unwrap().push(paths.to_vec());
-        Ok(paths
+        self.paths
+            .lock()
+            .unwrap()
+            .push(paths.map(<[String]>::to_vec));
+        Ok(listed(paths)
             .iter()
             .enumerate()
             .map(|(at, path)| ClearedPath {
@@ -65,6 +68,12 @@ impl Lanes for FakeLanes {
             })
             .collect())
     }
+}
+
+/// The paths a clear reports: those given, or `target` for a repo that set
+/// none.
+fn listed(paths: Option<&[String]>) -> Vec<String> {
+    paths.map_or_else(|| vec!["target".to_string()], <[String]>::to_vec)
 }
 
 struct Rig {
@@ -137,7 +146,7 @@ impl Rig {
 
     /// The low-disk rule, as a build about to take its slot runs it.
     fn clear_low(&self) -> Vec<TicketId> {
-        let clear = |ticket, paths: &[String]| {
+        let clear = |ticket, paths: Option<&[String]>| {
             self.lanes
                 .clear_build(ticket, paths)
                 .map_err(|e| e.to_string())
@@ -233,7 +242,7 @@ fn a_park_clears_after_a_day_and_a_close_at_once() {
         .map(|event| event.payload["why"].as_str().unwrap().to_string())
         .collect();
     assert_eq!(reasons, ["park"]);
-    assert_eq!(*rig.lanes.paths.lock().unwrap(), [["target"], ["target"]]);
+    assert_eq!(*rig.lanes.paths.lock().unwrap(), [None, None]);
 }
 
 /// The repo's `park_clean_after` and `park_clean`: a park past 6 hours
@@ -241,7 +250,7 @@ fn a_park_clears_after_a_day_and_a_close_at_once() {
 #[test]
 fn a_park_past_park_clean_after_clears_the_listed_paths() {
     let rig = rig_with("builds-park-clean", 7, |repo| {
-        repo.park_clean = vec!["target".to_string(), "app/target".to_string()];
+        repo.park_clean = Some(vec!["target".to_string(), "app/target".to_string()]);
         repo.park_clean_after = ParkCleanAfter(Duration::from_secs(6 * HOUR));
     });
     let early = rig.worktree("parked early");
@@ -253,7 +262,10 @@ fn a_park_past_park_clean_after_clears_the_listed_paths() {
     assert_eq!(rig.clear(), Vec::<TicketId>::new());
     rig.advance(HOUR);
     assert_eq!(rig.clear(), vec![early]);
-    assert_eq!(*rig.lanes.paths.lock().unwrap(), [["target", "app/target"]]);
+    assert_eq!(
+        *rig.lanes.paths.lock().unwrap(),
+        [Some(vec!["target".to_string(), "app/target".to_string()])]
+    );
     let cleared: Vec<serde_json::Value> = rig
         .store
         .events(early)
@@ -301,8 +313,8 @@ fn a_clear_that_deleted_nothing_is_recorded_once() {
     let rig = rig("builds-nothing", 0);
     let id = rig.worktree("closing");
     rig.event(id, "close.requested", json!({}));
-    let skip = |_: TicketId, paths: &[String]| {
-        Ok(paths
+    let skip = |_: TicketId, paths: Option<&[String]>| {
+        Ok(listed(paths)
             .iter()
             .map(|path| ClearedPath {
                 path: path.clone(),
@@ -335,8 +347,8 @@ fn a_path_skipped_at_a_park_is_tried_again_at_close() {
     let id = rig.worktree("parked then closed");
     rig.park(id);
     rig.advance(24 * HOUR);
-    let skip = |_: TicketId, paths: &[String]| {
-        Ok(paths
+    let skip = |_: TicketId, paths: Option<&[String]>| {
+        Ok(listed(paths)
             .iter()
             .map(|path| ClearedPath {
                 path: path.clone(),
@@ -384,8 +396,8 @@ fn a_low_disk_clear_that_skipped_every_path_is_tried_again_later() {
     let rig = rig("builds-low-retry", 0);
     let id = rig.worktree("skipped");
     rig.disk(10);
-    let skip = |_: TicketId, paths: &[String]| {
-        Ok(paths
+    let skip = |_: TicketId, paths: Option<&[String]>| {
+        Ok(listed(paths)
             .iter()
             .map(|path| ClearedPath {
                 path: path.clone(),
@@ -655,7 +667,7 @@ fn a_heartbeat_during_a_clear_is_not_overwritten() {
     let rig = rig("builds-heartbeat", 0);
     rig.worktree("waiting");
     rig.disk(15);
-    let clear = |_: TicketId, _: &[String]| {
+    let clear = |_: TicketId, _: Option<&[String]>| {
         rig.disk(5);
         Ok(vec![ClearedPath {
             path: "target".to_string(),
@@ -684,7 +696,7 @@ fn a_job_started_while_the_clear_waits_for_the_fence_keeps_its_build() {
     );
     let clearing = std::thread::spawn(move || {
         let store = Store::open(&config.database, clock.clone()).unwrap();
-        let clear = |ticket, paths: &[String]| {
+        let clear = |ticket, paths: Option<&[String]>| {
             lanes
                 .clear_build(ticket, paths)
                 .map_err(|error| error.to_string())
@@ -733,7 +745,7 @@ fn a_clear_on_one_host_counts_for_a_host_sharing_its_disk() {
     rig.shared
         .slots("other-host")
         .set_gauges(rig.shared.slots("lane-host").gauges());
-    let clear = |ticket, paths: &[String]| {
+    let clear = |ticket, paths: Option<&[String]>| {
         rig.lanes
             .clear_build(ticket, paths)
             .map_err(|e| e.to_string())
@@ -774,15 +786,16 @@ fn a_host_clearing_at_the_same_time_waits_for_the_credit_on_a_shared_disk() {
     let shared = rig.shared.clone();
     let lanes = rig.lanes.clone();
     let mut second = None;
-    let slow = |ticket, paths: &[String]| {
+    let slow = |ticket, paths: Option<&[String]>| {
         // The second host's check begins while this deletion runs.
         second = Some(std::thread::spawn({
             let (config, clock, shared, lanes) =
                 (config.clone(), clock.clone(), shared.clone(), lanes.clone());
             move || {
                 let store = Store::open(&config.database, clock).unwrap();
-                let clear =
-                    |t, paths: &[String]| lanes.clear_build(t, paths).map_err(|e| e.to_string());
+                let clear = |t, paths: Option<&[String]>| {
+                    lanes.clear_build(t, paths).map_err(|e| e.to_string())
+                };
                 crate::dispatcher::builds::Clearing {
                     store: &store,
                     config: &config,
@@ -798,7 +811,7 @@ fn a_host_clearing_at_the_same_time_waits_for_the_credit_on_a_shared_disk() {
             .map_err(|e| e.to_string())
     };
     let slow = std::cell::RefCell::new(slow);
-    let clear = |ticket, paths: &[String]| (slow.borrow_mut())(ticket, paths);
+    let clear = |ticket, paths: Option<&[String]>| (slow.borrow_mut())(ticket, paths);
     rig.clearing(&clear).low_disk("lane-host");
     second.take().unwrap().join().unwrap();
     assert_eq!(*rig.lanes.cleared.lock().unwrap(), vec![a]);

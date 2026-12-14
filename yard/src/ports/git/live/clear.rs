@@ -12,12 +12,19 @@ use crate::ports::git::ClearedPath;
 
 impl LiveGit {
     /// Each of `paths` under the worktree at `root` deleted or skipped. A
-    /// path that does not exist is left out.
+    /// path that does not exist is left out. With none given, every tagged
+    /// `target` directory at any depth is deleted, as before `park_clean`.
     pub(super) fn clear_paths(
         &self,
         root: &Path,
-        paths: &[String],
+        paths: Option<&[String]>,
     ) -> Result<Vec<ClearedPath>, PortError> {
+        let Some(paths) = paths else {
+            let mut cleared = Vec::new();
+            remove_build_dirs(root, root, &mut cleared)
+                .map_err(|error| failed(format!("cannot clear {}: {error}", root.display())))?;
+            return Ok(cleared);
+        };
         let real_root = fs::canonicalize(root)
             .map_err(|error| failed(format!("{}: {error}", root.display())))?;
         let mut cleared = Vec::new();
@@ -83,4 +90,39 @@ impl LiveGit {
         }
         Ok(cleared)
     }
+}
+
+/// Delete each build directory under `dir`: a directory named `target`
+/// holding a `CACHEDIR.TAG`, each pushed on `cleared` by its path under
+/// `root` with the bytes it freed. Symlinks are not followed and `.git` is
+/// not entered, so nothing outside the worktree, and no source, goes.
+fn remove_build_dirs(
+    root: &Path,
+    dir: &Path,
+    cleared: &mut Vec<ClearedPath>,
+) -> std::io::Result<()> {
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        if !entry.file_type()?.is_dir() || entry.file_name() == ".git" {
+            continue;
+        }
+        let path = entry.path();
+        if entry.file_name() == "target" && path.join("CACHEDIR.TAG").is_file() {
+            let before = crate::gauges::free_bytes(root).unwrap_or(0);
+            fs::remove_dir_all(&path)?;
+            let after = crate::gauges::free_bytes(root).unwrap_or(0);
+            cleared.push(ClearedPath {
+                path: path
+                    .strip_prefix(root)
+                    .unwrap_or(&path)
+                    .display()
+                    .to_string(),
+                bytes: after.saturating_sub(before),
+                skipped: None,
+            });
+        } else {
+            remove_build_dirs(root, &path, cleared)?;
+        }
+    }
+    Ok(())
 }

@@ -541,14 +541,16 @@ pub trait Git {
     /// worktree) that is a real directory, not a symlink, resolves inside
     /// the worktree, holds cargo's `CACHEDIR.TAG` at its top and has no
     /// tracked file under it. One that fails any of these is left whole and
-    /// returned with why; one that does not exist is left out. The worktree,
+    /// returned with why; one that does not exist is left out. With no
+    /// `paths` (the repo set none), every directory named `target` that holds
+    /// a `CACHEDIR.TAG` at any depth goes, each returned. The worktree,
     /// its other files, its git data and its branch stay. A worktree that
     /// does not exist clears nothing.
     fn clear_build(
         &self,
         repo: &str,
         ticket: TicketId,
-        paths: &[String],
+        paths: Option<&[String]>,
     ) -> Result<Vec<ClearedPath>, PortError>;
 
     /// Delete the ticket's branch on the remote and return its name. Found by

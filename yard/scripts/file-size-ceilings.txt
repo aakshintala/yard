@@ -882,3 +882,7 @@
 7231 yard/src/config.rs
 # t-659: Lanes::clear_build takes the park_clean paths, as merged with main again
 2781 yard/src/service/mod.rs
+# t-659: config.rs holds park_clean as an Option (unset means every tagged target, D-659-11)
+7232 yard/src/config.rs
+# t-659: the unset park_clean clear and its test, beside the listed-paths clear (D-659-11)
+6790 yard/src/ports/git/live.rs

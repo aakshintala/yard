@@ -597,7 +597,7 @@ pub trait Lanes: Send + Sync {
     fn clear_build(
         &self,
         ticket: TicketId,
-        _paths: &[String],
+        _paths: Option<&[String]>,
     ) -> Result<Vec<crate::ports::git::ClearedPath>, ConductorError> {
         Err(ConductorError::Port(PortError::Failed {
             port: "git",
@@ -734,7 +734,7 @@ pub fn run_pass_on(
         let now = live.map(crate::config::Live::get);
         gate::Need::of_ticket(now.as_deref().unwrap_or(config), ports.store, &repo, id)
     };
-    let clear_one = |ticket: TicketId, paths: &[String]| {
+    let clear_one = |ticket: TicketId, paths: Option<&[String]>| {
         let repo = ports.store.ticket(ticket).map_err(|e| e.to_string())?.repo;
         ports
             .git
@@ -1597,7 +1597,7 @@ impl Lanes for LiveLanes {
     fn clear_build(
         &self,
         ticket: TicketId,
-        paths: &[String],
+        paths: Option<&[String]>,
     ) -> Result<Vec<crate::ports::git::ClearedPath>, ConductorError> {
         let store = Store::open_configured(&self.config.get(), Arc::new(SystemClock))?;
         let repo = store.ticket(ticket)?.repo;
