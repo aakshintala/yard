@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 use serde_json::json;
@@ -7,6 +8,7 @@ use crate::ports::clock::fake::FakeClock;
 use crate::store::testing::{store, ticket};
 
 const MIN: i64 = 60_000;
+const DAY: i64 = 86_400_000;
 
 /// One build under `key` that waited `wait_ms`, held its slot `held_min`
 /// minutes and measured `measure`.
@@ -142,7 +144,8 @@ fn known_checks_and_slot_holds_give_the_expected_figures() {
     store.append_event(a, "merge.done", &json!({})).unwrap();
     store.append_event(b, "merge.done", &json!({})).unwrap();
 
-    let figures = store.repo_host_builds().unwrap();
+    let caps = BTreeMap::from([("h".to_string(), 2), ("h2".to_string(), 1)]);
+    let figures = store.repo_host_builds(&caps).unwrap();
     assert_eq!(
         figures,
         vec![
@@ -162,6 +165,8 @@ fn known_checks_and_slot_holds_give_the_expected_figures() {
                     high: 6 * MIN
                 }),
                 held_ms: 95 * MIN,
+                busy_ms: 95 * MIN,
+                open_ms: 2 * 7 * DAY,
                 wait_ms: Some(Pair {
                     mid: 2 * MIN,
                     high: 4 * MIN
@@ -172,7 +177,6 @@ fn known_checks_and_slot_holds_give_the_expected_figures() {
                 }),
                 job_builds: 1,
                 job_slot_ms: 15 * MIN,
-                host_slots_seen: 1,
             },
             RepoHostBuilds {
                 repo: "example/widgets".to_string(),
@@ -184,11 +188,12 @@ fn known_checks_and_slot_holds_give_the_expected_figures() {
                 check_ms: None,
                 base_ms: None,
                 held_ms: 5 * MIN,
+                busy_ms: 5 * MIN,
+                open_ms: 7 * DAY,
                 wait_ms: Some(Pair { mid: 0, high: 0 }),
                 peak_mem_mb: None,
                 job_builds: 0,
                 job_slot_ms: 0,
-                host_slots_seen: 1,
             },
         ]
     );
@@ -210,14 +215,13 @@ fn known_checks_and_slot_holds_give_the_expected_figures() {
         })
         .unwrap();
     clock.advance(Duration::from_secs(7 * 60));
-    let figures = store.repo_host_builds().unwrap();
+    let figures = store.repo_host_builds(&caps).unwrap();
     assert_eq!(figures[1].held_ms, 12 * MIN);
-    // It held slot 2: the host had at least two slots.
-    assert_eq!(figures[1].host_slots_seen, 2);
+    assert_eq!(figures[1].busy_ms, 12 * MIN);
 
     store.drop_slot_hold("open").unwrap();
     clock.advance(Duration::from_secs(8 * 86_400));
-    assert_eq!(store.repo_host_builds().unwrap(), Vec::new());
+    assert_eq!(store.repo_host_builds(&caps).unwrap(), Vec::new());
 }
 
 fn hold(
@@ -256,7 +260,7 @@ fn a_slot_run_with_no_timeout_is_a_job_build_not_a_check() {
     store.drop_slot_hold("j").unwrap();
     store.append_event(t, "merge.done", &json!({})).unwrap();
 
-    let figures = store.repo_host_builds().unwrap();
+    let figures = store.repo_host_builds(&BTreeMap::new()).unwrap();
     assert_eq!(figures.len(), 1);
     assert_eq!(figures[0].job_builds, 1);
     assert_eq!(figures[0].job_slot_ms, 5 * MIN);
@@ -280,7 +284,7 @@ fn a_slot_run_dropped_before_its_claim_is_no_job_build() {
     clock.advance(Duration::from_secs(4 * 60));
     store.drop_slot_hold("ran").unwrap();
 
-    let figures = store.repo_host_builds().unwrap();
+    let figures = store.repo_host_builds(&BTreeMap::new()).unwrap();
     assert_eq!(figures[0].job_builds, 1);
     assert_eq!(figures[0].job_slot_ms, 4 * MIN);
     assert_eq!(figures[0].held_ms, 7 * MIN);
@@ -314,7 +318,9 @@ fn a_checks_rerun_and_base_peaks_each_count_as_a_build() {
     store.note_build_measure("d", &measure).unwrap();
     store.drop_slot_hold("d").unwrap();
 
-    let peak = store.repo_host_builds().unwrap()[0].peak_mem_mb.unwrap();
+    let peak = store.repo_host_builds(&BTreeMap::new()).unwrap()[0]
+        .peak_mem_mb
+        .unwrap();
     // 1, 2, 3 and 4 GB: median by nearest rank is 2 GB, the most is 4.
     assert_eq!(
         peak,
@@ -348,7 +354,7 @@ fn builds_are_kept_while_their_ticket_may_merge_or_their_hold_is_held() {
         .unwrap();
     store.drop_slot_hold("new").unwrap();
 
-    let figures = store.repo_host_builds().unwrap();
+    let figures = store.repo_host_builds(&BTreeMap::new()).unwrap();
     assert_eq!(
         figures[0].checks_per_ticket,
         Some(Pair {
@@ -378,21 +384,116 @@ fn builds_are_kept_while_their_ticket_may_merge_or_their_hold_is_held() {
     assert_eq!(kept(&store), ["new", "later"]);
 }
 
-/// Two slots busy all week and a cap cut to one since: the host had two
-/// slots of time, so it is no more than fully busy.
+fn days(clock: &FakeClock, days: u64) {
+    clock.advance(Duration::from_secs(days * 86_400));
+}
+
+/// Two slots busy six days, then a cap of one for a day, both builds still
+/// held: the cap-one day counts one slot of the two held, so the share is of
+/// the slot time there was and no more than 100.
 #[test]
-fn slot_capacity_seen_in_the_window_outlasts_a_cut_cap() {
+fn a_cap_cut_counts_held_time_only_up_to_the_cap_in_effect() {
     let (store, clock) = store();
+    store.note_build_cap("h", 2).unwrap();
     store
         .keep_slot_hold(&hold("a", 1, None, None, None))
         .unwrap();
     store
         .keep_slot_hold(&hold("b", 2, None, None, None))
         .unwrap();
-    clock.advance(Duration::from_secs(6 * 86_400));
-    store.drop_slot_hold("a").unwrap();
+    days(&clock, 6);
+    store.note_build_cap("h", 1).unwrap();
+    days(&clock, 1);
+
+    let figures = store
+        .repo_host_builds(&BTreeMap::from([("h".to_string(), 1)]))
+        .unwrap();
+    assert_eq!(figures[0].held_ms, 14 * DAY);
+    assert_eq!(figures[0].open_ms, 13 * DAY);
+    assert_eq!(figures[0].busy_ms, 13 * DAY);
+}
+
+/// The same, with one build freed a day before the cut: the cap-one day is
+/// full, the six before it are 11 of 12 slot-days busy.
+#[test]
+fn a_week_of_slot_use_is_time_weighted_over_the_caps_in_effect() {
+    let (store, clock) = store();
+    store.note_build_cap("h", 2).unwrap();
+    store
+        .keep_slot_hold(&hold("a", 1, None, None, None))
+        .unwrap();
+    store
+        .keep_slot_hold(&hold("b", 2, None, None, None))
+        .unwrap();
+    days(&clock, 5);
     store.drop_slot_hold("b").unwrap();
-    let figures = store.repo_host_builds().unwrap();
-    assert_eq!(figures[0].host_slots_seen, 2);
-    assert_eq!(figures[0].held_ms, 12 * 86_400_000);
+    days(&clock, 1);
+    store.note_build_cap("h", 1).unwrap();
+    days(&clock, 1);
+
+    let figures = store
+        .repo_host_builds(&BTreeMap::from([("h".to_string(), 1)]))
+        .unwrap();
+    assert_eq!(figures[0].open_ms, 13 * DAY);
+    assert_eq!(figures[0].busy_ms, 12 * DAY);
+}
+
+/// A cap changed before the window began is the cap the window starts with;
+/// a host with no change kept yet has the cap it has now.
+#[test]
+fn the_cap_a_window_starts_with_is_the_one_in_effect_then() {
+    let (store, clock) = store();
+    store.note_build_cap("h", 2).unwrap();
+    store
+        .keep_slot_hold(&hold("a", 1, None, None, None))
+        .unwrap();
+    days(&clock, 8);
+    store.note_build_cap("h", 1).unwrap();
+    days(&clock, 1);
+    store.drop_slot_hold("a").unwrap();
+    // A hold on a host with no change of cap kept.
+    let mut other = hold("c", 1, None, None, None);
+    other.host = "h3".to_string();
+    store.keep_slot_hold(&other).unwrap();
+    days(&clock, 1);
+    store.drop_slot_hold("c").unwrap();
+
+    let caps = BTreeMap::from([("h".to_string(), 1), ("h3".to_string(), 3)]);
+    let figures = store.repo_host_builds(&caps).unwrap();
+    // Now is day 10, so the window starts at day 3: five days of two slots
+    // (to day 8), then two days of one.
+    assert_eq!(figures[0].host, "h");
+    assert_eq!(figures[0].open_ms, 2 * 5 * DAY + 2 * DAY);
+    assert_eq!(figures[1].host, "h3");
+    assert_eq!(figures[1].open_ms, 3 * 7 * DAY);
+    assert_eq!(figures[1].busy_ms, DAY);
+}
+
+/// A hold never freed is never forgotten, past 90 days too, and its time in
+/// the window still counts.
+#[test]
+fn a_hold_still_held_past_90_days_is_kept_and_counted() {
+    let (store, clock) = store();
+    store
+        .keep_slot_hold(&hold("stuck", 1, None, None, None))
+        .unwrap();
+    days(&clock, 91);
+    store
+        .keep_slot_hold(&hold("new", 2, None, None, None))
+        .unwrap();
+    store.drop_slot_hold("new").unwrap();
+
+    let kept: i64 = store
+        .conn
+        .query_row(
+            "SELECT COUNT(*) FROM builds WHERE key = 'stuck'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(kept, 1);
+    let figures = store
+        .repo_host_builds(&BTreeMap::from([("h".to_string(), 2)]))
+        .unwrap();
+    assert_eq!(figures[0].held_ms, 7 * DAY);
 }

@@ -6,7 +6,7 @@
 
 use std::collections::{BTreeMap, HashSet};
 
-use rusqlite::params;
+use rusqlite::{OptionalExtension, params};
 
 use super::rounds::nearest_rank;
 use super::{SlotHold, Store, StoreError};
@@ -45,6 +45,13 @@ pub struct RepoHostBuilds {
     pub base_ms: Option<Pair<i64>>,
     /// The slot time its builds held within the window, ms.
     pub held_ms: i64,
+    /// The part of `held_ms` that counts toward the share: each stretch
+    /// between two changes of the host's cap counts at most what the cap
+    /// allowed that stretch (all the host's repos together), ms.
+    pub busy_ms: i64,
+    /// The host's slot time in the window: the builds cap in effect times how
+    /// long it was in effect, summed, ms. Zero when no cap is known.
+    pub open_ms: i64,
     /// How long a check waited for its slot: median and 90th percentile, ms.
     pub wait_ms: Option<Pair<i64>>,
     /// Peak memory of a build: median and most, MB. A build that ended
@@ -54,10 +61,6 @@ pub struct RepoHostBuilds {
     /// within the window, ms.
     pub job_builds: u32,
     pub job_slot_ms: i64,
-    /// The most slots the host's builds are known to have had in the window:
-    /// the highest slot number any build of any repo held there. Its slot
-    /// time is out of at least this many slots, whatever its cap is now.
-    pub host_slots_seen: u32,
 }
 
 impl Store {
@@ -88,12 +91,13 @@ impl Store {
 
     /// Forget builds that no figure can use any more. A freed build is kept
     /// [`BUILD_KEEP_DAYS`], and longer while its ticket may still merge into
-    /// the window: its checks count for the ticket then. Any build is
-    /// forgotten after [`BUILD_KEEP_ALL_DAYS`].
+    /// the window: its checks count for the ticket then. Any freed build is
+    /// forgotten after [`BUILD_KEEP_ALL_DAYS`]; one still holding its slot
+    /// never is.
     fn forget_old_builds(&self, now: i64) -> Result<(), StoreError> {
         let since = now - BUILD_DAYS * DAY_MS;
         self.conn.execute(
-            "DELETE FROM builds WHERE taken_ms < ?1
+            "DELETE FROM builds WHERE (freed_ms IS NOT NULL AND taken_ms < ?1)
                 OR (freed_ms IS NOT NULL AND taken_ms < ?2
                     AND (ticket IS NULL
                          OR (ticket IN (SELECT ticket_id FROM events
@@ -163,9 +167,81 @@ impl Store {
         Ok(())
     }
 
+    /// `host`'s builds cap in effect is `cap` now. Kept only when it differs
+    /// from the cap last kept, so each row is a change. Rows past the keep
+    /// are forgotten, but the last of them stays: it is the cap in effect
+    /// where the window begins.
+    pub fn note_build_cap(&self, host: &str, cap: u32) -> Result<(), StoreError> {
+        let now = self.now().0;
+        let latest: Option<u32> = self
+            .conn
+            .query_row(
+                "SELECT cap FROM build_caps WHERE host = ?1 ORDER BY id DESC LIMIT 1",
+                [host],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if latest == Some(cap) {
+            return Ok(());
+        }
+        self.conn.execute(
+            "INSERT INTO build_caps (host, cap, at_ms) VALUES (?1, ?2, ?3)",
+            params![host, cap, now],
+        )?;
+        self.conn.execute(
+            "DELETE FROM build_caps WHERE host = ?1 AND at_ms < ?2
+                AND id < (SELECT MAX(id) FROM build_caps WHERE host = ?1 AND at_ms < ?2)",
+            params![host, now - BUILD_KEEP_ALL_DAYS * DAY_MS],
+        )?;
+        Ok(())
+    }
+
+    /// The stretches of the window `[since, now]` in which `host`'s cap was
+    /// one value: `(start, end, cap)`. Before the first change in the window
+    /// the cap is the one in effect at its start, else the first change's,
+    /// else `cap_now`; with none of them no stretch has a cap.
+    fn cap_stretches(
+        &self,
+        host: &str,
+        since: i64,
+        now: i64,
+        cap_now: Option<u32>,
+    ) -> Result<Vec<(i64, i64, u32)>, StoreError> {
+        let mut statement = self
+            .conn
+            .prepare("SELECT at_ms, cap FROM build_caps WHERE host = ?1 ORDER BY id")?;
+        let changes: Vec<(i64, u32)> = statement
+            .query_map([host], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<Result<_, _>>()?;
+        let before = changes.iter().rev().find(|(at, _)| *at <= since);
+        let inside: Vec<&(i64, u32)> = changes
+            .iter()
+            .filter(|(at, _)| *at > since && *at <= now)
+            .collect();
+        let Some(first) = before
+            .map(|(_, cap)| *cap)
+            .or(inside.first().map(|(_, cap)| *cap))
+            .or(cap_now)
+        else {
+            return Ok(Vec::new());
+        };
+        let mut stretches = Vec::new();
+        let (mut start, mut cap) = (since, first);
+        for (at, next) in inside {
+            stretches.push((start, *at, cap));
+            (start, cap) = (*at, *next);
+        }
+        stretches.push((start, now, cap));
+        Ok(stretches)
+    }
+
     /// Each repo and host with a build that held its slot in the
-    /// [`BUILD_DAYS`] to now, by repo then host.
-    pub fn repo_host_builds(&self) -> Result<Vec<RepoHostBuilds>, StoreError> {
+    /// [`BUILD_DAYS`] to now, by repo then host. `caps_now` is each host's
+    /// builds cap now, for a host with no change of cap kept yet.
+    pub fn repo_host_builds(
+        &self,
+        caps_now: &BTreeMap<String, u32>,
+    ) -> Result<Vec<RepoHostBuilds>, StoreError> {
         let now = self.now().0;
         let since = now - BUILD_DAYS * DAY_MS;
         let merged: HashSet<i64> = self
@@ -177,7 +253,7 @@ impl Store {
             .collect::<Result<_, _>>()?;
         let mut statement = self.conn.prepare(
             "SELECT repo, host, ticket, kind, waited_ms, taken_ms, freed_ms, run_ms, base_ms,
-                    peak_mem_mb, rerun_peak_mem_mb, base_peak_mem_mb, claimed_ms, slot
+                    peak_mem_mb, rerun_peak_mem_mb, base_peak_mem_mb, claimed_ms
              FROM builds ORDER BY id",
         )?;
         let rows = statement.query_map([], |row| {
@@ -193,7 +269,6 @@ impl Store {
                 base_ms: row.get(8)?,
                 peaks: [row.get(9)?, row.get(10)?, row.get(11)?],
                 claimed: row.get::<_, Option<i64>>(12)?.is_some(),
-                slot: row.get(13)?,
             })
         })?;
         let mut groups: BTreeMap<(String, String), Vec<Row>> = BTreeMap::new();
@@ -206,12 +281,35 @@ impl Store {
         }
         let in_window =
             |row: &&Row| row.taken_ms <= now && row.freed_ms.is_none_or(|freed| freed >= since);
-        let mut host_slots: BTreeMap<String, u32> = BTreeMap::new();
-        for ((_, host), rows) in &groups {
-            let seen = rows.iter().filter(in_window).map(|row| row.slot).max();
-            let most = host_slots.entry(host.clone()).or_default();
-            *most = (*most).max(seen.unwrap_or(0));
+        // Each host's stretches of one cap, and the slot time every repo's
+        // builds held in each: a stretch counts no more than its cap allows.
+        let mut stretches: BTreeMap<String, Vec<(i64, i64, u32)>> = BTreeMap::new();
+        for (_, host) in groups.keys() {
+            if !stretches.contains_key(host) {
+                let host_stretches =
+                    self.cap_stretches(host, since, now, caps_now.get(host).copied())?;
+                stretches.insert(host.clone(), host_stretches);
+            }
         }
+        let held_in = |rows: &[Row], from: i64, to: i64| -> i64 {
+            rows.iter()
+                .map(|row| (row.freed_ms.unwrap_or(now).min(to) - row.taken_ms.max(from)).max(0))
+                .sum()
+        };
+        // Every repo's slot time in each of a host's stretches.
+        let mut host_held: BTreeMap<&str, Vec<i64>> = BTreeMap::new();
+        for ((_, host), rows) in &groups {
+            let held = host_held
+                .entry(host)
+                .or_insert_with(|| vec![0; stretches[host].len()]);
+            for (total, &(from, to, _)) in held.iter_mut().zip(&stretches[host]) {
+                *total += held_in(rows, from, to);
+            }
+        }
+        let host_held: BTreeMap<String, Vec<i64>> = host_held
+            .into_iter()
+            .map(|(host, held)| (host.to_string(), held))
+            .collect();
         let mut out = Vec::new();
         for ((repo, host), rows) in groups {
             // A ticket merged in the window counts every check it ran here,
@@ -234,7 +332,20 @@ impl Store {
                 .iter()
                 .filter(|row| !row.check && row.claimed)
                 .collect();
-            let host_slots_seen = host_slots[&host];
+            let mut open_ms = 0;
+            let mut busy_ms = 0.0;
+            for (&(from, to, cap), &all) in stretches[&host].iter().zip(&host_held[&host]) {
+                let room = i64::from(cap) * (to - from);
+                open_ms += room;
+                // Held time past what the cap allowed is not counted: the
+                // host's repos share the room by what each held.
+                let own = held_in(&rows, from, to) as f64;
+                busy_ms += if all > room {
+                    own * room as f64 / all as f64
+                } else {
+                    own
+                };
+            }
             out.push(RepoHostBuilds {
                 repo,
                 host,
@@ -242,6 +353,8 @@ impl Store {
                 check_ms: median_p90(checks().filter_map(|row| row.run_ms).collect()),
                 base_ms: median_p90(checks().filter_map(|row| row.base_ms).collect()),
                 held_ms: within.iter().map(held).map(|ms| ms.max(0)).sum(),
+                busy_ms: busy_ms.round() as i64,
+                open_ms,
                 wait_ms: median_p90(checks().filter_map(|row| row.waited_ms).collect()),
                 // Each run in a build's slot is a build of its own: a check
                 // that failed and ran again, and its base run, are three.
@@ -250,7 +363,6 @@ impl Store {
                 ),
                 job_builds: u32::try_from(jobs.len()).unwrap_or(u32::MAX),
                 job_slot_ms: jobs.iter().map(|row| held(row).max(0)).sum(),
-                host_slots_seen,
             });
         }
         Ok(out)
@@ -271,7 +383,6 @@ struct Row {
     peaks: [Option<i64>; 3],
     /// Whether its guard claimed the slot: a `yard slot run` that ran.
     claimed: bool,
-    slot: u32,
 }
 
 fn median_p90(mut values: Vec<i64>) -> Option<Pair<i64>> {

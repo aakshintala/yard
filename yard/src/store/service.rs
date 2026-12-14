@@ -787,7 +787,7 @@ mod tests {
             .finish_job_using(job.id, JobState::Failed, "log", None, &usage)
             .unwrap();
 
-        let figures = store.repo_host_builds().unwrap();
+        let figures = store.repo_host_builds(&Default::default()).unwrap();
         assert_eq!(
             figures[0].check_ms,
             Some(crate::store::Pair {

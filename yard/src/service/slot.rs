@@ -740,7 +740,7 @@ mod tests {
         free(&config, &store, &shared, id, &key, Some(3072)).unwrap();
         store.drop_slot_hold(&key).unwrap();
 
-        let figures = store.repo_host_builds().unwrap();
+        let figures = store.repo_host_builds(&Default::default()).unwrap();
         assert_eq!(figures.len(), 1);
         assert_eq!(figures[0].job_builds, 1);
         assert_eq!(

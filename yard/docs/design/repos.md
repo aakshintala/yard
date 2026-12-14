@@ -232,7 +232,7 @@ A configured count then changes only when a host's hardware does, not when the w
 |---|---|
 | `checks_per_ticket` | Local checks per merged ticket: mean and 90th percentile |
 | `check_minutes` | Median and 90th percentile time of a check, and of a base run |
-| `slot_busy_pct` | Share of the time the host's build slots were held. The slots are the most of the host's cap now and the highest slot number any build held on it in the window, so a cap cut since does not push the figure past 100 |
+| `slot_busy_pct` | Slot time held over slot time available, percent. Available is the host's builds cap in effect times how long it was in effect, summed over the 7 days. Each change of the host's effective builds cap (`yard caps`, a reload, the worker's capacity) is kept as an event: the host, the new cap and the time. Before the first event in the window the cap is the one read at the window's start, or the cap now when no event is kept yet. In each stretch between two events held time counts only up to that stretch's cap, so a build held after a cut cannot push the share past 100. Two slots busy for six days and then a cap of one for a day give 100% for the cap-one day and the time-weighted share for the week |
 | `slot_wait_minutes` | Median and 90th percentile time a check waited for a slot |
 | `build_peak_mem_gb` | Median and most memory one build used, from the build's process group. It is the summed resident memory (RSS) of every process in the group, sampled every second, peak of the sum, the same on Linux and macOS; it overcounts shared pages, which errs high, safe for a cap. A conductor check and a `yard slot run` command are each a build; a failed check's rerun and its base run, which share the check's slot, are one each. A build that ends before its first sample records no figure and is left out of the median, not counted as zero |
 | `slot_dir_gb` | Each slot directory's size |
@@ -241,7 +241,7 @@ A configured count then changes only when a host's hardware does, not when the w
 | `cpu_pressure` | Median and 90th percentile of the CPU pressure reading, per host (section 5) |
 | `worktree_build_gb` | Size of build output inside lane worktrees, measured by the worker when a job ends, for repos whose `job_build_dir` is `slot` |
 
-`GET /api/system` gives these per repo and host as `repo_hosts[]`, and `cpu_pressure` per host on `hosts[]` (console-api.md). `cache_suspect` and `worktree_build_gb` are not built yet: they go to their own ticket. A build's record is kept 30 days, and longer while its ticket may still merge into the window (its checks count for the ticket), up to 90 days; a build still holding its slot is never dropped.
+`GET /api/system` gives these per repo and host as `repo_hosts[]`, and `cpu_pressure` per host on `hosts[]` (console-api.md). `cache_suspect` and `worktree_build_gb` are not built yet: they go to their own ticket. A build's record is kept 30 days, and longer while its ticket may still merge into the window (its checks count for the ticket), up to 90 days; a build still holding its slot is never dropped, whatever its age. A cap event past 90 days is dropped, except the last, which is the cap in effect where the window begins.
 
 `slot_busy_pct` above 80 with `slot_wait_minutes` rising is the sign the host is the limit, and section 1's table says what one more slot or a shorter check buys.
 

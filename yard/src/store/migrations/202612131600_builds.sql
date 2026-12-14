@@ -30,3 +30,14 @@ CREATE TABLE builds (
 );
 CREATE INDEX builds_taken ON builds (taken_ms);
 CREATE INDEX builds_key ON builds (key);
+
+-- Each change of a host's effective builds cap, so a week's slot use is
+-- measured against the slots the host had, not the ones it has now. `cap` is
+-- the cap in effect from `at_ms` on the store's clock until the next row.
+CREATE TABLE build_caps (
+    id INTEGER PRIMARY KEY,
+    host TEXT NOT NULL,
+    cap INTEGER NOT NULL,
+    at_ms INTEGER NOT NULL
+);
+CREATE INDEX build_caps_host ON build_caps (host, id);

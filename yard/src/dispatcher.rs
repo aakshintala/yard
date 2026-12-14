@@ -1879,9 +1879,9 @@ pub fn apply_caps(
     let _one_at_a_time = shared.caps_guard();
     let caps = caps(store, config, shared, host)?;
     let jobs = job_caps(store, config, shared, host, caps.lanes)?;
-    let slots = shared.slots(host);
-    slots.set_cap(caps.builds);
-    slots.set_job_caps(jobs.cap, jobs.ceiling);
+    store.note_build_cap(host, caps.builds)?; // slot use is measured against it
+    shared.slots(host).set_cap(caps.builds);
+    shared.slots(host).set_job_caps(jobs.cap, jobs.ceiling);
     Ok(caps)
 }
 

@@ -4,53 +4,60 @@
 use super::*;
 use crate::ports::job_runner::BuildMeasure;
 
-/// A check's result carries what its runs measured (repos.md section 6): the
-/// supervisor writes the check's own run time, and the rerun's and base
-/// run's `measure` files give their peaks apart, none folded into another.
+fn measure_of(setup: &Setup, key: &str) -> BuildMeasure {
+    let text = fs::read_to_string(setup.root.join("state").join(key).join("measure")).unwrap();
+    serde_json::from_str(&text).unwrap()
+}
+
+/// A failed check whose own run, rerun and base run each really run and
+/// outlast the sampler's first second: the supervisor measures each, and
+/// the result gives the own run's peak and time, the rerun's peak and the
+/// base run's peak and time, each from its own run (repos.md section 6).
+/// Nothing here is injected: the `measure` files are what the supervisors
+/// wrote.
 #[test]
 fn a_check_result_gives_each_runs_measure_apart() {
     let setup = Setup::new("check-measure");
+    let lane = setup.repo();
+    run_git(&lane, &["merge", "--quiet", "--no-edit", "origin/main"]);
     let mut config = setup.config();
-    config.check = "exit 3".to_string();
+    // Long enough to be sampled at least once, so a peak is read.
+    config.check = setup.script(
+        "check.sh",
+        "sleep 2\n\
+         echo 'test widgets::a ... FAILED'\n\
+         exit 101\n",
+    );
+    config.check_tests = Some(format!("{} -- --exact", config.check));
     let runner = LiveJobRunner::new(config);
     let key = "t-3-check-1-1";
-    let job = runner.start(key, &setup.spec(JobKind::Check)).unwrap();
-    assert_eq!(runner.wait(&job).unwrap(), JobState::Failed);
-    let state = setup.root.join("state");
-    // The supervisor measured the check's own run.
-    let own: BuildMeasure =
-        serde_json::from_str(&fs::read_to_string(state.join(key).join("measure")).unwrap())
-            .unwrap();
-    assert!(own.run_ms.is_some());
-
-    let put = |key: String, measure: &BuildMeasure| {
-        fs::create_dir_all(state.join(&key)).unwrap();
-        fs::write(
-            state.join(&key).join("measure"),
-            serde_json::to_string(measure).unwrap(),
-        )
-        .unwrap();
+    let spec = JobSpec {
+        models: None,
+        head: None,
+        token: None,
+        worktree: lane,
+        ..setup.spec(JobKind::Check)
     };
-    put(
-        rerun_key(key),
-        &BuildMeasure {
-            peak_mem_mb: Some(2048),
-            run_ms: Some(7),
-            ..BuildMeasure::default()
-        },
+    let job = runner.start(key, &spec).unwrap();
+    assert_eq!(
+        runner.wait_for(&job, wait::bound()).unwrap(),
+        Some(JobState::Failed)
     );
-    put(
-        base_key(key),
-        &BuildMeasure {
-            peak_mem_mb: Some(3072),
-            run_ms: Some(90_000),
-            ..BuildMeasure::default()
-        },
+
+    let (own, rerun, base) = (
+        measure_of(&setup, key),
+        measure_of(&setup, &rerun_key(key)),
+        measure_of(&setup, &base_key(key)),
     );
+    // Each run was sampled and timed by its own supervisor.
+    assert!(own.peak_mem_mb.is_some() && rerun.peak_mem_mb.is_some() && base.peak_mem_mb.is_some());
+    assert!(own.run_ms.is_some_and(|ms| ms >= 2000));
+    assert!(base.run_ms.is_some_and(|ms| ms >= 2000));
+
     let build = runner.result(&job).unwrap().usage.build;
     assert_eq!(build.peak_mem_mb, own.peak_mem_mb);
     assert_eq!(build.run_ms, own.run_ms);
-    assert_eq!(build.rerun_peak_mem_mb, Some(2048));
-    assert_eq!(build.base_peak_mem_mb, Some(3072));
-    assert_eq!(build.base_ms, Some(90_000));
+    assert_eq!(build.rerun_peak_mem_mb, rerun.peak_mem_mb);
+    assert_eq!(build.base_peak_mem_mb, base.peak_mem_mb);
+    assert_eq!(build.base_ms, base.run_ms);
 }

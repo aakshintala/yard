@@ -7,11 +7,9 @@ use std::collections::BTreeMap;
 use serde_json::{Value, json};
 
 use crate::ports::job_runner::slots::SlotDirSize;
-use crate::store::{BUILD_DAYS, Pair, RepoHostBuilds, Store, StoreError};
+use crate::store::{Pair, RepoHostBuilds, Store, StoreError};
 
-const DAY_MS: i64 = 86_400_000;
-
-/// One entry per repo and host. `builds` is each host's build slot count,
+/// One entry per repo and host. `builds` is each host's builds cap now,
 /// `dirs` each host's slot directories as last read.
 pub(super) fn repo_hosts(
     store: &Store,
@@ -19,17 +17,13 @@ pub(super) fn repo_hosts(
     dirs: &BTreeMap<String, Vec<SlotDirSize>>,
 ) -> Result<Vec<Value>, StoreError> {
     Ok(store
-        .repo_host_builds()?
+        .repo_host_builds(builds)?
         .iter()
-        .map(|measured| entry(measured, builds.get(&measured.host).copied(), dirs))
+        .map(|measured| entry(measured, dirs))
         .collect())
 }
 
-fn entry(
-    measured: &RepoHostBuilds,
-    builds: Option<u32>,
-    dirs: &BTreeMap<String, Vec<SlotDirSize>>,
-) -> Value {
+fn entry(measured: &RepoHostBuilds, dirs: &BTreeMap<String, Vec<SlotDirSize>>) -> Value {
     let minutes = |ms: i64| tenth(ms as f64 / 60_000.0);
     let pair_minutes = |pair: Option<Pair<i64>>| {
         pair.map_or(
@@ -46,15 +40,10 @@ fn entry(
             "base_p90": base.map(|pair| minutes(pair.high)),
         }),
     };
-    // The share of the window's slot time this repo's builds held. The host
-    // may have had more slots than its cap now (the cap was cut), so the
-    // slots are the most of the cap and the highest slot a build held in the
-    // window: never fewer than the builds used, so never over 100.
-    let slots = builds.unwrap_or(0).max(measured.host_slots_seen);
-    let slot_busy_pct = (slots > 0).then(|| {
-        let open = f64::from(slots) * (BUILD_DAYS * DAY_MS) as f64;
-        tenth(measured.held_ms as f64 * 100.0 / open)
-    });
+    // The slot time this repo's builds held, of the host's slot time in the
+    // window (the cap in effect times how long it was): never over 100.
+    let slot_busy_pct = (measured.open_ms > 0)
+        .then(|| tenth(measured.busy_ms as f64 * 100.0 / measured.open_ms as f64));
     let gb = |mb: i64| tenth(mb as f64 / 1024.0);
     let slot_dir_gb: Vec<Value> = dirs
         .get(&measured.host)
@@ -92,31 +81,32 @@ fn tenth(value: f64) -> f64 {
 mod tests {
     use super::*;
 
-    fn measured(held_days: i64, host_slots_seen: u32) -> RepoHostBuilds {
+    const DAY_MS: i64 = 86_400_000;
+
+    fn measured(busy_days: i64, open_days: i64) -> RepoHostBuilds {
         RepoHostBuilds {
             repo: "example/widgets".to_string(),
             host: "h".to_string(),
             checks_per_ticket: None,
             check_ms: None,
             base_ms: None,
-            held_ms: held_days * DAY_MS,
+            held_ms: busy_days * DAY_MS,
+            busy_ms: busy_days * DAY_MS,
+            open_ms: open_days * DAY_MS,
             wait_ms: None,
             peak_mem_mb: None,
             job_builds: 0,
             job_slot_ms: 0,
-            host_slots_seen,
         }
     }
 
-    /// Two slots busy six days of the seven, then the cap cut to one: the
-    /// share is of the two slots' time, not 171% of one.
     #[test]
-    fn a_cap_cut_since_does_not_push_slot_busy_over_what_was_available() {
+    fn slot_busy_is_the_busy_share_of_the_slot_time_the_host_had() {
         let busy =
-            |cap, seen| entry(&measured(12, seen), cap, &BTreeMap::new())["slot_busy_pct"].clone();
-        assert_eq!(busy(Some(1), 2), json!(85.7));
-        assert_eq!(busy(Some(2), 2), json!(85.7));
-        assert_eq!(busy(Some(1), 1), json!(171.4));
-        assert_eq!(busy(None, 0), Value::Null);
+            |busy, open| entry(&measured(busy, open), &BTreeMap::new())["slot_busy_pct"].clone();
+        assert_eq!(busy(12, 14), json!(85.7));
+        assert_eq!(busy(13, 13), json!(100.0));
+        assert_eq!(busy(0, 7), json!(0.0));
+        assert_eq!(busy(3, 0), Value::Null);
     }
 }

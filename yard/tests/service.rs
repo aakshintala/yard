@@ -7,6 +7,8 @@ mod closed_peer;
 mod cpu;
 #[path = "../src/testing/hermetic.rs"]
 mod hermetic;
+#[path = "service/slot_measure.rs"]
+mod slot_measure;
 #[path = "../src/test_wait.rs"]
 mod test_wait;
 use test_wait::wait_until;
