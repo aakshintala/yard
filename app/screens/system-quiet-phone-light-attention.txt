@@ -87,9 +87,9 @@ confirm-state-D-118-2 "Holds" 28 923 334 20 empty
 - "Recorded by" 28 1118 96 20 empty
 - "Flywheel, said 28 Nov 21:06" 136 1118 226 20 empty
 - "Not what I said" 28 1146 334 20 empty
-home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#202020
-bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#202020 label="Home"
-- "Home" 45 813 31 12 bg=#e0e0e0 ink=#202020
+home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#606060
+bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#2080e0 label="Home"
+- "Home" 45 813 31 12 bg=#e0e0e0 ink=#2080e0
 bar-inbox "" 106 786 90 44 bg=#e0e0e0 ink=#606060 label="Inbox"
 - "Inbox" 136 813 29 12 bg=#e0e0e0 ink=#606060
 bar-tickets "" 195 786 90 44 bg=#e0e0e0 ink=#606060 label="Tickets"

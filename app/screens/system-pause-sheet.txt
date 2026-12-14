@@ -128,9 +128,9 @@ confirm-state-D-118-2 "Holds" 28 1576 334 20 empty
 - "Recorded by" 28 2035 96 20 empty
 - "Surveyor, said 10 Sep 00:26" 136 2035 226 20 empty
 - "Holds" 28 2063 334 20 empty
-home-bar "" 0 778 390 66 bg=#c0c0c0 ink=#202020
-bar-home "" 16 786 90 44 bg=#a0a0a0 ink=#202020 label="Home"
-- "Home" 45 813 31 12 bg=#a0a0a0 ink=#202020
+home-bar "" 0 778 390 66 bg=#c0c0c0 ink=#404040
+bar-home "" 16 786 90 44 bg=#a0a0a0 ink=#2060a0 label="Home"
+- "Home" 45 813 31 12 bg=#a0a0a0 ink=#2060a0
 bar-inbox "" 106 786 90 44 bg=#c0c0c0 ink=#404040 label="Inbox"
 - "Inbox" 136 813 29 12 bg=#c0c0c0 ink=#404040
 bar-tickets "" 195 786 90 44 bg=#c0c0c0 ink=#404040 label="Tickets"

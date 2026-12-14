@@ -13,9 +13,9 @@ setting-set "" 16 156 44 24 bg=#e0e0e0 ink=#202020 label="Set"
 setting-clear "" 68 156 119 24 bg=#e0e0e0 ink=#202020 label="Use the default"
 - "Use the default" 80 158 95 20 bg=#e0e0e0 ink=#202020
 - "Default 3600" 16 188 358 12 bg=#e0e0e0 ink=#606060
-home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#202020
-bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#202020 label="Home"
-- "Home" 45 813 31 12 bg=#e0e0e0 ink=#202020
+home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#606060
+bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#2080e0 label="Home"
+- "Home" 45 813 31 12 bg=#e0e0e0 ink=#2080e0
 bar-inbox "" 106 786 90 44 bg=#e0e0e0 ink=#606060 label="Inbox"
 - "Inbox" 136 813 29 12 bg=#e0e0e0 ink=#606060
 bar-tickets "" 195 786 90 44 bg=#e0e0e0 ink=#606060 label="Tickets"

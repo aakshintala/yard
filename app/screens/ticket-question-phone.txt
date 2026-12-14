@@ -34,9 +34,9 @@ ticket-facts "" 16 209 358 168 bg=#e0e0e0 ink=#202020
 - "Build" 16 613 30 20 bg=#e0e0e0 ink=#202020
 - "claude-opus-5-5 · 10 Dec 15:20 · ended 10 Dec 15:29 · 6 events" 54 617 307 12 bg=#e0e0e0 ink=#606060
 - "›" 369 613 5 20 bg=#e0e0e0 ink=#808080
-home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#202020
-bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#202020 label="Home"
-- "Home" 45 813 31 12 bg=#e0e0e0 ink=#202020
+home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#606060
+bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#2080e0 label="Home"
+- "Home" 45 813 31 12 bg=#e0e0e0 ink=#2080e0
 bar-inbox "" 106 786 90 44 bg=#e0e0e0 ink=#606060 label="Inbox"
 - "Inbox" 136 813 29 12 bg=#e0e0e0 ink=#606060
 bar-tickets "" 195 786 90 44 bg=#e0e0e0 ink=#606060 label="Tickets"

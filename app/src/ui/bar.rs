@@ -60,9 +60,10 @@ static SEARCH: Icon = Icon::svg(
     r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg>"#,
 );
 
-/// The colour of a tab's icon and label: the current tab's is stronger.
+/// The colour of a tab's icon and label: the current tab's is the accent (the mock's owner
+/// colour), the others' the muted text.
 fn ink(now: bool, k: &Kit) -> rune::Color {
-    if now { k.c.text_base } else { k.c.text_muted }
+    if now { k.c.text_accent } else { k.c.text_muted }
 }
 
 /// A tab: `icon` over `shown`, named `label` for a screen reader.
@@ -323,6 +324,115 @@ mod tests {
                 "{tab}: the icon is inside its button: {icon:?} {button:?}"
             );
         }
+    }
+
+    /// What each tab's icon draws, from the pixels: how many stroke pixels it has, which of its
+    /// cells hold one (a shape), and its ink as the kept drawings write it.
+    fn drawn(rt: &mut Runtime<State>, key: &str) -> (usize, Vec<bool>, String) {
+        let screen = rect(rt, "kit-root");
+        let (w, h, rgba) = rt
+            .capture_subtree_pixels("kit-root")
+            .expect("renders with no window")
+            .to_rgba()
+            .expect("has pixels");
+        let scale = w as f32 / screen[2];
+        let r = rect(rt, key);
+        let (x0, y0) = ((r[0] * scale).round() as u32, (r[1] * scale).round() as u32);
+        let side = (r[2] * scale).round() as u32;
+        let at = |x: u32, y: u32| {
+            let i = (((y0 + y) * w + x0 + x) * 4) as usize;
+            [rgba[i], rgba[i + 1], rgba[i + 2]]
+        };
+        let bg = at(0, 0);
+        let on = |x: u32, y: u32| {
+            let c = at(x, y);
+            (0..3)
+                .map(|i| (c[i] as i32 - bg[i] as i32).abs())
+                .sum::<i32>()
+                > 120
+        };
+        let mut cells = vec![];
+        for gy in 0..11 {
+            for gx in 0..11 {
+                let (cx, cy) = (gx * side / 11, gy * side / 11);
+                let (ex, ey) = (
+                    ((gx + 1) * side / 11).min(side),
+                    ((gy + 1) * side / 11).min(side),
+                );
+                cells.push((cy..ey).any(|y| (cx..ex).any(|x| on(x, y))));
+            }
+        }
+        let count = (0..side)
+            .flat_map(|y| (0..side).map(move |x| (x, y)))
+            .filter(|&(x, y)| on(x, y))
+            .count();
+        let _ = h;
+        (
+            count,
+            cells,
+            crate::ui_tests::colours(w, h, &rgba, scale, r),
+        )
+    }
+
+    #[test]
+    fn each_tab_icon_draws_its_own_stroked_shape_in_its_tab_colour() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = home(&fake);
+        let keys = [
+            "bar-home-icon",
+            "bar-inbox-icon",
+            "bar-tickets-icon",
+            "bar-search-icon",
+        ];
+        let all: Vec<_> = keys.iter().map(|k| drawn(&mut rt, k)).collect();
+        for (k, (count, cells, _)) in keys.iter().zip(&all) {
+            // Outlines drawn at 22 points, not an empty or a filled square.
+            assert!((100..=1200).contains(count), "{k}: {count} stroke pixels");
+            assert!(cells.iter().filter(|c| **c).count() >= 12, "{k}: a shape");
+        }
+        for i in 0..4 {
+            for j in i + 1..4 {
+                assert_ne!(
+                    all[i].1, all[j].1,
+                    "{} and {} draw one shape",
+                    keys[i], keys[j]
+                );
+            }
+        }
+        // Home is the current tab: its icon is the accent, the others' the muted text, and each
+        // draws in the colour of its own label.
+        let ink = |s: &str| s.split("ink=").nth(1).unwrap().to_owned();
+        let inks: Vec<String> = all.iter().map(|a| ink(&a.2)).collect();
+        assert_ne!(
+            inks[0], inks[1],
+            "the current tab's icon is not the muted ink"
+        );
+        assert_eq!(inks[1], inks[2]);
+        assert_eq!(inks[1], inks[3]);
+        let title = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some("home-title"))
+            .expect("title")
+            .rect;
+        let (_, _, base) = {
+            let screen = rect(&rt, "kit-root");
+            let (w, h, rgba) = rt
+                .capture_subtree_pixels("kit-root")
+                .unwrap()
+                .to_rgba()
+                .unwrap();
+            (
+                0,
+                0,
+                crate::ui_tests::colours(w, h, &rgba, w as f32 / screen[2], title),
+            )
+        };
+        assert_ne!(
+            inks[0],
+            ink(&base),
+            "the current tab's icon is the accent, not the body text"
+        );
     }
 
     #[test]

@@ -6,9 +6,9 @@ back "" 16 12 55 24 bg=#e0e0e0 ink=#202020 label="Back"
 - "Kinds: png, jpeg, webp, gif, pdf, html, svg, markdown, csv, json, text" 0 92 390 56 bg=#e0e0e0 ink=#606060
 - "Scripts run on: cdnjs.cloudflare.com" 0 148 390 36 bg=#e0e0e0 ink=#606060
 - "Changed in the config file" 0 184 390 36 bg=#e0e0e0 ink=#606060
-home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#202020
-bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#202020 label="Home"
-- "Home" 45 813 31 12 bg=#e0e0e0 ink=#202020
+home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#606060
+bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#2080e0 label="Home"
+- "Home" 45 813 31 12 bg=#e0e0e0 ink=#2080e0
 bar-inbox "" 106 786 90 44 bg=#e0e0e0 ink=#606060 label="Inbox"
 - "Inbox" 136 813 29 12 bg=#e0e0e0 ink=#606060
 bar-tickets "" 195 786 90 44 bg=#e0e0e0 ink=#606060 label="Tickets"
