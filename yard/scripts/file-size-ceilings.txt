@@ -931,3 +931,7 @@
 2473 yard/src/service/console/tests/writes.rs
 # t-448: the test of `yard react` and its refusals, beside the other post tests
 1971 yard/src/cli/tests/board.rs
+# t-646 (D-646-4): the free of a late slot hands off to the freer through a testable step
+1538 yard/src/cli/slot_run.rs
+# t-646 (D-646-1): merge of main; service.rs names the slot_wait test module
+12759 yard/tests/service.rs

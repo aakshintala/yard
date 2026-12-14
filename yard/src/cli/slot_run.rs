@@ -526,11 +526,25 @@ const FREER_TRIES: u32 = u32::MAX;
 /// freer of its own, in a session apart, goes on asking until it answers, so
 /// the slot is never left held for want of three tries.
 fn free_slot(key: &str, config: &std::ffi::OsStr) {
-    if retried(3, Duration::from_secs(1), || {
-        slot_call(config, "free", key, &[])
-    }) {
-        return;
+    free_or_hand_off(
+        || {
+            retried(3, Duration::from_secs(1), || {
+                slot_call(config, "free", key, &[])
+            })
+        },
+        || start_freer(key, config),
+    );
+}
+
+/// Free through `try_free`; when it fails, `hand_off` to the freer.
+fn free_or_hand_off(try_free: impl FnOnce() -> bool, hand_off: impl FnOnce()) {
+    if !try_free() {
+        hand_off();
     }
+}
+
+/// Start the detached freer of `key`.
+fn start_freer(key: &str, config: &std::ffi::OsStr) {
     let Ok(exe) = std::env::current_exe() else {
         return;
     };
@@ -1057,6 +1071,16 @@ mod tests {
         );
         assert_eq!(code, EXIT_NO_SLOT);
         assert_eq!(*events.borrow(), ["env", "free"]);
+    }
+
+    /// A free that fails is handed to the freer, once; one that works is not.
+    #[test]
+    fn a_failed_free_is_handed_to_the_freer() {
+        let handed = std::cell::Cell::new(0);
+        free_or_hand_off(|| false, || handed.set(handed.get() + 1));
+        assert_eq!(handed.get(), 1);
+        free_or_hand_off(|| true, || handed.set(handed.get() + 1));
+        assert_eq!(handed.get(), 1);
     }
 
     /// A cap too long to add to the clock is no cap, not a panic.
