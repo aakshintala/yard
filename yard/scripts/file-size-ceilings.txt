@@ -487,6 +487,8 @@
 # t-608: the worker config's lease_check, a field tests shorten and no file sets
 # t-694: delete_branch tells the runner to record the close before the branch goes
 2759 yard/src/worker/mod.rs
+# t-772: the heartbeat sender lists the runner's guards, so yardd frees a dead build hold between registers
+2763 yard/src/worker/mod.rs
 # t-620: the runner's call table gains `remove` (body in runner/remove.rs) and its `events` reports a trailing partial event
 # t-614: the unread-bytes peer test polls with a bound for the peer's end, which macOS kqueue may not show at once
 1749 yard/src/worker/runner.rs
@@ -947,3 +949,5 @@
 1757 app/src/ui_tests.rs
 # t-304: the drawing helper also leaves out a text scrolled up under the System header, whose pixels are the header glyphs and differ with the host rasteriser
 1765 app/src/ui_tests.rs
+# t-778: the tests that unpark refuses a questions park, with or without a ruling or --recheck, stay beside the parked_on_questions tests
+2363 yard/src/cli/tests/parks.rs
