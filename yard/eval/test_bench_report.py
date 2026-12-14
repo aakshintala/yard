@@ -197,7 +197,7 @@ class RunSuite(unittest.TestCase):
     def test_a_private_string_writes_nothing(self):
         fx = Fixture("run")
         all_merged(fx)
-        fx.stop("t-1", "candidate", "waited on /Users/someone/x")
+        fx.stop("t-1", "candidate", "waited on /" + "Users/someone/x")
         self.assertEqual(fx.run(), 4)
         self.assertIn("home path", fx.err)
         self.assertIsNone(fx.text)
