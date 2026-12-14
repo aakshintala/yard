@@ -201,7 +201,7 @@ fn a_short_hash_is_refused_before_any_read() {
 /// `run_from` prints the rollback line for it.
 #[test]
 fn the_binary_is_stamped_with_its_commit_and_a_run_reports_the_rollback() {
-    let in_git = std::process::Command::new("git")
+    let in_git = crate::testing::command("git")
         .args(["rev-parse", "--git-dir"])
         .current_dir(env!("CARGO_MANIFEST_DIR"))
         .output()
