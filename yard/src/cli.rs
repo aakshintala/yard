@@ -321,20 +321,7 @@ pub enum Command {
     /// record the ruling as a decision the briefs carry. Settling the last
     /// open finding lifts a `round_limit` or `surveyor` park, and settling
     /// the last stuck finding a `finding_stuck` park: `unparked` follows.
-    Settle {
-        #[arg(value_parser = parse_ticket)]
-        ticket: TicketId,
-        /// The role ruling. Checked against the caller's token: it must be the caller's own name.
-        /// Default: the caller.
-        #[arg(long)]
-        by: Option<String>,
-        /// The findings settled, by id.
-        #[arg(required = true)]
-        findings: Vec<i64>,
-        /// The ruling.
-        #[arg(long)]
-        text: String,
-    },
+    Settle(SettleArgs),
     /// Write a post to a name, or to `all`. Prints the post's id.
     Post(PostArgs),
     /// Print the posts for a name, or for `all`, oldest first: one tab-separated
@@ -679,10 +666,7 @@ pub enum Command {
         command: PipelineCommand,
     },
     /// Cards on a question to the owner (`docs/design/console-cards.md`).
-    Card {
-        #[command(subcommand)]
-        command: CardCommand,
-    },
+    Card(CardArgs),
     /// The local check's receipts (`docs/design/pipeline.md`, section 5).
     Check {
         #[command(subcommand)]
@@ -964,7 +948,7 @@ pub fn run(cli: &Cli) -> Result<Output, CliError> {
             let config = cli.config.as_deref().map(Config::load).transpose()?;
             return pipeline_command(command, None, config.as_ref());
         }
-        Command::Card { command } => return card_command(command),
+        Command::Card(CardArgs { command }) => return card_command(command),
         _ => {}
     }
     let sent;
@@ -1840,7 +1824,7 @@ pub fn execute_store_on(
             "credential is git's helper and runs in the client".to_string(),
         )),
         Command::Pipeline { command } => pipeline_command(command, Some(store), Some(config)),
-        Command::Card { command } => card_command(command),
+        Command::Card(CardArgs { command }) => card_command(command),
         Command::Waits { days } => waits(store, *days),
         Command::Flake {
             command: FlakeCommand::List,
@@ -2200,7 +2184,7 @@ pub fn execute_store_on(
             Output::new(done, text)
         }
         Command::Answer(AnswerArgs { .. }) => answer_command(command, store, config, stdin),
-        Command::Settle { .. } => settle_command(command, store),
+        Command::Settle(_) => settle_command(command, store),
     }
 }
 

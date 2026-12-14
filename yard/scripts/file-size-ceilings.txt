@@ -767,7 +767,7 @@
 # t-730: the test order literal gains the new `every_job` field
 9424 yard/src/worker/tests.rs
 # t-255: merge of main; cards 1 adds the --card flag, `card check` and their dispatch on top of main
-2300 yard/src/cli.rs
+2284 yard/src/cli.rs
 # t-740: the `export --topic` arm (a read, as `read`) and its table row
 2262 yard/src/service/authz.rs
 # t-740: yardd renders `export --topic`; names_a_path names its --out

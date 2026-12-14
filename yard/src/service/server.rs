@@ -2315,9 +2315,9 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
         // The client reads a card file and sends its text as `card_body`.
         Command::Post(crate::cli::PostArgs { card: Some(_), .. }) => Some("card"),
         // `card check` is local: the client opens the file, never yardd.
-        Command::Card {
+        Command::Card(crate::cli::CardArgs {
             command: crate::cli::CardCommand::Check { .. },
-        } => Some("file"),
+        }) => Some("file"),
         Command::File {
             command: crate::cli::FileCommand::Get { .. },
         } => Some("out"),
@@ -2359,7 +2359,7 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
         Command::Claim { .. }
         | Command::Decision { .. }
         | Command::Milestone { .. }
-        | Command::Settle { .. }
+        | Command::Settle(_)
         | Command::Run { .. }
         | Command::Events { .. }
         | Command::Ack { .. }
@@ -2505,7 +2505,7 @@ fn claimed_name(command: &Command) -> Option<&str> {
             ..
         }
         | Command::Answer(crate::cli::AnswerArgs { by, .. })
-        | Command::Settle { by, .. }
+        | Command::Settle(crate::cli::SettleArgs { by, .. })
         | Command::Decision {
             command:
                 DecisionCommand::Record { by, .. }

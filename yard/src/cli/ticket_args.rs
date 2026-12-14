@@ -743,3 +743,21 @@ pub struct NewArgs {
     #[arg(long)]
     pub by: Option<String>,
 }
+
+/// `yard settle`'s arguments, in a struct of their own so the root
+/// parser's frame stays small (`a_ticket_command_parses_in_a_bounded_stack`).
+#[derive(Debug, Clone, Args, Serialize, Deserialize)]
+pub struct SettleArgs {
+    #[arg(value_parser = parse_ticket)]
+    pub ticket: TicketId,
+    /// The role ruling. Checked against the caller's token: it must be the caller's own name.
+    /// Default: the caller.
+    #[arg(long)]
+    pub by: Option<String>,
+    /// The findings settled, by id.
+    #[arg(required = true)]
+    pub findings: Vec<i64>,
+    /// The ruling.
+    #[arg(long)]
+    pub text: String,
+}

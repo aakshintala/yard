@@ -285,7 +285,7 @@ pub fn authorize(
         Command::Events { .. }
         | Command::Status { .. }
         | Command::Pipeline { .. }
-        | Command::Card { .. }
+        | Command::Card(_)
         | Command::Waits { .. }
         | Command::Flake { .. } => Ok(()),
         Command::Claim { holder, .. } => match who {
@@ -450,7 +450,7 @@ pub fn authorize(
         Command::Milestone {
             command: MilestoneCommand::List { .. },
         } => Ok(()),
-        Command::Settle { .. } => match who {
+        Command::Settle(_) => match who {
             Admin => Ok(()),
             _ if role => Ok(()),
             _ => refuse("settle findings: only a role or admin rules"),
