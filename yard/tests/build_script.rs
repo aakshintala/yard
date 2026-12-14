@@ -1,0 +1,91 @@
+//! `build.rs` across checkouts (t-806): build slots share one cargo target
+//! dir, so a build script compiled for one checkout runs again for the next
+//! one that builds there. It must read the checkout cargo names when it runs,
+//! not the one it was compiled in, which may be gone by then.
+
+#[path = "../src/testing/hermetic.rs"]
+mod hermetic;
+
+use std::path::Path;
+use std::process::Command;
+
+const CRATE: &str = env!("CARGO_MANIFEST_DIR");
+
+/// A checkout under `root` holding this crate's `build.rs`, the rule file it
+/// includes, and one migration, `migration`.
+fn checkout(root: &Path, migration: &str) {
+    let testing = root.join("src/testing");
+    let migrations = root.join("src/store/migrations");
+    std::fs::create_dir_all(&testing).unwrap();
+    std::fs::create_dir_all(&migrations).unwrap();
+    std::fs::copy(Path::new(CRATE).join("build.rs"), root.join("build.rs")).unwrap();
+    std::fs::copy(
+        Path::new(CRATE).join("src/testing/build_env_allow.rs"),
+        testing.join("build_env_allow.rs"),
+    )
+    .unwrap();
+    std::fs::write(migrations.join(format!("{migration}.sql")), "SELECT 1;\n").unwrap();
+}
+
+/// rustc as cargo had it when it built the tests: its `PATH`, `HOME` and
+/// rustup settings, and nothing else of the host's.
+fn rustc() -> Command {
+    let mut command = Command::new("rustc");
+    command
+        .env_clear()
+        .envs(hermetic::build_env(hermetic::compiled_host()));
+    command
+}
+
+#[test]
+fn a_build_script_compiled_in_one_checkout_reads_the_checkout_it_runs_for() {
+    let scratch = hermetic::TempDir::new("build-script", "checkouts");
+    let first = scratch.join("a");
+    let second = scratch.join("b");
+    let out_dir = scratch.join("out");
+    std::fs::create_dir_all(&out_dir).unwrap();
+    checkout(&first, "0001_first");
+    checkout(&second, "0002_second");
+
+    let script = scratch.join("build-script");
+    let compiled = rustc()
+        .args([
+            "--edition",
+            "2024",
+            "--crate-name",
+            "build_script_build",
+            "-o",
+        ])
+        .arg(&script)
+        .arg(first.join("build.rs"))
+        .env("CARGO_MANIFEST_DIR", &first)
+        .output()
+        .expect("rustc runs");
+    assert!(
+        compiled.status.success(),
+        "compiling build.rs failed: {}",
+        String::from_utf8_lossy(&compiled.stderr)
+    );
+    // The checkout it was compiled in is gone, as a deleted worktree is.
+    std::fs::remove_dir_all(&first).unwrap();
+
+    let ran = hermetic::command(&script)
+        .env("CARGO_MANIFEST_DIR", &second)
+        .env("OUT_DIR", &out_dir)
+        .output()
+        .expect("the build script runs");
+    let stdout = String::from_utf8_lossy(&ran.stdout);
+    assert!(
+        ran.status.success(),
+        "build script failed: {stdout}{}",
+        String::from_utf8_lossy(&ran.stderr)
+    );
+    let watched = format!(
+        "cargo:rerun-if-changed={}",
+        second.join("src/store/migrations").display()
+    );
+    assert!(stdout.contains(&watched), "{stdout}");
+    let listed = std::fs::read_to_string(out_dir.join("migrations.rs")).unwrap();
+    assert!(listed.contains("\"0002_second\""), "{listed}");
+    assert!(!listed.contains("0001_first"), "{listed}");
+}
