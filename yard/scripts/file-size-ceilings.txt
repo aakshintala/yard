@@ -16,7 +16,7 @@
 # t-605: a failed settings write shows a line by the reply box; its tests use the thread tests' private helpers; one test per write path (send record, unsure answer, removal, attached files)
 # t-307: Command-R quotes the last post (the quote line, quote_last and its test stay with the thread's private helpers)
 # t-736: the reply box's empty text is tested on the rendered field
-3033 app/src/ui/thread.rs
+2944 app/src/ui/thread.rs
 # t-605: every test Device names the new unsaved field
 # t-327 (D-327-2): the drawing leaves out the colours of what the floating bar covers, the bar's glyphs differing with the host's fonts
 # t-327: the merge of main left this file one line over; the ticket's drawing-harness change (D-327-2) stays with the shared test helpers
@@ -435,7 +435,8 @@
 2189 yard/src/store/parks.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # t-232 pipelines load from config: this file grew with the pipeline loader, command node, placement and their tests
-5762 yard/src/store/posts.rs
+# t-758 a resolved alert is owed by no one: the resolving event's marker and the owes_for check live beside the owing rules
+5783 yard/src/store/posts.rs
 1864 yard/src/store/standup.rs
 # t-327: the ticket read's blocked_by/blocks edges (D-327-4) are read beside the store's other dependency reads
 2750 yard/src/store/tickets.rs
@@ -561,7 +562,7 @@
 1721 app/src/ui_tests.rs
 # the reproduction of t-430 (Home's title under the Mac's window controls) is named ui_tests::, and Device gained a field its fixtures set; every kept drawing is checked there for text under the window buttons
 # t-736: `placeholder` reads a field's empty text from the accessibility tree, for the channel, thread and Mac tests
-1741 app/src/ui_tests.rs
+1748 app/src/ui_tests.rs
 # t-734: the thread's bar draws "Thread" and its place, and its first block "About" and the Continues lines; their five keys join KEYS, one line each as app/AGENTS.md asks, and the owed-7 test asserts the opened thread's id
 1726 app/src/ui_tests.rs
 # t-735: the merge of main left this file one line over; the ticket's side-by-side height check stays with the shared test helpers
