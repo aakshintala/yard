@@ -159,6 +159,10 @@ mod tests {
         ),
         ("store/conditions.rs", "\"main\" |", "condition kind"),
         ("store/conditions.rs", "\"main\" =>", "condition kind"),
+        // The `[alerts] main` key's name and its lookup: a condition kind
+        // routed by config, not a branch.
+        ("config/routes.rs", "(\"main\", &self.main)", "config key"),
+        ("config/routes.rs", "\"main\" => &self.main", "config key"),
         // The activity feed's lane label for yardd's own changes.
         (
             "service/console/activity.rs",
