@@ -346,6 +346,13 @@ pub fn authorize(
                 _ => refuse("record a note with an unpark: only a role or admin may"),
             }
         }
+        // models.md section 3: a role moves a ticket to another model; a
+        // lane never picks its own.
+        Command::Unpark(UnparkArgs { model: Some(_), .. }) => match who {
+            Owner | Admin => Ok(()),
+            _ if role => Ok(()),
+            _ => refuse("move a ticket to another model: a lane or worker may not"),
+        },
         // A recheck says the host, not the change, failed the check: a
         // role's claim, never a lane's about its own work.
         Command::Unpark(UnparkArgs { recheck: true, .. }) => match who {
@@ -1936,6 +1943,8 @@ mod tests {
             "-yyyy----",
         );
         row(&["unpark", "t-1", "--waive-proof"], &facts, "-yyyy----");
+        // models.md section 3: a lane never moves its ticket to a model.
+        row(&["unpark", "t-1", "--model", "m"], &facts, "yyyyy----");
         // A recheck says the host failed the check: the owner or a role
         // may, the lane whose check it is may not.
         row(&["unpark", "t-1", "--recheck"], &facts, "yyyyy----");
