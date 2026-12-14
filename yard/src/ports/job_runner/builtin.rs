@@ -229,6 +229,11 @@ pub fn run(
             spec.prompt = format!("{}\n\n{lines}", spec.prompt.trim_end());
         }
     }
+    // The foreground rule goes on every harness and comes last, after the
+    // ending's lines (`docs/design/harness.md`, section 1).
+    if let Some(section) = order.every_job.as_deref() {
+        spec.prompt = format!("{}\n\n{}\n", spec.prompt.trim_end(), section.trim_end());
+    }
     // Where the worktree was before the session: a head that moved is a
     // commit the job made, which the format run amends.
     let started = order
