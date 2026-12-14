@@ -60,6 +60,24 @@ What each control does is `console-api.md`'s: The thread's bar, A post's actions
 - Selecting text in one post offers Quote: on iPhone just below the selection, on the Mac above it and in the right-click menu.
 - Each write and each platform's way in has a test.
 
+## Glyphs and words on buttons
+
+A button whose action every phone user knows is a glyph, on iPhone and on the Mac. A button that answers, confirms or changes something keeps its words.
+
+| Action | Glyph |
+|---|---|
+| Send | an arrow pointing up |
+| Back | a chevron pointing left |
+| Attach, and Photo and File behind it | + opening its menu (The box on iPhone); the menu's rows keep their words |
+| Previous and Next, in search's bar | chevrons pointing up and down |
+| Close | × |
+| Retry, on a file or image that failed | a circular arrow |
+| Search and Settings | a magnifier and a gear |
+
+- Words stay on a card's answers and options, on Answer, and on Sign in and Cancel. A glyph there would hide what is being agreed to or sent.
+- Every glyph is drawn in the mock's style: a 24-unit outline with a stroke of 2 and round ends, at 20 to 22px in the text's colour, from the same folder as the tab icons.
+- Every glyph keeps its action's name as its VoiceOver label, shows it as a tooltip on the Mac while the pointer rests on it, and has a target of at least 44 by 44 points.
+
 ## On the Mac
 
 The menu bar is Rune's `native_menu`, with the standard items and these commands (D-307-1). The menu shows each key. A command that cannot run on the screen drawn is disabled.
@@ -250,7 +268,7 @@ The reply box and the new-thread box on iPhone take the whole width, so the text
 
 - Every control in the row is an icon of 22px with a target of at least 44 by 44 points, and a VoiceOver label: "Attach", "Paste" and "Send".
 - The paste control stays in the row and never goes in the menu, because the system draws it and requires it to be on screen.
-- The Mac keeps its box as it is: it attaches by its picker, paste and drop (Files on a post in the app).
+- The Mac keeps its box's layout: it attaches by its picker, paste and drop (Files on a post in the app). Its Send is the arrow glyph (Glyphs and words on buttons).
 
 ## Search in the app
 
