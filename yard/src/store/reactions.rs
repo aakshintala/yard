@@ -14,13 +14,13 @@
 
 use std::collections::HashMap;
 
-use rusqlite::params;
+use rusqlite::{OptionalExtension, params};
 use serde::Serialize;
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::commitments::YARDD;
 use super::{
-    NewPost, OWNER, Post, PostKind, QuestionBody, Store, StoreError, Subject, SubjectKind,
+    NewPost, OWNER, Post, PostKind, QuestionBody, Store, StoreError, Subject, SubjectKind, Wake,
 };
 
 /// How long after the first reaction to a post its author's item is sent.
@@ -102,6 +102,10 @@ impl Store {
                 topic: root.id,
             });
         }
+        // A window that has run out is settled as it stood at its deadline
+        // before this reaction joins the post's reactions, so the reaction
+        // opens the next window and is not in the item sent for this one.
+        self.settle_expired(post)?;
         let at = self.now();
         let added = self.conn.execute(
             "INSERT OR IGNORE INTO reactions (post_id, \"by\", emoji, at) VALUES (?1, ?2, ?3, ?4)",
@@ -133,10 +137,17 @@ impl Store {
                 topic: root.id,
             });
         }
+        let tx = self.join()?;
+        // Taken back after its window ran out, a reaction still counts in
+        // the item that window sends.
+        self.settle_expired(post)?;
         self.conn.execute(
             "DELETE FROM reactions WHERE post_id = ?1 AND \"by\" = ?2 AND emoji = ?3",
             params![post, by, emoji],
         )?;
+        if let Some(tx) = tx {
+            tx.commit()?;
+        }
         Ok(())
     }
 
@@ -186,9 +197,9 @@ impl Store {
     }
 
     /// Send each item whose window has passed: one `report` from `yardd`
-    /// to the post's author naming the reactions made since the window
-    /// opened that are still there, and wake the author; nothing when none
-    /// is. yardd's tick calls it. Returns the items written.
+    /// to the post's author naming the reactions made in the window that
+    /// are still there, and wake the author; nothing when none is. yardd's
+    /// tick calls it. Returns the items written.
     pub fn send_reactions(&self) -> Result<Vec<Post>, StoreError> {
         let now = self.now().0;
         let due: Vec<(i64, i64)> = self
@@ -203,19 +214,52 @@ impl Store {
             .collect::<Result<_, _>>()?;
         let mut sent = Vec::new();
         for (post_id, opened_at) in due {
-            let tx = self.transaction()?;
-            self.conn
-                .execute("DELETE FROM reaction_windows WHERE post_id = ?1", [post_id])?;
-            let post = self.post(post_id)?;
+            sent.extend(self.deliver_window(post_id, opened_at)?);
+        }
+        Ok(sent)
+    }
+
+    /// Deliver the window of `post` if it has run out: a reaction or a
+    /// removal made after the deadline and before the tick must not change
+    /// what the window sends.
+    fn settle_expired(&self, post: i64) -> Result<(), StoreError> {
+        let opened: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT opened_at FROM reaction_windows
+                 WHERE post_id = ?1 AND opened_at + ?2 <= ?3",
+                params![post, WINDOW_MS, self.now().0],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if let Some(opened_at) = opened {
+            self.deliver_window(post, opened_at)?;
+        }
+        Ok(())
+    }
+
+    /// Close the window of `post_id`, opened at `opened_at`, and send its
+    /// item: the reactions made from the opening up to, not including, the
+    /// deadline, by anyone but the author, that are still there. A post
+    /// whose author is no longer a configured role gets none.
+    fn deliver_window(&self, post_id: i64, opened_at: i64) -> Result<Option<Post>, StoreError> {
+        let tx = self.join()?;
+        self.conn
+            .execute("DELETE FROM reaction_windows WHERE post_id = ?1", [post_id])?;
+        let post = self.post(post_id)?;
+        let mut item = None;
+        if self.is_role(&post.sender) {
             let rows: Vec<(String, String)> = self
                 .conn
                 .prepare(
                     "SELECT \"by\", emoji FROM reactions
-                     WHERE post_id = ?1 AND \"by\" <> ?2 AND at >= ?3 ORDER BY at, rowid",
+                     WHERE post_id = ?1 AND \"by\" <> ?2 AND at >= ?3 AND at < ?4
+                     ORDER BY at, rowid",
                 )?
-                .query_map(params![post_id, post.sender, opened_at], |row| {
-                    Ok((row.get(0)?, row.get(1)?))
-                })?
+                .query_map(
+                    params![post_id, post.sender, opened_at, opened_at + WINDOW_MS],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )?
                 .collect::<Result<_, _>>()?;
             let mut reactors: Vec<(String, Vec<String>)> = Vec::new();
             for (by, emoji) in rows {
@@ -225,7 +269,7 @@ impl Store {
                 }
             }
             if !reactors.is_empty() {
-                let item = self.new_post(&NewPost {
+                let sent = self.new_post(&NewPost {
                     sender: YARDD.to_string(),
                     addressee: Some(post.sender.clone()),
                     kind: PostKind::Report,
@@ -239,19 +283,24 @@ impl Store {
                 let startable = self.routing.activating.contains_key(&post.sender)
                     && (owner_reacted || !self.routing.unbudgeted.contains(&post.sender));
                 if startable {
-                    self.queue_activation(
-                        &post.sender,
-                        Subject::of(SubjectKind::Post, Some(item.id)),
-                        item.ticket,
-                        false,
-                        YARDD,
-                    )?;
+                    // The wake a `wake_on` match of this report queues, so
+                    // a role with `post:report` has one activation, not two;
+                    // it settles on a clean exit with no reply, as nothing
+                    // replies to a reaction.
+                    let wake = Subject {
+                        kind: SubjectKind::Due,
+                        id: Some(sent.id),
+                        wake: Some(Wake::Post),
+                    };
+                    self.queue_activation(&post.sender, wake, sent.ticket, false, YARDD)?;
                 }
-                sent.push(item);
+                item = Some(sent);
             }
+        }
+        if let Some(tx) = tx {
             tx.commit()?;
         }
-        Ok(sent)
+        Ok(item)
     }
 }
 

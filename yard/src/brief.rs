@@ -2419,7 +2419,7 @@ fn ask(subject: Subject, about: &About, repeating: bool) -> Part {
         ),
         SubjectKind::Due if subject.wake.is_some() => format!(
             "A `wake_on` trigger of yours matched {}{ticket}: do what your charter asks of it. \
-             Stop once you have acted, or when it needs nothing.",
+             Stop once you have acted, or when it needs nothing; a reaction report asks no reply.",
             subject.written_id().unwrap_or_default()
         ),
         SubjectKind::Due => format!(

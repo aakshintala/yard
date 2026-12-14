@@ -305,14 +305,13 @@ fn a_reaction_to_the_owners_post_dates_the_unread_mark() {
     assert_eq!(store.reacted_to_owner_at(owners.id).unwrap(), None);
 }
 
-#[test]
-fn the_item_wakes_an_activating_author() {
-    let (store, clock) = store();
+/// A store whose surveyor takes activations, waking on `wake_on`.
+fn waking(store: Store, wake_on: &[&str]) -> Store {
     let mut routing = crate::store::ParkRouting::default();
     routing.activating.insert(
         "surveyor".to_string(),
         crate::store::Activating {
-            wake_on: Vec::new(),
+            wake_on: wake_on.iter().map(|word| word.to_string()).collect(),
             max_parallel: 3,
             max_minutes: 30,
             max_tokens_per_day: Some(1_000_000),
@@ -320,7 +319,13 @@ fn the_item_wakes_an_activating_author() {
             always_max_bytes: 8000,
         },
     );
-    let store = store.with_routing(routing);
+    store.with_routing(routing)
+}
+
+#[test]
+fn the_item_wakes_an_activating_author() {
+    let (store, clock) = store();
+    let store = waking(store, &[]);
     let root = thread(&store);
     let before = store.activations(Some("surveyor"), None).unwrap().len();
     store.react(root.id, "flywheel", "+1").unwrap();
@@ -328,7 +333,157 @@ fn the_item_wakes_an_activating_author() {
     let item = store.send_reactions().unwrap().remove(0);
     let woken = store.activations(Some("surveyor"), None).unwrap();
     assert_eq!(woken.len(), before + 1);
-    assert_eq!(woken.last().unwrap().subject, format!("post:{}", item.id));
+    assert_eq!(woken.last().unwrap().subject, format!("due:P-{}", item.id));
+}
+
+/// F-3424: nothing replies to a reaction, so the wake settles on a clean
+/// exit, and a role that posts nothing is neither restarted nor alerted.
+#[test]
+fn a_woken_author_that_exits_cleanly_without_a_reply_is_settled() {
+    let (store, clock) = store();
+    let store = waking(store, &[]);
+    let root = thread(&store);
+    store.react(root.id, "flywheel", "+1").unwrap();
+    later(&clock, WINDOW_MS as u64);
+    store.send_reactions().unwrap();
+    let woken = store.activations(Some("surveyor"), None).unwrap();
+    let id = woken.last().unwrap().id;
+    let ended = store
+        .end_activation(
+            id,
+            crate::store::Exit::Job { succeeded: true },
+            &crate::store::Ended::default(),
+        )
+        .unwrap();
+    assert_eq!(ended.end_reason, Some(crate::store::EndReason::Settled));
+    let live: Vec<_> = store
+        .activations(Some("surveyor"), None)
+        .unwrap()
+        .into_iter()
+        .filter(|row| row.state != crate::store::ActivationState::Ended)
+        .collect();
+    assert!(live.is_empty(), "{live:?}");
+}
+
+/// F-3426: a `wake_on` of `post:report` already wakes for the item; the
+/// reaction's own wake is that one, not a second.
+#[test]
+fn a_wake_on_report_and_the_reaction_wake_are_one_activation() {
+    let (store, clock) = store();
+    let store = waking(store, &["post:report"]);
+    let root = thread(&store);
+    let before = store.activations(Some("surveyor"), None).unwrap().len();
+    store.react(root.id, "flywheel", "+1").unwrap();
+    later(&clock, WINDOW_MS as u64);
+    let item = store.send_reactions().unwrap().remove(0);
+    let woken = store.activations(Some("surveyor"), None).unwrap();
+    assert_eq!(woken.len(), before + 1, "{woken:?}");
+    assert_eq!(woken.last().unwrap().subject, format!("due:P-{}", item.id));
+}
+
+/// F-3425, F-3428: an author removed during the window gets nothing, and
+/// the window does not hold up the items behind it.
+#[test]
+fn an_author_removed_in_the_window_gets_none_and_blocks_no_one() {
+    let (store, clock) = store();
+    let root = thread(&store);
+    let answer = store.new_post(&reply("flywheel", root.id, "ok")).unwrap();
+    store.react(root.id, "flywheel", "+1").unwrap();
+    later(&clock, 10);
+    store.react(answer.id, "surveyor", "+1").unwrap();
+    store
+        .record_role_removed("surveyor", OWNER, &[], &[])
+        .unwrap();
+    let mut routing = crate::store::ParkRouting::default();
+    routing.roles.retain(|role| role != "surveyor");
+    let store = store.with_routing(routing);
+    later(&clock, WINDOW_MS as u64);
+    let items = store.send_reactions().unwrap();
+    assert_eq!(items.len(), 1, "{items:?}");
+    assert_eq!(items[0].addressee, "flywheel");
+    assert!(store.send_reactions().unwrap().is_empty());
+}
+
+/// The bodies of the items yardd has sent, oldest first.
+fn items(store: &Store) -> Vec<String> {
+    store
+        .conn
+        .prepare("SELECT body FROM posts WHERE sender = 'yardd' ORDER BY id")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+/// F-3427: a window is settled as it stood at its deadline, not as the
+/// next tick finds it.
+#[test]
+fn a_removal_after_the_deadline_and_before_the_tick_does_not_unsend_the_item() {
+    let (store, clock) = store();
+    let root = thread(&store);
+    store.react(root.id, "flywheel", "+1").unwrap();
+    later(&clock, WINDOW_MS as u64 + 100);
+    store.unreact(root.id, "flywheel", "+1").unwrap();
+    assert_eq!(
+        items(&store),
+        [format!(
+            "flywheel reacted +1 to your post {}: Merge is safe",
+            root.id
+        )]
+    );
+    assert!(store.send_reactions().unwrap().is_empty());
+    assert!(chips(&store, root.id).is_empty());
+}
+
+#[test]
+fn a_reaction_after_the_deadline_and_before_the_tick_waits_for_its_own_window() {
+    let (store, clock) = store();
+    let root = thread(&store);
+    store.react(root.id, "flywheel", "+1").unwrap();
+    later(&clock, WINDOW_MS as u64 + 100);
+    store.react(root.id, OWNER, "🎉").unwrap();
+    assert_eq!(items(&store).len(), 1);
+    assert!(items(&store)[0].starts_with("flywheel reacted +1 to"));
+    assert!(store.send_reactions().unwrap().is_empty());
+    later(&clock, WINDOW_MS as u64);
+    let second = store.send_reactions().unwrap();
+    assert_eq!(second.len(), 1);
+    assert!(
+        second[0].body.starts_with("owner reacted 🎉 to"),
+        "{}",
+        second[0].body
+    );
+}
+
+/// F-3429: a reaction made in the millisecond a window ends belongs to the
+/// next window, whether a write or the tick closes the first, and the
+/// first item does not repeat in the second.
+#[test]
+fn a_reaction_in_the_millisecond_a_window_ends_is_not_sent_twice() {
+    for tick_first in [false, true] {
+        let (store, clock) = store();
+        let root = thread(&store);
+        store.react(root.id, "flywheel", "+1").unwrap();
+        later(&clock, WINDOW_MS as u64);
+        if tick_first {
+            assert_eq!(store.send_reactions().unwrap().len(), 1);
+        }
+        store.react(root.id, OWNER, "🎉").unwrap();
+        later(&clock, WINDOW_MS as u64);
+        store.send_reactions().unwrap();
+        assert_eq!(
+            items(&store),
+            [
+                format!(
+                    "flywheel reacted +1 to your post {}: Merge is safe",
+                    root.id
+                ),
+                format!("owner reacted 🎉 to your post {}: Merge is safe", root.id),
+            ],
+            "tick first: {tick_first}"
+        );
+    }
 }
 
 #[test]
