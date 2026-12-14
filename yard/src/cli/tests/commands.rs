@@ -651,6 +651,9 @@ fn a_post_line_has_eight_fields_and_its_body_reverses() {
         headline: None,
         quiet: false,
         detail: None,
+        card: None,
+        card_text: None,
+        card_answer: None,
     };
     let line = post_line(&post);
     let fields: Vec<&str> = line.split('\t').collect();
