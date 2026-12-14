@@ -19,10 +19,10 @@ use super::*;
 use crate::ports::job_runner::MergeConflict;
 use crate::store::{Cause, Finding, FindingState, TicketKind};
 use crate::testing::wait::{self, wait_until};
-use crate::types::FindingId;
-use crate::types::{CommitSha, ReviewId, TicketId, Tier};
+use crate::types::{CommitSha, FindingId, ReviewId, TicketId, Tier};
 
 mod every_job;
+mod measure;
 mod pasted_text;
 mod sccache;
 mod test_report;
