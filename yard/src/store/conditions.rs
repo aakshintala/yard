@@ -856,19 +856,19 @@ impl Store {
     /// with `body`. An alert from before alerts to a role were topics gets
     /// the clearing line as a note replying to it, as it did then.
     fn clear_alert(&self, name: &str, alert: i64, body: &str) -> Result<(), StoreError> {
-        // The roles the alert went to, as it was raised: its own addressee
-        // and each copy kept for it, then the roles `[alerts]` names now,
-        // for a copy written before copies were kept.
-        let (role, also) = self.condition_roles_now(name);
-        let mut roots = vec![(self.post(alert)?.addressee, alert)];
+        // The roles the alert went to, as it was raised: its own addressee,
+        // each copy kept for it, and each copy written before copies were
+        // kept, found by its text. None of it reads `[alerts]`, which may
+        // name other roles by now.
+        let role = self.condition_role(name);
+        let root = self.post(alert)?;
+        let mut roots = vec![(root.addressee.clone(), alert)];
         for copy in self.alert_copies(name)? {
             roots.push((self.post(copy)?.addressee, copy));
         }
-        for to in &also {
-            if let Some(copy) = self.alert_copy(alert, to)?
-                && !roots.iter().any(|(_, root)| *root == copy)
-            {
-                roots.push((to.clone(), copy));
+        for (to, copy) in self.untracked_copies(&root)? {
+            if !roots.iter().any(|(_, kept)| *kept == copy) {
+                roots.push((to, copy));
             }
         }
         for (to, root) in roots {
@@ -1165,6 +1165,27 @@ impl Store {
             )
             .optional()?)
     }
+
+    /// The copies of alert `root` to roles other than its own, whoever they
+    /// went to: yardd's alerts after it with its text. A copy written
+    /// before copies were kept in `alert_copies` is found only so.
+    fn untracked_copies(
+        &self,
+        root: &crate::store::Post,
+    ) -> Result<Vec<(String, i64)>, StoreError> {
+        Ok(self
+            .conn
+            .prepare(
+                "SELECT addressee, id FROM posts
+                 WHERE id > ?1 AND sender = 'yardd' AND kind = 'alert' AND body = ?2
+                   AND addressee IS NOT NULL AND addressee IS NOT ?3
+                 ORDER BY id",
+            )?
+            .query_map(params![root.id, root.body, root.addressee], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })?
+            .collect::<Result<_, _>>()?)
+    }
 }
 
 #[cfg(test)]
@@ -1237,6 +1258,34 @@ mod tests {
             posts_to(&store, "design").is_empty(),
             "no copy was written to design, so nothing clears there"
         );
+    }
+
+    /// F-3469, F-3476: an alert raised before copies were kept has its
+    /// flywheel copy only as a post. The alert's end closes it, whatever
+    /// `[alerts] github` lists by then.
+    #[test]
+    fn a_github_alert_from_before_copies_were_kept_closes_its_copy_after_a_route_change() {
+        for github in ["[\"ops\", \"pace\"]", "\"ops\""] {
+            let (mut store, _) = store();
+            let t = ticket(&store, "a", &[]).id;
+            store.condition_hold("github", t).unwrap();
+            assert!(store.condition_alert("github", 0, Some("down")).unwrap());
+            assert_eq!(
+                open_alerts(&store, &["switchyard", "flywheel"]),
+                [true, true]
+            );
+            // The upgrade: no copy was recorded for the alert before it.
+            store.conn.execute("DELETE FROM alert_copies", []).unwrap();
+            store
+                .set_routing(routed(&format!("github = {github}")))
+                .unwrap();
+            assert!(store.condition_release("github", t).unwrap());
+            assert_eq!(
+                open_alerts(&store, &["switchyard", "flywheel"]),
+                [false, false],
+                "github = {github}"
+            );
+        }
     }
 
     /// The five alerts that are not conditions' own: a key's list reaches

@@ -604,7 +604,20 @@ impl Store {
         if by == OWNER || by == YARDD {
             return Ok(());
         }
-        let Some(alert) = self.alert_of_post(root.id)? else {
+        // A role's close of a copy is a close of the alert it copies.
+        let copy_of: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT key FROM alert_copies WHERE post = ?1",
+                [root.id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let alert = match copy_of {
+            Some(key) => self.open_alert(&key)?,
+            None => self.alert_of_post(root.id)?,
+        };
+        let Some(alert) = alert else {
             return Ok(());
         };
         if alert.ended_at.is_some() {
@@ -617,8 +630,9 @@ impl Store {
         let line = text
             .filter(|text| !text.trim().is_empty())
             .map_or_else(|| format!("{} closed this", cap(by)), str::to_string);
-        if let Some(card) = alert.owner {
-            self.close_if_open(card, &line)?;
+        // The primary's topic, when a copy's holder closed the alert.
+        for root in alert.post.into_iter().chain(alert.owner) {
+            self.close_if_open(root, &line)?;
         }
         self.close_alert_copies(&alert.key, &line)?;
         Ok(())

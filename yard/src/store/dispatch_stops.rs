@@ -208,7 +208,7 @@ impl Store {
                     "error": error, "count": count,
                 }),
             )?;
-            let role = self.routing.alerts.host.first().to_string();
+            let roles = &self.routing.alerts.host;
             let body = format!(
                 "Dispatch stopped: {node}:{model} on {host}. {count} {node} jobs in a row \
                  failed there before any model turn, with the same error: {error}\n\n\
@@ -222,12 +222,23 @@ impl Store {
             let _reset = ResetFlag(&self.keep_hosts);
             let post = self.new_post(&NewPost {
                 sender: "yardd".to_string(),
-                addressee: Some(role),
+                addressee: Some(roles.first().to_string()),
                 kind: PostKind::Alert,
                 ticket: None,
                 reply_to: None,
-                body,
+                body: body.clone(),
             })?;
+            // The roles after the first get the alert as it is.
+            for to in roles.rest() {
+                self.new_post(&NewPost {
+                    sender: "yardd".to_string(),
+                    addressee: Some(to.clone()),
+                    kind: PostKind::Alert,
+                    ticket: None,
+                    reply_to: None,
+                    body: body.clone(),
+                })?;
+            }
             self.conn.execute(
                 "UPDATE dispatch_stops SET alert = ?2 WHERE id = ?1",
                 params![id, post.id],
@@ -585,5 +596,49 @@ mod tests {
         }
         assert!(store.dispatch_stops().unwrap().is_empty());
         assert!(alerts(&store).is_empty());
+    }
+
+    /// F-3468: a key's list reaches every role it names. A stop's alert goes
+    /// to each role `[alerts] host` lists, once.
+    #[test]
+    fn a_stop_alerts_every_role_the_host_key_lists() {
+        let (mut store, _) = store();
+        let text = format!(
+            "{}\n[roles.ops]\n\n[roles.pace]\n\n[alerts]\nhost = [\"ops\", \"pace\"]\n",
+            crate::config::testing::text("yard.db")
+        );
+        let routing = crate::config::Config::parse(&text, std::path::Path::new(""))
+            .unwrap()
+            .park_routing();
+        store.set_routing(routing).unwrap();
+        for n in 1..=2 {
+            store
+                .dispatch_failed("box", "fix", "m", JobId(n), "error a", 2)
+                .unwrap();
+        }
+        let sent = |to: &str| -> Vec<String> {
+            store
+                .read_posts(&PostFilter {
+                    addressee: to,
+                    after: 0,
+                    kind: None,
+                    open_questions: false,
+                })
+                .unwrap()
+                .into_iter()
+                .filter(|post| {
+                    post.addressee == to && post.sender == "yardd" && post.kind == PostKind::Alert
+                })
+                .map(|post| post.body)
+                .collect()
+        };
+        let [first] = sent("ops").try_into().unwrap();
+        let [copy] = sent("pace").try_into().unwrap();
+        assert!(
+            first.starts_with("Dispatch stopped: fix:m on box"),
+            "{first}"
+        );
+        assert_eq!(first, copy);
+        assert!(alerts(&store).is_empty(), "the default role is not named");
     }
 }
