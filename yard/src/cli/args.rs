@@ -359,7 +359,14 @@ pub enum SlotCommand {
     },
     /// Free the slot `slot run` took. yardd only.
     #[command(hide = true)]
-    Free { key: String },
+    Free {
+        key: String,
+        /// The most memory the command's process group held at once, in MB,
+        /// when a sample found it (repos.md section 6).
+        #[arg(long)]
+        #[serde(default)]
+        peak_mem_mb: Option<u32>,
+    },
 }
 
 #[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
