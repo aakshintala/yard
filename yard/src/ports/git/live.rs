@@ -437,9 +437,25 @@ impl LiveGit {
     }
 
     /// The lock of the clone `worktree` belongs to: its repo is the
-    /// worktree's path below the root, less the ticket.
+    /// worktree's path below the root, less the ticket. Every caller fetches
+    /// or pushes, so the worktree's credential helper is set again to this
+    /// yard's when it names another: a worktree made before a deploy would
+    /// otherwise run the old binary, which may not read the new config.
     fn lock_clone_of(&self, worktree: &Worktree) -> Result<CloneLock, PortError> {
-        self.lock_clone_at(&worktree.path)
+        let lock = self.lock_clone_at(&worktree.path)?;
+        self.refresh_worktree_credentials(&worktree.path)?;
+        Ok(lock)
+    }
+
+    /// Set the worktree's helper again unless it is already this yard's.
+    fn refresh_worktree_credentials(&self, path: &Path) -> Result<(), PortError> {
+        let args = ["config", "--worktree", "--get-all", CREDENTIAL_HELPER];
+        let current = self.run(path, &args)?;
+        let expected = format!("\n{}\n", self.credential_helper());
+        if current.success && current.stdout == expected {
+            return Ok(());
+        }
+        self.set_worktree_credentials(path)
     }
 
     /// The lock of the clone the lane worktree at `path` belongs to.
@@ -4041,6 +4057,32 @@ mod tests {
         // Again: no helper twice.
         sandbox.git.worktree(REPO, TICKET).unwrap();
         assert_eq!(get(helper), expected);
+    }
+
+    #[test]
+    fn a_push_after_a_deploy_asks_the_new_binarys_helper() {
+        let mut sandbox = Sandbox::new();
+        sandbox.git.yard = Some(PathBuf::from("/old/yard"));
+        let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+        sandbox.write(&worktree.path, "work", "one\n");
+        sandbox.git.commit(&worktree, "t-7: work").unwrap();
+
+        // A deploy: yardd restarts on another binary and pushes the recorded
+        // worktree without making it again.
+        sandbox.git.yard = Some(PathBuf::from("/new/yard"));
+        sandbox.git.push(&worktree).unwrap();
+
+        let helper = sandbox.run(
+            &worktree.path,
+            &[
+                "config",
+                "--worktree",
+                "--get-all",
+                "credential.https://github.com.helper",
+            ],
+        );
+        assert!(helper.contains("/new/yard"), "helpers: {helper:?}");
+        assert!(!helper.contains("/old/yard"), "helpers: {helper:?}");
     }
 
     #[test]
