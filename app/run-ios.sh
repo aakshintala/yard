@@ -1,6 +1,7 @@
 #!/bin/bash
 # Builds for the iPhone simulator, wraps the binary in target/ios/Yard.app (signed ad hoc) and
-# runs it on a simulator: UDID=<id> if given, else a booted iPhone, else the first available one.
+# runs it on a simulator: UDID=<id> if given, else the iPhone named $SIM_NAME (default "iPhone 17",
+# the one simulator the Mac keeps), else a booted iPhone, else the first available one.
 # NO_GUI=1 leaves the Simulator window closed.
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -13,8 +14,9 @@ if [ -z "${UDID:-}" ]; then
   UDID=$(xcrun simctl list -j devices available | python3 -c '
 import json, sys
 devices = [d for ds in json.load(sys.stdin)["devices"].values() for d in ds if d["name"].startswith("iPhone")]
+named = [d for d in devices if d["name"] == sys.argv[1]]
 booted = [d for d in devices if d["state"] == "Booted"]
-print((booted or devices or [{"udid": ""}])[0]["udid"])')
+print((named or booted or devices or [{"udid": ""}])[0]["udid"])' "${SIM_NAME:-iPhone 17}")
 fi
 if [ -z "$UDID" ]; then
   echo "No iPhone simulator is available. Add one in Xcode, under Settings, Components." >&2
