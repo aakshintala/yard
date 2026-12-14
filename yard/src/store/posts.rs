@@ -1193,7 +1193,7 @@ impl Store {
         // The owner's plain note to a role is a reply in its standing topic
         // (roles.md section 10, D-208-1).
         let standing = self.standing_post(new, tags, cc, work, quiet)?;
-        let standing_role = standing.as_ref().and(new.addressee.clone());
+        let standing_role = self.standing_owed(new, tags, standing.is_some())?;
         let new = standing.as_ref().unwrap_or(new);
         if quiet {
             self.check_quiet(new, tags, cc)?;

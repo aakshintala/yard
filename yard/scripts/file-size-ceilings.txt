@@ -1078,7 +1078,7 @@
 # t-778: the tests that unpark refuses a questions park, with or without a ruling or --recheck, stay beside the parked_on_questions tests
 2363 yard/src/cli/tests/parks.rs
 # t-208 (roles.md R17): as merged with main, the standing topic's console tests
-2996 yard/src/service/console/tests/threads.rs
+2939 yard/src/service/console/tests/threads.rs
 # t-208 (roles.md R17): as merged with main, Direct keeps the standing topic
 1898 yard/src/service/console/topics.rs
 # t-208 (roles.md R17): as merged with main, standing topics opened at start

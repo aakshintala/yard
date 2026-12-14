@@ -55,7 +55,7 @@ pub(super) fn pressed(
 }
 
 /// As [`write`], asserting 200: the reply.
-fn ok(world: &World, phone: &Authenticator, path: &str, body: Value) -> Value {
+pub(super) fn ok(world: &World, phone: &Authenticator, path: &str, body: Value) -> Value {
     let (code, value) = write(world, phone, path, &body);
     assert_eq!(code, "200", "{path} {body}: {value}");
     value
@@ -92,7 +92,13 @@ fn any_role(paths: BTreeSet<String>) -> BTreeSet<String> {
         .collect()
 }
 
-fn post(sender: &str, to: &str, kind: PostKind, reply_to: Option<i64>, body: &str) -> NewPost {
+pub(super) fn post(
+    sender: &str,
+    to: &str,
+    kind: PostKind,
+    reply_to: Option<i64>,
+    body: &str,
+) -> NewPost {
     NewPost {
         sender: sender.to_string(),
         addressee: Some(to.to_string()),
@@ -2024,15 +2030,6 @@ fn a_press_on_a_current_summary_starts_nothing_and_on_no_topic_answers_404() {
 }
 
 #[test]
-fn direct_names_no_standing_topic_yet() {
-    let (world, _phone) = enrolled_with("threads-standing", false);
-    assert_eq!(
-        json_of(&world, "/api/direct/surveyor")["standing"],
-        Value::Null
-    );
-}
-
-#[test]
 fn a_roles_plain_reply_asks_the_owner_nothing_and_a_question_or_an_alert_does() {
     let (world, phone) = enrolled_with("threads-who-owes", false);
     let needs_you = || json_of(&world, "/api/nav")["needs_you"].clone();
@@ -2939,58 +2936,4 @@ fn a_general_thread_tagging_only_the_triage_role_stays_in_general() {
         "the untagged and the explicitly addressed threads are still Direct"
     );
     assert_eq!(json_of(&world, "/api/nav")["general"]["open"], 1);
-}
-
-#[test]
-fn direct_names_the_standing_topic_and_the_composer_replies_in_it_even_when_a_role_is_tagged_in() {
-    let (world, phone) = enrolled_with("threads-standing-open", false);
-    let roles = world.config.role_names();
-    world.store.open_standing_topics(&roles).unwrap();
-    let standing = world.store.standing_topic("flywheel").unwrap().unwrap();
-    let direct = json_of(&world, "/api/direct/flywheel");
-    assert_eq!(direct["standing"], json!(standing));
-    let listed = |direct: &Value| -> Vec<i64> {
-        direct["topics"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|t| t["id"].as_i64().unwrap())
-            .collect()
-    };
-    assert!(listed(&direct).contains(&standing));
-    // A newer split topic exists, and the composer still writes in the standing one.
-    let newer = world
-        .store
-        .new_post(&post("flywheel", "owner", PostKind::Note, None, "A matter"))
-        .unwrap()
-        .id;
-    assert_ne!(newer, standing);
-    let sent = ok(
-        &world,
-        &phone,
-        &format!("/api/topics/{standing}/reply"),
-        json!({"text": "Hello again."}),
-    );
-    assert_eq!(
-        world.store.topic(standing).unwrap().replies.len(),
-        1,
-        "{sent}"
-    );
-    // The role tags another role in: the topic has three members, and stays in Direct.
-    world
-        .store
-        .new_post_placed(
-            &NewPost {
-                addressee: None,
-                ..post("flywheel", "all", PostKind::Reply, Some(standing), "Look.")
-            },
-            &["surveyor".to_string()],
-            &[],
-            None,
-            None,
-        )
-        .unwrap();
-    assert_eq!(world.store.topic(standing).unwrap().members.len(), 3);
-    let direct = json_of(&world, "/api/direct/flywheel");
-    assert!(listed(&direct).contains(&standing), "{direct}");
 }

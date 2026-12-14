@@ -170,6 +170,28 @@ impl Store {
             }))
     }
 
+    /// The role a standing topic's owner post is for, to tag so it owes the
+    /// post once a third member makes an untagged reply go to `all`: the
+    /// addressee of a note `rewritten` into the topic, or the topic's role
+    /// for an owner reply (the Direct composer) to a post in it with no tag.
+    pub(super) fn standing_owed(
+        &self,
+        new: &NewPost,
+        tags: &[String],
+        rewritten: bool,
+    ) -> Result<Option<String>, StoreError> {
+        if rewritten {
+            return Ok(new.addressee.clone());
+        }
+        match (new.sender == OWNER, new.kind, new.reply_to, tags.is_empty()) {
+            (true, PostKind::Reply, Some(id), true) => match self.topic_root(id) {
+                Ok(root) => self.standing_role(root.id),
+                Err(_) => Ok(None),
+            },
+            _ => Ok(None),
+        }
+    }
+
     /// What `restore` adds at its end for session `session`: the line of
     /// roles.md section 10 when it is a `dm` session, else nothing.
     pub fn restore_tail(&self, session: Option<i64>) -> Result<String, StoreError> {
