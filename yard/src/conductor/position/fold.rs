@@ -576,6 +576,7 @@ impl Facts {
                         files: files.clone(),
                         commit: commit.clone(),
                         full: None,
+                        merge_commit: None,
                     });
                 }
                 // Under every measure the reviews stand and the resolution's
@@ -587,12 +588,14 @@ impl Facts {
                     conflicted,
                     differs,
                     full,
+                    merge_commit,
                     ..
                 } => {
                     if let Some(repair) = facts.repairs.last_mut()
                         && &repair.commit == commit
                     {
                         repair.full = *full;
+                        repair.merge_commit = merge_commit.clone();
                     }
                     match full {
                         Some(_) => {
@@ -603,6 +606,7 @@ impl Facts {
                             commit: commit.clone(),
                             conflicted: conflicted.clone(),
                             differs: differs.clone(),
+                            merge_commit: merge_commit.clone(),
                         }),
                     }
                 }

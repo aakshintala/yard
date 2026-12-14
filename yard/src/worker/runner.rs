@@ -1359,9 +1359,12 @@ impl Runner {
                 GitCall::RenumberMigrations {
                     worktree,
                     migrations,
-                } => json(serde_json::to_value(
-                    git.renumber_migrations(&worktree, &migrations)?,
-                )),
+                    merge,
+                } => json(serde_json::to_value(git.renumber_migrations(
+                    &worktree,
+                    &migrations,
+                    &merge,
+                )?)),
                 GitCall::Reset { worktree, to } => {
                     json(serde_json::to_value(git.reset(&worktree, &to)?))
                 }
@@ -1400,6 +1403,13 @@ impl Runner {
                 GitCall::Resolution { worktree, commit } => {
                     json(serde_json::to_value(git.resolution(&worktree, &commit)?))
                 }
+                GitCall::FollowUp {
+                    worktree,
+                    merge,
+                    head,
+                } => json(serde_json::to_value(
+                    git.follow_up(&worktree, &merge, &head)?,
+                )),
                 GitCall::ChangedPaths { worktree } => {
                     json(serde_json::to_value(git.changed_paths(&worktree)?))
                 }

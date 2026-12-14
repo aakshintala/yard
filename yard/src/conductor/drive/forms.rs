@@ -466,7 +466,7 @@ pub(super) fn read_report(path: &str) -> String {
 /// An event as the name and payload the store appends.
 /// `resolved`, a `merge.resolved` measured on a merge of main, as the
 /// resolution of `head`, that merge amended by a renumber of the branch's
-/// migrations.
+/// migrations or a renumber commit on top of the job's own (t-802).
 pub(super) fn resolved_at(resolved: Event, head: &CommitSha) -> Event {
     match resolved {
         Event::MergeResolved {
@@ -475,6 +475,7 @@ pub(super) fn resolved_at(resolved: Event, head: &CommitSha) -> Event {
             added,
             dropped,
             full,
+            merge_commit,
             ..
         } => Event::MergeResolved {
             commit: head.clone(),
@@ -483,6 +484,7 @@ pub(super) fn resolved_at(resolved: Event, head: &CommitSha) -> Event {
             added,
             dropped,
             full,
+            merge_commit,
         },
         other => other,
     }

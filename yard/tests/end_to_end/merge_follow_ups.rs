@@ -1,0 +1,176 @@
+use super::*;
+
+// t-802, D-802-1: a conflict repair whose job commits after its merge commit.
+
+/// The last `merge.resolved` payload of `ticket`.
+fn last_resolved(world: &World, ticket: TicketId) -> serde_json::Value {
+    let events = world.store.events(ticket).unwrap();
+    let resolved = events.iter().rev().find(|e| e.name == "merge.resolved");
+    resolved.expect("a merge.resolved").payload.clone()
+}
+
+/// Runs the repair of the conflict at the CI wait under `migrations`, with
+/// `after` run in the repair job once its merge commit is made. Only the
+/// repair job's wait runs it: a later job's commit would move the head again.
+fn repair_then(
+    world: &World,
+    ticket: TicketId,
+    migrations: Option<Migrations>,
+    after: &dyn Fn(),
+) -> Report {
+    let worktree = world.worktree(ticket);
+    let repairing = Cell::new(false);
+    let started = |kind| {
+        repairing.set(kind == JobKind::Fix);
+        Ok(())
+    };
+    let wait = || {
+        if repairing.replace(false) {
+            world.git.changed(&worktree)?;
+            after();
+            world.git.leave_unchanged();
+        }
+        Ok(())
+    };
+    let jobs = Hooked {
+        inner: &world.jobs,
+        started: &started,
+        wait: &wait,
+    };
+    let mut conductor = Conductor {
+        jobs: &jobs,
+        ..world.conductor("lane-a")
+    };
+    conductor.config.migrations = migrations;
+    conductor.run(ticket).unwrap()
+}
+
+/// One commit of the job's own on top of the head.
+fn commit_on_top(world: &World) {
+    let follow_up = world.git.commit_from_outside();
+    world.git.set_head(follow_up);
+}
+
+fn waits_for_ci(report: &Report) -> bool {
+    matches!(
+        report.outcome,
+        Outcome::Wait {
+            step: Step::WaitCi,
+            ..
+        }
+    )
+}
+
+#[test]
+fn a_merge_and_a_format_fix_push_the_fix_and_record_the_merge_commit() {
+    let world = World::new();
+    let ticket = conflicting_at_ci_wait(&world);
+    conflict_in_widget(&world);
+    world.git.set_follow_up(vec![Remerged {
+        path: "src/widget.rs".to_string(),
+        conflicted: false,
+        added: 2,
+        removed: 2,
+    }]);
+
+    let report = repair_then(&world, ticket, None, &|| commit_on_top(&world));
+
+    assert!(waits_for_ci(&report), "{report:?}");
+    assert_eq!(world.git.pushed(), [sha("c1"), sha("c3")]);
+    let resolved = last_resolved(&world, ticket);
+    assert_eq!(resolved["commit"], "c3", "{resolved}");
+    assert_eq!(resolved["merge_commit"], "c2", "{resolved}");
+    assert_eq!(resolved["added"], 2, "{resolved}");
+    assert_eq!(resolved["dropped"], 2, "{resolved}");
+    assert!(resolved["full"].is_null(), "{resolved}");
+}
+
+#[test]
+fn a_follow_up_over_the_line_limit_resets_the_reviews() {
+    let world = World::new();
+    let ticket = conflicting_at_ci_wait(&world);
+    conflict_in_widget(&world);
+    let limit = world.conductor("lane-a").config.merge.limit;
+    world.git.set_follow_up(vec![Remerged {
+        path: "src/widget.rs".to_string(),
+        conflicted: false,
+        added: limit + 1,
+        removed: 0,
+    }]);
+    let reviews_before = jobs_of(&world, JobKind::Review).len();
+
+    let report = repair_then(&world, ticket, None, &|| commit_on_top(&world));
+    assert!(waits_for_ci(&report), "{report:?}");
+    let resolved = last_resolved(&world, ticket);
+    assert_eq!(resolved["full"], "added", "{resolved}");
+    assert_eq!(resolved["merge_commit"], "c2", "{resolved}");
+
+    let green = FakeGitHub::snapshot(&sha("c3"), CheckState::Passed);
+    world.github.set_pr(PrNumber(1), green).unwrap();
+    assert_eq!(world.run(ticket), done());
+    let reviews = jobs_of(&world, JobKind::Review);
+    assert!(reviews.len() > reviews_before, "{reviews:?}");
+    assert!(
+        reviews.iter().all(|review| review.merge_review.is_none()),
+        "{reviews:?}"
+    );
+}
+
+#[test]
+fn a_repair_with_a_second_merge_after_the_first_is_still_parked() {
+    let world = World::new();
+    let ticket = conflicting_at_ci_wait(&world);
+    conflict_in_widget(&world);
+
+    let report = repair_then(&world, ticket, None, &|| {
+        world.git.set_parents("m2", &["c2", "main1"]);
+        world.git.set_head(sha("m2"));
+    });
+
+    let Outcome::Park(park) = &report.outcome else {
+        panic!("{report:?}");
+    };
+    assert_eq!(park.reason, ParkReason::MergeConflict, "{park:?}");
+    assert!(
+        park.seen.contains("nor single-parent commits after one"),
+        "{park:?}"
+    );
+    assert_eq!(world.git.pushed(), [sha("c1")]);
+}
+
+#[test]
+fn a_renumber_after_a_follow_up_lands_as_a_commit_on_top() {
+    let world = World::new();
+    let ticket = conflicting_at_ci_wait(&world);
+    conflict_in_widget(&world);
+    world.git.set_renumber(vec![Renumber {
+        from: "202612111000_widgets.sql".to_string(),
+        to: "202612111101_widgets.sql".to_string(),
+        files: Vec::new(),
+    }]);
+    let migrations = Migrations {
+        dir: "src/store/migrations".to_string(),
+        version: VersionFormat::Minute,
+    };
+
+    let report = repair_then(&world, ticket, Some(migrations), &|| commit_on_top(&world));
+
+    assert!(waits_for_ci(&report), "{report:?}");
+    let events = world.store.events(ticket).unwrap();
+    let renumbered = events
+        .iter()
+        .find(|event| event.name == "migration.renumbered")
+        .expect("a migration.renumbered");
+    assert_eq!(renumbered.payload["commit"], "c4", "{renumbered:?}");
+    // The job's commits stay as they are: the renumber is a commit on c3.
+    assert_eq!(
+        world
+            .git
+            .parents(&world.worktree(ticket), &sha("c4"))
+            .unwrap(),
+        [sha("c3")]
+    );
+    assert_eq!(world.git.pushed(), [sha("c1"), sha("c4")]);
+    let resolved = last_resolved(&world, ticket);
+    assert_eq!(resolved["merge_commit"], "c2", "{resolved}");
+}

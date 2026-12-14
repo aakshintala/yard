@@ -388,6 +388,9 @@ pub struct Repaired {
     /// The measure that reset the reviews, from its `merge.resolved`; `None`
     /// when one `merge` review reads the resolution.
     pub full: Option<Full>,
+    /// The merge commit, from its `merge.resolved`, when the job committed
+    /// after it (t-802); `None` when `commit` is the merge.
+    pub merge_commit: Option<CommitSha>,
 }
 
 /// A merge of main whose resolution is to be reviewed (`merge.resolved`).
@@ -396,6 +399,9 @@ pub struct MergeResolved {
     pub commit: CommitSha,
     pub conflicted: Vec<String>,
     pub differs: Vec<String>,
+    /// The merge commit when the head `commit` has the job's commits after
+    /// it (t-802); `None` when `commit` is the merge.
+    pub merge_commit: Option<CommitSha>,
 }
 
 /// How many verifies in a row that leave a finding open park the ticket with

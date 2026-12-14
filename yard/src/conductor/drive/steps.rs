@@ -491,11 +491,22 @@ impl Conductor<'_> {
                 // merge never hides the resolution of the first.
                 let mut sections = Vec::new();
                 for resolved in resolutions {
-                    let resolution = self
-                        .git
-                        .resolution(worktree, &resolved.commit)?
-                        .unwrap_or_default();
-                    sections.push(resolution_section(ticket, resolved, &resolution));
+                    let merge = resolved.merge_commit.as_ref().unwrap_or(&resolved.commit);
+                    let resolution = self.git.resolution(worktree, merge)?.unwrap_or_default();
+                    // The job's commits after its merge (t-802): their diff
+                    // follows the resolution, so nothing goes unread.
+                    let follow_up = match &resolved.merge_commit {
+                        Some(merge) => {
+                            Some(self.git.follow_up(worktree, merge, &resolved.commit)?)
+                        }
+                        None => None,
+                    };
+                    sections.push(resolution_section(
+                        ticket,
+                        resolved,
+                        &resolution,
+                        follow_up.as_ref().map(|follow_up| follow_up.diff.as_str()),
+                    ));
                 }
                 let spec = JobSpec {
                     models: None,

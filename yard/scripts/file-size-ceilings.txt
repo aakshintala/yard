@@ -1075,3 +1075,9 @@
 1808 app/src/ui_tests.rs
 # t-181: the merges of main with the builds measures grew the store module past main's ceiling
 1693 yard/src/store/mod.rs
+# t-802: the worker protocol's FollowUp call and the merge commit a renumber reads
+1503 yard/src/worker/protocol.rs
+# t-802: the runner dispatches the FollowUp call
+1800 yard/src/worker/runner.rs
+# t-802: the folded resolutions carry merge_commit
+1966 yard/tests/position_fold.rs

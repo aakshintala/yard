@@ -19,6 +19,14 @@ pub(super) fn merge_note(repairs: &[Repaired]) -> String {
         .to_string();
     for repair in repairs {
         let (main, commit) = (&repair.main, &repair.commit);
+        // The job's commits after its merge, named so a reader finds them
+        // (t-802).
+        let repaired = match &repair.merge_commit {
+            Some(merge) => {
+                format!("{merge}, with the commits after it up to {commit} ({merge}..{commit})")
+            }
+            None => commit.to_string(),
+        };
         let review = match repair.full {
             None => format!(
                 "one review of the resolution reads it on {commit}: each file where the merge \
@@ -32,7 +40,7 @@ pub(super) fn merge_note(repairs: &[Repaired]) -> String {
             ),
         };
         note.push_str(&format!(
-            "\n\n- main {main}, conflicted in {}, repaired as {commit}: {review}.",
+            "\n\n- main {main}, conflicted in {}, repaired as {repaired}: {review}.",
             repair.files.join(", ")
         ));
     }
@@ -42,11 +50,13 @@ pub(super) fn merge_note(repairs: &[Repaired]) -> String {
 /// The merge review's section: the ticket's title for what this branch
 /// meant, per file the subjects of the base branch's commits since the merge
 /// base, and the diff of the resolution, which names only the files
-/// `merge.resolved` names.
+/// `merge.resolved` names. `follow_up` is the diff of the commits after the
+/// merge up to the head, when the job made any (t-802).
 pub(super) fn resolution_section(
     ticket: &Ticket,
     resolved: &MergeResolved,
     resolution: &Resolution,
+    follow_up: Option<&str>,
 ) -> String {
     let list = |files: &[String]| match files.is_empty() {
         true => "none".to_string(),
@@ -61,7 +71,7 @@ pub(super) fn resolution_section(
          Conflicted: {}. Differs from git's own merge: {}.\n\nThe base branch, per file, its \
          commits since the merge base:\n\n",
         ticket.id,
-        resolved.commit,
+        resolved.merge_commit.as_ref().unwrap_or(&resolved.commit),
         list(&resolved.conflicted),
         list(&resolved.differs)
     );
@@ -73,7 +83,15 @@ pub(super) fn resolution_section(
         text.push_str(&format!("- `{file}`: {subjects}\n"));
     }
     text.push_str(&undone_section(ticket, resolution));
-    format!("{text}\n## The resolution\n\n{}", resolution.diff)
+    let text = format!("{text}\n## The resolution\n\n{}", resolution.diff);
+    match follow_up {
+        Some(diff) => format!(
+            "{text}\n\n## After the merge\n\nThe commits after the merge commit, up to the \
+             head {}: review them as part of the resolution.\n\n{diff}",
+            resolved.commit
+        ),
+        None => text,
+    }
 }
 
 /// Per conflicted file, each change of either side the resolution undid: a
