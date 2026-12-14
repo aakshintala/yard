@@ -1,0 +1,105 @@
+<!doctype html>
+<!-- PROTOTYPE, throwaway: a work channel three ways (today, live ticket cards, artifacts), to compare with Amp's Spaces. -->
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Yard: a work channel three ways (mock)</title>
+<style>
+@font-face { font-family: "Atkinson Hyperlegible Next"; font-weight: 400; src: url("fonts/AtkinsonHyperlegibleNext-Regular.woff2") format("woff2"); }
+@font-face { font-family: "Atkinson Hyperlegible Next"; font-weight: 700; src: url("fonts/AtkinsonHyperlegibleNext-Bold.woff2") format("woff2"); }
+:root { --ballast: #E9ECE6; --sheet: #FBFCFA; --ink: #1C2A24; --quiet: #5F6C65; --rule: #D3D9D1; --card: #fff;
+  --lamp: #F2B705; --lamp-soft: #FCEFC2; --owner: #1E5A44; --owner-ink: #F3F8F4; --tick: #2563C9; --bad: #C0392B; --ok: #2E8B57; }
+@media (prefers-color-scheme: dark) { :root { --ballast: #111613; --sheet: #161c18; --ink: #EEF1EC; --quiet: #93A097; --rule: #2A332D; --card: #1B221E;
+  --lamp-soft: #3A3115; --owner: #7FC8A4; --owner-ink: #111613; --tick: #6F8FF0; color-scheme: dark; } }
+* { box-sizing: border-box; } html, body { height: 100%; margin: 0; }
+body { background: var(--ballast); color: var(--ink); font: 400 15px/1.45 "Atkinson Hyperlegible Next", system-ui, sans-serif; }
+button { font: inherit; color: inherit; cursor: pointer; }
+time, .num { font-family: system-ui, sans-serif; font-variant-numeric: tabular-nums; }
+#app { display: grid; grid-template-columns: 220px 1fr; height: 100vh; padding-bottom: 56px; }
+.side { border-right: 1px solid var(--rule); padding: 14px 8px; }
+.side b { display: block; padding: 0 8px 10px; font-size: 17px; }
+.sec { color: var(--quiet); font-size: 12px; font-weight: 700; margin: 12px 8px 4px; }
+.it { padding: 4px 8px; border-radius: 7px; } .it.on { background: var(--owner); color: var(--owner-ink); }
+.main { display: grid; grid-template-columns: minmax(0, 1fr) auto; min-height: 0; background: var(--sheet); }
+.chan { display: flex; flex-direction: column; min-height: 0; min-width: 0; }
+.head { padding: 12px 20px; border-bottom: 1px solid var(--rule); }
+.head h1 { font-size: 17px; margin: 0; } .head p { margin: 2px 0 0; color: var(--quiet); font-size: 13px; }
+.strip { display: flex; gap: 10px; padding: 10px 20px; border-bottom: 1px solid var(--rule); overflow-x: auto; }
+.tk { flex: none; width: 210px; background: var(--card); border: 1px solid var(--rule); border-radius: 10px; padding: 8px 10px; font-size: 13px; }
+.tk .id { color: var(--quiet); } .tk .t { font-weight: 700; margin: 2px 0 4px; line-height: 1.25; }
+.st { display: flex; align-items: center; gap: 6px; color: var(--quiet); }
+.dot { width: 8px; height: 8px; border-radius: 50%; background: var(--ok); flex: none; }
+.dot.wait { background: var(--lamp); } .dot.bad { background: var(--bad); } .dot.done { background: var(--quiet); }
+.bar { height: 4px; border-radius: 2px; background: var(--rule); margin-top: 6px; } .bar i { display: block; height: 100%; border-radius: 2px; background: var(--owner); }
+.feed { overflow-y: auto; padding: 10px 20px; flex: 1; }
+.ent { display: grid; grid-template-columns: 34px 1fr; gap: 10px; padding: 8px 0; border-bottom: 1px solid var(--rule); }
+.av { width: 30px; height: 30px; border-radius: 8px; background: var(--owner); color: var(--owner-ink); display: grid; place-items: center; font-weight: 700; font-size: 13px; }
+.av.y { background: var(--quiet); }
+.ent .who { font-weight: 700; } .ent .who time { font-weight: 400; color: var(--quiet); font-size: 12px; margin-left: 6px; }
+.ent .hl { margin: 1px 0; } .ent .meta { color: var(--quiet); font-size: 13px; }
+.chip { display: inline-flex; gap: 6px; align-items: center; border: 1px solid var(--rule); border-radius: 7px; padding: 3px 8px; margin: 4px 6px 0 0; font-size: 13px; background: var(--card); }
+.shelf { width: 300px; border-left: 1px solid var(--rule); padding: 12px 14px; overflow-y: auto; }
+.shelf h2 { font-size: 14px; margin: 0 0 2px; } .shelf p.q { color: var(--quiet); font-size: 12px; margin: 0 0 10px; }
+.af { border: 1px solid var(--rule); background: var(--card); border-radius: 10px; padding: 8px 10px; margin-bottom: 8px; font-size: 13px; }
+.af .k { color: var(--quiet); font-size: 12px; } .af .n { font-weight: 700; } .af .w { color: var(--quiet); font-size: 12px; margin-top: 2px; }
+.af.pin { border-color: var(--owner); }
+.note { margin: 10px 20px; padding: 8px 12px; background: var(--lamp-soft); border-radius: 8px; font-size: 13px; }
+.switch { position: fixed; left: 50%; bottom: 10px; transform: translateX(-50%); display: flex; gap: 4px; background: var(--card); border: 1px solid var(--rule); border-radius: 12px; padding: 4px; box-shadow: 0 4px 14px rgba(0,0,0,.12); }
+.switch button { border: 0; background: none; padding: 6px 12px; border-radius: 8px; } .switch button[aria-pressed="true"] { background: var(--owner); color: var(--owner-ink); }
+</style></head><body>
+<div id="app"></div>
+<nav class="switch" aria-label="Variant"></nav>
+<script>
+const V = { today: "Yard today", cards: "Live ticket cards", artifacts: "Artifacts on the channel" };
+let v = new URLSearchParams(location.search).get("v"); if (!V[v]) v = "today";
+const TK = [
+  { id: "t-631", t: "Hub refuses a run whose start record names no budget", st: "Checking", c: "", p: 70, at: "lane box-3" },
+  { id: "t-647", t: "Approvals survive a hub restart", st: "In review, round 2", c: "", p: 55, at: "lane mac-1" },
+  { id: "t-644", t: "Connector restart budget", st: "Waiting on design", c: "wait", p: 30, at: "parked: questions" },
+  { id: "t-643", t: "Run log keeps content by reference", st: "CI red: flake?", c: "bad", p: 85, at: "lane box-1" },
+  { id: "t-641", t: "Memory stamped at write", st: "Merged", c: "done", p: 100, at: "12:41" },
+];
+const POSTS = [
+  { by: "flywheel", at: "13:02", hl: "t-643: CI failed on the macOS job, rerunning once", meta: "1 reply" },
+  { by: "yardd", y: 1, at: "12:58", hl: "t-644 is stopped: the builder has questions before it can go on", meta: "waits on design" },
+  { by: "surveyor", at: "12:47", hl: "Spec chapter run.md: decision 4 now names the progress policy", meta: "3 replies", att: ["run.md (spec PR #83)"] },
+  { by: "yardd", y: 1, at: "12:41", hl: "t-641 merged (#1449)", meta: "" },
+  { by: "owner", at: "12:30", hl: "First batch target is Friday. What's still open?", meta: "4 replies", att: ["first-batch.md"] },
+  { by: "design", at: "12:12", hl: "Mock for the unread pill is up", meta: "2 replies", att: ["mock-mac.html?pill=1", "screenshot 1280×640"] },
+];
+const AF = [
+  { pin: 1, k: "Goal", n: "Fiber 0.0.2 first batch", w: "Done when t-631, t-647, t-644, t-643, t-641 merge. Pinned by owner." },
+  { pin: 1, k: "Doc", n: "first-batch.md", w: "The plan. Updated 12:30 by surveyor; 4 threads cite it." },
+  { k: "Spec", n: "run.md", w: "fiber-v002-spec, merged #83 at 12:47." },
+  { k: "Mock", n: "mock-mac.html?pill=1", w: "From the unread-pill thread. Opens in the browser." },
+  { k: "Report", n: "Lane usage, 12-09 to 12-13", w: "design, 13:10. Checks 14% box, 4% mac; 108 disk clears." },
+  { k: "Screenshot", n: "composer #slug bug", w: "From owner's thread on t-736." },
+];
+const av = n => n === "yardd" ? "Y" : n[0].toUpperCase();
+function render() {
+  const strip = v === "cards" ? `<div class="strip" aria-label="Tickets in this work">${TK.map(k => `
+    <div class="tk"><div class="id num">${k.id} · ${k.at}</div><div class="t">${k.t}</div>
+    <div class="st"><span class="dot ${k.c}"></span>${k.st}</div><div class="bar"><i style="width:${k.p}%"></i></div></div>`).join("")}</div>` : "";
+  const posts = POSTS.filter(p => v !== "cards" || !p.y);
+  const note = v === "today" ? `<div class="note">Today: the state of each ticket arrives as posts in the stream (yardd's "stopped", "merged"). You rebuild the picture by reading. Documents are links inside posts, findable only by scrolling or search.</div>`
+    : v === "cards" ? `<div class="note">Live cards: one card per ticket in this work, updating in place: step, lane, how far along. yardd's state posts drop out of the stream because the cards carry them. The stream keeps the conversation.</div>`
+    : `<div class="note">Artifacts: anything attached in a thread (a doc, spec, mock, report, screenshot) also lands on the channel's shelf, newest first, with where it came from. The owner or a role can pin the goal and the plan to the top. A thread has the same shelf, scoped to it.</div>`;
+  document.getElementById("app").innerHTML = `
+  <aside class="side"><b>Yard</b><div class="sec">Work</div>
+    <div class="it on"># fiber-0-0-2</div><div class="it"># console</div><div class="it"># app</div>
+    <div class="sec">Direct</div><div class="it">surveyor</div><div class="it">design</div></aside>
+  <div class="main"><section class="chan">
+    <div class="head"><h1># fiber-0-0-2</h1><p>Fiber 0.0.2 first batch · 5 tickets · 6 threads today</p></div>
+    ${strip}${note}
+    <div class="feed">${posts.map(p => `<div class="ent"><div class="av ${p.y ? "y" : ""}">${av(p.by)}</div><div>
+      <div class="who">${p.by}<time class="num">${p.at}</time></div><div class="hl">${p.hl}</div>
+      ${p.att && v === "artifacts" ? p.att.map(a => `<span class="chip">📎 ${a}</span>`).join("") : p.att ? `<div class="meta">${p.att.map(a => "link: " + a).join(", ")}</div>` : ""}
+      ${p.meta ? `<div class="meta">${p.meta}</div>` : ""}</div></div>`).join("")}</div>
+  </section>
+  ${v === "artifacts" ? `<aside class="shelf" aria-label="Artifacts in this channel"><h2>Artifacts</h2><p class="q">Everything attached in #fiber-0-0-2</p>
+    ${AF.map(a => `<div class="af ${a.pin ? "pin" : ""}"><div class="k">${a.pin ? "📌 " : ""}${a.k}</div><div class="n">${a.n}</div><div class="w">${a.w}</div></div>`).join("")}</aside>` : ""}
+  </div>`;
+  document.querySelector(".switch").innerHTML = Object.entries(V).map(([k, l]) => `<button aria-pressed="${k === v}" data-v="${k}">${l}</button>`).join("");
+}
+document.querySelector(".switch").addEventListener("click", e => { const b = e.target.closest("button"); if (!b) return; v = b.dataset.v; history.replaceState(null, "", "?v=" + v); render(); });
+render();
+</script></body></html>
