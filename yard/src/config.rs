@@ -912,9 +912,9 @@ impl Grant {
 
 /// The fixed budgets of brief parts 1 (`briefs/activation.md`) and 9 (the
 /// ask), section 6. Part 1 rose from 6,000 when it gained the helper job
-/// commands (harness.md H9), to 6,600 for the `--seen` rule (t-364), and to
-/// 6,700 for the reaction line (t-448).
-pub const PREAMBLE_MAX_BYTES: usize = 6700;
+/// commands (harness.md H9), to 6,600 for `--seen` (t-364), to 6,700 for the
+/// reaction line (t-448), and to 7,700 for cards and the path in `{{cards}}`.
+pub const PREAMBLE_MAX_BYTES: usize = 7700;
 pub const ASK_MAX_BYTES: usize = 1000;
 /// The heading and the blank lines a fixed text part wraps its text in
 /// (`## Charter`, a blank line, the text, a blank line). A charter's budget
