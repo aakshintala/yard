@@ -808,8 +808,8 @@ pub fn run(cli: &Cli) -> Result<Output, CliError> {
     // client reads and writes the local file, never yardd.
     match &cli.command {
         Command::Build(BuildCommand::Slot {
-            command: SlotCommand::Run { job, command },
-        }) => return slot_run::run(job, command, cli.config.as_deref(), &mut ask),
+            command: SlotCommand::Run { .. },
+        }) => return slot_run::run_bounded(cli, config.as_ref(), &token),
         Command::File {
             command: FileCommand::Get { id, out, by },
         } => return file::get(*id, out, by.clone(), &mut ask),
