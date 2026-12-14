@@ -104,6 +104,7 @@ const ENROL: &str = include_str!("../../console/enrol.html");
 const ENROL_JS: &str = include_str!("../../console/enrol.js");
 const VIEWER_JS: &str = include_str!("../../console/viewer.js");
 const ORIGIN_JS: &str = include_str!("../../console/origin.js");
+const CARD_JS: &str = include_str!("../../console/card.js");
 /// The service worker that shows notifications, the manifest that lets the
 /// console be added to the Home Screen, and its icon (console-api.md,
 /// Amendment 2026-12-05 (9), ticket 37).
@@ -636,6 +637,7 @@ impl Console {
             "/enrol" => Answer::asset("text/html; charset=utf-8", ENROL),
             "/enrol.js" => Answer::asset("text/javascript; charset=utf-8", ENROL_JS),
             "/origin.js" => Answer::asset("text/javascript; charset=utf-8", ORIGIN_JS),
+            "/card.js" => Answer::asset("text/javascript; charset=utf-8", CARD_JS),
             "/viewer.js" => Answer::asset("text/javascript; charset=utf-8", VIEWER_JS),
             "/sw.js" => Answer::asset("text/javascript; charset=utf-8", SW_JS),
             "/manifest.webmanifest" => Answer::asset("application/manifest+json", MANIFEST),

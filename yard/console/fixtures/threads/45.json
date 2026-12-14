@@ -1,0 +1,206 @@
+{
+  "activity": [],
+  "at": 1796200000000,
+  "ci_failed": null,
+  "closed_at": null,
+  "closed_by": null,
+  "continued_in": [],
+  "continues": null,
+  "from": "coordinator",
+  "headline": null,
+  "id": 45,
+  "keep_list": true,
+  "kind": "question",
+  "label": "Restart for updates",
+  "last": "When should the machines restart for updates?",
+  "last_at": 1796200000000,
+  "last_from": "coordinator",
+  "last_id": 45,
+  "members": [
+    "coordinator",
+    "owner"
+  ],
+  "muted": false,
+  "owes": [
+    "owner"
+  ],
+  "park_offer": null,
+  "posts": [
+    {
+      "answered": null,
+      "at": 1796200000000,
+      "card": {
+        "v": 1,
+        "fields": [
+          {
+            "type": "note",
+            "text": "Both machines have updates waiting. A restart stops the lanes on that machine for about ten minutes."
+          },
+          {
+            "key": "reason",
+            "type": "text",
+            "label": "Reason for the record"
+          },
+          {
+            "key": "keep",
+            "type": "text",
+            "label": "Anything to keep running",
+            "lines": "many"
+          },
+          {
+            "key": "lanes",
+            "type": "number",
+            "label": "Lanes left running",
+            "min": 0,
+            "max": 8,
+            "step": 1
+          },
+          {
+            "key": "wait",
+            "type": "number",
+            "label": "Minutes to wait for running jobs",
+            "min": 0,
+            "step": 5
+          },
+          {
+            "key": "day",
+            "type": "date",
+            "label": "Day",
+            "min": "2026-12-14",
+            "max": "2026-12-31"
+          },
+          {
+            "key": "start",
+            "type": "date",
+            "label": "Start",
+            "time": true,
+            "min": "2026-12-14T00:00",
+            "max": "2026-12-31T23:59"
+          },
+          {
+            "key": "drain",
+            "type": "check",
+            "label": "Drain the queue first"
+          },
+          {
+            "key": "first",
+            "type": "pick",
+            "label": "Machine to restart first",
+            "options": [
+              {
+                "label": "The box",
+                "value": "box"
+              },
+              {
+                "label": "The Mac",
+                "value": "mac"
+              }
+            ]
+          },
+          {
+            "key": "hosts",
+            "type": "pick",
+            "label": "Machines to restart",
+            "many": true,
+            "options": [
+              {
+                "label": "The box",
+                "value": "box"
+              },
+              {
+                "label": "The Mac",
+                "value": "mac"
+              },
+              {
+                "label": "The iPhone runner",
+                "value": "phone"
+              }
+            ]
+          }
+        ],
+        "buttons": [
+          {
+            "id": "go",
+            "label": "Schedule it",
+            "says": "Schedule the maintenance window",
+            "primary": true
+          },
+          {
+            "id": "later",
+            "label": "Ask me next week",
+            "says": "Ask again next week"
+          },
+          {
+            "id": "skip",
+            "label": "Not this month",
+            "says": "No maintenance window this month"
+          }
+        ],
+        "values": {
+          "reason": "",
+          "keep": "",
+          "lanes": 2,
+          "wait": 15,
+          "day": "2026-12-17",
+          "start": "2026-12-17T22:00",
+          "drain": true,
+          "first": null,
+          "hosts": [
+            "box",
+            "mac"
+          ]
+        }
+      },
+      "card_answer": null,
+      "card_rule": false,
+      "card_text": "Both machines have updates waiting. A restart stops the lanes on that machine for about ten minutes.\nReason for the record: (empty)\nAnything to keep running: (empty)\nLanes left running (0 to 8, step 1): 2\nMinutes to wait for running jobs (at least 0, step 5): 15\nDay (2026-12-14 to 2026-12-31): 2026-12-17\nStart (2026-12-14T00:00 to 2026-12-31T23:59): 2026-12-17T22:00\nDrain the queue first: yes\nMachine to restart first (one of: The box, The Mac): (none)\nMachines to restart (any of: The box, The Mac, The iPhone runner): The box, The Mac\n[Schedule it] [Ask me next week] [Not this month]",
+      "cc": [],
+      "detail": null,
+      "files": [],
+      "headline": "When should the machines restart for updates?",
+      "id": 45,
+      "kind": "question",
+      "picked_up": [],
+      "picked_up_by_all": false,
+      "question": {
+        "context": [
+          "The queue is shortest on Thursday night."
+        ],
+        "options": [],
+        "recommendation": "Thursday at 22:00, the box first."
+      },
+      "quote": null,
+      "reply_to": null,
+      "sender": "coordinator",
+      "tags": [],
+      "text": "When should the machines restart for updates?",
+      "to": "owner"
+    }
+  ],
+  "question": {
+    "context": [
+      "The queue is shortest on Thursday night."
+    ],
+    "options": [],
+    "recommendation": "Thursday at 22:00, the box first."
+  },
+  "reading": [],
+  "repliers": [],
+  "replies": 0,
+  "root_more": false,
+  "root_text": "When should the machines restart for updates?",
+  "sightings_7d": null,
+  "state": "open",
+  "summary": {
+    "text": null,
+    "upto": null,
+    "at": null,
+    "pending": false,
+    "error": null
+  },
+  "ticket": null,
+  "title": "When should the machines restart for updates?",
+  "to": "owner",
+  "unread": true,
+  "work": null
+}

@@ -5,8 +5,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const assert = require("node:assert/strict");
 
-const src = fs.readFileSync(path.join(__dirname, "app.js"), "utf8");
-const markdownSrc = fs.readFileSync(path.join(__dirname, "vendor", "markdown-it.min.js"), "utf8");
+const srcOf = f => fs.readFileSync(path.join(__dirname, f), "utf8"), src = srcOf("card.js") + "\n" + srcOf("app.js"), markdownSrc = srcOf("vendor/markdown-it.min.js");
 
 /* A page whose elements are made on first use, one per selector. `touch`: a coarse pointer, as a phone has. */
 function boot({ fixtures, fetch, get, hash = "", wide = false, touch = false, standalone = false, now = null, globals = {}, createElement = () => ({}), store = new Map() }) {
@@ -34,8 +33,8 @@ function boot({ fixtures, fetch, get, hash = "", wide = false, touch = false, st
     localStorage: { getItem: k => store.get(k) ?? null, setItem: (k, v) => store.set(k, v), removeItem: k => store.delete(k) },
     ...globals
   });
-  vm.runInContext(markdownSrc, ctx);   // index.html loads it before app.js
-  vm.runInContext(src, ctx);
+  vm.runInContext(markdownSrc, ctx);   // index.html loads it, then card.js and app.js
+  vm.runInContext(src, ctx);   // card.js and app.js as one script, as the page's scripts share one scope
   const run = code => vm.runInContext(code, ctx);
   booted.push(run);
   const click = async button => listeners.click({ target: { closest: () => button }, preventDefault() {} });
@@ -663,7 +662,7 @@ test("the header, the tab and the home-screen name read Yard, and no screen call
   // comments so a quote in a comment or a "//" in a string does not throw it off.
   const literals = src => (src.match(/\/\*[\s\S]*?\*\/|\/\/[^\n]*|"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|`(?:[^`\\]|\\.)*`/g) || []).filter(t => !t.startsWith("/"));
   assert.deepEqual(literals(`// it's "x"\nf('open the console', "a//b", \`c\`) /* 'd' */`), ["'open the console'", '"a//b"', "`c`"]);
-  for (const file of ["app.js", "enrol.js", "origin.js"]) {
+  for (const file of ["app.js", "card.js", "enrol.js", "origin.js"]) {
     const strings = literals(fs.readFileSync(path.join(__dirname, file), "utf8"));
     assert.ok(strings.length > 10 || file !== "app.js", file);
     for (const lit of strings) assert.doesNotMatch(lit, /\bconsole\b/i, `${file}: ${lit}`);
@@ -6297,3 +6296,4 @@ test("the service worker opens the thread on a press: in an open console, else i
   await none.fire("notificationclick", { notification: { data: { url: "./#needs/topic/7" }, close() {} } });
   assert.deepEqual(none.opened, ["https://yard.example/#needs/topic/7"]);
 });
+require("./card.test.js")({ test, boot, liveAt, live, fixture, settle, tick, down, assert });   // t-257: a question's card

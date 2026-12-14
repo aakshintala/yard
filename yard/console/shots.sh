@@ -95,3 +95,9 @@ shot channel-alone "/console/index.html?fixtures=1#w/identities" 1440 900
 shot channel-thread "/console/index.html?fixtures=1#w/identities/topic/10" 1440 900
 shot thread-solo "/console/index.html?fixtures=1#w/identities/topic/10?solo=1" 1440 900
 echo "shots.sh: wrote $(ls "$out"/*.png | wc -l | tr -d ' ') screenshots to $out"
+# A question's card (console-cards.md, Cards in the page): owed at 1440, 900 and 390 wide, then answered at 390.
+for size in 1440x900 900x900 390x844; do
+  shot "card-${size%x*}" "/console/index.html?fixtures=1#needs/topic/45" "${size%x*}" "${size#*x}"
+done
+shot card-tall "/console/index.html?fixtures=1#needs/topic/45" 390 2000
+shot card-answered "/console/index.html?fixtures=1#needs/topic/40" 390 1400

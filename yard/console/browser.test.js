@@ -139,6 +139,8 @@ const measure = () => {
     tables: over("#post-99 .md table"), pres: over("#post-99 .md pre"),
     rule: [...post.querySelectorAll(".md p")].filter(e => e.textContent.includes("─".repeat(65))).map(e => ({ scroll: e.scrollWidth, client: e.clientWidth, right: e.getBoundingClientRect().right, post: post.getBoundingClientRect().right, wrap: getComputedStyle(e).overflowWrap })),
     card: { closed, font: pre && getComputedStyle(pre).fontFamily, md: !!(det && det.querySelector(".md")), opened: over("#post-98 pre.detail") },
+    qcard: d.querySelectorAll("#thread .qcard input, #thread .qcard textarea").length, qcardText: (d.querySelector("#thread .qcard .cnote") || {}).textContent || "",
+    qcardLoaders: d.querySelectorAll("#thread .qcard a, #thread .qcard img, #thread .qcard iframe, #thread .qcard script, #thread .qcard link, #thread .qcard svg").length,
     loaders: d.querySelectorAll("#thread .md img, #thread .md iframe, #thread .md script, #thread .md link, #thread .md object, #thread .md embed, #thread .md svg, #thread .md source, #thread .md video, #thread .md audio").length
   });
 };
@@ -1195,6 +1197,11 @@ function olderPage(d) {
         `<link rel="stylesheet" href="${farUrl}/raw.css">`, `<svg onload="fetch('${farUrl}/raw-svg')"></svg>`, `<img src=x onerror="fetch('${farUrl}/raw-onerror')">`,
         `![a diagram](${farUrl}/md-img.png)`, `[run it](javascript:fetch('${farUrl}/js-link'))`, `[open it](data:text/html,<script src="${farUrl}/data-link"></script>)`].join("\n");
       d.posts.find(p => p.id === 12).text += "\n\n" + hostile;
+      // A card whose note, labels and button hold the same: a question to a role, so it draws read-only and the owed one stays last.
+      const q = d.posts.find(p => p.id === 18), one = hostile.replace(/\n/g, " ");
+      d.posts.splice(d.posts.indexOf(q), 0, { ...q, id: 97, to: "flywheel", card_text: "", card: { v: 1, fields: [{ type: "note", text: hostile }, { key: "t", type: "text", label: one },
+        { key: "c", type: "check", label: one }, { key: "p", type: "pick", label: one, many: true, options: [{ label: one, value: "a" }, { label: one, value: "b" }] }],
+        buttons: [{ id: "go", label: one, says: "Go" }], values: { t: hostile, c: false, p: [] } } });
       d.title = TITLE;
       d.posts.push({ ...d.posts.find(p => p.id === 14), id: 99, text: `A wide table and a long code line.\n\n${wide}\n\n${longCode}\n\n${"─".repeat(65)}`, headline: "A wide table and a long code line." });
       d.posts.push({ ...d.posts.find(p => p.id === 14), id: 98, sender: "yardd", kind: "alert", card_rule: true, headline: "Fix it (t-5) is stopped: CI failed",
@@ -1294,8 +1301,11 @@ function olderPage(d) {
     // No request leaves the origin, and the origin is asked only for the page's own files.
     assert.deepEqual(farLog, [], "no request reached another origin");
     const own = nearLog.filter(p => p !== "/favicon.ico");
-    assert.ok(own.every(p => /^\/(harness\.html|index\.html|app\.css|app\.js|origin\.js|marks\.json|auth\/origin|fonts\/[\w-]+\.woff2|vendor\/markdown-it\.min\.js|fixtures\/.*\.json|fixtures\/files\/\d+)$/.test(p)), "the origin was asked for " + own.join(" "));
+    assert.ok(own.every(p => /^\/(harness\.html|index\.html|app\.css|app\.js|card\.js|origin\.js|marks\.json|auth\/origin|fonts\/[\w-]+\.woff2|vendor\/markdown-it\.min\.js|fixtures\/.*\.json|fixtures\/files\/\d+)$/.test(p)), "the origin was asked for " + own.join(" "));
     assert.equal(r.loaders, 0, "a post draws no img, iframe, script, link, svg, object, embed, source, video or audio");
+    assert.equal(r.qcard, 5, "the hostile card is drawn: its text box, its tick box and its two options");
+    assert.match(r.qcardText, /<img src=x onerror=/, "a card's note is its text, markup and all");
+    assert.equal(r.qcardLoaders, 0, "a card's note and labels draw no link, image, frame, script or svg");
 
     // 390px: the table and the code scroll inside the post; the page does not scroll sideways.
     assert.ok(r.tables.length === 1 && r.tables[0].scroll > r.tables[0].client, "the wide table scrolls inside the post: " + JSON.stringify(r.tables));

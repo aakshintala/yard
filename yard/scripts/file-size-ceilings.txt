@@ -913,3 +913,7 @@
 2473 yard/src/service/console/tests/writes.rs
 # t-448: the test of `yard react` and its refusals, beside the other post tests
 1971 yard/src/cli/tests/board.rs
+# t-257: a card with a hostile note, labels and button in thread 10, so no request leaves the page from a card
+2130 yard/console/browser.test.js
+# t-257: the page serves card.js, the card's drawing and press, beside app.js
+1724 yard/src/service/console.rs

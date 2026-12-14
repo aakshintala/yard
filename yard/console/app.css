@@ -348,6 +348,29 @@ pre.detail { font: 13px/1.45 ui-monospace, Menlo, Consolas, monospace; max-width
 .opt .chose { display: inline-block; font-size: 13px; font-weight: 700; border: 1.5px solid var(--ink); border-radius: 6px; padding: 0 6px; margin-left: 6px; background: var(--sheet); }
 /* Answered: the options not chosen are dimmed. */
 .question.done .opt:not(.chosen) .oh, .question.done .opt:not(.chosen) .ob { color: var(--quiet); }
+/* A question's card (console-cards.md, Cards in the page): the browser's own controls, a label above each, the buttons below. */
+.qcard { max-width: 68ch; margin: 8px 0 4px; display: flex; flex-direction: column; gap: 12px; }
+.qcard .cfield { display: flex; flex-direction: column; gap: 4px; margin: 0; padding: 0; border: 0; min-width: 0; }
+.qcard .cfield > label, .qcard legend { font-size: 14px; font-weight: 700; padding: 0; }
+.qcard input:not([type=checkbox]):not([type=range]), .qcard textarea, .qcard select { width: 100%; min-height: 44px; border: 1.5px solid var(--rule); border-radius: 8px; padding: 8px 10px; background: var(--card); }
+.qcard textarea { resize: vertical; line-height: 1.4; }
+.qcard .crange { display: flex; align-items: center; gap: 12px; min-height: 44px; }
+.qcard .crange input { flex: 1; min-width: 0; accent-color: var(--owner); }
+.qcard .crange output { min-width: 3ch; text-align: right; font-weight: 700; }
+.qcard .ccheck { display: flex; flex-direction: row; align-items: center; gap: 10px; min-height: 44px; }
+.qcard .ccheck input { width: 22px; height: 22px; margin: 0; accent-color: var(--owner); }
+.qcard .ccheck label { font-size: 15px; font-weight: 400; flex: 1; }
+.qcard .cnote { margin: 0; color: var(--quiet); white-space: pre-wrap; }
+.qcard .cbtns { display: flex; flex-wrap: wrap; gap: 8px; }
+.qcard .cbtn { min-height: 44px; padding: 8px 16px; border: 1.5px solid var(--ink); border-radius: 8px; background: var(--sheet); font-weight: 700; cursor: pointer; }
+.qcard .cbtn.primary { background: var(--owner); border-color: var(--owner); color: var(--owner-ink); }
+.qcard .cbtn.chosen { box-shadow: 0 0 0 2px var(--sheet), 0 0 0 4px var(--ink); }
+.qcard .cbtn .chose { font-size: 13px; margin-left: 8px; padding: 0 6px; border-radius: 6px; background: var(--sheet); color: var(--ink); }
+.qcard .cerr { margin: 0; color: var(--red); font-weight: 700; }
+.qcard.ro :disabled { opacity: 1; color: var(--ink); cursor: default; }
+.qcard.ro .cbtn:not(.chosen) { color: var(--quiet); border-color: var(--rule); background: none; }
+.cardold { color: var(--quiet); font-size: 14px; margin: 6px 0 0; }
+@media (max-width: 600px) { .qcard .cbtns { flex-direction: column; } .qcard .cbtn { width: 100%; } }
 
 .composer { border-top: 1px solid var(--rule); padding: 14px 28px 18px; background: var(--sheet); position: relative; }
 .picks { display: flex; gap: 8px; flex-wrap: wrap; margin: 0 0 10px; align-items: center; }

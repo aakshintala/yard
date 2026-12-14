@@ -246,9 +246,9 @@ async function oneUse(path, body) {
 }
 /* Resolves to yardd's reply when it accepted the write, else false. `noAnswer` is true after a false that came when the
    request had left and nothing came back (a timeout, a lost connection): the write may have happened. */
-let noAnswer = false;
+let noAnswer = false, refused = null;   // refused: yardd's reason when it refused the last write, for card.js to show on the card
 async function send(path, body, done, signed, sheet) {
-  noAnswer = false;
+  noAnswer = false; refused = null;
   if (FIXTURES) { toast("fixtures: nothing was sent"); return false; }
   let left = false;
   try {
@@ -276,7 +276,7 @@ async function send(path, body, done, signed, sheet) {
         text = JSON.stringify(body);
         continue;
       }
-      if (!r.ok || !j.ok) { toast(`Not sent: ${why(j, r)}`); return false; }
+      if (!r.ok || !j.ok) { refused = why(j, r); toast(`Not sent: ${refused}`); return false; }
       toast(j.text || done);
       refresh();
       return j;
@@ -1241,7 +1241,7 @@ function questionHtml(p, t, ctx) {
   const toggle = open => `<button type="button" class="qshow" data-unfold="${esc(p.id)}" aria-expanded="${open}">${open ? "Hide" : "Show"}</button>`;
   const hit = a && a.opt && state.marked && String(state.marked.id) === String(a.ans.id) && Date.now() < state.marked.until ? " marked" : "";   // a link to the answer post marks this card
   if (answered && !state.unfolded.has(p.id)) {
-    const chip = a && a.opt ? `<span class="qchip">${esc(a.opt.key)}. ${esc(a.opt.label)}</span>` : "";
+    const chip = a && a.opt ? `<span class="qchip">${esc(a.opt.key)}. ${esc(a.opt.label)}</span>` : p.card ? cardChip(p, a && a.ans) : "";
     return `<section class="question done folded${hit}" aria-label="${aria}"${a && a.opt ? ` data-answer="${esc(a.ans.id)}"` : ""}><div class="qrow"><span class="qtick" role="img" aria-label="Answered"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M3.5 8.4l3 3 6-6.6"/></svg></span><p class="head">${headHtml(headOf(p))}</p>${chip}${toggle(false)}</div>${note}</section>`;
   }
   const ans = a && a.ans;
@@ -1259,7 +1259,7 @@ function questionHtml(p, t, ctx) {
     : picked ? `<p class="answered"><b>${ans.sender === OWNER ? "Your answer" : `${esc(nameOf(ans.sender))}'s answer`}:</b> ${esc(picked.key)}, ${esc(picked.label)}</p>${note}` : "";
   return `<section class="question${owed ? " owed" : ""}${answered ? " done" : ""}${hit}" aria-label="${aria}"${a && a.opt ? ` data-answer="${esc(a.ans.id)}"` : ""}>
     <div class="qlabel">${label}${answered ? toggle(true) : ""}</div><p class="head">${headHtml(headOf(p))}</p>
-    ${q.context.length ? `<ul class="ctx">${q.context.map(c => `<li>${mdHtml(c, ctx.ids)}</li>`).join("")}</ul>` : ""}${opts}${recw}${p.card && p.card_text ? mdHtml(p.card_text, ctx.ids, "cardtext") : ""}${toOwner ? mergePast(t.ci_failed) : ""}${wholeChange(q.diffs || [], `q${p.id}`)}${answer}</section>`;
+    ${q.context.length ? `<ul class="ctx">${q.context.map(c => `<li>${mdHtml(c, ctx.ids)}</li>`).join("")}</ul>` : ""}${opts}${recw}${!p.card ? "" : cardDraws(p) ? cardHtml(p, { live: latest, ans }) : cardOldHtml(p, ctx.ids)}${toOwner ? mergePast(t.ci_failed) : ""}${wholeChange(q.diffs || [], `q${p.id}`)}${answer}</section>`;
 }
 /* A permission request's card (console-api.md, Amendment 2026-12-05 (8)): what the role wants to run, its reason, the tool
    and its input cut at 2,000 bytes with Show all, how long it has waited, and while it waits Allow once and Deny. The reason
@@ -3489,7 +3489,7 @@ document.addEventListener("paste", e => {
 document.addEventListener("input", e => {
   if (e.target && e.target.id === "sq") { searchInput(e.target.value); return; }
   const ta = e.target, k = ta.dataset && ta.dataset.draft;
-  if (!k) return;
+  if (!k) { cardInput(ta); return; }   // a card's control (an input event comes from a tick box and a list too) keeps its value
   if (ta.id === "reply-text") boxInput(ta, e.data, e.inputType); else draft.set(k, ta.value);
 });
 document.addEventListener("change", e => {
@@ -3547,7 +3547,7 @@ document.addEventListener("click", async e => {
   if (d.rename) { renameSheet(d.rename); return; }
   if (d.move) { moveSheet(d.move); return; }
   if (d.people) { peopleSheet(d.people); return; }
-  if (d.place !== undefined) { if ($("#sheet").open) $("#sheet").close(); return; }   // the link goes on to the place
+  if (d.cpress !== undefined) { await pressCard(b); return; } if (d.place !== undefined) { if ($("#sheet").open) $("#sheet").close(); return; }   // a link goes on to the place
   if (d.unfold) {
     const id = Number(d.unfold);
     if (state.unfolded.has(id)) state.unfolded.delete(id); else state.unfolded.add(id);

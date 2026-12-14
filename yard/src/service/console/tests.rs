@@ -351,6 +351,7 @@ fn the_page_and_its_files_are_served_with_their_types() {
         ("/app.js", "text/javascript; charset=utf-8", APP_JS),
         ("/app.css", "text/css; charset=utf-8", APP_CSS),
         ("/origin.js", "text/javascript; charset=utf-8", ORIGIN_JS),
+        ("/card.js", "text/javascript; charset=utf-8", CARD_JS),
         ("/sw.js", "text/javascript; charset=utf-8", SW_JS),
         (
             "/manifest.webmanifest",
