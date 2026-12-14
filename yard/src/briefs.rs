@@ -248,6 +248,8 @@ mod tests {
         )
         .unwrap();
         let text = built.text();
+        let part = crate::brief::whole("x", &preamble, 0);
+        assert!(part.text.len() <= crate::improve::PREAMBLE_MAX_BYTES);
         let path = root.join(CARDS_FILE).display().to_string();
         assert!(text.contains("## Cards\n"), "{text}");
         assert!(text.contains(&format!("Three worked cards: `{path}`.")));

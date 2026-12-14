@@ -212,7 +212,7 @@ fn read(jobs: &dyn JobRunner, handle: &JobHandle) -> Result<(Ended, Option<u32>)
 }
 
 /// The brief `name` gets for `subject` from the store as it is now.
-fn brief_of(
+pub(crate) fn brief_of(
     store: &Store,
     config: &Config,
     name: &str,

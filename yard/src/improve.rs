@@ -161,9 +161,7 @@ pub fn build(
                     _ => (charter, "the charter"),
                 };
                 let part = whole(input.title, text, budget);
-                if part.text.len()
-                    > budget + (input.name == "preamble") as usize * crate::briefs::PATH_MAX_BYTES
-                {
+                if part.text.len() > budget {
                     return Err(format!(
                         "{file} is {} bytes with its heading, more than {budget}",
                         part.text.len()

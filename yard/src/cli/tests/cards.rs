@@ -272,3 +272,62 @@ fn each_worked_card_in_the_briefs_passes_card_check() {
     assert!(types[1].len() >= 3, "{:?}", types[1]);
     assert!(has(2, "date") && has(2, "number"), "{:?}", types[2]);
 }
+
+/// Every production entry point that builds an activation brief fills the
+/// Cards section with the worked cards' path: `yard activation brief` and
+/// the activation's own `brief_of`, for an ordinary subject and for improve.
+#[test]
+fn every_activation_brief_entry_point_names_the_worked_cards() {
+    let mut world = World::new("cards-brief-entries");
+    let charter = world.dir.join("charter.md");
+    world.config.authority.path = Some(crate::config::testing::authority_file(&world.dir));
+    std::fs::write(&charter, "## Standing rules\n\n- Rule one.\n").unwrap();
+    let briefs = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("briefs");
+    world.config.jobs.briefs = briefs.clone();
+    let role = crate::config::Role {
+        charter: Some(charter.clone()),
+        ..crate::config::Role::default()
+    };
+    world.config.roles = Some([("coordinator".to_string(), role)].into());
+    let note = world.value(&[
+        "post",
+        "--from",
+        "surveyor",
+        "--to",
+        "coordinator",
+        "--kind",
+        "alert",
+        "--text",
+        "Down.",
+    ]);
+    let post = format!("post:{}", note["id"]);
+    let named = format!(
+        "Three worked cards: `{}`.",
+        briefs.join("cards.md").display()
+    );
+    for subject in [post.as_str(), "improve"] {
+        let printed = world
+            .yard(&[
+                "activation",
+                "brief",
+                "--role",
+                "coordinator",
+                "--subject",
+                subject,
+            ])
+            .unwrap();
+        assert!(printed.text.contains(&named), "{subject}: {}", printed.text);
+        assert!(!printed.text.contains("{{cards}}"), "{subject}");
+        let parsed = crate::store::Subject::parse(subject).unwrap();
+        let built = crate::activations::brief_of(
+            &world.store,
+            &world.config,
+            "coordinator",
+            &charter,
+            parsed,
+        )
+        .unwrap();
+        assert!(built.text().contains(&named), "{subject}: {}", built.text());
+        assert!(!built.text().contains("{{cards}}"), "{subject}");
+    }
+}
