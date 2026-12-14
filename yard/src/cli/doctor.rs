@@ -87,6 +87,7 @@ pub fn brief_files() -> Vec<String> {
             EVERY_JOB_BRIEF,
             crate::conductor::EXISTING_WORK_BRIEF,
             crate::brief::PREAMBLE_FILE,
+            crate::briefs::CARDS_FILE,
             crate::brief::TRIAGE_FILE,
             crate::improve::PREAMBLE_FILE,
             crate::standup::BRIEF_FILE,
