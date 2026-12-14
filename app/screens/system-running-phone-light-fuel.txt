@@ -20,7 +20,7 @@ system-list "" 0 48 390 730 bg=#e0e0e0 ink=#202020
 - "No new lane starts there until it is back under." 52 -81 310 12 empty
 - "t-49 is running longer than it should" 52 -53 310 20 empty
 - "It holds its lane until it ends." 52 -31 310 12 empty
-- "github" 52 -3 310 20 bg=#e0e0e0 ink=#404040
+- "github" 52 -3 310 20 bg=#e0e0e0 ink=#202020
 - "Switchyard has it; t-41, t-49 wait on it." 52 19 310 12 bg=#e0e0e0 ink=#202020
 - "Failed: test (run 7 on ubuntu-latest)." 52 47 310 20 bg=#e0e0e0 ink=#202020
 - "Flywheel has it; t-39 wait on it." 52 69 310 12 bg=#e0e0e0 ink=#606060
