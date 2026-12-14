@@ -44,6 +44,7 @@ use crate::types::{
 use red_main_brief::{red_main_review, red_main_verify};
 use serde_json::json;
 
+mod ceilings;
 mod merge_readback;
 mod model_pin;
 mod notes;
@@ -2731,6 +2732,7 @@ impl Conductor<'_> {
             return Ok(());
         }
         let commit = commit.clone();
+        self.discard_interrupted_raise(ticket, worktree, &commit)?;
         // A check job a dead pass left running is reattached to, not
         // answered by a receipt: it may be running yet. Its command
         // and `check_env` are the ones it started under, which this
@@ -4815,6 +4817,11 @@ impl Conductor<'_> {
     ) -> Result<(), Halt> {
         let worktree = need(&facts.worktree, "a worktree")?;
         if self.merge_main_before_rerun(ticket.id, worktree)? {
+            return Ok(());
+        }
+        // A check failed on file size alone gets yard's own raise of the
+        // ceilings, not a repair (pipeline.md section 5).
+        if self.raise_ceilings(ticket, facts, job, &commit, &result.output)? {
             return Ok(());
         }
         // A merge of main (clean or repaired) that fails the check sends the
