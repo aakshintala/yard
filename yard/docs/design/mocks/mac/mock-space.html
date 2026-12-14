@@ -192,8 +192,8 @@ const PLACES = [
   { id: "@design", kind: "dm", role: "design", needs: 0, live: true },
 ];
 // The work channel this mock is about. ?v=today | cards | artifacts.
-const SVS = { today: "Today", cards: "Live ticket cards", artifacts: "Shelf of artifacts" };
-let SV = QS.get("v"); if (!SVS[SV]) SV = "today"; let shelf = true;
+const SVS = { today: "Today", artifacts: "Shelf: tickets and artifacts" };
+let SV = QS.get("v"); if (SV === "cards") SV = "artifacts"; if (!SVS[SV]) SV = "today"; let shelf = true;
 const W = "fiber-0-0-2", WH = "# fiber-0-0-2";
 const FT = [
   { id: 300, day: "Yesterday", at: "17:40", by: "owner", text: "This channel is the first batch of Fiber 0.0.2. **Goal:** t-631, t-647, t-644, t-643 and t-641 merged by Friday.", reps: ["surveyor", "flywheel"], n: 5, last: "Yesterday 18:30", where: WH },
@@ -298,10 +298,10 @@ function channel() {
     for (const t of ts) { if (t.day !== day) { rows += `<div class="day">${t.day}</div>`; day = t.day; } rows += entry(t); }
     return `<div class="top"><div class="tp"><h1>${placeName(p)}</h1><span class="sub">${ts.length} threads${nd ? `, ${nd} needs you` : ""}</span></div><span class="sp"></span><button class="ib" aria-label="Chat actions" data-menu="ch">⋯</button></div>
     <div class="scroll" data-bottom><div class="col">${rows}</div></div>${box(ph(p))}`; }
-  if (p.id === W) { let day = "", rows = ""; const ts = FT.filter(t => !(SV === "cards" && t.y));
+  if (p.id === W) { let day = "", rows = ""; const ts = FT.filter(t => !(SV === "artifacts" && t.y));
     for (const t of ts) { if (t.day !== day) { rows += `<div class="day">${t.day}</div>`; day = t.day; } rows += entry(t); }
-    const strip = SV === "cards" ? `<div class="strip" aria-label="Tickets in this work">${TK.map(k => `<button class="tk" data-tk="${k.id}"><div class="id num">${k.id}, ${k.at}</div><div class="t">${esc(k.t)}</div><div class="st"><span class="dot ${k.c}"></span>${k.st}</div></button>`).join("")}</div>` : "";
-    const sub = SV === "cards" ? "5 tickets, 1 merged, 1 waits on Design" : `Fiber 0.0.2 first batch, ${ts.length} threads`;
+    const strip = false ? `<div class="strip" aria-label="Tickets in this work">${TK.map(k => `<button class="tk" data-tk="${k.id}"><div class="id num">${k.id}, ${k.at}</div><div class="t">${esc(k.t)}</div><div class="st"><span class="dot ${k.c}"></span>${k.st}</div></button>`).join("")}</div>` : "";
+    const sub = SV === "artifacts" ? "5 tickets, 1 merged, 1 waits on Design" : `Fiber 0.0.2 first batch, ${ts.length} threads`;
     return `<div class="top"><div class="tp"><h1>${WH.replace(" ", "")}</h1><span class="sub">${sub}</span></div><span class="sp"></span>${SV === "artifacts" ? `<button class="ib" data-shelf aria-label="Shelf" title="Shelf" aria-pressed="${shelf && !open}">▤</button>` : ""}<button class="ib" aria-label="Channel actions" data-menu="ch">⋯</button></div>
     ${strip}<div class="scroll" data-bottom><div class="col">${rows}</div></div>${box(ph(p))}`; }
   if (p.id !== "console") return `<div class="top"><h1>${placeName(p)}</h1></div><div class="scroll"><div class="empty">Only #console has threads in this mock.</div></div>${box(ph(p))}`;
@@ -334,7 +334,7 @@ function thread() {
 function shelfPane() {
   const row = a => `<div class="af" data-open="${a.src}"><span class="ic">${IC[a.k]}</span><div class="eb"><div class="n">${esc(a.n)}<span class="k">${a.k}</span></div><div class="w">${esc(a.w)}</div></div></div>`;
   return `<div class="top"><div class="tp"><span class="tl"><b>Shelf</b><small>${WH}</small></span><span class="sp"></span></div><button class="ib" aria-label="Close shelf" data-close>×</button></div>
-    <div class="scroll"><div class="h2">Pinned</div>${AF.filter(a => a.pin).map(row).join("")}<div class="h2">From threads, newest first</div>${AF.filter(a => !a.pin).map(row).join("")}</div>`;
+    <div class="scroll"><div class="h2">Pinned</div>${AF.filter(a => a.pin).map(row).join("")}<div class="h2">Tickets</div>${TK.map(k => `<div class="af" data-tk="${k.id}"><span class="ic"><span class="dot ${k.c}"></span></span><div class="eb"><div class="n">${esc(k.t)}</div><div class="w">${k.id}, ${k.st}, ${k.at}</div></div></div>`).join("")}<div class="h2">From threads, newest first</div>${AF.filter(a => !a.pin).map(row).join("")}</div>`;
 }
 function needs() {
   const dm = { id: 0, by: "surveyor", at: "13:02", needs: true, text: "Fiber 0.0.2: which lens first? A question with three options, waiting on you.", reps: [], n: 0 };
