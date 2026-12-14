@@ -7,7 +7,6 @@
 mod hermetic;
 
 use std::path::Path;
-use std::process::Command;
 
 const CRATE: &str = env!("CARGO_MANIFEST_DIR");
 
@@ -27,16 +26,6 @@ fn checkout(root: &Path, migration: &str) {
     std::fs::write(migrations.join(format!("{migration}.sql")), "SELECT 1;\n").unwrap();
 }
 
-/// rustc as cargo had it when it built the tests: its `PATH`, `HOME` and
-/// rustup settings, and nothing else of the host's.
-fn rustc() -> Command {
-    let mut command = Command::new("rustc");
-    command
-        .env_clear()
-        .envs(hermetic::build_env(hermetic::compiled_host()));
-    command
-}
-
 #[test]
 fn a_build_script_compiled_in_one_checkout_reads_the_checkout_it_runs_for() {
     let scratch = hermetic::TempDir::new("build-script", "checkouts");
@@ -48,7 +37,7 @@ fn a_build_script_compiled_in_one_checkout_reads_the_checkout_it_runs_for() {
     checkout(&second, "0002_second");
 
     let script = scratch.join("build-script");
-    let compiled = rustc()
+    let compiled = hermetic::toolchain_command("rustc")
         .args([
             "--edition",
             "2024",
