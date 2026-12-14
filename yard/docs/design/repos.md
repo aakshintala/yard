@@ -81,6 +81,7 @@ Every word a job is told lives in a brief file, with its variable parts as `{{pl
 | `ending.md` | What a session without the job's environment is told so it can end its job and run a build in a slot (harness.md, section 1); yardd puts it in the order and the supervisor fills it | `{{facts}}`, `{{command}}`, `{{build}}` |
 | `every-job.md` | Every model session's prompt, on every harness: run each command in the foreground and never end a turn waiting on a background task (harness.md, section 1) | none |
 | `existing-work.md` | The brief of a ticket whose work exists on its branch | `{{pr}}`, ` (PR #<n>)` or empty |
+| `cards.md` | Nothing: three worked cards a role reads by path. `activation.md` names the file where it says `{{cards}}`, filled with its path in the briefs directory (console-cards.md, What roles are told) | none |
 | `standup-chair.md`, `standup-read.md` | The stand-up activation's ask, for the chair and for every other role | `{{standup}}`, `{{topic}}` |
 
 Headings and labels that wrap store data (`## Amendments`, `## How to end`, which a resumed brief cuts at, the list of failed tests) stay in code, since parsers key on them.

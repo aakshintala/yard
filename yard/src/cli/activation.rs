@@ -377,7 +377,8 @@ pub(super) fn activation_command(
         });
         return Output::raw(value, text);
     }
-    let preamble = read(&config.jobs.briefs.join(crate::brief::PREAMBLE_FILE))?;
+    let preamble =
+        crate::briefs::activation_preamble(&config.jobs.briefs).map_err(CliError::Usage)?;
     let triage = crate::brief::triage_for(store, config, role, subject).map_err(CliError::Usage)?;
     let mut brief = crate::brief::build(
         store, role, &settings, subject, &preamble, &charter, &triage,

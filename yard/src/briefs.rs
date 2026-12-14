@@ -55,6 +55,18 @@ impl Briefs {
     }
 }
 
+/// The worked cards (`docs/design/console-cards.md`, What roles are told).
+/// No brief adds them: the activation preamble names their path where it
+/// says `{{cards}}`, and a role reads them when it writes a card.
+pub const CARDS_FILE: &str = "cards.md";
+
+/// `activation.md`, brief part 1, from `[jobs] briefs` (`shared`), with
+/// `{{cards}}` filled by the path of the worked cards there.
+pub fn activation_preamble(shared: &Path) -> Result<String, String> {
+    let cards = shared.join(CARDS_FILE).display().to_string();
+    Briefs::from(shared.to_path_buf()).fill(crate::brief::PREAMBLE_FILE, &[("cards", &cards)])
+}
+
 /// `text` with each `{{key}}` of `values` replaced in one pass: a value is
 /// never searched for placeholders, so one that quotes `{{key}}` arrives as
 /// written. A placeholder not in `values` is left as it is.
@@ -116,5 +128,46 @@ mod tests {
     fn fill_replaces_named_placeholders_once_and_leaves_the_rest() {
         let text = fill("a {{x}} b {{y}} {{z}} {{", &[("x", "{{y}}"), ("y", "2")]);
         assert_eq!(text, "a {{y}} b 2 {{z}} {{");
+    }
+
+    /// What roles are told (console-cards.md): the shipped preamble's
+    /// section on cards names the worked cards by their path, and fits part
+    /// 1's budget with its heading even under a long briefs directory.
+    #[test]
+    fn the_activation_preamble_says_when_to_use_a_card_and_names_the_worked_cards() {
+        let shipped = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs");
+        let root = dir("long");
+        let long = root.join("deep/".repeat(30));
+        std::fs::create_dir_all(&long).unwrap();
+        for name in [crate::brief::PREAMBLE_FILE, CARDS_FILE] {
+            std::fs::copy(shipped.join(name), long.join(name)).unwrap();
+        }
+        let preamble = activation_preamble(&long).unwrap();
+        let path = long.join(CARDS_FILE).display().to_string();
+        assert!(path.len() > 150, "{path}");
+        let part = crate::brief::whole("How an activation works", &preamble, 0);
+        let max = crate::config::PREAMBLE_MAX_BYTES;
+        assert!(part.text.len() <= max, "{} > {max}", part.text.len());
+        assert!(!preamble.contains("{{"), "{preamble}");
+        let cards = preamble.split("## Cards\n\n").nth(1).unwrap();
+        let cards = &cards[..cards.find("\n## ").unwrap()];
+        assert!(
+            cards.contains(&format!("Three worked cards: `{path}`.")),
+            "{cards}"
+        );
+        for said in [
+            "`--card <file>`",
+            "several values, a pick plus a reason, a date or a number",
+            "Use options when a few argued choices are the whole answer",
+            "One decision per card",
+            "Ask only for what you will act on",
+            "`says` states what pressing it does",
+            "the other buttons. Read them before acting",
+            "Run `yard card check <file>` before posting",
+        ] {
+            assert!(cards.contains(said), "{said}\n{cards}");
+        }
+        // `yard doctor` checks the file is installed with the other briefs.
+        assert!(crate::cli::doctor::brief_files().contains(&CARDS_FILE.to_string()));
     }
 }

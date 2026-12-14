@@ -231,7 +231,7 @@ fn brief_of(
             crate::improve::build(store, name, &role, &preamble, &charter)
         }
         _ => {
-            let preamble = read(&config.jobs.briefs.join(crate::brief::PREAMBLE_FILE))?;
+            let preamble = crate::briefs::activation_preamble(&config.jobs.briefs)?;
             let triage = crate::brief::triage_for(store, config, name, subject)?;
             crate::brief::build(store, name, &role, subject, &preamble, &charter, &triage)
                 .map_err(|error| error.to_string())

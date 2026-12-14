@@ -234,3 +234,41 @@ fn a_card_question_answered_in_session_has_no_card_answer_and_closes_as_any() {
         "{posts:?}"
     );
 }
+
+/// What roles are told (console-cards.md): `briefs/cards.md` holds three
+/// worked cards, a pick with a note, several values, and a date with a
+/// number, and `yard card check` passes each.
+#[test]
+fn each_worked_card_in_the_briefs_passes_card_check() {
+    let world = World::new("card-worked");
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs/cards.md");
+    let text = std::fs::read_to_string(path).unwrap();
+    let cards: Vec<&str> = text
+        .split("```json\n")
+        .skip(1)
+        .map(|block| &block[..block.find("```").unwrap()])
+        .collect();
+    assert_eq!(cards.len(), 3, "{cards:#?}");
+    let mut types = Vec::new();
+    for (n, card) in cards.iter().enumerate() {
+        let file = world.dir.join(format!("worked-{n}.json"));
+        std::fs::write(&file, card).unwrap();
+        let checked = world
+            .yard(&["card", "check", file.to_str().unwrap()])
+            .unwrap_or_else(|error| panic!("card {}: {error}", n + 1));
+        assert_eq!(checked.value["ok"], true);
+        assert!(checked.text.contains('['), "{}", checked.text);
+        let value: Value = serde_json::from_str(card).unwrap();
+        let fields: Vec<String> = value["fields"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|field| field["type"].as_str().unwrap().to_string())
+            .collect();
+        types.push(fields);
+    }
+    let has = |n: usize, kind: &str| types[n].iter().any(|t| t == kind);
+    assert!(has(0, "pick") && has(0, "text"), "{:?}", types[0]);
+    assert!(types[1].len() >= 3, "{:?}", types[1]);
+    assert!(has(2, "date") && has(2, "number"), "{:?}", types[2]);
+}

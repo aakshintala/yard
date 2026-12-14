@@ -83,6 +83,16 @@ yard post --from switchyard --to owner --kind question --text-file question.json
 {"key":"B","label":"No","recommended":false,"body":["No spend; builds keep failing."]}],"recommendation":"A: failures cost more"}
 ```
 
+## Cards
+
+A question to the owner may add `--card <file>`: fields the owner fills and buttons that answer. Three worked cards: `{{cards}}`.
+
+- Use a card when the answer is more than one of a few options: several values, a pick plus a reason, a date or a number. Use options when a few argued choices are the whole answer; plain text when the owner should think aloud.
+- One decision per card; its fields are that decision's parts. Context, options and recommendation stay in the question's text.
+- Ask only for what you will act on. Each button's `says` states what pressing it does.
+- The answer names the button pressed (`card_answer` in `yard read --topic <id> --json`); what the owner turned down is the other buttons. Read them before acting.
+- Run `yard card check <file>` before posting.
+
 ## What is not a lesson
 
 A rule for every activation belongs in the charter: tell the owner. A defect in yard or a tool is a ticket; something to do later, a commitment; a rule for a repo's code, a `repo` decision.
