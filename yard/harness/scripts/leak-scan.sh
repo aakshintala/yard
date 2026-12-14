@@ -37,14 +37,28 @@ done
 [ "${#patterns[@]}" -gt 0 ] || exit 0
 
 # grep exits 0 on a match, 1 on none, 2 on an error. An error fails the
-# scan: an unread file is not a clean file.
+# scan: an unread file is not a clean file. One grep over every pattern walks
+# the targets once; only the files it names are read again, once per pattern,
+# to say which pattern each holds.
+patfile=$(mktemp)
+hits=$(mktemp)
+trap 'rm -f "$patfile" "$hits"' EXIT
+printf '%s\n' "${patterns[@]}" >"$patfile"
+grep -rFl -f "$patfile" -- "${targets[@]}" >"$hits"
+case $? in
+  0) ;;
+  1) exit 0 ;;
+  *) echo "leak-scan: grep failed" >&2; exit 2 ;;
+esac
 hit=0
-for i in "${!patterns[@]}"; do
-  files=$(grep -rFl -- "${patterns[$i]}" "${targets[@]}")
-  case $? in
-    0) printf '%s\n' "$files" | sed "s|\$|: ${names[$i]}|"; hit=1 ;;
-    1) ;;
-    *) echo "leak-scan: grep failed for pattern ${names[$i]}" >&2; exit 2 ;;
-  esac
-done
+while IFS= read -r file; do
+  for i in "${!patterns[@]}"; do
+    grep -qF -- "${patterns[$i]}" "$file"
+    case $? in
+      0) printf '%s: %s\n' "$file" "${names[$i]}"; hit=1 ;;
+      1) ;;
+      *) echo "leak-scan: grep failed for pattern ${names[$i]}" >&2; exit 2 ;;
+    esac
+  done
+done <"$hits"
 [ "$hit" -eq 0 ]

@@ -55,19 +55,46 @@ listed=$(
     done
 )
 
-# Every migration, one line each: `<version> <file name>`, in name order.
-names=$(cd "$migrations" && ls -1 -- *.sql | sort)
+# Every migration file name, in name order: from the list the caller made
+# (MERGE_CHECK_NAMES names a file of them, repo-checks.sh's one walk of the
+# tree), else from the directory.
+if [ -n "${MERGE_CHECK_NAMES:-}" ]; then
+  names=$(sort "$MERGE_CHECK_NAMES")
+else
+  names=$(cd "$migrations" && ls -1 -- *.sql | sort)
+fi
+# One awk run over the names and the listed groups: each version in more than
+# one file, with its slugs, unless a listed group is exactly them. Prints the
+# files of each clash.
+clashes=$(
+  { printf '%s\n' "$listed" | sed 's/^/L /'; printf '%s\n' "$names" | sed 's/^/N /'; } |
+    awk -v dir="${migrations#"$PWD"/}" '
+      $1 == "L" { listed[$2 " " substr($0, index($0, $3))] = 1; next }
+      $1 == "N" {
+        v = $2; sub(/_.*/, "", v)
+        f = $2; slug = f; sub(/^[^_]*_/, "", slug); sub(/\.sql$/, "", slug)
+        files[v] = files[v] "\n  " dir "/" f
+        slugs[v] = slugs[v] " " slug
+        count[v]++
+      }
+      END {
+        for (v in count) {
+          if (count[v] < 2) continue
+          n = split(slugs[v], a, " ")
+          for (i = 1; i <= n; i++) for (j = i + 1; j <= n; j++) if (a[j] < a[i]) { t = a[i]; a[i] = a[j]; a[j] = t }
+          key = ""
+          for (i = 1; i <= n; i++) key = key (i > 1 ? " " : "") a[i]
+          if ((v " " key) in listed) continue
+          print "migration version " v " is in more than one file:" files[v]
+        }
+      }
+    '
+)
 failed=0
-for version in $(printf '%s\n' "$names" | sed 's/_.*//' | sort | uniq -d); do
-  files=$(printf '%s\n' "$names" | grep "^${version}_")
-  slugs=$(printf '%s\n' "$files" | sed "s/^${version}_//; s/\.sql\$//" | sort | tr '\n' ' ' | sed 's/ $//')
-  if printf '%s\n' "$listed" | grep -qxF "$version $slugs"; then
-    continue
-  fi
+if [ -n "$clashes" ]; then
   failed=1
-  echo "migration version $version is in more than one file:"
-  printf '%s\n' "$files" | sed "s|^|  ${migrations#"$PWD"/}/|"
-done
+  printf '%s\n' "$clashes"
+fi
 if [ "$failed" -ne 0 ]; then
   echo "Rename the newer migration to a version after every migration on the base branch:"
   echo "the UTC time it is written, as YYYYMMDDHHMM (contracts.md, Migrations)."

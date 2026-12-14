@@ -297,11 +297,19 @@ run_rules() {
 }
 
 check_merge_check() {
-  sh yard/scripts/merge-check.sh yard
+  grep '^yard/src/store/migrations/[^/]*\.sql$' "$list" | sed 's|.*/||' >"$scratch/migrations"
+  MERGE_CHECK_NAMES="$scratch/migrations" sh yard/scripts/merge-check.sh yard
 }
 
 check_leak_scan() {
-  bash yard/harness/scripts/leak-scan.sh yard/harness/tests/streams
+  # The listed files go as the targets: no second walk of the directory.
+  grep '^yard/harness/tests/streams/' "$list" >"$scratch/streams"
+  if [ ! -s "$scratch/streams" ]; then
+    echo "yard/harness/tests/streams:1: no recorded streams to scan"
+    return 1
+  fi
+  # shellcheck disable=SC2046 # one path per word: no repo path holds a space
+  bash yard/harness/scripts/leak-scan.sh $(cat "$scratch/streams")
 }
 
 check_deploy() {
@@ -558,6 +566,10 @@ check_fixtures() {
     return 1
   fi
   grep '^yard/tests/fixtures/github/[^/]*$' "$list" >"$scratch/fixtures"
+  if [ ! -s "$scratch/fixtures" ]; then
+    echo "yard/tests/fixtures/github:1: no fixtures: the directory is missing or empty"
+    return 1
+  fi
   awk -v src="$src" '
     FILENAME == src { code = code "\n" $0; next }
     {

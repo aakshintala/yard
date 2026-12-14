@@ -79,7 +79,8 @@ jobs:
       # they would otherwise fail only on main, once two PRs combine. A
       # docs-only PR has no toolchain installed and changes no Rust, so it
       # skips the lint, which builds.
-      - working-directory: .
+      - if: ${{ !cancelled() }}
+        working-directory: .
         env:
           DOCS_ONLY: ${{ steps.scope.outputs.docs_only }}
         run: |

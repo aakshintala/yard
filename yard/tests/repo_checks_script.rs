@@ -416,3 +416,65 @@ fn an_unknown_check_is_refused() {
     assert_eq!(output.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&output.stderr).contains("no check no-such-check"));
 }
+
+/// With every fixture gone the fixtures check fails, naming the directory:
+/// an empty list is not a pass.
+#[test]
+fn no_fixtures_fails_the_fixtures_check() {
+    let tree = Tree::new("no-fixtures");
+    std::fs::remove_dir_all(tree.0.join("yard/tests/fixtures/github")).unwrap();
+    let (passed, text) = script(&tree.0, &["fixtures"]);
+    assert!(!passed, "{text}");
+    assert!(
+        text.contains("yard/tests/fixtures/github:1: no fixtures"),
+        "{text}"
+    );
+}
+
+/// A recorded stream that holds a marker fails the leak scan, naming the file
+/// and the pattern and never the text; a clean one passes.
+#[test]
+fn a_leaked_marker_in_a_stream_fails_the_leak_scan() {
+    let tree = Tree::new("leak");
+    tree.write(
+        "harness/scripts/leak-scan.sh",
+        &std::fs::read_to_string(Path::new(CRATE).join("harness/scripts/leak-scan.sh")).unwrap(),
+    );
+    tree.write("harness/tests/streams/clean.jsonl", "{}\n");
+    let (passed, text) = script(&tree.0, &["leak-scan"]);
+    assert!(passed, "{text}");
+    tree.write(
+        "harness/tests/streams/dirty.jsonl",
+        "{\"a\":\"QuotaBar\"}\n",
+    );
+    let (passed, text) = script(&tree.0, &["leak-scan"]);
+    assert!(!passed, "{text}");
+    assert!(
+        text.contains("yard/harness/tests/streams/dirty.jsonl: marker:QuotaBar"),
+        "{text}"
+    );
+    assert!(!text.contains("clean.jsonl:"), "{text}");
+}
+
+/// Two migrations at one version fail the merge check, naming both files.
+#[test]
+fn two_migrations_at_one_version_fail_the_merge_check() {
+    let tree = Tree::new("migrations");
+    tree.write(
+        "scripts/merge-check.sh",
+        &std::fs::read_to_string(Path::new(CRATE).join("scripts/merge-check.sh")).unwrap(),
+    );
+    tree.write(
+        "src/store/migration_checks.rs",
+        "const SHARED_VERSIONS: &[(&str, &[&str], &str)] = &[\n];\n",
+    );
+    tree.write("src/store/migrations/202601010000_a.sql", "-- a\n");
+    let (passed, text) = script(&tree.0, &["merge-check"]);
+    assert!(passed, "{text}");
+    tree.write("src/store/migrations/202601010000_b.sql", "-- b\n");
+    let (passed, text) = script(&tree.0, &["merge-check"]);
+    assert!(!passed, "{text}");
+    assert!(text.contains("migration version 202601010000"), "{text}");
+    assert!(text.contains("202601010000_a.sql"), "{text}");
+    assert!(text.contains("202601010000_b.sql"), "{text}");
+}
