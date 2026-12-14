@@ -1,35 +1,34 @@
 channel "" 0 0 390 778 bg=#e0e0e0 ink=#202020
 back "" 16 12 55 24 bg=#e0e0e0 ink=#202020 label="Back"
 - "Back" 28 14 31 20 bg=#e0e0e0 ink=#202020
-- "Identities" 79 14 231 21 bg=#e0e0e0 ink=#202020
+- "Identities" 79 8 231 21 bg=#e0e0e0 ink=#202020
+channel-counts "4 threads, 1 needs you" 79 29 231 12 bg=#e0e0e0 ink=#808080
 - "More" 330 14 32 20 bg=#e0e0e0 ink=#202020
 channel-list "" 0 49 390 662 bg=#e0e0e0 ink=#202020
-- "2 Dec" 180 -25 30 12 empty
-mark-owner "" 16 -1 28 28 bg=#e0e0e0 ink=#202020
-- "Y" 26 7 8 12 bg=#e0e0e0 ink=#c0c0c0
-- "You" 54 -1 24 20 cut by the top
-- "needs you" 92 3 55 12 bg=#e0e0e0 ink=#e0e0e0
-- "11:10" 160 3 24 12 bg=#e0e0e0 ink=#e0e0e0
-- "Touch ID needed for every decision I send is ridiculous. What's the threat model?" 54 23 320 40 bg=#e0e0e0 ink=#202020
-- "8 replies" 66 69 45 12 bg=#e0e0e0 ink=#202020
-- "Last reply 12:06" 183 69 83 12 bg=#e0e0e0 ink=#808080
-mark-owner "" 16 99 28 28 bg=#e0e0e0 ink=#202020
-- "Y" 26 107 8 12 bg=#e0e0e0 ink=#202020
-- "You" 54 99 24 20 bg=#e0e0e0 ink=#202020
-- "11:50" 86 103 26 12 bg=#e0e0e0 ink=#808080
-- "If I answer in two places, which counts?" 54 123 320 20 bg=#e0e0e0 ink=#202020
-- "2 replies" 54 149 44 12 bg=#e0e0e0 ink=#606060
-- "Last reply 12:01" 126 149 80 12 bg=#e0e0e0 ink=#808080
-- "29 Nov" 176 183 38 12 bg=#e0e0e0 ink=#808080
-mark-owner "" 16 207 28 28 bg=#e0e0e0 ink=#808080
-- "Y" 26 215 8 12 bg=#e0e0e0 ink=#808080
-- "You" 54 207 24 20 bg=#e0e0e0 ink=#808080
-- "Done" 86 211 28 12 bg=#e0e0e0 ink=#a0a0a0
-- "18:20" 121 211 28 12 bg=#e0e0e0 ink=#c0c0c0
-- "The sign-in page reads like a legal notice." 54 231 320 20 bg=#e0e0e0 ink=#808080
-- "2 replies" 54 257 44 12 bg=#e0e0e0 ink=#a0a0a0
-- "Last reply 18:40" 126 257 82 12 bg=#e0e0e0 ink=#c0c0c0
-- "2 Dec" 180 291 30 12 bg=#e0e0e0 ink=#808080
+- "29 Nov" 176 3 38 12 bg=#e0e0e0 ink=#e0e0e0
+mark-owner "" 16 27 28 28 bg=#e0e0e0 ink=#202020
+- "Y" 26 35 8 12 bg=#e0e0e0 ink=#e0e0e0
+- "You" 54 27 24 20 bg=#e0e0e0 ink=#202020
+- "18:20" 86 31 28 12 bg=#e0e0e0 ink=#808080
+- "The sign-in page reads like a legal notice." 54 51 320 20 bg=#e0e0e0 ink=#202020
+- "2 replies" 54 77 44 12 bg=#e0e0e0 ink=#606060
+- "Last reply 18:40" 126 77 82 12 bg=#e0e0e0 ink=#808080
+- "2 Dec" 180 111 30 12 bg=#e0e0e0 ink=#808080
+mark-owner "" 16 135 28 28 bg=#e0e0e0 ink=#202020
+- "Y" 26 143 8 12 bg=#e0e0e0 ink=#202020
+- "You" 54 135 24 20 bg=#e0e0e0 ink=#202020
+- "needs you" 92 139 55 12 bg=#e0e0e0 ink=#806000
+- "11:10" 160 139 24 12 bg=#e0e0e0 ink=#808080
+- "Touch ID needed for every decision I send is ridiculous. What's the threat model?" 54 159 320 40 bg=#e0e0e0 ink=#202020
+- "8 replies" 66 205 45 12 bg=#e0e0e0 ink=#202020
+- "Last reply 12:06" 183 205 83 12 bg=#e0e0e0 ink=#808080
+mark-owner "" 16 235 28 28 bg=#e0e0e0 ink=#202020
+- "Y" 26 243 8 12 bg=#e0e0e0 ink=#202020
+- "You" 54 235 24 20 bg=#e0e0e0 ink=#202020
+- "11:50" 86 239 26 12 bg=#e0e0e0 ink=#808080
+- "If I answer in two places, which counts?" 54 259 320 20 bg=#e0e0e0 ink=#202020
+- "2 replies" 54 285 44 12 bg=#e0e0e0 ink=#606060
+- "Last reply 12:01" 126 285 80 12 bg=#e0e0e0 ink=#808080
 mark-owner "" 16 315 28 28 bg=#e0e0e0 ink=#202020
 - "Y" 26 323 8 12 bg=#e0e0e0 ink=#202020
 - "You" 54 315 24 20 bg=#e0e0e0 ink=#202020
