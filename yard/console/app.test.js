@@ -3167,6 +3167,16 @@ test("System shows each role's misses by the role and by others, over its last 7
   assert.match(html, /<td>Surveyor<\/td><td>0<\/td><td>0<\/td>/);
 });
 
+test("System shows a builds row per repo and host, a dash for no data, and one line with none", async () => {
+  const page = await liveAt("#system", []);
+  const html = page.el("#thread").innerHTML;
+  assert.match(html, /<h3>Builds, last 7 days<\/h3><table><thead><tr><th>Repo<\/th><th>Host<\/th><th>Checks per ticket, mean \/ p90<\/th><th>Check, min<\/th>/);
+  assert.match(html, /<td>example\/fiber<\/td><td>Box<\/td><td>2\.4 \/ 4<\/td><td>11\.5 \/ 19<\/td><td>3 \/ 6\.5<\/td><td>62\.3<\/td><td>1\.5 \/ 8<\/td><td>6\.2 \/ 9\.8<\/td><td>slot-0 14\.2, slot-1 12\.9<\/td><td>17 \/ 140\.5<\/td>/);
+  assert.match(html, /<td>example\/yard<\/td><td>Mac<\/td><td>–<\/td><td>4 \/ 7\.5<\/td><td>–<\/td><td>8\.1<\/td><td>0 \/ 0\.5<\/td><td>–<\/td><td>–<\/td><td>0 \/ 0<\/td>/);
+  page.run("data.system.repo_hosts = []");
+  assert.match(page.run("systemHtml(data.system)"), /<h3>Builds, last 7 days<\/h3><p>No checks in the last 7 days<\/p>/);
+});
+
 test("System shows fix rounds by cause over the last 7 days, and says so with none", async () => {
   const page = await liveAt("#system", []);
   const html = page.el("#thread").innerHTML;
@@ -6216,9 +6226,25 @@ test("notifications: System shows the key's fingerprint and when it was made, an
   assert.match(html, /<dt>Made<\/dt><dd>[^<,]+, \d\d:\d\d<\/dd>/);
   assert.match(html, /data-push="sheet">Notifications</);
   assert.match(page.run(`pushCard(${JSON.stringify({ ...fixture("push.json"), devices: [] })})`), /Off on every device/);
+  assert.doesNotMatch(html, /push-app-off/, "an unset app setting is the sheet's, not System's");
+  const refused = "Push to the app is off: [console] apns_key_file can be read by its group or others: make it readable by yardd alone (chmod 600)";
+  assert.match(page.run(`pushCard(${JSON.stringify({ ...fixture("push.json"), app_off: refused, app_key_refused: true })})`), /id="push-app-off">Push to the app is off: \[console\] apns_key_file can be read/);
   page.run(`data.push = ${JSON.stringify(fixture("push.json"))}`);
   assert.match(page.run(`systemHtml(${JSON.stringify(fixture("system.json"))})`), /id="push-fingerprint">3f9a 0c41 d27e 88b5/);
   assert.ok(page.run(`systemSources().length === 0 && (state.view = "system", systemSources().includes("push"))`), "System polls the read");
+});
+
+test("notifications: the sheet says which app setting is unset, and never the key's path", async () => {
+  const page = boot({ fixtures: true, fetch: down });
+  page.run(`data.push = ${JSON.stringify(fixture("push.json"))}; pushSheet()`);
+  assert.match(page.el("#sheet-body").innerHTML, /<h4>Devices<\/h4>.*id="push-app-off">Push to the app is off: set apns_key_id, apns_topic in \[console\]<\/p>/s);
+  const mixed = [...fixture("push.json").devices, { id: 3, kind: "apns", label: "Owner iPhone, app", added_at: 1796200000000, last_sent_at: null, failing: false }];
+  page.run(`data.push = ${JSON.stringify({ ...fixture("push.json"), devices: mixed })}; pushSheet()`);
+  assert.doesNotMatch(page.el("#sheet-body").innerHTML, /Owner iPhone, app/, "the app's devices give way to the explanation while push to the app is off");
+  assert.match(page.el("#sheet-body").innerHTML, /iPhone, Safari/, "the browsers' devices stay");
+  page.run(`data.push = ${JSON.stringify({ ...fixture("push.json"), app_off: null, devices: mixed })}; pushSheet()`);
+  assert.doesNotMatch(page.el("#sheet-body").innerHTML, /push-app-off/);
+  assert.match(page.el("#sheet-body").innerHTML, /Owner iPhone, app/, "set up, the app's devices are listed");
 });
 
 test("notifications: the icon's badge follows the Needs you count and clears at zero", async () => {

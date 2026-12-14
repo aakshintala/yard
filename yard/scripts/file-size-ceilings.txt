@@ -28,11 +28,18 @@
 # the Hidden channels row, place and Hide/Show in sidebar controls (t-313)
 # t-618: the park bar and card draw a workflow_edit park from its state (park_offer), as merged with main
 # t-255: question cards (post, check, answer, reads, console) grew this file; the card code is its own module where it can be
-3883 yard/console/app.js
+# t-301: the Notifications sheet lists no app device while push to the app is off, so its explanation stands in their place
+3885 yard/console/app.js
 # tests for Hidden channels at 390px and 1280px (t-313) beside the screens they share helpers with
+# t-301: tests for the app-push line on the Notifications sheet and System, beside the other notification tests and their helpers
+6259 yard/console/app.test.js
 # t-618: the park bar and card draw a workflow_edit park from its state (park_offer), as merged with main
+# t-301: the app-push sheet and System tests, set to the size after merging main
+6295 yard/console/app.test.js
 # t-255: question cards (post, check, answer, reads, console) grew this file; the card code is its own module where it can be
-6299 yard/console/app.test.js
+# t-301: merge of main; set to the size after the merge (the app-push sheet and System tests)
+# t-301: a mixed device list with the app off, in the sheet test
+6315 yard/console/app.test.js
 # the Settings screen (t-324): five groups, the foot, passkey rename/remove and the stopping controls
 # t-618: the park bar draws a workflow_edit park's own controls, with no bare continue, and the send-back sheet asks for a ruling
 3820 yard/console/app.js
@@ -141,6 +148,8 @@
 # O10 adds red_main_holds_merges (config, reload, hold, status, tests); the key must live beside the other repo keys
 # t-649: briefs per repo; raised to the size after the change
 # t-232 pipelines load from config: this file grew with the pipeline work and merges of main
+# t-301: the four [console] apns_* settings beside push_contact, and parse_with's deserializing in its own frame (clippy large_stack_frames), set to the size after merging main
+7035 yard/src/config.rs
 # t-638: the repo setting test_report, its load check and its test
 7042 yard/src/config.rs
 # t-652: park routing carries each repo's import.triage, built beside the other routing fields, with its test
@@ -158,19 +167,25 @@
 # t-649: briefs per repo; raised to the size after the change
 # O10 adds red_main_holds_merges (config, reload, hold, status, tests); the key must live beside the other repo keys
 # t-667 (repos.md S7): [hosts.<name>] max_cpu_pressure and build_threads live beside the host's other guard keys
+# t-301: the four [console] apns_* settings (Apple push key file, key id, team, topic) beside push_contact, their path resolution, and parse_with's deserializing in its own frame; set to the size after merging main
+7117 yard/src/config.rs
 # t-265: [limits] and [console] stuck_minutes load beside the other keys, with their load checks; the table itself is in config/limits.rs
 7127 yard/src/config.rs
 # t-548: merge of main; set to the size after the merge (the dispatch stop adds its field, reason, command and tests here)
-7120 yard/src/config.rs
+# t-301: merge of main; set to the size after the merge (the four [console] apns_* settings and their path resolution live here)
+7150 yard/src/config.rs
 # t-667 (repos.md S7): the guard tick samples each host's CPU pressure where it keeps the host conditions
 # t-717: declares the main-read test module (its tests live in dispatcher/tests/main_read.rs)
 7408 yard/src/dispatcher.rs
 2603 yard/src/import.rs
 7405 yard/src/dispatcher.rs
 # t-232 pipelines load from config: this file grew with the pipeline work and merges of main
-7005 yard/src/config.rs
+# t-301: the four [console] apns_* settings beside push_contact, and parse_with's deserializing in its own frame (clippy large_stack_frames), set to the size after merging main
+7035 yard/src/config.rs
 7393 yard/src/dispatcher.rs
 # t-149: [parks] stale_hours must live beside absent_minutes in the Parks table, with its load check and test; its default test also covers an omitted key and an omitted [parks] table
+# t-301: the four [console] apns_* settings live in the Console table beside push_hosts and push_contact
+6870 yard/src/config.rs
 6872 yard/src/config.rs
 # t-149: the tick calls the stale-park alert beside the other owner alerts
 7405 yard/src/dispatcher.rs
@@ -308,6 +323,10 @@
 2217 yard/src/service/authz.rs
 # routes for GET/POST /api/settings and POST /api/passkeys/{id} (t-324)
 # O10 adds red_main_holds_merges (config, reload, hold, status, tests); the key must live beside the other repo keys
+1705 yard/src/service/console.rs
+# t-301: the Console literal in a passkey test names the four apns_* fields
+# t-301: merge of main; set to the size after the merge (the Console literal in a passkey test names the apns_* fields)
+1699 yard/src/service/console/tests/passkey.rs
 # t-667 (repos.md S7): GET /api/system gives each host's cpu_pressure beside its other host fields
 1715 yard/src/service/console.rs
 # t-184: GET /api/system gains `models`, section 5's measures (models.md), one line beside `quota`
@@ -344,6 +363,9 @@
 # t-618: GET /api/topics/{id} gives park_offer, so the park bar drops a continue yardd refuses
 1833 yard/src/service/console/topics.rs
 # t-285: permission rows in the topic feed
+# t-301: the Needs you count the app badge carries is computed beside nav, from the same threads
+# t-301: the Needs you count for the app badge, set to the size after merging main
+1879 yard/src/service/console/topics.rs
 # t-618: the park bar and card draw a workflow_edit park from its state (park_offer), as merged with main
 1872 yard/src/service/console/topics.rs
 # raised for t-623 (DECISION-trial-1): red-main fix gets one review round and first claim on build slots
@@ -603,12 +625,15 @@
 # t-448: the `yard react` command with `--remove` and its tests
 2291 yard/src/cli.rs
 # t-448: the activation brief cap rises from 6600 to 6700 for the reaction line, with its doc comment and the two tests that quote the sum
-7220 yard/src/config.rs
+# t-301: merge of main; set to the size after the merge (the four [console] apns_* settings and their path resolution live here)
+7240 yard/src/config.rs
 # t-448: thread reads and rows carry `reactions`
 1722 yard/src/service/console.rs
 # t-448: tests for reactions on thread reads, the owner mark and opening clearing it
 2923 yard/src/service/console/tests/threads.rs
 # t-448: the unread rule counts a reaction to the owner's post, and thread reads draw each post's reactions
+# t-301: merge of main; set to the size after the merge (the Needs you count for the app badge lives here)
+1903 yard/src/service/console/topics.rs
 1890 yard/src/service/console/topics.rs
 # t-775: a thread row carries `root_files`, its root's files in the shape of `posts[].files`
 1896 yard/src/service/console/topics.rs
@@ -809,10 +834,29 @@
 18410 yard/tests/end_to_end.rs
 # t-726: the surveyor park needs an open finding (one more guard line after rustfmt); its tests live in conductor/position/tests/empty_surveyor.rs
 5557 yard/src/conductor/position.rs
+# t-181: the System tab's builds table for each repo and host
+3899 yard/console/app.js
+# t-181: the test for the System tab's builds table sits with the other System tests
+6294 yard/console/app.test.js
+# t-181: a check's result carries its peak memory and its run and base times
+3689 yard/src/ports/job_runner/live.rs
+# t-181: the system read passes each host's slot count and slot directories to the builds rows
+1725 yard/src/service/console.rs
+# t-181: a slot take reports how long the build waited, through the hold ledger
+4585 yard/src/service/gate.rs
+# t-181: the store-backed hold ledger records a build's wait
+2771 yard/src/service/mod.rs
+# t-181: a slot free carries the build's peak memory
+3413 yard/src/service/server.rs
+# t-181: the store exports the builds measures
+1599 yard/src/store/mod.rs
+# t-181: the wait of a check kept across takes that ran out (F-3244), with its test
+4641 yard/src/service/gate.rs
 # t-183: models M3 (readings from a feed): the feed reader, quota_key, the merge of main and the review fixes
 9815 yard/src/conductor/drive.rs
 # t-183: models M3 (readings from a feed): the feed reader, quota_key and the merge of main
-7179 yard/src/config.rs
+# t-301: merge of main; set to the size after the merge (the four [console] apns_* settings and their path resolution live here)
+7209 yard/src/config.rs
 # t-183: models M3 (readings from a feed): the feed reader, quota_key, the merge of main and the review fixes (the wait between ticks gives the feed reader its turns)
 7620 yard/src/dispatcher.rs
 # t-183: models M3 (readings from a feed): the feed reader, quota_key and the merge of main
@@ -957,6 +1001,26 @@
 2473 yard/src/service/console/tests/writes.rs
 # t-448: the test of `yard react` and its refusals, beside the other post tests
 1971 yard/src/cli/tests/board.rs
+# t-181: the System tab's builds table; the split tickets cut it after this lands (D-181-3)
+3900 yard/console/app.js
+# t-181: the test of the System tab's builds table; the split tickets cut it after this lands (D-181-3)
+6309 yard/console/app.test.js
+# t-181: the conductor reports a check's measures; the split tickets cut it after this lands (D-181-3)
+9837 yard/src/conductor/drive.rs
+# t-181: a check's result carries its measures; the split tickets cut it after this lands (D-181-3)
+3695 yard/src/ports/job_runner/live.rs
+# t-181: the system read passes the host's slots to the builds rows; the split tickets cut it after this lands (D-181-3)
+1732 yard/src/service/console.rs
+# t-181: a slot take reports how long the build waited, kept across takes; the split tickets cut it after this lands (D-181-3)
+4751 yard/src/service/gate.rs
+# t-181: the hold ledger records a build's wait; the split tickets cut it after this lands (D-181-3)
+2786 yard/src/service/mod.rs
+# t-181: a slot free carries the build's peak memory; the split tickets cut it after this lands (D-181-3)
+3440 yard/src/service/server.rs
+# t-181: slot holds record a build's origin, claim and peak memory; the split tickets cut it after this lands (D-181-3)
+1519 yard/src/service/slot.rs
+# t-181: the store exports the builds measures; the split tickets cut it after this lands (D-181-3)
+1656 yard/src/store/mod.rs
 # t-745: the merge of main added the reactions module line and its re-export
 1675 yard/src/store/mod.rs
 # t-745: the owner lock's shared guard on a writable store: its field, its error variant and its take in open_configured
@@ -965,3 +1029,5 @@
 2363 yard/src/cli/tests/parks.rs
 # t-785: the merge of main kept both the root files of t-775 and the no-Done entry
 2085 app/src/ui/channel.rs
+# t-181: the merges of main with the builds measures grew the store module past main's ceiling
+1693 yard/src/store/mod.rs
