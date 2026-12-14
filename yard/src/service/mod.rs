@@ -843,6 +843,7 @@ fn conductor_config(config: &Config, repo: &str, host: &str, held_by: &str) -> c
             .unwrap_or_default(),
         waits: config.waits,
         quota: config.quota.clone(),
+        models: config.models.clone(),
         environment_hints,
         docs,
         merge,

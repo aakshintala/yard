@@ -89,13 +89,34 @@ Two sources:
 
 | Source | How |
 |---|---|
-| A feed | `[quota] feed = "<url>"`: a local HTTP endpoint that returns, per provider, a status and its limits with percent left and reset time. The feed may take many seconds to answer, since it refreshes first, so `yardd` reads it in the background every `[quota] refresh_secs` (default 60, timeout 30) while any ticket is open, tickets waiting on quota included, and a pick uses the last reading; no job waits on the feed. So quota that comes back is seen within a minute, with no job needed to ask. Hosts that log in to the same subscriptions show the same numbers, so `yardd` reads the one feed on its own host and does not add readings up. The status is the feed's own: it knows the pace, so 40 percent left on the last day of a week is healthy and 40 percent left on the first is not |
+| A feed | `[quota] feed = "<url>"`: a local HTTP endpoint that returns, per provider, a status and its limits with percent left and reset time. The feed may take many seconds to answer, since it refreshes first, so `yardd` reads it in the background every `[quota] refresh_secs` (default 60, timeout 30) while any ticket is open, tickets waiting on quota included, and a pick uses the last reading; no job waits on the feed. So quota that comes back is seen within a minute, with no job needed to ask. Hosts that log in to the same subscriptions show the same numbers, so `yardd` reads the one feed on its own host and does not add readings up. The status is the feed's own: it knows the pace, so 40 percent left on the last day of a week is healthy and 40 percent left on the first is not. What the feed returns, and how each field is read, is fixed below the table (D-183-1) |
 | A job | A job that fails with a provider's limit message sets that provider to `depleted` until, in order: the reset time the message gives; else the feed's reset time for that provider's tightest limit; else `[quota] backoff_minutes` (default 30) from now. The messages are config: `[quota] limit_patterns`, tried for every provider, an entry with no `provider` included, and `[quota.providers.<name>] limit_patterns`, tried for that one as well. Each is a list of regular expressions, and one that does not compile fails config load. They are matched against the failed job's output, which is its final text and the harness's own error output (a builtin harness writes its limit message to the second alone; a job output that cannot be read is an error of the pass, not a job that hit no limit), with an optional capture group named `reset` holding an epoch time. They are config and not code because harnesses change their wording and most of these messages have never been seen in a real run |
+
+
+The feed (D-183-1). `GET <[quota] feed>` returns JSON of this shape, the one the local quota service already serves, so the real feed needs no adapter and the tests' fake serves the same:
+
+```
+{"generatedAt": "<RFC 3339>",
+ "providers": [{"id": "claude", "status": "healthy|warning|critical|depleted",
+                "capturedAt": "<RFC 3339>",
+                "quotas": [{"key": "weekly", "percentRemaining": 37,
+                            "resetsAt": "<RFC 3339>", "status": "healthy|..."}]}],
+ "disabledProviderIds": ["..."]}
+```
+
+- A provider's `id` is matched to an entry's `provider`; a quota's `key` to an entry's `quota_key`.
+- Status: the provider's `status`; when the entry has a `quota_key`, that quota's own `status` instead. A `quota_key` the feed does not list is `unknown`.
+- Percent left (for `min_left`): the matched quota's `percentRemaining`, else the lowest across the provider's quotas. Reset time (for a job's `depleted` with no reset in its message): `resetsAt` of the same quota, else of the quota with the lowest `percentRemaining`.
+- `at` is the provider's `capturedAt`, the feed's own time for when it read that provider, not `yardd`'s fetch time. Staleness against `max_age_minutes` is now minus `capturedAt`, so a feed serving an old cached reading reads as stale.
+- A provider in `disabledProviderIds`, or absent, is `unknown`. Fields not named here are ignored, and an unknown status string is `unknown`. A response that is not this shape is a failed read: the last readings stand and age out. Every field shown above is required, at every level (a provider with no `quotas`, a quota with no `resetsAt`, no `disabledProviderIds`, a `generatedAt` or `capturedAt` that is not RFC 3339 are failed reads); only fields not named are optional. `percentRemaining` is compared as the feed gives it, fractions included: 9.6 is under a `min_left` of 10, and the lowest quota is chosen on the unrounded value. A reading with a status yard does not know is `unknown` but keeps its percent, so its `min_left` still applies.
+
+`yardd` stores one reading per provider and one per quota, the second keyed `<id>#<key>`, so an entry with a `quota_key` reads its own quota.
 
 Rules for a reading:
 - A feed reading older than `[quota] max_age_minutes` (default 30) is `unknown`. So is a provider the feed does not list, or lists as unavailable.
 - `unknown` is not empty. An unknown provider may be used; it is tried after the ones known to have room.
-- A `job` reading of `depleted` wins over a newer feed reading until its time passes: the provider refused a job, whatever the feed says.
+- A `job` reading of `depleted` wins over a newer feed reading until its time passes: the provider refused a job, whatever the feed says. The feed's newest reading is kept under it, so when the job's time passes the provider reads as the feed last said (`depleted` or under its floor stays out), not `unknown`.
+- The entry a job ran on, for its `quota_key` and so its reset, is found in the list its pipeline node picked from (the node's `models`, else the step's own list).
 
 Readings are stored, so `GET /api/system` `quota[]` is filled (console-api.md (Fuel)) and a restart does not forget a provider that refused.
 
@@ -128,7 +149,7 @@ A job that fails for any other reason parks `job_failed`. Quota moves a job alon
 | Who | Any role (identities.md section 1: every role holds every role command). A lane is refused |
 | What it may name | An entry on the list of the step the ticket parked at, by model and, when the list holds the model at more than one effort, by effort too: there a bare model name is refused as ambiguous. Raising the effort on the same model is the common move. Where the step is written by tier, an entry of any of its tiers may be named, which is how a role moves one ticket up from the medium model to the large one. A model or effort on none of the step's lists is refused, naming the list, so what can run is still what config says |
 | What still applies | The family rules and the quota rules of this section. A named entry that fails them is refused, saying which rule |
-| How long it lasts | For that step on that ticket until it merges or closes: later fix jobs do not drift back. A later `--model` replaces it |
+| How long it lasts | For that step on that ticket until it merges or closes: later fix jobs do not drift back. A later `--model` replaces it. The choice is a pin (D-185-1): later jobs at that step run only on the chosen entry; when its provider is out, or critical for a ticket not in flight, the job waits on `quota:<step>` with a wait that names the pinned model, and a job that fails on a limit starts again on the same entry once its provider has room, so the fresh pick over the whole list applies only to a step with no pin. A pin whose entry no tier's list holds now (config was reloaded) waits and names it; a ticket closed and opened again starts with no pin |
 | The record | `unparked` gains `model`; the job's `job.model_picked` carries `chosen_by` with the role |
 
 A failed job never moves up a rung by itself: a stronger model seldom fixes what stopped a weaker one, and the role that takes the park reads why the job failed first. Section 5 counts how often its choice merged.
