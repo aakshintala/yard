@@ -223,3 +223,65 @@ fn yardd_and_direct_through_two_names_take_one_lock() {
     assert!(share(&db).unwrap().is_none());
     Store::own(&db).unwrap();
 }
+
+/// A database behind exactly 40 symlinks, the most Linux follows, resolves;
+/// one more is refused.
+#[test]
+fn forty_symlinks_resolve_and_forty_one_are_refused() {
+    let dir = dir("forty").canonicalize().unwrap();
+    let real = dir.join("yard.db");
+    let mut previous = real.clone();
+    for n in 0..41 {
+        let link = dir.join(format!("link{n}.db"));
+        std::os::unix::fs::symlink(&previous, &link).unwrap();
+        if n == 39 {
+            assert_eq!(lock_path(&link).unwrap(), dir.join("yard.db.lock"));
+        }
+        previous = link;
+    }
+    let error = lock_path(&previous).unwrap_err().to_string();
+    assert!(error.contains("too many symlinks"), "{error}");
+}
+
+/// The entry points themselves: the `yardd` start (`Store::own` on the
+/// configured database) and `Store::open_configured`, which every
+/// `yard --direct` command opens through, with the config naming the store
+/// by its symlink alias while another process owns the real name.
+#[test]
+fn configured_stores_through_two_names_take_one_lock() {
+    let dir = dir("configured");
+    let real =
+        crate::config::Config::parse(&crate::config::testing::text("yard.db"), &dir).unwrap();
+    let alias =
+        crate::config::Config::parse(&crate::config::testing::text("alias.db"), &dir).unwrap();
+    std::os::unix::fs::symlink(&real.database, &alias.database).unwrap();
+    let clock = || -> std::sync::Arc<dyn crate::ports::clock::Clock> {
+        std::sync::Arc::new(crate::ports::clock::SystemClock)
+    };
+    // Another process owns the real name: both entry points, by the alias, refuse.
+    let owner = held_elsewhere(&real.database, 4242);
+    assert!(matches!(
+        Store::own(&alias.database).unwrap_err(),
+        StoreError::Owned {
+            pid: Some(4242),
+            ..
+        }
+    ));
+    assert!(matches!(
+        Store::open_configured(&alias, clock()).err().unwrap(),
+        StoreError::Owned {
+            pid: Some(4242),
+            ..
+        }
+    ));
+    drop(owner);
+    // A `--direct` open through the alias holds the shared lock: `yardd` on
+    // the real name is refused while it lives.
+    let direct = Store::open_configured(&alias, clock()).unwrap();
+    assert!(matches!(
+        Store::own(&real.database).unwrap_err(),
+        StoreError::OpenElsewhere { .. }
+    ));
+    drop(direct);
+    Store::own(&real.database).unwrap();
+}

@@ -64,8 +64,10 @@ fn resolve(db: &Path) -> Result<PathBuf, StoreError> {
         Err(source) => return Err(fail(source)),
     };
     // As many links as Linux follows before it gives up with ELOOP.
-    for _ in 0..40 {
+    for hop in 0..=40 {
         let target = match std::fs::read_link(&file) {
+            // A 41st link is the one Linux refuses.
+            Ok(_) if hop == 40 => break,
             Ok(target) => parent_of(&file).join(target),
             // Not a symlink, or no file yet: this is the file.
             Err(e) if matches!(e.kind(), ErrorKind::InvalidInput | ErrorKind::NotFound) => {
