@@ -913,3 +913,5 @@
 2473 yard/src/service/console/tests/writes.rs
 # t-448: the test of `yard react` and its refusals, beside the other post tests
 1971 yard/src/cli/tests/board.rs
+# t-778: the tests that unpark refuses a questions park, with or without a ruling, stay beside the parked_on_questions tests
+2342 yard/src/cli/tests/parks.rs

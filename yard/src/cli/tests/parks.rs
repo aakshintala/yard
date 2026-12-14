@@ -2312,3 +2312,31 @@ fn a_note_to_the_lane_is_in_the_next_author_brief_once() {
         }
     }
 }
+
+/// parks.md: `yard answer` releases a `questions` park; an unpark with a
+/// ruling spends the ruling on a release that cannot hold, so it is
+/// refused, names `yard answer`, and records nothing.
+#[test]
+fn unpark_refuses_a_questions_park_and_names_yard_answer() {
+    let world = parked_on_questions("unpark-questions");
+    let record = world.store.events(TicketId(1)).unwrap();
+    let error = world
+        .yard(&["unpark", "t-1", "--by", "surveyor", "--ruling", "fade"])
+        .unwrap_err();
+    assert!(error.to_string().contains("yard answer"), "{error}");
+    assert_eq!(world.store.events(TicketId(1)).unwrap(), record);
+    assert!(world.store.decisions(TicketId(1)).unwrap().is_empty());
+}
+
+/// A bare `yard unpark` of a `questions` park is refused the same way: it
+/// would leave the questions unanswered and park again at once.
+#[test]
+fn a_bare_unpark_refuses_a_questions_park_and_names_yard_answer() {
+    let world = parked_on_questions("unpark-questions-bare");
+    let record = world.store.events(TicketId(1)).unwrap();
+    let error = world
+        .yard(&["unpark", "t-1", "--by", "surveyor"])
+        .unwrap_err();
+    assert!(error.to_string().contains("yard answer t-1"), "{error}");
+    assert_eq!(world.store.events(TicketId(1)).unwrap(), record);
+}
