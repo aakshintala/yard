@@ -159,7 +159,7 @@ fn answer(at: u64) -> impl Fn(&mut State, &mut Tx) + 'static {
             thread::open(st, origin, topic, title);
             // On iPhone a kept draft shows as its first line until the box is the card.
             if st.device.phone {
-                st.boxed = Some(super::attach::Target::Reply(topic as u64));
+                st.boxed = Some(super::attach::Target::Reply(topic));
             }
             return tx.focus_when_shown("reply", false);
         }
