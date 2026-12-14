@@ -1660,6 +1660,8 @@ pub struct Gated<'a> {
     pub lease: Duration,
     pub queue: Duration,
     pub retry: Duration,
+    /// `limits.spend_factor` as the pass began with it (D-265-1).
+    pub spend_factor: u32,
 }
 
 impl Gated<'_> {
@@ -1667,7 +1669,12 @@ impl Gated<'_> {
     /// job the conductor recorded under `key` is ended as not started, so
     /// no unfinished job is left behind the stop.
     fn brake(&self, key: &str, spec: &JobSpec) -> Result<(), PortError> {
-        match brake(self.store, spec.ticket, &mut Medians::new()) {
+        match brake(
+            self.store,
+            spec.ticket,
+            &mut Medians::new(),
+            self.spend_factor,
+        ) {
             Ok(false) => Ok(()),
             Ok(true) => {
                 let message = format!(
@@ -2385,6 +2392,7 @@ mod tests {
             lease: LEASE,
             queue,
             retry: Duration::from_secs(60),
+            spend_factor: crate::config::Limits::DEFAULT.spend_factor,
         }
     }
 
@@ -3731,6 +3739,7 @@ mod tests {
             )
             .unwrap();
         let gate = Gated {
+            spend_factor: crate::config::Limits::DEFAULT.spend_factor,
             retry: Duration::ZERO,
             ..gate(&jobs, &slots, &store, FOREVER)
         };

@@ -159,6 +159,7 @@ impl World {
                 title_max: 80,
                 failed_test_pattern: None,
                 second_review: None,
+                limits: Default::default(),
             },
         };
         conductor.run(ticket).map_err(|halt| format!("{halt:?}"))

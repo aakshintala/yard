@@ -14,6 +14,8 @@ use crate::config::{Config, Model, Step};
 use crate::store::{SettingEvent, SettingRow, Store, StoreError};
 use crate::types::Tier;
 
+mod limits;
+
 /// The longest `--why`, in bytes.
 pub const WHY_MAX: usize = 200;
 
@@ -29,20 +31,25 @@ const STEPS: [&str; 7] = [
 ];
 
 /// The keys that are numbers or role names, with their bounds.
-const FIXED: [(&str, Bound); 13] = [
+const FIXED: [(&str, Bound); 17] = [
     ("jobs.job_timeout_secs", Bound::Range(60, 86_400)),
     ("jobs.check_timeout_secs", Bound::Range(60, 86_400)),
-    ("waits.alert_after_minutes", Bound::AtLeastOne),
-    ("waits.ci_minutes", Bound::AtLeastOne),
-    ("parks.absent_minutes", Bound::AtLeastOne),
-    ("service.host_alert_secs", Bound::AtLeastOne),
+    ("waits.alert_after_minutes", Bound::AtLeast(1)),
+    ("waits.ci_minutes", Bound::AtLeast(1)),
+    ("parks.absent_minutes", Bound::AtLeast(1)),
+    ("service.host_alert_secs", Bound::AtLeast(1)),
     ("alerts.host", Bound::Role),
     ("alerts.github_repo", Bound::Role),
     ("alerts.ci_queued", Bound::Role),
     ("alerts.activation_failed", Bound::Role),
     ("alerts.token_cap", Bound::Role),
-    ("alerts.owner_after_minutes", Bound::AtLeastOne),
+    ("alerts.owner_after_minutes", Bound::AtLeast(1)),
     ("store.wait_days", Bound::Range(1, 90)),
+    // `Limits::BOUNDS`, which a load holds; a test keeps the two alike.
+    ("limits.pass_errors", Bound::Range(1, 20)),
+    ("limits.no_progress", Bound::Range(2, 20)),
+    ("limits.merge_refusals", Bound::Range(1, 50)),
+    ("limits.spend_factor", Bound::Range(1, 20)),
 ];
 
 /// 1 KiB, 100 MiB and 10 GiB: the bounds on the file keys (D-324-1).
@@ -53,7 +60,8 @@ const GIB: i64 = 1024 * MIB;
 /// The `[console]` keys, set only when the file has a `[console]` table.
 /// `files_max_total_bytes` is also at least `file_max_bytes` in force,
 /// which the merged check holds ([`merged`]).
-const CONSOLE: [(&str, Bound); 3] = [
+const CONSOLE: [(&str, Bound); 4] = [
+    ("console.stuck_minutes", Bound::AtLeast(5)),
     ("console.file_max_bytes", Bound::Range(KIB, 100 * MIB)),
     ("console.files_max_total_bytes", Bound::Range(KIB, 10 * GIB)),
     ("console.file_kinds", Bound::Kinds),
@@ -66,7 +74,8 @@ pub const LIST: &str = "models.<step> and models.<step>.<small|normal|deep> (ste
      waits.ci_minutes, parks.absent_minutes, service.host_alert_secs, \
      repos.<name>.ci_start_minutes, alerts.host, alerts.github_repo, alerts.ci_queued, \
      alerts.activation_failed, alerts.token_cap, alerts.owner_after_minutes, store.wait_days, \
-     console.file_max_bytes, console.files_max_total_bytes, console.file_kinds";
+     limits.pass_errors, limits.no_progress, limits.merge_refusals, limits.spend_factor, \
+     console.stuck_minutes, console.file_max_bytes, console.files_max_total_bytes, console.file_kinds";
 
 /// What a set value may be.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -75,8 +84,8 @@ enum Bound {
     Models,
     /// A whole number from the first to the second.
     Range(i64, i64),
-    /// A whole number, at least 1.
-    AtLeastOne,
+    /// A whole number, at least this.
+    AtLeast(i64),
     /// A configured role's name.
     Role,
     /// A non-empty list of the kinds of file the console knows.
@@ -89,7 +98,7 @@ impl Bound {
         match self {
             Bound::Models => "model names from the file's pool".to_string(),
             Bound::Range(low, high) => format!("{low} to {high}"),
-            Bound::AtLeastOne => "at least 1".to_string(),
+            Bound::AtLeast(low) => format!("at least {low}"),
             Bound::Role => "a configured role's name".to_string(),
             Bound::Kinds => format!("one or more of {}", kind_words()),
         }
@@ -177,7 +186,7 @@ impl Key {
             }
             return Ok(key(
                 vec!["repos", repo, "ci_start_minutes"],
-                Bound::AtLeastOne,
+                Bound::AtLeast(1),
                 None,
             ));
         }
@@ -262,10 +271,10 @@ impl Key {
                     "{name} is a whole number from {low} to {high}; {text} is not"
                 )),
             },
-            Bound::AtLeastOne => match value.as_integer() {
-                Some(n) if n >= 1 => Ok(value),
+            Bound::AtLeast(low) => match value.as_integer() {
+                Some(n) if n >= low => Ok(value),
                 _ => Err(format!(
-                    "{name} is a whole number, at least 1; {text} is not"
+                    "{name} is a whole number, at least {low}; {text} is not"
                 )),
             },
             Bound::Role => match value.as_str() {
@@ -418,6 +427,8 @@ fn sets_of(file: &Config, rows: &[&SettingRow]) -> Result<Vec<Set>, (String, Str
         let refused = |why: String| (row.key.clone(), why);
         let key = Key::of(file, &row.key).map_err(refused)?;
         let mut value = key.value(file, &row.value).map_err(refused)?;
+        // A role's value past a file value lowered since is not used.
+        limits::one_way(file, &row.key, &value, &row.by).map_err(refused)?;
         if let Some(tier) = key.tier {
             let step = working
                 .get("models")
@@ -646,7 +657,8 @@ pub fn set(
     // Stored as TOML writes it, so `from` and `to` read alike.
     let value = match text {
         Some(text) => {
-            key.value(file, text).map_err(refused)?;
+            let held = key.value(file, text).map_err(refused)?;
+            limits::one_way(file, name, &held, by).map_err(refused)?;
             let value = parse_value(text).map_err(refused)?;
             Some(written(&value).unwrap_or_else(|| text.trim().to_string()))
         }
@@ -851,6 +863,12 @@ fn shown(config: &Config, key: &Key) -> String {
             .map(|(_, role)| format!("{role:?}"))
             .unwrap_or_default(),
         ["store", "wait_days"] => config.store.wait_days.to_string(),
+        ["limits", name] => config
+            .limits
+            .get(name)
+            .map(|n| n.to_string())
+            .unwrap_or_default(),
+        ["console", "stuck_minutes"] => config.stuck_minutes().to_string(),
         // With no [console] table, the defaults the upload check uses.
         ["console", name] => {
             let limits = config.file_limits();

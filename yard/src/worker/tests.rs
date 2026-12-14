@@ -3788,6 +3788,7 @@ fn a_worker_with_no_builds_that_connects_as_a_build_starts_launches_nothing() {
             lease,
             queue: Duration::from_millis(1),
             retry: Duration::from_secs(60),
+            spend_factor: crate::config::Limits::DEFAULT.spend_factor,
         };
         let spec = crate::ports::job_runner::JobSpec {
             models: None,

@@ -59,10 +59,6 @@ const APP_CSS: &str = include_str!("../../console/app.css");
 /// each answer was recorded.
 const RECORDED_ANSWERS_DAYS: i64 = 30;
 
-/// A running job that started longer ago than this counts as `stuck` on
-/// `GET /api/system`.
-const STUCK_MS: i64 = 60 * 60 * 1000;
-
 /// The network API: one `Request` per `POST`, with a bearer token
 /// (identities.md, section 2).
 pub const COMMAND: &str = "/v1/command";
@@ -1055,6 +1051,11 @@ impl Console {
         let state = self.shared.lock().clone();
         let run = store.yardd_run_now()?;
         let up_since = run.as_ref().map(|run| run.started_at.0);
+        // A running job that started longer ago than `console.stuck_minutes`
+        // in force counts as stuck.
+        let stuck_minutes = crate::settings::in_force(&config, &store)
+            .map_or_else(|_| config.stuck_minutes(), |now| now.stuck_minutes());
+        let stuck_ms = i64::from(stuck_minutes) * 60 * 1000;
         // Tickets waiting on each host, by what refused them: each ticket
         // has at most one open row, so a row is a ticket.
         let mut waits_on: std::collections::BTreeMap<(String, &str), usize> =
@@ -1292,7 +1293,7 @@ impl Console {
                 "since": state.paused_since.map(|at| at.0),
             },
             "merging": tickets::merging(&store)?,
-            "stuck": store.jobs_running_since(Timestamp(self.clock.now().0 - STUCK_MS))?,
+            "stuck": store.jobs_running_since(Timestamp(self.clock.now().0 - stuck_ms))?,
             "waiting": tickets::waiting(&store)?,
             "mains": mains,
             "conditions": conditions,

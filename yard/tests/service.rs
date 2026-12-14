@@ -19,7 +19,10 @@ use serde_json::json;
 use yard::cli::{self, Cli, Output};
 use yard::conductor::{ConductorError, Report};
 use yard::config::Config;
-use yard::dispatcher::{Dispatcher, MAX_ERRORS};
+use yard::dispatcher::Dispatcher;
+
+/// The pass-error limit the tests' configs keep: the default.
+const MAX_ERRORS: u32 = yard::config::Limits::DEFAULT.pass_errors;
 use yard::ports::clock::fake::FakeClock;
 use yard::ports::git::fake::FakeGit;
 use yard::ports::github::fake::FakeGitHub;
@@ -2222,9 +2225,11 @@ fn a_sweep_does_not_start_beside_a_lane_in_its_repo() {
     );
 }
 
-/// The brake stops a ticket past this many times the median (read from the
-/// dispatcher, so a change to it does not break these tests).
-const FACTOR: f64 = yard::dispatcher::SPEND_FACTOR as f64;
+/// The brake stops a ticket past this many times the median: the default,
+/// which the tests' configs keep (read from it, so a change to it does not
+/// break these tests).
+const SPEND_FACTOR: u32 = yard::config::Limits::DEFAULT.spend_factor;
+const FACTOR: f64 = SPEND_FACTOR as f64;
 
 #[test]
 fn the_spend_brake_stops_a_ticket_past_spend_factor_times_the_median() {
@@ -2270,7 +2275,7 @@ fn the_spend_brake_stops_a_ticket_past_spend_factor_times_the_median() {
             "measure": "cost", "tokens": 100, "median_tokens": 100, "cost_usd": FACTOR + 0.5,
             "median_cost_usd": 1.0, "median_of": "tier", "median_tier": "normal",
             "median_sample": 3, "estimated_share": 0.0, "estimated_jobs": 0,
-            "jobs_at_zero": 0, "for": "flywheel"
+            "jobs_at_zero": 0, "for": "flywheel", "factor": SPEND_FACTOR
         })
     );
 
@@ -2318,7 +2323,8 @@ fn merged_at_a_dollar(world: &World) {
 
 fn braked(world: &World, ticket: TicketId) -> Option<serde_json::Value> {
     let mut medians = yard::dispatcher::Medians::new();
-    let stopped = yard::dispatcher::brake(&world.store, ticket, &mut medians).unwrap();
+    let stopped =
+        yard::dispatcher::brake(&world.store, ticket, &mut medians, SPEND_FACTOR).unwrap();
     let events = world.store.events(ticket).unwrap();
     let stop = events
         .into_iter()
@@ -2480,7 +2486,7 @@ fn a_job_with_no_cost_falls_back_to_its_step_then_to_zero() {
     let world = World::new("brake-estimate");
     merged_at_a_dollar(&world);
     let silent = world.ticket("silent", TicketKind::Task);
-    for _ in 0..yard::dispatcher::SPEND_FACTOR {
+    for _ in 0..SPEND_FACTOR {
         spent_on(&world.store, silent, JobKind::Build, None, None);
     }
     // `FACTOR` jobs at the step's median of $1 is not past `FACTOR` times $1.
@@ -2489,7 +2495,7 @@ fn a_job_with_no_cost_falls_back_to_its_step_then_to_zero() {
     let stop = braked(&world, silent).unwrap();
     assert_eq!(stop["measure"], "cost");
     assert_eq!(stop["cost_usd"], FACTOR + 1.0);
-    assert_eq!(stop["estimated_jobs"], yard::dispatcher::SPEND_FACTOR + 1);
+    assert_eq!(stop["estimated_jobs"], SPEND_FACTOR + 1);
 
     // No diagnose job has a cost: those count as $0, and are counted.
     let blind = world.ticket("blind", TicketKind::Task);
@@ -2515,7 +2521,7 @@ fn a_job_with_no_cost_falls_back_to_its_step_then_to_zero() {
 
     // A job never started is not counted at the estimate.
     let unstarted = world.ticket("unstarted", TicketKind::Task);
-    for _ in 0..=yard::dispatcher::SPEND_FACTOR {
+    for _ in 0..=SPEND_FACTOR {
         let run = world.store.start_run(unstarted, "lane-host").unwrap();
         let job = world.store.new_job(run, unstarted, JobKind::Build).unwrap();
         world
@@ -2715,7 +2721,7 @@ fn the_spend_brake_counts_cost_not_tokens() {
     }
     let brake = |id| {
         let mut medians = yard::dispatcher::Medians::new();
-        yard::dispatcher::brake(&world.store, id, &mut medians).unwrap()
+        yard::dispatcher::brake(&world.store, id, &mut medians, SPEND_FACTOR).unwrap()
     };
     // Ten times the median's tokens, but cheap: cost decides.
     let long = world.ticket("long", TicketKind::Task);
@@ -2783,7 +2789,7 @@ fn a_zero_dollar_median_stops_a_ticket_that_spent_anything() {
     let spent = costed_merges(&world, 0.0);
     let brake = |id| {
         let mut medians = yard::dispatcher::Medians::new();
-        yard::dispatcher::brake(&world.store, id, &mut medians).unwrap()
+        yard::dispatcher::brake(&world.store, id, &mut medians, SPEND_FACTOR).unwrap()
     };
     let free = world.ticket("free", TicketKind::Task);
     spent(free, Some(100), paid(0.0));
@@ -2804,7 +2810,7 @@ fn a_cost_with_no_estimated_flag_counts_toward_the_estimated_share() {
     let spent = costed_merges(&world, 1.0);
     let share = |id| {
         let mut medians = yard::dispatcher::Medians::new();
-        assert!(yard::dispatcher::brake(&world.store, id, &mut medians).unwrap());
+        assert!(yard::dispatcher::brake(&world.store, id, &mut medians, SPEND_FACTOR).unwrap());
         let events = world.store.events(id).unwrap();
         events.last().unwrap().payload["estimated_share"]
             .as_f64()
@@ -2911,7 +2917,7 @@ fn the_spend_brake_compares_a_ticket_with_its_own_repos_median() {
 
     // The other repo has no merged tickets, so it has no median to pass.
     let mut medians = yard::dispatcher::Medians::new();
-    assert!(!yard::dispatcher::brake(&world.store, large, &mut medians).unwrap());
+    assert!(!yard::dispatcher::brake(&world.store, large, &mut medians, SPEND_FACTOR).unwrap());
     let events = world.store.events(large).unwrap();
     assert!(events.iter().all(|event| event.name != "spend.stopped"));
 }
