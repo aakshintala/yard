@@ -34,10 +34,12 @@ fn pushed(world: &World, id: TicketId) {
                 questions: Vec::new(),
                 description: Default::default(),
                 warning: None,
+                node: None,
             },
             Event::Built {
                 job: JobId(2),
                 commit: sha("a"),
+                node: None,
             },
             Event::Checked {
                 job: JobId(3),

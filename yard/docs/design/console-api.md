@@ -171,7 +171,7 @@ By default a list holds only the threads the owner is subscribed to. Under `work
 | `topics[].last_from` | string | The newest post's sender | posts.sender |
 | `topics[].root_text` | string | The root's text, cut at 600 bytes on a character boundary | posts.body |
 | `topics[].root_more` | bool | `root_text` was cut | posts.body |
-| `topics[].root_files` | array | The root's files, in the shape of `posts[].files`, so a thread's entry draws them as the open thread does; `[]` when the root has none; not built (t-775) | files |
+| `topics[].root_files[]` | array | The root's files, in the shape of `posts[].files[]` and the same order; `[]` for a root with none. A thread's entry draws them under `root_text` as the open thread draws them on the root: an image within the entry's width, a row for any other kind (t-775) | files |
 | `topics[].repliers` | string[] | Up to three configured roles that replied, latest first, each once | posts.sender |
 | `topics[].unread` | bool | The owner is subscribed, and it holds a post that is neither the owner's nor an `event` post newer than the owner's last look; with no `reads` row, any such post makes it unread, and a thread holding only the owner's post is not unread | reads, posts |
 | `topics[].activity` | array | One entry per role that is working on the thread or has it (The board, Whether anything is being done), `working` first, then the earliest `since`, a tie going to the role the owner's newest post names first; `[]` when no role is in either state | activations, post_pickups |
@@ -243,7 +243,7 @@ The owner's Direct threads with one role: a row for every thread with no channel
 |---|---|---|---|
 | `role` | string | The role | the path |
 | `standing` | integer or null | The role's standing topic with the owner (roles.md section 10), which the composer always replies in; `null` while the role has none | posts |
-| `topics[].id`, `topics[].title`, `topics[].at`, `topics[].last_at`, `topics[].last_id`, `topics[].last_from`, `topics[].subscribers`, `topics[].root_text`, `topics[].root_more`, `topics[].repliers`, `topics[].unread` | | A thread row, as in `GET /api/topics` | topics |
+| `topics[].id`, `topics[].title`, `topics[].at`, `topics[].last_at`, `topics[].last_id`, `topics[].last_from`, `topics[].subscribers`, `topics[].root_text`, `topics[].root_more`, `topics[].root_files`, `topics[].repliers`, `topics[].unread` | | A thread row, as in `GET /api/topics` | topics |
 | `activity` | array | The entries of the `activity` of the role's Direct threads, one per role: `working` first, then the newest `since`, so the row shows the latest; `[]` when none | as a thread's |
 | `activity[].role`, `activity[].since` | string, ms | As a thread's | as a thread's |
 | `activity[].state` | `working` or `has_it` | As a thread's | as a thread's |
@@ -966,7 +966,21 @@ Five cards describe faults a role repairs. They go to that role, and reach the o
 | A role reached its day's token cap | The role that paces the work | `[alerts] token_cap = "flywheel"` |
 | An activation ended badly twice | The role that runs the machines | `[alerts] activation_failed = "switchyard"` |
 
-Each role key is refused at load unless it names a configured role. The post to the role is the owner's card less the lines written to the owner ("Nothing is needed from you"): the same first line, what it means, and the detail. It is an `alert`, posted once.
+Each role key takes a role's name or a list of names: the first takes the alert and the rest get a copy. A name that is not a configured role, or an empty list, fails config load. A role listed twice counts once. Yard records each copy when it writes it, so the alert's end closes every copy, whatever the list says by then. A copy written before yard recorded them is found by its text, whoever it went to. A role's close of its copy ends an alert a role may close (an activation that ended badly twice), as its close of the first role's post does, and a long writes list continues in the topic of each copy. A dispatch stop's alert goes to each role `[alerts] host` lists as a plain post, with no copy to close.
+
+The same table routes the condition alerts of parks.md section 1, which are not among the five and get no owner card:
+
+| Condition | Key, with its default |
+|---|---|
+| `main:<repo>` | `main = "flywheel"` |
+| `release:<repo>` | `release = "flywheel"` |
+| `quota:<step>` | `quota = "flywheel"` |
+| `ci:<repo>` | `ci = "switchyard"` |
+| `fit:<step>` | `fit`, unset: the role `host` names |
+| `github` | `github = ["switchyard", "flywheel"]` |
+| A failed check outside the repo's main checks (dispatcher) | `check_outside_main = "flywheel"` |
+
+The post to the role is the owner's card less the lines written to the owner ("Nothing is needed from you"): the same first line, what it means, and the detail. It is an `alert`, posted once.
 
 One alert stands for a dead host: worker.md's, raised after `host_alert_secs`. parks.md section 1's `host:<name>` condition still holds the tickets that need the host and counts in the rounds report, but it raises no alert of its own. The host's other conditions, `host:<name>:disk`, `:memory` and `:harness`, keep their alerts after `[waits] alert_after_minutes`, and those go to the role `[alerts] host` names. They are not among the five alerts, so they get no owner card, hand-on or time limit.
 

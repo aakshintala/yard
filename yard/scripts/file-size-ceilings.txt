@@ -10,6 +10,8 @@
 2253 app/src/ui/cards.rs
 # t-736: the box starts empty, tested by one test per place's empty text read from the rendered field and one for a send from an empty-addressed channel box; the channel drawing keeps the full fixture's long, clipped row
 2057 app/src/ui/channel.rs
+# t-775: a thread's entry draws its root's files, read from the console its rows came from (the origin kept on the channel); its tests are in channel_files_tests.rs
+2068 app/src/ui/channel.rs
 # t-308: the Fit import for labels that wrap at large text
 2004 app/src/ui/search.rs
 # t-604: the regression tests for the fake console's write wait must stay beside the restart helper
@@ -606,6 +608,8 @@
 2923 yard/src/service/console/tests/threads.rs
 # t-448: the unread rule counts a reaction to the owner's post, and thread reads draw each post's reactions
 1890 yard/src/service/console/topics.rs
+# t-775: a thread row carries `root_files`, its root's files in the shape of `posts[].files`
+1896 yard/src/service/console/topics.rs
 # t-448: the two reaction routes (POST and DELETE /api/posts/{id}/reactions)
 3416 yard/src/service/server.rs
 # t-448: the reactions module and its public items are declared and re-exported here
@@ -855,10 +859,30 @@
 7175 yard/src/ports/job_runner/live/tests.rs
 # t-730: the test order literal gains the new `every_job` field
 9424 yard/src/worker/tests.rs
+# t-650: the settings tests of a role-list alert key stay beside the alert-key tests and their helpers
+2120 yard/src/settings.rs
+# t-650: the copy-closing tests of the condition alerts stay beside the condition tests and their helpers
+# t-650: legacy copies are found by their text (untracked_copies), with a regression test beside the others
+1752 yard/src/store/conditions.rs
+# t-530: a job result's event literal gains its `node` field
+2315 yard/src/cli/tests/parks.rs
+# t-530: the --against-open test of a job node renamed with its brief kept
+2156 yard/src/cli/tests/tickets.rs
+# t-530: job result literals gain `node`, and the test of a renamed job node being gone
+5718 yard/src/conductor/position.rs
+# t-530: job result event literals gain their `node` field
+19241 yard/tests/end_to_end.rs
+# t-530: job result event literals gain their `node` field
+1964 yard/tests/position_fold.rs
+# t-530: the conductor writes the job node's name into each job result and records a build's node when it is sent and reads it back on a reattached job, with the merge of main
+9870 yard/src/conductor/drive.rs
+# t-530: job result event literals gain their `node` field, and the tests of a build's recorded node, taken and reattached, with the merge of main
+19632 yard/tests/end_to_end.rs
 # t-255: merge of main; cards 1 adds the --card flag, `card check` and their dispatch on top of main
 2284 yard/src/cli.rs
 # t-527: the compacted and failed-twice alerts post the rest of a long write list as replies
-1682 yard/src/store/activations.rs
+# t-650: the failed-twice alert's continuation also goes to each copy's topic
+1686 yard/src/store/activations.rs
 # t-740: `yard export --topic` args (subcommand or --topic), its read routing and the client's --out write
 # t-555: merge of main; set to the size after the merge (deploy pick plus main's changes)
 2278 yard/src/cli.rs
@@ -892,7 +916,7 @@
 # t-265: the limits leave the code (settings 2) and the merge of main
 5607 yard/src/conductor/position.rs
 # t-265: the limits leave the code (settings 2) and the merge of main
-7219 yard/src/config.rs
+7160 yard/src/config.rs
 # t-265: the limits leave the code (settings 2) and the merge of main
 7633 yard/src/dispatcher.rs
 # t-265: the limits leave the code (settings 2) and the merge of main; a test that the gate brakes by the factor it was given
