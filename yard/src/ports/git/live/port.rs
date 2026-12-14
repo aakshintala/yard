@@ -1,0 +1,1304 @@
+//! [`Git`] for [`LiveGit`].
+
+use super::*;
+
+impl Git for LiveGit {
+    fn park_bundle(
+        &self,
+        repo: &str,
+        ticket: TicketId,
+        outgoing: bundle::Outgoing,
+    ) -> Result<Option<bundle::Bundled>, PortError> {
+        self.bundle_with(repo, ticket, outgoing, true)
+    }
+
+    fn worktree(&self, repo: &str, ticket: TicketId) -> Result<Worktree, PortError> {
+        self.make_worktree(repo, ticket, true)
+    }
+
+    fn fresh_worktree(&self, repo: &str, ticket: TicketId) -> Result<Worktree, PortError> {
+        self.make_worktree(repo, ticket, false)
+    }
+
+    fn worktree_on(
+        &self,
+        repo: &str,
+        ticket: TicketId,
+        branch: &str,
+    ) -> Result<Option<Worktree>, PortError> {
+        let relative = repo_path(repo)?;
+        let clone = self.clones.join(&relative);
+        let located = self.located(&relative, ticket);
+        let local = format!("refs/heads/{}", located.branch);
+        {
+            let _clone = self.lock_clone(&relative)?;
+            // Ask the remote itself: a fetch without pruning keeps the
+            // tracking ref of a branch deleted there, and a local branch or
+            // worktree says nothing about whether origin still has it.
+            let heads = format!("refs/heads/{branch}");
+            if self
+                .git(&clone, &["ls-remote", "--heads", REMOTE, &heads])?
+                .is_empty()
+            {
+                return Ok(None);
+            }
+            self.git(&clone, &["fetch", "--quiet", REMOTE])?;
+            let start = format!("{REMOTE}/{branch}");
+            if !self.exists(&clone, &local)? {
+                // The branch is made here, tracking the remote one, so the
+                // add below checks it out as it is.
+                self.git(&clone, &["branch", "--track", &located.branch, &start])?;
+            } else if !self.contains(&clone, &start, &local)?
+                && self.contains(&clone, &local, &start)?
+            {
+                // The ticket's branch holds nothing the remote branch lacks,
+                // and the remote has moved on: a conflict was repaired there,
+                // or someone pushed. Take what is there, so a claim that
+                // parked on a conflict meets the repair, not the same
+                // conflict again.
+                if located.path.exists() {
+                    self.git(&located.path, &["merge", "--ff-only", "--quiet", &start])?;
+                } else {
+                    // A worktree lost in a crash leaves an entry that holds
+                    // the branch.
+                    self.git(&clone, &["worktree", "prune"])?;
+                    self.git(&clone, &["branch", "--force", &located.branch, &start])?;
+                }
+            }
+        }
+        self.worktree(repo, ticket).map(Some)
+    }
+
+    fn locate(
+        &self,
+        repo: &str,
+        ticket: TicketId,
+        recorded: &Worktree,
+        branch: Option<&str>,
+        start: &Start,
+    ) -> Result<Located, PortError> {
+        let relative = repo_path(repo)?;
+        let clone = self.clones.join(&relative);
+        let usable = |path: &Path| -> Result<bool, PortError> {
+            Ok(path.is_dir()
+                && self.inside_root(path).unwrap_or(false)
+                && self.registered(&clone, path)?)
+        };
+        if usable(&recorded.path)? {
+            return Ok(Located::Here);
+        }
+        let located = self.located(&relative, ticket);
+        if usable(&located.path)? {
+            // An earlier call made it, and its pass ended before recording it.
+            self.set_credentials(&relative, &clone, &located.path)?;
+            let commit = self.head(&located.path)?;
+            return Ok(Located::Rerooted {
+                worktree: located,
+                commit,
+            });
+        }
+        let remote = branch.unwrap_or(&located.branch).to_string();
+        let heads = format!("refs/heads/{remote}");
+        let wip = wip_ref(&located.branch);
+        let _clone = self.lock_clone(&relative)?;
+        let listed = self.git(&clone, &["ls-remote", REMOTE, &heads, &wip])?;
+        // A pattern matches a ref's tail: keep the two refs themselves.
+        let found: Vec<&str> = listed
+            .lines()
+            .filter_map(|line| line.split_once('\t').map(|(_, name)| name))
+            .filter(|name| *name == heads || *name == wip)
+            .collect();
+        // A clone does not bring the wip ref: fetch each by name.
+        let fetch = |name: &str, local: String| -> Result<Option<String>, PortError> {
+            if !found.contains(&name) {
+                return Ok(None);
+            }
+            let refspec = format!("+{name}:{local}");
+            self.git(&clone, &["fetch", "--quiet", REMOTE, &refspec])?;
+            Ok(Some(local))
+        };
+        let pushed = fetch(&heads, format!("refs/remotes/{REMOTE}/{remote}"))?;
+        let local = format!("refs/heads/{}", located.branch);
+        let from = match start {
+            Start::Wip => {
+                let saved = fetch(&wip, wip.clone())?;
+                match (pushed, saved) {
+                    (None, None) => None,
+                    (Some(start), None) | (None, Some(start)) => Some(start),
+                    (Some(pushed), Some(saved)) => {
+                        Some(self.saved_or_branch(&clone, &pushed, &saved)?)
+                    }
+                }
+            }
+            Start::Branch | Start::Base => pushed,
+            Start::Commit(commit) => {
+                // The wip ref moves with every save, one the record never
+                // saw included: the recorded commit is read by itself, from
+                // the wip ref when that still holds it, else by its name.
+                let _ = fetch(&wip, wip.clone())?;
+                if !self.exists(&clone, &commit.0)? {
+                    self.git(&clone, &["fetch", "--quiet", REMOTE, &commit.0])?;
+                }
+                Some(commit.0.clone())
+            }
+        };
+        let Some(from) = from else {
+            // A move that gave up all work leaves the local branch no start
+            // to be reset to: drop it, so the caller's fresh worktree starts
+            // from the base and not from the commits given up.
+            if *start == Start::Base && self.exists(&clone, &local)? {
+                self.git(&clone, &["worktree", "prune"])?;
+                self.git(&clone, &["update-ref", "-d", &local])?;
+            }
+            return Ok(Located::Missing);
+        };
+        let from = self.git(&clone, &["rev-parse", &format!("{from}^{{commit}}")])?;
+        // Saved uncommitted work starts from its parent, with its files laid
+        // over as changes, as `worktree` restores it (parks.md section 3).
+        let (from, over) = match self.is_save(&clone, &from)? {
+            true => (
+                self.git(&clone, &["rev-parse", &format!("{from}^")])?,
+                Some(from),
+            ),
+            false => (from, None),
+        };
+        let staging = restoring(&located.path);
+        self.git(&clone, &["worktree", "prune"])?;
+        self.clear_staging(&clone, &staging)?;
+        // A local branch that already holds the start keeps what it has, unless
+        // a move gave work up: the local-only commits it holds are that work,
+        // and the branch starts at the start the move named.
+        // `update-ref`, not `branch --force`, which refuses a branch that a
+        // worktree of this clone, left at the old root, still has checked out.
+        if *start != Start::Wip
+            || !self.exists(&clone, &local)?
+            || !self.contains(&clone, &from, &local)?
+        {
+            self.git(&clone, &["update-ref", &local, &from])?;
+        }
+        if remote != located.branch {
+            let key = |name: &str| format!("branch.{}.{name}", located.branch);
+            self.git(&clone, &["config", &key("remote"), REMOTE])?;
+            self.git(&clone, &["config", &key("merge"), &heads])?;
+        }
+        if let Some(parent) = located.path.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|error| failed(format!("{}: {error}", parent.display())))?;
+        }
+        // Files go over a worktree that is moved into place only once they
+        // are. `--force`: the branch may still be checked out at the old
+        // root of this clone, which is not this one's to remove.
+        let dir = if over.is_some() {
+            &staging
+        } else {
+            &located.path
+        };
+        let add = [
+            "worktree".as_ref(),
+            "add".as_ref(),
+            "--force".as_ref(),
+            "--quiet".as_ref(),
+            dir.as_os_str(),
+            located.branch.as_ref(),
+        ];
+        self.git::<&OsStr>(&clone, &add)?;
+        if let Some(files) = over {
+            self.lay_over(&clone, dir, &located.path, &files)?;
+        }
+        // The lock is held: set the clone's extension here, the rest in the worktree.
+        self.git(&clone, &["config", "extensions.worktreeConfig", "true"])?;
+        self.set_worktree_credentials(&located.path)?;
+        let commit = self.head(&located.path)?;
+        Ok(Located::Rerooted {
+            worktree: located,
+            commit,
+        })
+    }
+
+    fn changed(&self, worktree: &Worktree) -> Result<bool, PortError> {
+        let status = self.git(&worktree.path, &["status", "--porcelain"])?;
+        Ok(!status.trim().is_empty())
+    }
+
+    fn commit(&self, worktree: &Worktree, message: &str) -> Result<CommitSha, PortError> {
+        let path = &worktree.path;
+        self.git(path, &["add", "--all"])?;
+        if self
+            .run(path, &["diff", "--cached", "--quiet", "--exit-code"])?
+            .success
+        {
+            return Err(failed(format!("{NOTHING_TO_COMMIT} in {}", path.display())));
+        }
+        self.git(path, &["commit", "--quiet", "-m", message])?;
+        self.head(path)
+    }
+
+    fn current_head(&self, worktree: &Worktree) -> Result<CommitSha, PortError> {
+        self.head(&worktree.path)
+    }
+
+    fn save_wip(&self, worktree: &Worktree) -> Result<CommitSha, PortError> {
+        let commit = self.wip_commit(worktree)?;
+        let _clone = self.lock_clone_of(worktree)?;
+        // Forced: a save of uncommitted work is replaced by the next one.
+        let refspec = format!("+{}:{}", commit.0, wip_ref(&worktree.branch));
+        self.git(&worktree.path, &["push", "--quiet", REMOTE, &refspec])?;
+        Ok(commit)
+    }
+
+    fn push(&self, worktree: &Worktree) -> Result<CommitSha, PortError> {
+        let head = self.head(&worktree.path)?;
+        self.push_commit(worktree, &head)?;
+        Ok(head)
+    }
+
+    fn merge_main(&self, worktree: &Worktree) -> Result<MergeMain, PortError> {
+        let path = &worktree.path;
+        {
+            let _clone = self.lock_clone_of(worktree)?;
+            self.git(path, &["fetch", "--quiet", REMOTE, &self.main])?;
+        }
+        let before = self.head(path)?;
+        let main = format!("refs/remotes/{REMOTE}/{}", self.main);
+        // The style is pinned: a `diff3` base section would write `|||||||`
+        // lines the repair's measure does not know.
+        let args = [
+            "-c",
+            "merge.conflictStyle=merge",
+            "merge",
+            "--no-edit",
+            main.as_str(),
+        ];
+        let merge = self.run(path, &args)?;
+        if !merge.success {
+            // `-z`: paths as stored, with no quoting of non-ASCII names, and
+            // not trimmed.
+            let args = ["diff", "--name-only", "--diff-filter=U", "-z"];
+            let conflicted = self.run(path, &args)?;
+            if !conflicted.success {
+                return Err(conflicted.failure(&args));
+            }
+            let paths: Vec<String> = conflicted
+                .stdout
+                .split('\0')
+                .filter(|path| !path.is_empty())
+                .map(str::to_string)
+                .collect();
+            if paths.is_empty() {
+                return Err(merge.failure(&args));
+            }
+            let main = CommitSha(self.git(path, &["rev-parse", "MERGE_HEAD"])?);
+            return Ok(MergeMain::Conflict { main, paths });
+        }
+        let after = self.head(path)?;
+        Ok(if after == before {
+            MergeMain::UpToDate
+        } else {
+            MergeMain::Merged(after)
+        })
+    }
+
+    fn renumber_migrations(
+        &self,
+        worktree: &Worktree,
+        rule: &Migrations,
+        merge: &CommitSha,
+    ) -> Result<Option<Renumbered>, PortError> {
+        let path = &worktree.path;
+        let head = self.head(path)?;
+        let parents = self.parents(worktree, merge)?;
+        let [_, main] = &parents[..] else {
+            return Ok(None);
+        };
+        if self.changed(worktree)? {
+            return Ok(None);
+        }
+        let dir = rule.dir.trim_matches('/');
+        // The entries of the directory at `commit`, by name.
+        let entries = |commit: &CommitSha| -> Result<Vec<String>, PortError> {
+            let spec = format!("{dir}/");
+            let args = [
+                "ls-tree",
+                "-z",
+                "--name-only",
+                commit.0.as_str(),
+                "--",
+                &spec,
+            ];
+            let listed = self.run(path, &args)?;
+            if !listed.success {
+                return Err(listed.failure(&args));
+            }
+            Ok(listed
+                .stdout
+                .split('\0')
+                .filter_map(|entry| entry.strip_prefix(spec.as_str()))
+                .filter(|name| !name.is_empty())
+                .map(str::to_string)
+                .collect())
+        };
+        let renames = match migrations::plan(&entries(main)?, &entries(&head)?, rule.version) {
+            Ok(renames) if !renames.is_empty() => renames,
+            _ => return Ok(None),
+        };
+        let stems: Vec<(&str, String)> = renames
+            .iter()
+            .map(|(from, to)| (migrations::stem(from), migrations::stem(to).to_string()))
+            .collect();
+        let versions: Vec<&str> = renames
+            .iter()
+            .filter_map(|(from, _)| migrations::version(from))
+            .collect();
+        // Every tracked file naming a stem or a version, text or not: one
+        // that is not text cannot be rewritten, and the renumber is left
+        // undone.
+        let mut args = vec!["grep", "-z", "-l", "-F"];
+        for (from, _) in &stems {
+            args.extend(["-e", from]);
+        }
+        for version in &versions {
+            args.extend(["-e", version]);
+        }
+        let grep = self.run(path, &args)?;
+        if !grep.success && grep.code != Some(1) {
+            return Err(grep.failure(&args));
+        }
+        let pairs: Vec<(&str, &str)> = stems
+            .iter()
+            .map(|(from, to)| (*from, to.as_str()))
+            .collect();
+        let in_dir = format!("{dir}/");
+        let mut rewrites = Vec::new();
+        for file in grep.stdout.split('\0').filter(|file| !file.is_empty()) {
+            let Ok(text) = fs::read_to_string(path.join(file)) else {
+                return Ok(None);
+            };
+            let (replaced, used) = migrations::replace(&text, &pairs);
+            // A migration's own text is what it does: a name in it may be
+            // data, not a reference, so it is not rewritten, and a mention
+            // is no mechanical renumber. Nor is a version named alone.
+            if (file.starts_with(&in_dir) && !used.is_empty())
+                || migrations::names_version(&replaced, &versions)
+            {
+                return Ok(None);
+            }
+            if !used.is_empty() {
+                rewrites.push((file.to_string(), replaced, used));
+            }
+        }
+        // Where a renamed file ends up, so the event names it as it is now.
+        let moved = |file: &str| -> String {
+            renames
+                .iter()
+                .find_map(|(from, to)| {
+                    let old = format!("{dir}/{from}");
+                    file.strip_prefix(&old)
+                        .filter(|rest| rest.is_empty() || rest.starts_with('/'))
+                        .map(|rest| format!("{dir}/{to}{rest}"))
+                })
+                .unwrap_or_else(|| file.to_string())
+        };
+        // The renamed file is a file changed, then the files that named it.
+        let mut renumbers: Vec<Renumber> = renames
+            .iter()
+            .map(|(from, to)| Renumber {
+                from: from.clone(),
+                to: to.clone(),
+                files: vec![format!("{dir}/{to}")],
+            })
+            .collect();
+        for (file, _, used) in &rewrites {
+            for index in used {
+                renumbers[*index].files.push(moved(file));
+            }
+        }
+        let apply = || -> Result<(), PortError> {
+            for (file, text, _) in &rewrites {
+                fs::write(path.join(file), text)
+                    .map_err(|error| failed(format!("write {file}: {error}")))?;
+                self.git(path, &["add", "--", file])?;
+            }
+            for (from, to) in &renames {
+                let (from, to) = (format!("{dir}/{from}"), format!("{dir}/{to}"));
+                self.git(path, &["mv", "--", &from, &to])?;
+            }
+            match &head == merge {
+                true => self.git(path, &["commit", "--quiet", "--amend", "--no-edit"])?,
+                false => self.git(path, &["commit", "--quiet", "-m", RENUMBER_MESSAGE])?,
+            };
+            Ok(())
+        };
+        if let Err(error) = apply() {
+            // The worktree was clean: put the merge back as git made it, so
+            // the clash takes today's path and a retry sees no half-made
+            // renumber.
+            let _ = self.run(path, &["reset", "--quiet", "--hard", head.0.as_str()]);
+            return Err(error);
+        }
+        Ok(Some(Renumbered {
+            commit: self.head(path)?,
+            renumbers,
+        }))
+    }
+
+    fn abort_merge(&self, worktree: &Worktree) -> Result<(), PortError> {
+        let path = &worktree.path;
+        let merging = ["rev-parse", "-q", "--verify", "MERGE_HEAD"];
+        if self.run(path, &merging)?.success {
+            self.git(path, &["merge", "--abort"])?;
+        }
+        Ok(())
+    }
+
+    fn undo_renumber(
+        &self,
+        worktree: &Worktree,
+        head: &CommitSha,
+    ) -> Result<Option<CommitSha>, PortError> {
+        let path = &worktree.path;
+        let message = self.git(path, &["log", "-1", "--format=%B", head.0.as_str()])?;
+        if message.trim_end() != RENUMBER_MESSAGE {
+            return Ok(None);
+        }
+        let parents = self.git(path, &["log", "-1", "--format=%P", head.0.as_str()])?;
+        let mut parents = parents.split_whitespace();
+        let (Some(parent), None) = (parents.next(), parents.next()) else {
+            return Ok(None);
+        };
+        let parent = CommitSha(parent.to_string());
+        self.reset(worktree, &parent)?;
+        Ok(Some(parent))
+    }
+
+    fn reset(&self, worktree: &Worktree, to: &CommitSha) -> Result<(), PortError> {
+        self.git(
+            &worktree.path,
+            &["reset", "--quiet", "--hard", to.0.as_str()],
+        )?;
+        Ok(())
+    }
+
+    fn stray_paths(&self, worktree: &Worktree) -> Result<Vec<String>, PortError> {
+        self.stray_paths_in(worktree)
+    }
+
+    fn discard_strays(
+        &self,
+        worktree: &Worktree,
+        to: &CommitSha,
+    ) -> Result<Vec<String>, PortError> {
+        self.discard_strays_in(worktree, to)
+    }
+
+    fn tree(&self, worktree: &Worktree, commit: &CommitSha) -> Result<String, PortError> {
+        let tree = format!("{}^{{tree}}", commit.0);
+        let line = self.git(&worktree.path, &["rev-parse", "--verify", &tree])?;
+        Ok(line.trim().to_string())
+    }
+
+    fn parents(
+        &self,
+        worktree: &Worktree,
+        commit: &CommitSha,
+    ) -> Result<Vec<CommitSha>, PortError> {
+        let line = self.git(
+            &worktree.path,
+            &["rev-list", "--parents", "-n", "1", &commit.0],
+        )?;
+        Ok(line
+            .split_whitespace()
+            .skip(1)
+            .map(|sha| CommitSha(sha.to_string()))
+            .collect())
+    }
+
+    fn conflict_markers(
+        &self,
+        worktree: &Worktree,
+        paths: &[String],
+    ) -> Result<Vec<String>, PortError> {
+        if paths.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut found = self.grep_files(worktree, "HEAD", "^(<<<<<<<|>>>>>>>) ", paths)?;
+        // A `=======` line alone is no proof: a file may hold one by its own
+        // content, as a Markdown heading does. Count it three ways: the merge
+        // may hold the separators each parent has, less those both took from
+        // their merge base, so two headings each side added are kept and a
+        // line the base already had is kept once. Any more is a leftover.
+        // When each side rewrites a heading the base had, keeping both is
+        // byte for byte the conflict with only `<<<<<<<` and `>>>>>>>` lines
+        // removed: no rule can tell them apart, and this one parks both, as
+        // every conflict parked before repairs.
+        // The merge is the head, or the nearest merge down its first parents
+        // when the job committed after it (t-802): its parents are the two
+        // sides, not the repair merge a follow-up commit has as its only one.
+        let nearest = self.git(
+            &worktree.path,
+            &[
+                "rev-list",
+                "--first-parent",
+                "--min-parents=2",
+                "-n",
+                "1",
+                "HEAD",
+            ],
+        )?;
+        let merge = match nearest.is_empty() {
+            true => self.head(&worktree.path)?,
+            false => CommitSha(nearest),
+        };
+        let parents = self.parents(worktree, &merge)?;
+        let base = match parents.as_slice() {
+            [ours, theirs] => {
+                let args = ["merge-base", ours.0.as_str(), theirs.0.as_str()];
+                let output = self.run(&worktree.path, &args)?;
+                output.success.then(|| output.stdout.trim().to_string())
+            }
+            _ => None,
+        };
+        for path in paths {
+            if found.contains(path) {
+                continue;
+            }
+            let merged = self.separators(worktree, "HEAD", path)?;
+            let mut held = 0;
+            for parent in &parents {
+                held += self.separators(worktree, &parent.0, path)?;
+            }
+            if let Some(base) = &base {
+                held = held.saturating_sub(self.separators(worktree, base, path)?);
+            }
+            if merged > held {
+                found.push(path.clone());
+            }
+        }
+        Ok(found)
+    }
+
+    fn is_main_merge(
+        &self,
+        worktree: &Worktree,
+        commit: &CommitSha,
+        onto: &CommitSha,
+    ) -> Result<bool, PortError> {
+        let path = &worktree.path;
+        {
+            // The fetch writes the shared `origin/main` ref: queue behind other lanes.
+            let _clone = self.lock_clone_of(worktree)?;
+            self.git(path, &["fetch", "--quiet", REMOTE, &self.main])?;
+        }
+        let main = format!("refs/remotes/{REMOTE}/{}", self.main);
+        // A fast-forward: `git merge` makes no commit when `onto` is in main.
+        if commit != onto
+            && self.contains(path, &onto.0, &commit.0)?
+            && self.contains(path, &commit.0, &main)?
+        {
+            return Ok(true);
+        }
+        let parents = self.git(path, &["rev-parse", &format!("{}^@", commit.0)])?;
+        let parents: Vec<&str> = parents.lines().collect();
+        let [first, second] = parents[..] else {
+            return Ok(false);
+        };
+        Ok(first == onto.0
+            && self.contains(path, second, &main)?
+            && !self.contains(path, second, &onto.0)?)
+    }
+
+    fn reproduces_merge(&self, worktree: &Worktree, commit: &CommitSha) -> Result<bool, PortError> {
+        let parents = self.parents(worktree, commit)?;
+        let [first, second] = &parents[..] else {
+            return Ok(false);
+        };
+        // A conflict or a failure to run is a merge git does not reproduce.
+        let merged = match self.merge_tree(worktree, first, second) {
+            Ok(merged) if merged.conflicted.is_empty() => merged,
+            _ => return Ok(false),
+        };
+        let own = self.git(
+            &worktree.path,
+            &["rev-parse", &format!("{}^{{tree}}", commit.0)],
+        )?;
+        Ok(merged.tree == own)
+    }
+
+    fn merge_tree(
+        &self,
+        worktree: &Worktree,
+        ours: &CommitSha,
+        theirs: &CommitSha,
+    ) -> Result<MergeTree, PortError> {
+        // `-z --name-only --no-messages`: the tree, then each conflicted path
+        // as stored, NUL-terminated. Exit 0 is clean, 1 a conflict; the tree
+        // is written either way.
+        let args = [
+            "merge-tree",
+            "--write-tree",
+            "-z",
+            "--name-only",
+            "--no-messages",
+            ours.0.as_str(),
+            theirs.0.as_str(),
+        ];
+        let output = self.run(&worktree.path, &args)?;
+        if !matches!(output.code, Some(0 | 1)) {
+            return Err(output.failure(&args));
+        }
+        let mut fields = output.stdout.split('\0');
+        let tree = fields.next().unwrap_or_default().trim().to_string();
+        let mut conflicted: Vec<String> = Vec::new();
+        for path in fields.take_while(|path| !path.is_empty()) {
+            if !conflicted.iter().any(|known| known == path) {
+                conflicted.push(path.to_string());
+            }
+        }
+        Ok(MergeTree { tree, conflicted })
+    }
+
+    fn resolution(
+        &self,
+        worktree: &Worktree,
+        commit: &CommitSha,
+    ) -> Result<Option<Resolution>, PortError> {
+        let path = &worktree.path;
+        let parents = self.parents(worktree, commit)?;
+        let [first, second] = &parents[..] else {
+            return Ok(None);
+        };
+        let merged = self.merge_tree(worktree, first, second)?;
+        let names = |from: &str, to: &str| -> Result<Vec<String>, PortError> {
+            let args = ["diff", "--name-only", "-z", "--no-renames", from, to];
+            let output = self.run(path, &args)?;
+            if !output.success {
+                return Err(output.failure(&args));
+            }
+            Ok(output
+                .stdout
+                .split('\0')
+                .filter(|path| !path.is_empty())
+                .map(str::to_string)
+                .collect())
+        };
+        let differs = names(&merged.tree, &commit.0)?;
+        let resolution = Resolution {
+            conflicted: merged.conflicted,
+            differs,
+            ..Resolution::default()
+        };
+        let files = resolution.files();
+        if files.is_empty() {
+            return Ok(None);
+        }
+        // Pathspecs taken as written: a file name is never a glob.
+        let literal = |files: &[String]| -> Vec<String> {
+            files
+                .iter()
+                .map(|file| format!(":(literal){file}"))
+                .collect()
+        };
+        let diff = |from: &str, files: &[String]| -> Result<String, PortError> {
+            let mut args: Vec<String> = ["diff", "--no-color", "--no-ext-diff", "--no-renames"]
+                .map(str::to_string)
+                .to_vec();
+            args.extend([from.to_string(), commit.0.clone(), "--".to_string()]);
+            args.extend(literal(files));
+            self.git(path, &args)
+        };
+        let shown = |diff: String| match diff.is_empty() {
+            true => "(no difference)".to_string(),
+            false => format!("```diff\n{diff}\n```"),
+        };
+        let mut text = String::new();
+        if !resolution.differs.is_empty() {
+            let against = shown(diff(&merged.tree, &resolution.differs)?);
+            text.push_str(&format!(
+                "### The merge commit {commit} against git's own merge of its parents\n\n{against}\n\n"
+            ));
+        }
+        if !resolution.conflicted.is_empty() {
+            for (side, parent) in [("this branch", first), ("the base branch", second)] {
+                let against = shown(diff(&parent.0, &resolution.conflicted)?);
+                text.push_str(&format!(
+                    "### The conflicted files against {side} ({parent})\n\n{against}\n\n"
+                ));
+            }
+        }
+        let range = format!("{}..{}", first.0, second.0);
+        let mut subjects = Vec::new();
+        for file in &files {
+            let spec = format!(":(literal){file}");
+            let log = self.git(
+                path,
+                &["log", "--format=%s", range.as_str(), "--", spec.as_str()],
+            )?;
+            subjects.push((file.clone(), log.lines().map(str::to_string).collect()));
+        }
+        let remerged = self.remerged(worktree, commit)?;
+        let mut binary = Vec::new();
+        let mut undone = Vec::new();
+        for file in &resolution.conflicted {
+            match self.binary(worktree, first, second, file)? {
+                true => binary.push(file.clone()),
+                false => undone.extend(self.undone(worktree, commit, first, second, file)?),
+            }
+        }
+        Ok(Some(Resolution {
+            diff: text.trim_end().to_string(),
+            subjects,
+            remerged,
+            binary,
+            undone,
+            ..resolution
+        }))
+    }
+
+    fn follow_up(
+        &self,
+        worktree: &Worktree,
+        merge: &CommitSha,
+        head: &CommitSha,
+    ) -> Result<FollowUp, PortError> {
+        let path = &worktree.path;
+        let (merge, head) = (merge.0.as_str(), head.0.as_str());
+        // `-z`: a path is read as stored, never as git's quoted display.
+        let args = ["diff", "--no-renames", "--numstat", "-z", merge, head];
+        let numstat = self.run(path, &args)?;
+        if !numstat.success {
+            return Err(numstat.failure(&args));
+        }
+        // `added<TAB>removed<TAB>path<NUL>`; a binary file shows `-` for both.
+        let files = numstat
+            .stdout
+            .split('\0')
+            .filter_map(|entry| {
+                let mut fields = entry.splitn(3, '\t');
+                let (added, removed) = (fields.next()?, fields.next()?);
+                Some(Remerged {
+                    path: fields.next()?.to_string(),
+                    conflicted: false,
+                    added: added.parse().unwrap_or(0),
+                    removed: removed.parse().unwrap_or(0),
+                })
+            })
+            .collect();
+        // No external diff and no color: a configured `diff.external` or
+        // `color.diff` must not blank or decorate what the reviewer reads.
+        let diff = self.git(
+            path,
+            &[
+                "diff",
+                "--no-renames",
+                "--no-ext-diff",
+                "--no-color",
+                merge,
+                head,
+            ],
+        )?;
+        let range = format!("{merge}..{head}");
+        let log = self.git(
+            path,
+            &["rev-list", "--first-parent", "--reverse", range.as_str()],
+        )?;
+        let commits = log.lines().map(|sha| CommitSha(sha.to_string())).collect();
+        Ok(FollowUp {
+            files,
+            diff,
+            commits,
+        })
+    }
+
+    fn diff_stat(&self, worktree: &Worktree) -> Result<String, PortError> {
+        let main = format!("refs/remotes/{REMOTE}/{}...HEAD", self.main);
+        let stat = self.git(&worktree.path, &["diff", "--shortstat", main.as_str()])?;
+        Ok(match stat.is_empty() {
+            true => "no change".to_string(),
+            false => stat,
+        })
+    }
+
+    fn worktree_diff(&self, worktree: &Worktree) -> Result<String, PortError> {
+        // Intent-to-add puts each untracked file in an index with no
+        // content, so the diff shows it as a new file; ignored files stay
+        // out. The index is a copy: the worktree's own is not touched.
+        let index = self.git(&worktree.path, &["rev-parse", "--git-path", "index"])?;
+        let index = worktree.path.join(index);
+        let mut copy = index.clone().into_os_string();
+        // One copy per call: two calls on a worktree must not share an
+        // index, or one removes it under the other.
+        static CALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let call = CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        copy.push(format!(".yard-diff-{}-{call}", std::process::id()));
+        let copy = PathBuf::from(copy);
+        // No index yet: git starts the copy empty.
+        let _ = fs::copy(&index, &copy);
+        let env = [("GIT_INDEX_FILE", copy.as_os_str())];
+        let result = (|| {
+            self.git_env(&worktree.path, &["add", "--intent-to-add", "--", "."], &env)?;
+            let args = ["diff", "--no-color", "--no-ext-diff", "HEAD"];
+            let output = self.run_env(&worktree.path, &args, &env)?;
+            if !output.success {
+                return Err(output.failure(&args));
+            }
+            Ok(output.stdout)
+        })();
+        let _ = fs::remove_file(&copy);
+        result
+    }
+
+    fn uncommitted(&self, worktree: &Worktree) -> Result<String, PortError> {
+        let main = format!("refs/remotes/{REMOTE}/{}", self.main);
+        // The branch's work whether or not it was committed: the diff runs
+        // from where the branch left main to the files as they stand.
+        let base = self
+            .git(&worktree.path, &["merge-base", main.as_str(), "HEAD"])
+            .unwrap_or_else(|_| "HEAD".to_string());
+        let status = self.git(&worktree.path, &["status", "--short"])?;
+        let diff = self.git(&worktree.path, &["diff", base.as_str()])?;
+        let mut text = format!("{status}\n\n{diff}");
+        let args = ["ls-files", "--others", "--exclude-standard", "-z"];
+        let output = self.run(&worktree.path, &args)?;
+        if !output.success {
+            return Err(output.failure(&args));
+        }
+        for path in output.stdout.split('\0').filter(|path| !path.is_empty()) {
+            // A file that is not text, or cannot be read, is named by the
+            // status above and not shown.
+            if let Ok(content) = fs::read_to_string(worktree.path.join(path)) {
+                text.push_str(&format!("\n\nnew file {path}:\n{content}"));
+            }
+        }
+        if text.len() > UNCOMMITTED_MAX {
+            let mut end = UNCOMMITTED_MAX;
+            while !text.is_char_boundary(end) {
+                end -= 1;
+            }
+            text.truncate(end);
+            text.push_str("\n\n[cut: run `git diff` for the rest]");
+        }
+        Ok(text.trim().to_string())
+    }
+
+    fn changed_paths(&self, worktree: &Worktree) -> Result<Vec<String>, PortError> {
+        let main = format!("refs/remotes/{REMOTE}/{}...HEAD", self.main);
+        // `-z`: each path is written as stored, with no quoting for non-ASCII,
+        // tabs or newlines, and NUL-terminated. `--no-renames`: a rename shows
+        // as the source's deletion and the destination's addition, so a move
+        // out of a deep path is seen. Not trimmed: a path may begin or end in
+        // whitespace.
+        let args = ["diff", "--name-only", "-z", "--no-renames", main.as_str()];
+        let output = self.run(&worktree.path, &args)?;
+        if !output.success {
+            return Err(output.failure(&args));
+        }
+        Ok(output
+            .stdout
+            .split('\0')
+            .filter(|path| !path.is_empty())
+            .map(str::to_string)
+            .collect())
+    }
+
+    fn pushed_paths(&self, worktree: &Worktree, source: &str) -> Result<Vec<String>, PortError> {
+        if source.starts_with('-') {
+            return Err(PortError::Failed {
+                port: "git",
+                message: format!("`{source}` is not a commit"),
+            });
+        }
+        let commit = format!("{source}^{{commit}}");
+        let head = self.git(
+            &worktree.path,
+            &["rev-parse", "--verify", "--end-of-options", commit.as_str()],
+        )?;
+        let range = format!("refs/remotes/{REMOTE}/{}..{head}", self.main);
+        // `-m`: a merge is shown against each parent, so what an evil merge
+        // changed is seen. Each commit on its own: an edit a later commit
+        // reverts is in the push, though not in the net diff.
+        let args = [
+            "log",
+            "-m",
+            "--no-renames",
+            "--name-only",
+            "--format=",
+            "-z",
+            range.as_str(),
+        ];
+        let output = self.run(&worktree.path, &args)?;
+        if !output.success {
+            return Err(output.failure(&args));
+        }
+        let mut paths: Vec<String> = Vec::new();
+        for path in output.stdout.split('\0').filter(|path| !path.is_empty()) {
+            if !paths.iter().any(|seen| seen == path) {
+                paths.push(path.to_string());
+            }
+        }
+        Ok(paths)
+    }
+
+    fn workflows(&self, worktree: &Worktree) -> Result<Vec<String>, PortError> {
+        let args = ["ls-tree", "-z", "--name-only", "HEAD", ".github/workflows/"];
+        let output = self.run(&worktree.path, &args)?;
+        if !output.success {
+            return Err(output.failure(&args));
+        }
+        let mut texts = Vec::new();
+        for path in output.stdout.split('\0').filter(|path| !path.is_empty()) {
+            let object = format!("HEAD:{path}");
+            let args = ["show", object.as_str()];
+            let output = self.run(&worktree.path, &args)?;
+            if !output.success {
+                return Err(output.failure(&args));
+            }
+            texts.push(output.stdout);
+        }
+        Ok(texts)
+    }
+
+    fn workflow_files(&self, worktree: &Worktree) -> Result<WorkflowFiles, PortError> {
+        let head = self.head(&worktree.path)?;
+        self.workflow_files_at(worktree, &head, None)
+    }
+
+    fn on_main(&self, worktree: &Worktree, paths: &[String]) -> Result<Vec<String>, PortError> {
+        let mut found = Vec::new();
+        let main = format!("refs/remotes/{REMOTE}/{}", self.main);
+        for path in paths {
+            // `ls-tree` succeeds with no output for a path the tree lacks and
+            // fails for a ref or object it cannot read, which `cat-file -e`
+            // does not tell apart: an unreadable base is an error, not a
+            // missing file.
+            let listed = self.git(
+                &worktree.path,
+                &["ls-tree", "--name-only", main.as_str(), "--", path.as_str()],
+            )?;
+            if !listed.is_empty() {
+                found.push(path.clone());
+            }
+        }
+        Ok(found)
+    }
+
+    fn commit_on_base(&self, repo: &str, commit: &str) -> Result<bool, PortError> {
+        if commit.is_empty() || !commit.chars().all(|c| c.is_ascii_hexdigit()) {
+            return Ok(false);
+        }
+        let relative = repo_path(repo)?;
+        let clone = self.clones.join(&relative);
+        {
+            // The fetch writes the shared `origin/<main>` ref: queue behind lanes.
+            let _clone = self.lock_clone(&relative)?;
+            self.git(&clone, &["fetch", "--quiet", REMOTE])?;
+        }
+        let main = format!("refs/remotes/{REMOTE}/{}", self.main);
+        let object = format!("{commit}^{{commit}}");
+        if self
+            .git(&clone, &["cat-file", "-e", object.as_str()])
+            .is_err()
+        {
+            return Ok(false);
+        }
+        Ok(self
+            .git(
+                &clone,
+                &["merge-base", "--is-ancestor", commit, main.as_str()],
+            )
+            .is_ok())
+    }
+
+    fn has_line(
+        &self,
+        worktree: &Worktree,
+        commit: &CommitSha,
+        path: &str,
+        line: &str,
+    ) -> Result<bool, PortError> {
+        let Some(text) = self.file_at(worktree, &commit.0, path)? else {
+            return Ok(false);
+        };
+        let line = line.trim();
+        Ok(!line.is_empty() && text.lines().any(|held| held.trim() == line))
+    }
+
+    fn main_holds(
+        &self,
+        worktree: &Worktree,
+        path: &str,
+        quotes: &[String],
+    ) -> Result<bool, PortError> {
+        {
+            // The fetch writes the shared `origin/<main>` ref: queue behind
+            // other lanes. Main as it is now, not as the lane last fetched
+            // it: a review can run long after that. Nothing is merged.
+            let _clone = self.lock_clone_of(worktree)?;
+            self.git(&worktree.path, &["fetch", "--quiet", REMOTE, &self.main])?;
+        }
+        let main = format!("refs/remotes/{REMOTE}/{}", self.main);
+        let Some(text) = self.file_at(worktree, &main, path)? else {
+            return Ok(false);
+        };
+        Ok(quotes.iter().all(|quote| text.contains(quote.trim())))
+    }
+
+    fn exists_on_base(&self, repo: &str, path: &str) -> Result<bool, PortError> {
+        let relative = repo_path(repo)?;
+        let clone = self.clones.join(&relative);
+        {
+            // The fetch writes the shared `origin/<main>` ref: queue behind lanes.
+            let _clone = self.lock_clone(&relative)?;
+            self.git(&clone, &["fetch", "--quiet", REMOTE])?;
+        }
+        let main = format!("refs/remotes/{REMOTE}/{}", self.main);
+        let path = git_path(path);
+        if path.is_empty() {
+            return Ok(false);
+        }
+        // `-z` leaves names unquoted. A directory, or a path that names
+        // what is inside one, is no file; nor is a symlink (mode 120000),
+        // which holds no text itself and may dangle.
+        let listed = self.git(
+            &clone,
+            &["ls-tree", "-z", main.as_str(), "--", path.as_str()],
+        )?;
+        Ok(listed.split('\0').any(|entry| {
+            entry.split_once('\t').is_some_and(|(meta, name)| {
+                let mut meta = meta.split(' ');
+                name == path
+                    && matches!(meta.next(), Some("100644" | "100755"))
+                    && meta.next() == Some("blob")
+            })
+        }))
+    }
+
+    fn ahead_of_main(&self, worktree: &Worktree) -> Result<bool, PortError> {
+        let main = format!("refs/remotes/{REMOTE}/{}", self.main);
+        Ok(!self.contains(&worktree.path, "HEAD", &main)?)
+    }
+
+    fn is_ancestor(
+        &self,
+        worktree: &Worktree,
+        ancestor: &CommitSha,
+        descendant: &CommitSha,
+    ) -> Result<bool, PortError> {
+        let path = &worktree.path;
+        {
+            // The fetch writes the shared `origin/<branch>` ref: queue behind other lanes.
+            let _clone = self.lock_clone_of(worktree)?;
+            let target = self.upstream(path, &worktree.branch)?;
+            self.git(path, &["fetch", "--quiet", REMOTE, &target])?;
+        }
+        self.contains(path, &ancestor.0, &descendant.0)
+    }
+
+    fn remove_worktree(&self, repo: &str, ticket: TicketId) -> Result<Worktree, PortError> {
+        let relative = repo_path(repo)?;
+        let clone = self.clones.join(&relative);
+        let worktree = self.located(&relative, ticket);
+        let path = &worktree.path;
+        let _clone = self.lock_clone(&relative)?;
+        if path.exists() {
+            // Twice `--force`: also a locked worktree, and untracked and
+            // ignored files such as build output.
+            let args = [
+                "worktree".as_ref(),
+                "remove".as_ref(),
+                "--force".as_ref(),
+                "--force".as_ref(),
+                path.as_os_str(),
+            ];
+            let removed = self.run(&clone, &args)?;
+            // Only a leftover git no longer knows as a worktree, inside the
+            // worktree root, is deleted by hand; any other failure is an error.
+            if !removed.success && path.exists() {
+                if self.registered(&clone, path)? || !self.inside_root(path)? {
+                    return Err(removed.failure(&args));
+                }
+                fs::remove_dir_all(path).map_err(|error| {
+                    failed(format!("cannot remove {}: {error}", path.display()))
+                })?;
+            }
+        }
+        self.git(&clone, &["worktree", "prune"])?;
+        forget_sessions(path, &|name| std::env::var(name).ok())?;
+        Ok(worktree)
+    }
+
+    fn clear_build(
+        &self,
+        repo: &str,
+        ticket: TicketId,
+        paths: Option<&[String]>,
+    ) -> Result<Vec<super::super::ClearedPath>, PortError> {
+        let path = self.located(&repo_path(repo)?, ticket).path;
+        if !path.is_dir() {
+            return Ok(Vec::new());
+        }
+        self.clear_paths(&path, paths)
+    }
+
+    fn delete_branch(
+        &self,
+        repo: &str,
+        ticket: TicketId,
+        imported: Option<&str>,
+    ) -> Result<String, PortError> {
+        let relative = repo_path(repo)?;
+        let clone = self.clones.join(&relative);
+        let local = self.located(&relative, ticket).branch;
+        let branch = match imported {
+            Some(branch) => branch.to_string(),
+            None => self.upstream(&clone, &local)?,
+        };
+        // `--delete` fails on a ref the remote does not have, so look first.
+        let reference = format!("refs/heads/{branch}");
+        let listed = self.git(&clone, &["ls-remote", "--heads", REMOTE, &reference])?;
+        if !listed.is_empty()
+            && let Err(error) = self.git(&clone, &["push", "--quiet", REMOTE, "--delete", &branch])
+        {
+            // Another actor may delete the branch after the look above. The
+            // push is then refused for a ref the remote no longer has: gone is
+            // what was asked, so only a ref still there is a failure.
+            if !self
+                .git(&clone, &["ls-remote", "--heads", REMOTE, &reference])?
+                .is_empty()
+            {
+                return Err(error);
+            }
+        }
+        // The work saved after each job goes with the branch. It is named
+        // for the ticket's own branch, as `save_wip` names it, not for the
+        // imported one deleted above.
+        let saved = wip_ref(&local);
+        if !self.git(&clone, &["ls-remote", REMOTE, &saved])?.is_empty()
+            && let Err(error) = self.git(&clone, &["push", "--quiet", REMOTE, "--delete", &saved])
+            && !self.git(&clone, &["ls-remote", REMOTE, &saved])?.is_empty()
+        {
+            return Err(error);
+        }
+        Ok(branch)
+    }
+
+    fn state(&self, repo: &str, ticket: TicketId) -> Result<Option<WorktreeState>, PortError> {
+        let path = self.located(&repo_path(repo)?, ticket).path;
+        if !path.exists() {
+            return Ok(None);
+        }
+        Ok(Some(WorktreeState {
+            head: self.head(&path)?,
+            uncommitted: self.uncommitted(&path)?,
+        }))
+    }
+
+    fn save_closed(&self, repo: &str, ticket: TicketId) -> Result<Option<CommitSha>, PortError> {
+        let worktree = self.located(&repo_path(repo)?, ticket);
+        if !worktree.path.exists() {
+            return Ok(None);
+        }
+        let commit = self.closed_commit(&worktree, ticket)?;
+        let _clone = self.lock_clone_of(&worktree)?;
+        // The ref is yard's own: a second close replaces what a first one
+        // that failed later left there.
+        let refspec = format!("+{}:{}", commit.0, closed_ref(ticket));
+        self.git(&worktree.path, &["push", "--quiet", REMOTE, &refspec])?;
+        Ok(Some(commit))
+    }
+
+    fn closed_workflows(
+        &self,
+        repo: &str,
+        ticket: TicketId,
+    ) -> Result<Option<super::super::ClosedWorkflows>, PortError> {
+        let worktree = self.located(&repo_path(repo)?, ticket);
+        if !worktree.path.exists() {
+            return Ok(None);
+        }
+        let commit = self.closed_commit(&worktree, ticket)?;
+        let reference = closed_ref(ticket);
+        let files = self
+            .workflow_files_at(&worktree, &commit, Some(&reference))?
+            .files;
+        Ok(Some(super::super::ClosedWorkflows { commit, files }))
+    }
+
+    fn bundle_commit(
+        &self,
+        repo: &str,
+        ticket: TicketId,
+        commit: &CommitSha,
+    ) -> Result<Vec<u8>, PortError> {
+        self.bundle_of(repo, ticket, commit)
+    }
+
+    fn delete_closed(&self, repo: &str, ticket: TicketId) -> Result<(), PortError> {
+        let relative = repo_path(repo)?;
+        let clone = self.clones.join(&relative);
+        let _clone = self.lock_clone(&relative)?;
+        let reference = closed_ref(ticket);
+        let listed = |git: &LiveGit| git.git(&clone, &["ls-remote", REMOTE, &reference]);
+        if !listed(self)?.is_empty()
+            && let Err(error) =
+                self.git(&clone, &["push", "--quiet", REMOTE, "--delete", &reference])
+            && !listed(self)?.is_empty()
+        {
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    fn push_saved(
+        &self,
+        repo: &str,
+        ticket: TicketId,
+        saved: &CommitSha,
+        branch: &str,
+    ) -> Result<bool, PortError> {
+        let relative = repo_path(repo)?;
+        let clone = self.clones.join(&relative);
+        let _clone = self.lock_clone(&relative)?;
+        let wip = wip_ref(&self.located(&relative, ticket).branch);
+        // A clone does not bring the wip ref: fetch it by name.
+        self.git(
+            &clone,
+            &["fetch", "--quiet", REMOTE, &format!("+{wip}:{wip}")],
+        )?;
+        let reference = format!("refs/heads/{branch}");
+        if !self
+            .git(&clone, &["ls-remote", "--heads", REMOTE, &reference])?
+            .is_empty()
+        {
+            let tracking = format!("refs/remotes/{REMOTE}/{branch}");
+            self.git(
+                &clone,
+                &[
+                    "fetch",
+                    "--quiet",
+                    REMOTE,
+                    &format!("+{reference}:{tracking}"),
+                ],
+            )?;
+            let tip = self.git(&clone, &["rev-parse", &format!("{tracking}^{{commit}}")])?;
+            let saved_commit =
+                self.git(&clone, &["rev-parse", &format!("{}^{{commit}}", saved.0)])?;
+            if tip == saved_commit {
+                return Ok(false);
+            }
+            // A branch past the saved head is not one that holds it as its
+            // head: say so, and write nothing.
+            if self.contains(&clone, &saved.0, &tracking)? {
+                return Err(PortError::Failed {
+                    port: "git",
+                    message: format!(
+                        "branch {branch} has moved past the saved head {}: it is not moved back",
+                        saved.0
+                    ),
+                });
+            }
+        }
+        // No `+`: a branch that moved on another path refuses the push.
+        let refspec = format!("{}:{reference}", saved.0);
+        self.git(&clone, &["push", "--quiet", REMOTE, &refspec])?;
+        Ok(true)
+    }
+}
