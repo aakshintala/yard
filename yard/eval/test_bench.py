@@ -33,7 +33,10 @@ CREATE TABLE tickets (id INTEGER PRIMARY KEY, github_issue INTEGER, repo TEXT, t
 CREATE TABLE events (seq INTEGER PRIMARY KEY AUTOINCREMENT, ticket_id INTEGER, name TEXT, payload TEXT, at INTEGER);
 CREATE TABLE decisions (id INTEGER PRIMARY KEY AUTOINCREMENT, ticket_id INTEGER, n INTEGER, text TEXT, at INTEGER,
     after_seq INTEGER, retracted_at INTEGER);
+CREATE TABLE reviews (id INTEGER PRIMARY KEY AUTOINCREMENT, ticket_id INTEGER);
+CREATE TABLE findings (id INTEGER PRIMARY KEY AUTOINCREMENT, review_id INTEGER, body TEXT);
 """
+CLAIM = {"Real": "fixed: guarded", "False": "not_a_defect: tested", "Unknown": "cannot: needs the owner"}
 
 
 class Fixture:
@@ -74,9 +77,11 @@ class Fixture:
     def decide(self, tid, n, text, after_seq=None, retracted=None):
         self.db.execute("INSERT INTO decisions (ticket_id, n, text, at, after_seq, retracted_at) VALUES (?, ?, ?, ?, ?, ?)", (tid, n, text, self.tick(), after_seq, retracted))
 
-    def ticket(self, kind="task", tier="normal", title=None, body="Do the thing.", files=None, merge=True, before=(), repo=REPO, issue=None, message=None):
+    def ticket(self, kind="task", tier="normal", title=None, body="Do the thing.", files=None, merge=True, before=(), repo=REPO, issue=None, message=None, review=None):
         """A ticket filed, its `before` events, claimed, and (with `merge`) squash-merged
-        touching `files`."""
+        touching `files`. With `review`, a list of labels, its first code review on a head
+        off main filed one finding per label, and one fix round gave each that label;
+        refs/pull/<pr>/head names the head."""
         cur = self.db.execute("INSERT INTO tickets (github_issue, repo, title, body, kind, tier, branch, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                               (issue, repo, title or "", body, kind, tier, None, self.tick()))
         tid = cur.lastrowid
@@ -85,11 +90,25 @@ class Fixture:
         for name, payload in before:
             self.event(tid, name, **payload)
         self.event(tid, "claim.done", holder="lane", worktree={"path": "w", "branch": branch})
+        if review is not None:
+            self.review(tid, review)
         if merge:
             self.pr += 1
             sha = self.commit(files or {"src/t%d.rs" % tid: "fix %d\n" % tid}, message or "t-%d" % tid)
             self.event(tid, "merge.done", pr=self.pr, commit=sha)
         return tid
+
+    def review(self, tid, labels):
+        head = self.git("commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "head of t-%d" % tid)
+        fixed = self.git("commit-tree", "HEAD^{tree}", "-p", head, "-m", "fix of t-%d" % tid)
+        rv = self.db.execute("INSERT INTO reviews (ticket_id) VALUES (?)", (tid,)).lastrowid
+        ids = [self.db.execute("INSERT INTO findings (review_id, body) VALUES (?, ?)", (rv, "%s finding of t-%d" % (lab, tid))).lastrowid for lab in labels]
+        self.event(tid, "review.done", job=1, review=rv, commit=head, findings=ids, kind="code")
+        if ids:
+            self.event(tid, "fix.done", job=2, commit=fixed, round=1, findings=ids, claims=[[f, CLAIM[lab]] for f, lab in zip(ids, labels)])
+            self.event(tid, "verify.done", job=3, commit=fixed, open=[f for f, lab in zip(ids, labels) if lab == "Unknown"])
+        self.git("update-ref", "refs/pull/%d/head" % (self.pr + 1), head)
+        return head
 
     def query(self, sql):
         cur = self.db.execute(sql)
@@ -129,6 +148,17 @@ class PoolFromStore(Base):
         self.assertEqual(i["rulings"], [{"name": "D-%d-1" % tid, "text": "Early ruling"}])
         self.assertEqual(i["late_rulings"], ["D-%d-2" % tid])
         self.assertEqual(i["branch"], "yard/t-%d" % tid)
+
+    def test_first_review_findings_carry_their_label_from_the_store(self):
+        fx = self.fx
+        tid = fx.ticket(review=["Real", "False", "Unknown"])
+        plain = fx.ticket()
+        by = {i["number"]: i for i in fx.build()["issues"]}
+        rv = by[tid]["review"]
+        self.assertEqual(rv["head"], fx.git("rev-parse", "refs/pull/%d/head" % by[tid]["fix"]))
+        self.assertEqual([(f["label"], f["body"]) for f in rv["findings"]],
+                         [(lab, "%s finding of t-%d" % (lab, tid)) for lab in ("Real", "False", "Unknown")])
+        self.assertIsNone(by[plain]["review"])
 
     def test_left_out_rules(self):
         fx = self.fx
@@ -365,10 +395,44 @@ class BenchDraw(Base):
         pool["left_out"].append({"issue": n, "title": "x", "rules": [{"rule": "hand", "why": "x"}]})
         self.assertEqual(self.run_bench(pool)[0], 2)
 
-    def test_review_suite_is_refused(self):
+    def review_pool(self, fixed=5, clean=3, other=6):
+        for labels, k in ((["Real", "False", "Unknown"], fixed), ([], clean), (["False"], other)):
+            for _ in range(k):
+                self.fx.ticket(review=labels)
+        self.fx.ticket()  # no code review: never a diff
+        return self.fx.build()
+
+    def test_review_suite_draws_12_diffs_on_their_frozen_heads(self):
         self.write_suite(7, kind="review")
-        with self.assertRaises(SystemExit):
-            self.run_bench(self.pool_of())
+        pool = self.review_pool()
+        self.assertEqual(self.run_bench(pool)[0], 0)
+        got = json.loads(self.files()["draw.json"])
+        self.assertEqual(len(got["picks"]), 12)
+        by = {i["number"]: i for i in pool["issues"]}
+        strata = [draw.outcome(by[int(p["ticket"][2:])]) for p in got["picks"]]
+        self.assertGreaterEqual(strata.count("fixed"), 4)
+        self.assertGreaterEqual(strata.count("clean"), 2)
+        for p in got["picks"]:
+            i = by[int(p["ticket"][2:])]
+            self.assertEqual(p["head"], self.fx.git("rev-parse", "refs/pull/%d/head" % i["fix"]))
+            self.assertEqual(p["head"], i["review"]["head"])
+            self.assertEqual(p["pin"], self.fx.git("merge-base", p["head"], i["merge_commit"] + "^"))
+            self.assertEqual([f["label"] for f in p["findings"]], [f["label"] for f in i["review"]["findings"]])
+            self.assertEqual(self.files()["tasks/%s.md" % p["ticket"]].decode().split("\n")[0], p["pin"])
+
+    def test_review_pick_whose_pr_head_moved_is_passed_over(self):
+        self.write_suite(7, kind="review")
+        pool = self.review_pool()
+        first = draw.order(7, [i for i in pool["issues"] if i.get("review")])[0]
+        self.fx.git("update-ref", "refs/pull/%d/head" % first["fix"], first["merge_commit"])
+        out, _ = draw.draw_bench(pool, {"kind": "review", "tier": "normal", "seed": 7}, self.fx.repo, [])
+        self.assertIn({"ticket": "t-%d" % first["number"], "why": ["its PR's head is not the head its first review saw"]}, out["passed_over"])
+        self.assertNotIn("t-%d" % first["number"], [p["ticket"] for p in out["picks"]])
+
+    def test_review_pool_short_of_clean_diffs_exits_2(self):
+        self.write_suite(7, kind="review")
+        self.assertEqual(self.run_bench(self.review_pool(clean=1, other=10))[0], 2)
+        self.assertEqual(list(self.files()), ["suite.toml"])
 
     def test_private_string_passes_over_by_class_never_the_string(self):
         pool = self.pool_of(bugs=3, tasks=3, sweeps=4)
