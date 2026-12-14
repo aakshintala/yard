@@ -744,12 +744,20 @@ impl Facts {
                     facts.repaired = false;
                     facts.check_failed = None;
                 }
-                Event::Checked { commit, .. } | Event::CeilingsRaised { commit, .. } => {
-                    // Yard's raise of the ceilings is the head from here on;
-                    // the head's job stays the one whose code it checked.
-                    if matches!(event, Event::CeilingsRaised { .. }) {
-                        facts.head = Some(commit.clone());
-                    }
+                Event::CeilingsRaised { commit, .. } => {
+                    // Yard's raise of the ceilings is the head from here on,
+                    // and it is not a passed check: the check runs on it in
+                    // full, since the failed one does not show that the rest
+                    // of it passed (t-702). The head's job stays the one
+                    // whose code it holds.
+                    facts.head = Some(commit.clone());
+                    facts.answering = None;
+                    facts.rerun_unchanged = false;
+                    facts.recheck = false;
+                    facts.repair_unchanged = None;
+                    facts.check_failed = None;
+                }
+                Event::Checked { commit, .. } => {
                     facts.answering = None;
                     if facts.merge_owed {
                         facts.ruled_check = Some(commit.clone());
@@ -1458,7 +1466,6 @@ impl Facts {
                 || matches!(
                     event,
                     Event::Checked { .. }
-                        | Event::CeilingsRaised { .. }
                         | Event::CheckFailed { .. }
                         | Event::CheckMainRed { .. }
                         | Event::CommandPassed { .. }
@@ -1474,9 +1481,7 @@ impl Facts {
                 facts.check_results.clear();
             }
             match &event {
-                Event::Checked { commit, .. } | Event::CeilingsRaised { commit, .. }
-                    if Some(commit) == facts.head.as_ref() =>
-                {
+                Event::Checked { commit, .. } if Some(commit) == facts.head.as_ref() => {
                     facts.check_results.push(true);
                 }
                 Event::CheckFailed { commit, .. } if Some(commit) == facts.head.as_ref() => {

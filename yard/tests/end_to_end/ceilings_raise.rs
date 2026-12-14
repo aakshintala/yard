@@ -1,25 +1,18 @@
 //! Yard's own raise of the file-size ceilings (t-702; pipeline.md section 5,
-//! "A check failed only on file size"): a local check whose only failure is
-//! the file-size ratchet is answered by `file-size-raise.sh` and a commit of
-//! the ceilings file, with no model job; anything else takes the repair.
+//! "A check failed only on file size"): a local check whose named failure is
+//! the file-size ratchet alone is answered by `file-size-raise.sh` and a
+//! commit of the ceilings file, with no model job, and the check then runs
+//! again in full; anything else takes the repair.
 
 use super::*;
 
 const CEILINGS: &str = "yard/scripts/file-size-ceilings.txt";
 
-/// The log of a `cargo test --no-fail-fast` run whose one failure is the
-/// ratchet's: it ran every target and says so last.
-const RATCHET_LOG: &str = "test this_tree_passes ... FAILED\n\n\
-    error: 1 target failed:\n    `--test file_size_script`\n";
-
-/// Scripts a failed check with `log` as its log.
-fn script_check(world: &World, tests: &[&str], log: &str) {
-    world.jobs.script_text(
-        JobKind::Check,
-        JobState::Failed,
-        local_failure(tests, &[]),
-        log,
-    );
+/// Scripts a failed check naming `tests`.
+fn script_check(world: &World, tests: &[&str]) {
+    world
+        .jobs
+        .script(JobKind::Check, JobState::Failed, local_failure(tests, &[]));
 }
 
 /// Drives the ticket with the raise job, the second check job, leaving
@@ -83,7 +76,7 @@ fn a_check_failed_only_on_file_size_is_raised_committed_and_pushed_with_no_model
     // test is the ratchet's.
     let world = World::new();
     let ticket = world.ticket(TicketKind::Task, &[]);
-    script_check(&world, &["this_tree_passes"], RATCHET_LOG);
+    script_check(&world, &["this_tree_passes"]);
     let builds_before = model_jobs(&world);
     let commits_before = world.git.commit_messages().len();
 
@@ -95,7 +88,11 @@ fn a_check_failed_only_on_file_size_is_raised_committed_and_pushed_with_no_model
         .iter()
         .position(|name| name == "check.ceilings_raised")
         .expect("a check.ceilings_raised");
-    assert_eq!(record[at + 1], "push.done", "{record:?}");
+    // The raise is not a passed check: the check runs again in full on the
+    // raised head, and only that pass goes on to the push.
+    assert_eq!(record[at + 1], "check.done", "{record:?}");
+    assert_eq!(record[at + 2], "push.done", "{record:?}");
+    assert_eq!(jobs_of(&world, JobKind::Check).len(), 3);
     // No model job: the build that made the head is the only one.
     assert_eq!(model_jobs(&world), builds_before + 1);
     let raise = raises(&world);
@@ -135,7 +132,7 @@ fn a_raise_the_script_refuses_goes_to_the_repair() {
     // exits 1 and changes nothing; the failure goes to the build's repair.
     let world = World::new();
     let ticket = world.ticket(TicketKind::Task, &[]);
-    script_check(&world, &["this_tree_passes"], RATCHET_LOG);
+    script_check(&world, &["this_tree_passes"]);
     world
         .jobs
         .script(JobKind::Check, JobState::Failed, local_failure(&[], &[]));
@@ -164,7 +161,7 @@ fn a_raise_the_script_refuses_goes_to_the_repair() {
 fn a_raise_that_changes_another_file_is_put_back_and_goes_to_the_repair() {
     let world = World::new();
     let ticket = world.ticket(TicketKind::Task, &[]);
-    script_check(&world, &["this_tree_passes"], RATCHET_LOG);
+    script_check(&world, &["this_tree_passes"]);
 
     assert_eq!(
         drive_raising(&world, ticket, &[CEILINGS, "yard/src/lib.rs"]),
@@ -213,48 +210,47 @@ fn a_test_failure_beside_the_file_size_failure_goes_to_the_repair_with_both() {
     assert_eq!(builds[1].repair.as_ref().unwrap().tests, failed);
 }
 
-/// A check whose log shows cargo stopped at the ratchet's test binary, or
-/// something after cargo's footer, does not show the rest passed: it goes to
-/// the repair, and no raise runs.
-fn goes_to_the_repair_unraised(log: &str) {
+#[test]
+fn a_failure_beside_the_ratchet_that_the_failed_list_does_not_name_goes_to_the_repair_after_the_raise()
+ {
+    // A check that stops at the ratchet's test binary, or fails a command
+    // outside any test, names the ratchet alone. The raise runs, and the
+    // full check on the raised head finds the rest: it fails and the build
+    // is sent back, not pushed as passed.
     let world = World::new();
     let ticket = world.ticket(TicketKind::Task, &[]);
-    script_check(&world, &["this_tree_passes"], log);
+    script_check(&world, &["this_tree_passes"]);
+    world
+        .jobs
+        .script(JobKind::Check, JobState::Succeeded, JobOutput::None);
+    world.jobs.script(
+        JobKind::Check,
+        JobState::Failed,
+        local_failure(&["widgets::holds_three"], &[]),
+    );
 
     assert_eq!(drive_raising(&world, ticket, &[CEILINGS]), done().outcome);
 
     let record = world.record(ticket);
-    assert!(
-        !record.contains(&"check.ceilings_raised".to_string()),
-        "{record:?}"
+    let at = record
+        .iter()
+        .position(|name| name == "check.ceilings_raised")
+        .expect("a check.ceilings_raised");
+    assert_eq!(record[at + 1], "check.failed", "{record:?}");
+    assert!(!record[..at + 2].contains(&"check.done".to_string()));
+    let builds = jobs_of(&world, JobKind::Build);
+    assert_eq!(builds.len(), 2);
+    assert_eq!(
+        builds[1].repair.as_ref().unwrap().tests,
+        ["widgets::holds_three"]
     );
-    assert!(record.contains(&"check.failed".to_string()), "{record:?}");
-    assert!(raises(&world).is_empty());
-}
-
-#[test]
-fn a_check_that_cargo_stopped_at_the_ratchet_goes_to_the_repair() {
-    goes_to_the_repair_unraised(
-        "test this_tree_passes ... FAILED\n\nerror: test failed, to rerun pass \
-         `--test file_size_script`\n",
-    );
-}
-
-#[test]
-fn a_check_with_a_command_after_cargos_footer_goes_to_the_repair() {
-    goes_to_the_repair_unraised(&format!("{RATCHET_LOG}lint: 3 warnings\n"));
-}
-
-#[test]
-fn a_check_with_no_readable_log_goes_to_the_repair() {
-    goes_to_the_repair_unraised("");
 }
 
 #[test]
 fn a_raise_a_dead_pass_left_uncommitted_is_put_back_before_the_check_runs_again() {
     let world = World::new();
     let ticket = world.ticket(TicketKind::Task, &[]);
-    script_check(&world, &["this_tree_passes"], RATCHET_LOG);
+    script_check(&world, &["this_tree_passes"]);
     // The first pass dies in the raise, after the script wrote the ceilings
     // and before the commit: the commit fails.
     let repo = world.store.ticket(ticket).unwrap().repo;

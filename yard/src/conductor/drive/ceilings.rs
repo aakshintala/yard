@@ -1,10 +1,11 @@
 //! Yard's own raise of the file-size ceilings (t-702, D-702-1;
 //! `docs/design/pipeline.md` section 5, "A check failed only on file size").
-//! A local check whose only failure is the file-size ratchet needs no model
-//! and no second full check: yard runs `yard/scripts/file-size-raise.sh`,
+//! A local check whose named failure is the file-size ratchet alone needs no
+//! model for it: yard runs `yard/scripts/file-size-raise.sh`,
 //! which raises each grown file's entry under a new reason line, within the
 //! 3,000-line stop, and runs `file-size.sh` again. The conductor commits the
-//! raise and records `check.ceilings_raised`; the raise shows in the PR's
+//! raise and records `check.ceilings_raised`, and the check runs again on it
+//! in full; the raise shows in the PR's
 //! diff for review. Any other failure, or a raise the script refuses, takes
 //! the normal path.
 
@@ -32,17 +33,14 @@ pub const CEILINGS_FILE: &str = "yard/scripts/file-size-ceilings.txt";
 /// How long the raise may run: two runs of `file-size.sh`.
 const RAISE_TIMEOUT: Duration = Duration::from_secs(300);
 
-/// Whether a failed check's output is the file-size ratchet's alone: a run
+/// Whether a failed check's output names the file-size ratchet alone: a run
 /// that ended on its own (not at its timeout) whose only failed test is
-/// [`FILE_SIZE_TEST`], and whose `log` shows nothing else failed or went
-/// unrun. The failed list alone does not show that: `cargo test` stops after
-/// the first failing test binary, and a command can fail outside any test.
-/// So the log must end on cargo's footer for a run that went on past
-/// failures (`--no-fail-fast`): `error: 1 target failed:` and the one
-/// target, with nothing after it, and carry no "test failed, to rerun" line,
-/// which cargo prints when it stopped there. A log that cannot be read, or
-/// shows anything else, is not file-size only.
-pub fn file_size_only(output: &JobOutput, log: &str) -> bool {
+/// [`FILE_SIZE_TEST`]. That does not show the rest of the check passed:
+/// `cargo test` stops after the first failing test binary, and a command can
+/// fail outside any test. So the raise is not a passed check: the check runs
+/// again on the raised head in full, and anything else that failed surfaces
+/// there and takes the normal repair.
+pub fn file_size_only(output: &JobOutput) -> bool {
     match output {
         JobOutput::Check {
             failed,
@@ -54,29 +52,6 @@ pub fn file_size_only(output: &JobOutput, log: &str) -> bool {
                 && running.is_empty()
                 && !failed.is_empty()
                 && failed.iter().all(|test| test == FILE_SIZE_TEST)
-                && ran_to_the_end(log)
-        }
-        _ => false,
-    }
-}
-
-/// Whether `log` ends on cargo's footer for exactly one failed target, with
-/// no sign that cargo stopped at a failure.
-fn ran_to_the_end(log: &str) -> bool {
-    let lines: Vec<&str> = log
-        .lines()
-        .map(str::trim_end)
-        .filter(|line| !line.is_empty())
-        .collect();
-    if lines
-        .iter()
-        .any(|line| line.starts_with("error: test failed, to rerun pass"))
-    {
-        return false;
-    }
-    match lines.as_slice() {
-        [.., footer, target] => {
-            *footer == "error: 1 target failed:" && target.trim_start().starts_with("`--")
         }
         _ => false,
     }
@@ -126,9 +101,8 @@ impl Conductor<'_> {
         job: JobId,
         commit: &CommitSha,
         output: &JobOutput,
-        log: &str,
     ) -> Result<bool, Halt> {
-        if !file_size_only(output, log) {
+        if !file_size_only(output) {
             return Ok(false);
         }
         let Some(worktree) = facts.worktree.as_ref() else {

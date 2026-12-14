@@ -103,8 +103,9 @@ pub enum Event {
     /// `docs/design/pipeline.md` section 5): job `job` ran
     /// `yard/scripts/file-size-raise.sh`, which raised each grown file's
     /// entry under a new reason line and ran `file-size.sh` again, passing.
-    /// The conductor committed the raise as `commit`, the head from here on,
-    /// and the check counts as passed on it: nothing else changed.
+    /// The conductor committed the raise as `commit`, the head from here on.
+    /// It is not a passed check: the failed check does not show the rest of
+    /// it passed, so the check runs on `commit` in full.
     #[serde(rename = "check.ceilings_raised")]
     CeilingsRaised {
         job: JobId,
@@ -753,7 +754,7 @@ impl Event {
             Event::QuestionsAsked { .. } => mark("questions", "done"),
             Event::Diagnosed { .. } => mark("diagnose", "done"),
             Event::Built { .. } => mark("build", "done"),
-            Event::Checked { .. } | Event::CeilingsRaised { .. } => mark("check", "pass"),
+            Event::Checked { .. } => mark("check", "pass"),
             Event::CheckFailed { .. } => mark("check", "fail"),
             Event::CheckRepaired { .. } => mark("repair", "done"),
             Event::Pushed { .. } | Event::PrOpened { .. } => mark("publish", "done"),

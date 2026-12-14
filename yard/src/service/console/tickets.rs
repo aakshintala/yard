@@ -916,7 +916,7 @@ fn step_text(event: &Event) -> Option<String> {
             "Local check failed on file size alone: yard raises the ceilings".to_string()
         }
         Event::CeilingsRaised { commit, .. } => format!(
-            "Checked locally: failed on file size alone; yard raised the ceilings in {}",
+            "Local check failed on file size alone; yard raised the ceilings in {}, checking again",
             &commit.0[..commit.0.len().min(7)]
         ),
         Event::CheckFailed { tests, .. } => match tests.len() {

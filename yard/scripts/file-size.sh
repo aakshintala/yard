@@ -20,10 +20,10 @@
 #
 # Yard writes the raise (t-702, D-702-1; yard/docs/design/pipeline.md,
 # section 5, "A check failed only on file size"). When the local check's
-# only failures are this script's growth failures, yard runs
+# only named failure is this script's growth failure, yard runs
 # file-size-raise.sh, which raises each file's entry to its size under a new
-# reason line, `# <ticket>: grew <old> -> <new> lines`. Yard then reruns only
-# this script and commits the raise on the branch, with no model job. The
+# reason line, `# <ticket>: grew <old> -> <new> lines`. Yard commits the
+# raise on the branch, with no model job, and runs the check again in full. The
 # 3,000-line stop: a file whose new size is over 3,000 lines is never raised
 # by yard. Its failure says to split it or ask, and goes to a fix job.
 #
