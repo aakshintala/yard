@@ -10,6 +10,8 @@
 2253 app/src/ui/cards.rs
 # t-736: the box starts empty, tested by one test per place's empty text read from the rendered field and one for a send from an empty-addressed channel box; the channel drawing keeps the full fixture's long, clipped row
 2057 app/src/ui/channel.rs
+# t-785: the channel lists strictly by start with no Done; the diagnosis's order test, the closed-thread test and the header count test stay with the channel's test helpers (the header itself moved to channel/head.rs)
+2073 app/src/ui/channel.rs
 # t-308: the Fit import for labels that wrap at large text
 2004 app/src/ui/search.rs
 # t-604: the regression tests for the fake console's write wait must stay beside the restart helper
@@ -617,6 +619,8 @@
 1726 app/src/ui_tests.rs
 # t-735: the merge of main left this file one line over; the ticket's side-by-side height check stays with the shared test helpers
 1727 app/src/ui_tests.rs
+# t-785: the header's count line joins KEYS, one line as app/AGENTS.md asks
+1749 app/src/ui_tests.rs
 # t-535: each JobSpec literal names the new token_limit field (a summary job's hard token limit)
 12609 yard/tests/service.rs
 # t-640: a move after a review needs only the save after the build

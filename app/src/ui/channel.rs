@@ -1,7 +1,8 @@
 //! A channel and a role's page (console-api.md, Amendment 2026-12-05 (5), "Inside a channel or a
-//! role", with Done from Amendment 2026-12-06 (10) and the box from Amendment 2026-12-07 (17)).
-//! One entry per thread, open or done, by when it started, the oldest at the top, with a line
-//! for each day; it opens at the newest. The box at the foot starts a thread there.
+//! role", and the box from Amendment 2026-12-07 (17)). Threads never close, so an entry has no
+//! Done (app.md, A thread's actions). One entry per thread, by when it started, the oldest at
+//! the top, with a line for each day; it opens at the newest. The header's quiet line counts the
+//! threads and those that need the owner. The box at the foot starts a thread there.
 
 use crate::ui::Fit as _;
 use std::collections::HashMap;
@@ -13,11 +14,14 @@ use serde::{Deserialize, Serialize};
 
 use super::attach::{self, Attached, Target};
 use super::compose::{self, Draft, Named, Names, Saved};
-use super::{Device, Screen, State, home, mark, settings};
+use super::{Device, Screen, State, home, mark};
 use crate::client::nav::Nav;
 use crate::client::picture::WriteError;
 use crate::client::topics::{self, Page, Row};
 use crate::client::{ReadError, direct};
+
+mod head;
+use head::head;
 
 /// Where the screen is: a channel, or the threads between the owner and a role.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -440,6 +444,7 @@ fn landed(
                 c.next_before
             };
             rows.extend(page.topics);
+            by_start(&mut rows);
             // Nothing is redrawn, or placed again, for a read that found nothing new.
             if rows != c.rows || next != c.next_before || !matches!(c.read, Read::Ready) {
                 c.rows = rows;
@@ -453,6 +458,7 @@ fn landed(
             let mut rows = page.topics;
             rows.retain(|r| c.rows.iter().all(|o| o.id != r.id));
             rows.append(&mut c.rows);
+            by_start(&mut rows);
             c.rows = rows;
             c.next_before = page.next_before;
             c.older = false;
@@ -759,9 +765,8 @@ fn replies(r: &Row, nav: Option<&Nav>, k: &Kit) -> Option<El> {
     )
 }
 
-/// One thread: who started it, with the "needs you" tag or "Done", the time, the root's text
-/// with "Show more" when it was cut, and the line of replies. A done thread is dimmed. A press
-/// opens the thread.
+/// One thread: who started it, with the "needs you" tag, the time, the root's text with "Show
+/// more" when it was cut, and the line of replies. A press opens the thread.
 fn entry(r: &Row, nav: Option<&Nav>, k: &Kit) -> El {
     let from = r.from.clone().unwrap_or_else(|| "owner".into());
     let mut head = row()
@@ -781,14 +786,6 @@ fn entry(r: &Row, nav: Option<&Nav>, k: &Kit) -> El {
                 .radius(4.0)
                 .fill(k.c.warning.bg)
                 .child(text("needs you").font(k.ty.small_medium).color(k.c.warning.fg)),
-        );
-    }
-    if r.done() {
-        head = head.child(
-            text("Done")
-                .font(k.ty.small_medium)
-                .color(k.c.text_muted)
-                .key(format!("done-{}", r.id)),
         );
     }
     head = head.child(text(hm(r.at)).font(k.ty.small).color(k.c.text_faint));
@@ -815,7 +812,7 @@ fn entry(r: &Row, nav: Option<&Nav>, k: &Kit) -> El {
         body = body.child(line);
     }
     let (id, title) = (r.id, r.title.clone());
-    let mut out = row()
+    row()
         .key(format!("entry-{id}"))
         .w_full()
         .px(16.0)
@@ -834,11 +831,12 @@ fn entry(r: &Row, nav: Option<&Nav>, k: &Kit) -> El {
             }
         })
         .child(mark_of(nav, &from, 28.0, k))
-        .child(body);
-    if r.done() {
-        out = out.opacity(0.55);
-    }
-    out
+        .child(body)
+}
+
+/// Strictly by when each thread started, oldest first, whatever order the read gave them in.
+fn by_start(rows: &mut [Row]) {
+    rows.sort_by_key(|r| (r.at, r.id));
 }
 
 fn day_line(words: String, k: &Kit) -> El {
@@ -1001,7 +999,7 @@ pub fn view(c: &Channel, k: &Kit, back: bool, device: &Device) -> El {
         .key("channel")
         .w_full()
         .h_full()
-        .child(settings::head(&c.place.title(), back, k))
+        .child(head(c, back, k))
         .child(el().w_full().h(1.0).fill(k.c.border_muted).a11y_hidden())
         .child(list(c, k))
         .child(foot(c, k, device.phone))
@@ -1083,7 +1081,8 @@ mod tests {
             fake.asked()
         );
         let ids = channel(&mut rt, |c| c.rows.iter().map(|r| r.id).collect::<Vec<_>>());
-        assert_eq!(ids, [10, 75, 80, 85]);
+        // The read gives them by id; 80 started first.
+        assert_eq!(ids, [80, 10, 75, 85]);
         for id in ids {
             assert!(has(&rt, &format!("entry-{id}")), "{id}");
         }
@@ -1097,7 +1096,7 @@ mod tests {
         // and stuck to the foot, cuts its first row at the top.
         assert!(channel(&mut rt, |c| c.rows.iter().any(|r| r.id == 85 && r.root_more)));
         assert!(has(&rt, "more-85"));
-        assert!(rect(&rt, "entry-10")[1] < rect(&rt, "channel-list")[1],
+        assert!(rect(&rt, "entry-80")[1] < rect(&rt, "channel-list")[1],
             "the first row is cut by the list's top edge");
         // A row cut by the list's edge draws differently on the Mac and on Linux, so the phone's
         // drawing is compared on the Mac alone. The structure above holds on both.
@@ -1113,9 +1112,18 @@ mod tests {
     }
 
     #[test]
-    fn a_done_thread_is_dimmed_and_reads_done_never_unread_or_tagged() {
+    fn a_channel_lists_threads_strictly_by_start_with_no_done() {
         let fake = Arc::new(Fake::console());
-        // Thread 80 is closed; mark it owed and unread to show both are ignored.
+        let rt = &mut opened(&fake, PHONE, "channel-general");
+        let ats = channel(rt, |c| c.rows.iter().map(|r| r.at).collect::<Vec<_>>());
+        assert!(ats.windows(2).all(|w| w[0] <= w[1]), "not by start: {ats:?}");
+        assert!(!has(rt, "done-102") && !has(rt, "done-104"), "Done is drawn");
+    }
+
+    #[test]
+    fn a_closed_thread_is_drawn_as_any_other_with_its_tag_and_dot() {
+        let fake = Arc::new(Fake::console());
+        // Thread 80 is closed in the fixture; owed and unread, it is tagged and dotted.
         let mut body: Value =
             serde_json::from_str(&crate::fixtures::topics::page(
                 crate::fixtures::topics::THREADS,
@@ -1133,8 +1141,16 @@ mod tests {
             body.to_string(),
         );
         let rt = opened(&fake, PHONE, "channel-identities");
-        assert!(has(&rt, "done-80"));
-        assert!(!has(&rt, "needs-you-80") && !has(&rt, "new-80"));
+        assert!(!has(&rt, "done-80"));
+        assert!(has(&rt, "needs-you-80") && has(&rt, "new-80"));
+    }
+
+    #[test]
+    fn the_header_counts_the_threads_and_those_that_need_you() {
+        let fake = Arc::new(Fake::console());
+        let rt = opened(&fake, PHONE, "channel-general");
+        assert!(has(&rt, "channel-counts"));
+        assert!(texts(&rt).contains(&"2 threads, 1 needs you".to_owned()), "{:?}", texts(&rt));
     }
 
     #[test]
