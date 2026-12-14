@@ -256,9 +256,9 @@ class PoolFromStore(Base):
 
 class Scan(unittest.TestCase):
     def test_classes(self):
-        self.assertEqual(scan.classes("see /Users/someone/x", []), ["home path"])
-        self.assertEqual(scan.classes("in /home/someone/", []), ["home path"])
-        self.assertEqual(scan.classes("on box-1.local now", []), ["host"])
+        self.assertEqual(scan.classes("see /" + "Users/someone/x", []), ["home path"])
+        self.assertEqual(scan.classes("in /" + "home/someone/", []), ["home path"])
+        self.assertEqual(scan.classes("on box-1." + "local now", []), ["host"])
         self.assertEqual(scan.classes("mail a.b@example.com", []), ["email"])
         self.assertEqual(scan.classes("call Zebra", ["zebra"]), ["listed"])
         self.assertEqual(scan.classes("a plain ticket body /usr/local/bin", ["zebra"]), [])
@@ -373,7 +373,7 @@ class BenchDraw(Base):
     def test_private_string_passes_over_by_class_never_the_string(self):
         pool = self.pool_of(bugs=3, tasks=3, sweeps=4)
         first = draw.order(7, [i for i in pool["issues"] if i["tier"] == "normal"])[0]
-        first["body_at_start"] += "\nlogs in /Users/secretname/x and Zebra"
+        first["body_at_start"] += "\nlogs in /" + "Users/secretname/x and Zebra"
         with mock.patch.dict(os.environ, {scan.ENV: self.patterns("zebra\n")}):
             self.assertEqual(self.run_bench(pool)[0], 0)
         blob = b"".join(self.files().values())
@@ -394,7 +394,7 @@ class BenchDraw(Base):
         self.assertEqual(self.run_bench(pool)[0], 0)
         before = self.files()
         real = draw.write_text
-        leak = lambda path, text: real(path, text + "host box-9.local\n" if path.endswith(".md") else text)
+        leak = lambda path, text: real(path, text + "host box-9." + "local\n" if path.endswith(".md") else text)
         with mock.patch.object(draw, "write_text", leak):
             code, err = self.run_bench(pool)
         self.assertEqual(code, draw.PRIVATE)

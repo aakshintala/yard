@@ -327,7 +327,8 @@
 # raised for t-623 (DECISION-trial-1): red-main fix gets one review round and first claim on build slots
 # t-667 (repos.md S7): the 30-second build start spacing, its start rule (a check at its slot, a slot run at its claim) and the CPU guard live in the build slots; the first claim rechecks the CPU guard and each claim restamps the start; a refused claim records its ticket for the CPU condition; a CPU-held claim keeps its slot and says so (CPU_HELD)
 # t-686: the stale-refresh race test sits in gate::tests beside the build-slot tests it extends, and take_refreshing re-reads the fix mark once the slot frees
-4571 yard/src/service/gate.rs
+# t-721: the stale-read test waits until a read begun after the older one has applied, instead of racing two threads; the test now also waits on the older waiter's next read before checking the mark
+4620 yard/src/service/gate.rs
 4184 yard/src/service/gate.rs
 # t-535: each JobSpec literal names the new token_limit field (a summary job's hard token limit)
 4185 yard/src/service/gate.rs
@@ -555,7 +556,8 @@
 12609 yard/tests/service.rs
 12606 yard/tests/service.rs
 # the reproduction of t-430 (Home's title under the Mac's window controls) is named ui_tests::, and Device gained a field its fixtures set; every kept drawing is checked there for text under the window buttons
-1720 app/src/ui_tests.rs
+# t-734: the thread's bar draws "Thread" and its place, and its first block "About" and the Continues lines; their five keys join KEYS, one line each as app/AGENTS.md asks, and the owed-7 test asserts the opened thread's id
+1726 app/src/ui_tests.rs
 # t-535: each JobSpec literal names the new token_limit field (a summary job's hard token limit)
 12609 yard/tests/service.rs
 # t-640: a move after a review needs only the save after the build
@@ -714,3 +716,47 @@
 18407 yard/tests/end_to_end.rs
 # t-726: the surveyor park needs an open finding (one more guard line after rustfmt); its tests live in conductor/position/tests/empty_surveyor.rs
 5557 yard/src/conductor/position.rs
+# t-183: models M3 (readings from a feed): the feed reader, quota_key, the merge of main and the review fixes
+9815 yard/src/conductor/drive.rs
+# t-183: models M3 (readings from a feed): the feed reader, quota_key and the merge of main
+7179 yard/src/config.rs
+# t-183: models M3 (readings from a feed): the feed reader, quota_key, the merge of main and the review fixes (the wait between ticks gives the feed reader its turns)
+7620 yard/src/dispatcher.rs
+# t-183: models M3 (readings from a feed): the feed reader, quota_key and the merge of main
+3690 yard/src/ports/job_runner/live.rs
+# t-183: models M3 (readings from a feed): the feed reader, quota_key and the merge of main
+7177 yard/src/ports/job_runner/live/tests.rs
+# t-183: models M3 (readings from a feed): the feed reader, quota_key and the merge of main
+2764 yard/src/service/mod.rs
+# t-183: models M3 (readings from a feed): the feed reader, quota_key and the merge of main
+1613 yard/src/store/conditions.rs
+# t-183: models M3 (readings from a feed): the feed reader, quota_key and the merge of main
+1604 yard/src/store/mod.rs
+# t-183: models M3 (readings from a feed): the feed reader, quota_key and the merge of main
+9426 yard/src/worker/tests.rs
+# t-183: models M3 (readings from a feed): the feed reader, quota_key, the merge of main and the review fixes (a node-list quota test; F-3290's first-job-waits test)
+19384 yard/tests/end_to_end.rs
+# t-183: models M3 (readings from a feed): the feed reader, quota_key and the merge of main
+2831 yard/tests/job_end.rs
+# t-185: the `unpark --model` dispatch arm; the command itself lives in cli/park/model.rs
+2233 yard/src/cli.rs
+# t-185: the explicit UnparkArgs gains `model: None`
+2304 yard/src/cli/tests/parks.rs
+# t-185: the `unpark --model` arm (a lane is refused) and its table row
+2252 yard/src/service/authz.rs
+# t-185: registering model_pins.rs and its ModelPin
+1599 yard/src/store/mod.rs
+# t-730 (harness.md S1): prepare_refusing puts every-job.md in the order, and its brief name and the order's field sit with the others
+3684 yard/src/ports/job_runner/live.rs
+# t-730 (harness.md S1): one line, the mod line of the new tests in tests/every_job.rs
+7175 yard/src/ports/job_runner/live/tests.rs
+# t-730: the test order literal gains the new `every_job` field
+9424 yard/src/worker/tests.rs
+# t-740: `yard export --topic` args (subcommand or --topic), its read routing and the client's --out write
+2270 yard/src/cli.rs
+# t-740: the `export --topic` arm (a read, as `read`) and its table row
+2262 yard/src/service/authz.rs
+# t-740: yardd renders `export --topic`; names_a_path names its --out
+3413 yard/src/service/server.rs
+# t-740: testing::yardd_reply and set_replaces, test fixtures for the export tests
+1645 yard/src/store/mod.rs
