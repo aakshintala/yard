@@ -86,7 +86,7 @@ pub use lane_sessions::{LanePlace, LaneSession, lane_key};
 mod sessions;
 mod settings;
 pub use sessions::{Compaction, Correction, RoleSession, Write, WriteKind};
-pub use settings::{ADMIN, SettingEvent, SettingRow};
+pub use settings::{ADMIN, SettingEvent, SettingRow, holds as holds_settings};
 mod slots;
 mod stale_parks;
 mod standing;
