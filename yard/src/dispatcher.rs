@@ -20,7 +20,7 @@
 //! these checks, and `yard run` through `yardd` goes through it too.
 //!
 //! A pass that ends in an error is not a park: the ticket runs again after
-//! the wait, and after [`MAX_ERRORS`] errors in a row it parks with
+//! the wait, and after `limits.pass_errors` errors in a row it parks with
 //! `pass_failed`.
 
 use std::any::Any;
@@ -76,13 +76,12 @@ pub const PLACED: &str = "placed";
 /// `{from, to, by, saved}`, the host it runs on from then on (parks.md
 /// section 3, "Moving a placed ticket").
 pub const PLACEMENT_MOVED: &str = "placement.moved";
-/// The spend brake stops a ticket past this many times the median.
-pub const SPEND_FACTOR: i64 = 8;
 /// The brake needs this many merged tickets before a median means anything.
 pub const MIN_MERGED: usize = 3;
-/// A ticket parks with `pass_failed` after this many passes in a row end in
-/// an error.
-pub const MAX_ERRORS: u32 = 3;
+
+/// The tests' pass-error limit: the default, which their configs keep.
+#[cfg(test)]
+pub(crate) const MAX_ERRORS: u32 = crate::config::Limits::DEFAULT.pass_errors;
 
 /// How long the ref a close saved unmerged work to is kept: 30 days.
 pub const SAVED_WORK_KEPT: Duration = Duration::from_secs(30 * 24 * 60 * 60);
@@ -2509,7 +2508,7 @@ pub fn admission(
             }));
         }
     }
-    if brake(store, id, medians)? {
+    if brake(store, id, medians, config.limits.spend_factor)? {
         // A pass that errored mid-job left the job running: stop it so its
         // build slot frees. The ticket counts as running meanwhile, so no
         // pass a release lets in starts beside the stop.
@@ -2920,7 +2919,8 @@ pub fn stopped(events: &[EventRow]) -> Option<&str> {
 /// Run one pass over a ticket [`admit`] let in, then stop counting it as
 /// running and note when it may run again: after the time GitHub asked for
 /// on a rate limit, after the configured wait on any other wait or an
-/// error, at once otherwise. The [`MAX_ERRORS`]th error in a row parks the
+/// error, at once otherwise. The `limits.pass_errors`th error in a row, as
+/// the config the pass began with sets it (D-265-1), parks the
 /// ticket with `pass_failed` and the error's text; the ticket counts as
 /// running until the park is written, and the error count clears only once
 /// it is. The count is the larger of this process's own and the ticket's
@@ -3040,7 +3040,7 @@ pub fn pass(
                 (*since, *count) = (unparked, 0);
             }
             *count = (*count + 1).max(stored.map_or(0, |(_, count)| count));
-            (*count >= MAX_ERRORS).then(|| error.to_string())
+            (*count >= config.limits.pass_errors).then(|| error.to_string())
         }
         Ok(_) => {
             state.errors.remove(&id);
@@ -3069,7 +3069,10 @@ pub fn pass(
         Err(park) => {
             state.running.remove(&id);
             drop(state);
-            eprintln!("yardd: parking {id} after {MAX_ERRORS} errors: {park}");
+            eprintln!(
+                "yardd: parking {id} after {} errors: {park}",
+                config.limits.pass_errors
+            );
         }
     }
     result
@@ -3317,7 +3320,7 @@ pub fn note_stop(state: &mut State, id: TicketId, stopped: &Result<(), ServiceEr
     };
 }
 
-/// Errors that neither count toward [`MAX_ERRORS`] nor reset the count:
+/// Errors that neither count toward `limits.pass_errors` nor reset the count:
 /// another pass over the ticket is running, or the pass lost its claim, as a
 /// close request makes it.
 fn uncounted(error: &ConductorError) -> bool {
@@ -3372,7 +3375,10 @@ fn park_failed(
     error: &str,
 ) -> Result<(), StoreError> {
     let store = Store::open_configured(config, clock.clone())?;
-    let seen = format!("{MAX_ERRORS} passes in a row ended in an error; the last: {error}");
+    let seen = format!(
+        "{} passes in a row ended in an error; the last: {error}",
+        config.limits.pass_errors
+    );
     park_here(&store, id, ParkReason::PassFailed, seen)
 }
 
@@ -3423,8 +3429,8 @@ pub fn park_stopped(store: &Store, id: TicketId, by: &str, seen: String) -> Resu
 /// What each repo's tickets spent, as one pass reads it.
 pub type Medians = HashMap<String, RepoSpends>;
 
-/// The spend brake: stop the ticket when its cost passes [`SPEND_FACTOR`]
-/// times the upper median cost of its repo's merged tickets of the same
+/// The spend brake: stop the ticket when its cost passes `factor`
+/// (`limits.spend_factor`) times the upper median cost of its repo's merged tickets of the same
 /// effective tier, by appending [`SPEND_STOPPED`], so it catches a ticket
 /// costing far more than its peers, not a large one. With fewer than
 /// [`MIN_MERGED`] such tickets, the median of all the repo's merged tickets
@@ -3436,7 +3442,12 @@ pub type Medians = HashMap<String, RepoSpends>;
 /// at launch and before each job starts. Wall time is not spend and is not
 /// braked on. Once a role unparks a ticket the brake stopped, it does not
 /// stop that ticket again.
-pub fn brake(store: &Store, ticket: TicketId, medians: &mut Medians) -> Result<bool, StoreError> {
+pub fn brake(
+    store: &Store,
+    ticket: TicketId,
+    medians: &mut Medians,
+    factor: u32,
+) -> Result<bool, StoreError> {
     if store
         .events(ticket)?
         .iter()
@@ -3467,7 +3478,7 @@ pub fn brake(store: &Store, ticket: TicketId, medians: &mut Medians) -> Result<b
     let spend = store.brake_spend(ticket, &spends.medians)?;
     // A cost of zero is a cost, so a median of $0 stops a ticket that spent
     // anything.
-    if spend.cost_usd <= SPEND_FACTOR as f64 * median.cost_usd {
+    if spend.cost_usd <= f64::from(factor) * median.cost_usd {
         return Ok(false);
     }
     let payload = json!({
@@ -3482,6 +3493,7 @@ pub fn brake(store: &Store, ticket: TicketId, medians: &mut Medians) -> Result<b
         "estimated_share": spend.runner_estimated_usd / spend.cost_usd,
         "estimated_jobs": spend.estimated_jobs,
         "jobs_at_zero": spend.zero_jobs,
+        "factor": factor,
     });
     store.append_event(ticket, SPEND_STOPPED, &payload)?;
     Ok(true)
@@ -3532,7 +3544,9 @@ mod tests {
 
     mod builds;
     mod cpu;
+    mod limits;
     mod main_read;
+    mod outside_main;
     mod quota_feed;
     mod stops;
     mod wait_rows;
@@ -5515,56 +5529,6 @@ mod tests {
         );
         assert!(alerts[0].contains("run 9"), "{alerts:?}");
         assert!(alerts[1].contains("1970-01-02"), "{alerts:?}");
-    }
-
-    /// `[alerts] check_outside_main` names the roles the alert goes to: with
-    /// roles named otherwise, each gets it once a day and flywheel none.
-    #[test]
-    fn a_failed_check_outside_main_checks_goes_to_the_roles_alerts_names() {
-        let dir = TempDir::new("disp", "main-outside-routed");
-        let text = format!(
-            "{}\n[roles.ops]\n\n[roles.design]\n\n[alerts]\n\
-             check_outside_main = [\"ops\", \"design\"]\n",
-            crate::config::testing::text("yard.db")
-        );
-        let mut config = Config::parse(&text, dir.path()).unwrap();
-        for repo in config.repos.values_mut() {
-            repo.required_checks.clear();
-            repo.main_checks = vec!["test".to_string()];
-        }
-        let repo = config.repos.keys().next().unwrap().clone();
-        let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
-        let clock: Arc<dyn Clock> = fake.clone();
-        let lanes = Arc::new(MainFailing::red(vec!["nightly"]));
-        let shared = Arc::new(Shared::new(1));
-        let mut dispatcher =
-            Dispatcher::new(config.clone(), clock.clone(), lanes, shared.clone()).unwrap();
-        for wait in [0, 60, 24 * 60 * 60] {
-            fake.advance(Duration::from_secs(wait));
-            dispatcher.tick().unwrap();
-            assert!(!shared.lock().red.contains(&repo));
-        }
-        let store = Store::open(&config.database, clock).unwrap();
-        let alerts_to = |role: &str| -> Vec<String> {
-            store
-                .read_posts(&crate::store::PostFilter {
-                    addressee: role,
-                    after: 0,
-                    kind: Some(crate::store::PostKind::Alert),
-                    open_questions: false,
-                })
-                .unwrap()
-                .into_iter()
-                .filter(|post| post.addressee == role)
-                .map(|post| post.body)
-                .collect()
-        };
-        for role in ["ops", "design"] {
-            let alerts = alerts_to(role);
-            assert_eq!(alerts.len(), 2, "{role}, one a day: {alerts:?}");
-            assert!(alerts[0].contains("`nightly`"), "{role}: {alerts:?}");
-        }
-        assert_eq!(alerts_to("flywheel"), Vec::<String>::new());
     }
 
     /// console-api.md, "First line": the alert's first line is at most 140

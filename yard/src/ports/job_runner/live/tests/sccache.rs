@@ -4,7 +4,6 @@
 //! yard started it outside every job.
 
 use std::fs;
-use std::process::Command;
 
 use super::*;
 
@@ -83,7 +82,7 @@ impl Server {
 impl Drop for Server {
     fn drop(&mut self) {
         if let Some(pid) = self.pid() {
-            let _ = Command::new("kill").args(["-9", &pid]).status();
+            let _ = crate::testing::command("kill").args(["-9", &pid]).status();
         }
     }
 }
@@ -288,7 +287,7 @@ struct RealServer {
 
 impl RealServer {
     fn run(&self, arg: &str) -> std::process::ExitStatus {
-        Command::new(&self.wrapper)
+        crate::testing::command(&self.wrapper)
             .arg(arg)
             .envs(self.env.iter().cloned())
             .stdin(std::process::Stdio::null())
@@ -308,15 +307,17 @@ impl Drop for RealServer {
 /// With the real sccache on `PATH`: yard starts its server before a check,
 /// the check's group is killed, and `sccache --show-stats` still answers.
 /// The server is the test's own: a port and cache dir under the test's root.
-/// Prints a skip line and passes when sccache is not installed.
+/// Prints a skip line and passes unless the host opts in with
+/// `YARD_TEST_REAL_SCCACHE` and sccache is installed.
 #[test]
 fn a_stopped_check_leaves_a_real_sccache_server_answering() {
-    let found = std::env::var_os("PATH").and_then(|path| {
-        std::env::split_paths(&path)
-            .map(|dir| dir.join("sccache"))
-            .find(|file| file.is_file())
-    });
-    let Some(found) = found else {
+    // This runs the host's own sccache binary, whose behaviour follows the
+    // host's install and config, so it runs only when the host opts in.
+    if crate::testing::opt_in("YARD_TEST_REAL_SCCACHE").is_none() {
+        eprintln!("skipped: YARD_TEST_REAL_SCCACHE is not set");
+        return;
+    }
+    let Some(found) = crate::testing::find_tool("sccache") else {
         eprintln!("skipped: sccache is not on PATH");
         return;
     };

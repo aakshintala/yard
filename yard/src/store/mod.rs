@@ -77,6 +77,7 @@ mod sends;
 mod service;
 mod session_log;
 mod session_read;
+mod severity;
 mod supersede;
 pub use session_log::{SessionEvent, SessionRun};
 pub use session_read::{RunFilter, SessionHit, SessionReader};
@@ -85,7 +86,7 @@ pub use lane_sessions::{LanePlace, LaneSession, lane_key};
 mod sessions;
 mod settings;
 pub use sessions::{Compaction, Correction, RoleSession, Write, WriteKind};
-pub use settings::{ADMIN, SettingEvent, SettingRow};
+pub use settings::{ADMIN, SettingEvent, SettingRow, holds as holds_settings};
 mod slots;
 mod stale_parks;
 mod standup;
@@ -217,6 +218,7 @@ pub use sends::{
 pub use service::{
     BrakeSpend, JobCostMedians, MainChange, MergedSpend, RepoSpends, Spend, UnfinishedJob,
 };
+pub use severity::{Marks, Severity};
 pub use slots::{Caps, SlotHold};
 pub use summaries::{Pressed, SummaryEnd, SummaryJob, SummaryLimits, SummaryView, cut};
 pub use tickets::{
