@@ -718,8 +718,8 @@
 9815 yard/src/conductor/drive.rs
 # t-183: models M3 (readings from a feed): the feed reader, quota_key and the merge of main
 7179 yard/src/config.rs
-# t-183: models M3 (readings from a feed): the feed reader, quota_key, the merge of main and the review fixes
-7603 yard/src/dispatcher.rs
+# t-183: models M3 (readings from a feed): the feed reader, quota_key, the merge of main and the review fixes (the wait between ticks gives the feed reader its turns)
+7620 yard/src/dispatcher.rs
 # t-183: models M3 (readings from a feed): the feed reader, quota_key and the merge of main
 3690 yard/src/ports/job_runner/live.rs
 # t-183: models M3 (readings from a feed): the feed reader, quota_key and the merge of main
@@ -732,8 +732,8 @@
 1604 yard/src/store/mod.rs
 # t-183: models M3 (readings from a feed): the feed reader, quota_key and the merge of main
 9426 yard/src/worker/tests.rs
-# t-183: models M3 (readings from a feed): the feed reader, quota_key, the merge of main and the review fixes (a node-list quota test)
-19342 yard/tests/end_to_end.rs
+# t-183: models M3 (readings from a feed): the feed reader, quota_key, the merge of main and the review fixes (a node-list quota test; F-3290's first-job-waits test)
+19384 yard/tests/end_to_end.rs
 # t-183: models M3 (readings from a feed): the feed reader, quota_key and the merge of main
 2831 yard/tests/job_end.rs
 # t-185: the `unpark --model` dispatch arm; the command itself lives in cli/park/model.rs

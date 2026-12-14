@@ -451,6 +451,36 @@ fn a_body_missing_a_named_field_is_a_failed_read() {
     }
 }
 
+/// RFC 3339 allows a lowercase `t` and `z` (F-3296): the same readings come
+/// back, in `generatedAt`, `capturedAt` and `resetsAt` alike.
+#[test]
+fn a_lowercase_t_and_z_in_a_time_read_as_the_uppercase_do() {
+    let body = |at: &str| {
+        json!({
+            "generatedAt": at,
+            "providers": [{"id": "a", "status": "healthy", "capturedAt": at,
+                           "quotas": [{"key": "weekly", "percentRemaining": 50,
+                                       "resetsAt": at, "status": "healthy"}]}],
+            "disabledProviderIds": []
+        })
+        .to_string()
+    };
+    let upper = parse(&body("2026-12-13T12:00:00Z")).unwrap();
+    assert!(!upper.is_empty());
+    for lower in [
+        "2026-12-13t12:00:00Z",
+        "2026-12-13t12:00:00z",
+        "2026-12-13T12:00:00z",
+    ] {
+        assert_eq!(parse(&body(lower)).unwrap(), upper, "{lower}");
+    }
+    assert_eq!(
+        parse(&body("2026-12-13t12:00:00.5+00:00")).unwrap(),
+        upper,
+        "a lowercase t with an offset"
+    );
+}
+
 /// A provider the feed lists as disabled is read like any other: a bad time
 /// in it is a failed read, so the last readings stand, and a good one gives
 /// no readings.

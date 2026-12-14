@@ -182,7 +182,24 @@ impl Dispatcher {
                 Ok(Err(error)) => eprintln!("yardd: dispatcher: {error}"),
                 Err(panic) => eprintln!("yardd: dispatcher: a tick panicked: {}", said(&*panic)),
             }
-            std::thread::sleep(Duration::from_secs(self.live.get().service.tick_secs));
+            self.pause(std::thread::sleep);
+        }
+    }
+
+    /// Wait out `tick_secs`, a second at a time, giving the quota feed's
+    /// reader a turn after each: reads start every `[quota] refresh_secs`
+    /// and finished ones are stored at once, whatever the tick's length.
+    fn pause(&mut self, mut sleep: impl FnMut(Duration)) {
+        let tick = Duration::from_secs(self.live.get().service.tick_secs);
+        let start = self.clock.monotonic();
+        loop {
+            let waited = self.clock.monotonic().saturating_sub(start);
+            if waited >= tick {
+                return;
+            }
+            sleep(Duration::from_secs(1).min(tick - waited));
+            let now = self.clock.monotonic();
+            self.quota_feed.turn(&self.store, &self.config.quota, now);
         }
     }
 
@@ -1461,7 +1478,7 @@ impl Dispatcher {
                 if is_ready && !closing.contains(&id) {
                     let events = self.store.events(id)?;
                     let on = host.as_deref().unwrap_or(&self.config.service.host);
-                    let started = !self.store.jobs(id)?.is_empty();
+                    let started = self.store.jobs(id)?.iter().any(crate::store::Job::started);
                     let view = if started { &in_flight_quota } else { &quota };
                     if let Some((kind, out)) = self.out_of_quota(view, &ticket, &events, on) {
                         let waiting = Waiting::new(Reason::NoModel)

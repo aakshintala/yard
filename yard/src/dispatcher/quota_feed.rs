@@ -209,10 +209,10 @@ fn reading(
 }
 
 /// An RFC 3339 time, `YYYY-MM-DDTHH:MM:SS`, any fraction of a second
-/// dropped, then `Z` or `±HH:MM`.
+/// dropped, then `Z` or `±HH:MM`. The `T` and the `Z` may be lowercase.
 fn rfc3339(text: &str) -> Option<Timestamp> {
     let (seconds, mut tail) = (text.get(..19)?, text.get(19..)?);
-    let base = crate::store::parse_stamp(&format!("{seconds}Z"))?;
+    let base = crate::store::parse_stamp(&format!("{}Z", seconds.to_ascii_uppercase()))?;
     if let Some(fraction) = tail.strip_prefix('.') {
         let digits = fraction.bytes().take_while(u8::is_ascii_digit).count();
         if digits == 0 {

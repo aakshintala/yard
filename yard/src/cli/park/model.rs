@@ -129,7 +129,7 @@ fn rules(
         ));
     }
     let quota = store.quota_view(&config.quota).map_err(|e| e.to_string())?;
-    if let Some(why) = quota.out.get(&entry.provider()) {
+    if let Some(why) = quota.bar(&entry.provider(), entry.quota_key.as_deref()) {
         return Err(format!("the quota rule: {why}"));
     }
     if parked.job == JobKind::Fix
@@ -139,7 +139,12 @@ fn rules(
         && let Some(usable) = Tier::ALL
             .iter()
             .flat_map(|tier| lists.get(*tier))
-            .find(|other| other.family == builder && !quota.out.contains_key(&other.provider()))
+            .find(|other| {
+                other.family == builder
+                    && quota
+                        .bar(&other.provider(), other.quota_key.as_deref())
+                        .is_none()
+            })
     {
         return Err(format!(
             "the family rule: {} is of family {}, but the build is of family {builder} and the \

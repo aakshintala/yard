@@ -15781,6 +15781,48 @@ fn with_every_entry_of_its_tier_depleted_a_ticket_waits_and_takes_no_other_tier(
     assert!(detail.contains("p-d depleted until"), "{detail}");
 }
 
+/// F-3290: a ticket whose first job was ended unstarted for want of an
+/// entry has started no work, so a `critical` reading still keeps it from
+/// launching on the next pass: the pass waits again and runs no job.
+#[test]
+fn a_first_job_that_waited_on_critical_quota_waits_again_on_the_next_pass() {
+    let world = World::new();
+    // The ticket's first job is its questions pass: it and the build share
+    // the one entry whose provider is critical.
+    for kind in [JobKind::Questions, JobKind::Build] {
+        world
+            .jobs
+            .use_list(kind, Tier::Normal, vec![entry("c-1", "c")]);
+    }
+    world
+        .store
+        .set_quota_reading(&yard::store::QuotaReading {
+            provider: "p-c".to_string(),
+            status: "critical".to_string(),
+            left: Some(5),
+            resets_at: None,
+            at: Timestamp(1_000),
+            source: "feed".to_string(),
+        })
+        .unwrap();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+
+    for pass in 1..=2 {
+        let outcome = with_limits(&world).run(ticket).unwrap().outcome;
+        assert!(
+            matches!(
+                outcome,
+                Outcome::Wait {
+                    on: Wait::Quota(JobKind::Questions, _),
+                    ..
+                }
+            ),
+            "pass {pass}: {outcome:?}"
+        );
+    }
+    assert!(world.job_kinds().is_empty(), "{:?}", world.job_kinds());
+}
+
 /// A job that fails on its provider's limit marks the provider depleted
 /// until the reset its message gives, and starts again on the next entry as
 /// `job.retried` with `rule` `quota`.

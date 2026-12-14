@@ -423,6 +423,73 @@ fn a_fix_may_take_another_family_when_the_builds_family_is_out() {
     move_to(&world, "model-c").unwrap();
 }
 
+/// F-3289: a job's own depletion of a provider keeps an entry out of a
+/// move, and out of the build's usable family, as the pick reads it.
+#[test]
+fn a_job_depleted_provider_bars_a_move_and_frees_another_family() {
+    let world = parked_on_fix_of("model-fix-job-out", Some("family-a"));
+    let until = crate::types::Timestamp(world.store.now().0 + 3 * 60 * 60_000);
+    world.store.quota_depleted("model:model-a", until).unwrap();
+    refused(&world, "model-a", "the quota rule");
+    move_to(&world, "model-c").unwrap();
+}
+
+/// F-3289: an entry with a `quota_key` is barred by that quota's reading,
+/// not by its provider's, and its family is out of the usable set by the
+/// same reading.
+#[test]
+fn a_keyed_entry_is_barred_by_its_own_quota_reading() {
+    let mut world = World::new("model-fix-keyed-out");
+    world
+        .jobs
+        .use_model(JobKind::Build, "model-build", "family-a");
+    let like = world.config.models.fix.get(Tier::Normal)[0].clone();
+    let mut keyed = entry(&like, "model-a", "family-a");
+    keyed.quota_key = Some("weekly".to_string());
+    let list = [keyed, entry(&like, "model-c", "family-c")];
+    world.config.models.fix = step(&list);
+    for tier in Tier::ALL {
+        world.jobs.use_list(JobKind::Fix, tier, live_list(&list));
+    }
+    world.new_ticket("Work", &[]);
+    let review = JobOutput::Review {
+        findings: vec![(
+            "src/a.rs:3: a wrong name".to_string(),
+            Cause::Implementation,
+        )],
+        blocks_main: Vec::new(),
+    };
+    world
+        .jobs
+        .script(JobKind::Review, JobState::Succeeded, review);
+    world
+        .jobs
+        .script(JobKind::Fix, JobState::Failed, JobOutput::None);
+    assert_eq!(drive(&world).code, EXIT_PARK);
+    let reading = |provider: &str| QuotaReading {
+        provider: provider.to_string(),
+        status: "depleted".to_string(),
+        left: Some(0),
+        resets_at: None,
+        at: world.store.now(),
+        source: "feed".to_string(),
+    };
+    // Another quota of the provider is out: this entry still runs, so the
+    // build's family is usable and the other family is refused.
+    world
+        .store
+        .set_quota_reading(&reading("model:model-a#session"))
+        .unwrap();
+    refused(&world, "model-c", "the family rule");
+    // Its own quota is out: it is barred, and the other family is free.
+    world
+        .store
+        .set_quota_reading(&reading("model:model-a#weekly"))
+        .unwrap();
+    refused(&world, "model-a", "the quota rule");
+    move_to(&world, "model-c").unwrap();
+}
+
 /// F-3238: a ticket closed quietly and opened again by `reopen_quiet` starts
 /// over: the pin of its earlier life does not carry into the new one, and a
 /// move made after the reopen holds.

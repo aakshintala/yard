@@ -73,6 +73,14 @@ impl Job {
             .as_deref()
             .is_some_and(|log| log.starts_with(NOT_STARTED))
     }
+
+    /// Whether the job did work: it ended, and the runner started it. A
+    /// reservation still open, or ended by `end_unstarted_job` because no
+    /// entry passed the pick, is not work started, so the ticket it belongs
+    /// to is still launching (`docs/design/models.md` section 3).
+    pub fn started(&self) -> bool {
+        self.state.is_some() && !self.never_started()
+    }
 }
 
 /// What a ticket's jobs used, as the sum of the values they recorded. A
