@@ -57,6 +57,7 @@ mod live;
 mod park;
 mod roles;
 mod stop;
+mod thread_export;
 mod ticket_args;
 mod tickets;
 pub use activation::*;
@@ -67,6 +68,7 @@ pub use live::*;
 pub use park::*;
 pub use roles::*;
 pub use stop::*;
+pub use thread_export::export_topic;
 pub use ticket_args::*;
 pub(crate) use tickets::*;
 
@@ -281,8 +283,9 @@ pub enum Command {
     },
     /// Adopt a head pushed by hand to a ticket parked `head_moved`: the
     /// worktree must be clean and its head the PR's head on GitHub,
-    /// descending from the last pushed commit. The ticket runs again, with
-    /// the check, the CI wait and the first review on that head.
+    /// descending from the last pushed commit unless `--rewritten`. The
+    /// ticket runs again, with the check, the CI wait and the first review
+    /// on that head.
     Adopt {
         #[arg(value_parser = parse_ticket)]
         ticket: TicketId,
@@ -293,6 +296,12 @@ pub enum Command {
         /// Why the head was pushed by hand.
         #[arg(long)]
         note: String,
+        /// Permit a head that does not descend from the last pushed commit:
+        /// a branch whose history was rewritten (rebased, squashed) after
+        /// review. The head is taken as new and unreviewed, and both reviews
+        /// run on it again. A head that descends adopts as without it.
+        #[arg(long)]
+        rewritten: bool,
     },
     /// Answer the questions a ticket parked on: record the answer as a
     /// decision its briefs carry, and let it run again.
@@ -595,10 +604,27 @@ pub enum Command {
         command: ImportCommand,
     },
     /// Send a repo's open tickets back to their issues for the old tools
-    /// (`docs/design/move.md`, section 8).
+    /// (`docs/design/move.md`, section 8), or with `--topic` print a thread
+    /// as Markdown (contracts.md, Board). A subcommand or `--topic`, never
+    /// both.
+    #[command(args_conflicts_with_subcommands = true, arg_required_else_help = true)]
     Export {
         #[command(subcommand)]
-        command: ExportCommand,
+        command: Option<ExportCommand>,
+        /// Print this thread as Markdown: its root, or any post in it. A
+        /// read, open to whoever may `yard read --topic` it.
+        #[arg(long)]
+        #[serde(default)]
+        topic: Option<i64>,
+        /// With `--topic`: write the Markdown to this file, not stdout.
+        /// Refused when the file exists, unless `--force`.
+        #[arg(long, requires = "topic")]
+        #[serde(default)]
+        out: Option<PathBuf>,
+        /// With `--out`: overwrite a file that exists.
+        #[arg(long, requires = "out")]
+        #[serde(default)]
+        force: bool,
     },
     /// Search and read the closed issues and comments the import archived
     /// (`docs/design/move.md`, section 3). Read-only; never a ticket.
@@ -814,6 +840,17 @@ impl Output {
     }
 }
 
+/// `yard host resume`: end the dispatch stops of `step` on `host`, as `by`.
+pub fn host_resume(store: &Store, host: &str, step: &str, by: &str) -> Result<Output, CliError> {
+    let ended = store.resume_dispatch(host, step, by)?;
+    let text = ended
+        .iter()
+        .map(|stop| format!("{} resumed on {host}", stop.step()))
+        .collect::<Vec<_>>()
+        .join("\n");
+    Output::new(json!({ "host": host, "resumed": ended, "by": by }), text)
+}
+
 /// What a command runs against: the store, the config and the ports.
 pub struct Env<'a> {
     pub store: &'a Store,
@@ -845,6 +882,7 @@ fn delegated_refuses_writes(
 fn reads_only(command: &Command) -> bool {
     match command {
         Command::Read { .. }
+        | Command::Export { topic: Some(_), .. }
         | Command::Events { .. }
         | Command::Wait { .. }
         | Command::Waits { .. }
@@ -946,12 +984,7 @@ pub fn run(cli: &Cli) -> Result<Output, CliError> {
     if cli.direct {
         let yard = std::env::current_exe().map_err(CliError::Exe)?;
         let output = run_live(cli, &yard)?;
-        return match &cli.command {
-            Command::Park {
-                command: ParkCommand::Bundle { out, .. },
-            } => write_bundle(output, out),
-            _ => Ok(output),
-        };
+        return written(&cli.command, output);
     }
     let config = cli.config.as_deref().map(Config::load).transpose()?;
     let token = token(config.as_ref(), &env_token)?;
@@ -1021,11 +1054,21 @@ pub fn run(cli: &Cli) -> Result<Output, CliError> {
             &mut |line| eprintln!("yard: {line}"),
         );
     }
-    let output = send(config.as_ref(), &request)?;
-    match &cli.command {
+    written(&cli.command, send(config.as_ref(), &request)?)
+}
+
+/// What yardd answered, with a file the command names written by the
+/// caller: yardd is told no path.
+fn written(command: &Command, output: Output) -> Result<Output, CliError> {
+    match command {
         Command::Park {
             command: ParkCommand::Bundle { out, .. },
         } => write_bundle(output, out),
+        Command::Export {
+            out: Some(out),
+            force,
+            ..
+        } => thread_export::write_out(output, out, *force),
         _ => Ok(output),
     }
 }
@@ -1352,6 +1395,9 @@ pub(crate) fn request(command: &Command) -> Result<Request, CliError> {
     {
         *out = PathBuf::from("-");
     }
+    if let Command::Export { out, .. } = &mut command {
+        *out = None;
+    }
     let file = match &mut command {
         Command::Ticket {
             command: TicketCommand::New(new),
@@ -1457,15 +1503,24 @@ pub fn execute(command: &Command, env: &Env<'_>, stdin: &mut dyn Read) -> Result
             host,
             holder,
         } => run_pass(*ticket, host.as_deref(), holder.as_deref(), env),
-        Command::Adopt { ticket, by, note } => {
+        Command::Adopt {
+            ticket,
+            by,
+            note,
+            rewritten,
+        } => {
             let by = named(by)?;
-            let rows = conductor::adopt(env.store, env.git, env.github, *ticket, by, note)?;
-            adopted(&rows)
+            let rows = conductor::adopt(
+                env.store, env.git, env.github, *ticket, by, note, *rewritten,
+            )?;
+            adopted(&rows, *rewritten)
         }
         Command::Import { command } => {
             import_command(command, env.store, env.config, env.github, stdin)
         }
-        Command::Export { .. }
+        Command::Export {
+            command: Some(_), ..
+        }
         | Command::Ticket {
             command: TicketCommand::Return { .. },
         } => move_out(command, env.store, env.config, env.git, env.github),
@@ -1557,7 +1612,8 @@ pub fn move_out(
 ) -> Result<Output, CliError> {
     let report = match command {
         Command::Export {
-            command: ExportCommand::Github { repo, .. },
+            command: Some(ExportCommand::Github { repo, .. }),
+            ..
         } => crate::export::github(store, config, git, github, repo)?,
         Command::Ticket {
             command: TicketCommand::Return { ticket, why, by },
@@ -1701,6 +1757,9 @@ pub fn execute_store_on(
         Command::Build(BuildCommand::Cache { .. }) => Err(CliError::NeedsService("cache clear")),
         Command::Tools { .. } => Err(CliError::NeedsService("tools deploy")),
         Command::Deploy { .. } => Err(CliError::NeedsService("deploy pick")),
+        Command::Host {
+            command: HostCommand::Resume { host, step, by },
+        } => host_resume(store, host, step, by.as_deref().unwrap_or("admin")),
         Command::Host { .. } => Err(CliError::NeedsService("host forget")),
         Command::Review { .. } => Err(CliError::NeedsService("review trust-on")),
         Command::Config { .. } => Err(CliError::NeedsService("config reload")),
@@ -1724,6 +1783,12 @@ pub fn execute_store_on(
         Command::Run { .. } => Err(CliError::NeedsService("run")),
         Command::Adopt { .. } => Err(CliError::NeedsService("adopt")),
         Command::Import { .. } => Err(CliError::NeedsService("import")),
+        Command::Export {
+            topic: Some(topic), ..
+        } => export_topic(store, *topic),
+        Command::Export { command: None, .. } => Err(CliError::Usage(
+            "yard export takes a subcommand or --topic".to_string(),
+        )),
         Command::Export { .. } => Err(CliError::NeedsService("export")),
         Command::Pause { .. } => Err(CliError::NeedsService("pause")),
         Command::Resume { .. } => Err(CliError::NeedsService("resume")),
@@ -2028,6 +2093,9 @@ pub fn execute_store_on(
                 guard,
             )
         }
+        Command::Unpark(UnparkArgs { model: Some(_), .. }) => {
+            unpark_to_model(command, store, config, guard)
+        }
         Command::Unpark(UnparkArgs { .. }) => unpark_command(command, store, stdin, guard, on_base),
         Command::Diagnose {
             command: DiagnoseCommand::Again { ticket, by },
@@ -2124,10 +2192,23 @@ pub(crate) fn not_this_command(command: &Command) -> CliError {
 /// The longest ruling `yard unpark --ruling` takes, in characters.
 pub(crate) const NOTE_MAX: usize = 2_000;
 
-/// What `yard adopt` prints: the rows it appended.
-pub(crate) fn adopted(rows: &[EventRow]) -> Result<Output, CliError> {
-    let text = rows.iter().map(event_line).collect::<Vec<_>>().join("\n");
-    Output::new(rows, text)
+/// The rows `yard adopt` appended, one line each. When `--rewritten` was
+/// given and the head descends from the last pushed commit, one line more
+/// says so: no rewrite was needed, and the head adopted as without the flag.
+pub(crate) fn adopted(rows: &[EventRow], rewritten: bool) -> Result<Output, CliError> {
+    let mut lines = rows.iter().map(event_line).collect::<Vec<_>>();
+    let descends = rows
+        .iter()
+        .find(|row| row.name == "head.adopted")
+        .filter(|row| row.payload["rewritten"] != Value::Bool(true));
+    if let (true, Some(row)) = (rewritten, descends) {
+        lines.push(format!(
+            "the head {} descends from the last pushed commit {}: no rewrite was needed",
+            row.payload["commit"].as_str().unwrap_or_default(),
+            row.payload["from"].as_str().unwrap_or_default(),
+        ));
+    }
+    Output::new(rows, lines.join("\n"))
 }
 
 /// The name a record carries as `by`. yardd and `--direct` set it with

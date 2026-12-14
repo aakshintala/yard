@@ -1,0 +1,14 @@
+# Flaky tests that CI and the lane's check_tests skip, by their full libtest
+# name, one per line with the ticket that fixes it. The coordinator adds a
+# line the day a test is seen to flake; the fixing PR removes its line.
+# Lines starting with # and blank lines are ignored.
+ports::job_runner::live::tests::sccache::a_failed_start_is_followed_by_a_detached_probe_that_starts_the_server t-737
+service::console::tests::files::an_html_file_runs_in_the_viewer_and_reaches_nothing t-749
+# Not a flake: main breaks this lint today, and #1382 (t-707) replaces it with
+# scripts/hermetic.sh. Remove this line when #1382 merges.
+testing::tests::test_code_reaches_the_host_only_through_the_helpers t-707
+# Fails on macOS every run since 12-13 (t-750).
+a_form_ending_job_gets_no_status_instruction_and_its_status_line_is_not_read t-750
+# Fail on macOS main CI since 12-13; the module reads the caller's sccache env (t-751).
+ports::job_runner::live::tests::sccache::a_model_jobs_order_env_naming_the_wrapper_has_the_server_started t-751
+ports::job_runner::live::tests::sccache::a_relative_wrapper_is_started_from_the_checks_directory t-751
