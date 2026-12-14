@@ -404,6 +404,10 @@ fn drawing(rt: &mut Runtime<State>) -> String {
         {
             continue;
         }
+        // A text that begins above the screen has scrolled up under the header: the pixels at its
+        // place are the header's glyph tips, which differ with the host's rasteriser.
+        let cut_by_top =
+            text.is_some() && e.rect[1] < screen[1] && e.rect[1] + e.rect[3] > screen[1];
         let [x, y, rw, rh] = e.rect.map(f32::round);
         out += &format!(
             "{} {:?} {x} {y} {rw} {rh} {}",
@@ -411,6 +415,8 @@ fn drawing(rt: &mut Runtime<State>) -> String {
             text.unwrap_or(""),
             if under_bar {
                 "under the bar".to_owned()
+            } else if cut_by_top {
+                "cut by the top".to_owned()
             } else {
                 colours(w, h, &rgba, scale, e.rect)
             }

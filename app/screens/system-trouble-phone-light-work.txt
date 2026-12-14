@@ -12,9 +12,9 @@ system-list "" 0 48 390 730 bg=#e0e0e0 ink=#202020
 - "main red in yard" 170 -33 84 12 empty
 - "!" 271 -33 3 12 empty
 - "backup 38 h ago" 285 -33 87 12 empty
-- "!" 21 -7 3 12 bg=#e0e0e0 ink=#e0e0e0
-- "1 of 2 machines connected" 35 -7 139 12 bg=#e0e0e0 ink=#e0e0e0
-- "Surveyor silent 1 h 20 min" 205 -7 133 12 bg=#e0e0e0 ink=#e0e0e0
+- "!" 21 -7 3 12 cut by the top
+- "1 of 2 machines connected" 35 -7 139 12 cut by the top
+- "Surveyor silent 1 h 20 min" 205 -7 133 12 cut by the top
 - "0.1.0, deployed 1 Dec 04:40, 412 MB" 16 22 358 12 bg=#e0e0e0 ink=#202020
 - "!" 33 59 3 12 bg=#a04040 ink=#e0e0e0
 - "main is red in yard" 52 58 310 20 bg=#e0e0e0 ink=#202020
