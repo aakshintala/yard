@@ -142,6 +142,7 @@ impl World {
                 merge_check: None,
                 migrations: None,
                 quota: Default::default(),
+                models: Default::default(),
                 holder: self.holder.to_string(),
                 host: "test-host".to_string(),
                 lease: LEASE,
@@ -164,8 +165,10 @@ impl World {
                     .join("briefs")
                     .into(),
                 title_max: 80,
+                dispatch_stop_after: 5,
                 failed_test_pattern: None,
                 second_review: None,
+                limits: Default::default(),
             },
         };
         conductor.run(ticket).map(|report| report.outcome)

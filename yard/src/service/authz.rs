@@ -346,6 +346,13 @@ pub fn authorize(
                 _ => refuse("record a note with an unpark: only a role or admin may"),
             }
         }
+        // models.md section 3: a role moves a ticket to another model; a
+        // lane never picks its own.
+        Command::Unpark(UnparkArgs { model: Some(_), .. }) => match who {
+            Owner | Admin => Ok(()),
+            _ if role => Ok(()),
+            _ => refuse("move a ticket to another model: a lane or worker may not"),
+        },
         // A recheck says the host, not the change, failed the check: a
         // role's claim, never a lane's about its own work.
         Command::Unpark(UnparkArgs { recheck: true, .. }) => match who {
@@ -370,6 +377,13 @@ pub fn authorize(
             Admin => Ok(()),
             _ if role => Ok(()),
             _ => refuse("import issues: only a role or admin may"),
+        },
+        // A thread as Markdown is a read: whoever may read the thread
+        // (contracts.md, Board).
+        Command::Export { topic: Some(_), .. } => match who {
+            Owner | Admin | Lane(_) => Ok(()),
+            _ if role => Ok(()),
+            _ => refuse("read the board"),
         },
         // move.md section 8: the export writes issues as its role.
         Command::Export { .. } => match who {
@@ -487,11 +501,12 @@ pub fn authorize(
             _ => refuse("deploy tools"),
         },
         // A host failed, not a change: switchyard takes the park, and any
-        // role may give the host up once its lease has ended.
+        // role may give the host up once its lease has ended, or resume a
+        // step stopped on it (models.md, amendment 2026-12-11).
         Command::Host { .. } => match who {
             Admin => Ok(()),
             _ if role => Ok(()),
-            _ => refuse("forget a host"),
+            _ => refuse("forget a host or resume a step on it"),
         },
         // Any role may hand yardd's alert to the owner (console-api.md
         // Amendment 15).
@@ -945,8 +960,8 @@ pub fn always_applied(command: &Command) -> bool {
             // role; a lane or a stranger never runs it, whatever `enforce`.
             | Command::Import { .. }
             // move.md section 8: the export and a return write issues as
-            // a role, the same way.
-            | Command::Export { .. }
+            // a role, the same way. `--topic` is a read, held as `read` is.
+            | Command::Export { command: Some(_), .. }
             | Command::Ticket {
                 command: TicketCommand::Return { .. }
             }
@@ -1489,6 +1504,9 @@ mod tests {
             "yyyyy----",
         );
         row(&["read", "--for", "x"], &facts, "yyyyyy---");
+        // `export --topic` is a read: allowed to exactly whom `read` is.
+        row(&["export", "--topic", "1"], &facts, "yyyyyy---");
+        assert!(!always_applied(&command(&["export", "--topic", "1"])));
         row(&["wait", "--for", "x", "--after", "0"], &facts, "yyyyyy---");
         row(&["close", "1", "--by", "x"], &facts, "yyyyy----");
         // Pieces of work and streams: a role or the owner, never a lane.
@@ -1935,6 +1953,8 @@ mod tests {
             "-yyyy----",
         );
         row(&["unpark", "t-1", "--waive-proof"], &facts, "-yyyy----");
+        // models.md section 3: a lane never moves its ticket to a model.
+        row(&["unpark", "t-1", "--model", "m"], &facts, "yyyyy----");
         // A recheck says the host failed the check: the owner or a role
         // may, the lane whose check it is may not.
         row(&["unpark", "t-1", "--recheck"], &facts, "yyyyy----");

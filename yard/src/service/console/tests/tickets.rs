@@ -498,7 +498,7 @@ fn ticket_reads_give_each_group_with_the_fixtures_fields() {
         body: String::new(),
         kind: TicketKind::Task,
         internal: false,
-        blocked_by: vec![ready],
+        blocked_by: vec![ready, done],
         tier: Tier::Normal,
     };
     let blocked = world.store.new_ticket(&blocked).unwrap().id;
@@ -744,7 +744,16 @@ fn ticket_reads_give_each_group_with_the_fixtures_fields() {
 
     // Blocked and unclaimed: in no group, but it has a detail.
     let one = json_of(&world, &format!("/api/tickets/{blocked}"));
+    rebuilt("tickets/t-51.json", &one);
     assert_eq!(one["group"], Value::Null);
+    // It waits on an open ticket and a closed one: open first.
+    assert_eq!(
+        one["blocked_by"],
+        json!([
+            {"ticket": ready.to_string(), "title": "Copy mode", "state": "ready"},
+            {"ticket": done.to_string(), "title": "Base-commit check", "state": "done"},
+        ])
+    );
     assert_eq!(one["position"], format!("blocked by {ready}"));
     for path in ["/api/tickets/t-999", "/api/tickets/nonsense"] {
         let answer = get(world.addr, path);
@@ -977,4 +986,71 @@ fn done_today_is_a_close_record_of_today_and_every_ticket_has_a_detail() {
         let one = json_of(&world, &format!("/api/tickets/{id}"));
         assert_eq!(one["group"], "done");
     }
+}
+
+fn blocked_on(world: &World, title: &str, blocked_by: Vec<TicketId>) -> TicketId {
+    let new = NewTicket {
+        github_issue: None,
+        repo: "example/yard".to_string(),
+        title: title.to_string(),
+        body: String::new(),
+        kind: TicketKind::Task,
+        internal: false,
+        blocked_by,
+        tier: Tier::Normal,
+    };
+    world.store.new_ticket(&new).unwrap().id
+}
+
+/// D-327-4: a ticket's read lists the tickets it waits on and those that
+/// wait on it, open first then by id, each with its state as the list gives
+/// it.
+#[test]
+fn a_ticket_read_lists_what_it_waits_on_and_what_waits_on_it() {
+    let world = world("tickets-edges", Duration::from_secs(5));
+    let closed = ticket(&world, "example/yard", "Closed blocker", "", None);
+    let open = ticket(&world, "example/yard", "Open blocker", "", None);
+    let lone = blocked_on(&world, "Lone", vec![]);
+    let main = blocked_on(&world, "Main", vec![open, closed]);
+    let later = blocked_on(&world, "Later", vec![main]);
+    world.store.close_ticket(closed).unwrap();
+
+    let one = json_of(&world, &format!("/api/tickets/{main}"));
+    assert_eq!(
+        one["blocked_by"],
+        json!([
+            {"ticket": open.to_string(), "title": "Open blocker", "state": "ready"},
+            {"ticket": closed.to_string(), "title": "Closed blocker", "state": "done"},
+        ])
+    );
+    assert_eq!(
+        one["blocks"],
+        json!([{"ticket": later.to_string(), "title": "Later", "state": null}])
+    );
+    let one = json_of(&world, &format!("/api/tickets/{lone}"));
+    assert_eq!(
+        (&one["blocked_by"], &one["blocks"]),
+        (&json!([]), &json!([]))
+    );
+}
+
+/// A park's `who` is its taker, the addressee of its open park topic: a
+/// `job_failed` park is flywheel's, and a moved park names its new taker.
+#[test]
+fn a_parks_who_is_its_taker_and_follows_a_move() {
+    let world = world("tickets-taker", Duration::from_secs(5));
+    let id = ticket(&world, "example/yard", "Parked", "", None);
+    world.store.claim(id, &holder("box"), LEASE).unwrap();
+    let payload = json!({"step": "build", "reason": "job_failed", "seen": "red", "logs": []});
+    world.store.append_event(id, "parked", &payload).unwrap();
+    let taker = world.store.open_park(id).unwrap().unwrap().addressee;
+    assert_eq!(taker, "flywheel");
+    let one = json_of(&world, &format!("/api/tickets/{id}"));
+    assert_eq!(one["park"]["who"], "flywheel");
+    world
+        .store
+        .move_park(id, "surveyor", "flywheel", "yours now", || Ok(()))
+        .unwrap();
+    let one = json_of(&world, &format!("/api/tickets/{id}"));
+    assert_eq!(one["park"]["who"], "surveyor");
 }

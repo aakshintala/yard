@@ -34,6 +34,8 @@ If the cause is already fixed on this branch, say so in `cause` and show the evi
 - `denied` when a permission guard refused a command you need. Do not try another way to run it. Add `command` (the exact command), `cwd` (the directory it ran in) and `refused` (the refusal line, word for word).
 - `other` for anything else, with `details` saying what stops you.
 
+Add `summary`: one line of at most 80 bytes saying what stopped you, for a reader who has not seen the ticket. Say the thing, not the category: "the box was overloaded", not "an environment problem".
+
 For example:
 
 ```json

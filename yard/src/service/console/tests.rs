@@ -104,6 +104,7 @@ impl Lanes for Stops {
         _: TicketId,
         _: &str,
         _: &str,
+        _: bool,
     ) -> Result<Vec<crate::store::EventRow>, crate::conductor::ConductorError> {
         unreachable!("the console adopts nothing")
     }
@@ -191,6 +192,7 @@ fn world_from(
         workflow_diff_max_lines: crate::config::DEFAULT_WORKFLOW_DIFF_MAX_LINES,
         quota_warn_pct: crate::config::DEFAULT_QUOTA_WARN_PCT,
         silent_minutes: crate::config::DEFAULT_SILENT_MINUTES,
+        stuck_minutes: crate::config::DEFAULT_STUCK_MINUTES,
         start_command: None,
         file_max_bytes: 10_000_000,
         files_max_total_bytes: 5_000_000_000,
@@ -230,6 +232,7 @@ fn world_from(
             workflow_diff_max_lines: crate::config::DEFAULT_WORKFLOW_DIFF_MAX_LINES,
             quota_warn_pct: crate::config::DEFAULT_QUOTA_WARN_PCT,
             silent_minutes: crate::config::DEFAULT_SILENT_MINUTES,
+            stuck_minutes: crate::config::DEFAULT_STUCK_MINUTES,
             start_command: None,
             file_max_bytes: 10_000_000,
             files_max_total_bytes: 5_000_000_000,

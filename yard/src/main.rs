@@ -61,6 +61,26 @@ fn main() -> ExitCode {
     if args.first().is_some_and(|arg| arg == "check-perms") {
         return ExitCode::from(yard::cli::check_perms::cli(std::env::args_os().skip(1)));
     }
+    // The bench's run (bench.md section 5): eval/bench_run.py, run from `yard/`
+    // as every eval script is; its exit code is the command's.
+    if args.first().is_some_and(|arg| arg == "bench") && args.get(1).is_some_and(|a| a == "run") {
+        let status = std::process::Command::new("python3")
+            .args(["-I", "eval/bench_run.py"])
+            .args(&args[2..])
+            .status();
+        return match status {
+            Ok(status) => ExitCode::from(
+                status
+                    .code()
+                    .and_then(|c| u8::try_from(c).ok())
+                    .unwrap_or(1),
+            ),
+            Err(error) => {
+                let _ = writeln!(std::io::stderr(), "yard bench run: python3: {error}");
+                ExitCode::from(2)
+            }
+        };
+    }
     let cli = Cli::parse();
     match run(&cli) {
         Ok(output) => {

@@ -507,11 +507,13 @@ fn default_output(kind: JobKind) -> JobOutput {
         JobKind::Review | JobKind::Behaviour => JobOutput::Review {
             blocks_main: Vec::new(),
             findings: Vec::new(),
+            notes: Vec::new(),
         },
         JobKind::Verify => JobOutput::Verify {
             quotes: Vec::new(),
             reading: None,
             open: Vec::new(),
+            blocks_main: Vec::new(),
             new: Vec::new(),
             surveyor: Vec::new(),
             preexisting: Vec::new(),
@@ -558,9 +560,13 @@ impl JobRunner for FakeJobRunner {
 
     fn pick(&self, spec: &JobSpec) -> Option<Pick> {
         self.pick_models.borrow_mut().push((spec.kind, spec.models));
-        if let Some(list) = self.lists.borrow().get(&(spec.kind, spec.tier)) {
+        let lists = self.lists.borrow();
+        let walked = super::pin::walked(spec, |tier| {
+            lists.get(&(spec.kind, tier)).map(Vec::as_slice)
+        });
+        if let Some((list, spec)) = walked {
             let refused = self.refused.borrow();
-            return Some(live::pick_refused(list, spec, |entry| {
+            return Some(live::pick_refused(&list, &spec, |entry| {
                 entry.harness.clone().filter(|name| refused.contains(name))
             }));
         }

@@ -4,6 +4,7 @@ use rusqlite::params;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use super::severity::{Marks, Severity};
 use super::{Decision, DecisionKind, EventRow, Held, NewTicket, Store, StoreError, parsed, text};
 use crate::types::{CommitSha, FindingId, JobId, ReviewId, TicketId};
 
@@ -36,6 +37,10 @@ pub enum FindingState {
     /// did not raise again: that newer review is the open set of its head
     /// and node (review-rounds.md, section 1i). It counts no review miss.
     Superseded,
+    /// A finding the reviewer gave the severity `note`: posted on the PR
+    /// and kept here for the retro pass, never sent to a fix nor holding
+    /// the merge (review-rounds.md, section 1j).
+    Noted,
 }
 
 /// Why a finding exists. Stored in `findings.cause`; NULL there, from a
@@ -100,6 +105,8 @@ pub struct Verdict<'a> {
     /// New P1 findings on lines the fix diff added or changed: each takes
     /// the cause `regression`.
     pub new: &'a [String],
+    /// The places in `new` of those marked `blocks_main` (t-683).
+    pub blocks_main: &'a [usize],
     /// Findings about behaviour this change did not introduce: each closes,
     /// takes the cause `older` and gets a ticket of its own.
     pub preexisting: &'a [(FindingId, NewTicket)],
@@ -150,11 +157,15 @@ impl Store {
         findings: &[(String, Cause)],
         event: impl FnOnce(ReviewId, &[FindingId]) -> Result<(String, Value), serde_json::Error>,
     ) -> Result<(ReviewId, Vec<FindingId>), StoreError> {
-        self.record_review_marked(held, kind, commit, job, findings, &[], false, event)
+        let marks = Marks::default();
+        self.record_review_marked(held, kind, commit, job, findings, marks, event)
     }
 
-    /// [`Store::record_review`], marking the findings at the places in
-    /// `blocks_main` as saying the change does not fix red main.
+    /// [`Store::record_review`], with `marks`: the findings at the places in
+    /// `blocks_main` say the change does not fix red main, and each of
+    /// `notes` is recorded with the severity `note` and the state
+    /// [`FindingState::Noted`], never open. `findings` are the blocking ones,
+    /// and only their ids reach `event`.
     #[allow(clippy::too_many_arguments)]
     pub fn record_review_marked(
         &self,
@@ -163,11 +174,14 @@ impl Store {
         commit: &CommitSha,
         job: JobId,
         findings: &[(String, Cause)],
-        blocks_main: &[usize],
-        unasked: bool,
+        marks: Marks<'_>,
         event: impl FnOnce(ReviewId, &[FindingId]) -> Result<(String, Value), serde_json::Error>,
     ) -> Result<(ReviewId, Vec<FindingId>), StoreError> {
+        let (blocks_main, notes) = (marks.blocks_main, marks.notes);
+        let unasked = i64::from(marks.unasked);
         let open = text(&FindingState::Open)?;
+        let noted = text(&FindingState::Noted)?;
+        let (blocks, note) = (text(&Severity::Blocks)?, text(&Severity::Note)?);
         let kind = text(&kind)?;
         self.while_held(held, || {
             let review: i64 = self.conn.query_row(
@@ -178,14 +192,22 @@ impl Store {
             )?;
             let mut ids = Vec::with_capacity(findings.len());
             for (n, (body, cause)) in findings.iter().enumerate() {
-                let blocks = i64::from(blocks_main.contains(&n));
+                let (main, cause) = (i64::from(blocks_main.contains(&n)), text(cause)?);
                 let id = self.conn.query_row(
-                    "INSERT INTO findings (review_id, body, state, cause, blocks_main, unasked)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6) RETURNING id",
-                    params![review, body, open, text(cause)?, blocks, i64::from(unasked)],
+                    "INSERT INTO findings
+                         (review_id, body, state, cause, blocks_main, unasked, severity)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) RETURNING id",
+                    params![review, body, open, cause, main, unasked, blocks],
                     |row| row.get(0),
                 )?;
                 ids.push(FindingId(id));
+            }
+            for (body, cause) in notes {
+                self.conn.execute(
+                    "INSERT INTO findings (review_id, body, state, cause, severity)
+                     VALUES (?1, ?2, ?3, ?4, ?5)",
+                    params![review, body, noted, text(cause)?, note],
+                )?;
             }
             let (name, payload) = event(ReviewId(review), &ids)?;
             self.supersede(held.ticket, &name, &payload)?;
@@ -235,13 +257,14 @@ impl Store {
     }
 
     /// How many of the ticket's findings are open and how many are not,
-    /// across every round.
+    /// across every round. Notes are neither: they are never resolved.
     pub fn finding_counts(&self, ticket: TicketId) -> Result<(i64, i64), StoreError> {
+        let (open, noted) = (text(&FindingState::Open)?, text(&FindingState::Noted)?);
         Ok(self.conn.query_row(
             "SELECT COALESCE(SUM(state = ?2), 0), COALESCE(SUM(state != ?2), 0)
              FROM findings JOIN reviews ON reviews.id = findings.review_id
-             WHERE reviews.ticket_id = ?1",
-            params![ticket.0, text(&FindingState::Open)?],
+             WHERE reviews.ticket_id = ?1 AND state != ?3",
+            params![ticket.0, open, noted],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )?)
     }
@@ -316,6 +339,7 @@ impl Store {
             job,
             sent,
             new,
+            blocks_main,
             preexisting,
             elsewhere,
             ..
@@ -392,11 +416,15 @@ impl Store {
                     |row| row.get(0),
                 )?;
                 let regression = text(&Cause::Regression)?;
-                for body in new {
+                // A verify's new finding is a P1 on the fix diff: it blocks.
+                let severity = text(&Severity::Blocks)?;
+                for (n, body) in new.iter().enumerate() {
+                    let blocks = i64::from(blocks_main.contains(&n));
                     let id = self.conn.query_row(
-                        "INSERT INTO findings (review_id, body, state, cause)
-                         VALUES (?1, ?2, ?3, ?4) RETURNING id",
-                        params![review, body, open, regression],
+                        "INSERT INTO findings
+                             (review_id, body, state, cause, blocks_main, severity)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6) RETURNING id",
+                        params![review, body, open, regression, blocks, severity],
                         |row| row.get(0),
                     )?;
                     ids.push(FindingId(id));
@@ -628,6 +656,7 @@ mod tests {
             sent: &findings,
             open: &findings[1..],
             surveyor: &[],
+            blocks_main: &[],
             new: &new,
             preexisting: &[],
             causes: &[],
@@ -802,6 +831,7 @@ mod tests {
             sent: &sent,
             open: &[],
             surveyor: &[],
+            blocks_main: &[],
             new: &[],
             preexisting: &[],
             causes: &[],
@@ -864,6 +894,7 @@ mod tests {
             sent: &findings,
             open: &findings,
             surveyor: &[],
+            blocks_main: &[],
             new: &new,
             preexisting: &[],
             causes: &[],
@@ -969,6 +1000,7 @@ mod tests {
             sent: &findings,
             open: &open,
             surveyor: &[],
+            blocks_main: &[],
             new: &new,
             preexisting: &filed,
             causes: &causes,
@@ -1007,6 +1039,7 @@ mod tests {
             sent: &open,
             open: &open,
             surveyor: &[],
+            blocks_main: &[],
             new: &[],
             preexisting: &[],
             causes: &[],
@@ -1042,6 +1075,7 @@ mod tests {
             sent: &findings,
             open: &[host],
             surveyor: &[],
+            blocks_main: &[],
             new: &[],
             preexisting: &filed,
             causes: &[(host, Cause::Environment)],
@@ -1068,6 +1102,7 @@ mod tests {
             sent: &findings,
             open: &[],
             surveyor: &[],
+            blocks_main: &[],
             new: &[],
             preexisting: &[],
             causes: &[(host, Cause::Implementation)],
@@ -1097,6 +1132,7 @@ mod tests {
             sent: &[],
             open: &[],
             surveyor: &[],
+            blocks_main: &[],
             new: &[],
             preexisting: &[],
             causes: &[],
@@ -1205,6 +1241,7 @@ mod tests {
             sent: &findings,
             open: &[a],
             surveyor: &[a],
+            blocks_main: &[],
             new: &[],
             preexisting: &filed,
             causes: &[],
@@ -1278,6 +1315,7 @@ mod tests {
             sent: &findings,
             open: &findings[..2],
             surveyor: &findings[1..2],
+            blocks_main: &[],
             new: &[],
             preexisting: &filed,
             causes: &[],
@@ -1329,6 +1367,7 @@ mod tests {
             sent: &findings,
             open: &findings,
             surveyor: &[],
+            blocks_main: &[],
             new: &[],
             preexisting: &filed,
             causes: &[],
@@ -1376,6 +1415,7 @@ mod tests {
             sent: &findings,
             open: &findings[1..],
             surveyor: &[],
+            blocks_main: &[],
             new: &[],
             preexisting: &filed,
             causes: &[],
@@ -1438,6 +1478,7 @@ mod tests {
             sent: &findings,
             open: &[],
             surveyor: &[],
+            blocks_main: &[],
             new: &new,
             preexisting: &[],
             causes: &[],

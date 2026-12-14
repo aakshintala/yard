@@ -1,0 +1,23 @@
+{
+  "source": "gh api repos/<this repo>/actions/runs?branch=main&event=push&head_sha=2765cacc2b7178e19ec4ae03cc8393e43c60a9db, trimmed",
+  "status": 200,
+  "body": {
+    "total_count": 2,
+    "workflow_runs": [
+      {
+        "id": 49029798296,
+        "name": "yard",
+        "head_sha": "2765cacc2b7178e19ec4ae03cc8393e43c60a9db",
+        "status": "completed",
+        "conclusion": "success"
+      },
+      {
+        "id": 49029798251,
+        "name": "app",
+        "head_sha": "2765cacc2b7178e19ec4ae03cc8393e43c60a9db",
+        "status": "completed",
+        "conclusion": "success"
+      }
+    ]
+  }
+}

@@ -93,6 +93,7 @@ fn a_first_start_whose_tools_are_gone_parks_job_failed_naming_the_version() {
             merge_check: None,
             migrations: None,
             quota: Default::default(),
+            models: Default::default(),
             holder: "lane-a".to_string(),
             host: "test-host".to_string(),
             lease: Duration::from_secs(600),
@@ -115,8 +116,10 @@ fn a_first_start_whose_tools_are_gone_parks_job_failed_naming_the_version() {
                 .join("briefs")
                 .into(),
             title_max: 80,
+            dispatch_stop_after: 5,
             failed_test_pattern: None,
             second_review: None,
+            limits: Default::default(),
         },
     };
     let outcome = conductor.run(ticket).unwrap().outcome;

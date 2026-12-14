@@ -1389,6 +1389,8 @@ fn any_event(rng: &mut Rng) -> Event {
             commit,
             by: by.clone(),
             note: "adopted".to_string(),
+            rewritten: false,
+            abandoned: None,
         },
         41 => Event::JobStopped {
             job,

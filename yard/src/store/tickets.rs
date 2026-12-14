@@ -1361,6 +1361,40 @@ impl Store {
         Ok(tickets)
     }
 
+    /// Every ticket `id` waits on, open or closed: the open ones first,
+    /// then by id.
+    pub fn blocked_by(&self, id: TicketId) -> Result<Vec<TicketId>, StoreError> {
+        self.edges(
+            "SELECT deps.blocked_by FROM deps
+             JOIN tickets other ON other.id = deps.blocked_by
+             WHERE deps.ticket_id = ?1
+             ORDER BY other.state != ?2, deps.blocked_by",
+            id,
+        )
+    }
+
+    /// Every ticket that waits on `id`, open or closed: the open ones first,
+    /// then by id.
+    pub fn blocks(&self, id: TicketId) -> Result<Vec<TicketId>, StoreError> {
+        self.edges(
+            "SELECT deps.ticket_id FROM deps
+             JOIN tickets other ON other.id = deps.ticket_id
+             WHERE deps.blocked_by = ?1
+             ORDER BY other.state != ?2, deps.ticket_id",
+            id,
+        )
+    }
+
+    fn edges(&self, sql: &str, id: TicketId) -> Result<Vec<TicketId>, StoreError> {
+        let mut statement = self.conn.prepare(sql)?;
+        let found = statement
+            .query_map(params![id.0, text(&TicketState::Open)?], |row| {
+                row.get(0).map(TicketId)
+            })?
+            .collect::<Result<_, _>>()?;
+        Ok(found)
+    }
+
     /// The open tickets that block `id`, lowest id first.
     pub fn open_blockers(&self, id: TicketId) -> Result<Vec<TicketId>, StoreError> {
         let mut statement = self.conn.prepare(

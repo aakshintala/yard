@@ -8,20 +8,23 @@ These are the final mock rounds of the console's look, from December 2026. They 
 - The mock decides the look the doc leaves open: sizes, spacing, weights, colours and the order things sit in on screen.
 - A look ticket's PR puts its screenshots at 390px and 1280px (`shots.sh`) beside the matching mock, and the reviewer compares them.
 
-`mac/INVENTORY.md` lists every size, colour token and rule the Mac mocks draw, with the words on screen quoted exactly. Use it for numbers instead of measuring the HTML.
+`mac/INVENTORY.md` and `phone/INVENTORY.md` list every size, colour token and rule the mocks draw, with the words on screen quoted exactly. Use them for numbers instead of measuring the HTML.
 
 ## The files
 
 | File | Draws | console-api.md sections |
 |---|---|---|
-| `mac/mock-mac.html` | The Mac's shell, a channel, a thread beside it, Inbox, the "+" on Channels | Screens: The Mac's shell, from 900px; The thread beside its channel, from 900px; A channel and a role's page; Inbox; The thread's bar; The thread; The box |
+| `mac/mock-mac.html` | The Mac's shell, a channel, a thread beside it, Inbox, the "+" on Channels; `?pill=1` adds older unread threads and the unread pill | Screens: The Mac's shell, from 900px; The thread beside its channel, from 900px; A channel and a role's page; Inbox; The thread's bar; The thread; The box |
+| `mac/mock-space.html` | A work channel three ways, on the Mac shell: today, and a shelf beside the channel holding live tickets and artifacts (`?v=artifacts`) | None yet: exploration, no ruling |
 | `mac/mock-tickets.html` | The Tickets place: the list, grouped by milestone, the state menu, the side card | Tickets: The Tickets place |
 | `mac/mock-ticket.html` | One ticket's page, parked and with every phase open | Tickets: The ticket page |
 | `mac/mock-reports.html` | Reports: Yard, Fiber, the week | Reports |
 | `mac/mock-fuel.html` | System: running, paused, down, a machine down, work parked or waiting | System; Fuel |
-| `phone/index.html` | The phone, under 900px: the bottom bar, a channel, a thread, Inbox, search, System | Screens: The phone, under 900px; Search: On screen |
+| `phone/index.html` | The phone, under 900px: Home, the bottom bar, a channel, a thread, Direct, Inbox, search, and the health dot (`?sys=paused` or `?sys=down`). Its sample data is in `phone/fixtures.js` | Screens: The phone, under 900px; Search: On screen |
 
 Not mocked for the Mac: search, Settings (with notification settings and devices), sign-in and starting a new thread.
+
+Not mocked for the phone: Tickets, Reports, System, Settings and starting a new thread are one-line placeholders. Lay out their content from the Mac mocks and console-api.md at phone width. The Send button, question options, the "⋯" menus and most search chips do nothing.
 
 ## Out of date
 

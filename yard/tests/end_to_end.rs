@@ -3,6 +3,8 @@
 
 #[path = "../src/testing/hermetic.rs"]
 mod hermetic;
+#[path = "end_to_end/review_notes.rs"]
+mod review_notes;
 
 use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -116,6 +118,7 @@ impl World {
                 merge_check: None,
                 migrations: None,
                 quota: Default::default(),
+                models: Default::default(),
                 holder: holder.to_string(),
                 host: "test-host".to_string(),
                 lease: LEASE,
@@ -138,8 +141,10 @@ impl World {
                     .join("briefs")
                     .into(),
                 title_max: 80,
+                dispatch_stop_after: 5,
                 failed_test_pattern: None,
                 second_review: None,
+                limits: Default::default(),
             },
         }
     }
@@ -379,6 +384,7 @@ fn a_review_finding_is_fixed_and_verified_before_the_merge() {
     let review = JobOutput::Review {
         blocks_main: Vec::new(),
         findings: vec![(finding.to_string(), Cause::TestGap)],
+        notes: Vec::new(),
     };
     world
         .jobs
@@ -471,6 +477,7 @@ fn each_job_is_named_the_repo_docs_its_step_labels_and_diff_call_for() {
     let review = JobOutput::Review {
         blocks_main: Vec::new(),
         findings: vec![("The widget drops an item.".to_string(), Cause::TestGap)],
+        notes: Vec::new(),
     };
     world
         .jobs
@@ -1492,6 +1499,7 @@ fn rounds_alert_from_round_4_and_round_6_waits_for_an_acknowledgement() {
             "The widget drops its fourth item.".to_string(),
             Cause::Implementation,
         )],
+        notes: Vec::new(),
     };
     world
         .jobs
@@ -1503,6 +1511,7 @@ fn rounds_alert_from_round_4_and_round_6_waits_for_an_acknowledgement() {
             quotes: Vec::new(),
             reading: None,
             open: Vec::new(),
+            blocks_main: Vec::new(),
             new: vec!["The widget drops its fifth item.".to_string()],
             surveyor: Vec::new(),
             preexisting: Vec::new(),
@@ -1574,6 +1583,7 @@ fn a_settle_landing_before_a_round_limit_park_is_not_parked_over() {
             quotes: Vec::new(),
             reading: None,
             open: Vec::new(),
+            blocks_main: Vec::new(),
             new: vec!["Still off by one.".to_string()],
             surveyor: Vec::new(),
             preexisting: Vec::new(),
@@ -1664,6 +1674,7 @@ fn a_settle_landing_before_a_stuck_park_leaves_the_settled_finding_out_of_seen()
     let review = JobOutput::Review {
         findings,
         blocks_main: Vec::new(),
+        notes: Vec::new(),
     };
     world
         .jobs
@@ -1673,6 +1684,7 @@ fn a_settle_landing_before_a_stuck_park_leaves_the_settled_finding_out_of_seen()
             quotes: quoted(&[FindingId(1), FindingId(2)]),
             reading: None,
             open: vec![FindingId(1), FindingId(2)],
+            blocks_main: Vec::new(),
             new: Vec::new(),
             surveyor: Vec::new(),
             preexisting: Vec::new(),
@@ -1757,6 +1769,7 @@ fn a_verify_that_repeats_a_finding_with_no_current_quote_does_not_park() {
             "The parser splits on every comma.".to_string(),
             Cause::Implementation,
         )],
+        notes: Vec::new(),
     };
     world
         .jobs
@@ -1772,6 +1785,7 @@ fn a_verify_that_repeats_a_finding_with_no_current_quote_does_not_park() {
         )],
         reading: None,
         open: vec![FindingId(1)],
+        blocks_main: Vec::new(),
         new: Vec::new(),
         surveyor: Vec::new(),
         preexisting: Vec::new(),
@@ -1796,6 +1810,7 @@ fn a_verify_that_repeats_a_finding_with_no_current_quote_does_not_park() {
         quotes: Vec::new(),
         reading: None,
         open: Vec::new(),
+        blocks_main: Vec::new(),
         new: Vec::new(),
         surveyor: Vec::new(),
         preexisting: Vec::new(),
@@ -1924,6 +1939,7 @@ fn one_finding(world: &World) {
     let review = JobOutput::Review {
         findings,
         blocks_main: Vec::new(),
+        notes: Vec::new(),
     };
     world
         .jobs
@@ -4696,6 +4712,28 @@ fn a_conflict_merging_main_after_a_ci_failure_is_repaired_every_time() {
     assert_eq!(times(&world, ticket, "parked"), 0);
     assert_eq!(jobs_of(&world, JobKind::Fix).len(), 3);
     assert!(world.github.reruns().is_empty());
+    // The third repair is reported to a role: the news first, the title last
+    // and whole (console-api.md, "First line").
+    let reports: Vec<_> = world
+        .store
+        .posts_after(0)
+        .unwrap()
+        .into_iter()
+        .filter(|post| post.kind == PostKind::Report && post.ticket == Some(ticket))
+        .collect();
+    let [report] = &reports[..] else {
+        panic!("one report: {reports:?}");
+    };
+    let title = world.store.ticket(ticket).unwrap().title;
+    assert_eq!(
+        report.body.lines().next(),
+        Some(format!("{ticket} has had 3 conflicts with main repaired").as_str())
+    );
+    assert!(
+        report.body.ends_with(&format!("\n\nTicket: {title}")),
+        "{}",
+        report.body
+    );
 }
 
 #[test]
@@ -4719,8 +4757,14 @@ fn a_commit_by_hand_while_ci_is_failed_is_moved_not_taken_for_the_merge_and_gets
     let record = world.record(ticket);
     assert!(record.contains(&"worktree.moved".to_string()), "{record:?}");
     assert!(!record.contains(&"wait_ci.merged_main_before_rerun".to_string()));
-    assert!(!record.contains(&"check.failed".to_string()));
+    // The failure is recorded for a ruling to repair (t-711), and the ticket
+    // parks on it with no repair job.
+    assert!(
+        record.ends_with(&["check.failed".to_string(), "parked".to_string()]),
+        "{record:?}"
+    );
     assert_eq!(jobs_of(&world, JobKind::Build).len(), 1);
+    assert!(jobs_of(&world, JobKind::Fix).is_empty());
     assert!(world.github.reruns().is_empty());
 }
 
@@ -4754,6 +4798,7 @@ fn a_check_failed_on_a_merge_before_a_rerun_sends_the_fix_the_findings_it_was_se
     let review = JobOutput::Review {
         blocks_main: Vec::new(),
         findings: vec![(finding.to_string(), Cause::Implementation)],
+        notes: Vec::new(),
     };
     world
         .jobs
@@ -4827,6 +4872,7 @@ fn ci_green_on_a_fix_after_a_rerun_sights_no_flake() {
             "src/widget.rs:9: a fifth item is dropped".to_string(),
             Cause::Implementation,
         )],
+        notes: Vec::new(),
     };
     world
         .jobs
@@ -6324,6 +6370,7 @@ fn a_check_failed_after_a_fix_round_sends_the_fix_back_with_its_findings() {
     let review = JobOutput::Review {
         blocks_main: Vec::new(),
         findings: vec![(finding.to_string(), Cause::Implementation)],
+        notes: Vec::new(),
     };
     world
         .jobs
@@ -7230,6 +7277,7 @@ fn a_behaviour_finding_blocks_and_the_scoped_verify_may_add_one_from_the_fix_dif
     let review = JobOutput::Review {
         blocks_main: Vec::new(),
         findings: vec![(finding.to_string(), Cause::Implementation)],
+        notes: Vec::new(),
     };
     world
         .jobs
@@ -7240,6 +7288,7 @@ fn a_behaviour_finding_blocks_and_the_scoped_verify_may_add_one_from_the_fix_dif
         quotes: Vec::new(),
         reading: None,
         open: Vec::new(),
+        blocks_main: Vec::new(),
         new: vec!["src/widget.rs:12: the fix leaks the handle".to_string()],
         surveyor: Vec::new(),
         preexisting: Vec::new(),
@@ -7280,6 +7329,7 @@ fn an_undecided_user_visible_finding_holds_the_merge_until_surveyor_settles_it()
     let review = JobOutput::Review {
         blocks_main: Vec::new(),
         findings: vec![(finding.to_string(), Cause::Implementation)],
+        notes: Vec::new(),
     };
     world
         .jobs
@@ -7289,6 +7339,7 @@ fn an_undecided_user_visible_finding_holds_the_merge_until_surveyor_settles_it()
         quotes: quoted(&[FindingId(1)]),
         reading: None,
         open: vec![FindingId(1)],
+        blocks_main: Vec::new(),
         new: Vec::new(),
         surveyor: vec![FindingId(1)],
         preexisting: Vec::new(),
@@ -7343,6 +7394,7 @@ fn a_finding_held_for_surveyor_is_not_sent_to_the_next_fix() {
                 Cause::Implementation,
             ),
         ],
+        notes: Vec::new(),
     };
     world
         .jobs
@@ -7351,6 +7403,7 @@ fn a_finding_held_for_surveyor_is_not_sent_to_the_next_fix() {
         quotes: quoted(&[FindingId(1), FindingId(2)]),
         reading: None,
         open: vec![FindingId(1), FindingId(2)],
+        blocks_main: Vec::new(),
         new: Vec::new(),
         surveyor: vec![FindingId(1)],
         preexisting: Vec::new(),
@@ -7390,6 +7443,7 @@ fn a_verify_already_running_cannot_undo_a_settlement() {
                 Cause::Implementation,
             ),
         ],
+        notes: Vec::new(),
     };
     world
         .jobs
@@ -7407,6 +7461,7 @@ fn a_verify_already_running_cannot_undo_a_settlement() {
         quotes: quoted(&[a]),
         reading: None,
         open: vec![a],
+        blocks_main: Vec::new(),
         new: Vec::new(),
         surveyor: vec![a],
         preexisting: Vec::new(),
@@ -7480,6 +7535,7 @@ fn a_fix_that_changes_nothing_keeps_the_head_and_the_verify_gets_its_report() {
             "src/widget.rs:9: a fifth item is dropped".to_string(),
             Cause::Implementation,
         )],
+        notes: Vec::new(),
     };
     world
         .jobs
@@ -7548,6 +7604,7 @@ fn a_direct_run_at_verify_writes_no_pr_body_and_leaves_the_record_as_it_is() {
             "src/widget.rs:9: a fifth item is dropped".to_string(),
             Cause::Implementation,
         )],
+        notes: Vec::new(),
     };
     world
         .jobs
@@ -7613,6 +7670,7 @@ fn a_fix_committed_before_the_pass_died_is_pushed_and_verified() {
             "src/widget.rs:9: a fifth item is dropped".to_string(),
             Cause::Implementation,
         )],
+        notes: Vec::new(),
     };
     world
         .jobs
@@ -7686,6 +7744,7 @@ fn a_preexisting_behaviour_finding_closes_with_a_ticket_of_its_own() {
             "the widget crashes on an empty list (src/widget.rs)".to_string(),
             Cause::Implementation,
         )],
+        notes: Vec::new(),
     };
     world
         .jobs
@@ -7694,6 +7753,7 @@ fn a_preexisting_behaviour_finding_closes_with_a_ticket_of_its_own() {
         quotes: Vec::new(),
         reading: None,
         open: Vec::new(),
+        blocks_main: Vec::new(),
         new: Vec::new(),
         surveyor: Vec::new(),
         preexisting: vec![FindingId(1)],
@@ -7734,6 +7794,7 @@ fn verify_files(world: &World, texts: &[&str], elsewhere: &[&str], titles: &[(&s
             .iter()
             .map(|text| (text.to_string(), Cause::Implementation))
             .collect(),
+        notes: Vec::new(),
     };
     world
         .jobs
@@ -7742,6 +7803,7 @@ fn verify_files(world: &World, texts: &[&str], elsewhere: &[&str], titles: &[(&s
         quotes: Vec::new(),
         reading: None,
         open: Vec::new(),
+        blocks_main: Vec::new(),
         new: Vec::new(),
         surveyor: Vec::new(),
         preexisting: (1..=texts.len() as i64).map(FindingId).collect(),
@@ -8132,6 +8194,7 @@ fn entry(model: &str, family: &str) -> yard::ports::job_runner::live::Model {
         effort: None,
         family: family.to_string(),
         provider: format!("p-{family}"),
+        quota_key: None,
     }
 }
 
@@ -8218,6 +8281,7 @@ fn a_ticket_raised_to_deep_after_its_build_runs_its_fix_on_the_deep_list() {
             "The widget drops its fourth item.".to_string(),
             Cause::Implementation,
         )],
+        notes: Vec::new(),
     };
     world
         .jobs
@@ -8275,6 +8339,7 @@ fn a_review_skips_the_builds_family_and_a_fix_keeps_it() {
             "The widget drops its fourth item.".to_string(),
             Cause::Implementation,
         )],
+        notes: Vec::new(),
     };
     world
         .jobs
@@ -9558,6 +9623,7 @@ impl FullHost {
             lease: LEASE,
             queue: Duration::from_millis(1),
             retry: Duration::from_secs(30),
+            spend_factor: yard::config::Limits::DEFAULT.spend_factor,
         };
         world.conductor_over("lane-a", &gate).run(ticket)
     }
@@ -10024,6 +10090,7 @@ fn try_run_with_deep_paths(
             merge_check: None,
             migrations: None,
             quota: Default::default(),
+            models: Default::default(),
             holder: "lane-a".to_string(),
             host: "test-host".to_string(),
             lease: LEASE,
@@ -10046,8 +10113,10 @@ fn try_run_with_deep_paths(
                 .join("briefs")
                 .into(),
             title_max: 80,
+            dispatch_stop_after: 5,
             failed_test_pattern: None,
             second_review: None,
+            limits: Default::default(),
         },
     };
     conductor.run(ticket)
@@ -10588,6 +10657,818 @@ fn a_job_that_failed_after_reaching_a_model_parks_with_no_retry() {
     assert!(retries(&world, ticket).is_empty());
 }
 
+/// yardd's alerts to the role `[alerts] host` names, oldest first.
+fn host_alerts(world: &World) -> Vec<String> {
+    world
+        .store
+        .read_posts(&yard::store::PostFilter {
+            addressee: "switchyard",
+            after: 0,
+            kind: Some(yard::store::PostKind::Alert),
+            open_questions: false,
+        })
+        .unwrap()
+        .into_iter()
+        .filter(|post| post.sender == "yardd")
+        .map(|post| post.body)
+        .collect()
+}
+
+/// Five review jobs in a row on one host that fail before any model turn,
+/// with the same error once ids and numbers are stripped, stop review on
+/// that entry on that host and raise one alert (models.md, amendment
+/// 2026-12-11). The build runs on there, review runs on another host, and a
+/// resume lets the waiting ticket go on.
+#[test]
+fn five_identical_instant_failures_stop_a_step_on_its_host_and_alert_once() {
+    let world = World::new();
+    world
+        .jobs
+        .use_list(JobKind::Review, Tier::Normal, vec![entry("r-1", "b")]);
+    for n in 1..=5 {
+        let text = format!("hub rejected prompt: request {n}0{n} was refused\n");
+        world
+            .jobs
+            .script_text(JobKind::Review, JobState::Failed, JobOutput::None, &text);
+    }
+    // Each ticket's review fails, and its one retry fails too: two failures
+    // a ticket, which park it.
+    for _ in 0..2 {
+        let ticket = world.ticket(TicketKind::Task, &[]);
+        let Outcome::Park(report) = world.run(ticket).outcome else {
+            panic!("expected a park");
+        };
+        assert_eq!(report.reason, ParkReason::JobFailed);
+        assert!(world.store.dispatch_stops().unwrap().is_empty());
+    }
+    assert!(host_alerts(&world).is_empty());
+
+    // The fifth stops review on r-1 on this host: the ticket waits, and one
+    // alert names the error.
+    let third = world.ticket(TicketKind::Task, &[]);
+    let report = world.run(third);
+    let Outcome::Wait {
+        step: Step::Review,
+        on: Wait::DispatchStopped(JobKind::Review, why),
+    } = &report.outcome
+    else {
+        panic!("expected a dispatch_stopped wait: {report:?}");
+    };
+    assert!(why[0].contains("dispatch stopped on test-host"), "{why:?}");
+    let stops = world.store.dispatch_stops().unwrap();
+    assert_eq!(stops.len(), 1);
+    assert_eq!(
+        (stops[0].host.as_str(), stops[0].step()),
+        ("test-host", "code_review:r-1".to_string())
+    );
+    let alerts = host_alerts(&world);
+    assert_eq!(alerts.len(), 1, "{alerts:?}");
+    assert!(
+        alerts[0].contains("hub rejected prompt: request # was refused"),
+        "{}",
+        alerts[0]
+    );
+    assert_eq!(count(&world, JobKind::Review), 5);
+
+    // Another pass there starts no review and raises no second alert; a new
+    // ticket's build still runs there.
+    let builds = count(&world, JobKind::Build);
+    let fourth = world.ticket(TicketKind::Task, &[]);
+    for ticket in [third, fourth] {
+        let report = world.run(ticket);
+        assert!(
+            matches!(
+                report.outcome,
+                Outcome::Wait {
+                    on: Wait::DispatchStopped(..),
+                    ..
+                }
+            ),
+            "{report:?}"
+        );
+    }
+    assert_eq!(count(&world, JobKind::Review), 5);
+    assert_eq!(count(&world, JobKind::Build), builds + 1);
+    assert_eq!(host_alerts(&world).len(), 1);
+
+    // Another host runs review on r-1 as before.
+    let fifth = world.ticket(TicketKind::Task, &[]);
+    let mut other = world.conductor("lane-b");
+    other.config.host = "other-host".to_string();
+    assert_eq!(other.run(fifth).unwrap(), done());
+
+    // A resume ends the stop: the waiting ticket goes on.
+    world
+        .store
+        .resume_dispatch("test-host", "code_review:r-1", "flywheel")
+        .unwrap();
+    assert_eq!(world.run(third), done());
+    assert_eq!(host_alerts(&world).len(), 1);
+}
+
+/// A job cut before any model turn (a restart, a kill) is neither a success
+/// nor a different error: four identical instant failures, a cut build and
+/// one more identical failure stop the step at the fifth.
+#[test]
+fn a_build_cut_before_a_model_turn_leaves_the_run_of_instant_failures() {
+    let world = World::new();
+    let error = "hub rejected prompt: request 1 was refused";
+    for n in 0..4 {
+        world
+            .store
+            .dispatch_failed(
+                "test-host",
+                "build",
+                "b-1",
+                yard::types::JobId(2000 + n),
+                error,
+                5,
+            )
+            .unwrap();
+    }
+    world
+        .jobs
+        .use_list(JobKind::Build, Tier::Normal, vec![entry("b-1", "b")]);
+    world.jobs.use_tokens(None);
+    world.jobs.script_cut(JobKind::Build);
+    world.jobs.script_text(
+        JobKind::Build,
+        JobState::Failed,
+        JobOutput::None,
+        &format!("{error}\n"),
+    );
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let outcome = world.run(ticket).outcome;
+    assert!(
+        matches!(
+            outcome,
+            Outcome::Wait {
+                on: Wait::DispatchStopped(JobKind::Build, _),
+                ..
+            }
+        ),
+        "{outcome:?}"
+    );
+    let steps: Vec<String> = world
+        .store
+        .dispatch_stops()
+        .unwrap()
+        .iter()
+        .map(|stop| stop.step())
+        .collect();
+    assert_eq!(steps, ["build:b-1"]);
+}
+
+/// The format pipeline with its code review named `audit`.
+fn audit_pipelines() -> yard::conductor::pipeline_load::RepoPipelines {
+    let text = FORMAT_PIPELINE
+        .replace("RECEIPT", "receipt = false")
+        .replace("code_review", "audit");
+    yard::conductor::pipeline_load::RepoPipelines {
+        loaded: yard::conductor::pipeline_load::load(&text).unwrap(),
+        setting: Some(yard::conductor::pipeline_load::PipelineSetting::One(
+            "fmt".to_string(),
+        )),
+    }
+}
+
+/// A review that a pipeline names `audit` stops under that name, and
+/// nothing is counted for the built-in `code_review` (D-548-1: a stop is of
+/// the pipeline node and model).
+#[test]
+fn identical_instant_failures_of_a_renamed_review_stop_it_under_its_node() {
+    let world = World::new();
+    world
+        .jobs
+        .use_list(JobKind::Review, Tier::Normal, vec![entry("r-1", "b")]);
+    for n in 1..=5 {
+        let text = format!("hub rejected prompt: request {n}0{n} was refused\n");
+        world
+            .jobs
+            .script_text(JobKind::Review, JobState::Failed, JobOutput::None, &text);
+    }
+    for _ in 0..2 {
+        let ticket = world.ticket(TicketKind::Task, &[]);
+        let Outcome::Park(report) = drive_on(&world, ticket, audit_pipelines(), &|_| {}) else {
+            panic!("expected a park");
+        };
+        assert_eq!(report.reason, ParkReason::JobFailed);
+    }
+    let third = world.ticket(TicketKind::Task, &[]);
+    let outcome = drive_on(&world, third, audit_pipelines(), &|_| {});
+    assert!(
+        matches!(
+            outcome,
+            Outcome::Wait {
+                step: Step::Review,
+                on: Wait::DispatchStopped(JobKind::Review, _),
+            }
+        ),
+        "{outcome:?}"
+    );
+    let steps: Vec<String> = world
+        .store
+        .dispatch_stops()
+        .unwrap()
+        .iter()
+        .map(|stop| stop.step())
+        .collect();
+    assert_eq!(steps, ["audit:r-1"]);
+    assert_eq!(host_alerts(&world).len(), 1);
+}
+
+/// A verify of a renamed review's findings counts, and stops, under that
+/// review's node: four failures there and one verify failure stop
+/// `audit:v-1`, where the built-in `code_review` has none.
+#[test]
+fn identical_instant_failures_of_a_verify_stop_it_under_the_renamed_review() {
+    let world = World::new();
+    let error = "hub rejected prompt: request 1 was refused";
+    for n in 0..4 {
+        world
+            .store
+            .dispatch_failed(
+                "test-host",
+                "audit",
+                "v-1",
+                yard::types::JobId(2000 + n),
+                error,
+                5,
+            )
+            .unwrap();
+    }
+    world
+        .jobs
+        .use_list(JobKind::Verify, Tier::Normal, vec![entry("v-1", "b")]);
+    let review = JobOutput::Review {
+        blocks_main: Vec::new(),
+        notes: Vec::new(),
+        findings: vec![(
+            "The parser splits on every comma.".to_string(),
+            Cause::Implementation,
+        )],
+    };
+    world
+        .jobs
+        .script(JobKind::Review, JobState::Succeeded, review);
+    world.jobs.script_text(
+        JobKind::Verify,
+        JobState::Failed,
+        JobOutput::None,
+        &format!("{error}\n"),
+    );
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let outcome = drive_on(&world, ticket, audit_pipelines(), &|_| {});
+    assert!(
+        matches!(
+            outcome,
+            Outcome::Wait {
+                step: Step::Verify,
+                on: Wait::DispatchStopped(JobKind::Verify, _),
+            }
+        ),
+        "{outcome:?}"
+    );
+    let steps: Vec<String> = world
+        .store
+        .dispatch_stops()
+        .unwrap()
+        .iter()
+        .map(|stop| stop.step())
+        .collect();
+    assert_eq!(steps, ["audit:v-1"]);
+    assert_eq!(host_alerts(&world).len(), 1);
+}
+
+/// The fake job runner, with its starts of `kind` refused `refuse` times, its
+/// reviews sent to the review worker when `routed`, and `on_pick` called
+/// after each pick of a review.
+struct Sending<'a> {
+    inner: &'a FakeJobRunner,
+    store: &'a Store,
+    kind: JobKind,
+    refuse: std::cell::Cell<u32>,
+    routed: bool,
+    on_pick: Option<&'a dyn Fn()>,
+}
+
+impl JobRunner for Sending<'_> {
+    fn pick(&self, spec: &JobSpec) -> Option<yard::ports::job_runner::Pick> {
+        let picked = self.inner.pick(spec);
+        if let (JobKind::Review, Some(on_pick)) = (spec.kind, self.on_pick) {
+            on_pick();
+        }
+        picked
+    }
+
+    fn check_command(&self) -> Option<Vec<String>> {
+        self.inner.check_command()
+    }
+
+    fn reads_result(&self, kind: JobKind) -> bool {
+        self.inner.reads_result(kind)
+    }
+
+    fn start(&self, key: &str, spec: &JobSpec) -> Result<JobHandle, PortError> {
+        if spec.kind == self.kind && self.refuse.get() > 0 {
+            self.refuse.set(self.refuse.get() - 1);
+            return Err(PortError::Failed {
+                port: "job_runner",
+                message: "the runner refused the job".to_string(),
+            });
+        }
+        if self.routed && spec.kind == JobKind::Review {
+            let head = spec.head.clone().unwrap_or(CommitSha(String::new()));
+            self.store.order_review(key, &head).unwrap();
+        }
+        self.inner.start(key, spec)
+    }
+
+    fn find(&self, key: &str) -> Result<Option<JobHandle>, PortError> {
+        self.inner.find(key)
+    }
+
+    fn stop(&self, key: &str) -> Result<(), PortError> {
+        self.inner.stop(key)
+    }
+
+    fn wait(&self, job: &JobHandle) -> Result<JobState, PortError> {
+        self.inner.wait(job)
+    }
+
+    fn result(&self, job: &JobHandle) -> Result<JobResult, PortError> {
+        self.inner.result(job)
+    }
+
+    fn recorded_by(&self, kind: JobKind) -> Option<String> {
+        (self.routed && kind == JobKind::Review).then(|| "worker:review".to_string())
+    }
+}
+
+/// A conductor over `jobs`, on `host`, that stops a step after `after`
+/// instant failures.
+fn stopping<'a>(
+    world: &'a World,
+    jobs: &'a dyn JobRunner,
+    host: &str,
+    after: u32,
+) -> Conductor<'a> {
+    let mut conductor = world.conductor_over("lane-a", jobs);
+    conductor.config.host = host.to_string();
+    conductor.config.dispatch_stop_after = after;
+    conductor
+}
+
+/// The next `n` jobs of `kind` fail as a harness that does not start does:
+/// the job's text empty, its message in the harness's own error output, no
+/// tokens used.
+fn fail_to_start(world: &World, kind: JobKind, n: u32) {
+    for n in 0..n {
+        fail_with(
+            world,
+            kind,
+            &format!("claude {n}: No such file or directory (os error {n})"),
+        );
+    }
+}
+
+/// The next job of `kind` fails as one that never started does, with `error`.
+fn fail_with(world: &World, kind: JobKind, error: &str) {
+    world.jobs.use_tokens(None);
+    world
+        .jobs
+        .script_text(kind, JobState::Failed, JobOutput::None, "");
+    world.jobs.script_errors(kind, error);
+}
+
+/// Whether `report` is a wait on a dispatch stop at the `kind` step.
+fn stopped_at(report: &Report, kind: JobKind) -> bool {
+    matches!(
+        &report.outcome,
+        Outcome::Wait { on: Wait::DispatchStopped(at, _), .. } if *at == kind
+    )
+}
+
+/// A harness that does not start leaves its message in the harness's own
+/// error output and the job's text empty, with no tokens used: that is an
+/// instant failure too, whatever its text says. The job that makes the stop
+/// is ended, once, and not taken up again after a resume.
+#[test]
+fn a_harness_that_fails_to_start_stops_a_step_from_its_error_output() {
+    let world = World::new();
+    world
+        .jobs
+        .use_list(JobKind::Review, Tier::Normal, vec![entry("r-1", "b")]);
+    fail_to_start(&world, JobKind::Review, 2);
+    let (first, second) = (
+        world.ticket(TicketKind::Task, &[]),
+        world.ticket(TicketKind::Task, &[]),
+    );
+    let report = stopping(&world, &world.jobs, "test-host", 2)
+        .run(first)
+        .unwrap();
+    assert!(matches!(report.outcome, Outcome::Park(_)), "{report:?}");
+    assert!(world.store.dispatch_stops().unwrap().is_empty());
+    let report = stopping(&world, &world.jobs, "test-host", 2)
+        .run(second)
+        .unwrap();
+    assert!(stopped_at(&report, JobKind::Review), "{report:?}");
+    let stops = world.store.dispatch_stops().unwrap();
+    assert_eq!(stops.len(), 1);
+    assert!(
+        stops[0].error.contains("No such file or directory"),
+        "{}",
+        stops[0].error
+    );
+    // The job that made the stop ended, and none is left to adopt.
+    let reviews: Vec<_> = world
+        .store
+        .jobs(second)
+        .unwrap()
+        .into_iter()
+        .filter(|job| job.kind == JobKind::Review)
+        .collect();
+    assert_eq!(reviews.len(), 1);
+    assert_eq!(reviews[0].state, Some(JobState::Failed));
+    assert!(
+        world
+            .store
+            .unfinished_job(second, JobKind::Review)
+            .unwrap()
+            .is_none()
+    );
+    // After a resume the next pass starts a new job.
+    world
+        .store
+        .resume_dispatch("test-host", "code_review:r-1", "flywheel")
+        .unwrap();
+    world.jobs.use_tokens(Some(100));
+    assert_eq!(world.run(second), done());
+    assert_eq!(count(&world, JobKind::Review), 3);
+}
+
+/// A job that goes past a model turn and ends blocked ends the run of
+/// instant failures: three in all, with it between, do not stop a step that
+/// stops at three in a row.
+#[test]
+fn a_job_that_ends_blocked_after_a_model_turn_resets_the_run() {
+    use yard::ports::job_runner::{Blocked, BlockedKind};
+    let world = World::new();
+    world
+        .jobs
+        .use_list(JobKind::Review, Tier::Normal, vec![entry("r-1", "b")]);
+    let fails = |at: u32| {
+        fail_to_start(&world, JobKind::Review, 1);
+        let ticket = world.ticket(TicketKind::Task, &[]);
+        let report = stopping(&world, &world.jobs, "test-host", 3)
+            .run(ticket)
+            .unwrap();
+        assert!(
+            matches!(report.outcome, Outcome::Park(_)),
+            "{at}: {report:?}"
+        );
+    };
+    fails(1);
+    fails(2);
+    // A review that took its turn, then ended blocked.
+    let blocked = world.ticket(TicketKind::Task, &[]);
+    world.jobs.use_tokens(Some(100));
+    world.jobs.script(
+        JobKind::Review,
+        JobState::Failed,
+        JobOutput::Blocked(Blocked {
+            kind: BlockedKind::Environment,
+            text: "cargo test killed: signal 9".to_string(),
+            command: None,
+            cwd: None,
+            refused: None,
+            reading: None,
+        }),
+    );
+    let Outcome::Park(report) = stopping(&world, &world.jobs, "test-host", 3)
+        .run(blocked)
+        .unwrap()
+        .outcome
+    else {
+        panic!("expected a park");
+    };
+    assert_eq!(report.reason, ParkReason::Environment);
+    fails(3);
+    fails(4);
+    assert!(world.store.dispatch_stops().unwrap().is_empty());
+    assert!(host_alerts(&world).is_empty());
+    // One more is the third in a row.
+    fail_to_start(&world, JobKind::Review, 1);
+    let last = world.ticket(TicketKind::Task, &[]);
+    let report = stopping(&world, &world.jobs, "test-host", 3)
+        .run(last)
+        .unwrap();
+    assert!(stopped_at(&report, JobKind::Review), "{report:?}");
+}
+
+/// A start the runner refuses counts once for its job, however often the next
+/// pass tries it again: it is one job, and a stop needs `after` of them.
+#[test]
+fn a_job_refused_again_and_again_counts_once() {
+    let world = World::new();
+    world
+        .jobs
+        .use_list(JobKind::Review, Tier::Normal, vec![entry("r-1", "b")]);
+    let jobs = Sending {
+        inner: &world.jobs,
+        store: &world.store,
+        kind: JobKind::Review,
+        refuse: std::cell::Cell::new(3),
+        routed: false,
+        on_pick: None,
+    };
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let conductor = stopping(&world, &jobs, "test-host", 2);
+    for _ in 0..3 {
+        assert!(conductor.run(ticket).is_err());
+    }
+    assert!(world.store.dispatch_stops().unwrap().is_empty());
+    let reviews: Vec<_> = world
+        .store
+        .jobs(ticket)
+        .unwrap()
+        .into_iter()
+        .filter(|job| job.kind == JobKind::Review)
+        .collect();
+    assert_eq!(reviews.len(), 1, "one job, taken up again");
+    // The job is taken at last and fails at once: still the one job.
+    fail_with(&world, JobKind::Review, "the runner refused the job");
+    let report = conductor.run(ticket).unwrap();
+    assert!(matches!(report.outcome, Outcome::Park(_)), "{report:?}");
+    assert!(world.store.dispatch_stops().unwrap().is_empty());
+    // Another job's failure is the second, and stops the step.
+    fail_with(&world, JobKind::Review, "the runner refused the job");
+    let other = world.ticket(TicketKind::Task, &[]);
+    let report = conductor.run(other).unwrap();
+    assert!(stopped_at(&report, JobKind::Review), "{report:?}");
+    assert_eq!(host_alerts(&world).len(), 1);
+}
+
+/// The refusal that makes a stop ends its job: no pass takes it up again
+/// after a resume.
+#[test]
+fn the_refused_job_that_makes_a_stop_is_ended() {
+    let world = World::new();
+    world
+        .jobs
+        .use_list(JobKind::Review, Tier::Normal, vec![entry("r-1", "b")]);
+    // One job fails at once with what a refusal says; the next is refused.
+    fail_with(&world, JobKind::Review, "the runner refused the job");
+    let jobs = Sending {
+        inner: &world.jobs,
+        store: &world.store,
+        kind: JobKind::Review,
+        refuse: std::cell::Cell::new(0),
+        routed: false,
+        on_pick: None,
+    };
+    let first = world.ticket(TicketKind::Task, &[]);
+    let conductor = stopping(&world, &jobs, "test-host", 2);
+    assert!(matches!(
+        conductor.run(first).unwrap().outcome,
+        Outcome::Park(_)
+    ));
+    jobs.refuse.set(1);
+    let second = world.ticket(TicketKind::Task, &[]);
+    let report = conductor.run(second).unwrap();
+    assert!(stopped_at(&report, JobKind::Review), "{report:?}");
+    assert!(
+        world
+            .store
+            .unfinished_job(second, JobKind::Review)
+            .unwrap()
+            .is_none()
+    );
+    world
+        .store
+        .resume_dispatch("test-host", "code_review", "flywheel")
+        .unwrap();
+    world.jobs.use_tokens(Some(100));
+    assert_eq!(conductor.run(second).unwrap(), done());
+}
+
+/// A review the review worker runs fails the same wherever its ticket is
+/// placed: tickets on two hosts together stop it on the worker, and the stop
+/// and its alert name the worker, not a ticket's host.
+#[test]
+fn reviews_sent_to_the_review_worker_stop_on_the_worker_not_on_a_ticket_host() {
+    let world = World::new();
+    world
+        .jobs
+        .use_list(JobKind::Review, Tier::Normal, vec![entry("r-1", "b")]);
+    fail_to_start(&world, JobKind::Review, 4);
+    let jobs = Sending {
+        inner: &world.jobs,
+        store: &world.store,
+        kind: JobKind::Review,
+        refuse: std::cell::Cell::new(0),
+        routed: true,
+        on_pick: None,
+    };
+    // Two failures from tickets on one host, one from a ticket on another:
+    // three on the worker, though no ticket host has more than two.
+    for host in ["host-a", "host-a"] {
+        let ticket = world.ticket(TicketKind::Task, &[]);
+        let report = stopping(&world, &jobs, host, 3).run(ticket).unwrap();
+        assert!(matches!(report.outcome, Outcome::Park(_)), "{report:?}");
+    }
+    assert!(world.store.dispatch_stops().unwrap().is_empty());
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let report = stopping(&world, &jobs, "host-b", 3).run(ticket).unwrap();
+    assert!(stopped_at(&report, JobKind::Review), "{report:?}");
+    let stops = world.store.dispatch_stops().unwrap();
+    assert_eq!(stops.len(), 1);
+    assert_eq!(stops[0].host, "worker:review");
+    let alerts = host_alerts(&world);
+    assert_eq!(alerts.len(), 1);
+    assert!(
+        alerts[0].contains("yard host resume worker:review code_review:r-1"),
+        "{}",
+        alerts[0]
+    );
+    // A ticket on any other host waits at its review too.
+    let other = world.ticket(TicketKind::Task, &[]);
+    let report = stopping(&world, &jobs, "host-c", 3).run(other).unwrap();
+    assert!(stopped_at(&report, JobKind::Review), "{report:?}");
+}
+
+/// A check repair runs as a build job but is its own step: its instant
+/// failures stop `repair`, not `build`, and a build that goes well between
+/// does not end their run.
+#[test]
+fn a_check_repair_is_stopped_as_the_repair_node_not_as_a_build() {
+    let world = World::new();
+    world
+        .jobs
+        .use_list(JobKind::Build, Tier::Normal, vec![entry("b-1", "a")]);
+    let mut report = None;
+    for _ in 0..2 {
+        // Each ticket's build runs and its check fails; the repair does not
+        // start.
+        world.jobs.use_tokens(None);
+        world.jobs.script(
+            JobKind::Check,
+            JobState::Failed,
+            timed_out(&[], &[], &[], false),
+        );
+        world
+            .jobs
+            .script(JobKind::Build, JobState::Succeeded, JobOutput::None);
+        world
+            .jobs
+            .script_text(JobKind::Build, JobState::Failed, JobOutput::None, "");
+        // Error output is given a job in turn: the build's has none.
+        world.jobs.script_errors(JobKind::Build, "");
+        world
+            .jobs
+            .script_errors(JobKind::Build, "the harness did not start");
+        let ticket = world.ticket(TicketKind::Task, &[]);
+        report = Some(
+            stopping(&world, &world.jobs, "test-host", 2)
+                .run(ticket)
+                .unwrap(),
+        );
+    }
+    let report = report.unwrap();
+    assert!(stopped_at(&report, JobKind::Build), "{report:?}");
+    let stops = world.store.dispatch_stops().unwrap();
+    assert_eq!(
+        stops.iter().map(|stop| stop.step()).collect::<Vec<_>>(),
+        ["repair:b-1"]
+    );
+    assert!(
+        world
+            .store
+            .dispatch_stopped("test-host", "build")
+            .unwrap()
+            .is_empty()
+    );
+}
+
+/// The threshold is the one in force now: a setting changed while a pass runs
+/// is the one its later failures use.
+#[test]
+fn a_changed_dispatch_stop_after_is_used_by_the_pass_in_progress() {
+    let world = World::new();
+    world
+        .jobs
+        .use_list(JobKind::Review, Tier::Normal, vec![entry("r-1", "b")]);
+    fail_to_start(&world, JobKind::Review, 2);
+    let mut now = world.conductor("lane-a").config;
+    now.dispatch_stop_after = 2;
+    let now = std::rc::Rc::new(now);
+    let fresh = || now.clone();
+    let mut last = None;
+    for _ in 0..2 {
+        let ticket = world.ticket(TicketKind::Task, &[]);
+        let mut conductor = stopping(&world, &world.jobs, "test-host", 50);
+        conductor.fresh = Some(&fresh);
+        last = Some(conductor.run(ticket).unwrap());
+    }
+    assert!(stopped_at(&last.unwrap(), JobKind::Review));
+}
+
+/// A stop another lane records after a pick but before the start bars the
+/// pick's entry: no job starts on it.
+#[test]
+fn a_stop_recorded_after_the_pick_keeps_the_job_from_starting() {
+    let world = World::new();
+    world
+        .jobs
+        .use_list(JobKind::Review, Tier::Normal, vec![entry("r-1", "b")]);
+    let landed = std::cell::Cell::new(false);
+    let stop = || {
+        if landed.replace(true) {
+            return;
+        }
+        for n in 1..=5 {
+            world
+                .store
+                .dispatch_failed(
+                    "test-host",
+                    "code_review",
+                    "r-1",
+                    yard::types::JobId(1000 + n),
+                    "refused",
+                    5,
+                )
+                .unwrap();
+        }
+    };
+    let jobs = Sending {
+        inner: &world.jobs,
+        store: &world.store,
+        kind: JobKind::Review,
+        refuse: std::cell::Cell::new(0),
+        routed: false,
+        on_pick: Some(&stop),
+    };
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let report = stopping(&world, &jobs, "test-host", 5).run(ticket).unwrap();
+    assert!(
+        matches!(
+            report.outcome,
+            Outcome::Wait {
+                on: Wait::DispatchStopped(JobKind::Review, _),
+                ..
+            }
+        ),
+        "{report:?}"
+    );
+    assert_eq!(count(&world, JobKind::Review), 0);
+}
+
+/// The second review is its own step: its instant failures stop
+/// `second_review` on the model, not `code_review` on it, which keeps
+/// running for other tickets.
+#[test]
+fn second_review_failures_stop_their_own_step_not_the_code_review() {
+    use yard::ports::job_runner::JobOutput;
+    let world = second_review_world(&[("b-1", "b"), ("c-1", "c")]);
+    world
+        .git
+        .set_changed_paths(&["crates/loop/src/reviewer/mod.rs"]);
+    let mut last = None;
+    for _ in 0..2 {
+        // The first review ends well; the second fails before a model turn.
+        world.jobs.script(
+            JobKind::Review,
+            JobState::Succeeded,
+            JobOutput::Review {
+                findings: Vec::new(),
+                blocks_main: Vec::new(),
+                notes: Vec::new(),
+            },
+        );
+        world.jobs.script_errors(JobKind::Review, "");
+        fail_with(&world, JobKind::Review, "this host refuses harness fiber");
+        let ticket = world.ticket(TicketKind::Task, &[]);
+        let mut conductor = second_review_conductor(&world);
+        conductor.config.dispatch_stop_after = 2;
+        last = Some(conductor.run(ticket).unwrap());
+    }
+    let last = last.unwrap();
+    assert!(stopped_at(&last, JobKind::Review), "{last:?}");
+    let stops = world.store.dispatch_stops().unwrap();
+    assert_eq!(stops.len(), 1);
+    assert_eq!(
+        (stops[0].node.as_str(), stops[0].model.as_str()),
+        ("second_review", "c-1")
+    );
+    assert!(
+        world
+            .store
+            .dispatch_stop("test-host", "code_review", "c-1")
+            .unwrap()
+            .is_none()
+    );
+}
+
 /// A pass that dies just after the review's retry has started, with
 /// `job.retried` in the record.
 fn dies_once_the_retry_starts(world: &World, ticket: TicketId) {
@@ -10678,6 +11559,7 @@ fn a_refusal_retried_on_one_commit_is_retried_again_on_a_later_commit() {
     let review = JobOutput::Review {
         blocks_main: Vec::new(),
         findings: vec![(finding.to_string(), Cause::Implementation)],
+        notes: Vec::new(),
     };
     world
         .jobs
@@ -10688,6 +11570,7 @@ fn a_refusal_retried_on_one_commit_is_retried_again_on_a_later_commit() {
         quotes: Vec::new(),
         reading: None,
         open: Vec::new(),
+        blocks_main: Vec::new(),
         new: vec!["src/widget.rs:12: the fix leaks the handle".to_string()],
         surveyor: Vec::new(),
         preexisting: Vec::new(),
@@ -11056,16 +11939,14 @@ fn parked_head_moved(world: &World, head: &CommitSha) -> TicketId {
 }
 
 fn adopt(world: &World, ticket: TicketId) -> Result<Vec<String>, ConductorError> {
-    let rows = yard::conductor::adopt(
-        &world.store,
-        &world.git,
-        &world.github,
-        ticket,
-        "flywheel",
-        "repaired the lane by hand",
-    )?;
-    Ok(rows.into_iter().map(|row| row.name).collect())
+    rewritten::adopt_as(world, ticket, false)
 }
+
+#[path = "end_to_end/rewritten.rs"]
+mod rewritten;
+
+#[path = "end_to_end/ceilings_raise.rs"]
+mod ceilings_raise;
 
 /// The adoption is refused, saying `why`, and the record is as it was.
 fn adoption_refused(world: &World, ticket: TicketId, why: &str) {
@@ -11342,6 +12223,7 @@ fn a_verify_left_behind_before_an_adoption_does_not_close_the_adopted_heads_find
     let review = JobOutput::Review {
         blocks_main: Vec::new(),
         findings: vec![(blocking.to_string(), Cause::Implementation)],
+        notes: Vec::new(),
     };
     world
         .jobs
@@ -11747,6 +12629,7 @@ fn a_ticket_imported_at_round_5_parks_round_limit_before_its_first_fix_on_yard()
             "The widget drops its fourth item.".to_string(),
             Cause::Implementation,
         )],
+        notes: Vec::new(),
     };
     world
         .jobs
@@ -11786,178 +12669,6 @@ fn a_task_marked_diagnose_first_is_diagnosed_before_its_build() {
             "build.done"
         ]
     );
-}
-
-const NO_BLOCK_TEXT: &str = "I read the diff and the findings are below.\nSTATUS: DONE\n";
-
-/// The next `kind` job ends done with a last message that holds no block.
-fn no_block(world: &World, kind: JobKind) {
-    no_block_saying(world, kind, NO_BLOCK_TEXT);
-}
-
-/// [`no_block`] with its own last message.
-fn no_block_saying(world: &World, kind: JobKind, text: &str) {
-    let output = JobOutput::NoBlock {
-        error: "the last message does not end with one `yard-review` block".to_string(),
-    };
-    world.jobs.script_text(kind, JobState::Failed, output, text);
-}
-
-/// The findings of each `review.done` of `kind`, oldest first.
-fn reviewed(world: &World, ticket: TicketId) -> Vec<serde_json::Value> {
-    let events = world.store.events(ticket).unwrap();
-    events
-        .into_iter()
-        .filter(|event| event.name == "review.done" && event.payload["kind"] == "code")
-        .map(|event| event.payload)
-        .collect()
-}
-
-#[test]
-fn a_review_with_no_block_runs_once_more_and_its_retry_s_findings_are_recorded() {
-    let world = World::new();
-    let ticket = world.ticket(TicketKind::Task, &[]);
-    no_block(&world, JobKind::Review);
-    let findings = JobOutput::Review {
-        blocks_main: Vec::new(),
-        findings: vec![("src/widget.rs:1: wrong".to_string(), Cause::Implementation)],
-    };
-    world
-        .jobs
-        .script(JobKind::Review, JobState::Succeeded, findings);
-
-    // Its finding goes to a fix, whose new head waits on CI.
-    let outcome = world.run(ticket).outcome;
-    assert!(!matches!(outcome, Outcome::Park(_)), "{outcome:?}");
-
-    let retries = retries(&world, ticket);
-    assert_eq!(retries.len(), 1);
-    assert_eq!(retries[0]["rule"], "no_block");
-    assert_eq!(retries[0]["kind"], "review");
-    let jobs = world.store.jobs(ticket).unwrap();
-    let reviews: Vec<_> = jobs
-        .iter()
-        .filter(|job| job.kind == JobKind::Review)
-        .collect();
-    assert_eq!(retries[0]["job"], reviews[0].id.0);
-    // The retry's review, with its one finding, is the first one recorded.
-    let first = &reviewed(&world, ticket)[0];
-    assert_eq!(first["job"], reviews[1].id.0);
-    assert_eq!(first["findings"].as_array().unwrap().len(), 1);
-    assert!(!world.record(ticket).contains(&"parked".to_string()));
-    // The fake runner cannot resume: the retry started fresh.
-    assert!(world.jobs.resumed().is_empty());
-}
-
-#[test]
-fn two_reviews_with_no_block_park_once_with_the_first_job_s_last_message() {
-    let world = World::new();
-    let ticket = world.ticket(TicketKind::Task, &[]);
-    let (first, second) = ("FIRST-MESSAGE-AAA\n", "SECOND-MESSAGE-BBB\n");
-    no_block_saying(&world, JobKind::Review, first);
-    no_block_saying(&world, JobKind::Review, second);
-
-    let Outcome::Park(report) = world.run(ticket).outcome else {
-        panic!("expected a park");
-    };
-    assert_eq!(report.step, Step::Review);
-    assert_eq!(report.reason, ParkReason::JobFailed);
-    assert!(report.seen.contains("retried once"), "{}", report.seen);
-    assert!(report.seen.contains("no_block"), "{}", report.seen);
-    assert!(report.seen.contains("yard-review"), "{}", report.seen);
-    assert!(report.seen.contains(first), "{}", report.seen);
-    assert!(!report.seen.contains(second), "{}", report.seen);
-    assert_eq!(count(&world, JobKind::Review), 2);
-    assert_eq!(retries(&world, ticket).len(), 1);
-    let parks = world.record(ticket);
-    assert_eq!(parks.iter().filter(|name| *name == "parked").count(), 1);
-}
-
-#[test]
-fn a_no_block_retry_that_fails_otherwise_parks_with_the_first_job_s_last_message_and_log() {
-    let world = World::new();
-    let ticket = world.ticket(TicketKind::Task, &[]);
-    no_block_saying(&world, JobKind::Review, "FIRST-MESSAGE-AAA\n");
-    world.jobs.script_text(
-        JobKind::Review,
-        JobState::Failed,
-        JobOutput::None,
-        "SECOND-BLOCKED-BBB\n",
-    );
-
-    let Outcome::Park(report) = world.run(ticket).outcome else {
-        panic!("expected a park");
-    };
-    assert_eq!(report.reason, ParkReason::JobFailed);
-    assert!(report.seen.contains("no_block"), "{}", report.seen);
-    assert!(report.seen.contains("FIRST-MESSAGE-AAA"), "{}", report.seen);
-    // The first job's parse error, which the retry's own output does not hold.
-    assert!(report.seen.contains("yard-review"), "{}", report.seen);
-    assert!(
-        !report.seen.contains("SECOND-BLOCKED-BBB"),
-        "{}",
-        report.seen
-    );
-    let texts: Vec<_> = report
-        .logs
-        .iter()
-        .map(|log| std::fs::read_to_string(log).unwrap_or_default())
-        .collect();
-    assert!(
-        texts.iter().any(|text| text.contains("FIRST-MESSAGE-AAA")),
-        "{:?}",
-        report.logs
-    );
-    assert!(
-        texts.iter().any(|text| text.contains("SECOND-BLOCKED-BBB")),
-        "{:?}",
-        report.logs
-    );
-}
-
-#[test]
-fn a_runner_that_can_resume_resumes_the_first_review_with_the_short_ask() {
-    let world = World::new();
-    world.jobs.resumable();
-    let ticket = world.ticket(TicketKind::Task, &[]);
-    no_block(&world, JobKind::Review);
-
-    assert_eq!(world.run(ticket), done());
-
-    let jobs = world.store.jobs(ticket).unwrap();
-    let first = jobs.iter().find(|job| job.kind == JobKind::Review).unwrap();
-    let resumed = world.jobs.resumed();
-    assert_eq!(resumed.len(), 1);
-    assert_eq!(Some(&resumed[0].0.0), first.handle.as_ref());
-    assert!(
-        resumed[0].1.contains("did not end with the one block"),
-        "{}",
-        resumed[0].1
-    );
-    assert!(
-        resumed[0].1.contains("`STATUS:` line only"),
-        "{}",
-        resumed[0].1
-    );
-    assert_eq!(count(&world, JobKind::Review), 2);
-    assert_eq!(retries(&world, ticket).len(), 1);
-}
-
-#[test]
-fn a_no_block_retry_is_counted_apart_from_a_refusal() {
-    let world = World::new();
-    let ticket = world.ticket(TicketKind::Task, &[]);
-    refused(&world, JobKind::Review);
-    no_block(&world, JobKind::Review);
-
-    assert_eq!(world.run(ticket), done());
-
-    assert_eq!(count(&world, JobKind::Review), 3);
-    let rules: Vec<_> = retries(&world, ticket)
-        .iter()
-        .map(|retry| retry["rule"].clone())
-        .collect();
-    assert_eq!(rules, ["hub_rejected_prompt", "no_block"]);
 }
 
 /// A ticket `filed_by` filed, with `body`.
@@ -13090,6 +13801,7 @@ fn a_fix_whose_done_write_fails_is_adopted_not_started_again() {
             "src/widget.rs:9: a fifth item is dropped".to_string(),
             Cause::Implementation,
         )],
+        notes: Vec::new(),
     };
     world
         .jobs
@@ -13593,45 +14305,6 @@ fn an_edit_before_a_check_starts_reaches_the_check_and_its_start_names_the_revis
     assert_eq!(started, [serde_json::json!(2)]);
 }
 
-/// A `no_block` retry resumes the first job's session with only the short
-/// ask. When the ticket was edited since that session began, the retry starts
-/// fresh with the whole new brief instead.
-#[test]
-fn a_no_block_retry_after_an_edit_starts_fresh_on_the_new_text() {
-    let world = World::new();
-    world.jobs.use_model(JobKind::Review, "r-1", "a");
-    world.jobs.resumable();
-    let ticket = world.ticket(TicketKind::Task, &[]);
-    no_block(&world, JobKind::Review);
-    let before = edit_at(&world, ticket, JobKind::Review, 2);
-    let jobs = EditAtPick {
-        inner: &world.jobs,
-        before: &before,
-        die_at_start: &Cell::new(None),
-    };
-    let conductor = Conductor {
-        fresh: None,
-        jobs: &jobs,
-        ..world.conductor("lane-a")
-    };
-    let outcome = conductor.run(ticket).unwrap().outcome;
-    assert!(!matches!(outcome, Outcome::Park(_)), "{outcome:?}");
-    assert!(
-        world.jobs.resumed().is_empty(),
-        "{:?}",
-        world.jobs.resumed()
-    );
-    let reviews: Vec<_> = world
-        .jobs
-        .started()
-        .into_iter()
-        .filter(|spec| spec.kind == JobKind::Review)
-        .collect();
-    assert_eq!(reviews[0].revision, 1);
-    assert_eq!(reviews[1].revision, 2);
-    assert!(reviews[1].brief.starts_with("The widget holds four items"));
-}
-
 /// The start of a build is recorded for revision 1 and the pass dies before
 /// the job's supervisor takes it, leaving inputs for revision 1. An edit then
 /// lands. The job is discarded and a new one starts on the new text, so no
@@ -13733,6 +14406,7 @@ fn each_job_starts_with_its_own_lane_token_and_every_one_dies_at_after_merge() {
         lease: LEASE,
         queue: LEASE / 2,
         retry: LEASE,
+        spend_factor: yard::config::Limits::DEFAULT.spend_factor,
         need: &|_| yard::service::gate::Need::default(),
     };
     let conductor = world.conductor_over("lane-a", &gate);
@@ -14798,6 +15472,7 @@ fn a_fix_that_ends_blocked_on_a_red_main_counts_no_round_and_its_check_runs_agai
     let review = JobOutput::Review {
         blocks_main: Vec::new(),
         findings: vec![("The widget drops items.".to_string(), Cause::Implementation)],
+        notes: Vec::new(),
     };
     world
         .jobs
@@ -14902,6 +15577,7 @@ fn repair_due_on_red_main(world: &World) -> TicketId {
     let review = JobOutput::Review {
         blocks_main: Vec::new(),
         findings: vec![("The widget drops items.".to_string(), Cause::Implementation)],
+        notes: Vec::new(),
     };
     world
         .jobs
@@ -15148,6 +15824,48 @@ fn with_every_entry_of_its_tier_depleted_a_ticket_waits_and_takes_no_other_tier(
     assert!(detail.contains("p-d depleted until"), "{detail}");
 }
 
+/// F-3290: a ticket whose first job was ended unstarted for want of an
+/// entry has started no work, so a `critical` reading still keeps it from
+/// launching on the next pass: the pass waits again and runs no job.
+#[test]
+fn a_first_job_that_waited_on_critical_quota_waits_again_on_the_next_pass() {
+    let world = World::new();
+    // The ticket's first job is its questions pass: it and the build share
+    // the one entry whose provider is critical.
+    for kind in [JobKind::Questions, JobKind::Build] {
+        world
+            .jobs
+            .use_list(kind, Tier::Normal, vec![entry("c-1", "c")]);
+    }
+    world
+        .store
+        .set_quota_reading(&yard::store::QuotaReading {
+            provider: "p-c".to_string(),
+            status: "critical".to_string(),
+            left: Some(5),
+            resets_at: None,
+            at: Timestamp(1_000),
+            source: "feed".to_string(),
+        })
+        .unwrap();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+
+    for pass in 1..=2 {
+        let outcome = with_limits(&world).run(ticket).unwrap().outcome;
+        assert!(
+            matches!(
+                outcome,
+                Outcome::Wait {
+                    on: Wait::Quota(JobKind::Questions, _),
+                    ..
+                }
+            ),
+            "pass {pass}: {outcome:?}"
+        );
+    }
+    assert!(world.job_kinds().is_empty(), "{:?}", world.job_kinds());
+}
+
 /// A job that fails on its provider's limit marks the provider depleted
 /// until the reset its message gives, and starts again on the next entry as
 /// `job.retried` with `rule` `quota`.
@@ -15208,9 +15926,128 @@ fn a_limit_on_the_healthy_entry_retries_on_the_unknown_one_before_it() {
     assert_eq!(retry_rules(&world, ticket), ["quota"]);
     // No reset in the message: out for `backoff_minutes` from now.
     let reading = world.store.quota_readings().unwrap();
-    let healthy = reading.iter().find(|r| r.provider == "p-h").unwrap();
+    // The feed's reading is kept beside the job's, which is the one that holds.
+    let healthy = reading
+        .iter()
+        .find(|r| r.provider == "p-h" && r.source == "job")
+        .unwrap();
     assert_eq!(healthy.status, "depleted");
     assert_eq!(healthy.resets_at, Some(Timestamp(1_000 + 30 * 60_000)));
+}
+
+/// models.md M3: a limit whose message gives no reset takes the feed's
+/// reset time for the provider, not `backoff_minutes`.
+#[test]
+fn a_limit_with_no_reset_in_its_message_takes_the_feeds_reset() {
+    let world = World::new();
+    let list = vec![entry("h-1", "h"), entry("u-1", "u")];
+    world.jobs.use_list(JobKind::Build, Tier::Normal, list);
+    let reading = |provider: &str, left, reset| yard::store::QuotaReading {
+        provider: provider.to_string(),
+        status: "healthy".to_string(),
+        left: Some(left),
+        resets_at: Some(Timestamp(reset)),
+        at: Timestamp(1_000),
+        source: "feed".to_string(),
+    };
+    let feed = [
+        reading("p-h", 40, 9_000_000),
+        reading("p-h#weekly", 40, 9_000_000),
+        reading("p-h#session", 60, 4_000_000),
+    ];
+    world.store.set_feed_readings(&feed).unwrap();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    hits_limit(&world, JobKind::Build, "usage limit reached\n");
+
+    assert_eq!(
+        with_limits(&world).run(ticket).unwrap().outcome,
+        Outcome::Done
+    );
+
+    assert_eq!(models_of(&world, ticket, JobKind::Build), ["h-1", "u-1"]);
+    let readings = world.store.quota_readings().unwrap();
+    let hit = readings
+        .iter()
+        .find(|r| r.provider == "p-h" && r.source == "job")
+        .unwrap();
+    assert_eq!(
+        (hit.status.as_str(), hit.source.as_str()),
+        ("depleted", "job")
+    );
+    assert_eq!(hit.resets_at, Some(Timestamp(9_000_000)));
+}
+
+/// models.md section 2, D-183-1: a limit whose message gives no reset takes
+/// the reset of the quota of the entry the job ran on, from the list its
+/// pipeline node named (`models = "diagnose"`), not its kind's list. The
+/// node's list has the entry on `weekly`; the build list has the same model
+/// on `session`.
+#[test]
+fn a_limit_on_a_node_s_own_list_takes_the_reset_of_that_entry_s_quota() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world
+        .jobs
+        .use_list(JobKind::Build, Tier::Normal, vec![entry("h-1", "h")]);
+    let reading = |provider: &str, reset| yard::store::QuotaReading {
+        provider: provider.to_string(),
+        status: "healthy".to_string(),
+        left: Some(40),
+        resets_at: Some(Timestamp(reset)),
+        at: Timestamp(1_000),
+        source: "feed".to_string(),
+    };
+    world
+        .store
+        .set_feed_readings(&[
+            reading("p-h", 4_000_000),
+            reading("p-h#weekly", 9_000_000),
+            reading("p-h#session", 4_000_000),
+        ])
+        .unwrap();
+    hits_limit(&world, JobKind::Build, "usage limit reached\n");
+    let on = |quota_key: &str| {
+        let listed = yard::config::Model {
+            model: "h-1".to_string(),
+            effort: None,
+            family: "h".to_string(),
+            provider: Some("p-h".to_string()),
+            quota_key: Some(quota_key.to_string()),
+            display: None,
+            harness: None,
+        };
+        yard::config::Step(yard::config::Tiers {
+            small: vec![listed.clone()],
+            normal: vec![listed.clone()],
+            deep: vec![listed],
+        })
+    };
+    let text = FORMAT_PIPELINE
+        .replace("RECEIPT", "receipt = false")
+        .replace(
+            "brief = \"build\"\ndone = \"format\"",
+            "brief = \"build\"\nmodels = \"diagnose\"\ndone = \"format\"",
+        );
+    let mut conductor = with_limits(&world);
+    conductor.config.models.build = on("session");
+    conductor.config.models.diagnose = on("weekly");
+    conductor.config.pipelines = yard::conductor::pipeline_load::RepoPipelines {
+        loaded: yard::conductor::pipeline_load::load(&text).unwrap(),
+        setting: Some(yard::conductor::pipeline_load::PipelineSetting::One(
+            "fmt".to_string(),
+        )),
+    };
+
+    conductor.run(ticket).unwrap();
+
+    assert_eq!(models_of(&world, ticket, JobKind::Build), ["h-1"]);
+    let readings = world.store.quota_readings().unwrap();
+    let hit = readings
+        .iter()
+        .find(|r| r.provider == "p-h" && r.source == "job")
+        .unwrap();
+    assert_eq!(hit.status, "depleted");
+    assert_eq!(hit.resets_at, Some(Timestamp(9_000_000)));
 }
 
 /// A single-table config with no `provider`: the entry draws on
@@ -15224,6 +16061,7 @@ fn a_single_entry_with_no_provider_that_hits_a_limit_waits_and_fails_no_second_j
         effort: None,
         family: "a".to_string(),
         provider: "model:m-1".to_string(),
+        quota_key: None,
         harness: None,
     };
     world
@@ -17698,6 +18536,7 @@ fn an_unpark_with_a_ruling_closes_the_undecided_finding_it_rules_on() {
             "UNDECIDED: does the widget warn on a fourth item?".to_string(),
             Cause::Implementation,
         )],
+        notes: Vec::new(),
     };
     world
         .jobs
@@ -17707,6 +18546,7 @@ fn an_unpark_with_a_ruling_closes_the_undecided_finding_it_rules_on() {
         titles: Default::default(),
         reading: None,
         open: vec![FindingId(1)],
+        blocks_main: Vec::new(),
         new: Vec::new(),
         surveyor: vec![FindingId(1)],
         preexisting: Vec::new(),
@@ -17892,6 +18732,7 @@ fn a_second_review_s_finding_is_fixed_and_verified_before_the_merge() {
         JobOutput::Review {
             findings: vec![],
             blocks_main: vec![],
+            notes: Vec::new(),
         },
     );
     world.jobs.script(
@@ -17903,6 +18744,7 @@ fn a_second_review_s_finding_is_fixed_and_verified_before_the_merge() {
                 Cause::Implementation,
             )],
             blocks_main: vec![],
+            notes: Vec::new(),
         },
     );
     let ticket = world.ticket(TicketKind::Task, &[]);
@@ -18112,6 +18954,7 @@ fn a_fix_on_the_second_reviewer_s_family_voids_that_review() {
         JobOutput::Review {
             findings: vec![],
             blocks_main: vec![],
+            notes: Vec::new(),
         },
     );
     world.jobs.script(
@@ -18123,6 +18966,7 @@ fn a_fix_on_the_second_reviewer_s_family_voids_that_review() {
                 Cause::Implementation,
             )],
             blocks_main: vec![],
+            notes: Vec::new(),
         },
     );
     let ticket = world.ticket(TicketKind::Task, &[]);

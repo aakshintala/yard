@@ -122,6 +122,23 @@ wait
     for (let i = 0; alive(helper) && i < 200; i++) await new Promise(r => setTimeout(r, 25)); // init reaps it a moment after the kill
     assert.ok(!alive(helper), "devtools: Chrome's helper process is dead too");
 
+    // Chrome that writes its port and then dies of a launch failure before it serves a page is retried (t-685).
+    {
+      const file = path.join(dir, "lateDie"), count = file + ".count";
+      fs.writeFileSync(file, `#!/bin/bash
+n=$(cat '${count}' 2>/dev/null || echo 0); echo $((n + 1)) > '${count}'
+for a in "$@"; do case "$a" in --user-data-dir=*) p="\${a#--user-data-dir=}";; esac; done
+printf '4321\\n/devtools/browser/x\\n' > "$p/DevToolsActivePort"
+if [ "$n" -lt 1 ]; then echo 'Teardown watchdog expired; recording dump and terminating.' >&2; exit 1; fi
+exec sleep 60
+`, { mode: 0o755 });
+      const prof3 = fs.mkdtempSync(path.join(dir, "prof-"));
+      const launches = () => Number(fs.readFileSync(count, "utf8"));
+      const { stop } = await launchDevtools(file, [`--user-data-dir=${prof3}`], prof3, { log: quiet, probe: () => launches() > 1 ? Promise.resolve() : new Promise(() => {}) });
+      await stop();
+      assert.equal(launches(), 2, "devtools: a launch failure after the port was written is retried");
+    }
+
     // A launch that dies and is retried, or fails for good, leaves nothing polling for the port: a process that runs
     // one launch and nothing else ends at once, not after the 20 s port wait.
     const crash = path.join(dir, "crash");
