@@ -3161,11 +3161,11 @@ impl Conductor<'_> {
             unasked: !asked,
             notes: &notes,
         };
-        let (review, _) = self
-            .store
+        // Notes go on the PR, never into a fix round (review-rounds.md, 1j),
+        // and before the record: a stop after it cannot lose them.
+        self.post_notes(ticket, facts.pr, job, &notes)?;
+        self.store
             .record_review_marked(held, kind, &commit, job, &findings, marks, event)?;
-        // Notes go on the PR, never into a fix round (review-rounds.md, 1j).
-        self.post_notes(ticket, facts.pr, review, &notes)?;
         self.defer_for_red_main(ticket)?;
         Ok(())
     }
@@ -3346,11 +3346,11 @@ impl Conductor<'_> {
             unasked: !asked,
             notes: &notes,
         };
-        let (review, _) = self
-            .store
+        // Notes go on the PR, never into a fix round (review-rounds.md, 1j),
+        // and before the record: a stop after it cannot lose them.
+        self.post_notes(ticket, facts.pr, job, &notes)?;
+        self.store
             .record_review_marked(held, kind, &commit, job, &findings, marks, event)?;
-        // Notes go on the PR, never into a fix round (review-rounds.md, 1j).
-        self.post_notes(ticket, facts.pr, review, &notes)?;
         self.defer_for_red_main(ticket)?;
         Ok(())
     }

@@ -128,3 +128,26 @@ fn a_pass_with_no_new_note_posts_nothing() {
 
     assert_eq!(note_comments(&world).len(), 1);
 }
+
+#[test]
+fn a_note_whose_first_post_failed_is_posted_when_a_later_pass_repeats_it() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let note = "src/widget.rs:57: `n` would read better as `count`.";
+    let succeeded = JobState::Succeeded;
+    world
+        .jobs
+        .script(JobKind::Review, succeeded, review(&[], &[note]));
+    world
+        .jobs
+        .script(JobKind::Behaviour, succeeded, review(&[], &[note]));
+    // The first pass's post fails; the note is still recorded.
+    world.github.fail_next_upsert_comment();
+
+    assert_eq!(world.run(ticket), done());
+
+    // Nothing on the PR says it yet, so the second pass posts it.
+    let comments = note_comments(&world);
+    assert_eq!(comments.len(), 1, "{comments:?}");
+    assert!(comments[0].1.contains(note), "{comments:?}");
+}

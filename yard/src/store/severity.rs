@@ -1,12 +1,9 @@
 //! A finding's severity, the notes a review records beside its blocking
-//! findings, and the texts an earlier pass already posted
-//! (review-rounds.md, section 1j).
+//! findings (review-rounds.md, section 1j).
 
-use rusqlite::params;
 use serde::{Deserialize, Serialize};
 
-use super::{Cause, FindingState, Store, StoreError, text};
-use crate::types::{ReviewId, TicketId};
+use super::Cause;
 
 /// A finding's weight, chosen by the reviewer (review-rounds.md, section
 /// 1j). Stored in `findings.severity`; NULL there, from a finding recorded
@@ -37,30 +34,6 @@ pub struct Marks<'a> {
     pub notes: &'a [(String, Cause)],
 }
 
-impl Store {
-    /// The texts of the ticket's notes from its reviews before `review`:
-    /// what an earlier pass already posted on the PR (review-rounds.md,
-    /// section 1j).
-    pub fn earlier_notes(
-        &self,
-        ticket: TicketId,
-        review: ReviewId,
-    ) -> Result<Vec<String>, StoreError> {
-        let mut statement = self.conn.prepare(
-            "SELECT body FROM findings JOIN reviews ON reviews.id = findings.review_id
-             WHERE reviews.ticket_id = ?1 AND reviews.id < ?2 AND state = ?3
-             ORDER BY findings.id",
-        )?;
-        let notes = statement
-            .query_map(
-                params![ticket.0, review.0, text(&FindingState::Noted)?],
-                |row| row.get(0),
-            )?
-            .collect::<Result<_, _>>()?;
-        Ok(notes)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
@@ -72,8 +45,9 @@ mod tests {
     use crate::ports::clock::fake::FakeClock;
     use crate::ports::job_runner::JobKind;
     use crate::store::testing::ticket;
+    use crate::store::{FindingState, Store};
     use crate::store::{Held, ReviewKind};
-    use crate::types::{CommitSha, FindingId, Timestamp};
+    use crate::types::{CommitSha, FindingId, ReviewId, Timestamp};
 
     fn reviewed(review: ReviewId, findings: &[FindingId]) -> serde_json::Result<(String, Value)> {
         let payload = json!({"review": review, "findings": findings});
@@ -113,7 +87,7 @@ mod tests {
             ..Marks::default()
         };
         let blocking = texts(&["a.rs:1 off by one"]);
-        let (first, ids) = store
+        let (_, ids) = store
             .record_review_marked(
                 held,
                 ReviewKind::Code,
@@ -138,21 +112,15 @@ mod tests {
                 .count()
                 == 2
         );
-        // A later pass sees the notes an earlier one posted; the first, none.
-        assert_eq!(
-            store.earlier_notes(id, first).unwrap(),
-            Vec::<String>::new()
-        );
+        // A later pass records one note of its own.
         let marks = Marks {
             notes: &notes[..1],
             ..Marks::default()
         };
         let behaviour = ReviewKind::Behaviour;
-        let (second, _) = store
+        store
             .record_review_marked(held, behaviour, &commit, job, &[], marks, reviewed)
             .unwrap();
-        let earlier = store.earlier_notes(id, second).unwrap();
-        assert_eq!(earlier, vec![notes[0].0.clone(), notes[1].0.clone()]);
         // A finding from before the column has no severity: it reads as blocks.
         store
             .conn

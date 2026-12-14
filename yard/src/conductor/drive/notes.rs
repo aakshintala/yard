@@ -2,19 +2,25 @@
 //! D-554-1). A note is a finding the reviewer judged not blocking: it is kept
 //! in the store with the ticket for the retro pass, never goes to a fix round
 //! and never holds the merge. Each pass posts one summary comment listing its
-//! new notes; a pass with none posts nothing, and a note an earlier pass on
-//! the ticket already posted (the same text, which names the file and line)
-//! is not posted again.
+//! new notes; a pass with none posts nothing, and a note already on the PR in
+//! an earlier pass's comment (the same text, which names the file and line)
+//! is not posted again. What is on the PR is read from the PR, so a note
+//! whose post failed, or that ran before the PR existed, is posted by the
+//! next pass that repeats it. The post comes before the review is recorded,
+//! so a stop after the record never loses it.
 
 use super::{Conductor, ConductorError};
 use crate::ports::github::GitHub;
 use crate::store::{Cause, Ticket};
-use crate::types::{IssueNumber, PrNumber, ReviewId};
+use crate::types::{IssueNumber, JobId, PrNumber};
 
-/// The comment marker of review `review`'s notes: one comment per pass,
+/// What every notes comment's marker starts with.
+const MARKER_PREFIX: &str = "<!-- yard:review-notes ";
+
+/// The comment marker of review job `job`'s notes: one comment per pass,
 /// however many times the post is retried.
-pub fn notes_marker(review: ReviewId) -> String {
-    format!("<!-- yard:review-notes {} -->", review.0)
+pub fn notes_marker(job: JobId) -> String {
+    format!("{MARKER_PREFIX}{} -->", job.0)
 }
 
 /// The summary comment of `notes`, one line each.
@@ -30,14 +36,14 @@ pub fn notes_body(notes: &[&str]) -> String {
 }
 
 impl Conductor<'_> {
-    /// Post review `review`'s new notes on `ticket`'s PR, when it has one.
+    /// Post the new notes of review job `job` on `ticket`'s PR, when it has one.
     /// Best effort: a post that fails is logged and fails no step, since a
     /// note never holds the merge.
     pub(super) fn post_notes(
         &self,
         ticket: &Ticket,
         pr: Option<PrNumber>,
-        review: ReviewId,
+        job: JobId,
         notes: &[(String, Cause)],
     ) -> Result<(), ConductorError> {
         let Some(pr) = pr else {
@@ -46,23 +52,30 @@ impl Conductor<'_> {
         if notes.is_empty() {
             return Ok(());
         }
-        let earlier = self.store.earlier_notes(ticket.id, review)?;
+        let github = self.github.for_ticket(ticket.id);
+        let issue = IssueNumber(pr.0);
+        // Posted already: the notes in the PR's own notes comments.
+        let earlier: Vec<String> = github
+            .issue_comments(&ticket.repo, issue)
+            .unwrap_or_default()
+            .iter()
+            .filter(|comment| comment.body.starts_with(MARKER_PREFIX))
+            .flat_map(|comment| comment.body.lines())
+            .filter_map(|line| line.strip_prefix("- "))
+            .map(str::to_string)
+            .collect();
         let mut new: Vec<&str> = Vec::new();
         for (note, _) in notes {
-            if !earlier.contains(note) && !new.contains(&note.as_str()) {
+            if !earlier.contains(&note.replace('\n', " ")) && !new.contains(&note.as_str()) {
                 new.push(note);
             }
         }
         if new.is_empty() {
             return Ok(());
         }
-        let github = self.github.for_ticket(ticket.id);
-        if let Err(error) = github.upsert_comment(
-            &ticket.repo,
-            IssueNumber(pr.0),
-            &notes_marker(review),
-            &notes_body(&new),
-        ) {
+        if let Err(error) =
+            github.upsert_comment(&ticket.repo, issue, &notes_marker(job), &notes_body(&new))
+        {
             eprintln!("{}: review notes not posted: {error}", ticket.id);
         }
         Ok(())
