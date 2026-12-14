@@ -79,6 +79,8 @@ pub fn refusal(store: &Store, role: &str, standup: i64, command: &Command) -> Op
         command,
         Command::Events { .. }
             | Command::Read(_)
+            // A thread as Markdown is a read, as `read --topic` is.
+            | Command::Export { topic: Some(_), .. }
             | Command::Status { .. }
             | Command::Wait { .. }
             | Command::Search(crate::cli::SearchArgs { .. })
