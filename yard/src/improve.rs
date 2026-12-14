@@ -17,7 +17,9 @@ pub const PREAMBLE_FILE: &str = "improve.md";
 pub const PREAMBLE_MAX_BYTES: usize = 6000;
 
 /// One input of the brief: its name for `yard improve inputs --input`, the
-/// heading it renders under, and its budget (`None`: `charter_max_bytes`).
+/// heading it renders under, and its budget (`None`: the role's
+/// `charter_max_bytes`, or for the authority file `[roles]
+/// authority_max_bytes`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Input {
     pub name: &'static str,
@@ -40,6 +42,11 @@ pub const INPUTS: &[Input] = &[
         "How a self-improvement run works",
         PREAMBLE_MAX_BYTES,
     ),
+    Input {
+        name: "authority",
+        title: crate::config::authority::AUTHORITY_TITLE,
+        budget: None,
+    },
     Input {
         name: "charter",
         title: "Charter",
@@ -71,6 +78,18 @@ enum Rendered {
     /// A fixed text, cut at its budget.
     Fixed(String),
 }
+
+/// The budget of `input` in `role`'s brief.
+pub fn budget(input: &Input, role: &Role) -> usize {
+    match (input.budget, input.name) {
+        (Some(budget), _) => budget,
+        (None, "authority") => role.authority_max_bytes,
+        (None, _) => role.charter_max_bytes,
+    }
+}
+
+/// The inputs that are fixed texts the caller gives, not the period's.
+const FIXED: [&str; 3] = ["preamble", "authority", "charter"];
 
 /// The last report as one item, so it is kept whole or left out with the
 /// line that names the command that prints it.
@@ -107,7 +126,7 @@ fn rendered(
         "journal" => Rendered::Items(store.improve_journal(role, period)?),
         "cost" => Rendered::Fixed(store.improve_cost(role, period)?),
         "report" => Rendered::Items(vec![report_item(period)]),
-        // The preamble and the charter are fixed texts, not inputs.
+        // The preamble, the authority file and the charter are fixed texts.
         _ => Rendered::Fixed(String::new()),
     })
 }
@@ -117,13 +136,15 @@ pub fn left_out(n: usize, role: &str, name: &str) -> String {
     format!("{n} left out; `yard improve inputs --role {role} --input {name}`\n")
 }
 
-/// The `improve` brief of `role`: `preamble` is `briefs/improve.md` and
-/// `charter` the role's charter. Reads only.
+/// The `improve` brief of `role`: `preamble` is `briefs/improve.md`,
+/// `authority` the authority file and `charter` the role's charter. Reads
+/// only.
 pub fn build(
     store: &Store,
     name: &str,
     role: &Role,
     preamble: &str,
+    authority: &str,
     charter: &str,
 ) -> Result<Brief, String> {
     let period = store
@@ -131,11 +152,12 @@ pub fn build(
         .map_err(|error| error.to_string())?;
     let mut parts = Vec::with_capacity(INPUTS.len());
     for input in INPUTS {
-        let budget = input.budget.unwrap_or(role.charter_max_bytes);
+        let budget = budget(input, role);
         let part = match input.name {
-            "preamble" | "charter" => {
+            fixed if FIXED.contains(&fixed) => {
                 let (text, file) = match input.name {
                     "preamble" => (preamble, "briefs/improve.md"),
+                    "authority" => (authority, "the authority file"),
                     _ => (charter, "the charter"),
                 };
                 let part = whole(input.title, text, budget);
@@ -159,7 +181,10 @@ pub fn build(
         };
         parts.push(part);
     }
-    let stable_bytes = parts[..2].iter().map(|part: &Part| part.text.len()).sum();
+    let stable_bytes = parts[..FIXED.len()]
+        .iter()
+        .map(|part: &Part| part.text.len())
+        .sum();
     Ok(Brief {
         parts,
         stable_bytes,
@@ -176,7 +201,7 @@ pub fn input_text(store: &Store, role: &str, input: &str) -> Result<String, Stri
     let listed: Vec<&str> = INPUTS
         .iter()
         .map(|input| input.name)
-        .filter(|name| !matches!(*name, "preamble" | "charter"))
+        .filter(|name| !FIXED.contains(name))
         .collect();
     if !listed.contains(&input) {
         return Err(format!(
@@ -199,9 +224,10 @@ pub fn input_text(store: &Store, role: &str, input: &str) -> Result<String, Stri
 /// Why an `improve` activation of `role` may not run `command`, if it may
 /// not (section 4): it reads, writes its own lessons (a retire only with
 /// evidence) and journal lines, files tickets, keeps its commitments, marks misses on its own
-/// posts, opens a topic to `owner` and posts its report to itself, and
-/// nothing else.
-pub fn refusal(store: &Store, role: &str, command: &Command) -> Option<String> {
+/// posts, opens a topic to `owner`, proposes a charter edit as a decision to
+/// another role and posts its report to itself, and nothing else. `stdin`
+/// is a post's body when it is not given with `--text`.
+pub fn refusal(store: &Store, role: &str, command: &Command, stdin: &str) -> Option<String> {
     let allowed = match command {
         Command::Events(_)
         | Command::Read(_)
@@ -265,6 +291,7 @@ pub fn refusal(store: &Store, role: &str, command: &Command) -> Option<String> {
             reach: None,
             tags,
             cc,
+            text,
             ..
         }) => {
             let to = to.as_deref().unwrap_or_default();
@@ -273,12 +300,21 @@ pub fn refusal(store: &Store, role: &str, command: &Command) -> Option<String> {
             // A topic opened to `owner` is a question or a note; any other
             // kind to owner is a standalone post.
             let to_owner = to == OWNER && matches!(kind, PostKind::Question | PostKind::Note);
-            if (report || to_owner) && only_owner(tags) && only_owner(cc) {
+            // A proposed charter edit: a decision whose body is a diff that
+            // applies to a charter, to the role that ratifies it or, for a change to
+            // `## May decide`, to owner, never to itself.
+            let charter_edit = *kind == PostKind::Decision
+                && to != role
+                && store
+                    .charter_edit_of(text.as_deref().unwrap_or(stdin))
+                    .is_some();
+            if (report || to_owner || charter_edit) && only_owner(tags) && only_owner(cc) {
                 return None;
             }
             return Some(
-                "an improve activation posts only its report to itself or a topic opened to \
-                 owner (roles.md section 4)"
+                "an improve activation posts only its report to itself, a topic opened to \
+                 owner, or a charter edit as a decision to another role or to owner \
+                 (roles.md section 4)"
                     .to_string(),
             );
         }
@@ -333,7 +369,7 @@ mod tests {
             .into_iter()
             .chain(args.iter().copied());
         let cli = crate::cli::Cli::try_parse_from(args).unwrap();
-        refusal(&store, ROLE, &cli.command)
+        refusal(&store, ROLE, &cli.command, "")
     }
 
     #[test]
@@ -373,6 +409,80 @@ mod tests {
         assert_eq!(retire(&["--evidence", "A-1"]), None);
     }
 
+    /// A proposed charter edit is a decision to another role; any other
+    /// post to another role is refused (roles.md section 4, R10).
+    #[test]
+    fn a_charter_edit_to_another_role_is_allowed_and_any_other_post_to_one_is_not() {
+        let (store, _) = crate::store::testing::store();
+        let mut routing = crate::store::ParkRouting::default();
+        let dir = crate::testing::TempDir::new("improve", "charter");
+        std::fs::create_dir(dir.path().join("roles.d")).unwrap();
+        let charter = dir.path().join("roles.d/switchyard.md");
+        std::fs::write(&charter, "# Switchyard\n").unwrap();
+        routing.charters.insert("switchyard".to_string(), charter);
+        let store = store.with_routing(routing);
+        let diff = "--text=--- a/roles.d/switchyard.md\n+++ b/roles.d/switchyard.md\n\
+                    @@ -1,1 +1,2 @@\n # Switchyard\n+Run the gate once.\n";
+        let post = |to: &str, kind: &str, text: &str| {
+            let args = [
+                "yard", "--config", "c", "post", "--from", ROLE, "--to", to, "--kind", kind, text,
+            ];
+            let cli = crate::cli::Cli::try_parse_from(args).unwrap();
+            refusal(&store, ROLE, &cli.command, "")
+        };
+        assert_eq!(post("switchyard", "decision", diff), None);
+        // The diff from a file, which the client sends as stdin.
+        let args = [
+            "yard",
+            "--config",
+            "c",
+            "post",
+            "--from",
+            ROLE,
+            "--to",
+            "surveyor",
+            "--kind",
+            "decision",
+            "--text-file",
+            "diff.md",
+        ];
+        let cli = crate::cli::Cli::try_parse_from(args).unwrap();
+        let stdin = &diff["--text=".len()..];
+        assert_eq!(refusal(&store, ROLE, &cli.command, stdin), None);
+        // A decision that is no charter's diff, another kind, or the diff to
+        // itself: refused.
+        assert!(post("switchyard", "decision", "--text=Raise the cap.").is_some());
+        // A general decision that only carries a diff's markers is no charter
+        // edit, though `charter_of` once took the markers for one.
+        let markers = "--text=Raise the budget.\n+++ roles.d/switchyard.md\n@@ not a diff\n";
+        assert!(post("switchyard", "decision", markers).is_some());
+        // Nor does a headed body with no closing `@@` or no hunk line, or a
+        // diff of lines the charter does not have.
+        let head = "--text=Raise the budget.\n--- a/roles.d/switchyard.md\n\
+                    +++ b/roles.d/switchyard.md\n";
+        for body in [
+            "@@\n",
+            "@@ -1,0 +1,0\n",
+            "@@ -1,0 +1,0 @@\n",
+            "@@ -1,1 +1,2 @@\n # Other\n+Run it.\n",
+        ] {
+            assert!(post("switchyard", "decision", &format!("{head}{body}")).is_some());
+        }
+        // Nor does a hunk that applies, under a `---` header naming another file.
+        let other = "--text=Raise the budget.\n--- a/unrelated.md\n\
+                     +++ b/roles.d/switchyard.md\n@@ -1,1 +1,2 @@\n # Switchyard\n+Run it.\n";
+        assert!(post("switchyard", "decision", other).is_some());
+        let bare = "--text=+++ roles.d/switchyard.md\n@@\n";
+        assert!(post("switchyard", "decision", bare).is_some());
+        assert!(post("switchyard", "note", diff).is_some());
+        assert!(post("switchyard", "question", diff).is_some());
+        assert!(post(ROLE, "decision", diff).is_some());
+        // A change to `## May decide` goes to owner; any other post there is
+        // as before.
+        assert_eq!(post("owner", "decision", diff), None);
+        assert!(post("owner", "decision", "--text=Raise the cap.").is_some());
+    }
+
     #[test]
     fn a_report_longer_than_its_budget_is_left_out_with_the_recovery_line() {
         let (store, clock) = crate::store::testing::store();
@@ -392,7 +502,15 @@ mod tests {
              VALUES (?1, ?2, ?2, 'report', ?3, ?4)",
             params![now - 900, ROLE, body, 1],
         );
-        let brief = build(&store, ROLE, &Role::default(), &preamble(), "# Flywheel\n").unwrap();
+        let brief = build(
+            &store,
+            ROLE,
+            &Role::default(),
+            &preamble(),
+            "",
+            "# Flywheel\n",
+        )
+        .unwrap();
         let part = brief.parts.last().unwrap();
         assert!(part.text.len() <= 4000, "{}", part.text.len());
         assert!(
@@ -446,7 +564,15 @@ mod tests {
                 closed,
             );
         }
-        let brief = build(&store, ROLE, &Role::default(), &preamble(), "# Flywheel\n").unwrap();
+        let brief = build(
+            &store,
+            ROLE,
+            &Role::default(),
+            &preamble(),
+            "",
+            "# Flywheel\n",
+        )
+        .unwrap();
         let part = brief
             .parts
             .iter()
@@ -482,7 +608,10 @@ mod tests {
     fn the_default_budgets_sum_within_the_cap() {
         let role = Role::default();
         let sum: usize = role.improve_budgets().iter().map(|(_, bytes)| bytes).sum();
-        assert_eq!(sum, 126_000 + role.charter_max_bytes);
+        assert_eq!(
+            sum,
+            126_000 + role.authority_max_bytes + role.charter_max_bytes
+        );
         assert!(sum <= role.improve_brief_max_bytes);
     }
 
@@ -542,6 +671,7 @@ mod tests {
             ROLE,
             &role,
             &preamble(),
+            "",
             "# Flywheel\n\nLand tickets.\n",
         )
         .unwrap();
