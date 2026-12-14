@@ -55,7 +55,7 @@ pub(super) fn pressed(
 }
 
 /// As [`write`], asserting 200: the reply.
-fn ok(world: &World, phone: &Authenticator, path: &str, body: Value) -> Value {
+pub(super) fn ok(world: &World, phone: &Authenticator, path: &str, body: Value) -> Value {
     let (code, value) = write(world, phone, path, &body);
     assert_eq!(code, "200", "{path} {body}: {value}");
     value
@@ -92,7 +92,13 @@ fn any_role(paths: BTreeSet<String>) -> BTreeSet<String> {
         .collect()
 }
 
-fn post(sender: &str, to: &str, kind: PostKind, reply_to: Option<i64>, body: &str) -> NewPost {
+pub(super) fn post(
+    sender: &str,
+    to: &str,
+    kind: PostKind,
+    reply_to: Option<i64>,
+    body: &str,
+) -> NewPost {
     NewPost {
         sender: sender.to_string(),
         addressee: Some(to.to_string()),
@@ -2021,15 +2027,6 @@ fn a_press_on_a_current_summary_starts_nothing_and_on_no_topic_answers_404() {
     assert_eq!(jobs.started().len(), 1);
     refused(&world, &phone, "/api/topics/9999/summary", json!({}), "404");
     refused(&world, &phone, &path, json!({"x": 1}), "400");
-}
-
-#[test]
-fn direct_names_no_standing_topic_yet() {
-    let (world, _phone) = enrolled_with("threads-standing", false);
-    assert_eq!(
-        json_of(&world, "/api/direct/surveyor")["standing"],
-        Value::Null
-    );
 }
 
 #[test]

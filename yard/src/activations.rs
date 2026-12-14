@@ -212,7 +212,7 @@ fn read(jobs: &dyn JobRunner, handle: &JobHandle) -> Result<(Ended, Option<u32>)
 }
 
 /// The brief `name` gets for `subject` from the store as it is now.
-fn brief_of(
+pub(crate) fn brief_of(
     store: &Store,
     config: &Config,
     name: &str,
@@ -229,11 +229,11 @@ fn brief_of(
     match subject.kind {
         // The self-improvement run has its own brief (section 4).
         SubjectKind::Improve => {
-            let preamble = read(&config.jobs.briefs.join(crate::improve::PREAMBLE_FILE))?;
+            let preamble = crate::briefs::improve_preamble(&config.jobs.briefs)?;
             crate::improve::build(store, name, &role, &preamble, &authority, &charter)
         }
         _ => {
-            let preamble = read(&config.jobs.briefs.join(crate::brief::PREAMBLE_FILE))?;
+            let preamble = crate::briefs::activation_preamble(&config.jobs.briefs)?;
             let triage = crate::brief::triage_for(store, config, name, subject)?;
             crate::brief::build(
                 store, name, &role, subject, &preamble, &authority, &charter, &triage,
@@ -285,8 +285,11 @@ pub fn restore(store: &Store, config: &Config, id: i64) -> Result<(String, i64, 
     // Taken before the brief reads the store, as at a start.
     let shown_seq = store.write_seq().map_err(|error| error.to_string())?;
     let brief = activation_brief(store, config, &row, charter_path, subject)?;
-    let text =
-        crate::brief::restore(store, &role, &brief, subject).map_err(|error| error.to_string())?;
+    let text = crate::brief::restore(store, &role, &brief, subject)
+        .map_err(|error| error.to_string())?
+        + &store
+            .restore_tail(row.session_id)
+            .map_err(|error| error.to_string())?;
     Ok((text, shown_seq, brief.stable_hash()))
 }
 
@@ -1075,6 +1078,7 @@ pub fn helper_output(helper: &Helper) -> Result<crate::cli::Output, String> {
 
 #[cfg(test)]
 mod tests {
+    mod standing;
     mod standup;
 
     use std::path::Path;

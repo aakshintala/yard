@@ -1311,6 +1311,7 @@ mod roles;
 mod rounds;
 mod sessions;
 mod settings;
+mod standing;
 mod system;
 mod threads;
 mod tickets;

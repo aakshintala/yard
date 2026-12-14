@@ -706,7 +706,7 @@ Brief layout and budgets. Each part is cut to its budget when rendered, whatever
 
 | Order | Part | Budget (bytes) | About (tokens) | Stable | Order within the part, and the cut |
 |---|---|---|---|---|---|
-| 1 | `briefs/activation.md` | 6,700, fixed | 1,600 | Yes | Fixed text; a test fails when the file is larger |
+| 1 | `briefs/activation.md` | 7,700, fixed | 1,900 | Yes | Fixed text; a test fails when the file is larger |
 | 2 | Charter | 12,000 (`charter_max_bytes`) | 3,000 | Yes | Config load fails when the charter and its 14 bytes of heading are larger |
 | 3 | `always` lessons | 8,000 (`lessons_always_max_bytes`) | 2,000 | Yes | Section 2c |
 | 4 | Open and fired commitments | 8,000 (`commitments_max_bytes`) | 2,000 | No | Fired first, then those on the subject's ticket or topic, then by id. Whole commitments to the budget, then "<n> commitments left out; `yard commitment list --role <r>`" |
@@ -718,7 +718,7 @@ Brief layout and budgets. Each part is cut to its budget when rendered, whatever
 | 7a | Headlines: what the role's other sessions wrote | 3,000 (`headlines_max_bytes`) | 750 | No | Section 10, Headlines. The `improve` brief has none: its inputs (section 4) already list the period's writes |
 | 7b | The role's journal | 4,000 (`journal_max_bytes`) and 2,000 (`journal_session_max_bytes`) | 1,500 | No | Section 10, The journal. The `improve` brief has none: the period's lines are one of its inputs |
 | | The authority file (section 1), between parts 1 and 2 | 6,000 (`authority_max_bytes`) | 1,500 | Yes | Config load fails when it is larger |
-| | Total | 96,700, within `brief_max_bytes` 98,304 | 24,100 | | |
+| | Total | 97,700, within `brief_max_bytes` 98,304 | 24,400 | | |
 
 Against the evidence. The measured long sessions re-read 116k to 167k tokens on every turn, of every subject at once. A full brief is at most about 24k tokens. A subject takes a median of 1 wake or 3 turns, so most sessions stay near their brief; one that runs long grows to `compact_window_tokens` and is compacted with its state put back (section 10). The budgets are defaults sized to what a first prompt needs, not limits on what a session may read: every part ends with the command that prints the rest.
 
@@ -939,8 +939,8 @@ Evidence: twelve compactions of one long session on Claude Code. Each of the ele
 
 Each role has one standing topic with the owner, of kind `dm`, opened by `yardd` when the role is configured and never closed. A second is refused. It has one session, which compacts as any other does.
 
-- A post from `owner` to the role with no ticket and no `reply_to` lands in it as a reply. One with a ticket goes to the ticket's session.
-- The console's Direct view of a role (console-api.md, `GET /api/direct/{role}`) shows every topic between the owner and the role that has no piece of work as one stream. It stays that: the standing topic and any topic split from it appear there together. Its composer always replies in the standing topic. The console calls a topic a thread; the store and these documents keep `topic` until the commands are renamed.
+- A post from `owner` to the role with no ticket, no `reply_to`, no work and no tagged role lands in it as a reply. One with a ticket goes to the ticket's session.
+- The console's Direct view of a role (console-api.md, `GET /api/direct/{role}`) shows every topic between the owner and the role that has no piece of work as one stream. It stays that: the standing topic and any topic split from it appear there together. Its composer always replies in the standing topic. When the role tags another role into the standing topic, the topic keeps its place in the stream (it is the standing topic, whatever its members), though it also shows in General. The console calls a topic a thread; the store and these documents keep `topic` until the commands are renamed.
 - A matter that needs more than a few exchanges gets its own topic: the role opens it (issue #66), with the ticket when there is one, and names it in the standing topic. The console's triage places it like any other topic.
 - After each compaction of this session, `restore` ends with a line asking the session to open a topic for each matter still open in it and to name those topics in the session.
 
