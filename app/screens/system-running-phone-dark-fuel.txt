@@ -21,8 +21,8 @@ system-list "" 0 48 390 730 bg=#202020 ink=#e0e0e0
 - "t-49 is running longer than it should" 52 -53 310 20 empty
 - "It holds its lane until it ends." 52 -31 310 12 empty
 - "github" 52 -3 310 20 cut by the top
-- "Switchyard has it; t-41, t-49 wait on it." 52 19 310 12 bg=#202020 ink=#e0e0e0
-- "Failed: test (run 7 on ubuntu-latest)." 52 47 310 20 bg=#202020 ink=#e0e0e0
+- "Switchyard has it; t-41, t-49 wait on it." 52 19 310 12 cut by the top
+- "Failed: test (run 7 on ubuntu-latest)." 52 47 310 20 cut by the top
 - "Flywheel has it; t-39 wait on it." 52 69 310 12 bg=#202020 ink=#a0a0a0
 - "3 tickets wait for Design to start them" 52 97 310 20 bg=#202020 ink=#e0e0e0
 - "Since 2 Dec 09:50." 52 119 310 12 bg=#202020 ink=#a0a0a0

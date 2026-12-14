@@ -42,15 +42,15 @@ system "" 300 28 900 772 bg=#e0e0e0 ink=#202020
 - "⋯" 1163 42 9 20 bg=#e0e0e0 ink=#202020
 system-list "" 300 76 900 724 bg=#e0e0e0 ink=#202020
 - "Yard is running, with 6 things to watch." 358 -27 806 21 empty
-- "✓" 338 11 10 12 bg=#e0e0e0 ink=#e0e0e0
-- "yardd up 6 h 20 min" 355 11 104 12 bg=#e0e0e0 ink=#e0e0e0
-- "✓" 473 11 10 12 bg=#e0e0e0 ink=#e0e0e0
-- "main green" 490 11 58 12 bg=#e0e0e0 ink=#e0e0e0
-- "✓" 562 11 10 12 bg=#e0e0e0 ink=#e0e0e0
-- "backup 0 min ago" 579 11 93 12 bg=#e0e0e0 ink=#e0e0e0
-- "✓" 687 11 10 12 bg=#e0e0e0 ink=#e0e0e0
-- "2 machines connected" 703 11 118 12 bg=#e0e0e0 ink=#e0e0e0
-- "0.1.0, deployed 1 Dec 04:40, 412 MB" 336 40 828 12 bg=#e0e0e0 ink=#202020
+- "✓" 338 11 10 12 cut by the top
+- "yardd up 6 h 20 min" 355 11 104 12 cut by the top
+- "✓" 473 11 10 12 cut by the top
+- "main green" 490 11 58 12 cut by the top
+- "✓" 562 11 10 12 cut by the top
+- "backup 0 min ago" 579 11 93 12 cut by the top
+- "✓" 687 11 10 12 cut by the top
+- "2 machines connected" 703 11 118 12 cut by the top
+- "0.1.0, deployed 1 Dec 04:40, 412 MB" 336 40 828 12 cut by the top
 - "!" 353 77 3 12 bg=#a04040 ink=#e0e0e0
 - "mac is past its disk guard" 372 76 780 20 bg=#e0e0e0 ink=#202020
 - "No new lane starts there until it is back under." 372 98 780 12 bg=#e0e0e0 ink=#606060

@@ -14,9 +14,9 @@ system-list "" 0 48 390 730 bg=#202020 ink=#e0e0e0
 - "backup 0 min ago" 259 -45 93 12 empty
 - "✓" 18 -19 10 12 empty
 - "2 machines connected" 35 -19 118 12 empty
-- "0.1.0, deployed 1 Dec 04:40, 412 MB" 16 10 358 12 bg=#202020 ink=#e0e0e0
-- "!" 33 47 3 12 bg=#e08080 ink=#202020
-- "mac is past its disk guard" 52 46 310 20 bg=#202020 ink=#e0e0e0
+- "0.1.0, deployed 1 Dec 04:40, 412 MB" 16 10 358 12 cut by the top
+- "!" 33 47 3 12 cut by the top
+- "mac is past its disk guard" 52 46 310 20 cut by the top
 - "No new lane starts there until it is back under." 52 68 310 12 bg=#202020 ink=#a0a0a0
 - "t-49 is running longer than it should" 52 96 310 20 bg=#202020 ink=#e0e0e0
 - "It holds its lane until it ends." 52 118 310 12 bg=#202020 ink=#a0a0a0

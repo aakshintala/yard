@@ -74,11 +74,11 @@ system-list "" 0 48 390 730 bg=#e0e0e0 ink=#202020
 - "waiting on CI" 70 -18 68 12 empty
 - "box" 148 -18 19 12 empty
 - "0 min" 177 -18 29 12 empty
-- "t-44" 16 8 44 12 bg=#e0e0e0 ink=#202020
-- "Lane cap per host" 70 4 304 20 bg=#e0e0e0 ink=#202020
-- "fixing 2 review findings" 70 26 121 12 bg=#e0e0e0 ink=#202020
-- "mac" 201 26 22 12 bg=#e0e0e0 ink=#e0e0e0
-- "0 min" 233 26 29 12 bg=#e0e0e0 ink=#e0e0e0
+- "t-44" 16 8 44 12 cut by the top
+- "Lane cap per host" 70 4 304 20 cut by the top
+- "fixing 2 review findings" 70 26 121 12 cut by the top
+- "mac" 201 26 22 12 cut by the top
+- "0 min" 233 26 29 12 cut by the top
 - "Fuel" 16 58 28 21 bg=#e0e0e0 ink=#202020
 - "0 of 4 run out before their reset" 52 62 322 12 bg=#e0e0e0 ink=#606060
 - "Codex" 16 87 90 20 bg=#e0e0e0 ink=#202020

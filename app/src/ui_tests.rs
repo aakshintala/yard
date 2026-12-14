@@ -386,6 +386,10 @@ fn drawing(rt: &mut Runtime<State>) -> String {
         .iter()
         .position(|e| e.key.as_deref() == Some("home-bar"))
         .map(|at| (at, all[at].rect));
+    let list = all
+        .iter()
+        .position(|e| e.key.as_deref() == Some("system-list"))
+        .map(|at| (at, all[at].rect[1]));
     for (i, e) in all.into_iter().enumerate().filter(|(_, e)| !e.exiting) {
         let key = e.key.as_deref().filter(|k| KEYS.contains(k));
         let text = e.text.as_deref().filter(|t| !t.is_empty());
@@ -404,10 +408,14 @@ fn drawing(rt: &mut Runtime<State>) -> String {
         {
             continue;
         }
-        // A text that begins above the screen has scrolled up under the header: the pixels at its
-        // place are the header's glyph tips, which differ with the host's rasteriser.
-        let cut_by_top =
-            text.is_some() && e.rect[1] < screen[1] && e.rect[1] + e.rect[3] > screen[1];
+        // A text that begins above the screen, or above System's list after it, has scrolled up
+        // under the header: the pixels at its place are the header's glyph tips, which differ with
+        // the host's rasteriser.
+        let top = match list {
+            Some((at, ly)) if i > at => ly,
+            _ => screen[1],
+        };
+        let cut_by_top = text.is_some() && e.rect[1] < top && e.rect[1] + e.rect[3] > screen[1];
         let [x, y, rw, rh] = e.rect.map(f32::round);
         out += &format!(
             "{} {:?} {x} {y} {rw} {rh} {}",

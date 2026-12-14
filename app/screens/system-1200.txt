@@ -95,16 +95,16 @@ system-list "" 300 76 900 724 bg=#e0e0e0 ink=#202020
 - "building" 1055 -9 41 12 cut by the top
 - "box" 1106 -9 19 12 cut by the top
 - "0 min" 1135 -9 29 12 cut by the top
-- "t-49" 336 21 44 12 bg=#e0e0e0 ink=#e0e0e0
-- "Console 46: System: the page" 390 17 650 20 bg=#e0e0e0 ink=#e0e0e0
-- "in review" 1050 21 46 12 bg=#e0e0e0 ink=#e0e0e0
-- "box" 1106 21 19 12 bg=#e0e0e0 ink=#e0e0e0
-- "0 min" 1135 21 29 12 bg=#e0e0e0 ink=#e0e0e0
-- "t-39" 336 51 44 12 bg=#e0e0e0 ink=#202020
-- "Retry the flaky upload test" 390 47 628 20 bg=#e0e0e0 ink=#606060
-- "waiting on CI" 1028 51 68 12 bg=#e0e0e0 ink=#e0e0e0
-- "box" 1106 51 19 12 bg=#e0e0e0 ink=#e0e0e0
-- "0 min" 1135 51 29 12 bg=#e0e0e0 ink=#e0e0e0
+- "t-49" 336 21 44 12 cut by the top
+- "Console 46: System: the page" 390 17 650 20 cut by the top
+- "in review" 1050 21 46 12 cut by the top
+- "box" 1106 21 19 12 cut by the top
+- "0 min" 1135 21 29 12 cut by the top
+- "t-39" 336 51 44 12 cut by the top
+- "Retry the flaky upload test" 390 47 628 20 cut by the top
+- "waiting on CI" 1028 51 68 12 cut by the top
+- "box" 1106 51 19 12 cut by the top
+- "0 min" 1135 51 29 12 cut by the top
 - "t-44" 336 81 44 12 bg=#e0e0e0 ink=#606060
 - "Lane cap per host" 390 77 573 20 bg=#e0e0e0 ink=#202020
 - "fixing 2 review findings" 973 81 121 12 bg=#e0e0e0 ink=#606060

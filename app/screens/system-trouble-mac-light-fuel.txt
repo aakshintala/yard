@@ -41,16 +41,16 @@ system "" 300 28 900 772 bg=#e0e0e0 ink=#202020
 - "running" 374 42 47 20 bg=#e0e0e0 ink=#606060
 - "⋯" 1163 42 9 20 bg=#e0e0e0 ink=#202020
 system-list "" 300 76 900 724 bg=#e0e0e0 ink=#202020
-- "Yard is running, with 7 things to watch." 358 17 806 21 bg=#e0e0e0 ink=#e0e0e0
-- "✓" 338 55 10 12 bg=#e0e0e0 ink=#202020
-- "yardd up 6 h 20 min" 355 55 104 12 bg=#e0e0e0 ink=#202020
-- "!" 477 55 3 12 bg=#e0e0e0 ink=#e0e0e0
-- "main red in yard" 490 55 84 12 bg=#e0e0e0 ink=#e0e0e0
-- "!" 591 55 3 12 bg=#e0e0e0 ink=#e0e0e0
-- "backup 38 h ago" 605 55 87 12 bg=#e0e0e0 ink=#e0e0e0
-- "!" 710 55 3 12 bg=#e0e0e0 ink=#e0e0e0
-- "1 of 2 machines connected" 723 55 139 12 bg=#e0e0e0 ink=#e0e0e0
-- "Surveyor silent 1 h 20 min" 894 55 133 12 bg=#e0e0e0 ink=#e0e0e0
+- "Yard is running, with 7 things to watch." 358 17 806 21 cut by the top
+- "✓" 338 55 10 12 cut by the top
+- "yardd up 6 h 20 min" 355 55 104 12 cut by the top
+- "!" 477 55 3 12 cut by the top
+- "main red in yard" 490 55 84 12 cut by the top
+- "!" 591 55 3 12 cut by the top
+- "backup 38 h ago" 605 55 87 12 cut by the top
+- "!" 710 55 3 12 cut by the top
+- "1 of 2 machines connected" 723 55 139 12 cut by the top
+- "Surveyor silent 1 h 20 min" 894 55 133 12 cut by the top
 - "0.1.0, deployed 1 Dec 04:40, 412 MB" 336 84 828 12 bg=#e0e0e0 ink=#808080
 - "!" 353 121 3 12 bg=#a04040 ink=#e0e0e0
 - "main is red in yard" 372 120 780 20 bg=#e0e0e0 ink=#202020
