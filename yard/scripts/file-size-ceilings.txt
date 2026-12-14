@@ -757,5 +757,5 @@
 2262 yard/src/service/authz.rs
 # t-740: yardd renders `export --topic`; names_a_path names its --out
 3413 yard/src/service/server.rs
-# t-740: testing::yardd_reply, a yardd card with headline and detail in a thread, for the export fixture
-1633 yard/src/store/mod.rs
+# t-740: testing::yardd_reply and set_replaces, test fixtures for the export tests
+1645 yard/src/store/mod.rs

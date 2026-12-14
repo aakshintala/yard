@@ -1061,6 +1061,18 @@ pub(crate) mod testing {
         store.conn.execute_batch("DROP TABLE settings").unwrap();
     }
 
+    /// Make post `post` name `replaces` as the post it replaces, past the
+    /// store's refusal of a second replacement: data from before it.
+    pub(crate) fn set_replaces(store: &Store, post: i64, replaces: i64) {
+        store
+            .conn
+            .execute(
+                "UPDATE posts SET replaces = ?2 WHERE id = ?1",
+                [post, replaces],
+            )
+            .unwrap();
+    }
+
     /// A `yardd` card in the thread of `topic`, with its headline and
     /// detail stored apart from its body, as a park's notice is.
     pub(crate) fn yardd_reply(

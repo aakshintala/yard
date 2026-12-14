@@ -148,15 +148,32 @@ fn export_topic_renders_a_question_and_marks_the_answer() {
         "title": "Which format?",
         "context": ["Threads leave yard.", "Tools read them."],
         "options": [
-            {"key": "A", "label": "Markdown", "recommended": true, "body": ["Readable."]},
-            {"key": "B", "label": "JSON", "recommended": false, "body": ["Exact."]}
+            {"key": "A", "label": "Markdown", "recommended": true, "body": ["Readable.", "Diffable."]},
+            {"key": "B", "label": "JSON", "recommended": false, "for": ["Exact."], "against": ["Noisy."]}
         ],
-        "recommendation": "A: people read it."
+        "recommendation": "A: people read it.",
+        "diffs": [{"path": "src/a.rs", "text": "-old\n+new\n", "shown": 2}]
     })
     .to_string();
     let question = world
         .yard(&[
             "post", "--from", "surveyor", "--to", "owner", "--kind", "question", "--text", &body,
+        ])
+        .unwrap()
+        .text;
+    // The answer replies to a non-question post of the topic, which the
+    // store takes as answering the root.
+    let note = world
+        .yard(&[
+            "post",
+            "--from",
+            "owner",
+            "--kind",
+            "reply",
+            "--reply-to",
+            &question,
+            "--text",
+            "Hm.",
         ])
         .unwrap()
         .text;
@@ -168,7 +185,7 @@ fn export_topic_renders_a_question_and_marks_the_answer() {
             "--kind",
             "answer",
             "--reply-to",
-            &question,
+            &note,
             "--text",
             "A. Markdown",
         ])
@@ -177,11 +194,82 @@ fn export_topic_renders_a_question_and_marks_the_answer() {
     assert!(
         text.contains(
             "**Which format?**\n\nThreads leave yard. Tools read them.\n\n\
-             - A. Markdown (recommended) **(chosen)**\n- B. JSON\n\n\
-             Recommendation: A: people read it.\n"
+             - A. Markdown (recommended) **(chosen)**\n\n  Readable.\n\n  Diffable.\n\
+             - B. JSON\n\n  For: Exact.\n\n  Against: Noisy.\n\n\
+             Recommendation: A: people read it.\n\n\
+             `src/a.rs`:\n\n```diff\n-old\n+new\n```\n"
         ),
         "{text}"
     );
+}
+
+/// A body and a detail are printed as stored: trailing spaces (a Markdown
+/// hard break) and blank lines stay.
+#[test]
+fn export_topic_keeps_trailing_whitespace_of_a_body_and_a_detail() {
+    let world = World::new("export-whitespace");
+    let root = world
+        .yard(&[
+            "post",
+            "--from",
+            "surveyor",
+            "--to",
+            "flywheel",
+            "--kind",
+            "note",
+            "--headline",
+            "Spaces",
+            "--text",
+            "line  \n\n",
+        ])
+        .unwrap()
+        .text;
+    crate::store::testing::yardd_reply(
+        &world.store,
+        root.parse().unwrap(),
+        "flywheel",
+        ("Red", "body\t\n\n", "detail  \n"),
+    );
+    let text = world.yard(&["export", "--topic", &root]).unwrap().text;
+    assert!(text.contains("\nline  \n\n\n\n## yardd"), "{text:?}");
+    assert!(text.contains("\nbody\t\n\n\n\n<details>"), "{text:?}");
+    assert!(text.contains("\n\ndetail  \n\n\n</details>"), "{text:?}");
+}
+
+/// An export moves no pickup: a role that exports a thread has not read
+/// it, though `read --topic` of the same thread has.
+#[test]
+fn export_topic_moves_no_pickup() {
+    let world = World::new("export-pickup");
+    let root = thread(&world);
+    let id: i64 = root.parse().unwrap();
+    let picked = || world.store.pickups_in(id).unwrap();
+    assert!(picked().is_empty());
+    world
+        .yard_as("flywheel", &["export", "--topic", &root])
+        .unwrap();
+    assert!(picked().is_empty());
+    // The client's `--out` path is the same call, then a file.
+    let out = world.dir.path().join("picked.md");
+    let cli = Cli::try_parse_from([
+        "yard",
+        "export",
+        "--topic",
+        &root,
+        "--out",
+        out.to_str().unwrap(),
+    ])
+    .unwrap();
+    let output = world
+        .yard_as("flywheel", &["export", "--topic", &root])
+        .unwrap();
+    written(&cli.command, output).unwrap();
+    assert!(picked().is_empty());
+    // The same caller's read does pick the thread up.
+    world
+        .yard_as("flywheel", &["read", "--topic", &root])
+        .unwrap();
+    assert!(!picked().is_empty());
 }
 
 /// A post is marked replaced only once its replacement stands, as
@@ -230,4 +318,51 @@ fn export_topic_marks_the_newest_replacement_that_stands() {
         .unwrap();
     let line = header(&root);
     assert!(line.ends_with(&format!("(replaced by #{major})")), "{line}");
+}
+
+/// Replaced more than once, the newest replacement that stands is shown: an
+/// unratified major one, though newer, is not.
+#[test]
+fn export_topic_shows_the_newest_of_several_standing_replacements() {
+    let world = World::new("export-newest");
+    world.new_ticket("a", &[]);
+    let decide = |text: &str, more: &[&str]| {
+        let args = [
+            &[
+                "post", "--from", "surveyor", "--to", "flywheel", "--kind", "decision", "--ticket",
+                "t-1", "--text", text,
+            ][..],
+            more,
+        ]
+        .concat();
+        world.yard(&args).unwrap().text
+    };
+    let first = decide("Cap rounds at three.", &[]);
+    let second = decide(
+        "Cap rounds at four.",
+        &["--replaces", &format!("P-{first}")],
+    );
+    let third = decide(
+        "Cap rounds at five.",
+        &["--replaces", &format!("P-{second}")],
+    );
+    let pending = decide(
+        "Cap rounds at six.",
+        &["--major", "--replaces", &format!("P-{third}")],
+    );
+    let id = |text: &str| text.parse::<i64>().unwrap();
+    // Data from before the one-replacement rule: all three name `first`.
+    for post in [&third, &pending] {
+        crate::store::testing::set_replaces(&world.store, id(post), id(&first));
+    }
+    let header = world.yard(&["export", "--topic", &first]).unwrap().text;
+    let header = header.lines().find(|line| line.starts_with("## ")).unwrap();
+    assert!(
+        header.ends_with(&format!("(replaced by #{third})")),
+        "{header}"
+    );
+    assert_eq!(
+        world.store.replaced_by(id(&first)).unwrap(),
+        Some(id(&third))
+    );
 }

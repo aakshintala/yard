@@ -66,13 +66,13 @@ pub(super) fn markdown(topic: &Topic, place: &str, replaced: &[Option<i64>]) -> 
         }
         match question(post, &posts) {
             Some(text) => out.push_str(&text),
-            None => out.push_str(post.body.trim_end()),
+            None => out.push_str(&post.body),
         }
         out.push('\n');
         if let Some(detail) = post.detail.as_deref().filter(|detail| !detail.is_empty()) {
             out.push_str(&format!(
                 "\n<details>\n<summary>Detail</summary>\n\n{}\n\n</details>\n",
-                detail.trim_end()
+                detail
             ));
         }
     }
@@ -89,9 +89,21 @@ fn question(post: &Post, posts: &[&Post]) -> Option<String> {
     }
     let question = QuestionBody::parse(&post.body).ok()?;
     // An answer is stored as `<key>. <label>`, then the owner's words.
-    let answer = posts
-        .iter()
-        .find(|reply| reply.kind == PostKind::Answer && reply.reply_to == Some(post.id));
+    // An answer to the root may reply to any post in the topic but an
+    // inner question (`Store::answer_rules`); one to an inner question
+    // replies to it.
+    let is_root = post.topic.is_none();
+    let inner = |id: i64| {
+        posts.iter().any(|other| {
+            other.id == id && other.kind == PostKind::Question && other.topic.is_some()
+        })
+    };
+    let answer = posts.iter().find(|reply| {
+        reply.kind == PostKind::Answer
+            && reply
+                .reply_to
+                .is_some_and(|to| to == post.id || (is_root && !inner(to)))
+    });
     let chosen = |key: &str| {
         answer.is_some_and(|answer| {
             let first = answer.body.lines().next().unwrap_or_default();
@@ -112,9 +124,31 @@ fn question(post: &Post, posts: &[&Post]) -> Option<String> {
             out.push_str(" **(chosen)**");
         }
         out.push('\n');
+        // The option argued in prose, a paragraph each, or the older form's
+        // arguments for and against, indented under its item.
+        let argued = [
+            (None, Some(&option.body)),
+            (Some("For"), option.for_.as_ref()),
+            (Some("Against"), option.against.as_ref()),
+        ];
+        for (label, lines) in argued {
+            for line in lines.into_iter().flatten() {
+                match label {
+                    Some(label) => out.push_str(&format!("\n  {label}: {line}\n")),
+                    None => out.push_str(&format!("\n  {line}\n")),
+                }
+            }
+        }
     }
     if !question.recommendation.is_empty() {
         out.push_str(&format!("\nRecommendation: {}\n", question.recommendation));
+    }
+    for diff in &question.diffs {
+        out.push_str(&format!(
+            "\n`{}`:\n\n```diff\n{}\n```\n",
+            diff.path,
+            diff.text.trim_end()
+        ));
     }
     Some(out.trim_end().to_string())
 }
