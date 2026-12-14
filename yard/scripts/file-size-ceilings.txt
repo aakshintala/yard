@@ -763,3 +763,9 @@
 3413 yard/src/service/server.rs
 # t-740: testing::yardd_reply and set_replaces, test fixtures for the export tests
 1645 yard/src/store/mod.rs
+# t-702: check_failed calls yard's own ceiling raise, on top of the merges of main
+9821 yard/src/conductor/drive.rs
+# t-702: the fold skips check.file_size_only and counts check.ceilings_raised as a passed check
+5568 yard/src/conductor/position.rs
+# t-702: the ceiling-raise end-to-end tests, on top of the merges of main
+19387 yard/tests/end_to_end.rs

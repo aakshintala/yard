@@ -1222,6 +1222,9 @@ impl Facts {
                 Event::JobModelPicked { .. }
                 | Event::JobStarted { .. }
                 | Event::CheckStarted { .. }
+                // The raise that follows, or the failed-check path, moves
+                // the position (t-702).
+                | Event::CheckFileSizeOnly { .. }
                 | Event::JobEnded { .. } => {}
                 Event::JobStopped { job, by, .. } => {
                     facts.stopped.push((*job, by.clone()));

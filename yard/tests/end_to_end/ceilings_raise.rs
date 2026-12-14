@@ -128,7 +128,10 @@ fn a_raise_the_script_refuses_goes_to_the_repair() {
     assert_eq!(raises(&world).len(), 1);
     let builds = jobs_of(&world, JobKind::Build);
     assert_eq!(builds.len(), 2);
-    assert_eq!(builds[1].repair.as_ref().unwrap().tests, ["this_tree_passes"]);
+    assert_eq!(
+        builds[1].repair.as_ref().unwrap().tests,
+        ["this_tree_passes"]
+    );
 }
 
 #[test]
@@ -163,9 +166,11 @@ fn a_test_failure_beside_the_file_size_failure_goes_to_the_repair_with_both() {
     let world = World::new();
     let ticket = world.ticket(TicketKind::Task, &[]);
     let failed = ["widgets::holds_three", "this_tree_passes"];
-    world
-        .jobs
-        .script(JobKind::Check, JobState::Failed, local_failure(&failed, &[]));
+    world.jobs.script(
+        JobKind::Check,
+        JobState::Failed,
+        local_failure(&failed, &[]),
+    );
 
     assert_eq!(drive_raising(&world, ticket, &[]), done().outcome);
 
