@@ -26,10 +26,13 @@ fn a_delegated_job_may_read_and_is_refused_every_write() {
 /// Clap builds the whole command tree on every parse, and a debug build
 /// gives each derived builder a frame as large as all its flags: before
 /// t-470 `Command`'s and `TicketCommand`'s took 1.8 MiB of a test
-/// thread's 2 MiB. `clippy::large_stack_frames` does not see derived
-/// code, so this holds the parse to 1.5 MiB. A variant with many flags
-/// keeps them in an `Args` struct, as `PostArgs` does, whose builder is
-/// a frame of its own. Over budget, the thread overflows and aborts the
+/// thread's 2 MiB, and by #1157 the parse needed 1.5 MiB. Since t-771
+/// every variant of `Command` and `TicketCommand` with flags of its own
+/// keeps them in an `Args` struct (`cli/variant_args.rs`), whose builder
+/// is a frame of its own, and the parse needs about 770 KiB on an arm64
+/// Mac. `clippy::large_stack_frames` does not see derived code, so this
+/// holds the parse to 1.5 MiB; a new variant with flags gets an `Args`
+/// struct too. Over budget, the thread overflows and aborts the
 /// test binary, naming this thread.
 #[test]
 fn a_ticket_command_parses_in_a_bounded_stack() {
@@ -49,7 +52,7 @@ fn a_ticket_command_parses_in_a_bounded_stack() {
     assert!(matches!(
         parsed,
         Ok(Command::Ticket {
-            command: TicketCommand::Show { .. }
+            command: TicketCommand::Show(_)
         })
     ));
 }
@@ -541,17 +544,17 @@ fn yard_url_decides_without_a_config_and_for_gh_token_only_with_one() {
     let with = Config::parse(&text, Path::new("/nonexistent")).unwrap();
     let without = Config::parse(&testing::text("yard.db"), Path::new("/nonexistent")).unwrap();
     let env = || Some("https://env.example.ts.net".to_string());
-    let status = Command::Status {
+    let status = Command::Status(StatusArgs {
         role: None,
         doing: None,
         waiting: Vec::new(),
-    };
-    let gh_token = Command::GhToken {
+    });
+    let gh_token = Command::GhToken(GhTokenArgs {
         repo: "example/widgets".to_string(),
         workflows: false,
         read_only: false,
         job: None,
-    };
+    });
     let url = |config: Option<&Config>, command: &Command, env: Option<String>| {
         api_url(config, command, env)
     };

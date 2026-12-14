@@ -773,11 +773,11 @@ fn key_check(
 /// The App keys the running `yardd` loaded, from its status.
 fn yardd_keys(config: &Config) -> Result<Vec<String>, String> {
     let request = crate::service::server::Request {
-        command: crate::cli::Command::Status {
+        command: crate::cli::Command::Status(crate::cli::StatusArgs {
             role: None,
             doing: None,
             waiting: Vec::new(),
-        },
+        }),
         stdin: String::new(),
         token: None,
     };
