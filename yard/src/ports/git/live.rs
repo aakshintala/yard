@@ -23,6 +23,7 @@ use crate::ports::PortError;
 use crate::types::{CommitSha, TicketId};
 
 pub mod bundle;
+mod clear;
 mod strays;
 
 const REMOTE: &str = "origin";
@@ -1254,24 +1255,6 @@ impl LiveGit {
             .map_err(|error| failed(format!("{}: {error}", self.worktrees.display())))?;
         Ok(real(path).starts_with(root))
     }
-}
-
-/// Delete each build directory under `dir`: a directory named `target`
-/// holding a `CACHEDIR.TAG`. Symlinks are not followed and `.git` is not
-/// entered, so nothing outside the worktree, and no source, goes.
-fn remove_build_dirs(dir: &Path) -> std::io::Result<()> {
-    for entry in fs::read_dir(dir)? {
-        let entry = entry?;
-        if !entry.file_type()?.is_dir() || entry.file_name() == ".git" {
-            continue;
-        }
-        let path = entry.path();
-        match entry.file_name() == "target" && path.join("CACHEDIR.TAG").is_file() {
-            true => fs::remove_dir_all(&path)?,
-            false => remove_build_dirs(&path)?,
-        }
-    }
-    Ok(())
 }
 
 /// `path` with symlinks resolved, or as given when it cannot be.
@@ -2751,16 +2734,17 @@ impl Git for LiveGit {
         Ok(worktree)
     }
 
-    fn clear_build(&self, repo: &str, ticket: TicketId) -> Result<u64, PortError> {
+    fn clear_build(
+        &self,
+        repo: &str,
+        ticket: TicketId,
+        paths: Option<&[String]>,
+    ) -> Result<Vec<super::ClearedPath>, PortError> {
         let path = self.located(&repo_path(repo)?, ticket).path;
         if !path.is_dir() {
-            return Ok(0);
+            return Ok(Vec::new());
         }
-        let before = crate::gauges::free_bytes(&path).unwrap_or(0);
-        remove_build_dirs(&path)
-            .map_err(|error| failed(format!("cannot clear {}: {error}", path.display())))?;
-        let after = crate::gauges::free_bytes(&path).unwrap_or(0);
-        Ok(after.saturating_sub(before))
+        self.clear_paths(&path, paths)
     }
 
     fn delete_branch(
@@ -3114,26 +3098,137 @@ mod tests {
         assert!(path.join("README").exists());
     }
 
-    /// Only a `target` directory cargo tagged goes; the worktree, its other
-    /// files and an untagged `target` stay. A missing worktree frees nothing.
+    /// Only a listed directory cargo tagged, with nothing tracked under it,
+    /// goes; an unlisted one, an untagged one, one holding a tracked file
+    /// and a symlink stay, each skipped with why, and a missing one is left
+    /// out. A missing worktree clears nothing.
     #[test]
-    fn clearing_the_build_removes_only_tagged_target_directories() {
+    fn clearing_the_build_removes_only_listed_tagged_untracked_directories() {
         let sandbox = Sandbox::new();
-        assert_eq!(sandbox.git.clear_build(REPO, TICKET).unwrap(), 0);
+        let list = |paths: &[&str]| paths.iter().map(|p| p.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            sandbox
+                .git
+                .clear_build(REPO, TICKET, Some(&list(&["target"])))
+                .unwrap(),
+            []
+        );
         let path = sandbox.git.worktree(REPO, TICKET).unwrap().path;
-        for build in ["target", "crate/target"] {
+        let outside = sandbox.root.join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("CACHEDIR.TAG"), "Signature").unwrap();
+        for build in ["target", "crate/target", "tracked"] {
             std::fs::create_dir_all(path.join(build).join("debug")).unwrap();
             std::fs::write(path.join(build).join("CACHEDIR.TAG"), "Signature").unwrap();
             std::fs::write(path.join(build).join("debug/out"), "built").unwrap();
         }
+        sandbox.run(&path, &["add", "-f", "tracked/debug/out"]);
         std::fs::create_dir_all(path.join("src/target")).unwrap();
         std::fs::write(path.join("src/target/mod.rs"), "source").unwrap();
-        sandbox.git.clear_build(REPO, TICKET).unwrap();
+        std::os::unix::fs::symlink(&outside, path.join("linked")).unwrap();
+        // A symlinked parent, and a name git would read as a glob.
+        std::os::unix::fs::symlink(path.join("crate"), path.join("alias")).unwrap();
+        std::fs::create_dir_all(path.join("tracked2[1]")).unwrap();
+        std::fs::write(path.join("tracked2[1]/CACHEDIR.TAG"), "Signature").unwrap();
+        std::fs::write(path.join("tracked2[1]/kept"), "source").unwrap();
+        sandbox.run(&path, &["add", "-f", "tracked2[[]1]/kept"]);
+        std::fs::create_dir_all(path.join("crate/tracked3")).unwrap();
+        std::fs::write(path.join("crate/tracked3/CACHEDIR.TAG"), "Signature").unwrap();
+        std::fs::write(path.join("crate/tracked3/kept"), "source").unwrap();
+        sandbox.run(&path, &["add", "-f", "crate/tracked3/kept"]);
+        let listed = list(&["target", "src/target", "tracked", "linked", "missing"]);
+        let git = &sandbox.git;
+        let cleared = git.clear_build(REPO, TICKET, Some(&listed)).unwrap();
+        let paths: Vec<(&str, bool)> = cleared
+            .iter()
+            .map(|c| (c.path.as_str(), c.skipped.is_none()))
+            .collect();
+        assert_eq!(
+            paths,
+            [
+                ("target", true),
+                ("src/target", false),
+                ("tracked", false),
+                ("linked", false)
+            ]
+        );
         assert!(!path.join("target").exists());
-        assert!(!path.join("crate/target").exists());
-        assert!(path.join("crate").exists());
+        let more = sandbox
+            .git
+            .clear_build(
+                REPO,
+                TICKET,
+                Some(&list(&["alias/tracked3", "tracked2[1]"])),
+            )
+            .unwrap();
+        assert!(more.iter().all(|c| c.skipped.is_some()), "{more:?}");
+        assert!(path.join("crate/tracked3/kept").exists());
+        assert!(path.join("tracked2[1]/kept").exists());
+        assert!(path.join("crate/target/debug/out").exists());
         assert!(path.join("src/target/mod.rs").exists());
+        assert!(path.join("tracked/debug/out").exists());
+        assert!(outside.join("CACHEDIR.TAG").exists());
         assert!(path.join("README").exists());
+    }
+
+    /// No `park_clean`: every tagged `target` goes at any depth, as before
+    /// the key; an untagged one stays, and one holding a tracked file is skipped.
+    #[test]
+    fn clearing_the_build_with_no_paths_removes_every_tagged_target_directory() {
+        let sandbox = Sandbox::new();
+        let path = sandbox.git.worktree(REPO, TICKET).unwrap().path;
+        for build in ["target", "crate/target", "app/deep/target"] {
+            std::fs::create_dir_all(path.join(build)).unwrap();
+            std::fs::write(path.join(build).join("CACHEDIR.TAG"), "Signature").unwrap();
+        }
+        std::fs::create_dir_all(path.join("src/target")).unwrap();
+        std::fs::write(path.join("src/target/mod.rs"), "source").unwrap();
+        std::fs::create_dir_all(path.join("kept/target")).unwrap();
+        std::fs::write(path.join("kept/target/CACHEDIR.TAG"), "Signature").unwrap();
+        sandbox.run(&path, &["add", "-f", "kept/target/CACHEDIR.TAG"]);
+        let cleared = sandbox.git.clear_build(REPO, TICKET, None).unwrap();
+        let skipped = cleared.iter().find(|c| c.skipped.is_some()).unwrap();
+        assert_eq!(skipped.path, "kept/target");
+        assert!(path.join("kept/target/CACHEDIR.TAG").exists());
+        let mut named: Vec<_> = (cleared.iter().filter(|c| c.skipped.is_none()))
+            .map(|c| c.path.as_str())
+            .collect();
+        named.sort_unstable();
+        assert_eq!(named, ["app/deep/target", "crate/target", "target"]);
+        let gone = |p: &str| !path.join(p).exists();
+        assert!(gone("target") && gone("crate/target") && gone("app/deep/target"));
+        assert!(path.join("crate").exists() && path.join("src/target/mod.rs").exists());
+    }
+
+    /// A path whose deletion fails does not cost the result of the path
+    /// deleted before it: both come back, the second skipped.
+    #[test]
+    fn a_failed_delete_keeps_the_result_of_the_path_deleted_before_it() {
+        use std::os::unix::fs::PermissionsExt;
+        let sandbox = Sandbox::new();
+        let path = sandbox.git.worktree(REPO, TICKET).unwrap().path;
+        for build in ["target", "ro/target"] {
+            std::fs::create_dir_all(path.join(build)).unwrap();
+            std::fs::write(path.join(build).join("CACHEDIR.TAG"), "Signature").unwrap();
+        }
+        let ro = path.join("ro");
+        std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let listed = ["target".to_string(), "ro/target".to_string()];
+        let git = &sandbox.git;
+        let cleared = git.clear_build(REPO, TICKET, Some(&listed)).unwrap();
+        std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(cleared.len(), 2, "{cleared:?}");
+        assert!(cleared[0].skipped.is_none() && !path.join("target").exists());
+        // A superuser can delete under a read-only parent.
+        if path.join("ro/target").exists() {
+            assert!(
+                cleared[1]
+                    .skipped
+                    .as_deref()
+                    .unwrap()
+                    .starts_with("cannot clear")
+            );
+        }
     }
 
     #[test]
