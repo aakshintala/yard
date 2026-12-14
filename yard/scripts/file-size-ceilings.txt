@@ -740,3 +740,7 @@
 2772 yard/src/service/mod.rs
 # t-726: the surveyor park needs an open finding (one more guard line after rustfmt); its tests live in conductor/position/tests/empty_surveyor.rs
 5557 yard/src/conductor/position.rs
+# t-659: park_clean keys and the boxed read_config, as merged with main (D-659-9)
+7139 yard/src/config.rs
+# t-659: Lanes::clear_build takes the park_clean paths, as merged with main (D-659-9)
+2773 yard/src/service/mod.rs
