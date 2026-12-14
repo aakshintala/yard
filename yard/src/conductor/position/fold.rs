@@ -577,6 +577,7 @@ impl Facts {
                         commit: commit.clone(),
                         full: None,
                         merge_commit: None,
+                        follow_ups: Vec::new(),
                     });
                 }
                 // Under every measure the reviews stand and the resolution's
@@ -589,6 +590,7 @@ impl Facts {
                     differs,
                     full,
                     merge_commit,
+                    follow_ups,
                     ..
                 } => {
                     if let Some(repair) = facts.repairs.last_mut()
@@ -596,6 +598,7 @@ impl Facts {
                     {
                         repair.full = *full;
                         repair.merge_commit = merge_commit.clone();
+                        repair.follow_ups = follow_ups.clone();
                     }
                     match full {
                         Some(_) => {

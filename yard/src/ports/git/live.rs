@@ -2232,8 +2232,25 @@ impl Git for LiveGit {
         // byte for byte the conflict with only `<<<<<<<` and `>>>>>>>` lines
         // removed: no rule can tell them apart, and this one parks both, as
         // every conflict parked before repairs.
-        let head = self.head(&worktree.path)?;
-        let parents = self.parents(worktree, &head)?;
+        // The merge is the head, or the nearest merge down its first parents
+        // when the job committed after it (t-802): its parents are the two
+        // sides, not the repair merge a follow-up commit has as its only one.
+        let nearest = self.git(
+            &worktree.path,
+            &[
+                "rev-list",
+                "--first-parent",
+                "--min-parents=2",
+                "-n",
+                "1",
+                "HEAD",
+            ],
+        )?;
+        let merge = match nearest.is_empty() {
+            true => self.head(&worktree.path)?,
+            false => CommitSha(nearest),
+        };
+        let parents = self.parents(worktree, &merge)?;
         let base = match parents.as_slice() {
             [ours, theirs] => {
                 let args = ["merge-base", ours.0.as_str(), theirs.0.as_str()];
@@ -2446,12 +2463,18 @@ impl Git for LiveGit {
     ) -> Result<FollowUp, PortError> {
         let path = &worktree.path;
         let (merge, head) = (merge.0.as_str(), head.0.as_str());
-        let numstat = self.git(path, &["diff", "--no-renames", "--numstat", merge, head])?;
-        // `added<TAB>removed<TAB>path`; a binary file shows `-` for both.
+        // `-z`: a path is read as stored, never as git's quoted display.
+        let args = ["diff", "--no-renames", "--numstat", "-z", merge, head];
+        let numstat = self.run(path, &args)?;
+        if !numstat.success {
+            return Err(numstat.failure(&args));
+        }
+        // `added<TAB>removed<TAB>path<NUL>`; a binary file shows `-` for both.
         let files = numstat
-            .lines()
-            .filter_map(|line| {
-                let mut fields = line.splitn(3, '\t');
+            .stdout
+            .split('\0')
+            .filter_map(|entry| {
+                let mut fields = entry.splitn(3, '\t');
                 let (added, removed) = (fields.next()?, fields.next()?);
                 Some(Remerged {
                     path: fields.next()?.to_string(),
@@ -2462,7 +2485,17 @@ impl Git for LiveGit {
             })
             .collect();
         let diff = self.git(path, &["diff", "--no-renames", merge, head])?;
-        Ok(FollowUp { files, diff })
+        let range = format!("{merge}..{head}");
+        let log = self.git(
+            path,
+            &["rev-list", "--first-parent", "--reverse", range.as_str()],
+        )?;
+        let commits = log.lines().map(|sha| CommitSha(sha.to_string())).collect();
+        Ok(FollowUp {
+            files,
+            diff,
+            commits,
+        })
     }
 
     fn diff_stat(&self, worktree: &Worktree) -> Result<String, PortError> {
@@ -4654,6 +4687,7 @@ mod tests {
         assert!(!git.reproduces_merge(&worktree, &by_hand).unwrap());
     }
 
+    mod follow_up;
     mod renumber;
 
     #[test]

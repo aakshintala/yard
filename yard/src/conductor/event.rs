@@ -343,6 +343,11 @@ pub enum Event {
         full: Option<Full>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         merge_commit: Option<CommitSha>,
+        /// The job's commits after the merge, oldest first, so the PR note
+        /// names them; empty when `commit` is the merge. Not yard's renumber
+        /// commit, which `migration.renumbered` names.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        follow_ups: Vec<CommitSha>,
     },
     /// Yard renumbered the branch's migration `from` to `to`, both entry
     /// names in the repo's `migrations` directory, in `commit`: the merge of

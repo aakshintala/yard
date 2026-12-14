@@ -23,7 +23,18 @@ pub(super) fn merge_note(repairs: &[Repaired]) -> String {
         // (t-802).
         let repaired = match &repair.merge_commit {
             Some(merge) => {
-                format!("{merge}, with the commits after it up to {commit} ({merge}..{commit})")
+                let named = repair
+                    .follow_ups
+                    .iter()
+                    .map(|sha| sha.to_string())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                // Yard's own renumber commit, when it is the head on top.
+                let renumber = match repair.follow_ups.last() {
+                    Some(last) if last != commit => format!(", then yard's renumber {commit}"),
+                    _ => String::new(),
+                };
+                format!("{merge}, with the commits after it: {named}{renumber}")
             }
             None => commit.to_string(),
         };

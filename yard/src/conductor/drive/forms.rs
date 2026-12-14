@@ -476,6 +476,7 @@ pub(super) fn resolved_at(resolved: Event, head: &CommitSha) -> Event {
             dropped,
             full,
             merge_commit,
+            follow_ups,
             ..
         } => Event::MergeResolved {
             commit: head.clone(),
@@ -485,6 +486,7 @@ pub(super) fn resolved_at(resolved: Event, head: &CommitSha) -> Event {
             dropped,
             full,
             merge_commit,
+            follow_ups,
         },
         other => other,
     }

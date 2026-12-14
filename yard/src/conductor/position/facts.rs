@@ -391,6 +391,8 @@ pub struct Repaired {
     /// The merge commit, from its `merge.resolved`, when the job committed
     /// after it (t-802); `None` when `commit` is the merge.
     pub merge_commit: Option<CommitSha>,
+    /// The job's commits after the merge, from its `merge.resolved`.
+    pub follow_ups: Vec<CommitSha>,
 }
 
 /// A merge of main whose resolution is to be reviewed (`merge.resolved`).

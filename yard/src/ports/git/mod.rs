@@ -128,6 +128,10 @@ pub struct FollowUp {
     pub files: Vec<Remerged>,
     /// `git diff <merge> <head>`.
     pub diff: String,
+    /// The commits after the merge up to the head, first-parent, oldest
+    /// first.
+    #[serde(default)]
+    pub commits: Vec<CommitSha>,
 }
 
 /// One file of a merge commit's remerge diff.

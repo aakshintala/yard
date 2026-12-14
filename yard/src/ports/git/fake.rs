@@ -546,6 +546,11 @@ impl FakeGit {
         *self.remerge.borrow_mut() = Some((remerged, binary, undone));
     }
 
+    /// Make the merge `commit` one git makes clean: no resolution.
+    pub fn forget_conflict(&self, commit: &CommitSha) {
+        self.conflicted.borrow_mut().remove(commit);
+    }
+
     /// The files `follow_up` shows from now on.
     pub fn set_follow_up(&self, files: Vec<Remerged>) {
         *self.follow_up.borrow_mut() = files;
@@ -928,6 +933,20 @@ impl Git for FakeGit {
         Ok(FollowUp {
             files: self.follow_up.borrow().clone(),
             diff: format!("(the fake follow-up of {merge}..{head})"),
+            commits: {
+                let parents = self.parents.borrow();
+                let mut commits = Vec::new();
+                let mut at = head.clone();
+                while &at != merge {
+                    commits.push(at.clone());
+                    match parents.get(&at) {
+                        Some(parent) => at = parent.clone(),
+                        None => break,
+                    }
+                }
+                commits.reverse();
+                commits
+            },
         })
     }
 

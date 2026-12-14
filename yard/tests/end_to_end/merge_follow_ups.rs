@@ -18,6 +18,16 @@ fn repair_then(
     migrations: Option<Migrations>,
     after: &dyn Fn(),
 ) -> Report {
+    repair_try(world, ticket, migrations, after).unwrap()
+}
+
+/// As [`repair_then`], with the pass's failure left to the caller.
+fn repair_try(
+    world: &World,
+    ticket: TicketId,
+    migrations: Option<Migrations>,
+    after: &dyn Fn(),
+) -> Result<Report, yard::conductor::ConductorError> {
     let worktree = world.worktree(ticket);
     let repairing = Cell::new(false);
     let started = |kind| {
@@ -42,7 +52,7 @@ fn repair_then(
         ..world.conductor("lane-a")
     };
     conductor.config.migrations = migrations;
-    conductor.run(ticket).unwrap()
+    conductor.run(ticket)
 }
 
 /// One commit of the job's own on top of the head.
@@ -173,4 +183,193 @@ fn a_renumber_after_a_follow_up_lands_as_a_commit_on_top() {
     assert_eq!(world.git.pushed(), [sha("c1"), sha("c4")]);
     let resolved = last_resolved(&world, ticket);
     assert_eq!(resolved["merge_commit"], "c2", "{resolved}");
+}
+
+/// The widget's file, the way the renumber tests name the migration.
+fn renumbering() -> (Vec<Renumber>, Migrations) {
+    let renumbers = vec![Renumber {
+        from: "202612111000_widgets.sql".to_string(),
+        to: "202612111101_widgets.sql".to_string(),
+        files: Vec::new(),
+    }];
+    let migrations = Migrations {
+        dir: "src/store/migrations".to_string(),
+        version: VersionFormat::Minute,
+    };
+    (renumbers, migrations)
+}
+
+/// A merge git makes clean (a later main removed the conflict) and then the
+/// job's own code: the follow-up is measured and recorded all the same.
+#[test]
+fn a_clean_merge_and_a_big_follow_up_reset_the_reviews() {
+    let world = World::new();
+    let ticket = conflicting_at_ci_wait(&world);
+    conflict_in_widget(&world);
+    let limit = world.conductor("lane-a").config.merge.limit;
+    world.git.set_follow_up(vec![Remerged {
+        path: "src/widget.rs".to_string(),
+        conflicted: false,
+        added: limit + 1,
+        removed: 0,
+    }]);
+
+    let report = repair_then(&world, ticket, None, &|| {
+        world.git.forget_conflict(&sha("c2"));
+        commit_on_top(&world);
+    });
+
+    assert!(waits_for_ci(&report), "{report:?}");
+    let resolved = last_resolved(&world, ticket);
+    assert_eq!(resolved["full"], "added", "{resolved}");
+    assert_eq!(resolved["merge_commit"], "c2", "{resolved}");
+    assert_eq!(
+        resolved["follow_ups"],
+        serde_json::json!(["c3"]),
+        "{resolved}"
+    );
+
+    let green = FakeGitHub::snapshot(&sha("c3"), CheckState::Passed);
+    world.github.set_pr(PrNumber(1), green).unwrap();
+    assert_eq!(world.run(ticket), done());
+    let reviews = jobs_of(&world, JobKind::Review);
+    assert!(
+        reviews.iter().all(|review| review.merge_review.is_none()),
+        "{reviews:?}"
+    );
+}
+
+#[test]
+fn a_clean_merge_and_a_small_follow_up_get_the_merge_review_of_the_follow_up() {
+    let world = World::new();
+    let ticket = conflicting_at_ci_wait(&world);
+    conflict_in_widget(&world);
+    world.git.set_follow_up(vec![Remerged {
+        path: "src/widget.rs".to_string(),
+        conflicted: false,
+        added: 1,
+        removed: 1,
+    }]);
+
+    let report = repair_then(&world, ticket, None, &|| {
+        world.git.forget_conflict(&sha("c2"));
+        commit_on_top(&world);
+    });
+
+    assert!(waits_for_ci(&report), "{report:?}");
+    let resolved = last_resolved(&world, ticket);
+    assert!(resolved["full"].is_null(), "{resolved}");
+    assert_eq!(
+        resolved["follow_ups"],
+        serde_json::json!(["c3"]),
+        "{resolved}"
+    );
+    let green = FakeGitHub::snapshot(&sha("c3"), CheckState::Passed);
+    world.github.set_pr(PrNumber(1), green).unwrap();
+    assert_eq!(world.run(ticket), done());
+    let reviews = jobs_of(&world, JobKind::Review);
+    let section = reviews
+        .iter()
+        .find_map(|review| review.merge_review.as_deref())
+        .expect("a merge review");
+    assert!(
+        section.contains("(the fake follow-up of c2..c3)"),
+        "{section}"
+    );
+}
+
+#[test]
+fn the_merge_review_reads_the_follow_up_after_the_resolution_and_the_pr_note_names_it() {
+    let world = World::new();
+    let ticket = conflicting_at_ci_wait(&world);
+    conflict_in_widget(&world);
+
+    let report = repair_then(&world, ticket, None, &|| commit_on_top(&world));
+    assert!(waits_for_ci(&report), "{report:?}");
+    let green = FakeGitHub::snapshot(&sha("c3"), CheckState::Passed);
+    world.github.set_pr(PrNumber(1), green).unwrap();
+    assert_eq!(world.run(ticket), done());
+
+    let reviews = jobs_of(&world, JobKind::Review);
+    let section = reviews
+        .iter()
+        .find_map(|review| review.merge_review.as_deref())
+        .expect("a merge review");
+    let resolution = section.find("## The resolution").expect("the resolution");
+    let after = section.find("## After the merge").expect("the follow-up");
+    let diff = section
+        .find("(the fake follow-up of c2..c3)")
+        .expect("its diff");
+    assert!(resolution < after && after < diff, "{section}");
+    let bodies = world.github.bodies();
+    let note = &bodies.last().expect("a body").1;
+    assert!(note.contains("c2, with the commits after it: c3"), "{note}");
+}
+
+#[test]
+fn the_pr_note_names_every_follow_up_commit_and_the_renumber() {
+    let world = World::new();
+    let ticket = conflicting_at_ci_wait(&world);
+    conflict_in_widget(&world);
+    let (renumbers, migrations) = renumbering();
+    world.git.set_renumber(renumbers);
+
+    let report = repair_then(&world, ticket, Some(migrations), &|| {
+        commit_on_top(&world);
+        commit_on_top(&world);
+    });
+
+    assert!(waits_for_ci(&report), "{report:?}");
+    let bodies = world.github.bodies();
+    let note = &bodies.last().expect("a body").1;
+    assert!(
+        note.contains("c2, with the commits after it: c3, c4, then yard's renumber c5"),
+        "{note}"
+    );
+}
+
+#[test]
+fn a_repair_pass_that_fails_after_the_renumber_commit_renumbers_again() {
+    let world = World::new();
+    let ticket = conflicting_at_ci_wait(&world);
+    conflict_in_widget(&world);
+    let (renumbers, migrations) = renumbering();
+    world.git.set_renumber(renumbers.clone());
+    world.github.fail_next_set_pr_body();
+
+    let first = repair_try(&world, ticket, Some(migrations.clone()), &|| {
+        commit_on_top(&world)
+    });
+
+    assert!(first.is_err(), "{first:?}");
+    let worktree = world.worktree(ticket);
+    // The job's own head again, not yard's renumber commit.
+    assert_eq!(world.git.current_head(&worktree).unwrap(), sha("c3"));
+    assert!(
+        !world
+            .record(ticket)
+            .iter()
+            .any(|name| name == "migration.renumbered")
+    );
+
+    world.git.set_renumber(renumbers);
+    world.git.leave_unchanged();
+    let mut conductor = world.conductor("lane-a");
+    conductor.config.migrations = Some(migrations);
+    let report = conductor.run(ticket).unwrap();
+
+    assert!(waits_for_ci(&report), "{report:?}");
+    let events = world.store.events(ticket).unwrap();
+    let renumbered = events
+        .iter()
+        .find(|event| event.name == "migration.renumbered")
+        .expect("a migration.renumbered");
+    // c4 was the discarded renumber of the pass that failed.
+    assert_eq!(renumbered.payload["commit"], "c5", "{renumbered:?}");
+    let resolved = last_resolved(&world, ticket);
+    assert_eq!(
+        resolved["follow_ups"],
+        serde_json::json!(["c3"]),
+        "{resolved}"
+    );
 }

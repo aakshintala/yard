@@ -397,14 +397,19 @@ impl Conductor<'_> {
         merge: &CommitSha,
         head: &CommitSha,
     ) -> Result<Option<Event>, ConductorError> {
-        let Some(resolution) = self.git.resolution(worktree, merge)? else {
-            return Ok(None);
-        };
+        let resolution = self.git.resolution(worktree, merge)?;
         let follow_up = match head == merge {
-            true => Vec::new(),
-            false => self.git.follow_up(worktree, merge, head)?.files,
+            true => FollowUp::default(),
+            false => self.git.follow_up(worktree, merge, head)?,
         };
-        let measured = measure(&resolution, &follow_up, &self.config().merge);
+        // A merge git makes clean has no resolution, but the job's commits
+        // after it are still the job's text: measured and reviewed alone.
+        let resolution = match resolution {
+            Some(resolution) => resolution,
+            None if follow_up.commits.is_empty() => return Ok(None),
+            None => Resolution::default(),
+        };
+        let measured = measure(&resolution, &follow_up.files, &self.config().merge);
         Ok(Some(Event::MergeResolved {
             commit: head.clone(),
             conflicted: resolution.conflicted,
@@ -413,6 +418,7 @@ impl Conductor<'_> {
             dropped: measured.dropped,
             full: measured.full,
             merge_commit: (head != merge).then(|| merge.clone()),
+            follow_ups: follow_up.commits,
         }))
     }
 

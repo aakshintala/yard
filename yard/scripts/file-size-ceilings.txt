@@ -1131,8 +1131,8 @@
 1503 yard/src/worker/protocol.rs
 # t-802: the runner dispatches the FollowUp call
 1800 yard/src/worker/runner.rs
-# t-802: the folded resolutions carry merge_commit
-1966 yard/tests/position_fold.rs
+# t-802: the folded resolutions carry merge_commit and the follow-up commits
+1968 yard/tests/position_fold.rs
 # t-646 (D-646-1): take_wait bounds a slot take by what is left of slot run's cap
 1525 yard/src/service/slot.rs
 # t-208 (roles.md R17): as merged with main again, the standing topic's share of this file
@@ -1141,3 +1141,5 @@
 2788 yard/src/service/mod.rs
 # t-208 (roles.md R17): as merged with main again, the standing topic's share of this file
 1699 yard/src/store/mod.rs
+# t-802: the fake git names the commits after a merge and makes a merge read clean
+1512 yard/src/ports/git/fake.rs
