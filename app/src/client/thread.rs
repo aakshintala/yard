@@ -22,16 +22,18 @@ pub fn find(fetch: &dyn Fetch, origin: &str, id: u64, words: &str) -> Result<Thr
     super::read(fetch, &format!("{origin}/api/topics/{id}?q={q}"))
 }
 
-/// `POST <origin>/api/topics/<id>/reply` with `text`, quoting nothing.
+/// `POST <origin>/api/topics/<id>/reply` with `text`, quoting the post `reply_to` names, or
+/// nothing.
 pub fn reply(
     fetch: &dyn Fetch,
     origin: &str,
     id: u64,
     text: &str,
     files: &[u64],
+    reply_to: Option<u64>,
 ) -> Result<(), WriteError> {
     let body = serde_json::json!({
-        "text": text, "reply_to": null, "tags": [], "cc": [], "files": files,
+        "text": text, "reply_to": reply_to, "tags": [], "cc": [], "files": files,
     });
     let url = format!("{origin}/api/topics/{id}/reply");
     write(fetch, Method::Json, &url, body.to_string().as_bytes()).map(|_| ())
@@ -129,6 +131,49 @@ pub struct Thread {
     /// With `?q=`: the posts that hold the words, oldest first.
     #[serde(default)]
     pub matches: Vec<u64>,
+    /// The slug of its channel; none for General and Direct.
+    #[serde(default)]
+    pub work: Option<String>,
+    /// The ticket it is about.
+    #[serde(default)]
+    pub ticket: Option<String>,
+    /// Sent with no role named, so it went to the triage role.
+    #[serde(default)]
+    pub triage_note: bool,
+    /// The names the root tagged.
+    #[serde(default)]
+    pub root_tags: Vec<String>,
+    /// The thread its root points at.
+    #[serde(default)]
+    pub continues: Option<Linked>,
+    /// The threads that continue it.
+    #[serde(default)]
+    pub continued_in: Vec<Linked>,
+}
+
+/// Another thread named by this one.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Linked {
+    pub id: u64,
+    pub title: String,
+}
+
+impl Thread {
+    /// The role of a Direct thread: no channel, the owner and one role, and not a triage note
+    /// whose root tags a role (console-api.md, `topics[].triage_note`).
+    pub fn direct_role(&self) -> Option<&str> {
+        let tagged = self.triage_note && self.root_tags.iter().any(|n| n != "owner");
+        if self.work.is_some() || self.members.len() != 2 || tagged {
+            return None;
+        }
+        if !self.members.iter().any(|m| m == "owner") {
+            return None;
+        }
+        self.members
+            .iter()
+            .find(|m| *m != "owner")
+            .map(String::as_str)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -419,7 +464,7 @@ mod tests {
     fn a_reply_is_json_with_nothing_quoted() {
         let fake = Fake::console();
         fake.answer_writes(200, r#"{"ok":true,"text":"Sent","post":99}"#);
-        reply(&fake, ORIGIN, 10, "Yes \"A\"", &[3]).unwrap();
+        reply(&fake, ORIGIN, 10, "Yes \"A\"", &[3], None).unwrap();
         let written = fake.written();
         assert_eq!(written.len(), 1);
         let (method, url, body) = &written[0];
@@ -430,6 +475,15 @@ mod tests {
             body,
             serde_json::json!({"text": "Yes \"A\"", "reply_to": null, "tags": [], "cc": [], "files": [3]})
         );
+    }
+
+    #[test]
+    fn a_reply_carries_the_post_it_quotes() {
+        let fake = Fake::console();
+        fake.answer_writes(200, r#"{"ok":true,"text":"Sent","post":99}"#);
+        reply(&fake, ORIGIN, 10, "Yes", &[], Some(18)).unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&fake.written()[0].2).unwrap();
+        assert_eq!(body["reply_to"], 18);
     }
 
     #[test]
@@ -449,11 +503,14 @@ mod tests {
         let fake = Fake::console();
         fake.answer_writes(409, r#"{"ok":false,"error":"closed"}"#);
         assert_eq!(
-            reply(&fake, ORIGIN, 10, "x", &[]),
+            reply(&fake, ORIGIN, 10, "x", &[], None),
             Err(WriteError::Refused("closed".into()))
         );
         fake.answer_writes(401, r#"{"ok":false,"error":"sign_in"}"#);
-        assert_eq!(reply(&fake, ORIGIN, 10, "x", &[]), Err(WriteError::SignIn));
+        assert_eq!(
+            reply(&fake, ORIGIN, 10, "x", &[], None),
+            Err(WriteError::SignIn)
+        );
     }
 
     fn bodies(fake: &Fake) -> Vec<(String, serde_json::Value)> {

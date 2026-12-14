@@ -6,6 +6,7 @@ use serde_json::Value;
 
 use super::{EventRow, Store, StoreError, text};
 use crate::conductor::{Event, ParkReason};
+use crate::ports::job_runner::JobKind;
 use crate::types::{FindingId, TicketId, Timestamp};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -49,7 +50,7 @@ fn open_park(rows: &[EventRow]) -> Option<ParkReason> {
 }
 
 /// The park an unpark would release, as [`open_park`] finds it.
-fn open_park_report(rows: &[EventRow]) -> Option<crate::conductor::ParkReport> {
+pub(super) fn open_park_report(rows: &[EventRow]) -> Option<crate::conductor::ParkReport> {
     let open = rows
         .iter()
         .rposition(|row| crate::dispatcher::RELEASES.contains(&row.name.as_str()))
@@ -259,6 +260,38 @@ impl Store {
         Ok(decision)
     }
 
+    /// `yard ticket place`: append `ticket.placed` with `node`, `by` and
+    /// `decision`, after `check` reads the record, in one transaction. When
+    /// the open park is a `pipeline_changed` one the placement is its
+    /// remedy, and it is released in the same transaction, as a bare
+    /// unpark by `by` releases it.
+    pub fn place_ticket(
+        &self,
+        ticket: TicketId,
+        node: &str,
+        by: &str,
+        decision: &str,
+        check: impl FnOnce(&[EventRow]) -> Result<(), String>,
+    ) -> Result<Vec<EventRow>, StoreError> {
+        let tx = self.join()?;
+        let rows = self.events(ticket)?;
+        check(&rows).map_err(|reason| StoreError::Refused { ticket, reason })?;
+        let placed = Event::TicketPlaced {
+            node: node.to_string(),
+            by: by.to_string(),
+            decision: decision.to_string(),
+        };
+        let (name, payload) = placed.to_record()?;
+        let mut written = vec![self.append_event(ticket, &name, &payload)?];
+        if open_park(&rows) == Some(ParkReason::PipelineChanged) {
+            written.push(self.unpark(ticket, by, || Ok(()))?);
+        }
+        if let Some(tx) = tx {
+            tx.commit()?;
+        }
+        Ok(written)
+    }
+
     /// A bare `yard unpark`: append `unparked` by `by` (after
     /// `rounds.acknowledged` by `by` when the park it releases is a `round_limit`
     /// park, see [`round_limit_acknowledgement`]), with `ruling` the
@@ -286,6 +319,20 @@ impl Store {
         ticket: TicketId,
         by: &str,
         recheck: bool,
+        check: impl FnOnce() -> Result<(), String>,
+    ) -> Result<EventRow, StoreError> {
+        self.unpark_moving(ticket, by, recheck, None, check)
+    }
+
+    /// [`Store::unpark_rechecking`], with `moved` for `yard unpark
+    /// --model`: the `unparked` carries the parked step's list as `step`
+    /// and the entry chosen on it as `model` (models.md, section 3).
+    pub(super) fn unpark_moving(
+        &self,
+        ticket: TicketId,
+        by: &str,
+        recheck: bool,
+        moved: Option<(JobKind, &str)>,
         check: impl FnOnce() -> Result<(), String>,
     ) -> Result<EventRow, StoreError> {
         let tx = self.join()?;
@@ -339,6 +386,10 @@ impl Store {
         }
         if recheck {
             payload["recheck"] = Value::Bool(true);
+        }
+        if let Some((step, model)) = moved {
+            payload["step"] = serde_json::to_value(step)?;
+            payload["model"] = Value::String(model.to_string());
         }
         for (name, payload) in pushed.iter().chain(&acknowledged) {
             self.append_event(ticket, name, payload)?;

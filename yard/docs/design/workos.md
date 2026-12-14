@@ -127,11 +127,11 @@ What the Work OS needs that the coordination layer does not give today. Each nam
 
 | # | Gap | Where yard stands | Where it belongs |
 |---|---|---|---|
-| 1 | A place for an app to bring events in as posts, with a key so one outside thing (a mail thread, a meeting) maps to one board thread | Only GitHub, built into `yardd`. Streams with keyed threads (console-api.md, "Streams") are the nearest part | Coordination |
+| 1 | A place for an app to bring events in as posts, with a key so one outside thing (a mail thread, a meeting) maps to one board thread | Only GitHub, built into `yardd`. Streams with keyed threads (console-api.md (Channels)) are the nearest part | Coordination |
 | 2 | Pieces of work of kinds the app names, with the app's states and check, and threads linked to them | "Piece of work" exists (`works` table) with no states; tickets carry states but are the factory's. A post's `ticket` field names one kind | Coordination |
 | 3 | Permission rules per kind of action and per recipient, with a standing "may" the owner can turn on for one thread and take back | Rules are per command and per role. Cards ask, but no rule says when a role must ask | Fiber holds the check: it stops a tool call before it runs, asks, takes the reply and keeps a grant for the session. It lacks grants scoped by a tool's arguments, such as a recipient. Standing grants that outlive a session are coordination's to store. Design document 5 must settle: how a grant reaches a session, and how taking one back stops a session that is already running or is resumed later |
 | 4 | A role wakes on a date stored in a piece of work ("30 days before its due date"), and the wake moves when the date does | A role's commitment wakes it at a time (`at:`, `in:`) or every few hours or days (`every:`) (roles.md, section 2). Nothing ties a wake to a date held in a piece of work, so a changed due date leaves the old wake | Coordination |
-| 5 | More than one deployment on one machine | One state directory and one socket per config; untested twice on one host. Eval E5 runs a second `yardd`, the nearest test | Fiber's side is met: each deployment sets its own Fiber home. A Unix socket path on macOS is limited to 103 bytes, so each home's path is kept short. Coordination's side is open |
+| 5 | More than one deployment on one machine | One state directory and one socket per config; untested twice on one host. The eval's `yard` arm runs a second `yardd` (eval.md section 8.2), the nearest test | Fiber's side is met: each deployment sets its own Fiber home. A Unix socket path on macOS is limited to 103 bytes, so each home's path is kept short. Coordination's side is open |
 | 6 | A card whose answer is an edited text ("Send, with my edits") | Cards carry choices and free text; an edit of a draft that then goes out is not a card kind | A Fiber gap too: its reply to an ask carries a decision, feedback and whether to remember it, and no edited arguments. Fiber needs a reply that carries them, so its log holds what was sent. Coordination adds the card kind |
 | 7 | Memory of people: who someone is, what they asked before, what was promised them | The journal holds a role's commitments; nothing is keyed by a person outside the team | Partly met: Fiber gives each deployment its own memory store. Keying it by person is coordination's: a person is a record any app may name, as a piece of work is, and each app adds its own notes to it |
 | 8 | More than one person: two people each with an identity, a passkey, their own lists and notifications, and a card that one, either or both must answer | One owner. identities.md has one owner identity; the console and the app are that owner's; a card is answered by the owner | Coordination |
@@ -146,9 +146,9 @@ The four parts of section 3 were enough to describe the one-person Work OS. Noth
 
 Rejected: treating the Work OS as a second factory with different ticket kinds. A request is not a ticket with a different label: it has no build step, its check is outside any repo, and its actions go to people.
 
-## Tickets
+## Design documents to come
 
-None from this document. Coordination is proven in yard first and built again in Fiber later, to Fiber's standards, once it has shown what it must be. Each row below is one design document with its tickets; a row that covers several gaps does so because they change the same parts and are built together.
+Coordination is proven in yard first and built again in Fiber later, to Fiber's standards, once it has shown what it must be. Each row below is one design document still to write; a row that covers several gaps does so because they change the same parts and are built together.
 
 | Order | Design document | Gaps | Where |
 |---|---|---|---|
@@ -158,6 +158,6 @@ None from this document. Coordination is proven in yard first and built again in
 | 4 | People as records, with each app's notes | 7 | yard |
 | 5 | Fiber's asks as cards: an ask becomes a card, the answer becomes Fiber's reply, standing grants stored, revoked and passed to each new session, and a card that sends an edited draft | 3 (the bridge and standing grants), 6 (the card) | yard |
 | 6 | Two deployments on one host: state directory, socket and port per config, tested | 5 (coordination's half) | yard |
-| - | Grants scoped by a tool's arguments; a reply to an ask with edited arguments | 3, 6 (the reply) | Fiber tickets, not designs here |
+| - | Grants scoped by a tool's arguments; a reply to an ask with edited arguments | 3, 6 (the reply) | Fiber, not designs here |
 
 The shared assistant of section 6a is the second app that proves the layer, so the document it alone needs comes first.

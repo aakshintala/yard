@@ -1,6 +1,7 @@
 //! A stub for a screen that is not built yet: its name, "Not built yet" and a way back
 //! (D-344-1). A screen that opens one whose ticket has not merged pushes a stub in its place.
 
+use crate::ui::Fit as _;
 use rune::{El, col, row, text};
 use rune_kit::{Button, ButtonVariant, Kit};
 
@@ -19,7 +20,7 @@ impl Stub {
 
 /// `back` is false at the bottom of the stack, where there is nothing to go back to.
 pub fn view(stub: &Stub, k: &Kit, back: bool, _device: &Device) -> El {
-    let mut bar = row().w_full().h(48.0).px(16.0).gap(8.0).center_y();
+    let mut bar = row().w_full().min_h(48.0).px(16.0).gap(8.0).center_y();
     if back {
         bar = bar.child(
             Button::new("Back")
@@ -35,7 +36,7 @@ pub fn view(stub: &Stub, k: &Kit, back: bool, _device: &Device) -> El {
             .color(k.c.text_base)
             .grow(1.0)
             .min_w(0.0)
-            .truncate()
+            .fit(k)
             .key("stub-name"),
     );
     col().key("stub").w_full().h_full().child(bar).child(

@@ -28,6 +28,6 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>NSHighResolutionCapable</key><true/>
 </dict></plist>
 PLIST
-python3 install.py icon mac "$APP" "target/$PROFILE/render-icon"
+python3 install.py icon mac "$APP"
 codesign --force --sign - "$APP" >/dev/null
 open "$APP" --args "$@"

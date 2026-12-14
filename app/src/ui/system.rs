@@ -10,7 +10,7 @@ use rune_kit::{Button, ButtonVariant, Kit, Markdown};
 
 use super::{Device, Screen, State, home};
 use crate::client::picture::WriteError;
-use crate::client::system::{self as client, Recorded};
+use crate::client::system::{self as client, Recorded, Running};
 
 pub struct System {
     origin: String,
@@ -27,6 +27,8 @@ pub struct System {
     seq: u64,
     /// The newest read has not landed.
     reading: bool,
+    /// The tickets in flight, each row opening its page.
+    running: Vec<Running>,
 }
 
 pub enum Read {
@@ -60,6 +62,7 @@ pub fn open(st: &mut State) {
             checking: None,
             seq: 0,
             reading: false,
+            running: Vec::new(),
         }),
     );
     refresh(st);
@@ -117,6 +120,7 @@ fn landed(st: &mut State, seq: u64, answer: Option<client::System>) {
             if let Some(d) = checking.filter(|d| pending(d)) {
                 s.error = Some((d, WriteError::NoAnswer.line()));
             }
+            s.running = sys.running;
             s.read = Read::Ready(sys.recorded_answers);
         }
         None => {
@@ -239,11 +243,17 @@ fn state_line(a: &Recorded) -> String {
 }
 
 fn fact(name: &str, value: String, k: &Kit) -> El {
+    let name = text(name.to_owned()).font(k.ty.small).color(k.c.text_muted);
+    let value = text(value).font(k.ty.ui).color(k.c.text_base).wrap();
+    // At the largest text sizes the name goes above its value, which keeps the width to read.
+    if k.text_scale() > 1.5 {
+        return col().w_full().child(name.wrap()).child(value);
+    }
     row()
         .w_full()
         .gap(12.0)
-        .child(text(name.to_owned()).font(k.ty.small).color(k.c.text_muted).w(96.0))
-        .child(text(value).font(k.ty.ui).color(k.c.text_base).wrap().grow(1.0).min_w(0.0))
+        .child(name.w(k.text_size(96.0)))
+        .child(value.grow(1.0).min_w(0.0))
 }
 
 /// The confirm card: what was asked leads; then the owner's words as recorded, what it covers,
@@ -265,6 +275,7 @@ fn card(s: &System, a: &Recorded, k: &Kit) -> El {
     }
     let said = Markdown::new(&a.text)
         .html_as_text(true)
+        .wrap_anywhere(true)
         .missing_image(MissingImage::AltText)
         .selectable(true)
         .on_link_tx(|_: &mut State, url: &str, tx: &mut Tx| {
@@ -338,8 +349,10 @@ fn card(s: &System, a: &Recorded, k: &Kit) -> El {
                 );
         }
         _ => {
+            // Stacked at large text: two buttons side by side run past a phone's width.
+            let pair = if k.text_scale() > 1.0 { col().items_start() } else { row() };
             out = out.child(
-                row()
+                pair
                     .gap(8.0)
                     .child(
                         Button::new("Confirm")
@@ -366,7 +379,7 @@ fn card(s: &System, a: &Recorded, k: &Kit) -> El {
 }
 
 pub fn view(s: &System, k: &Kit, back: bool, _device: &Device) -> El {
-    let mut bar = row().w_full().h(48.0).px(16.0).gap(8.0).center_y();
+    let mut bar = row().w_full().min_h(48.0).px(16.0).gap(8.0).center_y();
     if back {
         bar = bar.child(
             Button::new("Back")
@@ -382,7 +395,7 @@ pub fn view(s: &System, k: &Kit, back: bool, _device: &Device) -> El {
         .px(16.0)
         .pb(16.0)
         .gap(12.0)
-        .child(text("Answers recorded for you").font(k.ty.body_medium).color(k.c.text_base));
+        .child(text("Answers recorded for you").font(k.ty.body_medium).color(k.c.text_base).wrap());
     body = match &s.read {
         Read::Loading => body.child(text("Loading").font(k.ty.ui).color(k.c.text_muted)),
         Read::Failed => body.child(
@@ -416,6 +429,24 @@ pub fn view(s: &System, k: &Kit, back: bool, _device: &Device) -> El {
             body
         }
     };
+    if !s.running.is_empty() {
+        body = body.child(text("Running").font(k.ty.body_medium).color(k.c.text_base).pt(8.0));
+    }
+    for r in &s.running {
+        let on = r.host.as_deref().map(|h| format!(" on {h}")).unwrap_or_default();
+        let id = r.ticket.clone();
+        body = body.child(
+            col()
+                .key(format!("running-{}", r.ticket))
+                .w_full()
+                .gap(2.0)
+                .role("button")
+                .label(format!("{} {}", r.ticket, r.title))
+                .on_press(move |st: &mut State| super::ticket::open(st, id.clone()))
+                .child(text(format!("{} {}", r.ticket, r.title)).font(k.ty.ui).color(k.c.text_base).wrap())
+                .child(text(format!("{}{on}", r.step)).font(k.ty.small).color(k.c.text_muted).wrap()),
+        );
+    }
     col().key("system").w_full().h_full().child(bar).child(
         col()
             .key("system-list")

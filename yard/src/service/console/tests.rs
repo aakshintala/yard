@@ -104,6 +104,7 @@ impl Lanes for Stops {
         _: TicketId,
         _: &str,
         _: &str,
+        _: bool,
     ) -> Result<Vec<crate::store::EventRow>, crate::conductor::ConductorError> {
         unreachable!("the console adopts nothing")
     }
@@ -1291,6 +1292,7 @@ mod activity;
 mod command;
 mod fiber_end;
 mod files;
+mod hidden;
 mod parks;
 mod passkey;
 mod pictures;

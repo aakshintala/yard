@@ -103,18 +103,19 @@ pub fn view(field: &Field, k: &Kit, _back: bool, _device: &Device) -> El {
     })
     .variant(ButtonVariant::Contrast)
     .disabled(field.checking)
-    .on_press_tx(submit)
+    .on_press(submit)
     .build(k)
     .key("connect");
     let mut page = col()
         .w_full()
         .max_w(420.0)
         .gap(12.0)
-        .child(text("Yard").font(k.ty.body_medium).color(k.c.text_base))
+        .child(text("Yard").font(k.ty.body_medium).color(k.c.text_base).wrap())
         .child(
             text("The console's address")
                 .font(k.ty.ui)
-                .color(k.c.text_muted),
+                .color(k.c.text_muted)
+                .wrap(),
         )
         .child(input)
         .child(connect);
@@ -123,6 +124,7 @@ pub fn view(field: &Field, k: &Kit, _back: bool, _device: &Device) -> El {
             text(error.clone())
                 .font(k.ty.ui)
                 .color(k.c.text_base)
+                .wrap()
                 .key("field-error"),
         );
     }

@@ -35,6 +35,7 @@ reads! {
     direct,
     nav,
     needs_you,
+    roles,
     search,
     settings,
     system,
@@ -105,6 +106,8 @@ pub struct Fake {
     held: (Mutex<bool>, Condvar),
     /// How many uploads have reported half sent.
     halfway: (Mutex<u32>, Condvar),
+    /// How many writes have reached `store`, lost ones among them: counted once each is settled.
+    tried: (Mutex<u32>, Condvar),
 }
 
 impl Fake {
@@ -136,6 +139,7 @@ impl Fake {
             upload_answer: Mutex::default(),
             held: (Mutex::new(false), Condvar::new()),
             halfway: (Mutex::new(0), Condvar::new()),
+            tried: (Mutex::new(0), Condvar::new()),
         }
     }
 
@@ -153,6 +157,12 @@ impl Fake {
     /// Answers `path` under `/auth/` with each of `bodies` in turn, then the last from then on.
     pub fn answer_auth_each(&self, path: &str, status: u16, bodies: &[&str]) {
         let answers = bodies.iter().map(|b| (status, (*b).to_owned())).collect();
+        self.auth.lock().unwrap().insert(path.to_owned(), answers);
+    }
+
+    /// Answers the writes to `path` with `answers` in turn, the last one from then on.
+    pub fn answer_each(&self, path: &str, answers: &[(u16, &str)]) {
+        let answers = answers.iter().map(|(s, b)| (*s, (*b).to_owned())).collect();
         self.auth.lock().unwrap().insert(path.to_owned(), answers);
     }
 
@@ -197,6 +207,23 @@ impl Fake {
         while *n == 0 {
             n = self.halfway.1.wait(n).unwrap();
         }
+    }
+
+    /// Waits until `n` writes have been sent, lost ones among them: a condition, not a clock.
+    /// False if `limit` passes first.
+    pub fn wait_for_writes(&self, n: u32, limit: std::time::Duration) -> bool {
+        let tried = self.tried.0.lock().unwrap();
+        let (tried, _) = self
+            .tried
+            .1
+            .wait_timeout_while(tried, limit, |t| *t < n)
+            .unwrap();
+        *tried >= n
+    }
+
+    fn count_try(&self) {
+        *self.tried.0.lock().unwrap() += 1;
+        self.tried.1.notify_all();
     }
 
     pub fn release_uploads(&self) {
@@ -340,7 +367,32 @@ fn path(url: &str) -> String {
         .unwrap_or_default()
 }
 
+/// Whether a read wants a signed-in session: a ticket's sessions (console-api.md,
+/// `GET /api/tickets/{id}/sessions`).
+fn owner_only(url: &str) -> bool {
+    let path = path(url);
+    path.starts_with("/api/tickets/") && path.ends_with("/sessions")
+}
+
 impl Fake {
+    /// A read the console answers 401 `sign_in`.
+    fn refused(&self, url: &str) -> Result<Answer, NoAnswer> {
+        self.asked.lock().unwrap().push(url.to_owned());
+        if matches!(*self.mode.lock().unwrap(), Mode::Silent) {
+            return Err(NoAnswer);
+        }
+        Ok(Answer {
+            status: 401,
+            body: "{\"error\":\"sign_in\"}".into(),
+        })
+    }
+
+    fn answer_read(&self, url: &str) -> Result<Answer, NoAnswer> {
+        let answer = self.answer(url);
+        self.answered.lock().unwrap().push(url.to_owned());
+        answer
+    }
+
     /// The answer to a read, once any hold on it is let go.
     fn answer(&self, url: &str) -> Result<Answer, NoAnswer> {
         self.asked.lock().unwrap().push(url.to_owned());
@@ -384,9 +436,18 @@ impl Fake {
 
 impl Fetch for Fake {
     fn get(&self, url: &str) -> Result<Answer, NoAnswer> {
-        let answer = self.answer(url);
-        self.answered.lock().unwrap().push(url.to_owned());
-        answer
+        if owner_only(url) {
+            return self.refused(url);
+        }
+        self.answer_read(url)
+    }
+    /// A console's reads that want a signed-in session are 401 without its token, which only
+    /// `get_session` sends, as `Http` does.
+    fn get_session(&self, url: &str) -> Result<Answer, NoAnswer> {
+        if owner_only(url) && self.token(crate::client::origin_of(url)).is_none() {
+            return self.refused(url);
+        }
+        self.answer_read(url)
     }
     fn get_bytes(&self, url: &str) -> Result<Bytes, NoAnswer> {
         self.asked.lock().unwrap().push(url.to_owned());
@@ -589,12 +650,14 @@ impl Fake {
     ) -> Result<Answer, NoAnswer> {
         let lost = *self.lost.lock().unwrap();
         if lost == Some(false) {
+            self.count_try();
             return Err(NoAnswer);
         }
         self.written
             .lock()
             .unwrap()
             .push((method, url.to_owned(), body.to_vec()));
+        self.count_try();
         for (name, value) in headers.iter().filter(|(n, _)| n.starts_with("X-Yard-")) {
             self.headers
                 .lock()

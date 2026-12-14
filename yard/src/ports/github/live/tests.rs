@@ -14,6 +14,7 @@ use rsa::RsaPrivateKey;
 use rsa::pkcs1::{EncodeRsaPrivateKey, EncodeRsaPublicKey, LineEnding};
 use serde_json::Value;
 
+mod main_read;
 mod replay;
 
 use super::stub::{Reply, Stub, reply};
@@ -753,21 +754,33 @@ fn merge_squashes_at_the_head_and_tells_a_moved_head_from_an_unmergeable_pr() {
     ]);
     let h = harness(&stub, "merge");
     let head = CommitSha("c1".to_string());
+    let squash = Squash {
+        title: "Widgets fit (#7)".to_string(),
+        message: "Closes #3".to_string(),
+    };
 
-    let moved = h.github.merge(REPO, PrNumber(7), &head).unwrap_err();
+    let moved = h
+        .github
+        .merge(REPO, PrNumber(7), &head, &squash)
+        .unwrap_err();
     assert!(matches!(moved, PortError::HeadMoved { .. }), "{moved}");
-    let blocked = h.github.merge(REPO, PrNumber(7), &head).unwrap_err();
+    let blocked = h
+        .github
+        .merge(REPO, PrNumber(7), &head, &squash)
+        .unwrap_err();
     assert!(
         matches!(blocked, PortError::NotMergeable { .. }),
         "{blocked}"
     );
     assert_eq!(
-        h.github.merge(REPO, PrNumber(7), &head).unwrap(),
+        h.github.merge(REPO, PrNumber(7), &head, &squash).unwrap(),
         CommitSha("m1".to_string())
     );
     let sent: Value = serde_json::from_str(&stub.sent()[2].body).unwrap();
     assert_eq!(sent["sha"], "c1");
     assert_eq!(sent["merge_method"], "squash");
+    assert_eq!(sent["commit_title"], "Widgets fit (#7)");
+    assert_eq!(sent["commit_message"], "Closes #3");
 }
 
 const MARKER: &str = "<!-- yard:resolution t-1 -->";
@@ -1233,7 +1246,9 @@ fn a_5xx_answer_is_a_wait_and_not_a_failure() {
     for error in [
         h.github.fetch_pr(REPO, PrNumber(7)).unwrap_err(),
         h.github.fetch_pr(REPO, PrNumber(7)).unwrap_err(),
-        h.github.merge(REPO, PrNumber(7), &head).unwrap_err(),
+        h.github
+            .merge(REPO, PrNumber(7), &head, &Squash::default())
+            .unwrap_err(),
     ] {
         match error {
             PortError::RateLimited { wait, message, .. } => {
@@ -1502,15 +1517,23 @@ fn one_ticket_router(line: &str) -> Reply {
         "GET /repos/example/widgets/pulls?state=open&head=example%3Ayard%2Ft-1" => ok("[]"),
         "POST /repos/example/widgets/pulls" => reply("", 201, &pull(1, "open", "null", "c1")),
         "GET /repos/example/widgets/pulls/1" => ok(&pull(1, "open", "null", "c1")),
+        // The merge step writes the PR's title and body again (t-644).
+        "PATCH /repos/example/widgets/pulls/1" => ok(&pull(1, "open", "null", "c1")),
         "GET /repos/example/widgets/commits/c1/check-runs?per_page=100&page=1" => {
             ok(&check_runs(&[("ci", "completed", r#""success""#)]))
         }
         "GET /repos/example/widgets/commits/c1/status?per_page=100&page=1" => ok(&statuses(&[])),
         // The build brief reads main's CI for its known failing tests.
-        "GET /repos/example/widgets/commits/main/check-runs?per_page=100&page=1" => {
+        "GET /repos/example/widgets/commits/m0/check-runs?per_page=100&page=1" => {
             ok(&check_runs(&[("ci", "completed", r#""success""#)]))
         }
-        "GET /repos/example/widgets/commits/main/status?per_page=100&page=1" => ok(&statuses(&[])),
+        "GET /repos/example/widgets/commits/m0/status?per_page=100&page=1" => ok(&statuses(&[])),
+        "GET /repos/example/widgets/commits/main/status?per_page=1" => ok(r#"{"sha": "m0"}"#),
+        "GET /repos/example/widgets/actions/runs?branch=main&event=push&head_sha=m0&per_page=100&page=1" => {
+            ok(
+                r#"{"total_count": 1, "workflow_runs": [{"head_sha": "m0", "status": "completed", "conclusion": "success"}]}"#,
+            )
+        }
         "POST /repos/example/widgets/statuses/c1" => reply("", 201, "{}"),
         "PUT /repos/example/widgets/pulls/1/merge" => ok(r#"{"sha": "m1", "merged": true}"#),
         // Green CI with no rerun recorded asks whether a rerun was lost.
@@ -1526,7 +1549,7 @@ fn one_ticket_router(line: &str) -> Reply {
 /// merge, on fake git and a fake job runner, against the live adapter on the
 /// HTTP stub. Every row logged for the ticket is counted.
 #[test]
-fn one_ticket_from_open_pr_to_merge_logs_twenty_three_calls() {
+fn one_ticket_from_open_pr_to_merge_logs_twenty_seven_calls() {
     let stub = Stub::serve(one_ticket_router);
     let h = harness(&stub, "conductor");
     let ticket = h
@@ -1555,6 +1578,7 @@ fn one_ticket_from_open_pr_to_merge_logs_twenty_three_calls() {
             merge_check: None,
             migrations: None,
             quota: Default::default(),
+            models: Default::default(),
             holder: "lane-a".to_string(),
             host: "test-host".to_string(),
             lease: Duration::from_secs(600),
@@ -1571,11 +1595,13 @@ fn one_ticket_from_open_pr_to_merge_logs_twenty_three_calls() {
             merge_lock_lease: std::time::Duration::from_secs(60),
             pull_requests: Default::default(),
             check_timeout: std::time::Duration::from_secs(1800),
+            pipelines: Default::default(),
             pr_template: Default::default(),
             briefs: std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
                 .join("briefs")
                 .into(),
             title_max: 80,
+            dispatch_stop_after: 5,
             failed_test_pattern: None,
             second_review: None,
         },
@@ -1591,8 +1617,11 @@ fn one_ticket_from_open_pr_to_merge_logs_twenty_three_calls() {
         .count();
     // The behaviour review is a second pass at the review step: one more PR read.
     // Green CI with no rerun recorded lists the commit's Actions runs once.
-    // The build brief reads main's CI once for its known failing tests: two more.
-    assert_eq!(for_ticket, 23, "{:?}", stub.lines());
+    // The build brief reads main's CI once for its known failing tests: two
+    // more, and two for main's head and its push runs, as checks that all
+    // finished are not main's state while a push run on the head waits (t-717).
+    // The merge step writes the PR's title and body again: two more.
+    assert_eq!(for_ticket, 27, "{:?}", stub.lines());
     assert_eq!(calls.len(), for_ticket, "a call was logged for no ticket");
 }
 
@@ -1649,7 +1678,13 @@ fn a_merge_whose_lock_is_lost_during_a_rate_limit_sleep_is_not_sent_again() {
     let github = h.github.with_sleep(Box::new(move |_| flag.lose()));
 
     let error = github
-        .merge_unless_lost(REPO, PrNumber(72), &CommitSha("c1".to_string()), &watch)
+        .merge_unless_lost(
+            REPO,
+            PrNumber(72),
+            &CommitSha("c1".to_string()),
+            &Squash::default(),
+            &watch,
+        )
         .unwrap_err();
 
     assert!(matches!(error, PortError::LockLost { .. }), "{error:?}");
@@ -1673,7 +1708,13 @@ fn a_merge_request_pending_when_the_lock_is_lost_is_waited_for() {
 
     let merged = h
         .github
-        .merge_unless_lost(REPO, PrNumber(72), &CommitSha("c1".to_string()), &watch)
+        .merge_unless_lost(
+            REPO,
+            PrNumber(72),
+            &CommitSha("c1".to_string()),
+            &Squash::default(),
+            &watch,
+        )
         .unwrap();
 
     assert_eq!(merged, CommitSha("m1".to_string()));
@@ -1691,7 +1732,13 @@ fn a_merge_is_not_sent_when_the_lease_has_no_more_than_the_request_timeout_left(
 
     let error = h
         .github
-        .merge_unless_lost(REPO, PrNumber(72), &CommitSha("c1".to_string()), &watch)
+        .merge_unless_lost(
+            REPO,
+            PrNumber(72),
+            &CommitSha("c1".to_string()),
+            &Squash::default(),
+            &watch,
+        )
         .unwrap_err();
 
     assert!(matches!(error, PortError::LockLost { .. }), "{error:?}");
@@ -1718,7 +1765,13 @@ fn a_merge_is_not_sent_again_when_the_wait_leaves_the_lease_short() {
         .with_sleep(Box::new(move |_| clock.advance(Duration::from_secs(20))));
 
     let error = github
-        .merge_unless_lost(REPO, PrNumber(72), &CommitSha("c1".to_string()), &watch)
+        .merge_unless_lost(
+            REPO,
+            PrNumber(72),
+            &CommitSha("c1".to_string()),
+            &Squash::default(),
+            &watch,
+        )
         .unwrap_err();
 
     assert!(matches!(error, PortError::LockLost { .. }), "{error:?}");
@@ -1760,7 +1813,13 @@ fn a_merge_is_sent_when_the_lease_has_more_than_the_request_timeout_left() {
 
     let merged = h
         .github
-        .merge_unless_lost(REPO, PrNumber(72), &CommitSha("c1".to_string()), &watch)
+        .merge_unless_lost(
+            REPO,
+            PrNumber(72),
+            &CommitSha("c1".to_string()),
+            &Squash::default(),
+            &watch,
+        )
         .unwrap();
 
     assert_eq!(merged, CommitSha("m1".to_string()));
@@ -2216,53 +2275,6 @@ fn pending_runs_names_the_run_and_platform_of_each_unfinished_actions_check() {
         named,
         ["test (macos-14) (run 8 on self-hosted/macOS)", "docs"]
     );
-}
-
-#[test]
-fn base_ci_is_red_only_once_every_check_on_the_base_branch_finished() {
-    let base = |runs: String, statuses_json: String| {
-        vec![
-            reply(
-                "GET /repos/example/widgets/commits/main/check-runs?per_page=100&page=1",
-                200,
-                &runs,
-            ),
-            reply(
-                "GET /repos/example/widgets/commits/main/status?per_page=100&page=1",
-                200,
-                &statuses_json,
-            ),
-        ]
-    };
-    let mut script = vec![installation(), token(1)];
-    script.extend(base(
-        check_runs(&[("test", "completed", r#""success""#)]),
-        statuses(&[]),
-    ));
-    script.extend(base(
-        check_runs(&[("test", "completed", r#""success""#)]),
-        statuses(&[("lint", "pending")]),
-    ));
-    script.extend(base(check_runs(&[]), statuses(&[])));
-    script.extend(base(
-        check_runs(&[
-            ("test", "completed", r#""failure""#),
-            ("lint", "in_progress", "null"),
-        ]),
-        statuses(&[]),
-    ));
-    script.extend(base(
-        check_runs(&[
-            ("test", "completed", r#""failure""#),
-            ("lint", "completed", r#""success""#),
-        ]),
-        statuses(&[]),
-    ));
-    let stub = Stub::start(script);
-    let h = harness(&stub, "base");
-    let answers: Vec<BaseCi> = (0..5).map(|_| h.github.base_ci(REPO).unwrap()).collect();
-    use BaseCi::{Green, Pending, Red};
-    assert_eq!(answers, [Green, Pending, Pending, Pending, Red]);
 }
 
 #[test]

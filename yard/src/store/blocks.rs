@@ -10,12 +10,8 @@ use rusqlite::{OptionalExtension, params};
 use super::{Store, StoreError, TicketState, text};
 use crate::types::{TicketId, Timestamp};
 
-/// The migration that adds `ticket_blocks`: applying it opens a row for each
-/// edge whose two tickets are open, starting then.
 /// A row of `ticket_blocks`: `(ticket, blocked_by, started_at, ended_at)`.
 pub type BlockRow = (TicketId, TicketId, Timestamp, Option<Timestamp>);
-
-pub(super) const MIGRATION: &str = "202612102330_ticket_blocks";
 
 /// One blocking ticket's line of `blocked[]`.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
@@ -32,39 +28,29 @@ pub struct BlockedStat {
     pub sole_secs: i64,
 }
 
+/// The data step of `0000_baseline`: the record starts when the store does.
+pub(super) fn start_record(
+    tx: &rusqlite::Transaction<'_>,
+    now: Timestamp,
+) -> Result<(), StoreError> {
+    tx.execute(
+        "INSERT INTO ticket_blocks_from (id, from_at) VALUES (1, ?1)
+         ON CONFLICT (id) DO UPDATE SET from_at = MAX(from_at, excluded.from_at)",
+        [now.0],
+    )?;
+    Ok(())
+}
+
 /// `blocked[]` and `blocked_from` of `GET /api/rounds`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BlockedReport {
     pub blocked: Vec<BlockedStat>,
     /// Where the record starts for the window: the latest of the window's
-    /// start, the migration's time and the daily delete's cut.
+    /// start, the store's start and the daily delete's cut.
     pub blocked_from: Timestamp,
 }
 
 impl Store {
-    /// The writes of the migration [`MIGRATION`], in its transaction: a row
-    /// from now for each edge whose two tickets are open, and the record's
-    /// start at now.
-    pub(super) fn backfill_blocks(&self) -> Result<(), StoreError> {
-        let now = self.now().0;
-        let open = text(&TicketState::Open)?;
-        self.conn.execute(
-            "INSERT INTO ticket_blocks (ticket, blocked_by, started_at)
-             SELECT deps.ticket_id, deps.blocked_by, ?1 FROM deps
-             JOIN tickets blocked ON blocked.id = deps.ticket_id
-             JOIN tickets blocker ON blocker.id = deps.blocked_by
-             WHERE blocked.state = ?2 AND blocker.state = ?2
-             ORDER BY deps.ticket_id, deps.blocked_by",
-            params![now, open],
-        )?;
-        self.conn.execute(
-            "INSERT INTO ticket_blocks_from (id, from_at) VALUES (1, ?1)
-             ON CONFLICT (id) DO UPDATE SET from_at = MAX(from_at, excluded.from_at)",
-            [now],
-        )?;
-        Ok(())
-    }
-
     /// Open the row for the edge "`ticket` is blocked by `by`", for a
     /// caller's transaction: only when both tickets are open and the edge
     /// has no open row.

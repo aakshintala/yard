@@ -22,6 +22,7 @@ pub enum Reason {
     BuildSlot,
     Memory,
     Disk,
+    Cpu,
     Host,
     NoTools,
     Paused,
@@ -36,12 +37,15 @@ pub enum Reason {
     MergeLock,
     OwnLimit,
     NoModel,
+    /// A dispatch stop on the host keeps the step's entries out (models.md,
+    /// amendment 2026-12-11).
+    DispatchStopped,
     Pass,
     Tick,
 }
 
 impl Reason {
-    pub const ALL: [Reason; 23] = [
+    pub const ALL: [Reason; 25] = [
         Reason::LaneCap,
         Reason::Outranked,
         Reason::RepoLanes,
@@ -49,6 +53,7 @@ impl Reason {
         Reason::BuildSlot,
         Reason::Memory,
         Reason::Disk,
+        Reason::Cpu,
         Reason::Host,
         Reason::NoTools,
         Reason::Paused,
@@ -63,6 +68,7 @@ impl Reason {
         Reason::MergeLock,
         Reason::OwnLimit,
         Reason::NoModel,
+        Reason::DispatchStopped,
         Reason::Pass,
         Reason::Tick,
     ];
@@ -77,6 +83,7 @@ impl Reason {
             Reason::BuildSlot => "build_slot",
             Reason::Memory => "memory",
             Reason::Disk => "disk",
+            Reason::Cpu => "cpu",
             Reason::Host => "host",
             Reason::NoTools => "no_tools",
             Reason::Paused => "paused",
@@ -91,6 +98,7 @@ impl Reason {
             Reason::MergeLock => "merge_lock",
             Reason::OwnLimit => "own_limit",
             Reason::NoModel => "no_model",
+            Reason::DispatchStopped => "dispatch_stopped",
             Reason::Pass => "pass",
             Reason::Tick => "tick",
         }

@@ -1,5 +1,7 @@
 {
   "after": "Every event reaches the store once, oldest first, after an outage.",
+  "blocked_by": [],
+  "blocks": [],
   "decisions": [
     {
       "id": "D-44-2",

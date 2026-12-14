@@ -24,8 +24,11 @@
 //! an [`Outcome`]; the host's `RUST_TEST_THREADS` as a line of the prompt
 //! ([`with_test_threads`]); the reading of `compaction_completed` and
 //! `fiber_started`; the job's effort as Fiber's thinking level; the usage
-//! a lost hub leaves; and `cost: null` read as an unknown cost.
+//! a lost hub leaves; `cost: null` read as an unknown cost; the window a
+//! lane's session compacts at as `compaction.tokens`; and [`forget`], which
+//! deletes a removed worktree's sessions through the hub.
 
+pub mod forget;
 pub mod hub;
 
 use crate::{Clock, Ended, Event, Handle, Outcome, Spec, Usage};
@@ -137,6 +140,21 @@ fn thinking_override(effort: Option<&str>) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// The settings a new session starts with, as `-c` overrides: the job's
+/// thinking level, and `compaction.tokens` when the job gives the window a
+/// lane's session compacts at (`docs/design/pipeline.md`, section 4).
+/// Fiber also compacts at `compaction.window_fraction` of the model's
+/// context, left at its default, so a window over what the model holds
+/// compacts at that fraction instead. A resumed session takes none: the
+/// hub resumes a session with no overrides.
+fn start_overrides(spec: &Spec) -> Vec<String> {
+    let mut overrides = thinking_override(spec.effort.as_deref());
+    if let Some(tokens) = spec.compact_tokens {
+        overrides.push(format!("compaction.tokens={tokens}"));
+    }
+    overrides
+}
+
 /// The hub's socket for a job: `FIBER_HOME` from the job's environment when
 /// it sets one, else the process's, else `~/.fiber`.
 pub fn socket(spec: &Spec) -> Result<PathBuf, String> {
@@ -234,7 +252,7 @@ pub(crate) fn attempt(
         model: spec.model.clone(),
         prompt: with_test_threads(spec),
         bounds: hub::Bounds::default(),
-        overrides: thinking_override(spec.effort.as_deref()),
+        overrides: start_overrides(spec),
         thinking: spec.effort.clone().filter(|e| !e.is_empty()),
         add_dirs: Vec::new(),
         resume: spec.resume.clone(),

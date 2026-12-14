@@ -143,7 +143,7 @@ mod tests {
         let fake = Fake::console();
         let nav = get(&fake, "https://yard.example.ts.net").unwrap();
         assert_eq!(fake.asked(), ["https://yard.example.ts.net/api/nav"]);
-        assert_eq!((nav.needs_you, nav.merged_today), (3, 31));
+        assert_eq!((nav.needs_you, nav.merged_today), (5, 31));
         assert_eq!(nav.works[0].slug, "eval");
         assert_eq!(
             nav.general,

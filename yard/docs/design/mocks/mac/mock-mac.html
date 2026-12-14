@@ -1,0 +1,363 @@
+<!doctype html>
+<!-- PROTOTYPE, throwaway: the Mac console under the 12-08 Slack-style rulings. Never committed as an example. -->
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Yard (Mac mock)</title>
+<style>
+@font-face { font-family: "Atkinson Hyperlegible Next"; font-weight: 400; src: url("fonts/AtkinsonHyperlegibleNext-Regular.woff2") format("woff2"); }
+@font-face { font-family: "Atkinson Hyperlegible Next"; font-weight: 700; src: url("fonts/AtkinsonHyperlegibleNext-Bold.woff2") format("woff2"); }
+:root { --ballast: #E9ECE6; --sheet: #FBFCFA; --ink: #1C2A24; --quiet: #5F6C65; --rule: #D3D9D1; --card: #fff;
+  --lamp: #F2B705; --lamp-soft: #FCEFC2; --owner: #1E5A44; --owner-ink: #F3F8F4; --tick: #2563C9; --tint: rgba(30,90,68,.05); }
+@media (prefers-color-scheme: dark) { :root { --ballast: #111613; --sheet: #161c18; --ink: #EEF1EC; --quiet: #93A097; --rule: #2A332D; --card: #1B221E;
+  --lamp-soft: #3A3115; --owner: #7FC8A4; --owner-ink: #111613; --tick: #6F8FF0; --tint: rgba(127,200,164,.06); color-scheme: dark; } }
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+body { background: var(--ballast); color: var(--ink); font: 400 15px/1.45 "Atkinson Hyperlegible Next", system-ui, sans-serif; overflow: hidden; }
+button, textarea { font: inherit; color: inherit; } button { cursor: pointer; }
+time, .num { font-family: system-ui, -apple-system, sans-serif; font-variant-numeric: tabular-nums; }
+#app { display: grid; grid-template-columns: var(--sw, 248px) 1fr; height: 100vh; }
+#app.split { grid-template-columns: var(--sw, 248px) minmax(320px, 1fr) var(--tw, 520px); }
+/* the gaps are drag handles: a 2px accent line while hovered, focused or dragged */
+.gh { position: fixed; top: 8px; bottom: 8px; width: 8px; cursor: col-resize; z-index: 4; outline: none; }
+.gh::after { content: ""; position: absolute; left: 3px; top: 0; bottom: 0; width: 2px; border-radius: 1px; background: var(--owner); opacity: 0; transition: opacity .1s; }
+.gh:hover::after, .gh.drag::after, .gh:focus-visible::after { opacity: 1; }
+body.resizing, body.resizing * { cursor: col-resize !important; user-select: none; }
+/* sidebar */
+.side { background: var(--ballast); display: flex; flex-direction: column; min-height: 0; border-right: 1px solid var(--rule); }
+.lights { height: 38px; flex: none; display: flex; gap: 8px; align-items: center; padding: 0 14px; -webkit-app-region: drag; }
+.lights i { width: 12px; height: 12px; border-radius: 50%; background: #ED6A5E; } .lights i:nth-child(2) { background: #F5BF4F; } .lights i:nth-child(3) { background: #61C554; }
+.brand { padding: 4px 16px 8px; display: flex; align-items: center; gap: 8px; }
+.brand b { font-size: 17px; } .hl { border: 0; background: none; padding: 2px 6px; border-radius: 6px; display: flex; gap: 5px; align-items: center; color: var(--quiet); font-size: 12px; } .hl:hover { background: color-mix(in srgb, var(--ink) 6%, transparent); }
+.live.paused { background: #D19A00; } .live.down { background: #C0392B; } .it .run { margin-left: auto; display: flex; gap: 5px; align-items: center; color: var(--quiet); font-size: 12px; } .it.on .run { color: var(--owner-ink); }
+.live { width: 8px; height: 8px; border-radius: 50%; background: #2E8B57; display: inline-block; flex: none; }
+.find { margin: 0 10px 8px; border: 1px solid var(--rule); background: var(--sheet); color: var(--quiet); border-radius: 8px; padding: 5px 10px; text-align: left; display: flex; gap: 8px; }
+.find kbd { margin-left: auto; font: 12px system-ui; color: var(--quiet); }
+.nav { overflow-y: auto; flex: 1; padding-bottom: 12px; }
+.sec { color: var(--quiet); font-size: 12px; font-weight: 700; margin: 14px 16px 3px; display: flex; align-items: center; min-height: 22px; }
+.sec .plus { margin-left: auto; margin-right: -6px; border: 0; background: none; color: var(--quiet); font-size: 17px; line-height: 1; width: 24px; height: 22px; border-radius: 6px; opacity: 0; } .sec:hover .plus, .showplus .sec .plus { opacity: 1; } .sec .plus:hover { background: color-mix(in srgb, var(--ink) 6%, transparent); color: var(--ink); }
+.it { display: flex; align-items: center; gap: 9px; width: calc(100% - 16px); margin: 0 8px; border: 0; background: none; border-radius: 7px; padding: 4px 8px; text-align: left; min-height: 30px; }
+.it:hover { background: color-mix(in srgb, var(--ink) 6%, transparent); }
+.it.on { background: var(--owner); color: var(--owner-ink); } .it.on .h { color: var(--owner-ink); }
+.it .h { width: 18px; text-align: center; color: var(--quiet); font-weight: 700; } .it span.n { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.it.unread span.n { font-weight: 700; } .it.muted { color: var(--quiet); }
+.badge { background: var(--lamp); color: #1c1c1c; border-radius: 9px; padding: 0 6px; font-size: 12px; font-weight: 700; min-width: 20px; text-align: center; }
+.it.needs .h { color: #9a7400; }
+.mk { width: 20px; height: 20px; border-radius: 5px; color: #fff; display: inline-grid; place-items: center; font-size: 11px; font-weight: 700; flex: none; }
+.sb-mk { position: relative; } .sb-mk .dotp { position: absolute; right: -2px; bottom: -2px; width: 8px; height: 8px; border-radius: 50%; background: #2E8B57; border: 2px solid var(--ballast); }
+/* panes */
+.pane { background: var(--sheet); display: flex; flex-direction: column; min-width: 0; min-height: 0; position: relative; }
+.pane + .pane { border-left: 1px solid var(--rule); }
+.top { height: 52px; flex: none; display: flex; align-items: center; gap: 10px; padding: 0 18px; transition: box-shadow .15s; position: relative; z-index: 2; background: var(--sheet); }
+.top.scrolled { box-shadow: 0 2px 8px rgba(0,0,0,.08); }
+.top h1 { font-size: 17px; margin: 0; } .top .sub { color: var(--quiet); font-size: 13px; }
+.top .place { color: var(--quiet); text-decoration: none; white-space: nowrap; } .top .place:hover { text-decoration: underline; }
+.top .tl { display: flex; align-items: baseline; gap: 10px; flex: none; } .top .tl b { font-size: 17px; } .top .tl small { color: var(--quiet); font-size: 13px; }
+.lst { font-size: 13px; color: var(--quiet); margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; } .lst b { color: var(--ink); font-weight: 600; } .wh .pl { color: var(--quiet); font-size: 12px; }
+.top .tt { font-weight: 700; flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.top .mem { display: flex; align-items: center; } .top .mem .mk { margin-left: -5px; border: 2px solid var(--sheet); width: 24px; height: 24px; border-radius: 50%; }
+.top .mem small { color: var(--quiet); margin-left: 4px; font-size: 13px; }
+.ib { border: 0; background: none; border-radius: 7px; min-width: 30px; height: 30px; color: var(--quiet); font-size: 18px; } .ib:hover { background: var(--ballast); color: var(--ink); }
+.sp { flex: 1; }
+.scroll { flex: 1; overflow-y: auto; min-height: 0; }
+.col { max-width: 860px; margin: 0 auto; padding: 8px 0 12px; }
+.day { display: flex; align-items: center; gap: 10px; color: var(--quiet); font-size: 12px; margin: 16px 20px 4px; }
+.day::before, .day::after { content: ""; flex: 1; height: 1px; background: var(--rule); }
+/* a channel entry: the root post, clamped, then the reply line */
+.ent { display: flex; gap: 12px; padding: 8px 20px; position: relative; cursor: pointer; border-radius: 0; }
+.ent:hover, .post:hover { background: var(--tint); }
+.ent.sel { background: color-mix(in srgb, var(--owner) 9%, transparent); }
+.av { width: 34px; height: 34px; border-radius: 8px; color: #fff; display: grid; place-items: center; font-weight: 700; flex: none; font-size: 14px; }
+.eb { flex: 1; min-width: 0; }
+.wh { display: flex; align-items: baseline; gap: 8px; } .wh b { font-weight: 700; } .wh time { color: var(--quiet); font-size: 12px; }
+.wh .ttl { font-weight: 700; color: var(--ink); }
+.need { background: var(--lamp-soft); border-radius: 5px; padding: 0 6px; font-size: 12px; font-weight: 700; }
+.md p { margin: 2px 0; } .md ul { margin: 2px 0; padding-left: 20px; } .md code { font: 13px ui-monospace, SFMono-Regular, monospace; background: var(--ballast); padding: 1px 4px; border-radius: 4px; }
+.et { font-weight: 700; font-size: 16px; } .wh.sm b { font-weight: 400; color: var(--quiet); font-size: 13px; }
+.clamp.two { -webkit-line-clamp: 2; }
+.clamp { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.c8 { display: -webkit-box; -webkit-line-clamp: 8; -webkit-box-orient: vertical; overflow: hidden; }
+.tp { display: contents; }
+.ib.ex { display: inline-grid; place-items: center; }
+#app.split.full { grid-template-columns: var(--sw, 248px) 1fr; } #app.full main.pane { display: none; }
+#app.full section.pane .scroll { padding: 0 max(0px, calc((100% - 860px) / 2)); } #app.full section.pane .box .in { max-width: 836px; margin: 0 auto; }
+.showmore { border: 0; background: none; padding: 2px 0; color: var(--owner); font-weight: 600; font-size: 13px; }
+/* the cards shell: each pane a rounded outlined card on the window base; the sidebar sits flat; nothing floats */
+#app.cards { background: var(--ballast); box-sizing: border-box; padding: 8px 8px 8px 0; column-gap: 8px; }
+.cards .side { background: none; border: 0; margin: -8px 0 -8px; }
+.cards .pane, .cards .pane + .pane { border: 1px solid rgba(0,0,0,.1); border-radius: 14px; overflow: hidden; }
+.cards .top.scrolled { box-shadow: 0 1px 0 rgba(0,0,0,.1); }
+.cards .scroll { scrollbar-width: none; } .cards .scroll::-webkit-scrollbar, .cards .nav::-webkit-scrollbar { display: none; } .cards .nav { scrollbar-width: none; }
+.cards .ent { margin: 0 8px; padding: 8px 12px; border-radius: 8px; }
+.cards .box { padding: 0 12px 12px; } .cards .box .in { max-width: none; border-radius: 22px; min-height: 44px; align-items: center; padding: 4px 4px 4px 18px; border: 1px solid rgba(0,0,0,.12); background: var(--card); }
+.cards .box textarea { height: 22px; } .cards .box .send { border-radius: 16px; height: 34px; } .cards .box .hint:empty { display: none; }
+.cards .find { border-radius: 18px; padding: 6px 14px; }
+.rp { display: inline-flex; align-items: center; gap: 0; margin-top: 4px; font-size: 13px; border-radius: 6px; padding: 2px 6px 2px 2px; margin-left: -2px; }
+.ent:hover .rp { background: var(--card); box-shadow: 0 0 0 1px var(--rule); }
+.rp .mk { margin-right: 2px; } .rp b { color: var(--owner); margin: 0 8px 0 4px; } .rp .lr { color: var(--quiet); }
+.rp .more { color: var(--quiet); margin-left: 3px; } .rp b, .rp .lr { white-space: nowrap; }
+.rp .unr { width: 7px; height: 7px; border-radius: 50%; background: var(--tick); margin-left: 8px; }
+.ev { color: var(--quiet); font-size: 13px; padding: 2px 20px 2px 66px; }
+/* thread */
+.post { display: flex; gap: 12px; padding: 6px 20px; position: relative; }
+.post.cont { padding-top: 0; } .post.cont .av { visibility: hidden; height: 0; }
+.first { color: var(--quiet); font-size: 13px; padding: 12px 20px 4px 66px; }
+.hov { position: absolute; right: 16px; top: -14px; display: none; background: var(--card); border: 1px solid var(--rule); border-radius: 8px; box-shadow: 0 2px 8px rgba(0,0,0,.08); padding: 2px; }
+.post:hover .hov, .ent:hover .hov, .force .hov { display: flex; }
+.hov [data-pick] { width: auto; padding: 0 6px; white-space: nowrap; }
+.hov .sep { width: 1px; background: var(--rule); margin: 4px 3px; }
+.rx { display: flex; gap: 4px; margin-top: 4px; flex-wrap: wrap; } .rx button { border: 1px solid var(--rule); background: var(--card); border-radius: 12px; padding: 0 8px; font-size: 13px; height: 24px; } .rx button.me { border-color: var(--tick); background: color-mix(in srgb, var(--tick) 10%, transparent); }
+.pick { position: fixed; z-index: 10; background: var(--card); border: 1px solid var(--rule); border-radius: 10px; box-shadow: 0 8px 28px rgba(0,0,0,.16); padding: 6px; display: grid; grid-template-columns: repeat(8, 32px); } .pick button { border: 0; background: none; height: 32px; border-radius: 6px; font-size: 18px; } .pick button:hover { background: var(--ballast); }
+.hov button { border: 0; background: none; border-radius: 6px; width: 30px; height: 28px; color: var(--quiet); } .hov button:hover { background: var(--ballast); color: var(--ink); }
+.qc { border: 1px solid var(--rule); border-left: 3px solid var(--lamp); border-radius: 8px; padding: 8px 12px; margin: 6px 0; background: var(--card); }
+.qc .opts { display: flex; gap: 6px; margin-top: 6px; flex-wrap: wrap; } .qc .opts button { border: 1px solid var(--rule); border-radius: 7px; background: var(--sheet); padding: 3px 10px; }
+.qc .opts button.rec { border-color: var(--owner); }
+.qd { display: flex; gap: 8px; align-items: center; font-size: 14px; margin: 6px 0; color: var(--quiet); } .qd .chip { background: color-mix(in srgb, #2E8B57 16%, transparent); color: var(--ink); border-radius: 6px; padding: 0 6px; }
+/* the box: empty, with a placeholder naming where the message goes */
+.box { padding: 6px 20px 14px; flex: none; }
+.box .in { max-width: 860px; margin: 0 auto; border: 1px solid var(--rule); border-radius: 10px; background: var(--card); display: flex; align-items: flex-end; gap: 6px; padding: 6px 6px 6px 12px; }
+.box textarea { flex: 1; border: 0; background: none; resize: none; outline: none; line-height: 22px; height: 44px; max-height: 176px; padding: 0; }
+.box .send { border: 0; border-radius: 7px; background: var(--owner); color: var(--owner-ink); font-weight: 700; height: 30px; padding: 0 12px; opacity: .35; } .box.has .send { opacity: 1; }
+.box .hint { max-width: 860px; margin: 4px auto 0; color: var(--quiet); font-size: 12px; min-height: 16px; }
+.box .hint b { color: var(--ink); }
+/* menu */
+.menu { position: fixed; z-index: 10; background: var(--card); border: 1px solid var(--rule); border-radius: 9px; box-shadow: 0 8px 28px rgba(0,0,0,.16); padding: 4px; min-width: 200px; }
+.menu button { display: flex; gap: 10px; width: 100%; border: 0; background: none; border-radius: 6px; padding: 5px 10px; text-align: left; }
+.menu button:hover { background: var(--owner); color: var(--owner-ink); } .menu kbd { margin-left: auto; font: 12px system-ui; opacity: .7; }
+.menu hr { border: 0; border-top: 1px solid var(--rule); margin: 4px 6px; }
+.menu .q { color: var(--quiet); }
+.toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); background: var(--ink); color: var(--sheet); padding: 8px 14px; border-radius: 8px; font-size: 14px; z-index: 11; }
+/* home pane (variant b) */
+.hrow { display: flex; gap: 12px; align-items: flex-start; padding: 10px 20px; cursor: pointer; } .hrow:hover { background: var(--tint); }
+.hrow .wh .pl { color: var(--quiet); font-size: 13px; }
+.h2 { font-size: 13px; color: var(--quiet); font-weight: 700; margin: 18px 20px 4px; }
+.empty { color: var(--quiet); padding: 40px 20px; text-align: center; }
+/* ?dm=: several roles at once. A group chat's row shows two overlapped marks, each ringed in the column's base. */
+.sec .plus.on { opacity: 1; }
+.gm { display: inline-flex; flex: none; } .gm .mk { box-shadow: 0 0 0 2px var(--ballast); } .gm .mk + .mk { margin-left: -6px; } .it.on .gm .mk { box-shadow: 0 0 0 2px var(--owner); }
+.ev time { margin-left: 6px; font-size: 12px; } .ev .evm { color: #66736C; margin-right: 4px; }
+.scrim { position: fixed; inset: 0; z-index: 20; background: rgba(0,0,0,.22); display: grid; place-items: center; }
+.sheet { width: 380px; background: var(--card); border: 1px solid var(--rule); border-radius: 14px; box-shadow: 0 8px 28px rgba(0,0,0,.16); padding: 18px 18px 16px; }
+.sheet h2 { font-size: 17px; margin: 0 0 4px; } .sheet .sub { color: var(--quiet); font-size: 13px; margin: 0 0 10px; }
+.sheet .rl { display: flex; align-items: center; gap: 10px; width: 100%; border: 0; background: none; border-radius: 7px; padding: 6px 8px; text-align: left; min-height: 36px; }
+.sheet .rl:hover { background: color-mix(in srgb, var(--ink) 6%, transparent); } .sheet .rl .n { flex: 1; }
+.sheet .cb { width: 18px; height: 18px; border-radius: 5px; border: 1.5px solid var(--quiet); display: grid; place-items: center; font-size: 12px; font-weight: 700; flex: none; }
+.sheet .rl.on .cb { background: var(--owner); border-color: var(--owner); color: var(--owner-ink); }
+.sheet .acts { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
+.sheet .acts button { border: 1px solid var(--rule); background: var(--sheet); border-radius: 8px; padding: 5px 14px; font-size: 14px; }
+.sheet .acts button.pri { background: var(--owner); border-color: var(--owner); color: var(--owner-ink); font-weight: 700; }
+</style><meta http-equiv="Cache-Control" content="no-store"></head>
+<body><div id="app"></div>
+<script>
+const QS = new URLSearchParams(location.search), SYS = ["paused", "down"].includes(QS.get("sys")) ? QS.get("sys") : "running", SYSW = { running: "Running", paused: "Paused", down: "Down" }[SYS], sysDot = `<span class="live ${SYS}"></span>`;
+const V = QS.get("home") || "a"; const TT = new URLSearchParams(location.search).get("title") === "1";
+const COL = { owner: "#1E5A44", surveyor: "#2F5DA8", flywheel: "#7B3FA0", switchyard: "#B5452B", coordinator: "#B4306A", design: "#8A6A00", yardd: "#66736C" };
+const NAME = r => r === "owner" ? "You" : r === "yardd" ? "Yard" : r[0].toUpperCase() + r.slice(1);
+const esc = s => String(s ?? "").replace(/[&<>"]/g, x => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[x]);
+const av = r => `<span class="av" style="background:${COL[r]}">${r === "yardd" ? "◆" : NAME(r)[0]}</span>`;
+const mk = r => `<span class="mk" style="background:${COL[r]}">${r === "yardd" ? "◆" : NAME(r)[0]}</span>`;
+function md(s) { const out = []; let ul = false;
+  for (const ln of s.split("\n")) { const inl = esc(ln).replace(/\*\*(.+?)\*\*/g, "<b>$1</b>").replace(/`([^`]+)`/g, "<code>$1</code>");
+    if (/^\s*[-*] /.test(ln)) { if (!ul) { out.push("<ul>"); ul = true; } out.push(`<li>${inl.replace(/^\s*[-*] /, "")}</li>`); continue; }
+    if (ul) { out.push("</ul>"); ul = false; } if (ln.trim()) out.push(`<p>${inl}</p>`); }
+  if (ul) out.push("</ul>"); return out.join(""); }
+
+// Places. A channel is a piece of work or General; a Direct conversation is the owner and one role.
+const PLACES = [
+  { id: "general", kind: "ch", name: "general", needs: 0 },
+  { id: "fiber", kind: "ch", name: "fiber", needs: 1, unread: true },
+  { id: "console", kind: "ch", name: "console", needs: 0, unread: true },
+  { id: "flaky-tests", kind: "ch", name: "flaky-tests", needs: 0 },
+  { id: "box-install", kind: "ch", name: "box-install", needs: 0, muted: true },
+  { id: "@surveyor", kind: "dm", role: "surveyor", needs: 1, live: true },
+  { id: "@flywheel", kind: "dm", role: "flywheel", needs: 0, live: true, unread: true },
+  { id: "@switchyard", kind: "dm", role: "switchyard", needs: 0 },
+  { id: "@coordinator", kind: "dm", role: "coordinator", needs: 0, live: true },
+  { id: "@design", kind: "dm", role: "design", needs: 0, live: true },
+];
+// Threads in #console, oldest first. Done threads are drawn exactly as open ones.
+const T = [
+  { id: 1, day: "Saturday 6 December", at: "16:02", by: "design", title: "Amendment 19: one quiet bar", done: true,
+    text: "The thread's bar is **one row**: the place, the title, the members and `⋯`.\n- No rule under it\n- A soft shadow once scrolled", reps: ["owner", "surveyor"], n: 6, last: "Sat 17:40" },
+  { id: 2, day: "Sunday 7 December", at: "10:15", by: "coordinator", title: "Console 31 merged", done: true,
+    text: "Console 31 (#812) is merged at `133becd3`. Channel reads now page by root id.", reps: [], n: 0 },
+  { id: 3, day: "Sunday 7 December", at: "11:48", by: "owner", title: "The phone's bars feel heavy",
+    text: "On the phone the top and bottom bars take a lot of room. Can they float over the list like Messages does?", reps: ["design", "surveyor"], n: 11, last: "Sun 19:02", done: true },
+  { id: 4, day: "Today", at: "09:31", by: "surveyor", title: "Console 59: spacing lands today",
+    text: "t-391 is in review. Day lines and entries follow **Spacing**; the root text clamps to three lines.", reps: ["flywheel"], n: 2, last: "10:05" },
+  { id: 5, day: "Today", at: "14:20", by: "design", title: "Slack style throughout", needs: true,
+    text: "The console started as a forum and became a chat, and some forum rules are still in force:\n- done threads dim\n- entries are plain text cut at 600 bytes\n- the box starts with `#general` or `@role` typed in\n\nShould a done thread look like any other?", reps: ["owner"], n: 3, last: "15:12", unread: true },
+];
+const POSTS = [
+  { by: "design", at: "14:20", md: T[4].text },
+  { by: "owner", at: "14:41", md: "Yeah, in Slack finished messages don't dim or go away, they're just there. You scroll up to see them." },
+  { by: "design", at: "15:12", md: "Then a thread is done when its work finishes, and nothing about its entry changes.", q: { q: "Where does Mark done live?", opts: ["Only in ⋯ (recommended)", "A button in the bar", "Nowhere: yard sets it"] } },
+];
+// ?dm=tag: a role joins a direct thread by being tagged; ?dm=group: a chat with several roles is its own row under Direct; &pick=1 shows the "New chat" sheet.
+const DM = ["tag", "group"].includes(QS.get("dm")) ? QS.get("dm") : "", GRP = ["surveyor", "flywheel"];
+let pick = DM === "group" && QS.get("pick") === "1"; const picked = new Set(GRP);
+if (DM === "group") PLACES.push({ id: "grp", kind: "grp", roles: GRP, needs: 0 });
+const SF = "Surveyor, Flywheel", MEM3 = ["owner", "surveyor", "flywheel"];
+const DMT = DM === "tag" ? { "@surveyor": [
+  { id: 100, day: "Sunday 7 December", at: "17:05", by: "surveyor", text: "Fiber 0.0.2's spec is in: 14 of 22 tickets are done, and the rest are filed against the lens order.", reps: ["owner"], n: 2, last: "Sun 18:10", where: "Surveyor" },
+  { id: 101, day: "Today", at: "11:20", by: "owner", text: "Fiber 0.0.2 looks like it slips past Friday. **@Flywheel**, can t-196 go ahead of the Settings tickets so the date holds?", reps: ["surveyor", "flywheel"], n: 2, last: "12:04", unread: true, where: SF, mem: MEM3,
+    ps: [{ by: "owner", at: "11:20" }, { ev: "Flywheel added by You", at: "11:20" },
+      { by: "surveyor", at: "11:34", md: "Friday holds only if t-196 merges by Thursday noon. The spec work is done; the date hangs on that one ticket." },
+      { by: "flywheel", at: "12:04", md: "t-196 is parked on spend. I can move it ahead of Settings 1 and 3 and start it at 14:00; it should merge Thursday morning." }] },
+  { id: 102, day: "Today", at: "13:02", by: "surveyor", needs: true, text: "Fiber 0.0.2: which lens first? A question with three options, waiting on you.", reps: [], n: 0, where: "Surveyor" }] }
+  : DM === "group" ? { grp: [
+  { id: 200, day: "Sunday 7 December", at: "18:20", by: "owner", text: "A chat for the 0.0.2 release: dates, scope cuts, and what flywheel needs from the spec.", reps: ["surveyor", "flywheel"], n: 4, last: "Sun 19:02", where: SF, mem: MEM3 },
+  { id: 201, day: "Today", at: "11:20", by: "owner", text: "Fiber 0.0.2 looks like it slips past Friday. What would it take to hold the date?", reps: ["surveyor", "flywheel"], n: 2, last: "12:04", unread: true, where: SF, mem: MEM3,
+    ps: [{ by: "owner", at: "11:20" },
+      { by: "surveyor", at: "11:34", md: "Friday holds only if t-196 merges by Thursday noon. The spec work is done; the date hangs on that one ticket." },
+      { by: "flywheel", at: "12:04", md: "t-196 is parked on spend. I can move it ahead of Settings 1 and 3 and start it at 14:00; it should merge Thursday morning." }] },
+  { id: 202, day: "Today", at: "14:30", by: "flywheel", text: "t-196 is unparked and building on the Mac. Merge expected Thursday morning; I'll post here if it slips.", reps: ["surveyor"], n: 1, last: "14:41", where: SF, mem: MEM3 }] } : {};
+const ALLT = [...T, ...Object.values(DMT).flat()];
+let place = "console", open = null, menuEl = null, full = !!QS.get("full"); const RX = { 'e4': { '👍': ['flywheel'] }, 'p1': { '✅': ['design'] } };
+const rxHtml = k => { const r = RX[k] || {}; const ks = Object.keys(r).filter(e => r[e].length); return ks.length ? `<div class="rx">${ks.map(e => `<button class="${r[e].includes('owner') ? 'me' : ''}" data-react="${e}" title="${r[e].map(NAME).join(', ')}">${e} <span class="num">${r[e].length}</span></button>`).join('')}</div>` : ''; };
+const P = id => PLACES.find(p => p.id === id);
+const placeName = p => p.kind === "ch" ? "#" + p.name : p.kind === "grp" ? p.roles.map(NAME).join(", ") : NAME(p.role);
+const ph = p => p.kind === "grp" ? `Message ${p.roles.map(NAME).join(" and ")}` : p.kind === "dm" ? `Message ${NAME(p.role)}` : `New thread in #${p.name}`;
+
+function side() {
+  const needsAll = PLACES.reduce((a, p) => a + p.needs, 0);
+  const it = p => `<button class="it${place === p.id ? " on" : ""}${p.unread ? " unread" : ""}${p.muted ? " muted" : ""}${p.needs ? " needs" : ""}" data-go="${p.id}">
+    ${p.kind === "ch" ? `<span class="h">#</span>` : p.kind === "grp" ? `<span class="gm">${p.roles.map(mk).join("")}</span>` : `<span class="sb-mk">${mk(p.role)}${p.live ? '<i class="dotp"></i>' : ""}</span>`}
+    <span class="n">${p.kind === "ch" ? esc(p.name) : placeName(p)}</span>${p.needs ? `<span class="badge num">${p.needs}</span>` : ""}</button>`;
+  return `<nav class="side"><div class="lights"><i></i><i></i><i></i></div>
+    <div class="brand"><b>Yard</b><button class="hl" data-go="system" title="System: ${SYSW}" aria-label="System: ${SYSW}">${sysDot}${SYS === "running" ? "" : `<span>${SYSW}</span>`}</button></div>
+    <button class="find">⌕ Search<kbd>⌘K</kbd></button>
+    <div class="nav">
+      ${V === "b" ? `<button class="it${place === "home" ? " on" : ""}" data-go="home"><span class="h">⌂</span><span class="n">Home</span></button>` : ""}
+      <button class="it needs${place === "needs" ? " on" : ""}" data-go="needs"><span class="h">!</span><span class="n">Inbox</span>${needsAll ? `<span class="badge num">${needsAll}</span>` : ""}</button>
+      <div class="sec">Channels<button class="plus" title="New channel" aria-label="New channel">+</button></div>${PLACES.filter(p => p.kind === "ch").map(it).join("")}
+      <div class="sec">Direct${DM === "group" ? '<button class="plus on" title="New chat" aria-label="New chat" data-newchat>+</button>' : ""}</div>${PLACES.filter(p => p.kind === "dm" || p.kind === "grp").map(it).join("")}
+      <div class="sec">Yard</div><button class="it"><span class="h">▤</span><span class="n">Tickets</span><span class="badge num" style="background:none;color:inherit">132</span></button><button class="it${place === "system" ? " on" : ""}" data-go="system"><span class="h">◎</span><span class="n">System</span>${SYS === "running" ? "" : `<span class="run">${sysDot}${SYSW}</span>`}</button><button class="it"><span class="h">▥</span><span class="n">Reports</span></button>
+    </div></nav>`;
+}
+const hov = `<div class="hov"><button title="Agreed (+1)" data-react="+1">+1</button><button title="Seen 👍" data-react="👍">👍</button><button title="React 👀" data-react="👀">👀</button><button title="Add reaction" aria-label="Add reaction" data-pick>☺︎+</button><span class="sep"></span><button title="Reply in thread" aria-label="Reply in thread" data-rit>💬</button><button title="Forward" aria-label="Forward" data-fwd>↪︎</button><button title="More" aria-label="More" data-menu>⋮</button></div>`;
+function entry(t, o = {}) {
+  return `<div class="ent${open === t.id ? " sel" : ""}" data-open="${t.id}" data-ctx data-k="e${t.id}">${av(t.by)}<div class="eb">
+    ${TT ? `<div class="et">${esc(t.title)}${t.needs ? ' <span class="need">Needs you</span>' : ""}</div><div class="wh sm"><b>${NAME(t.by)}</b><time>${t.at}</time></div>` : `<div class="wh"><b>${NAME(t.by)}</b><time>${t.at}</time>${o.ch ? `<span class="pl">${o.ch}</span>` : ""}${t.needs ? '<span class="need">Needs you</span>' : ""}</div>`}
+    <div class="md${o.c2 ? " clamp two" : t.needs ? "" : TT ? " clamp two" : " c8"}">${md(t.text)}</div>${o.c2 ? `<div class="lst"><b>${NAME(t.lastBy)}:</b> ${esc(t.lastText)}</div>` : ""}${rxHtml("e" + t.id)}
+    ${t.n ? `<div class="rp">${t.reps.slice(0, 3).map(mk).join("")}${t.reps.length > 3 ? `<span class="more num">+${t.reps.length - 3}</span>` : ""}<b>${t.n} ${t.n === 1 ? "reply" : "replies"}</b><span class="lr">Last reply ${t.last}</span>${t.unread && !o.c2 ? '<i class="unr"></i>' : ""}</div>` : ""}
+  </div>${hov}</div>`;
+}
+function channel() {
+  const p = P(place);
+  if (DMT[p.id]) { let day = "", rows = ""; const ts = DMT[p.id], nd = ts.filter(t => t.needs).length;
+    for (const t of ts) { if (t.day !== day) { rows += `<div class="day">${t.day}</div>`; day = t.day; } rows += entry(t); }
+    return `<div class="top"><div class="tp"><h1>${placeName(p)}</h1><span class="sub">${ts.length} threads${nd ? `, ${nd} needs you` : ""}</span></div><span class="sp"></span><button class="ib" aria-label="Chat actions" data-menu="ch">⋯</button></div>
+    <div class="scroll" data-bottom><div class="col">${rows}</div></div>${box(ph(p))}`; }
+  if (p.id !== "console") return `<div class="top"><h1>${placeName(p)}</h1></div><div class="scroll"><div class="empty">Only #console has threads in this mock.</div></div>${box(ph(p))}`;
+  let day = "", rows = "";
+  for (const t of T) { if (t.day !== day) { rows += `<div class="day">${t.day}</div>`; day = t.day; } rows += entry(t); }
+  return `<div class="top"><div class="tp"><h1>#console</h1><span class="sub">5 threads, 1 needs you</span></div><span class="sp"></span><button class="ib" aria-label="Channel actions" data-menu="ch">⋯</button></div>
+    <div class="scroll" data-bottom><div class="col">${rows}</div></div>${box(ph(p))}`;
+}
+function box(placeholder, hint = "") {
+  return `<div class="box"><div class="in"><textarea placeholder="${esc(placeholder)}" aria-label="${esc(placeholder)}"></textarea><button class="send">Send</button></div><div class="hint">${hint}</div></div>`;
+}
+// Expand widens the thread card over the channel's space; the same button then collapses it. ?full=1 opens expanded.
+const fullBtn = () => `<button class="ib ex" aria-label="${full ? "Collapse thread" : "Expand thread"}" title="${full ? "Collapse thread" : "Expand thread to the channel's width"}" aria-pressed="${full}" data-full><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">${full ? "<path d=\"M9.5 2.5v4h4M9.5 6.5l4.5-4.5M6.5 13.5v-4h-4M6.5 9.5L2 14\"/>" : "<path d=\"M10 2.5h3.5V6M13.5 2.5L9 7M6 13.5H2.5V10M2.5 13.5L7 9\"/>"}</svg></button>`;
+// A clamped post gets "Show more" only when its text is cut.
+function showMore(root) { root.querySelectorAll(".md.c8").forEach(m => { if (m.scrollHeight > m.clientHeight + 2) m.insertAdjacentHTML("afterend", `<button class="showmore" data-showmore>Show more</button>`); }); }
+function thread() {
+  const t = ALLT.find(x => x.id === open);
+  const members = t.mem || ["owner", ...new Set([t.by, ...t.reps])].filter((v, i, a) => a.indexOf(v) === i);
+  const posts = (t.id === 5 ? POSTS : t.ps ? t.ps.map(x => x.ev ? x : { ...x, md: x.md || t.text }) : [{ by: t.by, at: t.at, md: t.text }]).map((x, i, a) => {
+    if (x.ev) return `<div class="ev"><span class="evm" aria-hidden="true">◆</span>${esc(x.ev)}<time>${x.at}</time></div>`;
+    const cont = i && a[i - 1].by === x.by;
+    const q = x.q ? `<div class="qc"><b>${esc(x.q.q)}</b><div class="opts">${x.q.opts.map((o, j) => `<button class="${j ? "" : "rec"}">${esc(o)}</button>`).join("")}</div></div>` : "";
+    return `<div class="post${cont ? " cont" : ""}" data-ctx data-k="p${i}">${av(x.by)}<div class="eb">${cont ? "" : `<div class="wh"><b>${NAME(x.by)}</b><time>${x.at}</time></div>`}<div class="md">${md(x.md)}</div>${q}${rxHtml("p" + i)}</div>${hov}</div>`; }).join("");
+  const doneLine = t.done ? `<div class="ev">Yard marked this thread done when Console 19 merged. A reply reopens it.</div>` : "";
+  return `<div class="top"><div class="tp"><span class="tl"><b>Thread</b><small>${t.where ? esc(t.where) : "# console"}</small></span>
+    <span class="sp"></span><span class="mem">${members.map(mk).join("")}<small>${members.length}</small></span></div><button class="ib" aria-label="Thread actions" data-menu="th">⋯</button>${fullBtn()}<button class="ib" aria-label="Close" data-close>×</button></div>
+    <div class="scroll">${t.where ? "" : `<div class="first">About Console 21. Continues from “The phone's bars feel heavy”.</div>`}${posts}${doneLine}</div>
+    ${box(t.done ? "Reply (reopens the thread)" : "Reply", "")}`;
+}
+function needs() {
+  const dm = { id: 0, by: "surveyor", at: "13:02", needs: true, text: "Fiber 0.0.2: which lens first? A question with three options, waiting on you.", reps: [], n: 0 };
+  const nd = [...T.filter(t => t.needs).map(t => entry(t, { ch: "#console" })), entry(dm, { ch: "Surveyor" }).replace('data-open="0"', 'data-go="@surveyor"')];
+  const un = [{ ...T[3], lastBy: "flywheel", lastText: "Merged at 10:05. The day lines now match Spacing on both shells." }, { ...T[2], lastBy: "design", lastText: "Floating bars it is: the phone mock shows one pill and a capsule box." }].map(t => entry(t, { ch: "#console", c2: true }));
+  return `<div class="top"><div class="tp"><h1>Inbox</h1><span class="sub">${nd.length} need you, ${un.length} unread</span></div></div><div class="scroll"><div class="col"><div class="h2">Needs you</div>${nd.join("")}<div class="h2">Unread</div>${un.join("")}</div></div>`;
+}
+function home() {
+  const recent = [...T].reverse().slice(0, 4).map(t => `<div class="hrow" data-open="${t.id}" data-in="console">${av(t.by)}<div class="eb"><div class="wh"><b>${esc(t.title)}</b><span class="pl">#console</span><time>${t.last || t.at}</time></div><div class="md clamp">${md(t.text)}</div></div></div>`).join("");
+  return `<div class="top"><h1>Home</h1></div><div class="scroll"><div class="col"><div class="h2">Needs you</div>${needs().match(/<div class="col">([\s\S]*)<\/div><\/div>$/)[1]}<div class="h2">Recent activity</div>${recent}</div></div>`;
+}
+function render() {
+  const main = place === "needs" ? needs() : place === "system" ? `<div class="top"><div class="tp"><h1>System</h1><span class="sub">${SYSW}</span></div></div><div class="scroll"><div class="empty">The System page as Amendment 13 draws it. Not mocked here.</div></div>` : place === "home" ? home() : place === "between" ? `<div class="top"><h1>Between roles</h1><span class="sub">Threads with no owner in them, started order</span></div><div class="scroll"><div class="empty">Drawn as a channel: oldest at the top, newest at the foot.</div></div>` : channel();
+  const app = document.getElementById("app");
+  app.className = "cards" + (open ? " split" : "") + (open && full ? " full" : "") + (QS.get("plus") ? " showplus" : "");
+  app.innerHTML = side() + `<main class="pane">${main}</main>` + (open ? `<section class="pane">${thread()}</section>` : "");
+  const H = new URLSearchParams(location.search).get("hover"); if (H) app.querySelector(`[data-k="${H}"]`)?.classList.add("force");
+  showMore(app);
+  app.querySelectorAll("[data-bottom]").forEach(s => s.scrollTop = s.scrollHeight);
+  app.querySelectorAll(".scroll").forEach(s => s.onscroll = () => s.previousElementSibling?.classList.toggle("scrolled", s.scrollTop > 0));
+  app.querySelectorAll(".box").forEach(b => { const ta = b.querySelector("textarea"); ta.oninput = () => {
+    b.classList.toggle("has", !!ta.value.trim()); const b0 = 22; ta.style.height = b0 + "px"; ta.style.height = Math.min(176, Math.max(b0, ta.scrollHeight)) + "px";
+    const m = ta.value.match(/@(surveyor|flywheel|switchyard|coordinator|design)\b/gi);
+    b.querySelector(".hint").innerHTML = m && !open ? `Also sends to <b>${[...new Set(m)].map(x => NAME(x.slice(1).toLowerCase())).join(", ")}</b>` : ""; }; });
+  app.insertAdjacentHTML("beforeend", gh("s", "Resize sidebar") + (open && !full ? gh("t", "Resize thread") : "")); applyW();
+  if (pick) app.insertAdjacentHTML("beforeend", `<div class="scrim" data-scrim><div class="sheet" role="dialog" aria-modal="true" aria-labelledby="nc-t"><h2 id="nc-t">New chat</h2>
+    ${["surveyor", "flywheel", "switchyard", "coordinator", "design"].map(r => `<button class="rl${picked.has(r) ? " on" : ""}" role="checkbox" aria-checked="${picked.has(r)}" data-pr="${r}">${mk(r)}<span class="n">${NAME(r)}</span><span class="cb">${picked.has(r) ? "✓" : ""}</span></button>`).join("")}
+    <div class="acts"><button data-cancel>Cancel</button><button class="pri" data-start>Start chat</button></div></div></div>`);
+}
+// Widths live in memory only. Sidebar 180-340px, channel at least 320px, thread card at least 460px.
+let SW = 248, TW = +QS.get("tw") || 520;
+const gh = (k, label) => `<div class="gh" data-gh="${k}" role="separator" aria-orientation="vertical" aria-label="${label}" tabindex="0"></div>`;
+function applyW() {
+  const app = document.getElementById("app"), fixed = 8 + 8 + (open ? 8 : 0); /* right padding and the gaps */
+  SW = Math.max(180, Math.min(340, SW, innerWidth - fixed - 320 - (open ? 460 : 0)));
+  if (open) TW = Math.max(460, Math.min(TW, innerWidth - fixed - SW - 320));
+  app.style.setProperty("--sw", SW + "px"); app.style.setProperty("--tw", TW + "px");
+  const at = sel => { const el = app.querySelector(sel); return el ? el.getBoundingClientRect().left - 8 : 0; };
+  app.querySelectorAll("[data-gh]").forEach(h => { const s = h.dataset.gh === "s";
+    h.style.left = at(s ? "main.pane" : "section.pane") + "px"; h.setAttribute("aria-valuenow", s ? SW : TW); });
+}
+addEventListener("resize", applyW);
+document.addEventListener("mousedown", e => { const h = e.target.closest("[data-gh]"); if (!h) return; e.preventDefault();
+  const s = h.dataset.gh === "s", x0 = e.clientX, w0 = s ? SW : TW; h.classList.add("drag"); document.body.classList.add("resizing");
+  const mv = ev => { const dx = ev.clientX - x0; if (s) SW = w0 + dx; else TW = w0 - dx; applyW(); };
+  addEventListener("mousemove", mv); addEventListener("mouseup", () => { removeEventListener("mousemove", mv); h.classList.remove("drag"); document.body.classList.remove("resizing"); }, { once: true }); });
+document.addEventListener("keydown", e => { const h = e.target.closest?.("[data-gh]"); if (!h || !["ArrowLeft", "ArrowRight"].includes(e.key)) return; e.preventDefault();
+  const d = e.key === "ArrowRight" ? 16 : -16; if (h.dataset.gh === "s") SW += d; else TW -= d; applyW(); });
+function toast(s) { const t = document.createElement("div"); t.className = "toast"; t.textContent = s; document.body.append(t); setTimeout(() => t.remove(), 1800); }
+function menu(x, y, kind) {
+  menuEl?.remove(); menuEl = document.createElement("div"); menuEl.className = "menu";
+  const sel = String(getSelection()).trim();
+  menuEl.innerHTML = kind === "th" ? `<button>Rename</button><button>Move to…</button><button>Summarise</button><button>Mute</button><hr><button data-t="Marked done. A reply reopens it.">Mark done</button>`
+    : kind === "ch" ? `<button>Mute channel</button><button>Channel details</button>`
+    : `${sel ? '<button>Quote<kbd>Q</kbd></button>' : ""}<button>Reply<kbd>R</kbd></button><button>Copy text<kbd>⌘C</kbd></button><button data-t="Link copied">Copy link</button><hr>
+       <button data-t="Opens the system share sheet: the ${sel ? "selection" : "post"} as a quote, with its author and place">Share…</button>`;
+  document.body.append(menuEl);
+  menuEl.style.left = Math.min(x, innerWidth - menuEl.offsetWidth - 8) + "px"; menuEl.style.top = Math.min(y, innerHeight - menuEl.offsetHeight - 8) + "px";
+}
+document.addEventListener("click", e => {
+  if (e.target.closest("[data-newchat]")) { pick = true; render(); return; }
+  if (pick) { const pr = e.target.closest("[data-pr]"); if (pr) { const r = pr.dataset.pr; picked.has(r) ? picked.delete(r) : picked.add(r); render(); return; }
+    if (e.target.closest("[data-start]")) { pick = false; place = "grp"; open = null; render(); return; }
+    if (e.target.closest("[data-cancel]") || !e.target.closest(".sheet")) { pick = false; render(); }
+    return; }
+  const m = e.target.closest(".menu button"); if (m) { if (m.dataset.t) toast(m.dataset.t); menuEl.remove(); menuEl = null; return; }
+  if (menuEl && !e.target.closest(".menu")) { menuEl.remove(); menuEl = null; }
+  const rb = e.target.closest("[data-react]"); if (rb) { e.stopPropagation(); const k = rb.closest("[data-k]").dataset.k, em = rb.dataset.react; RX[k] ??= {}; const who = RX[k][em] ??= []; const i = who.indexOf("owner"); i < 0 ? who.push("owner") : who.splice(i, 1); render(); return; }
+  const pk = e.target.closest("[data-pick]"); if (pk) { e.stopPropagation(); menuEl?.remove(); const k = pk.closest("[data-k]").dataset.k; menuEl = document.createElement("div"); menuEl.className = "pick"; menuEl.innerHTML = "👍 ✅ 👀 🎉 ❤️ 😂 🙏 🚀 ❓ ⚠️ 🔥 💯 👎 🤔 😅 ⏳".split(" ").map(x => `<button data-em="${x}">${x}</button>`).join(""); document.body.append(menuEl); const r = pk.getBoundingClientRect(); menuEl.style.left = Math.min(r.left, innerWidth - menuEl.offsetWidth - 8) + "px"; menuEl.style.top = (r.bottom + 4) + "px"; menuEl.onclick = ev => { const b = ev.target.closest("[data-em]"); if (!b) return; ev.stopPropagation(); RX[k] ??= {}; (RX[k][b.dataset.em] ??= []).includes("owner") || RX[k][b.dataset.em].push("owner"); menuEl.remove(); menuEl = null; render(); }; return; }
+  const rit = e.target.closest("[data-rit]"); if (rit) { e.stopPropagation(); const en = rit.closest("[data-open]"); if (en) { open = +en.dataset.open; render(); } document.querySelector("section.pane textarea")?.focus(); return; }
+  const fw = e.target.closest("[data-fwd]"); if (fw) { e.stopPropagation(); toast("Pick a role or channel; a new thread starts there with this post quoted"); return; }
+  const sh = e.target.closest("[data-share]"); if (sh) { e.stopPropagation(); toast("Opens the system share sheet: the post as a quote, with its author and place"); return; }
+  const mb = e.target.closest("[data-menu]"); if (mb) { const r = mb.getBoundingClientRect(); e.stopPropagation(); menu(r.left, r.bottom + 4, mb.dataset.menu); return; }
+  if (e.target.closest(".hov")) return;
+  if (e.target.closest("[data-full]")) { full = !full; render(); return; }
+  const sm = e.target.closest("[data-showmore]"); if (sm) { e.stopPropagation(); const m = sm.previousElementSibling, on = m.classList.toggle("c8"); sm.textContent = on ? "Show more" : "Show less"; return; }
+  if (e.target.closest("[data-close]")) { open = null; render(); return; }
+  const g = e.target.closest("[data-go]"); if (g) { place = g.dataset.go; open = null; render(); return; }
+  const o = e.target.closest("[data-open]"); if (o) { if (o.dataset.in) place = o.dataset.in; open = +o.dataset.open; render(); }
+});
+document.addEventListener("contextmenu", e => { const c = e.target.closest("[data-ctx]"); if (!c) return; e.preventDefault(); menu(e.clientX, e.clientY, "post"); });
+document.addEventListener("keydown", e => { if (e.key === "Escape") { if (menuEl) { menuEl.remove(); menuEl = null; } else if (open) { open = null; render(); } } });
+if (DM === "tag") { place = "@surveyor"; open = 101; } if (DM === "group") place = "grp";
+if (V === "b") place = "home"; if (QS.get("inbox")) place = "needs";
+const O = new URLSearchParams(location.search).get("open"); if (O) open = +O;
+render();
+</script></body></html>

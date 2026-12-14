@@ -921,6 +921,71 @@ fn a_retry_asks_the_rules_again() {
     assert_eq!(bench.tick().len(), 1, "a permission card passes mute");
 }
 
+/// A key that cannot be read for a tick loses no queued retry: once it is
+/// back, the retry is sent.
+#[test]
+fn a_retry_survives_a_tick_whose_key_cannot_be_read() {
+    let mut bench = bench("retry-key");
+    bench.device(1);
+    bench.fake.answer(500, None);
+    bench.post("surveyor", OWNER, PostKind::Question, None, "One?");
+    assert_eq!(bench.tick().len(), 1);
+    let path = key_path(&bench.config);
+    let good = std::fs::read(&path).unwrap();
+    std::fs::write(&path, b"short").unwrap();
+    bench.pass(Duration::from_secs(30));
+    assert!(
+        bench.pusher.tick(&bench.store).is_err(),
+        "the key is corrupt"
+    );
+    std::fs::write(&path, good).unwrap();
+    assert_eq!(bench.tick().len(), 1, "the retry is still queued");
+}
+
+/// Rename a table from a second connection, so the next query on it fails.
+fn rename_table(bench: &Bench, from: &str, to: &str) {
+    let other = rusqlite::Connection::open(&bench.config.database).unwrap();
+    other
+        .execute_batch(&format!("ALTER TABLE {from} RENAME TO {to}"))
+        .unwrap();
+}
+
+/// A database error while a due retry is handled loses neither it nor the
+/// retries not yet tried: once the database is back, both are sent.
+#[test]
+fn a_database_error_mid_queue_keeps_every_due_retry() {
+    let mut bench = bench("retry-mid-queue");
+    bench.device(1);
+    bench.device(2);
+    bench.fake.answer(500, None);
+    bench.fake.answer(500, None);
+    bench.post("surveyor", OWNER, PostKind::Question, None, "One?");
+    assert_eq!(bench.tick().len(), 2);
+    bench.pass(Duration::from_secs(30));
+    rename_table(&bench, "push_settings", "push_settings_away");
+    assert!(bench.pusher.tick(&bench.store).is_err());
+    assert!(bench.fake.take().is_empty());
+    rename_table(&bench, "push_settings_away", "push_settings");
+    assert_eq!(bench.tick().len(), 2, "both retries are still queued");
+}
+
+/// A database error in the key's cleanup loses no due retry either.
+#[test]
+fn a_database_error_in_key_cleanup_keeps_every_due_retry() {
+    let mut bench = bench("retry-cleanup");
+    bench.device(1);
+    bench.device(2);
+    bench.fake.answer(500, None);
+    bench.fake.answer(500, None);
+    bench.post("surveyor", OWNER, PostKind::Question, None, "One?");
+    assert_eq!(bench.tick().len(), 2);
+    bench.pass(Duration::from_secs(30));
+    rename_table(&bench, "push_subscriptions", "push_subscriptions_away");
+    assert!(bench.pusher.tick(&bench.store).is_err());
+    rename_table(&bench, "push_subscriptions_away", "push_subscriptions");
+    assert_eq!(bench.tick().len(), 2, "both retries are still queued");
+}
+
 /// A device's id is never given to another: a retry for a removed device
 /// reaches nobody, and the replacement is not silenced by the old device's
 /// console being in view.
@@ -1180,4 +1245,51 @@ fn the_live_transport_reads_retry_after_in_both_forms() {
     let later = answered("Fri, 31 Dec 9999 23:59:59 GMT");
     assert_eq!(later.status, 429);
     assert!(later.retry_after.unwrap() > Duration::from_secs(365 * 86_400));
+}
+
+/// A thread in a hidden channel that the owner owes sends its notification,
+/// as from any channel (console-api.md, Amendment 2026-12-06 (10)).
+#[test]
+fn a_question_in_a_hidden_channel_is_sent() {
+    let mut bench = bench("hidden");
+    let phone = bench.device(1);
+    bench
+        .store
+        .open_work(&crate::store::NewWork {
+            slug: "design".to_string(),
+            name: "Design".to_string(),
+            scope: "The look".to_string(),
+            keeper: None,
+            by: OWNER.to_string(),
+        })
+        .unwrap();
+    bench.store.set_hidden("design", true, OWNER).unwrap();
+    let root = bench
+        .store
+        .new_post_placed(
+            &NewPost {
+                sender: "surveyor".to_string(),
+                addressee: Some(OWNER.to_string()),
+                kind: PostKind::Question,
+                ticket: None,
+                reply_to: None,
+                body: "Ship the docs today?".to_string(),
+            },
+            &[],
+            &[],
+            Some("design"),
+            None,
+        )
+        .unwrap()
+        .id;
+    let got = bench.tick();
+    assert_eq!(got.len(), 1);
+    assert_eq!(
+        phone.open(&got[0]),
+        json!({ "role": "surveyor", "title": "Ship the docs today?", "thread": root })
+    );
+    assert!(
+        bench.store.work("design").unwrap().hidden,
+        "the post does not show it"
+    );
 }

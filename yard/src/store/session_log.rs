@@ -254,6 +254,23 @@ impl Store {
             .optional()?)
     }
 
+    /// Whether the job keyed `job` is of a closed ticket, merged or not. A
+    /// parked ticket is open, and a key that names no ticket is not closed.
+    pub fn job_ticket_closed(&self, job: &str) -> Result<bool, StoreError> {
+        let id =
+            crate::worker::key_ticket(job).and_then(|t| t.strip_prefix("t-")?.parse::<i64>().ok());
+        let Some(id) = id else {
+            return Ok(false);
+        };
+        let state: Option<String> = self
+            .conn
+            .query_row("SELECT state FROM tickets WHERE id = ?1", [id], |row| {
+                row.get(0)
+            })
+            .optional()?;
+        Ok(state == Some(text(&TicketState::Closed)?))
+    }
+
     /// The number the next event of the job keyed `job` gets: 0 before any.
     pub fn log_next(&self, job: &str) -> Result<u64, StoreError> {
         Ok(self

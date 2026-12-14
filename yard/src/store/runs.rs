@@ -73,6 +73,14 @@ impl Job {
             .as_deref()
             .is_some_and(|log| log.starts_with(NOT_STARTED))
     }
+
+    /// Whether the job did work: it ended, and the runner started it. A
+    /// reservation still open, or ended by `end_unstarted_job` because no
+    /// entry passed the pick, is not work started, so the ticket it belongs
+    /// to is still launching (`docs/design/models.md` section 3).
+    pub fn started(&self) -> bool {
+        self.state.is_some() && !self.never_started()
+    }
 }
 
 /// What a ticket's jobs used, as the sum of the values they recorded. A
@@ -441,6 +449,15 @@ impl Store {
             params![job.0, node],
         )?;
         Ok(())
+    }
+
+    /// The pipeline node recorded for a job by [`Store::set_job_node`].
+    pub fn job_node(&self, job: JobId) -> Result<Option<String>, StoreError> {
+        Ok(self.conn.query_row(
+            "SELECT node FROM jobs WHERE id = ?1",
+            params![job.0],
+            |row| row.get(0),
+        )?)
     }
 
     /// The ticket's newest job of `kind` that has not ended, from any run.

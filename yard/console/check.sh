@@ -20,6 +20,7 @@ here="$(cd "$(dirname "$0")" && pwd)"
 if command -v node >/dev/null 2>&1; then
   node --check "$here/app.js"
   node "$here/app.test.js"
+  node "$here/chrome_dump.test.js"
   node "$here/browser.test.js"
 else
   echo "check.sh: node not found, skipping the app.js syntax check"

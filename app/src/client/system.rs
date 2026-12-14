@@ -60,6 +60,10 @@ pub struct Running {
     pub ticket: String,
     pub title: String,
     pub step: String,
+    #[serde(default)]
+    pub host: Option<String>,
+    #[serde(default)]
+    pub since: Option<i64>,
 }
 
 /// `POST <origin>/api/decisions/<decision>/confirm`: the record is what the owner said.

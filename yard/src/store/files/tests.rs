@@ -756,3 +756,58 @@ fn an_id_is_never_given_twice() {
         "files"
     );
 }
+
+/// t-606: discarding a refused post's uploads drops their rows and the
+/// bytes no other row uses, and leaves another's upload and a posted file.
+#[test]
+fn discard_uploads_drops_only_the_posts_own_waiting_uploads() {
+    let world = world("discard");
+    let store = &world.store;
+    let shared = store
+        .add_file("a.txt", b"same", "flywheel", &limits())
+        .unwrap();
+    let alone = store
+        .add_file("b.txt", b"alone", "flywheel", &limits())
+        .unwrap();
+    let kept = store
+        .add_file("c.txt", b"same", "flywheel", &limits())
+        .unwrap();
+    let theirs = store
+        .add_file("d.txt", b"theirs", "surveyor", &limits())
+        .unwrap();
+    let posted = store
+        .add_file("e.txt", b"posted", "flywheel", &limits())
+        .unwrap();
+    store
+        .attach_files(post(store, "flywheel"), &[posted.id], "flywheel")
+        .unwrap();
+    let ids = [shared.id, alone.id, theirs.id, posted.id];
+    store.discard_uploads(&ids, "flywheel").unwrap();
+    assert!(store.file(shared.id).unwrap().is_none());
+    assert!(store.file(alone.id).unwrap().is_none());
+    let dir = store.files_dir().unwrap();
+    assert!(!dir.join(&alone.hash).exists(), "unused bytes kept");
+    assert!(dir.join(&kept.hash).is_file(), "shared bytes dropped");
+    assert!(store.file(kept.id).unwrap().is_some());
+    assert!(store.file(theirs.id).unwrap().is_some());
+    assert!(store.file(posted.id).unwrap().unwrap().post.is_some());
+}
+
+/// t-606: discarding inside a transaction that then rolls back loses
+/// nothing: the rows are back and the bytes are still on disk.
+#[test]
+fn discard_uploads_keeps_the_bytes_when_the_transaction_rolls_back() {
+    let world = world("discard-rollback");
+    let store = &world.store;
+    let upload = store
+        .add_file("a.txt", b"waiting", "flywheel", &limits())
+        .unwrap();
+    let refused: Result<(), StoreError> = store.joined(|| {
+        store.discard_uploads(&[upload.id], "flywheel")?;
+        Err(StoreError::BadSeen("rolled back".into()))
+    });
+    assert!(refused.is_err());
+    assert!(store.file(upload.id).unwrap().is_some(), "row lost");
+    let dir = store.files_dir().unwrap();
+    assert!(dir.join(&upload.hash).is_file(), "bytes lost");
+}

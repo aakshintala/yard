@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use rune::{El, Tx, col, row, text};
+use rune::{El, ScrollSpec, Tx, col, row, text};
 use rune_kit::{Button, ButtonVariant, Kit};
 
 use super::{Device, Screen, State, home, mark, settings};
@@ -170,22 +170,22 @@ pub fn view(p: &Picture, k: &Kit, back: bool, _device: &Device) -> El {
     } else {
         "No picture: your mark is shown."
     };
-    let mut buttons = row().gap(8.0).child(
+    let mut buttons = row().w_full().flex_wrap().gap(8.0).child(
         Button::new(if p.busy { "Sending" } else { "Choose a picture" })
             .variant(ButtonVariant::Contrast)
             .disabled(p.busy)
-            .on_press_tx(choose)
+            .on_press(choose)
             .build(k)
             .key("picture-choose"),
     );
     if p.hash.is_some() {
         buttons = buttons.child(
-            Button::new("Remove your picture")
-                .variant(ButtonVariant::Danger)
-                .disabled(p.busy)
-                .on_press(remove)
-                .build(k)
-                .key("picture-remove"),
+            super::wrapping("Remove your picture".into(), k, |b| {
+                b.variant(ButtonVariant::Danger)
+                    .disabled(p.busy)
+                    .on_press(remove)
+            })
+            .key("picture-remove"),
         );
     }
     let mut body = col()
@@ -216,7 +216,15 @@ pub fn view(p: &Picture, k: &Kit, back: bool, _device: &Device) -> El {
         .w_full()
         .h_full()
         .child(settings::head("Your picture", back, k))
-        .child(body)
+        .child(
+            col()
+                .key("picture-body")
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .scroll(ScrollSpec::default())
+                .child(body),
+        )
 }
 
 #[cfg(test)]
@@ -250,7 +258,7 @@ mod tests {
     /// Home, then Settings, then Your picture.
     fn sheet(fake: &Arc<Fake>) -> Runtime<State> {
         let mut rt = home(fake, PHONE);
-        click(&mut rt, "bar-settings");
+        click(&mut rt, "home-settings");
         click(&mut rt, "settings-picture");
         assert!(has(&rt, "picture"));
         rt
@@ -293,7 +301,7 @@ mod tests {
     fn settings_holds_your_picture_under_what_you_see() {
         let fake = Arc::new(Fake::console());
         let mut rt = home(&fake, PHONE);
-        click(&mut rt, "bar-settings");
+        click(&mut rt, "home-settings");
         assert!(texts(&rt).contains(&"What you see".to_owned()));
         compare(&mut rt, "settings-phone");
         click(&mut rt, "settings-picture");

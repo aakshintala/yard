@@ -22,6 +22,7 @@ pub struct FakeGit {
     pushed: RefCell<Vec<CommitSha>>,
     /// Every commit saved to the wip ref, oldest first.
     saved: RefCell<Vec<CommitSha>>,
+    commit_messages: RefCell<Vec<String>>,
     /// How many of the next `save_wip` calls fail, as a push the remote
     /// refuses.
     fail_wip: Cell<u32>,
@@ -145,6 +146,12 @@ pub struct FakeGit {
     /// Once [`FakeGit::track_changes`] is called, whether the worktree holds
     /// a change: what `changed` answers, before any other rule.
     dirty: Cell<Option<bool>>,
+    /// What the next `discard_strays` finds, and each discard so far: the
+    /// head it reset to and the paths it found.
+    strays: RefCell<Vec<String>>,
+    discards: RefCell<Vec<(CommitSha, Vec<String>)>>,
+    /// Make the next `discard_strays` fail, as a pass cut off mid-discard.
+    fail_discard: Cell<bool>,
 }
 
 #[cfg(test)]
@@ -187,6 +194,7 @@ impl FakeGit {
             parents: RefCell::new(HashMap::new()),
             pushed: RefCell::new(Vec::new()),
             saved: RefCell::new(Vec::new()),
+            commit_messages: RefCell::new(Vec::new()),
             fail_wip: Cell::new(0),
             real: RefCell::new(None),
             refuse_workflow_push: Cell::new(false),
@@ -247,6 +255,9 @@ impl FakeGit {
             on_push_saved: RefCell::new(None),
             trees: RefCell::new(HashMap::new()),
             dirty: Cell::new(None),
+            strays: RefCell::new(Vec::new()),
+            discards: RefCell::new(Vec::new()),
+            fail_discard: Cell::new(false),
         }
     }
 
@@ -261,6 +272,11 @@ impl FakeGit {
         self.branches.borrow().get(branch).cloned()
     }
 
+    /// The message of every commit `commit` made, oldest first.
+    pub fn commit_messages(&self) -> Vec<String> {
+        self.commit_messages.borrow().clone()
+    }
+
     /// Every commit `save_wip` pushed to the wip ref, oldest first.
     pub fn wip_saves(&self) -> Vec<CommitSha> {
         self.saved.borrow().clone()
@@ -271,6 +287,23 @@ impl FakeGit {
     /// git sees it.
     pub fn use_real_worktree(&self, git: super::live::LiveGit, worktree: Worktree) {
         *self.real.borrow_mut() = Some((git, worktree));
+    }
+
+    /// Leave `paths` in the worktree for the next `discard_strays` to find,
+    /// as a reviewer that wrote files does.
+    pub fn set_strays(&self, paths: &[&str]) {
+        *self.strays.borrow_mut() = paths.iter().map(|path| path.to_string()).collect();
+    }
+
+    /// Each `discard_strays` that found something: the head it reset to and
+    /// the paths it found.
+    pub fn discards(&self) -> Vec<(CommitSha, Vec<String>)> {
+        self.discards.borrow().clone()
+    }
+
+    /// Make the next `discard_strays` fail, leaving the strays in place.
+    pub fn fail_next_discard(&self) {
+        self.fail_discard.set(true);
     }
 
     /// Make the next `save_wip` fail.
@@ -971,7 +1004,7 @@ impl Git for FakeGit {
         Ok(self.changed_now())
     }
 
-    fn commit(&self, _worktree: &Worktree, _message: &str) -> Result<CommitSha, PortError> {
+    fn commit(&self, _worktree: &Worktree, message: &str) -> Result<CommitSha, PortError> {
         if self.fail_commit.replace(false) {
             return Err(PortError::Failed {
                 port: "git",
@@ -990,6 +1023,7 @@ impl Git for FakeGit {
         if self.dirty.get().is_some() {
             self.dirty.set(Some(false));
         }
+        self.commit_messages.borrow_mut().push(message.to_string());
         let head = self.new_commit();
         let parent = self.branch_head();
         self.parents.borrow_mut().insert(head.clone(), parent);
@@ -1124,6 +1158,36 @@ impl Git for FakeGit {
         self.markers.borrow_mut().clear();
         *self.head.borrow_mut() = Some(to.clone());
         Ok(())
+    }
+
+    fn stray_paths(&self, _worktree: &Worktree) -> Result<Vec<String>, PortError> {
+        match self.real.borrow().as_ref() {
+            Some((git, real)) => git.stray_paths(real),
+            None => Ok(self.strays.borrow().clone()),
+        }
+    }
+
+    /// With a real worktree, the real one's strays, reset to its own head:
+    /// the fake's commits are not in it.
+    fn discard_strays(
+        &self,
+        _worktree: &Worktree,
+        to: &CommitSha,
+    ) -> Result<Vec<String>, PortError> {
+        if self.fail_discard.replace(false) {
+            return Err(PortError::Failed {
+                port: "git",
+                message: "discard cut off".to_string(),
+            });
+        }
+        let found = match self.real.borrow().as_ref() {
+            Some((git, real)) => git.discard_strays(real, &git.current_head(real)?)?,
+            None => std::mem::take(&mut *self.strays.borrow_mut()),
+        };
+        if !found.is_empty() {
+            self.discards.borrow_mut().push((to.clone(), found.clone()));
+        }
+        Ok(found)
     }
 
     fn tree(&self, _worktree: &Worktree, commit: &CommitSha) -> Result<String, PortError> {

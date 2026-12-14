@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 
 use super::{
     BaseCi, Check, FailedLog, GitHub, IssueClose, OpenPr, PrSnapshot, Rerun, Reruns, ReviewStatus,
+    Squash,
 };
 use crate::config::Config;
 use crate::ports::PortError;
@@ -396,6 +397,14 @@ impl Redacting<'_> {
     pub fn clean(&self, text: &str) -> String {
         self.redactor.redact_with(text, &self.github.held_tokens())
     }
+
+    /// The squash commit's title and message, each redacted.
+    fn squash(&self, squash: &Squash) -> Squash {
+        Squash {
+            title: self.clean(&squash.title),
+            message: self.clean(&squash.message),
+        }
+    }
 }
 
 impl GitHub for Redacting<'_> {
@@ -416,6 +425,15 @@ impl GitHub for Redacting<'_> {
         self.github.fetch_pr(repo, pr)
     }
 
+    fn fetch_pr_within(
+        &self,
+        repo: &str,
+        pr: PrNumber,
+        within: std::time::Duration,
+    ) -> Result<PrSnapshot, PortError> {
+        self.github.fetch_pr_within(repo, pr, within)
+    }
+
     fn post_status(
         &self,
         repo: &str,
@@ -433,8 +451,14 @@ impl GitHub for Redacting<'_> {
         self.github.set_pr_title(repo, pr, &self.clean(title))
     }
 
-    fn merge(&self, repo: &str, pr: PrNumber, head: &CommitSha) -> Result<CommitSha, PortError> {
-        self.github.merge(repo, pr, head)
+    fn merge(
+        &self,
+        repo: &str,
+        pr: PrNumber,
+        head: &CommitSha,
+        squash: &Squash,
+    ) -> Result<CommitSha, PortError> {
+        self.github.merge(repo, pr, head, &self.squash(squash))
     }
 
     fn mark_ready(&self, repo: &str, pr: PrNumber) -> Result<(), PortError> {
@@ -446,9 +470,11 @@ impl GitHub for Redacting<'_> {
         repo: &str,
         pr: PrNumber,
         head: &CommitSha,
+        squash: &Squash,
         watch: &std::sync::Arc<crate::types::LockWatch>,
     ) -> Result<CommitSha, PortError> {
-        self.github.merge_unless_lost(repo, pr, head, watch)
+        self.github
+            .merge_unless_lost(repo, pr, head, &self.squash(squash), watch)
     }
 
     fn post_resolution(

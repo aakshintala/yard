@@ -4,10 +4,10 @@
 //! ticket holds for the first time is created ranked last (a trigger on
 //! `tickets`), and `yard milestone rank` moves one.
 
-use rusqlite::{OptionalExtension, Transaction, params};
+use rusqlite::{OptionalExtension, params};
 use serde::Serialize;
 
-use super::tickets::{Milestones, bad_why, labels_text};
+use super::tickets::{Milestones, bad_why};
 use super::{Store, StoreError};
 
 /// The event `yard milestone rank` appends.
@@ -55,33 +55,6 @@ pub fn series_label(title: &str) -> Option<String> {
     }
     .to_lowercase();
     (!word.is_empty()).then(|| format!("area:{word}"))
-}
-
-/// The data step of migration `202612112000_milestones`: every ticket whose
-/// title has a series word gains its `area:` label. The title is left as
-/// it is.
-pub(super) fn area_labels(tx: &Transaction<'_>) -> Result<(), StoreError> {
-    let rows: Vec<(i64, String, String)> = {
-        let mut statement = tx.prepare("SELECT id, title, labels FROM tickets")?;
-        statement
-            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
-            .collect::<Result<_, _>>()?
-    };
-    for (id, title, labels) in rows {
-        let Some(label) = series_label(&title) else {
-            continue;
-        };
-        let mut labels: Vec<String> = serde_json::from_str(&labels)?;
-        if labels.contains(&label) {
-            continue;
-        }
-        labels.push(label);
-        tx.execute(
-            "UPDATE tickets SET labels = ?2 WHERE id = ?1",
-            params![id, labels_text(&labels)?],
-        )?;
-    }
-    Ok(())
 }
 
 impl Store {

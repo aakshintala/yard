@@ -1,8 +1,9 @@
 //! The PR body (descriptions.md, section 4): the link line, the ticket's
 //! problem and outcome, what the lane changed and how to check it, the
-//! ticket's Done when, the decisions, the fix jobs' evidence and a role's
-//! note. Pure text: the conductor reads the ticket, the jobs' reports, the
-//! decisions and the evidence, and the GitHub port redacts what is sent.
+//! ticket's Done when, the decisions, the fix jobs' evidence, the repaired
+//! merges of main and a role's note. Pure text: the conductor reads the
+//! ticket, the jobs' reports, the decisions and the evidence, and the GitHub
+//! port redacts what is sent.
 
 use crate::templates::{Part, PrTemplate};
 use crate::types::{FindingId, JobId};
@@ -29,6 +30,9 @@ pub struct Parts<'a> {
     /// Each finding's latest `EVIDENCE` block: the finding, the fix job
     /// that gave it and its text.
     pub evidence: Vec<(FindingId, JobId, String)>,
+    /// Each merge of main that conflicted and a fix job repaired: the main
+    /// commit, the files, the repair commit and its review.
+    pub repairs: Option<&'a str>,
     pub note: Option<&'a str>,
 }
 
@@ -88,12 +92,37 @@ pub fn render(template: &PrTemplate, parts: &Parts<'_>) -> String {
             "done_when" => headed_part("Done when"),
             "decisions" => text(parts.decisions.join("\n")),
             "evidence" => text(evidence()),
+            "repairs" => text(parts.repairs.unwrap_or_default().to_string()),
             "note" => text(
                 parts
                     .note
                     .map(|note| format!("---\n\n{note}"))
                     .unwrap_or_default(),
             ),
+            _ => Part::default(),
+        },
+        unlink_closing,
+    )
+}
+
+/// The squash commit's message (descriptions.md, section 4a): `template`
+/// filled with the link line and the `CHANGED:` and `CHECK:` blocks only,
+/// so it shows them where and under what text the PR body does, and
+/// nothing else of the body: text the template holds for another part is
+/// cut with that part. Closing keywords in the blocks are made plain
+/// as in the body, so only the link line closes an issue, and no branch
+/// commit's message reaches main's log.
+pub fn squash_message(template: &PrTemplate, parts: &Parts<'_>) -> String {
+    let block = |lines: &Option<Vec<String>>| lines.as_deref().map(list).unwrap_or_default();
+    let text = |text: String| Part {
+        text,
+        headless: false,
+    };
+    template.keeping(&["link", "changed", "check"]).fill(
+        |name| match name {
+            "link" => text(parts.link.clone().unwrap_or_default()),
+            "changed" => text(block(&parts.changed)),
+            "check" => text(block(&parts.check)),
             _ => Part::default(),
         },
         unlink_closing,
@@ -298,9 +327,20 @@ mod tests {
                 JobId(812),
                 "200 of 200 runs passed".to_string(),
             )],
+            repairs: Some("- main m1, conflicted in src/a.rs, repaired as c1: reviewed."),
             note: Some("A note."),
         };
-        let body = render(&PrTemplate::default(), &parts);
+        // The shipped `pr.md` holds no `{decisions}` and no `{note}`; a
+        // repo's own may put them back, where section 4 places them.
+        let every = format!(
+            "{}\n\n## Decisions\n\n{{decisions}}\n\n## Evidence\n\n{{evidence}}\n\n\
+             ## Merge repairs\n\n{{repairs}}\n\n{{note}}\n",
+            crate::templates::SHIPPED_PR
+                .split("\n\n## Evidence")
+                .next()
+                .unwrap()
+        );
+        let body = render(&PrTemplate::parse(&every).unwrap(), &parts);
         let order = [
             "Closes #4",
             "## Problem\n\nIt breaks.",
@@ -313,6 +353,7 @@ mod tests {
             "## Decisions\n\n- D-1-1 (surveyor): keep it",
             "## Evidence\n\n",
             "- F-454, from fix job 812:\n\n  > 200 of 200 runs passed",
+            "## Merge repairs\n\n- main m1, conflicted in src/a.rs, repaired as c1: reviewed.",
             "---\n\nA note.",
         ];
         let at: Vec<usize> = order.iter().map(|part| body.find(part).unwrap()).collect();
@@ -338,12 +379,14 @@ mod tests {
                 JobId(812),
                 "200 of 200 runs passed".to_string(),
             )],
+            repairs: Some("- main m1, conflicted in src/a.rs, repaired as c1: reviewed."),
             note: Some("A note."),
         }
     }
 
     /// The body the code wrote before `pr.md` (descriptions.md, section 7),
-    /// for [`full_parts`], byte for byte: the shipped file reproduces it.
+    /// for [`full_parts`], byte for byte, less its decisions and its note
+    /// (amendment 2): the shipped file reproduces it.
     #[test]
     fn the_shipped_pr_md_gives_todays_body() {
         let today = "Closes #4\n\n## Problem\n\nIt breaks.\n\n## After this\n\nIt works.\n\n\
@@ -352,10 +395,11 @@ mod tests {
                      ## Left out\n\n- The four-item case.\n\n\
                      ## Weakened tests\n\n- `widget_full` asserts less.\n\n\
                      ## Done when\n\n- [ ] a test\n\n\
-                     ## Decisions\n\n- D-1-1 (surveyor): keep it\n\n\
                      ## Evidence\n\nWhat a fix job measured or found for a finding that asked \
                      for it, the latest for each. It is the job's claim; a verify checks it.\n\n\
-                     - F-454, from fix job 812:\n\n  > 200 of 200 runs passed\n\n---\n\nA note.";
+                     - F-454, from fix job 812:\n\n  > 200 of 200 runs passed\n\n\
+                     ## Merge repairs\n\n\
+                     - main m1, conflicted in src/a.rs, repaired as c1: reviewed.";
         let shipped = PrTemplate::parse(crate::templates::SHIPPED_PR).unwrap();
         assert_eq!(render(&shipped, &full_parts()), today);
         let headless = Parts {
@@ -366,6 +410,48 @@ mod tests {
             render(&shipped, &headless),
             "It breaks when full.\n\n## Done when\n\n- [ ] a test"
         );
+    }
+
+    #[test]
+    fn the_squash_message_shows_the_blocks_as_the_template_shows_them() {
+        let shipped = PrTemplate::default();
+        assert_eq!(
+            squash_message(&shipped, &full_parts()),
+            "Closes #4\n\n## What changed\n\n- The widget holds three.\n- It fixes `#9`.\n\n\
+             ## How to check\n\n- `cargo test widget`: 3 pass"
+        );
+        // A template that leaves the check block out has none in the commit.
+        let no_check = PrTemplate::parse("{link}\n\n## Changes\n\n{changed}\n").unwrap();
+        assert_eq!(
+            squash_message(&no_check, &full_parts()),
+            "Closes #4\n\n## Changes\n\n- The widget holds three.\n- It fixes `#9`."
+        );
+        assert!(!render(&no_check, &full_parts()).contains("cargo test"));
+        // A template with only the link has only the link, and one with
+        // text around a block keeps that text, as the body does.
+        let only_link = PrTemplate::parse("{link}\n").unwrap();
+        assert_eq!(squash_message(&only_link, &full_parts()), "Closes #4");
+        let around = PrTemplate::parse("{link}\n\nChecked by: {check} done\n").unwrap();
+        assert_eq!(
+            squash_message(&around, &full_parts()),
+            "Closes #4\n\nChecked by: - `cargo test widget`: 3 pass done"
+        );
+    }
+
+    #[test]
+    fn text_a_template_holds_for_an_excluded_part_stays_out_of_the_squash_message() {
+        let template = PrTemplate::parse(
+            "{link}\n\n## Problem\nInternal problem details\n{problem}\n\n\
+             ## Notes\nMore internal text\n\n## What changed\n{changed}\n",
+        )
+        .unwrap();
+        assert_eq!(
+            squash_message(&template, &full_parts()),
+            "Closes #4\n\n## What changed\n- The widget holds three.\n- It fixes `#9`."
+        );
+        // The PR body keeps all of it.
+        let body = render(&template, &full_parts());
+        assert!(body.contains("Internal problem details"), "{body}");
     }
 
     #[test]

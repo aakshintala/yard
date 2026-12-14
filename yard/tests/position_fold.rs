@@ -962,6 +962,9 @@ impl World {
                 receipt: None,
             },
             Step::Push => Event::Pushed { commit: head },
+            // The default pipeline, which this walks, has no command node.
+            Step::Command => unreachable!("a command step on the default pipeline"),
+            Step::Park => unreachable!("a park step on the default pipeline"),
             Step::OpenPr => Event::PrOpened { pr: PrNumber(5) },
             Step::WaitCi => {
                 if facts.rerun.as_ref() == Some(&pushed) {
@@ -1386,6 +1389,8 @@ fn any_event(rng: &mut Rng) -> Event {
             commit,
             by: by.clone(),
             note: "adopted".to_string(),
+            rewritten: false,
+            abandoned: None,
         },
         41 => Event::JobStopped {
             job,

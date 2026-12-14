@@ -49,6 +49,8 @@ use crate::ports::job_runner::supervise::{self, STOPPED, lease_past};
 use crate::ports::job_runner::{JobHandle, JobKind, JobRunner};
 use crate::types::TicketId;
 
+mod remove;
+
 /// How long `watch` gives a job dir's supervisor to take its lock.
 const LOCK_WAIT: Duration = Duration::from_secs(10);
 
@@ -344,6 +346,7 @@ impl Runner {
                 (id, self.retool_if(&key, to.as_deref(), || peer.open()))
             }
             Message::Events { id, key, from, max } => (id, self.events(&key, from, max)),
+            Message::Remove { id, key } => (id, self.remove(&key)),
             other => {
                 eprintln!("yard runner: unexpected message: {other:?}");
                 return;
@@ -583,8 +586,9 @@ impl Runner {
 
     /// Start a job under the ticket's lock, unless by then the connection
     /// that carried it has closed, the order's `start_within_secs` since it
-    /// `arrived` have passed, the host's lease has ended, the ticket is closed
-    /// or the key holds a tombstone. Once it runs, a thread waits on it and
+    /// `arrived` have passed, the host's lease has ended, the ticket has a
+    /// tombstone (closed, or its worktree removed and not made again) or the
+    /// key holds a tombstone. Once it runs, a thread waits on it and
     /// sends `ended`.
     fn launch(
         self: &Arc<Runner>,
@@ -1157,14 +1161,20 @@ impl Runner {
     /// The whole lines of the job's `events.jsonl` from line `from` on: at
     /// least one, and no more once `max` bytes are read. A line still being
     /// written, with no newline yet, is left for the next call.
-    fn events(&self, key: &str, from: u64, max: u64) -> Result<Answer, PortError> {
+    pub(crate) fn events(&self, key: &str, from: u64, max: u64) -> Result<Answer, PortError> {
         check_key(key)?;
         let dir = self.config.state.join(key);
         let (lines, eof) = crate::ports::job_runner::builtin::read_events(&dir, from, max)
             .map_err(|error| failed(format!("events {key}: {error}")))?;
-        serde_json::to_value(EventLines { lines, eof })
-            .map(Answer::Value)
-            .map_err(|e| failed(e.to_string()))
+        let partial =
+            fs::read(dir.join("events.jsonl")).is_ok_and(|b| b.last().is_some_and(|c| *c != b'\n'));
+        serde_json::to_value(EventLines {
+            lines,
+            eof,
+            partial,
+        })
+        .map(Answer::Value)
+        .map_err(|e| failed(e.to_string()))
     }
 
     /// The review runner answers a job it has with `{handle, nonce, head}`,
@@ -1224,14 +1234,17 @@ impl Runner {
         Ok(Answer::Value(serde_json::Value::Null))
     }
 
-    /// The tombstone `remove_worktree` leaves for `ticket`.
+    /// The tombstone for `ticket`: [`REMOVED`] once its worktree is removed, and
+    /// [`CLOSED`] once the worker deletes its branch, closing it.
     fn closed(&self, ticket: &str) -> PathBuf {
         self.config.state.join("closed").join(ticket)
     }
 
     /// Run one `Git` port call under the ticket's lock, unless the
-    /// connection that carried it has closed by then, or the ticket is closed
-    /// and the call is not one of the cleanup calls ([`GitCall::cleanup`]).
+    /// connection that carried it has closed by then, or the ticket has a
+    /// tombstone ([`Runner::closed`]) and the call is not one of the cleanup
+    /// calls ([`GitCall::cleanup`]). A call that makes the worktree clears
+    /// the tombstone of a removal, though not of a close.
     fn git(
         &self,
         peer: &Peer,
@@ -1269,11 +1282,34 @@ impl Runner {
                 )));
             }
             let closed = self.closed(&name);
-            if !call.cleanup() && closed.exists() {
-                return Err(git_failed(format!("git for {name}: {name} is closed")));
+            // A tombstone that says `removed` records only a removal; any other
+            // (`closed`, or the empty file an older worker wrote for both)
+            // is treated as a close, the safe reading. A removal's one which a ticket moved or forgotten off
+            // the host takes too. A call that makes the worktree is the
+            // ticket placed here again: it clears a removal's tombstone, never
+            // a close's.
+            let tombstone = fs::read(&closed).ok();
+            let removed_only = tombstone.as_deref().is_some_and(|t| t == REMOVED);
+            match &tombstone {
+                Some(_) if call.makes_worktree() && removed_only => {
+                    fs::remove_file(&closed).map_err(|e| git_failed(e.to_string()))?;
+                }
+                Some(_) if !call.cleanup() => {
+                    return Err(git_failed(format!("git for {name}: {name} is closed")));
+                }
+                _ => {}
             }
-            if let GitCall::RemoveWorktree { .. } = call {
-                write_tombstone(&closed).map_err(|e| git_failed(e.to_string()))?;
+            match call {
+                GitCall::RemoveWorktree { .. } if tombstone.is_none() => {
+                    write_tombstone(&closed, REMOVED).map_err(|e| git_failed(e.to_string()))?;
+                }
+                // The worker sends `delete_branch` here before it deletes the
+                // branch, the last step of a close.
+                GitCall::DeleteBranch { .. } => {
+                    write_tombstone(&closed, CLOSED).map_err(|e| git_failed(e.to_string()))?;
+                    return Ok(serde_json::Value::Null);
+                }
+                _ => {}
             }
             let json = |value: Result<serde_json::Value, serde_json::Error>| {
                 value.map_err(|e| git_failed(e.to_string()))
@@ -1328,6 +1364,12 @@ impl Runner {
                 )),
                 GitCall::Reset { worktree, to } => {
                     json(serde_json::to_value(git.reset(&worktree, &to)?))
+                }
+                GitCall::StrayPaths { worktree } => {
+                    json(serde_json::to_value(git.stray_paths(&worktree)?))
+                }
+                GitCall::DiscardStrays { worktree, to } => {
+                    json(serde_json::to_value(git.discard_strays(&worktree, &to)?))
                 }
                 GitCall::Tree { worktree, commit } => {
                     json(serde_json::to_value(git.tree(&worktree, &commit)?))
@@ -1428,6 +1470,7 @@ impl Runner {
                 }
                 // Every write to the remote goes from the worker's own
                 // repository, never from here, where a lane can write.
+                // `delete_branch` only writes the tombstone, above.
                 GitCall::Push { .. }
                 | GitCall::SaveWip { .. }
                 | GitCall::DeleteBranch { .. }
@@ -1441,6 +1484,13 @@ impl Runner {
         Ok(Answer::Value(value))
     }
 }
+
+/// What the tombstone of a closed ticket holds ([`Runner::closed`]).
+const CLOSED: &[u8] = b"closed\n";
+
+/// What the tombstone of a removed worktree holds; a ticket placed here
+/// again clears it. An empty file, from an older worker, is read as a close.
+const REMOVED: &[u8] = b"removed\n";
 
 /// How long an empty `lock` reads as a supervisor on its way to writing its
 /// pid, by the file's modification time; after that it is `lost`.
@@ -1729,6 +1779,12 @@ mod tests {
         theirs.write_all(b"{\"queued\":1}\n").unwrap();
         assert!(peer.open(), "a live peer reads as open");
         drop(theirs);
+        // macOS's kqueue may not see the close the instant `drop` returns:
+        // poll for up to 5s; an end that stays hidden still fails.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while peer.open() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
         assert!(!peer.open(), "unread bytes hid the peer's end");
     }
 }

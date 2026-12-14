@@ -52,9 +52,9 @@ pub struct OpenCondition {
     pub detail: Option<String>,
 }
 
-/// The migration that added `condition_spans`: the report counts no wait
-/// time before it ran.
-const SPANS_MIGRATION: &str = "202612071200_condition_spans";
+/// The migration that holds `condition_spans`: no wait time before it ran
+/// counts (a folded store keeps the table's start as `condition_spans_cut`).
+pub(super) const SPANS_MIGRATION: &str = super::baseline::BASELINE;
 
 /// One condition's line of `waits[]` (parks.md section 5).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -109,7 +109,7 @@ pub fn harness_host(name: &str) -> Option<&str> {
 }
 
 /// Clears `flag` when dropped, on every return path of the post that set it.
-struct ResetFlag<'a>(&'a std::cell::Cell<bool>);
+pub(super) struct ResetFlag<'a>(pub(super) &'a std::cell::Cell<bool>);
 
 impl Drop for ResetFlag<'_> {
     fn drop(&mut self) {
@@ -571,14 +571,25 @@ impl Store {
     /// holder does. `None` for no reason.
     fn quota_detail(&self, name: &str) -> Result<(), StoreError> {
         let key = self.condition_key(name)?;
-        let out = self.quota_view()?.out;
+        let view = self.quota_view(&self.quota)?;
+        let out: Vec<(&String, &String)> = view.held.iter().chain(&view.out).collect();
         let mut named: Vec<(String, Vec<TicketId>)> = Vec::new();
         for (id, reasons) in self.quota_reasons(&key)? {
             for why in reasons {
                 let why = match why.ends_with(" wrote the change") {
                     true => why,
                     false => match out.iter().find(|(provider, _)| names_out(&why, provider)) {
-                        Some((_, now)) => now.clone(),
+                        Some((_, now)) => (*now).clone(),
+                        // A floor or `critical` reason stays while the
+                        // reading still gives it, word for word.
+                        None if view
+                            .out
+                            .values()
+                            .chain(view.critical.values())
+                            .any(|now| *now == why) =>
+                        {
+                            why
+                        }
                         None => continue,
                     },
                 };
@@ -1481,7 +1492,7 @@ mod tests {
         let a = ticket(&store, "a", &[]).id;
         let b = ticket(&store, "b", &[]).id;
         store.quota_depleted("p-x", Timestamp(10_000_000)).unwrap();
-        let out = store.quota_view().unwrap().out["p-x"].clone();
+        let out = store.quota_view(&Default::default()).unwrap().held["p-x"].clone();
         let family = "family f wrote the change".to_string();
         let name = "quota:review";
         store
@@ -1516,7 +1527,7 @@ mod tests {
         let deep = ticket(&store, "deep", &[]).id;
         store.quota_depleted("p-x", Timestamp(10_000_000)).unwrap();
         store.quota_depleted("p-y", Timestamp(20_000_000)).unwrap();
-        let out = store.quota_view().unwrap().out;
+        let out = store.quota_view(&Default::default()).unwrap().held;
         let (x, y) = (out["p-x"].clone(), out["p-y"].clone());
         let name = "quota:build";
         let both = format!("Out: {x} ({small}); {y} ({deep}).");
@@ -1553,13 +1564,13 @@ mod tests {
         let (store, clock) = store();
         let small = ticket(&store, "small", &[]).id;
         store.quota_depleted("p-x", Timestamp(10_000_000)).unwrap();
-        let old = store.quota_view().unwrap().out["p-x"].clone();
+        let old = store.quota_view(&Default::default()).unwrap().held["p-x"].clone();
         let name = "quota:build";
         store
             .quota_keep(name, &[(small, vec![old.clone()])], |_| true)
             .unwrap();
         store.quota_depleted("p-x", Timestamp(30_000_000)).unwrap();
-        let now = store.quota_view().unwrap().out["p-x"].clone();
+        let now = store.quota_view(&Default::default()).unwrap().held["p-x"].clone();
         assert_ne!(now, old);
 
         clock.advance(std::time::Duration::from_secs(40 * 60));
@@ -1581,7 +1592,7 @@ mod tests {
         let deep = ticket(&store, "deep", &[]).id;
         store.quota_depleted("p", Timestamp(10_000_000)).unwrap();
         store.quota_depleted("p-y", Timestamp(20_000_000)).unwrap();
-        let out = store.quota_view().unwrap().out;
+        let out = store.quota_view(&Default::default()).unwrap().held;
         let name = "quota:build";
         store
             .quota_keep(name, &[(small, vec![out["p"].clone()])], |_| true)
@@ -1591,7 +1602,7 @@ mod tests {
             .quota_keep(name, &[(deep, vec![out["p-y"].clone()])], |_| true)
             .unwrap();
 
-        let now = store.quota_view().unwrap().out;
+        let now = store.quota_view(&Default::default()).unwrap().held;
         assert_ne!(now["p"], out["p"]);
         let detail = store.open_conditions().unwrap()[0].detail.clone();
         assert_eq!(

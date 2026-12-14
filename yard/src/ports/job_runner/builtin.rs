@@ -35,6 +35,9 @@
 //!   of the run to its end. The session is told its path, never its value
 //!   ([`ending`]).
 //!
+//! An order with a `token_limit` is stopped once its turns' input plus
+//! output reach it, and its log ends with [`limit_note`].
+//!
 //! The harness gets `DELEGATE_JOB_ID` and `DELEGATE_JOB_CHAIN`, set to the
 //! job's key: the older ticket tools refuse to run where they are set, while
 //! they are installed on a lane host.
@@ -137,9 +140,12 @@ pub fn run(
         grace: GRACE,
         prompt_tool: None,
         keep_days: order.session_keep_days,
+        compact_tokens: order.compact_window_tokens,
+        status: reports_status(order.kind, &|name| std::env::var(name).ok()),
     };
     // A lane's session compacts at its node's window, where the harness
-    // takes one (`docs/design/pipeline.md`, section 4).
+    // takes one (`docs/design/pipeline.md`, section 4): Claude Code in its
+    // environment, Fiber in its settings (`compact_tokens` above).
     if let Some(window) = order
         .compact_window_tokens
         .and_then(|tokens| driver.compact_window(tokens))
@@ -223,6 +229,11 @@ pub fn run(
             spec.prompt = format!("{}\n\n{lines}", spec.prompt.trim_end());
         }
     }
+    // The foreground rule goes on every harness and comes last, after the
+    // ending's lines (`docs/design/harness.md`, section 1).
+    if let Some(section) = order.every_job.as_deref() {
+        spec.prompt = format!("{}\n\n{}\n", spec.prompt.trim_end(), section.trim_end());
+    }
     // Where the worktree was before the session: a head that moved is a
     // commit the job made, which the format run amends.
     let started = order
@@ -230,6 +241,10 @@ pub fn run(
         .as_ref()
         .and_then(|_| super::format::head(&order.worktree));
     let restore = order.restore.as_deref().map(restored);
+    // The order's token limit: once the turns' input plus output reach it,
+    // the run is stopped (a summary job's reserve, console-api.md).
+    let mut used = 0u64;
+    let mut over_limit = None;
     let finished = harness::run(&spec, &handle, &mut |event| {
         // After a compaction the brief is put back: what a summary may not
         // paraphrase. It is given as any message sent to the run is, and
@@ -244,7 +259,17 @@ pub fn run(
                     unwritten.get_or_insert(error);
                 }
             }
-            Event::Usage(_) => after_compaction = None,
+            Event::Usage(usage) => {
+                after_compaction = None;
+                used += usage.input + usage.output;
+                if let Some(limit) = order.token_limit
+                    && used >= limit
+                    && over_limit.is_none()
+                {
+                    over_limit = Some((used, limit));
+                    handle.stop();
+                }
+            }
             Event::Compacted { after, .. } => {
                 compactions += 1;
                 after_compaction = Some(*after);
@@ -281,6 +306,9 @@ pub fn run(
         Ended::Exited => None,
         Ended::Stopped if lost => {
             Some("\nyard: the host's lease with yardd ended, so the job was stopped\n".to_string())
+        }
+        Ended::Stopped if over_limit.is_some() => {
+            over_limit.map(|(used, limit)| format!("\n{}\n", limit_note(used, limit)))
         }
         Ended::Stopped => Some("\nyard: the job was stopped\n".to_string()),
         Ended::Idle => Some(format!(
@@ -354,6 +382,11 @@ pub fn run(
     }
 }
 
+/// The note a job stopped at its order's token limit ends with.
+pub fn limit_note(used: u64, limit: u64) -> String {
+    format!("yard: the job used {used} tokens, reaching its limit of {limit}, and was stopped")
+}
+
 /// The message that puts a lane's brief back into its session after the
 /// harness compacted it.
 pub fn restored(brief: &str) -> String {
@@ -362,6 +395,17 @@ pub fn restored(brief: &str) -> String {
          summary may not paraphrase it. Go on with the work where you were.\n\n{}",
         brief.trim()
     )
+}
+
+/// Whether a `kind` job reports through a final `STATUS:` line: every job
+/// but one that ends through `yard job end`, a kind whose form is its
+/// result run with the lane's token (`YARD_TOKEN`, read by `var` from the
+/// supervisor's environment). That job's harness adds no status instruction
+/// and reads no line: a clean end with no form recorded is `no_result`
+/// whatever the line says (`docs/design/harness.md`, section 1).
+fn reports_status(kind: super::JobKind, var: &dyn Fn(&str) -> Option<String>) -> bool {
+    let token = var("YARD_TOKEN").is_some_and(|token| !token.is_empty());
+    !(token && crate::conductor::ends_by_form(kind))
 }
 
 /// What a session that does not get the job's environment is told so it
@@ -407,6 +451,11 @@ fn ending(
         let shown = path.display().to_string();
         facts.push(format!("- the file that holds this job's token: `{shown}`"));
         set.push(format!("YARD_TOKEN_FILE={}", quote(&shown)));
+    }
+    // The form check of `yard job end` needs the job's worktree, and a
+    // session with no environment of its own runs it from this command.
+    if let Some(worktree) = var("YARD_WORKTREE") {
+        set.push(format!("YARD_WORKTREE={}", quote(&worktree)));
     }
     let yard_with = format!(
         "env -u YARD_CONFIG -u YARD_TOKEN {} {}",
@@ -890,6 +939,28 @@ mod tests {
     /// The ending section is the order's brief with the job's facts filled
     /// in; the token's value is never in it, and a job with no key gets none.
     #[test]
+    fn only_a_job_that_ends_through_the_tool_drops_the_status_line() {
+        use super::super::JobKind;
+        let token = |name: &str| (name == "YARD_TOKEN").then(|| "yard_lane_secret".to_string());
+        let none = |_: &str| None;
+        for kind in [
+            JobKind::Build,
+            JobKind::Fix,
+            JobKind::Diagnose,
+            JobKind::Questions,
+            JobKind::Review,
+            JobKind::Behaviour,
+            JobKind::Verify,
+        ] {
+            assert!(!reports_status(kind, &token), "{kind:?}");
+            assert!(reports_status(kind, &none), "{kind:?}");
+        }
+        for kind in [JobKind::Activation, JobKind::Helper, JobKind::Summarise] {
+            assert!(reports_status(kind, &token), "{kind:?}");
+        }
+    }
+
+    #[test]
     fn the_ending_section_is_the_orders_brief_filled_in() {
         let dir = crate::testing::TempDir::new("builtin", "ending");
         let template = "FACTS\n{{facts}}\nEND {{command}}\nBUILD {{build}}\n";
@@ -897,6 +968,7 @@ mod tests {
             "YARD_JOB" => Some("t-1-build-1".to_string()),
             "YARD_URL" => Some("http://yardd".to_string()),
             "YARD_TOKEN" => Some("yard_lane_secret".to_string()),
+            "YARD_WORKTREE" => Some("/lane/tree".to_string()),
             _ => None,
         };
         let yard = Path::new("/bin/yard");
@@ -915,6 +987,12 @@ mod tests {
             "{text}"
         );
         assert!(text.contains("BUILD env -u YARD_CONFIG"), "{text}");
+        // The worktree reaches the ending's `yard job end` command.
+        assert!(
+            text.contains("END env -u YARD_CONFIG -u YARD_TOKEN YARD_URL='http://yardd'")
+                && text.contains("YARD_WORKTREE='/lane/tree'"),
+            "{text}"
+        );
         assert!(!text.contains("yard_lane_secret"), "{text}");
         assert!(dir.join(TOKEN_FILE).exists());
         // No key: no section, whatever the order carries.

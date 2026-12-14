@@ -1,0 +1,45 @@
+# Working on yard
+
+Yard is the software factory that builds Fiber: `yardd` runs tickets from claim to merge through model jobs, with a message board, a web console and a native app on top. Two Cargo workspaces: `yard/` (service, CLI, console) and `app/` (Mac and iPhone app). Before changing code in either, read its own `AGENTS.md`.
+
+## This repo is public
+
+Write machines, paths and people so that nothing private is committed: a machine by its role ("the Mac", "the box"), a path relative to the repo or as `~/...`, a person by role ("the owner", "design"). Home-directory paths, host names, user names, email addresses and keys never go in a commit.
+
+## How a change lands
+
+1. Work is cut into tickets in yard's store. A ticket's checklist is the work.
+2. Each ticket gets a branch. A job commits in its worktree and stops there: yard pushes the branch, opens the pull request and merges main into it when main moves. Never rebase a pushed branch.
+3. CI on the exact head commit, plus a review from a different model family, gates the merge.
+4. Pull requests are squash merged, so a branch's own history is disposable.
+
+Design lands before the code it changes: the doc PR merges first, then a ticket carries the build's checklist. A design decision made while building is written into its doc in the same PR, so the repo holds the reason.
+
+## Owning docs
+
+Each rule has one owning doc. Read it before changing what it decides; where a mock or the code disagrees with it, the doc wins. In any doc, OPEN marks an undecided point and UNVERIFIED a claim nobody has checked. When a doc you change ends with "Where this shows elsewhere", update the docs it names in the same PR.
+
+- Purpose, constraints, vocabulary or build order: `yard/docs/spec.md`.
+- A module's interface, a port, the store's events or the config: `yard/docs/contracts.md`.
+- A ticket's steps, how a job ends, or lane sessions: `yard/docs/design/pipeline.md`.
+- Parks, waits and who takes them: `yard/docs/design/parks.md`.
+- Review rounds, verifies, or diagnosing a bug: `yard/docs/design/review-rounds.md`.
+- The order tickets start in: `yard/docs/design/order.md`.
+- Merges of main, check bypasses or lost work in the conductor: `yard/docs/design/conductor-holes.md`.
+- What a ticket or PR must say, and their templates: `yard/docs/design/descriptions.md`.
+- Per-repo settings, checks, build limits, or which brief file is added where: `yard/docs/design/repos.md`.
+- Moving a repo's tickets onto yard: `yard/docs/design/move.md`.
+- Roles, charters, activations, journals and lessons: `yard/docs/design/roles.md`.
+- Sign-in, tokens, lane users or GitHub Apps: `yard/docs/design/identities.md`.
+- `yard worker` and running jobs on a machine: `yard/docs/design/worker.md`.
+- Operator settings changed without a release (not built): `yard/docs/design/settings.md`.
+- Picking a job's model: `yard/docs/design/models.md`.
+- Starting, resuming or logging harness sessions: `yard/docs/design/harness.md`.
+- Anything the console or app reads, writes or shows: `yard/docs/design/console-api.md`, then `console-cards.md` for cards and `app.md` for the app.
+- The look of a screen: `yard/docs/design/mocks/README.md`.
+- Measuring yard or model picks: `yard/docs/design/eval.md`, `yard/docs/design/bench.md`.
+- Splitting yard into a coordination layer and a factory (paper only): `yard/docs/design/workos.md`.
+
+## File sizes
+
+Before a Rust, JS or Markdown file under `yard/` or `app/` grows past 800 lines, read the header of `yard/scripts/file-size.sh`: it owns the size rule and how a PR raises a file's ceiling.

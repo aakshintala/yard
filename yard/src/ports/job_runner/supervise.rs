@@ -112,6 +112,9 @@ struct Args {
     dir: PathBuf,
     cwd: Option<PathBuf>,
     tmp: Option<PathBuf>,
+    /// A check's `test_report`, from `cwd`: removed before the run and
+    /// kept in the job dir after it (`test_report.rs`).
+    test_report: Option<String>,
     timeout: Option<Duration>,
     job_timeout: Option<Duration>,
     lease: Option<PathBuf>,
@@ -134,6 +137,7 @@ fn parse(args: &[OsString]) -> Result<Args, String> {
         dir: PathBuf::new(),
         cwd: None,
         tmp: None,
+        test_report: None,
         timeout: None,
         job_timeout: None,
         lease: None,
@@ -151,6 +155,9 @@ fn parse(args: &[OsString]) -> Result<Args, String> {
             Some("--dir") => parsed.dir = value()?.into(),
             Some("--cwd") => parsed.cwd = Some(value()?.into()),
             Some("--tmp") => parsed.tmp = Some(value()?.into()),
+            Some("--test-report") => {
+                parsed.test_report = Some(value()?.into_string().map_err(|_| "bad --test-report")?)
+            }
             Some("--timeout-ms") => {
                 let ms = value()?;
                 let ms = ms.to_str().and_then(|ms| ms.parse().ok());
@@ -181,7 +188,7 @@ fn parse(args: &[OsString]) -> Result<Args, String> {
         }
     }
     if parsed.dir.as_os_str().is_empty() || parsed.command.is_empty() != parsed.builtin {
-        return Err("usage: yard supervise --dir <job dir> [--cwd <dir>] [--tmp <dir>] [--timeout-ms <ms>] [--job-timeout-ms <ms>] [--lease <file> [--lease-check-ms <ms>]] [--merge-stderr] (-- <command...> | --builtin [--own-uid-sends] [--send-socket <path>])".into());
+        return Err("usage: yard supervise --dir <job dir> [--cwd <dir>] [--tmp <dir>] [--test-report <path>] [--timeout-ms <ms>] [--job-timeout-ms <ms>] [--lease <file> [--lease-check-ms <ms>]] [--merge-stderr] (-- <command...> | --builtin [--own-uid-sends] [--send-socket <path>])".into());
     }
     Ok(parsed)
 }
@@ -232,6 +239,14 @@ pub fn main(args: &[OsString]) -> i32 {
         }
         return 0;
     }
+    // A report an earlier run left is never read as this run's: one that
+    // cannot be removed is not kept after the run either, so it reads as
+    // missing.
+    let cwd = args.cwd.clone().unwrap_or_default();
+    let cleared = args
+        .test_report
+        .as_deref()
+        .map(|report| (report, super::test_report::clear(&cwd, report)));
     let ran = match args.builtin {
         true => super::builtin::run(
             &args.dir,
@@ -246,6 +261,17 @@ pub fn main(args: &[OsString]) -> i32 {
         let _ = append(&args.dir.join("stderr"), &format!("yard: {error}\n"));
         "exit 127".to_string()
     });
+    let kept = match cleared {
+        Some((report, Ok(()))) => super::test_report::keep(&cwd, report, &args.dir)
+            .map_err(|error| format!("could not keep the test report {report}: {error}")),
+        Some((report, Err(error))) => Err(format!(
+            "could not remove the old test report {report}: {error}"
+        )),
+        None => Ok(()),
+    };
+    if let Err(note) = kept {
+        let _ = append(&args.dir.join(log), &format!("\nyard: {note}\n"));
+    }
     if let Some(tmp) = &args.tmp
         && let Err(error) = remove_tree(tmp)
     {

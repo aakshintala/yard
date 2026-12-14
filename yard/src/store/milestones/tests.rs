@@ -3,56 +3,6 @@ use crate::store::testing::{store, ticket};
 use crate::store::{NewTicket, TicketKind};
 use crate::types::{TicketId, Tier};
 
-const MIGRATION: &str = "202612112000_milestones";
-
-/// A store migrated up to this ticket's migration, holding `rows` as
-/// (repo, title, milestone), then migrated the rest of the way.
-fn migrated_from(rows: &[(&str, &str, Option<&str>)]) -> Store {
-    migrated_with(rows, |_| {})
-}
-
-/// As [`migrated_from`], with `before` run on the store just before the
-/// migration, to put in rows the old schema allowed.
-fn migrated_with(rows: &[(&str, &str, Option<&str>)], before: impl FnOnce(&Store)) -> Store {
-    let (store, _clock) = store();
-    let old = Store {
-        conn: rusqlite::Connection::open_in_memory().unwrap(),
-        clock: store.clock.clone(),
-        ending: Default::default(),
-        runner_up: std::cell::Cell::new(true),
-        routing: Default::default(),
-        hints: Default::default(),
-        redactor: None,
-        held: None,
-        only_marked: Default::default(),
-        branch_heads: None,
-        tools_repo: None,
-        activation: None,
-        caller: None,
-        caller_job: None,
-        once_days: 7,
-        keep_hosts: Default::default(),
-        last_settings: Default::default(),
-        instance: crate::store::next_instance(),
-    };
-    let all = crate::store::MIGRATIONS;
-    let upto = all.iter().position(|(name, _)| *name == MIGRATION).unwrap();
-    old.migrate_with(&all[..upto]).unwrap();
-    for (repo, title, milestone) in rows {
-        old.conn
-            .execute(
-                "INSERT INTO tickets (repo, title, body, state, kind, internal, created_at,
-                     tier, filed_by, milestone)
-                 VALUES (?1, ?2, '', 'open', 'task', 0, 1, 'normal', 'surveyor', ?3)",
-                params![repo, title, milestone],
-            )
-            .unwrap();
-    }
-    before(&old);
-    old.migrate().unwrap();
-    old
-}
-
 fn ranks(store: &Store) -> Vec<(String, String, i64)> {
     store
         .milestone_list(None)
@@ -104,46 +54,11 @@ fn a_series_word_gives_its_area_label() {
 }
 
 #[test]
-fn the_migration_labels_series_words_and_ranks_milestones_by_first_use() {
-    let store = migrated_from(&[
-        (W, "Console 62: a page", Some("v3")),
-        (W, "docs: a typo", Some("v1")),
-        (W, "Review rounds 3: a cap", None),
-        (W, "Worker W9: a fix", Some("v2")),
-        (W, "RR11: again", Some("v1")),
-    ]);
-    let tickets = store.list_tickets().unwrap();
-    let got: Vec<(&str, Vec<String>)> = tickets
-        .iter()
-        .map(|t| (t.title.as_str(), t.labels.clone()))
-        .collect();
-    assert_eq!(
-        got,
-        vec![
-            ("Console 62: a page", vec!["area:console".to_string()]),
-            ("docs: a typo", vec![]),
-            (
-                "Review rounds 3: a cap",
-                vec!["area:review-rounds".to_string()]
-            ),
-            ("Worker W9: a fix", vec!["area:worker".to_string()]),
-            ("RR11: again", vec!["area:rr".to_string()]),
-        ]
-    );
-    // Used out of name order: v3 first, then v1, then v2.
-    assert_eq!(
-        ranks(&store),
-        owned(&[(W, "v3", 1), (W, "v1", 2), (W, "v2", 3)])
-    );
-}
-
-#[test]
 fn the_config_list_seeds_the_order_once_then_first_use_follows() {
-    let store = migrated_from(&[
-        (W, "a", Some("v3")),
-        (W, "b", Some("v1")),
-        (W, "c", Some("v2")),
-    ]);
+    let (store, _) = store();
+    in_repo(&store, W, "a", "v3");
+    in_repo(&store, W, "b", "v1");
+    in_repo(&store, W, "c", "v2");
     let config = Milestones::from([(W.to_string(), vec!["v2".to_string(), "v9".to_string()])]);
     store.seed_milestones(&config).unwrap();
     assert_eq!(
@@ -311,37 +226,6 @@ fn a_channel_of_kind_design_is_refused() {
     assert!(design.is_err());
 }
 
-/// A row of the retired kind `design` becomes a plain channel. The old
-/// schema's CHECK refuses the kind, so the row is put in with checks off, as
-/// a store written before that CHECK could hold it.
-#[test]
-fn a_channel_of_kind_design_becomes_a_plain_channel() {
-    let store = migrated_with(&[], |old| {
-        old.conn
-            .execute_batch("PRAGMA ignore_check_constraints = ON")
-            .unwrap();
-        old.conn
-            .execute(
-                "INSERT INTO works (slug, name, kind, scope, opened_by, at, last_at)
-                 VALUES ('d', 'D', 'design', 's', 'surveyor', 1, 1)",
-                [],
-            )
-            .unwrap();
-        old.conn
-            .execute_batch("PRAGMA ignore_check_constraints = OFF")
-            .unwrap();
-    });
-    let (kind, keeper): (String, Option<String>) = store
-        .conn
-        .query_row(
-            "SELECT kind, keeper FROM works WHERE slug = 'd'",
-            [],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .unwrap();
-    assert_eq!((kind.as_str(), keeper), ("work", None));
-}
-
 /// Every file under `dir`, recursively.
 fn files(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
     let mut out = Vec::new();
@@ -395,11 +279,109 @@ fn no_code_or_page_names_a_goal() {
     );
 }
 
+/// Whether `text` holds `word` as a whole word, any case.
+fn names(text: &str, word: &str) -> bool {
+    let word = word.to_lowercase();
+    text.to_lowercase()
+        .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+        .any(|token| token == word)
+}
+
+/// The production code in a dispatcher file at `relative` (to the crate):
+/// none for a file under a `tests` directory, and the rest without its
+/// `#[cfg(test)]` items. Tests' fixtures may name what production must not,
+/// such as a GitHub job's runner labels.
+fn production_text(relative: &std::path::Path, text: &str) -> Option<String> {
+    if relative
+        .components()
+        .any(|part| part.as_os_str() == "tests")
+    {
+        return None;
+    }
+    let mut kept = Vec::new();
+    let mut lines = text.lines();
+    while let Some(line) = lines.next() {
+        if line.trim() != "#[cfg(test)]" {
+            kept.push(line);
+            continue;
+        }
+        // The item the attribute gates, rustfmt'd: more attributes, then
+        // lines up to one that closes it. A one-line item ends in `;` or
+        // `}`; otherwise the close is a line at the attribute's indent that
+        // starts with `}`, or with `)` or `]` and ends in `;`.
+        let indent = &line[..line.len() - line.trim_start().len()];
+        let mut first = true;
+        for inner in lines.by_ref() {
+            let trimmed = inner.trim_end();
+            if first && inner.trim_start().starts_with("#[") {
+                continue;
+            }
+            let at_indent = trimmed.strip_prefix(indent).filter(|r| !r.starts_with(' '));
+            let closes = at_indent.is_some_and(|rest| {
+                rest.starts_with('}')
+                    || ((rest.starts_with(')') || rest.starts_with(']')) && rest.ends_with(';'))
+            });
+            if closes || (first && (trimmed.ends_with(';') || trimmed.ends_with('}'))) {
+                break;
+            }
+            first = false;
+        }
+    }
+    Some(kept.join("\n"))
+}
+
 #[test]
 fn no_dispatcher_path_reads_a_label() {
-    let found = naming(&["src/dispatcher"], "labels");
+    // The dispatcher never reads a ticket's labels: milestones decide.
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-    let text = std::fs::read_to_string(root.join("src/dispatcher.rs")).unwrap();
+    let mut paths = files(&root.join("src/dispatcher"));
+    paths.push(root.join("src/dispatcher.rs"));
+    let found: Vec<_> = paths
+        .into_iter()
+        .filter(|path| {
+            let text = std::fs::read_to_string(path).unwrap_or_default();
+            let relative = path.strip_prefix(root).unwrap();
+            // dispatcher.rs is held to any `labels` in its text, as before.
+            let strict = relative == std::path::Path::new("src/dispatcher.rs");
+            production_text(relative, &text).is_some_and(|code| {
+                names(&code, "labels") || (strict && code.to_lowercase().contains("labels"))
+            })
+        })
+        .collect();
     assert!(found.is_empty(), "{found:?}");
-    assert!(!text.contains("labels"));
+}
+
+#[test]
+fn the_label_scan_skips_test_fixtures_but_not_production_code() {
+    let fixture = r#"{"labels": ["ubuntu-latest"]}"#;
+    let under_tests = std::path::Path::new("src/dispatcher/tests/main_read.rs");
+    assert_eq!(production_text(under_tests, fixture), None);
+
+    let file = std::path::Path::new("src/dispatcher/builds.rs");
+    let gated = "fn run() {}\n\n#[cfg(test)]\nmod tests {\n    fn f() {\n        let labels = 1;\n    }\n}\n\nfn after() {}\n";
+    let code = production_text(file, gated).unwrap();
+    assert!(!names(&code, "labels"), "{code}");
+    assert!(code.contains("fn after()"), "{code}");
+
+    let one_line = "#[cfg(test)]\nuse labels;\nfn run() {}\n";
+    assert!(!names(&production_text(file, one_line).unwrap(), "labels"));
+
+    // Multiline gated items end where they close, not at the next bare `}`.
+    let tail = "fn read(t: &Ticket) -> usize {\n    t.labels.len()\n}\n";
+    for gated in [
+        "#[cfg(test)]\nuse crate::{\n    Foo,\n};\n",
+        "#[cfg(test)]\nconst F: Foo = Foo {\n    labels: 1,\n};\n",
+        "#[cfg(test)]\n#[allow(dead_code)]\nmod fixtures {\n    fn f() { let labels = 1; }\n}\n",
+        "#[cfg(test)]\nfn f(\n    labels: u8,\n) -> u8 {\n    labels\n}\n",
+        "#[cfg(test)]\nconst G: Foo = make(\n    labels,\n);\n",
+    ] {
+        let code = production_text(file, &format!("{gated}{tail}")).unwrap();
+        assert!(code.contains("t.labels"), "{gated}: {code}");
+        assert_eq!(code.matches("labels").count(), 1, "{gated}: {code}");
+    }
+
+    let production = "fn read(ticket: &Ticket) -> usize {\n    ticket.labels.len()\n}\n";
+    assert!(names(&production_text(file, production).unwrap(), "labels"));
+    let top = std::path::Path::new("src/dispatcher.rs");
+    assert!(names(&production_text(top, production).unwrap(), "labels"));
 }

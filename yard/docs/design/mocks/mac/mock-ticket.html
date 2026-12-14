@@ -1,0 +1,35 @@
+<!doctype html>
+<!-- PROTOTYPE, throwaway: the ticket page as a document plus its activity log. Never committed as an example. -->
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Yard ticket (mock)</title>
+<style>
+@font-face { font-family: "Atkinson Hyperlegible Next"; font-weight: 400; src: url("fonts/AtkinsonHyperlegibleNext-Regular.woff2") format("woff2"); }
+@font-face { font-family: "Atkinson Hyperlegible Next"; font-weight: 700; src: url("fonts/AtkinsonHyperlegibleNext-Bold.woff2") format("woff2"); }
+/* tokens: mock-mac.html's, plus state inks and label chips */
+:root { --ballast: #E9ECE6; --sheet: #FBFCFA; --ink: #1C2A24; --quiet: #5F6C65; --rule: #D3D9D1; --card: #fff;
+  --lamp: #F2B705; --lamp-soft: #FCEFC2; --owner: #1E5A44; --owner-ink: #F3F8F4; --tick: #2563C9; --tint: rgba(30,90,68,.05);
+  --good: #2E7D4F; --bad: #B4412F; --lamp-ink: #7A5A00;
+  --lb-bug: #9B2C1F; --lb-bug-bd: #E5B4AC; --lb-bug-bg: #FBEDEA; --lb-urg: #8A5A00; --lb-urg-bd: #E8CF94; --lb-urg-bg: #FCF4E1; --lb-free: #33503F; --lb-free-bd: #BFD0C4; --lb-free-bg: #EEF4EF; }
+@media (prefers-color-scheme: dark) { :root { --ballast: #111613; --sheet: #161c18; --ink: #EEF1EC; --quiet: #93A097; --rule: #2A332D; --card: #1B221E;
+  --lamp-soft: #3A3115; --owner: #7FC8A4; --owner-ink: #111613; --tick: #6F8FF0; --tint: rgba(127,200,164,.06); color-scheme: dark;
+  --good: #6CC48F; --bad: #EC8A78; --lamp-ink: #F2CE5C;
+  --lb-bug: #F2A799; --lb-bug-bd: #6A3229; --lb-bug-bg: #2B1915; --lb-urg: #F2CE5C; --lb-urg-bd: #5E4A16; --lb-urg-bg: #2A2312; --lb-free: #A9D3BA; --lb-free-bd: #34503F; --lb-free-bg: #18241D; } }
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+body { background: var(--ballast); color: var(--ink); font: 400 15px/1.45 "Atkinson Hyperlegible Next", system-ui, sans-serif; overflow: hidden; }
+button, textarea, input { font: inherit; color: inherit; } button { cursor: pointer; }
+time, .num { font-family: system-ui, -apple-system, sans-serif; font-variant-numeric: tabular-nums; }
+:focus-visible { outline: 2px solid var(--tick); outline-offset: 2px; }
+</style>
+<meta http-equiv="Cache-Control" content="no-cache">
+</head><body>
+<div id="app"></div>
+<script src="cards-shell.js"></script>
+<script src="ticket-doc.js"></script>
+<script>
+// The ticket as the page's one card. ?t=428 or 49 (default); ?state=parked; ?all=1 opens every phase.
+const Q = SHELL.QS, id = +(Q.get("t") || "49").replace("t-", "");
+document.getElementById("app").innerHTML = SHELL.side("tickets") + `<main class="pane">${TICKET.card(id, { parked: Q.get("state") === "parked", open: Q.get("all") === "1" })}</main>`;
+SHELL.shadow();
+</script></body></html>

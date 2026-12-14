@@ -6,6 +6,7 @@
 //! wheel does not zoom it. Any other kind is a row: a sign for its kind, its name and its size,
 //! which opens the console's viewer in the system's browser.
 
+use crate::ui::Fit as _;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 
@@ -246,11 +247,15 @@ fn zoom(st: &mut State) -> &mut StageZoom {
 }
 
 pub fn view(i: &Image, k: &Kit, back: bool, device: &Device) -> El {
+    // Tall enough for Back at a large text size, which the kit grows with the text.
+    let bar_h = BAR.max(k.text_size(24.0));
     let mut bar = row()
         .key("image-bar")
         .w_full()
-        .h(BAR)
-        .px(16.0)
+        .h(bar_h + device.band)
+        .pt(device.band)
+        .pl(16.0 + device.controls)
+        .pr(16.0)
         .gap(8.0)
         .center_y();
     if back {
@@ -268,10 +273,15 @@ pub fn view(i: &Image, k: &Kit, back: bool, device: &Device) -> El {
             .color(k.c.text_base)
             .grow(1.0)
             .min_w(0.0)
-            .truncate()
+            .fit(k)
             .key("image-name"),
     );
-    let size = [device.pane[0], (device.pane[1] - BAR).max(0.0)];
+    // The stage is what the stack leaves under the bar: the bottom bar keeps its room clear
+    // (`bar::CLEAR`) on this screen too, so the picture fits that height at every text size.
+    let size = [
+        device.pane[0],
+        (device.pane[1] - bar_h - device.band - super::bar::CLEAR).max(0.0),
+    ];
     let (pixels, failed) = full(&i.origin, i.id);
     let body = match pixels {
         Some(p) => {
@@ -386,7 +396,7 @@ fn file_row(origin: &str, f: &File, k: &Kit) -> El {
         .border(1.0, k.c.border_muted)
         .role("link")
         .label(format!("{}, {}", f.name, attach::size(f.size)))
-        .on_press_tx(move |_: &mut State, tx: &mut Tx| crate::platform::open_url(tx, &url))
+        .on_press(move |_: &mut State, tx: &mut Tx| crate::platform::open_url(tx, &url))
         .child(
             text(f.kind.to_uppercase())
                 .font(k.ty.text_xsmall)
@@ -403,7 +413,7 @@ fn file_row(origin: &str, f: &File, k: &Kit) -> El {
                 .color(k.c.text_base)
                 .min_w(0.0)
                 .shrink()
-                .truncate(),
+                .fit(k),
         )
         .child(
             text(attach::size(f.size))

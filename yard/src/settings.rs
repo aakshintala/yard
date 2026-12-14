@@ -29,7 +29,7 @@ const STEPS: [&str; 7] = [
 ];
 
 /// The keys that are numbers or role names, with their bounds.
-const FIXED: [(&str, Bound); 13] = [
+const FIXED: [(&str, Bound); 14] = [
     ("jobs.job_timeout_secs", Bound::Range(60, 86_400)),
     ("jobs.check_timeout_secs", Bound::Range(60, 86_400)),
     ("waits.alert_after_minutes", Bound::AtLeastOne),
@@ -43,6 +43,7 @@ const FIXED: [(&str, Bound); 13] = [
     ("alerts.token_cap", Bound::Role),
     ("alerts.owner_after_minutes", Bound::AtLeastOne),
     ("store.wait_days", Bound::Range(1, 90)),
+    ("dispatch_stop_after", Bound::Range(2, 50)),
 ];
 
 /// 1 KiB, 100 MiB and 10 GiB: the bounds on the file keys (D-324-1).
@@ -66,7 +67,8 @@ pub const LIST: &str = "models.<step> and models.<step>.<small|normal|deep> (ste
      waits.ci_minutes, parks.absent_minutes, service.host_alert_secs, \
      repos.<name>.ci_start_minutes, alerts.host, alerts.github_repo, alerts.ci_queued, \
      alerts.activation_failed, alerts.token_cap, alerts.owner_after_minutes, store.wait_days, \
-     console.file_max_bytes, console.files_max_total_bytes, console.file_kinds";
+     console.file_max_bytes, console.files_max_total_bytes, console.file_kinds, \
+     dispatch_stop_after";
 
 /// What a set value may be.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -130,13 +132,13 @@ impl Key {
         if let Some((_, bound)) = FIXED.iter().find(|(fixed, _)| *fixed == name) {
             return Ok(key(name.split('.').collect(), *bound, None));
         }
-        if let Some((_, bound)) = CONSOLE.iter().find(|(console, _)| *console == name) {
+        if let Some(console) = console_key(name) {
             if file.console.is_none() {
                 return Err(format!(
                     "{name}: the file has no [console] table, so there is no console to set"
                 ));
             }
-            return Ok(key(name.split('.').collect(), *bound, None));
+            return Ok(console);
         }
         if let Some(rest) = name.strip_prefix("models.") {
             let (step, tier) = match rest.split_once('.') {
@@ -733,7 +735,24 @@ pub fn operating(file: &Config, store: &Store) -> Result<Vec<Value>, StoreError>
         Ok(value) => serde_json::to_value(value).unwrap_or_else(|_| json!(text)),
         Err(_) => json!(text),
     };
-    Ok(view(file, store)?
+    let mut rows = view(file, store)?;
+    // No [console] table: the file settings are not set, but the console
+    // still shows them with their built-in defaults (D-583-1).
+    if file.console.is_none() {
+        for key in CONSOLE.iter().filter_map(|(name, _)| console_key(name)) {
+            let value = shown(file, &key);
+            match rows.iter_mut().find(|row| row["key"] == key.name) {
+                // A value stored while the table was there keeps its
+                // "ignored" note.
+                Some(row) => {
+                    row["value"] = json!(value);
+                    row["file"] = json!(value);
+                }
+                None => rows.push(json!({"key": key.name, "value": value, "file": value})),
+            }
+        }
+    }
+    Ok(rows
         .iter()
         .map(|row| {
             let key = row["key"].as_str().unwrap_or_default();
@@ -742,7 +761,10 @@ pub fn operating(file: &Config, store: &Store) -> Result<Vec<Value>, StoreError>
                 "key": key,
                 "value": as_json(row["value"].as_str().unwrap_or_default()),
                 "default": as_json(row["file"].as_str().unwrap_or_default()),
-                "bound": Key::of(file, key).ok().map(|key| key.bound()),
+                "bound": Key::of(file, key)
+                    .ok()
+                    .or_else(|| console_key(key))
+                    .map(|key| key.bound()),
                 "set_by": set["by"],
                 "why": set["why"],
                 "at": set["at"],
@@ -750,6 +772,20 @@ pub fn operating(file: &Config, store: &Store) -> Result<Vec<Value>, StoreError>
             })
         })
         .collect())
+}
+
+/// A `[console]` key read whether or not the file has the table, for the
+/// console's defaults; `None` for any other name.
+fn console_key(name: &str) -> Option<Key> {
+    CONSOLE
+        .iter()
+        .find(|(console, _)| *console == name)
+        .map(|(name, bound)| Key {
+            name: name.to_string(),
+            path: name.split('.').map(str::to_string).collect(),
+            bound: *bound,
+            tier: None,
+        })
 }
 
 /// A value the console sends as JSON (a whole number, a name, or a list of
@@ -817,23 +853,24 @@ fn shown(config: &Config, key: &Key) -> String {
             .map(|(_, role)| format!("{role:?}"))
             .unwrap_or_default(),
         ["store", "wait_days"] => config.store.wait_days.to_string(),
-        ["console", name] => config
-            .console
-            .as_ref()
-            .map(|console| match name {
-                "file_max_bytes" => console.file_max_bytes.to_string(),
-                "files_max_total_bytes" => console.files_max_total_bytes.to_string(),
+        ["dispatch_stop_after"] => config.dispatch_stop_after.to_string(),
+        // With no [console] table, the defaults the upload check uses.
+        ["console", name] => {
+            let limits = config.file_limits();
+            let kinds: Vec<crate::store::FileKind> = match &config.console {
+                Some(console) => console.file_kinds.clone(),
+                None => limits.kinds.into_iter().collect(),
+            };
+            match name {
+                "file_max_bytes" => limits.max_bytes.to_string(),
+                "files_max_total_bytes" => limits.max_total.to_string(),
                 "file_kinds" => {
-                    let words = console
-                        .file_kinds
-                        .iter()
-                        .map(|kind| kind.word().into())
-                        .collect();
+                    let words = kinds.iter().map(|kind| kind.word().into()).collect();
                     written(&toml::Value::Array(words)).unwrap_or_default()
                 }
                 _ => String::new(),
-            })
-            .unwrap_or_default(),
+            }
+        }
         _ => String::new(),
     }
 }
@@ -1117,6 +1154,7 @@ mod tests {
             ("repos.example/widgets.ci_start_minutes", &["1"], &["0"]),
             ("alerts.owner_after_minutes", &["1"], &["0"]),
             ("store.wait_days", &["1", "90"], &["0", "91"]),
+            ("dispatch_stop_after", &["2", "50"], &["1", "51"]),
             (
                 "alerts.host",
                 &["\"flywheel\"", "\"coordinator\""],
@@ -1309,6 +1347,7 @@ mod tests {
     fn fix_spec() -> crate::ports::job_runner::JobSpec {
         crate::ports::job_runner::JobSpec {
             quota: Default::default(),
+            models: None,
             not_harness: Vec::new(),
             head: None,
             builds: None,
@@ -1331,6 +1370,7 @@ mod tests {
             activation: None,
             docs: String::new(),
             lane: Default::default(),
+            token_limit: None,
         }
     }
 

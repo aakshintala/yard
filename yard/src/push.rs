@@ -744,26 +744,51 @@ impl Pusher {
             }
             self.seen_records.insert(answer.record.row);
         }
+        self.send_due(store)
+    }
+
+    /// Send the retries whose time came. A retry stays queued until it is
+    /// handled: an error, from the key or from one retry, puts that retry
+    /// and every one not yet tried back for the next tick.
+    fn send_due(&mut self, store: &Store) -> Result<(), StoreError> {
         let now = self.clock.monotonic();
+        if !self.retries.iter().any(|retry| retry.due <= now) {
+            return Ok(());
+        }
+        let key = self.key(store)?;
         let (due, later) = std::mem::take(&mut self.retries)
             .into_iter()
             .partition::<Vec<_>, _>(|retry| retry.due <= now);
         self.retries = later;
-        if !due.is_empty() {
-            let key = self.key(store)?;
-            for retry in due {
-                let Some(device) = store.push_device(retry.device)? else {
-                    continue;
-                };
-                // The rules are asked again: the owner may have switched
-                // the kind off, muted the thread or opened the console.
-                if self.held_back(store, &retry.notice, Some(device.id), now)? {
-                    continue;
-                }
-                self.send(store, &key, &device, &retry.notice, retry.failed)?;
+        let mut due = due.into_iter();
+        while let Some(retry) = due.next() {
+            if let Err(error) = self.retry(store, &key, &retry, now) {
+                self.retries.push(retry);
+                self.retries.extend(due);
+                return Err(error);
             }
         }
         Ok(())
+    }
+
+    /// One due retry: to its device if it is still there and the rules do
+    /// not hold it back now.
+    fn retry(
+        &mut self,
+        store: &Store,
+        key: &PushKey,
+        retry: &Retry,
+        now: Duration,
+    ) -> Result<(), StoreError> {
+        let Some(device) = store.push_device(retry.device)? else {
+            return Ok(());
+        };
+        // The rules are asked again: the owner may have switched the kind
+        // off, muted the thread or opened the console.
+        if self.held_back(store, &retry.notice, Some(device.id), now)? {
+            return Ok(());
+        }
+        self.send(store, key, &device, &retry.notice, retry.failed)
     }
 
     /// Whether the rules hold `notice` back now: its switch is off, its

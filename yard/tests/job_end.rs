@@ -135,6 +135,7 @@ impl World {
                 merge_check: None,
                 migrations: None,
                 quota: Default::default(),
+                models: Default::default(),
                 holder: "lane-a".to_string(),
                 host: "test-host".to_string(),
                 lease: Duration::from_secs(600),
@@ -148,6 +149,7 @@ impl World {
                 docs: Default::default(),
                 merge: Default::default(),
                 receipt_days: 0,
+                pipelines: Default::default(),
                 merge_lock_lease: std::time::Duration::from_secs(60),
                 pull_requests: Default::default(),
                 check_timeout: std::time::Duration::from_secs(1800),
@@ -156,6 +158,7 @@ impl World {
                     .join("briefs")
                     .into(),
                 title_max: 80,
+                dispatch_stop_after: 5,
                 failed_test_pattern: None,
                 second_review: None,
             },
@@ -280,6 +283,43 @@ fn a_build_that_ends_with_no_result_gets_one_more_turn_then_fails() {
     );
     assert!(second.contains(" M src/lib.rs"), "{second}");
     assert!(second.contains("yard job end done"), "{second}");
+    // sy#2471: the ask waits for the tests before the job ends.
+    assert!(
+        second.contains("Run the tests in the foreground and wait for them to exit"),
+        "{second}"
+    );
+    assert!(
+        second.contains("Only after they have exited, end with `yard job end done`"),
+        "{second}"
+    );
+}
+
+/// D-642-1: a job that ends through `yard job end` and exits clean with no
+/// form recorded is `no_result`, never done, whatever its text says: a
+/// `STATUS: DONE` line is not its result.
+#[test]
+fn a_clean_exit_with_no_form_is_no_result_even_with_status_done_in_its_text() {
+    let world = World::new("statusdone");
+    let ticket = world.ticket();
+    for _ in 0..2 {
+        let (ended, none) = (JobState::Succeeded, JobOutput::None);
+        world
+            .jobs
+            .script_text(JobKind::Build, ended, none, "All done.\nSTATUS: DONE\n");
+    }
+
+    let report = world.run(ticket);
+
+    let Outcome::Park(park) = report.outcome else {
+        panic!("expected a park: {report:?}");
+    };
+    assert_eq!(park.reason, ParkReason::JobFailed);
+    let rules: Vec<_> = retries(&world, ticket)
+        .into_iter()
+        .map(|(_, rule)| rule)
+        .collect();
+    assert_eq!(rules, ["no_result"]);
+    assert!(world.named(ticket, "build.done").is_empty());
 }
 
 #[test]
@@ -556,6 +596,7 @@ fn a_build_that_asks_a_question_parks_with_it() {
         "question": "Should a full widget refuse or evict?",
         "kind": "design",
         "checked": "widgets.md says nothing of a full widget.",
+        "summary": "whether a full widget refuses or evicts",
     });
     world.ends_with(JobKind::Build, ticket, "question", form.to_string());
 
@@ -595,6 +636,7 @@ fn the_description_holds_the_check_repairs_four_fields() {
         running: Vec::new(),
         base_timed_out: false,
         token_lost: false,
+        test_report: None,
     };
     world.jobs.script(JobKind::Check, JobState::Failed, failed);
     // The repair's row, seeded with all four fields.
@@ -1400,19 +1442,12 @@ fn git_in(dir: &std::path::Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&output.stdout).trim().to_string()
 }
 
-/// Section 2e, the case the section calls common: the test is a new
-/// untracked file. A real worktree holds it when the diagnose job ends; the
-/// conductor records its diff as `test_patch`, and the wip ref on the remote
-/// holds the file, so a worktree made on another host starts with it.
-#[test]
-fn a_written_test_in_a_new_untracked_file_is_recorded_and_saved() {
+/// A real checkout of a bare remote with one commit on main, which the fake
+/// git saves and discards strays in: the checkout and the remote.
+fn real_worktree(world: &World) -> (PathBuf, PathBuf) {
     use yard::ports::git::Worktree;
     use yard::ports::git::live::LiveGit;
 
-    let world = World::new("written-untracked");
-    let ticket = world.ticket_of(TicketKind::Bug);
-    world.no_questions(ticket);
-    world.reviews_approve(ticket);
     let root = world.dir.join("real");
     let remote = root.join("remote.git");
     std::fs::create_dir_all(&root).unwrap();
@@ -1444,6 +1479,20 @@ fn a_written_test_in_a_new_untracked_file_is_recorded_and_saved() {
     };
     let git = LiveGit::new(root.join("clones"), root.join("worktrees"));
     world.git.use_real_worktree(git, worktree);
+    (checkout, remote)
+}
+
+/// Section 2e, the case the section calls common: the test is a new
+/// untracked file. A real worktree holds it when the diagnose job ends; the
+/// conductor records its diff as `test_patch`, and the wip ref on the remote
+/// holds the file, so a worktree made on another host starts with it.
+#[test]
+fn a_written_test_in_a_new_untracked_file_is_recorded_and_saved() {
+    let world = World::new("written-untracked");
+    let ticket = world.ticket_of(TicketKind::Bug);
+    world.no_questions(ticket);
+    world.reviews_approve(ticket);
+    let (checkout, remote) = real_worktree(&world);
     let file = checkout.clone();
     world.jobs.on_start(JobKind::Diagnose, move |_| {
         std::fs::create_dir_all(file.join("tests")).unwrap();
@@ -1479,6 +1528,139 @@ fn a_written_test_in_a_new_untracked_file_is_recorded_and_saved() {
         "{}",
         build.brief
     );
+}
+
+/// pipeline.md, the review node (D-640-1): a reviewer that edits a tracked
+/// file and writes a stray one leaves the worktree at the head it judged,
+/// clean for the next step; `worktree.reset` names both paths, and nothing of
+/// the reviewer's is saved to the wip ref.
+#[test]
+fn a_reviewers_stray_files_are_discarded_and_named() {
+    let world = World::new("review-strays");
+    let ticket = world.ticket_of(TicketKind::Task);
+    world.no_questions(ticket);
+    world.ends_with(JobKind::Build, ticket, "done", done_form("- The fix."));
+    let (checkout, _remote) = real_worktree(&world);
+    let (open, file) = (world.opener(), checkout.clone());
+    world.jobs.on_start(JobKind::Review, move |key| {
+        std::fs::write(file.join("lib.rs"), "fn widget() { todo!() }\n").unwrap();
+        std::fs::write(file.join("review-notes.md"), "stray\n").unwrap();
+        let none = json!({"findings": []}).to_string();
+        open()
+            .end_job_with_form(ticket, Some(key), key, "approved", &none)
+            .unwrap();
+    });
+    let none = json!({"findings": []}).to_string();
+    world.ends_with(JobKind::Behaviour, ticket, "approved", none);
+
+    let report = world.run(ticket);
+
+    assert_eq!(report.outcome, Outcome::Done, "{report:?}");
+    assert_eq!(git_in(&checkout, &["status", "--porcelain"]), "");
+    assert!(!checkout.join("review-notes.md").exists());
+    let lib = std::fs::read_to_string(checkout.join("lib.rs")).unwrap();
+    assert_eq!(lib, "fn widget() {}\n");
+    let reviews = world.named(ticket, "review.done");
+    let code = reviews.iter().find(|done| done["kind"] == "code").unwrap();
+    let review = code["job"].as_i64().unwrap();
+    let resets = world.named(ticket, "worktree.reset");
+    assert_eq!(resets.len(), 1, "{resets:?}");
+    assert_eq!(resets[0]["job"], review);
+    assert_eq!(resets[0]["count"], 2);
+    let mut paths: Vec<_> = resets[0]["paths"].as_array().unwrap().clone();
+    paths.sort_by_key(|path| path.to_string());
+    assert_eq!(paths, [json!("lib.rs"), json!("review-notes.md")]);
+    let discards = world.git.discards();
+    assert_eq!(discards.len(), 1, "{discards:?}");
+    assert_eq!(resets[0]["head"], discards[0].0.0);
+    let saved = world.named(ticket, "wip.saved");
+    assert!(
+        !saved.iter().any(|wip| wip["after_job"] == review),
+        "{saved:?}"
+    );
+}
+
+/// D-640-1: whatever its end, a review, behaviour review or verify job that
+/// writes a stray file leaves the worktree clean, `worktree.reset` names the
+/// file, and nothing of it is saved to the wip ref. Here the job ends with no
+/// result, so it fails.
+fn a_failed_reviewer_leaves_a_clean_tree(kind: JobKind) {
+    let world = World::new(&format!("failed-{kind}-strays"));
+    let ticket = world.ticket_of(TicketKind::Task);
+    world.no_questions(ticket);
+    world.ends_with(JobKind::Build, ticket, "done", done_form("- The fix."));
+    let (checkout, _remote) = real_worktree(&world);
+    let one = json!({"findings": [{"text": "a.rs:1: one", "cause": "implementation"}]});
+    let none = json!({"findings": []}).to_string();
+    match kind {
+        JobKind::Review => {}
+        JobKind::Behaviour => world.ends_with(JobKind::Review, ticket, "approved", none),
+        _ => {
+            world.ends_with(JobKind::Review, ticket, "findings", one.to_string());
+            world.ends_with(JobKind::Behaviour, ticket, "approved", none);
+            let claims = json!({"F-1": {"claim": "fixed", "line": "a.rs:1 one_holds"}});
+            let fix = json!({
+                "changed": "- One.", "check": "- `cargo test one`: passes",
+                "left_out": "", "weakened": "none", "claims": claims,
+            });
+            world.ends_with(JobKind::Fix, ticket, "done", fix.to_string());
+        }
+    }
+    let file = checkout.clone();
+    world.jobs.on_start(kind, move |_| {
+        std::fs::write(file.join("lib.rs"), "fn widget() { todo!() }\n").unwrap();
+        std::fs::write(file.join("stray.md"), "stray\n").unwrap();
+    });
+
+    let mut ran = world.try_run(ticket, &world.jobs);
+    for _ in 0..4 {
+        let Ok(Report {
+            outcome:
+                Outcome::Wait {
+                    on: Wait::Pr(PrWait::StaleHead { pushed, .. }),
+                    ..
+                },
+            ..
+        }) = &ran
+        else {
+            break;
+        };
+        let green = FakeGitHub::snapshot(pushed, CheckState::Passed);
+        world.github.set_pr(PR, green).unwrap();
+        ran = world.try_run(ticket, &world.jobs);
+    }
+    let kinds: Vec<_> = world.jobs.started().iter().map(|s| s.kind).collect();
+
+    assert_eq!(git_in(&checkout, &["status", "--porcelain"]), "");
+    let resets = world.named(ticket, "worktree.reset");
+    assert!(
+        !resets.is_empty(),
+        "no worktree.reset for {kind:?}: {kinds:?} {ran:?}"
+    );
+    let reset = &resets[0];
+    let mut paths: Vec<_> = reset["paths"].as_array().unwrap().clone();
+    paths.sort_by_key(|path| path.to_string());
+    assert_eq!(paths, [json!("lib.rs"), json!("stray.md")]);
+    let saved = world.named(ticket, "wip.saved");
+    assert!(
+        !saved.iter().any(|wip| wip["after_job"] == reset["job"]),
+        "{saved:?}"
+    );
+}
+
+#[test]
+fn a_failed_review_leaves_a_clean_tree() {
+    a_failed_reviewer_leaves_a_clean_tree(JobKind::Review);
+}
+
+#[test]
+fn a_failed_behaviour_review_leaves_a_clean_tree() {
+    a_failed_reviewer_leaves_a_clean_tree(JobKind::Behaviour);
+}
+
+#[test]
+fn a_failed_verify_leaves_a_clean_tree() {
+    a_failed_reviewer_leaves_a_clean_tree(JobKind::Verify);
 }
 
 /// Section 2e: a diff of exactly 200 lines is one test's.
@@ -1599,6 +1781,7 @@ fn a_question_parks_for_the_role_its_kind_names() {
             "question": "Refuse or evict? Refuse keeps the API.",
             "kind": kind,
             "checked": "docs/widgets.md, all of it",
+            "summary": "whether to refuse or evict",
         });
         world.ends_with(JobKind::Build, ticket, "question", form.to_string());
 
@@ -1630,7 +1813,8 @@ fn an_answered_question_build_is_not_adopted_as_done() {
         JobOutput::None,
         "Asking.\n",
     );
-    let form = json!({"question": "Refuse or evict?", "kind": "design", "checked": "docs"});
+    let form = json!({"question": "Refuse or evict?", "kind": "design", "checked": "docs",
+                      "summary": "refuse or evict"});
     world.ends_with(JobKind::Build, ticket, "question", form.to_string());
     let Outcome::Park(_) = world.run(ticket).outcome else {
         panic!("expected a park");
@@ -1674,10 +1858,12 @@ fn an_answered_question_check_repair_is_not_adopted_as_done() {
         base_timed_out: false,
         token_lost: false,
         flaky: Vec::new(),
+        test_report: None,
     };
     world.jobs.script(JobKind::Check, JobState::Failed, failed);
     // The build ends done, its repair asks, the repair again ends done.
-    let question = json!({"question": "Refuse or evict?", "kind": "design", "checked": "docs"});
+    let question = json!({"question": "Refuse or evict?", "kind": "design", "checked": "docs",
+                      "summary": "refuse or evict"});
     world.ends_with(JobKind::Build, ticket, "done", done_form("- A change."));
     world.ends_with(JobKind::Build, ticket, "question", question.to_string());
     world.ends_with(JobKind::Build, ticket, "done", done_form("- A change."));
@@ -1710,7 +1896,8 @@ fn an_answer_runs_the_node_again_or_the_one_then_names() {
         let world = World::new(&format!("answer-{}", then.unwrap_or("same")));
         let ticket = world.ticket();
         world.reviews_approve(ticket);
-        let form = json!({"question": "Refuse or evict?", "kind": "design", "checked": "docs"});
+        let form = json!({"question": "Refuse or evict?", "kind": "design", "checked": "docs",
+                      "summary": "refuse or evict"});
         world.ends_with(JobKind::Build, ticket, "question", form.to_string());
         let Outcome::Park(park) = world.run(ticket).outcome else {
             panic!("expected a park");
@@ -1769,7 +1956,7 @@ fn a_blocked_job_raises_todays_parks() {
         let world = World::new(&format!("blocked-{n}"));
         let ticket = world.ticket();
         let details = blocked["details"].as_str().unwrap().to_string();
-        let form = json!({"blocked": blocked});
+        let form = json!({"blocked": blocked, "summary": "the job could not go on"});
         world.ends_with(JobKind::Build, ticket, "blocked", form.to_string());
 
         let report = world.run(ticket);
@@ -1800,6 +1987,7 @@ fn a_check_repair_ends_with_the_repair_form() {
         base_timed_out: false,
         token_lost: false,
         flaky: Vec::new(),
+        test_report: None,
     };
     world.jobs.script(JobKind::Check, JobState::Failed, failed);
     let open = world.opener();
@@ -1861,6 +2049,7 @@ impl JobRunner for EndsBuild<'_> {
     }
     fn start(&self, key: &str, spec: &JobSpec) -> Result<JobHandle, PortError> {
         let spec = JobSpec {
+            models: None,
             worktree: self.worktree.clone(),
             ..spec.clone()
         };
@@ -1937,6 +2126,7 @@ fn a_build_that_records_done_and_is_killed_by_the_real_idle_watchdog_is_not_fail
         effort: None,
         family: "example".to_string(),
         provider: "model:example/builder".to_string(),
+        quota_key: None,
     };
     let mut models = HashMap::new();
     for tier in Tier::ALL {
@@ -1959,6 +2149,7 @@ fn a_build_that_records_done_and_is_killed_by_the_real_idle_watchdog_is_not_fail
         refuse: Vec::new(),
         session_log: Default::default(),
     };
+    hermetic::no_rustc_wrapper(&root);
     let live = LiveJobRunner::new(LiveConfig {
         builds: None,
         lease: None,
@@ -1989,6 +2180,7 @@ fn a_build_that_records_done_and_is_killed_by_the_real_idle_watchdog_is_not_fail
         base_timeout: Duration::from_secs(60),
         failed_test_pattern: None,
         running_test_pattern: None,
+        test_report: None,
         cache_max_gb: None,
         job_timeout: Some(Duration::from_secs(600)),
         session_keep_days: 60,
@@ -2284,6 +2476,220 @@ fn a_resume_the_harness_refuses_after_it_starts_is_retried_as_a_new_session() {
     assert!(fix.brief.contains("APPROACH-7f1"), "{}", fix.brief);
 }
 
+/// t-701: Claude prints its refusal to resume on `stderr`, with an empty
+/// final text. The job is still retried once as a new session.
+#[test]
+fn a_resume_refused_on_stderr_with_empty_text_is_retried_as_a_new_session() {
+    let world = World::new("lane-refused-stderr");
+    let ticket = world.ticket();
+    world.jobs.resumable();
+    world.jobs.use_model(JobKind::Build, "example/a-1", "a");
+    world.jobs.use_model(JobKind::Fix, "example/a-1", "a");
+    build_then_fix_after(&world, ticket, || {
+        world
+            .jobs
+            .script_text(JobKind::Fix, JobState::Failed, JobOutput::None, "");
+        world.jobs.script_errors(
+            JobKind::Fix,
+            "No conversation found with session ID: s-1\nthe harness reported an error\n",
+        );
+        world.jobs.on_start(JobKind::Fix, |_| {});
+    });
+
+    let retries = world.named(ticket, "job.retried");
+    assert_eq!(retries.len(), 1, "{retries:?}");
+    assert_eq!(retries[0]["rule"], "session_refused");
+    assert_eq!(
+        sessions_picked(&world, ticket, JobKind::Fix),
+        [
+            ("resumed".to_string(), None),
+            ("new".to_string(), Some("refused".to_string()))
+        ]
+    );
+    // The dead session is given up: the lane now holds the retry's, and the
+    // old id is resumed no more.
+    assert_eq!(world.jobs.resumed().len(), 1);
+    let retry = world.store.jobs(ticket).unwrap();
+    let retry = retry.iter().rfind(|job| job.kind == JobKind::Fix).unwrap();
+    let lane = world.store.lane_session(ticket).unwrap().unwrap();
+    assert_eq!(lane.job, retry.handle);
+}
+
+/// `args` of `yard`, run against `store` as the command line runs them.
+fn yard_command(dir: &std::path::Path, store: &Store, args: &[&str]) -> yard::cli::Output {
+    let example = include_str!("../yard.example.toml")
+        .replace("worker_token = \"keys/lane-host.token\"\n", "")
+        .replace("worker_listen = \"100.64.0.1:7879\"\n", "");
+    let path = dir.join("yard.toml");
+    std::fs::write(&path, example).unwrap();
+    let config = yard::config::Config::load(&path).unwrap();
+    let cli =
+        yard::cli::Cli::try_parse_from(["yard", "--config", "unused.toml"].iter().chain(args))
+            .unwrap();
+    yard::cli::execute_store(&cli.command, store, &config, &mut "".as_bytes()).unwrap()
+}
+
+/// t-701: stderr that holds the refusal beside a byte that is not UTF-8 is
+/// still the refusal: the job is retried once as a new session.
+#[test]
+fn a_refusal_beside_a_stray_byte_on_stderr_is_still_a_refusal() {
+    let world = World::new("lane-refused-bytes");
+    let ticket = world.ticket();
+    world.jobs.resumable();
+    world.jobs.use_model(JobKind::Build, "example/a-1", "a");
+    world.jobs.use_model(JobKind::Fix, "example/a-1", "a");
+    let errors = world.dir.join("fix-stderr.log");
+    std::fs::write(
+        &errors,
+        b"\xff\xfe No conversation found with session ID: s-1\n",
+    )
+    .unwrap();
+    build_then_fix_after(&world, ticket, || {
+        world
+            .jobs
+            .script_text(JobKind::Fix, JobState::Failed, JobOutput::None, "");
+        world
+            .jobs
+            .script_errors_at(JobKind::Fix, errors.to_str().unwrap());
+        world.jobs.on_start(JobKind::Fix, |_| {});
+    });
+
+    let retries = world.named(ticket, "job.retried");
+    assert_eq!(retries.len(), 1, "{retries:?}");
+    assert_eq!(retries[0]["rule"], "session_refused");
+    assert_eq!(
+        sessions_picked(&world, ticket, JobKind::Fix),
+        [
+            ("resumed".to_string(), None),
+            ("new".to_string(), Some("refused".to_string()))
+        ]
+    );
+}
+
+/// t-701: a resume refused after the kind's one `session_refused` retry on
+/// this head is spent gets no second retry, and the dead session is still
+/// given up: the lane holds no job for the next one to resume.
+#[test]
+fn a_refused_resume_with_its_retry_spent_still_drops_the_lane_session() {
+    let world = World::new("lane-refused-twice");
+    let ticket = world.ticket();
+    world.jobs.resumable();
+    world.jobs.use_model(JobKind::Build, "example/a-1", "a");
+    world.jobs.use_model(JobKind::Fix, "example/a-1", "a");
+    world.ends_with(JobKind::Build, ticket, "done", done_form("- The build's."));
+    let finding = json!({"findings": [
+        {"text": "src/widget.rs:4: the fourth item is still dropped", "cause": "implementation"}
+    ]});
+    world.ends_with(JobKind::Review, ticket, "findings", finding.to_string());
+    world.ends_with(
+        JobKind::Behaviour,
+        ticket,
+        "approved",
+        json!({"findings": []}).to_string(),
+    );
+    let refused = |world: &World| {
+        world
+            .jobs
+            .script_text(JobKind::Fix, JobState::Failed, JobOutput::None, "");
+        world.jobs.script_errors(
+            JobKind::Fix,
+            "No conversation found with session ID: s-1\nthe harness reported an error\n",
+        );
+        world.jobs.on_start(JobKind::Fix, |_| {});
+    };
+    // The resume is refused; its retry, a new session, fails for another
+    // reason and parks the ticket.
+    refused(&world);
+    world
+        .jobs
+        .script_text(JobKind::Fix, JobState::Failed, JobOutput::None, "boom\n");
+    world.jobs.script_errors(JobKind::Fix, "");
+    world.jobs.on_start(JobKind::Fix, |_| {});
+    let run = || {
+        let mut report = world.run(ticket);
+        for _ in 0..6 {
+            let Outcome::Wait {
+                on: Wait::Pr(PrWait::StaleHead { pushed, .. }),
+                ..
+            } = &report.outcome
+            else {
+                break;
+            };
+            let green = FakeGitHub::snapshot(pushed, CheckState::Passed);
+            world.github.set_pr(PR, green).unwrap();
+            report = world.run(ticket);
+        }
+        report
+    };
+    let parked = run();
+    assert!(matches!(parked.outcome, Outcome::Park(_)), "{parked:?}");
+    // Unparked, the next fix resumes the retry's session at the same head;
+    // that resume is refused too, and the retry is spent.
+    world
+        .store
+        .append_event(ticket, "unparked", &json!({"by": "surveyor"}))
+        .unwrap();
+    refused(&world);
+    let report = run();
+
+    let picked = sessions_picked(&world, ticket, JobKind::Fix);
+    assert_eq!(world.jobs.resumed().len(), 2, "{report:?} {picked:?}");
+    let retries = world.named(ticket, "job.retried");
+    assert_eq!(retries.len(), 1, "{retries:?}");
+    let lane = world.store.lane_session(ticket).unwrap().unwrap();
+    assert_eq!(lane.job, None, "{lane:?}");
+}
+
+/// t-701: `yard session reset` on a lane's author session makes the lane's
+/// next `continue` job start new, with why `reset`.
+#[test]
+fn a_reset_lane_session_starts_the_next_author_job_new() {
+    let world = World::new("lane-reset");
+    let ticket = world.ticket();
+    world.jobs.resumable();
+    world.jobs.use_model(JobKind::Build, "example/a-1", "a");
+    world.jobs.use_model(JobKind::Fix, "example/a-1", "a");
+    // A role runs `yard session reset` on the lane's session while the code
+    // review runs, after the build and before the fix.
+    let open = world.opener();
+    let dir = world.dir.clone();
+    world.jobs.on_start(JobKind::Review, move |key| {
+        let store = open();
+        let lane = store.lane_session(ticket).unwrap().unwrap();
+        let reset = yard_command(
+            &dir,
+            &store,
+            &[
+                "session",
+                "reset",
+                &format!("S-{}", lane.id),
+                "--by",
+                "flywheel",
+                "--why",
+                "keeps a wrong idea",
+            ],
+        );
+        assert!(
+            reset.text.contains("starts its next activation"),
+            "{}",
+            reset.text
+        );
+        let finding = json!({"findings": [
+            {"text": "src/widget.rs:4: the fourth item is still dropped", "cause": "implementation"}
+        ]});
+        store
+            .end_job_with_form(ticket, Some(key), key, "findings", &finding.to_string())
+            .unwrap();
+    });
+    build_then_fix(&world, ticket);
+
+    assert_eq!(world.jobs.resumed(), Vec::new());
+    assert_eq!(
+        sessions_picked(&world, ticket, JobKind::Fix),
+        [("new".to_string(), Some("reset".to_string()))]
+    );
+}
+
 /// pipeline.md section 4: Fiber's hub refuses a resume of a session it does
 /// not hold with its own text; it is retried as a new session too.
 #[test]
@@ -2405,6 +2811,7 @@ fn a_failed_check_resumes_the_authors_session() {
         base_timed_out: false,
         token_lost: false,
         flaky: Vec::new(),
+        test_report: None,
     };
     world.jobs.script(JobKind::Check, JobState::Failed, failed);
     world.ends_with(JobKind::Build, ticket, "done", done_form("- The repair's."));
