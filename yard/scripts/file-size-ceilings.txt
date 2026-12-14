@@ -709,13 +709,13 @@
 # split from cli.rs by t-544
 2112 yard/src/cli/tests/tickets.rs
 # t-233: the pipeline_stats module line (yard stats pipeline)
-1593 yard/src/store/mod.rs
+1598 yard/src/store/mod.rs
 # t-233: the Stats command, its dispatch and its read-only arm (yard stats pipeline)
-2198 yard/src/cli.rs
+2239 yard/src/cli.rs
 # t-233: every identity may run yard stats pipeline (D-233-1)
-2244 yard/src/service/authz.rs
+2245 yard/src/service/authz.rs
 # t-233: yard stats pipeline names no path
-3384 yard/src/service/server.rs
+3402 yard/src/service/server.rs
 # t-639: after merging main's split of cli.rs, the rewritten flag and the adopted() line sit on top of it
 2216 yard/src/cli.rs
 # t-639: after merging main, the head count of the file
