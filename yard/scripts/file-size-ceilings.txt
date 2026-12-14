@@ -841,6 +841,20 @@
 2120 yard/src/settings.rs
 # t-650: the copy-closing tests of the condition alerts stay beside the condition tests and their helpers
 1703 yard/src/store/conditions.rs
+# t-530: a job result's event literal gains its `node` field
+2315 yard/src/cli/tests/parks.rs
+# t-530: the --against-open test of a job node renamed with its brief kept
+2156 yard/src/cli/tests/tickets.rs
+# t-530: job result literals gain `node`, and the test of a renamed job node being gone
+5718 yard/src/conductor/position.rs
+# t-530: job result event literals gain their `node` field
+19241 yard/tests/end_to_end.rs
+# t-530: job result event literals gain their `node` field
+1964 yard/tests/position_fold.rs
+# t-530: the conductor writes the job node's name into each job result and records a build's node when it is sent and reads it back on a reattached job, with the merge of main
+9870 yard/src/conductor/drive.rs
+# t-530: job result event literals gain their `node` field, and the tests of a build's recorded node, taken and reattached, with the merge of main
+19632 yard/tests/end_to_end.rs
 # t-255: merge of main; cards 1 adds the --card flag, `card check` and their dispatch on top of main
 2284 yard/src/cli.rs
 # t-527: the compacted and failed-twice alerts post the rest of a long write list as replies
