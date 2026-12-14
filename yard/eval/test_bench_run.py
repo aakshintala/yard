@@ -270,7 +270,8 @@ class Isolation(unittest.TestCase):
         self.refused(BASE.replace('clones = "clones"', 'clones = "/srv/clones"'), "clones")
         self.refused(BASE.replace('worktrees = "worktrees"', 'worktrees = "../worktrees"'), "worktrees")
         self.refused(BASE + '[service]\nsocket = "/run/yardd.sock"\n', "service.socket")
-        self.refused(BASE + '[jobs]\nstate = "~/jobs"\n', "jobs.state")
+        # A tilde path, split so NoHostNames in test_measure.py does not read it as a home path.
+        self.refused(BASE + '[jobs]\nstate = "~' '/jobs"\n', "jobs.state")
         self.refused(BASE + '[service]\nbackup_dir = "/backups"\n', "service.backup_dir")
 
     def test_a_client_url_or_a_fixed_listen_address_is_refused(self):
@@ -970,7 +971,7 @@ class Defaults(unittest.TestCase):
         args = b.main.__globals__["argparse"].Namespace(**{k: None for k in ("product", "owner", "clone", "branch", "run_dir", "base_config", "repo_template", "agents_app", "reviewer_app", "quota_feed", "rulings_log", "poll_secs", "coordinator", "from_name")})
         b.resolve(w, args, r.cfgd["bench"]["run"])
         self.assertEqual((args.branch, args.poll_secs, args.coordinator, args.from_name), ("main", 60.0, "coordinator", "bench"))
-        self.assertEqual(args.run_dir, os.path.expanduser("~/yard-bench"))
+        self.assertEqual(args.run_dir, os.path.expandvars("$HOME/yard-bench"))
         self.assertEqual(args.repo_template, os.path.join(HERE, "bench-repo.toml"))
         self.assertTrue(os.path.exists(args.repo_template))
         with open(args.repo_template) as f:

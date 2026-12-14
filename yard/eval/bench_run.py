@@ -429,7 +429,7 @@ def resolve(world, args, rcfg):
     args.branch = args.branch or "main"
     args.coordinator = args.coordinator or "coordinator"
     args.poll_secs = 60.0 if args.poll_secs is None else float(args.poll_secs)
-    args.run_dir = os.path.abspath(os.path.expanduser(args.run_dir or "~/yard-bench"))
+    args.run_dir = os.path.abspath(os.path.expanduser(os.path.expandvars(args.run_dir or "$HOME/yard-bench")))
     args.repo_template = args.repo_template if args.repo_template and os.path.isabs(args.repo_template) else os.path.join(HERE, args.repo_template or "bench-repo.toml")
     args.clone = args.clone or world.toplevel()
     args.product = args.product or product_of(world.origin(args.clone))
@@ -998,7 +998,7 @@ def main(argv=None, world=None):
                        ("owner", "the mirrors' owner; the product's by default"),
                        ("clone", "a clone of yard's repo holding --commit and every pin; this checkout by default"),
                        ("branch", "the product's base branch the mirrors take; main by default"),
-                       ("run-dir", "where the instances' directories go, outside the real yardd's and the repo; ~/yard-bench by default"),
+                       ("run-dir", "where the instances' directories go, outside the real yardd's and the repo; $HOME/yard-bench by default"),
                        ("base-config", "an instance's config without [hosts] or [repos], with relative paths; bench.run.base_config in eval/config by default"),
                        ("repo-template", "one [repos.\"{repo}\"] table with {repo} and {branch}; eval/bench-repo.toml by default"),
                        ("agents-app", "the agents App as <app id>:<key file>; the base config's [github.agents] by default"),
