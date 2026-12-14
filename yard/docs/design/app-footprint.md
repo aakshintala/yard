@@ -68,6 +68,35 @@ Taken with `footprint`, `vmmap` and `heap` from a terminal, no extra permission,
 
 What this changes: the growth from 121 MB at a fresh start to 143 MB after three hours is mostly free heap (fragmentation), not posts or pictures. Live data grew by about 6 MB. A budget on the footprint at an hour needs to allow for it; the next measurement is whether the zone keeps growing over a day.
 
+## The heap by caller, an hour after start
+
+Taken on 2026-12-13 from a copy of the app started with `MallocStackLogging=lite`, one hour after start (t-754). The window was made a little larger during the hour, which is why IOSurface is 95 MB, not 88 MB. Commands: `footprint -p $P` and `heap -s --sortBySize $P`.
+
+| Measure | Value |
+|---|---|
+| Physical footprint | 166 MB (peak 356 MB) |
+| IOSurface | 95 MB in 7 regions |
+| `IOAccelerator` (graphics) | 3.4 MB |
+| `MALLOC_SMALL` dirty | 33 MB |
+| Live heap | 13.3 MB in 57,848 nodes |
+
+The live heap after an hour (13.3 MB) is smaller than after three hours of the earlier build (14.9 MB), while the malloc zone holds 33 MB dirty. So the heap's growth is free space the allocator keeps, not live objects: this hour shows no leak.
+
+The largest live callers:
+
+| Caller | Live |
+|---|---|
+| Rune, vector growth (`rune` `RawVec` grow) | 0.9 MB |
+| Objective-C method caches | 0.76 MB |
+| `ureq` response buffers | 0.59 MB |
+| `rune_text` vectors | 0.80 MB in two sites |
+| `CFString` | 0.43 MB |
+| Rune's frame tables (`shrink_frame_tables`) | 0.41 MB |
+| Swift metadata | 0.37 MB |
+| Glyph cache entries (`rune_text` `glyph_cache`) | 0.18 MB |
+
+No caller holds more than 1 MB. UNVERIFIED: how much the app was used in that hour; a day-long reading is still the test of whether the zone keeps growing.
+
 ## CPU and energy, at rest
 
 Idle with the window open, over 30 samples of 2 seconds: CPU averages 0.3%, never above 1.8%; `top`'s energy impact tracks CPU (0.3 average). The samples are zero except for a short burst about every 10 seconds, which matches the app's periodic reads. Nine threads. No idle wakeups were counted by `top`.
