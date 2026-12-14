@@ -2340,3 +2340,24 @@ fn a_bare_unpark_refuses_a_questions_park_and_names_yard_answer() {
     assert!(error.to_string().contains("yard answer t-1"), "{error}");
     assert_eq!(world.store.events(TicketId(1)).unwrap(), record);
 }
+
+/// `--recheck` on a `questions` park names `yard answer` too, not the
+/// job_failed recheck refusal.
+#[test]
+fn unpark_recheck_refuses_a_questions_park_and_names_yard_answer() {
+    let world = parked_on_questions("unpark-questions-recheck");
+    let record = world.store.events(TicketId(1)).unwrap();
+    let error = world
+        .yard(&[
+            "unpark",
+            "t-1",
+            "--by",
+            "surveyor",
+            "--ruling",
+            "fade",
+            "--recheck",
+        ])
+        .unwrap_err();
+    assert!(error.to_string().contains("yard answer t-1"), "{error}");
+    assert_eq!(world.store.events(TicketId(1)).unwrap(), record);
+}

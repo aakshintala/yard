@@ -498,6 +498,7 @@ impl Store {
         let tx = self.join()?;
         check().map_err(|reason| StoreError::Refused { ticket, reason })?;
         let rows = self.events(ticket)?;
+        refuse_questions_park(ticket, &rows)?;
         if recheck {
             recheck_refusal(ticket, &rows)?;
         }
@@ -505,7 +506,6 @@ impl Store {
             .release_workflow_edit(ticket, &rows, true)
             .map_err(|reason| StoreError::Refused { ticket, reason })?;
         refuse_spent_retry(ticket, by, &rows)?;
-        refuse_questions_park(ticket, &rows)?;
         let spec_gap = open_park(&rows) == Some(ParkReason::SpecGap);
         if not_a_gap && open_park(&rows) == Some(ParkReason::Surveyor) {
             return Err(StoreError::Refused {
