@@ -562,6 +562,25 @@ pub(super) const CLOSES: &str = "((c.kind = 'closed' OR (c.kind = 'answer' AND N
                                      'The owner unarchived this thread')
                           OR o.body LIKE '% reopened this thread: %')))";
 
+/// The detail of the `event` from `yardd` that resolves an alert without
+/// closing its thread (console-api.md, "When it ends": a resolved alert's
+/// thread shows the clearing line and stays open).
+pub(super) const RESOLVED_DETAIL: &str = "card resolved";
+
+/// SQL: post `e`, in a topic, is the resolution of the alert root `r`.
+pub(super) const RESOLVES: &str = "(e.topic = r.id AND e.kind = 'event' AND e.sender = 'yardd'
+     AND e.detail = 'card resolved')";
+
+/// Whether `replies` hold the resolution of an alert root: an `event`
+/// from `yardd` carrying [`RESOLVED_DETAIL`].
+fn resolved(replies: &[Post]) -> bool {
+    replies.iter().any(|post| {
+        post.kind == PostKind::Event
+            && post.sender == super::commitments::YARDD
+            && post.detail.as_deref() == Some(RESOLVED_DETAIL)
+    })
+}
+
 /// Whether being the addressee of `post` makes its addressee owe. The owner
 /// owes only for what asks it something: a question or a tag (counted
 /// elsewhere), a park it takes, and an alert or a permission request that is the topic's root
@@ -657,7 +676,9 @@ fn owes_for<'a>(
         }
     } else if !settled {
         let written = later.iter().any(|next| next.sender == post.addressee);
-        if post.addressee != post.sender && !written && owed_by_address(post, root) {
+        // A resolved alert is owed by no one, though its thread stays open.
+        let cleared = post.id == root.id && post.kind == PostKind::Alert && resolved(replies);
+        if post.addressee != post.sender && !written && !cleared && owed_by_address(post, root) {
             owes.push(&post.addressee);
         }
     }

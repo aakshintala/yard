@@ -3,8 +3,8 @@
 
 use super::passkey::{Authenticator, enrolled, request, sign};
 use super::*;
-use crate::store::DecisionKind;
 use crate::store::testing::ticket;
+use crate::store::{DecisionKind, NewPost, PostKind};
 
 /// A ticket parked on `ci_failed`, blocked on `blocked_by`.
 fn parked(world: &World, blocked_by: &[TicketId]) -> TicketId {
@@ -290,4 +290,83 @@ fn a_park_thread_says_what_the_owners_park_bar_offers() {
     world.store.append_event(held, "parked", &payload).unwrap();
     let root = world.store.open_park(held).unwrap().unwrap().id;
     assert_eq!(read(&format!("/api/topics/{root}"))["park_offer"], "push");
+}
+
+/// A stale-park alert leaves Needs you, and `nav.needs_you` drops it, once
+/// `end` ends its park or the taker acts (t-758). `end` runs on a ticket
+/// parked to flywheel whose alert has fired.
+fn stale_alert_leaves_needs_you(name: &str, end: impl FnOnce(&World, TicketId, i64)) {
+    let world = world(name, Duration::from_secs(5));
+    let read =
+        |path: &str| -> Value { serde_json::from_str(body(&get(world.addr, path))).unwrap() };
+    let id = parked(&world, &[]);
+    let topic = world.store.open_park(id).unwrap().unwrap().id;
+    world.clock.advance(Duration::from_secs(30 * 60));
+    assert_eq!(world.store.alert_stale_parks(4, 30).unwrap().len(), 1);
+    let needs = read("/api/needs-you");
+    assert_eq!(needs["topics"][0]["kind"], "alert", "{needs}");
+    let before = read("/api/nav")["needs_you"].clone();
+    end(&world, id, topic);
+    world.store.alert_stale_parks(4, 30).unwrap();
+    let needs = read("/api/needs-you");
+    assert_eq!(needs["topics"], json!([]), "{needs}");
+    assert_eq!(needs["alerts"], json!([]), "{needs}");
+    let after = read("/api/nav")["needs_you"].clone();
+    assert_ne!(after, before, "nav.needs_you drops the alert");
+}
+
+#[test]
+fn an_unparked_tickets_stale_alert_leaves_needs_you() {
+    stale_alert_leaves_needs_you("stale-unparked", |world, id, _| {
+        world.store.unpark(id, "flywheel", || Ok(())).unwrap();
+    });
+}
+
+/// `yard settle` releases a park by appending `unparked`.
+#[test]
+fn a_settled_parks_stale_alert_leaves_needs_you() {
+    stale_alert_leaves_needs_you("stale-settled", |world, id, _| {
+        let payload = json!({"by": "flywheel", "settled": true});
+        world.store.append_event(id, "unparked", &payload).unwrap();
+    });
+}
+
+#[test]
+fn a_moved_parks_stale_alert_leaves_needs_you() {
+    stale_alert_leaves_needs_you("stale-moved", |world, id, _| {
+        let moved = world
+            .store
+            .move_park(id, "surveyor", "flywheel", "a call", || Ok(()));
+        moved.unwrap();
+    });
+}
+
+#[test]
+fn a_closed_tickets_stale_alert_leaves_needs_you() {
+    stale_alert_leaves_needs_you("stale-closed", |world, id, _| {
+        world.store.close_ticket(id).unwrap();
+    });
+}
+
+#[test]
+fn a_takers_event_resolves_the_stale_alert_in_needs_you() {
+    stale_alert_leaves_needs_you("stale-acted", |world, id, _| {
+        let note = json!({"by": "flywheel"});
+        world.store.append_event(id, "note", &note).unwrap();
+    });
+}
+
+#[test]
+fn a_takers_post_in_the_park_topic_resolves_the_stale_alert_in_needs_you() {
+    stale_alert_leaves_needs_you("stale-posted", |world, id, topic| {
+        let post = NewPost {
+            sender: "flywheel".into(),
+            addressee: None,
+            kind: PostKind::Reply,
+            ticket: Some(id),
+            reply_to: Some(topic),
+            body: "looking at the log".into(),
+        };
+        world.store.new_post(&post).unwrap();
+    });
 }

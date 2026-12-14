@@ -444,6 +444,10 @@
 5890 yard/src/store/posts.rs
 # t-255: question cards (post, check, answer, reads, console) grew this file; the card code is its own module where it can be
 1870 yard/src/store/standup.rs
+# t-232 pipelines load from config: this file grew with the pipeline loader, command node, placement and their tests
+# t-758 a resolved alert is owed by no one: the resolving event's marker and the owes_for check live beside the owing rules
+5783 yard/src/store/posts.rs
+1864 yard/src/store/standup.rs
 # t-327: the ticket read's blocked_by/blocks edges (D-327-4) are read beside the store's other dependency reads
 2750 yard/src/store/tickets.rs
 1807 yard/src/sync/tests.rs
