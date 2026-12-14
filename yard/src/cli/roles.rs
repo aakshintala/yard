@@ -5,25 +5,25 @@ use super::*;
 /// `ticket priority`, `miss` and `session record`.
 pub fn by_of(command: &mut Command) -> Option<&mut Option<String>> {
     match command {
-        Command::Miss { by, .. }
+        Command::Miss(MissArgs { by, .. })
         | Command::Milestone {
             command: MilestoneCommand::Rank { by, .. },
         }
         | Command::Session {
             command: SessionCommand::Record { by, .. } | SessionCommand::Reset { by, .. },
         }
-        | Command::Ack { by, .. }
-        | Command::Approve { by, .. }
-        | Command::Pause { by, .. }
+        | Command::Ack(AckArgs { by, .. })
+        | Command::Approve(ApproveArgs { by, .. })
+        | Command::Pause(PauseArgs { by, .. })
         | Command::Unpark(UnparkArgs { by, .. })
-        | Command::Adopt { by, .. }
+        | Command::Adopt(AdoptArgs { by, .. })
         | Command::Import {
             command: ImportCommand::Github { by, .. },
         }
-        | Command::Export {
+        | Command::Export(ExportArgs {
             command: Some(ExportCommand::Github { by, .. }),
             ..
-        }
+        })
         | Command::Answer(AnswerArgs { by, .. })
         | Command::Settle(SettleArgs { by, .. })
         | Command::Decision {
@@ -49,14 +49,14 @@ pub fn by_of(command: &mut Command) -> Option<&mut Option<String>> {
         }
         | Command::Ticket {
             command:
-                TicketCommand::Close { by, .. }
-                | TicketCommand::Return { by, .. }
-                | TicketCommand::Tier { by, .. }
+                TicketCommand::Close(TicketCloseArgs { by, .. })
+                | TicketCommand::Return(TicketReturnArgs { by, .. })
+                | TicketCommand::Tier(TicketTierArgs { by, .. })
                 | TicketCommand::Edit(EditArgs { by, .. })
-                | TicketCommand::Capture { by, .. }
-                | TicketCommand::Place { by, .. }
-                | TicketCommand::Priority { by, .. }
-                | TicketCommand::FixesMain { by, .. }
+                | TicketCommand::Capture(TicketCaptureArgs { by, .. })
+                | TicketCommand::Place(TicketPlaceArgs { by, .. })
+                | TicketCommand::Priority(TicketPriorityArgs { by, .. })
+                | TicketCommand::FixesMain(TicketFixesMainArgs { by, .. })
                 | TicketCommand::Hold(HoldArgs { by, .. })
                 | TicketCommand::Mark(MarkArgs { by, .. }),
         }
@@ -66,7 +66,7 @@ pub fn by_of(command: &mut Command) -> Option<&mut Option<String>> {
         | Command::Diagnose {
             command: DiagnoseCommand::Again { by, .. },
         }
-        | Command::Note { by, .. }
+        | Command::Note(NoteArgs { by, .. })
         | Command::Work {
             command:
                 WorkCommand::Open { by, .. }
