@@ -346,8 +346,8 @@
 # raised for t-623 (DECISION-trial-1): red-main fix gets one review round and first claim on build slots
 # O10 adds red_main_holds_merges (config, reload, hold, status, tests); the key must live beside the other repo keys
 # t-667 (repos.md S7): an in-process host's runner takes its build_threads where it takes test_threads; a restart restores the last build start; a running guard's unclaimed hold stays unclaimed
-# t-548: merge of main; set to the size after the merge (the dispatch stop adds its field, reason, command and tests here)
-2763 yard/src/service/mod.rs
+# t-718: a restart keeps a worker host's ended hold without extending it while its guards are unknown, so its register drops a dead one; set to the size after the merge of main
+2769 yard/src/service/mod.rs
 # t-597: LiveLanes::pass_on split out of pass so a test drives the production pass wiring
 2724 yard/src/service/mod.rs
 2670 yard/src/service/mod.rs
@@ -770,3 +770,7 @@
 3413 yard/src/service/server.rs
 # t-255: merge of main; the question-card module and the card fields in the post test helpers add these lines on top of main
 1650 yard/src/store/mod.rs
+# t-740: testing::yardd_reply and set_replaces, test fixtures for the export tests
+1645 yard/src/store/mod.rs
+# t-718: a worker's register frees its dead holds each time it names its guards, and a test drives it over a real connection
+3131 yard/src/service/workers.rs
