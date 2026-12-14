@@ -1117,6 +1117,14 @@
 2363 yard/src/cli/tests/parks.rs
 # t-785: the merge of main kept both the root files of t-775 and the no-Done entry
 2085 app/src/ui/channel.rs
+# t-793: started() records when yardd started, so every role is present for alerts.present_minutes after it
+2774 yard/src/service/mod.rs
+# t-793: alerts.present_minutes joins FIXED, the key list and the shown values, with its bound and tests
+2054 yard/src/settings.rs
+# t-793: the hold_owner flag of a dispatcher pass, so owner cards of one pass can go as one
+1658 yard/src/store/mod.rs
+# t-793: alert_due_conditions_except opens the pass's hold on the owner cards
+1616 yard/src/store/conditions.rs
 # t-208 (roles.md R17): as merged with main, the standing topic's console tests
 2939 yard/src/service/console/tests/threads.rs
 # t-208 (roles.md R17): as merged with main, Direct keeps the standing topic
