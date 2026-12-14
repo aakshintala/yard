@@ -207,10 +207,11 @@ fn stage(tmp: &Path, path: &Path, text: &str) -> std::io::Result<()> {
 }
 
 /// Move the staged `tmp` into `path`, keeping an edit of `path` made since it
-/// held `expected`. Where the host can swap two files in one step, the file
-/// displaced is the one compared, so no edit falls between the comparison
-/// and the swap; an edit it finds is swapped back. Elsewhere the file is
-/// compared, then renamed over.
+/// held `expected`. The two files are swapped in one step and the file
+/// displaced is the one compared, so no edit falls between the comparison and
+/// the swap; an edit it finds is swapped back. A host that cannot swap them
+/// is refused: a compare followed by a rename would lose an edit made
+/// between the two.
 fn install(tmp: &Path, path: &Path, expected: &str, text: &str) -> std::io::Result<()> {
     let edited = || {
         std::io::Error::other(format!(
@@ -218,16 +219,12 @@ fn install(tmp: &Path, path: &Path, expected: &str, text: &str) -> std::io::Resu
             path.display()
         ))
     };
-    if exchange(tmp, path).is_err() {
-        let result = if std::fs::read_to_string(path)? == expected {
-            std::fs::rename(tmp, path)
-        } else {
-            Err(edited())
-        };
-        if result.is_err() {
-            let _ = std::fs::remove_file(tmp);
-        }
-        return result;
+    if let Err(error) = exchange(tmp, path) {
+        let _ = std::fs::remove_file(tmp);
+        return Err(std::io::Error::other(format!(
+            "{} cannot be swapped in one step ({error}), so an edit made meanwhile could not be kept; the charter is unchanged",
+            path.display()
+        )));
     }
     // `path` holds `text` and `tmp` what it displaced.
     if std::fs::read_to_string(tmp).is_ok_and(|displaced| displaced == expected) {
@@ -354,6 +351,26 @@ mod tests {
         // The file as it was read is replaced.
         replace(&file, "owner's edit\n", "patched\n").unwrap();
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "patched\n");
+        assert!(!tmp.exists());
+    }
+
+    /// A host or file that cannot be swapped in one step is refused, not
+    /// compared and renamed over: the charter and its content stay as they were.
+    #[test]
+    fn a_charter_that_cannot_be_swapped_is_refused_and_left_as_it_was() {
+        let dir = crate::testing::TempDir::new("charter", "unswappable");
+        let (file, tmp) = (
+            dir.path().join("charter.md"),
+            staged_name(&dir.path().join("charter.md")),
+        );
+        std::fs::write(&file, "read\n").unwrap();
+        // The staged copy is missing, as it is where no swap exists.
+        let error = install(&tmp, &file, "read\n", "patched\n").unwrap_err();
+        assert!(
+            error.to_string().contains("charter.md cannot be swapped"),
+            "{error}"
+        );
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "read\n");
         assert!(!tmp.exists());
     }
 

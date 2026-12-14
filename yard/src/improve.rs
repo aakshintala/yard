@@ -468,6 +468,10 @@ mod tests {
         ] {
             assert!(post("switchyard", "decision", &format!("{head}{body}")).is_some());
         }
+        // Nor does a hunk that applies, under a `---` header naming another file.
+        let other = "--text=Raise the budget.\n--- a/unrelated.md\n\
+                     +++ b/roles.d/switchyard.md\n@@ -1,1 +1,2 @@\n # Switchyard\n+Run it.\n";
+        assert!(post("switchyard", "decision", other).is_some());
         let bare = "--text=+++ roles.d/switchyard.md\n@@\n";
         assert!(post("switchyard", "decision", bare).is_some());
         assert!(post("switchyard", "note", diff).is_some());

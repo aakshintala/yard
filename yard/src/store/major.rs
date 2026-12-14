@@ -173,28 +173,15 @@ impl Store {
             .optional()?)
     }
 
-    /// The role whose charter `body` is a diff of: a `+++` header naming
-    /// the charter file `[roles.<name>] charter` names, and a hunk.
+    /// The role whose charter `body` is a diff of: a `---` and `+++` header
+    /// pair naming the charter file `[roles.<name>] charter` names, and hunks.
     pub fn charter_of(&self, body: &str) -> Option<String> {
-        if !charter_diff::is_diff(body) {
-            return None;
-        }
-        body.lines().find_map(|line| {
-            let path = line.strip_prefix("+++ ")?.split('\t').next()?.trim();
-            let path = path
-                .strip_prefix("b/")
-                .or_else(|| path.strip_prefix("a/"))
-                .unwrap_or(path);
-            if path.is_empty() || path == "/dev/null" {
-                return None;
-            }
-            let diffed = Path::new(path);
-            self.routing
-                .charters
-                .iter()
-                .find(|(_, charter)| charter.ends_with(diffed))
-                .map(|(role, _)| role.clone())
-        })
+        let diffed = Path::new(charter_diff::target(body)?);
+        self.routing
+            .charters
+            .iter()
+            .find(|(_, charter)| charter.ends_with(diffed))
+            .map(|(role, _)| role.clone())
     }
 
     /// The role whose charter `body` edits, when `body` is a diff that

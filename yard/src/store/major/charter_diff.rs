@@ -209,17 +209,31 @@ pub fn patch(old: &str, diff: &str) -> Result<String, String> {
     Ok(out)
 }
 
-/// Whether `body` is a unified diff of one file: its `+++` line right after
-/// a `---` line, and hunks whose lines match their headers. A body that only
-/// carries the markers is not one.
-pub(super) fn is_diff(body: &str) -> bool {
-    let mut lines = body.lines();
-    let headed = lines.any(|line| line.starts_with("--- "))
-        && body
-            .lines()
-            .zip(body.lines().skip(1))
-            .any(|(a, b)| a.starts_with("--- ") && b.starts_with("+++ "));
-    headed && hunks(body).is_ok()
+/// A header line's path: the part before a tab, without the `a/` or `b/` a
+/// diff puts before it.
+fn path_of(line: &str) -> &str {
+    let path = line.split('\t').next().unwrap_or_default().trim();
+    path.strip_prefix("b/")
+        .or_else(|| path.strip_prefix("a/"))
+        .unwrap_or(path)
+}
+
+/// The file `body` is a unified diff of, when it is one: a `---` line and the
+/// `+++` line right after it naming the same file, and hunks whose lines
+/// match their headers. A body that only carries the markers, or whose two
+/// headers name two files, is not one.
+pub(super) fn target(body: &str) -> Option<&str> {
+    let path = body
+        .lines()
+        .zip(body.lines().skip(1))
+        .find_map(|(old, new)| {
+            let (old, new) = (
+                path_of(old.strip_prefix("--- ")?),
+                path_of(new.strip_prefix("+++ ")?),
+            );
+            (old == new && !new.is_empty() && new != "/dev/null").then_some(new)
+        })?;
+    hunks(body).is_ok().then_some(path)
 }
 
 #[cfg(test)]
@@ -278,16 +292,16 @@ mod tests {
     #[test]
     fn only_a_headed_diff_with_a_parsing_hunk_is_a_diff() {
         let diff = "--- a/c.md\n+++ b/c.md\n@@ -1,1 +1,2 @@\n a\n+x\n";
-        assert!(is_diff(diff));
-        assert!(is_diff(&format!("Read at: none.\n{diff}")));
+        assert_eq!(target(diff), Some("c.md"));
+        assert_eq!(target(&format!("Read at: none.\n{diff}")), Some("c.md"));
         // The markers alone, as a general decision could carry them.
-        assert!(!is_diff(
-            "Raise the budget.\n+++ roles.d/c.md\n@@ not a diff\n"
-        ));
+        assert!(target("Raise the budget.\n+++ roles.d/c.md\n@@ not a diff\n").is_none());
         // A hunk with no `---` line before its `+++` line.
-        assert!(!is_diff("+++ b/c.md\n@@ -1,1 +1,2 @@\n a\n+x\n"));
+        assert!(target("+++ b/c.md\n@@ -1,1 +1,2 @@\n a\n+x\n").is_none());
+        // A `---` line naming another file than the `+++` line.
+        assert!(target("--- a/other.md\n+++ b/c.md\n@@ -1,1 +1,2 @@\n a\n+x\n").is_none());
         // A header with no hunk.
-        assert!(!is_diff("--- a/c.md\n+++ b/c.md\n"));
+        assert!(target("--- a/c.md\n+++ b/c.md\n").is_none());
         // A hunk header with no closing `@@`, or a hunk with no lines.
         let head = "--- a/c.md\n+++ b/c.md\n";
         for hunk in [
@@ -296,7 +310,7 @@ mod tests {
             "@@ -1,0 +1,0 @@\n",
             "@@ -1,1 +1,2\n a\n+x\n",
         ] {
-            assert!(!is_diff(&format!("{head}{hunk}")), "{hunk}");
+            assert!(target(&format!("{head}{hunk}")).is_none(), "{hunk}");
         }
     }
 }
