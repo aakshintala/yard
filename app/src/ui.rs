@@ -71,6 +71,7 @@ pub mod compose;
 pub mod mac;
 pub mod mark;
 pub mod signin;
+pub mod split;
 pub mod ticket_link;
 
 #[cfg(test)]
@@ -83,11 +84,6 @@ const ORIGIN: &str = "origin";
 /// From this width the window is the left column, the main column and the rail (Amendment
 /// 2026-12-06 (10)); under it, one screen at a time with the bottom bar.
 pub const WIDE: f32 = 900.0;
-/// The rail's width; under [`RAIL_BESIDE`] it covers the main column.
-const RAIL: f32 = 440.0;
-const RAIL_BESIDE: f32 = 1100.0;
-/// The left column's width.
-const LEFT: f32 = 300.0;
 
 /// What the app knows of the device it runs on.
 #[derive(Clone)]
@@ -105,6 +101,12 @@ pub struct Device {
     pub zone: profile::Zone,
     /// The size of the window inside its safe area, in points, as it was last drawn.
     pub pane: [f32; 2],
+    /// Points the window's own controls take at the leading edge of its top, as last drawn: the
+    /// Mac's close, minimise and zoom buttons. 0 on the iPhone.
+    pub controls: f32,
+    /// Points at the top of the window that its controls take, as last drawn: the band the
+    /// full-size image keeps its own controls below. 0 on the iPhone.
+    pub band: f32,
     /// The last write to the app's settings failed: what they keep lasts only until the app
     /// quits (D-605-1). Set from the state when drawn.
     pub unsaved: bool,
@@ -120,6 +122,8 @@ impl Device {
             now: profile::now_ms,
             zone: profile::local,
             pane: [0.0, 0.0],
+            controls: 0.0,
+            band: 0.0,
             unsaved: false,
         }
     }
@@ -187,8 +191,10 @@ pub struct State {
     /// Where the platform has the paste control now.
     pasting: Option<(attach::Target, [f32; 4])>,
     /// The width the screens were last drawn in, inside the safe area: whether a thread in the
-    /// rail covers the main column ([`RAIL_BESIDE`]) is a question of it.
+    /// rail covers the main column ([`split::Widths::beside`]) is a question of it.
     width: Cell<f32>,
+    /// The left column's and the thread's widths kept on the device (`split`).
+    widths: split::Widths,
     /// What the menu's commands could run on when it was last set (`mac::sync`).
     menu: Option<mac::Enabled>,
     /// The window is closed and the app runs on: Home reads all the same, for the Dock count.
@@ -251,6 +257,7 @@ impl State {
             #[cfg(test)]
             tried: 0,
             fetch,
+            widths: split::Widths::kept(&prefs),
             prefs,
             handle,
             device,
@@ -359,10 +366,10 @@ pub fn reset(st: &mut State, screen: Screen) {
     st.nav = stack(id);
 }
 
-/// Whether a thread on top of the stack is drawn over the main column, as on a window under
-/// [`RAIL_BESIDE`] points, or alone, as under [`WIDE`].
+/// Whether a thread on top of the stack is drawn over the main column, as on a window too
+/// narrow for it beside ([`split::Widths::beside`]), or alone, as under [`WIDE`].
 fn rail_covers(st: &State) -> bool {
-    thread(st.top()) && st.width.get() < RAIL_BESIDE
+    thread(st.top()) && !st.widths.beside(st.width.get())
 }
 
 /// Whether `screen` is a thread: on a wide window it opens in the rail.
@@ -614,20 +621,50 @@ fn about_sheet(st: &State, k: &Kit, width: f32, layer: &mut Vec<El>) {
         .build(k, layer);
 }
 
+/// The height of the Mac's title bar band, which holds the window's close, minimise and zoom
+/// buttons where the content runs under the title bar (Rune's default `Chrome`).
+const TITLE_BAND: f32 = 28.0;
+
+/// The room at the top of the window that the window's own controls take on the Mac: the
+/// larger of the title bar band where they sit over the content, the titlebar Rune draws, and
+/// the full-screen menu bar while it is revealed. 0 on the iPhone.
+fn controls_band(st: &State, cx: &Cx<State>) -> f32 {
+    if st.device.phone {
+        return 0.0;
+    }
+    let chrome = cx.chrome_insets();
+    let lights = if cx.titlebar_inset() > 0.0 {
+        TITLE_BAND
+    } else {
+        0.0
+    };
+    chrome.top.max(chrome.height).max(lights)
+}
+
 pub fn view(st: &State, cx: &mut Cx<State>) -> El {
     // Text follows the device's text size (app.md, Accessibility).
     let k = Kit::neutral(cx.system_dark()).with_text_scale(cx.system_text_scale());
-    let [top, right, bottom, left] = cx.safe_area();
+    let [safe_top, right, bottom, left] = cx.safe_area();
+    // An image opened at full size covers the window, on Rune's stack, at any width, with the
+    // window's controls over it as in an image viewer (D-430-1); its bar keeps clear of them.
+    // Every other screen starts below the band that holds them, which drags the window.
+    let full = matches!(st.top(), Screen::Image(_));
+    let band = controls_band(st, cx);
+    let top = if full { safe_top } else { safe_top.max(band) };
     let width = cx.window_size().0 - left - right;
     st.width.set(width);
     let height = cx.window_size().1 - top - bottom.max(cx.keyboard_inset());
     let device = Device {
         pane: [width, height],
+        controls: if st.device.phone {
+            0.0
+        } else {
+            cx.titlebar_inset()
+        },
+        band,
         unsaved: st.unsaved,
         ..st.device.clone()
     };
-    // An image opened at full size covers the window, on Rune's stack, at any width.
-    let full = matches!(st.top(), Screen::Image(_));
     let (inner, to) = match st.screen(*st.nav.root()) {
         Screen::Home(home) if width >= WIDE && !full => wide(st, home, width, &k, &device),
         _ => (narrow(st, &k, &device), narrow_target(st)),
@@ -650,6 +687,16 @@ pub fn view(st: &State, cx: &mut Cx<State>) -> El {
         None => body,
     };
     let mut layer = Vec::new();
+    if !full && band > 0.0 {
+        // Nothing is drawn in the band; a press there moves the window, even when the safe
+        // area alone already clears the buttons.
+        layer.push(
+            el().key("window-band")
+                .pin(Some(0.0), Some(0.0), Some(0.0), None)
+                .h(top)
+                .window_drag(),
+        );
+    }
     about_sheet(st, &k, cx.window_size().0, &mut layer);
     search::picker(st, &k, width, &mut layer);
     signin::sheet(st, &k, cx.window_size().0, &mut layer);
@@ -727,31 +774,44 @@ fn wide(
         (_, Some(Screen::Channel(_))) => Some(attach::Target::NewThread),
         _ => None,
     };
-    let mut middle = el().key("main").grow(1.0).h_full().min_w(0.0).child(main);
+    // Each pane is the row's height and may shrink to it, so side by side they share the
+    // window's top and foot (t-735); a pane scrolls inside, never grows the row.
+    let left = st.widths.left();
+    let mut middle = el()
+        .key("main")
+        .grow(1.0)
+        .h_full()
+        .min_h(0.0)
+        .min_w(0.0)
+        .child(main);
+    let mut out = row()
+        .w_full()
+        .h_full()
+        .child(home::column(home, k, &st.device).w(left).min_h(0.0));
+    let mut beside = None;
     if let (Some(t), false) = (rail, system) {
         let drawn = el()
             .key("rail")
             .h_full()
+            .min_h(0.0)
             .fill(k.c.bg_base)
-            .border(1.0, k.c.border_muted)
+            .border_sides([0.0, 0.0, 0.0, 1.0], k.c.border_muted)
             .child(draw(t, k, true, device));
-        if width >= RAIL_BESIDE {
-            let out = row()
-                .w_full()
-                .h_full()
-                .child(home::column(home, k, &st.device).w(LEFT))
-                .child(middle)
-                .child(drawn.w(RAIL));
-            return (out, to);
+        if st.widths.beside(width) {
+            let w = st.widths.thread(width);
+            beside = Some((drawn.w(w), width - w));
+        } else {
+            middle = middle.child(drawn.pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)));
         }
-        middle = middle.child(drawn.pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)));
     }
-    let out = row()
-        .w_full()
-        .h_full()
-        .child(home::column(home, k, &st.device).w(LEFT))
-        .child(middle);
-    (out, to)
+    out = out.child(middle);
+    let mut handles = vec![split::left_handle(k, &st.widths, width, left)];
+    if let Some((drawn, x)) = beside {
+        out = out.child(drawn);
+        handles.push(split::thread_handle(k, &st.widths, width, x));
+    }
+    // The handles come last, so they lie over the panes they divide.
+    (out.children(handles), to)
 }
 
 fn launch() -> State {
@@ -836,6 +896,9 @@ pub fn app(fetch: Arc<dyn Fetch>, prefs: Prefs, device: Device) -> App<State> {
 
 /// Test only: counts the answers a read has posted to the UI thread, so a test waits for the
 /// next one on a condition instead of sleeping.
+#[cfg(test)]
+mod band_tests;
+
 #[cfg(test)]
 pub(crate) mod posted {
     use std::sync::{Condvar, Mutex};

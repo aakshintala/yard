@@ -9,6 +9,7 @@
 pub mod actor;
 pub mod authz;
 pub mod console;
+pub mod dead_holds;
 pub mod gate;
 pub mod hold;
 pub mod hosts;
@@ -652,12 +653,14 @@ pub trait Lanes: Send + Sync {
     }
 
     /// `yard adopt`: [`crate::conductor::adopt`] with this host's git and
-    /// GitHub for the ticket's repo.
+    /// GitHub for the ticket's repo; `rewritten` permits a head that does
+    /// not descend from the last pushed commit.
     fn adopt(
         &self,
         ticket: TicketId,
         by: &str,
         note: &str,
+        rewritten: bool,
     ) -> Result<Vec<EventRow>, ConductorError>;
 }
 
@@ -756,6 +759,7 @@ pub fn run_pass_on(
         lease: config.lease(),
         queue: config.lease() / 2,
         retry: Duration::from_secs(config.service.wait_secs),
+        spend_factor: config.limits.spend_factor,
     };
     let of = |config: &Config| conductor_config(config, &repo, host, &held_by);
     let cache: std::cell::RefCell<Option<(Arc<Config>, Rc<conductor::Config>)>> =
@@ -837,6 +841,7 @@ fn conductor_config(config: &Config, repo: &str, host: &str, held_by: &str) -> c
             .unwrap_or_default(),
         waits: config.waits,
         quota: config.quota.clone(),
+        models: config.models.clone(),
         environment_hints,
         docs,
         merge,
@@ -855,8 +860,10 @@ fn conductor_config(config: &Config, repo: &str, host: &str, held_by: &str) -> c
         pr_template: config.templates.pr(repo).clone(),
         briefs: config.briefs_for(repo),
         title_max: config.tickets.title_max,
+        dispatch_stop_after: config.dispatch_stop_after,
         failed_test_pattern: settings.and_then(|repo| repo.failed_test_pattern.clone()),
         second_review: settings.and_then(|repo| repo.second_review_gate()),
+        limits: config.limits,
     }
 }
 
@@ -947,9 +954,11 @@ pub fn reserve_unfinished(
         let mut unclaimed_for = hold.claim_by_ms.map(|by| by - now_ms);
         let overdue = unclaimed_for.is_some_and(|left| left <= 0);
         let ended = hold.until_ms.is_some_and(|until| until < now_ms);
+        let mut seen = false;
         if overdue || ended || unclaimed_for.is_some() {
-            let runs = guards.is_none_or(|guards| guards.contains(&hold.key))
+            seen = guards.is_some_and(|guards| guards.contains(&hold.key))
                 || slot::guard_runs(config, host, hold);
+            let runs = seen || guards.is_none();
             if !runs && (overdue || ended) {
                 store.drop_slot_hold(&hold.key)?;
                 continue;
@@ -960,7 +969,9 @@ pub fn reserve_unfinished(
                 unclaimed_for = Some(within);
             }
         }
-        if ended {
+        // One kept only as the guards are not known keeps its end, so the
+        // pass at the worker's register drops it if its guard is gone.
+        if ended && seen {
             let grace = i64::try_from(gate::HOLD_GRACE.as_millis()).unwrap_or(i64::MAX);
             store.extend_slot_hold(&hold.key, now_ms.saturating_add(grace))?;
         }
@@ -1421,6 +1432,7 @@ impl Lanes for LiveLanes {
         ticket: TicketId,
         by: &str,
         note: &str,
+        rewritten: bool,
     ) -> Result<Vec<EventRow>, ConductorError> {
         let store = Store::open_configured(&self.config.get(), Arc::new(SystemClock))?
             .with_held_tokens(self.tokens.clone());
@@ -1433,7 +1445,7 @@ impl Lanes for LiveLanes {
             Some(_) => Box::new(live.git),
             None => self.git(&host, live.git)?,
         };
-        crate::conductor::adopt(&store, &*git, &live.github, ticket, by, note)
+        crate::conductor::adopt(&store, &*git, &live.github, ticket, by, note, rewritten)
     }
 
     fn exists_on_base(&self, repo: &str, path: &str) -> Result<bool, ConductorError> {
@@ -2676,7 +2688,7 @@ mod tests {
             Err(ConductorError::Port(error)) if down(&error) => {}
             other => panic!("stop_job: {other:?}"),
         }
-        match lanes.adopt(id, "flywheel", "fixed by hand") {
+        match lanes.adopt(id, "flywheel", "fixed by hand", false) {
             Err(ConductorError::Port(error)) if down(&error) => {}
             other => panic!("adopt: {other:?}"),
         }
@@ -2744,7 +2756,9 @@ mod tests {
         };
         // far-host's worker is not connected: the adoption's first read goes
         // to it and finds the host down. It does not read the path here.
-        let error = lanes.adopt(id, "flywheel", "fixed by hand").unwrap_err();
+        let error = lanes
+            .adopt(id, "flywheel", "fixed by hand", false)
+            .unwrap_err();
         assert!(
             matches!(
                 &error,

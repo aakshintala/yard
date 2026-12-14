@@ -421,13 +421,7 @@ impl Store {
                 kind: super::PostKind::Note,
                 ticket: Some(id),
                 reply_to: None,
-                body: format!(
-                    "{id} has no milestone 24 hours after the conductor filed it: {}. \
-                     Triage it as order.md, \"Amendment 2026-12-10: every bug leaves \
-                     triage with a milestone\", asks: give it the first milestone, its \
-                     feature's milestone, or close it with the reason.",
-                    ticket.title
-                ),
+                body: triage_post(id, &ticket.title),
             })?;
             self.append_event(id, TRIAGE_ASKED, &json!({"to": triage, "post": post.id}))?;
             Ok(true)
@@ -496,6 +490,25 @@ impl Close {
     }
 }
 
+/// The post that asks the triage role to triage bug `id`: it names
+/// `docs/design/order.md` section 7, "Every bug leaves triage with a
+/// milestone", and lists the outcomes as that section's table gives them
+/// (O11).
+fn triage_post(id: TicketId, title: &str) -> String {
+    format!(
+        "{id} has no milestone 24 hours after the conductor filed it: {title}. \
+         Triage it as order.md section 7, \"Every bug leaves triage with a milestone\", \
+         asks. Real, in shared code or a flaky test, and it costs lanes now (it has cost \
+         a ticket a review or fix round, failed a ticket's check, or held a lane): the \
+         first milestone, at normal. Real, in shared code or a flaky test, and it has \
+         cost no ticket yet: the repo's upkeep milestone, at low; in a repo with no \
+         upkeep milestone, the first milestone. Real, and in one feature's code: that \
+         feature's milestone, blocking each open ticket that builds on the code it \
+         names. A duplicate, not reproducible on main, or not worth the change: close \
+         it, with the reason in the close note."
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use std::time::Duration;
@@ -545,11 +558,30 @@ mod tests {
             assert_eq!(post.addressee, "surveyor");
             assert_eq!(post.ticket, Some(bug));
             assert!(post.body.contains(&bug.to_string()), "{}", post.body);
-            assert!(post.body.contains("Amendment 2026-12-10"), "{}", post.body);
+            assert_eq!(post.body, triage_post(bug, "Drops an item"));
             // Never a second post for the same bug.
             clock.advance(DAY);
             assert_eq!(store.ask_triage(SURVEYOR).unwrap(), [], "{filing}");
         }
+    }
+
+    /// Order O11 (`docs/design/order.md`, section 7): the post names the
+    /// section and lists its table's outcomes, upkeep milestone included.
+    #[test]
+    fn the_triage_post_names_section_7_and_its_outcomes() {
+        assert_eq!(
+            triage_post(TicketId(7), "Drops an item"),
+            "t-7 has no milestone 24 hours after the conductor filed it: Drops an item. \
+             Triage it as order.md section 7, \"Every bug leaves triage with a milestone\", \
+             asks. Real, in shared code or a flaky test, and it costs lanes now (it has \
+             cost a ticket a review or fix round, failed a ticket's check, or held a \
+             lane): the first milestone, at normal. Real, in shared code or a flaky test, \
+             and it has cost no ticket yet: the repo's upkeep milestone, at low; in a repo \
+             with no upkeep milestone, the first milestone. Real, and in one feature's \
+             code: that feature's milestone, blocking each open ticket that builds on the \
+             code it names. A duplicate, not reproducible on main, or not worth the \
+             change: close it, with the reason in the close note."
+        );
     }
 
     #[test]

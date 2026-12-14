@@ -322,3 +322,62 @@ fn a_fiber_job_lost_mid_attempt_keeps_the_usage_the_hub_reported() {
     assert_eq!(row.3, Some(5542));
     assert_eq!(row.2.as_deref(), Some("fiber"));
 }
+
+/// D-642-1 through the real supervisor and harness: a build run with the
+/// lane's token ends through `yard job end`, so its prompt carries no
+/// status instruction and a `STATUS: BLOCKED` line in its text is not read.
+/// It ends `Succeeded` with no form, which the conductor reads as
+/// `no_result` (`tests/job_end.rs`); a review-less job with no token, which
+/// reports through the line, is told to and has the line read.
+#[test]
+fn a_form_ending_job_gets_no_status_instruction_and_its_status_line_is_not_read() {
+    let play = |name: &str, token: Option<&str>| {
+        let root = scratch(name);
+        let key = "t-1-build-1-1";
+        let blocked = fs::read_to_string(streams().join("clean-end.stdout"))
+            .unwrap()
+            .replace("STATUS: DONE", "STATUS: BLOCKED");
+        fs::write(root.join("played"), blocked).unwrap();
+        let program = root.join("claude");
+        let script = format!(
+            "#!/bin/sh\ntimeout 2 cat > '{}'\ncat '{}'\n",
+            root.join("prompt").display(),
+            root.join("played").display()
+        );
+        fs::write(&program, script).unwrap();
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+        let dir = root.join("state").join(key);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("kind"), "build").unwrap();
+        fs::write(dir.join("findings"), "[]").unwrap();
+        fs::write(dir.join("prompt.md"), "# Build t-1\n\nBuild it.\n").unwrap();
+        let order = json!({
+            "kind": "build", "ticket": "t-1", "worktree": root, "findings": [],
+            "model": "claude-haiku-5-5", "start_within_secs": null,
+            "harness": claude_order(&program, "claude-haiku-5-5"),
+        });
+        fs::write(dir.join("order.json"), order.to_string()).unwrap();
+        let mut command = hermetic::command(env!("CARGO_BIN_EXE_yardd"));
+        command
+            .args(["supervise", "--dir"])
+            .arg(&dir)
+            .arg("--builtin")
+            .env_remove("YARD_TOKEN");
+        if let Some(token) = token {
+            command.env("YARD_TOKEN", token);
+        }
+        assert!(command.status().unwrap().success());
+        let state = runner(&root).wait(&ended(&root, key)).unwrap();
+        let prompt = fs::read_to_string(root.join("prompt")).unwrap();
+        let _ = fs::remove_dir_all(&root);
+        (state, prompt)
+    };
+
+    let (state, prompt) = play("formend", Some("yard_lane_secret"));
+    assert_eq!(state, JobState::Succeeded);
+    assert!(!prompt.contains("STATUS:"), "{prompt}");
+
+    let (state, prompt) = play("lineend", None);
+    assert_eq!(state, JobState::Failed);
+    assert!(prompt.contains("STATUS: NEEDS_CONTEXT."), "{prompt}");
+}

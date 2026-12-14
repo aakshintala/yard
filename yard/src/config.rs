@@ -14,9 +14,11 @@ use crate::ports::job_runner::JobKind;
 use crate::types::Tier;
 
 pub mod glob;
+pub mod limits;
 pub mod live;
 
 pub use glob::Glob;
+pub use limits::{DEFAULT_STUCK_MINUTES, Limits};
 pub use live::Live;
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -40,6 +42,11 @@ pub struct Config {
     /// the keeper first fails (`MIN_MERGE_LOCK_LEASE_SECS`).
     #[serde(default = "default_merge_lock_lease_secs")]
     pub merge_lock_lease_secs: u64,
+    /// Jobs of one step in a row that fail on a host before any model
+    /// turn, with the same error, before yardd stops dispatching that step
+    /// there and alerts (models.md, amendment 2026-12-11). From 2 to 50.
+    #[serde(default = "default_dispatch_stop_after")]
+    pub dispatch_stop_after: u32,
     /// Root of the clones, one per repo at `<clones>/owner/name`, each with
     /// an `origin` remote.
     pub clones: PathBuf,
@@ -86,6 +93,9 @@ pub struct Config {
     /// How long the store keeps what it records.
     #[serde(default)]
     pub store: StoreSettings,
+    /// `[limits]`: what parks a ticket, and the spend brake's multiple.
+    #[serde(default)]
+    pub limits: Limits,
     /// What a job's output shows of a provider's limit, and how long a
     /// provider that refused a job stays out (`docs/design/models.md`,
     /// section 2).
@@ -462,6 +472,16 @@ pub struct Quota {
     /// `[quota.providers.<name>]`, by provider name.
     #[serde(default)]
     pub providers: BTreeMap<String, QuotaProvider>,
+    /// The quota feed's URL (section 2's "A feed" row): read in the
+    /// background while a ticket is open. None reads only jobs.
+    #[serde(default)]
+    pub feed: Option<String>,
+    /// Seconds between reads of the feed.
+    #[serde(default = "default_refresh_secs")]
+    pub refresh_secs: u64,
+    /// Minutes a feed reading counts; an older one is `unknown`.
+    #[serde(default = "default_max_age_minutes")]
+    pub max_age_minutes: u32,
 }
 
 /// `[quota.providers.<name>]`.
@@ -471,6 +491,10 @@ pub struct QuotaProvider {
     /// Regular expressions tried for this provider as well as `[quota]`'s.
     #[serde(default)]
     pub limit_patterns: Vec<String>,
+    /// Percent left below which the provider's entries are skipped while
+    /// the reading's `left` is known: a provider kept in reserve.
+    #[serde(default)]
+    pub min_left: Option<i64>,
 }
 
 impl Default for Quota {
@@ -479,6 +503,9 @@ impl Default for Quota {
             limit_patterns: Vec::new(),
             backoff_minutes: default_backoff_minutes(),
             providers: BTreeMap::new(),
+            feed: None,
+            refresh_secs: default_refresh_secs(),
+            max_age_minutes: default_max_age_minutes(),
         }
     }
 }
@@ -487,10 +514,21 @@ fn default_backoff_minutes() -> u32 {
     30
 }
 
+fn default_refresh_secs() -> u64 {
+    60
+}
+
+fn default_max_age_minutes() -> u32 {
+    30
+}
+
 impl Quota {
     /// Every pattern, each compiled once: a pattern that does not compile
     /// is named in the error, and fails config load.
     fn check(&self) -> Result<(), String> {
+        if self.refresh_secs == 0 {
+            return Err("[quota] refresh_secs must be at least 1".to_string());
+        }
         let providers = self.providers.iter().flat_map(|(name, provider)| {
             let at = format!("[quota.providers.{name}]");
             provider.limit_patterns.iter().map(move |p| (at.clone(), p))
@@ -1262,6 +1300,10 @@ pub struct Console {
     /// default 120.
     #[serde(default = "silent_minutes")]
     pub silent_minutes: u32,
+    /// Minutes a running job may run before System calls it stuck
+    /// (`docs/design/settings.md`); at least 5.
+    #[serde(default = "stuck_minutes")]
+    pub stuck_minutes: u32,
     /// The command that starts `yardd`, which System shows while `yardd` is
     /// not answering (console-api.md Amendment 23). A kept setting; with
     /// none the page names no command.
@@ -1475,6 +1517,10 @@ pub const SILENT_MINUTES: std::ops::RangeInclusive<u32> = 10..=1440;
 
 fn silent_minutes() -> u32 {
     DEFAULT_SILENT_MINUTES
+}
+
+fn stuck_minutes() -> u32 {
+    DEFAULT_STUCK_MINUTES
 }
 
 /// `[console] triage` when none is given.
@@ -2799,7 +2845,7 @@ impl Harness {
 /// The models each kind of model job runs on (`docs/design/models.md`,
 /// section 1). The check is not a model job. Every step is a list, or a table
 /// of one list per ticket tier.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Models {
     pub diagnose: Step,
@@ -2927,7 +2973,7 @@ impl Models {
 /// One step's models: an ordered list per ticket tier. Written as one table
 /// (a list of one), a list for every tier, or a table of `small`, `normal`
 /// and `deep`, each a list or one table.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Step(pub Tiers<Vec<Model>>);
 
 impl Step {
@@ -2975,7 +3021,7 @@ impl<'de> Deserialize<'de> for Step {
 }
 
 /// One value per review tier. All three are required.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Tiers<T> {
     pub small: T,
@@ -3065,6 +3111,10 @@ pub const MIN_MERGE_LOCK_LEASE_SECS: u64 = 60;
 
 fn default_merge_lock_lease_secs() -> u64 {
     60
+}
+
+fn default_dispatch_stop_after() -> u32 {
+    5
 }
 
 /// Why a config with no `PATH` for its jobs does not load: `key` names
@@ -3265,6 +3315,27 @@ impl Config {
         }
         None
     }
+}
+
+/// The config as the table deserializes, with `[roles]`'s two settings
+/// read out first. Its own frame, so `parse_with`'s holds one `Config`
+/// rather than one per arm.
+#[inline(never)]
+fn deserialize(
+    text: &str,
+    mut table: toml::Table,
+    as_written: bool,
+) -> Result<(Config, Standup, bool), toml::de::Error> {
+    Ok(match standup_keys(&mut table)? {
+        // As written, so an error names its line.
+        None if as_written => (toml::from_str(text)?, Standup::default(), false),
+        None => (
+            toml::Value::Table(table).try_into()?,
+            Standup::default(),
+            false,
+        ),
+        Some((standup, given)) => (toml::Value::Table(table).try_into()?, standup, given),
+    })
 }
 
 impl Config {
@@ -3518,6 +3589,13 @@ impl Config {
             .map_or(DEFAULT_SILENT_MINUTES, |console| console.silent_minutes)
     }
 
+    /// `[console] stuck_minutes`, or its default with no console.
+    pub fn stuck_minutes(&self) -> u32 {
+        self.console
+            .as_ref()
+            .map_or(DEFAULT_STUCK_MINUTES, |console| console.stuck_minutes)
+    }
+
     /// `[console] start_command`, or none.
     pub fn start_command(&self) -> Option<&str> {
         self.console
@@ -3616,6 +3694,7 @@ impl Config {
     pub fn shape(&self, ticket: &crate::store::Ticket) -> crate::conductor::Shape {
         crate::conductor::Shape::from(ticket)
             .on(self.repo_pipelines(&ticket.repo).for_kind(ticket.kind))
+            .under(self.limits)
     }
 
     /// Each repo's `milestones`, for the one read that seeds the store's
@@ -3635,6 +3714,7 @@ impl Config {
     /// Parse config text with `sets` applied over it, each a key's path and
     /// the TOML value put there, and check the whole as a load does
     /// (`docs/design/settings.md`).
+    #[allow(clippy::large_stack_frames)] // the dispatch_stop_after check grew the frame past the lint; a load runs it once
     pub fn parse_with(
         text: &str,
         base: &Path,
@@ -3646,17 +3726,7 @@ impl Config {
         }
         // `[roles]` holds two settings beside the roles' tables: read them
         // out first, so the rest deserializes as the role tables it is.
-        let (mut config, standup, chair_given): (Config, Standup, bool) =
-            match standup_keys(&mut table)? {
-                // As written, so an error names its line.
-                None if sets.is_empty() => (toml::from_str(text)?, Standup::default(), false),
-                None => (
-                    toml::Value::Table(table).try_into()?,
-                    Standup::default(),
-                    false,
-                ),
-                Some((standup, given)) => (toml::Value::Table(table).try_into()?, standup, given),
-            };
+        let (mut config, standup, chair_given) = deserialize(text, table, sets.is_empty())?;
         config.file = std::sync::Arc::new((text.to_string(), base.to_path_buf()));
         config.standup = standup;
         if config.jobs.path.is_empty() {
@@ -3878,6 +3948,12 @@ impl Config {
                 config.merge_lock_lease_secs
             )));
         }
+        if !(2..=50).contains(&config.dispatch_stop_after) {
+            return Err(serde::de::Error::custom(format!(
+                "dispatch_stop_after is {}: it is from 2 to 50",
+                config.dispatch_stop_after
+            )));
+        }
         if !(1..=90).contains(&config.store.wait_days) {
             return Err(serde::de::Error::custom(format!(
                 "[store] wait_days is {}: it is from 1 to 90",
@@ -4034,7 +4110,15 @@ impl Config {
                     SILENT_MINUTES.end()
                 )));
             }
+            if console.stuck_minutes < limits::MIN_STUCK_MINUTES {
+                return Err(serde::de::Error::custom(format!(
+                    "[console] stuck_minutes is {}: it is at least {}",
+                    console.stuck_minutes,
+                    limits::MIN_STUCK_MINUTES
+                )));
+            }
         }
+        config.limits.check().map_err(serde::de::Error::custom)?;
         // A fallback title is a word and `…`, so a limit under 2 cannot hold
         // one (`docs/design/descriptions.md`, section 7).
         if config.tickets.title_max < 2 {
@@ -4318,6 +4402,37 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(error.contains("standup_wait_minutes"), "{error}");
+    }
+
+    /// The feed's keys load with their defaults, and a provider's floor
+    /// loads; a refresh of 0 seconds fails config load.
+    #[test]
+    fn the_quota_feed_keys_load() {
+        let dir = Path::new("/tmp");
+        let base = testing::text("yard.db");
+        let config = Config::parse(&base, dir).unwrap();
+        assert_eq!(config.quota.feed, None);
+        assert_eq!(
+            (config.quota.refresh_secs, config.quota.max_age_minutes),
+            (60, 30)
+        );
+        let fed = format!(
+            "{base}\n[quota]\nfeed = \"http://127.0.0.1:9/quota\"\nrefresh_secs = 5\n\
+             max_age_minutes = 10\n[quota.providers.p1]\nmin_left = 25\n"
+        );
+        let config = Config::parse(&fed, dir).unwrap();
+        assert_eq!(
+            config.quota.feed.as_deref(),
+            Some("http://127.0.0.1:9/quota")
+        );
+        assert_eq!(
+            (config.quota.refresh_secs, config.quota.max_age_minutes),
+            (5, 10)
+        );
+        assert_eq!(config.quota.providers["p1"].min_left, Some(25));
+        let zero = format!("{base}\n[quota]\nrefresh_secs = 0\n");
+        let error = Config::parse(&zero, dir).unwrap_err().to_string();
+        assert!(error.contains("refresh_secs"), "{error}");
     }
 
     /// `[owner]`: a permission request waits 600 seconds and five may wait
@@ -6096,6 +6211,23 @@ type = "merge"
                         "{secs}"
                     )
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn dispatch_stop_after_defaults_to_5_and_takes_2_to_50() {
+        let full = testing::text("yard.db");
+        let config = Config::parse(&full, Path::new("")).unwrap();
+        assert_eq!(config.dispatch_stop_after, 5);
+        for (after, ok) in [(1, false), (2, true), (50, true), (51, false)] {
+            let text = format!("dispatch_stop_after = {after}\n{full}");
+            match Config::parse(&text, Path::new("")) {
+                Ok(config) => assert!(ok && config.dispatch_stop_after == after, "{after}"),
+                Err(error) => assert!(
+                    !ok && error.to_string().contains("dispatch_stop_after"),
+                    "{after}: {error}"
+                ),
             }
         }
     }

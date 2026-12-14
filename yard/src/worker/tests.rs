@@ -299,6 +299,7 @@ fn check_order(lane: &Path) -> Order {
         session_keep_days: None,
         slot: None,
         ending: None,
+        every_job: None,
         token_limit: None,
         head: None,
     }
@@ -768,6 +769,7 @@ impl crate::service::Lanes for NoLanes {
         _: TicketId,
         _: &str,
         _: &str,
+        _: bool,
     ) -> Result<Vec<crate::store::EventRow>, crate::conductor::ConductorError> {
         unreachable!("the network API adopts nothing")
     }
@@ -1495,6 +1497,7 @@ fn a_worker_hosts_unfinished_job_is_reserved_once_its_worker_registers() {
             _: TicketId,
             _: &str,
             _: &str,
+            _: bool,
         ) -> Result<Vec<crate::store::EventRow>, crate::conductor::ConductorError> {
             unreachable!("admission refuses")
         }
@@ -2750,6 +2753,50 @@ fn a_push_after_remove_worktree_and_delete_branch_fails_and_the_branch_stays_gon
 }
 
 #[test]
+fn a_ticket_placed_on_the_host_again_after_its_worktree_was_removed_takes_git_calls() {
+    use crate::ports::git::Worktree;
+
+    let dir = temp_dir("returns");
+    seed_repo(&dir);
+    let (_worker, _listener, mut yardd, _thread) = connected(&dir);
+    let repo = "example/widgets".to_string();
+    let _: Worktree = git_ok(&mut yardd, 1, GitCall::Worktree { repo: repo.clone() });
+    let _: Worktree = git_ok(
+        &mut yardd,
+        2,
+        GitCall::RemoveWorktree { repo: repo.clone() },
+    );
+    // The ticket is open and placed here again: a call that makes its
+    // worktree must succeed, not hit the old tombstone.
+    let _: Worktree = git_ok(&mut yardd, 3, GitCall::Worktree { repo });
+    yardd.drop_connection();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn an_empty_tombstone_from_an_older_worker_is_read_as_a_close() {
+    let dir = temp_dir("legacy-tombstone");
+    seed_repo(&dir);
+    let (worker, _listener, mut yardd, _thread) = connected(&dir);
+    write_tombstone(&worker.config.state.join("closed").join("t-1"), b"").unwrap();
+    let git = Message::Git {
+        id: 1,
+        ticket: TicketId(1),
+        base_branch: "main".to_string(),
+        call: GitCall::Worktree {
+            repo: "example/widgets".to_string(),
+        },
+        token: None,
+    };
+    match yardd.call(git, 1) {
+        Message::Error { error, .. } => assert!(error.message.contains("t-1 is closed")),
+        other => panic!("{other:?}"),
+    }
+    assert!(worker.config.state.join("closed").join("t-1").exists());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn a_git_call_held_on_the_ticket_lock_across_a_reconnect_does_nothing() {
     let dir = temp_dir("git-held");
     seed_repo(&dir);
@@ -3344,6 +3391,7 @@ fn a_worker_never_gets_a_file_it_names_read_back_in_a_prompt() {
         effort: None,
         family: "example".to_string(),
         provider: "model:example/builder".to_string(),
+        quota_key: None,
     };
     config
         .models
@@ -3511,6 +3559,7 @@ impl crate::service::Lanes for DroppingLanes {
         _: TicketId,
         _: &str,
         _: &str,
+        _: bool,
     ) -> Result<Vec<crate::store::EventRow>, crate::conductor::ConductorError> {
         unreachable!("the test adopts nothing")
     }
@@ -3744,6 +3793,7 @@ fn a_worker_with_no_builds_that_connects_as_a_build_starts_launches_nothing() {
             lease,
             queue: Duration::from_millis(1),
             retry: Duration::from_secs(60),
+            spend_factor: crate::config::Limits::DEFAULT.spend_factor,
         };
         let spec = crate::ports::job_runner::JobSpec {
             models: None,
@@ -3864,7 +3914,7 @@ fn a_tombstone_syncs_every_directory_above_it_even_one_the_ticket_lock_made() {
     let state = dir.join("worker-jobs");
     // The ticket's lock is taken first and creates the state root.
     ticket_lock(&state, "t-1").unwrap();
-    let synced = write_tombstone(&state.join("closed").join("t-1")).unwrap();
+    let synced = write_tombstone(&state.join("closed").join("t-1"), b"").unwrap();
     assert!(state.join("closed/t-1").is_file());
     // `dir` gained the entry `worker-jobs`, so it is synced too, and so is
     // every directory above it.
@@ -8746,6 +8796,7 @@ fn a_host_refusing_a_harness_is_offered_none_of_its_jobs() {
         effort: None,
         family: "example".to_string(),
         provider: "model:example/builder".to_string(),
+        quota_key: None,
     };
     config
         .models

@@ -3,12 +3,15 @@
 //! `yard-review` and `yard-verify` blocks: checked when the job ends, so a
 //! fault is corrected in the same session, and read back by the conductor.
 //!
-//! A review's form: `{"findings": [{"text": "...", "cause": "..."}, ...]}`,
-//! with outcome `approved` when the list is empty and `findings` when not.
+//! A review's form: `{"findings": [{"text": "...", "cause": "...",
+//! "severity": "..."}, ...]}`, with outcome `approved` when the list is
+//! empty and `findings` when not. `severity` is `blocks` or `note`; a
+//! finding with none blocks (review-rounds.md, section 1j).
 //!
 //! A verify's form names each finding it was sent as closed or open:
 //! `{"findings": {"7": "open", "8": "closed"}}`, and optionally `new`
-//! (findings on lines the fix diff changed), `surveyor` (of the open ones,
+//! (findings on lines the fix diff changed, each a text or `{"text",
+//! "blocks_main"}`), `surveyor` (of the open ones,
 //! those held for surveyor), `preexisting` (closed ones the change did not
 //! introduce, filed as tickets of their own), `causes` (a cause changed, by
 //! finding), `elsewhere` (defects in code the fix did not touch) and
@@ -23,7 +26,7 @@ use std::collections::BTreeMap;
 use serde::Deserialize;
 use serde_json::Value;
 
-use super::Cause;
+use super::{Cause, Severity};
 use crate::ports::job_runner::{JobOutput, Quote};
 use crate::types::FindingId;
 
@@ -38,6 +41,9 @@ struct ReviewItem {
     /// 2026-12-12).
     #[serde(default)]
     blocks_main: bool,
+    /// Absent reads as `blocks` (review-rounds.md, section 1j).
+    #[serde(default)]
+    severity: Severity,
 }
 
 /// A verify's word on one finding it was sent.
@@ -48,11 +54,38 @@ enum Word {
     Closed,
 }
 
+/// One new finding of a verify: its text, or `{"text", "blocks_main"}`
+/// when it says a red main's fix leaves main red, as a review's finding
+/// may (t-683).
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum NewItem {
+    Text(String),
+    Marked(NewMarked),
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NewMarked {
+    text: String,
+    #[serde(default)]
+    blocks_main: bool,
+}
+
+impl NewItem {
+    fn split(self) -> (String, bool) {
+        match self {
+            NewItem::Text(text) => (text, false),
+            NewItem::Marked(NewMarked { text, blocks_main }) => (text, blocks_main),
+        }
+    }
+}
+
 #[derive(Deserialize)]
 struct VerifyForm {
     findings: BTreeMap<String, Word>,
     #[serde(default)]
-    new: Vec<String>,
+    new: Vec<NewItem>,
     #[serde(default)]
     surveyor: Vec<i64>,
     #[serde(default)]
@@ -78,7 +111,14 @@ fn decode_fields(form: &Value, fields: &[&str]) -> Vec<String> {
     let probe = |field: &str, value: &Value| -> Result<(), serde_json::Error> {
         match field {
             "findings" => serde_json::from_value::<BTreeMap<String, Word>>(value.clone()).map(drop),
-            "new" | "elsewhere" => serde_json::from_value::<Vec<String>>(value.clone()).map(drop),
+            "new" => serde_json::from_value::<Vec<NewItem>>(value.clone())
+                .map(drop)
+                .map_err(|error| {
+                    serde::de::Error::custom(format!(
+                        "must be a list of texts or {{\"text\", \"blocks_main\"}}: {error}"
+                    ))
+                }),
+            "elsewhere" => serde_json::from_value::<Vec<String>>(value.clone()).map(drop),
             "surveyor" | "preexisting" => {
                 serde_json::from_value::<Vec<i64>>(value.clone()).map(drop)
             }
@@ -109,23 +149,24 @@ pub fn review_findings(form: &Value) -> Result<Vec<(String, Cause)>, Vec<String>
     })
 }
 
-/// A review's form as the conductor records it: its findings, and the
-/// places of those marked `blocks_main`; or one line per fault.
+/// A review's form as the conductor records it: its blocking findings, the
+/// places among them of those marked `blocks_main`, and its notes; or one
+/// line per fault.
 pub fn review_output(form: &Value) -> Result<JobOutput, Vec<String>> {
-    let items = review_items(form)?;
-    let blocks_main = items
+    let (blocking, notes): (Vec<ReviewItem>, Vec<ReviewItem>) = review_items(form)?
+        .into_iter()
+        .partition(|item| item.severity == Severity::Blocks);
+    let blocks_main = blocking
         .iter()
         .enumerate()
         .filter(|(_, item)| item.blocks_main)
         .map(|(n, _)| n)
         .collect();
-    let findings = items
-        .into_iter()
-        .map(|item| (item.text, item.cause))
-        .collect();
+    let pair = |item: ReviewItem| (item.text, item.cause);
     Ok(JobOutput::Review {
-        findings,
+        findings: blocking.into_iter().map(pair).collect(),
         blocks_main,
+        notes: notes.into_iter().map(pair).collect(),
     })
 }
 
@@ -135,7 +176,7 @@ fn review_items(form: &Value) -> Result<Vec<ReviewItem>, Vec<String>> {
         shape(
             "findings",
             serde::de::Error::custom(format!(
-                "must be a list of {{\"text\", \"cause\"}}: {error}"
+                "must be a list of {{\"text\", \"cause\", \"severity\"}}: {error}"
             )),
         )
     })?;
@@ -280,10 +321,20 @@ pub fn verify_verdict(form: &Value, sent: &[FindingId]) -> Result<JobOutput, Vec
             None => faults.push(format!("`quotes`: {key:?} is not a finding id")),
         }
     }
+    let mut new = Vec::with_capacity(parsed.new.len());
+    let mut blocks_main = Vec::new();
+    for (n, item) in parsed.new.into_iter().enumerate() {
+        let (text, blocks) = item.split();
+        if blocks {
+            blocks_main.push(n);
+        }
+        new.push(text);
+    }
     match faults.is_empty() {
         true => Ok(JobOutput::Verify {
             open,
-            new: parsed.new,
+            new,
+            blocks_main,
             surveyor,
             preexisting,
             causes,
@@ -301,8 +352,11 @@ pub fn verify_verdict(form: &Value, sent: &[FindingId]) -> Result<JobOutput, Vec
 /// them. `sent` is what a verify was sent.
 pub fn faults(node: &str, outcome: &str, form: &Value, sent: &[FindingId]) -> Vec<String> {
     let (any, faults) = match node {
-        "review" => match review_findings(form) {
-            Ok(findings) => (!findings.is_empty(), Vec::new()),
+        // Notes leave nothing open: only a blocking finding asks for
+        // `findings` (review-rounds.md, section 1j).
+        "review" => match review_output(form) {
+            Ok(JobOutput::Review { findings, .. }) => (!findings.is_empty(), Vec::new()),
+            Ok(_) => (false, Vec::new()),
             Err(faults) => return faults,
         },
         "verify" => match verify_verdict(form, sent) {
@@ -369,11 +423,103 @@ mod tests {
             JobOutput::Review {
                 findings,
                 blocks_main,
+                notes,
             } => {
                 assert_eq!(findings.len(), 2);
                 assert_eq!(blocks_main, vec![1]);
+                assert!(notes.is_empty());
             }
             other => panic!("{other:?}"),
+        }
+    }
+
+    /// t-554: a finding's severity splits it: a `note` goes apart from the
+    /// blocking findings, one with no severity blocks, and `blocks_main`
+    /// places count among the blocking ones. A review whose findings are all
+    /// notes leaves nothing open, so it ends `approved`.
+    #[test]
+    fn a_review_form_keeps_its_notes_apart_from_its_blocking_findings() {
+        let form = json!({"findings": [
+            {"text": "a.rs:1: the name says less than it does", "cause": "implementation", "severity": "note"},
+            {"text": "a.rs:2: drops the fourth item", "cause": "implementation", "severity": "blocks"},
+            {"text": "a.rs:3: no test for the claim", "cause": "test_gap"},
+            {"text": "a.rs:4: main's test still fails", "cause": "implementation", "blocks_main": true},
+        ]});
+        assert!(faults("review", "findings", &form, &[]).is_empty());
+        match review_output(&form).unwrap() {
+            JobOutput::Review {
+                findings,
+                blocks_main,
+                notes,
+            } => {
+                let texts: Vec<&str> = findings.iter().map(|(text, _)| text.as_str()).collect();
+                assert_eq!(
+                    texts,
+                    [
+                        "a.rs:2: drops the fourth item",
+                        "a.rs:3: no test for the claim",
+                        "a.rs:4: main's test still fails"
+                    ]
+                );
+                assert_eq!(blocks_main, vec![2]);
+                assert_eq!(
+                    notes,
+                    vec![(
+                        "a.rs:1: the name says less than it does".to_string(),
+                        Cause::Implementation
+                    )]
+                );
+            }
+            other => panic!("{other:?}"),
+        }
+        let notes_only = json!({"findings": [
+            {"text": "a.rs:1: a better way", "cause": "implementation", "severity": "note"},
+        ]});
+        assert!(faults("review", "approved", &notes_only, &[]).is_empty());
+        assert_eq!(
+            faults("review", "findings", &notes_only, &[]),
+            vec!["outcome `findings`: the form leaves no finding open; end with `approved`"]
+        );
+        let unknown = json!({"findings": [
+            {"text": "a.rs:1", "cause": "implementation", "severity": "minor"},
+        ]});
+        assert!(review_findings(&unknown).is_err());
+    }
+
+    /// Every review brief defines the two severities as the ticket does, and
+    /// its example form, with a blocking finding and a note, parses into one
+    /// finding and one note (review-rounds.md, section 1j).
+    #[test]
+    fn the_review_briefs_define_the_two_severities() {
+        let blocks = "- `blocks`: the change breaks something it claims or touches, loses data, \
+            opens a security hole, or has no test for a claim.";
+        let note = "- `note`: anything else (naming, structure, style, a better way).";
+        for brief in ["review", "review-behaviour", "review-merge"] {
+            let path =
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("briefs/{brief}.md"));
+            let text = std::fs::read_to_string(path).unwrap();
+            assert!(text.contains(blocks), "{brief}");
+            assert!(text.contains(note), "{brief}");
+            assert!(
+                text.contains("A finding with no severity counts as blocking."),
+                "{brief}"
+            );
+            let example = text
+                .split("```json\n")
+                .nth(1)
+                .and_then(|rest| rest.split("\n```").next())
+                .unwrap();
+            let form: Value = serde_json::from_str(example).unwrap();
+            assert!(
+                faults("review", "findings", &form, &[]).is_empty(),
+                "{brief}"
+            );
+            match review_output(&form).unwrap() {
+                JobOutput::Review {
+                    findings, notes, ..
+                } => assert_eq!((findings.len(), notes.len()), (1, 1), "{brief}"),
+                other => panic!("{other:?}"),
+            }
         }
     }
 
@@ -402,6 +548,48 @@ mod tests {
         }
     }
 
+    /// t-683: a verify's new finding takes `blocks_main` as a review's
+    /// does, so a red-main fix's verify can say the new defect leaves main red.
+    #[test]
+    fn a_verify_form_marks_a_new_finding_that_blocks_main() {
+        let form = json!({
+            "findings": {"7": "closed", "8": "closed"},
+            "new": [{"text": "a.rs:3: main's test still fails", "blocks_main": true}]
+        });
+        let verdict = verify_verdict(&form, &sent());
+        assert!(verdict.is_ok(), "{verdict:?}");
+        match verdict.unwrap() {
+            JobOutput::Verify {
+                new, blocks_main, ..
+            } => {
+                assert_eq!(new, vec!["a.rs:3: main's test still fails"]);
+                assert_eq!(blocks_main, vec![0]);
+            }
+            other => panic!("{other:?}"),
+        }
+        // A plain text and a marked one mix; a field that is not one is
+        // refused, naming `new`.
+        let mixed = json!({
+            "findings": {"7": "closed", "8": "closed"},
+            "new": ["a.rs:1: leaks", {"text": "a.rs:2: unrelated"}, {"text": "a.rs:3", "blocks_main": true}]
+        });
+        match verify_verdict(&mixed, &sent()).unwrap() {
+            JobOutput::Verify {
+                new, blocks_main, ..
+            } => {
+                assert_eq!(new.len(), 3);
+                assert_eq!(blocks_main, vec![2]);
+            }
+            other => panic!("{other:?}"),
+        }
+        let stray = json!({
+            "findings": {"7": "closed", "8": "closed"},
+            "new": [{"text": "a.rs:3", "cause": "implementation"}]
+        });
+        let faults = verify_verdict(&stray, &sent()).unwrap_err();
+        assert!(faults[0].starts_with("`new`"), "{faults:?}");
+    }
+
     #[test]
     fn a_verify_names_each_finding_sent_open_or_closed() {
         let form = json!({
@@ -416,6 +604,7 @@ mod tests {
         let JobOutput::Verify {
             open,
             new,
+            blocks_main,
             surveyor,
             causes,
             quotes,
@@ -429,6 +618,7 @@ mod tests {
         };
         assert_eq!(open, vec![FindingId(7)]);
         assert_eq!(new, vec!["a.rs:3: leaks"]);
+        assert!(blocks_main.is_empty());
         assert_eq!(surveyor, vec![FindingId(7)]);
         assert_eq!(causes, vec![(FindingId(7), Cause::SpecGap)]);
         assert_eq!(quotes[0].0, FindingId(7));

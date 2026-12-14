@@ -9,7 +9,9 @@
 
 use rusqlite::{OptionalExtension, params};
 
-use super::posts::{CLOSES, HEADLINE_MAX, NewPost, OWNER, Post, PostKind};
+use super::posts::{
+    CLOSES, HEADLINE_MAX, NewPost, OWNER, Post, PostKind, RESOLVED_DETAIL, RESOLVES,
+};
 use super::{Store, StoreError};
 use crate::types::{TicketId, Timestamp};
 
@@ -426,7 +428,8 @@ impl Store {
         Ok(Some(post))
     }
 
-    /// The open topic root from `yardd` to the owner keyed by `key`.
+    /// The open, unresolved topic root from `yardd` to the owner keyed by
+    /// `key`.
     pub fn open_card(&self, key: &str) -> Result<Option<i64>, StoreError> {
         self.open_card_or_legacy(key, None)
     }
@@ -448,6 +451,7 @@ impl Store {
                                         AND substr(r.body, 1, length(?2)) = ?2))
                        AND NOT EXISTS (SELECT 1 FROM posts c
                                        WHERE c.topic = r.id AND {CLOSES})
+                       AND NOT EXISTS (SELECT 1 FROM posts e WHERE {RESOLVES})
                      ORDER BY r.id DESC LIMIT 1"
                 ),
                 params![key_line(key), legacy.unwrap_or(""), OWNER],
@@ -477,6 +481,31 @@ impl Store {
         Ok(Some(closed))
     }
 
+    /// The card keyed by `key` has ended, but its thread goes on: write the
+    /// clearing line `text` in it as an `event` from `yardd`, which takes the
+    /// alert out of Needs you and leaves the thread open for replies
+    /// (console-api.md, "When it ends": resolving closes nothing). Nothing
+    /// when none is open. Returns the event.
+    pub fn resolve_card(&self, key: &str, text: &str) -> Result<Option<Post>, StoreError> {
+        let tx = self.join()?;
+        let Some(root) = self.open_card(key)? else {
+            return Ok(None);
+        };
+        let root = self.post(root)?;
+        let event = self.topic_event(&root, Some(root.id), text.to_string())?;
+        self.conn.execute(
+            "UPDATE posts SET detail = ?2 WHERE id = ?1",
+            params![event.id, RESOLVED_DETAIL],
+        )?;
+        if let Some(tx) = tx {
+            tx.commit()?;
+        }
+        Ok(Some(Post {
+            detail: Some(RESOLVED_DETAIL.to_string()),
+            ..event
+        }))
+    }
+
     /// Close every open failing-check card of `ticket` but the one for the
     /// head `keep`, with `why` saying what ended.
     pub fn close_red_checks(
@@ -502,6 +531,7 @@ impl Store {
              WHERE r.topic IS NULL AND r.sender = 'yardd' AND r.addressee = ?1
                AND r.detail IS NOT NULL
                AND NOT EXISTS (SELECT 1 FROM posts c WHERE c.topic = r.id AND {CLOSES})
+               AND NOT EXISTS (SELECT 1 FROM posts e WHERE {RESOLVES})
              ORDER BY r.id"
         ))?;
         let rows: Vec<(i64, String)> = statement
@@ -559,23 +589,61 @@ pub fn park_controls() -> [String; 2] {
     ]
 }
 
-/// A park topic: to the owner, a card with the two controls; to a role, the
-/// same first line and the role named as the one who has it. `detail` is
-/// the park's fields in the form they have always had: reason, step,
-/// `seen`, logs, the count and the commands that end it.
+/// What a stop's notice says (console-api.md, "A stop's notice"): the
+/// ticket, the step it stopped in, the cause, what happened and the next
+/// step.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Stop {
+    pub id: TicketId,
+    /// The ticket's full title, the body's last line.
+    pub title: String,
+    /// The park's step as recorded; `None` for a park with none.
+    pub step: Option<String>,
+    /// The job's `summary`, the per-reason cause or the reason's headline.
+    pub cause: String,
+    /// What happened, in at most three sentences; empty when nothing more
+    /// than the cause is known.
+    pub happened: String,
+    /// The `Next:` line.
+    pub next: String,
+}
+
+/// A stop's headline: `<id> stopped in <step>: <cause>`, `stopped before
+/// merge` for a park at merge and `stopped` for one with no step. Cut to the
+/// headline's 140 bytes in the cause only.
+pub fn stop_headline(stop: &Stop) -> String {
+    let at = match stop.step.as_deref().map(str::trim) {
+        None | Some("") => "stopped".to_string(),
+        Some("merge") => "stopped before merge".to_string(),
+        Some(step) => format!("stopped in {step}"),
+    };
+    first_line(&[
+        words(format!("{} {at}: ", stop.id)),
+        fill(stop.cause.as_str()),
+    ])
+}
+
+/// A stop's notice to its taker. The headline; what happened, with who
+/// handed it over and why when it was moved; the `Next:` line; to the owner
+/// as taker, `controls` (the two of the park card unless the park offers
+/// others); and `Ticket: <full title>` last, never cut. It names no one it
+/// waits on: it goes to the taker only. `detail` is the park's fields in the
+/// form they have always had: reason, step, `seen`, logs, the count and the
+/// commands that end it.
 pub fn park_card(
-    title: &str,
-    id: TicketId,
-    headline: &str,
+    stop: &Stop,
     taker: &str,
     moved: Option<&Moved>,
+    controls: Option<Vec<String>>,
     now: Timestamp,
     detail: String,
 ) -> Card {
-    let [name, id_part] = ticket_parts(title, id);
-    let first = first_line(&[name, id_part, words(" is stopped: "), fill(headline)]);
-    let means = match moved {
-        Some(moved) => format!(
+    let mut means: Vec<String> = Vec::new();
+    if !stop.happened.trim().is_empty() {
+        means.push(stop.happened.trim().to_string());
+    }
+    if let Some(moved) = moved {
+        means.push(format!(
             "{} handed it to {} at {}: {}",
             cap(&moved.by),
             match taker {
@@ -584,19 +652,19 @@ pub fn park_card(
             },
             clock_words(moved.at, now),
             moved.why.trim()
-        ),
-        None if taker == super::posts::OWNER => {
-            "It waits on you: no role takes this kind of stop.".to_string()
-        }
-        None => format!("It waits on {taker}."),
-    };
-    let act = match taker {
-        super::posts::OWNER => park_controls().to_vec(),
-        role => vec![nothing_needed(&format!("{role} has it."))],
-    };
+        ));
+    }
+    let mut act = vec![stop.next.clone()];
+    if taker == super::posts::OWNER {
+        act.extend(controls.unwrap_or_else(|| park_controls().to_vec()));
+    }
+    act.push(format!(
+        "Ticket: {}",
+        stop.title.replace(['\r', '\n'], " ").trim()
+    ));
     Card {
-        first,
-        means,
+        first: stop_headline(stop),
+        means: means.join("\n\n"),
         act,
         evidence: Vec::new(),
         detail: Some(detail),
@@ -811,116 +879,6 @@ pub fn failed_twice_card(role: &str, doing: Vec<Part>, reason: &str, looker: &st
     }
 }
 
-/// The most of an activation's writes the evidence line of its alert lists;
-/// a longer list is whole under the detail, since the card's text is cut
-/// to fit its post.
-const WRITES_LINE_MAX: usize = 1000;
-
-/// The lines of a compacted activation's alert that list its writes
-/// (`docs/design/roles.md`, section 10): what it wrote between the
-/// compaction and the stop is among them. A list too long for the line has
-/// its first writes there and all of them in [`writes_detail`].
-pub fn writes_evidence(id: i64, writes: &[String]) -> String {
-    let joined = writes.join(", ");
-    match (writes.is_empty(), joined.len() <= WRITES_LINE_MAX) {
-        (true, _) => format!("A-{id} wrote nothing to the store"),
-        (false, true) => format!("A-{id} wrote: {joined}"),
-        (false, false) => {
-            let mut shown = 0;
-            let mut size = 0;
-            for write in writes {
-                size += write.len() + 2;
-                if size > WRITES_LINE_MAX {
-                    break;
-                }
-                shown += 1;
-            }
-            format!(
-                "A-{id} wrote (every write is listed under the detail): {}, and {} more",
-                writes[..shown].join(", "),
-                writes.len() - shown
-            )
-        }
-    }
-}
-
-/// Every write of a list [`writes_evidence`] cut, one to a line, for the
-/// card's detail; none for a list that line holds whole. `room` is what
-/// the detail may take of the post ([`fit_detail`] cuts the rest): a list
-/// longer than it is grouped by what was written, with runs of consecutive
-/// numbers as `P-5..P-9`, so that no write is cut.
-pub fn writes_detail(id: i64, writes: &[String], room: usize) -> Option<String> {
-    if writes.join(", ").len() <= WRITES_LINE_MAX {
-        return None;
-    }
-    let lines = writes.join("\n");
-    if lines.len() + 32 <= room {
-        return Some(format!("A-{id} wrote:\n{lines}"));
-    }
-    let mut groups: Vec<(&str, Vec<&str>)> = Vec::new();
-    for write in writes {
-        let (what, ident) = write.rsplit_once(' ').unwrap_or(("", write));
-        match groups.iter_mut().find(|(seen, _)| *seen == what) {
-            Some((_, idents)) => idents.push(ident),
-            None => groups.push((what, vec![ident])),
-        }
-    }
-    let lines: Vec<String> = groups
-        .iter()
-        .map(|(what, idents)| format!("{what} {}", runs(idents)).trim().to_string())
-        .collect();
-    Some(format!("A-{id} wrote, grouped:\n{}", lines.join("\n")))
-}
-
-/// `idents` joined by commas, each run of three or more consecutive numbers
-/// with one prefix (`P-5`, `P-6`, `P-7`) as `P-5..P-7`.
-fn runs(idents: &[&str]) -> String {
-    let split = |ident: &str| {
-        let (prefix, number) = ident.rsplit_once('-')?;
-        Some((prefix.to_string(), number.parse::<u64>().ok()?))
-    };
-    let mut out = Vec::new();
-    let mut at = 0;
-    while at < idents.len() {
-        let mut end = at;
-        if let Some((prefix, first)) = split(idents[at]) {
-            while idents.get(end + 1).and_then(|next| split(next))
-                == Some((prefix.clone(), first + (end - at) as u64 + 1))
-            {
-                end += 1;
-            }
-        }
-        match end - at >= 2 {
-            true => out.push(format!("{}..{}", idents[at], idents[end])),
-            false => out.extend(idents[at..=end].iter().map(|ident| ident.to_string())),
-        }
-        at = end + 1;
-    }
-    out.join(", ")
-}
-
-/// An activation was stopped because its session was compacted without
-/// its state put back, and was started again fresh. `doing` is what it was
-/// doing in words; `writes` its writes.
-pub fn compacted_card(role: &str, id: i64, doing: Vec<Part>, writes: &[String]) -> Card {
-    let mut parts = vec![fill(cap(role)), words(" was compacted on ")];
-    parts.extend(doing);
-    parts.push(words(" and was started again fresh"));
-    let mut card = Card {
-        first: first_line(&parts),
-        means: "What it wrote after the compaction may rest on context it had lost.".to_string(),
-        act: vec![format!("{} checks each write listed below.", cap(role))],
-        evidence: vec![
-            "The harness compacted its session and yard activation restore did not run".to_string(),
-            writes_evidence(id, writes),
-        ],
-        detail: None,
-        key: None,
-    };
-    card.detail = writes_detail(id, writes, POST_MAX_BYTES.saturating_sub(card.body().len()));
-    card
-}
-
 /// A role recorded an answer in the owner's name.
 pub fn recorded_answer_card(role: &str, text: &str, said: Timestamp, now: Timestamp) -> Card {
     Card {
@@ -944,33 +902,6 @@ pub fn recorded_answer_card(role: &str, text: &str, said: Timestamp, now: Timest
 mod tests {
     use super::*;
     use crate::store::OWNER;
-
-    #[test]
-    fn a_list_over_the_details_room_is_grouped_and_loses_no_write() {
-        // 6000 writes at 12 bytes a line are 72 KB, over the post's room.
-        let writes: Vec<String> = (0..6000)
-            .map(|n| format!("post P-{}", 1000 + 2 * n))
-            .collect();
-        assert!(writes.join("\n").len() > POST_MAX_BYTES);
-        let card = compacted_card("surveyor", 7, vec![words("t-1")], &writes);
-        let stored = card.stored_detail();
-        assert!(card.body().len() + stored.len() <= POST_MAX_BYTES);
-        assert!(!stored.contains('…'), "the detail was cut");
-        let listed: std::collections::HashSet<&str> = stored
-            .split(|c: char| c == ',' || c.is_whitespace())
-            .collect();
-        for write in &writes {
-            let ident = write.rsplit(' ').next().unwrap();
-            assert!(listed.contains(ident), "{ident} missing from the detail");
-        }
-    }
-
-    #[test]
-    fn consecutive_writes_are_a_range_in_a_grouped_detail() {
-        let writes: Vec<String> = (1..=9000).map(|n| format!("post P-{n}")).collect();
-        let detail = writes_detail(1, &writes, 20_000).unwrap();
-        assert_eq!(detail, "A-1 wrote, grouped:\npost P-1..P-9000");
-    }
 
     #[test]
     fn a_line_that_fits_is_left_whole() {
@@ -1051,6 +982,18 @@ mod tests {
     const SHA: &str = "3f9c2a1b4d5e6f708192a3b4c5d6e7f8091a2b3c";
     const SEEN: &str = "error[E0425]: cannot find value `seen_marker` in this scope";
 
+    /// A `ci_failed` stop of t-5 in the ci step.
+    fn stop() -> Stop {
+        Stop {
+            id: TicketId(5),
+            title: "Fix it".into(),
+            step: Some("ci".into()),
+            cause: "ci-tests failed after a fix".into(),
+            happened: String::new(),
+            next: crate::store::stop_notice::next_line("ci_failed", TicketId(5)),
+        }
+    }
+
     fn moved() -> Moved {
         Moved {
             by: "flywheel".into(),
@@ -1068,39 +1011,15 @@ mod tests {
         vec![
             (
                 "park to the owner, moved",
-                park_card(
-                    "Fix it",
-                    TicketId(5),
-                    "CI failed",
-                    OWNER,
-                    Some(&moved()),
-                    NOW,
-                    detail.clone(),
-                ),
+                park_card(&stop(), OWNER, Some(&moved()), None, NOW, detail.clone()),
             ),
             (
                 "park to the owner",
-                park_card(
-                    "Fix it",
-                    TicketId(5),
-                    "CI failed",
-                    OWNER,
-                    None,
-                    NOW,
-                    detail.clone(),
-                ),
+                park_card(&stop(), OWNER, None, None, NOW, detail.clone()),
             ),
             (
                 "park to a role",
-                park_card(
-                    "Fix it",
-                    TicketId(5),
-                    "CI failed",
-                    "switchyard",
-                    None,
-                    NOW,
-                    detail.clone(),
-                ),
+                park_card(&stop(), "switchyard", None, None, NOW, detail.clone()),
             ),
             (
                 "host",
@@ -1173,7 +1092,13 @@ mod tests {
                 tokens_back("builder")
             );
             text += &format!("\n{}", wait_cleared("ci-queued:o/r", 45 * 60_000));
-            assert!(!command.is_match(&text), "{name}: a command in {text}");
+            // A stop's `Next:` line names its command ("A stop's notice").
+            let commands: Vec<&str> = text
+                .lines()
+                .filter(|line| !line.starts_with("Next: "))
+                .collect();
+            let commands = commands.join("\n");
+            assert!(!command.is_match(&commands), "{name}: a command in {text}");
             assert!(!seconds.is_match(&text), "{name}: seconds in {text}");
             assert!(!sha.is_match(&text), "{name}: a commit id in {text}");
             assert!(!text.contains("seen_marker"), "{name}: seen in {text}");
@@ -1188,15 +1113,14 @@ mod tests {
     #[test]
     fn a_park_moved_to_the_owner_says_who_and_why_and_gives_both_controls() {
         let card = park_card(
-            "Fix it",
-            TicketId(5),
-            "CI failed",
+            &stop(),
             OWNER,
             Some(&moved()),
+            None,
             NOW,
             "reason: ci_failed".into(),
         );
-        assert_eq!(card.first, "Fix it (t-5) is stopped: CI failed");
+        assert_eq!(card.first, "t-5 stopped in ci: ci-tests failed after a fix");
         let at = clock_words(Timestamp(NOW.0 - HOUR), NOW);
         assert_eq!(
             card.means,
@@ -1205,45 +1129,13 @@ mod tests {
         assert_eq!(
             card.act,
             vec![
+                "Next: read the failing check, then unpark with a ruling (yard unpark t-5 --ruling <text>).".to_string(),
                 "Let it continue: the ticket runs again from where it stopped, with your note if you give one".to_string(),
                 "Hand to a role: the stop and this thread go to the role you pick, with your reason".to_string(),
+                "Ticket: Fix it".to_string(),
             ]
         );
         assert_eq!(card.detail.as_deref(), Some("reason: ci_failed"));
-    }
-
-    #[test]
-    fn a_park_no_role_takes_waits_on_the_owner_with_both_controls() {
-        let card = park_card(
-            "Fix it",
-            TicketId(5),
-            "CI failed",
-            OWNER,
-            None,
-            NOW,
-            String::new(),
-        );
-        assert_eq!(
-            card.means,
-            "It waits on you: no role takes this kind of stop."
-        );
-        assert_eq!(card.act.to_vec(), park_controls().to_vec());
-    }
-
-    #[test]
-    fn a_park_a_role_takes_needs_nothing_from_the_owner() {
-        let card = park_card(
-            "Fix it",
-            TicketId(5),
-            "CI failed",
-            "switchyard",
-            None,
-            NOW,
-            String::new(),
-        );
-        assert_eq!(card.first, "Fix it (t-5) is stopped: CI failed");
-        assert_eq!(card.means, "It waits on switchyard.");
-        assert_eq!(card.act, vec![nothing_needed("switchyard has it.")]);
     }
 
     #[test]
@@ -1409,15 +1301,14 @@ mod tests {
             recorded_answer_card("builder", &long, Timestamp(0), Timestamp(0)),
             // A park move's reason, in the means.
             park_card(
-                "Fix it",
-                TicketId(5),
-                "the job failed",
+                &stop(),
                 OWNER,
                 Some(&Moved {
                     by: "flywheel".into(),
                     why: long.clone(),
                     at: Timestamp(0),
                 }),
+                None,
                 Timestamp(0),
                 long.clone(),
             ),

@@ -91,6 +91,11 @@ pub enum Wait {
     /// out: each provider out, with when it resets. The ticket holds
     /// `quota:<kind>` (`docs/design/models.md`, section 4).
     Quota(crate::ports::job_runner::JobKind, Vec<String>),
+    /// No entry of the `kind` list may run on this host, and a dispatch stop
+    /// keeps at least one out: each stop's why. The ticket holds no lane,
+    /// and `yard host resume` ends the stop (`docs/design/models.md`,
+    /// amendment 2026-12-11).
+    DispatchStopped(crate::ports::job_runner::JobKind, Vec<String>),
     /// Main of the ticket's repo is red and what failed is main's: the
     /// head's failed checks all fail on main, or a check repair ended
     /// `BLOCKED main_red`. Holds the checks that fail on main. The ticket
@@ -143,14 +148,10 @@ pub enum ParkReason {
     HeadMoved,
     /// Passes in a row ended in an error; `yardd` parked the ticket.
     PassFailed,
-    /// GitHub refused the merge [`MERGE_REFUSALS`] times.
-    ///
-    /// [`MERGE_REFUSALS`]: super::position::MERGE_REFUSALS
+    /// GitHub refused the merge `limits.merge_refusals` times.
     MergeRefused,
-    /// The last [`NO_PROGRESS`] events of the record are the same event: a
-    /// step that runs and changes nothing.
-    ///
-    /// [`NO_PROGRESS`]: super::position::NO_PROGRESS
+    /// The last `limits.no_progress` events of the record are the same
+    /// event: a step that runs and changes nothing.
     NoProgress,
     /// A build job left the branch with no commit main lacks: nothing to
     /// push or review.

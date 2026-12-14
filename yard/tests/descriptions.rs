@@ -103,6 +103,7 @@ impl World {
                 merge_check: None,
                 migrations: None,
                 quota: Default::default(),
+                models: Default::default(),
                 holder: "lane-a".to_string(),
                 host: "test-host".to_string(),
                 lease: Duration::from_secs(600),
@@ -125,8 +126,10 @@ impl World {
                     .join("briefs")
                     .into(),
                 title_max: 80,
+                dispatch_stop_after: 5,
                 failed_test_pattern: None,
                 second_review: None,
+                limits: Default::default(),
             },
         };
         conductor.run(ticket).unwrap()
@@ -155,6 +158,7 @@ impl World {
                 "The widget drops its fourth item.".to_string(),
                 Cause::TestGap,
             )],
+            notes: Vec::new(),
         };
         self.jobs
             .script(JobKind::Review, JobState::Succeeded, review);

@@ -7,6 +7,7 @@ use super::measure::Full;
 use super::pipeline::Pipeline;
 use super::rounds::Rounds;
 use super::step::{ParkReason, ParkReport, Step, Wait};
+use crate::config::Limits;
 use crate::ports::git::Worktree;
 use crate::ports::github::{Check, CheckState, PrRead, PrSnapshot, PrState, RunAttempt};
 use crate::ports::job_runner::{Diagnosis, JobKind};
@@ -215,7 +216,7 @@ pub struct Facts {
     pub second_review: Option<SecondReviewDue>,
     /// Each `second_review.approved`: the role and the head it approved.
     pub approvals: Vec<(String, CommitSha)>,
-    /// The newest event that counts toward [`NO_PROGRESS`], and how many
+    /// The newest event that counts toward `limits.no_progress`, and how many
     /// times in a row the record shows it. Every event counts, known to the
     /// fold or not, but `parked` and `job.model_picked`, which neither join
     /// nor break the run, and `unparked`, which ends it.
@@ -404,9 +405,6 @@ pub struct MergeResolved {
 /// How many verifies in a row that leave a finding open park the ticket with
 /// `finding_stuck`.
 pub const STUCK: u32 = 2;
-
-/// How many equal events in a row park a ticket with `no_progress`.
-pub const NO_PROGRESS: u32 = 3;
 
 /// What a `second_review.due` found of a pushed head.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -742,6 +740,19 @@ impl Facts {
                     facts.merge_grant = false;
                     facts.head_job = Some(JobKind::Build);
                     facts.repaired = false;
+                    facts.check_failed = None;
+                }
+                Event::CeilingsRaised { commit, .. } => {
+                    // Yard's raise of the ceilings is the head from here on,
+                    // and it is not a passed check: the check runs on it in
+                    // full, since the failed one does not show that the rest
+                    // of it passed (t-702). The head's job stays the one
+                    // whose code it holds.
+                    facts.head = Some(commit.clone());
+                    facts.answering = None;
+                    facts.rerun_unchanged = false;
+                    facts.recheck = false;
+                    facts.repair_unchanged = None;
                     facts.check_failed = None;
                 }
                 Event::Checked { commit, .. } => {
@@ -1217,6 +1228,9 @@ impl Facts {
                 Event::JobModelPicked { .. }
                 | Event::JobStarted { .. }
                 | Event::CheckStarted { .. }
+                // The raise that follows, or the failed-check path, moves
+                // the position (t-702).
+                | Event::CheckFileSizeOnly { .. }
                 | Event::JobEnded { .. } => {}
                 Event::JobStopped { job, by, .. } => {
                     facts.stopped.push((*job, by.clone()));
@@ -1515,6 +1529,9 @@ pub struct Shape {
     pub rounds_before: u32,
     /// The pipeline the ticket runs: its repo's for its kind.
     pub pipeline: &'static Pipeline,
+    /// The limits in force when the pass began: how many equal events
+    /// and merge refusals park the ticket (`docs/design/settings.md`).
+    pub limits: Limits,
 }
 
 impl Shape {
@@ -1544,6 +1561,7 @@ impl From<TicketKind> for Shape {
             diagnose_first: false,
             rounds_before: 0,
             pipeline: Pipeline::default_pipeline(),
+            limits: Limits::DEFAULT,
         }
     }
 }
@@ -1555,6 +1573,7 @@ impl From<&Ticket> for Shape {
             diagnose_first: ticket.diagnose_first,
             rounds_before: ticket.rounds_before,
             pipeline: Pipeline::default_pipeline(),
+            limits: Limits::DEFAULT,
         }
     }
 }
@@ -1563,6 +1582,11 @@ impl Shape {
     /// The same ticket on `pipeline`.
     pub fn on(self, pipeline: &'static Pipeline) -> Shape {
         Shape { pipeline, ..self }
+    }
+
+    /// The same ticket under `limits`.
+    pub fn under(self, limits: Limits) -> Shape {
+        Shape { limits, ..self }
     }
 }
 
@@ -1581,14 +1605,19 @@ pub fn place(shape: Shape, facts: &Facts, pr: Option<&PrRead>) -> Derived {
     };
     let position = if facts.finished {
         Position::Finished
-    } else if let Some((event, NO_PROGRESS..)) = &facts.repeated {
+    } else if let Some((event, count)) = &facts.repeated
+        && *count >= shape.limits.no_progress
+    {
         let (name, payload) = event
             .to_row()
             .unwrap_or_else(|_| (format!("{event:?}"), serde_json::Value::Null));
         park(
             next_step(shape, facts),
             ParkReason::NoProgress,
-            format!("the last {NO_PROGRESS} events are the same: {name} {payload}"),
+            format!(
+                "the last {} events are the same: {name} {payload}",
+                shape.limits.no_progress
+            ),
         )
     } else if facts.merged || state == Some(PrState::Merged) || facts.close_reason.is_some() {
         Position::Run(Step::AfterMerge)
@@ -1646,7 +1675,7 @@ pub fn place(shape: Shape, facts: &Facts, pr: Option<&PrRead>) -> Derived {
             // A refused merge is read again: a branch GitHub reports behind
             // its base merges main once per refused head, as a strict ruleset
             // wants; anything else is tried again, up to the cap.
-            Step::Merge if facts.merge_refusals >= MERGE_REFUSALS => park(
+            Step::Merge if facts.merge_refusals >= shape.limits.merge_refusals => park(
                 Step::Merge,
                 ParkReason::MergeRefused,
                 format!(
@@ -1731,10 +1760,11 @@ pub fn place(shape: Shape, facts: &Facts, pr: Option<&PrRead>) -> Derived {
                 )
             }
             Step::Fix
-                if facts
-                    .open_findings
-                    .iter()
-                    .all(|id| facts.surveyor.contains(id)) =>
+                if !facts.open_findings.is_empty()
+                    && facts
+                        .open_findings
+                        .iter()
+                        .all(|id| facts.surveyor.contains(id)) =>
             {
                 park(
                     Step::Fix,
@@ -1803,10 +1833,6 @@ fn trusted(step: Step, pr: Option<&PrRead>) -> Result<&PrSnapshot, Position> {
     };
     Err(Position::Wait { step, on })
 }
-
-/// How many refusals of the merge by GitHub park the ticket with
-/// `merge_refused`. A pass that is refused waits; the next reads the PR again.
-pub const MERGE_REFUSALS: u32 = 5;
 
 /// Conflicting with main: merge main, every time; a conflict goes to a
 /// repair.
@@ -2040,6 +2066,7 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
+    mod empty_surveyor;
     mod gap_ruling;
     use crate::conductor::pipeline::Pipeline;
     use crate::ports::github::{Check, Mergeable, PrWait};
@@ -2343,6 +2370,8 @@ mod tests {
             commit: sha("c1"),
             by: "flywheel".to_string(),
             note: "back on c1".to_string(),
+            rewritten: false,
+            abandoned: None,
         });
         assert_eq!(at(&events, Some(&green)), Position::Run(Step::Check));
         events.push(Event::Checked {
@@ -3462,6 +3491,7 @@ mod tests {
             diagnose_first: false,
             rounds_before,
             pipeline: Pipeline::default_pipeline(),
+            limits: Limits::DEFAULT,
         };
 
         let derived = position(shape(3), &events, Some(&failed));
@@ -3736,11 +3766,12 @@ mod tests {
     fn a_refused_merge_is_tried_again_up_to_the_cap_then_parks() {
         let green = pr_read("c1", PrState::Open, &[CheckState::Passed]);
         let mut events = up_to_review(&[]);
-        for count in 1..MERGE_REFUSALS {
+        let cap = Limits::DEFAULT.merge_refusals;
+        for count in 1..cap {
             events.push(refused("c1", count));
             assert_eq!(at(&events, Some(&green)), Position::Run(Step::Merge));
         }
-        events.push(refused("c1", MERGE_REFUSALS));
+        events.push(refused("c1", cap));
         let parked = match at(&events, Some(&green)) {
             Position::Park(report) => report,
             other => panic!("expected a park, got {other:?}"),
@@ -4649,6 +4680,44 @@ mod tests {
         assert_eq!(at(&events, None), Position::Run(Step::OpenPr));
     }
 
+    /// The limits a pass began with decide its parks (settings.md): a
+    /// lowered `no_progress` or `merge_refusals` parks sooner.
+    #[test]
+    fn a_lowered_limit_parks_sooner() {
+        let lowered = Shape::from(TicketKind::Task).under(Limits {
+            no_progress: 2,
+            merge_refusals: 2,
+            ..Limits::DEFAULT
+        });
+        let pushed = || Event::Pushed { commit: sha("h1") };
+        let mut events = checked_c1();
+        events.extend([pushed(), pushed()]);
+        assert_eq!(at(&events, None), Position::Run(Step::Push));
+        let Position::Park(report) = position(lowered, &events, None).position else {
+            panic!("expected a park");
+        };
+        assert_eq!(report.reason, ParkReason::NoProgress);
+        assert!(
+            report.seen.starts_with("the last 2 events"),
+            "{}",
+            report.seen
+        );
+
+        let green = pr_read("c1", PrState::Open, &[CheckState::Passed]);
+        let mut events = up_to_review(&[]);
+        events.push(refused("c1", 1));
+        assert_eq!(
+            position(lowered, &events, Some(&green)).position,
+            Position::Run(Step::Merge)
+        );
+        events.push(refused("c1", 2));
+        assert_eq!(at(&events, Some(&green)), Position::Run(Step::Merge));
+        let Position::Park(report) = position(lowered, &events, Some(&green)).position else {
+            panic!("expected a park");
+        };
+        assert_eq!(report.reason, ParkReason::MergeRefused);
+    }
+
     #[test]
     fn three_equal_events_park_as_no_progress_until_an_unpark() {
         let pushed = || Event::Pushed { commit: sha("h1") };
@@ -4876,6 +4945,7 @@ mod tests {
             diagnose_first: false,
             rounds_before: 3,
             pipeline: Pipeline::default_pipeline(),
+            limits: Limits::DEFAULT,
         };
         let derived = position(shape, &up_to_review(&[1]), None);
         assert_eq!(derived.position, Position::Run(Step::Fix));
