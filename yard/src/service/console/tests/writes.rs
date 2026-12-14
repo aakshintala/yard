@@ -530,6 +530,46 @@ fn a_note_without_a_session_gets_401_and_writes_nothing() {
     sessionless_writes_nothing("w-note-unsigned", 3);
 }
 
+/// Posts sent as `sender` in the topics the owner is a party to, as a count.
+fn sent_by(world: &World, sender: &str) -> i64 {
+    let open = world.store.open_topics("owner").unwrap();
+    let closed = world.store.closed_topics("owner").unwrap();
+    open.iter()
+        .chain(&closed)
+        .flat_map(|t| std::iter::once(&t.root).chain(t.replies.iter()))
+        .filter(|post| post.sender == sender)
+        .count() as i64
+}
+
+#[test]
+fn only_a_request_in_the_owners_session_writes_a_post_sent_as_the_owner() {
+    let (world, phone) = enrolled("w-owner-only");
+    let paths = write_paths(&world);
+    let before = sent_by(&world, "owner");
+    // Not the owner's session: none, a forged token, a role's name.
+    for session in [None, Some("forged-token"), Some("surveyor"), Some("")] {
+        for (path, body) in &paths {
+            let answer = request(world.addr, session, "POST", path, body, None);
+            assert_eq!(status(&answer), "401", "{session:?} {path}: {answer}");
+        }
+    }
+    assert_eq!(
+        sent_by(&world, "owner"),
+        before,
+        "nothing sent as the owner"
+    );
+    // The owner's session: each write goes in, sent as the owner.
+    for (path, body) in &paths {
+        let (code, value) = post_json(world.addr, &phone, path, body);
+        assert_eq!(code, "200", "{path}: {value}");
+    }
+    assert_eq!(
+        sent_by(&world, "owner"),
+        before + 4,
+        "reply, close, answer, note"
+    );
+}
+
 #[test]
 fn session_writes_are_recorded_with_the_passkey_label_and_unsigned() {
     let (world, phone) = enrolled("w-recorded");
