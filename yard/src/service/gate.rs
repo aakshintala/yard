@@ -3141,6 +3141,12 @@ mod tests {
         // slow read has applied or been dropped; it then waits for `check`.
         let next_read = Arc::new(AtomicBool::new(false));
         let check = Arc::new(AtomicBool::new(false));
+        // Set once a newer read has applied: from then the newer waiter's own
+        // reads wait for `check`, so only the guard can keep its mark set.
+        let freeze = Arc::new(AtomicBool::new(false));
+        // Set when the newer waiter's read is held by `freeze`: every read it
+        // began earlier has then applied, so none can repair the mark later.
+        let held_back = Arc::new(AtomicBool::new(false));
         let older = {
             let (slots, in_read) = (slots.clone(), in_read.clone());
             let (go, begun) = (go.clone(), begun.clone());
@@ -3185,7 +3191,8 @@ mod tests {
         };
         slots.until(|taken| taken.queued == 1);
         let newer = {
-            let slots = slots.clone();
+            let (slots, freeze, check) = (slots.clone(), freeze.clone(), check.clone());
+            let held_back = held_back.clone();
             std::thread::spawn(move || {
                 let second = Need {
                     ticket: Some(TicketId(1)),
@@ -3197,7 +3204,13 @@ mod tests {
                     &second,
                     &|_| {},
                     &mut || false,
-                    &mut |asked| asked.ticket == Some(TicketId(1)),
+                    &mut |asked| {
+                        while freeze.load(Ordering::SeqCst) && !check.load(Ordering::SeqCst) {
+                            held_back.store(true, Ordering::SeqCst);
+                            std::thread::sleep(Duration::from_millis(5));
+                        }
+                        asked.ticket == Some(TicketId(1))
+                    },
                 )
             })
         };
@@ -3214,6 +3227,12 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         assert!(slots.lock().waiting.get("newer").is_some_and(|w| w.fix));
+        freeze.store(true, Ordering::SeqCst);
+        let began = Instant::now();
+        while !held_back.load(Ordering::SeqCst) {
+            assert!(began.elapsed() < Duration::from_secs(20), "no held read");
+            std::thread::sleep(Duration::from_millis(5));
+        }
         go.store(true, Ordering::SeqCst);
         // The older read's next read begins only after the slow read applied
         // (or was dropped); the newer mark must stand at that point.
