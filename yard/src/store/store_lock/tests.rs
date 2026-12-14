@@ -14,7 +14,7 @@ fn a_store_no_yardd_has_locked_opens_and_makes_the_lock_file() {
     let db = dir("none").join("yard.db");
     let share = share(&db).unwrap();
     assert!(share.is_some());
-    assert!(lock_path(&db).exists());
+    assert!(lock_path(&db).unwrap().exists());
     drop(share);
 }
 
@@ -66,10 +66,10 @@ fn the_owner_opens_its_own_store_while_others_are_refused() {
     Store::own(&db).unwrap();
     Store::own(&db).unwrap();
     assert!(share(&db).unwrap().is_none());
-    let text = std::fs::read_to_string(lock_path(&db)).unwrap();
+    let text = std::fs::read_to_string(lock_path(&db).unwrap()).unwrap();
     assert_eq!(text, std::process::id().to_string());
     // Another descriptor on the lock file is another opener: refused.
-    let probe = File::open(lock_path(&db)).unwrap();
+    let probe = File::open(lock_path(&db).unwrap()).unwrap();
     assert_eq!(
         flock(&probe, libc::LOCK_SH | libc::LOCK_NB)
             .unwrap_err()
@@ -92,5 +92,134 @@ fn a_direct_store_open_first_keeps_yardd_out_until_it_closes() {
     // A second writer shares it.
     assert!(super::share(&db).unwrap().is_some());
     drop(share);
+    Store::own(&db).unwrap();
+}
+
+/// One database file reached through two names takes one lock: a symlinked
+/// `alias.db` is refused while another process owns `yard.db` (t-784).
+#[test]
+fn a_symlink_to_the_database_takes_the_same_lock() {
+    let dir = dir("symlink");
+    let db = dir.join("yard.db");
+    std::fs::write(&db, b"").unwrap();
+    let alias = dir.join("alias.db");
+    std::os::unix::fs::symlink(&db, &alias).unwrap();
+    let owner = held_elsewhere(&db, 4242);
+    let result = share(&alias);
+    assert!(
+        matches!(
+            result,
+            Err(StoreError::Owned {
+                pid: Some(4242),
+                ..
+            })
+        ),
+        "the alias took a lock of its own: {result:?}"
+    );
+    drop(owner);
+}
+
+/// The lock is named after the resolved file: a plain path takes
+/// `<file>.lock` in its canonical directory; a store not yet created, whose
+/// directory does not exist either, keeps the path as given (t-784).
+#[test]
+fn the_lock_is_named_after_the_resolved_file() {
+    let dir = dir("plain").canonicalize().unwrap();
+    let db = dir.join("yard.db");
+    assert_eq!(lock_path(&db).unwrap(), dir.join("yard.db.lock"));
+    // No file yet: the name does not change once it is created.
+    std::fs::write(&db, b"").unwrap();
+    assert_eq!(lock_path(&db).unwrap(), dir.join("yard.db.lock"));
+    let roundabout = dir.join("sub").join("..").join("yard.db");
+    std::fs::create_dir_all(dir.join("sub")).unwrap();
+    assert_eq!(lock_path(&roundabout).unwrap(), dir.join("yard.db.lock"));
+    let unborn = dir.join("not-yet").join("yard.db");
+    assert_eq!(
+        lock_path(&unborn).unwrap(),
+        dir.join("not-yet").join("yard.db.lock")
+    );
+    // `yardd` makes the directory and takes the lock in it.
+    Store::own(&unborn).unwrap();
+    assert!(dir.join("not-yet").join("yard.db.lock").exists());
+}
+
+/// A symlink at the file, relative or absolute, and a symlinked parent
+/// directory all resolve to the target's lock, before and after the
+/// database file exists.
+#[test]
+fn symlinks_resolve_to_the_target_lock() {
+    let dir = dir("links").canonicalize().unwrap();
+    let real = dir.join("real");
+    std::fs::create_dir_all(&real).unwrap();
+    let db = real.join("yard.db");
+    let want = real.join("yard.db.lock");
+    let absolute = dir.join("absolute.db");
+    std::os::unix::fs::symlink(&db, &absolute).unwrap();
+    let relative = dir.join("relative.db");
+    std::os::unix::fs::symlink("real/yard.db", &relative).unwrap();
+    let chained = dir.join("chained.db");
+    std::os::unix::fs::symlink("relative.db", &chained).unwrap();
+    let linked_dir = dir.join("linked");
+    std::os::unix::fs::symlink(&real, &linked_dir).unwrap();
+    let through_dir = linked_dir.join("yard.db");
+    for created in [false, true] {
+        if created {
+            std::fs::write(&db, b"").unwrap();
+        }
+        for path in [&absolute, &relative, &chained, &through_dir] {
+            assert_eq!(lock_path(path).unwrap(), want, "{}", path.display());
+        }
+    }
+}
+
+/// A symlink whose target's directory does not exist is refused, and the
+/// refusal names both the configured path and the target.
+#[test]
+fn a_dangling_symlink_is_refused_naming_both_paths() {
+    let dir = dir("dangling");
+    let alias = dir.join("alias.db");
+    let target = dir.join("gone").join("yard.db");
+    std::os::unix::fs::symlink(&target, &alias).unwrap();
+    for error in [Store::own(&alias).unwrap_err(), share(&alias).unwrap_err()] {
+        assert!(matches!(error, StoreError::OwnerLock { .. }), "{error}");
+        let message = error.to_string();
+        assert!(message.contains(&alias.display().to_string()), "{message}");
+        assert!(message.contains(&target.display().to_string()), "{message}");
+    }
+}
+
+/// `yardd` through one name and a `--direct` writer or a second `yardd`
+/// through the other take the same lock, whichever name comes first.
+#[test]
+fn yardd_and_direct_through_two_names_take_one_lock() {
+    let dir = dir("two-names");
+    let db = dir.join("yard.db");
+    let alias = dir.join("alias.db");
+    std::os::unix::fs::symlink(&db, &alias).unwrap();
+    // A `--direct` writer through the alias keeps `yardd` on the real name out.
+    let direct = share(&alias).unwrap().unwrap();
+    assert!(matches!(
+        Store::own(&db).unwrap_err(),
+        StoreError::OpenElsewhere { .. }
+    ));
+    drop(direct);
+    // Another `yardd` owning the real name keeps out both through the alias.
+    let owner = held_elsewhere(&db, 4242);
+    for error in [Store::own(&alias).unwrap_err(), share(&alias).unwrap_err()] {
+        assert!(
+            matches!(
+                error,
+                StoreError::Owned {
+                    pid: Some(4242),
+                    ..
+                }
+            ),
+            "{error}"
+        );
+    }
+    drop(owner);
+    // This process owning the alias holds the lock for the real name too.
+    Store::own(&alias).unwrap();
+    assert!(share(&db).unwrap().is_none());
     Store::own(&db).unwrap();
 }

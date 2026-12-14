@@ -7,6 +7,14 @@
 //! its own: it is independent of SQLite's locks on the database, and the
 //! kernel drops it when `yardd` dies, so a crash leaves nothing to clean up.
 //!
+//! The lock is named after the file the database path resolves to, not the
+//! path as configured, so two names for one file take one lock (t-784): the
+//! parent directory is canonicalized and the file name appended, and a file
+//! name that is a symlink is followed to its target, resolved the same way.
+//! SQLite's unix VFS follows the same symlinks, so the lock and its `-wal`
+//! and `-shm` agree on the file. The name is always a path, never a device
+//! and inode, so it does not change once the file is created.
+//!
 //! `yardd` opens the store itself many times, so a process that holds the
 //! lock is let through (`docs/contracts.md`, Rules 1).
 
@@ -21,10 +29,78 @@ use super::{Store, StoreError};
 /// The lock files this process holds; a held `File` keeps its `flock`.
 static HELD: Mutex<Vec<(PathBuf, File)>> = Mutex::new(Vec::new());
 
-fn lock_path(db: &Path) -> PathBuf {
-    let mut name = db.as_os_str().to_owned();
+/// `path` with `.lock` appended to its file name.
+fn with_lock(path: &Path) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
     name.push(".lock");
     PathBuf::from(name)
+}
+
+/// The directory `path` sits in, `.` for a bare file name.
+fn parent_of(path: &Path) -> &Path {
+    match path.parent() {
+        Some(dir) if !dir.as_os_str().is_empty() => dir,
+        _ => Path::new("."),
+    }
+}
+
+/// The file `db` names: its parent directory canonicalized plus its file
+/// name, with a symlinked file name followed to its target, which is
+/// resolved the same way. A directory that does not exist yet leaves `db`
+/// as given: there is no file to resolve, and SQLite reports the missing
+/// directory itself. A symlink whose target's directory does not exist is
+/// refused, naming both paths.
+fn resolve(db: &Path) -> Result<PathBuf, StoreError> {
+    let fail = |source| StoreError::OwnerLock {
+        path: with_lock(db),
+        source,
+    };
+    let Some(name) = db.file_name() else {
+        return Ok(db.to_path_buf());
+    };
+    let mut file = match parent_of(db).canonicalize() {
+        Ok(dir) => dir.join(name),
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(db.to_path_buf()),
+        Err(source) => return Err(fail(source)),
+    };
+    // As many links as Linux follows before it gives up with ELOOP.
+    for _ in 0..40 {
+        let target = match std::fs::read_link(&file) {
+            Ok(target) => parent_of(&file).join(target),
+            // Not a symlink, or no file yet: this is the file.
+            Err(e) if matches!(e.kind(), ErrorKind::InvalidInput | ErrorKind::NotFound) => {
+                return Ok(file);
+            }
+            Err(source) => return Err(fail(source)),
+        };
+        let Some(name) = target.file_name().map(ToOwned::to_owned) else {
+            return target.canonicalize().map_err(fail);
+        };
+        file = match parent_of(&target).canonicalize() {
+            Ok(dir) => dir.join(name),
+            Err(e) if e.kind() == ErrorKind::NotFound => {
+                return Err(fail(std::io::Error::new(
+                    ErrorKind::NotFound,
+                    format!(
+                        "{} is a symlink to {}, whose directory does not exist",
+                        db.display(),
+                        target.display()
+                    ),
+                )));
+            }
+            Err(source) => return Err(fail(source)),
+        };
+    }
+    Err(fail(std::io::Error::other(format!(
+        "{} is a chain of too many symlinks",
+        db.display()
+    ))))
+}
+
+/// The owner lock for the database at `db`: `<file>.lock` beside the file
+/// `db` resolves to.
+fn lock_path(db: &Path) -> Result<PathBuf, StoreError> {
+    resolve(db).map(|file| with_lock(&file))
 }
 
 fn flock(file: &File, op: libc::c_int) -> std::io::Result<()> {
@@ -53,7 +129,12 @@ impl Store {
     /// `yardd` on the same store. Taking it again in the same process is a
     /// no-op.
     pub fn own(db: &Path) -> Result<(), StoreError> {
-        let lock = lock_path(db);
+        // The directory first, so a store not yet created resolves too.
+        std::fs::create_dir_all(parent_of(db)).map_err(|source| StoreError::OwnerLock {
+            path: with_lock(db),
+            source,
+        })?;
+        let lock = lock_path(db)?;
         let fail = |source| StoreError::OwnerLock {
             path: lock.clone(),
             source,
@@ -61,9 +142,6 @@ impl Store {
         let mut held = held();
         if held.iter().any(|(path, _)| *path == lock) {
             return Ok(());
-        }
-        if let Some(dir) = lock.parent() {
-            std::fs::create_dir_all(dir).map_err(fail)?;
         }
         let mut file = OpenOptions::new()
             .read(true)
@@ -111,7 +189,7 @@ pub(super) struct Share(#[allow(dead_code)] File);
 /// needs none. Taken before SQLite opens, so no writable connection exists
 /// without it.
 pub(super) fn share(db: &Path) -> Result<Option<Share>, StoreError> {
-    let lock = lock_path(db);
+    let lock = lock_path(db)?;
     if held().iter().any(|(path, _)| *path == lock) {
         return Ok(None);
     }
@@ -147,7 +225,7 @@ pub(super) fn share(db: &Path) -> Result<Option<Share>, StoreError> {
 /// returned file releases the lock.
 #[cfg(test)]
 pub(crate) fn held_elsewhere(db: &Path, pid: u32) -> File {
-    let lock = lock_path(db);
+    let lock = lock_path(db).unwrap();
     let mut file = OpenOptions::new()
         .read(true)
         .write(true)
