@@ -85,6 +85,19 @@ impl Repo {
         (output.status.success(), text)
     }
 
+    /// The paths `git status` shows changed.
+    fn changed(&self) -> Vec<String> {
+        let output = hermetic::command("git")
+            .args(["status", "--porcelain"])
+            .current_dir(&self.0)
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .map(|line| line[3..].to_string())
+            .collect()
+    }
+
     /// Runs the ratchet itself on the tree as it stands.
     fn ratchet(&self) -> (bool, String) {
         let output = hermetic::command("bash")
@@ -136,6 +149,30 @@ fn a_growth_past_a_ceiling_is_raised_to_the_size_under_a_new_reason() {
     );
     let (ok, text) = repo.ratchet();
     assert!(ok, "the raised tree must pass: {text}");
+}
+
+#[test]
+fn the_raise_on_a_real_tree_changes_the_ceilings_file_alone_and_its_commit_passes() {
+    let repo = grown("real-path", "# head\n1600 yard/src/big.rs\n", 1600, 1700);
+    assert!(repo.changed().is_empty());
+    let (ok, text) = repo.raise();
+    assert!(ok, "{text}");
+    // The one change the conductor may commit is the ceilings file.
+    assert_eq!(repo.changed(), [CEILINGS]);
+    repo.commit("t-9: raise the file-size ceilings");
+    assert!(repo.changed().is_empty());
+    let (ok, text) = repo.ratchet();
+    assert!(ok, "the committed tree must pass: {text}");
+    let shown = hermetic::command("git")
+        .args(["show", "--stat", "--format=", "HEAD"])
+        .current_dir(&repo.0)
+        .output()
+        .unwrap();
+    let shown = String::from_utf8_lossy(&shown.stdout);
+    assert!(
+        shown.contains("file-size-ceilings.txt") && !shown.contains("big.rs"),
+        "{shown}"
+    );
 }
 
 #[test]

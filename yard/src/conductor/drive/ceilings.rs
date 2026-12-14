@@ -14,6 +14,7 @@ use super::{Conductor, Halt};
 use crate::conductor::event::Event;
 use crate::conductor::position::Facts;
 use crate::conductor::step::Step;
+use crate::ports::git::Worktree;
 use crate::ports::job_runner::{CheckCommand, CheckEnd, JobKind, JobOutput, JobSpec, JobState};
 use crate::store::Ticket;
 use crate::types::{CommitSha, JobId};
@@ -33,8 +34,15 @@ const RAISE_TIMEOUT: Duration = Duration::from_secs(300);
 
 /// Whether a failed check's output is the file-size ratchet's alone: a run
 /// that ended on its own (not at its timeout) whose only failed test is
-/// [`FILE_SIZE_TEST`].
-pub fn file_size_only(output: &JobOutput) -> bool {
+/// [`FILE_SIZE_TEST`], and whose `log` shows nothing else failed or went
+/// unrun. The failed list alone does not show that: `cargo test` stops after
+/// the first failing test binary, and a command can fail outside any test.
+/// So the log must end on cargo's footer for a run that went on past
+/// failures (`--no-fail-fast`): `error: 1 target failed:` and the one
+/// target, with nothing after it, and carry no "test failed, to rerun" line,
+/// which cargo prints when it stopped there. A log that cannot be read, or
+/// shows anything else, is not file-size only.
+pub fn file_size_only(output: &JobOutput, log: &str) -> bool {
     match output {
         JobOutput::Check {
             failed,
@@ -46,12 +54,67 @@ pub fn file_size_only(output: &JobOutput) -> bool {
                 && running.is_empty()
                 && !failed.is_empty()
                 && failed.iter().all(|test| test == FILE_SIZE_TEST)
+                && ran_to_the_end(log)
+        }
+        _ => false,
+    }
+}
+
+/// Whether `log` ends on cargo's footer for exactly one failed target, with
+/// no sign that cargo stopped at a failure.
+fn ran_to_the_end(log: &str) -> bool {
+    let lines: Vec<&str> = log
+        .lines()
+        .map(str::trim_end)
+        .filter(|line| !line.is_empty())
+        .collect();
+    if lines
+        .iter()
+        .any(|line| line.starts_with("error: test failed, to rerun pass"))
+    {
+        return false;
+    }
+    match lines.as_slice() {
+        [.., footer, target] => {
+            *footer == "error: 1 target failed:" && target.trim_start().starts_with("`--")
         }
         _ => false,
     }
 }
 
 impl Conductor<'_> {
+    /// A pass that died between the raise script's write and its commit left
+    /// the ceilings file dirty on `commit`, the head `check.file_size_only`
+    /// was recorded for, with no `check.ceilings_raised` after it. That tree
+    /// is not the one the check judged: put it back, and the check runs
+    /// again on it. A pass that died after the commit and before the event
+    /// leaves a head the record lacks, which `unrecorded_head` records as
+    /// `worktree.moved` and checks in full.
+    pub(super) fn discard_interrupted_raise(
+        &self,
+        ticket: &Ticket,
+        worktree: &Worktree,
+        commit: &CommitSha,
+    ) -> Result<(), Halt> {
+        if self.uncommitted(ticket)? != [CEILINGS_FILE] {
+            return Ok(());
+        }
+        let mut open = false;
+        for row in self.store.events(ticket.id)? {
+            match row.name.as_str() {
+                "check.file_size_only" => {
+                    open = row.payload["commit"].as_str() == Some(commit.0.as_str());
+                }
+                "check.ceilings_raised" => open = false,
+                _ => {}
+            }
+        }
+        if open {
+            self.git.reset(worktree, commit)?;
+        }
+        Ok(())
+    }
+
     /// For check `job` failed on `commit` on file size alone, run the raise
     /// and commit it. True when the raise was committed and
     /// `check.ceilings_raised` recorded; false when the check takes the
@@ -63,8 +126,9 @@ impl Conductor<'_> {
         job: JobId,
         commit: &CommitSha,
         output: &JobOutput,
+        log: &str,
     ) -> Result<bool, Halt> {
-        if !file_size_only(output) {
+        if !file_size_only(output, log) {
             return Ok(false);
         }
         let Some(worktree) = facts.worktree.as_ref() else {
