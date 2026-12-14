@@ -148,14 +148,10 @@ pub enum ParkReason {
     HeadMoved,
     /// Passes in a row ended in an error; `yardd` parked the ticket.
     PassFailed,
-    /// GitHub refused the merge [`MERGE_REFUSALS`] times.
-    ///
-    /// [`MERGE_REFUSALS`]: super::position::MERGE_REFUSALS
+    /// GitHub refused the merge `limits.merge_refusals` times.
     MergeRefused,
-    /// The last [`NO_PROGRESS`] events of the record are the same event: a
-    /// step that runs and changes nothing.
-    ///
-    /// [`NO_PROGRESS`]: super::position::NO_PROGRESS
+    /// The last `limits.no_progress` events of the record are the same
+    /// event: a step that runs and changes nothing.
     NoProgress,
     /// A build job left the branch with no commit main lacks: nothing to
     /// push or review.

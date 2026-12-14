@@ -63,8 +63,14 @@ mod pickups;
 mod pictures;
 mod posts;
 mod push;
+mod question_card;
 mod quota;
 mod reach;
+mod store_lock;
+#[cfg(test)]
+pub(crate) use store_lock::held_elsewhere;
+mod reactions;
+mod read_only;
 mod receipts;
 mod reloads;
 mod review_trust;
@@ -77,6 +83,7 @@ mod sends;
 mod service;
 mod session_log;
 mod session_read;
+mod severity;
 mod supersede;
 pub use session_log::{SessionEvent, SessionRun};
 pub use session_read::{RunFilter, SessionHit, SessionReader};
@@ -85,7 +92,7 @@ pub use lane_sessions::{LanePlace, LaneSession, lane_key};
 mod sessions;
 mod settings;
 pub use sessions::{Compaction, Correction, RoleSession, Write, WriteKind};
-pub use settings::{ADMIN, SettingEvent, SettingRow};
+pub use settings::{ADMIN, SettingEvent, SettingRow, holds as holds_settings};
 mod slots;
 mod stale_parks;
 mod standup;
@@ -132,8 +139,8 @@ pub use commitments::{
     days_from_civil, format_at, format_stamp, parse_at, parse_day, parse_stamp, stamp_before,
 };
 pub use conditions::{
-    OpenCondition, WaitStat, condition_roles, harness_condition, harness_host, release_cleared,
-    release_condition, release_headline,
+    OpenCondition, WaitStat, harness_condition, harness_host, release_cleared, release_condition,
+    release_headline,
 };
 pub use cpu_readings::{CPU_READING_DAYS, CpuPressure};
 pub use decisions::{
@@ -195,8 +202,10 @@ pub use posts::{
     post_activations, post_headline, red_main_title, replaced_text_headline,
 };
 pub use push::{PUSH_FAILED, PUSH_REMOVED, PUSH_SUBSCRIBED, PushDevice, PushSwitches};
+pub use question_card::{ANSWER_MAX_BYTES, CardAnswer, QuestionCard};
 pub use quota::QuotaReading;
 pub use reach::{NewReach, Reach, ReachKind, RepoDecision, RepoDecisionState};
+pub use reactions::{AGREE, NOT_ONE_EMOJI, ReactionGroup, WINDOW_MS, check_emoji};
 pub use receipts::{ReceiptKey, command_hash};
 pub use review_trust::{
     REVIEW_ASKED_AGAIN, REVIEW_PASS_FENCED, REVIEW_RECEIPT, REVIEW_RECEIPT_REFUSED, REVIEW_WORKER,
@@ -217,6 +226,7 @@ pub use sends::{
 pub use service::{
     BrakeSpend, JobCostMedians, MainChange, MergedSpend, RepoSpends, Spend, UnfinishedJob,
 };
+pub use severity::{Marks, Severity};
 pub use slots::{Caps, SlotHold};
 pub use summaries::{Pressed, SummaryEnd, SummaryJob, SummaryLimits, SummaryView, cut};
 pub use tickets::{
@@ -257,6 +267,27 @@ fn data_step(tx: &Transaction<'_>, name: &str, now: Timestamp) -> Result<(), Sto
 pub enum StoreError {
     #[error("sqlite: {0}")]
     Sqlite(#[from] rusqlite::Error),
+    #[error(
+        "yardd{} owns the store {}: it is the one writer, so run this without --direct, \
+         or stop yardd first",
+        .pid.map(|pid| format!(" (pid {pid})")).unwrap_or_default(),
+        .path.display()
+    )]
+    Owned {
+        path: std::path::PathBuf,
+        pid: Option<u32>,
+    },
+    #[error(
+        "another process has the store {} open for writing, such as a `yard --direct` command: \
+         wait for it to end, then start yardd",
+        .path.display()
+    )]
+    OpenElsewhere { path: std::path::PathBuf },
+    #[error("the store's owner lock {} cannot be used: {source}", path.display())]
+    OwnerLock {
+        path: std::path::PathBuf,
+        source: std::io::Error,
+    },
     #[error("json: {0}")]
     Json(#[from] serde_json::Error),
     #[error("the backup before a migration could not be made in {}: {source}", path.display())]
@@ -570,6 +601,9 @@ pub struct Store {
     /// `[owner] once_days`: how long a topic's `once` record, or a pending
     /// one, holds from when it was written.
     once_days: i64,
+    /// The shared owner lock a writer other than `yardd` holds while this
+    /// store is open, so `yardd` cannot start beside it (t-745).
+    share: Option<store_lock::Share>,
 }
 
 /// A number no other store of this process has.
@@ -622,7 +656,9 @@ impl Store {
         config: &crate::config::Config,
         clock: Arc<dyn Clock>,
     ) -> Result<Store, StoreError> {
-        let store = Store::open_backed_up(&config.database, clock, &config.service.backup_dir)?;
+        let share = store_lock::share(&config.database)?;
+        let mut store = Store::open_backed_up(&config.database, clock, &config.service.backup_dir)?;
+        store.share = share;
         // Who gets each alert, as `yard set` left it
         // (`docs/design/settings.md`).
         let routing = match store.settings()?.iter().any(|row| row.ignored.is_none()) {
@@ -680,6 +716,13 @@ impl Store {
     }
 
     fn prepare(conn: Connection, clock: Arc<dyn Clock>) -> Result<Store, StoreError> {
+        let store = Store::bare(conn, clock)?;
+        store.migrate()?;
+        Ok(store)
+    }
+
+    /// A store over `conn` as it is: nothing migrated, nothing written.
+    fn bare(conn: Connection, clock: Arc<dyn Clock>) -> Result<Store, StoreError> {
         conn.busy_timeout(Duration::from_secs(5))?;
         conn.pragma_update(None, "foreign_keys", true)?;
         let store = Store {
@@ -703,8 +746,8 @@ impl Store {
             caller_job: None,
             quota: Default::default(),
             once_days: i64::from(decision_life::ONCE_DAYS),
+            share: None,
         };
-        store.migrate()?;
         Ok(store)
     }
 
@@ -1098,6 +1141,9 @@ pub(crate) mod testing {
                 headline: Some(headline.to_string()),
                 quiet: false,
                 detail: Some(detail.to_string()),
+                card: None,
+                card_text: None,
+                card_answer: None,
             })
             .unwrap()
     }

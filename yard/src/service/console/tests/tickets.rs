@@ -93,10 +93,12 @@ fn to_ci(world: &World, id: TicketId, pr: i64) {
                 questions: Vec::new(),
                 description: Default::default(),
                 warning: None,
+                node: None,
             },
             Event::Built {
                 job: JobId(2),
                 commit: sha("a"),
+                node: None,
             },
             Event::Checked {
                 job: JobId(3),
@@ -364,6 +366,7 @@ fn a_review_counts_its_findings_across_fix_rounds_and_survives_a_new_head() {
         unclaimed: Vec::new(),
         claims: Vec::new(),
         evidence_notes: Vec::new(),
+        node: None,
     };
     let (name, payload) = fixed.to_row().unwrap();
     world
@@ -561,6 +564,7 @@ fn ticket_reads_give_each_group_with_the_fixtures_fields() {
                 questions: vec!["what a renamed tab shows".to_string()],
                 description: Default::default(),
                 warning: None,
+                node: None,
             },
             Event::Parked(ParkReport {
                 step: Step::Questions,

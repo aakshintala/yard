@@ -125,7 +125,7 @@ A `spec_gap` finding parks the ticket at once. Fix rounds cannot repair a ticket
 | When | The position would start a fix or merge and an open finding has cause `spec_gap` (from the last `review.done` or `verify.done` cause for it) that no `unparked` since names in `findings` |
 | Step | `fix`, before the fix job starts: the park is not a round |
 | `seen` | `spec gap for <role>: [<id>] <first line of text>`, one per finding |
-| Who is asked | The role that filed the ticket, from the new column `tickets.filed_by` (migration `<stamp>_ticket_filed_by.sql`, NULL for tickets filed before it). `yard ticket new` sets it from the actor. When it is NULL, `owner`, `yardd` or not a configured role, surveyor is asked, as owner of triage (spec 4.2) |
+| Who is asked | The role that filed the ticket, from the new column `tickets.filed_by` (migration `<stamp>_ticket_filed_by.sql`, NULL for tickets filed before it). `yard ticket new` sets it from the actor. When it is NULL, `owner`, `yardd` or not a configured role, surveyor is asked, as owner of triage (spec 4.2). Config sets the last fallback: the repo's `[repos.<name>.import] triage` role is asked before surveyor (parks.md section 2) |
 | How it is asked | A `park` activation of that role (roles.md section 3), whatever its `parks` list holds: `spec_gap` ignores a `parks` override when the park's taker is chosen. Until activations exist, `yardd` posts an `alert` from `yardd` to that role with the ticket and the `seen` text |
 
 The role's moves:
@@ -242,6 +242,31 @@ A review job can run twice on one head: a job retried after it failed or was los
 A review of another head supersedes nothing: a head change already runs every review again (`clear_reviews`), and the old head's findings stay open until a verify judges them. Nor does a review at another node or of another kind at the same head: each node's findings are its own.
 
 The store closes the findings in `Store::record_review`; the position fold reads the same rule from the `review.done` events (`Facts::supersede`), so no new event is written.
+
+### 1j. A severity on each finding (t-554)
+
+The reviewer gives each finding a severity, beside its cause:
+
+- `blocks`: the change breaks something it claims or touches, loses data, opens a security hole, or has no test for a claim;
+- `note`: anything else (naming, structure, style, a better way).
+
+A finding with no severity counts as blocking. Only blocking findings become fix work and hold the merge. A note goes on the PR and never into a fix round: it is kept in the store with the ticket for the retro pass to find patterns in.
+
+| Field | Meaning | Written by |
+|---|---|---|
+| Form field `severity` on each object of a review's `findings` | `blocks` or `note`; absent means `blocks`. Any other value is refused by `yard job end` | The `review`, `review-behaviour` and `review-merge` briefs, which define the two classes word for word as above |
+| `findings.severity` | `blocks`, `note`, or NULL on a finding recorded before this column, which reads as `blocks` | Migration `202612131500_finding_severity.sql`: `ALTER TABLE findings ADD COLUMN severity TEXT CHECK (severity IS NULL OR severity IN ('blocks', 'note'))`. A verify's new finding (section 1h) is `blocks` |
+| `findings.state` `noted` | A note. Never `open`, so no fix is sent it, no verify answers it, no merge waits on it and no review miss counts it | `Store::record_review_marked`, in the review's transaction |
+| `review.done` `findings` | The blocking findings' ids only. A review whose findings are all notes ends `approved` | As before |
+
+Posting (D-554-1): when a review pass's output is in, and before the review is recorded (so a stop after the record cannot lose the post), the conductor posts one summary comment on the PR listing that pass's new notes, each with its file and line as the reviewer wrote them. A pass with no new note posts nothing. A note is skipped only when an earlier notes comment on this PR already lists it with the same text (which names the file and line): what is on the PR decides, not what the store holds, so a note whose post failed, or that was recorded before the PR existed, is posted by the next pass that repeats it. The comment carries the marker `<!-- yard:review-notes <review job id> -->`, so a retried post edits its comment instead of adding one. A note is never a review thread to resolve and never blocks the merge; a post that fails is logged and fails no step. A review that runs before the ticket has a PR posts nothing; its notes stay in the store.
+
+Counting: `yard query` reads `reviews` and `findings`, so findings count by severity and step:
+
+```sql
+SELECT reviews.kind, COALESCE(findings.severity, 'blocks') AS severity, count(*)
+FROM findings JOIN reviews ON reviews.id = findings.review_id GROUP BY 1, 2
+```
 
 ## 2. A confirmed cause before a bug ticket builds
 
@@ -436,6 +461,10 @@ Each line of `contracts.md` or `spec.md` this design changes:
 | spec 4.4 step 2 | "one diagnosis job whose report the build reads" | Adds: "It ends with `CAUSE CONFIRMED` or `CAUSE NOT FOUND`; not found parks" |
 | contracts.md Events | new | `finding.deferred` {`finding`, `ticket`} |
 | contracts.md Store | `findings` | Adds `follow_up`, the ticket a deferred finding was filed as |
+| contracts.md Reviews | "Every finding blocks." | Each finding carries a severity (section 1j); only a blocking finding goes to a fix and holds the merge; a note is posted on the PR |
+| contracts.md Events | `review.done` `findings` | The blocking findings' ids only |
+| contracts.md Store, yard query | Tables `yard query` reads | Adds `reviews` and `findings` |
+| spec 4.5 | "Every finding blocks" | "Every blocking finding blocks"; a note is posted on the PR, never a fix |
 
 ## Old amendment numbers
 

@@ -511,8 +511,12 @@ struct Thread {
     work: Option<Work>,
     key: Option<String>,
     muted: bool,
-    /// The newest post the owner has seen in it, `None` when never.
-    read: Option<i64>,
+    /// The newest post the owner has seen in it and when the owner last
+    /// looked, `None` when never.
+    read: Option<(i64, i64)>,
+    /// When anyone but the owner last reacted to a post the owner wrote in
+    /// it, `None` when nobody has (console-api.md Amendment 22, D-448-1).
+    reacted: Option<i64>,
     /// Its root was sent with no role named, so it went to the triage role.
     triage_note: bool,
     /// Its root is a permission request that expired, and the owner has not
@@ -537,8 +541,9 @@ impl Thread {
             work: store.work_of(root)?,
             key: store.key_of(root)?,
             muted: store.muted(root, OWNER)?,
-            expired_unseen: expired && read.unwrap_or(0) < last,
+            expired_unseen: expired && read.map_or(0, |(post, _)| post) < last,
             read,
+            reacted: store.reacted_to_owner_at(root)?,
             triage_note: store.is_triage_note(root)?,
             topic,
         })
@@ -614,15 +619,18 @@ impl Thread {
     /// Unread: open, not muted, the owner a member, and a post newer than the
     /// owner's last look (none when there is no `reads` row) that the owner
     /// did not write. `event` posts are not in `topic.replies`. A new thread
-    /// holding only the owner's own post is read (D-214-4).
+    /// holding only the owner's own post is read (D-214-4). It is unread
+    /// too when anyone but the owner reacted to the owner's post after the
+    /// owner's last look, or ever when there is no `reads` row (D-448-1).
     fn unread(&self) -> bool {
-        let read = self.read.unwrap_or(0);
-        self.topic.open
-            && !self.muted
-            && self.member(OWNER)
-            && std::iter::once(&self.topic.root)
-                .chain(&self.topic.replies)
-                .any(|post| post.sender != OWNER && post.id > read)
+        let (read, looked) = self.read.map_or((0, None), |(post, at)| (post, Some(at)));
+        let new_post = std::iter::once(&self.topic.root)
+            .chain(&self.topic.replies)
+            .any(|post| post.sender != OWNER && post.id > read);
+        let new_reaction = self
+            .reacted
+            .is_some_and(|at| looked.is_none_or(|looked| at > looked));
+        self.topic.open && !self.muted && self.member(OWNER) && (new_post || new_reaction)
     }
 }
 
@@ -725,6 +733,13 @@ fn text_of(post: &Post) -> String {
     }
 }
 
+/// Post `post`'s reactions as a read draws them: `{emoji, by}` in the order
+/// each emoji was first used (console-api.md Amendment 22).
+fn reactions_of(store: &Store, post: i64) -> Result<Value, StoreError> {
+    let mut on = store.reactions_on(&[post])?;
+    Ok(json!(on.remove(&post).unwrap_or_default()))
+}
+
 /// The thread summary: the shape of `GET /api/topics`.
 fn thread_summary(store: &Store, roles: &[&str], thread: &Thread) -> Result<Value, StoreError> {
     let topic = &thread.topic;
@@ -778,6 +793,8 @@ fn thread_summary(store: &Store, roles: &[&str], thread: &Thread) -> Result<Valu
         "root_more": root_more,
         "repliers": repliers,
         "unread": thread.unread(),
+        "reactions": reactions_of(store, topic.root.id)?,
+        "root_files": store.post_files(&[topic.root.id])?.remove(&topic.root.id).unwrap_or_default(),
     });
     if let (Value::Object(value), Value::Object(fields)) = (&mut value, fields) {
         value.extend(fields);
@@ -1014,6 +1031,7 @@ pub fn one(store: &Store, roles: &[&str], id: i64) -> Result<Option<Value>, Stor
         .map(|post| post.id)
         .collect();
     let files = store.post_files(&ids)?;
+    let reactions = store.reactions_on(&ids)?;
     let permissions = store.permissions_of(&ids)?;
     let posts: Vec<Value> = std::iter::once(&topic.root)
         .chain(&topic.replies)
@@ -1023,10 +1041,16 @@ pub fn one(store: &Store, roles: &[&str], id: i64) -> Result<Option<Value>, Stor
             // A card from `yardd` stores a detail, empty when it has none:
             // that, and not the detail, says it is a card.
             value["detail"] = json!(post.detail.as_ref().filter(|detail| !detail.is_empty()));
-            value["card"] = json!(post.detail.is_some());
+            value["card_rule"] = json!(post.detail.is_some());
+            // A role's card on a question, and the owner's answer by its
+            // button (console-cards.md, Reads).
+            value["card"] = json!(post.card);
+            value["card_text"] = json!(post.card_text);
+            value["card_answer"] = json!(post.card_answer);
             if let Some(request) = permissions.get(&post.id) {
                 value["permission"] = permission_json(store, request)?;
             }
+            value["reactions"] = json!(reactions.get(&post.id).map_or(&[][..], Vec::as_slice));
             Ok(value)
         })
         .collect::<Result<_, StoreError>>()?;

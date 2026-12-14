@@ -154,8 +154,8 @@ pub(super) fn ticket_command(
             let text = ticket_line(&ticket);
             Output::new(ticket, text)
         }
-        TicketCommand::Show { ticket } => show(store, *ticket),
-        TicketCommand::Template { repo } => {
+        TicketCommand::Show(TicketShowArgs { ticket }) => show(store, *ticket),
+        TicketCommand::Template(TicketTemplateArgs { repo }) => {
             if let Some(repo) = repo
                 .as_ref()
                 .filter(|repo| !config.repos.contains_key(*repo))
@@ -169,23 +169,23 @@ pub(super) fn ticket_command(
                 text.trim_end().to_string(),
             )
         }
-        TicketCommand::List { label, milestone } => {
+        TicketCommand::List(TicketListArgs { label, milestone }) => {
             tickets(store.list_tickets_where(label, milestone.as_deref())?)
         }
-        TicketCommand::Label {
+        TicketCommand::Label(TicketLabelArgs {
             ticket,
             label,
             remove,
-        } => {
+        }) => {
             if label.trim().is_empty() {
                 return Err(CliError::Usage("the label is blank".to_string()));
             }
             store.label(*ticket, label, *remove)?;
             show(store, *ticket)
         }
-        TicketCommand::Milestone {
+        TicketCommand::Milestone(TicketMilestoneArgs {
             ticket, milestone, ..
-        } => {
+        }) => {
             store.set_milestone(*ticket, milestone.as_deref())?;
             show(store, *ticket)
         }
@@ -211,12 +211,12 @@ pub(super) fn ticket_command(
             hold(store, *ticket, until.as_deref(), *sighting, issue, *clear)?;
             show(store, *ticket)
         }
-        TicketCommand::Capture {
+        TicketCommand::Capture(TicketCaptureArgs {
             ticket,
             title,
             body_file,
             by,
-        } => {
+        }) => {
             let by = named(by)?;
             if title.trim().is_empty() {
                 return Err(CliError::Usage("the title is blank".to_string()));
@@ -255,12 +255,12 @@ pub(super) fn ticket_command(
             );
             Output::new(capture, text)
         }
-        TicketCommand::Place {
+        TicketCommand::Place(TicketPlaceArgs {
             ticket,
             node,
             decision,
             by,
-        } => {
+        }) => {
             let by = named(by)?;
             let read = store.ticket(*ticket)?;
             if read.state == crate::store::TicketState::Closed {
@@ -298,8 +298,8 @@ pub(super) fn ticket_command(
             &store.started()?,
             &store.milestone_order()?,
         ),
-        TicketCommand::Return { .. } => Err(CliError::NeedsService("ticket return")),
-        TicketCommand::Close { ticket, note, by } => {
+        TicketCommand::Return(_) => Err(CliError::NeedsService("ticket return")),
+        TicketCommand::Close(TicketCloseArgs { ticket, note, by }) => {
             let event = Event::CloseRequested {
                 reason: note.clone(),
                 by: named(by)?.to_string(),
@@ -309,7 +309,7 @@ pub(super) fn ticket_command(
             let text = format!("{ticket} close requested; the next `yard run {ticket}` closes it");
             Output::new(row, text)
         }
-        TicketCommand::Tier { ticket, tier, by } => {
+        TicketCommand::Tier(TicketTierArgs { ticket, tier, by }) => {
             let by = named(by)?;
             let row = store.set_tier(*ticket, *tier, by)?;
             let text = format!("{ticket} tier set to {tier} by {by}");
@@ -379,23 +379,23 @@ pub(super) fn ticket_command(
             );
             Output::new(row, text)
         }
-        TicketCommand::Priority {
+        TicketCommand::Priority(TicketPriorityArgs {
             ticket,
             level,
             why,
             by,
-        } => {
+        }) => {
             let by = named(by)?;
             let row = store.set_priority(*ticket, *level, by, why.as_deref())?;
             let text = format!("{ticket} priority set to {level} by {by}");
             Output::new(row, text)
         }
-        TicketCommand::FixesMain {
+        TicketCommand::FixesMain(TicketFixesMainArgs {
             ticket,
             clear,
             why,
             by,
-        } => {
+        }) => {
             let by = named(by)?;
             let row = store.set_fixes_main(*ticket, !*clear, by, why.as_deref())?;
             let text = match clear {
@@ -407,11 +407,11 @@ pub(super) fn ticket_command(
         // Whether the host lists the repo and takes outside text is known
         // to yardd only.
         TicketCommand::Mark(MarkArgs { .. }) => Err(CliError::NeedsService("ticket mark")),
-        TicketCommand::Block { ticket, by } => {
+        TicketCommand::Block(TicketBlockArgs { ticket, by }) => {
             store.block(*ticket, *by)?;
             show(store, *ticket)
         }
-        TicketCommand::Unblock { ticket, by } => {
+        TicketCommand::Unblock(TicketUnblockArgs { ticket, by }) => {
             store.unblock(*ticket, *by)?;
             show(store, *ticket)
         }
@@ -577,6 +577,8 @@ pub(super) fn run_pass(
                 .repos
                 .get(&repo)
                 .and_then(|repo| repo.second_review_gate()),
+            limits: crate::settings::in_force(env.config, env.store)
+                .map_or(env.config.limits, |now| now.limits),
         },
     };
     outcome(&conductor.run(ticket)?)

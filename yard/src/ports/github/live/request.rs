@@ -1,0 +1,487 @@
+//! Sending a request: the App and token it goes as, rate-limit waits and
+//! retries, the call log, and the review gate's time bound.
+
+use super::*;
+
+impl LiveGitHub {
+    /// The key of `app`. The agents App has none in a worker.
+    pub(super) fn app(&self, app: App) -> Result<&AppConfig, PortError> {
+        match (app, &self.config.agents) {
+            (App::Agents, TokenSource::Key(config)) => Ok(config),
+            (App::Agents, TokenSource::GhToken { .. }) => Err(failed(
+                "the agents App's key is in yardd, not here".to_string(),
+            )),
+            (App::Reviewer, _) => Ok(&self.config.reviewer),
+        }
+    }
+
+    /// A request to the repo's API as `app`, with an installation token. A
+    /// 401 on a cached token means GitHub no longer takes it: the token is
+    /// dropped and a new one made, and the request is sent once more.
+    pub(super) fn call(
+        &self,
+        app: App,
+        repo: &str,
+        method: &'static str,
+        route: &'static str,
+        path: &str,
+        body: Option<&Value>,
+    ) -> Result<Answer, PortError> {
+        let token = self.token(app, repo)?;
+        let answer = self.send(app, &token, method, route, path, body)?;
+        if answer.status != 401 {
+            return Ok(answer);
+        }
+        self.caches().tokens.remove(&(app, repo.to_string()));
+        let token = self.token(app, repo)?;
+        self.send(app, &token, method, route, path, body)
+    }
+
+    /// A request authenticated with a JWT as `app`. Each JWT is signed just
+    /// before it is sent. A 401 gets one more try with a JWT signed afresh.
+    pub(super) fn send_as_app(
+        &self,
+        app: App,
+        method: &'static str,
+        route: &'static str,
+        path: &str,
+        body: Option<&Value>,
+    ) -> Result<Answer, PortError> {
+        let config = self.app(app)?;
+        let key_path = config
+            .key_path
+            .as_ref()
+            .map_err(|why| failed(format!("the key for App {}: {why}", config.app_id)))?;
+        let sign = || auth::jwt(app.name(), config.app_id, key_path, self.clock.as_ref());
+        let answer = self.send(app, &sign()?, method, route, path, body)?;
+        if answer.status != 401 {
+            return Ok(answer);
+        }
+        self.send(app, &sign()?, method, route, path, body)
+    }
+
+    /// The installation token for `app` on `repo`: the cached one until it is
+    /// near its hour, then a new one.
+    pub(super) fn token(&self, app: App, repo: &str) -> Result<String, PortError> {
+        let key = (app, repo.to_string());
+        let fresh = || {
+            let now = self.clock.now();
+            let caches = self.caches();
+            let token = caches.tokens.get(&key)?;
+            (now < token.renew_at).then(|| token.value.clone())
+        };
+        if let Some(value) = fresh() {
+            return Ok(value);
+        }
+        // Another pass may be making this token: wait for it, then look again.
+        let _minting = (self.cache.0.minting)
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(value) = fresh() {
+            return Ok(value);
+        }
+        let now = self.clock.now();
+        let value = match (app, &self.config.agents) {
+            (App::Agents, TokenSource::GhToken { fetch, .. }) => fetch(repo)?.token,
+            _ => self.access_token(app, repo, None)?.token,
+        };
+        self.caches().tokens.insert(
+            key,
+            Token {
+                value: value.clone(),
+                renew_at: now.plus(TOKEN_LIFE),
+            },
+        );
+        Ok(value)
+    }
+
+    /// A new token of the agents App on `repo` alone with `permissions`,
+    /// never reused: what `yard gh-token` hands out. Needs the key. Its value
+    /// is kept in the cache, for [`GitHub::held_tokens`] only.
+    /// A token whose issuing calls could not be logged is withheld: every
+    /// token has an actor-attributed record.
+    pub fn scoped_token(&self, repo: &str, permissions: &Value) -> Result<GhToken, PortError> {
+        *self.log_error.borrow_mut() = None;
+        let issued = self.access_token(App::Agents, repo, Some(permissions))?;
+        if let Some(error) = self.log_error.borrow_mut().take() {
+            return Err(failed(format!(
+                "a token was issued for {repo} but its calls cannot be logged, so it is withheld: {error}"
+            )));
+        }
+        let now = self.clock.now();
+        let mut caches = self.caches();
+        caches.scoped.retain(|held| now < held.renew_at);
+        caches.scoped.push(Token {
+            value: issued.token.clone(),
+            renew_at: now.plus(SCOPED_HELD),
+        });
+        drop(caches);
+        Ok(issued)
+    }
+
+    /// The App's installation on `repo`, found once with a JWT.
+    pub(super) fn installation(&self, app: App, repo: &str) -> Result<Installation, PortError> {
+        let key = (app, repo.to_string());
+        if let Some(installation) = self.caches().installations.get(&key).cloned() {
+            return Ok(installation);
+        }
+        #[derive(Deserialize)]
+        struct Found {
+            id: i64,
+            app_slug: String,
+        }
+        let what = format!("find the {} App's installation on {repo}", app.name());
+        let answer = self
+            .send_as_app(
+                app,
+                "GET",
+                "/repos/{owner}/{repo}/installation",
+                &format!("/repos/{repo}/installation"),
+                None,
+            )?
+            .expect_ok(&what)?;
+        let found = answer.json::<Found>(&what)?;
+        let installation = Installation {
+            id: found.id,
+            login: format!("{}[bot]", found.app_slug),
+        };
+        self.caches()
+            .installations
+            .insert(key, installation.clone());
+        Ok(installation)
+    }
+
+    /// A new installation token for `app` on `repo` alone, with
+    /// `permissions` when given and the installation's own otherwise.
+    pub(super) fn access_token(
+        &self,
+        app: App,
+        repo: &str,
+        permissions: Option<&Value>,
+    ) -> Result<GhToken, PortError> {
+        let installation_id = self.installation(app, repo)?.id;
+        let name = repo.rsplit('/').next().unwrap_or(repo);
+        let mut body = json!({ "repositories": [name] });
+        if let Some(permissions) = permissions {
+            body["permissions"] = permissions.clone();
+        }
+        let what = format!("make a token for the {} App", app.name());
+        let answer = self
+            .send_as_app(
+                app,
+                "POST",
+                "/app/installations/{installation_id}/access_tokens",
+                &format!("/app/installations/{installation_id}/access_tokens"),
+                Some(&body),
+            )?
+            .expect_ok(&what)?;
+        answer.json::<GhToken>(&what)
+    }
+
+    /// Send one request, log it, and retry while GitHub says to wait.
+    pub(super) fn send(
+        &self,
+        app: App,
+        bearer: &str,
+        method: &'static str,
+        route: &'static str,
+        path: &str,
+        body: Option<&Value>,
+    ) -> Result<Answer, PortError> {
+        let url = format!("{}{path}", self.config.api.trim_end_matches('/'));
+        let mut attempt = 0;
+        // All the retries of one call sleep no longer than this in total, so a
+        // call cannot outlast the conductor's claim.
+        let mut slept = Duration::ZERO;
+        loop {
+            if self
+                .watch
+                .borrow()
+                .as_ref()
+                .is_some_and(|watch| !watch.holds_for(self.clock.now(), REQUEST_TIMEOUT))
+            {
+                return Err(PortError::LockLost { port: "github" });
+            }
+            if self.within_left().is_some_and(|left| left.is_zero()) {
+                return Err(unavailable(format!(
+                    "{method} {route}: the read used the time it was given"
+                )));
+            }
+            if self.gated_spent() >= GATED_START_BEFORE {
+                return Err(unavailable(format!(
+                    "{method} {route}: the call under the review gate used its time"
+                )));
+            }
+            let sent = self.send_once(bearer, method, &url, body);
+            self.log_call(GithubCall {
+                app: app.name().to_string(),
+                method: method.to_string(),
+                route: route.to_string(),
+                status: sent.status,
+                remaining: sent.remaining,
+                ticket: self.ticket.get(),
+                actor: self.actor.clone(),
+                outcome: None,
+            });
+            let (answer, wait) = sent.result?;
+            if answer.status >= 500 {
+                return Err(unavailable(format!(
+                    "{method} {route}: GitHub answered {}: {}",
+                    answer.status,
+                    answer.message()
+                )));
+            }
+            match wait {
+                Some(wait)
+                    if attempt < RETRIES
+                        && slept + wait <= LONGEST_WAIT
+                        && self.within_left().is_none_or(|left| wait < left)
+                        && (self.gated.get().is_none()
+                            || self.gated_spent() + wait < GATED_START_BEFORE) =>
+                {
+                    (self.sleep)(wait);
+                    slept += wait;
+                    if let Some((began, tally)) = self.gated.get() {
+                        self.gated.set(Some((began, tally + wait)));
+                    }
+                    attempt += 1;
+                }
+                Some(wait) => {
+                    return Err(PortError::RateLimited {
+                        port: "github",
+                        wait,
+                        message: format!(
+                            "{method} {route}: status {}, after {attempt} retries: {}",
+                            answer.status,
+                            answer.message()
+                        ),
+                        held_by: crate::ports::HeldBy::Port,
+                    });
+                }
+                None => return Ok(answer),
+            }
+        }
+    }
+
+    /// Write one call-log row. A failure is reported once and the call goes on.
+    pub(super) fn log_call(&self, call: GithubCall) {
+        if let Err(error) = (self.log)(&call) {
+            *self.log_error.borrow_mut() = Some(error.to_string());
+            if !self.log_failed.replace(true) {
+                (self.warn)(&format!(
+                    "yard: the GitHub call log cannot be written, further failures are not reported: {error}"
+                ));
+            }
+        }
+    }
+
+    /// One request. The status and rate limit are kept even when the body
+    /// cannot be read, so the call log shows the answer that came.
+    ///
+    /// A merge call is never given up while its request is on the wire,
+    /// even when the merge lock's keeper sets its flag meanwhile: the
+    /// request cannot be taken back, and the lock is held until it ends so
+    /// no other merge lands before it. The request ends at the timeout, and
+    /// `send` sent it only with more than the timeout left on the lease.
+    pub(super) fn send_once(
+        &self,
+        bearer: &str,
+        method: &str,
+        url: &str,
+        body: Option<&Value>,
+    ) -> Attempt {
+        if let Some(left) = self.within_left() {
+            let bounded: ureq::Agent = ureq::Agent::config_builder()
+                .http_status_as_error(false)
+                .timeout_global(Some(left.min(REQUEST_TIMEOUT)))
+                .user_agent("yard")
+                .build()
+                .into();
+            return attempt(&bounded, &*self.clock, bearer, method, url, body);
+        }
+        let http = match self.gated.get() {
+            Some(_) => &self.gated_http,
+            None => &self.http,
+        };
+        attempt(http, &*self.clock, bearer, method, url, body)
+    }
+
+    /// What is left of the time a bounded read was given; `None` for any
+    /// other call.
+    pub(super) fn within_left(&self) -> Option<Duration> {
+        let (began, within) = self.within.get()?;
+        let passed = u64::try_from(self.clock.now().0.saturating_sub(began.0)).unwrap_or(0);
+        Some(within.saturating_sub(Duration::from_millis(passed)))
+    }
+
+    /// Time a call under the review gate has used so far; zero for any other.
+    pub(super) fn gated_spent(&self) -> Duration {
+        let Some((began, slept)) = self.gated.get() else {
+            return Duration::ZERO;
+        };
+        let now = self.clock.now();
+        let passed = u64::try_from(now.0.saturating_sub(began.0)).unwrap_or(0);
+        Duration::from_millis(passed) + slept
+    }
+
+    /// Run `call` as a call under the review gate: bounded by
+    /// [`GITHUB_TIMEOUT`] as a whole.
+    pub(super) fn gated<T>(&self, call: impl FnOnce() -> T) -> T {
+        self.gated.set(Some((self.clock.now(), Duration::ZERO)));
+        let result = call();
+        self.gated.set(None);
+        result
+    }
+}
+
+pub(super) fn attempt(
+    http: &ureq::Agent,
+    clock: &dyn Clock,
+    bearer: &str,
+    method: &str,
+    url: &str,
+    body: Option<&Value>,
+) -> Attempt {
+    let transport = |error: ureq::Error| unavailable(format!("{method} {url}: {error}"));
+    let mut response = match exchange(http, bearer, method, url, body) {
+        Ok(response) => response,
+        Err(error) => {
+            return Attempt {
+                status: None,
+                remaining: None,
+                result: Err(error),
+            };
+        }
+    };
+    let status = response.status().as_u16();
+    let remaining = header(&response, "x-ratelimit-remaining");
+    let wait = rate_limit_wait(clock, &response);
+    let header_wait = header_wait(clock, &response);
+    let result = match response.body_mut().read_to_string() {
+        Ok(body) => {
+            let answer = Answer { status, body };
+            // GitHub answers a GraphQL rate limit with 200 and an `errors`
+            // list: the headers give the wait, and a minute stands in when
+            // they give none.
+            let wait = wait.or_else(|| {
+                (status == 200 && url.ends_with("/graphql") && answer.graphql_rate_limited())
+                    .then(|| header_wait.unwrap_or(DEFAULT_WAIT))
+            });
+            let wait = wait.or_else(|| {
+                let secondary = status == 403
+                    && answer
+                        .message()
+                        .to_lowercase()
+                        .contains("secondary rate limit");
+                (status == 429 || secondary).then_some(DEFAULT_WAIT)
+            });
+            Ok((answer, wait))
+        }
+        // A 401 is retried whatever its body says, so an unreadable body
+        // still answers it. The read error stands in for the body.
+        Err(error) if status == 401 => Ok((
+            Answer {
+                status,
+                body: format!("the body cannot be read: {error}"),
+            },
+            None,
+        )),
+        Err(error) => Err(transport(error)),
+    };
+    Attempt {
+        status: Some(status),
+        remaining,
+        result,
+    }
+}
+
+pub(super) fn exchange(
+    http: &ureq::Agent,
+    bearer: &str,
+    method: &str,
+    url: &str,
+    body: Option<&Value>,
+) -> Result<Response<ureq::Body>, PortError> {
+    let transport = |error: ureq::Error| unavailable(format!("{method} {url}: {error}"));
+    let request = Request::builder()
+        .method(method)
+        .uri(url)
+        .header("accept", "application/vnd.github+json")
+        .header("x-github-api-version", "2022-11-28")
+        .header("authorization", format!("Bearer {bearer}"));
+    match body {
+        Some(body) => {
+            let request = request
+                .header("content-type", "application/json")
+                .body(body.to_string())
+                .map_err(|error| failed(error.to_string()))?;
+            http.run(request).map_err(transport)
+        }
+        None => {
+            let request = request
+                .body(())
+                .map_err(|error| failed(error.to_string()))?;
+            http.run(request).map_err(transport)
+        }
+    }
+}
+
+/// The wait a 403 or 429 answer gives: `retry-after`, or the time to
+/// `x-ratelimit-reset` when no requests are left. `None` for anything else,
+/// so a 403 that is a missing permission is not retried.
+pub(super) fn rate_limit_wait(
+    clock: &dyn Clock,
+    response: &Response<ureq::Body>,
+) -> Option<Duration> {
+    if !matches!(response.status().as_u16(), 403 | 429) {
+        return None;
+    }
+    header_wait(clock, response)
+}
+
+/// The wait the rate-limit headers give, whatever the status: `retry-after`,
+/// or the time to `x-ratelimit-reset` when no requests are left.
+pub(super) fn header_wait(clock: &dyn Clock, response: &Response<ureq::Body>) -> Option<Duration> {
+    if let Some(seconds) = header::<u64>(response, "retry-after") {
+        return Some(Duration::from_secs(seconds));
+    }
+    if header::<i64>(response, "x-ratelimit-remaining") == Some(0) {
+        let reset = header::<i64>(response, "x-ratelimit-reset")?;
+        let millis = reset.saturating_mul(1_000) - clock.now().0;
+        // One second past the reset, so the window has surely turned.
+        return Some(Duration::from_millis(
+            u64::try_from(millis).unwrap_or(0) + 1_000,
+        ));
+    }
+    None
+}
+
+/// `text` percent-encoded: every byte but the unreserved ones, so it is one
+/// query value or one path segment.
+pub(super) fn encode(text: &str) -> String {
+    let mut out = String::new();
+    for byte in text.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                out.push(byte as char)
+            }
+            _ => out.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    out
+}
+
+/// A query string with every name and value percent-encoded, so a branch
+/// named `fix/a&b` is searched as that and not as `fix/a`.
+/// `text` as one segment of a URL path: every byte but an unreserved one
+/// percent-encoded.
+pub(super) fn path_part(text: &str) -> String {
+    text.bytes()
+        .map(|byte| match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                (byte as char).to_string()
+            }
+            _ => format!("%{byte:02X}"),
+        })
+        .collect()
+}

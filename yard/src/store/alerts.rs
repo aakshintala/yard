@@ -8,9 +8,11 @@
 //! goes quiet past `[alerts] owner_after_minutes`. The card is the one
 //! Amendment 14 gives, its "what it means" opening with why it came.
 
+pub(super) mod writes_list;
+
 use rusqlite::{OptionalExtension, params};
 
-use super::cards::{Card, cap, duration_words};
+use super::cards::{Card, POST_MAX_BYTES, cap, duration_words};
 use super::commitments::YARDD;
 use super::posts::{OWNER, Post, PostKind};
 use super::{Store, StoreError};
@@ -50,8 +52,9 @@ impl AlertKind {
         }
     }
 
-    /// The role `[alerts]` sends it to.
-    pub fn role(self, alerts: &crate::config::Alerts) -> &str {
+    /// The roles `[alerts]` sends it to: the first takes it, the rest get
+    /// a copy.
+    pub fn roles(self, alerts: &crate::config::Alerts) -> &crate::config::RoleList {
         match self {
             AlertKind::Host => &alerts.host,
             AlertKind::GithubRepo => &alerts.github_repo,
@@ -141,7 +144,8 @@ impl Store {
             if self.open_alert(&raise.key)?.is_some() {
                 return Ok(None);
             }
-            let role = raise.kind.role(&self.routing.alerts).to_string();
+            let roles = raise.kind.roles(&self.routing.alerts);
+            let role = roles.first().to_string();
             let opening = match raise.subject.as_deref() == Some(role.as_str()) {
                 true => Some(format!("This is about {role}, which would have had it.")),
                 false if !self.reachable(&role, raise.away.as_deref())? => Some(format!(
@@ -176,8 +180,45 @@ impl Store {
                     post
                 }
             };
+            // The roles after the first get the role's card as it is, each a
+            // topic of its own that the alert's end closes.
+            for to in roles.rest() {
+                let card = role_card(&raise.card).keyed(&raise.key);
+                let copy = self.write_card(PostKind::Alert, to, raise.ticket, None, &card)?;
+                self.keep_alert_copy(&raise.key, copy.id)?;
+            }
             Ok(Some(post))
         })
+    }
+
+    /// Post `post` is a copy of the alert for cause `key`.
+    pub(super) fn keep_alert_copy(&self, key: &str, post: i64) -> Result<(), StoreError> {
+        self.conn.execute(
+            "INSERT INTO alert_copies (key, post) VALUES (?1, ?2)",
+            params![key, post],
+        )?;
+        Ok(())
+    }
+
+    /// The posts of the copies written for the alert of cause `key`, as
+    /// `[alerts]` named their roles when it was raised.
+    pub(super) fn alert_copies(&self, key: &str) -> Result<Vec<i64>, StoreError> {
+        Ok(self
+            .conn
+            .prepare("SELECT post FROM alert_copies WHERE key = ?1 ORDER BY post")?
+            .query_map([key], |row| row.get(0))?
+            .collect::<Result<_, _>>()?)
+    }
+
+    /// Close each open copy of the alert of cause `key` with `text`, and
+    /// forget them.
+    fn close_alert_copies(&self, key: &str, text: &str) -> Result<(), StoreError> {
+        for copy in self.alert_copies(key)? {
+            self.close_if_open(copy, text)?;
+        }
+        self.conn
+            .execute("DELETE FROM alert_copies WHERE key = ?1", [key])?;
+        Ok(())
     }
 
     /// The alert for cause `key` that has not ended, if any.
@@ -319,16 +360,35 @@ impl Store {
         opening: &str,
         handed_by: Option<&str>,
     ) -> Result<Post, StoreError> {
-        let (card, key, ticket): (String, String, Option<i64>) = self.conn.query_row(
-            "SELECT card, key, ticket FROM role_alerts WHERE id = ?1",
-            [id],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-        )?;
+        let (card, key, ticket, role_post): (String, String, Option<i64>, Option<i64>) =
+            self.conn.query_row(
+                "SELECT card, key, ticket, post FROM role_alerts WHERE id = ?1",
+                [id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )?;
         let mut card: Card = serde_json::from_str(&card)?;
         card.means = match card.means.is_empty() {
             true => opening.to_string(),
             false => format!("{opening} {}", card.means),
         };
+        // The card's list went on in replies in the role's topic: the
+        // owner's topic holds them too (D-527-1). The owner's text is
+        // longer by the opening, so its list is laid out again for what
+        // its detail now has room for.
+        let mut more = match role_post {
+            Some(root) => self.continuations(root)?,
+            None => Vec::new(),
+        };
+        if let Some(list) = card.detail.as_deref().and_then(|detail| {
+            writes_list::reflow(
+                detail,
+                &more,
+                POST_MAX_BYTES.saturating_sub(card.body().len()),
+            )
+        }) {
+            card.detail = Some(list.detail);
+            more = list.more;
+        }
         let post = self.write_card(
             PostKind::Alert,
             OWNER,
@@ -336,6 +396,7 @@ impl Store {
             None,
             &card.keyed(&key),
         )?;
+        self.continue_card(&post, &more)?;
         if let Some(role) = handed_by {
             self.add_member(post.id, role, YARDD)?;
         }
@@ -408,13 +469,14 @@ impl Store {
                 for root in alert.post.into_iter().chain(alert.owner) {
                     self.close_if_open(root, text)?;
                 }
+                self.close_alert_copies(&alert.key, text)?;
             }
             Ok(alerts.len())
         })
     }
 
     /// Close topic `root` from `yardd` with `text` when it is open.
-    fn close_if_open(&self, root: i64, text: &str) -> Result<(), StoreError> {
+    pub(super) fn close_if_open(&self, root: i64, text: &str) -> Result<(), StoreError> {
         if self.refuse_closed(root).is_ok() {
             self.close_topic(root, YARDD, Some(text))?;
         }
@@ -503,9 +565,19 @@ impl Store {
         if by == OWNER || by == YARDD || root.sender != YARDD || root.kind != PostKind::Alert {
             return Ok(());
         }
-        let open_alert = self
-            .alert_of_post(root.id)?
-            .is_some_and(|alert| alert.ended_at.is_none() && AlertKind::end_seen(&alert.kind));
+        let copy_of: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT key FROM alert_copies WHERE post = ?1",
+                [root.id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let open_alert = match copy_of {
+            Some(key) => self.open_alert(&key)?,
+            None => self.alert_of_post(root.id)?,
+        }
+        .is_some_and(|alert| alert.ended_at.is_none() && AlertKind::end_seen(&alert.kind));
         let open_condition: bool = self.conn.query_row(
             "SELECT EXISTS (SELECT 1 FROM conditions c JOIN posts a ON a.id = c.alert
                WHERE a.id = ?1 OR (a.sender = 'yardd' AND a.kind = 'alert' AND a.body = ?2))",
@@ -532,7 +604,20 @@ impl Store {
         if by == OWNER || by == YARDD {
             return Ok(());
         }
-        let Some(alert) = self.alert_of_post(root.id)? else {
+        // A role's close of a copy is a close of the alert it copies.
+        let copy_of: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT key FROM alert_copies WHERE post = ?1",
+                [root.id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let alert = match copy_of {
+            Some(key) => self.open_alert(&key)?,
+            None => self.alert_of_post(root.id)?,
+        };
+        let Some(alert) = alert else {
             return Ok(());
         };
         if alert.ended_at.is_some() {
@@ -542,12 +627,14 @@ impl Store {
             "UPDATE role_alerts SET ended_at = ?2, closed_by = ?3 WHERE id = ?1",
             params![alert.id, self.now().0, by],
         )?;
-        if let Some(card) = alert.owner {
-            let line = text
-                .filter(|text| !text.trim().is_empty())
-                .map_or_else(|| format!("{} closed this", cap(by)), str::to_string);
-            self.close_if_open(card, &line)?;
+        let line = text
+            .filter(|text| !text.trim().is_empty())
+            .map_or_else(|| format!("{} closed this", cap(by)), str::to_string);
+        // The primary's topic, when a copy's holder closed the alert.
+        for root in alert.post.into_iter().chain(alert.owner) {
+            self.close_if_open(root, &line)?;
         }
+        self.close_alert_copies(&alert.key, &line)?;
         Ok(())
     }
 

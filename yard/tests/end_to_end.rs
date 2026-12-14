@@ -3,6 +3,8 @@
 
 #[path = "../src/testing/hermetic.rs"]
 mod hermetic;
+#[path = "end_to_end/review_notes.rs"]
+mod review_notes;
 
 use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -142,6 +144,7 @@ impl World {
                 dispatch_stop_after: 5,
                 failed_test_pattern: None,
                 second_review: None,
+                limits: Default::default(),
             },
         }
     }
@@ -381,6 +384,7 @@ fn a_review_finding_is_fixed_and_verified_before_the_merge() {
     let review = JobOutput::Review {
         blocks_main: Vec::new(),
         findings: vec![(finding.to_string(), Cause::TestGap)],
+        notes: Vec::new(),
     };
     world
         .jobs
@@ -473,6 +477,7 @@ fn each_job_is_named_the_repo_docs_its_step_labels_and_diff_call_for() {
     let review = JobOutput::Review {
         blocks_main: Vec::new(),
         findings: vec![("The widget drops an item.".to_string(), Cause::TestGap)],
+        notes: Vec::new(),
     };
     world
         .jobs
@@ -544,10 +549,12 @@ fn a_pr_read_with_a_stale_head_or_no_checks_is_a_wait() {
             questions: Vec::new(),
             description: Default::default(),
             warning: None,
+            node: None,
         },
         Event::Built {
             job,
             commit: commit.clone(),
+            node: None,
         },
         Event::Checked {
             job,
@@ -1246,10 +1253,12 @@ fn waiting_on_a_stale_head(world: &World) -> (TicketId, Worktree) {
             questions: Vec::new(),
             description: Default::default(),
             warning: None,
+            node: None,
         },
         Event::Built {
             job,
             commit: commit.clone(),
+            node: None,
         },
         Event::Checked {
             job,
@@ -1494,6 +1503,7 @@ fn rounds_alert_from_round_4_and_round_6_waits_for_an_acknowledgement() {
             "The widget drops its fourth item.".to_string(),
             Cause::Implementation,
         )],
+        notes: Vec::new(),
     };
     world
         .jobs
@@ -1668,6 +1678,7 @@ fn a_settle_landing_before_a_stuck_park_leaves_the_settled_finding_out_of_seen()
     let review = JobOutput::Review {
         findings,
         blocks_main: Vec::new(),
+        notes: Vec::new(),
     };
     world
         .jobs
@@ -1762,6 +1773,7 @@ fn a_verify_that_repeats_a_finding_with_no_current_quote_does_not_park() {
             "The parser splits on every comma.".to_string(),
             Cause::Implementation,
         )],
+        notes: Vec::new(),
     };
     world
         .jobs
@@ -1931,6 +1943,7 @@ fn one_finding(world: &World) {
     let review = JobOutput::Review {
         findings,
         blocks_main: Vec::new(),
+        notes: Vec::new(),
     };
     world
         .jobs
@@ -4789,6 +4802,7 @@ fn a_check_failed_on_a_merge_before_a_rerun_sends_the_fix_the_findings_it_was_se
     let review = JobOutput::Review {
         blocks_main: Vec::new(),
         findings: vec![(finding.to_string(), Cause::Implementation)],
+        notes: Vec::new(),
     };
     world
         .jobs
@@ -4862,6 +4876,7 @@ fn ci_green_on_a_fix_after_a_rerun_sights_no_flake() {
             "src/widget.rs:9: a fifth item is dropped".to_string(),
             Cause::Implementation,
         )],
+        notes: Vec::new(),
     };
     world
         .jobs
@@ -5894,10 +5909,12 @@ fn with_check_left_running(world: &World, ticket: TicketId) -> yard::store::Job 
             questions: Vec::new(),
             description: Default::default(),
             warning: None,
+            node: None,
         },
         Event::Built {
             job: JobId(2),
             commit: sha("c1"),
+            node: None,
         },
     ] {
         append(world, ticket, &event);
@@ -5953,10 +5970,12 @@ fn a_receipt_does_not_answer_a_check_of_a_worktree_with_uncommitted_changes() {
             questions: Vec::new(),
             description: Default::default(),
             warning: None,
+            node: None,
         },
         Event::Built {
             job: JobId(2),
             commit: sha("c1"),
+            node: None,
         },
     ] {
         append(&world, ticket, &event);
@@ -6301,10 +6320,12 @@ fn a_merge_of_main_the_pass_died_before_recording_keeps_its_repair_at_the_local_
             questions: Vec::new(),
             description: Default::default(),
             warning: None,
+            node: None,
         },
         Event::Built {
             job: JobId(2),
             commit: sha("A"),
+            node: None,
         },
     ] {
         append(&world, ticket, &event);
@@ -6359,6 +6380,7 @@ fn a_check_failed_after_a_fix_round_sends_the_fix_back_with_its_findings() {
     let review = JobOutput::Review {
         blocks_main: Vec::new(),
         findings: vec![(finding.to_string(), Cause::Implementation)],
+        notes: Vec::new(),
     };
     world
         .jobs
@@ -6985,10 +7007,12 @@ fn a_failed_check_on_a_head_no_job_made_parks_with_no_repair() {
             questions: Vec::new(),
             description: Default::default(),
             warning: None,
+            node: None,
         },
         Event::Built {
             job: JobId(2),
             commit: sha("A"),
+            node: None,
         },
     ] {
         append(&world, ticket, &event);
@@ -7027,10 +7051,12 @@ fn a_pass_that_died_while_the_repair_ran_waits_on_that_job_and_starts_no_second(
             questions: Vec::new(),
             description: Default::default(),
             warning: None,
+            node: None,
         },
         Event::Built {
             job: JobId(2),
             commit: sha("A"),
+            node: None,
         },
         Event::CheckFailed {
             job: JobId(3),
@@ -7115,10 +7141,12 @@ fn failed_check_awaiting_repair(world: &World, ticket: TicketId) -> yard::types:
             questions: Vec::new(),
             description: Default::default(),
             warning: None,
+            node: None,
         },
         Event::Built {
             job: JobId(2),
             commit: sha("A"),
+            node: None,
         },
         Event::CheckFailed {
             job: JobId(3),
@@ -7265,6 +7293,7 @@ fn a_behaviour_finding_blocks_and_the_scoped_verify_may_add_one_from_the_fix_dif
     let review = JobOutput::Review {
         blocks_main: Vec::new(),
         findings: vec![(finding.to_string(), Cause::Implementation)],
+        notes: Vec::new(),
     };
     world
         .jobs
@@ -7316,6 +7345,7 @@ fn an_undecided_user_visible_finding_holds_the_merge_until_surveyor_settles_it()
     let review = JobOutput::Review {
         blocks_main: Vec::new(),
         findings: vec![(finding.to_string(), Cause::Implementation)],
+        notes: Vec::new(),
     };
     world
         .jobs
@@ -7380,6 +7410,7 @@ fn a_finding_held_for_surveyor_is_not_sent_to_the_next_fix() {
                 Cause::Implementation,
             ),
         ],
+        notes: Vec::new(),
     };
     world
         .jobs
@@ -7428,6 +7459,7 @@ fn a_verify_already_running_cannot_undo_a_settlement() {
                 Cause::Implementation,
             ),
         ],
+        notes: Vec::new(),
     };
     world
         .jobs
@@ -7519,6 +7551,7 @@ fn a_fix_that_changes_nothing_keeps_the_head_and_the_verify_gets_its_report() {
             "src/widget.rs:9: a fifth item is dropped".to_string(),
             Cause::Implementation,
         )],
+        notes: Vec::new(),
     };
     world
         .jobs
@@ -7587,6 +7620,7 @@ fn a_direct_run_at_verify_writes_no_pr_body_and_leaves_the_record_as_it_is() {
             "src/widget.rs:9: a fifth item is dropped".to_string(),
             Cause::Implementation,
         )],
+        notes: Vec::new(),
     };
     world
         .jobs
@@ -7652,6 +7686,7 @@ fn a_fix_committed_before_the_pass_died_is_pushed_and_verified() {
             "src/widget.rs:9: a fifth item is dropped".to_string(),
             Cause::Implementation,
         )],
+        notes: Vec::new(),
     };
     world
         .jobs
@@ -7725,6 +7760,7 @@ fn a_preexisting_behaviour_finding_closes_with_a_ticket_of_its_own() {
             "the widget crashes on an empty list (src/widget.rs)".to_string(),
             Cause::Implementation,
         )],
+        notes: Vec::new(),
     };
     world
         .jobs
@@ -7774,6 +7810,7 @@ fn verify_files(world: &World, texts: &[&str], elsewhere: &[&str], titles: &[(&s
             .iter()
             .map(|text| (text.to_string(), Cause::Implementation))
             .collect(),
+        notes: Vec::new(),
     };
     world
         .jobs
@@ -8260,6 +8297,7 @@ fn a_ticket_raised_to_deep_after_its_build_runs_its_fix_on_the_deep_list() {
             "The widget drops its fourth item.".to_string(),
             Cause::Implementation,
         )],
+        notes: Vec::new(),
     };
     world
         .jobs
@@ -8317,6 +8355,7 @@ fn a_review_skips_the_builds_family_and_a_fix_keeps_it() {
             "The widget drops its fourth item.".to_string(),
             Cause::Implementation,
         )],
+        notes: Vec::new(),
     };
     world
         .jobs
@@ -9600,6 +9639,7 @@ impl FullHost {
             lease: LEASE,
             queue: Duration::from_millis(1),
             retry: Duration::from_secs(30),
+            spend_factor: yard::config::Limits::DEFAULT.spend_factor,
         };
         world.conductor_over("lane-a", &gate).run(ticket)
     }
@@ -10092,6 +10132,7 @@ fn try_run_with_deep_paths(
             dispatch_stop_after: 5,
             failed_test_pattern: None,
             second_review: None,
+            limits: Default::default(),
         },
     };
     conductor.run(ticket)
@@ -10396,10 +10437,12 @@ fn a_check_left_behind_on_an_earlier_commit_is_discarded_and_the_new_head_checke
             questions: Vec::new(),
             description: Default::default(),
             warning: None,
+            node: None,
         },
         Event::Built {
             job: JobId(2),
             commit: sha("A"),
+            node: None,
         },
     ] {
         append(&world, ticket, &event);
@@ -10489,10 +10532,12 @@ fn the_push_loop_from_the_incident_parks_and_after_an_unpark_reaches_the_ci_wait
             questions: Vec::new(),
             description: Default::default(),
             warning: None,
+            node: None,
         },
         Event::Built {
             job: JobId(2),
             commit: sha("c0"),
+            node: None,
         },
         Event::Checked {
             job: JobId(3),
@@ -10511,6 +10556,7 @@ fn the_push_loop_from_the_incident_parks_and_after_an_unpark_reaches_the_ci_wait
             unclaimed: Vec::new(),
             evidence_notes: Vec::new(),
             claims: Vec::new(),
+            node: None,
         },
         Event::Checked {
             job: JobId(5),
@@ -10877,6 +10923,7 @@ fn identical_instant_failures_of_a_verify_stop_it_under_the_renamed_review() {
         .use_list(JobKind::Verify, Tier::Normal, vec![entry("v-1", "b")]);
     let review = JobOutput::Review {
         blocks_main: Vec::new(),
+        notes: Vec::new(),
         findings: vec![(
             "The parser splits on every comma.".to_string(),
             Cause::Implementation,
@@ -11416,6 +11463,7 @@ fn second_review_failures_stop_their_own_step_not_the_code_review() {
             JobOutput::Review {
                 findings: Vec::new(),
                 blocks_main: Vec::new(),
+                notes: Vec::new(),
             },
         );
         world.jobs.script_errors(JobKind::Review, "");
@@ -11532,6 +11580,7 @@ fn a_refusal_retried_on_one_commit_is_retried_again_on_a_later_commit() {
     let review = JobOutput::Review {
         blocks_main: Vec::new(),
         findings: vec![(finding.to_string(), Cause::Implementation)],
+        notes: Vec::new(),
     };
     world
         .jobs
@@ -11797,6 +11846,7 @@ fn a_build_job_that_ended_with_no_done_event_is_taken_and_not_run_again() {
             questions: Vec::new(),
             description: Default::default(),
             warning: None,
+            node: None,
         },
     ] {
         append(&world, ticket, &event);
@@ -11916,6 +11966,9 @@ fn adopt(world: &World, ticket: TicketId) -> Result<Vec<String>, ConductorError>
 
 #[path = "end_to_end/rewritten.rs"]
 mod rewritten;
+
+#[path = "end_to_end/ceilings_raise.rs"]
+mod ceilings_raise;
 
 /// The adoption is refused, saying `why`, and the record is as it was.
 fn adoption_refused(world: &World, ticket: TicketId, why: &str) {
@@ -12192,6 +12245,7 @@ fn a_verify_left_behind_before_an_adoption_does_not_close_the_adopted_heads_find
     let review = JobOutput::Review {
         blocks_main: Vec::new(),
         findings: vec![(blocking.to_string(), Cause::Implementation)],
+        notes: Vec::new(),
     };
     world
         .jobs
@@ -12597,6 +12651,7 @@ fn a_ticket_imported_at_round_5_parks_round_limit_before_its_first_fix_on_yard()
             "The widget drops its fourth item.".to_string(),
             Cause::Implementation,
         )],
+        notes: Vec::new(),
     };
     world
         .jobs
@@ -13768,6 +13823,7 @@ fn a_fix_whose_done_write_fails_is_adopted_not_started_again() {
             "src/widget.rs:9: a fifth item is dropped".to_string(),
             Cause::Implementation,
         )],
+        notes: Vec::new(),
     };
     world
         .jobs
@@ -14372,6 +14428,7 @@ fn each_job_starts_with_its_own_lane_token_and_every_one_dies_at_after_merge() {
         lease: LEASE,
         queue: LEASE / 2,
         retry: LEASE,
+        spend_factor: yard::config::Limits::DEFAULT.spend_factor,
         need: &|_| yard::service::gate::Need::default(),
     };
     let conductor = world.conductor_over("lane-a", &gate);
@@ -15437,6 +15494,7 @@ fn a_fix_that_ends_blocked_on_a_red_main_counts_no_round_and_its_check_runs_agai
     let review = JobOutput::Review {
         blocks_main: Vec::new(),
         findings: vec![("The widget drops items.".to_string(), Cause::Implementation)],
+        notes: Vec::new(),
     };
     world
         .jobs
@@ -15541,6 +15599,7 @@ fn repair_due_on_red_main(world: &World) -> TicketId {
     let review = JobOutput::Review {
         blocks_main: Vec::new(),
         findings: vec![("The widget drops items.".to_string(), Cause::Implementation)],
+        notes: Vec::new(),
     };
     world
         .jobs
@@ -18116,6 +18175,184 @@ fn format_pipelines(receipt: bool) -> yard::conductor::pipeline_load::RepoPipeli
     }
 }
 
+/// [`FORMAT_PIPELINE`] with its build node named `name`, brief kept.
+fn build_named(name: &str) -> yard::conductor::pipeline_load::RepoPipelines {
+    let text = FORMAT_PIPELINE
+        .replace("RECEIPT", "receipt = false")
+        .replace("[pipeline.fmt.build]", &format!("[pipeline.fmt.{name}]"))
+        .replace("done = \"build\"", &format!("done = \"{name}\""));
+    yard::conductor::pipeline_load::RepoPipelines {
+        loaded: yard::conductor::pipeline_load::load(&text).unwrap(),
+        setting: Some(yard::conductor::pipeline_load::PipelineSetting::One(
+            "fmt".to_string(),
+        )),
+    }
+}
+
+/// The node the ticket's record, up to its `build.done`, names as gone on
+/// `pipelines`.
+fn gone_at_build(
+    world: &World,
+    ticket: TicketId,
+    pipelines: &yard::conductor::pipeline_load::RepoPipelines,
+) -> Option<String> {
+    let mut events = Vec::new();
+    for row in world.store.events(ticket).unwrap() {
+        let done = row.name == "build.done";
+        events.push(Event::from_row(&row).unwrap());
+        if done {
+            break;
+        }
+    }
+    let facts = yard::conductor::Facts::fold(&events);
+    pipelines.loaded.get("fmt").unwrap().gone(&facts)
+}
+
+/// t-530: a build the conductor ran in a node named `make` records that
+/// name, so the pipeline unchanged has no node gone, and the node renamed
+/// (its brief kept), or named back `build`, is gone for the ticket.
+#[test]
+fn a_build_result_names_the_node_that_ran_and_a_rename_makes_it_gone() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+
+    assert_eq!(
+        drive_on(&world, ticket, build_named("make"), &|_| {}),
+        Outcome::Done
+    );
+
+    let events = world.store.events(ticket).unwrap();
+    let built = events.iter().find(|e| e.name == "build.done").unwrap();
+    assert_eq!(built.payload["node"], "make");
+    // The node is written when the job is sent, for a restart to read.
+    assert_eq!(
+        world
+            .store
+            .job_producer(JobId(built.payload["job"].as_i64().unwrap()))
+            .unwrap()
+            .as_deref(),
+        Some("make")
+    );
+    assert_eq!(gone_at_build(&world, ticket, &build_named("make")), None);
+    for renamed in ["build", "forge"] {
+        assert_eq!(
+            gone_at_build(&world, ticket, &build_named(renamed)).as_deref(),
+            Some("make"),
+            "{renamed}"
+        );
+    }
+}
+
+/// t-530: a build job that ended with no `build.done`, taken after a restart
+/// on a config that renamed its node, is of the node it was sent for.
+#[test]
+fn a_recovered_build_keeps_the_node_it_was_sent_for_when_the_config_renamed_it() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    for event in [
+        Event::Claimed {
+            holder: "lane-a".to_string(),
+            worktree: world.worktree(ticket),
+        },
+        Event::QuestionsAsked {
+            job: JobId(1),
+            questions: Vec::new(),
+            description: Default::default(),
+            warning: None,
+            node: None,
+        },
+    ] {
+        append(&world, ticket, &event);
+    }
+    let run = world.store.start_run(ticket, "test-host").unwrap();
+    let asked = world
+        .store
+        .new_job(run, ticket, JobKind::Questions)
+        .unwrap();
+    let left = world.store.new_job(run, ticket, JobKind::Build).unwrap();
+    for job in [asked.id, left.id] {
+        world
+            .store
+            .finish_job(job, JobState::Succeeded, &empty_report(&world), None)
+            .unwrap();
+    }
+    // The job was sent for `make`; the config the daemon restarts on names
+    // that node `forge`.
+    world.store.set_job_producer(left.id, "make").unwrap();
+    world.git.set_head(sha("B"));
+    world.git.leave_unchanged();
+    let mut conductor = world.conductor("lane-a");
+    conductor.config.pipelines = build_named("forge");
+
+    conductor.run(ticket).unwrap();
+
+    assert!(jobs_of(&world, JobKind::Build).is_empty());
+    let events = world.store.events(ticket).unwrap();
+    let built = events.iter().find(|e| e.name == "build.done").unwrap();
+    assert_eq!(built.payload["job"], left.id.0);
+    assert_eq!(built.payload["node"], "make");
+    assert_eq!(
+        gone_at_build(&world, ticket, &build_named("forge")).as_deref(),
+        Some("make")
+    );
+}
+
+/// t-530: a build job still running when the daemon stopped, found again on
+/// a config that renamed its node, is reattached to, and its result is of the
+/// node it was sent for, not the one the config now names.
+#[test]
+fn a_build_reattached_to_after_a_rename_keeps_the_node_it_was_sent_for() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    for event in [
+        Event::Claimed {
+            holder: "lane-a".to_string(),
+            worktree: world.worktree(ticket),
+        },
+        Event::QuestionsAsked {
+            job: JobId(1),
+            questions: Vec::new(),
+            description: Default::default(),
+            warning: None,
+            node: None,
+        },
+    ] {
+        append(&world, ticket, &event);
+    }
+    let run = world.store.start_run(ticket, "test-host").unwrap();
+    let asked = world
+        .store
+        .new_job(run, ticket, JobKind::Questions)
+        .unwrap();
+    world
+        .store
+        .finish_job(asked.id, JobState::Succeeded, &empty_report(&world), None)
+        .unwrap();
+    // The build job was sent for `make` and had not ended.
+    let left = world.store.new_job(run, ticket, JobKind::Build).unwrap();
+    world.store.set_job_producer(left.id, "make").unwrap();
+    world.git.set_head(sha("B"));
+    world.git.leave_unchanged();
+    // The daemon restarts on a config that names the node `forge`.
+    let mut conductor = world.conductor("lane-a");
+    conductor.config.pipelines = build_named("forge");
+
+    conductor.run(ticket).unwrap();
+
+    let events = world.store.events(ticket).unwrap();
+    let built = events.iter().find(|e| e.name == "build.done").unwrap();
+    assert_eq!(built.payload["job"], left.id.0);
+    assert_eq!(built.payload["node"], "make");
+    assert_eq!(
+        world.store.job_producer(left.id).unwrap().as_deref(),
+        Some("make")
+    );
+    assert_eq!(
+        gone_at_build(&world, ticket, &build_named("forge")).as_deref(),
+        Some("make")
+    );
+}
+
 /// Drive `ticket` on `pipelines`, with receipts on as [`drive_receipts`]
 /// has them, and `at_start` called as each job starts.
 fn drive_on(
@@ -18499,6 +18736,7 @@ fn an_unpark_with_a_ruling_closes_the_undecided_finding_it_rules_on() {
             "UNDECIDED: does the widget warn on a fourth item?".to_string(),
             Cause::Implementation,
         )],
+        notes: Vec::new(),
     };
     world
         .jobs
@@ -18694,6 +18932,7 @@ fn a_second_review_s_finding_is_fixed_and_verified_before_the_merge() {
         JobOutput::Review {
             findings: vec![],
             blocks_main: vec![],
+            notes: Vec::new(),
         },
     );
     world.jobs.script(
@@ -18705,6 +18944,7 @@ fn a_second_review_s_finding_is_fixed_and_verified_before_the_merge() {
                 Cause::Implementation,
             )],
             blocks_main: vec![],
+            notes: Vec::new(),
         },
     );
     let ticket = world.ticket(TicketKind::Task, &[]);
@@ -18914,6 +19154,7 @@ fn a_fix_on_the_second_reviewer_s_family_voids_that_review() {
         JobOutput::Review {
             findings: vec![],
             blocks_main: vec![],
+            notes: Vec::new(),
         },
     );
     world.jobs.script(
@@ -18925,6 +19166,7 @@ fn a_fix_on_the_second_reviewer_s_family_voids_that_review() {
                 Cause::Implementation,
             )],
             blocks_main: vec![],
+            notes: Vec::new(),
         },
     );
     let ticket = world.ticket(TicketKind::Task, &[]);

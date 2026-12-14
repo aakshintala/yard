@@ -20,7 +20,7 @@
 //! these checks, and `yard run` through `yardd` goes through it too.
 //!
 //! A pass that ends in an error is not a park: the ticket runs again after
-//! the wait, and after [`MAX_ERRORS`] errors in a row it parks with
+//! the wait, and after `limits.pass_errors` errors in a row it parks with
 //! `pass_failed`.
 
 use std::any::Any;
@@ -60,9 +60,6 @@ pub use waits::{HeldFor, LaneKey, Refusal, Unplaced, placed_word, wait_waiting};
 /// A day, in ms.
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 
-/// The role a red check outside `main_checks` alerts.
-const FLYWHEEL: &str = "flywheel";
-
 /// Event names that stop a ticket until one of [`RELEASES`] follows.
 pub const STOPS: [&str; 2] = ["parked", SPEND_STOPPED];
 /// Event names that release a stop: an unpark, or a close request, which
@@ -79,13 +76,12 @@ pub const PLACED: &str = "placed";
 /// `{from, to, by, saved}`, the host it runs on from then on (parks.md
 /// section 3, "Moving a placed ticket").
 pub const PLACEMENT_MOVED: &str = "placement.moved";
-/// The spend brake stops a ticket past this many times the median.
-pub const SPEND_FACTOR: i64 = 8;
 /// The brake needs this many merged tickets before a median means anything.
 pub const MIN_MERGED: usize = 3;
-/// A ticket parks with `pass_failed` after this many passes in a row end in
-/// an error.
-pub const MAX_ERRORS: u32 = 3;
+
+/// The tests' pass-error limit: the default, which their configs keep.
+#[cfg(test)]
+pub(crate) const MAX_ERRORS: u32 = crate::config::Limits::DEFAULT.pass_errors;
 
 /// How long the ref a close saved unmerged work to is kept: 30 days.
 pub const SAVED_WORK_KEPT: Duration = Duration::from_secs(30 * 24 * 60 * 60);
@@ -649,8 +645,10 @@ impl Dispatcher {
                 check.name,
                 check.named()
             );
-            if let Err(error) = self.store.alert_once(FLYWHEEL, None, &key, &body) {
-                eprintln!("yardd: alerting {key}: {error}");
+            for role in self.store.alerts().check_outside_main.names() {
+                if let Err(error) = self.store.alert_once(role, None, &key, &body) {
+                    eprintln!("yardd: alerting {key}: {error}");
+                }
             }
         }
         Some(!inside.is_empty())
@@ -2510,7 +2508,7 @@ pub fn admission(
             }));
         }
     }
-    if brake(store, id, medians)? {
+    if brake(store, id, medians, config.limits.spend_factor)? {
         // A pass that errored mid-job left the job running: stop it so its
         // build slot frees. The ticket counts as running meanwhile, so no
         // pass a release lets in starts beside the stop.
@@ -2921,7 +2919,8 @@ pub fn stopped(events: &[EventRow]) -> Option<&str> {
 /// Run one pass over a ticket [`admit`] let in, then stop counting it as
 /// running and note when it may run again: after the time GitHub asked for
 /// on a rate limit, after the configured wait on any other wait or an
-/// error, at once otherwise. The [`MAX_ERRORS`]th error in a row parks the
+/// error, at once otherwise. The `limits.pass_errors`th error in a row, as
+/// the config the pass began with sets it (D-265-1), parks the
 /// ticket with `pass_failed` and the error's text; the ticket counts as
 /// running until the park is written, and the error count clears only once
 /// it is. The count is the larger of this process's own and the ticket's
@@ -3041,7 +3040,7 @@ pub fn pass(
                 (*since, *count) = (unparked, 0);
             }
             *count = (*count + 1).max(stored.map_or(0, |(_, count)| count));
-            (*count >= MAX_ERRORS).then(|| error.to_string())
+            (*count >= config.limits.pass_errors).then(|| error.to_string())
         }
         Ok(_) => {
             state.errors.remove(&id);
@@ -3070,7 +3069,10 @@ pub fn pass(
         Err(park) => {
             state.running.remove(&id);
             drop(state);
-            eprintln!("yardd: parking {id} after {MAX_ERRORS} errors: {park}");
+            eprintln!(
+                "yardd: parking {id} after {} errors: {park}",
+                config.limits.pass_errors
+            );
         }
     }
     result
@@ -3318,7 +3320,7 @@ pub fn note_stop(state: &mut State, id: TicketId, stopped: &Result<(), ServiceEr
     };
 }
 
-/// Errors that neither count toward [`MAX_ERRORS`] nor reset the count:
+/// Errors that neither count toward `limits.pass_errors` nor reset the count:
 /// another pass over the ticket is running, or the pass lost its claim, as a
 /// close request makes it.
 fn uncounted(error: &ConductorError) -> bool {
@@ -3373,7 +3375,10 @@ fn park_failed(
     error: &str,
 ) -> Result<(), StoreError> {
     let store = Store::open_configured(config, clock.clone())?;
-    let seen = format!("{MAX_ERRORS} passes in a row ended in an error; the last: {error}");
+    let seen = format!(
+        "{} passes in a row ended in an error; the last: {error}",
+        config.limits.pass_errors
+    );
     park_here(&store, id, ParkReason::PassFailed, seen)
 }
 
@@ -3424,8 +3429,8 @@ pub fn park_stopped(store: &Store, id: TicketId, by: &str, seen: String) -> Resu
 /// What each repo's tickets spent, as one pass reads it.
 pub type Medians = HashMap<String, RepoSpends>;
 
-/// The spend brake: stop the ticket when its cost passes [`SPEND_FACTOR`]
-/// times the upper median cost of its repo's merged tickets of the same
+/// The spend brake: stop the ticket when its cost passes `factor`
+/// (`limits.spend_factor`) times the upper median cost of its repo's merged tickets of the same
 /// effective tier, by appending [`SPEND_STOPPED`], so it catches a ticket
 /// costing far more than its peers, not a large one. With fewer than
 /// [`MIN_MERGED`] such tickets, the median of all the repo's merged tickets
@@ -3437,7 +3442,12 @@ pub type Medians = HashMap<String, RepoSpends>;
 /// at launch and before each job starts. Wall time is not spend and is not
 /// braked on. Once a role unparks a ticket the brake stopped, it does not
 /// stop that ticket again.
-pub fn brake(store: &Store, ticket: TicketId, medians: &mut Medians) -> Result<bool, StoreError> {
+pub fn brake(
+    store: &Store,
+    ticket: TicketId,
+    medians: &mut Medians,
+    factor: u32,
+) -> Result<bool, StoreError> {
     if store
         .events(ticket)?
         .iter()
@@ -3468,7 +3478,7 @@ pub fn brake(store: &Store, ticket: TicketId, medians: &mut Medians) -> Result<b
     let spend = store.brake_spend(ticket, &spends.medians)?;
     // A cost of zero is a cost, so a median of $0 stops a ticket that spent
     // anything.
-    if spend.cost_usd <= SPEND_FACTOR as f64 * median.cost_usd {
+    if spend.cost_usd <= f64::from(factor) * median.cost_usd {
         return Ok(false);
     }
     let payload = json!({
@@ -3483,6 +3493,7 @@ pub fn brake(store: &Store, ticket: TicketId, medians: &mut Medians) -> Result<b
         "estimated_share": spend.runner_estimated_usd / spend.cost_usd,
         "estimated_jobs": spend.estimated_jobs,
         "jobs_at_zero": spend.zero_jobs,
+        "factor": factor,
     });
     store.append_event(ticket, SPEND_STOPPED, &payload)?;
     Ok(true)
@@ -3533,7 +3544,9 @@ mod tests {
 
     mod builds;
     mod cpu;
+    mod limits;
     mod main_read;
+    mod outside_main;
     mod quota_feed;
     mod stops;
     mod wait_rows;
@@ -5859,7 +5872,7 @@ mod tests {
         let open = store.open_conditions().unwrap();
         assert_eq!(open.len(), 1, "{open:?}");
         assert_eq!(open[0].name, "fit:review");
-        assert_eq!(open[0].role, config.alerts.host);
+        assert_eq!(open[0].role, config.alerts.host.first());
         assert_eq!(open[0].tickets, [id]);
         let detail = open[0].detail.as_deref().unwrap();
         assert!(detail.contains(&host), "{detail}");
@@ -5872,7 +5885,7 @@ mod tests {
         assert_eq!(dispatcher.tick().unwrap(), []);
         let posts = fit_posts(&store);
         assert_eq!(posts.len(), 1, "{posts:?}");
-        assert_eq!(posts[0].addressee, config.alerts.host);
+        assert_eq!(posts[0].addressee, config.alerts.host.first());
         assert!(posts[0].body.contains("review"), "{}", posts[0].body);
         assert!(posts[0].body.contains("codex"), "{}", posts[0].body);
 

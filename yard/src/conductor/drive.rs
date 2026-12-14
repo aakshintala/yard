@@ -11,7 +11,7 @@ use super::event::{Event, Listed, Skipped};
 use super::evidence;
 use super::fix_quotes;
 use super::measure::measure;
-use super::pipeline::{Node, Pipeline, Session};
+use super::pipeline::{Brief, Node, NodeType, Pipeline, Session};
 use super::position::{
     CheckFailed, Facts, LOST_CHECKS, MergeRepair, MergeResolved, Position, REPAIRED_MERGE_FAILED,
     Repaired, Shape, environment_seen, failed_checks, next_step, place, spec_gap_seen, stuck_seen,
@@ -34,9 +34,9 @@ use crate::ports::job_runner::{
 use crate::store::LaneSession;
 use crate::store::reviewer_forms;
 use crate::store::{
-    Causes, DecisionKind, EventRow, FLAKY_TITLE, Finding, Held, Job, NewPost, NewTicket, OWNER,
-    PostKind, ReceiptKey, ReviewKind, Store, StoreError, Ticket, TicketKind, Verdict, WIP_FAILED,
-    WIP_SAVED, command_hash,
+    Causes, DecisionKind, EventRow, FLAKY_TITLE, Finding, Held, Job, Marks, NewPost, NewTicket,
+    OWNER, PostKind, ReceiptKey, ReviewKind, Store, StoreError, Ticket, TicketKind, Verdict,
+    WIP_FAILED, WIP_SAVED, command_hash,
 };
 use crate::types::{
     CommitSha, FindingId, JobId, LockWatch, PrNumber, RunId, TicketId, Tier, Timestamp,
@@ -44,8 +44,10 @@ use crate::types::{
 use red_main_brief::{red_main_review, red_main_verify};
 use serde_json::json;
 
+mod ceilings;
 mod merge_readback;
 mod model_pin;
+mod notes;
 pub(crate) use model_pin::{ParkedJob, parked_job};
 use model_pin::{chosen_by, pin_gone_why, pinned_why};
 mod red_main_brief;
@@ -128,6 +130,9 @@ pub struct Config {
     /// The repo's `second_review`, as the merge step reads it: `None` when
     /// it sets none (move.md, "A second review for named paths").
     pub second_review: Option<crate::config::SecondReviewGate>,
+    /// `[limits]` as they were when the pass began: a `yard set` during the
+    /// pass is taken by the next one (settings.md, D-265-1).
+    pub limits: crate::config::Limits,
 }
 
 pub struct Conductor<'a> {
@@ -146,7 +151,9 @@ pub struct Conductor<'a> {
 impl Conductor<'_> {
     /// The ticket's shape, on its repo's pipeline for its kind.
     fn shape(&self, ticket: &Ticket) -> Shape {
-        Shape::from(ticket).on(self.config.pipelines.for_kind(ticket.kind))
+        Shape::from(ticket)
+            .on(self.config.pipelines.for_kind(ticket.kind))
+            .under(self.config.limits)
     }
 }
 
@@ -2180,6 +2187,7 @@ impl Conductor<'_> {
                     questions,
                     description,
                     warning,
+                    node: self.job_node(ticket, facts, step, Brief::Questions),
                 };
                 // Questions park the ticket. `questions.done` and the park go
                 // in together, so an answer cannot land between them and be
@@ -2256,6 +2264,7 @@ impl Conductor<'_> {
                     job,
                     report: result.log,
                     verdict: Some(verdict),
+                    node: self.job_node(ticket, facts, step, Brief::Diagnose),
                 }
             }
             Step::Build => return self.build_step(at, brief),
@@ -2557,6 +2566,24 @@ impl Conductor<'_> {
     /// Launch a job of `kind` for [`Self::step`] and wait for it: each job
     /// reads the tier when it launches, since a role may have changed it
     /// since this pass started and a step may launch more than one job.
+    /// The name of the `job` node of brief `brief` a result of `step`
+    /// is of: the one the walk stops at, else the pipeline's first of that
+    /// brief (a fix or a repair the merge guard or a failed check sent).
+    fn job_node(&self, ticket: &Ticket, facts: &Facts, step: Step, brief: Brief) -> Option<String> {
+        let shape = self.shape(ticket);
+        let pipeline = shape.pipeline;
+        pipeline
+            .job_due(shape, facts, step)
+            .filter(|node| node.kind == NodeType::Job(brief))
+            .or_else(|| {
+                pipeline
+                    .nodes
+                    .iter()
+                    .find(|node| node.kind == NodeType::Job(brief))
+            })
+            .map(|node| node.name.clone())
+    }
+
     fn step_job(
         &self,
         at: StepRun<'_>,
@@ -2677,7 +2704,15 @@ impl Conductor<'_> {
             false => self.git.current_head(worktree)?,
         };
         self.save_wip(ticket.id, job)?;
-        Ok(self.append(ticket.id, &Event::Built { job, commit })?)
+        // The result is of the node the job was sent for, which a restart on
+        // a changed config does not change, whether the job was taken or
+        // reattached to; a job from before it was recorded is of the node
+        // the config names now.
+        let node = self
+            .store
+            .job_producer(job)?
+            .or_else(|| self.job_node(ticket, facts, step, Brief::Build));
+        Ok(self.append(ticket.id, &Event::Built { job, commit, node })?)
     }
 
     /// [`Self::step`]'s `Check` arm, in its own frame (t-470).
@@ -2730,6 +2765,7 @@ impl Conductor<'_> {
             return Ok(());
         }
         let commit = commit.clone();
+        self.discard_interrupted_raise(ticket, worktree, &commit)?;
         // A check job a dead pass left running is reattached to, not
         // answered by a receipt: it may be running yet. Its command
         // and `check_env` are the ones it started under, which this
@@ -3129,6 +3165,7 @@ impl Conductor<'_> {
         let JobOutput::Review {
             findings,
             blocks_main,
+            notes,
         } = result.output
         else {
             return Err(unusable(step, job_kind, result));
@@ -3154,16 +3191,16 @@ impl Conductor<'_> {
             event(review, findings).map(|record| recorded_by(record, by.as_deref()))
         };
         let held = self.held(ticket.id);
-        self.store.record_review_marked(
-            held,
-            kind,
-            &commit,
-            job,
-            &findings,
-            &blocks_main,
-            !asked,
-            event,
-        )?;
+        let marks = Marks {
+            blocks_main: &blocks_main,
+            unasked: !asked,
+            notes: &notes,
+        };
+        // Notes go on the PR, never into a fix round (review-rounds.md, 1j),
+        // and before the record: a stop after it cannot lose them.
+        self.post_notes(ticket, facts.pr, job, &notes)?;
+        self.store
+            .record_review_marked(held, kind, &commit, job, &findings, marks, event)?;
         self.defer_for_red_main(ticket)?;
         Ok(())
     }
@@ -3314,6 +3351,7 @@ impl Conductor<'_> {
         let JobOutput::Review {
             findings,
             blocks_main,
+            notes,
         } = result.output
         else {
             return Err(unusable(step, JobKind::Review, result));
@@ -3338,16 +3376,16 @@ impl Conductor<'_> {
             event(review, findings).map(|record| recorded_by(record, by.as_deref()))
         };
         let held = self.held(ticket.id);
-        self.store.record_review_marked(
-            held,
-            kind,
-            &commit,
-            job,
-            &findings,
-            &blocks_main,
-            !asked,
-            event,
-        )?;
+        let marks = Marks {
+            blocks_main: &blocks_main,
+            unasked: !asked,
+            notes: &notes,
+        };
+        // Notes go on the PR, never into a fix round (review-rounds.md, 1j),
+        // and before the record: a stop after it cannot lose them.
+        self.post_notes(ticket, facts.pr, job, &notes)?;
+        self.store
+            .record_review_marked(held, kind, &commit, job, &findings, marks, event)?;
         self.defer_for_red_main(ticket)?;
         Ok(())
     }
@@ -3470,6 +3508,7 @@ impl Conductor<'_> {
             unclaimed,
             evidence_notes,
             claims,
+            node: self.job_node(ticket, facts, Step::Fix, Brief::Fix),
         });
         let rows = events
             .iter()
@@ -4814,6 +4853,11 @@ impl Conductor<'_> {
         if self.merge_main_before_rerun(ticket.id, worktree)? {
             return Ok(());
         }
+        // A check failed on file size alone gets yard's own raise of the
+        // ceilings, not a repair (pipeline.md section 5).
+        if self.raise_ceilings(ticket, facts, job, &commit, &result.output)? {
+            return Ok(());
+        }
         // A merge of main (clean or repaired) that fails the check sends the
         // lane's last build or fix back once, whatever the failed tests do on the
         // base: the merge's own grant (D-241-1). With that spent it is the
@@ -5127,7 +5171,11 @@ impl Conductor<'_> {
         // parks with no second repair (parks.md section 3a).
         let event = match commit == failure.commit {
             true => Event::CheckUnchanged { job, commit },
-            false => Event::CheckRepaired { job, commit },
+            false => Event::CheckRepaired {
+                job,
+                commit,
+                node: self.job_node(ticket, facts, Step::Check, Brief::Repair),
+            },
         };
         Ok(self.append(ticket.id, &event)?)
     }
@@ -6592,6 +6640,13 @@ impl Conductor<'_> {
                 use crate::conductor::pipeline::{Brief, NodeType};
                 let ticket = self.store.ticket(spec.ticket)?;
                 let facts = Facts::fold(&self.events(spec.ticket)?);
+                // A build's result is of the node it was sent for, which a
+                // restart on a changed config must still read back.
+                if author == "build"
+                    && let Some(node) = self.job_node(&ticket, &facts, step, Brief::Build)
+                {
+                    self.store.set_job_producer(job.id, &node)?;
+                }
                 let shape = self.shape(&ticket);
                 let named = match author {
                     "merge" => None,

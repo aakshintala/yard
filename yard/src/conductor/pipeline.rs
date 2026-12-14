@@ -797,18 +797,11 @@ impl Pipeline {
 
     /// The node of this pipeline `event` is the result of, or the name it
     /// gives when this pipeline has no such node. An event that names its
-    /// node (a review's, a verify's, a command's) is of the node so named;
-    /// any other is of the one node of its type, or of its brief for a job.
+    /// node (a job's, a review's, a verify's, a command's) is of the node so
+    /// named; a job's that names none is of the default pipeline's node of
+    /// its brief, by name, so a node renamed with its brief kept is gone;
+    /// any other is of the one node of its type.
     pub fn node_of(&self, event: &Event) -> Result<&Node, String> {
-        let job = |brief: Brief| {
-            self.nodes
-                .iter()
-                .find(|node| node.kind == NodeType::Job(brief))
-                .ok_or_else(|| match brief {
-                    Brief::Repair => "repair".to_string(),
-                    brief => brief.name().to_string(),
-                })
-        };
         let typed = |kind: NodeType, name: &str| {
             self.nodes
                 .iter()
@@ -820,12 +813,19 @@ impl Pipeline {
             _ => Err(name.to_string()),
         };
         let review = |kind: NodeType| matches!(kind, NodeType::Review(_));
+        let job = |brief: Brief, node: &Option<String>| {
+            let name = node
+                .as_deref()
+                .or(event.default_job_node())
+                .unwrap_or_default();
+            named(name, &|kind| kind == NodeType::Job(brief))
+        };
         match event {
-            Event::QuestionsAsked { .. } => job(Brief::Questions),
-            Event::Diagnosed { .. } => job(Brief::Diagnose),
-            Event::Built { .. } => job(Brief::Build),
-            Event::CheckRepaired { .. } => job(Brief::Repair),
-            Event::Fixed { .. } => job(Brief::Fix),
+            Event::QuestionsAsked { node, .. } => job(Brief::Questions, node),
+            Event::Diagnosed { node, .. } => job(Brief::Diagnose, node),
+            Event::Built { node, .. } => job(Brief::Build, node),
+            Event::CheckRepaired { node, .. } => job(Brief::Repair, node),
+            Event::Fixed { node, .. } => job(Brief::Fix, node),
             Event::Checked { .. } | Event::CheckFailed { .. } => typed(NodeType::Check, "check"),
             Event::Pushed { .. } | Event::PrOpened { .. } => typed(NodeType::Publish, "publish"),
             Event::CiPassed { .. } => typed(NodeType::WaitCi, "wait_ci"),

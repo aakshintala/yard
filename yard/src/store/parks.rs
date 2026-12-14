@@ -142,6 +142,11 @@ pub struct ParkRouting {
     /// `[alerts]`: the role each alert a role acts on goes to, and when the
     /// owner gets it instead (console-api.md Amendment 15).
     pub alerts: crate::config::Alerts,
+    /// `[questions]`: the role a question of each kind parks for.
+    pub questions: crate::config::Questions,
+    /// Each role's ratifier, `[roles.<name>] ratifier` or the default
+    /// (roles.md section 2b).
+    pub ratifiers: BTreeMap<String, String>,
     /// `[console] workflow_diff_max_lines`: the lines of a workflow file's
     /// diff a permissions question draws first.
     pub workflow_diff_max_lines: usize,
@@ -184,6 +189,14 @@ impl Default for ParkRouting {
             unknown_filer: "surveyor".to_string(),
             yardd_replies_to: None,
             alerts: crate::config::Alerts::default(),
+            questions: crate::config::Questions::default(),
+            ratifiers: crate::config::DEFAULT_ROLES
+                .iter()
+                .filter_map(|role| {
+                    let ratifier = crate::config::routes::default_ratifier(role)?;
+                    Some((role.to_string(), ratifier.to_string()))
+                })
+                .collect(),
             workflow_diff_max_lines: crate::config::DEFAULT_WORKFLOW_DIFF_MAX_LINES,
             unbudgeted: Vec::new(),
             budgeted: Vec::new(),
@@ -239,7 +252,7 @@ impl ParkRouting {
             | "ready_failed" => "switchyard",
             // models.md M6: the host's harness refusals are the host
             // role's to cure.
-            "host_fit" => self.alerts.host.as_str(),
+            "host_fit" => self.alerts.host.first(),
             "workflow_edit" => self.workflows.first().map_or(super::OWNER, String::as_str),
             // job_failed, finding_stuck, ci_failed, merge_conflict,
             // merge_refused, head_moved, round_limit, no_progress,
@@ -396,16 +409,21 @@ impl Store {
     /// Who takes a park with `reason` on `ticket`, as a park would be
     /// routed now.
     pub fn park_taker(&self, reason: &str, ticket: TicketId) -> Result<String, StoreError> {
-        // A job's question goes to the role its kind names
-        // (`docs/design/pipeline.md`, section 2), unless a role's `parks`
-        // list takes every question.
+        // A job's question goes to the role `[questions]` names for its
+        // kind, else to a role whose `parks` list holds `question`, else to
+        // the kind's default role (`docs/design/pipeline.md`, section 2).
         if reason == "question"
-            && !self.routing.parks.contains_key(reason)
-            && let Some(role) = self
-                .newest_question(ticket)?
-                .and_then(|asked| super::handoffs::question_role(asked.text("kind")))
+            && let Some(asked) = self.newest_question(ticket)?
         {
-            return Ok(role.to_string());
+            let kind = asked.text("kind");
+            let role = self.routing.questions.role(kind).or_else(|| {
+                (!self.routing.parks.contains_key(reason))
+                    .then(|| super::handoffs::question_role(kind))
+                    .flatten()
+            });
+            if let Some(role) = role {
+                return Ok(role.to_string());
+            }
         }
         let repo = if reason == "spec_gap" {
             self.ticket_repo(ticket)?
@@ -739,6 +757,9 @@ impl Store {
             headline: Some(super::posts::fit_headline(headline)),
             quiet: false,
             detail,
+            card: None,
+            card_text: None,
+            card_answer: None,
         })?;
         self.fire_on_post(&post)?;
         Ok(post)
@@ -1611,6 +1632,42 @@ mod tests {
         let id = store.new_ticket_by(Some("owner"), &new).unwrap().id;
         let row = park(&store, id, "questions", "what is meant");
         assert_eq!(taker(&store, id, &row), "surveyor");
+    }
+
+    /// pipeline.md section 2: `[questions]` takes a kind it names, a
+    /// `parks` list holding `question` the kinds it leaves out, and with
+    /// neither each kind goes to today's role.
+    #[test]
+    fn a_question_goes_to_the_questions_role_then_a_parks_list_then_its_kinds_default() {
+        use crate::ports::job_runner::JobKind;
+        let asking = |store: &Store, kind: &str| {
+            let id = ticket(store, kind, &[]).id;
+            let run = store.start_run(id, "test-host").unwrap();
+            let job = store.new_job(run, id, JobKind::Build).unwrap();
+            let asked = json!({"question": "Which?", "kind": kind, "checked": "docs"});
+            store
+                .insert_handoff(job.id, id, "build", "question", &asked)
+                .unwrap();
+            store.park_taker("question", id).unwrap()
+        };
+        let (store, _) = store();
+        for (kind, role) in [
+            ("design", "surveyor"),
+            ("process", "flywheel"),
+            ("tools", "switchyard"),
+        ] {
+            assert_eq!(asking(&store, kind), role, "today's default");
+        }
+        let roles = ["surveyor", "flywheel", "switchyard", "ops", "pace"];
+        let mut routed = routing(&roles, &[], &[("question", "pace")]);
+        routed.questions.tools = Some("ops".to_string());
+        let store = store.with_routing(routed);
+        assert_eq!(asking(&store, "tools"), "ops", "[questions] wins");
+        assert_eq!(
+            asking(&store, "design"),
+            "pace",
+            "the parks list catches the rest"
+        );
     }
 
     #[test]

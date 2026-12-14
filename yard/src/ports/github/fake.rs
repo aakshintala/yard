@@ -33,6 +33,7 @@ pub struct FakeGitHub {
     closed: RefCell<Vec<(IssueNumber, IssueClose)>>,
     pr_comments: RefCell<Vec<(PrNumber, String)>>,
     fail_close: Cell<bool>,
+    fail_upsert: Cell<bool>,
     fail_body: Cell<bool>,
     fail_remove_label: Cell<bool>,
     before_open: RefCell<Option<Box<dyn FnOnce() + Send>>>,
@@ -91,6 +92,9 @@ pub struct FakeGitHub {
     base_runs: Cell<Option<u32>>,
     /// Each `since` [`GitHub::base_runs_since`] was asked with.
     base_runs_asked: RefCell<Vec<Timestamp>>,
+    /// Main's commits, newest first, with the CI each reads, as
+    /// [`GitHub::base_commits`] and [`GitHub::commit_ci`] answer.
+    history: RefCell<Vec<(CommitSha, super::CommitCi)>>,
     /// The runs [`GitHub::workflow_runs`] lists, each with its workflow.
     workflow_runs: RefCell<Vec<(String, WorkflowRun)>>,
     /// The jobs [`GitHub::run_jobs`] answers, by run and attempt.
@@ -135,6 +139,7 @@ impl FakeGitHub {
             closed: RefCell::new(Vec::new()),
             pr_comments: RefCell::new(Vec::new()),
             fail_close: Cell::new(false),
+            fail_upsert: Cell::new(false),
             fail_body: Cell::new(false),
             fail_remove_label: Cell::new(false),
             before_open: RefCell::new(None),
@@ -173,6 +178,7 @@ impl FakeGitHub {
             reopened: RefCell::new(Vec::new()),
             base_runs: Cell::new(Some(0)),
             base_runs_asked: RefCell::new(Vec::new()),
+            history: RefCell::new(Vec::new()),
             workflow_runs: RefCell::new(Vec::new()),
             run_jobs: RefCell::new(Vec::new()),
             fail_workflow_reads: Cell::new(false),
@@ -608,6 +614,11 @@ impl FakeGitHub {
         self.await_loss.set(true);
     }
 
+    /// The next `upsert_comment` call fails.
+    pub fn fail_next_upsert_comment(&self) {
+        self.fail_upsert.set(true);
+    }
+
     pub fn fail_next_close_issue(&self) {
         self.fail_close.set(true);
     }
@@ -688,6 +699,14 @@ impl FakeGitHub {
         if allows {
             repos.push(repo.to_string());
         }
+    }
+}
+
+impl FakeGitHub {
+    /// Main's commits, newest first, each with its CI. A commit not listed
+    /// reads [`super::CommitCi::Missing`].
+    pub fn set_history(&self, history: Vec<(CommitSha, super::CommitCi)>) {
+        *self.history.borrow_mut() = history;
     }
 }
 
@@ -1122,6 +1141,22 @@ impl GitHub for FakeGitHub {
         Ok(self.base.get())
     }
 
+    fn base_commits(&self, _repo: &str, n: usize) -> Result<Vec<CommitSha>, PortError> {
+        Ok(self
+            .history
+            .borrow()
+            .iter()
+            .take(n)
+            .map(|(sha, _)| sha.clone())
+            .collect())
+    }
+
+    fn commit_ci(&self, _repo: &str, commit: &str) -> Result<super::CommitCi, PortError> {
+        let history = self.history.borrow();
+        let found = history.iter().find(|(sha, _)| sha.0 == commit);
+        Ok(found.map_or(super::CommitCi::Missing, |(_, ci)| ci.clone()))
+    }
+
     /// The failed checks [`FakeGitHub::set_main_red`] gave.
     fn base_failed(&self, _repo: &str) -> Result<Vec<Check>, PortError> {
         Ok(self.base_failed.borrow().1.clone())
@@ -1173,12 +1208,25 @@ impl GitHub for FakeGitHub {
         _repo: &str,
         issue: IssueNumber,
     ) -> Result<Vec<IssueComment>, PortError> {
+        // The comments a test added, then the marked ones `upsert_comment` wrote.
+        let upserted = self.comments.borrow();
         Ok(self
             .issue_comments
             .borrow()
             .iter()
             .filter(|(n, _)| *n == issue)
             .map(|(_, comment)| comment.clone())
+            .chain(
+                upserted
+                    .iter()
+                    .filter(|(n, _)| *n == issue)
+                    .map(|(_, body)| IssueComment {
+                        author: String::new(),
+                        body: body.clone(),
+                        url: String::new(),
+                        created_at: Timestamp(0),
+                    }),
+            )
             .collect())
     }
 
@@ -1283,6 +1331,9 @@ impl GitHub for FakeGitHub {
         marker: &str,
         body: &str,
     ) -> Result<CommentWrite, PortError> {
+        if self.fail_upsert.replace(false) {
+            return Err(failed(format!("commenting on #{issue} failed")));
+        }
         let text = format!("{marker}\n\n{body}");
         let mut comments = self.comments.borrow_mut();
         let found = comments

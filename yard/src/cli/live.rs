@@ -12,6 +12,17 @@ pub struct LivePorts {
     pub jobs: LiveJobRunner,
 }
 
+/// The git adapter as `yardd` wires it, with `base_branch` as main. It opens
+/// no store, so a process beside a running `yardd` may build it.
+pub fn live_git(config: &Config, yard: &Path, base_branch: &str) -> LiveGit {
+    let mut git = LiveGit::new(&config.clones, &config.worktrees);
+    git.main = base_branch.to_string();
+    git.credential_config = config.source.clone();
+    git.credential_socket = true;
+    git.yard = Some(crate::ports::git::live::cli_binary(yard));
+    git
+}
+
 /// Wire the live adapters from the config for a ticket in `repo`, with
 /// `yard` as the binary the job runner starts supervisors with. GitHub calls
 /// are logged through a connection of their own, and use the tokens in
@@ -72,11 +83,7 @@ pub fn live_ports(
         job_build_dir: crate::config::JobBuildDir::Slot,
         cache_max_gb: None,
     });
-    let mut git = LiveGit::new(&config.clones, &config.worktrees);
-    git.main = repo.base_branch.clone();
-    git.credential_config = config.source.clone();
-    git.credential_socket = true;
-    git.yard = Some(crate::ports::git::live::cli_binary(yard));
+    let git = live_git(config, yard, &repo.base_branch);
     let github = live_github(config, &repo.base_branch, tokens)?;
     let jobs = LiveJobRunner::new(live_jobs::LiveConfig {
         builds: None,

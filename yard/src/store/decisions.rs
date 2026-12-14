@@ -108,6 +108,22 @@ fn ruling_needed(ticket: TicketId, rows: &[EventRow]) -> Result<(), StoreError> 
     }
 }
 
+/// Refuse an unpark of a `questions` park: `yard answer` releases it
+/// (parks.md), and an unpark leaves the questions unanswered, so the ticket
+/// parks again on them at once.
+fn refuse_questions_park(ticket: TicketId, rows: &[EventRow]) -> Result<(), StoreError> {
+    match open_park(rows) {
+        Some(ParkReason::Questions) => Err(StoreError::Refused {
+            ticket,
+            reason: format!(
+                "{ticket} is parked questions: an unpark leaves them unanswered and it parks \
+                 again at once; answer them with `yard answer {ticket}`"
+            ),
+        }),
+        _ => Ok(()),
+    }
+}
+
 /// Refuse a role's unpark of a `denied` park whose one retry is spent: only
 /// `--override --ran` releases it (parks.md, `denied`), or the owner. A park
 /// of the owner's, moved there, is released by the owner.
@@ -339,6 +355,7 @@ impl Store {
         check().map_err(|reason| StoreError::Refused { ticket, reason })?;
         let rows = self.events(ticket)?;
         refuse_spent_retry(ticket, by, &rows)?;
+        refuse_questions_park(ticket, &rows)?;
         if recheck {
             recheck_refusal(ticket, &rows)?;
         }
@@ -481,6 +498,7 @@ impl Store {
         let tx = self.join()?;
         check().map_err(|reason| StoreError::Refused { ticket, reason })?;
         let rows = self.events(ticket)?;
+        refuse_questions_park(ticket, &rows)?;
         if recheck {
             recheck_refusal(ticket, &rows)?;
         }
@@ -1032,6 +1050,7 @@ mod tests {
                 questions: Vec::new(),
                 description: Default::default(),
                 warning: None,
+                node: None,
             };
             let (name, payload) = asked.to_row().unwrap();
             store.append_event(id, &name, &payload).unwrap();
