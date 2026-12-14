@@ -222,7 +222,7 @@ impl Server {
         };
         let result = caller.and_then(|caller| {
             refuse_reserved(&request.command)?;
-            if let Err(refusal) = self.admit(&request.command, &caller) {
+            if let Err(refusal) = self.admit(&request.command, &request.stdin, &caller) {
                 // `gh-token` writes a row for every request, admission's
                 // refusals included.
                 if let Command::GhToken(GhTokenArgs { repo, .. }) = &request.command {
@@ -387,7 +387,7 @@ impl Server {
     /// is an error. Under `off` and `warn` it is logged and the command
     /// runs, except for the commands the identities design added, whose rows
     /// always hold.
-    fn admit(&self, command: &Command, caller: &Caller) -> Result<(), CliError> {
+    fn admit(&self, command: &Command, stdin: &str, caller: &Caller) -> Result<(), CliError> {
         let on = self.config.get().identity.enforce == Enforce::On;
         let name = caller.actor.name();
         let word = command_word(command);
@@ -407,7 +407,7 @@ impl Server {
             let store = Store::open_configured(&self.config.get(), self.clock.clone())?;
             let row = store.activation(activation)?;
             if row.subject == "improve"
-                && let Some(refusal) = crate::improve::refusal(&store, &name, command)
+                && let Some(refusal) = crate::improve::refusal(&store, &name, command, stdin)
             {
                 return Err(CliError::Service(refusal));
             }
@@ -2399,7 +2399,10 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
         | Command::Work { .. }
         | Command::Topic { .. }
         | Command::Role {
-            command: crate::cli::RoleCommand::Mark { .. } | crate::cli::RoleCommand::Remove { .. },
+            command:
+                crate::cli::RoleCommand::Mark { .. }
+                | crate::cli::RoleCommand::Remove { .. }
+                | crate::cli::RoleCommand::Charter { .. },
         }
         | Command::Token { .. }
         | Command::Owner { .. }
@@ -2588,10 +2591,6 @@ fn claimed_name(command: &Command) -> Option<&str> {
         | Command::Activation {
             command: ActivationCommand::Start { by, .. },
         }
-        | Command::Role {
-            command:
-                crate::cli::RoleCommand::Mark { by, .. } | crate::cli::RoleCommand::Picture { by, .. },
-        }
         | Command::Ledger {
             command:
                 crate::cli::LedgerCommand::Measure { by, .. }
@@ -2609,6 +2608,7 @@ fn claimed_name(command: &Command) -> Option<&str> {
         Command::Ticket {
             command: TicketCommand::New(new),
         } => new.by.as_deref(),
+        Command::Role { command } => command.claimed(),
         Command::Close(CloseArgs { by: name, .. })
         | Command::Post(crate::cli::PostArgs { from: name, .. })
         | Command::React(crate::cli::ReactArgs { from: name, .. }) => Some(name),
@@ -3417,14 +3417,11 @@ pub(crate) mod tests {
                 token: actor::Presented::None,
             };
             let identity = |name: &str| caller(actor::Actor::Identity(name.to_string()));
-            assert!(server.admit(&command, &identity("lane:t-1")).is_err());
-            assert!(
-                server
-                    .admit(&command, &caller(actor::Actor::Uid(501)))
-                    .is_err()
-            );
-            assert!(server.admit(&command, &identity("role:surveyor")).is_ok());
-            assert!(server.admit(&command, &caller(actor::Actor::Admin)).is_ok());
+            let admit = |who: actor::Caller| server.admit(&command, "", &who);
+            assert!(admit(identity("lane:t-1")).is_err());
+            assert!(admit(caller(actor::Actor::Uid(501))).is_err());
+            assert!(admit(identity("role:surveyor")).is_ok());
+            assert!(admit(caller(actor::Actor::Admin)).is_ok());
         }
     }
 
