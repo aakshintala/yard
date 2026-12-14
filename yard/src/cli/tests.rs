@@ -990,6 +990,7 @@ fn parked_on_questions(name: &str) -> World {
         questions: vec!["Fade or cut?".to_string()],
         description: Default::default(),
         warning: None,
+        node: None,
     };
     let park = Event::Parked(ParkReport {
         step: Step::Questions,
