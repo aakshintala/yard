@@ -88,7 +88,7 @@ enum Bound {
     Range(i64, i64),
     /// A whole number, at least this.
     AtLeast(i64),
-    /// A configured role's name.
+    /// A configured role's name, or a non-empty list of them.
     Role,
     /// A non-empty list of the kinds of file the console knows.
     Kinds,
@@ -101,7 +101,7 @@ impl Bound {
             Bound::Models => "model names from the file's pool".to_string(),
             Bound::Range(low, high) => format!("{low} to {high}"),
             Bound::AtLeast(low) => format!("at least {low}"),
-            Bound::Role => "a configured role's name".to_string(),
+            Bound::Role => "a configured role's name, or a list of them".to_string(),
             Bound::Kinds => format!("one or more of {}", kind_words()),
         }
     }
@@ -279,13 +279,24 @@ impl Key {
                     "{name} is a whole number, at least {low}; {text} is not"
                 )),
             },
-            Bound::Role => match value.as_str() {
-                Some(role) if file.role_names().contains(&role) => Ok(value),
-                _ => Err(format!(
-                    "{name} is a configured role's name ({}); {text} is not",
-                    file.role_names().join(", ")
-                )),
-            },
+            Bound::Role => {
+                let roles = file.role_names();
+                let named: Option<Vec<&str>> = match &value {
+                    toml::Value::Array(list) => list.iter().map(toml::Value::as_str).collect(),
+                    one => one.as_str().map(|role| vec![role]),
+                };
+                match named {
+                    Some(named)
+                        if !named.is_empty() && named.iter().all(|role| roles.contains(role)) =>
+                    {
+                        Ok(value)
+                    }
+                    _ => Err(format!(
+                        "{name} is a configured role's name, or a list of them ({}); {text} is not",
+                        roles.join(", ")
+                    )),
+                }
+            }
             Bound::Kinds => {
                 let words = value
                     .as_array()
@@ -862,7 +873,7 @@ fn shown(config: &Config, key: &Key) -> String {
             .roles()
             .iter()
             .find(|(name, _)| *name == role)
-            .map(|(_, role)| format!("{role:?}"))
+            .and_then(|(_, list)| written(&list.value()))
             .unwrap_or_default(),
         ["store", "wait_days"] => config.store.wait_days.to_string(),
         ["limits", name] => config
@@ -1563,6 +1574,66 @@ mod tests {
         let file = file("");
         let keys: Vec<String> = Key::all(&file).into_iter().map(|key| key.name).collect();
         assert!(keys.contains(&"models.fix.small".to_string()), "{keys:?}");
+    }
+
+    /// An alert key shows as TOML a person can set again: a name, or a list
+    /// of names; the console prefills it and `yard settings --set` takes it.
+    #[test]
+    fn an_alert_key_shows_as_a_toml_role_name_or_list() {
+        let dir = crate::testing::TempDir::new("settings", "alert-list");
+        let dir = dir.to_path_buf();
+        std::fs::create_dir_all(dir.join("backups")).unwrap();
+        let text = format!(
+            "{}\n[roles.ops]\n\n[roles.pace]\n",
+            crate::config::testing::text("yard.db")
+        );
+        let file = Config::parse(&text, &dir).unwrap();
+        let clock: std::sync::Arc<dyn crate::ports::clock::Clock> = std::sync::Arc::new(
+            crate::ports::clock::fake::FakeClock::new(crate::types::Timestamp(1_000)),
+        );
+        let store = Store::open_configured(&file, clock).unwrap();
+        let row = |key: &str| {
+            let rows = view(&file, &store).unwrap();
+            rows.into_iter().find(|row| row["key"] == key).unwrap()
+        };
+        let before = row("alerts.host");
+        assert_eq!(before["value"], "\"switchyard\"");
+        assert_eq!(before["file"], "\"switchyard\"");
+        let why = refusal(set(
+            &file,
+            &store,
+            "alerts.host",
+            Some("[\"ops\", \"nobody\"]"),
+            "flywheel",
+            "w",
+        ));
+        assert!(why.contains("nobody"), "{why}");
+        set(
+            &file,
+            &store,
+            "alerts.host",
+            Some("[\"ops\", \"pace\"]"),
+            "flywheel",
+            "w",
+        )
+        .unwrap();
+        let after = row("alerts.host");
+        assert_eq!(after["value"], "[\"ops\", \"pace\"]");
+        assert_eq!(after["file"], "\"switchyard\"");
+        assert_eq!(
+            in_force(&file, &store).unwrap().alerts.host.names(),
+            ["ops", "pace"]
+        );
+        // What the console prefills is accepted as it stands.
+        set(
+            &file,
+            &store,
+            "alerts.host",
+            Some(after["value"].as_str().unwrap()),
+            "flywheel",
+            "again",
+        )
+        .unwrap();
     }
 
     /// The store each request and pass opens routes alerts by the value

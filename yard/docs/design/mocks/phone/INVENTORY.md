@@ -63,7 +63,7 @@ The file has no `?bar=` option. The bottom bar has one layout. The only URL opti
 - The bar is a glass capsule: radius 30, padding 4px 6px, with four equal buttons. On Home it sits under the plus button; on a channel or thread it sits under the box.
 - Order, left to right: "Home", "Inbox", "Tickets", "Search".
 - Each button: min-height 48px, radius 24, a 22px icon over a 10px label (13px line height), quiet. aria-label is the label.
-- Selected: `--owner` colour, bold, background `--owner` at 12%.
+- Selected: `--owner` colour, bold, background `--owner` at 12%, and the icon drawn filled: the same shape with its body filled in `--owner`, and its inner lines (the house's door, the inbox's tray, the ticket's lines) cut out in the pill's colour; the magnifier fills its lens and keeps its handle a stroke. Unselected icons stay outlines. Each tab ships both forms, from the same paths.
 - Which tab is selected: Inbox for #inbox, #c/needs, or a thread opened from the inbox; Tickets for #tickets; Search for #s and #s/...; Home for everything else (channels, threads, #system, #settings, #new, #reports).
 - Inbox shows a badge (`--lamp`, 11px bold, 17px min-width, 16px line height, radius 9, 1.5px border in `--sheet`) at the icon's top right with the needs-you count. With the sample data it reads "3". No badge at zero.
 - Home shows an 8px dot (1.5px border in `--sheet`) at the icon's top right only when the system is not running: #D19A00 paused, #C0392B down.
@@ -99,6 +99,7 @@ The file has no `?bar=` option. The bottom bar has one layout. The only URL opti
 - Textarea: 16px, one row, 22px line height and height, no border, grows as you type up to 40% of the window height. aria-label equals the placeholder.
 - "Send" button: `--owner` background, `--owner-ink` text, bold, 32px tall, radius 16, padding 0 12px. At 35% opacity while the box is empty, full when it holds text. It has no action in the code.
 - The box sits in the foot above the tab bar, with 8px between.
+- Superseded for the app by app.md (The box on iPhone): a + menu holds Photo and File, and the focused box grows into a full-width card with the controls under the text and the tab bar hidden. This mock still draws the older box.
 - No "@role" hint line exists in this file.
 - Placeholders by screen: "New thread in #<slug>", "Message <Role>" in a direct, "Reply" in a thread.
 

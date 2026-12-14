@@ -71,7 +71,7 @@ thread-top "" 776 -368 408 16 empty
 - "Create them now" 854 -146 318 20 empty
 - "Coordinator recommends this." 854 -122 318 20 empty
 - "The run tonight is the point, and empty repos cost nothing." 854 -98 318 45 empty
-- "Coordinator creates all 22 private repos tonight, each empty, and the first eval run starts as soon as they exist." 854 -50 318 67 bg=#e0e0e0 ink=#e0e0e0
+- "Coordinator creates all 22 private repos tonight, each empty, and the first eval run starts as soon as they exist." 854 -50 318 67 cut by the top
 - "The run tonight is the point: it is the first full pass over every task, and \u{2066}tomorrow's\u{2069} work reads its results." 854 22 318 67 bg=#e0e0e0 ink=#202020
 - "The cost is 22 empty repos in the account for about a day. They hold nothing and are deleted with the eval if it is dropped." 854 93 318 67 bg=#e0e0e0 ink=#202020
 - "B" 832 172 7 12 bg=#202020 ink=#e0e0e0

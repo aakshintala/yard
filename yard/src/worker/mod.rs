@@ -1718,6 +1718,9 @@ impl Worker {
                     .map(|job| job.key)
                     .collect();
                 let gauges = Some(worker.gauges());
+                // A listing that failed names no guards, and yardd drops
+                // no hold on it.
+                let guards = worker.guards(&link).ok().flatten();
                 #[cfg(test)]
                 if !running.is_empty() {
                     let held = worker
@@ -1749,6 +1752,7 @@ impl Worker {
                     seq,
                     running,
                     gauges,
+                    guards,
                 });
                 drop(finished);
             }
@@ -2549,12 +2553,12 @@ fn fetch_token_from(
     let mut last = None;
     for pause in FETCH_TOKEN_TRIES {
         std::thread::sleep(pause);
-        let command = crate::cli::Command::GhToken {
+        let command = crate::cli::Command::GhToken(crate::cli::GhTokenArgs {
             repo: repo.to_string(),
             workflows: false,
             read_only: false,
             job: Some(job.to_string()),
-        };
+        });
         match ask_yardd(config, token, command) {
             Ok(issued) => return Ok(issued),
             Err(error) => last = Some(error),

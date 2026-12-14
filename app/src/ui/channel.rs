@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use super::attach::{self, Attached, Target};
 use super::compose::{self, Draft, Named, Names, Saved};
-use super::{Device, Screen, State, home, mark, settings};
+use super::{Device, Screen, State, home, mark};
 use crate::client::nav::Nav;
 use crate::client::picture::WriteError;
 use crate::client::topics::{self, Page, Row};
@@ -157,7 +157,7 @@ pub struct Channel {
     /// A read of older threads is out.
     older: bool,
     /// The nav Home last read: the marks, and the names the box's panels list.
-    nav: Option<Nav>,
+    pub(super) nav: Option<Nav>,
     names: Names,
     pub draft: Draft,
     /// The box was opened from Home, Inbox or System, so its empty text is "New thread" and not
@@ -168,6 +168,8 @@ pub struct Channel {
     pub sending: bool,
     /// Why the last send failed.
     pub line: Option<String>,
+    /// A Hide or Show of this channel is out, or its answer is being checked (`hide.rs`).
+    pub(super) hiding: bool,
     /// The send that got no answer, until a read says whether it went through.
     unsure: Option<Unsure>,
     /// Bumped by every read of the newest page; an answer to an older one changes nothing.
@@ -182,6 +184,8 @@ pub struct Channel {
     /// Layouts of the list since its rows last changed. The first places the list before it
     /// sticks to the bottom, so the top is not taken as reached until the second.
     laid: u8,
+    /// The console its rows were read from: the root's images are read from there.
+    origin: String,
 }
 
 impl Channel {
@@ -204,6 +208,7 @@ impl Channel {
             files: Vec::new(),
             sending: false,
             line: None,
+            hiding: false,
             unsure: None,
             round: 0,
             fresh: None,
@@ -211,6 +216,7 @@ impl Channel {
             rects: HashMap::new(),
             stepped: None,
             laid: 0,
+            origin: String::new(),
         }
     }
 
@@ -341,6 +347,7 @@ fn load(st: &mut State, before: Option<i64>) {
         return;
     };
     let place = c.place.clone();
+    c.origin = origin.clone();
     if before.is_some() {
         c.older = true;
     }
@@ -760,9 +767,9 @@ fn replies(r: &Row, nav: Option<&Nav>, k: &Kit) -> Option<El> {
 }
 
 /// One thread: who started it, with the "needs you" tag or "Done", the time, the root's text
-/// with "Show more" when it was cut, and the line of replies. A done thread is dimmed. A press
-/// opens the thread.
-fn entry(r: &Row, nav: Option<&Nav>, k: &Kit) -> El {
+/// with "Show more" when it was cut, the root's files as a post draws them, and the line of
+/// replies. A done thread is dimmed. A press opens the thread.
+fn entry(r: &Row, origin: &str, nav: Option<&Nav>, k: &Kit) -> El {
     let from = r.from.clone().unwrap_or_else(|| "owner".into());
     let mut head = row()
         .gap(8.0)
@@ -810,6 +817,9 @@ fn entry(r: &Row, nav: Option<&Nav>, k: &Kit) -> El {
                 .color(k.c.text_muted)
                 .key(format!("more-{}", r.id)),
         );
+    }
+    if let Some(files) = super::image::on_post(origin, &r.root_files, k) {
+        body = body.child(files);
     }
     if let Some(line) = replies(r, nav, k) {
         body = body.child(line);
@@ -918,7 +928,7 @@ fn list(c: &Channel, k: &Kit) -> El {
                     rows = rows.child(day_line(d.clone(), k));
                     last = Some(d);
                 }
-                rows = rows.child(entry(r, nav, k));
+                rows = rows.child(entry(r, &c.origin, nav, k));
             }
         }
     }
@@ -1001,11 +1011,15 @@ pub fn view(c: &Channel, k: &Kit, back: bool, device: &Device) -> El {
         .key("channel")
         .w_full()
         .h_full()
-        .child(settings::head(&c.place.title(), back, k))
+        .child(super::hide::head(c, back, k))
         .child(el().w_full().h(1.0).fill(k.c.border_muted).a11y_hidden())
         .child(list(c, k))
         .child(foot(c, k, device.phone))
 }
+
+#[cfg(test)]
+#[path = "channel_files_tests.rs"]
+mod files_tests;
 
 #[cfg(test)]
 mod tests {

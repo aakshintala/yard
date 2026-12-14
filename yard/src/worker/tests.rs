@@ -4806,22 +4806,20 @@ fn an_issue_during_forgotten_worktree_cleanup_closes_a_link_on_the_file() {
 
     let mut worker = register_raw(&dir, &addr);
     removal_call(&mut worker, ticket);
-    worker.send(&Message::Heartbeat {
-        seq: 1,
+    let beat = |seq| Message::Heartbeat {
+        seq,
         running: 0,
         gauges: None,
-    });
+        guards: None,
+    };
+    worker.send(&beat(1));
     let ack = worker.recv("heartbeat_ack");
     assert!(
         matches!(ack, Message::HeartbeatAck { seq: 1, .. }),
         "{ack:?}"
     );
     issue_worker_token(&config, "yard_worker_lane-host-issued-after-the-file");
-    worker.send(&Message::Heartbeat {
-        seq: 2,
-        running: 0,
-        gauges: None,
-    });
+    worker.send(&beat(2));
     let end = read(&mut worker.reader);
     assert!(closed_by_peer(&end), "yardd kept the connection: {end:?}");
     assert!(shared.workers.get("lane-host").is_none());
@@ -4847,6 +4845,7 @@ fn a_heartbeat_during_forgotten_worktree_cleanup_sets_the_hosts_gauges() {
         seq: 1,
         running: 0,
         gauges: Some(reading.clone()),
+        guards: None,
     });
     let ack = worker.recv("heartbeat_ack");
     assert!(
@@ -5825,7 +5824,7 @@ fn a_host_alert_goes_to_the_owner_when_the_roles_only_waiter_is_on_that_host() {
 /// whichever worker host is down.
 fn config_with_switchyard_activating(dir: &Path, listen: &str) -> Config {
     let charter = dir.join("switchyard.md");
-    fs::write(&charter, "# Switchyard\n").unwrap();
+    fs::write(&charter, "# Switchyard\n## May decide\n").unwrap();
     let text = yard_text(dir, listen).replacen(
         "# The host, from [hosts], yardd runs conductor passes on.\nhost = \"lane-host\"",
         "host = \"control\"",
@@ -5836,7 +5835,7 @@ fn config_with_switchyard_activating(dir: &Path, listen: &str) -> Config {
          max_tokens_per_day = 100000000\n",
         charter.display().to_string()
     );
-    Config::parse(&text, dir).unwrap()
+    Config::parse(&(text + &crate::config::testing::authority(dir)), dir).unwrap()
 }
 
 /// console-api.md Amendment 15: a host's alert goes to the role when the
@@ -8362,7 +8361,7 @@ fn a_review_worker_with_no_url_asks_the_socket_for_its_fetch_token() {
     assert_eq!(request.token.as_deref(), Some("the-review-token"));
     assert!(matches!(
         request.command,
-        crate::cli::Command::GhToken { repo, workflows: false, read_only: false, job: Some(named) }
+        crate::cli::Command::GhToken(crate::cli::GhTokenArgs { repo, workflows: false, read_only: false, job: Some(named) })
             if repo == "o/r" && named == job
     ));
 }
@@ -9145,6 +9144,7 @@ fn two_sends_reach_the_supervisor_in_the_order_they_arrived() {
 
 mod cpu;
 mod fit_pick;
+mod heartbeat_guards;
 mod job_dirs;
 mod park_bundle;
 mod rotation;

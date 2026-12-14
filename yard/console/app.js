@@ -2095,9 +2095,25 @@ function confirmCard(a, buttons, thread) {
 function pushCard(p) {
   if (!p) return `<div><h3>Notifications</h3>${failed("push")}</div>`;
   const made = Date.parse(p.key_made_at);
-  return `<div><h3>Notifications</h3><p>${p.devices.length ? `On for ${plural(p.devices.length, "device", "devices")}.` : "Off on every device."}</p>
+  return `<div><h3>Notifications</h3><p>${p.devices.length ? `On for ${plural(p.devices.length, "device", "devices")}.` : "Off on every device."}</p>${p.app_key_refused ? `<p class="bad" id="push-app-off">${esc(p.app_off)}</p>` : ""}
     <dl><dt>Key</dt><dd><code id="push-fingerprint">${esc(p.key_fingerprint)}</code></dd><dt>Made</dt><dd>${Number.isNaN(made) ? esc(p.key_made_at) : `${esc(day(made))}, ${hm(made)}`}</dd></dl>
     <button type="button" class="new" data-push="sheet">Notifications</button></div>`;
+}
+/* System's builds card (repos.md section 6): one row per repo and host with a build in the last 7 days. A pair reads
+   "median / p90" (peak memory "median / most"), units in the heading; a figure with no data shows "–". */
+function buildsCard(rows) {
+  const n = v => v == null ? "–" : String(Number(v)), pair = (a, b) => a == null && b == null ? "–" : `${n(a)} / ${n(b)}`;
+  const head = ["Repo", "Host", "Checks per ticket, mean / p90", "Check, min", "Base run, min", "Slots busy, %", "Slot wait, min", "Peak memory, GB, median / most", "Slot directories, GB", "Job builds, count / slot min"];
+  const row = r => [esc(r.repo), esc(cap(r.host)),
+    r.checks_per_ticket ? pair(r.checks_per_ticket.mean, r.checks_per_ticket.p90) : "–",
+    r.check_minutes ? pair(r.check_minutes.median, r.check_minutes.p90) : "–",
+    r.check_minutes ? pair(r.check_minutes.base_median, r.check_minutes.base_p90) : "–",
+    n(r.slot_busy_pct),
+    r.slot_wait_minutes ? pair(r.slot_wait_minutes.median, r.slot_wait_minutes.p90) : "–",
+    r.build_peak_mem_gb ? pair(r.build_peak_mem_gb.median, r.build_peak_mem_gb.max) : "–",
+    (r.slot_dir_gb || []).length ? r.slot_dir_gb.map(s => `${esc(s.dir)} ${n(s.gb)}`).join(", ") : "–",
+    r.job_builds ? pair(r.job_builds.count, r.job_builds.slot_minutes) : "–"];
+  return `<div class="wide"><h3>Builds, last 7 days</h3>${rows.length ? `<table><thead><tr>${head.map(h => `<th>${h}</th>`).join("")}</tr></thead><tbody>${rows.map(r => `<tr>${row(r).map(c => `<td>${c}</td>`).join("")}</tr>`).join("")}</tbody></table>` : "<p>No checks in the last 7 days</p>"}</div>`;
 }
 function systemHtml(d) {
   const l = d.launching, on = l.on, held = d.hosts.reduce((n, h) => n + h.lanes_held_parked, 0), merged = data.nav ? data.nav.merged_today : null;
@@ -2105,6 +2121,7 @@ function systemHtml(d) {
   if (merged != null) cards.push(`<div><h3>Today</h3><p class="big">${Number(merged)}</p><p>merged.${d.merging ? ` ${d.merging.now} ${d.merging.now === 1 ? "is" : "are"} merging now, ${d.merging.waiting} ${d.merging.waiting === 1 ? "is" : "are"} waiting on CI.` : ""}</p></div>`);
   cards.push(`<div><h3>Main branch</h3><dl>${d.mains.map(m => `<dt>${esc(m.repo)}</dt><dd class="${m.state === "red" ? "bad" : ""}">${esc(m.state)}</dd>`).join("")}</dl>${d.mains.filter(m => m.note).map(m => `<p class="mnote">${esc(cap(m.repo))}: ${esc(m.note)}</p>`).join("")}</div>`);
   cards.push(`<div><h3>Workers</h3><dl>${d.hosts.map(h => `<dt>${esc(cap(h.name))}, busy</dt><dd>${h.lanes_busy} of ${h.lanes}</dd>${(h.past || []).length ? `<dt>${esc(cap(h.name))}, takes no work</dt><dd class="bad">past its ${esc(h.past.join(" and "))} floor</dd>` : ""}${h.worker_token ? `<dt>${esc(cap(h.name))}, worker token</dt><dd class="${h.worker_token.state === "expired" ? "bad" : ""}">${workerTokenLine(h.worker_token)}</dd>` : ""}`).join("")}${d.stuck != null ? `<dt>Stuck over an hour</dt><dd class="${d.stuck ? "bad" : ""}">${d.stuck}</dd>` : ""}</dl></div>`);
+  if (d.repo_hosts) cards.push(buildsCard(d.repo_hosts));
   if (d.waiting) {
     // Ready tickets waiting for a lane wait on no one: this card leaves them out.
     const on = d.waiting.filter(w => w.kind !== "ready"), by = k => on.filter(w => w.kind === k).length;
@@ -2795,11 +2812,13 @@ function pushSheet() {
   else here = `${perm === "denied" ? `<p class="q">Notifications are blocked for Yard in this device's settings. Allow them there, then turn them on here.</p>` : ""}
     <div class="field"><label for="push-label">This device <span class="note">Its name in the list below.</span></label><input type="text" id="push-label" maxlength="${LABEL_MAX}" value="${esc(deviceLabel())}"></div>
     <button type="button" class="send" data-push="on">Turn on</button>`;
-  const devices = p.devices.length ? `<ul class="devices">${p.devices.map(d => `<li><span><b>${esc(d.label)}</b>${mine && mine.id === d.id ? " (this device)" : ""}<br><span class="note">${d.last_sent_at ? `Last sent to ${when(d.last_sent_at)}` : "Nothing sent yet"}${d.failing ? `. <span class="bad">Sends are failing</span>` : ""}</span></span>
+  // While push to the app is off, its devices are not listed: the explanation stands in their place (app.md, Notifications).
+  const shown = p.app_off ? p.devices.filter(d => d.kind !== "apns") : p.devices;
+  const devices = shown.length ? `<ul class="devices">${shown.map(d => `<li><span><b>${esc(d.label)}</b>${mine && mine.id === d.id ? " (this device)" : ""}<br><span class="note">${d.last_sent_at ? `Last sent to ${when(d.last_sent_at)}` : "Nothing sent yet"}${d.failing ? `. <span class="bad">Sends are failing</span>` : ""}</span></span>
       <button type="button" class="new" data-push="remove" data-device="${esc(d.id)}" aria-label="Remove ${esc(d.label)}">Remove</button></li>`).join("")}</ul>` : `<p class="note">No device has notifications on.</p>`;
   const switches = PUSH_SWITCHES.map(([k, t]) => `<div class="field"><label class="toggle"><input type="checkbox" role="switch" class="switch" data-pushset="${k}"${p.settings[k] ? " checked" : ""}>${esc(t)}</label></div>`).join("");
-  actionSheet("Notifications", `${here}${contact}<h4>Send a notification when</h4>${switches}<h4>Devices</h4>${devices}
-    <button type="button" class="new" data-push="test"${p.devices.length ? "" : " disabled"}>Send a test</button>`);
+  actionSheet("Notifications", `${here}${contact}<h4>Send a notification when</h4>${switches}<h4>Devices</h4>${devices}${p.app_off ? `<p class="note" id="push-app-off">${esc(p.app_off)}</p>` : ""}
+    <button type="button" class="new" data-push="test"${shown.length ? "" : " disabled"}>Send a test</button>`);
 }
 async function openPushSheet() { pushSheet(); await load("push"); if ($("#sheet").open) pushSheet(); }
 const keyBytes = b64 => Uint8Array.from(atob(b64.replace(/-/g, "+").replace(/_/g, "/") + "=".repeat((4 - b64.length % 4) % 4)), c => c.charCodeAt(0));

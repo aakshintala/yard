@@ -88,12 +88,12 @@ mark-owner "" 316 -406 28 28 empty
 - "coordinator" 365 -117 76 22 empty
 - "Can the merge wait for your answer?" 461 -117 405 22 empty
 - "It holds the merge" 886 -117 774 22 empty
-- "•" 354 -73 32 75 bg=#e0e0e0 ink=#e0e0e0
+- "•" 354 -73 32 75 cut by the top
 - "Changed" 386 -73 598 22 empty
 - "•" 386 -46 32 22 empty
 - "\u{2066}identities.md\u{2069}, section 4" 418 -46 566 22 empty
-- "•" 386 -20 32 22 bg=#e0e0e0 ink=#e0e0e0
-- "the \u{2066}console's\u{2069} answer path" 418 -20 566 22 bg=#e0e0e0 ink=#e0e0e0
+- "•" 386 -20 32 22 cut by the top
+- "the \u{2066}console's\u{2069} answer path" 418 -20 566 22 cut by the top
 - "•" 354 7 32 22 bg=#e0e0e0 ink=#e0e0e0
 - "Unchanged: \u{2066}sign-in\u{2069} by passkey" 386 7 598 22 bg=#e0e0e0 ink=#e0e0e0
 - "yard decision record --owner-said D-118-2 --text \"Keep the touch off for answers; keep it for sign-in and for every keep-list action\"" 367 54 1037 20 bg=#e0e0e0 ink=#202020

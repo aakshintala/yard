@@ -52,8 +52,8 @@ thread-top "" 316 -144 668 16 empty
 - "12:10" 434 -84 26 12 empty
 - "Asks you" 366 -54 606 12 empty
 - "Create the 22 eval repos now?" 366 -34 606 20 empty
-- "•" 366 -6 10 22 bg=#e0e0e0 ink=#e0e0e0
-- "The eval needs one private repo per task, 22 in all." 382 -6 590 22 bg=#e0e0e0 ink=#e0e0e0
+- "•" 366 -6 10 22 cut by the top
+- "The eval needs one private repo per task, 22 in all." 382 -6 590 22 cut by the top
 - "•" 366 25 10 22 bg=#e0e0e0 ink=#e0e0e0
 - "Each repo is empty until a run writes to it." 382 25 590 22 bg=#e0e0e0 ink=#202020
 - "A" 372 59 8 12 bg=#e0e0e0 ink=#e0e0e0

@@ -549,10 +549,12 @@ fn a_pr_read_with_a_stale_head_or_no_checks_is_a_wait() {
             questions: Vec::new(),
             description: Default::default(),
             warning: None,
+            node: None,
         },
         Event::Built {
             job,
             commit: commit.clone(),
+            node: None,
         },
         Event::Checked {
             job,
@@ -1251,10 +1253,12 @@ fn waiting_on_a_stale_head(world: &World) -> (TicketId, Worktree) {
             questions: Vec::new(),
             description: Default::default(),
             warning: None,
+            node: None,
         },
         Event::Built {
             job,
             commit: commit.clone(),
+            node: None,
         },
         Event::Checked {
             job,
@@ -5905,10 +5909,12 @@ fn with_check_left_running(world: &World, ticket: TicketId) -> yard::store::Job 
             questions: Vec::new(),
             description: Default::default(),
             warning: None,
+            node: None,
         },
         Event::Built {
             job: JobId(2),
             commit: sha("c1"),
+            node: None,
         },
     ] {
         append(world, ticket, &event);
@@ -5964,10 +5970,12 @@ fn a_receipt_does_not_answer_a_check_of_a_worktree_with_uncommitted_changes() {
             questions: Vec::new(),
             description: Default::default(),
             warning: None,
+            node: None,
         },
         Event::Built {
             job: JobId(2),
             commit: sha("c1"),
+            node: None,
         },
     ] {
         append(&world, ticket, &event);
@@ -6312,10 +6320,12 @@ fn a_merge_of_main_the_pass_died_before_recording_keeps_its_repair_at_the_local_
             questions: Vec::new(),
             description: Default::default(),
             warning: None,
+            node: None,
         },
         Event::Built {
             job: JobId(2),
             commit: sha("A"),
+            node: None,
         },
     ] {
         append(&world, ticket, &event);
@@ -6997,10 +7007,12 @@ fn a_failed_check_on_a_head_no_job_made_parks_with_no_repair() {
             questions: Vec::new(),
             description: Default::default(),
             warning: None,
+            node: None,
         },
         Event::Built {
             job: JobId(2),
             commit: sha("A"),
+            node: None,
         },
     ] {
         append(&world, ticket, &event);
@@ -7039,10 +7051,12 @@ fn a_pass_that_died_while_the_repair_ran_waits_on_that_job_and_starts_no_second(
             questions: Vec::new(),
             description: Default::default(),
             warning: None,
+            node: None,
         },
         Event::Built {
             job: JobId(2),
             commit: sha("A"),
+            node: None,
         },
         Event::CheckFailed {
             job: JobId(3),
@@ -7127,10 +7141,12 @@ fn failed_check_awaiting_repair(world: &World, ticket: TicketId) -> yard::types:
             questions: Vec::new(),
             description: Default::default(),
             warning: None,
+            node: None,
         },
         Event::Built {
             job: JobId(2),
             commit: sha("A"),
+            node: None,
         },
         Event::CheckFailed {
             job: JobId(3),
@@ -10421,10 +10437,12 @@ fn a_check_left_behind_on_an_earlier_commit_is_discarded_and_the_new_head_checke
             questions: Vec::new(),
             description: Default::default(),
             warning: None,
+            node: None,
         },
         Event::Built {
             job: JobId(2),
             commit: sha("A"),
+            node: None,
         },
     ] {
         append(&world, ticket, &event);
@@ -10514,10 +10532,12 @@ fn the_push_loop_from_the_incident_parks_and_after_an_unpark_reaches_the_ci_wait
             questions: Vec::new(),
             description: Default::default(),
             warning: None,
+            node: None,
         },
         Event::Built {
             job: JobId(2),
             commit: sha("c0"),
+            node: None,
         },
         Event::Checked {
             job: JobId(3),
@@ -10536,6 +10556,7 @@ fn the_push_loop_from_the_incident_parks_and_after_an_unpark_reaches_the_ci_wait
             unclaimed: Vec::new(),
             evidence_notes: Vec::new(),
             claims: Vec::new(),
+            node: None,
         },
         Event::Checked {
             job: JobId(5),
@@ -11825,6 +11846,7 @@ fn a_build_job_that_ended_with_no_done_event_is_taken_and_not_run_again() {
             questions: Vec::new(),
             description: Default::default(),
             warning: None,
+            node: None,
         },
     ] {
         append(&world, ticket, &event);
@@ -13695,6 +13717,76 @@ fn a_blocked_job_of_each_kind_parks_to_switchyard_and_starts_no_fix() {
     }
 }
 
+/// D-304-5: the park alert's Cause of a stop the conductor wrote: the
+/// stopping job's stored summary, else the per-reason cause, else the
+/// reason's headline. The stops here are the conductor's own `parked` rows;
+/// none has a `summary` property.
+#[test]
+fn a_park_names_the_cause_of_the_stopping_job_then_of_the_reason_then_its_headline() {
+    use yard::ports::job_runner::{Blocked, BlockedKind};
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world.jobs.script(
+        JobKind::Build,
+        JobState::Failed,
+        JobOutput::Blocked(Blocked {
+            kind: BlockedKind::Environment,
+            text: "cargo test killed: signal 9".to_string(),
+            command: None,
+            cwd: None,
+            refused: None,
+            reading: None,
+        }),
+    );
+    let Outcome::Park(report) = world.run(ticket).outcome else {
+        panic!("expected a park");
+    };
+    assert_eq!(report.reason, ParkReason::Environment);
+    let cause = |ticket| {
+        let parks = world.store.parks().unwrap();
+        parks
+            .into_iter()
+            .find(|park| park.ticket == ticket)
+            .unwrap()
+            .cause
+    };
+    // The job wrote no summary: the reason's headline.
+    assert_eq!(
+        cause(ticket),
+        "The machine or a tool failed, not the change"
+    );
+    // A job that ended through `yard job end` with a summary, then a stop: the
+    // notice and the row name that summary.
+    let said = world.ticket(TicketKind::Task, &[]);
+    let run = world.store.start_run(said, "lane-host").unwrap();
+    let job = world.store.new_job(run, said, JobKind::Build).unwrap();
+    let form = serde_json::json!({
+        "blocked": {"kind": "environment", "details": "cargo was killed."},
+        "summary": "the box was overloaded"});
+    world
+        .store
+        .end_job_with_form(said, Some(&job.key), &job.key, "blocked", &form.to_string())
+        .unwrap();
+    world
+        .store
+        .append_event(
+            said,
+            "parked",
+            &serde_json::json!({"step": "build", "reason": "environment", "seen": "x", "logs": []}),
+        )
+        .unwrap();
+    assert_eq!(cause(said), "the box was overloaded");
+
+    // A park no job wrote names what the stop recorded: the short commit.
+    let waiting = no_checks_at_the_pushed_head(&world);
+    world.clock.advance(CI_START + Duration::from_secs(90));
+    let Outcome::Park(report) = world.run(waiting).outcome else {
+        panic!("expected a park");
+    };
+    assert_eq!(report.reason, ParkReason::CiMissing);
+    assert_eq!(cause(waiting), "no check started on c1");
+}
+
 /// parks.md section 3: after every job but a review or verify the worktree
 /// is saved to the wip ref and the save is recorded (a reviewer's strays are
 /// discarded, never saved: pipeline.md, D-640-1); the branch itself is
@@ -14517,6 +14609,9 @@ mod workflow_edit {
             world.record(ticket)[3..],
             ["check.done", "push.held", "parked"]
         );
+        // The park alert's Cause names the held workflow.
+        let parks = world.store.parks().unwrap();
+        assert_eq!(parks[0].cause, format!("it edits {PATH}"));
         let payload = held(&world, ticket);
         assert_eq!(payload["commit"], "c1");
         assert_eq!(payload["paths"], serde_json::json!([PATH]));
@@ -18151,6 +18246,184 @@ fn format_pipelines(receipt: bool) -> yard::conductor::pipeline_load::RepoPipeli
             "fmt".to_string(),
         )),
     }
+}
+
+/// [`FORMAT_PIPELINE`] with its build node named `name`, brief kept.
+fn build_named(name: &str) -> yard::conductor::pipeline_load::RepoPipelines {
+    let text = FORMAT_PIPELINE
+        .replace("RECEIPT", "receipt = false")
+        .replace("[pipeline.fmt.build]", &format!("[pipeline.fmt.{name}]"))
+        .replace("done = \"build\"", &format!("done = \"{name}\""));
+    yard::conductor::pipeline_load::RepoPipelines {
+        loaded: yard::conductor::pipeline_load::load(&text).unwrap(),
+        setting: Some(yard::conductor::pipeline_load::PipelineSetting::One(
+            "fmt".to_string(),
+        )),
+    }
+}
+
+/// The node the ticket's record, up to its `build.done`, names as gone on
+/// `pipelines`.
+fn gone_at_build(
+    world: &World,
+    ticket: TicketId,
+    pipelines: &yard::conductor::pipeline_load::RepoPipelines,
+) -> Option<String> {
+    let mut events = Vec::new();
+    for row in world.store.events(ticket).unwrap() {
+        let done = row.name == "build.done";
+        events.push(Event::from_row(&row).unwrap());
+        if done {
+            break;
+        }
+    }
+    let facts = yard::conductor::Facts::fold(&events);
+    pipelines.loaded.get("fmt").unwrap().gone(&facts)
+}
+
+/// t-530: a build the conductor ran in a node named `make` records that
+/// name, so the pipeline unchanged has no node gone, and the node renamed
+/// (its brief kept), or named back `build`, is gone for the ticket.
+#[test]
+fn a_build_result_names_the_node_that_ran_and_a_rename_makes_it_gone() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+
+    assert_eq!(
+        drive_on(&world, ticket, build_named("make"), &|_| {}),
+        Outcome::Done
+    );
+
+    let events = world.store.events(ticket).unwrap();
+    let built = events.iter().find(|e| e.name == "build.done").unwrap();
+    assert_eq!(built.payload["node"], "make");
+    // The node is written when the job is sent, for a restart to read.
+    assert_eq!(
+        world
+            .store
+            .job_producer(JobId(built.payload["job"].as_i64().unwrap()))
+            .unwrap()
+            .as_deref(),
+        Some("make")
+    );
+    assert_eq!(gone_at_build(&world, ticket, &build_named("make")), None);
+    for renamed in ["build", "forge"] {
+        assert_eq!(
+            gone_at_build(&world, ticket, &build_named(renamed)).as_deref(),
+            Some("make"),
+            "{renamed}"
+        );
+    }
+}
+
+/// t-530: a build job that ended with no `build.done`, taken after a restart
+/// on a config that renamed its node, is of the node it was sent for.
+#[test]
+fn a_recovered_build_keeps_the_node_it_was_sent_for_when_the_config_renamed_it() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    for event in [
+        Event::Claimed {
+            holder: "lane-a".to_string(),
+            worktree: world.worktree(ticket),
+        },
+        Event::QuestionsAsked {
+            job: JobId(1),
+            questions: Vec::new(),
+            description: Default::default(),
+            warning: None,
+            node: None,
+        },
+    ] {
+        append(&world, ticket, &event);
+    }
+    let run = world.store.start_run(ticket, "test-host").unwrap();
+    let asked = world
+        .store
+        .new_job(run, ticket, JobKind::Questions)
+        .unwrap();
+    let left = world.store.new_job(run, ticket, JobKind::Build).unwrap();
+    for job in [asked.id, left.id] {
+        world
+            .store
+            .finish_job(job, JobState::Succeeded, &empty_report(&world), None)
+            .unwrap();
+    }
+    // The job was sent for `make`; the config the daemon restarts on names
+    // that node `forge`.
+    world.store.set_job_producer(left.id, "make").unwrap();
+    world.git.set_head(sha("B"));
+    world.git.leave_unchanged();
+    let mut conductor = world.conductor("lane-a");
+    conductor.config.pipelines = build_named("forge");
+
+    conductor.run(ticket).unwrap();
+
+    assert!(jobs_of(&world, JobKind::Build).is_empty());
+    let events = world.store.events(ticket).unwrap();
+    let built = events.iter().find(|e| e.name == "build.done").unwrap();
+    assert_eq!(built.payload["job"], left.id.0);
+    assert_eq!(built.payload["node"], "make");
+    assert_eq!(
+        gone_at_build(&world, ticket, &build_named("forge")).as_deref(),
+        Some("make")
+    );
+}
+
+/// t-530: a build job still running when the daemon stopped, found again on
+/// a config that renamed its node, is reattached to, and its result is of the
+/// node it was sent for, not the one the config now names.
+#[test]
+fn a_build_reattached_to_after_a_rename_keeps_the_node_it_was_sent_for() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    for event in [
+        Event::Claimed {
+            holder: "lane-a".to_string(),
+            worktree: world.worktree(ticket),
+        },
+        Event::QuestionsAsked {
+            job: JobId(1),
+            questions: Vec::new(),
+            description: Default::default(),
+            warning: None,
+            node: None,
+        },
+    ] {
+        append(&world, ticket, &event);
+    }
+    let run = world.store.start_run(ticket, "test-host").unwrap();
+    let asked = world
+        .store
+        .new_job(run, ticket, JobKind::Questions)
+        .unwrap();
+    world
+        .store
+        .finish_job(asked.id, JobState::Succeeded, &empty_report(&world), None)
+        .unwrap();
+    // The build job was sent for `make` and had not ended.
+    let left = world.store.new_job(run, ticket, JobKind::Build).unwrap();
+    world.store.set_job_producer(left.id, "make").unwrap();
+    world.git.set_head(sha("B"));
+    world.git.leave_unchanged();
+    // The daemon restarts on a config that names the node `forge`.
+    let mut conductor = world.conductor("lane-a");
+    conductor.config.pipelines = build_named("forge");
+
+    conductor.run(ticket).unwrap();
+
+    let events = world.store.events(ticket).unwrap();
+    let built = events.iter().find(|e| e.name == "build.done").unwrap();
+    assert_eq!(built.payload["job"], left.id.0);
+    assert_eq!(built.payload["node"], "make");
+    assert_eq!(
+        world.store.job_producer(left.id).unwrap().as_deref(),
+        Some("make")
+    );
+    assert_eq!(
+        gone_at_build(&world, ticket, &build_named("forge")).as_deref(),
+        Some("make")
+    );
 }
 
 /// Drive `ticket` on `pipelines`, with receipts on as [`drive_receipts`]

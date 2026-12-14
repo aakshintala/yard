@@ -794,6 +794,7 @@ fn thread_summary(store: &Store, roles: &[&str], thread: &Thread) -> Result<Valu
         "repliers": repliers,
         "unread": thread.unread(),
         "reactions": reactions_of(store, topic.root.id)?,
+        "root_files": store.post_files(&[topic.root.id])?.remove(&topic.root.id).unwrap_or_default(),
     });
     if let (Value::Object(value), Value::Object(fields)) = (&mut value, fields) {
         value.extend(fields);
@@ -1180,6 +1181,13 @@ pub fn direct(
 /// Whether `works` holds the piece of work or stream of `thread`.
 fn in_work(thread: &Thread, work: &Work) -> bool {
     thread.work.as_ref().is_some_and(|its| its.id == work.id)
+}
+
+/// The Needs you count, as `nav.needs_you` gives it: the app's badge.
+pub fn needs_you_count(store: &Store) -> Result<usize, StoreError> {
+    let all = threads(store)?;
+    let owed = all.iter().filter(|t| t.listed_open() && t.owed()).count();
+    Ok(owed + store.pending_answers()?.len())
 }
 
 /// `GET /api/nav`. `paused` is whether launching is paused.

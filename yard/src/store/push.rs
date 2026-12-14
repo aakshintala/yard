@@ -17,7 +17,9 @@ pub const PUSH_REMOVED: &str = "push.removed";
 pub const PUSH_FAILED: &str = "push.failed";
 
 /// One subscribed device. `endpoint`, `p256dh` and `auth` are what the
-/// browser handed over; the endpoint is never shown in a read.
+/// browser handed over; the endpoint is never shown in a read. An app
+/// device (`kind` [`APNS`]) keeps its token in `endpoint`, empty keys, and
+/// the `environment` it registered under.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PushDevice {
     pub id: i64,
@@ -30,6 +32,20 @@ pub struct PushDevice {
     pub added_at: Timestamp,
     pub last_sent_at: Option<Timestamp>,
     pub failing_since: Option<Timestamp>,
+    /// `web` for a browser's Web Push subscription, or [`APNS`].
+    pub kind: String,
+    /// `sandbox` or `production` for an app device; `None` for a browser.
+    pub environment: Option<String>,
+}
+
+/// The Yard app, through Apple's push service.
+pub const APNS: &str = "apns";
+
+impl PushDevice {
+    /// Whether this is the Yard app, sent to through Apple's push service.
+    pub fn is_app(&self) -> bool {
+        self.kind == APNS
+    }
 }
 
 /// The four switches, under More, "Notifications".
@@ -53,8 +69,8 @@ impl Default for PushSwitches {
     }
 }
 
-const COLUMNS: &str =
-    "id, endpoint, p256dh, auth, label, bound_to, added_at, last_sent_at, failing_since";
+const COLUMNS: &str = "id, endpoint, p256dh, auth, label, bound_to, added_at, last_sent_at, \
+                       failing_since, kind, environment";
 
 fn device(row: &rusqlite::Row<'_>) -> rusqlite::Result<PushDevice> {
     Ok(PushDevice {
@@ -67,6 +83,8 @@ fn device(row: &rusqlite::Row<'_>) -> rusqlite::Result<PushDevice> {
         added_at: Timestamp(row.get(6)?),
         last_sent_at: row.get::<_, Option<i64>>(7)?.map(Timestamp),
         failing_since: row.get::<_, Option<i64>>(8)?.map(Timestamp),
+        kind: row.get(9)?,
+        environment: row.get(10)?,
     })
 }
 
@@ -90,6 +108,32 @@ impl Store {
                  bound_to = excluded.bound_to, failing_since = NULL
              RETURNING id",
             params![endpoint, p256dh, auth, label, bound_to, self.now().0],
+            |row| row.get(0),
+        )?;
+        self.audit_push(by, PUSH_SUBSCRIBED, json!({ "device": id, "label": label }))?;
+        Ok(id)
+    }
+
+    /// Store the Yard app on a device, by its push `token` and the
+    /// `environment` it registered under, or relabel the one with this
+    /// token. Returns its id. The token is in no event.
+    pub fn add_apns_device(
+        &self,
+        token: &str,
+        environment: &str,
+        label: &str,
+        bound_to: &str,
+        by: &str,
+    ) -> Result<i64, StoreError> {
+        let id: i64 = self.conn.query_row(
+            "INSERT INTO push_subscriptions
+                 (endpoint, p256dh, auth, label, bound_to, added_at, kind, environment)
+             VALUES (?1, '', '', ?2, ?3, ?4, 'apns', ?5)
+             ON CONFLICT (endpoint) DO UPDATE SET
+                 label = excluded.label, bound_to = excluded.bound_to,
+                 environment = excluded.environment, failing_since = NULL
+             RETURNING id",
+            params![token, label, bound_to, self.now().0, environment],
             |row| row.get(0),
         )?;
         self.audit_push(by, PUSH_SUBSCRIBED, json!({ "device": id, "label": label }))?;

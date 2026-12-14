@@ -26,10 +26,13 @@ fn a_delegated_job_may_read_and_is_refused_every_write() {
 /// Clap builds the whole command tree on every parse, and a debug build
 /// gives each derived builder a frame as large as all its flags: before
 /// t-470 `Command`'s and `TicketCommand`'s took 1.8 MiB of a test
-/// thread's 2 MiB. `clippy::large_stack_frames` does not see derived
-/// code, so this holds the parse to 1.5 MiB. A variant with many flags
-/// keeps them in an `Args` struct, as `PostArgs` does, whose builder is
-/// a frame of its own. Over budget, the thread overflows and aborts the
+/// thread's 2 MiB, and by #1157 the parse needed 1.5 MiB. Since t-771
+/// every variant of `Command` and `TicketCommand` with flags of its own
+/// keeps them in an `Args` struct (`cli/variant_args.rs`), whose builder
+/// is a frame of its own, and the parse needs about 770 KiB on an arm64
+/// Mac. `clippy::large_stack_frames` does not see derived code, so this
+/// holds the parse to 1.5 MiB; a new variant with flags gets an `Args`
+/// struct too. Over budget, the thread overflows and aborts the
 /// test binary, naming this thread.
 #[test]
 fn a_ticket_command_parses_in_a_bounded_stack() {
@@ -49,7 +52,7 @@ fn a_ticket_command_parses_in_a_bounded_stack() {
     assert!(matches!(
         parsed,
         Ok(Command::Ticket {
-            command: TicketCommand::Show { .. }
+            command: TicketCommand::Show(_)
         })
     ));
 }
@@ -541,17 +544,17 @@ fn yard_url_decides_without_a_config_and_for_gh_token_only_with_one() {
     let with = Config::parse(&text, Path::new("/nonexistent")).unwrap();
     let without = Config::parse(&testing::text("yard.db"), Path::new("/nonexistent")).unwrap();
     let env = || Some("https://env.example.ts.net".to_string());
-    let status = Command::Status {
+    let status = Command::Status(StatusArgs {
         role: None,
         doing: None,
         waiting: Vec::new(),
-    };
-    let gh_token = Command::GhToken {
+    });
+    let gh_token = Command::GhToken(GhTokenArgs {
         repo: "example/widgets".to_string(),
         workflows: false,
         read_only: false,
         job: None,
-    };
+    });
     let url = |config: Option<&Config>, command: &Command, env: Option<String>| {
         api_url(config, command, env)
     };
@@ -574,4 +577,28 @@ fn yard_url_decides_without_a_config_and_for_gh_token_only_with_one() {
         Some("https://config.example.ts.net")
     );
     assert_eq!(url(Some(&without), &gh_token, Some(String::new())), None);
+}
+
+/// `--direct` opens the store as `yardd` does; while `yardd` holds the
+/// store's owner lock it is the one writer, so `--direct` is refused (t-745).
+#[test]
+fn direct_is_refused_while_yardd_owns_the_store_and_runs_when_nothing_does() {
+    let world = World::new("direct-refused");
+    let path = world.dir.join("yard.toml");
+    let direct = |args: &[&str]| {
+        let base = ["yard", "--direct", "--config", path.to_str().unwrap()];
+        run(&Cli::try_parse_from(base.iter().chain(args)).unwrap())
+    };
+    let owner = crate::store::held_elsewhere(&world.config.database, 4242);
+    let error = direct(&["ticket", "list"]).unwrap_err().to_string();
+    assert!(error.contains("yardd (pid 4242) owns the store"), "{error}");
+    drop(owner);
+    assert!(
+        direct(&["ticket", "list"])
+            .unwrap()
+            .value
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
 }

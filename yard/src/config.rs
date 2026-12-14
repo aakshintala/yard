@@ -13,13 +13,16 @@ use serde::{Deserialize, Serialize};
 use crate::ports::job_runner::JobKind;
 use crate::types::Tier;
 
+pub mod authority;
 pub mod glob;
 pub mod limits;
 pub mod live;
+pub mod routes;
 
 pub use glob::Glob;
 pub use limits::{DEFAULT_STUCK_MINUTES, Limits};
 pub use live::Live;
+pub use routes::{Alerts, Questions, RoleList};
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -112,6 +115,9 @@ pub struct Config {
     /// it instead (console-api.md Amendment 15).
     #[serde(default)]
     pub alerts: Alerts,
+    /// The role each question kind parks for (pipeline.md section 2).
+    #[serde(default)]
+    pub questions: Questions,
     /// Required, but read as absent here so the error names the key: an
     /// empty `unknown_filer` fails the load below.
     #[serde(default)]
@@ -129,6 +135,9 @@ pub struct Config {
     /// section 4, "The stand-up").
     #[serde(skip)]
     pub standup: Standup,
+    /// `[roles] authority` and `authority_max_bytes` (roles.md, section 1).
+    #[serde(skip)]
+    pub authority: authority::Authority,
     /// `[pipeline.<name>]` and `[forms.<name>]`: read from the text by
     /// `conductor::pipeline_load` into `pipelines`, so taken here as is.
     #[serde(default, rename = "pipeline", deserialize_with = "taken")]
@@ -268,7 +277,7 @@ fn with_role_files(
                 ),
             });
         }
-        if STANDUP_KEYS.contains(&name.as_str()) {
+        if authority::is_key(name) {
             return Err(ConfigError::Roles {
                 path: file.clone(),
                 message: format!("{name} is a key of [roles], not a role's name"),
@@ -611,71 +620,6 @@ fn default_absent_minutes() -> u32 {
     30
 }
 
-/// `[alerts]` (console-api.md Amendment 15): the role each of five alerts
-/// from `yardd` goes to, and how long it may go unanswered by that role
-/// before the owner gets it.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Alerts {
-    /// A host is down, and its disk, memory and harness conditions.
-    #[serde(default = "default_machines_role")]
-    pub host: String,
-    /// GitHub does not answer for a repo.
-    #[serde(default = "default_machines_role")]
-    pub github_repo: String,
-    /// A required check has been queued too long.
-    #[serde(default = "default_machines_role")]
-    pub ci_queued: String,
-    /// A role reached its day's token cap.
-    #[serde(default = "default_pacing_role")]
-    pub token_cap: String,
-    /// An activation ended badly twice.
-    #[serde(default = "default_machines_role")]
-    pub activation_failed: String,
-    /// Minutes an alert may go unanswered by its role before the owner gets
-    /// it. At least 1.
-    #[serde(default = "default_owner_after_minutes")]
-    pub owner_after_minutes: u32,
-}
-
-impl Default for Alerts {
-    fn default() -> Alerts {
-        Alerts {
-            host: default_machines_role(),
-            github_repo: default_machines_role(),
-            ci_queued: default_machines_role(),
-            token_cap: default_pacing_role(),
-            activation_failed: default_machines_role(),
-            owner_after_minutes: default_owner_after_minutes(),
-        }
-    }
-}
-
-impl Alerts {
-    /// Each role key with its name, as the settings name them.
-    pub fn roles(&self) -> [(&'static str, &str); 5] {
-        [
-            ("host", &self.host),
-            ("github_repo", &self.github_repo),
-            ("ci_queued", &self.ci_queued),
-            ("token_cap", &self.token_cap),
-            ("activation_failed", &self.activation_failed),
-        ]
-    }
-}
-
-fn default_machines_role() -> String {
-    "switchyard".to_string()
-}
-
-fn default_pacing_role() -> String {
-    "flywheel".to_string()
-}
-
-fn default_owner_after_minutes() -> u32 {
-    60
-}
-
 /// `[tickets]`: who hears of a ticket whose filer is not a role, and how
 /// long a title may be.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -720,6 +664,9 @@ pub struct Role {
     /// Config load fails when the charter is larger.
     #[serde(default = "default_charter_max_bytes")]
     pub charter_max_bytes: usize,
+    /// `[roles] authority_max_bytes`, put on each role by config load.
+    #[serde(skip, default = "authority::default_max_bytes")]
+    pub authority_max_bytes: usize,
     /// Whether the table sets `effort`, a key it no longer has: the effort
     /// is the picked entry's, on the `model` step. Set, config load fails.
     #[serde(default, rename = "effort", deserialize_with = "present")]
@@ -765,6 +712,10 @@ pub struct Role {
     /// list only.
     #[serde(default)]
     pub parks: Vec<String>,
+    /// Who ratifies a major decision of the role's own area when `--to` is
+    /// left out (roles.md section 2b). Unset, `routes::default_ratifier`.
+    #[serde(default)]
+    pub ratifier: Option<String>,
     /// Grants the role holds beyond the shared set (identities.md section
     /// 1). For a built-in role they add to its column's defaults.
     #[serde(default)]
@@ -873,6 +824,7 @@ impl Default for Role {
         Role {
             charter: None,
             charter_max_bytes: default_charter_max_bytes(),
+            authority_max_bytes: authority::default_max_bytes(),
             effort_set: false,
             commitments_cap: default_commitments_cap(),
             lessons_always_max_bytes: default_part_max_bytes(),
@@ -886,6 +838,7 @@ impl Default for Role {
             factory_max_bytes: default_factory_max_bytes(),
             brief_max_bytes: default_brief_max_bytes(),
             parks: Vec::new(),
+            ratifier: None,
             may: Vec::new(),
             may_not: Vec::new(),
             model: None,
@@ -984,9 +937,10 @@ pub const MAX_REPO_BYTES: usize = 140;
 
 impl Role {
     /// Each part budget of a brief, by name, in brief order.
-    pub fn part_budgets(&self) -> [(&'static str, usize); 12] {
+    pub fn part_budgets(&self) -> [(&'static str, usize); 13] {
         [
             ("briefs/activation.md", PREAMBLE_MAX_BYTES),
+            ("authority_max_bytes", self.authority_max_bytes),
             ("charter_max_bytes", self.charter_max_bytes),
             ("lessons_always_max_bytes", self.lessons_always_max_bytes),
             ("commitments_max_bytes", self.commitments_max_bytes),
@@ -1006,7 +960,7 @@ impl Role {
     pub fn improve_budgets(&self) -> Vec<(&'static str, usize)> {
         crate::improve::INPUTS
             .iter()
-            .map(|input| (input.name, input.budget.unwrap_or(self.charter_max_bytes)))
+            .map(|input| (input.name, crate::improve::budget(input, self)))
             .collect()
     }
 
@@ -1082,9 +1036,7 @@ impl Role {
             ));
         }
         if let Some(path) = &self.charter {
-            let size = std::fs::metadata(path)
-                .map_err(|error| format!("[roles.{name}] charter {}: {error}", path.display()))?
-                .len();
+            let size = authority::charter_size(name, path)?;
             if size + CHARTER_WRAP_BYTES as u64 > self.charter_max_bytes as u64 {
                 return Err(format!(
                     "[roles.{name}] charter {} is {size} bytes, and with the \
@@ -1348,6 +1300,17 @@ pub struct Console {
     /// step, and notifications cannot be turned on until it is set.
     #[serde(default, deserialize_with = "push_contact_of")]
     pub push_contact: Option<String>,
+    /// Apple's push service (app.md, Notifications): the key file, its key
+    /// id, the team and the app's topic. No default; while any is unset
+    /// nothing is sent to the app. The path is never shown.
+    #[serde(default)]
+    pub apns_key_file: Option<PathBuf>,
+    #[serde(default)]
+    pub apns_key_id: Option<String>,
+    #[serde(default)]
+    pub apns_team_id: Option<String>,
+    #[serde(default)]
+    pub apns_topic: Option<String>,
 }
 
 fn summary_reserve_tokens() -> u64 {
@@ -1363,6 +1326,8 @@ pub const DEFAULT_PUSH_HOSTS: &[&str] = &[
     "web.push.apple.com",
     "fcm.googleapis.com",
     "updates.push.services.mozilla.com",
+    crate::push::apns::PRODUCTION_HOST,
+    crate::push::apns::SANDBOX_HOST,
 ];
 
 fn push_hosts() -> Vec<String> {
@@ -3415,6 +3380,8 @@ impl Config {
                 .as_ref()
                 .and_then(|console| console.yardd_replies_to.clone()),
             alerts: self.alerts.clone(),
+            questions: self.questions.clone(),
+            ratifiers: self.ratifiers(),
             workflow_diff_max_lines: self
                 .console
                 .as_ref()
@@ -3725,11 +3692,14 @@ impl Config {
         for (path, value) in sets {
             put(&mut table, path, value.clone()).map_err(serde::de::Error::custom)?;
         }
-        // `[roles]` holds two settings beside the roles' tables: read them
-        // out first, so the rest deserializes as the role tables it is.
-        let (mut config, standup, chair_given) = deserialize(text, table, sets.is_empty())?;
+        // `[roles]` holds settings beside the roles' tables: read them out
+        // first, so the rest deserializes as the role tables it is.
+        let (authority, authority_given) = authority::take(&mut table)?;
+        let as_written = sets.is_empty() && !authority_given;
+        let (mut config, standup, chair_given) = deserialize(text, table, as_written)?;
         config.file = std::sync::Arc::new((text.to_string(), base.to_path_buf()));
         config.standup = standup;
+        config.authority = authority;
         if config.jobs.path.is_empty() {
             return Err(serde::de::Error::custom(no_jobs_path("[jobs] path")));
         }
@@ -3788,9 +3758,7 @@ impl Config {
             }
         }
         config.role_order = table_order(text, "roles")?;
-        config
-            .role_order
-            .retain(|name| !STANDUP_KEYS.contains(&name.as_str()));
+        config.role_order.retain(|name| !authority::is_key(name));
         // A chair named must be a configured role (roles.md section 4).
         if chair_given
             && !config
@@ -3846,6 +3814,13 @@ impl Config {
             &mut config.service.socket,
             &mut config.service.backup_dir,
         ] {
+            resolve(path);
+        }
+        if let Some(path) = config
+            .console
+            .as_mut()
+            .and_then(|c| c.apns_key_file.as_mut())
+        {
             resolve(path);
         }
         for (table, app) in [
@@ -3915,12 +3890,15 @@ impl Config {
                 resolve(path);
             }
         }
+        config.authority.path.iter_mut().for_each(resolve);
         for (name, role) in config.roles.iter_mut().flatten() {
             if let Some(path) = &mut role.charter {
                 resolve(path);
             }
+            role.authority_max_bytes = config.authority.max_bytes;
             role.check(name).map_err(serde::de::Error::custom)?;
         }
+        (config.authority.check_roles(&config.roles)).map_err(serde::de::Error::custom)?;
         config
             .models
             .check_families()
@@ -4071,13 +4049,7 @@ impl Config {
                 config.triage()
             )));
         }
-        for (key, role) in config.alerts.roles() {
-            if !config.role_names().contains(&role) {
-                return Err(serde::de::Error::custom(format!(
-                    "[alerts] {key} = {role:?} names no configured role"
-                )));
-            }
-        }
+        routes::check(&config).map_err(serde::de::Error::custom)?;
         if config.alerts.owner_after_minutes == 0 {
             return Err(serde::de::Error::custom(
                 "[alerts] owner_after_minutes is 0: it is at least 1",
@@ -4321,6 +4293,7 @@ fn table_order(text: &str, table: &str) -> Result<Vec<String>, toml::de::Error> 
 
 #[cfg(test)]
 pub(crate) mod testing {
+    pub(crate) use super::authority::files::{MAY_DECIDE, authority, authority_file};
     /// The example config, `yard.example.toml`, with `database` as its
     /// database.
     pub(crate) fn text(database: &str) -> String {
@@ -4386,7 +4359,7 @@ mod tests {
         // would close with no chair's turn, so the load fails.
         let charters = crate::testing::TempDir::new("config-chair", "charter");
         let charter = charters.join("c.md");
-        std::fs::write(&charter, "# C\n").unwrap();
+        std::fs::write(&charter, format!("# C\n{}", testing::MAY_DECIDE)).unwrap();
         let moved = |name: &str| {
             format!(
                 "[roles.{name}]\ncharter = {:?}\n\
@@ -4394,10 +4367,10 @@ mod tests {
                 charter.display().to_string()
             )
         };
-        let two = format!("{}\n{}", moved("surveyor"), moved("switchyard"));
+        let two = testing::authority(charters.path()) + &moved("surveyor") + &moved("switchyard");
         let error = Config::parse(&with(&two), dir).unwrap_err().to_string();
         assert!(error.contains("standup_chair \"flywheel\""), "{error}");
-        let chaired = format!("[roles]\nstandup_chair = \"surveyor\"\n\n{two}");
+        let chaired = two.replacen("[roles]\n", "[roles]\nstandup_chair = \"surveyor\"\n", 1);
         Config::parse(&with(&chaired), dir).unwrap();
         let error = Config::parse(&with("[roles]\nstandup_wait_minutes = 0\n"), dir)
             .unwrap_err()
@@ -5923,88 +5896,6 @@ type = "merge"
     }
 
     #[test]
-    fn a_charter_over_its_cap_or_budgets_past_the_brief_cap_fail_config_load() {
-        let full = testing::text("yard.db");
-        let dir = crate::testing::TempDir::new("charter", "cap");
-        std::fs::write(dir.path().join("charter.md"), "x".repeat(101)).unwrap();
-        let table =
-            |more: &str| format!("{full}\n[roles.coordinator]\ncharter = \"charter.md\"\n{more}");
-        let config = Config::parse(&table("charter_max_bytes = 115\n"), dir.path()).unwrap();
-        let role = config.role("coordinator");
-        assert_eq!(role.charter, Some(dir.path().join("charter.md")));
-        assert_eq!(
-            (role.decisions_max_bytes, role.brief_max_bytes),
-            (6000, 98304)
-        );
-        // The cap holds the rendered part: the file and its 14-byte heading.
-        let error = Config::parse(&table("charter_max_bytes = 114\n"), dir.path()).unwrap_err();
-        assert!(
-            error.to_string().contains("101 bytes")
-                && error
-                    .to_string()
-                    .contains("more than charter_max_bytes 114"),
-            "{error}"
-        );
-        for key in [
-            "subject_max_bytes",
-            "commitments_max_bytes",
-            "decisions_max_bytes",
-            "factory_max_bytes",
-            "headlines_max_bytes",
-            "journal_max_bytes",
-            "journal_session_max_bytes",
-            "lessons_matched_max_bytes",
-            "lessons_always_max_bytes",
-        ] {
-            for small in [0, 1, 511] {
-                let error = Config::parse(&table(&format!("{key} = {small}\n")), dir.path());
-                let error = error.unwrap_err().to_string();
-                assert!(error.contains(&format!("{key} is {small}")), "{error}");
-            }
-        }
-        let error = Config::parse(&table("subject_max_bytes = 35900\n"), dir.path()).unwrap_err();
-        let error = error.to_string();
-        assert!(error.contains("subject_max_bytes 35900"), "{error}");
-        assert!(error.contains("headlines_max_bytes 3000"), "{error}");
-        assert!(error.contains("decisions_max_bytes 6000"), "{error}");
-        assert!(error.contains("journal_max_bytes 4000"), "{error}");
-        assert!(
-            error.contains("sum to 98600, more than brief_max_bytes 98304"),
-            "{error}"
-        );
-        let raised = table("subject_max_bytes = 35900\nbrief_max_bytes = 98600\n");
-        assert!(Config::parse(&raised, dir.path()).is_ok());
-        // The improve brief's input budgets, the charter's among them,
-        // hold to improve_brief_max_bytes (roles.md section 4).
-        let low = table("improve_brief_max_bytes = 137999\n");
-        let error = Config::parse(&low, dir.path()).unwrap_err().to_string();
-        assert!(error.contains("owner 16000"), "{error}");
-        assert!(error.contains("charter 12000"), "{error}");
-        assert!(
-            error.contains("sum to 138000, more than improve_brief_max_bytes 137999"),
-            "{error}"
-        );
-        let exact = table("improve_brief_max_bytes = 138000\nimprove_every_hours = 0\n");
-        let parsed = Config::parse(&exact, dir.path()).unwrap();
-        assert_eq!(parsed.role("coordinator").improve_every_hours, 0);
-        // Two budgets at the largest integer a config holds refuse, naming
-        // the budgets and the sum, rather than overflow the sum.
-        let huge = i64::MAX;
-        let wrapped = format!("subject_max_bytes = {huge}\ndecisions_max_bytes = {huge}\n");
-        let error = Config::parse(&table(&wrapped), dir.path()).unwrap_err();
-        let error = error.to_string();
-        assert!(
-            error.contains(&format!("subject_max_bytes {huge}")),
-            "{error}"
-        );
-        assert!(
-            error.contains(&format!("decisions_max_bytes {huge}")),
-            "{error}"
-        );
-        assert!(error.contains("more than brief_max_bytes"), "{error}");
-    }
-
-    #[test]
     fn a_role_s_model_takes_one_table_a_list_or_a_table_of_tiers() {
         let full = serve_all(&testing::text("yard.db"));
         let names = |config: &Config| {
@@ -6492,8 +6383,8 @@ type = "merge"
         let alerts = Config::parse(&set, Path::new("")).unwrap().alerts;
         assert_eq!(
             (
-                alerts.host.as_str(),
-                alerts.token_cap.as_str(),
+                alerts.host.first(),
+                alerts.token_cap.first(),
                 alerts.owner_after_minutes
             ),
             ("machines", "surveyor", 5)

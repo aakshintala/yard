@@ -1168,15 +1168,15 @@ impl Store {
     }
 
     /// The charter edits applied since `since`: each `charter.changed`
-    /// event `yard role charter apply` appended (roles.md section 1), with
-    /// the author of the decision it applied. A ratified diff nobody has
-    /// applied is not an edit, and one applied after a stand-up opened is
-    /// listed by the next, whenever it was ratified.
+    /// record `yard role charter apply` appended to `audit` (roles.md
+    /// section 1), with the author of the decision it applied. A ratified
+    /// diff nobody has applied is not an edit, and one applied after a
+    /// stand-up opened is listed by the next, whenever it was ratified.
     fn charter_edits_since(&self, since: i64) -> Result<Vec<(i64, String)>, StoreError> {
         let mut statement = self.conn.prepare(
-            "SELECT DISTINCT p.id, p.sender FROM events e
-             JOIN posts p ON p.id = json_extract(e.payload, '$.decision')
-             WHERE e.name = 'charter.changed' AND e.at >= ?1
+            "SELECT DISTINCT p.id, p.sender FROM audit e
+             JOIN posts p ON p.id = json_extract(e.subject, '$.decision')
+             WHERE e.action = 'charter.changed' AND e.at >= ?1
                AND NOT EXISTS (SELECT 1 FROM ledger l
                                WHERE l.change LIKE 'P-' || p.id || ': charter edit%')
              ORDER BY p.id",

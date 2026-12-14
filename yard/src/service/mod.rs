@@ -16,6 +16,7 @@ pub mod hold;
 pub mod hosts;
 mod lines;
 pub mod owner;
+pub mod quick_check;
 pub mod reload;
 pub mod roles_d;
 pub mod server;
@@ -1990,6 +1991,8 @@ pub enum ServiceError {
     Exe(std::io::Error),
     #[error("this install cannot run a ticket (see `yard doctor`):\n{0}")]
     Install(String),
+    #[error("{0}")]
+    QuickCheck(String),
 }
 
 /// Bind the CLI's socket. A socket file nobody answers on is left from a
@@ -2198,6 +2201,14 @@ impl gate::HoldLedger for StoreHolds {
         }
     }
 
+    fn waited(&self, key: &str, waited_ms: i64) {
+        let noted = Store::open_configured(&self.config, Arc::new(SystemClock))
+            .and_then(|store| store.note_build_wait(key, waited_ms));
+        if let Err(error) = noted {
+            eprintln!("yardd: recording the wait of {key}: {error}");
+        }
+    }
+
     fn extended(&self, key: &str, until_ms: i64) {
         let extended = Store::open_configured(&self.config, Arc::new(SystemClock))
             .and_then(|store| store.extend_slot_hold(key, until_ms));
@@ -2255,11 +2266,14 @@ pub fn main() -> Result<(), ServiceError> {
     // SAFETY: called from `main` before a thread starts, so nothing else
     // reads or writes the environment while it changes.
     unsafe { std::env::set_var("PATH", &config.jobs.path) };
+    Store::own(&config.database)?;
+    quick_check::at_start(&config.database, SystemClock.now()).map_err(ServiceError::QuickCheck)?;
     check_install(&config)?;
     let keys = load_keys(&config).map_err(ServiceError::Key)?;
     let yard = std::env::current_exe().map_err(ServiceError::Exe)?;
     let clock: Arc<dyn Clock> = Arc::new(SystemClock);
     let store = Store::open_configured(&config, clock.clone())?;
+    quick_check::alert_earlier(&store, &config.database, clock.now())?;
     workers::check_tokens(&config, &store).map_err(ServiceError::WorkerToken)?;
     if store.review_trusted()?
         && let Some(why) = config.review_trust_refusal()
@@ -2626,10 +2640,11 @@ mod tests {
     fn a_pass_store_knows_whether_the_job_runner_that_starts_activations_is_connected() {
         let dir = temp_dir("pass-store");
         let charter = dir.join("charter.md");
-        std::fs::write(&charter, "# Flywheel\n").unwrap();
+        std::fs::write(&charter, "# Flywheel\n## May decide\n").unwrap();
         let roles = format!(
-            "\n[roles.flywheel]\ncharter = {:?}\nmax_tokens_per_day = 100\n\
+            "{}\n[roles.flywheel]\ncharter = {:?}\nmax_tokens_per_day = 100\n\
              model = {{ model = \"model-a\", effort = \"medium\", family = \"family-a\" }}\n",
+            crate::config::testing::authority(&dir),
             charter.display().to_string()
         );
         let local = crate::config::testing::text("yard.db") + &roles;
@@ -2654,8 +2669,7 @@ mod tests {
         };
         let shared = Shared::new(1);
         let store = |lanes: LiveLanes| lanes.pass_store(&lanes.config.get(), &shared).unwrap();
-        let up = store(lanes(&local));
-        assert!(up.can_start("flywheel").unwrap());
+        assert!(store(lanes(&local)).can_start("flywheel").unwrap());
         let down = store(lanes(&remote));
         assert!(!down.can_start("flywheel").unwrap());
         let _ = std::fs::remove_dir_all(&dir);

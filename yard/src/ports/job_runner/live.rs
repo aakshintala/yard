@@ -3083,6 +3083,7 @@ fn usage(record: &Value) -> Usage {
             .and_then(Value::as_u64)
             .and_then(|n| u32::try_from(n).ok()),
         last_context: count("/yard/lastContext"),
+        build: super::BuildMeasure::default(),
     }
 }
 
@@ -3586,7 +3587,10 @@ impl JobRunner for LiveJobRunner {
             return Ok(JobResult {
                 log: dir.join("stdout").display().to_string(),
                 tokens: None,
-                usage: Usage::default(),
+                usage: Usage {
+                    build: self.check_measure(key),
+                    ..Usage::default()
+                },
                 errors: None,
                 cut: false,
                 output: JobOutput::Check {
@@ -3685,6 +3689,7 @@ impl JobRunner for LiveJobRunner {
 
 #[cfg(test)]
 mod machine_sccache;
+mod measure;
 mod sccache;
 #[cfg(test)]
 mod tests;
