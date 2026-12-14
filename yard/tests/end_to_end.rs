@@ -144,6 +144,7 @@ impl World {
                 dispatch_stop_after: 5,
                 failed_test_pattern: None,
                 second_review: None,
+                limits: Default::default(),
             },
         }
     }
@@ -9622,6 +9623,7 @@ impl FullHost {
             lease: LEASE,
             queue: Duration::from_millis(1),
             retry: Duration::from_secs(30),
+            spend_factor: yard::config::Limits::DEFAULT.spend_factor,
         };
         world.conductor_over("lane-a", &gate).run(ticket)
     }
@@ -10114,6 +10116,7 @@ fn try_run_with_deep_paths(
             dispatch_stop_after: 5,
             failed_test_pattern: None,
             second_review: None,
+            limits: Default::default(),
         },
     };
     conductor.run(ticket)
@@ -14473,6 +14476,7 @@ fn each_job_starts_with_its_own_lane_token_and_every_one_dies_at_after_merge() {
         lease: LEASE,
         queue: LEASE / 2,
         retry: LEASE,
+        spend_factor: yard::config::Limits::DEFAULT.spend_factor,
         need: &|_| yard::service::gate::Need::default(),
     };
     let conductor = world.conductor_over("lane-a", &gate);

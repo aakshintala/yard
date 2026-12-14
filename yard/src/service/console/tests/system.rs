@@ -1132,3 +1132,64 @@ fn api_system_gives_the_model_measures_of_the_last_7_days() {
         })
     );
 }
+
+/// A job that began 45 minutes ago is stuck under `console.stuck_minutes`
+/// 30 and not under the file's 60: the console reads the value in force.
+#[test]
+fn api_system_counts_stuck_jobs_by_the_stuck_minutes_in_force() {
+    let text =
+        crate::config::testing::text("yard.db") + "\n[console]\nlisten = \"127.0.0.1:7878\"\n";
+    let world = world_from(
+        "system-stuck-minutes",
+        Duration::from_secs(5),
+        Some("http://localhost"),
+        None,
+        &text,
+    );
+    let id = ticket(&world, "Slow", &[]);
+    let run = world.store.start_run(id, "lane-host").unwrap();
+    world.store.new_job(run, id, JobKind::Build).unwrap();
+    world.clock.advance(Duration::from_secs(45 * 60));
+    assert_eq!(json_of(&world, "/api/system")["stuck"], 0);
+
+    world
+        .store
+        .set_setting(
+            "console.stuck_minutes",
+            Some("30"),
+            crate::store::ADMIN,
+            "call slow jobs sooner",
+            |_| Ok(()),
+        )
+        .unwrap();
+    assert_eq!(json_of(&world, "/api/system")["stuck"], 1);
+
+    world
+        .store
+        .set_setting(
+            "console.stuck_minutes",
+            Some("50"),
+            crate::store::ADMIN,
+            "call slow jobs later",
+            |_| Ok(()),
+        )
+        .unwrap();
+    assert_eq!(json_of(&world, "/api/system")["stuck"], 0);
+}
+
+/// When the stored settings cannot be read, the system table says so; it
+/// does not fall back to the file's threshold and drop stuck jobs.
+#[test]
+fn api_system_errors_when_the_stored_settings_cannot_be_read() {
+    let world = world("system-settings-unread", Duration::from_secs(5));
+    assert_eq!(
+        status(&get(world.addr, "/api/system")),
+        "200",
+        "readable at first"
+    );
+    rusqlite::Connection::open(&world.config.database)
+        .unwrap()
+        .execute_batch("ALTER TABLE settings RENAME TO settings_gone")
+        .unwrap();
+    assert_eq!(status(&get(world.addr, "/api/system")), "500");
+}

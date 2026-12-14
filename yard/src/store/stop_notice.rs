@@ -232,7 +232,11 @@ fn other_cause(
         // The brake's event holds the spend and the median, not a `seen`.
         let spent = row.payload["cost_usd"].as_f64()?;
         let median = row.payload["median_cost_usd"].as_f64()?;
-        let factor = crate::dispatcher::SPEND_FACTOR;
+        // The factor the brake stopped at; an event from before it was
+        // written stopped at today's default.
+        let factor = row.payload["factor"]
+            .as_u64()
+            .unwrap_or(crate::config::Limits::DEFAULT.spend_factor.into());
         let limit = median * factor as f64;
         return Some((
             format!("reached its spending limit of ${limit:.2}"),
