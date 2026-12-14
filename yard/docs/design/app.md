@@ -75,7 +75,7 @@ A button whose action every phone user knows is a glyph, on iPhone and on the Ma
 | Search and Settings | a magnifier and a gear |
 
 - Words stay on a card's answers and options, on Answer, and on Sign in and Cancel. A glyph there would hide what is being agreed to or sent.
-- Every glyph is drawn in the mock's style: a 24-unit outline with a stroke of 2 and round ends, at 20 to 22px in the text's colour, from the same folder as the tab icons.
+- Every glyph is drawn in the mock's style: a 24-unit outline with a stroke of 2 and round ends, at 20 to 22px in the text's colour, from the same folder as the tab icons. A glyph is never a text character such as ⚙, ×, ⋯ or ›: those draw at the text's size, too small to see or hit. The same holds for marks that are not buttons, such as a row's › and a ✓.
 - Every glyph keeps its action's name as its VoiceOver label, shows it as a tooltip on the Mac while the pointer rests on it, and has a target of at least 44 by 44 points.
 
 ## On the Mac
