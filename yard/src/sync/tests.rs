@@ -149,13 +149,13 @@ fn an_outside_comment_is_archived_and_topiced_and_in_no_brief() {
     // A second poll posts nothing again.
     assert!(run_poll(&store, &github).topics.is_empty());
 
-    let role = Role::default();
     for subject in [format!("topic:{}", post.id), format!("post:{}", post.id)] {
         let brief = build(
             &store,
             "surveyor",
-            &role,
+            &Role::default(),
             Subject::parse(&subject).unwrap(),
+            "",
             "",
             "",
             &crate::brief::Triage::default(),

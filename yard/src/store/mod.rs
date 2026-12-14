@@ -42,7 +42,7 @@ pub use improve::{IMPROVE_LABEL, ImprovePeriod, SHARED_WORDS, normal_words, shar
 mod issue_sync;
 mod journal;
 mod lessons;
-mod major;
+pub mod major;
 mod marks;
 mod merge_holds;
 mod model_pins;

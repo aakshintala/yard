@@ -2642,10 +2642,11 @@ mod tests {
     fn a_pass_store_knows_whether_the_job_runner_that_starts_activations_is_connected() {
         let dir = temp_dir("pass-store");
         let charter = dir.join("charter.md");
-        std::fs::write(&charter, "# Flywheel\n").unwrap();
+        std::fs::write(&charter, "# Flywheel\n## May decide\n").unwrap();
         let roles = format!(
-            "\n[roles.flywheel]\ncharter = {:?}\nmax_tokens_per_day = 100\n\
+            "{}\n[roles.flywheel]\ncharter = {:?}\nmax_tokens_per_day = 100\n\
              model = {{ model = \"model-a\", effort = \"medium\", family = \"family-a\" }}\n",
+            crate::config::testing::authority(&dir),
             charter.display().to_string()
         );
         let local = crate::config::testing::text("yard.db") + &roles;
@@ -2670,8 +2671,7 @@ mod tests {
         };
         let shared = Shared::new(1);
         let store = |lanes: LiveLanes| lanes.pass_store(&lanes.config.get(), &shared).unwrap();
-        let up = store(lanes(&local));
-        assert!(up.can_start("flywheel").unwrap());
+        assert!(store(lanes(&local)).can_start("flywheel").unwrap());
         let down = store(lanes(&remote));
         assert!(!down.can_start("flywheel").unwrap());
         let _ = std::fs::remove_dir_all(&dir);

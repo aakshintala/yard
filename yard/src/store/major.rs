@@ -6,6 +6,9 @@
 //! decision written since R19 is a topic root, so its ratification and its
 //! objections are replies in its topic.
 
+mod charter_changes;
+pub mod charter_diff;
+
 use std::path::Path;
 
 use rusqlite::params;
@@ -160,28 +163,26 @@ impl Store {
             .optional()?)
     }
 
-    /// The role whose charter `body` is a diff of: a `+++` header naming
-    /// the charter file `[roles.<name>] charter` names, and a hunk.
-    pub(super) fn charter_of(&self, body: &str) -> Option<String> {
-        if !body.lines().any(|line| line.starts_with("@@")) {
-            return None;
-        }
-        body.lines().find_map(|line| {
-            let path = line.strip_prefix("+++ ")?.split('\t').next()?.trim();
-            let path = path
-                .strip_prefix("b/")
-                .or_else(|| path.strip_prefix("a/"))
-                .unwrap_or(path);
-            if path.is_empty() || path == "/dev/null" {
-                return None;
-            }
-            let diffed = Path::new(path);
-            self.routing
-                .charters
-                .iter()
-                .find(|(_, charter)| charter.ends_with(diffed))
-                .map(|(role, _)| role.clone())
-        })
+    /// The role whose charter `body` is a diff of: a `---` and `+++` header
+    /// pair naming the charter file `[roles.<name>] charter` names, and hunks.
+    pub fn charter_of(&self, body: &str) -> Option<String> {
+        let diffed = Path::new(charter_diff::target(body)?);
+        self.routing
+            .charters
+            .iter()
+            .find(|(_, charter)| charter.ends_with(diffed))
+            .map(|(role, _)| role.clone())
+    }
+
+    /// The role whose charter `body` edits, when `body` is a diff that
+    /// applies to that charter as the file now stands: the test the `improve`
+    /// scope's charter exception makes, so a body that only looks like a diff
+    /// is a general decision.
+    pub fn charter_edit_of(&self, body: &str) -> Option<String> {
+        let role = self.charter_of(body)?;
+        let text = std::fs::read_to_string(self.routing.charters.get(&role)?).ok()?;
+        charter_diff::patch(&text, body).ok()?;
+        Some(role)
     }
 
     /// The ratifier section 2b gives a major decision by `author` with no
@@ -246,7 +247,11 @@ impl Store {
                  address it with --to to the role whose area it touches"
             )));
         }
-        if !self.is_role(&ratifier) {
+        // A charter edit to the owner is the proposal of a change to
+        // `## May decide`, which only the owner applies: no role ratifies it,
+        // and `yard role charter apply` refuses it as unratified.
+        let to_owner = charter.is_some() && ratifier == OWNER;
+        if !to_owner && !self.is_role(&ratifier) {
             return Err(refused(format!(
                 "a major decision is addressed with --to to the role that ratifies it, and \
                  {ratifier} is not a configured role"
@@ -530,7 +535,7 @@ mod tests {
 
     fn charter_diff(file: &str) -> String {
         format!(
-            "Read at: none.\n--- a/{file}\n+++ b/{file}\n@@ -1,2 +1,3 @@\n ## Standing rules\n+- Never retry a red CI twice.\n"
+            "Read at: none.\n--- a/{file}\n+++ b/{file}\n@@ -1,1 +1,2 @@\n ## Standing rules\n+- Never retry a red CI twice.\n"
         )
     }
 
