@@ -72,9 +72,16 @@ impl Widths {
         (width - self.left() - CHANNEL_MIN).max(THREAD_MIN)
     }
 
-    /// The thread's width as drawn beside the channel in a window `width` points wide.
+    /// The thread's width as drawn beside the channel in a window `width` points wide. The
+    /// width at first (440) draws as it is while it fits (D-735-1); a width the user has set
+    /// is never under the thread's least, 460.
     pub fn thread(&self, width: f32) -> f32 {
-        self.thread.clamp(THREAD_MIN, self.thread_max(width))
+        let least = if self.thread == THREAD {
+            THREAD
+        } else {
+            THREAD_MIN
+        };
+        self.thread.clamp(least, self.thread_max(width))
     }
 }
 
@@ -297,8 +304,10 @@ mod tests {
     fn both_boundaries_drag_within_their_limits_and_are_kept() {
         let mut rt = home_ready(WIDE);
         open_thread(&mut rt);
-        // The 440 at first is under the thread's least, so it draws at 460.
-        assert_eq!(rect(&rt, "rail")[2], THREAD_MIN);
+        // The thread starts at 440 when it fits, though a width set by hand is never under 460.
+        settle(&mut rt);
+        assert_eq!(rect(&rt, "rail")[2], THREAD);
+        assert_eq!(rect(&rt, "main")[2], 1200.0 - LEFT - THREAD);
         assert_eq!(rect(&rt, "home")[2], LEFT);
 
         drag_by(&mut rt, "left-handle", -50.0);
@@ -312,8 +321,8 @@ mod tests {
         assert_eq!(rect(&rt, "home")[2], LEFT_MIN);
 
         drag_by(&mut rt, "thread-handle", -100.0);
-        assert_eq!(rect(&rt, "rail")[2], 560.0);
-        assert_eq!(rect(&rt, "rail")[0], 1200.0 - 560.0);
+        assert_eq!(rect(&rt, "rail")[2], THREAD + 100.0);
+        assert_eq!(rect(&rt, "rail")[0], 1200.0 - 540.0);
         // Never so wide that the channel is under 320, nor narrower than 460.
         drag_by(&mut rt, "thread-handle", -1000.0);
         assert_eq!(rect(&rt, "main")[2], CHANNEL_MIN);
@@ -383,13 +392,13 @@ mod tests {
         drag_by(&mut first, "left-handle", -60.0);
         drag_by(&mut first, "thread-handle", -90.0);
         assert_eq!(rect(&first, "home")[2], 240.0);
-        assert_eq!(rect(&first, "rail")[2], 550.0);
+        assert_eq!(rect(&first, "rail")[2], 530.0);
         drop(first);
         // Another run, on the file the first one wrote.
         let mut second = launch_with(Prefs::at(file), WIDE);
         settle(&mut second);
         assert_eq!(rect(&second, "home")[2], 240.0);
-        assert_eq!(rect(&second, "rail")[2], 550.0);
+        assert_eq!(rect(&second, "rail")[2], 530.0);
         std::fs::remove_dir_all(dir).ok();
     }
 
@@ -510,7 +519,7 @@ mod tests {
         );
         assert_eq!(
             value_of(&rt, "Resize the thread"),
-            (460.0, 460.0, 1200.0 - 300.0 - 320.0)
+            (440.0, 460.0, 1200.0 - 300.0 - 320.0)
         );
         // A press focuses the handle; with no movement it changes nothing.
         drag_by(&mut rt, "left-handle", 0.0);
@@ -532,8 +541,13 @@ mod tests {
         // The thread's boundary: Left moves it toward the leading edge, widening the thread.
         drag_by(&mut rt, "thread-handle", 0.0);
         assert_eq!(focused(&rt).as_deref(), Some("thread-handle"));
+        // From 440 a key press first takes it to the least, 460, and no further narrower.
+        key(&mut rt, Key::Left);
+        assert_eq!(rect(&rt, "rail")[2], THREAD_MIN);
         key(&mut rt, Key::Left);
         assert_eq!(rect(&rt, "rail")[2], THREAD_MIN + STEP);
+        key(&mut rt, Key::Right);
+        assert_eq!(rect(&rt, "rail")[2], THREAD_MIN);
         key(&mut rt, Key::Right);
         assert_eq!(rect(&rt, "rail")[2], THREAD_MIN);
         key(&mut rt, Key::End);
@@ -566,6 +580,10 @@ mod tests {
         assert_eq!(w.thread(1200.0), 1200.0 - LEFT - CHANNEL_MIN);
         assert_eq!(w.thread, 700.0);
         assert_eq!(widths(LEFT, 100.0).thread(1400.0), THREAD_MIN);
+        // The width at first draws as it is while it fits; a width set by hand is not under 460.
+        assert_eq!(widths(LEFT, THREAD).thread(1200.0), THREAD);
+        assert_eq!(widths(LEFT, THREAD).thread(1080.0), THREAD);
+        assert_eq!(widths(LEFT, 450.0).thread(1200.0), THREAD_MIN);
         assert_eq!(widths(900.0, THREAD).left(), LEFT_MAX);
         assert_eq!(widths(0.0, THREAD).left(), LEFT_MIN);
     }

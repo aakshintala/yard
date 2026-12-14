@@ -1194,7 +1194,7 @@ fn the_mac_keeps_the_list_beside_the_thread() {
         |st| matches!(st.top(), Screen::Thread(t) if matches!(t.read, ThreadRead::Ready(_))),
     );
     assert!(has(&rt, "rail") && has(&rt, "home") && has(&rt, "needs"));
-    assert_eq!(rect(&rt, "rail")[2], 460.0);
+    assert_eq!(rect(&rt, "rail")[2], 440.0);
     compare(&mut rt, "home-1200-rail");
 
     // Another place picked on the left keeps the thread in the rail.
