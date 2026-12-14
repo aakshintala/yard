@@ -82,6 +82,7 @@ The menu bar is Rune's `native_menu`, with the standard items and these commands
 
 - Every control has a name and a role in the accessibility tree. A test walks the tree of each screen and fails on an unnamed control.
 - Text follows the device's text size at each step up to the largest, with no clipped control. The app builds its kit with `Kit::with_text_scale` from the system's setting, and rendered tests at three sizes use the headless `--text-scale` flag.
+- Every pane that scrolls shows a scroll bar as the device's own do, following its setting. On the Mac that is System Settings, Appearance, "Show scroll bars": when it is "Automatically" or "When scrolling", a thin bar shows over the content while it scrolls and fades after; when it is "Always", the bar is always drawn and the content keeps clear of it. On the iPhone, the thin indicator shows while the content scrolls. The bar shows where the view is in the content and how much is left; on the Mac it can be dragged. No pane hides it.
 - One pass with VoiceOver on each device is an owner step.
 
 ## Where the code lives
@@ -97,6 +98,18 @@ The menu bar is Rune's `native_menu`, with the standard items and these commands
 - No done-when line needs a real window from a lane: a lane's shell may have no screen to open one on. A real window is looked at in an owner step, or by a role in its own session.
 - The repository's check command covers `app/` as well as `yard/`, so a lane's gate compiles and tests the app. The CI job for `app/` runs on every pull request, ends early when nothing under `app/` changed, and is a required check.
 - Nothing can press a control on an iPhone or in its simulator from a script. Each ticket that needs a hand on the phone names an owner step, and parks for it.
+
+## Budget
+
+The Mac app's memory and idle CPU, measured as `app-footprint.md` says, stay within these. A screen or change that crosses a line is fixed, or the line is raised here with the reason, in the same PR. The numbers come from the first measurement (`app-footprint.md`, 2026-12-13): 121 MB at rest, three quarters of it the window's drawing surfaces.
+
+| State | Physical footprint | CPU, averaged over a minute |
+|---|---|---|
+| At rest, window open, a window filling a 16-inch Retina screen | 140 MB | 1% |
+| After an hour of normal use, the same window | 200 MB (OPEN: provisional until measured) | 1% |
+| Hidden or minimised | 140 MB, lowered once the drawing surfaces are released (`app-footprint.md`, Causes and targets) | 0.5% (OPEN: provisional until measured) |
+
+The footprint is `footprint -p`, the number Activity Monitor shows; resident size is not the measure, since most of the footprint sits compressed. Rejected: a budget on resident size, which moves with the system's memory pressure and not with the app.
 
 ## Setting up the address
 
@@ -205,6 +218,7 @@ A device that holds both the installed page and the app would be sent each notif
 
 - The form card of `console-cards.md` version 1, its six field kinds, buttons, starting values and 24 KB bound, under the options question card of console-api.md (The question card). A card above version 1, or with a field kind the app does not know, shows its `card_text` and "This card needs a newer Yard to draw it. Answer it in a reply." A `date` field is a text box that takes `YYYY-MM-DD`, or `YYYY-MM-DDTHH:MM` with `time`, until Rune's date picker can be drawn inside a card.
 - A question has no expiry. Answered, it folds to one row: a tick, the question, the option chosen and Show. Never answered in a closed thread, it is drawn read-only with "Not answered", as a permission card is.
+- The cards `yardd` writes to the owner (console-api.md, One rule for every card to the owner) are drawn with their controls, as the page draws them: "Ask <role>", a park's "Let it continue" and "Hand to a role", and an alert's "Dismiss", each with its line on its effect. Inbox's Needs you carries Dismiss on each alert and "Dismiss alerts" in its heading (console-api.md, Needs you, Dismiss). A card's text form stays under "Show the detail".
 - The confirm card is one component, drawn on System under "Answers recorded for you"; Needs you opens it there. The thread shows the recorded answer's event as the page does, with no card. A confirm card that is not pending stays drawn, with no buttons and one line for its state: `holds` "Holds", `used` "Confirmed", `retracted` "Not what I said", `expired` "Expired <time>", `ended` "Ended", `replaced` "Replaced by a later answer".
 - How the cards write: an answer to a question goes out as a session write, and when the console refuses it as needing a challenge (a `keep_list` question: `challenge_required` or `assertion_required`) the app asks `POST /auth/challenge` for that request's method, path and body, then sends the same body again with `X-Yard-Challenge`, or with `X-Yard-Assertion` when the challenge asks for one. Confirm is always signed that way; "Not what I said" and a permission answer are session writes. The assertion is the device's passkey, the call sign-in uses: the app has it sign the challenge and sends the credential as `X-Yard-Assertion`. A card's write answered 401 `sign_in` (a form answer, a permission answer, a Confirm or a "Not what I said") opens the sign-in sheet and, once the owner has signed in, sends the same submission once more, as an option answer and a reply do; a second 401 shows "Not sent". A permission's input is cut at 2,000 bytes with `input_more`: "Show all" reads the rest from `GET /api/permissions/{id}` and, until it has, the card says so. A number or a date is checked against its `min` and `max`, and a date against the calendar, before it is sent. An option answer carries the files attached in the reply box, as a reply does. An answer that gets no reply reads "Not sent" only once the next read shows its card still waiting, and a read that shows it taken clears the note and files it sent from the reply box, keeping what the owner wrote since; an option answer with no reply is kept with the app's settings until a read says, so leaving the thread or the app does not turn its note and files into a reply to send again; a Confirm or "Not what I said" is checked the same way against System, which reads again on Home's schedule while it is open, and a check whose read fails stays uncertain (never "Not sent") until a read lands; a card the read shows answered, expired or closed loses its pick and its error.
 - While the server sends `card` as a boolean, with no form card's read (`card`, `card_text`, `card_answer`), the app draws the post's text.

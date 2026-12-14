@@ -557,7 +557,16 @@ impl Server {
             // move.md sections 6 and 8: written through the box's clone and
             // the agents App, with what the redactor keeps out of a PR body
             // kept out of the comment too.
-            Command::Export { .. }
+            // A read: the thread as Markdown, from the store alone.
+            Command::Export {
+                topic: Some(topic), ..
+            } => {
+                let store = Store::open_configured(&self.config.get(), self.clock.clone())?;
+                crate::cli::export_topic(&store, *topic)
+            }
+            Command::Export {
+                command: Some(_), ..
+            }
             | Command::Ticket {
                 command: TicketCommand::Return { .. },
             } => self.move_command(request),
@@ -790,7 +799,8 @@ impl Server {
                 command: TicketCommand::Return { ticket, .. },
             } => store.ticket(*ticket)?.repo,
             Command::Export {
-                command: crate::cli::ExportCommand::Github { repo, .. },
+                command: Some(crate::cli::ExportCommand::Github { repo, .. }),
+                ..
             } => repo.clone(),
             _ => unreachable!("matched above"),
         };
@@ -2350,8 +2360,9 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
             .as_ref()
             .filter(|path| path.as_os_str() != "-")
             .map(|_| "prompt_file"),
+        // The caller writes `--out`; the client sends none.
+        Command::Export { out, .. } => out.as_ref().map(|_| "out"),
         Command::Claim { .. }
-        | Command::Export { .. }
         | Command::Decision { .. }
         | Command::Milestone { .. }
         | Command::Settle { .. }
@@ -2496,7 +2507,8 @@ fn claimed_name(command: &Command) -> Option<&str> {
             command: ImportCommand::Github { by, .. },
         }
         | Command::Export {
-            command: crate::cli::ExportCommand::Github { by, .. },
+            command: Some(crate::cli::ExportCommand::Github { by, .. }),
+            ..
         }
         | Command::Answer(crate::cli::AnswerArgs { by, .. })
         | Command::Settle { by, .. }
