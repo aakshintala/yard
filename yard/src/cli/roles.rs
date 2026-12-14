@@ -21,7 +21,8 @@ pub fn by_of(command: &mut Command) -> Option<&mut Option<String>> {
             command: ImportCommand::Github { by, .. },
         }
         | Command::Export {
-            command: ExportCommand::Github { by, .. },
+            command: Some(ExportCommand::Github { by, .. }),
+            ..
         }
         | Command::Answer(AnswerArgs { by, .. })
         | Command::Settle { by, .. }
