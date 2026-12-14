@@ -167,3 +167,26 @@ fn if_changed_with_a_ref_git_cannot_find_checks_anyway() {
         "{text}"
     );
 }
+
+#[test]
+fn if_changed_runs_when_console_api_md_alone_changed() {
+    let dir = hermetic::TempDir::new("console-contract", "api-md-changed");
+    let yard = repo(&dir);
+    let api = yard.join("docs/design/console-api.md");
+    let mut text = std::fs::read_to_string(&api).unwrap();
+    text.push_str("\nA new line.\n");
+    std::fs::write(&api, text).unwrap();
+    git(&dir, &["commit", "-q", "-am", "api"]);
+    let (_, out) = contract(&yard, &["--if-changed", "main"]);
+    assert!(!out.contains("skipped"), "{out}");
+}
+
+#[test]
+fn a_malformed_fixture_no_section_globs_fails_the_fixture_check() {
+    let dir = hermetic::TempDir::new("console-contract", "malformed");
+    let yard = repo(&dir);
+    std::fs::write(yard.join("console/fixtures/stray-extra.json"), "{not json").unwrap();
+    let (output, text) = contract(&yard, &[]);
+    assert!(!output.status.success(), "{text}");
+    assert!(text.contains("fixtures/stray-extra.json:"), "{text}");
+}

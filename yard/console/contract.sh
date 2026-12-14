@@ -125,7 +125,12 @@ def check_all(root, doc):
             errors.append(f"needs-you.json names topic {t} but topics.json does not list it")
 
     for f in glob.glob(os.path.join(root, "fixtures", "**", "*.json"), recursive=True):
-        if HOME_RE.search(open(f).read()):
+        text = open(f).read()
+        try:
+            json.loads(text)  # every fixture parses, not only those a GET section globs
+        except ValueError as e:
+            errors.append(f"{os.path.relpath(f, root)}: {e}")
+        if HOME_RE.search(text):
             errors.append(f"{os.path.relpath(f, root)}: names a home directory")
     return errors, checked
 
