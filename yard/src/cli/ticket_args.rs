@@ -415,6 +415,18 @@ pub struct UnparkArgs {
     #[arg(long, requires = "ran", value_parser = parse_text)]
     #[serde(default)]
     pub ran_as: Option<String>,
+    /// On a `job_failed`, `finding_stuck`, `round_limit` or `no_progress`
+    /// park: the entry, `<model>[:<effort>]`, of any tier's list of the
+    /// parked step that the step's later jobs on this ticket run on, until
+    /// it merges or closes (models.md, section 3). The effort is needed
+    /// when the list holds the model at more than one. A later `--model`
+    /// replaces it.
+    #[arg(
+        long,
+        conflicts_with_all = ["ruling", "ruling_file", "doc", "body", "not_a_gap", "ci_job", "waive_proof", "recheck", "override"]
+    )]
+    #[serde(default)]
+    pub model: Option<String>,
 }
 
 #[derive(Debug, Clone, Args, Serialize, Deserialize)]

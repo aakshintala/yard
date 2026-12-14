@@ -160,6 +160,7 @@ impl World {
                 merge_check: None,
                 migrations: None,
                 quota: Default::default(),
+                models: Default::default(),
                 holder: "lane-a".to_string(),
                 host: "test-host".to_string(),
                 lease: LEASE,
@@ -375,6 +376,7 @@ fn a_build_that_never_ends_parks_with_job_failed_after_the_timeout() {
         effort: None,
         family: "example".to_string(),
         provider: "model:example/builder".to_string(),
+        quota_key: None,
     };
     let mut models = HashMap::new();
     for tier in Tier::ALL {
@@ -969,6 +971,7 @@ fn a_job_stopped_after_a_model_turn_ends_the_run_of_instant_failures() {
                     effort: None,
                     family: "a".to_string(),
                     provider: "p-a".to_string(),
+                    quota_key: None,
                 }],
             );
             inner.use_tokens(Some(100));

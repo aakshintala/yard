@@ -532,6 +532,7 @@ pub(super) fn run_pass(
             main_checks,
             waits: env.config.waits,
             quota: env.config.quota.clone(),
+            models: env.config.models.clone(),
             environment_hints,
             docs,
             merge,
