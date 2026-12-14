@@ -60,8 +60,8 @@ system-list "" 300 76 900 724 bg=#e0e0e0 ink=#202020
 - "Switchyard has it; t-41, t-49 wait on it." 372 -352 780 12 empty
 - "Failed: test (run 7 on ubuntu-latest)." 372 -324 780 20 empty
 - "Flywheel has it; t-39 wait on it." 372 -302 780 12 empty
-- "3 tickets wait for Design to start them" 372 -274 780 20 empty
-- "Since 2 Dec 09:50." 372 -252 780 12 empty
+- "Design has no daily budget" 372 -274 780 20 empty
+- "3 posts to it since 2 Dec 09:50 started nothing." 372 -252 780 12 empty
 - "A topic waits for Surveyor to triage it" 372 -224 780 20 empty
 - "Since 2 Dec 10:06." 372 -202 780 12 empty
 - "Machines" 336 -166 65 21 empty

@@ -30,8 +30,8 @@ system-list "" 0 48 390 730 bg=#e0e0e0 ink=#202020
 - "The last good one to second disk is 38 h old." 52 173 310 12 bg=#e0e0e0 ink=#606060
 - "t-49 is running longer than it should" 52 201 310 20 bg=#e0e0e0 ink=#202020
 - "It holds its lane until it ends." 52 223 310 12 bg=#e0e0e0 ink=#606060
-- "3 tickets wait for Design to start them" 52 251 310 20 bg=#e0e0e0 ink=#202020
-- "Since 2 Dec 09:50." 52 273 310 12 bg=#e0e0e0 ink=#606060
+- "Design has no daily budget" 52 251 310 20 bg=#e0e0e0 ink=#202020
+- "3 posts to it since 2 Dec 09:50 started nothing." 52 273 310 12 bg=#e0e0e0 ink=#606060
 - "A topic waits for Surveyor to triage it" 52 301 310 20 bg=#e0e0e0 ink=#202020
 - "Since 2 Dec 10:06." 52 323 310 12 bg=#e0e0e0 ink=#606060
 - "Machines" 16 359 65 21 bg=#e0e0e0 ink=#202020

@@ -513,6 +513,48 @@ fn a_read_that_fails_keeps_the_last_and_draws_yardd_not_answering() {
     compare(&mut rt, "system-not-answering");
 }
 
+/// The start line of the page drawn when the read fails, over `body`.
+fn start_line(body: &str) -> String {
+    let (fake, mut rt) = system(body, WIDE);
+    fake.fall_silent();
+    rt.update(|st, _| super::system::refresh(st));
+    until(&mut rt, |st| {
+        find_ref(st).is_some_and(|s| s.failed_at.is_some() && !s.busy())
+    });
+    rt.frame(1.0 / 60.0);
+    texts(&rt)
+        .into_iter()
+        .find(|t| t.starts_with("Start it on "))
+        .unwrap_or_default()
+}
+
+#[test]
+fn the_start_line_counts_running_jobs_not_tickets() {
+    // Three tickets run in the fixture, on hosts using four job slots: four jobs.
+    let said = start_line(SYSTEM);
+    assert!(
+        said.ends_with(" The 4 running jobs pick up where they left off."),
+        "{said}"
+    );
+    // A held lane has a ticket and no job; one job on one ticket reads in the singular.
+    let one = start_line(&edited(SYSTEM, |v| {
+        v["hosts"][0]["jobs_busy"] = 1.into();
+        v["hosts"][1]["jobs_busy"] = 0.into();
+    }));
+    assert!(
+        one.ends_with(" The 1 running job picks up where it left off."),
+        "{one}"
+    );
+    let none = start_line(&edited(SYSTEM, |v| {
+        v["hosts"][0]["jobs_busy"] = 0.into();
+        v["hosts"][1]["jobs_busy"] = 0.into();
+    }));
+    assert!(
+        none.starts_with("Start it on ") && !none.contains("running job"),
+        "{none}"
+    );
+}
+
 /// The nav with `slug` hidden.
 fn hiding(fake: &Fake, slug: &str) {
     let mut nav: Value = serde_json::from_str(crate::fixtures::nav::NAV).unwrap();
@@ -551,6 +593,137 @@ fn hide_is_under_more_on_a_channel_and_sends_hidden() {
         "{urls:?}"
     );
     assert_eq!(sent(&fake, "/hidden"), [json!({ "hidden": true })]);
+}
+
+/// The channel `flaky-tests` open from Home, its nav read.
+fn flaky(fake: &Arc<Fake>) -> Runtime<State> {
+    let mut rt = home_on(fake, WIDE);
+    rt.click("channel-flaky-tests");
+    until(
+        &mut rt,
+        |st| matches!(st.top(), Screen::Channel(c) if c.nav.is_some()),
+    );
+    rt.frame(1.0 / 60.0);
+    rt
+}
+
+/// Whether the open channel shows `flaky-tests` as hidden, and the line under its header.
+fn channel_state(rt: &mut Runtime<State>) -> (bool, Option<String>) {
+    let hidden = |st: &State| match st.top() {
+        Screen::Channel(c) => c
+            .nav
+            .as_ref()
+            .and_then(|n| n.works.iter().find(|w| w.slug == "flaky-tests"))
+            .map(|w| w.hidden),
+        _ => None,
+    };
+    let line = |st: &State| match st.top() {
+        Screen::Channel(c) => c.line.clone(),
+        _ => None,
+    };
+    (read(rt, |st| hidden(st) == Some(true)), read_with(rt, line))
+}
+
+fn read_with<T>(rt: &mut Runtime<State>, get: impl Fn(&State) -> T) -> T {
+    let mut out = None;
+    read(rt, |st| {
+        out = Some(get(st));
+        true
+    });
+    out.unwrap()
+}
+
+#[test]
+fn a_second_press_while_a_hide_is_out_is_ignored_and_the_late_answer_cannot_undo_show() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = flaky(&fake);
+    fake.hold_writes();
+    rt.click("channel-more");
+    rt.frame(1.0 / 60.0);
+    rt.click("channel-hide");
+    let mut tries = 0;
+    while sent(&fake, "/hidden").is_empty() && tries < 200 {
+        rt.frame(1.0 / 60.0);
+        tries += 1;
+    }
+    // Hide is out: More is off, and a Show (or a second Hide) sent by any path is not sent.
+    assert!(read(&mut rt, |st| st.hiding == ["flaky-tests"]));
+    rt.update(|st, _| {
+        super::hide::set(st, "flaky-tests".into(), false, false);
+        super::hide::set(st, "flaky-tests".into(), true, false);
+    });
+    rt.click("channel-more");
+    rt.frame(1.0 / 60.0);
+    assert!(!read(&mut rt, |st| st.channel_more));
+    assert_eq!(sent(&fake, "/hidden"), [json!({ "hidden": true })]);
+    fake.release_writes();
+    until(&mut rt, |st| st.hiding.is_empty());
+    assert_eq!(channel_state(&mut rt), (true, None));
+    // The answer is in: Show is sent now, and its answer is the last word.
+    rt.frame(1.0 / 60.0);
+    rt.click("channel-show");
+    until(&mut rt, |st| st.hiding.is_empty());
+    assert_eq!(
+        sent(&fake, "/hidden"),
+        [json!({ "hidden": true }), json!({ "hidden": false })]
+    );
+    assert_eq!(channel_state(&mut rt), (false, None));
+}
+
+/// A hide whose reply is lost; `after` is the nav the console serves once it is stored.
+fn lost_hide(stored: bool) -> (Arc<Fake>, Runtime<State>) {
+    let fake = Arc::new(Fake::console());
+    let mut rt = flaky(&fake);
+    fake.lose_writes(stored);
+    if stored {
+        hiding(&fake, "flaky-tests");
+    }
+    fake.hold_reads("/api/nav");
+    rt.click("channel-more");
+    rt.frame(1.0 / 60.0);
+    rt.click("channel-hide");
+    let mut tries = 0;
+    while sent(&fake, "/hidden").is_empty() && tries < 200 {
+        rt.frame(1.0 / 60.0);
+        tries += 1;
+    }
+    (fake, rt)
+}
+
+#[test]
+fn a_hide_whose_reply_was_lost_stays_uncertain_until_the_nav_says_it_was_taken() {
+    let (fake, mut rt) = lost_hide(true);
+    // The check is waiting on its read: the owner is told it is checking, not that it failed,
+    // and the channel is held.
+    until(
+        &mut rt,
+        |st| matches!(st.top(), Screen::Channel(c) if c.line.as_deref().is_some_and(|l| l.starts_with("Yard did not answer. Checking"))),
+    );
+    assert!(read(&mut rt, |st| st.hiding == ["flaky-tests"]));
+    assert!(!texts(&rt).iter().any(|t| t.starts_with("Not sent")));
+    fake.release_reads();
+    until(&mut rt, |st| st.hiding.is_empty());
+    rt.frame(1.0 / 60.0);
+    assert_eq!(channel_state(&mut rt), (true, None));
+    assert!(has(&rt, "channel-show"), "{:?}", texts(&rt));
+    assert!(!texts(&rt).iter().any(|t| t.starts_with("Not sent")));
+}
+
+#[test]
+fn a_hide_that_never_arrived_says_not_sent_once_the_nav_shows_it_unchanged() {
+    let (fake, mut rt) = lost_hide(false);
+    until(
+        &mut rt,
+        |st| matches!(st.top(), Screen::Channel(c) if c.line.as_deref().is_some_and(|l| l.starts_with("Yard did not answer. Checking"))),
+    );
+    fake.release_reads();
+    until(&mut rt, |st| st.hiding.is_empty());
+    rt.frame(1.0 / 60.0);
+    assert_eq!(
+        channel_state(&mut rt),
+        (false, Some("Not sent: Yard did not answer".into()))
+    );
+    assert!(has(&rt, "channel-more"), "{:?}", texts(&rt));
 }
 
 #[test]

@@ -285,9 +285,18 @@ fn trouble(sys: &client::System, now: i64) -> Vec<Row> {
     }
     for t in &sys.trouble {
         let role = home::name(&t.role);
+        let since = super::when(t.since);
+        let mut line = format!("Since {since}.");
         let says = match (t.kind.as_str(), t.count) {
-            ("unstarted", 1) => format!("A ticket waits for {role} to start it"),
-            ("unstarted", n) => format!("{n} tickets wait for {role} to start them"),
+            // console-api.md, GET /api/system: "<Role> has no daily budget: <count> posts to it
+            // since <time> started nothing." The count is posts, not tickets.
+            ("unstarted", n) => {
+                line = format!(
+                    "{n} post{} to it since {since} started nothing.",
+                    if n == 1 { "" } else { "s" }
+                );
+                format!("{role} has no daily budget")
+            }
             ("untriaged", 1) => format!("A topic waits for {role} to triage it"),
             ("untriaged", n) => format!("{n} topics wait for {role} to triage them"),
             (kind, n) => format!("{role}: {kind} ({n})"),
@@ -295,7 +304,7 @@ fn trouble(sys: &client::System, now: i64) -> Vec<Row> {
         out.push(Row {
             mark: Mark::Watch,
             says,
-            line: format!("Since {}.", super::when(t.since)),
+            line,
             opens: t
                 .topic
                 .and_then(|id| u64::try_from(id).ok())
@@ -1288,19 +1297,21 @@ pub(super) fn page(
             .start_command
             .as_ref()
             .map_or(String::new(), |c| format!(" with `{c}`"));
-        let n = sys.running.len();
+        // Jobs, not tickets: `running[]` is a row per ticket with a job or a held lane, so the
+        // count is the job slots in use. None in use, and there is nothing to pick up.
+        let n: u32 = sys.hosts.iter().map(|h| h.jobs_busy).sum();
+        let picks = match n {
+            0 => String::new(),
+            1 => " The 1 running job picks up where it left off.".into(),
+            n => format!(" The {n} running jobs pick up where they left off."),
+        };
         out.push(
-            text(format!(
-                "Start it on {host}{with}. The {n} running job{} pick{} up where {} left off.",
-                if n == 1 { "" } else { "s" },
-                if n == 1 { "s" } else { "" },
-                if n == 1 { "it" } else { "they" }
-            ))
-            .font(k.ty.small)
-            .color(k.c.text_base)
-            .wrap()
-            .w_full()
-            .key("system-start"),
+            text(format!("Start it on {host}{with}.{picks}"))
+                .font(k.ty.small)
+                .color(k.c.text_base)
+                .wrap()
+                .w_full()
+                .key("system-start"),
         );
     }
     out.extend(facts(sys, k));
@@ -1347,6 +1358,27 @@ mod tests {
         assert_eq!((at, early), (NOW + DAY, 1));
         q.resets_at = Some(NOW + 5 * DAY);
         assert!(matches!(runway(&q, NOW), Runway::RunsOut { early: 4, .. }));
+    }
+
+    #[test]
+    fn an_unstarted_role_says_it_has_no_daily_budget_and_counts_posts() {
+        let mut sys = read(SYSTEM);
+        let rows = trouble(&sys, NOW);
+        let row = rows
+            .iter()
+            .find(|r| r.says == "Design has no daily budget")
+            .expect("the role with no daily budget is named");
+        assert!(
+            row.line.starts_with("3 posts to it since ") && row.line.ends_with(" started nothing."),
+            "{}",
+            row.line
+        );
+        assert!(!rows.iter().any(|r| r.says.contains("ticket")));
+        let at = sys.trouble.iter().position(|t| t.kind == "unstarted");
+        sys.trouble[at.unwrap()].count = 1;
+        let rows = trouble(&sys, NOW);
+        let one = rows.iter().find(|r| r.says == "Design has no daily budget");
+        assert!(one.unwrap().line.starts_with("1 post to it since "));
     }
 
     #[test]

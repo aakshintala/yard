@@ -969,3 +969,7 @@
 1691 yard/src/store/mod.rs
 # t-778: the tests that unpark refuses a questions park, with or without a ruling or --recheck, stay beside the parked_on_questions tests
 2363 yard/src/cli/tests/parks.rs
+# t-304: a channel carries whether its Hide or Show is out, so the header turns the button off and a late answer can not undo the last press
+2060 app/src/ui/channel.rs
+# t-304: the drawing helper checks a text under the System header on the part that shows, and its test beside it
+1808 app/src/ui_tests.rs

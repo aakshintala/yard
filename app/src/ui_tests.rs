@@ -225,6 +225,14 @@ fn colours(w: u32, h: u32, rgba: &[u8], scale: f32, rect: [f32; 4]) -> String {
     format!("bg={} ink={}", hex(bg), hex(ink))
 }
 
+/// The part of `rect` at or below `top`, or none when it is all above: a text scrolled up under
+/// the header is checked on what shows of it, and is passed over only when nothing does.
+fn below(rect: [f32; 4], top: f32) -> Option<[f32; 4]> {
+    let [x, y, w, h] = rect;
+    let cut = (top - y).max(0.0);
+    (cut < h).then_some([x, y + cut, w, h - cut])
+}
+
 /// The drawing of a screen and any sheet over it: each keyed element of the app and each text,
 /// with where it sits and the colours rendered there, in tree order.
 fn drawing(rt: &mut Runtime<State>) -> String {
@@ -409,13 +417,15 @@ fn drawing(rt: &mut Runtime<State>) -> String {
             continue;
         }
         // A text that begins above the screen, or above System's list after it, has scrolled up
-        // under the header: the pixels at its place are the header's glyph tips, which differ with
-        // the host's rasteriser.
-        let top = match list {
-            Some((at, ly)) if i > at => ly,
-            _ => screen[1],
+        // under the header: the pixels there are the header's glyph tips, which differ with the
+        // host's rasteriser. A text of System's list is checked on the part below the list's
+        // top, and passed over only when nothing of it shows; any other, on or off the screen.
+        let end = e.rect[1] + e.rect[3];
+        let seen = match list {
+            _ if text.is_none() || end <= screen[1] => Some(e.rect),
+            Some((at, ly)) if i > at => below(e.rect, ly),
+            _ => (e.rect[1] >= screen[1]).then_some(e.rect),
         };
-        let cut_by_top = text.is_some() && e.rect[1] < top && e.rect[1] + e.rect[3] > screen[1];
         let [x, y, rw, rh] = e.rect.map(f32::round);
         out += &format!(
             "{} {:?} {x} {y} {rw} {rh} {}",
@@ -423,10 +433,10 @@ fn drawing(rt: &mut Runtime<State>) -> String {
             text.unwrap_or(""),
             if under_bar {
                 "under the bar".to_owned()
-            } else if cut_by_top {
-                "cut by the top".to_owned()
+            } else if let Some(seen) = seen {
+                colours(w, h, &rgba, scale, seen)
             } else {
-                colours(w, h, &rgba, scale, e.rect)
+                "cut by the top".to_owned()
             }
         );
         if let Some(label) = &e.label {
@@ -1762,4 +1772,37 @@ fn mac_home_title_sits_below_the_window_controls_at_600_and_1200() {
             "home-title top {y} is under the controls at {size:?}"
         );
     }
+}
+
+#[test]
+fn a_text_under_the_header_is_checked_on_what_shows_of_it() {
+    // Only the part below the top is sampled; a text wholly above it has none.
+    assert_eq!(
+        below([4.0, 46.0, 30.0, 20.0], 48.0),
+        Some([4.0, 48.0, 30.0, 18.0])
+    );
+    assert_eq!(
+        below([4.0, 50.0, 30.0, 20.0], 48.0),
+        Some([4.0, 50.0, 30.0, 20.0])
+    );
+    assert_eq!(below([4.0, 20.0, 30.0, 20.0], 48.0), None);
+    // A 20x20 white screen with a black stroke at row 6, at scale 1, under a text whose
+    // box is rows 0 to 10 and whose top is row 4.
+    let paint = |rows: std::ops::Range<usize>| {
+        let mut rgba = vec![255u8; 20 * 20 * 4];
+        for row in rows {
+            for px in 0..20 {
+                let i = (row * 20 + px) * 4;
+                rgba[i..i + 3].fill(0);
+            }
+        }
+        rgba
+    };
+    let box_ = [0.0, 0.0, 20.0, 10.0];
+    let seen = |rgba: &[u8]| colours(20, 20, rgba, 1.0, below(box_, 4.0).unwrap());
+    // Ink that shows is in the line; the same ink above the top, under the header, is not, and
+    // ink that disappears from what shows changes the line.
+    assert_eq!(seen(&paint(6..7)), "bg=#e0e0e0 ink=#000000");
+    assert_eq!(seen(&paint(0..4)), "bg=#e0e0e0 ink=#e0e0e0");
+    assert_ne!(seen(&paint(6..7)), seen(&paint(0..4)));
 }

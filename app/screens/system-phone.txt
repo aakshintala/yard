@@ -24,8 +24,8 @@ system-list "" 0 48 390 730 bg=#e0e0e0 ink=#202020
 - "Switchyard has it; t-41, t-49 wait on it." 52 -568 310 12 empty
 - "Failed: test (run 7 on ubuntu-latest)." 52 -540 310 20 empty
 - "Flywheel has it; t-39 wait on it." 52 -518 310 12 empty
-- "3 tickets wait for Design to start them" 52 -490 310 20 empty
-- "Since 2 Dec 09:50." 52 -468 310 12 empty
+- "Design has no daily budget" 52 -490 310 20 empty
+- "3 posts to it since 2 Dec 09:50 started nothing." 52 -468 310 12 empty
 - "A topic waits for Surveyor to triage it" 52 -440 310 20 empty
 - "Since 2 Dec 10:06." 52 -418 310 12 empty
 - "Machines" 16 -382 65 21 empty

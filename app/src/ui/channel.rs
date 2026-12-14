@@ -168,6 +168,8 @@ pub struct Channel {
     pub sending: bool,
     /// Why the last send failed.
     pub line: Option<String>,
+    /// A Hide or Show of this channel is out, or its answer is being checked (`hide.rs`).
+    pub(super) hiding: bool,
     /// The send that got no answer, until a read says whether it went through.
     unsure: Option<Unsure>,
     /// Bumped by every read of the newest page; an answer to an older one changes nothing.
@@ -204,6 +206,7 @@ impl Channel {
             files: Vec::new(),
             sending: false,
             line: None,
+            hiding: false,
             unsure: None,
             round: 0,
             fresh: None,

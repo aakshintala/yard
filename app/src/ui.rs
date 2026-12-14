@@ -144,6 +144,9 @@ pub struct State {
     pub about: bool,
     /// A channel's More menu is open (`hide.rs`).
     channel_more: bool,
+    /// The works whose Hide or Show is out or being checked: one write at a time for each, so a
+    /// late answer can not undo the owner's last press (`hide.rs`).
+    hiding: Vec<String>,
     /// Bumped by every read; an answer to an older one changes nothing.
     attempt: u64,
     /// Bumped by every read of Settings; only the newest lands.
@@ -270,6 +273,7 @@ impl State {
             device,
             about: false,
             channel_more: false,
+            hiding: Vec::new(),
             attempt: 0,
             settings_read: 0,
             #[cfg(test)]

@@ -60,8 +60,8 @@ system-list "" 300 76 900 724 bg=#e0e0e0 ink=#202020
 - "Switchyard has it; t-41, t-49 wait on it." 372 198 780 12 bg=#e0e0e0 ink=#606060
 - "Failed: test (run 7 on ubuntu-latest)." 372 226 780 20 bg=#e0e0e0 ink=#202020
 - "Flywheel has it; t-39 wait on it." 372 248 780 12 bg=#e0e0e0 ink=#606060
-- "3 tickets wait for Design to start them" 372 276 780 20 bg=#e0e0e0 ink=#202020
-- "Since 2 Dec 09:50." 372 298 780 12 bg=#e0e0e0 ink=#606060
+- "Design has no daily budget" 372 276 780 20 bg=#e0e0e0 ink=#202020
+- "3 posts to it since 2 Dec 09:50 started nothing." 372 298 780 12 bg=#e0e0e0 ink=#606060
 - "A topic waits for Surveyor to triage it" 372 326 780 20 bg=#e0e0e0 ink=#202020
 - "Since 2 Dec 10:06." 372 348 780 12 bg=#e0e0e0 ink=#606060
 - "Machines" 336 384 65 21 bg=#e0e0e0 ink=#202020
