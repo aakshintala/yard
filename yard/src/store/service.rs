@@ -141,6 +141,7 @@ struct CostRow {
     cost_usd: Option<f64>,
     runner_estimated: bool,
     started: bool,
+    started_at: i64,
 }
 
 fn upper_median(mut values: Vec<f64>) -> f64 {
@@ -260,7 +261,8 @@ impl Store {
     ) -> Result<Vec<CostRow>, StoreError> {
         let mut statement = self.conn.prepare(&format!(
             "SELECT tickets.id, jobs.kind, jobs.tier, jobs.tokens, jobs.cost_usd,
-                    COALESCE(jobs.cost_estimated, 1) = 1, jobs.handle IS NOT NULL
+                    COALESCE(jobs.cost_estimated, 1) = 1, jobs.handle IS NOT NULL,
+                    jobs.started_at
              FROM jobs JOIN runs ON runs.id = jobs.run_id
              JOIN tickets ON tickets.id = runs.ticket_id
              WHERE {filter} AND jobs.kind != ?2"
@@ -276,6 +278,7 @@ impl Store {
                     cost_usd: row.get(4)?,
                     runner_estimated: row.get(5)?,
                     started: row.get(6)?,
+                    started_at: row.get(7)?,
                 })
             })?
             .collect::<Result<_, _>>()?;
@@ -322,14 +325,20 @@ impl Store {
     }
 
     /// What `ticket` spent by [`BrakeSpend`], its jobs with no cost counted
-    /// at `medians`.
+    /// at `medians`; with `until`, only the jobs started by then (the cost
+    /// at a stop that recorded none).
     pub fn brake_spend(
         &self,
         ticket: TicketId,
         medians: &JobCostMedians,
+        until: Option<Timestamp>,
     ) -> Result<BrakeSpend, StoreError> {
         let rows = self.cost_rows("tickets.id = ?1", &ticket.0)?;
-        Ok(brake_spend(rows.iter(), medians))
+        let by = until.map_or(i64::MAX, |at| at.0);
+        Ok(brake_spend(
+            rows.iter().filter(|row| row.started_at <= by),
+            medians,
+        ))
     }
 
     /// How many ended jobs that started recorded no cost, by step (job

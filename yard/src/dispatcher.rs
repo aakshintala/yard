@@ -3440,20 +3440,18 @@ pub type Medians = HashMap<String, RepoSpends>;
 /// recorded cost, and a started job with none at the median of its step and
 /// tier, else of its step, else $0 ([`BrakeSpend`]), on both sides. Checked
 /// at launch and before each job starts. Wall time is not spend and is not
-/// braked on. Once a role unparks a ticket the brake stopped, it does not
-/// stop that ticket again.
+/// braked on. An unpark arms the brake again: it stops the ticket once more
+/// past its cost at the last stop plus the limit (DECISION-spend-1).
 pub fn brake(
     store: &Store,
     ticket: TicketId,
     medians: &mut Medians,
     factor: u32,
 ) -> Result<bool, StoreError> {
-    if store
-        .events(ticket)?
-        .iter()
-        .any(|event| event.name == SPEND_STOPPED)
-    {
-        return Ok(false);
+    let events = store.events(ticket)?;
+    let last_stop = events.iter().rposition(|event| event.name == SPEND_STOPPED);
+    if last_stop.is_some_and(|at| !events[at..].iter().any(|event| event.name == UNPARKED)) {
+        return Ok(false); // the stop still holds
     }
     let repo = store.ticket(ticket)?.repo;
     if !medians.contains_key(&repo) {
@@ -3475,10 +3473,23 @@ pub fn brake(
             None => return Ok(false),
         },
     };
-    let spend = store.brake_spend(ticket, &spends.medians)?;
+    // A stop from the old token brake recorded no cost: its cost is
+    // rebuilt from the jobs started by then.
+    let stopped_at = match last_stop.map(|at| &events[at]) {
+        None => 0.0,
+        Some(stop) => match stop.payload["cost_usd"].as_f64() {
+            Some(cost) => cost,
+            None => {
+                store
+                    .brake_spend(ticket, &spends.medians, Some(stop.at))?
+                    .cost_usd
+            }
+        },
+    };
+    let spend = store.brake_spend(ticket, &spends.medians, None)?;
     // A cost of zero is a cost, so a median of $0 stops a ticket that spent
     // anything.
-    if spend.cost_usd <= f64::from(factor) * median.cost_usd {
+    if spend.cost_usd <= stopped_at + f64::from(factor) * median.cost_usd {
         return Ok(false);
     }
     let payload = json!({
