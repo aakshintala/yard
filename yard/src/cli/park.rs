@@ -187,12 +187,12 @@ pub(super) fn decision_record(
 }
 
 pub(super) fn settle_command(command: &Command, store: &Store) -> Result<Output, CliError> {
-    let Command::Settle {
+    let Command::Settle(SettleArgs {
         ticket,
         by,
         findings,
         text,
-    } = command
+    }) = command
     else {
         return Err(not_this_command(command));
     };

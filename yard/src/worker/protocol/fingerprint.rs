@@ -14,8 +14,10 @@ use super::PROTOCOL;
 
 /// Each protocol number and the fingerprint of the messages it names, oldest
 /// first. A change to the messages appends `(PROTOCOL + 1, its fingerprint)`
-/// and raises `PROTOCOL` to match; an entry is never edited.
-const HISTORY: &[(u32, u64)] = &[(1, 0x85d6_c21d_6a70_5e95)];
+/// and raises `PROTOCOL` to match; an entry is never edited once a build that
+/// speaks it has been deployed (protocol 1 was re-recorded when main merged in
+/// before its first deploy).
+const HISTORY: &[(u32, u64)] = &[(1, 0x759c_1959_d5b4_a05b)];
 
 /// `source` up to its test module (a `#[cfg(test)]` before a `mod`).
 fn before_tests(source: &str) -> &str {

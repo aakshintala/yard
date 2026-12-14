@@ -437,10 +437,20 @@ impl Listener {
             return;
         }
         self.shared.workers.ack(&host);
+        // The guards the register named, then those of each heartbeat the
+        // cleanup takes: what the next heartbeat's guards are judged against.
+        let mut named = guards.clone();
         // Before the connection is anyone's to call through.
         let early = match review {
             true => Ok(Vec::new()),
-            false => self.clean_forgotten(&host, &connection, &mut reader, expires_at, &proof),
+            false => self.clean_forgotten(
+                &host,
+                &connection,
+                &mut reader,
+                expires_at,
+                &proof,
+                &mut named,
+            ),
         };
         let early = match early {
             Ok(early) => early,
@@ -488,7 +498,7 @@ impl Listener {
                 let freed = Store::open_configured(&self.config.get(), Arc::new(SystemClock))
                     .map_err(ServiceError::from)
                     .and_then(|store| {
-                        super::dead_holds::drop_dead_holds(&store, &self.shared, &host, named)
+                        super::dead_holds::drop_dead_holds(&store, &self.shared, &host, named, &[])
                             .map_err(ServiceError::from)
                     });
                 if let Err(error) = freed {
@@ -497,10 +507,11 @@ impl Listener {
             }
             self.reserve(&host, connection.clone(), jobs, guards);
         }
-        // Opened at the first `log.append`, and kept for the connection.
-        // Opened at the review worker's first answer, and kept for the
-        // connection: what its receipts are written to.
-        let mut stores: (Option<Store>, Option<Store>) = (None, None);
+        // Opened at the first `log.append` or heartbeat that names guards, and
+        // kept for the connection. Opened at the review worker's first answer,
+        // and kept for the connection: what its receipts are written to. Then
+        // the guards the worker last named on this connection.
+        let mut stores: (Option<Store>, Option<Store>, Option<Vec<String>>) = (None, None, named);
         // Each way out says why in yardd's log (t-719): a line it cannot
         // read, silence, the worker's own close, or its token.
         loop {
@@ -577,11 +588,16 @@ impl Listener {
         review: bool,
         expires_at: Option<i64>,
         message: Message,
-        stores: &mut (Option<Store>, Option<Store>),
+        stores: &mut (Option<Store>, Option<Store>, Option<Vec<String>>),
     ) {
-        let (log_store, receipt_store) = stores;
+        let (log_store, receipt_store, named) = stores;
         match message {
-            Message::Heartbeat { seq, gauges, .. } => {
+            Message::Heartbeat {
+                seq,
+                gauges,
+                guards,
+                ..
+            } => {
                 let ack = Message::HeartbeatAck {
                     seq,
                     token_expires_at: expires_at,
@@ -593,6 +609,10 @@ impl Listener {
                 // disk read this reading until the next.
                 if gauges.is_some() && !review {
                     self.shared.slots(host).set_gauges(gauges);
+                }
+                if !review {
+                    let config = self.config.get();
+                    super::dead_holds::beat(&config, &self.shared, host, guards, log_store, named);
                 }
             }
             Message::LogAppend { job, from, events } => {
@@ -833,6 +853,7 @@ impl Listener {
         reader: &mut impl BufRead,
         expires_at: Option<i64>,
         proof: &Proof,
+        named: &mut Option<Vec<String>>,
     ) -> Result<Vec<Message>, String> {
         let dead = || "the worker's token is no longer live".to_string();
         let store = Store::open_configured(&self.config.get(), Arc::new(SystemClock))
@@ -844,6 +865,7 @@ impl Listener {
             }
         }
         let mut early = Vec::new();
+        let mut beats_store = None;
         for ticket in tickets {
             let repo = store.ticket(ticket).map_err(|e| e.to_string())?.repo;
             let id = connection.next_id();
@@ -869,7 +891,12 @@ impl Listener {
                 let step = connection
                     .gated(|| -> Result<bool, String> {
                         match message {
-                            Message::Heartbeat { seq, gauges, .. } => {
+                            Message::Heartbeat {
+                                seq,
+                                gauges,
+                                guards,
+                                ..
+                            } => {
                                 connection
                                     .send(&Message::HeartbeatAck {
                                         seq,
@@ -883,6 +910,18 @@ impl Listener {
                                 if gauges.is_some() {
                                     self.shared.slots(host).set_gauges(gauges);
                                 }
+                                // And its guards, so the hold of one that
+                                // ends meanwhile is freed at this heartbeat or
+                                // the next.
+                                let config = self.config.get();
+                                super::dead_holds::beat(
+                                    &config,
+                                    &self.shared,
+                                    host,
+                                    guards,
+                                    &mut beats_store,
+                                    named,
+                                );
                                 Ok(false)
                             }
                             Message::Reply { id: got, .. } if got == id => Ok(true),
@@ -1392,6 +1431,8 @@ fn same(a: &[u8], b: &[u8]) -> bool {
 mod tests {
     use super::*;
     use crate::testing::wait::{self, wait_until};
+
+    mod dead_holds;
     use std::cell::Cell;
     use std::io::{Read, Write};
 
@@ -1520,72 +1561,6 @@ mod tests {
         let answer = reply(&mut BufReader::new(stream.try_clone().unwrap()), "answer");
         assert!(answer.contains("registered"), "{answer}");
         stream
-    }
-
-    /// t-718: yardd starts with a worker host awaited and an ended, claimed
-    /// hold in its store. The worker's first register cannot name its guards,
-    /// so the hold is kept; a reconnect that names only another guard
-    /// frees the dead hold from the store and the live slots, and the hold
-    /// whose guard is named stays.
-    #[test]
-    fn a_later_register_frees_a_hold_kept_while_the_guards_were_unknown() {
-        let dir = crate::testing::temp_path("listen-dead-hold");
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        crate::testing::remove_at_exit(&dir);
-        let tcp = TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = tcp.local_addr().unwrap().to_string();
-        let config = config(&dir, &addr, TOKEN);
-        let store = Store::open_configured(&config, Arc::new(SystemClock)).unwrap();
-        let id = crate::store::testing::ticket(&store, "t", &[]).id;
-        let run = store.start_run(id, "lane-host").unwrap();
-        let job = store.new_job(run, id, JobKind::Build).unwrap().key;
-        let hold = |tag: &str, slot: u32| crate::store::SlotHold {
-            key: format!("{job}{}{tag}", super::super::slot::MARK),
-            host: "lane-host".to_string(),
-            ticket: Some(id.0),
-            repo: "example/widgets".to_string(),
-            slot,
-            builds: None,
-            mem_mb: 0,
-            disk_gb: 0,
-            until_ms: Some(1),
-            claim_by_ms: None,
-            guard_pid: None,
-        };
-        let (dead, live) = (hold("dead", 1), hold("live", 2));
-        store.keep_slot_hold(&dead).unwrap();
-        store.keep_slot_hold(&live).unwrap();
-        let shared = Arc::new(Shared::new(1));
-        shared.lock().awaiting.insert("lane-host".to_string());
-        let listener = Listener {
-            config: config.clone().into(),
-            yard: PathBuf::from("yard"),
-            shared: shared.clone(),
-            silence: SILENCE,
-        };
-        std::thread::spawn(move || listener.serve(tcp));
-        let keys = |store: &Store| -> Vec<String> {
-            let held = store.slot_holds("lane-host").unwrap();
-            held.into_iter().map(|hold| hold.key).collect()
-        };
-        // The first register names no guards: nothing is dropped.
-        let first = register_with(&addr, None);
-        wait_until("the first reserve", || shared.lock().awaiting.is_empty());
-        assert_eq!(keys(&store), vec![dead.key.clone(), live.key.clone()]);
-        assert_eq!(shared.slots("lane-host").number(&dead.key), Some(1));
-        drop(first);
-        wait_until("the connection to drop", || {
-            shared.workers.get("lane-host").is_none()
-        });
-        // The reconnect names the live guard only.
-        let _second = register_with(&addr, Some(vec![live.key.clone()]));
-        wait_until("the dead hold to be freed", || {
-            keys(&store) == vec![live.key.clone()]
-        });
-        assert_eq!(shared.slots("lane-host").number(&dead.key), None);
-        assert_eq!(shared.slots("lane-host").number(&live.key), Some(2));
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A worker holding many finished job dirs still registers: its register
@@ -1981,6 +1956,7 @@ mod tests {
             seq,
             running: 0,
             gauges: None,
+            guards: None,
         }
         .line()
     }
@@ -2659,6 +2635,7 @@ mod tests {
             seq,
             running: 0,
             gauges: None,
+            guards: None,
         };
         // Live: acked.
         stream.write_all(beat(1).line().as_bytes()).unwrap();
@@ -3269,6 +3246,7 @@ mod tests {
                 output: JobOutput::Review {
                     findings: Vec::new(),
                     blocks_main: Vec::new(),
+                    notes: Vec::new(),
                 },
                 files: Vec::new(),
                 cut: false,

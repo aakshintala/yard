@@ -119,6 +119,7 @@ fn an_unpark_note_reaches_an_open_pr_body_at_the_next_push() {
     let review = JobOutput::Review {
         blocks_main: Vec::new(),
         findings: vec![("off by one".to_string(), Cause::Implementation)],
+        notes: Vec::new(),
     };
     world
         .jobs
@@ -153,6 +154,7 @@ fn an_owner_note_reaches_an_open_pr_body_as_owner() {
     let review = JobOutput::Review {
         blocks_main: Vec::new(),
         findings: vec![("off by one".to_string(), Cause::Implementation)],
+        notes: Vec::new(),
     };
     world
         .jobs
@@ -191,6 +193,7 @@ fn a_failed_pr_body_update_leaves_nothing_pushed_to_retry() {
     let review = JobOutput::Review {
         blocks_main: Vec::new(),
         findings: vec![("off by one".to_string(), Cause::Implementation)],
+        notes: Vec::new(),
     };
     world
         .jobs
@@ -1338,11 +1341,11 @@ fn a_blank_resolution_note_is_refused() {
 fn a_close_while_a_pass_runs_ends_that_pass_with_the_claim_lost() {
     let world = World::new("close-claimed");
     world.new_ticket("Work", &[]);
-    let close = TicketCommand::Close {
+    let close = TicketCommand::Close(TicketCloseArgs {
         ticket: TicketId(1),
         note: "Abandoned.".to_string(),
         by: Some("surveyor".to_string()),
-    };
+    });
     let jobs = During {
         jobs: &world.jobs,
         during: std::cell::RefCell::new(Some(Box::new(|| {
@@ -1363,11 +1366,11 @@ fn a_close_while_a_pass_runs_ends_that_pass_with_the_claim_lost() {
         jobs: &jobs,
         git: &world.git,
     };
-    let run = Command::Run {
+    let run = Command::Run(RunArgs {
         ticket: TicketId(1),
         host: Some("lane-host".to_string()),
         holder: Some("lane-a".to_string()),
-    };
+    });
 
     let error = execute(&run, &env, &mut "".as_bytes()).unwrap_err();
 
@@ -1518,11 +1521,11 @@ fn a_second_pass_over_a_ticket_on_one_host_exits_at_once() {
 fn a_closing_pass_waits_while_another_pass_holds_the_ticket() {
     let world = World::new("close-waits");
     world.new_ticket("Work", &[]);
-    let close = TicketCommand::Close {
+    let close = TicketCommand::Close(TicketCloseArgs {
         ticket: TicketId(1),
         note: "Abandoned.".to_string(),
         by: Some("surveyor".to_string()),
-    };
+    });
     let second = std::cell::RefCell::new(None);
     let jobs = During {
         jobs: &world.jobs,
@@ -1666,6 +1669,46 @@ fn pipeline_check_refuses_a_file_and_lists_the_tickets_it_would_park() {
         .to_string();
     assert!(refused.contains("no review node"), "{refused}");
     assert!(refused.contains("wait_ci `pass` → merge"), "{refused}");
+}
+
+/// t-530: a file that renames the build node, its brief kept, would park
+/// a ticket whose last result is the build's: `--against-open` names it.
+#[test]
+fn pipeline_check_against_open_names_a_ticket_whose_job_node_was_renamed() {
+    let world = World::new("pipeline-check-rename");
+    world.new_ticket("Work", &[]);
+    append_to_t1(
+        &world,
+        &Event::Built {
+            job: crate::types::JobId(1),
+            commit: crate::types::CommitSha("c1".to_string()),
+            node: None,
+        },
+    );
+    let file = world.dir.join("pipeline.toml");
+    let path = file.to_str().unwrap();
+    std::fs::write(&file, ONE_REVIEW).unwrap();
+    let kept = world
+        .yard(&["pipeline", "check", path, "--against-open"])
+        .unwrap();
+    assert_eq!(kept.value["parks"], serde_json::json!([]), "{}", kept.text);
+    std::fs::write(
+        &file,
+        ONE_REVIEW.replace("[pipeline.default.build]", "[pipeline.default.make]"),
+    )
+    .unwrap();
+    let renamed = world
+        .yard(&["pipeline", "check", path, "--against-open"])
+        .unwrap();
+    assert_eq!(renamed.value["parks"][0]["ticket"], "t-1");
+    assert_eq!(renamed.value["parks"][0]["node"], "build");
+    assert!(
+        renamed
+            .text
+            .contains("t-1 (example/widgets): its last node build is not in pipeline default"),
+        "{}",
+        renamed.text
+    );
 }
 
 /// `yard ticket place`: a role puts a ticket at a node of its pipeline
@@ -1994,6 +2037,7 @@ fn run_prints_a_wait_and_exits_ten() {
             "The widget drops its fourth item.".to_string(),
             Cause::Implementation,
         )],
+        notes: Vec::new(),
     };
     world
         .jobs

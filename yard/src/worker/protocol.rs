@@ -24,9 +24,12 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// did not.
 pub const PROTOCOL: u32 = 1;
 
-/// The commit this binary was built from, its first 8 hex characters, or
+/// The commit this binary was built from, its first 12 hex characters, or
 /// `unknown` (`build.rs`).
-pub const BUILD: &str = env!("YARD_BUILD");
+pub const BUILD: &str = match option_env!("YARD_BUILD") {
+    Some(build) => build,
+    None => "unknown",
+};
 
 /// What a `register` that names no build is shown as.
 pub const UNKNOWN_BUILD: &str = "unknown";
@@ -713,6 +716,11 @@ pub enum Message {
         running: u32,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         gauges: Option<crate::gauges::Gauges>,
+        /// The keys of the slot guards the runner finds running, as
+        /// `register.guards`; `None` when it could not tell, which drops no
+        /// hold (repos.md, The command).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        guards: Option<Vec<String>>,
     },
     HeartbeatAck {
         seq: u64,
@@ -1348,6 +1356,7 @@ mod tests {
                 seq: 7,
                 running: 2,
                 gauges: None,
+                guards: None,
             },
             "heartbeat",
         );
@@ -1373,6 +1382,7 @@ mod tests {
                 seq: 8,
                 running: 0,
                 gauges: Some(gauges),
+                guards: Some(vec!["t-1-build-1~slot".to_string()]),
             },
             "heartbeat",
         );

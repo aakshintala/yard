@@ -1,6 +1,6 @@
 # The Yard app: Mac and iPhone
 
-`console-api.md` is the console's contract and stands. This page adds a second client of it: a native app for the Mac and the iPhone, in one Rust codebase. The page in the browser stays, as the place a layout is tried first and as the fallback.
+`console-api.md` is the console's contract and stands. This page adds a client of it: a native app for the Mac and the iPhone, in one Rust codebase. The page in the browser takes no new work and is deleted once the app covers it, except three break-glass pages (console-api.md, The page's end).
 
 This replaces two lines of `console-cards.md`: that the app waits until the screens are settled, and that its toolkit is not chosen.
 
@@ -20,7 +20,7 @@ The Mac is the owner's main device: several threads in view, the keyboard, long 
 
 ## What is fixed and what is not
 
-The app draws what the page draws, by `console-api.md`. A screen's layout is decided on the page and in that document; this one never restates it. Where the app cannot do what the page does, the ticket says so and the difference is recorded here.
+The app draws what `console-api.md` describes. A screen's layout is decided in that document and in the phone mock (`mocks/phone/index.html` and its `INVENTORY.md`); this one never restates it. Where the document and the mock disagree, the document decides. Where the app cannot do what the page does, the ticket says so and the difference is recorded here.
 
 A change to what a screen shows is made in `console-api.md` and reaches both clients. The app adds no endpoint of its own except the three under Server.
 
@@ -60,13 +60,31 @@ What each control does is `console-api.md`'s: The thread's bar, A post's actions
 - Selecting text in one post offers Quote: on iPhone just below the selection, on the Mac above it and in the right-click menu.
 - Each write and each platform's way in has a test.
 
+## Glyphs and words on buttons
+
+A button whose action every phone user knows is a glyph, on iPhone and on the Mac. A button that answers, confirms or changes something keeps its words.
+
+| Action | Glyph |
+|---|---|
+| Send | an arrow pointing up |
+| Back | a chevron pointing left |
+| Attach, and Photo and File behind it | + opening its menu (The box on iPhone); the menu's rows keep their words |
+| Previous and Next, in search's bar | chevrons pointing up and down |
+| Close | × |
+| Retry, on a file or image that failed | a circular arrow |
+| Search and Settings | a magnifier and a gear |
+
+- Words stay on a card's answers and options, on Answer, and on Sign in and Cancel. A glyph there would hide what is being agreed to or sent.
+- Every glyph is drawn in the mock's style: a 24-unit outline with a stroke of 2 and round ends, at 20 to 22px in the text's colour, from the same folder as the tab icons. A glyph is never a text character such as ⚙, ×, ⋯ or ›: those draw at the text's size, too small to see or hit. The same holds for marks that are not buttons, such as a row's › and a ✓.
+- Every glyph keeps its action's name as its VoiceOver label, shows it as a tooltip on the Mac while the pointer rests on it, and has a target of at least 44 by 44 points.
+
 ## On the Mac
 
 The menu bar is Rune's `native_menu`, with the standard items and these commands (D-307-1). The menu shows each key. A command that cannot run on the screen drawn is disabled.
 
 | Command | Key | What it does |
 |---|---|---|
-| New thread | Command-N | In a channel or a role's page, focuses its new-thread box. On Home, Inbox and System, opens General with its box focused. "No other screen offers it" is about controls on the screen; a menu command is not one. |
+| New thread | Command-N | In a channel or a role's page, focuses its new-thread box. On Home, Inbox and System, opens General with its box focused; that box reads "New thread" (console-api.md, the composer) and sends to General. "No other screen offers it" is about controls on the screen; a menu command is not one. |
 | Next thread, Previous thread | Option-Down, Option-Up | Walks the list the open thread was reached from (a channel, a role's page or Inbox), the list Back returns to. With no thread open, opens the first thread of the list on screen. Neither wraps. Disabled on Home and System, which hold no list of threads. |
 | Next thread that needs you | Option-Shift-Down | Opens the next Needs you entry that opens a thread, in Needs you order, from the open thread's place, wrapping at the end. Ticket pages are skipped. With none left it does nothing, and VoiceOver hears "Nothing needs you". |
 | Reply | Command-R | Focuses the open thread's reply box, with the selected post quoted above it, else the last post that is not an event: the reply carries `reply_to`, and Clear on the quote drops it. A thread's root is not quoted (console-api.md, "The root"), so a thread of one post is answered whole. The app has no post selection yet, so the last post is the one quoted. |
@@ -76,6 +94,8 @@ The menu bar is Rune's `native_menu`, with the standard items and these commands
 | Settings | Command-comma | Opens Settings. |
 
 - The window remembers its size and place between launches.
+- The window has two boundaries that drag (D-735-1): the left column's edge, from 180 to 340 points, and the line between a channel and its thread, with the channel at least 320 points and the thread at least 460. The app has no inner rail, so console-api.md's 240 to 520 point rail rule is not built here. A thread pane starts at 440 points when that fits.
+- The thread sits beside its channel while the left column's current width plus 320 plus 460 fits the window; otherwise the thread covers the channel and the left column stays (console-api.md, A narrow window). A kept width that no longer fits is narrowed for drawing and kept as stored, so widening the window brings it back.
 - The app keeps running with its window closed, and shows the Needs you count on its Dock icon (`rune::taskbar::set_app_badge`): `nav.needs_you` with `pending_answers`. While the window is closed the app reads nav on Home's interval, so the count stays current; it stops when the app quits.
 
 ## Accessibility
@@ -218,7 +238,8 @@ A device that holds both the installed page and the app would be sent each notif
 
 - The form card of `console-cards.md` version 1, its six field kinds, buttons, starting values and 24 KB bound, under the options question card of console-api.md (The question card). A card above version 1, or with a field kind the app does not know, shows its `card_text` and "This card needs a newer Yard to draw it. Answer it in a reply." A `date` field is a text box that takes `YYYY-MM-DD`, or `YYYY-MM-DDTHH:MM` with `time`, until Rune's date picker can be drawn inside a card.
 - A question has no expiry. Answered, it folds to one row: a tick, the question, the option chosen and Show. Never answered in a closed thread, it is drawn read-only with "Not answered", as a permission card is.
-- The confirm card is one component, drawn on System under "Answers recorded for you"; Needs you opens it there. The thread shows the recorded answer's event as the page does, with no card. A confirm card that is not pending stays drawn, with no buttons and one line for its state: `holds` "Holds", `used` "Confirmed", `retracted` "Not what I said", `expired` "Expired <time>", `ended` "Ended", `replaced` "Replaced by a later answer".
+- The cards `yardd` writes to the owner (console-api.md, One rule for every card to the owner) are drawn with their controls, as the page draws them: "Ask <role>", a park's "Let it continue" and "Hand to a role", and an alert's "Dismiss", each with its line on its effect. Inbox's Needs you carries Dismiss on each alert and "Dismiss alerts" in its heading (console-api.md, Needs you, Dismiss). A card's text form stays under "Show the detail".
+- The confirm card is one component, drawn in Settings under "The record", "Answers recorded for you" (console-api.md, Settings), and not on System; Needs you opens it there. The thread shows the recorded answer's event as the page does, with no card. A confirm card that is not pending stays drawn, with no buttons and one line for its state: `holds` "Holds", `used` "Confirmed", `retracted` "Not what I said", `expired` "Expired <time>", `ended` "Ended", `replaced` "Replaced by a later answer".
 - How the cards write: an answer to a question goes out as a session write, and when the console refuses it as needing a challenge (a `keep_list` question: `challenge_required` or `assertion_required`) the app asks `POST /auth/challenge` for that request's method, path and body, then sends the same body again with `X-Yard-Challenge`, or with `X-Yard-Assertion` when the challenge asks for one. Confirm is always signed that way; "Not what I said" and a permission answer are session writes. The assertion is the device's passkey, the call sign-in uses: the app has it sign the challenge and sends the credential as `X-Yard-Assertion`. A card's write answered 401 `sign_in` (a form answer, a permission answer, a Confirm or a "Not what I said") opens the sign-in sheet and, once the owner has signed in, sends the same submission once more, as an option answer and a reply do; a second 401 shows "Not sent". A permission's input is cut at 2,000 bytes with `input_more`: "Show all" reads the rest from `GET /api/permissions/{id}` and, until it has, the card says so. A number or a date is checked against its `min` and `max`, and a date against the calendar, before it is sent. An option answer carries the files attached in the reply box, as a reply does. An answer that gets no reply reads "Not sent" only once the next read shows its card still waiting, and a read that shows it taken clears the note and files it sent from the reply box, keeping what the owner wrote since; an option answer with no reply is kept with the app's settings until a read says, so leaving the thread or the app does not turn its note and files into a reply to send again; a Confirm or "Not what I said" is checked the same way against System, which reads again on Home's schedule while it is open, and a check whose read fails stays uncertain (never "Not sent") until a read lands; a card the read shows answered, expired or closed loses its pick and its error.
 - While the server sends `card` as a boolean, with no form card's read (`card`, `card_text`, `card_answer`), the app draws the post's text.
 
@@ -228,19 +249,35 @@ A device that holds both the installed page and the app would be sent each notif
 
 - An image draws within the console's bounds and reserves its space. A press opens it at full size: a screen pushed on the stack, the image fitted, closed by Back and the back swipe. On iPhone a pinch zooms and a drag pans; on the Mac a trackpad pinch zooms.
 - Another kind draws as a row. A press opens the viewer's address in the system's browser.
-- The reply box and the new-thread box attach a photo, a file and a pasted image. On iPhone they come from the photo library, the Files picker and the system's paste control in the box. On the Mac they come from a picker, a paste (image data or copied files) and a drop on the window. A pasted image is named `pasted-<n>.png`.
+- The reply box and the new-thread box attach a photo, a file and a pasted image. On iPhone they come from the photo library and the Files picker through the box's + menu (The box on iPhone, t-777), and from the system's paste control in the box. On the Mac they come from a picker, a paste (image data or copied files) and a drop on the window. A pasted image is named `pasted-<n>.png`.
 - A drop on the Mac goes to the box under the pointer. A drop elsewhere in the window goes to the open thread's reply box, else to the new-thread box, when one is on screen. With neither, nothing is attached, and a notice reads "Open a thread or a channel to attach files." for 4 seconds.
 - Attached files belong to the draft. They are kept on the device with its text and picks through leaving the thread and a restart, and uploaded only on Send, each chip showing progress. The post is written once every upload succeeds. A failed upload keeps the post unsent, with Retry on its chip.
 - The page uploads a file when it is picked; the app waits for Send. `yardd` drops an upload not put on a post within an hour, and a draft on the device can wait longer than that.
+
+## The box on iPhone
+
+The reply box and the new-thread box on iPhone take the whole width, so the text has room. Its controls are icons, and Photo and File sit in a + menu.
+
+| State | What shows |
+|---|---|
+| Not focused | One capsule the width of the screen, with a hairline border and a soft shadow, floating above the tab bar. At its left, + in a filled grey circle; then the text field with the placeholder "Message <name>"; at its right end one slot that holds the paste control while the box is empty, and Send as an arrow icon once it holds text or a file. A draft longer than one line shows its first line, cut with an ellipsis |
+| Focused | The box grows upward into a card the width of the screen. The text field is on top, at full width, and grows as text is typed, up to 40% of the screen's height. Under it is one row of controls: + at the left, then the paste control, and Send at the right as an arrow icon, dimmed while the box holds no text and no file. The tab bar is hidden while the box is focused, and only then: another field's keyboard, such as Search's, leaves it shown |
+| Leaving the card | A tap outside the card, a scroll of the thread or channel, or the keyboard's own dismissal ends focus and returns the box to its one row. The draft, its text and its files, stays |
+| The + menu | Rune's menu, anchored to +: "Photo" (the photo library) and "File" (the Files picker). A later attach source joins this menu, not the row |
+| Attached files | Their chips show above the box in both states: above the one row, and inside the card above the text field |
+
+- Every control in the row is an icon of 22px with a target of at least 44 by 44 points, and a VoiceOver label: "Attach", "Paste" and "Send".
+- The paste control stays in the row and never goes in the menu, because the system draws it and requires it to be on screen.
+- The Mac keeps its box's layout: it attaches by its picker, paste and drop (Files on a post in the app). Its Send is the arrow glyph (Glyphs and words on buttons).
 
 ## Search in the app
 
 - A chip's picker is a sheet on iPhone and a menu on the Mac. In lists General, every channel including hidden ones, and every role's page; From lists every role and the owner. Each list has Any first, and choosing Any clears the chip; a chip that is set also has a × beside it that clears it in one press. Every role the nav names is listed, with or without a Direct row. The lists come from the nav the app already reads; no new read.
 - A thread opened from search shows a bar pinned above the reply box on both platforms: "2 of 4", Previous, Next and Close. Close removes the bar and the marks, and so does leaving the thread. The count is announced to VoiceOver when it changes, and the three controls are reachable by keyboard on the Mac. The Mac's find in thread reuses this bar.
 - The next page loads when the list is scrolled to its end, with no marker text. Reaching the last row with VoiceOver or the keyboard loads it too. While it loads, the app's usual loading row shows ("Loading"); nothing shows when there are no more.
-- A hit on a thread's title alone stays in the results, since search covers titles (console-api.md (What is searched and how)). Opening it opens the thread at its default window, the newest posts, and marks the matched words in the title in the thread's header. The find bar reads "Matched the title" with Previous and Next disabled, where a thread with no match at all reads "No matches". "Matched the title" needs the title to hold every word of the search; a title that holds only some of them, with the rest in posts that no one post holds, reads "No matches". A thread whose title and posts both match opens at the first matching post, and the title is marked too. A matching post longer than the fold opens whole when it is opened or stepped to, so its words are drawn and marked.
+- A hit on a thread's title alone stays in the results, since search covers titles (console-api.md (What is searched and how)). Opening it opens the thread at its default window, the newest posts. A thread on screen draws no title (console-api.md, The thread's bar), so nothing in the thread is marked. The find bar reads "Matched the title" with Previous and Next disabled, where a thread with no match at all reads "No matches". "Matched the title" needs the title to hold every word of the search; a title that holds only some of them, with the rest in posts that no one post holds, reads "No matches". A thread whose title and posts both match opens at the first matching post, and the title is marked too. A matching post longer than the fold opens whole when it is opened or stepped to, so its words are drawn and marked.
 - The app asks 200 ms after the last key, a space included: a key that leaves the trimmed words as they were still starts the quiet time again while an ask waits for it. An older answer is dropped.
-- With a thread open in the rail, Command-K shows the panel. From 1100 points the panel stays beside the rail and Escape, Up, Down and Return are its own while its field has the focus; Escape closes the panel and the thread stays. Under 1100 points the rail covers the main column, so Command-K closes the thread to show the panel.
+- With a thread open in the rail, Command-K shows the panel. While the thread sits beside its channel (On the Mac), the panel stays beside it and Escape, Up, Down and Return are its own while its field has the focus; Escape closes the panel and the thread stays. While the thread covers the channel, Command-K closes the thread to show the panel.
 - A thread opened at a match outside the posts it draws moves its window to start at the match and hold 100 posts. "Newer posts" and "Newest" at its foot read on, so a match early in a long thread never builds every post since.
 - The search field takes at most 200 bytes of UTF-8, as console-api.md limits `q`: typing past the limit adds nothing, and a paste is cut at the last whole character within 200 bytes. No length message shows. If the console still refuses `q` for its length (400), the results area reads "Search is limited to 200 bytes", with no Try again.
 - On iPhone, Search opens over the place it was opened from, so Back and the edge swipe return to that channel or role's page; from 900 points it takes the main column. A thread's row and a ticket's row are separated by a one-point rule.

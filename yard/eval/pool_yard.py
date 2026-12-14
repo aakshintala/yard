@@ -8,7 +8,8 @@ query` (tickets, events, decisions) and from a clone of the repo, read-only. A t
 is kept when it was claimed, merged once by a PR no other ticket's merge names, and
 its merge commit is one commit on the base branch (a squash merge, so its parent is
 the pin). Each ticket kept gets its kind, its tier at its first `claim.done`, its
-title and body as they stood then, and the rulings posted on it before then. Each
+title and body as they stood then, the rulings posted on it before then, and its
+first code review: the head it saw and each finding labelled as bench_review.py does. Each
 ticket left out is written with every rule that left it out: eval.md section 4's
 (reopened, reverted, named by a later ticket, flake, macOS paths, CI paths, the hand
 list) and bench.md's (touched `[models]`, a brief or the review rubric, or the gate's
@@ -42,6 +43,7 @@ def _load(name):
 
 
 pool_py = _load("pool")
+bench_review = _load("bench_review")
 
 
 class SetupFault(Exception):
@@ -80,7 +82,8 @@ def every(query, select, key, where):
 
 
 def read_store(query, repo):
-    """The repo's tickets, their events in order, and their decisions, by ticket id."""
+    """The repo's tickets, their events in order, their decisions by ticket id, and
+    every finding's text by finding id."""
     if not re.fullmatch(r"[\w.-]+/[\w.-]+", repo):
         raise SystemExit("--repo %r is not owner/name" % repo)
     tickets = every(query, "SELECT id, github_issue, title, body, kind, tier, labels, branch, created_at FROM tickets", "id", "repo = '%s'" % repo)
@@ -94,7 +97,9 @@ def read_store(query, repo):
                    "ticket_id IN (SELECT id FROM tickets WHERE repo = '%s')" % repo):
         if d["ticket_id"] in ids:
             decisions.setdefault(d["ticket_id"], []).append(d)
-    return tickets, events, decisions
+    findings = {f["id"]: f["body"] for f in every(query, "SELECT id, body FROM findings", "id",
+                "review_id IN (SELECT id FROM reviews WHERE ticket_id IN (SELECT id FROM tickets WHERE repo = '%s'))" % repo)}
+    return tickets, events, decisions, findings
 
 
 def iso(at):
@@ -238,6 +243,17 @@ def closes_other(message, ticket):
 # --- the pool ----------------------------------------------------------------
 
 
+def first_review(events, findings):
+    """The first code review, as a `review` suite's draw reads it (bench.md, section 4):
+    the head it saw and each finding it filed with its text and label. None when the
+    ticket had no code review."""
+    rv = bench_review.first_review(events)
+    if rv is None:
+        return None
+    label = bench_review.labels(events)
+    return {"head": rv.get("commit"), "findings": [{"id": f, "label": label[f], "body": findings.get(f, "")} for f in rv.get("findings", [])]}
+
+
 def build(query, repo, repo_dir, branch, cfg, hand=()):
     if git(repo_dir, "rev-parse", "--git-dir")[0]:
         raise SetupFault("--repo-dir %s is not a git clone" % repo_dir)
@@ -245,7 +261,7 @@ def build(query, repo, repo_dir, branch, cfg, hand=()):
         raise SetupFault("--branch %s is not a commit of %s" % (branch, repo_dir))
     signals = cfg["pool"]["signals"]
     bench = cfg["bench"]["signals"]
-    tickets, events, decisions = read_store(query, repo)
+    tickets, events, decisions, findings = read_store(query, repo)
     commits = commit_messages(repo_dir, branch)
     messages = dict(commits)
     merged = {i for i, ev in events.items() if any(e["name"] == "merge.done" for e in ev)}
@@ -335,6 +351,7 @@ def build(query, repo, repo_dir, branch, cfg, hand=()):
             "pin": pin, "kind": t["kind"], "tier": tier, "fix": pr, "merge_commit": commit,
             "branch": (claim["payload"].get("worktree") or {}).get("branch") or t["branch"] or "",
             "title_at_start": title, "body_at_start": body, "rulings": before, "late_rulings": late,
+            "review": first_review(ev, findings),
         })
     return {"source": "yard", "repo": repo, "branch": branch, "issues": kept, "left_out": left}
 

@@ -7,11 +7,11 @@ fn the_cli_asks_the_client_url_when_the_config_sets_one() {
         testing::text("yard.db").replacen("[client]\n", &format!("[client]\nurl = {url:?}\n"), 1);
     let config = Config::parse(&text, Path::new("/nonexistent")).unwrap();
     let request = Request {
-        command: Command::Status {
+        command: Command::Status(StatusArgs {
             role: None,
             doing: None,
             waiting: Vec::new(),
-        },
+        }),
         stdin: String::new(),
         token: Some("yard_lane_x".to_string()),
     };
@@ -71,6 +71,7 @@ fn a_finding_two_verifies_leave_open_parks_with_its_first_line() {
     let review = JobOutput::Review {
         blocks_main: Vec::new(),
         findings: vec![("off by one\nin the loop".to_string(), Cause::Implementation)],
+        notes: Vec::new(),
     };
     world
         .jobs
@@ -122,6 +123,7 @@ pub(super) fn red_main_fix(name: &str, findings: &[(&str, Cause)], blocks_main: 
             .map(|(text, cause)| (text.to_string(), *cause))
             .collect(),
         blocks_main: blocks_main.to_vec(),
+        notes: Vec::new(),
     };
     world
         .jobs
@@ -588,6 +590,7 @@ fn settling_one_of_two_stuck_findings_leaves_a_finding_stuck_park() {
             ("off by one".to_string(), Cause::Implementation),
             ("typo".to_string(), Cause::Implementation),
         ],
+        notes: Vec::new(),
     };
     world
         .jobs
@@ -642,6 +645,7 @@ fn settling_after_a_tier_change_lifts_a_finding_stuck_park() {
     let review = JobOutput::Review {
         blocks_main: Vec::new(),
         findings: vec![("off by one".to_string(), Cause::Implementation)],
+        notes: Vec::new(),
     };
     world
         .jobs
@@ -699,6 +703,7 @@ fn settling_the_last_stuck_finding_lifts_a_finding_stuck_park() {
     let review = JobOutput::Review {
         blocks_main: Vec::new(),
         findings: vec![("off by one".to_string(), Cause::Implementation)],
+        notes: Vec::new(),
     };
     world
         .jobs
@@ -1359,6 +1364,7 @@ fn a_spec_gap_park_is_released_only_by_a_ruling_that_reaches_the_fix_brief() {
             "which unit is the timeout in\nseconds or ms".to_string(),
             Cause::SpecGap,
         )],
+        notes: Vec::new(),
     };
     world
         .jobs
@@ -1500,6 +1506,7 @@ fn an_environment_finding_parks_for_switchyard_and_its_unpark_runs_the_verify_ag
             "the widget test fails\nmore".to_string(),
             Cause::Implementation,
         )],
+        notes: Vec::new(),
     };
     world
         .jobs
@@ -1582,6 +1589,7 @@ fn a_ruling_on_an_environment_park_does_not_answer_a_spec_gap() {
             ("the widget test fails".to_string(), Cause::Implementation),
             ("the unit is unsettled".to_string(), Cause::Implementation),
         ],
+        notes: Vec::new(),
     };
     world
         .jobs
@@ -1750,6 +1758,7 @@ fn a_not_a_gap_ruling_needs_a_document_on_the_base_branch() {
     let review = JobOutput::Review {
         blocks_main: Vec::new(),
         findings: vec![("which unit?".to_string(), Cause::SpecGap)],
+        notes: Vec::new(),
     };
     world
         .jobs
@@ -1862,6 +1871,7 @@ fn settling_the_last_spec_gap_finding_lifts_the_spec_gap_park() {
     let review = JobOutput::Review {
         blocks_main: Vec::new(),
         findings: vec![("which unit?".to_string(), Cause::SpecGap)],
+        notes: Vec::new(),
     };
     world
         .jobs
@@ -2005,6 +2015,7 @@ fn answer_needs_the_questions_park_last() {
         questions: vec!["Fade or cut?".to_string()],
         description: Default::default(),
         warning: None,
+        node: None,
     }
     .to_row()
     .unwrap();
@@ -2301,4 +2312,53 @@ fn a_note_to_the_lane_is_in_the_next_author_brief_once() {
             assert!(!spec.brief.contains(LANE_NOTE), "{}", spec.brief);
         }
     }
+}
+
+/// parks.md: `yard answer` releases a `questions` park; an unpark with a
+/// ruling spends the ruling on a release that cannot hold, so it is
+/// refused, names `yard answer`, and records nothing.
+#[test]
+fn unpark_refuses_a_questions_park_and_names_yard_answer() {
+    let world = parked_on_questions("unpark-questions");
+    let record = world.store.events(TicketId(1)).unwrap();
+    let error = world
+        .yard(&["unpark", "t-1", "--by", "surveyor", "--ruling", "fade"])
+        .unwrap_err();
+    assert!(error.to_string().contains("yard answer"), "{error}");
+    assert_eq!(world.store.events(TicketId(1)).unwrap(), record);
+    assert!(world.store.decisions(TicketId(1)).unwrap().is_empty());
+}
+
+/// A bare `yard unpark` of a `questions` park is refused the same way: it
+/// would leave the questions unanswered and park again at once.
+#[test]
+fn a_bare_unpark_refuses_a_questions_park_and_names_yard_answer() {
+    let world = parked_on_questions("unpark-questions-bare");
+    let record = world.store.events(TicketId(1)).unwrap();
+    let error = world
+        .yard(&["unpark", "t-1", "--by", "surveyor"])
+        .unwrap_err();
+    assert!(error.to_string().contains("yard answer t-1"), "{error}");
+    assert_eq!(world.store.events(TicketId(1)).unwrap(), record);
+}
+
+/// `--recheck` on a `questions` park names `yard answer` too, not the
+/// job_failed recheck refusal.
+#[test]
+fn unpark_recheck_refuses_a_questions_park_and_names_yard_answer() {
+    let world = parked_on_questions("unpark-questions-recheck");
+    let record = world.store.events(TicketId(1)).unwrap();
+    let error = world
+        .yard(&[
+            "unpark",
+            "t-1",
+            "--by",
+            "surveyor",
+            "--ruling",
+            "fade",
+            "--recheck",
+        ])
+        .unwrap_err();
+    assert!(error.to_string().contains("yard answer t-1"), "{error}");
+    assert_eq!(world.store.events(TicketId(1)).unwrap(), record);
 }
