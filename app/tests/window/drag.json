@@ -1,0 +1,10 @@
+[
+  {"t": 6.0, "type": "click", "key": "owed-1"},
+  {"t": 9.0, "type": "drag", "key": "left-handle", "dx": -50, "dur": 0.5},
+  {"t": 12.0, "type": "drag", "key": "left-handle", "dx": -500, "dur": 0.5},
+  {"t": 15.0, "type": "drag", "key": "left-handle", "dx": 500, "dur": 0.5},
+  {"t": 18.0, "type": "drag", "key": "thread-handle", "dx": -1000, "dur": 0.5},
+  {"t": 21.0, "type": "drag", "key": "thread-handle", "dx": 1000, "dur": 0.5},
+  {"t": 24.0, "type": "drag", "key": "thread-handle", "dx": -30, "dur": 0.5},
+  {"t": 27.0, "type": "mark", "name": "done"}
+]
