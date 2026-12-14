@@ -339,8 +339,8 @@
 # raised for t-623 (DECISION-trial-1): red-main fix gets one review round and first claim on build slots
 # O10 adds red_main_holds_merges (config, reload, hold, status, tests); the key must live beside the other repo keys
 # t-667 (repos.md S7): an in-process host's runner takes its build_threads where it takes test_threads; a restart restores the last build start; a running guard's unclaimed hold stays unclaimed
-# t-548: merge of main; set to the size after the merge (the dispatch stop adds its field, reason, command and tests here)
-2763 yard/src/service/mod.rs
+# t-718: a restart keeps a worker host's ended hold without extending it while its guards are unknown, so its register drops a dead one; set to the size after the merge of main
+2769 yard/src/service/mod.rs
 # t-597: LiveLanes::pass_on split out of pass so a test drives the production pass wiring
 2724 yard/src/service/mod.rs
 2670 yard/src/service/mod.rs
@@ -433,7 +433,8 @@
 2189 yard/src/store/parks.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # t-232 pipelines load from config: this file grew with the pipeline loader, command node, placement and their tests
-5762 yard/src/store/posts.rs
+# t-758 a resolved alert is owed by no one: the resolving event's marker and the owes_for check live beside the owing rules
+5783 yard/src/store/posts.rs
 1864 yard/src/store/standup.rs
 # t-327: the ticket read's blocked_by/blocks edges (D-327-4) are read beside the store's other dependency reads
 2750 yard/src/store/tickets.rs
@@ -555,9 +556,13 @@
 # t-232 pipelines load from config: this file grew with the pipeline work and merges of main
 12609 yard/tests/service.rs
 12606 yard/tests/service.rs
+# t-735: every kept drawing is checked for side-by-side panes of different heights, before a rewrite as well as a compare
+1721 app/src/ui_tests.rs
 # the reproduction of t-430 (Home's title under the Mac's window controls) is named ui_tests::, and Device gained a field its fixtures set; every kept drawing is checked there for text under the window buttons
 # t-734: the thread's bar draws "Thread" and its place, and its first block "About" and the Continues lines; their five keys join KEYS, one line each as app/AGENTS.md asks, and the owed-7 test asserts the opened thread's id
 1726 app/src/ui_tests.rs
+# t-735: the merge of main left this file one line over; the ticket's side-by-side height check stays with the shared test helpers
+1727 app/src/ui_tests.rs
 # t-535: each JobSpec literal names the new token_limit field (a summary job's hard token limit)
 12609 yard/tests/service.rs
 # t-640: a move after a review needs only the save after the build
@@ -760,3 +765,7 @@
 3413 yard/src/service/server.rs
 # t-740: testing::yardd_reply and set_replaces, test fixtures for the export tests
 1645 yard/src/store/mod.rs
+# t-744: the hand-commit test asserts check.failed then parked, as t-711 built it
+19390 yard/tests/end_to_end.rs
+# t-718: a worker's register frees its dead holds each time it names its guards, and a test drives it over a real connection
+3131 yard/src/service/workers.rs

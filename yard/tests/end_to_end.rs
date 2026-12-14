@@ -4748,8 +4748,14 @@ fn a_commit_by_hand_while_ci_is_failed_is_moved_not_taken_for_the_merge_and_gets
     let record = world.record(ticket);
     assert!(record.contains(&"worktree.moved".to_string()), "{record:?}");
     assert!(!record.contains(&"wait_ci.merged_main_before_rerun".to_string()));
-    assert!(!record.contains(&"check.failed".to_string()));
+    // The failure is recorded for a ruling to repair (t-711), and the ticket
+    // parks on it with no repair job.
+    assert!(
+        record.ends_with(&["check.failed".to_string(), "parked".to_string()]),
+        "{record:?}"
+    );
     assert_eq!(jobs_of(&world, JobKind::Build).len(), 1);
+    assert!(jobs_of(&world, JobKind::Fix).is_empty());
     assert!(world.github.reruns().is_empty());
 }
 
