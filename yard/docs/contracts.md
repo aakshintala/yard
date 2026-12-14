@@ -364,6 +364,12 @@ Holds: The stored rows, admin's rule and the `setting.*` events.
 
 Edit it for: How a set value is stored.
 
+### `src/store/store_lock.rs`
+
+Holds: The store's owner lock. `Store::own` (`yardd` takes it before it touches the store; the kernel drops it when `yardd` dies) and the refusal in `Store::open_configured` for a process that does not hold it. A process that holds the lock is let through, because `yardd` opens the store many times itself.
+
+Edit it for: A change to who may open the store. `Store::open` takes no lock, for tests.
+
 ### `src/store/read_only.rs`
 
 Holds: Opens that cannot write: `Store::open_read_only` (no migration, no backfill, no seed; `yard doctor` reads tokens through it) and `Store::quick_check` (the `pragma quick_check` rows).
@@ -752,7 +758,7 @@ Posts are what an agent or the owner writes on purpose. They are not events: the
 
 ## Rules
 
-1. Single writer. Only `src/store/` contains SQL or opens the database, and one process writes it. The `yard` command asks `yardd` over its socket; it opens the file itself only with `--direct`, for tests and recovery, and `--direct` refuses to run while `yardd` answers on its socket. `yard doctor` reads the store with `Store::open_read_only`, which writes nothing. A `--direct` run's jobs cannot run `yard job end`, and `yard --direct job end` is refused, so a review (behaviour and merge reviews too), verify or diagnose, whose result comes only through it, cannot end there: `yard --direct run` says at its start which of these it will not run, and on reaching one starts no job, writes no park or failure, prints `t-N is at <step>, which needs yardd: start yardd and it goes on from here` and exits non-zero, leaving the ticket at that step for `yardd`. The question pass is the exception: there its missing result reads as no questions, with a warning.
+1. Single writer. Only `src/store/` contains SQL or opens the database, and one process writes it. The `yard` command asks `yardd` over its socket; it opens the file itself only with `--direct`, for tests and recovery, and `yardd` holds an exclusive `flock` on `<store>.lock` for its lifetime, so `Store::open_configured` in any other process, `--direct` among them, refuses while it runs and names its pid. `yard doctor` reads the store with `Store::open_read_only`, which writes nothing. A `--direct` run's jobs cannot run `yard job end`, and `yard --direct job end` is refused, so a review (behaviour and merge reviews too), verify or diagnose, whose result comes only through it, cannot end there: `yard --direct run` says at its start which of these it will not run, and on reaching one starts no job, writes no park or failure, prints `t-N is at <step>, which needs yardd: start yardd and it goes on from here` and exits non-zero, leaving the ticket at that step for `yardd`. The question pass is the exception: there its missing result reads as no questions, with a warning.
 2. No derived ids. A ticket id is never worked out from a GitHub issue or PR number, nor the reverse. Keep `TicketId`, `IssueNumber` and `PrNumber` as separate types and never convert between them.
 3. No state file. The conductor keeps nothing between passes: no file, no column for "current step", no cache of the PR. A new fact is a new event.
 4. Position comes from the events and the PR. Do not branch on anything else to decide what a ticket does next; `position` stays pure (no clock, store or network).

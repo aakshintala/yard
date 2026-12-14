@@ -65,6 +65,9 @@ mod posts;
 mod push;
 mod quota;
 mod reach;
+mod store_lock;
+#[cfg(test)]
+pub(crate) use store_lock::held_elsewhere;
 mod read_only;
 mod receipts;
 mod reloads;
@@ -260,6 +263,21 @@ fn data_step(tx: &Transaction<'_>, name: &str, now: Timestamp) -> Result<(), Sto
 pub enum StoreError {
     #[error("sqlite: {0}")]
     Sqlite(#[from] rusqlite::Error),
+    #[error(
+        "yardd{} owns the store {}: it is the one writer, so run this without --direct, \
+         or stop yardd first",
+        .pid.map(|pid| format!(" (pid {pid})")).unwrap_or_default(),
+        .path.display()
+    )]
+    Owned {
+        path: std::path::PathBuf,
+        pid: Option<u32>,
+    },
+    #[error("the store's owner lock {} cannot be used: {source}", path.display())]
+    OwnerLock {
+        path: std::path::PathBuf,
+        source: std::io::Error,
+    },
     #[error("json: {0}")]
     Json(#[from] serde_json::Error),
     #[error("the backup before a migration could not be made in {}: {source}", path.display())]
@@ -625,6 +643,7 @@ impl Store {
         config: &crate::config::Config,
         clock: Arc<dyn Clock>,
     ) -> Result<Store, StoreError> {
+        store_lock::refuse_while_owned(&config.database)?;
         let store = Store::open_backed_up(&config.database, clock, &config.service.backup_dir)?;
         // Who gets each alert, as `yard set` left it
         // (`docs/design/settings.md`).

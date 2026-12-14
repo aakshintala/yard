@@ -2257,6 +2257,7 @@ pub fn main() -> Result<(), ServiceError> {
     // SAFETY: called from `main` before a thread starts, so nothing else
     // reads or writes the environment while it changes.
     unsafe { std::env::set_var("PATH", &config.jobs.path) };
+    Store::own(&config.database)?;
     quick_check::at_start(&config.database, SystemClock.now()).map_err(ServiceError::QuickCheck)?;
     check_install(&config)?;
     let keys = load_keys(&config).map_err(ServiceError::Key)?;

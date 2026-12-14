@@ -3268,7 +3268,7 @@ fn the_cli_writes_through_the_socket_and_direct_only_when_asked() {
     assert_eq!(shown.value["state"], "closed");
     let status = cli::run(&cli(path, &["status"])).unwrap();
     assert_eq!(status.value["paused"], false);
-    std::fs::remove_file(socket).unwrap();
+
     let direct = cli::run(&cli(path, &["--direct", "pause"])).unwrap_err();
     assert_eq!(
         direct.to_string(),

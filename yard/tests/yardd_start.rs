@@ -233,6 +233,51 @@ fn yardd_starts_ignoring_a_set_value_the_file_no_longer_allows() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// t-745: a running `yardd` holds the store's owner lock, so `yard --direct`
+/// and a second `yardd` on the same store are refused, naming `yardd`.
+#[test]
+fn a_running_yardd_owns_the_store_against_direct_and_a_second_yardd() {
+    let dir = PathBuf::from("/tmp").join(format!("yardd-owner-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let text = settings_config(&dir, "");
+    std::fs::write(dir.join("yard.toml"), &text).unwrap();
+    let start = || {
+        hermetic::command(env!("CARGO_BIN_EXE_yardd"))
+            .arg("--config")
+            .arg(dir.join("yard.toml"))
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap()
+    };
+    let mut daemon = Daemon(start());
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while !status_answers(&dir) {
+        assert!(
+            daemon.0.try_wait().unwrap().is_none(),
+            "yardd stopped at start"
+        );
+        assert!(Instant::now() < deadline, "yardd never answered");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let direct = hermetic::command(env!("CARGO_BIN_EXE_yard"))
+        .args(["--direct", "--config"])
+        .arg(dir.join("yard.toml"))
+        .args(["ticket", "list"])
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&direct.stderr).to_string();
+    assert!(!direct.status.success(), "{said}");
+    assert!(said.contains("owns the store"), "{said}");
+    assert!(said.contains(&format!("pid {}", daemon.0.id())), "{said}");
+    let second = start().wait_with_output().unwrap();
+    let said = String::from_utf8_lossy(&second.stderr).to_string();
+    assert!(!second.status.success(), "{said}");
+    assert!(said.contains("owns the store"), "{said}");
+    drop(daemon);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// settings.md: a file that fails its load alone still fails the start,
 /// whatever values are stored.
 #[test]

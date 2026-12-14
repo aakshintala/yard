@@ -1106,6 +1106,91 @@ fn the_token_checks_migrate_and_write_no_store() {
     assert_eq!(tables, 0, "doctor wrote the store");
 }
 
+/// Everything a write would change in a store: each schema entry, the
+/// `user_version`, and every table's rows.
+fn snapshot(path: &Path) -> Vec<String> {
+    let conn =
+        rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .unwrap();
+    let version: i64 = conn
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .unwrap();
+    let mut out = vec![format!("user_version {version}")];
+    let mut schema = conn
+        .prepare("SELECT type, name, sql FROM sqlite_schema ORDER BY name")
+        .unwrap();
+    let entries: Vec<(String, String, Option<String>)> = schema
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    for (kind, name, sql) in entries {
+        out.push(format!("{kind} {name} {sql:?}"));
+        if kind == "table"
+            && !name.starts_with("sqlite_")
+            && sql.is_some_and(|s| !s.contains("VIRTUAL"))
+        {
+            let rows: Vec<String> = conn
+                .prepare(&format!("SELECT * FROM \"{name}\""))
+                .unwrap()
+                .query_map([], |row| {
+                    let n = row.as_ref().column_count();
+                    Ok((0..n)
+                        .map(|i| format!("{:?}", row.get_ref(i).unwrap()))
+                        .collect::<Vec<_>>()
+                        .join(","))
+                })
+                .unwrap()
+                .map(Result::unwrap)
+                .collect();
+            out.push(format!("{name}: {rows:?}"));
+        }
+    }
+    out
+}
+
+/// Against a live store, one `yardd` has made and holds, the token checks
+/// change nothing in it: no schema change, no row (t-745).
+#[test]
+fn the_token_checks_write_nothing_to_a_live_store() {
+    let dir = temp_dir("token-checks-live");
+    let text = testing::text("yard.db")
+        .replacen(
+            "[hosts.lane-host]\n",
+            "[hosts.lane-host]\nworker_token = \"yardd-worker.token\"\n",
+            1,
+        )
+        .replacen(
+            "\n[service]\n",
+            "\n[service]\nworker_listen = \"127.0.0.1:0\"\n",
+            1,
+        );
+    let config = Config::parse(&text, &dir).unwrap();
+    let clock: std::sync::Arc<dyn crate::ports::clock::Clock> =
+        std::sync::Arc::new(crate::ports::clock::SystemClock);
+    let live = crate::store::Store::open_configured(&config, clock).unwrap();
+    live.new_post(&crate::store::NewPost {
+        sender: crate::store::OWNER.to_string(),
+        addressee: Some("coordinator".to_string()),
+        kind: crate::store::PostKind::Note,
+        ticket: None,
+        reply_to: None,
+        body: "live".to_string(),
+    })
+    .unwrap();
+    let before = snapshot(&config.database);
+    assert!(before.len() > 20, "the snapshot saw a schema: {before:?}");
+    let checks = token_checks(&config, None);
+    assert!(
+        checks.iter().all(|check| check
+            .note
+            .as_deref()
+            .is_none_or(|n| !n.contains("cannot check"))),
+        "{checks:?}"
+    );
+    assert_eq!(snapshot(&config.database), before, "doctor wrote the store");
+}
+
 #[test]
 fn the_start_checks_leave_a_store_connections_locks_alone() {
     let dir = temp_dir("lock-kept");
