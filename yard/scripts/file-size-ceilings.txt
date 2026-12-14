@@ -732,6 +732,18 @@
 2303 yard/src/cli/tests/parks.rs
 # split from cli.rs by t-544
 2112 yard/src/cli/tests/tickets.rs
+# t-554: each JobOutput::Review literal names the new notes field (a reviewer's non-blocking notes)
+2313 yard/src/cli/tests/parks.rs
+# t-554: each JobOutput::Review literal names the new notes field (a reviewer's non-blocking notes)
+2116 yard/src/cli/tests/tickets.rs
+# t-554: each JobOutput::Review literal names the new notes field (a reviewer's non-blocking notes)
+3031 yard/src/service/workers.rs
+# t-554: declares the severity module and re-exports Marks and Severity
+1594 yard/src/store/mod.rs
+# t-554: each JobOutput::Review literal names the new notes field (a reviewer's non-blocking notes)
+12649 yard/tests/service.rs
+# t-554: the merge review brief's example form now holds a blocking finding and a note
+7181 yard/src/ports/job_runner/live/tests.rs
 # t-639: after merging main's split of cli.rs, the rewritten flag and the adopted() line sit on top of it
 2216 yard/src/cli.rs
 # t-639: after merging main, the head count of the file
@@ -787,3 +799,17 @@
 19390 yard/tests/end_to_end.rs
 # t-718: a worker's register frees its dead holds each time it names its guards, and a test drives it over a real connection
 3131 yard/src/service/workers.rs
+# t-554: after merging main, the notes field and module sit on top of main's growth
+2314 yard/src/cli/tests/parks.rs
+# t-554: after merging main, the notes field and module sit on top of main's growth
+9818 yard/src/conductor/drive.rs
+# t-554: after merging main, the notes field and module sit on top of main's growth
+7184 yard/src/ports/job_runner/live/tests.rs
+# t-554: after merging main, the notes field and module sit on top of main's growth
+3132 yard/src/service/workers.rs
+# t-554: after merging main, the notes field and module sit on top of main's growth
+1647 yard/src/store/mod.rs
+# t-554: after merging main, the notes field and module sit on top of main's growth
+19425 yard/tests/end_to_end.rs
+# t-554: after merging main, the notes field and module sit on top of main's growth
+12650 yard/tests/service.rs
