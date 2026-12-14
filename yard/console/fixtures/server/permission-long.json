@@ -60,6 +60,7 @@
       "picked_up_by_all": false,
       "question": null,
       "quote": null,
+      "reactions": [],
       "reply_to": null,
       "sender": "flywheel",
       "tags": [],
@@ -68,6 +69,7 @@
     }
   ],
   "question": null,
+  "reactions": [],
   "reading": [],
   "repliers": [],
   "replies": 0,

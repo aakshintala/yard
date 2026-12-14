@@ -1,9 +1,9 @@
 {
   "activity": [],
   "at": 1796200000000,
+  "ci_failed": null,
   "closed_at": null,
   "closed_by": null,
-  "ci_failed": null,
   "continued_in": [],
   "continues": null,
   "from": "owner",
@@ -40,6 +40,7 @@
       "picked_up_by_all": false,
       "question": null,
       "quote": null,
+      "reactions": [],
       "reply_to": null,
       "sender": "owner",
       "tags": [],
@@ -48,25 +49,26 @@
     }
   ],
   "question": null,
+  "reactions": [],
   "reading": [],
   "repliers": [],
   "replies": 0,
   "root_more": false,
   "root_tags": [],
-  "triage_note": false,
   "root_text": "Why is t-58 behind t-56? It is fiber and touches nothing in the dispatcher.",
   "sightings_7d": null,
   "state": "open",
   "summary": {
-    "text": null,
-    "upto": null,
     "at": null,
+    "error": null,
     "pending": false,
-    "error": null
+    "text": null,
+    "upto": null
   },
   "ticket": "t-58",
   "title": "Why is t-58 behind t-56? It is fiber and touches nothing in the dispatcher.",
   "to": "flywheel",
+  "triage_note": false,
   "unread": false,
   "work": null
 }
