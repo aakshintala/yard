@@ -29,7 +29,8 @@ impl Store {
                 .conn
                 .prepare(
                     "SELECT id FROM role_alerts
-                     WHERE ended_at IS NULL AND owner IS NULL AND post IS NOT NULL ORDER BY id",
+                     WHERE ended_at IS NULL AND owner IS NULL AND post IS NOT NULL
+                       AND opening IS NULL ORDER BY id",
                 )?
                 .query_map([], |row| row.get(0))?
                 .collect::<Result<_, _>>()?;
@@ -58,8 +59,7 @@ impl Store {
             .conn
             .prepare(
                 "SELECT id, opening FROM role_alerts
-                 WHERE ended_at IS NULL AND owner IS NULL AND post IS NULL
-                   AND opening IS NOT NULL ORDER BY id",
+                 WHERE ended_at IS NULL AND owner IS NULL AND opening IS NOT NULL ORDER BY id",
             )?
             .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
             .collect::<Result<_, _>>()?)
@@ -80,7 +80,7 @@ impl Store {
             .prepare(
                 "SELECT id, role, away FROM role_alerts
                  WHERE ended_at IS NULL AND owner IS NULL AND post IS NOT NULL
-                 ORDER BY id",
+                   AND opening IS NULL ORDER BY id",
             )?
             .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
             .collect::<Result<_, _>>()?;
@@ -158,9 +158,8 @@ impl Store {
         let ids: Vec<String> = due.iter().map(|(id, _)| id.to_string()).collect();
         let card = Card {
             first: format!("{} things wait on you", due.len()),
-            means: "Each is an alert its role did not take; its thread has its controls."
-                .to_string(),
-            act: vec!["Open a line's thread to act on it.".to_string()],
+            means: "Each is an alert its role did not take; open its thread.".to_string(),
+            act: vec!["Open a line's thread to see it.".to_string()],
             evidence: lines,
             detail: Some(format!("alerts {}", ids.join(", "))),
             key: None,
@@ -315,8 +314,11 @@ mod tests {
         let (store, _clock) = store();
         // No wait, no activation: the role is not there, and no window holds.
         store.hold_owner_cards();
+        let mut roots = Vec::new();
         for key in ["github:a", "github:b", "github:c", "github:d"] {
-            assert!(raise(&store, key).unwrap().is_none(), "held to the pass");
+            let thread = raise(&store, key).unwrap().expect("its role's thread");
+            assert_eq!(thread.addressee, "switchyard");
+            roots.push(thread.id);
         }
         assert!(owner_alerts(&store).is_empty());
         let [card] = store.alert_owner_quiet(60).unwrap().try_into().unwrap();
@@ -329,10 +331,38 @@ mod tests {
             card.body
                 .contains("Switchyard would have had this and is not running.")
         );
+        for root in roots {
+            assert!(card.body.contains(&format!("#{root}")), "{}", card.body);
+        }
         assert_eq!(owner_alerts(&store).len(), 1);
         assert!(store.alert_owner_quiet(60).unwrap().is_empty());
         // Outside a pass an alert goes at once.
         assert!(raise(&store, "github:e").unwrap().is_some());
+    }
+
+    #[test]
+    fn a_held_alert_still_copies_to_the_roles_after_the_first() {
+        let (store, _clock) = store();
+        let mut routing = store.routing.clone();
+        routing.alerts.github_repo = crate::config::RoleList::of(&["switchyard", "flywheel"]);
+        let store = store.with_routing(routing);
+        store.hold_owner_cards();
+        raise(&store, "github:a").unwrap();
+        assert_eq!(store.alert_copies("github:a").unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_condition_alert_for_an_absent_role_in_a_pass_is_kept_and_reaches_the_owner() {
+        let (store, clock) = store();
+        store.condition_set("github:r", &[], None).unwrap();
+        clock.advance(31 * MINUTE);
+        assert_eq!(store.alert_due_conditions(30).unwrap(), 1);
+        assert!(store.open_alert("github:r").unwrap().is_some(), "kept");
+        // Raised once: the next pass finds it alerted, and the owner's card
+        // comes at the pass's end.
+        assert_eq!(store.alert_due_conditions(30).unwrap(), 0);
+        let [card] = store.alert_owner_quiet(60).unwrap().try_into().unwrap();
+        assert!(card.body.contains("not running"), "{}", card.body);
     }
 
     #[test]

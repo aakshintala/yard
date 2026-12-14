@@ -176,12 +176,11 @@ impl Store {
                 ],
             )?;
             let id = self.conn.last_insert_rowid();
-            if held {
-                return Ok(None);
-            }
+            // A held alert's role thread is written now, with its copies:
+            // the owner's batch card links to it. Only the owner's card waits.
             let post = match opening {
-                Some(opening) => self.owner_card_of(id, &opening, None)?,
-                None => {
+                Some(opening) if !held => self.owner_card_of(id, &opening, None)?,
+                _ => {
                     let card = role_card(&raise.card).keyed(&raise.key);
                     let post =
                         self.write_card(PostKind::Alert, &role, raise.ticket, None, &card)?;
