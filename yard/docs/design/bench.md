@@ -149,6 +149,8 @@ The result is named before the run, so the report cannot move it.
 | Keep | Anything else | Anything else |
 | Not settled | Fewer than 6 tickets ran to an end in every configuration, or the run stopped at its quota cap | Fewer than 10 diffs ran in every configuration |
 
+An incomplete cost (`cost_usd_known` only, a lower bound) makes "cost lower" harder to prove and never makes a run Not settled. A candidate's incomplete cost sorts above every known cost; an incumbent's counts as its bound. Cost lower holds only when the candidate's median so computed is below the incumbent's; when it fails only for an incomplete candidate cost, the result falls to the next row, and the report says so. A median that includes a bound prints as `>= $x`, and each configuration lists how many of its tickets or diffs had incomplete costs (D-570-3).
+
 Replace means the candidate may become the first entry for that step and tier. Fallback means it may sit behind the incumbent on the list. Keep means the list stays as it is. A role changing `[models]` links the report in the PR that changes it, or says in that PR why no bench was run. The design role writes the report from the collected measures, in `bench/<suite>/results/`.
 
 8 tickets show a large difference and hide a small one. The report says so, and gives no significance figure.
