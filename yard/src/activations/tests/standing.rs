@@ -200,7 +200,9 @@ fn restore_of_the_dm_session_ends_asking_for_open_matters_to_be_split_into_topic
 #[test]
 fn a_note_to_a_removed_role_is_refused_though_its_standing_topic_stays() {
     let (mut h, root) = standing();
-    h.store.record_role_removed(ROLE, "owner", &[], &[]).unwrap();
+    h.store
+        .record_role_removed(ROLE, "owner", &[], &[])
+        .unwrap();
     let mut routing = h.config.park_routing();
     routing.roles.retain(|name| name != ROLE);
     h.store.set_routing(routing).unwrap();

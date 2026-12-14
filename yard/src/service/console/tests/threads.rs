@@ -2805,7 +2805,11 @@ fn direct_names_the_standing_topic_and_the_composer_replies_in_it_even_when_a_ro
         &format!("/api/topics/{standing}/reply"),
         json!({"text": "Hello again."}),
     );
-    assert_eq!(world.store.topic(standing).unwrap().replies.len(), 1, "{sent}");
+    assert_eq!(
+        world.store.topic(standing).unwrap().replies.len(),
+        1,
+        "{sent}"
+    );
     // The role tags another role in: the topic has three members, and stays in Direct.
     world
         .store
