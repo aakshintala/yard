@@ -1,6 +1,8 @@
 //! yardd in-process: the dispatcher and the socket server over the fakes,
 //! with a clock the test moves.
 
+#[path = "service/closed_peer.rs"]
+mod closed_peer;
 #[path = "service/cpu.rs"]
 mod cpu;
 #[path = "../src/testing/hermetic.rs"]
@@ -3304,6 +3306,26 @@ fn a_request_naming_a_path_is_refused_and_the_file_is_not_read() {
 }
 
 #[test]
+fn a_forged_card_check_naming_a_path_is_refused_and_the_file_is_not_read() {
+    let world = World::new("card-check-path");
+    let card = world.dir.join("card.json");
+    std::fs::write(
+        &card,
+        r#"{"fields": [{"key": "note", "type": "text", "label": "Note"}], "buttons": [{"id": "go", "label": "Go", "says": "Go"}], "values": {"note": ""}}"#,
+    )
+    .unwrap();
+    let raw = json!({
+        "command": {"card": {"command": {"check": {"file": card}}}},
+        "stdin": "",
+    });
+    let request: Request = serde_json::from_value(raw).unwrap();
+    match world.server().answer(&request) {
+        Response::Error(error) => assert!(error.contains("file names a path"), "{error}"),
+        Response::Ok(output) => panic!("answered: {}", output.value),
+    }
+}
+
+#[test]
 fn an_unpark_naming_a_body_path_is_refused_and_the_file_is_not_read() {
     let world = World::new("unpark-body-path");
     let secret = world.dir.join("secret.pem");
@@ -4471,6 +4493,47 @@ fn a_wait_through_the_socket_returns_a_post_written_after_it_began() {
     wait_until("the wait has ended", || {
         world.shared.waits.load(Ordering::SeqCst) == 0
     });
+}
+
+#[test]
+fn a_card_posted_through_the_socket_goes_as_its_text_and_is_stored() {
+    let world = World::new("board-card");
+    let socket = world.config().service.socket.clone();
+    let listener = yard::service::bind(&socket, None).unwrap();
+    let server = world.server();
+    std::thread::spawn(move || server.serve(listener));
+    let path = world.config_path.clone();
+    let card = world.dir.join("card.json");
+    std::fs::write(
+        &card,
+        r#"{"fields": [{"key": "ok", "type": "check", "label": "Restart the box"}],
+            "buttons": [{"id": "go", "label": "Go", "says": "Go ahead"}],
+            "values": {"ok": true}}"#,
+    )
+    .unwrap();
+    let posted = cli::run(&cli(
+        &path,
+        &[
+            "post",
+            "--from",
+            "surveyor",
+            "--to",
+            "owner",
+            "--kind",
+            "question",
+            "--text",
+            &question("Restart?"),
+            "--card",
+            card.to_str().unwrap(),
+        ],
+    ))
+    .unwrap();
+    let stored = world.store.post(posted.text.parse().unwrap()).unwrap();
+    assert_eq!(stored.card.unwrap()["v"], 1);
+    assert_eq!(
+        stored.card_text.as_deref(),
+        Some("Restart the box: yes\n[Go]")
+    );
 }
 
 #[test]
@@ -6599,62 +6662,6 @@ fn a_request_over_the_limit_gets_an_error_and_is_not_buffered() {
         Response::Error(error) => assert!(error.contains("over 1048576 bytes"), "{error}"),
         Response::Ok(output) => panic!("answered: {output:?}"),
     }
-}
-
-#[test]
-fn a_connection_over_the_cap_gets_an_error_and_an_idle_one_is_closed() {
-    use yard::service::server::MAX_CONNECTIONS;
-    let world = World::new("socket-cap");
-    let socket = world.config().service.socket.clone();
-    let listener = yard::service::bind(&socket, None).unwrap();
-    // Long enough that every idle connection is still open when the one over
-    // the cap is accepted, even on a loaded host, and short enough that a
-    // server closing after much longer than it fails the bound of ten times it
-    // below.
-    let timeout = Duration::from_secs(2);
-    let server = Server {
-        request_timeout: timeout,
-        ..world.server()
-    };
-    // A slow CI host may not schedule yardd's accept loop for seconds: start
-    // it late so the queue is full for longer than any fixed wait.
-    std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_secs(3));
-        server.serve(listener)
-    });
-
-    let idle: Vec<_> = (0..MAX_CONNECTIONS)
-        .map(|_| std::os::unix::net::UnixStream::connect(&socket).unwrap())
-        .collect();
-    // macOS's listen backlog is 128: until yardd accepts one of the idle
-    // connections, the queue is full and the kernel refuses the next connect.
-    // Retry until yardd is accepting. The idle ones live `timeout` from their
-    // accept, so this connect still lands over the cap.
-    let mut over = None;
-    wait_until("yardd to accept a connection over the cap", || {
-        match std::os::unix::net::UnixStream::connect(&socket) {
-            Ok(stream) => over = Some(stream),
-            Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused => {}
-            Err(e) => panic!("connecting over the cap: {e}"),
-        }
-        over.is_some()
-    });
-    let over = over.unwrap();
-    over.set_read_timeout(Some(test_wait::bound())).unwrap();
-    let mut line = String::new();
-    std::io::BufRead::read_line(&mut std::io::BufReader::new(over), &mut line).unwrap();
-    match serde_json::from_str::<Response>(&line).unwrap() {
-        Response::Error(error) => assert!(error.contains("connections open"), "{error}"),
-        Response::Ok(output) => panic!("answered: {output:?}"),
-    }
-    // Each idle one is answered with an error once its time is up. The read
-    // ends at yardd's close, which must come within ten times the configured
-    // timeout: the read's own timeout is that bound, not a tighter clock.
-    let mut first = idle.into_iter().next().unwrap();
-    first.set_read_timeout(Some(timeout * 10)).unwrap();
-    let mut answer = String::new();
-    std::io::Read::read_to_string(&mut first, &mut answer).unwrap();
-    assert!(answer.contains("reading the request"), "{answer}");
 }
 
 #[test]

@@ -7,11 +7,11 @@ fn the_cli_asks_the_client_url_when_the_config_sets_one() {
         testing::text("yard.db").replacen("[client]\n", &format!("[client]\nurl = {url:?}\n"), 1);
     let config = Config::parse(&text, Path::new("/nonexistent")).unwrap();
     let request = Request {
-        command: Command::Status {
+        command: Command::Status(StatusArgs {
             role: None,
             doing: None,
             waiting: Vec::new(),
-        },
+        }),
         stdin: String::new(),
         token: Some("yard_lane_x".to_string()),
     };

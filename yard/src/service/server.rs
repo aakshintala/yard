@@ -27,7 +27,8 @@ use crate::cli::{
     ConfigCommand, DecisionCommand, DiagnoseCommand, HostCommand, ImportCommand, JobCommand,
     LaneCommand, LessonCommand, Output, Pace, ParkCommand, RestartCommand, ReviewCommand,
     SessionCommand, SlotCommand, TicketCommand, ToolsCommand, TopicCommand, WorkCommand, adopted,
-    execute_store_on, named, outcome, record_lane_stop, set_by, stop_jobs, stop_why, wait_output,
+    execute_store_on, named, outcome, record_lane_stop, set_by, stop_jobs, stop_why,
+    variant_args::*, wait_output,
 };
 use crate::conductor::ParkReason;
 use crate::config::{Config, Enforce};
@@ -224,7 +225,7 @@ impl Server {
             if let Err(refusal) = self.admit(&request.command, &caller) {
                 // `gh-token` writes a row for every request, admission's
                 // refusals included.
-                if let Command::GhToken { repo, .. } = &request.command {
+                if let Command::GhToken(GhTokenArgs { repo, .. }) = &request.command {
                     let _ = record_gh_token(&self.config.get(), &caller.actor, repo, "refused");
                 }
                 return Err(refusal);
@@ -242,7 +243,7 @@ impl Server {
             );
             let typed = files && matches!(caller.actor, super::actor::Actor::Admin);
             set_by(&mut request.command, &caller.actor.name(), files && !typed);
-            if let Command::Claim { holder, .. } = &mut request.command
+            if let Command::Claim(ClaimArgs { holder, .. }) = &mut request.command
                 && holder.is_none()
             {
                 *holder = authz::claim_holder(&caller.actor);
@@ -505,12 +506,12 @@ impl Server {
                 let store = Store::open_configured(&self.config.get(), self.clock.clone())?;
                 push_command(command, caller, &store, &self.config.get())
             }
-            Command::GhToken {
+            Command::GhToken(GhTokenArgs {
                 repo,
                 workflows,
                 read_only,
                 ..
-            } => gh_token(
+            }) => gh_token(
                 &self.config.get(),
                 &caller.actor,
                 repo,
@@ -518,15 +519,12 @@ impl Server {
                 *read_only,
                 &self.shared.tokens,
             ),
-            Command::Run { .. } => self.run_command(&request.command),
-            Command::Adopt {
-                ticket,
-                by,
-                note,
-                rewritten,
-            } => adopted(
-                &self.lanes.adopt(*ticket, named(by)?, note, *rewritten)?,
-                *rewritten,
+            Command::Run(_) => self.run_command(&request.command),
+            Command::Adopt(args) => adopted(
+                &self
+                    .lanes
+                    .adopt(args.ticket, named(&args.by)?, &args.note, args.rewritten)?,
+                args.rewritten,
             ),
             Command::Park {
                 command: ParkCommand::Bundle { ticket, .. },
@@ -551,22 +549,22 @@ impl Server {
             // the agents App, with what the redactor keeps out of a PR body
             // kept out of the comment too.
             // A read: the thread as Markdown, from the store alone.
-            Command::Export {
+            Command::Export(ExportArgs {
                 topic: Some(topic), ..
-            } => {
+            }) => {
                 let store = Store::open_configured(&self.config.get(), self.clock.clone())?;
                 crate::cli::export_topic(&store, *topic)
             }
-            Command::Export {
+            Command::Export(ExportArgs {
                 command: Some(_), ..
-            }
+            })
             | Command::Ticket {
-                command: TicketCommand::Return { .. },
+                command: TicketCommand::Return(_),
             } => self.move_command(request),
-            Command::Pause { .. } => self.pause_command(&request.command),
-            Command::Resume { .. } => self.resume_command(&request.command, caller),
-            Command::Caps { .. } => self.caps_command(&request.command),
-            Command::Status { role: None, .. } => self.status(),
+            Command::Pause(_) => self.pause_command(&request.command),
+            Command::Resume(_) => self.resume_command(&request.command, caller),
+            Command::Caps(_) => self.caps_command(&request.command),
+            Command::Status(StatusArgs { role: None, .. }) => self.status(),
             Command::Job {
                 command: JobCommand::End { .. },
             } => self.job_end(&request.command, request, caller),
@@ -782,9 +780,9 @@ impl Server {
                 }
             }
             Command::Ticket {
-                command: TicketCommand::Show { .. },
+                command: TicketCommand::Show(_),
             } => self.ticket_show(&request.command, request),
-            Command::Wait { .. } => self.wait_command(&request.command, caller, from, gone),
+            Command::Wait(_) => self.wait_command(&request.command, caller, from, gone),
             command => self.execute_on_store(command, request, caller),
         }
     }
@@ -796,12 +794,12 @@ impl Server {
             .with_held_tokens(self.shared.tokens.clone());
         let repo = match &request.command {
             Command::Ticket {
-                command: TicketCommand::Return { ticket, .. },
+                command: TicketCommand::Return(TicketReturnArgs { ticket, .. }),
             } => store.ticket(*ticket)?.repo,
-            Command::Export {
+            Command::Export(ExportArgs {
                 command: Some(crate::cli::ExportCommand::Github { repo, .. }),
                 ..
-            } => repo.clone(),
+            }) => repo.clone(),
             _ => unreachable!("matched above"),
         };
         let (git, github) = self.lanes.move_ports(&repo)?;
@@ -916,11 +914,11 @@ impl Server {
     }
 
     fn run_command(&self, command: &Command) -> Result<Output, CliError> {
-        let Command::Run {
+        let Command::Run(RunArgs {
             ticket,
             host: asked,
             holder: as_holder,
-        } = command
+        }) = command
         else {
             return Err(crate::cli::not_this_command(command));
         };
@@ -975,7 +973,7 @@ impl Server {
     }
 
     fn pause_command(&self, command: &Command) -> Result<Output, CliError> {
-        let Command::Pause { reason, by } = command else {
+        let Command::Pause(PauseArgs { reason, by }) = command else {
             return Err(crate::cli::not_this_command(command));
         };
         let reason = super::pause_reason(reason.as_deref()).map_err(CliError::Usage)?;
@@ -1015,7 +1013,7 @@ impl Server {
     }
 
     fn resume_command(&self, command: &Command, caller: &Caller) -> Result<Output, CliError> {
-        let Command::Resume { why } = command else {
+        let Command::Resume(ResumeArgs { why }) = command else {
             return Err(crate::cli::not_this_command(command));
         };
         let name = caller.actor.name();
@@ -1055,12 +1053,12 @@ impl Server {
     }
 
     fn caps_command(&self, command: &Command) -> Result<Output, CliError> {
-        let Command::Caps {
+        let Command::Caps(CapsArgs {
             host: on,
             lanes,
             builds,
             jobs,
-        } = command
+        }) = command
         else {
             return Err(crate::cli::not_this_command(command));
         };
@@ -1358,7 +1356,7 @@ impl Server {
 
     fn ticket_show(&self, command: &Command, request: &Request) -> Result<Output, CliError> {
         let Command::Ticket {
-            command: TicketCommand::Show { ticket },
+            command: TicketCommand::Show(TicketShowArgs { ticket }),
         } = command
         else {
             return Err(crate::cli::not_this_command(command));
@@ -1386,11 +1384,11 @@ impl Server {
         from: Option<&str>,
         gone: &mut dyn FnMut() -> bool,
     ) -> Result<Output, CliError> {
-        let Command::Wait {
+        let Command::Wait(WaitArgs {
             for_name,
             after,
             timeout,
-        } = command
+        }) = command
         else {
             return Err(crate::cli::not_this_command(command));
         };
@@ -2236,14 +2234,15 @@ fn refuse_reserved(command: &Command) -> Result<(), CliError> {
     let board = matches!(
         command,
         Command::Post(crate::cli::PostArgs { .. })
-            | Command::Close { .. }
+            | Command::Close(_)
+            | Command::React(_)
             | Command::Work { .. }
             | Command::Topic { .. }
     );
     // A park's topic is closed by the store when the park ends, never by a
     // caller who names yardd: that would leave the ticket stopped and
     // unlisted.
-    if matches!(command, Command::Close { by, .. } if by == "yardd") {
+    if matches!(command, Command::Close(CloseArgs { by, .. }) if by == "yardd") {
         return Err(CliError::Service(
             "yardd takes no close from yardd on the socket; yardd closes its own topics".into(),
         ));
@@ -2296,29 +2295,35 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
                 .filter(|path| path.as_os_str() != "-")
                 .map(|_| "body_file"),
             TicketCommand::Edit(crate::cli::EditArgs { body_file, .. })
-            | TicketCommand::Capture { body_file, .. } => body_file
+            | TicketCommand::Capture(TicketCaptureArgs { body_file, .. }) => body_file
                 .as_ref()
                 .filter(|path| path.as_os_str() != "-")
                 .map(|_| "body_file"),
-            TicketCommand::Show { .. }
-            | TicketCommand::Template { .. }
-            | TicketCommand::List { .. }
-            | TicketCommand::Label { .. }
-            | TicketCommand::Milestone { .. }
+            TicketCommand::Show(_)
+            | TicketCommand::Template(_)
+            | TicketCommand::List(_)
+            | TicketCommand::Label(_)
+            | TicketCommand::Milestone(_)
             | TicketCommand::Hold(crate::cli::HoldArgs { .. })
             | TicketCommand::Ready
-            | TicketCommand::Place { .. }
-            | TicketCommand::Close { .. }
-            | TicketCommand::Return { .. }
-            | TicketCommand::Tier { .. }
-            | TicketCommand::Priority { .. }
-            | TicketCommand::FixesMain { .. }
+            | TicketCommand::Place(_)
+            | TicketCommand::Close(_)
+            | TicketCommand::Return(_)
+            | TicketCommand::Tier(_)
+            | TicketCommand::Priority(_)
+            | TicketCommand::FixesMain(_)
             | TicketCommand::Mark(crate::cli::MarkArgs { .. })
-            | TicketCommand::Block { .. }
-            | TicketCommand::Unblock { .. } => None,
+            | TicketCommand::Block(_)
+            | TicketCommand::Unblock(_) => None,
         },
         // A post's files go up in chunks first and travel as ids.
         Command::Post(crate::cli::PostArgs { files, .. }) if !files.is_empty() => Some("file"),
+        // The client reads a card file and sends its text as `card_body`.
+        Command::Post(crate::cli::PostArgs { card: Some(_), .. }) => Some("card"),
+        // `card check` is local: the client opens the file, never yardd.
+        Command::Card(crate::cli::CardArgs {
+            command: crate::cli::CardCommand::Check { .. },
+        }) => Some("file"),
         Command::File {
             command: crate::cli::FileCommand::Get { .. },
         } => Some("out"),
@@ -2356,28 +2361,29 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
             .filter(|path| path.as_os_str() != "-")
             .map(|_| "prompt_file"),
         // The caller writes `--out`; the client sends none.
-        Command::Export { out, .. } => out.as_ref().map(|_| "out"),
-        Command::Claim { .. }
+        Command::Export(ExportArgs { out, .. }) => out.as_ref().map(|_| "out"),
+        Command::Claim(_)
         | Command::Decision { .. }
         | Command::Milestone { .. }
-        | Command::Settle { .. }
-        | Command::Run { .. }
-        | Command::Events { .. }
-        | Command::Ack { .. }
-        | Command::Approve { .. }
-        | Command::Adopt { .. }
+        | Command::Settle(_)
+        | Command::Run(_)
+        | Command::Events(_)
+        | Command::Ack(_)
+        | Command::Approve(_)
+        | Command::Adopt(_)
         | Command::Park { .. }
         | Command::Diagnose { .. }
-        | Command::Note { .. }
-        | Command::Pause { .. }
-        | Command::Resume { .. }
-        | Command::Caps { .. }
+        | Command::Note(_)
+        | Command::Pause(_)
+        | Command::Resume(_)
+        | Command::Caps(_)
         | Command::Set(_)
         | Command::Settings
-        | Command::Status { .. }
+        | Command::Status(_)
         | Command::Read(crate::cli::ReadArgs { .. })
-        | Command::Close { .. }
-        | Command::Wait { .. }
+        | Command::Close(_)
+        | Command::React(_)
+        | Command::Wait(_)
         | Command::Work { .. }
         | Command::Topic { .. }
         | Command::Role {
@@ -2389,11 +2395,11 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
         | Command::Commitment { .. }
         | Command::Lesson { .. }
         | Command::Archive { .. }
-        | Command::Miss { .. }
+        | Command::Miss(_)
         | Command::Session { .. }
         | Command::Journal { .. }
         | Command::Search(crate::cli::SearchArgs { .. })
-        | Command::Query { .. }
+        | Command::Query(_)
         | Command::Activation { .. }
         | Command::Improve { .. }
         | Command::Ledger { .. }
@@ -2407,9 +2413,9 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
         | Command::Config { .. }
         | Command::Restart { .. }
         | Command::Lane { .. }
-        | Command::GhToken { .. }
-        | Command::Credential { .. }
-        | Command::Waits { .. }
+        | Command::GhToken(_)
+        | Command::Credential(_)
+        | Command::Waits(_)
         | Command::Flake { .. }
         | Command::Check { .. } => None,
     }
@@ -2495,19 +2501,19 @@ fn adds_for_a_role(command: &Command) -> bool {
 /// decides who may give one.
 fn claimed_name(command: &Command) -> Option<&str> {
     match command {
-        Command::Ack { by, .. }
-        | Command::Approve { by, .. }
+        Command::Ack(AckArgs { by, .. })
+        | Command::Approve(ApproveArgs { by, .. })
         | Command::Unpark(crate::cli::UnparkArgs { by, .. })
-        | Command::Adopt { by, .. }
+        | Command::Adopt(AdoptArgs { by, .. })
         | Command::Import {
             command: ImportCommand::Github { by, .. },
         }
-        | Command::Export {
+        | Command::Export(ExportArgs {
             command: Some(crate::cli::ExportCommand::Github { by, .. }),
             ..
-        }
+        })
         | Command::Answer(crate::cli::AnswerArgs { by, .. })
-        | Command::Settle { by, .. }
+        | Command::Settle(crate::cli::SettleArgs { by, .. })
         | Command::Decision {
             command:
                 DecisionCommand::Record { by, .. }
@@ -2517,7 +2523,7 @@ fn claimed_name(command: &Command) -> Option<&str> {
         | Command::Milestone {
             command: crate::cli::MilestoneCommand::Rank { by, .. },
         }
-        | Command::Pause { by, .. }
+        | Command::Pause(PauseArgs { by, .. })
         | Command::Job {
             command: JobCommand::Stop { by, .. } | JobCommand::Retool { by, .. },
         }
@@ -2535,14 +2541,14 @@ fn claimed_name(command: &Command) -> Option<&str> {
         }
         | Command::Ticket {
             command:
-                TicketCommand::Close { by, .. }
-                | TicketCommand::Return { by, .. }
-                | TicketCommand::Tier { by, .. }
+                TicketCommand::Close(TicketCloseArgs { by, .. })
+                | TicketCommand::Return(TicketReturnArgs { by, .. })
+                | TicketCommand::Tier(TicketTierArgs { by, .. })
                 | TicketCommand::Edit(crate::cli::EditArgs { by, .. })
-                | TicketCommand::Capture { by, .. }
-                | TicketCommand::Place { by, .. }
-                | TicketCommand::Priority { by, .. }
-                | TicketCommand::FixesMain { by, .. }
+                | TicketCommand::Capture(TicketCaptureArgs { by, .. })
+                | TicketCommand::Place(TicketPlaceArgs { by, .. })
+                | TicketCommand::Priority(TicketPriorityArgs { by, .. })
+                | TicketCommand::FixesMain(TicketFixesMainArgs { by, .. })
                 | TicketCommand::Hold(crate::cli::HoldArgs { by, .. })
                 | TicketCommand::Mark(crate::cli::MarkArgs { by, .. }),
         }
@@ -2552,7 +2558,7 @@ fn claimed_name(command: &Command) -> Option<&str> {
         | Command::Diagnose {
             command: DiagnoseCommand::Again { by, .. },
         }
-        | Command::Note { by, .. }
+        | Command::Note(NoteArgs { by, .. })
         | Command::Work {
             command:
                 WorkCommand::Open { by, .. }
@@ -2591,16 +2597,17 @@ fn claimed_name(command: &Command) -> Option<&str> {
         Command::Ticket {
             command: TicketCommand::New(new),
         } => new.by.as_deref(),
-        Command::Close { by: name, .. }
-        | Command::Post(crate::cli::PostArgs { from: name, .. }) => Some(name),
-        Command::Status { role, .. } => role.as_deref(),
+        Command::Close(CloseArgs { by: name, .. })
+        | Command::Post(crate::cli::PostArgs { from: name, .. })
+        | Command::React(crate::cli::ReactArgs { from: name, .. }) => Some(name),
+        Command::Status(StatusArgs { role, .. }) => role.as_deref(),
         Command::Commitment {
             command: CommitmentCommand::Add { role, .. },
         }
         | Command::Lesson {
             command: LessonCommand::Add { role, .. },
         } => Some(role),
-        Command::Miss { by, .. }
+        Command::Miss(MissArgs { by, .. })
         | Command::Session {
             command: SessionCommand::Record { by, .. } | SessionCommand::Reset { by, .. },
         } => by.as_deref(),

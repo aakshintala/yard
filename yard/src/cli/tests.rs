@@ -19,6 +19,7 @@ use parks::red_main_fix;
 mod adopted_output;
 mod basics;
 mod board;
+mod cards;
 mod commands;
 mod decisions;
 mod export;
@@ -556,11 +557,11 @@ fn pass(world: &World, jobs: &dyn JobRunner) -> Result<Output, CliError> {
         jobs,
         git: &world.git,
     };
-    let run = Command::Run {
+    let run = Command::Run(RunArgs {
         ticket: TicketId(1),
         host: Some("lane-host".to_string()),
         holder: None,
-    };
+    });
     execute(&run, &env, &mut "".as_bytes())
 }
 
@@ -900,11 +901,11 @@ fn retried(
         sleep: &sleep,
     };
     let request = Request {
-        command: Command::Wait {
+        command: Command::Wait(WaitArgs {
             for_name: "surveyor".to_string(),
             after: 7,
             timeout,
-        },
+        }),
         stdin: String::new(),
         token: None,
     };
@@ -914,7 +915,7 @@ fn retried(
         &pace,
         &request,
         &mut |request, within| {
-            let Command::Wait { after, timeout, .. } = &request.command else {
+            let Command::Wait(WaitArgs { after, timeout, .. }) = &request.command else {
                 panic!("not a wait");
             };
             assert_eq!(*after, 7, "a retry keeps --after");

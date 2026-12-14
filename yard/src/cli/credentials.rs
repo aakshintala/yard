@@ -23,12 +23,12 @@ pub(super) fn credential_helper(
             return Ok(held);
         }
         let request = Request {
-            command: Command::GhToken {
+            command: Command::GhToken(GhTokenArgs {
                 repo: repo.to_string(),
                 workflows: false,
                 read_only: false,
                 job: None,
-            },
+            }),
             stdin: String::new(),
             token: token(config, env_token)?,
         };
