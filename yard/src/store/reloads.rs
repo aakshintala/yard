@@ -88,7 +88,7 @@ impl Store {
         Ok(last.is_some_and(|(action, _)| action == ROLE_REMOVED))
     }
 
-    fn record(
+    pub(super) fn record(
         &self,
         by: &str,
         action: &str,
@@ -101,7 +101,10 @@ impl Store {
         Ok(())
     }
 
-    fn audit_payloads(&self, action: &str) -> Result<Vec<serde_json::Value>, StoreError> {
+    pub(super) fn audit_payloads(
+        &self,
+        action: &str,
+    ) -> Result<Vec<serde_json::Value>, StoreError> {
         let mut statement = self
             .conn
             .prepare("SELECT subject FROM audit WHERE action = ?1 ORDER BY seq")?;
