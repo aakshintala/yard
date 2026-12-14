@@ -1,7 +1,7 @@
 //! `scripts/repo-checks.sh`, the checks of the repo's files as a whole (t-582):
 //! it passes on this tree, so main's full suite covers it and the two cannot
 //! drift, and a break seeded in each text check fails, naming the file and
-//! line. The `yard-lint` binary it runs is built and run here too.
+//! line. The hermetic lint it runs is `scripts/hermetic.sh`, perl only.
 
 #[path = "../src/testing/hermetic.rs"]
 mod hermetic;
@@ -19,7 +19,6 @@ fn script(root: &Path, checks: &[&str]) -> (bool, String) {
         .args(checks)
         .current_dir(root)
         .env("CARGO", "true")
-        .env("YARD_LINT", hermetic::workspace_binary("yard-lint"))
         .output()
         .unwrap();
     let text = format!(
@@ -41,7 +40,7 @@ fn every_check_passes_on_this_tree() {
         "deploy",
         "briefs",
         "fixtures",
-        "yard-lint",
+        "hermetic",
     ] {
         assert!(
             text.contains(&format!("repo-checks.sh: {check}: ok, ")),
@@ -393,12 +392,15 @@ fn a_break_in_each_text_check_fails_naming_the_file_and_line() {
 #[test]
 fn a_host_read_in_test_code_fails_the_lint_naming_the_file_and_line() {
     let tree = Tree::new("lint");
-    tree.write("Cargo.toml", "[workspace]\nmembers = [\".\"]\n");
+    tree.write(
+        "scripts/hermetic.sh",
+        &std::fs::read_to_string(Path::new(CRATE).join("scripts/hermetic.sh")).unwrap(),
+    );
     tree.write(
         "src/lib.rs",
         "#[cfg(test)]\nmod tests {\n    fn t() { std::env::var(\"YARD_TOKEN\"); }\n}\n",
     );
-    let (passed, text) = script(&tree.0, &["yard-lint"]);
+    let (passed, text) = script(&tree.0, &["hermetic"]);
     assert!(!passed, "{text}");
     assert!(text.contains("yard/src/lib.rs:3: `env::var`"), "{text}");
 }
@@ -436,10 +438,6 @@ fn no_fixtures_fails_the_fixtures_check() {
 #[test]
 fn a_leaked_marker_in_a_stream_fails_the_leak_scan() {
     let tree = Tree::new("leak");
-    tree.write(
-        "harness/scripts/leak-scan.sh",
-        &std::fs::read_to_string(Path::new(CRATE).join("harness/scripts/leak-scan.sh")).unwrap(),
-    );
     tree.write("harness/tests/streams/clean.jsonl", "{}\n");
     let (passed, text) = script(&tree.0, &["leak-scan"]);
     assert!(passed, "{text}");

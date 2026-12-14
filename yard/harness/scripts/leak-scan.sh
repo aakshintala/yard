@@ -26,39 +26,12 @@ for t in "${targets[@]}"; do
   [ -e "$t" ] || { echo "leak-scan: no such path: $t" >&2; exit 2; }
 done
 
-names=()
-patterns=()
-add() { [ -n "${2:-}" ] && { names+=("$1"); patterns+=("$2"); } ; }
-[ -n "${USER:-}" ] && add "home-dir" "/Users/$USER" && add "home-dir" "/home/$USER"
-for m in PONYTAIL QuotaBar 'Global instructions' 'commit freely' mcp__claude_ai Gmail; do
-  names+=("marker:$m")
-  patterns+=("$m")
-done
-[ "${#patterns[@]}" -gt 0 ] || exit 0
-
-# grep exits 0 on a match, 1 on none, 2 on an error. An error fails the
-# scan: an unread file is not a clean file. One grep over every pattern walks
-# the targets once; only the files it names are read again, once per pattern,
-# to say which pattern each holds.
-patfile=$(mktemp)
-hits=$(mktemp)
-trap 'rm -f "$patfile" "$hits"' EXIT
-printf '%s\n' "${patterns[@]}" >"$patfile"
-grep -rFl -f "$patfile" -- "${targets[@]}" >"$hits"
-case $? in
-  0) ;;
-  1) exit 0 ;;
-  *) echo "leak-scan: grep failed" >&2; exit 2 ;;
-esac
-hit=0
-while IFS= read -r file; do
-  for i in "${!patterns[@]}"; do
-    grep -qF -- "${patterns[$i]}" "$file"
-    case $? in
-      0) printf '%s: %s\n' "$file" "${names[$i]}"; hit=1 ;;
-      1) ;;
-      *) echo "leak-scan: grep failed for pattern ${names[$i]}" >&2; exit 2 ;;
-    esac
-  done
-done <"$hits"
-[ "$hit" -eq 0 ]
+# The scan is `leak_scan` in scripts/repo-checks.sh (its header has the
+# patterns), which also runs it over its once-listed files. Run alone, this
+# lists the targets once, with one find.
+list=$(mktemp)
+trap 'rm -f "$list"' EXIT
+find "${targets[@]}" -type f >"$list" || { echo "leak-scan: find failed" >&2; exit 2; }
+REPO_CHECKS_LIB=1
+. "$here/../../scripts/repo-checks.sh"
+leak_scan "$list"

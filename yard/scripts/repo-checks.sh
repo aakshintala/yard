@@ -8,18 +8,22 @@
 # Usage, from the repo root (the dir holding yard/):
 #   sh yard/scripts/repo-checks.sh [<check>...]
 # Each check named runs, default all, in this order:
-#   merge-check  scripts/merge-check.sh: no two migrations at one version,
-#                then clippy on the merged tree when main has moved
-#                (its header has the rule; CARGO names its cargo)
-#   leak-scan    harness/scripts/leak-scan.sh on harness/tests/streams
+#   merge-check  no two migrations at one version (`migration_clashes`, below),
+#                then scripts/merge-check.sh's clippy on the merged tree when
+#                main has moved (its header has the rule; CARGO names its cargo)
+#   leak-scan    `leak_scan`, below, on harness/tests/streams
 #   deploy       the systemd units and deploy/INSTALL.md say what yardd and
 #                the workers need, and no launchd plist ships
 #   briefs       the briefs carry the phrases their jobs depend on
 #   fixtures     each GitHub fixture is replayed by a test in replay.rs
-#   yard-lint    the hermetic-test lint (lint/): `cargo run -q -p yard-lint`
-#                in yard/, or the binary YARD_LINT names
+#   hermetic     scripts/hermetic.sh, the hermetic-test lint (its header owns
+#                the rule): perl, no build
 # It prints each failure as `<file>:<line>: <what>`, then each check's result
 # and time, and exits 1 naming the checks that failed (2 on a usage error).
+#
+# `leak_scan` and `migration_clashes` are functions here, which
+# harness/scripts/leak-scan.sh and scripts/merge-check.sh source (with
+# REPO_CHECKS_LIB set, which stops this file after the functions) to run alone.
 #
 # The files are listed once (git's tracked and untracked-not-ignored files,
 # less those deleted; outside a clone, every file but target/ and .git/), and
@@ -59,12 +63,120 @@ set -u
 LC_ALL=C
 export LC_ALL
 
+# The leak scan: recorded streams must hold no recording user's identity or
+# setup text. `leak_scan <files>` takes a file naming the files to read, one
+# path per line, and prints `<file>: <pattern name>` for each hit, never the
+# matched text, so the output cannot leak. One grep over all the files with
+# all the patterns at once, one awk to name them. Returns 1 on a hit, 2 when
+# grep could not read a file (an unread file is not a clean file), else 0.
+# Patterns: the home directory of $USER (a bare $USER is too common a word,
+# e.g. "runner" in CI), plus fixed markers for hook output and global
+# instruction text. The owner's git name and email are public in every commit,
+# so they are not patterns. There is no allowlist: a fixture that quotes a
+# pattern stays uncommitted.
+leak_scan() {
+  leak_files=$1
+  [ -s "$leak_files" ] || return 0
+  leak_tmp=$(mktemp -d)
+  : >"$leak_tmp/table"
+  if [ -n "${USER:-}" ]; then
+    printf 'home-dir\t/Users/%s\nhome-dir\t/home/%s\n' "$USER" "$USER" >>"$leak_tmp/table"
+  fi
+  for marker in PONYTAIL QuotaBar 'Global instructions' 'commit freely' mcp__claude_ai Gmail; do
+    printf 'marker:%s\t%s\n' "$marker" "$marker" >>"$leak_tmp/table"
+  done
+  cut -f2 "$leak_tmp/table" >"$leak_tmp/patterns"
+  leak_status=0
+  # shellcheck disable=SC2046 # one path per word: no repo path holds a space
+  grep -HoF -f "$leak_tmp/patterns" -- $(cat "$leak_files") >"$leak_tmp/hits" 2>"$leak_tmp/err" ||
+    leak_status=$?
+  case $leak_status in
+    0)
+      awk -F'\t' '
+        FILENAME == ARGV[1] { name[$2] = $1; next }
+        {
+          i = index($0, ":")
+          file = substr($0, 1, i - 1)
+          key = file SUBSEP name[substr($0, i + 1)]
+          if (!(key in seen)) { seen[key] = 1; print file ": " name[substr($0, i + 1)] }
+        }
+      ' "$leak_tmp/table" "$leak_tmp/hits"
+      leak_status=1
+      ;;
+    1) leak_status=0 ;;
+    *)
+      echo "leak-scan: grep failed: $(head -n 1 "$leak_tmp/err")" >&2
+      leak_status=2
+      ;;
+  esac
+  rm -rf "$leak_tmp"
+  return "$leak_status"
+}
+
+# Two migrations at one version fail, unless a group in SHARED_VERSIONS (in
+# the checks file) lists exactly their slugs: two branches that each add one
+# pass their own CI, and only the merged tree shows the clash (t-398).
+# `migration_clashes <dir> <checks file> <names>`: <dir> is where the
+# migrations are, as shown in the failure; <names> a file naming the
+# migration files, one per line, from the caller's list. The block of the
+# checks file is read in order, its quoted strings and its `&[` and `]`,
+# past its first line (the type and the outer `&[`): the version, then the
+# slugs between `&[` and `]`, then the reason, skipped. One sed, one grep, one
+# awk. Prints each clash and its files; returns 1 on one.
+migration_clashes() {
+  clash_dir=$1
+  clash_names=$3
+  {
+    sed -n '/^const SHARED_VERSIONS/,/^];/p' "$2" | sed 1d | grep -o '"[^"]*"\|&\[\|\]' | sed 's/^/L /'
+    sed 's/^/N /' "$clash_names"
+  } | awk -v dir="$clash_dir" '
+    function key(v, slugs,    n, a, i, j, t, k) {
+      n = split(slugs, a, " ")
+      for (i = 1; i <= n; i++) for (j = i + 1; j <= n; j++) if (a[j] < a[i]) { t = a[i]; a[i] = a[j]; a[j] = t }
+      k = v
+      for (i = 1; i <= n; i++) k = k " " a[i]
+      return k
+    }
+    $1 == "L" {
+      tok = substr($0, 3)
+      if (tok == "&[") { inside = 1; slugs = ""; next }
+      if (tok == "]") {
+        if (inside && version != "") listed[key(version, slugs)] = 1
+        inside = 0; version = ""; next
+      }
+      text = substr(tok, 2, length(tok) - 2)
+      if (inside) { slugs = slugs " " text; next }
+      if (text ~ /^[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]$/) version = text
+      next
+    }
+    $1 == "N" {
+      f = substr($0, 3)
+      v = f; sub(/_.*/, "", v)
+      slug = f; sub(/^[^_]*_/, "", slug); sub(/\.sql$/, "", slug)
+      files[v] = files[v] "\n  " dir "/" f
+      slugs_of[v] = slugs_of[v] " " slug
+      count[v]++
+    }
+    END {
+      for (v in count) {
+        if (count[v] < 2 || key(v, slugs_of[v]) in listed) continue
+        print "migration version " v " is in more than one file:" files[v]
+        failed = 1
+      }
+      exit failed
+    }
+  '
+}
+
+# A script that sources this file for the functions above sets REPO_CHECKS_LIB.
+[ -n "${REPO_CHECKS_LIB:-}" ] && return 0
+
 if [ ! -d yard/scripts ]; then
   echo "repo-checks.sh: run it from the repo root, the dir holding yard/" >&2
   exit 2
 fi
 
-all="merge-check leak-scan deploy briefs fixtures yard-lint"
+all="merge-check leak-scan deploy briefs fixtures hermetic"
 checks="${*:-$all}"
 for name in $checks; do
   case " $all " in
@@ -297,19 +409,28 @@ run_rules() {
 }
 
 check_merge_check() {
-  grep '^yard/src/store/migrations/[^/]*\.sql$' "$list" | sed 's|.*/||' >"$scratch/migrations"
-  MERGE_CHECK_NAMES="$scratch/migrations" sh yard/scripts/merge-check.sh yard
+  grep '^yard/src/store/migrations/[^/]*\.sql$' "$list" | sed 's|.*/||' | sort >"$scratch/migrations"
+  if [ ! -s "$scratch/migrations" ]; then
+    echo "yard/src/store/migrations:1: no migrations"
+    return 1
+  fi
+  if ! migration_clashes yard/src/store/migrations yard/src/store/migration_checks.rs "$scratch/migrations"; then
+    echo "Rename the newer migration to a version after every migration on the base branch:"
+    echo "the UTC time it is written, as YYYYMMDDHHMM (contracts.md, Migrations)."
+    return 1
+  fi
+  echo "merge-check.sh: no two migrations share a version outside SHARED_VERSIONS"
+  MERGE_CHECK_VERSIONS_DONE=1 sh yard/scripts/merge-check.sh yard
 }
 
 check_leak_scan() {
-  # The listed files go as the targets: no second walk of the directory.
+  # The listed files, read by one grep: no second walk of the directory.
   grep '^yard/harness/tests/streams/' "$list" >"$scratch/streams"
   if [ ! -s "$scratch/streams" ]; then
     echo "yard/harness/tests/streams:1: no recorded streams to scan"
     return 1
   fi
-  # shellcheck disable=SC2046 # one path per word: no repo path holds a space
-  bash yard/harness/scripts/leak-scan.sh $(cat "$scratch/streams")
+  leak_scan "$scratch/streams"
 }
 
 check_deploy() {
@@ -585,15 +706,11 @@ check_fixtures() {
 }
 
 # The lint names files from yard/; this names them from the root.
-check_yard_lint() {
-  if [ -n "${YARD_LINT:-}" ]; then
-    out=$("$YARD_LINT" yard 2>&1)
-  else
-    out=$(cd yard && cargo run -q -p yard-lint -- . 2>&1)
-  fi
-  lint_status=$?
+check_hermetic() {
+  out=$(bash yard/scripts/hermetic.sh yard 2>&1)
+  hermetic_status=$?
   [ -n "$out" ] && printf '%s\n' "$out" | sed 's|^\([^ :]*\.rs:[0-9]*:\)|yard/\1|'
-  return "$lint_status"
+  return "$hermetic_status"
 }
 
 failed=""
@@ -606,7 +723,7 @@ for name in $checks; do
     deploy) check_deploy || status=$? ;;
     briefs) check_briefs || status=$? ;;
     fixtures) check_fixtures || status=$? ;;
-    yard-lint) check_yard_lint || status=$? ;;
+    hermetic) check_hermetic || status=$? ;;
   esac
   ms=$(($(now_ms) - start))
   result=ok

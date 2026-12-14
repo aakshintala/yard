@@ -18,6 +18,7 @@
 # its own as well (a read-only target dir, no network), so main's failure
 # counts only with rustc's `error: could not compile` in its output.
 #
+# MERGE_CHECK_VERSIONS_DONE: set by repo-checks.sh, which ran the listing.
 # Usage: merge-check.sh [<crate dir>], default the directory above this script.
 # CARGO names the cargo to run, default `cargo`.
 set -eu
@@ -31,76 +32,23 @@ for path in "$migrations" "$checks"; do
   fi
 done
 
-# The listed groups, one line each: `<version> <slug> <slug>...`, slugs sorted.
-# The block's quoted strings and its `&[` and `]` are read in order, past
-# its first line (the type and the outer `&[`): the version, then the slugs
-# between `&[` and `]`, then the reason, skipped.
-listed=$(
-  sed -n '/^const SHARED_VERSIONS/,/^];/p' "$checks" | sed 1d |
-    grep -o '"[^"]*"\|&\[\|\]' |
-    awk '
-      /^&\[$/ { inside = 1; slugs = ""; next }
-      /^\]$/ {
-        if (inside && version != "") print version slugs
-        inside = 0; version = ""; next
-      }
-      {
-        text = substr($0, 2, length($0) - 2)
-        if (inside) { slugs = slugs " " text; next }
-        if (text ~ /^[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]$/) version = text
-      }
-    ' |
-    while read -r version rest; do
-      printf '%s %s\n' "$version" "$(printf '%s\n' $rest | sort | tr '\n' ' ' | sed 's/ $//')"
-    done
-)
-
-# Every migration file name, in name order: from the list the caller made
-# (MERGE_CHECK_NAMES names a file of them, repo-checks.sh's one walk of the
-# tree), else from the directory.
-if [ -n "${MERGE_CHECK_NAMES:-}" ]; then
-  names=$(sort "$MERGE_CHECK_NAMES")
-else
-  names=$(cd "$migrations" && ls -1 -- *.sql | sort)
+# The migration listing is `migration_clashes` in repo-checks.sh, which also
+# runs it over its once-listed files; run alone, this lists the directory once.
+# MERGE_CHECK_VERSIONS_DONE says the caller already ran it.
+if [ -z "${MERGE_CHECK_VERSIONS_DONE:-}" ]; then
+  REPO_CHECKS_LIB=1
+  . "$(dirname "$0")/repo-checks.sh"
+  names=$(mktemp)
+  (cd "$migrations" && ls -1 -- *.sql) >"$names"
+  if ! migration_clashes "${migrations#"$PWD"/}" "$checks" "$names"; then
+    rm -f "$names"
+    echo "Rename the newer migration to a version after every migration on the base branch:"
+    echo "the UTC time it is written, as YYYYMMDDHHMM (contracts.md, Migrations)."
+    exit 1
+  fi
+  rm -f "$names"
+  echo "merge-check.sh: no two migrations share a version outside SHARED_VERSIONS"
 fi
-# One awk run over the names and the listed groups: each version in more than
-# one file, with its slugs, unless a listed group is exactly them. Prints the
-# files of each clash.
-clashes=$(
-  { printf '%s\n' "$listed" | sed 's/^/L /'; printf '%s\n' "$names" | sed 's/^/N /'; } |
-    awk -v dir="${migrations#"$PWD"/}" '
-      $1 == "L" { listed[$2 " " substr($0, index($0, $3))] = 1; next }
-      $1 == "N" {
-        v = $2; sub(/_.*/, "", v)
-        f = $2; slug = f; sub(/^[^_]*_/, "", slug); sub(/\.sql$/, "", slug)
-        files[v] = files[v] "\n  " dir "/" f
-        slugs[v] = slugs[v] " " slug
-        count[v]++
-      }
-      END {
-        for (v in count) {
-          if (count[v] < 2) continue
-          n = split(slugs[v], a, " ")
-          for (i = 1; i <= n; i++) for (j = i + 1; j <= n; j++) if (a[j] < a[i]) { t = a[i]; a[i] = a[j]; a[j] = t }
-          key = ""
-          for (i = 1; i <= n; i++) key = key (i > 1 ? " " : "") a[i]
-          if ((v " " key) in listed) continue
-          print "migration version " v " is in more than one file:" files[v]
-        }
-      }
-    '
-)
-failed=0
-if [ -n "$clashes" ]; then
-  failed=1
-  printf '%s\n' "$clashes"
-fi
-if [ "$failed" -ne 0 ]; then
-  echo "Rename the newer migration to a version after every migration on the base branch:"
-  echo "the UTC time it is written, as YYYYMMDDHHMM (contracts.md, Migrations)."
-  exit 1
-fi
-echo "merge-check.sh: no two migrations share a version outside SHARED_VERSIONS"
 
 # The clippy recheck. Outside a clone, or with no origin/main, there is no
 # main to have moved.

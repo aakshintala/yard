@@ -64,11 +64,6 @@ jobs:
       # app.md or console/fixtures/, docs-only ones included (t-709). HEAD^1
       # is the base the PR merges into; on main, the commit before it.
       - run: bash console/contract.sh --if-changed HEAD^1
-      # The hermetic test lint (its rule is in the script's header): perl, no
-      # build, so a PR that breaks the rule fails here though its tests run
-      # only on main.
-      - if: steps.scope.outputs.docs_only != 'true'
-        run: bash scripts/hermetic.sh
       # Installs the toolchain pinned in yard/rust-toolchain.toml.
       - if: ${{ !cancelled() && steps.scope.outputs.docs_only != 'true' }}
         run: rustup toolchain install && cargo --version
@@ -95,7 +90,7 @@ jobs:
           DOCS_ONLY: ${{ steps.scope.outputs.docs_only }}
         run: |
           if [ "$DOCS_ONLY" = true ]; then
-            sh yard/scripts/repo-checks.sh merge-check leak-scan deploy briefs fixtures
+            sh yard/scripts/repo-checks.sh merge-check leak-scan deploy briefs fixtures hermetic
           else
             sh yard/scripts/repo-checks.sh
           fi
