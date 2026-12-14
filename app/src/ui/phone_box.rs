@@ -16,6 +16,8 @@ use crate::platform::From;
 pub const ICON: f32 = 22.0;
 /// The least width and height of a control in the box, in points.
 pub const TARGET: f32 = 44.0;
+/// The height of the capsule at rest, in points.
+const RESTING: f32 = 51.0;
 /// The share of the screen's height the focused text field grows to.
 const TALLEST: f32 = 0.4;
 /// The key of the + menu, its trigger and its surface (`attach-menu-menu`).
@@ -132,12 +134,13 @@ pub fn view(p: Parts, device: &Device, k: &Kit) -> El {
         let slot = if p.full { send } else { attach::paste_slot(to) };
         out.child(
             shell(row())
-                .min_h(TARGET + 8.0)
+                // 51 points, as the box was before the capsule: the screens above keep their size.
+                .min_h(RESTING)
                 .px(4.0)
-                .py(4.0)
+                .py((RESTING - TARGET) / 2.0)
                 .gap(4.0)
                 .center_y()
-                .radius((TARGET + 8.0) / 2.0)
+                .radius(RESTING / 2.0)
                 .child(plus)
                 .child(field)
                 .child(slot),
