@@ -1086,12 +1086,20 @@ impl Console {
         let workers = &self.shared.workers;
         let mut hosts = Vec::new();
         let mut running = Vec::new();
+        // Each host's build slots and slot directories, for `repo_hosts`.
+        let mut host_builds = std::collections::BTreeMap::new();
+        let mut host_dirs = std::collections::BTreeMap::new();
         for name in config.hosts.keys() {
             let caps = crate::dispatcher::caps(&store, &config, &self.shared, name)?;
             let jobs =
                 crate::dispatcher::job_caps(&store, &config, &self.shared, name, caps.lanes)?;
             let slots = self.shared.slots(name);
             let builds_busy = slots.in_use();
+            host_builds.insert(name.clone(), caps.builds);
+            host_dirs.insert(
+                name.clone(),
+                super::slot::slot_dirs(&config, &self.shared, name),
+            );
             let guards = slots.gauges_json();
             let connected = crate::dispatcher::connected(&config, &self.shared, name);
             // A host inside yardd is connected while yardd runs and runs
@@ -1297,6 +1305,7 @@ impl Console {
         }
         Ok(json!({
             "hosts": hosts,
+            "repo_hosts": builds::repo_hosts(&store, &host_builds, &host_dirs)?,
             "launching": {
                 "on": !state.paused,
                 "paused_by": if state.paused { state.paused_by.clone() } else { None },
@@ -1709,6 +1718,7 @@ fn write(
 
 mod actions;
 mod activity;
+mod builds;
 mod files;
 mod passkey;
 mod push;
@@ -1720,7 +1730,7 @@ mod settings;
 use passkey::CHALLENGE_LIFE;
 pub use passkey::relying_party;
 mod tickets;
-mod topics;
+pub(crate) mod topics;
 mod writes;
 
 #[cfg(test)]

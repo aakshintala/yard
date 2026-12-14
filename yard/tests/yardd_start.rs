@@ -638,3 +638,53 @@ fn yardd_exits_3_on_a_store_that_fails_quick_check() {
     assert!(marker.exists(), "{stderr}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// t-784: the owner lock is named after the file the database resolves to,
+/// so the real binaries refuse each other through two names of one store: a
+/// running `yardd` on `yard.db` refuses `yard --direct` and a second `yardd`
+/// whose config names the symlink `alias.db`, and a store open through the
+/// alias keeps `yardd` on `yard.db` from starting.
+#[test]
+fn yardd_and_direct_through_a_symlinked_database_take_one_lock() {
+    let dir = PathBuf::from("/tmp").join(format!("yardd-alias-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let text = settings_config(&dir, "");
+    assert!(text.contains("database = \"yard.db\""));
+    std::fs::write(dir.join("yard.toml"), &text).unwrap();
+    let aliased = text.replace("database = \"yard.db\"", "database = \"alias.db\"");
+    std::fs::write(dir.join("alias.toml"), &aliased).unwrap();
+    std::os::unix::fs::symlink(dir.join("yard.db"), dir.join("alias.db")).unwrap();
+    let mut daemon = Daemon(start_yardd(&dir));
+    wait_until_answering(&dir, &mut daemon.0);
+    let direct = hermetic::command(env!("CARGO_BIN_EXE_yard"))
+        .args(["--direct", "--config"])
+        .arg(dir.join("alias.toml"))
+        .args(["ticket", "list"])
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&direct.stderr).to_string();
+    assert!(!direct.status.success(), "{said}");
+    assert!(said.contains("owns the store"), "{said}");
+    assert!(said.contains(&format!("pid {}", daemon.0.id())), "{said}");
+    let second = hermetic::command(env!("CARGO_BIN_EXE_yardd"))
+        .arg("--config")
+        .arg(dir.join("alias.toml"))
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap()
+        .wait_with_output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&second.stderr).to_string();
+    assert!(!second.status.success(), "{said}");
+    assert!(said.contains("owns the store"), "{said}");
+    drop(daemon);
+    // A store open through the alias keeps `yardd` on the real name out.
+    let config = yard::config::Config::parse(&aliased, &dir).unwrap();
+    let open = Store::open_configured(&config, Arc::new(SystemClock)).unwrap();
+    let refused = start_yardd(&dir).wait_with_output().unwrap();
+    let said = String::from_utf8_lossy(&refused.stderr).to_string();
+    assert!(!refused.status.success(), "{said}");
+    drop(open);
+    let _ = std::fs::remove_dir_all(&dir);
+}
