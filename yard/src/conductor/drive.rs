@@ -34,9 +34,9 @@ use crate::ports::job_runner::{
 use crate::store::LaneSession;
 use crate::store::reviewer_forms;
 use crate::store::{
-    Causes, DecisionKind, EventRow, FLAKY_TITLE, Finding, Held, Job, NewPost, NewTicket, OWNER,
-    PostKind, ReceiptKey, ReviewKind, Store, StoreError, Ticket, TicketKind, Verdict, WIP_FAILED,
-    WIP_SAVED, command_hash,
+    Causes, DecisionKind, EventRow, FLAKY_TITLE, Finding, Held, Job, Marks, NewPost, NewTicket,
+    OWNER, PostKind, ReceiptKey, ReviewKind, Store, StoreError, Ticket, TicketKind, Verdict,
+    WIP_FAILED, WIP_SAVED, command_hash,
 };
 use crate::types::{
     CommitSha, FindingId, JobId, LockWatch, PrNumber, RunId, TicketId, Tier, Timestamp,
@@ -46,6 +46,7 @@ use serde_json::json;
 
 mod merge_readback;
 mod model_pin;
+mod notes;
 pub(crate) use model_pin::{ParkedJob, parked_job};
 use model_pin::{chosen_by, pin_gone_why, pinned_why};
 mod red_main_brief;
@@ -3129,6 +3130,7 @@ impl Conductor<'_> {
         let JobOutput::Review {
             findings,
             blocks_main,
+            notes,
         } = result.output
         else {
             return Err(unusable(step, job_kind, result));
@@ -3154,16 +3156,16 @@ impl Conductor<'_> {
             event(review, findings).map(|record| recorded_by(record, by.as_deref()))
         };
         let held = self.held(ticket.id);
-        self.store.record_review_marked(
-            held,
-            kind,
-            &commit,
-            job,
-            &findings,
-            &blocks_main,
-            !asked,
-            event,
-        )?;
+        let marks = Marks {
+            blocks_main: &blocks_main,
+            unasked: !asked,
+            notes: &notes,
+        };
+        // Notes go on the PR, never into a fix round (review-rounds.md, 1j),
+        // and before the record: a stop after it cannot lose them.
+        self.post_notes(ticket, facts.pr, job, &notes)?;
+        self.store
+            .record_review_marked(held, kind, &commit, job, &findings, marks, event)?;
         self.defer_for_red_main(ticket)?;
         Ok(())
     }
@@ -3314,6 +3316,7 @@ impl Conductor<'_> {
         let JobOutput::Review {
             findings,
             blocks_main,
+            notes,
         } = result.output
         else {
             return Err(unusable(step, JobKind::Review, result));
@@ -3338,16 +3341,16 @@ impl Conductor<'_> {
             event(review, findings).map(|record| recorded_by(record, by.as_deref()))
         };
         let held = self.held(ticket.id);
-        self.store.record_review_marked(
-            held,
-            kind,
-            &commit,
-            job,
-            &findings,
-            &blocks_main,
-            !asked,
-            event,
-        )?;
+        let marks = Marks {
+            blocks_main: &blocks_main,
+            unasked: !asked,
+            notes: &notes,
+        };
+        // Notes go on the PR, never into a fix round (review-rounds.md, 1j),
+        // and before the record: a stop after it cannot lose them.
+        self.post_notes(ticket, facts.pr, job, &notes)?;
+        self.store
+            .record_review_marked(held, kind, &commit, job, &findings, marks, event)?;
         self.defer_for_red_main(ticket)?;
         Ok(())
     }
