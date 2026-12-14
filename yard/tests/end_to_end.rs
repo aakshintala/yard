@@ -13717,6 +13717,76 @@ fn a_blocked_job_of_each_kind_parks_to_switchyard_and_starts_no_fix() {
     }
 }
 
+/// D-304-5: the park alert's Cause of a stop the conductor wrote: the
+/// stopping job's stored summary, else the per-reason cause, else the
+/// reason's headline. The stops here are the conductor's own `parked` rows;
+/// none has a `summary` property.
+#[test]
+fn a_park_names_the_cause_of_the_stopping_job_then_of_the_reason_then_its_headline() {
+    use yard::ports::job_runner::{Blocked, BlockedKind};
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world.jobs.script(
+        JobKind::Build,
+        JobState::Failed,
+        JobOutput::Blocked(Blocked {
+            kind: BlockedKind::Environment,
+            text: "cargo test killed: signal 9".to_string(),
+            command: None,
+            cwd: None,
+            refused: None,
+            reading: None,
+        }),
+    );
+    let Outcome::Park(report) = world.run(ticket).outcome else {
+        panic!("expected a park");
+    };
+    assert_eq!(report.reason, ParkReason::Environment);
+    let cause = |ticket| {
+        let parks = world.store.parks().unwrap();
+        parks
+            .into_iter()
+            .find(|park| park.ticket == ticket)
+            .unwrap()
+            .cause
+    };
+    // The job wrote no summary: the reason's headline.
+    assert_eq!(
+        cause(ticket),
+        "The machine or a tool failed, not the change"
+    );
+    // A job that ended through `yard job end` with a summary, then a stop: the
+    // notice and the row name that summary.
+    let said = world.ticket(TicketKind::Task, &[]);
+    let run = world.store.start_run(said, "lane-host").unwrap();
+    let job = world.store.new_job(run, said, JobKind::Build).unwrap();
+    let form = serde_json::json!({
+        "blocked": {"kind": "environment", "details": "cargo was killed."},
+        "summary": "the box was overloaded"});
+    world
+        .store
+        .end_job_with_form(said, Some(&job.key), &job.key, "blocked", &form.to_string())
+        .unwrap();
+    world
+        .store
+        .append_event(
+            said,
+            "parked",
+            &serde_json::json!({"step": "build", "reason": "environment", "seen": "x", "logs": []}),
+        )
+        .unwrap();
+    assert_eq!(cause(said), "the box was overloaded");
+
+    // A park no job wrote names what the stop recorded: the short commit.
+    let waiting = no_checks_at_the_pushed_head(&world);
+    world.clock.advance(CI_START + Duration::from_secs(90));
+    let Outcome::Park(report) = world.run(waiting).outcome else {
+        panic!("expected a park");
+    };
+    assert_eq!(report.reason, ParkReason::CiMissing);
+    assert_eq!(cause(waiting), "no check started on c1");
+}
+
 /// parks.md section 3: after every job but a review or verify the worktree
 /// is saved to the wip ref and the save is recorded (a reviewer's strays are
 /// discarded, never saved: pipeline.md, D-640-1); the branch itself is
@@ -14539,6 +14609,9 @@ mod workflow_edit {
             world.record(ticket)[3..],
             ["check.done", "push.held", "parked"]
         );
+        // The park alert's Cause names the held workflow.
+        let parks = world.store.parks().unwrap();
+        assert_eq!(parks[0].cause, format!("it edits {PATH}"));
         let payload = held(&world, ticket);
         assert_eq!(payload["commit"], "c1");
         assert_eq!(payload["paths"], serde_json::json!([PATH]));

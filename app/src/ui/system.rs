@@ -1,49 +1,105 @@
-//! System (app.md, ticket 7, D-300-1 (3)): for now only "Answers recorded for you", each answer
-//! a role recorded in the owner's name drawn as the confirm card (console-api.md, Amendment 8,
-//! D-284-1). Needs you opens it when one waits. The rest of the page's System is ticket 12.
+//! System (app.md, tickets 7 and 12): the page as console-api.md's "System" draws it (drawn in
+//! `system_page.rs`, its head's ⋯ menu and Pause sheet in `pause.rs`), then "Answers recorded for
+//! you", each answer a role recorded in the owner's name drawn as the confirm card
+//! (console-api.md, Amendment 8, D-284-1). Needs you opens it when one waits.
 
 use std::sync::Arc;
 
-use rune::{El, ScrollSpec, Tx, col, row, text};
+use rune::{El, ScrollSpec, TextEdit, Tx, col, row, text};
 use rune_kit::markdown::MissingImage;
 use rune_kit::{Button, ButtonVariant, Kit, Markdown};
 
-use super::{Device, Screen, State, home};
+use super::{Device, Screen, State, home, system_page};
 use crate::client::picture::WriteError;
-use crate::client::system::{self as client, Recorded, Running};
+use crate::client::system::{self as client, Recorded};
 
 pub struct System {
-    origin: String,
-    read: Read,
+    pub(super) origin: String,
+    pub(super) read: Read,
+    /// When the last read that landed was asked for.
+    pub(super) at: i64,
+    /// `yardd` has not answered since this time: the page keeps its last read and draws it as
+    /// not answering.
+    pub(super) failed_at: Option<i64>,
+    /// The list Work shows.
+    pub(super) list: List,
+    /// The head's ⋯ menu is open.
+    pub(super) menu: bool,
+    /// The Pause sheet is open, with its "Why (optional)" field.
+    pub(super) pause: Option<TextEdit>,
+    /// Resume was refused until confirmed: the console's reasons.
+    pub(super) resume: Option<Vec<String>>,
+    /// A pause or resume is on its way.
+    pub(super) acting: bool,
+    /// Counts the pauses and resumes pressed on this screen; an answer to an older one is not
+    /// this screen's to act on.
+    pub(super) write: u64,
+    /// Why the last pause or resume was not taken.
+    pub(super) note: Option<String>,
     /// A Confirm or "Not what I said" pressed and waiting for its second press, as the page's
     /// sheet does: the decision, and whether it confirms.
     asking: Option<(String, bool)>,
+    /// Opened from Needs you: scroll to "Answers recorded for you" once the read is drawn.
+    to_answers: bool,
+    /// A section of the page a Needs attention row opened: scroll to it, by key.
+    pub(super) to_section: Option<&'static str>,
     sending: bool,
     /// Why a write was not taken, with the decision it was for.
     error: Option<(String, String)>,
     /// A write that got no reply: the console may have it, and the next read says.
     checking: Option<String>,
+    /// A pause (true) or resume (false) that got no reply: the next read says whether the console
+    /// took it.
+    pub(super) unanswered: Option<bool>,
     /// Counts the reads; only the newest one lands.
     seq: u64,
     /// The newest read has not landed.
     reading: bool,
-    /// The tickets in flight, each row opening its page.
-    running: Vec<Running>,
 }
 
 pub enum Read {
     Loading,
-    Ready(Vec<Recorded>),
+    Ready(Box<client::System>),
+    /// No read has landed since System opened.
     Failed,
 }
 
-fn find(st: &mut State) -> Option<&mut System> {
+/// Work's lists (console-api.md, System, Work).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum List {
+    Running,
+    Parked,
+    Waiting,
+}
+
+/// The open System, for a layer drawn over it.
+pub(super) fn shown(st: &State) -> Option<&System> {
+    st.open().find_map(|s| match s {
+        Screen::System(s) => Some(s),
+        _ => None,
+    })
+}
+
+impl System {
+    /// A read or a write is under way.
+    #[cfg(test)]
+    pub(super) fn busy(&self) -> bool {
+        self.reading || self.sending
+    }
+}
+
+pub(super) fn find(st: &mut State) -> Option<&mut System> {
+    find_with_id(st).map(|(_, s)| s)
+}
+
+/// The open System and the id of its screen.
+pub(super) fn find_with_id(st: &mut State) -> Option<(u64, &mut System)> {
     let open = st.nav.entries().to_vec();
     st.screens
         .iter_mut()
         .filter(|(i, _)| open.contains(i))
-        .find_map(|(_, s)| match s {
-            Screen::System(s) => Some(s),
+        .find_map(|(i, s)| match s {
+            Screen::System(s) => Some((*i, s)),
             _ => None,
         })
 }
@@ -56,27 +112,67 @@ pub fn open(st: &mut State) {
         Screen::System(System {
             origin,
             read: Read::Loading,
+            at: 0,
+            failed_at: None,
+            list: List::Running,
+            menu: false,
+            pause: None,
+            resume: None,
+            acting: false,
+            write: 0,
+            note: None,
             asking: None,
+            to_answers: false,
+            to_section: None,
             sending: false,
             error: None,
             checking: None,
+            unanswered: None,
             seq: 0,
             reading: false,
-            running: Vec::new(),
         }),
     );
     refresh(st);
 }
 
+/// Needs you's line: System opened at "Answers recorded for you", where the confirm card is.
+pub(super) fn open_answers(st: &mut State) {
+    open(st);
+    if let Screen::System(s) = st.top_mut() {
+        s.to_answers = true;
+    }
+}
+
+/// Runs each frame: scrolls a System opened from Needs you to its answers once they are drawn.
+pub(super) fn reveal(st: &mut State, tx: &mut Tx) -> bool {
+    let Screen::System(s) = st.top_mut() else { return false };
+    let Read::Ready(sys) = &s.read else { return false };
+    if let Some(key) = s.to_section.take() {
+        tx.scroll_center_in_instant("system-list", key.to_owned());
+        return true;
+    }
+    if !s.to_answers {
+        return false;
+    }
+    let to = match sys.recorded_answers.iter().find(|a| a.state == "pending") {
+        Some(a) => format!("confirm-{}", a.decision),
+        None => "system-answers".to_owned(),
+    };
+    s.to_answers = false;
+    tx.scroll_center_in_instant("system-list", to);
+    true
+}
+
 pub fn refresh(st: &mut State) {
+    let now = (st.device.now)();
     let Some(s) = find(st) else { return };
     s.seq += 1;
     s.reading = true;
     let (origin, seq) = (s.origin.clone(), s.seq);
     let work = move |fetch: &dyn crate::client::Fetch| client::get(fetch, &origin);
-    let started = super::run(st, work, move |st, answer, _| landed(st, seq, answer.ok()));
+    let started = super::run(st, work, move |st, answer, _| landed(st, seq, now, answer.ok()));
     if !started {
-        landed(st, seq, None);
+        landed(st, seq, now, None);
     }
 }
 
@@ -93,19 +189,32 @@ pub(super) fn tick(st: &mut State) -> bool {
     }
 }
 
-/// Read `seq` came back, or `None` for none. A read that fails after one that landed keeps
-/// what is drawn. What it shows settles what the owner had open: a card that is no longer
+/// Read `seq`, asked for at `at`, came back, or `None` for none. A read that fails after one that
+/// landed keeps what is drawn, as of when it was read, and marks `yardd` not answering since the
+/// first read that failed. What it shows settles what the owner had open: a card that is no longer
 /// pending loses its second press and its error, and a write that got no reply is known not to
 /// have been taken only when its card still waits.
-fn landed(st: &mut State, seq: u64, answer: Option<client::System>) {
+fn landed(st: &mut State, seq: u64, at: i64, answer: Option<client::System>) {
     let Some(s) = find(st) else { return };
     if s.seq != seq {
         return;
     }
     s.reading = false;
     let checking = s.checking.take();
+    let unanswered = s.unanswered.take();
     match answer {
         Some(sys) => {
+            // A pause or resume that got no reply: the read says whether it took effect. If it
+            // did, the sheet has done its work; if not, the owner may press it again.
+            if let Some(wants_paused) = unanswered {
+                if system_page::paused(&sys) == wants_paused {
+                    s.pause = None;
+                    s.resume = None;
+                    s.note = None;
+                } else {
+                    s.note = Some(WriteError::NoAnswer.line());
+                }
+            }
             let pending = |d: &str| {
                 sys.recorded_answers
                     .iter()
@@ -120,15 +229,19 @@ fn landed(st: &mut State, seq: u64, answer: Option<client::System>) {
             if let Some(d) = checking.filter(|d| pending(d)) {
                 s.error = Some((d, WriteError::NoAnswer.line()));
             }
-            s.running = sys.running;
-            s.read = Read::Ready(sys.recorded_answers);
+            s.at = at;
+            s.failed_at = None;
+            s.read = Read::Ready(Box::new(sys));
         }
         None => {
             // The read that was to say whether the write was taken failed: it is still not
             // known, so it keeps checking with the next read and says "Not sent" only when a
             // read shows its card still waits.
             s.checking = checking;
-            if !matches!(s.read, Read::Ready(_)) {
+            s.unanswered = unanswered;
+            if matches!(s.read, Read::Ready(_)) {
+                s.failed_at.get_or_insert(at);
+            } else {
                 s.read = Read::Failed;
             }
         }
@@ -378,8 +491,9 @@ fn card(s: &System, a: &Recorded, k: &Kit) -> El {
     out
 }
 
-pub fn view(s: &System, k: &Kit, back: bool, _device: &Device) -> El {
-    let mut bar = row().w_full().min_h(48.0).px(16.0).gap(8.0).center_y();
+/// The head: Back, "System" and the state in one word, and the ⋯ menu that holds "Pause Yard…".
+fn head(s: &System, k: &Kit, back: bool) -> El {
+    let mut bar = row().w_full().min_h(48.0).px(16.0).gap(8.0).center_y().flex_wrap();
     if back {
         bar = bar.child(
             Button::new("Back")
@@ -389,22 +503,43 @@ pub fn view(s: &System, k: &Kit, back: bool, _device: &Device) -> El {
                 .key("back"),
         );
     }
-    bar = bar.child(text("System").font(k.ty.body_medium).color(k.c.text_base).grow(1.0));
-    let mut body = col()
-        .w_full()
-        .px(16.0)
-        .pb(16.0)
-        .gap(12.0)
-        .child(text("Answers recorded for you").font(k.ty.body_medium).color(k.c.text_base).wrap());
-    body = match &s.read {
-        Read::Loading => body.child(text("Loading").font(k.ty.ui).color(k.c.text_muted)),
-        Read::Failed => body.child(
-            col()
-                .gap(8.0)
-                .child(text("Could not read System").font(k.ty.ui).color(k.c.text_base).key("system-error"))
-                .child(row().child(Button::new("Try again").on_press(refresh).build(k).key("system-try-again"))),
-        ),
-        Read::Ready(answers) => {
+    bar = bar.child(text("System").font(k.ty.body_medium).color(k.c.text_base));
+    if let Read::Ready(sys) = &s.read {
+        let word = system_page::word(sys, s.failed_at.is_some());
+        bar = bar.child(text(word).font(k.ty.ui).color(k.c.text_muted).key("system-word"));
+    }
+    bar = bar.child(rune::el().grow(1.0));
+    if matches!(s.read, Read::Ready(_)) {
+        bar = bar.child(super::pause::trigger(s, k));
+    }
+    bar
+}
+
+/// The widest the page draws, in points.
+pub(super) const MOST_WIDE: f32 = 860.0;
+
+pub fn view(s: &System, k: &Kit, back: bool, device: &Device) -> El {
+    let mut body = col().w_full().max_w(MOST_WIDE).px(16.0).pb(16.0).gap(16.0);
+    match &s.read {
+        Read::Loading => body = body.child(text("Loading").font(k.ty.ui).color(k.c.text_muted)),
+        Read::Failed => {
+            body = body.child(
+                col()
+                    .gap(8.0)
+                    .child(text("Could not read System").font(k.ty.ui).color(k.c.text_base).key("system-error"))
+                    .child(row().child(Button::new("Try again").on_press(refresh).build(k).key("system-try-again"))),
+            )
+        }
+        Read::Ready(sys) => {
+            body = body.children(system_page::page(s, sys, &s.origin, device, k));
+            body = body.child(
+                text("Answers recorded for you")
+                    .key("system-answers")
+                    .font(k.ty.body_medium)
+                    .color(k.c.text_base)
+                    .wrap(),
+            );
+            let answers = &sys.recorded_answers;
             let waiting = answers.iter().filter(|a| a.state == "pending").count();
             let lead = match waiting {
                 0 => "Nothing here needs you.".to_owned(),
@@ -426,35 +561,16 @@ pub fn view(s: &System, k: &Kit, back: bool, _device: &Device) -> El {
             for a in answers {
                 body = body.child(card(s, a, k));
             }
-            body
         }
-    };
-    if !s.running.is_empty() {
-        body = body.child(text("Running").font(k.ty.body_medium).color(k.c.text_base).pt(8.0));
     }
-    for r in &s.running {
-        let on = r.host.as_deref().map(|h| format!(" on {h}")).unwrap_or_default();
-        let id = r.ticket.clone();
-        body = body.child(
-            col()
-                .key(format!("running-{}", r.ticket))
-                .w_full()
-                .gap(2.0)
-                .role("button")
-                .label(format!("{} {}", r.ticket, r.title))
-                .on_press(move |st: &mut State| super::ticket::open(st, id.clone()))
-                .child(text(format!("{} {}", r.ticket, r.title)).font(k.ty.ui).color(k.c.text_base).wrap())
-                .child(text(format!("{}{on}", r.step)).font(k.ty.small).color(k.c.text_muted).wrap()),
-        );
-    }
-    col().key("system").w_full().h_full().child(bar).child(
+    col().key("system").w_full().h_full().child(head(s, k, back)).child(
         col()
             .key("system-list")
             .w_full()
             .grow(1.0)
             .min_h(0.0)
             .scroll(ScrollSpec::default())
-            .child(body),
+            .child(row().w_full().child(rune::el().grow(1.0)).child(body).child(rune::el().grow(1.0))),
     )
 }
 
@@ -486,9 +602,17 @@ mod tests {
 
     fn click(rt: &mut Runtime<State>, key: &str) {
         assert!(has(rt, key), "no {key}");
-        rt.click(key);
+        press(rt, key);
         rt.frame(1.0 / 60.0);
         until(rt, |st| !matches!(st.top(), Screen::System(_)) || settled(st));
+    }
+
+    /// Clicks `key` once it is scrolled into view: the cards sit below the page.
+    fn press(rt: &mut Runtime<State>, key: &str) {
+        let target = key.to_string();
+        rt.update(move |_, tx| tx.scroll_into_view_in("system-list", &target));
+        rt.frame(1.0 / 60.0);
+        rt.click(key);
     }
 
     fn shows(rt: &Runtime<State>, words: &str) -> bool {
@@ -642,7 +766,7 @@ mod tests {
     fn state_of(st: &State, decision: &str) -> Option<String> {
         match st.top() {
             Screen::System(System { read: Read::Ready(a), .. }) => {
-                a.iter().find(|a| a.decision == decision).map(|a| a.state.clone())
+                a.recorded_answers.iter().find(|a| a.decision == decision).map(|a| a.state.clone())
             }
             _ => None,
         }
@@ -703,9 +827,9 @@ mod tests {
             let fake = Arc::new(Fake::console());
             let mut rt = opened(&fake);
             needs_sign_in(&fake, &mut rt);
-            rt.click(&format!("confirm-D-131-1-{button}"));
+            press(&mut rt, &format!("confirm-D-131-1-{button}"));
             rt.frame(1.0 / 60.0);
-            rt.click("confirm-send-D-131-1");
+            press(&mut rt, "confirm-send-D-131-1");
             until(&mut rt, |st| st.signin.open);
             assert!(error_under(&rt).is_none(), "the sheet answers it, not a line");
             rt.click("signin-go");
@@ -721,9 +845,9 @@ mod tests {
         let fake = Arc::new(Fake::console());
         let mut rt = opened(&fake);
         needs_sign_in(&fake, &mut rt);
-        rt.click("confirm-D-131-1-no");
+        press(&mut rt, "confirm-D-131-1-no");
         rt.frame(1.0 / 60.0);
-        rt.click("confirm-send-D-131-1");
+        press(&mut rt, "confirm-send-D-131-1");
         until(&mut rt, |st| st.signin.open);
         rt.click("signin-cancel");
         until(&mut rt, |st| !st.signin.open && settled(st));
