@@ -1016,8 +1016,8 @@ mod tests {
     use crate::client::Method;
     use crate::fixtures::Fake;
     use crate::ui_tests::{
-        KEPT, PHONE, WIDE, compare, has, home_settled, kept, placeholder, press, read, runtime,
-        texts, until,
+        KEPT, PHONE, WIDE, compare, has, home_settled, kept, placeholder, press, read, rect,
+        runtime, texts, until,
     };
 
     fn home(fake: &Arc<Fake>, size: (f32, f32)) -> Runtime<State> {
@@ -1074,25 +1074,6 @@ mod tests {
     #[test]
     fn a_channel_draws_one_entry_per_thread_in_started_order() {
         let fake = Arc::new(Fake::console());
-        // The empty text wraps to two lines in the phone's box, so the long root of 85 would push
-        // the list past its window. A list that sticks to the foot cuts its first row, and a cut
-        // row draws differently on the Mac and on Linux. Cut that root short, keeping its
-        // "Show more", so the drawing holds every row whole.
-        let mut body: Value = serde_json::from_str(&crate::fixtures::topics::page(
-            crate::fixtures::topics::THREADS,
-            "work=identities",
-        ))
-        .unwrap();
-        for t in body["topics"].as_array_mut().unwrap() {
-            if t["id"] == 85 {
-                let first = t["root_text"].as_str().unwrap().split("\n\n").next().unwrap();
-                t["root_text"] = first.into();
-            }
-        }
-        fake.serve(
-            "/api/topics?work=identities&state=any&order=started",
-            body.to_string(),
-        );
         let mut rt = opened(&fake, PHONE, "channel-identities");
         assert!(
             fake.asked().contains(&format!(
@@ -1112,28 +1093,23 @@ mod tests {
         assert!(texts(&rt).contains(&"29 Nov".to_owned()), "a line for the day");
         // No reply, no line.
         assert!(!has(&rt, "replies-85"));
-        compare(&mut rt, "channel-phone");
+        // The long root of 85 is cut with its "Show more", and the list, taller than its window
+        // and stuck to the foot, cuts its first row at the top.
+        assert!(channel(&mut rt, |c| c.rows.iter().any(|r| r.id == 85 && r.root_more)));
+        assert!(has(&rt, "more-85"));
+        assert!(rect(&rt, "entry-10")[1] < rect(&rt, "channel-list")[1],
+            "the first row is cut by the list's top edge");
+        // A row cut by the list's edge draws differently on the Mac and on Linux, so the phone's
+        // drawing is compared on the Mac alone. The structure above holds on both.
+        if cfg!(target_os = "macos") {
+            compare(&mut rt, "channel-phone");
+        } else {
+            crate::access_tests::check(&mut rt, "channel-phone");
+        }
 
         let mut rt = opened(&fake, WIDE, "channel-identities");
         assert!(has(&rt, "home") && has(&rt, "channel"));
         compare(&mut rt, "channel-1200");
-    }
-
-    #[test]
-    fn a_long_root_in_a_phone_channel_is_a_cut_row_with_show_more() {
-        // The fixture as the console serves it: the long root of 85 that the drawing above cuts
-        // short, so the list is taller than its window and sticks to the foot with the first row
-        // cut. No drawing is kept of it, since a cut row draws differently on the Mac and on Linux;
-        // each row is there and the long root is cut with its "Show more".
-        let fake = Arc::new(Fake::console());
-        let mut rt = opened(&fake, PHONE, "channel-identities");
-        let ids = channel(&mut rt, |c| c.rows.iter().map(|r| r.id).collect::<Vec<_>>());
-        assert_eq!(ids, [10, 75, 80, 85]);
-        assert!(channel(&mut rt, |c| c.rows.iter().any(|r| r.id == 85 && r.root_more)));
-        for id in ids {
-            assert!(has(&rt, &format!("entry-{id}")), "{id}");
-        }
-        assert!(has(&rt, "more-85"));
     }
 
     #[test]
