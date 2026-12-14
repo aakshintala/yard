@@ -334,6 +334,18 @@ pub struct PostArgs {
     #[arg(long = "file-id", hide = true)]
     #[serde(default)]
     pub file_ids: Vec<i64>,
+    /// On a role's question to `owner`: a card file, a JSON object of
+    /// fields, buttons and starting values the owner answers by a button
+    /// (docs/design/console-cards.md). Check it first with `yard card
+    /// check`. With a card the question's options may be empty.
+    #[arg(long)]
+    #[serde(default)]
+    pub card: Option<PathBuf>,
+    /// The card file's text: what `--card` becomes once the client has
+    /// read it.
+    #[arg(long = "card-body", hide = true)]
+    #[serde(default)]
+    pub card_body: Option<String>,
     /// An earlier post of the same thread that this one answers, shown
     /// above it as a quote line. Only for a post inside a thread; use it
     /// when the post answered is not the latest in a long thread.
@@ -747,4 +759,22 @@ pub struct NewArgs {
     /// caller's token: it must be the caller's own name. Default: the caller.
     #[arg(long)]
     pub by: Option<String>,
+}
+
+/// `yard settle`'s arguments, in a struct of their own so the root
+/// parser's frame stays small (`a_ticket_command_parses_in_a_bounded_stack`).
+#[derive(Debug, Clone, Args, Serialize, Deserialize)]
+pub struct SettleArgs {
+    #[arg(value_parser = parse_ticket)]
+    pub ticket: TicketId,
+    /// The role ruling. Checked against the caller's token: it must be the caller's own name.
+    /// Default: the caller.
+    #[arg(long)]
+    pub by: Option<String>,
+    /// The findings settled, by id.
+    #[arg(required = true)]
+    pub findings: Vec<i64>,
+    /// The ruling.
+    #[arg(long)]
+    pub text: String,
 }
