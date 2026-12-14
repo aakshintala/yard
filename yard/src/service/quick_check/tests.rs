@@ -90,3 +90,93 @@ fn an_earlier_failure_is_posted_once_and_its_marker_kept() {
     assert!(PathBuf::from(kept).exists());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+fn count(store: &Store, to: &str) -> usize {
+    store
+        .read_posts(&PostFilter {
+            addressee: to,
+            after: 0,
+            kind: Some(PostKind::Alert),
+            open_questions: false,
+        })
+        .unwrap()
+        .len()
+}
+
+const SAVED: &str =
+    "2026-12-13T18:05:00Z\nTree 20 page 94638: btreeInitPage() returns error code 11\n";
+
+#[test]
+fn a_marker_left_after_both_alerts_posts_nothing_again() {
+    let dir = dir("retained");
+    let database = dir.join("yard.db");
+    let store = Store::open(&database, Arc::new(SystemClock)).unwrap();
+    std::fs::write(marker(&database), SAVED).unwrap();
+    alert_earlier(&store, &database, Timestamp(1)).unwrap();
+    // The rename that failed, or a start cut off before it, leaves the
+    // marker where it was.
+    std::fs::write(marker(&database), SAVED).unwrap();
+    alert_earlier(&store, &database, Timestamp(2)).unwrap();
+    assert_eq!(count(&store, OWNER), 1);
+    assert_eq!(count(&store, "coordinator"), 1);
+    assert!(!marker(&database).exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_start_cut_off_after_the_owners_alert_posts_only_the_coordinators() {
+    let dir = dir("half");
+    let database = dir.join("yard.db");
+    let store = Store::open(&database, Arc::new(SystemClock)).unwrap();
+    store
+        .new_post(&NewPost {
+            sender: YARDD.to_string(),
+            addressee: Some(OWNER.to_string()),
+            kind: PostKind::Alert,
+            ticket: None,
+            reply_to: None,
+            body: earlier_body(SAVED),
+        })
+        .unwrap();
+    std::fs::write(marker(&database), SAVED).unwrap();
+    alert_earlier(&store, &database, Timestamp(1)).unwrap();
+    assert_eq!(count(&store, OWNER), 1);
+    assert_eq!(count(&store, "coordinator"), 1);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_marker_that_cannot_be_read_is_said_to_both_and_left_in_place() {
+    let dir = dir("unreadable");
+    let database = dir.join("yard.db");
+    let store = Store::open(&database, Arc::new(SystemClock)).unwrap();
+    // A directory in the marker's place: reading it fails, whoever asks.
+    std::fs::create_dir(marker(&database)).unwrap();
+    alert_earlier(&store, &database, Timestamp(1)).unwrap();
+    alert_earlier(&store, &database, Timestamp(2)).unwrap();
+    assert_eq!(count(&store, OWNER), 1);
+    assert_eq!(count(&store, "coordinator"), 1);
+    let posts = store
+        .read_posts(&PostFilter {
+            addressee: OWNER,
+            after: 0,
+            kind: Some(PostKind::Alert),
+            open_questions: false,
+        })
+        .unwrap();
+    assert!(posts[0].body.contains("cannot read"), "{}", posts[0].body);
+    assert!(marker(&database).is_dir());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_marker_that_is_not_utf8_is_read_with_its_bad_bytes_replaced() {
+    let dir = dir("bytes");
+    let database = dir.join("yard.db");
+    let store = Store::open(&database, Arc::new(SystemClock)).unwrap();
+    std::fs::write(marker(&database), b"2026-12-13T18:05:00Z\nrow \xff\n").unwrap();
+    alert_earlier(&store, &database, Timestamp(1)).unwrap();
+    assert_eq!(count(&store, OWNER), 1);
+    assert!(!marker(&database).exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}

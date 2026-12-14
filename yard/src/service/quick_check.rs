@@ -5,9 +5,7 @@
 
 use std::path::{Path, PathBuf};
 
-use rusqlite::{Connection, OpenFlags};
-
-use crate::store::{NewPost, OWNER, PostKind, Store, StoreError, YARDD, format_stamp};
+use crate::store::{NewPost, OWNER, PostFilter, PostKind, Store, StoreError, YARDD, format_stamp};
 use crate::types::Timestamp;
 
 /// The exit code of a `yardd` whose store fails quick_check.
@@ -31,7 +29,7 @@ pub fn at_start(database: &Path, now: Timestamp) -> Result<(), String> {
     if !database.exists() {
         return Ok(());
     }
-    let rows = match rows(database) {
+    let rows = match Store::quick_check(database) {
         Ok(rows) if rows == ["ok"] => return Ok(()),
         Ok(rows) => rows,
         Err(error) => vec![error.to_string()],
@@ -56,34 +54,40 @@ pub fn at_start(database: &Path, now: Timestamp) -> Result<(), String> {
     ))
 }
 
-fn rows(database: &Path) -> rusqlite::Result<Vec<String>> {
-    let conn = Connection::open_with_flags(
-        database,
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )?;
-    conn.busy_timeout(std::time::Duration::from_secs(5))?;
-    let mut statement = conn.prepare("PRAGMA quick_check")?;
-    let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
-    rows.collect()
-}
-
 /// After a passing check and the store's open: when a marker is left from
 /// an earlier failure, post it as an alert from `yardd` to the owner and
 /// one to the coordinator, and rename the marker to
 /// `<marker>.<unix ms>` so it is kept and not posted again.
+///
+/// An alert is posted to an addressee only when the store does not already
+/// hold it from `yardd`: a start cut short after one post, or after both
+/// and before the rename, or a rename that failed, posts nothing twice and
+/// the next start finishes the rename. A marker that cannot be read is
+/// said in an alert of its own and left in place; one that is not UTF-8 is
+/// read with its bad bytes replaced.
 pub fn alert_earlier(store: &Store, database: &Path, now: Timestamp) -> Result<(), StoreError> {
     let marker = marker(database);
-    let Ok(text) = std::fs::read_to_string(&marker) else {
-        return Ok(());
+    let (body, readable) = match std::fs::read(&marker) {
+        Ok(bytes) => (earlier_body(&String::from_utf8_lossy(&bytes)), true),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => {
+            eprintln!(
+                "yardd: the marker {} cannot be read: {error}",
+                marker.display()
+            );
+            let body = format!(
+                "The store failed quick_check earlier and left {}, which yardd cannot read: \
+                 {error}. The store passes now.",
+                marker.display()
+            );
+            (body, false)
+        }
     };
-    let (at, saved) = text.split_once('\n').unwrap_or((text.as_str(), ""));
-    let body = format!(
-        "The store failed quick_check at {}; it passes now. What it said then:\n{}",
-        at.trim(),
-        saved.trim_end()
-    );
     // `yardd` may not copy names in, so each gets the alert addressed.
     for addressee in [OWNER, "coordinator"] {
+        if posted(store, addressee, &body)? {
+            continue;
+        }
         store.new_post(&NewPost {
             sender: YARDD.to_string(),
             addressee: Some(addressee.to_string()),
@@ -93,10 +97,13 @@ pub fn alert_earlier(store: &Store, database: &Path, now: Timestamp) -> Result<(
             body: body.clone(),
         })?;
     }
+    if !readable {
+        return Ok(());
+    }
     let mut kept = marker.clone().into_os_string();
     kept.push(format!(".{}", now.0));
-    // The alert is posted; a marker that will not move is said, not fatal,
-    // and is posted again at the next start.
+    // Both alerts are posted; a marker that will not move is said, not
+    // fatal, and moved at a later start, which posts nothing again.
     if let Err(error) = std::fs::rename(&marker, PathBuf::from(kept)) {
         eprintln!(
             "yardd: the marker {} cannot be renamed: {error}",
@@ -104,6 +111,29 @@ pub fn alert_earlier(store: &Store, database: &Path, now: Timestamp) -> Result<(
         );
     }
     Ok(())
+}
+
+/// The alert's text for the marker's contents: the time, then the rows.
+fn earlier_body(text: &str) -> String {
+    let (at, saved) = text.split_once('\n').unwrap_or((text, ""));
+    format!(
+        "The store failed quick_check at {}; it passes now. What it said then:\n{}",
+        at.trim(),
+        saved.trim_end()
+    )
+}
+
+/// Whether `yardd` already posted `body` to `addressee` as an alert.
+fn posted(store: &Store, addressee: &str, body: &str) -> Result<bool, StoreError> {
+    let alerts = store.read_posts(&PostFilter {
+        addressee,
+        after: 0,
+        kind: Some(PostKind::Alert),
+        open_questions: false,
+    })?;
+    Ok(alerts
+        .iter()
+        .any(|post| post.sender == YARDD && post.body == body))
 }
 
 #[cfg(test)]

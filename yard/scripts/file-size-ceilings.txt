@@ -770,3 +770,11 @@
 19390 yard/tests/end_to_end.rs
 # t-718: a worker's register frees its dead holds each time it names its guards, and a test drives it over a real connection
 3131 yard/src/service/workers.rs
+# t-745: --direct refuses while yardd answers its socket (one error, one probe in run_live)
+2282 yard/src/cli.rs
+# t-745: server::answering, the socket probe --direct uses
+3418 yard/src/service/server.rs
+# t-745: Store::bare, so a read-only open builds a Store without migrating
+1652 yard/src/store/mod.rs
+# t-745: the --direct refusal test while the in-process server serves
+12657 yard/tests/service.rs

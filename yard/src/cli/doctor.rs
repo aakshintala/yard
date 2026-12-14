@@ -604,10 +604,12 @@ fn executable(program: &Path, path: &OsString) -> Result<(), String> {
 pub fn token_checks(config: &Config, worker: Option<&crate::worker::WorkerConfig>) -> Vec<Check> {
     use crate::service::workers::{TokenState, token_state};
     let mut checks = Vec::new();
-    // Opened only once yardd has made it: doctor writes no store.
+    // Opened only once yardd has made it, and read-only: opening it as
+    // `yardd` does would migrate and write a store that `yardd` may be
+    // running on (contracts.md, Rules 1).
     let store = match config.database.exists() {
-        true => crate::store::Store::open_configured(
-            config,
+        true => crate::store::Store::open_read_only(
+            &config.database,
             std::sync::Arc::new(crate::ports::clock::SystemClock),
         )
         .map_err(|e| e.to_string()),

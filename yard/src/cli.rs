@@ -780,6 +780,13 @@ pub enum CliError {
     WaitUnreachable(String),
     #[error("{0} needs yardd: run it without --direct")]
     NeedsService(&'static str),
+    /// `--direct` while a yardd answers on its socket.
+    #[error(
+        "yardd answers on {}, so it is the store's one writer: run this without --direct, \
+         or stop yardd first",
+        .0.display()
+    )]
+    YarddOwnsStore(PathBuf),
     #[error("{0}")]
     Usage(String),
     #[error(transparent)]
@@ -1455,6 +1462,11 @@ pub(crate) fn request(command: &Command) -> Result<Request, CliError> {
 /// [`run`], with `yard` as the binary the job runner starts supervisors with.
 fn run_live(cli: &Cli, yard: &Path) -> Result<Output, CliError> {
     let config = Config::load(config_path(cli)?)?;
+    // `--direct` opens the store as `yardd` does, and that migrates and
+    // writes it: while a yardd answers, it is the store's one writer.
+    if server::answering(&config.service.socket) {
+        return Err(CliError::YarddOwnsStore(config.service.socket.clone()));
+    }
     let store = Store::open_configured(&config, Arc::new(SystemClock))?;
     let repo = live_repo(&cli.command, &store)?;
     let live = live_ports(&config, yard, repo.as_deref(), &TokenCache::default())?;

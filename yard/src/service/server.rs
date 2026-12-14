@@ -2782,6 +2782,11 @@ pub fn ask_within(
     })
 }
 
+/// Whether a yardd answers on `socket`: a connect to it is accepted.
+pub fn answering(socket: &Path) -> bool {
+    UnixStream::connect(socket).is_ok()
+}
+
 fn ask_socket(socket: &Path, request: &Request) -> Result<Output, CliError> {
     let unreachable = |error: std::io::Error| {
         CliError::Unreachable(format!(

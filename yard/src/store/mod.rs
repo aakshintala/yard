@@ -65,6 +65,7 @@ mod posts;
 mod push;
 mod quota;
 mod reach;
+mod read_only;
 mod receipts;
 mod reloads;
 mod review_trust;
@@ -680,6 +681,13 @@ impl Store {
     }
 
     fn prepare(conn: Connection, clock: Arc<dyn Clock>) -> Result<Store, StoreError> {
+        let store = Store::bare(conn, clock)?;
+        store.migrate()?;
+        Ok(store)
+    }
+
+    /// A store over `conn` as it is: nothing migrated, nothing written.
+    fn bare(conn: Connection, clock: Arc<dyn Clock>) -> Result<Store, StoreError> {
         conn.busy_timeout(Duration::from_secs(5))?;
         conn.pragma_update(None, "foreign_keys", true)?;
         let store = Store {
@@ -704,7 +712,6 @@ impl Store {
             quota: Default::default(),
             once_days: i64::from(decision_life::ONCE_DAYS),
         };
-        store.migrate()?;
         Ok(store)
     }
 

@@ -1073,6 +1073,40 @@ fn shared_lock_held(database: &Path) -> bool {
 /// loses the SHARED lock that keeps another process out of a WAL store
 /// (sqlite.org/howtocorrupt.html, 2.2).
 #[test]
+fn the_token_checks_migrate_and_write_no_store() {
+    let dir = temp_dir("token-checks-read-only");
+    let text = testing::text("yard.db")
+        .replacen(
+            "[hosts.lane-host]\n",
+            "[hosts.lane-host]\nworker_token = \"yardd-worker.token\"\n",
+            1,
+        )
+        .replacen(
+            "\n[service]\n",
+            "\n[service]\nworker_listen = \"127.0.0.1:0\"\n",
+            1,
+        );
+    let config = Config::parse(&text, &dir).unwrap();
+    // A database file with no schema: opened as yardd opens it, it would
+    // be migrated and written.
+    std::fs::create_dir_all(config.database.parent().unwrap()).unwrap();
+    drop(rusqlite::Connection::open(&config.database).unwrap());
+    let checks = token_checks(&config, None);
+    assert!(
+        checks.iter().any(|check| check
+            .note
+            .as_deref()
+            .is_some_and(|n| n.contains("cannot check"))),
+        "{checks:?}"
+    );
+    let tables: i64 = rusqlite::Connection::open(&config.database)
+        .unwrap()
+        .query_row("SELECT count(*) FROM sqlite_schema", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(tables, 0, "doctor wrote the store");
+}
+
+#[test]
 fn the_start_checks_leave_a_store_connections_locks_alone() {
     let dir = temp_dir("lock-kept");
     let path = install(&dir);
