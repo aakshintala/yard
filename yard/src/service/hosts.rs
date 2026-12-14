@@ -161,7 +161,10 @@ pub fn alert_down(store: &Store, config: &Config, shared: &Shared, now: i64) {
             continue;
         }
         let Some(since) = since else { continue };
+        let refused = shared.workers.sent(host).and_then(|sent| sent.refused);
         if shared.lock().down_alerted.get(host) == Some(&since) {
+            // The worker may have been refused after the card opened.
+            tell_refused(store, shared, host, is_review, refused.as_deref());
             continue;
         }
         let waiting = match is_review {
@@ -180,8 +183,8 @@ pub fn alert_down(store: &Store, config: &Config, shared: &Shared, now: i64) {
             &forgetter,
         );
         // A worker yardd refused (another protocol) is down for that reason.
-        let card = match shared.workers.sent(host).and_then(|sent| sent.refused) {
-            Some(reason) => host_refused(card, &reason),
+        let card = match &refused {
+            Some(reason) => host_refused(card, reason),
             None => card,
         };
         eprintln!("yardd: alert: {}", card.first);
@@ -190,7 +193,10 @@ pub fn alert_down(store: &Store, config: &Config, shared: &Shared, now: i64) {
         let posted = match store
             .open_card_or_legacy(&down_key(host), Some(&host_legacy_prefix(host, is_review)))
         {
-            Ok(Some(_)) => Ok(()),
+            Ok(Some(_)) => {
+                tell_refused(store, shared, host, is_review, refused.as_deref());
+                Ok(())
+            }
             Ok(None) => store
                 .raise_alert(Raise {
                     kind: AlertKind::Host,
@@ -211,10 +217,44 @@ pub fn alert_down(store: &Store, config: &Config, shared: &Shared, now: i64) {
         };
         match posted {
             Ok(()) => {
-                shared.lock().down_alerted.insert(host.clone(), since);
+                let mut state = shared.lock();
+                state.down_alerted.insert(host.clone(), since);
+                if let Some(reason) = refused {
+                    state.down_refused.insert(host.clone(), reason);
+                }
             }
             Err(error) => eprintln!("yardd: posting the alert for {host}: {error}"),
         }
+    }
+}
+
+/// A worker refused after (or before a restart, while) the host's down card
+/// opened: its reason goes into the card's thread once, so the card says what
+/// to do and not only that the host is down (t-719).
+fn tell_refused(
+    store: &Store,
+    shared: &Shared,
+    host: &str,
+    is_review: bool,
+    refused: Option<&str>,
+) {
+    let Some(reason) = refused else { return };
+    if shared.lock().down_refused.get(host).map(String::as_str) == Some(reason) {
+        return;
+    }
+    let text = format!("Its worker was refused: {reason}.");
+    match store.note_card(
+        &down_key(host),
+        Some(&host_legacy_prefix(host, is_review)),
+        &text,
+    ) {
+        Ok(_) => {
+            shared
+                .lock()
+                .down_refused
+                .insert(host.to_string(), reason.to_string());
+        }
+        Err(error) => eprintln!("yardd: telling {host}'s alert it was refused: {error}"),
     }
 }
 

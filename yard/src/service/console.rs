@@ -1178,6 +1178,37 @@ impl Console {
                 },
             }));
         }
+        // A review worker yardd refused is not connected, and System says why
+        // (t-719). One that is connected, or never refused, is not listed.
+        let review = crate::store::REVIEW_WORKER;
+        if let Some(sent) = workers.sent(review).filter(|sent| sent.refused.is_some())
+            && workers.get(review).is_none()
+        {
+            {
+                hosts.push(json!({
+                    "name": review,
+                    "lanes": 0,
+                    "lanes_busy": 0,
+                    "lanes_held_parked": 0,
+                    "builds": 0,
+                    "builds_busy": 0,
+                    "past": [],
+                    "connected": false,
+                    "since": workers.down_since(review),
+                    "jobs": 0,
+                    "jobs_busy": 0,
+                    "waiting": {"lanes": 0, "builds": 0, "jobs": 0},
+                    "worker": {
+                        "version": sent.version,
+                        "build": sent.build,
+                        "protocol": sent.protocol,
+                        "refused": sent.refused,
+                        "threads": sent.threads,
+                    },
+                    "worker_token": null,
+                }));
+            }
+        }
         let roles = config.role_names();
         let silent: Vec<Value> = store
             .silent(&roles, config.silent_minutes())?

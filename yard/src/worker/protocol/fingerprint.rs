@@ -8,7 +8,10 @@
 //! a git start) are in it too: from the names this module's code uses, the
 //! fingerprint follows every `struct` and `enum` named in `src/` (before its
 //! tests), and the types those name in turn, so a field added to one of them
-//! changes the fingerprint. A name defined twice counts every definition.
+//! changes the fingerprint. So does an impl of a wire trait (`Display`,
+//! `FromStr`, `From`, `TryFrom`, `Serialize`, `Deserialize`, `Default`) for
+//! one of them: a type that goes over the wire as a string, like a ticket id,
+//! changes its wire form there. A name defined twice counts every definition.
 
 use super::PROTOCOL;
 
@@ -16,8 +19,8 @@ use super::PROTOCOL;
 /// first. A change to the messages appends `(PROTOCOL + 1, its fingerprint)`
 /// and raises `PROTOCOL` to match; an entry is never edited once a build that
 /// speaks it has been deployed (protocol 1 was re-recorded when main merged in
-/// before its first deploy).
-const HISTORY: &[(u32, u64)] = &[(1, 0x759c_1959_d5b4_a05b)];
+/// before its first deploy, and again when the guard learned wire-trait impls).
+const HISTORY: &[(u32, u64)] = &[(1, 0xc5b6_d246_2915_9d12)];
 
 /// `source` up to its test module (a `#[cfg(test)]` before a `mod`).
 fn before_tests(source: &str) -> &str {
@@ -61,8 +64,42 @@ fn feed(mut hash: u64, text: &str) -> u64 {
     hash
 }
 
-/// Each `struct` and `enum` in `source` before its tests, by name: its
-/// attributes and body, comments left out.
+/// The traits whose impl decides how a type is written to or read from the
+/// wire: a text form (`Display`, `FromStr`), a conversion serde goes through
+/// (`From`, `TryFrom`), or serde's own.
+const WIRE_TRAITS: &[&str] = &[
+    "Display",
+    "FromStr",
+    "From",
+    "TryFrom",
+    "Serialize",
+    "Deserialize",
+    "Default",
+];
+
+/// The type a wire-trait impl on `line` is for, when `line` opens one:
+/// `impl Display for TicketId {` names `TicketId`.
+fn wire_impl(line: &str) -> Option<String> {
+    let rest = line.trim_start().strip_prefix("impl")?;
+    let (head, tail) = rest.split_once(" for ")?;
+    let head = head.split('<').next_back().unwrap_or(head);
+    let head = head.trim_start_matches(|c: char| !c.is_alphanumeric());
+    let head = head.split('<').next().unwrap_or(head);
+    let head = head.rsplit("::").next().unwrap_or(head);
+    if !WIRE_TRAITS.contains(&head.trim()) {
+        return None;
+    }
+    let tail = tail.trim_start().trim_start_matches('&');
+    let name: String = tail
+        .chars()
+        .take_while(|c| c.is_alphanumeric() || *c == '_')
+        .collect();
+    (!name.is_empty()).then_some(name)
+}
+
+/// Each `struct` and `enum` in `source` before its tests, and each impl of a
+/// wire trait for a type, by type name: its attributes and body, comments left
+/// out.
 fn items(source: &str) -> Vec<(String, String)> {
     let code = before_tests(source);
     let lines: Vec<&str> = code.lines().map(without_comment).collect();
@@ -73,16 +110,18 @@ fn items(source: &str) -> Vec<(String, String)> {
             .strip_prefix("pub(crate) ")
             .or_else(|| line.strip_prefix("pub "))
             .unwrap_or(line);
-        let Some(rest) = rest
+        let name = if let Some(name) = wire_impl(line) {
+            name
+        } else if let Some(rest) = rest
             .strip_prefix("struct ")
             .or_else(|| rest.strip_prefix("enum "))
-        else {
+        {
+            rest.chars()
+                .take_while(|c| c.is_alphanumeric() || *c == '_')
+                .collect()
+        } else {
             continue;
         };
-        let name: String = rest
-            .chars()
-            .take_while(|c| c.is_alphanumeric() || *c == '_')
-            .collect();
         if name.is_empty() {
             continue;
         }
@@ -285,5 +324,40 @@ fn the_fingerprint_follows_the_types_a_message_carries() {
     assert_eq!(
         base.0,
         fingerprint_with(protocol, &defined(&[order, stamp, &unrelated])).0
+    );
+}
+
+/// A type that goes over the wire as a string changes it in its `Display` or
+/// `FromStr`, not in its fields: the fingerprint follows those impls, and not
+/// an impl of any other trait or an inherent one.
+#[test]
+fn the_fingerprint_follows_a_wire_trait_impl() {
+    let protocol = "pub enum Message {\n    Run { id: crate::Id },\n}\n";
+    let id = "pub struct Id(pub i64);\n";
+    let display = "impl fmt::Display for Id {\n    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {\n        write!(f, \"t-{}\", self.0)\n    }\n}\n";
+    let from_str = "impl std::str::FromStr for Id {\n    type Err = String;\n    fn from_str(s: &str) -> Result<Self, String> {\n        s.strip_prefix(\"t-\").map(|n| Id(n.parse().unwrap())).ok_or_default()\n    }\n}\n";
+    let inherent = "impl Id {\n    pub fn next(&self) -> i64 {\n        self.0 + 1\n    }\n}\n";
+    let other_trait = "impl Ord for Id {\n    fn cmp(&self, other: &Self) -> Ordering {\n        self.0.cmp(&other.0)\n    }\n}\n";
+    let defined = |parts: &[&str]| -> Vec<(String, String)> {
+        parts.iter().flat_map(|part| items(part)).collect()
+    };
+    let base = fingerprint_with(protocol, &defined(&[id, display, from_str]));
+    let renamed = display.replace("t-{}", "tk-{}");
+    assert_ne!(
+        base.0,
+        fingerprint_with(protocol, &defined(&[id, &renamed, from_str])).0
+    );
+    let parsed = from_str.replace("\"t-\"", "\"tk-\"");
+    assert_ne!(
+        base.0,
+        fingerprint_with(protocol, &defined(&[id, display, &parsed])).0
+    );
+    assert_eq!(
+        base.0,
+        fingerprint_with(
+            protocol,
+            &defined(&[id, display, from_str, inherent, other_trait])
+        )
+        .0
     );
 }

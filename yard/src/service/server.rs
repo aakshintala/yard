@@ -2041,22 +2041,31 @@ pub fn status(
         }
     }
     // The review worker registers as its own host, with job slots and no
-    // lanes (worker.md section 6a); it is shown while connected.
+    // lanes (worker.md section 6a); it is shown while connected, and when
+    // yardd refused it, as not connected with why (t-719).
     let review = crate::store::REVIEW_WORKER;
-    if shared.workers.get(review).is_some() {
+    let review_connected = shared.workers.get(review).is_some();
+    let review_refused =
+        worker_of(shared, review, false).is_some_and(|sent| sent.refused.is_some());
+    if review_connected || review_refused {
         let review_slots = shared.slots(review);
         let cap = dispatcher::job_caps(&store, config, shared, review, 0)?.cap;
         let worker = worker_of(shared, review, false);
         hosts.push(json!({
             "name": review,
-            "connected": true,
+            "connected": review_connected,
             "in_process": false,
             "job_slots": {"in_use": review_slots.jobs_in_use(), "cap": cap},
             "test_threads": test_threads_of(config, shared, review),
             "worker": worker_json(&worker),
         }));
         host_lines.push(format!(
-            "\nhost {review}: connected; jobs {}; test_threads {}{}",
+            "\nhost {review}: {}; jobs {}; test_threads {}{}",
+            if review_connected {
+                "connected"
+            } else {
+                "not connected"
+            },
             jobs_text(&review_slots, cap),
             test_threads_of(config, shared, review)
                 .map_or("unknown".to_string(), |n| n.to_string()),

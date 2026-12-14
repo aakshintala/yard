@@ -1069,3 +1069,55 @@ fn api_system_errors_when_the_stored_settings_cannot_be_read() {
         .unwrap();
     assert_eq!(status(&get(world.addr, "/api/system")), "500");
 }
+
+/// A review worker yardd refused is listed in System as not connected, with
+/// why, and in `yard status` too (t-719); one never refused is listed in
+/// neither while it is away.
+#[test]
+fn api_system_and_status_show_a_refused_review_worker() {
+    let world = world("system-review-refused", Duration::from_secs(5));
+    let review = crate::store::REVIEW_WORKER;
+    let console = Console {
+        config: world.config.clone().into(),
+        clock: world.clock.clone(),
+        shared: world.shared.clone(),
+        lanes: world.lanes.clone(),
+        timeout: Duration::from_secs(5),
+    };
+    let listed = |value: &Value| {
+        value["hosts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|h| h["name"] == review)
+            .cloned()
+    };
+    assert!(listed(&console.system().unwrap()).is_none());
+    let why = "worker build 170a8577 speaks protocol 0; yardd 1232c6ff needs 1: upgrade the worker";
+    world.shared.workers.note_sent(
+        review,
+        crate::ports::job_runner::remote::WorkerSent {
+            version: crate::worker::protocol::VERSION.to_string(),
+            refused: Some(why.to_string()),
+            ..Default::default()
+        },
+    );
+    let entry = listed(&console.system().unwrap()).expect("the refused review worker");
+    assert_eq!(entry["connected"], false);
+    assert_eq!(entry["worker"]["refused"], why);
+    let clock: Arc<dyn crate::ports::clock::Clock> = world.clock.clone();
+    let (value, text) =
+        crate::service::server::status(&world.config, &clock, &world.shared).unwrap();
+    let entry = value["hosts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|h| h["name"] == review)
+        .expect("in yard status");
+    assert_eq!(entry["connected"], false);
+    assert!(
+        text.contains(&format!("host {review}: not connected")),
+        "{text}"
+    );
+    assert!(text.contains(&format!("refused: {why}")), "{text}");
+}

@@ -185,6 +185,10 @@ pub struct State {
     /// once.
     #[serde(skip)]
     pub down_alerted: HashMap<String, i64>,
+    /// The refusal each host's open down card was last told of (t-719): a
+    /// worker refused after the card opened adds its reason to the card once.
+    #[serde(skip)]
+    pub down_refused: HashMap<String, String>,
     /// The jobs whose stop failed, by key, with their tickets: each keeps
     /// its build slot and is stopped again on every tick until it stops,
     /// whatever the ticket's state. No pass over the ticket starts meanwhile.

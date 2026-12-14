@@ -506,6 +506,28 @@ impl Store {
         }))
     }
 
+    /// The card keyed by `key` (or the post [`Store::open_card_or_legacy`]
+    /// finds by `legacy`) gains a line: `text` in its thread as an `event`
+    /// from `yardd`, which changes nothing else about it. Nothing when none
+    /// is open. Returns the event.
+    pub fn note_card(
+        &self,
+        key: &str,
+        legacy: Option<&str>,
+        text: &str,
+    ) -> Result<Option<Post>, StoreError> {
+        let tx = self.join()?;
+        let Some(root) = self.open_card_or_legacy(key, legacy)? else {
+            return Ok(None);
+        };
+        let root = self.post(root)?;
+        let event = self.topic_event(&root, Some(root.id), text.to_string())?;
+        if let Some(tx) = tx {
+            tx.commit()?;
+        }
+        Ok(Some(event))
+    }
+
     /// Close every open failing-check card of `ticket` but the one for the
     /// head `keep`, with `why` saying what ended.
     pub fn close_red_checks(

@@ -748,15 +748,15 @@
 # t-714: the diagnosis's reproduction test for a root behind a link sits beside the_check_is_told_its_worktree, which it mirrors
 7174 yard/src/ports/job_runner/live/tests.rs
 # t-719: System's hosts[].worker gains build, protocol and refused
-1732 yard/src/service/console.rs
+1770 yard/src/service/console.rs
 # t-719: yard status shows each worker host's build, protocol and refusal
-3467 yard/src/service/server.rs
+3491 yard/src/service/server.rs
 # t-719: the protocol refusal, the close-reason logs and their tests (with yard status); every Register literal names protocol and build
-3375 yard/src/service/workers.rs
+3353 yard/src/service/workers.rs
 # t-719: each Register literal names protocol and build (on top of main's 9420)
 9412 yard/src/worker/tests.rs
 # t-719: the worker's register names its protocol and build (on top of main's 2759)
-2761 yard/src/worker/mod.rs
+2765 yard/src/worker/mod.rs
 # t-639: head.adopted gains rewritten and abandoned, named in the fold test's HeadAdopted fixture
 5555 yard/src/conductor/position.rs
 # t-639: Lanes::adopt gains a rewritten parameter, one line in each of the 20 test fakes here
@@ -943,6 +943,8 @@
 2777 yard/src/service/mod.rs
 # t-745: the merge of main grew the file by 1 more
 2778 yard/src/service/mod.rs
+# t-719: Shared gains down_refused, the refusal a host-down card was last told of
+2782 yard/src/service/mod.rs
 # t-255: merge of main; set to the size after the merge (cards 1 on top of main's changes)
 2292 yard/src/cli.rs
 # t-771: grew 2273 -> 2275 lines: the unpark and adopt arm, with its variant's flags in AdoptArgs, no longer fits one line
