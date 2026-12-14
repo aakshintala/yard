@@ -167,6 +167,8 @@ body.resizing, body.resizing * { cursor: col-resize !important; user-select: non
 .trail .g { width: 12px; flex: none; text-align: center; color: var(--quiet); } .trail .rr .t { flex: 1; } .trail .rr .ref { color: var(--quiet); font-size: 11px; white-space: nowrap; }
 .trail .sum { padding: 2px 16px; font-size: 13px; } .trail .sum small { display: block; color: var(--quiet); margin-top: 4px; }
 .trail .dec { padding: 4px 16px; font-size: 13px; } .trail .dec b { display: block; }
+section.pane { position: relative; }
+.tdrop { position: absolute; top: 52px; right: 12px; width: 360px; max-height: 72%; overflow-y: auto; background: var(--sheet); border: 1px solid var(--rule); border-radius: 10px; box-shadow: 0 8px 28px rgba(0,0,0,.35); z-index: 30; padding-bottom: 8px; }
 .ib.rc[aria-pressed=true] { background: var(--ballast); color: var(--ink); }
 </style><meta http-equiv="Cache-Control" content="no-store"></head>
 <body><div id="app"></div>
@@ -217,6 +219,11 @@ const FT = [
   { id: 306, day: "Today", at: "13:02", by: "flywheel", text: "t-643: CI failed on the macOS job. Rerunning once before I call it a flake.", reps: ["coordinator"], n: 1, last: "13:09", where: WH },
   { id: 307, day: "Today", at: "13:10", by: "design", text: "Lane usage for 12-09 to 12-13: checks used 14% of the box and 4% of the Mac, with 108 disk clears.", reps: ["owner"], n: 1, last: "13:14", unread: true, where: WH, att: [{ k: "Report", n: "Lane usage, 12-09 to 12-13" }] },
 ];
+{ const who = ["switchyard", "coordinator", "owner", "switchyard", "design"], steps = ["Partitioned the second disk", "Installed the base image", "Created the lane users", "Copied the worker config", "Started yard-worker under systemd", "First check slot built main", "sccache warmed from the Mac's cache", "Disk clear freed 41 G", "Second check slot built main", "Lane box-3 took t-631"];
+  const ps = [{ by: "switchyard", at: "09:00", md: "Box install log. I'll post each step here as it lands so the coordinator can follow." }];
+  for (let i = 0; i < 90; i++) { const m = 1 + i * 4, at = `${String(9 + Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`, b = who[i % 5];
+    ps.push({ by: b, at, md: b === "switchyard" ? `Step ${i + 1}: ${steps[i % 10]}. ${i % 3 ? "Took " + (3 + i % 7) + " min." : "Output is in the install log, lines " + (i * 40) + "–" + (i * 40 + 39) + "."}` : b === "coordinator" ? (i % 2 ? `Seen. yard.toml has the box's slot ${1 + i % 4} now.` : "Lane count on the box is still 2 until the second slot builds.") : b === "owner" ? (i % 2 ? "Thanks, keep going." : "How long until the box takes real tickets?") : "The repos.md slot paths match what you made. No change needed." }); }
+  FT.push({ id: 308, day: "Today", at: "09:00", by: "switchyard", text: "Box install log. I'll post each step here as it lands so the coordinator can follow.", reps: ["coordinator", "owner", "design"], n: ps.length - 1, last: "15:00", where: WH, att: [{ k: "Doc", n: "box-install.log" }], ps }); }
 const TK = [
   { id: "t-631", t: "Hub refuses a run with no budget", st: "Checking", c: "", at: "lane box-3" },
   { id: "t-647", t: "Approvals survive a hub restart", st: "In review, round 2", c: "", at: "lane mac-1" },
@@ -231,7 +238,9 @@ const RAIL = {
   304: { sum: "run.md decision 4 names the progress policy. Merged as spec PR #83.", also: [["t-631", "Hub refuses a run with no budget", "o"]], shelf: [3] },
   307: { sum: "Checks used 14% of the box and 4% of the Mac. Disk clears come from the box's root disk.", shelf: [4] },
 };
-let railOn = true;
+RAIL[308] = { sum: "The box is installed and both check slots build main. Lane box-3 runs t-631. Remaining: the third and fourth slots, and moving sccache to the box's disk.", wait: ["Approve moving the box to 3 lanes after the second slot builds?"], dec: [["Lanes on the box", "2 until the second slot builds, then 3"], ["sccache", "Warm from the Mac's cache once"]], also: [["t-631", "Hub refuses a run with no budget"]], shelf: [] };
+for (let i = 0; i < 12; i++) RAIL[308].dec.push([`Step ${i + 3}: keep the default?`, i % 2 ? "Yes" : "Yes, with the log kept"]);
+let railOn = true, railDrop = !!QS.get("rail");
 const IC = { Goal: "◎", Doc: "▤", Spec: "§", Mock: "▢", Report: "▥", Screenshot: "▣" };
 const AF = [
   { pin: 1, k: "Goal", n: "Fiber 0.0.2 first batch", w: "Done when 5 tickets merge. 1 of 5 merged. Pinned by You.", src: 300 },
@@ -360,12 +369,12 @@ function thread() {
   const h = threadCore(), r = SV === "artifacts" && RAIL[open]; if (!r) return h;
   const i = h.indexOf('<div class="scroll">'); let top = h.slice(0, i), rest = h.slice(i);
   const nw = (r.wait || []).length;
-  top = top.replace('<button class="ib" aria-label="Thread actions"', `<button class="ib rc" data-rail aria-pressed="${railOn && full}" aria-label="Thread details${nw ? `, ${nw} waiting on you` : ""}" title="Thread details">▥${nw ? `<span class="badge num" style="font-size:11px;margin-left:2px">${nw}</span>` : ""}</button><button class="ib" aria-label="Thread actions"`);
-  if (!(railOn && full)) return top + rest;
+  top = top.replace('<button class="ib" aria-label="Thread actions"', `<button class="ib rc" data-rail aria-pressed="${full ? railOn : railDrop}" aria-label="Thread details${nw ? `, ${nw} waiting on you` : ""}" title="Thread details">▥${nw ? `<span class="badge num" style="font-size:11px;margin-left:2px">${nw}</span>` : ""}</button><button class="ib" aria-label="Thread actions"`);
+  if (full ? !railOn : !railDrop) return top + rest;
   const it = FT.find(t => t.id === open), A = it.att || [];
   const row = (g, t, ref, attr = "") => `<div class="rr"${attr}><span class="g">${g}</span><span class="t">${esc(t)}</span><span class="ref">${ref}</span></div>`;
   const sec = (name, body) => body ? `<div class="h2">${name}</div>${body}` : "";
-  const rail = `<aside class="trail" aria-label="Thread details">
+  const rail = `<aside class="${full ? "trail" : "trail tdrop"}" aria-label="Thread details">
     ${sec("Summary", `<div class="sum">${esc(r.sum)}<small>Summary as of 13:20. <a href="#" style="color:var(--owner)">Update</a></small></div>`)}
     ${sec("Waiting on you", (r.wait || []).map(w => row('<span class="dot wait" style="display:inline-block"></span>', w, "")).join(""))}
     ${sec("Decisions", (r.dec || []).map(d => `<div class="dec">${esc(d[0])}<b>${esc(d[1])}</b></div>`).join(""))}
@@ -373,6 +382,7 @@ function thread() {
     ${sec("Tickets this thread made", (r.made || []).map(m => row("○", m[1], m[0], ` data-tk="${m[0]}"`)).join(""))}
     ${sec("Also mentioned", (r.also || []).map(m => row("○", m[1], m[0], ` data-tk="${m[0]}"`)).join(""))}
   </aside>`;
+  if (!full) return top + rest + rail;
   const j = rest.lastIndexOf('<div class="box">');
   return top + `<div class="tbody"><div class="tmain">${rest.slice(0, j)}${rest.slice(j)}</div>${rail}</div>`;
 }
@@ -457,11 +467,12 @@ document.addEventListener("click", e => {
   const sm = e.target.closest("[data-showmore]"); if (sm) { e.stopPropagation(); const m = sm.previousElementSibling, on = m.classList.toggle("c8"); sm.textContent = on ? "Show more" : "Show less"; return; }
   if (e.target.closest("[data-close]")) { if (open) open = null; else shelf = false; render(); return; }
   const g = e.target.closest("[data-go]"); if (g) { place = g.dataset.go; open = null; render(); return; }
-  if (e.target.closest("[data-rail]")) { if (!full) { full = true; railOn = true; } else railOn = !railOn; render(); return; }
-  const o = e.target.closest("[data-open]"); if (o) { if (o.dataset.in) place = o.dataset.in; open = +o.dataset.open; if (SV === "artifacts" && RAIL[open]) full = true; render(); }
+  if (e.target.closest("[data-rail]")) { if (full) railOn = !railOn; else railDrop = !railDrop; render(); return; }
+  if (railDrop && !e.target.closest(".tdrop")) { railDrop = false; render(); }
+  const o = e.target.closest("[data-open]"); if (o) { if (o.dataset.in) place = o.dataset.in; open = +o.dataset.open; railDrop = false; render(); }
 });
 document.addEventListener("contextmenu", e => { const c = e.target.closest("[data-ctx]"); if (!c) return; e.preventDefault(); menu(e.clientX, e.clientY, "post"); });
-document.addEventListener("keydown", e => { if (e.key === "Escape") { if (menuEl) { menuEl.remove(); menuEl = null; } else if (open) { open = null; render(); } } });
+document.addEventListener("keydown", e => { if (e.key === "Escape") { if (railDrop) { railDrop = false; render(); } else if (menuEl) { menuEl.remove(); menuEl = null; } else if (open) { open = null; render(); } } });
 if (DM === "tag") { place = "@surveyor"; open = 101; } if (DM === "group") place = "grp";
 if (V === "b") place = "home"; if (QS.get("inbox")) place = "needs";
 const O = new URLSearchParams(location.search).get("open"); if (O) open = +O;
