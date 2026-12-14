@@ -839,6 +839,7 @@ fn conductor_config(config: &Config, repo: &str, host: &str, held_by: &str) -> c
             .unwrap_or_default(),
         waits: config.waits,
         quota: config.quota.clone(),
+        models: config.models.clone(),
         environment_hints,
         docs,
         merge,
@@ -858,6 +859,7 @@ fn conductor_config(config: &Config, repo: &str, host: &str, held_by: &str) -> c
         subjects: crate::subjects::Subjects::of(settings),
         briefs: config.briefs_for(repo),
         title_max: config.tickets.title_max,
+        dispatch_stop_after: config.dispatch_stop_after,
         failed_test_pattern: settings.and_then(|repo| repo.failed_test_pattern.clone()),
         second_review: settings.and_then(|repo| repo.second_review_gate()),
     }

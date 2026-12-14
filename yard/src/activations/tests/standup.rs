@@ -585,6 +585,8 @@ fn a_standup_token_permits_a_reply_in_its_topic_and_refuses_unpark() {
     ];
     assert_eq!(refused(OTHER, &reply), None);
     assert_eq!(refused(OTHER, &["read", "--topic", &id]), None);
+    // A thread as Markdown is a read, as `read --topic` is.
+    assert_eq!(refused(OTHER, &["export", "--topic", &id]), None);
     for args in [
         &["unpark", "t-1", "--by", OTHER, "--note", "go"][..],
         &["ledger", "measure", "LE-1", "--figure", "activations"],

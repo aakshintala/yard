@@ -29,7 +29,7 @@ use crate::ports::github::{
 use crate::ports::job_runner::live::unusable as no_entry;
 use crate::ports::job_runner::{
     Blocked, BlockedKind, CheckEnd, CheckFailure, Description, Diagnosis, JobHandle, JobKind,
-    JobOutput, JobResult, JobRunner, JobSpec, JobState, LaneJob, MergeConflict, Usage,
+    JobOutput, JobResult, JobRunner, JobSpec, JobState, LaneJob, MergeConflict, QuotaView, Usage,
 };
 use crate::store::LaneSession;
 use crate::store::reviewer_forms;
@@ -45,6 +45,9 @@ use red_main_brief::{red_main_review, red_main_verify};
 use serde_json::json;
 
 mod merge_readback;
+mod model_pin;
+pub(crate) use model_pin::{ParkedJob, parked_job};
+use model_pin::{chosen_by, pin_gone_why, pinned_why};
 mod red_main_brief;
 mod strays;
 
@@ -81,6 +84,9 @@ pub struct Config {
     /// The limit messages a failed job is matched against, and how long a
     /// provider that refused one stays out.
     pub quota: crate::config::Quota,
+    /// The model lists: a job that hit a limit finds its entry's
+    /// `quota_key` here, for the feed's reset of that limit.
+    pub models: crate::config::Models,
     /// How many days a passed check's receipt answers a check of the same
     /// tree on this host; 0 uses none (pipeline.md section 5).
     pub receipt_days: u32,
@@ -113,6 +119,10 @@ pub struct Config {
     /// `[tickets] title_max`: the longest title yardd files, and past which
     /// the question pass's note names a ticket's title as too long.
     pub title_max: usize,
+    /// `dispatch_stop_after`: jobs of one step in a row that fail on this
+    /// host before any model turn, with the same error, before the step
+    /// stops dispatching here (models.md, amendment 2026-12-11).
+    pub dispatch_stop_after: u32,
     /// The repo's `failed_test_pattern`, with which main's failed CI logs
     /// are read for the known failing tests a brief names. `None`: the
     /// libtest line.
@@ -479,8 +489,7 @@ fn need<'a, T>(fact: &'a Option<T>, name: &'static str) -> Result<&'a T, Halt> {
 /// releases it at once whatever copies remain.
 struct PassLock(File);
 
-/// The pipeline node of the second review for named paths.
-const SECOND_REVIEW: &str = "second_review";
+use super::pipeline::SECOND_REVIEW;
 
 /// One call of [`Conductor::step`]: its arguments and the families that
 /// wrote the change, which the arms split out of it, and the jobs they
@@ -6014,6 +6023,10 @@ impl Conductor<'_> {
             }
             _ => None,
         };
+        // The dispatch stops of this step where the job runs, read at each
+        // pick: a stop another lane recorded since the last one bars its
+        // entry now.
+        let (host, step_node) = (self.exec_host(spec.kind, None)?, self.stop_node(spec)?);
         let spec = &JobSpec {
             not_harness: ticket.not_harness.clone(),
             lane: LaneJob {
@@ -6022,6 +6035,10 @@ impl Conductor<'_> {
                     .filter(|session| session.job.is_some())
                     .and_then(|session| session.model.clone()),
                 ..spec.lane.clone()
+            },
+            quota: QuotaView {
+                stopped: self.store.dispatch_stopped(&host, &step_node)?,
+                ..spec.quota.clone()
             },
             ..spec.clone()
         };
@@ -6073,9 +6090,20 @@ impl Conductor<'_> {
                         out.push(why.clone());
                     }
                 }
-                let wait = match out.is_empty() {
-                    true => Wait::NoModel(why),
-                    false => Wait::Quota(spec.kind, out),
+                // An entry a dispatch stop on this host keeps out makes it a
+                // wait on the stop: it holds no lane, and a resume ends it
+                // (`docs/design/models.md`, amendment 2026-12-11).
+                let stopped: Vec<String> = skipped
+                    .iter()
+                    .filter(|(_, why)| spec.quota.stops(why))
+                    .map(|(_, why)| why.clone())
+                    .collect();
+                let wait = match (stopped.is_empty(), out.is_empty()) {
+                    (false, _) => Wait::DispatchStopped(spec.kind, stopped),
+                    (true, true) => {
+                        Wait::NoModel(pin_gone_why(&spec.quota, skipped.is_empty(), why))
+                    }
+                    (true, false) => Wait::Quota(spec.kind, pinned_why(&spec.quota, out)),
                 };
                 return Err(Halt::Wait(step, wait));
             }
@@ -6110,9 +6138,18 @@ impl Conductor<'_> {
                 // The marks are read again here, in the transaction: a mark
                 // set since the pick above leaves the job unstarted, and the
                 // next pick reads it.
+                // A dispatch stop recorded since the pick bars its entry too.
+                let stopped = match &model {
+                    Some((model, ..)) => self
+                        .store
+                        .dispatch_stop(&host, &step_node, &model.model)?
+                        .is_some(),
+                    None => false,
+                };
                 if started_at(rows, job.id).is_some_and(|had| had != started.revision)
                     || ticket.not_harness != spec.not_harness
                     || picked_model(rows, job.id).is_some_and(|was| barred.contains(&was))
+                    || stopped
                 {
                     return Ok((None, None));
                 }
@@ -6122,6 +6159,7 @@ impl Conductor<'_> {
                 }
                 let event = match model {
                     Some((model, skipped, list)) => Event::JobModelPicked {
+                        chosen_by: chosen_by(&spec.quota, &model.model),
                         job: job.id,
                         model: model.model,
                         provider: model.provider,
@@ -6266,6 +6304,7 @@ impl Conductor<'_> {
             skipped,
             revision,
             list,
+            chosen_by,
             ..
         }) = picked
         {
@@ -6278,6 +6317,7 @@ impl Conductor<'_> {
                     skipped,
                     revision,
                     list,
+                    chosen_by,
                     session: Some("new".to_string()),
                     why: Some("refused".to_string()),
                 },
@@ -6475,27 +6515,17 @@ impl Conductor<'_> {
 
     /// The step whose model list the job's node names with `models`.
     fn node_models(&self, spec: &JobSpec, step: Step) -> Result<Option<JobKind>, Halt> {
-        use crate::conductor::pipeline::{Brief, NodeType};
         let Some(author) = author_node(spec) else {
             return Ok(None);
         };
-        if author == "merge" {
-            return Ok(None);
-        }
         let ticket = self.store.ticket(spec.ticket)?;
         let facts = Facts::fold(&self.events(spec.ticket)?);
-        let shape = self.shape(&ticket);
-        let node = match author {
-            "repair" => shape
-                .pipeline
-                .nodes
-                .iter()
-                .find(|node| node.kind == NodeType::Job(Brief::Repair)),
-            _ => shape.pipeline.job_due(shape, &facts, step),
-        };
-        Ok(node
-            .and_then(|node| node.models.as_deref())
-            .and_then(crate::conductor::pipeline_load::models_step))
+        Ok(model_pin::node_list(
+            self.shape(&ticket),
+            &facts,
+            author,
+            step,
+        ))
     }
 
     /// The ticket's worktree as its record gives it. Kept out of line: the
@@ -6523,17 +6553,7 @@ impl Conductor<'_> {
             })?;
         }
         let mut filled = spec.clone();
-        // A fix prefers the family of the ticket's build.
-        if kind == JobKind::Fix {
-            filled.builder = self.store.build_family(spec.ticket)?;
-        }
-        if kind != JobKind::Check {
-            filled.docs = self.docs(spec.ticket, kind)?;
-            filled.quota = self.store.quota_view()?;
-            (filled.quota.tried, filled.quota.same) = self.retry_chain(spec.ticket, run, kind)?;
-        }
-        // The model list a job node of the pipeline names.
-        filled.models = self.node_models(spec, step)?;
+        self.fill_pick(&mut filled, step, run)?;
         // The head the job judges: a review runner fetches it by itself.
         filled.head = on.cloned();
         // A `command` node runs in the lane's worktree, the tree whose
@@ -6665,7 +6685,7 @@ impl Conductor<'_> {
                         // place.
                         self.jobs.stop(&job.key)?;
                         let log = "discarded: its inputs were written for another revision of the ticket, \
-                             or for an entry its not-harness marks pass over";
+                             or for an entry its not-harness marks or a dispatch stop pass over";
                         self.finish_stopped(job.id, &job.key, log)?;
                         continue;
                     };
@@ -6808,15 +6828,26 @@ impl Conductor<'_> {
             self.save_wip(spec.ticket, job)?;
         }
         if let Some((_, by)) = stopped {
+            let went_on = reached_model(&result);
             let spent = (result.tokens, result.usage);
             self.store
                 .end_job_with_next_write(spec.ticket, job, state, &result.log, spent);
+            // A job stopped after a model turn ends the run of instant
+            // failures; one stopped before it neither counts nor resets.
+            if went_on {
+                self.dispatch_went_on(spec, job, true)?;
+            }
             return Err(Halt::Park(ParkReport {
                 step,
                 reason: ParkReason::Stopped,
                 seen: format!("the {kind} job was stopped by {by}"),
                 logs: vec![result.log],
             }));
+        }
+        // A job that recorded a result went past a model turn: the run of
+        // instant failures ends, however it ended.
+        if handoff_park.is_some() || matches!(result.output, JobOutput::Blocked(_)) {
+            self.dispatch_went_on(spec, job, true)?;
         }
         if let Some(report) = handoff_park {
             let spent = (result.tokens, result.usage);
@@ -6858,6 +6889,31 @@ impl Conductor<'_> {
                 seen,
                 logs: vec![result.log],
             }));
+        }
+        // A job that failed before any model turn counts toward a dispatch
+        // stop of its step where it ran; one cut before a turn leaves the count,
+        // any other end resets it.
+        match self.instant_error(state, no_result, &result) {
+            Some(error) => {
+                if let Counted::Stopped(halt) =
+                    self.dispatch_failed(step, spec, job, true, &error)?
+                {
+                    // Ended here, in its own write: a halt discards what a
+                    // pass buffers, and the job must not be taken up again.
+                    self.store.finish_job_using(
+                        job,
+                        state,
+                        &result.log,
+                        result.tokens,
+                        &result.usage,
+                    )?;
+                    return Err(halt);
+                }
+            }
+            // Cut before any model turn: neither a success nor a different
+            // error, so the run of failures stands.
+            None if result.cut && !reached_model(&result) => {}
+            None => self.dispatch_went_on(spec, job, true)?,
         }
         let ended = (state, result.log.as_str(), result.tokens, &result.usage);
         let retried = match retry {
@@ -6923,6 +6979,26 @@ impl Conductor<'_> {
         ))
     }
 
+    /// The `quota_key` of the list entry job `row` ran on: the entry of the
+    /// list its pick walked (the one its pipeline node's `models` names, else
+    /// its kind's) at its tier, with its model and `provider`.
+    fn entry_quota_key(
+        &self,
+        spec: &JobSpec,
+        row: &crate::store::Job,
+        provider: &str,
+    ) -> Option<String> {
+        let model = row.model.as_deref()?;
+        self.config
+            .models
+            .of(spec.models.unwrap_or(row.kind))?
+            .get(row.tier?)
+            .iter()
+            .find(|entry| entry.recorded() == model && entry.provider() == provider)?
+            .quota_key
+            .clone()
+    }
+
     /// Whether the failed `job` hit its provider's limit: its output matches
     /// one of `[quota] limit_patterns` or its provider's. When it did, the
     /// provider is marked `depleted` until the reset the message gives, or
@@ -6931,11 +7007,10 @@ impl Conductor<'_> {
     /// model hit no limit.
     fn hit_limit(&self, spec: &JobSpec, job: JobId, result: &JobResult) -> Result<bool, Halt> {
         let row = self.store.jobs(spec.ticket)?;
-        let Some(provider) = row
-            .into_iter()
-            .find(|row| row.id == job)
-            .and_then(|row| row.provider)
-        else {
+        let Some(row) = row.into_iter().find(|row| row.id == job) else {
+            return Ok(false);
+        };
+        let Some(provider) = row.provider.clone() else {
             return Ok(false);
         };
         let quota = &self.config().quota;
@@ -6963,9 +7038,17 @@ impl Conductor<'_> {
         };
         let now = self.store.now();
         let backoff = Duration::from_secs(u64::from(quota.backoff_minutes) * 60);
+        // A message that gives no reset takes the feed's, for the entry's
+        // own limit when it names one (models.md section 2).
+        let feed = || -> Result<Option<Timestamp>, Halt> {
+            let quota_key = self.entry_quota_key(spec, &row, &provider);
+            Ok(self
+                .store
+                .feed_reset(&provider, quota_key.as_deref(), quota)?)
+        };
         let until = match reset.map(Timestamp) {
             Some(reset) if reset > now => reset,
-            _ => now.plus(backoff),
+            _ => feed()?.unwrap_or_else(|| now.plus(backoff)),
         };
         self.store.quota_depleted(&provider, until)?;
         Ok(true)
@@ -7284,28 +7367,47 @@ impl Conductor<'_> {
                 },
                 ..spec.clone()
             };
-            return match self.jobs.start(&job.key, spec) {
-                Err(error) if tools_lost(&error) => Err(tools_halt(step, error)),
-                started => {
-                    let handle = started?;
-                    self.lane_restarted(spec.ticket, job.id)?;
-                    self.lane_prompted(spec, &job.key, &handle, true)?;
-                    Ok((handle, true))
-                }
-            };
+            let handle = self.start_fresh(step, spec, job)?;
+            self.lane_restarted(spec.ticket, job.id)?;
+            self.lane_prompted(spec, &job.key, &handle, true)?;
+            return Ok((handle, true));
         }
-        // A start whose version is gone for good fails the job the same way:
-        // `job_failed`, naming it, never an anonymous `pass_failed`.
+        let handle = self.start_fresh(step, spec, job)?;
+        // The first job of a lane's session, or one that replaces it.
+        if spec.lane.restore.is_some() {
+            self.lane_prompted(spec, &job.key, &handle, true)?;
+        }
+        Ok((handle, true))
+    }
+
+    /// Start `job` fresh. A start whose version is gone for good fails the
+    /// job the same way: `job_failed`, naming it, never an anonymous
+    /// `pass_failed`. The runner refusing it, or its harness not starting, is
+    /// an instant failure, which counts toward a dispatch stop; a refusal of
+    /// yardd's own (the gate) is no failure of the step.
+    fn start_fresh(&self, step: Step, spec: &JobSpec, job: &Job) -> Result<JobHandle, Halt> {
         match self.jobs.start(&job.key, spec) {
             Err(error) if tools_lost(&error) => Err(tools_halt(step, error)),
-            started => {
-                let handle = started?;
-                // The first job of a lane's session, or one that replaces it.
-                if spec.lane.restore.is_some() {
-                    self.lane_prompted(spec, &job.key, &handle, true)?;
+            Err(PortError::Failed { port, message }) if port != "yardd" => {
+                // The job stays reserved and the next pass takes it up again:
+                // the store counts it once, however often it is refused.
+                if let Counted::Stopped(halt) =
+                    self.dispatch_failed(step, spec, job.id, false, &message)?
+                {
+                    // The job that made the stop is ended, so it is not
+                    // taken up again after a resume.
+                    self.store.finish_job_using(
+                        job.id,
+                        JobState::Failed,
+                        &message,
+                        None,
+                        &Usage::default(),
+                    )?;
+                    return Err(halt);
                 }
-                Ok((handle, true))
+                Err(PortError::Failed { port, message }.into())
             }
+            started => Ok(started?),
         }
     }
 
@@ -7885,9 +7987,15 @@ fn with_diagnosis(brief: String, facts: &Facts, handoff: Option<String>) -> Stri
 /// merge repair (each a build or fix job), else its kind's. `None` for a
 /// job that is not an author's.
 fn author_node(spec: &JobSpec) -> Option<&'static str> {
-    match spec.kind {
-        JobKind::Build | JobKind::Fix if spec.repair.is_some() => Some("repair"),
-        JobKind::Build | JobKind::Fix if spec.conflict.is_some() => Some("merge"),
+    author_name(spec.kind, spec.repair.is_some(), spec.conflict.is_some())
+}
+
+/// [`author_node`] for a job of `kind`, a check repair or a merge repair
+/// when `repair` or `conflict`.
+fn author_name(kind: JobKind, repair: bool, conflict: bool) -> Option<&'static str> {
+    match kind {
+        JobKind::Build | JobKind::Fix if repair => Some("repair"),
+        JobKind::Build | JobKind::Fix if conflict => Some("merge"),
         JobKind::Build => Some("build"),
         JobKind::Fix => Some("fix"),
         JobKind::Diagnose => Some("diagnose"),
@@ -8960,6 +9068,9 @@ fn answered_park(
          the ruling.\n"
     ))
 }
+
+mod dispatch_stop;
+use dispatch_stop::{Counted, reached_model};
 
 #[cfg(test)]
 mod tests {
