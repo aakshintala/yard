@@ -437,11 +437,11 @@ fn landed(
     match (answer, before) {
         (Ok(page), None) => {
             // Older threads already read stay, below the newest page.
-            let oldest = page.topics.first().map(|r| r.at);
+            let oldest = page.topics.first().map(|r| r.id);
             let mut rows: Vec<Row> = c
                 .rows
                 .iter()
-                .filter(|o| oldest.is_some_and(|a| o.at < a))
+                .filter(|o| oldest.is_some_and(|a| o.id < a))
                 .filter(|o| page.topics.iter().all(|r| r.id != o.id))
                 .cloned()
                 .collect();
@@ -451,7 +451,6 @@ fn landed(
                 c.next_before
             };
             rows.extend(page.topics);
-            by_start(&mut rows);
             // Nothing is redrawn, or placed again, for a read that found nothing new.
             if rows != c.rows || next != c.next_before || !matches!(c.read, Read::Ready) {
                 c.rows = rows;
@@ -465,7 +464,6 @@ fn landed(
             let mut rows = page.topics;
             rows.retain(|r| c.rows.iter().all(|o| o.id != r.id));
             rows.append(&mut c.rows);
-            by_start(&mut rows);
             c.rows = rows;
             c.next_before = page.next_before;
             c.older = false;
@@ -845,11 +843,6 @@ fn entry(r: &Row, origin: &str, nav: Option<&Nav>, k: &Kit) -> El {
         .child(body)
 }
 
-/// Strictly by when each thread started, oldest first, whatever order the read gave them in.
-fn by_start(rows: &mut [Row]) {
-    rows.sort_by_key(|r| (r.at, r.id));
-}
-
 fn day_line(words: String, k: &Kit) -> El {
     row()
         .w_full()
@@ -1096,8 +1089,8 @@ mod tests {
             fake.asked()
         );
         let ids = channel(&mut rt, |c| c.rows.iter().map(|r| r.id).collect::<Vec<_>>());
-        // The read gives them by id; 80 started first.
-        assert_eq!(ids, [80, 10, 75, 85]);
+        // Root id is the order they started in; 80's `at` is earlier, and is not sorted on.
+        assert_eq!(ids, [10, 75, 80, 85]);
         for id in ids {
             assert!(has(&rt, &format!("entry-{id}")), "{id}");
         }
@@ -1111,7 +1104,7 @@ mod tests {
         // and stuck to the foot, cuts its first row at the top.
         assert!(channel(&mut rt, |c| c.rows.iter().any(|r| r.id == 85 && r.root_more)));
         assert!(has(&rt, "more-85"));
-        assert!(rect(&rt, "entry-80")[1] < rect(&rt, "channel-list")[1],
+        assert!(rect(&rt, "entry-10")[1] < rect(&rt, "channel-list")[1],
             "the first row is cut by the list's top edge");
         // A row cut by the list's edge draws differently on the Mac and on Linux, so the phone's
         // drawing is compared on the Mac alone. The structure above holds on both.
@@ -1127,11 +1120,17 @@ mod tests {
     }
 
     #[test]
-    fn a_channel_lists_threads_strictly_by_start_with_no_done() {
+    fn a_channel_lists_threads_by_root_id_and_a_closed_one_keeps_its_place_with_no_done() {
         let fake = Arc::new(Fake::console());
+        // Identities holds closed thread 80, which started between 75 and 85.
+        let rt = &mut opened(&fake, PHONE, "channel-identities");
+        let ids = channel(rt, |c| c.rows.iter().map(|r| r.id).collect::<Vec<_>>());
+        assert_eq!(ids, [10, 75, 80, 85]);
+        let tops: Vec<f32> = ids.iter().map(|id| rect(rt, &format!("entry-{id}"))[1]).collect();
+        assert!(tops.windows(2).all(|w| w[0] < w[1]), "drawn out of order: {tops:?}");
+        assert!(!has(rt, "done-80"), "Done is drawn");
+        // General holds closed Direct-looking threads too: none is tagged.
         let rt = &mut opened(&fake, PHONE, "channel-general");
-        let ats = channel(rt, |c| c.rows.iter().map(|r| r.at).collect::<Vec<_>>());
-        assert!(ats.windows(2).all(|w| w[0] <= w[1]), "not by start: {ats:?}");
         assert!(!has(rt, "done-102") && !has(rt, "done-104"), "Done is drawn");
     }
 
@@ -1376,6 +1375,100 @@ mod tests {
         assert!(fake.asked().iter().any(|u| u.ends_with("before=6")));
         let ids = channel(&mut rt, |c| c.rows.iter().map(|r| r.id).collect::<Vec<_>>());
         assert_eq!(ids, (1..=35).collect::<Vec<u64>>());
+    }
+
+    /// 35 threads as `many` makes them, whose five oldest roots have the newest `at`: a clock
+    /// that stepped back after they were made. Thread 1 needs the owner.
+    fn stepped_back() -> String {
+        let mut body: Value = serde_json::from_str(&many(35)).unwrap();
+        for t in body["topics"].as_array_mut().unwrap() {
+            let id = t["id"].as_i64().unwrap();
+            if id <= 5 {
+                t["at"] = (1_797_000_000_000 + id * 3_600_000).into();
+            }
+            if id == 1 {
+                t["owes"] = json!(["owner"]);
+            }
+        }
+        body.to_string()
+    }
+
+    fn serve_two_pages(fake: &Fake, threads: &str) {
+        fake.serve(EVAL, crate::fixtures::topics::page(threads, "work=eval"));
+        fake.serve(
+            "/api/topics?work=eval&state=any&order=started&before=6",
+            crate::fixtures::topics::page(threads, "work=eval&before=6"),
+        );
+    }
+
+    #[test]
+    fn an_older_page_goes_above_the_newest_by_root_id_whatever_its_at() {
+        let fake = Arc::new(Fake::console());
+        serve_two_pages(&fake, &stepped_back());
+        let mut rt = opened(&fake, PHONE, "channel-eval");
+        rt.update(|st, _| top_shown(st));
+        until(&mut rt, |st| {
+            st.screens
+                .iter()
+                .any(|(_, s)| matches!(s, Screen::Channel(c) if c.rows.len() == 35))
+        });
+        let ids = channel(&mut rt, |c| c.rows.iter().map(|r| r.id).collect::<Vec<_>>());
+        assert_eq!(ids, (1..=35).collect::<Vec<u64>>(), "by `at` the five oldest would be last");
+        // A read again of the newest page keeps them where they are.
+        rt.update(|st, _| {
+            tick(st);
+        });
+        until(&mut rt, |st| {
+            st.screens
+                .iter()
+                .any(|(_, s)| matches!(s, Screen::Channel(c) if c.fresh.is_none()))
+        });
+        let ids = channel(&mut rt, |c| c.rows.iter().map(|r| r.id).collect::<Vec<_>>());
+        assert_eq!(ids, (1..=35).collect::<Vec<u64>>());
+    }
+
+    #[test]
+    fn the_header_counts_the_whole_channel_before_its_older_page_is_read() {
+        let fake = Arc::new(Fake::console());
+        let mut nav: Value = serde_json::from_str(crate::fixtures::nav::NAV).unwrap();
+        nav["works"][0]["open"] = 35.into();
+        nav["works"][0]["needs_you"] = 1.into();
+        fake.serve("/api/nav", nav.to_string());
+        serve_two_pages(&fake, &stepped_back());
+        let mut rt = opened(&fake, PHONE, "channel-eval");
+        // Thread 1, the one that needs the owner, is on the page not yet read.
+        assert_eq!(channel(&mut rt, |c| c.rows.len()), 30);
+        assert!(texts(&rt).contains(&"35 threads, 1 needs you".to_owned()), "{:?}", texts(&rt));
+        rt.update(|st, _| top_shown(st));
+        until(&mut rt, |st| {
+            st.screens
+                .iter()
+                .any(|(_, s)| matches!(s, Screen::Channel(c) if c.rows.len() == 35))
+        });
+        rt.frame(1.0 / 60.0);
+        assert!(texts(&rt).contains(&"35 threads, 1 needs you".to_owned()), "{:?}", texts(&rt));
+    }
+
+    #[test]
+    fn the_button_steps_through_unseen_threads_in_the_order_they_are_drawn() {
+        let fake = Arc::new(Fake::console());
+        let mut body: Value = serde_json::from_str(&many(12)).unwrap();
+        // The clock stepped back after thread 3: its `at` is the earliest, and it is not moved.
+        body["topics"][2]["at"] = 1.into();
+        fake.serve(EVAL, crate::fixtures::topics::page(&body.to_string(), "work=eval"));
+        let mut rt = opened(&fake, PHONE, "channel-eval");
+        for _ in 0..10 {
+            rt.frame(1.0 / 60.0);
+        }
+        let drawn = channel(&mut rt, |c| c.rows.iter().map(|r| r.id).collect::<Vec<_>>());
+        assert_eq!(drawn, (1..=12).collect::<Vec<u64>>());
+        let unseen = channel(&mut rt, Channel::unseen);
+        assert!(unseen.len() >= 2 && unseen.windows(2).all(|w| w[0] < w[1]), "{unseen:?}");
+        rt.click("new-replies");
+        for _ in 0..60 {
+            rt.frame(1.0 / 60.0);
+        }
+        assert_eq!(channel(&mut rt, |c| c.stepped), Some(unseen[0]));
     }
 
     /// The thread `text` as the owner's list would read it, started at `at`.
