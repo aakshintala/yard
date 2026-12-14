@@ -748,3 +748,218 @@ fn mid_round_there_is_no_alert() {
     assert_eq!(derived.position, Position::Run(Step::Check));
     assert_eq!(derived.rounds, Rounds::during(5));
 }
+
+/// t-803: a `fix.done` with the same head and the same claims as the one
+/// before is an equal event, whatever its job and round; at `no_progress`
+/// of them the ticket parks.
+#[test]
+fn three_claims_only_fixes_with_the_same_head_and_claims_park_no_progress() {
+    let mut events = up_to_review(&[1]);
+    for n in 1..=3 {
+        events.push(Event::Fixed {
+            job: JobId(10 + n),
+            commit: sha("c1"),
+            round: n as u32,
+            report: None,
+            findings: vec![FindingId(1)],
+            unclaimed: vec![FindingId(1)],
+            claims: vec![(FindingId(1), "not_a_defect: fine".to_string())],
+            evidence_notes: Vec::new(),
+            node: None,
+        });
+    }
+    match at(&events, None) {
+        Position::Park(report) => assert_eq!(report.reason, ParkReason::NoProgress),
+        other => panic!("expected a no_progress park, got {other:?}"),
+    }
+}
+
+/// A fix of round `round` that committed nothing at `c1` and claimed each
+/// of `claims` not a defect with its line.
+fn claims_only_fix(round: u32, claims: &[(i64, &str)]) -> Event {
+    let ids: Vec<FindingId> = claims.iter().map(|(id, _)| FindingId(*id)).collect();
+    Event::Fixed {
+        job: JobId(100 + i64::from(round)),
+        commit: sha("c1"),
+        round,
+        report: None,
+        findings: ids.clone(),
+        unclaimed: ids,
+        claims: claims
+            .iter()
+            .map(|(id, line)| (FindingId(*id), format!("not_a_defect: {line}")))
+            .collect(),
+        evidence_notes: Vec::new(),
+        node: None,
+    }
+}
+
+/// A verify at `c1`, the head a claims-only fix leaves, that keeps `open`.
+fn verified_at_c1(job: i64, open: &[i64]) -> Event {
+    Event::Verified {
+        unquoted: Vec::new(),
+        node: None,
+        warning: None,
+        reading: None,
+        job: JobId(job),
+        commit: sha("c1"),
+        open: open.iter().copied().map(FindingId).collect(),
+        surveyor: Vec::new(),
+        causes: Default::default(),
+    }
+}
+
+/// t-803: a fix that commits nothing and only claims goes to the verify,
+/// which judges the claims, not to another fix.
+#[test]
+fn a_claims_only_fix_with_no_commit_goes_to_verify() {
+    let mut events = up_to_review(&[1]);
+    events.push(claims_only_fix(1, &[(1, "fine")]));
+    assert_eq!(at(&events, None), Position::Run(Step::Verify));
+}
+
+/// t-803: every fix round counts toward the round limit, though none
+/// changed the head. Findings 1 to 8 are open from the first review; each
+/// claims-only fix claims one, and its verify closes it. The findings the
+/// verifies leave open twice are stuck: a bare unpark of that park lets the
+/// next fix run, as a role's does, so the rounds go on to the limit.
+#[test]
+fn fix_rounds_with_no_change_reach_the_round_limit_and_park() {
+    let all: Vec<i64> = (1..=8).collect();
+    let mut events = up_to_review(&all);
+    for n in 1..=5u32 {
+        let finding = i64::from(n);
+        events.push(claims_only_fix(n, &[(finding, &format!("line {n}"))]));
+        assert_eq!(at(&events, None), Position::Run(Step::Verify));
+        let open: Vec<i64> = ((finding + 1)..=8).collect();
+        events.push(verified_at_c1(200 + finding, &open));
+        match at(&events, None) {
+            Position::Run(Step::Fix) => {}
+            Position::Park(report) if report.reason == ParkReason::FindingStuck => {
+                events.push(parked(Step::Verify, ParkReason::FindingStuck));
+                events.push(unparked(None));
+                assert_eq!(at(&events, None), Position::Run(Step::Fix));
+            }
+            Position::Park(report) if n == 5 => {
+                assert_eq!(report.reason, ParkReason::RoundLimit)
+            }
+            other => panic!("round {n}: unexpected {other:?}"),
+        }
+    }
+    let derived = position(TicketKind::Task.into(), &events, None);
+    assert_eq!(derived.rounds.round, 6);
+    match derived.position {
+        Position::Park(report) => assert_eq!(report.reason, ParkReason::RoundLimit),
+        other => panic!("expected a round_limit park, got {other:?}"),
+    }
+}
+
+/// t-803: the t-350 history, claims-only fixes at one head with no verify
+/// run between them, parks `no_progress` at the third, whatever the job
+/// and round of each. Each fix on its own goes to the verify.
+#[test]
+fn three_claims_only_fixes_in_a_row_park_no_progress_at_the_third() {
+    let mut events = up_to_review(&[1]);
+    for n in 1..=3u32 {
+        events.push(claims_only_fix(n, &[(1, "fine")]));
+        match (n, at(&events, None)) {
+            (3, Position::Park(report)) => {
+                assert_eq!(report.reason, ParkReason::NoProgress);
+                assert!(
+                    report
+                        .seen
+                        .starts_with("the last 3 events are the same: fix.done")
+                );
+            }
+            (3, other) => panic!("expected a no_progress park, got {other:?}"),
+            (_, position) => assert_eq!(position, Position::Run(Step::Verify)),
+        }
+    }
+}
+
+/// t-803: with a verify between the fixes, a finding the verifies leave
+/// open is stuck at the second verify, before a third equal fix could be
+/// dispatched: `finding_stuck` stands, and no `no_progress` is owed.
+#[test]
+fn verifies_between_equal_claims_only_fixes_park_finding_stuck_first() {
+    let mut events = up_to_review(&[1]);
+    events.push(claims_only_fix(1, &[(1, "fine")]));
+    events.push(verified_at_c1(201, &[1]));
+    assert_eq!(at(&events, None), Position::Run(Step::Fix));
+    events.push(claims_only_fix(2, &[(1, "fine")]));
+    events.push(verified_at_c1(202, &[1]));
+    match at(&events, None) {
+        Position::Park(report) => assert_eq!(report.reason, ParkReason::FindingStuck),
+        other => panic!("expected a finding_stuck park, got {other:?}"),
+    }
+}
+
+/// t-803: the verify, review, evidence and smell events between two equal
+/// fixes neither join nor break the run: the third equal fix parks
+/// `no_progress`, and none of those events counts as a fix itself.
+#[test]
+fn events_between_equal_fixes_neither_join_nor_break_the_run() {
+    let between = |n: i64| {
+        vec![
+            verified_at_c1(300 + n, &[1]),
+            Event::Reviewed {
+                node: None,
+                job: JobId(400 + n),
+                review: ReviewId(n),
+                commit: sha("c1"),
+                findings: vec![FindingId(1)],
+                kind: ReviewKind::Code,
+                causes: vec![Cause::Implementation],
+            },
+            Event::FindingEvidence {
+                job: JobId(500 + n),
+                finding: FindingId(1),
+                text: "evidence".to_string(),
+            },
+            Event::PipelineSmell {
+                job: JobId(600 + n),
+                finding: FindingId(1),
+                smell: "smell".to_string(),
+                line: "l".to_string(),
+                why: "w".to_string(),
+            },
+        ]
+    };
+    let count = |events: &[Event]| Facts::fold(events).repeated.map(|(_, n)| n);
+    let mut events = up_to_review(&[1]);
+    events.push(claims_only_fix(1, &[(1, "fine")]));
+    for n in 1..=2u32 {
+        events.extend(between(i64::from(n)));
+        assert_eq!(
+            count(&events),
+            Some(n),
+            "events between fixes joined the run"
+        );
+        events.push(claims_only_fix(n + 1, &[(1, "fine")]));
+        assert_eq!(count(&events), Some(n + 1));
+    }
+    match at(&events, None) {
+        Position::Park(report) => assert_eq!(report.reason, ParkReason::NoProgress),
+        other => panic!("expected a no_progress park, got {other:?}"),
+    }
+}
+
+/// t-803: a fix with another claim set at the same head starts the run
+/// again.
+#[test]
+fn a_different_claim_set_resets_the_no_progress_run() {
+    let mut events = up_to_review(&[1, 2]);
+    events.push(claims_only_fix(1, &[(1, "fine"), (2, "fine")]));
+    events.push(claims_only_fix(2, &[(2, "fine"), (1, "fine")]));
+    assert_eq!(Facts::fold(&events).repeated.map(|(_, n)| n), Some(2));
+    events.push(claims_only_fix(3, &[(1, "fine"), (2, "intended")]));
+    let facts = Facts::fold(&events);
+    assert_eq!(facts.repeated.map(|(_, n)| n), Some(1));
+    assert!(!matches!(
+        at(&events, None),
+        Position::Park(ParkReport {
+            reason: ParkReason::NoProgress,
+            ..
+        })
+    ));
+}
