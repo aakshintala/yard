@@ -806,7 +806,7 @@ pub(super) fn table() -> f32 {
 /// the window leaves of it.
 pub(super) fn content(pane: f32) -> f32 {
     let main = if pane >= super::WIDE {
-        pane - super::LEFT
+        pane - super::split::LEFT
     } else {
         pane
     };

@@ -443,6 +443,7 @@ pub(crate) fn compare(rt: &mut Runtime<State>, name: &str) {
         }
     }
     clear_of_the_window_buttons(rt, name);
+    crate::ui::split::level(rt, name);
     let now = drawing(rt);
     if std::env::var_os("UPDATE_SCREENS").is_some() {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();

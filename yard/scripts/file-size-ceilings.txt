@@ -561,9 +561,13 @@
 # t-232 pipelines load from config: this file grew with the pipeline work and merges of main
 12609 yard/tests/service.rs
 12606 yard/tests/service.rs
+# t-735: every kept drawing is checked for side-by-side panes of different heights, before a rewrite as well as a compare
+1721 app/src/ui_tests.rs
 # the reproduction of t-430 (Home's title under the Mac's window controls) is named ui_tests::, and Device gained a field its fixtures set; every kept drawing is checked there for text under the window buttons
 # t-734: the thread's bar draws "Thread" and its place, and its first block "About" and the Continues lines; their five keys join KEYS, one line each as app/AGENTS.md asks, and the owed-7 test asserts the opened thread's id
 1726 app/src/ui_tests.rs
+# t-735: the merge of main left this file one line over; the ticket's side-by-side height check stays with the shared test helpers
+1727 app/src/ui_tests.rs
 # t-535: each JobSpec literal names the new token_limit field (a summary job's hard token limit)
 12609 yard/tests/service.rs
 # t-640: a move after a review needs only the save after the build
@@ -780,5 +784,11 @@
 3413 yard/src/service/server.rs
 # t-740: testing::yardd_reply and set_replaces, test fixtures for the export tests
 1645 yard/src/store/mod.rs
+# t-744: the hand-commit test asserts check.failed then parked, as t-711 built it
+19390 yard/tests/end_to_end.rs
 # t-718: a worker's register frees its dead holds each time it names its guards, and a test drives it over a real connection
 3131 yard/src/service/workers.rs
+# t-304: after merging main, this branch's system tests sit on top of main's new drawing-walk lines
+1730 app/src/ui_tests.rs
+# t-304: after merging main, the park cause tests sit on top of main's new tests
+19463 yard/tests/end_to_end.rs
