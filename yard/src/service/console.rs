@@ -1715,7 +1715,7 @@ mod settings;
 use passkey::CHALLENGE_LIFE;
 pub use passkey::relying_party;
 mod tickets;
-mod topics;
+pub(crate) mod topics;
 mod writes;
 
 #[cfg(test)]
