@@ -748,6 +748,10 @@
 2216 yard/src/cli.rs
 # t-639: after merging main, the head count of the file
 18407 yard/tests/end_to_end.rs
+# t-702: the fold counts check.ceilings_raised as a passed check whose commit is the new head
+5563 yard/src/conductor/position.rs
+# t-702: includes the tests of yard's own ceiling raise (end_to_end/ceilings_raise.rs)
+18410 yard/tests/end_to_end.rs
 # t-726: the surveyor park needs an open finding (one more guard line after rustfmt); its tests live in conductor/position/tests/empty_surveyor.rs
 5557 yard/src/conductor/position.rs
 # t-183: models M3 (readings from a feed): the feed reader, quota_key, the merge of main and the review fixes
@@ -787,6 +791,8 @@
 7175 yard/src/ports/job_runner/live/tests.rs
 # t-730: the test order literal gains the new `every_job` field
 9424 yard/src/worker/tests.rs
+# t-527: the compacted and failed-twice alerts post the rest of a long write list as replies
+1682 yard/src/store/activations.rs
 # t-740: `yard export --topic` args (subcommand or --topic), its read routing and the client's --out write
 2270 yard/src/cli.rs
 # t-740: the `export --topic` arm (a read, as `read`) and its table row
@@ -795,6 +801,12 @@
 3413 yard/src/service/server.rs
 # t-740: testing::yardd_reply and set_replaces, test fixtures for the export tests
 1645 yard/src/store/mod.rs
+# t-702: grew 9815 -> 9822 lines: check_failed calls yard's own ceiling raise, and the check step puts back a raise a dead pass left, on top of the merges of main
+9822 yard/src/conductor/drive.rs
+# t-702: the fold skips check.file_size_only and takes check.ceilings_raised as the new head, not a passed check
+5573 yard/src/conductor/position.rs
+# t-702: the ceiling-raise end-to-end tests, on top of the merges of main
+19387 yard/tests/end_to_end.rs
 # t-744: the hand-commit test asserts check.failed then parked, as t-711 built it
 19390 yard/tests/end_to_end.rs
 # t-718: a worker's register frees its dead holds each time it names its guards, and a test drives it over a real connection
