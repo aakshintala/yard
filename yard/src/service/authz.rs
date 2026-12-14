@@ -5,7 +5,7 @@ use super::actor::{Actor, role_of};
 use crate::cli::{
     ActivationCommand, BuildCommand, Command, CommitmentCommand, FileCommand, JobCommand,
     JournalCommand, LessonCommand, MilestoneCommand, PostArgs, RoleCommand, TicketCommand,
-    TokenCommand, UnparkArgs, WorkCommand,
+    TokenCommand, UnparkArgs, WorkCommand, variant_args::*,
 };
 use crate::conductor::{Event, ParkReason};
 use crate::config::Config;
@@ -168,9 +168,9 @@ pub fn authorize(
     let role = matches!(who, Who::Role(_));
     match command {
         Command::Ticket { command } => match command {
-            TicketCommand::Show { .. }
-            | TicketCommand::Template { .. }
-            | TicketCommand::List { .. }
+            TicketCommand::Show(_)
+            | TicketCommand::Template(_)
+            | TicketCommand::List(_)
             | TicketCommand::Ready => Ok(()),
             // The table gives a worker flake and host tickets. Those are
             // filed by the conductor's pass inside yardd
@@ -187,12 +187,12 @@ pub fn authorize(
                 _ => Ok(()),
             },
             // move.md section 6: a return gives a ticket back to its issue.
-            TicketCommand::Return { .. } => match who {
+            TicketCommand::Return(_) => match who {
                 Admin => Ok(()),
                 _ if role => Ok(()),
                 _ => refuse("return a ticket: only a role or admin may"),
             },
-            TicketCommand::Close { ticket, .. } => match who {
+            TicketCommand::Close(TicketCloseArgs { ticket, .. }) => match who {
                 Admin => Ok(()),
                 _ if role => Ok(()),
                 Worker(host) => {
@@ -205,7 +205,7 @@ pub fn authorize(
                 }
                 _ => refuse("close a ticket"),
             },
-            TicketCommand::Tier { .. } => match who {
+            TicketCommand::Tier(_) => match who {
                 Admin => Ok(()),
                 _ if role => Ok(()),
                 _ => refuse("set a ticket's tier"),
@@ -219,14 +219,14 @@ pub fn authorize(
             },
             // Any role sets any level; a level the owner set is the owner's
             // (`Store::set_priority`).
-            TicketCommand::Priority { .. } => match who {
+            TicketCommand::Priority(_) => match who {
                 Owner | Admin => Ok(()),
                 _ if role => Ok(()),
                 _ => refuse("set a ticket's priority"),
             },
             // Any role or the owner sets or clears the mark (order.md,
             // section 4).
-            TicketCommand::FixesMain { .. } => match who {
+            TicketCommand::FixesMain(_) => match who {
                 Owner | Admin => Ok(()),
                 _ if role => Ok(()),
                 _ => refuse("mark a ticket as fixing main"),
@@ -238,13 +238,13 @@ pub fn authorize(
                 _ if role => Ok(()),
                 _ => refuse("mark a ticket for a host"),
             },
-            TicketCommand::Block { .. } | TicketCommand::Unblock { .. } => match who {
+            TicketCommand::Block(_) | TicketCommand::Unblock(_) => match who {
                 Admin => Ok(()),
                 _ if role => Ok(()),
                 _ => refuse("block or unblock a ticket"),
             },
             // Labels and milestone are ticket attributes, set as a tier is.
-            TicketCommand::Label { .. } | TicketCommand::Milestone { .. } => match who {
+            TicketCommand::Label(_) | TicketCommand::Milestone(_) => match who {
                 Admin => Ok(()),
                 _ if role => Ok(()),
                 _ => refuse("set a ticket's labels or milestone"),
@@ -252,13 +252,13 @@ pub fn authorize(
             // move.md section 4a: a capture is a role's ruling on a
             // `cause_not_found` park; identities.md section 1 gives it to
             // every role.
-            TicketCommand::Capture { .. } => match who {
+            TicketCommand::Capture(_) => match who {
                 Admin => Ok(()),
                 _ if role => Ok(()),
                 _ => refuse("file a capture ticket"),
             },
             // pipeline.md, "Contract changes": `ticket place` is a role's.
-            TicketCommand::Place { .. } => match who {
+            TicketCommand::Place(_) => match who {
                 Admin => Ok(()),
                 _ if role => Ok(()),
                 _ => refuse("place a ticket at a node: only a role may"),
@@ -282,20 +282,20 @@ pub fn authorize(
         },
         // pipeline.md, "Contract changes": every identity may read it; so
         // too where waiting went (worker.md section 6b).
-        Command::Events { .. }
-        | Command::Status { .. }
+        Command::Events(_)
+        | Command::Status(_)
         | Command::Pipeline { .. }
         | Command::Card(_)
-        | Command::Waits { .. }
+        | Command::Waits(_)
         | Command::Flake { .. } => Ok(()),
-        Command::Claim { holder, .. } => match who {
+        Command::Claim(ClaimArgs { holder, .. }) => match who {
             Admin => Ok(()),
             Worker(_) if holder.is_some() => refuse("name a holder: --holder is admin only"),
             // yardd fills the holder: see [`claim_holder`].
             Worker(_) => Ok(()),
             _ => refuse("claim a ticket"),
         },
-        Command::Run { ticket, holder, .. } => match who {
+        Command::Run(RunArgs { ticket, holder, .. }) => match who {
             Admin => Ok(()),
             _ if holder.is_some() => refuse("name a holder: --holder is admin only"),
             _ if role => Ok(()),
@@ -304,14 +304,14 @@ pub fn authorize(
             Worker(host) => check(held(host, *ticket), "run a ticket its host does not hold"),
             _ => refuse("run a ticket"),
         },
-        Command::Ack { .. } => match who {
+        Command::Ack(_) => match who {
             Admin => Ok(()),
             _ if role => Ok(()),
             _ => refuse("acknowledge a round alert"),
         },
         // Which role may approve is the repo's `second_review.role`, which
         // the command checks against `--by`, itself the caller's own name.
-        Command::Approve { .. } => match who {
+        Command::Approve(_) => match who {
             Admin => Ok(()),
             _ if role => Ok(()),
             _ => refuse("approve a head for merge"),
@@ -361,18 +361,20 @@ pub fn authorize(
             _ if role => Ok(()),
             _ => refuse("rerun a failed check with --recheck: only a role may"),
         },
-        Command::Unpark(UnparkArgs { ticket, .. }) | Command::Adopt { ticket, .. } => match who {
-            Owner | Admin => Ok(()),
-            _ if role => Ok(()),
-            Lane(own) if own == *ticket => check(
-                facts
-                    .last_park(*ticket)
-                    .map(|reason| reason.is_some_and(|reason| LANE_UNPARKS.contains(&reason))),
-                "unpark its ticket: the last record is not a park a lane may lift",
-            ),
-            Lane(_) => refuse("unpark a ticket other than its own"),
-            _ => refuse("unpark a ticket"),
-        },
+        Command::Unpark(UnparkArgs { ticket, .. }) | Command::Adopt(AdoptArgs { ticket, .. }) => {
+            match who {
+                Owner | Admin => Ok(()),
+                _ if role => Ok(()),
+                Lane(own) if own == *ticket => check(
+                    facts
+                        .last_park(*ticket)
+                        .map(|reason| reason.is_some_and(|reason| LANE_UNPARKS.contains(&reason))),
+                    "unpark its ticket: the last record is not a park a lane may lift",
+                ),
+                Lane(_) => refuse("unpark a ticket other than its own"),
+                _ => refuse("unpark a ticket"),
+            }
+        }
         // move.md section 3: the import files tickets as its role.
         Command::Import { .. } => match who {
             Admin => Ok(()),
@@ -381,13 +383,13 @@ pub fn authorize(
         },
         // A thread as Markdown is a read: whoever may read the thread
         // (contracts.md, Board).
-        Command::Export { topic: Some(_), .. } => match who {
+        Command::Export(ExportArgs { topic: Some(_), .. }) => match who {
             Owner | Admin | Lane(_) => Ok(()),
             _ if role => Ok(()),
             _ => refuse("read the board"),
         },
         // move.md section 8: the export writes issues as its role.
-        Command::Export { .. } => match who {
+        Command::Export(_) => match who {
             Admin => Ok(()),
             _ if role => Ok(()),
             _ => refuse("export tickets: only a role or admin may"),
@@ -413,7 +415,7 @@ pub fn authorize(
             _ => refuse("move a park to another taker"),
         },
         // A note is a ticket decision every later brief carries.
-        Command::Note { .. } => match who {
+        Command::Note(_) => match who {
             Admin => Ok(()),
             _ if role => Ok(()),
             _ => refuse("leave a note on a ticket: only a role or admin may"),
@@ -541,12 +543,12 @@ pub fn authorize(
         },
         // A role's resume of a pause the owner set is refused by the
         // resume itself, which knows who paused.
-        Command::Pause { .. } | Command::Resume { .. } => match who {
+        Command::Pause(_) | Command::Resume(_) => match who {
             Owner | Admin => Ok(()),
             _ if role => Ok(()),
             _ => refuse("pause or resume launching"),
         },
-        Command::Caps { .. } => match who {
+        Command::Caps(_) => match who {
             Admin => Ok(()),
             _ if role => Ok(()),
             _ => refuse("set a host's caps"),
@@ -643,12 +645,12 @@ pub fn authorize(
         },
         // A lane reads and waits but posts nothing, and closes no thread:
         // it asks through its job's result, which parks (parks.md section 3).
-        Command::Read(_) | Command::Wait { .. } => match who {
+        Command::Read(_) | Command::Wait(_) => match who {
             Owner | Admin | Lane(_) => Ok(()),
             _ if role => Ok(()),
             _ => refuse("read the board"),
         },
-        Command::Post(_) | Command::Close { .. } | Command::React(_) => match who {
+        Command::Post(_) | Command::Close(_) | Command::React(_) => match who {
             Owner | Admin => Ok(()),
             _ if role => Ok(()),
             Lane(_) => {
@@ -686,7 +688,7 @@ pub fn authorize(
             ),
             _ => refuse("add, rescope or retire a lesson"),
         },
-        Command::Miss { .. } => match who {
+        Command::Miss(_) => match who {
             Owner | Admin => Ok(()),
             _ if role => Ok(()),
             _ => refuse("mark a miss"),
@@ -738,7 +740,7 @@ pub fn authorize(
         },
         // Looking things up (roles.md, section 10): a role's or the owner's
         // token, never a lane's. The store holds a role to its own journal.
-        Command::Search(crate::cli::SearchArgs { .. }) | Command::Query { .. } => match who {
+        Command::Search(crate::cli::SearchArgs { .. }) | Command::Query(_) => match who {
             Owner | Admin => Ok(()),
             _ if role => Ok(()),
             _ => refuse("search or query the store: only a role, the owner or admin may"),
@@ -782,13 +784,13 @@ pub fn authorize(
         // Which repos is decided here; that the repo is one the config
         // names, when the token is made.
         // `workflows` only to a role holding the grant (section 5).
-        Command::GhToken {
+        Command::GhToken(GhTokenArgs {
             workflows: true, ..
-        } => match who {
+        }) => match who {
             Who::Role(role) if holds_workflows(config, role) => Ok(()),
             _ => refuse("get a GitHub token with `workflows`: it needs the `workflows` grant"),
         },
-        Command::GhToken { repo, job, .. } => match who {
+        Command::GhToken(GhTokenArgs { repo, job, .. }) => match who {
             Admin | Worker(_) => Ok(()),
             Lane(own) => check(
                 facts.repo(own).map(|own| own == *repo),
@@ -806,7 +808,7 @@ pub fn authorize(
             },
             _ => refuse("get a GitHub token"),
         },
-        Command::Credential { .. } => Err(Refusal(
+        Command::Credential(_) => Err(Refusal(
             "credential is git's helper and runs in the client; ask for gh-token".to_string(),
         )),
         // Enrolling and revoking the owner's passkeys (section 4).
@@ -898,7 +900,7 @@ pub fn ends_a_job(command: &Command) -> bool {
 pub fn sets_priority(command: &Command) -> bool {
     match command {
         Command::Ticket {
-            command: TicketCommand::Priority { .. },
+            command: TicketCommand::Priority(_),
         } => true,
         Command::Ticket {
             command: TicketCommand::New(new),
@@ -913,7 +915,7 @@ pub fn sets_priority(command: &Command) -> bool {
 pub fn marks_fixes_main(command: &Command) -> bool {
     match command {
         Command::Ticket {
-            command: TicketCommand::FixesMain { .. },
+            command: TicketCommand::FixesMain(_),
         } => true,
         Command::Ticket {
             command: TicketCommand::New(new),
@@ -948,7 +950,7 @@ pub fn always_applied(command: &Command) -> bool {
             | Command::Check { .. }
             | Command::Restart { .. }
             | Command::Lane { .. }
-            | Command::Caps { .. }
+            | Command::Caps(_)
             | Command::Set(_)
             | Command::Settings
             | Command::Decision { .. }
@@ -959,8 +961,8 @@ pub fn always_applied(command: &Command) -> bool {
                 owner_said: Some(_),
                 ..
             })
-            | Command::GhToken { .. }
-            | Command::Credential { .. }
+            | Command::GhToken(_)
+            | Command::Credential(_)
             | Command::Ticket {
                 command: TicketCommand::Edit(crate::cli::EditArgs { .. }) | TicketCommand::Mark(crate::cli::MarkArgs { .. })
             }
@@ -970,9 +972,9 @@ pub fn always_applied(command: &Command) -> bool {
             | Command::Import { .. }
             // move.md section 8: the export and a return write issues as
             // a role, the same way. `--topic` is a read, held as `read` is.
-            | Command::Export { command: Some(_), .. }
+            | Command::Export(ExportArgs { command: Some(_), .. })
             | Command::Ticket {
-                command: TicketCommand::Return { .. }
+                command: TicketCommand::Return(_)
             }
             // The archive holds outsiders' words (move.md section 3) and is
             // new: no warn period lets a lane or a stranger read it.
@@ -992,7 +994,7 @@ pub fn always_applied(command: &Command) -> bool {
             | Command::Ledger { .. }
             // New with search and query (roles.md, section 10): the same.
             | Command::Search(crate::cli::SearchArgs { .. })
-            | Command::Query { .. }
+            | Command::Query(_)
             // New with sessions (roles.md, section 10, R15) and the session
             // log (harness.md section 3).
             | Command::Session {
