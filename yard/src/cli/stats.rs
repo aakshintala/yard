@@ -139,7 +139,9 @@ pub(super) fn stats_command(
             f.model_jobs, f.no_result_retries, f.no_result_parks
         )
     });
-    text += "\nform refusals: not recorded in the store";
+    line(&mut text, "form refusals", &stats, false, |f| {
+        f.form_refusals.to_string()
+    });
     line(&mut text, "question parks per ticket", &stats, false, |f| {
         format!(
             "{:.2}, median {} parked",
@@ -190,6 +192,5 @@ pub(super) fn stats_command(
         "trial": [date(trial.from), date(trial.to)],
         "baseline": [date(baseline.from), date(baseline.to)],
     });
-    value["form_refusals"] = Value::Null;
     Output::new(value, text)
 }

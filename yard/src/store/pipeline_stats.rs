@@ -46,6 +46,7 @@ struct Facts {
     model_jobs: u32,
     no_result_retries: u32,
     no_result_parks: u32,
+    form_refusals: u32,
     questions: Vec<i64>,
     claim_to_merge: Option<i64>,
     receipts: u32,
@@ -73,6 +74,8 @@ pub struct Figures {
     pub no_result_retries: u32,
     /// Parks of a job that ended with no result recorded.
     pub no_result_parks: u32,
+    /// Job-end forms the store refused.
+    pub form_refusals: u32,
     /// `question` parks per ticket, and the median time one stayed parked.
     pub questions: f64,
     pub question_median_secs: Option<i64>,
@@ -159,6 +162,7 @@ fn figures<'a>(facts: impl Iterator<Item = &'a Facts>) -> Figures {
         model_jobs: sum(|f| f.model_jobs),
         no_result_retries: sum(|f| f.no_result_retries),
         no_result_parks: sum(|f| f.no_result_parks),
+        form_refusals: sum(|f| f.form_refusals),
         questions: mean(|f| f.questions.len() as f64),
         question_median_secs: median(facts.iter().flat_map(|f| f.questions.clone()).collect()),
         claim_to_merge_median_secs: median(facts.iter().filter_map(|f| f.claim_to_merge).collect()),
@@ -247,13 +251,14 @@ impl Store {
                 base.tokens * TOKEN_LIMIT,
             ),
         ];
-        let verdict = if resumed.tickets < FEWEST_TO_JUDGE || base.tickets < FEWEST_TO_JUDGE {
-            "too few tickets to judge"
-        } else if tests.iter().all(|test| test.held) {
-            "kept"
-        } else {
-            "not kept"
-        };
+        let verdict =
+            if resumed.tickets < FEWEST_TO_JUDGE || baseline.resumed.tickets < FEWEST_TO_JUDGE {
+                "too few tickets to judge"
+            } else if tests.iter().all(|test| test.held) {
+                "kept"
+            } else {
+                "not kept"
+            };
         Ok(PipelineStats {
             repo: repo.map(str::to_string),
             trial,
@@ -386,6 +391,7 @@ impl Store {
                     facts.repeated += claimed.intersection(&open).count() as u32;
                     claimed.clear();
                 }
+                "job.form_refused" => facts.form_refusals += 1,
                 "job.retried" if payload["rule"].as_str() == Some("no_result") => {
                     facts.no_result_retries += 1;
                 }

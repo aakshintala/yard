@@ -181,7 +181,7 @@ fn the_rule_is_kept_only_when_all_three_tests_hold_and_judged_only_on_five_ticke
     // tokens each.
     clock.step(Timestamp(since.0 - 10 * DAY.as_millis() as i64));
     for _ in 0..5 {
-        merged(&store, "example/widgets", 2, 1_000, None);
+        merged(&store, "example/widgets", 2, 1_000, Some("resumed"));
     }
     clock.step(start);
     for _ in 0..4 {
@@ -350,4 +350,42 @@ fn a_week_begins_on_monday() {
     assert_eq!(monday(0), -3 * day);
     assert_eq!(monday(4 * day), 4 * day);
     assert_eq!(monday(11 * day - 1), 4 * day);
+}
+
+#[test]
+fn a_baseline_of_five_tickets_with_fewer_than_five_resumed_is_too_few_to_judge() {
+    let (store, clock, since) = at_day_forty();
+    let start = store.now();
+    clock.step(Timestamp(since.0 - 10 * DAY.as_millis() as i64));
+    for _ in 0..5 {
+        merged(&store, "example/widgets", 2, 1_000, None);
+    }
+    clock.step(start);
+    for _ in 0..5 {
+        merged(&store, "example/widgets", 1, 1_500, Some("resumed"));
+    }
+    let stats = store.pipeline_stats(None, since).unwrap();
+    assert_eq!(
+        (stats.trial.resumed.tickets, stats.baseline.all.tickets),
+        (5, 5)
+    );
+    assert_eq!(stats.baseline.resumed.tickets, 0);
+    assert_eq!(stats.verdict, "too few tickets to judge");
+}
+
+#[test]
+fn a_refused_job_end_form_is_counted_per_ticket_window() {
+    let (store, _clock, since) = at_day_forty();
+    let id = ticket_in(&store, "example/widgets");
+    let run = store.start_run(id, "host").unwrap();
+    let job = store.new_job(run, id, JobKind::Build).unwrap();
+    for _ in 0..2 {
+        store
+            .end_job_with_form(id, Some(&job.key), &job.key, "done", "{}")
+            .unwrap_err();
+    }
+    event(&store, id, "merge.done", json!({"pr": 1, "commit": "c"}));
+    let stats = store.pipeline_stats(None, since).unwrap();
+    assert_eq!(stats.trial.all.form_refusals, 2);
+    assert_eq!(stats.baseline.all.form_refusals, 0);
 }

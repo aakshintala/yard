@@ -307,7 +307,7 @@ fn yard_stats_pipeline_names_both_windows_and_prints_the_rule() {
         "{shown}"
     );
     assert!(
-        shown.contains("\nform refusals: not recorded in the store\n"),
+        shown.contains("\nform refusals: 0; baseline 0\n"),
         "{shown}"
     );
     assert_eq!(

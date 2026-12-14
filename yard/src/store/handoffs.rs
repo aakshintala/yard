@@ -911,7 +911,11 @@ impl Store {
             Some(shape) => validate_against(shape, node, outcome, form_text),
             None => validate(node, outcome, form_text),
         }
-        .map_err(|faults| refuse(faults.join("\n")))?;
+        .map_err(|faults| faults.join("\n"));
+        let form = match form {
+            Ok(form) => form,
+            Err(faults) => return self.refused_form(tx, lane, job, node, faults),
+        };
         // A reviewer's findings, and its outcome against them. A verify was
         // sent every open finding of the ticket.
         let sent: Vec<_> = match node {
@@ -924,7 +928,7 @@ impl Store {
         };
         let faults = super::reviewer_forms::faults(node, outcome, &form, &sent);
         if !faults.is_empty() {
-            return Err(refuse(faults.join("\n")));
+            return self.refused_form(tx, lane, job, node, faults.join("\n"));
         }
         let handoff = self.insert_handoff(JobId(job), ticket, node, outcome, &form)?;
         self.append_event(
@@ -934,6 +938,25 @@ impl Store {
         )?;
         tx.commit()?;
         Ok(handoff)
+    }
+
+    /// Refuse a form: the refusal is kept as a `job.form_refused` event, which
+    /// the pipeline measures count (pipeline.md section 6), and is returned.
+    fn refused_form<T>(
+        &self,
+        tx: impl Drop,
+        lane: TicketId,
+        job: i64,
+        node: &str,
+        reason: String,
+    ) -> Result<T, StoreError> {
+        // The refusal rolls back what the transaction did; the event is kept.
+        drop(tx);
+        self.append_event(lane, "job.form_refused", &json!({"job": job, "node": node}))?;
+        Err(StoreError::Refused {
+            ticket: lane,
+            reason,
+        })
     }
 
     /// Whether the job started under `key` exists and has not ended: what

@@ -811,3 +811,7 @@
 19425 yard/tests/end_to_end.rs
 # t-554: after merging main, the notes field and module sit on top of main's growth
 12650 yard/tests/service.rs
+# t-233: a refused job-end form is recorded as a job.form_refused event (pipeline.md section 6 counts them)
+1794 yard/src/store/handoffs.rs
+# t-233: the pipeline_stats module line, on top of main's growth
+1648 yard/src/store/mod.rs
