@@ -29,7 +29,10 @@
     {
       "answered": null,
       "at": 1796188100000,
-      "card": false,
+      "card": null,
+      "card_answer": null,
+      "card_rule": false,
+      "card_text": null,
       "cc": [],
       "detail": null,
       "files": [],
@@ -54,6 +57,7 @@
       "picked_up_by_all": false,
       "question": null,
       "quote": null,
+      "reactions": [],
       "reply_to": null,
       "sender": "flywheel",
       "tags": [],
@@ -62,6 +66,7 @@
     }
   ],
   "question": null,
+  "reactions": [],
   "reading": [],
   "repliers": [],
   "replies": 0,

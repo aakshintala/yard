@@ -29,10 +29,22 @@ pub(super) fn post_command(
         seen,
         files,
         file_ids,
+        card,
+        card_body,
         quote,
     }) = command
     else {
         return Err(not_this_command(command));
+    };
+    // `--direct` reads the card file here; through yardd the client
+    // read it and sends its text.
+    let card = match (card_body, card) {
+        (Some(text), _) => Some(text.clone()),
+        (None, Some(path)) => Some(
+            std::fs::read_to_string(path)
+                .map_err(|error| CliError::Usage(format!("{}: {error}", path.display())))?,
+        ),
+        (None, None) => None,
     };
     // A quote is a post of the reply's own thread; a new root has
     // none (D-289-1, 2).
@@ -120,6 +132,10 @@ pub(super) fn post_command(
             *seen,
             &[],
         )?;
+        let post = match &card {
+            Some(card) => store.put_card(post, card)?,
+            None => post,
+        };
         store.attach_files(post.id, &ids, from)?;
         if let Some(quoted) = quote {
             store.quote_post(&post, *quoted)?;
@@ -210,7 +226,7 @@ pub(super) fn read_command(command: &Command, store: &Store) -> Result<Output, C
         (Some(id), _, _) => {
             let post = store.post(*id)?;
             store.pick_up_as_caller(&[post.id])?;
-            let text = post.body.clone();
+            let text = post_text(&post);
             let id = post.id;
             file::with_files(store, Output::raw(post, text)?, &[id])
         }
@@ -698,11 +714,16 @@ pub(super) fn session_answer_line(answer: &crate::store::SessionAnswer) -> Strin
 }
 
 /// A post's text as the CLI prints it: the body, then a blank line and the
-/// detail when it has one.
+/// detail when it has one, then a blank line and the card's text form under
+/// `Card:` when it has one.
 pub(super) fn post_text(post: &Post) -> String {
-    match post.detail.as_deref().filter(|detail| !detail.is_empty()) {
+    let text = match post.detail.as_deref().filter(|detail| !detail.is_empty()) {
         Some(detail) => format!("{}\n\n{detail}", post.body),
         None => post.body.clone(),
+    };
+    match &post.card_text {
+        Some(card) => format!("{text}\n\nCard:\n{card}"),
+        None => text,
     }
 }
 

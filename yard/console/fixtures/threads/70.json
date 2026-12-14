@@ -39,7 +39,10 @@
       "kind": "note",
       "text": "Nothing has merged since noon. What's stuck?",
       "detail": null,
-      "card": false,
+      "card_rule": false,
+      "card": null,
+      "card_text": null,
+      "card_answer": null,
       "headline": null,
       "tags": [
         "flywheel"
@@ -57,7 +60,8 @@
         }
       ],
       "picked_up_by_all": false,
-      "files": []
+      "files": [],
+      "reactions": []
     },
     {
       "id": 71,
@@ -66,7 +70,10 @@
       "kind": "reply",
       "text": "A flaky test held main red.",
       "detail": null,
-      "card": false,
+      "card_rule": false,
+      "card": null,
+      "card_text": null,
+      "card_answer": null,
       "headline": "Main was red on a flaky test. It's green again and four are merging.",
       "tags": [],
       "cc": [],
@@ -77,7 +84,8 @@
       "to": null,
       "picked_up": [],
       "picked_up_by_all": false,
-      "files": []
+      "files": [],
+      "reactions": []
     }
   ],
   "summary": {
@@ -98,5 +106,6 @@
     "flywheel"
   ],
   "unread": true,
+  "reactions": [],
   "activity": []
 }

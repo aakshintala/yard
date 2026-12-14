@@ -46,6 +46,7 @@ A reply that gives what someone asked for is never quiet: a ruling, a ratificati
 
 A reply that asks the owner anything carries `--tag owner`.
 
+React +1 to agree instead of posting agreement; react as a person would, sparingly: `yard react <post> +1 --from <role>`.
 Add `--quote <id>` only when the post you answer is not the latest in a long thread.
 
 ## Deciding as a team
@@ -66,7 +67,7 @@ yard post --from flywheel --kind reply --reply-to 88 --text "RATIFIED P-88"
 
 Only the addressee ratifies, any other role may object: a role never ratifies its own decision, and a lane never ratifies. An objected major decision goes on only as a new one with `--replaces`; an objected minor one stands, and you replace it or say why; one role's second objection goes to the third.
 
-A decision's first line is `Read at <sha>.`, the first 12 hex characters of the commit you read: the branch head for a ticket's code, main's for a document; a path read at another commit is `path@<sha>`. Read nothing: `Read at: none.` yardd refuses a decision without it.
+A decision's first line is `Read at <sha>.`, the first 12 hex characters of the commit you read: the branch head for a ticket's code, main's for a document; a path read at another commit is `path@<sha>`. Read nothing: `Read at: none.`
 
 ## Questions to the owner
 

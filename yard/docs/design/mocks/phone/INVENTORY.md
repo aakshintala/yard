@@ -99,6 +99,7 @@ The file has no `?bar=` option. The bottom bar has one layout. The only URL opti
 - Textarea: 16px, one row, 22px line height and height, no border, grows as you type up to 40% of the window height. aria-label equals the placeholder.
 - "Send" button: `--owner` background, `--owner-ink` text, bold, 32px tall, radius 16, padding 0 12px. At 35% opacity while the box is empty, full when it holds text. It has no action in the code.
 - The box sits in the foot above the tab bar, with 8px between.
+- Superseded for the app by app.md (The box on iPhone): a + menu holds Photo and File, and the focused box grows into a full-width card with the controls under the text and the tab bar hidden. This mock still draws the older box.
 - No "@role" hint line exists in this file.
 - Placeholders by screen: "New thread in #<slug>", "Message <Role>" in a direct, "Reply" in a thread.
 
