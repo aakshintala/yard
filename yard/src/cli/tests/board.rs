@@ -1370,6 +1370,51 @@ fn a_post_to_a_role_with_no_budget_says_so_on_stderr_and_succeeds_and_quiet_asks
 }
 
 #[test]
+fn react_stores_and_removes_a_reaction_and_refuses_a_non_member_and_a_non_emoji() {
+    let world = World::new("react");
+    world
+        .yard(&[
+            "post", "--from", "surveyor", "--to", "flywheel", "--kind", "note", "--text", "x",
+        ])
+        .unwrap();
+    let reacted = world
+        .yard(&["react", "1", "+1", "--from", "flywheel"])
+        .unwrap();
+    assert_eq!(reacted.code, 0);
+    assert_eq!(reacted.text, "reacted +1 on 1");
+    world
+        .yard(&["react", "1", "+1", "--from", "flywheel"])
+        .unwrap();
+    let on = |world: &World| world.store.reactions_on(&[1]).unwrap().remove(&1);
+    assert_eq!(on(&world).unwrap().len(), 1);
+    let stranger = world
+        .yard(&["react", "1", "+1", "--from", "switchyard"])
+        .unwrap_err();
+    assert!(
+        matches!(stranger, CliError::Store(StoreError::NotAParty { .. })),
+        "{stranger}"
+    );
+    for emoji in ["ab", ":+1:", "é", "中", "👍👍", "1\u{fe0f}\u{20e3}"] {
+        let refused = world
+            .yard(&["react", "1", emoji, "--from", "flywheel"])
+            .unwrap_err();
+        assert_eq!(
+            refused.to_string(),
+            "a reaction is one emoji, or +1",
+            "{emoji}"
+        );
+    }
+    let removed = world
+        .yard(&["react", "1", "+1", "--from", "flywheel", "--remove"])
+        .unwrap();
+    assert_eq!(removed.text, "removed +1 on 1");
+    world
+        .yard(&["react", "1", "+1", "--from", "flywheel", "--remove"])
+        .unwrap();
+    assert_eq!(on(&world), None);
+}
+
+#[test]
 fn post_quote_stores_an_earlier_post_of_the_thread_and_refuses_one_elsewhere() {
     let world = World::new("quote");
     // `args` is split on spaces, after the sender, body and headline.
