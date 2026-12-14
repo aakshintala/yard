@@ -247,7 +247,15 @@ fn other_cause(
         ));
     }
     if reason == "round_limit" || reason == "no_progress" {
-        let n = crate::conductor::rounds::STOP_AT;
+        // A no_progress park says how many equal events it stopped at
+        // ("the last <n> events are the same: ..."); the round limit, and a
+        // record that says no count, stop at the round limit.
+        let n = seen
+            .strip_prefix("the last ")
+            .and_then(|rest| rest.split_whitespace().next())
+            .and_then(|n| n.parse::<u32>().ok())
+            .filter(|_| reason == "no_progress")
+            .unwrap_or(crate::conductor::rounds::STOP_AT);
         return Some((format!("{n} rounds without progress"), seen.to_string()));
     }
     if reason == "head_moved" {

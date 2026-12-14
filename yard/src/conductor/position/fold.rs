@@ -200,8 +200,16 @@ impl Facts {
                     repeated = None;
                     facts.stop_pending = None;
                 }
+                // Between two fixes the verify, the reviews and what the fix
+                // appended with its end neither join nor break a run of
+                // fixes (t-803).
+                Event::Verified { .. }
+                | Event::Reviewed { .. }
+                | Event::FindingEvidence { .. }
+                | Event::PipelineSmell { .. }
+                    if matches!(repeated, Some((Event::Fixed { .. }, _))) => {}
                 _ => match &mut repeated {
-                    Some((last, count)) if *last == event => *count += 1,
+                    Some((last, count)) if no_progress(last, event) => *count += 1,
                     _ => repeated = Some((event, 1)),
                 },
             }
@@ -1094,5 +1102,29 @@ impl Facts {
         }
         facts.repeated = repeated.map(|(event, count)| (event.clone(), count));
         facts
+    }
+}
+
+/// Whether `event` repeats `last` for `limits.no_progress`: the same event,
+/// or a `fix.done` with the same head and the same claims as the one before,
+/// whatever its job and round (t-803).
+fn no_progress(last: &Event, event: &Event) -> bool {
+    match (last, event) {
+        (
+            Event::Fixed {
+                commit: last_commit,
+                claims: last_claims,
+                ..
+            },
+            Event::Fixed { commit, claims, .. },
+        ) => {
+            let sorted = |claims: &[(FindingId, String)]| {
+                let mut claims = claims.to_vec();
+                claims.sort();
+                claims
+            };
+            last_commit == commit && sorted(last_claims) == sorted(claims)
+        }
+        _ => last == event,
     }
 }

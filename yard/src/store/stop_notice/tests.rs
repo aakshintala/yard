@@ -468,6 +468,11 @@ fn a_parked_row_names_the_cause_its_notice_names_for_every_reason() {
         ),
         ("round_limit", "", "6 rounds without progress"),
         ("no_progress", "", "6 rounds without progress"),
+        (
+            "no_progress",
+            "the last 3 events are the same: fix.done {}",
+            "3 rounds without progress",
+        ),
         ("nothing_built", "", "the builder made no change"),
         (
             "pr_closed",
