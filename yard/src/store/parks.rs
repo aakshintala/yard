@@ -279,6 +279,10 @@ pub struct Park {
     pub since: Timestamp,
     /// The park's open topic.
     pub topic: i64,
+    /// The park alert's Cause (console-api.md, "A stop's notice"), from
+    /// `Store::stop_cause`: the one the notice names.
+    #[serde(skip)]
+    pub cause: String,
 }
 
 /// Whether `name` is an event that parks a ticket: `parked`, or
@@ -1149,12 +1153,14 @@ impl Store {
                 continue;
             };
             let since = run_since(&events, last, &reason);
+            let cause = self.stop_cause(last, &reason)?;
             parks.push(Park {
                 ticket,
                 reason,
                 taker: root.addressee,
                 since,
                 topic: root.id,
+                cause,
             });
         }
         Ok(parks)

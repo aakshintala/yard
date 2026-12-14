@@ -225,6 +225,14 @@ fn colours(w: u32, h: u32, rgba: &[u8], scale: f32, rect: [f32; 4]) -> String {
     format!("bg={} ink={}", hex(bg), hex(ink))
 }
 
+/// The part of `rect` at or below `top`, or none when it is all above: a text scrolled up under
+/// the header is checked on what shows of it, and is passed over only when nothing does.
+fn below(rect: [f32; 4], top: f32) -> Option<[f32; 4]> {
+    let [x, y, w, h] = rect;
+    let cut = (top - y).max(0.0);
+    (cut < h).then_some([x, y + cut, w, h - cut])
+}
+
 /// The drawing of a screen and any sheet over it: each keyed element of the app and each text,
 /// with where it sits and the colours rendered there, in tree order.
 fn drawing(rt: &mut Runtime<State>) -> String {
@@ -363,26 +371,33 @@ fn drawing(rt: &mut Runtime<State>) -> String {
     let scale = w as f32 / screen[2];
     let mut out = String::new();
     let all = rt.elements();
-    // Under 1100 points the rail covers the main column: what is drawn before it and inside it
-    // is hidden, and the pixels at its places are the thread's, which differ with the host's
-    // text measure. Its words are left out; its keyed elements stay.
-    let covered = all
+    // What a panel covers is hidden: under 1100 points the rail covers the main column, and a
+    // dialog covers the screen behind it. What is drawn before the panel and inside it is not
+    // seen, and the pixels at its places are the panel's, which differ with the host's text
+    // measure and rasteriser. Its words are left out; its keyed elements stay.
+    let covers: Vec<(usize, [f32; 4])> = all
         .iter()
-        .find(|e| e.key.as_deref() == Some("rail"))
-        .map(|rail| {
-            let [rx, ry, rw, rh] = rail.rect;
-            let at = all
-                .iter()
-                .position(|e| e.key.as_deref() == Some("rail"))
-                .unwrap();
+        .enumerate()
+        .filter(|(_, e)| {
+            e.key
+                .as_deref()
+                .is_some_and(|k| k == "rail" || k.ends_with("-dialog"))
+        })
+        .map(|(at, e)| {
+            let [rx, ry, rw, rh] = e.rect;
             (at, [rx, ry, rx + rw, ry + rh])
-        });
+        })
+        .collect();
     // The bar floats over the page: an element drawn before it and reaching into it has the
     // bar's pixels at that place, the bar's glyphs, which differ with the host's fonts.
     let bar = all
         .iter()
         .position(|e| e.key.as_deref() == Some("home-bar"))
         .map(|at| (at, all[at].rect));
+    let list = all
+        .iter()
+        .position(|e| e.key.as_deref() == Some("system-list"))
+        .map(|at| (at, all[at].rect[1]));
     for (i, e) in all.into_iter().enumerate().filter(|(_, e)| !e.exiting) {
         let key = e.key.as_deref().filter(|k| KEYS.contains(k));
         let text = e.text.as_deref().filter(|t| !t.is_empty());
@@ -394,13 +409,23 @@ fn drawing(rt: &mut Runtime<State>) -> String {
             i < at && x < bx + bw && x + w > bx && y < by + bh && y + h > by
         });
         if key.is_none()
-            && covered.is_some_and(|(at, [x0, y0, x1, y1])| {
+            && covers.iter().any(|&(at, [x0, y0, x1, y1])| {
                 let [x, y, w, h] = e.rect;
                 i < at && x >= x0 && y >= y0 && x + w <= x1 && y + h <= y1
             })
         {
             continue;
         }
+        // A text that begins above the screen, or above System's list after it, has scrolled up
+        // under the header: the pixels there are the header's glyph tips, which differ with the
+        // host's rasteriser. A text of System's list is checked on the part below the list's
+        // top, and passed over only when nothing of it shows; any other, on or off the screen.
+        let end = e.rect[1] + e.rect[3];
+        let seen = match list {
+            _ if text.is_none() || end <= screen[1] => Some(e.rect),
+            Some((at, ly)) if i > at => below(e.rect, ly),
+            _ => (e.rect[1] >= screen[1]).then_some(e.rect),
+        };
         let [x, y, rw, rh] = e.rect.map(f32::round);
         out += &format!(
             "{} {:?} {x} {y} {rw} {rh} {}",
@@ -408,8 +433,10 @@ fn drawing(rt: &mut Runtime<State>) -> String {
             text.unwrap_or(""),
             if under_bar {
                 "under the bar".to_owned()
+            } else if let Some(seen) = seen {
+                colours(w, h, &rgba, scale, seen)
             } else {
-                colours(w, h, &rgba, scale, e.rect)
+                "cut by the top".to_owned()
             }
         );
         if let Some(label) = &e.label {
@@ -1745,4 +1772,37 @@ fn mac_home_title_sits_below_the_window_controls_at_600_and_1200() {
             "home-title top {y} is under the controls at {size:?}"
         );
     }
+}
+
+#[test]
+fn a_text_under_the_header_is_checked_on_what_shows_of_it() {
+    // Only the part below the top is sampled; a text wholly above it has none.
+    assert_eq!(
+        below([4.0, 46.0, 30.0, 20.0], 48.0),
+        Some([4.0, 48.0, 30.0, 18.0])
+    );
+    assert_eq!(
+        below([4.0, 50.0, 30.0, 20.0], 48.0),
+        Some([4.0, 50.0, 30.0, 20.0])
+    );
+    assert_eq!(below([4.0, 20.0, 30.0, 20.0], 48.0), None);
+    // A 20x20 white screen with a black stroke at row 6, at scale 1, under a text whose
+    // box is rows 0 to 10 and whose top is row 4.
+    let paint = |rows: std::ops::Range<usize>| {
+        let mut rgba = vec![255u8; 20 * 20 * 4];
+        for row in rows {
+            for px in 0..20 {
+                let i = (row * 20 + px) * 4;
+                rgba[i..i + 3].fill(0);
+            }
+        }
+        rgba
+    };
+    let box_ = [0.0, 0.0, 20.0, 10.0];
+    let seen = |rgba: &[u8]| colours(20, 20, rgba, 1.0, below(box_, 4.0).unwrap());
+    // Ink that shows is in the line; the same ink above the top, under the header, is not, and
+    // ink that disappears from what shows changes the line.
+    assert_eq!(seen(&paint(6..7)), "bg=#e0e0e0 ink=#000000");
+    assert_eq!(seen(&paint(0..4)), "bg=#e0e0e0 ink=#e0e0e0");
+    assert_ne!(seen(&paint(6..7)), seen(&paint(0..4)));
 }
