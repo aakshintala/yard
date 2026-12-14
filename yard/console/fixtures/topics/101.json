@@ -1,9 +1,9 @@
 {
   "activity": [],
   "at": 1796198000000,
+  "ci_failed": null,
   "closed_at": 1796207000000,
   "closed_by": "owner",
-  "ci_failed": null,
   "continued_in": [],
   "continues": null,
   "from": "owner",
@@ -38,6 +38,7 @@
       "picked_up_by_all": false,
       "question": null,
       "quote": null,
+      "reactions": [],
       "reply_to": null,
       "sender": "owner",
       "tags": [],
@@ -58,6 +59,7 @@
       "picked_up_by_all": false,
       "question": null,
       "quote": null,
+      "reactions": [],
       "reply_to": 101,
       "sender": "surveyor",
       "tags": [],
@@ -78,6 +80,7 @@
       "picked_up_by_all": false,
       "question": null,
       "quote": null,
+      "reactions": [],
       "reply_to": 203,
       "sender": "owner",
       "tags": [],
@@ -86,6 +89,7 @@
     }
   ],
   "question": null,
+  "reactions": [],
   "reading": [],
   "repliers": [
     "surveyor"
@@ -93,20 +97,20 @@
   "replies": 2,
   "root_more": false,
   "root_tags": [],
-  "triage_note": false,
   "root_text": "Is t-58 small enough to skip a plan?",
   "sightings_7d": null,
   "state": "closed",
   "summary": {
-    "text": null,
-    "upto": null,
     "at": null,
+    "error": null,
     "pending": false,
-    "error": null
+    "text": null,
+    "upto": null
   },
   "ticket": null,
   "title": "Is t-58 small enough to skip a plan?",
   "to": "surveyor",
+  "triage_note": false,
   "unread": false,
   "work": null
 }

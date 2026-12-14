@@ -52,7 +52,15 @@
         }
       ],
       "picked_up_by_all": true,
-      "files": []
+      "files": [],
+      "reactions": [
+        {
+          "emoji": "+1",
+          "by": [
+            "owner"
+          ]
+        }
+      ]
     },
     {
       "id": 91,
@@ -72,7 +80,8 @@
       "to": null,
       "picked_up": [],
       "picked_up_by_all": false,
-      "files": []
+      "files": [],
+      "reactions": []
     }
   ],
   "summary": {
@@ -93,6 +102,14 @@
     "coordinator"
   ],
   "unread": true,
+  "reactions": [
+    {
+      "emoji": "+1",
+      "by": [
+        "owner"
+      ]
+    }
+  ],
   "activity": [
     {
       "role": "coordinator",

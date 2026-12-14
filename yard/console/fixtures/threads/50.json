@@ -47,7 +47,8 @@
       "to": null,
       "picked_up": [],
       "picked_up_by_all": false,
-      "files": []
+      "files": [],
+      "reactions": []
     },
     {
       "id": 51,
@@ -69,7 +70,8 @@
       "to": null,
       "picked_up": [],
       "picked_up_by_all": false,
-      "files": []
+      "files": [],
+      "reactions": []
     },
     {
       "id": 52,
@@ -89,7 +91,8 @@
       "to": null,
       "picked_up": [],
       "picked_up_by_all": false,
-      "files": []
+      "files": [],
+      "reactions": []
     }
   ],
   "summary": {
@@ -111,5 +114,6 @@
     "flywheel"
   ],
   "unread": false,
+  "reactions": [],
   "activity": []
 }

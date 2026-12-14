@@ -68,6 +68,7 @@ mod reach;
 mod store_lock;
 #[cfg(test)]
 pub(crate) use store_lock::held_elsewhere;
+mod reactions;
 mod read_only;
 mod receipts;
 mod reloads;
@@ -202,6 +203,7 @@ pub use posts::{
 pub use push::{PUSH_FAILED, PUSH_REMOVED, PUSH_SUBSCRIBED, PushDevice, PushSwitches};
 pub use quota::QuotaReading;
 pub use reach::{NewReach, Reach, ReachKind, RepoDecision, RepoDecisionState};
+pub use reactions::{AGREE, NOT_ONE_EMOJI, ReactionGroup, WINDOW_MS, check_emoji};
 pub use receipts::{ReceiptKey, command_hash};
 pub use review_trust::{
     REVIEW_ASKED_AGAIN, REVIEW_PASS_FENCED, REVIEW_RECEIPT, REVIEW_RECEIPT_REFUSED, REVIEW_WORKER,

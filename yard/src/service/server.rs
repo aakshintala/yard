@@ -2237,6 +2237,7 @@ fn refuse_reserved(command: &Command) -> Result<(), CliError> {
         command,
         Command::Post(crate::cli::PostArgs { .. })
             | Command::Close { .. }
+            | Command::React(_)
             | Command::Work { .. }
             | Command::Topic { .. }
     );
@@ -2377,6 +2378,7 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
         | Command::Status { .. }
         | Command::Read(crate::cli::ReadArgs { .. })
         | Command::Close { .. }
+        | Command::React(_)
         | Command::Wait { .. }
         | Command::Work { .. }
         | Command::Topic { .. }
@@ -2592,7 +2594,8 @@ fn claimed_name(command: &Command) -> Option<&str> {
             command: TicketCommand::New(new),
         } => new.by.as_deref(),
         Command::Close { by: name, .. }
-        | Command::Post(crate::cli::PostArgs { from: name, .. }) => Some(name),
+        | Command::Post(crate::cli::PostArgs { from: name, .. })
+        | Command::React(crate::cli::ReactArgs { from: name, .. }) => Some(name),
         Command::Status { role, .. } => role.as_deref(),
         Command::Commitment {
             command: CommitmentCommand::Add { role, .. },
