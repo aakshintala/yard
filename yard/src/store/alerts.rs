@@ -8,9 +8,11 @@
 //! goes quiet past `[alerts] owner_after_minutes`. The card is the one
 //! Amendment 14 gives, its "what it means" opening with why it came.
 
+pub(super) mod writes_list;
+
 use rusqlite::{OptionalExtension, params};
 
-use super::cards::{Card, cap, duration_words};
+use super::cards::{Card, POST_MAX_BYTES, cap, duration_words};
 use super::commitments::YARDD;
 use super::posts::{OWNER, Post, PostKind};
 use super::{Store, StoreError};
@@ -319,16 +321,35 @@ impl Store {
         opening: &str,
         handed_by: Option<&str>,
     ) -> Result<Post, StoreError> {
-        let (card, key, ticket): (String, String, Option<i64>) = self.conn.query_row(
-            "SELECT card, key, ticket FROM role_alerts WHERE id = ?1",
-            [id],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-        )?;
+        let (card, key, ticket, role_post): (String, String, Option<i64>, Option<i64>) =
+            self.conn.query_row(
+                "SELECT card, key, ticket, post FROM role_alerts WHERE id = ?1",
+                [id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )?;
         let mut card: Card = serde_json::from_str(&card)?;
         card.means = match card.means.is_empty() {
             true => opening.to_string(),
             false => format!("{opening} {}", card.means),
         };
+        // The card's list went on in replies in the role's topic: the
+        // owner's topic holds them too (D-527-1). The owner's text is
+        // longer by the opening, so its list is laid out again for what
+        // its detail now has room for.
+        let mut more = match role_post {
+            Some(root) => self.continuations(root)?,
+            None => Vec::new(),
+        };
+        if let Some(list) = card.detail.as_deref().and_then(|detail| {
+            writes_list::reflow(
+                detail,
+                &more,
+                POST_MAX_BYTES.saturating_sub(card.body().len()),
+            )
+        }) {
+            card.detail = Some(list.detail);
+            more = list.more;
+        }
         let post = self.write_card(
             PostKind::Alert,
             OWNER,
@@ -336,6 +357,7 @@ impl Store {
             None,
             &card.keyed(&key),
         )?;
+        self.continue_card(&post, &more)?;
         if let Some(role) = handed_by {
             self.add_member(post.id, role, YARDD)?;
         }
