@@ -82,6 +82,7 @@ The menu bar is Rune's `native_menu`, with the standard items and these commands
 
 - Every control has a name and a role in the accessibility tree. A test walks the tree of each screen and fails on an unnamed control.
 - Text follows the device's text size at each step up to the largest, with no clipped control. The app builds its kit with `Kit::with_text_scale` from the system's setting, and rendered tests at three sizes use the headless `--text-scale` flag.
+- Every pane that scrolls shows a scroll bar as the device's own do, following its setting. On the Mac that is System Settings, Appearance, "Show scroll bars": when it is "Automatically" or "When scrolling", a thin bar shows over the content while it scrolls and fades after; when it is "Always", the bar is always drawn and the content keeps clear of it. On the iPhone, the thin indicator shows while the content scrolls. The bar shows where the view is in the content and how much is left; on the Mac it can be dragged. No pane hides it.
 - One pass with VoiceOver on each device is an owner step.
 
 ## Where the code lives

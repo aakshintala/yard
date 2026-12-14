@@ -11,7 +11,9 @@ use crate::types::TicketId;
 impl Conductor<'_> {
     /// Fill in what `spec`'s pick reads: the build's family a fix prefers,
     /// the docs, the quota view and the retry chain, the node's model list
-    /// and a role's pin on it. Out of line to keep `run_job`'s frame under
+    /// and a role's pin on it. A `critical` reading is kept for tickets in
+    /// flight: one with no job started yet is launching (models.md
+    /// section 3). Out of line to keep `run_job`'s frame under
     /// the stack lint.
     #[inline(never)]
     pub(super) fn fill_pick(&self, spec: &mut JobSpec, step: Step, run: RunId) -> Result<(), Halt> {
@@ -22,7 +24,17 @@ impl Conductor<'_> {
         }
         if kind != JobKind::Check {
             spec.docs = self.docs(spec.ticket, kind)?;
-            spec.quota = self.store.quota_view()?;
+            let view = self.store.quota_view(&self.config.quota)?;
+            spec.quota = if !self
+                .store
+                .jobs(spec.ticket)?
+                .iter()
+                .any(crate::store::Job::started)
+            {
+                view.launching()
+            } else {
+                view
+            };
             (spec.quota.tried, spec.quota.same) = self.retry_chain(spec.ticket, run, kind)?;
         }
         // The model list a job node of the pipeline names.

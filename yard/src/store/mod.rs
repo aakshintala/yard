@@ -564,6 +564,9 @@ pub struct Store {
     /// what a lane's reads of the session log are held to (harness.md
     /// section 3).
     caller_job: Option<String>,
+    /// The `[quota]` keys a condition's detail reads readings with: their
+    /// floors and how old a feed reading may be (models.md section 3).
+    quota: crate::config::Quota,
     /// `[owner] once_days`: how long a topic's `once` record, or a pending
     /// one, holds from when it was written.
     once_days: i64,
@@ -632,6 +635,7 @@ impl Store {
             .with_forms(config)
             .with_redactor(crate::ports::github::redact::Known::from_config(config))
             .with_tools_repo(config.tools.as_ref().map(|tools| tools.repo.clone()))
+            .with_quota(config.quota.clone())
             .with_once_days(config.owner.once_days)
             // Until a caller that hears the workers says otherwise, a host
             // that runs through a worker is taken to take only marked
@@ -697,6 +701,7 @@ impl Store {
             activation: None,
             caller: None,
             caller_job: None,
+            quota: Default::default(),
             once_days: i64::from(decision_life::ONCE_DAYS),
         };
         store.migrate()?;
@@ -1054,6 +1059,47 @@ pub(crate) mod testing {
     /// Makes every later read of the stored settings fail.
     pub(crate) fn break_settings(store: &Store) {
         store.conn.execute_batch("DROP TABLE settings").unwrap();
+    }
+
+    /// Make post `post` name `replaces` as the post it replaces, past the
+    /// store's refusal of a second replacement: data from before it.
+    pub(crate) fn set_replaces(store: &Store, post: i64, replaces: i64) {
+        store
+            .conn
+            .execute(
+                "UPDATE posts SET replaces = ?2 WHERE id = ?1",
+                [post, replaces],
+            )
+            .unwrap();
+    }
+
+    /// A `yardd` card in the thread of `topic`, with its headline and
+    /// detail stored apart from its body, as a park's notice is.
+    pub(crate) fn yardd_reply(
+        store: &Store,
+        topic: i64,
+        to: &str,
+        (headline, body, detail): (&str, &str, &str),
+    ) -> super::Post {
+        store
+            .insert_post(super::Post {
+                id: 0,
+                at: store.now(),
+                sender: super::YARDD.to_string(),
+                addressee: to.to_string(),
+                kind: super::PostKind::Reply,
+                ticket: None,
+                reply_to: Some(topic),
+                body: body.to_string(),
+                topic: Some(topic),
+                tags: Vec::new(),
+                cc: Vec::new(),
+                decision: None,
+                headline: Some(headline.to_string()),
+                quiet: false,
+                detail: Some(detail.to_string()),
+            })
+            .unwrap()
     }
 
     pub(crate) fn store() -> (Store, Arc<FakeClock>) {
