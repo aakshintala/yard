@@ -482,6 +482,19 @@ impl Listener {
         }
         if !review {
             self.apply_ceiling(&host);
+            // A hold kept while the guards were unknown is checked each time
+            // the worker names them.
+            if let Some(named) = &guards {
+                let freed = Store::open_configured(&self.config.get(), Arc::new(SystemClock))
+                    .map_err(ServiceError::from)
+                    .and_then(|store| {
+                        super::dead_holds::drop_dead_holds(&store, &self.shared, &host, named)
+                            .map_err(ServiceError::from)
+                    });
+                if let Err(error) = freed {
+                    eprintln!("yardd: freeing {host}'s dead holds: {error}");
+                }
+            }
             self.reserve(&host, connection.clone(), jobs, guards);
         }
         // Opened at the first `log.append`, and kept for the connection.
@@ -1483,6 +1496,94 @@ mod tests {
         };
         stream.write_all(message.line().as_bytes()).unwrap();
         reply(&mut BufReader::new(stream), "answer to the register")
+    }
+
+    /// A register naming guards, made by `guards`, of `host` over a new
+    /// connection; its answer is read, and the stream returned to keep open.
+    fn register_with(addr: &str, guards: Option<Vec<String>>) -> TcpStream {
+        let mut stream = connect(addr);
+        let message = Message::Register {
+            host: "lane-host".to_string(),
+            token: TOKEN.to_string(),
+            version: VERSION.to_string(),
+            clones: PathBuf::from("clones"),
+            worktrees: PathBuf::from("worktrees"),
+            guards,
+            jobs: Vec::new(),
+            pinned: false,
+            tools: None,
+            scope: Default::default(),
+        };
+        stream.write_all(message.line().as_bytes()).unwrap();
+        let answer = reply(&mut BufReader::new(stream.try_clone().unwrap()), "answer");
+        assert!(answer.contains("registered"), "{answer}");
+        stream
+    }
+
+    /// t-718: yardd starts with a worker host awaited and an ended, claimed
+    /// hold in its store. The worker's first register cannot name its guards,
+    /// so the hold is kept; a reconnect that names only another guard
+    /// frees the dead hold from the store and the live slots, and the hold
+    /// whose guard is named stays.
+    #[test]
+    fn a_later_register_frees_a_hold_kept_while_the_guards_were_unknown() {
+        let dir = crate::testing::temp_path("listen-dead-hold");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        crate::testing::remove_at_exit(&dir);
+        let tcp = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = tcp.local_addr().unwrap().to_string();
+        let config = config(&dir, &addr, TOKEN);
+        let store = Store::open_configured(&config, Arc::new(SystemClock)).unwrap();
+        let id = crate::store::testing::ticket(&store, "t", &[]).id;
+        let run = store.start_run(id, "lane-host").unwrap();
+        let job = store.new_job(run, id, JobKind::Build).unwrap().key;
+        let hold = |tag: &str, slot: u32| crate::store::SlotHold {
+            key: format!("{job}{}{tag}", super::super::slot::MARK),
+            host: "lane-host".to_string(),
+            ticket: Some(id.0),
+            repo: "example/widgets".to_string(),
+            slot,
+            builds: None,
+            mem_mb: 0,
+            disk_gb: 0,
+            until_ms: Some(1),
+            claim_by_ms: None,
+            guard_pid: None,
+        };
+        let (dead, live) = (hold("dead", 1), hold("live", 2));
+        store.keep_slot_hold(&dead).unwrap();
+        store.keep_slot_hold(&live).unwrap();
+        let shared = Arc::new(Shared::new(1));
+        shared.lock().awaiting.insert("lane-host".to_string());
+        let listener = Listener {
+            config: config.clone().into(),
+            yard: PathBuf::from("yard"),
+            shared: shared.clone(),
+            silence: SILENCE,
+        };
+        std::thread::spawn(move || listener.serve(tcp));
+        let keys = |store: &Store| -> Vec<String> {
+            let held = store.slot_holds("lane-host").unwrap();
+            held.into_iter().map(|hold| hold.key).collect()
+        };
+        // The first register names no guards: nothing is dropped.
+        let first = register_with(&addr, None);
+        wait_until("the first reserve", || shared.lock().awaiting.is_empty());
+        assert_eq!(keys(&store), vec![dead.key.clone(), live.key.clone()]);
+        assert_eq!(shared.slots("lane-host").number(&dead.key), Some(1));
+        drop(first);
+        wait_until("the connection to drop", || {
+            shared.workers.get("lane-host").is_none()
+        });
+        // The reconnect names the live guard only.
+        let _second = register_with(&addr, Some(vec![live.key.clone()]));
+        wait_until("the dead hold to be freed", || {
+            keys(&store) == vec![live.key.clone()]
+        });
+        assert_eq!(shared.slots("lane-host").number(&dead.key), None);
+        assert_eq!(shared.slots("lane-host").number(&live.key), Some(2));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A worker holding many finished job dirs still registers: its register
