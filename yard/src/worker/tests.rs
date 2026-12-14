@@ -4806,22 +4806,20 @@ fn an_issue_during_forgotten_worktree_cleanup_closes_a_link_on_the_file() {
 
     let mut worker = register_raw(&dir, &addr);
     removal_call(&mut worker, ticket);
-    worker.send(&Message::Heartbeat {
-        seq: 1,
+    let beat = |seq| Message::Heartbeat {
+        seq,
         running: 0,
         gauges: None,
-    });
+        guards: None,
+    };
+    worker.send(&beat(1));
     let ack = worker.recv("heartbeat_ack");
     assert!(
         matches!(ack, Message::HeartbeatAck { seq: 1, .. }),
         "{ack:?}"
     );
     issue_worker_token(&config, "yard_worker_lane-host-issued-after-the-file");
-    worker.send(&Message::Heartbeat {
-        seq: 2,
-        running: 0,
-        gauges: None,
-    });
+    worker.send(&beat(2));
     let end = read(&mut worker.reader);
     assert!(closed_by_peer(&end), "yardd kept the connection: {end:?}");
     assert!(shared.workers.get("lane-host").is_none());
@@ -4847,6 +4845,7 @@ fn a_heartbeat_during_forgotten_worktree_cleanup_sets_the_hosts_gauges() {
         seq: 1,
         running: 0,
         gauges: Some(reading.clone()),
+        guards: None,
     });
     let ack = worker.recv("heartbeat_ack");
     assert!(
