@@ -465,6 +465,19 @@ impl Listener {
         }
         if !review {
             self.apply_ceiling(&host);
+            // A hold kept while the guards were unknown is checked each time
+            // the worker names them.
+            if let Some(named) = &guards {
+                let freed = Store::open_configured(&self.config.get(), Arc::new(SystemClock))
+                    .map_err(ServiceError::from)
+                    .and_then(|store| {
+                        super::dead_holds::drop_dead_holds(&store, &self.shared, &host, named)
+                            .map_err(ServiceError::from)
+                    });
+                if let Err(error) = freed {
+                    eprintln!("yardd: freeing {host}'s dead holds: {error}");
+                }
+            }
             self.reserve(&host, connection.clone(), jobs, guards);
         }
         // Opened at the first `log.append`, and kept for the connection.
