@@ -1,5 +1,40 @@
 use super::*;
 
+mod charter;
+
+/// The `role` commands `execute_store_on` leaves to this file: a role is
+/// added or removed by the service, and a charter edit is applied here.
+pub fn role_rest(
+    command: &RoleCommand,
+    store: &Store,
+    config: &Config,
+) -> Result<Output, CliError> {
+    match command {
+        RoleCommand::Charter {
+            command: CharterCommand::Apply { role, decision, by },
+        } => charter::apply(store, config, role, *decision, named(by)?),
+        RoleCommand::Add { .. } => Err(CliError::NeedsService("role add")),
+        RoleCommand::Remove { .. } => Err(CliError::NeedsService("role remove")),
+        RoleCommand::Mark { .. } | RoleCommand::Picture { .. } => {
+            unreachable!("matched in execute_store_on")
+        }
+    }
+}
+
+impl RoleCommand {
+    /// The name a `role` command claims with `--by`, held to the caller's.
+    pub fn claimed(&self) -> Option<&str> {
+        match self {
+            Self::Mark { by, .. }
+            | Self::Picture { by, .. }
+            | Self::Charter {
+                command: CharterCommand::Apply { by, .. },
+            } => by.as_deref(),
+            _ => None,
+        }
+    }
+}
+
 /// The `by` of a command whose record carries one: `ack`, `unpark`,
 /// `adopt`, `answer`, `settle`, `ticket close`, `ticket tier`, `ticket edit`,
 /// `ticket priority`, `miss` and `session record`.
@@ -85,7 +120,12 @@ pub fn by_of(command: &mut Command) -> Option<&mut Option<String>> {
             command: ActivationCommand::Start { by, .. },
         }
         | Command::Role {
-            command: RoleCommand::Mark { by, .. } | RoleCommand::Picture { by, .. },
+            command:
+                RoleCommand::Mark { by, .. }
+                | RoleCommand::Picture { by, .. }
+                | RoleCommand::Charter {
+                    command: CharterCommand::Apply { by, .. },
+                },
         }
         | Command::Ledger {
             command: LedgerCommand::Measure { by, .. } | LedgerCommand::Outcome { by, .. },

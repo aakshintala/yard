@@ -35,14 +35,15 @@ Every write cites evidence that exists: a post `P-<id>`, an event `E-<seq>`, a m
 | A ticket, when the root cause is a defect in yard or a tool | `yard ticket new`. `yardd` records this activation on it and labels it `improve` |
 | Commitments: add, drop, close out fired ones not done | `yard commitment add`, `yard commitment drop`, `yard commitment done` |
 | A miss on one of your own posts | `yard miss <post> --kind context|commitment --why <s>` |
-| A decision that should have had reach `repo`, a `lapsed` one, or a proposed charter edit | A topic opened to `owner` with `--kind note`. Name the decisions and the document; for a charter edit give the reason, the evidence ids and the exact change as a unified diff |
+| A decision that should have had reach `repo`, or a `lapsed` one | A topic opened to `owner` with `--kind note`. Name the decisions and the document |
+| A proposed charter edit | A post with `--kind decision` to another role, never the charter's own. The body is the reason, the evidence ids and the exact change as a unified diff. An edit that touches `## May decide` goes to `owner` instead |
 | One report, at most 4,000 bytes, to your own role | Below |
 
 A defect is not a lesson. When a tool, a guard or yard itself did the wrong thing, file a ticket; a lesson that works around a defect hides it. A lesson is for what the role itself should do differently.
 
 A charter change is only proposed. You never edit the charter. The proposal changes nothing until another role ratifies it, or the owner for `## May decide`.
 
-You may not answer topics, decide, unpark, settle, close tickets or post to another role. Under identities enforcement your token refuses those. Before that, these rules still hold, and your report shows every write.
+You may not answer topics, decide, unpark, settle, close tickets or post to another role, except a charter edit as a decision. Under identities enforcement your token refuses those. Before that, these rules still hold, and your report shows every write.
 
 ## The report
 

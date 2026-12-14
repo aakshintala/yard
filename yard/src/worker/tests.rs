@@ -5812,7 +5812,7 @@ fn a_host_alert_goes_to_the_owner_when_the_roles_only_waiter_is_on_that_host() {
 /// whichever worker host is down.
 fn config_with_switchyard_activating(dir: &Path, listen: &str) -> Config {
     let charter = dir.join("switchyard.md");
-    fs::write(&charter, "# Switchyard\n").unwrap();
+    fs::write(&charter, "# Switchyard\n## May decide\n").unwrap();
     let text = yard_text(dir, listen).replacen(
         "# The host, from [hosts], yardd runs conductor passes on.\nhost = \"lane-host\"",
         "host = \"control\"",
@@ -5823,7 +5823,7 @@ fn config_with_switchyard_activating(dir: &Path, listen: &str) -> Config {
          max_tokens_per_day = 100000000\n",
         charter.display().to_string()
     );
-    Config::parse(&text, dir).unwrap()
+    Config::parse(&(text + &crate::config::testing::authority(dir)), dir).unwrap()
 }
 
 /// console-api.md Amendment 15: a host's alert goes to the role when the
