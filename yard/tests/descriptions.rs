@@ -103,6 +103,7 @@ impl World {
                 merge_check: None,
                 migrations: None,
                 quota: Default::default(),
+                models: Default::default(),
                 holder: "lane-a".to_string(),
                 host: "test-host".to_string(),
                 lease: Duration::from_secs(600),
