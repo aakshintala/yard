@@ -348,7 +348,8 @@ impl Store {
                     // (console-api.md Amendment 14, "A reply to yardd").
                     false
                         if root.sender == super::super::commitments::YARDD
-                            && new.sender == OWNER =>
+                            && new.sender == OWNER
+                            && !self.is_standing_topic(root.id)? =>
                     {
                         let reader = self.yardd_reader(&root)?;
                         if !tagged.contains(&reader) {
@@ -694,7 +695,10 @@ impl Store {
         names.dedup();
         match names.len() > 2 {
             true => Ok("all".to_string()),
-            false => other_party(root, sender),
+            false => match self.standing_other_party(root.id, sender)? {
+                Some(other) => Ok(other),
+                None => other_party(root, sender),
+            },
         }
     }
 
