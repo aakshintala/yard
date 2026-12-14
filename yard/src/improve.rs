@@ -6,8 +6,8 @@
 
 use crate::brief::{Brief, Part, fit, hold, whole};
 use crate::cli::{
-    ActivationCommand, Command, CommitmentCommand, JournalCommand, LessonCommand, PostArgs,
-    TicketCommand,
+    ActivationCommand, Command, CommitmentCommand, ExportArgs, JournalCommand, LessonCommand,
+    MissArgs, PostArgs, TicketCommand,
 };
 use crate::config::Role;
 use crate::store::{ImprovePeriod, OWNER, PostKind, Store, StoreError};
@@ -229,18 +229,18 @@ pub fn input_text(store: &Store, role: &str, input: &str) -> Result<String, Stri
 /// is a post's body when it is not given with `--text`.
 pub fn refusal(store: &Store, role: &str, command: &Command, stdin: &str) -> Option<String> {
     let allowed = match command {
-        Command::Events { .. }
+        Command::Events(_)
         | Command::Read(_)
         // A thread as Markdown is a read, as `read --topic` is.
-        | Command::Export { topic: Some(_), .. }
-        | Command::Status { .. }
-        | Command::Wait { .. }
+        | Command::Export(ExportArgs { topic: Some(_), .. })
+        | Command::Status(_)
+        | Command::Wait(_)
         | Command::Improve { .. }
         // Its supervisor puts its permission prompts to the owner (harness.md).
         | Command::Ticket {
-            command: TicketCommand::Show { .. }
-                | TicketCommand::Template { .. }
-                | TicketCommand::List { .. }
+            command: TicketCommand::Show(_)
+                | TicketCommand::Template(_)
+                | TicketCommand::List(_)
                 | TicketCommand::New(_),
         }
         | Command::Lesson {
@@ -276,7 +276,7 @@ pub fn refusal(store: &Store, role: &str, command: &Command, stdin: &str) -> Opt
                 | ActivationCommand::Restored { .. }
                 | ActivationCommand::Permission { .. },
         } => true,
-        Command::Miss { post, .. } => {
+        Command::Miss(MissArgs { post, .. }) => {
             return match store.post(*post) {
                 Ok(post) if post.sender == role => None,
                 _ => Some(format!(
