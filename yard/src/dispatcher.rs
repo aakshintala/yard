@@ -3450,8 +3450,6 @@ pub fn brake(
 ) -> Result<bool, StoreError> {
     let events = store.events(ticket)?;
     let last_stop = events.iter().rposition(|event| event.name == SPEND_STOPPED);
-    let stop_cost = |at: usize| events[at].payload["cost_usd"].as_f64();
-    let stopped_at = last_stop.and_then(stop_cost).unwrap_or(0.0);
     if last_stop.is_some_and(|at| !events[at..].iter().any(|event| event.name == UNPARKED)) {
         return Ok(false); // the stop still holds
     }
@@ -3475,7 +3473,20 @@ pub fn brake(
             None => return Ok(false),
         },
     };
-    let spend = store.brake_spend(ticket, &spends.medians)?;
+    // A stop from the old token brake recorded no cost: its cost is
+    // rebuilt from the jobs started by then.
+    let stopped_at = match last_stop.map(|at| &events[at]) {
+        None => 0.0,
+        Some(stop) => match stop.payload["cost_usd"].as_f64() {
+            Some(cost) => cost,
+            None => {
+                store
+                    .brake_spend(ticket, &spends.medians, Some(stop.at))?
+                    .cost_usd
+            }
+        },
+    };
+    let spend = store.brake_spend(ticket, &spends.medians, None)?;
     // A cost of zero is a cost, so a median of $0 stops a ticket that spent
     // anything.
     if spend.cost_usd <= stopped_at + f64::from(factor) * median.cost_usd {

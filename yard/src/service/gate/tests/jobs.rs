@@ -549,6 +549,65 @@ fn the_third_stop_is_measured_from_the_second() {
     assert!((stops[2] - 7.2).abs() < 1e-9, "{stops:?}");
 }
 
+/// A stop from the old token brake records no `cost_usd`. After an unpark the
+/// ticket gets one more limit on top of what it had cost by that stop, not
+/// on top of $0.
+#[test]
+fn a_stop_with_no_recorded_cost_is_measured_from_the_jobs_started_by_then() {
+    use crate::ports::job_runner::{JobModel, JobState, Usage};
+    let (store, clock) = store();
+    let mut ids = Vec::new();
+    for n in 0..4 {
+        clock.advance(Duration::from_secs(60));
+        let id = ticket(&store, &format!("t{n}"), &[]).id;
+        store.claim(id, HOLDER, LEASE).unwrap();
+        ids.push(id);
+    }
+    let spend = |id: TicketId, cost: f64| {
+        clock.advance(Duration::from_secs(60));
+        let run = store.start_run(id, "lane-host").unwrap();
+        let job = store.new_job(run, id, JobKind::Build).unwrap();
+        let model = JobModel::of("example/large", "example");
+        store
+            .set_job_model(job.id, &model, crate::types::Tier::Normal)
+            .unwrap();
+        store.set_job_handle(job.id, "job").unwrap();
+        let usage = Usage {
+            cost_usd: Some(cost),
+            cost_estimated: Some(false),
+            ..Usage::default()
+        };
+        store
+            .finish_job_using(job.id, JobState::Succeeded, "log", Some(100), &usage)
+            .unwrap();
+        store.end_run(run, "done").unwrap();
+    };
+    for merged in &ids[..3] {
+        spend(*merged, 1.0);
+        let merge = serde_json::json!({"pr": 1, "commit": "m"});
+        store.append_event(*merged, "merge.done", &merge).unwrap();
+        store.close_ticket(*merged).unwrap();
+    }
+    let old = ids[3];
+    let brake = || {
+        let mut medians = crate::dispatcher::Medians::new();
+        crate::dispatcher::brake(&store, old, &mut medians, 2).unwrap()
+    };
+    spend(old, 12.0);
+    clock.advance(Duration::from_secs(60));
+    let legacy = serde_json::json!({"measure": "tokens", "tokens": 9000, "median_tokens": 100});
+    store.append_event(old, "spend.stopped", &legacy).unwrap();
+    clock.advance(Duration::from_secs(60));
+    store
+        .append_event(old, "unparked", &serde_json::json!({"by": "coordinator"}))
+        .unwrap();
+    assert!(!brake(), "$12 at the stop is not new spend");
+    spend(old, 1.5);
+    assert!(!brake(), "$13.5 is under $12 plus $2");
+    spend(old, 1.0);
+    assert!(brake(), "$14.5 passes $14");
+}
+
 /// With `wait_secs = 0` a refused job asks again at once; its place does
 /// not end by a clock (D-340-2). The slot frees, the normal ticket asks
 /// first and is refused, and the urgent one gets it.
