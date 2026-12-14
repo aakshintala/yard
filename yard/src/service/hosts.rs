@@ -170,7 +170,7 @@ pub fn alert_down(store: &Store, config: &Config, shared: &Shared, now: i64) {
                 .map(|tickets| tickets.len())
                 .unwrap_or(0),
         };
-        let forgetter = config.alerts.host.clone();
+        let forgetter = config.alerts.host.first().to_string();
         let card = host_card(
             host,
             is_review,
