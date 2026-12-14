@@ -4,6 +4,7 @@
 //! chip shows its upload's progress; a failed upload keeps the post unsent and its chip offers
 //! the error and Retry.
 
+use super::icons::{CLOSE, PLUS, RETRY, glyph};
 use crate::ui::Fit as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -596,8 +597,7 @@ pub fn chips(list: &[Attached], to: Target, sending: bool, k: &Kit) -> Option<El
             );
         if failed && !sending {
             chip = chip.child(
-                Button::new("Retry")
-                    .variant(ButtonVariant::Ghost)
+                glyph(&RETRY, "Retry")
                     .on_press(move |st: &mut State| send(st, to))
                     .build(k)
                     .key(format!("chip-retry-{i}")),
@@ -606,11 +606,9 @@ pub fn chips(list: &[Attached], to: Target, sending: bool, k: &Kit) -> Option<El
         if !sending {
             let kept = a.kept.clone();
             chip = chip.child(
-                Button::new("×")
-                    .variant(ButtonVariant::Ghost)
+                glyph(&CLOSE, format!("Remove {}", a.name))
                     .on_press(move |st: &mut State| remove(st, to, &kept))
                     .build(k)
-                    .label(format!("Remove {}", a.name))
                     .key(format!("chip-remove-{i}")),
             );
         }
@@ -648,7 +646,13 @@ pub fn buttons(to: Target, phone: bool, sending: bool, k: &Kit) -> El {
             .child(button("File", "attach-file", From::Files))
             .child(paste)
     } else {
-        out.child(button("Attach", "attach", From::Files))
+        out.child(
+            glyph(&PLUS, "Attach")
+                .disabled(sending)
+                .on_press(move |st: &mut State, tx: &mut Tx| pick(st, to, From::Files, tx))
+                .build(k)
+                .key("attach"),
+        )
     }
 }
 

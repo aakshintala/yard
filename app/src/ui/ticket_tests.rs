@@ -251,6 +251,7 @@ fn a_parked_ticket_has_unpark_and_answer_and_move_to_a_role_in_more() {
     let mut rt = opened(&fake, PHONE, "t-38");
     assert!(shows(&rt, "Parked for Flywheel: merge conflict in 2 files."), "{:?}", texts(&rt));
     assert!(has(&rt, "ticket-unpark") && has(&rt, "ticket-answer") && !has(&rt, "ticket-move"));
+    crate::ui::icons::assert_glyph(&rt, "ticket-more", "More");
     click(&mut rt, "ticket-more");
     assert!(has(&rt, "ticket-move"));
     // A ticket in flight has no buttons.

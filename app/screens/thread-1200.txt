@@ -52,10 +52,9 @@ needs-recorded "" 300 76 460 36 bg=#e0e0e0 ink=#202020 label="An answer a role r
 rail "" 760 28 440 772 bg=#e0e0e0 ink=#202020
 thread "" 760 28 440 772 bg=#e0e0e0 ink=#202020
 thread-bar "" 760 28 440 48 bg=#e0e0e0 ink=#202020
-back "" 776 40 55 24 bg=#e0e0e0 ink=#202020 label="Back"
-- "Back" 788 42 31 20 bg=#e0e0e0 ink=#202020
-thread-heading "Thread" 839 42 48 21 bg=#e0e0e0 ink=#202020
-thread-place "#identities" 894 42 64 20 bg=#e0e0e0 ink=#606060 label="#identities"
+back "" 776 30 44 44 bg=#e0e0e0 ink=#202020 label="Back"
+thread-heading "Thread" 828 42 48 21 bg=#e0e0e0 ink=#202020
+thread-place "#identities" 884 42 64 20 bg=#e0e0e0 ink=#606060 label="#identities"
 thread-posts "" 760 76 440 652 bg=#e0e0e0 ink=#202020
 thread-top "" 776 -1644 408 16 empty
 - "Wed 2 Dec 2026" 936 -1616 88 12 empty
@@ -63,7 +62,6 @@ mark-owner "" 776 -1588 28 28 empty
 - "Y" 786 -1580 8 12 empty
 - "You" 814 -1588 24 20 empty
 - "11:10" 844 -1584 24 12 empty
-- "✓" 875 -1587 11 18 empty
 - "Touch ID needed for every decision I send is ridiculous. \u{2066}What's\u{2069} the threat model?" 814 -1566 370 45 empty
 - "Surveyor put this in Identities and added design." 776 -1515 408 12 empty
 - "Design" 814 -1487 43 20 empty
@@ -79,7 +77,6 @@ mark-owner "" 776 -558 28 28 empty
 - "Y" 786 -550 8 12 empty
 - "You" 814 -558 24 20 empty
 - "11:21" 844 -554 23 12 empty
-- "✓" 875 -557 11 18 empty
 - "Yes, drop the \u{2066}per-answer\u{2069} touch." 814 -536 370 22 empty
 - "HTML" 824 -501 46 22 empty
 - "timeline.html" 880 -500 78 20 empty
@@ -135,10 +132,8 @@ question-18 "" 814 216 370 500 bg=#e0e0e0 ink=#202020
 - "One touch per approval, which is what you objected to." 854 553 318 45 bg=#e0e0e0 ink=#202020
 - "A, Keep it off, and use the console in a browser no agent drives" 838 614 322 40 bg=#e0e0e0 ink=#202020
 - "B, Keep the touch for approvals and buttons only" 838 676 322 20 bg=#e0e0e0 ink=#202020
-- "Attach" 788 757 41 20 bg=#e0e0e0 ink=#202020
-reply "" 849 741 272 51 bg=#e0e0e0 ink=#808080
-send "" 1128 741 56 24 bg=#e0e0e0 ink=#808080 label="Send"
-- "Send" 1140 743 32 20 bg=#e0e0e0 ink=#808080
+reply "" 828 741 304 51 bg=#e0e0e0 ink=#808080
+send "" 1140 741 44 44 bg=#c0c0c0 ink=#e0e0e0 label="Send"
 - "https://example.invalid/x.png" 850 -1341 192 23 empty label="https://example.invalid/x.png"
 - "run it" 822 -1204 34 23 empty label="run it"
 - "open it" 877 -1204 45 23 empty label="open it"

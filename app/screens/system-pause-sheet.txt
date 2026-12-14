@@ -1,9 +1,7 @@
 system "" 0 0 390 778 bg=#c0c0c0 ink=#202020
-back "" 16 12 55 24 bg=#c0c0c0 ink=#202020 label="Back"
-- "Back" 28 14 31 20 bg=#c0c0c0 ink=#202020
-- "System" 79 14 50 21 bg=#c0c0c0 ink=#202020
-- "running" 137 14 47 20 bg=#c0c0c0 ink=#404040
-- "⋯" 353 14 9 20 bg=#c0c0c0 ink=#202020
+back "" 16 2 44 44 bg=#c0c0c0 ink=#202020 label="Back"
+- "System" 68 14 50 21 bg=#c0c0c0 ink=#202020
+- "running" 126 14 47 20 bg=#c0c0c0 ink=#404040
 system-list "" 0 48 390 730 bg=#c0c0c0 ink=#202020
 - "Yard is running, with 6 things to watch." 38 48 336 21 bg=#c0c0c0 ink=#202020
 - "✓" 18 86 10 12 bg=#006020 ink=#c0c0c0

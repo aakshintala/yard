@@ -39,7 +39,6 @@ main "" 300 28 900 772 bg=#202020 ink=#e0e0e0
 system "" 300 28 900 772 bg=#202020 ink=#e0e0e0
 - "System" 316 42 50 21 bg=#202020 ink=#e0e0e0
 - "running" 374 42 47 20 bg=#202020 ink=#a0a0a0
-- "⋯" 1163 42 9 20 bg=#202020 ink=#e0e0e0
 system-list "" 300 76 900 724 bg=#202020 ink=#e0e0e0
 - "Yard is running, with 7 things to watch." 358 17 806 21 cut by the top
 - "✓" 338 55 10 12 cut by the top

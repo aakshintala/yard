@@ -1831,7 +1831,7 @@ mod tests {
         });
         assert!(texts(&rt).contains(&"This may not have sent.".to_owned()));
         assert!(channel(&mut rt, |c| c.checking()), "Send is not offered");
-        assert!(texts(&rt).contains(&"Checking".to_owned()));
+        crate::ui::icons::assert_glyph(&rt, "compose-send", "Checking");
         rt.click("compose-send");
         rt.frame(1.0 / 60.0);
         assert!(!channel(&mut rt, |c| c.sending), "a press does nothing");
@@ -1841,7 +1841,7 @@ mod tests {
             tick(st);
         });
         until(&mut rt, settled);
-        assert!(texts(&rt).contains(&"Send".to_owned()));
+        crate::ui::icons::assert_glyph(&rt, "compose-send", "Send");
         assert_eq!(channel(&mut rt, |c| c.draft.text().to_owned()), "hi");
         assert!(sent(&fake).is_empty(), "nothing is sent without a press");
     }

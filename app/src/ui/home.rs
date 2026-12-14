@@ -337,16 +337,17 @@ fn header(home: &Home, settings: bool, k: &Kit) -> El {
         .key("home-title");
     let top = match settings {
         true => row().w_full().center_y().child(title.grow(1.0)).child(
-            Button::new("⚙")
-                .variant(ButtonVariant::Ghost)
+            super::icons::glyph(&super::icons::GEAR, "Settings")
                 .on_press(super::settings::open)
                 .build(k)
-                .label("Settings")
                 .key("home-settings"),
         ),
         false => title,
     };
-    let mut out = col().w_full().px(16.0).pt(12.0).pb(8.0).gap(2.0).child(top);
+    // The gear's 44 point target is taller than the title's line: its padding comes off the top,
+    // so the title stays where it was.
+    let pt = if settings { 2.0 } else { 12.0 };
+    let mut out = col().w_full().px(16.0).pt(pt).pb(8.0).gap(2.0).child(top);
     if let Read::Ready(Lists { system, .. }) = &home.read {
         out = out.child(match system {
             Some(s) => text(status(s))

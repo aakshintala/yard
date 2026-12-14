@@ -1,7 +1,6 @@
 section "" 0 0 390 778 bg=#e0e0e0 ink=#202020
-back "" 16 12 55 24 bg=#e0e0e0 ink=#202020 label="Back"
-- "Back" 28 14 31 20 bg=#e0e0e0 ink=#202020
-- "Answers recorded for you" 79 14 295 21 bg=#e0e0e0 ink=#202020
+back "" 16 2 44 44 bg=#e0e0e0 ink=#202020 label="Back"
+- "Answers recorded for you" 68 14 306 21 bg=#e0e0e0 ink=#202020
 - "“Yes, rotate the deploy key.”" 16 64 358 20 bg=#e0e0e0 ink=#202020
 - "Recorded by Coordinator 2 Dec 11:31" 16 88 358 12 bg=#e0e0e0 ink=#606060
 - "Not what I said" 28 106 92 20 bg=#e0e0e0 ink=#202020

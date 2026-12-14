@@ -1,9 +1,8 @@
 thread "" 0 28 390 2306 bg=#e0e0e0 ink=#202020
 thread-bar "" 0 28 390 48 bg=#e0e0e0 ink=#202020
-back "" 16 40 55 24 bg=#e0e0e0 ink=#202020 label="Back"
-- "Back" 28 42 31 20 bg=#e0e0e0 ink=#202020
-thread-heading "Thread" 79 42 48 21 bg=#e0e0e0 ink=#202020
-thread-place "#identities" 134 42 64 20 bg=#e0e0e0 ink=#606060 label="#identities"
+back "" 16 30 44 44 bg=#e0e0e0 ink=#202020 label="Back"
+thread-heading "Thread" 68 42 48 21 bg=#e0e0e0 ink=#202020
+thread-place "#identities" 124 42 64 20 bg=#e0e0e0 ink=#606060 label="#identities"
 thread-posts "" 0 76 390 2186 bg=#e0e0e0 ink=#202020
 thread-top "" 16 -541 358 16 empty
 - "Wed 2 Dec 2026" 151 -513 88 12 empty
@@ -11,7 +10,6 @@ mark-owner "" 16 -485 28 28 empty
 - "Y" 26 -477 8 12 empty
 - "You" 54 -485 24 20 empty
 - "11:10" 84 -481 24 12 empty
-- "✓" 115 -484 11 18 empty
 - "Touch ID needed for every decision I send is ridiculous. \u{2066}What's\u{2069} the threat model?" 54 -463 320 45 empty
 - "Surveyor put this in Identities and added design." 16 -413 358 12 empty
 - "Design" 54 -385 43 20 empty
@@ -27,7 +25,6 @@ mark-owner "" 16 541 28 28 bg=#e0e0e0 ink=#202020
 - "Y" 26 549 8 12 bg=#e0e0e0 ink=#202020
 - "You" 54 541 24 20 bg=#e0e0e0 ink=#202020
 - "11:21" 84 545 23 12 bg=#e0e0e0 ink=#808080
-- "✓" 115 542 11 18 bg=#2060c0 ink=#e0e0e0
 - "Yes, drop the \u{2066}per-answer\u{2069} touch." 54 563 320 22 bg=#e0e0e0 ink=#202020
 - "HTML" 64 597 46 22 bg=#e0e0e0 ink=#606060
 - "timeline.html" 120 598 78 20 bg=#e0e0e0 ink=#202020
@@ -96,10 +93,8 @@ permission-19 "" 54 1990 320 260 bg=#e0e0e0 ink=#202020
 - "Asked 2 Dec 12:06" 66 2194 296 12 bg=#e0e0e0 ink=#606060
 - "Allow once" 78 2216 68 20 bg=#e0e0e0 ink=#202020
 - "Deny" 178 2216 32 20 bg=#e0e0e0 ink=#202020
-- "Attach" 28 2291 41 20 bg=#e0e0e0 ink=#202020
-reply "" 89 2275 222 51 bg=#e0e0e0 ink=#808080
-send "" 318 2275 56 24 bg=#e0e0e0 ink=#808080 label="Send"
-- "Send" 330 2277 32 20 bg=#e0e0e0 ink=#808080
+reply "" 68 2275 254 51 bg=#e0e0e0 ink=#808080
+send "" 330 2275 44 44 bg=#c0c0c0 ink=#e0e0e0 label="Send"
 home-bar "" 0 2334 390 66 bg=#e0e0e0 ink=#606060
 bar-home "" 16 2342 90 44 bg=#e0e0e0 ink=#2080e0 label="Home"
 - "Home" 45 2369 31 12 bg=#e0e0e0 ink=#2080e0

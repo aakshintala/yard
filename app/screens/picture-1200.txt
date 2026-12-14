@@ -37,9 +37,8 @@ side-settings "" 0 764 300 36 bg=#e0e0e0 ink=#202020 label="Settings"
 - "Settings" 16 772 50 20 bg=#e0e0e0 ink=#202020
 main "" 300 28 900 772 bg=#e0e0e0 ink=#202020
 picture "" 300 28 900 772 bg=#e0e0e0 ink=#202020
-back "" 316 40 55 24 bg=#e0e0e0 ink=#202020 label="Back"
-- "Back" 328 42 31 20 bg=#e0e0e0 ink=#202020
-- "Your picture" 379 42 805 21 bg=#e0e0e0 ink=#202020
+back "" 316 30 44 44 bg=#e0e0e0 ink=#202020 label="Back"
+- "Your picture" 368 42 816 21 bg=#e0e0e0 ink=#202020
 - "A PNG, JPEG or WebP, at most 512 KB and 64 to 1024 pixels a side. Large photos are made smaller to fit. It is shown in a circle wherever your mark is." 316 84 868 40 bg=#e0e0e0 ink=#606060
 mark-owner "" 316 140 48 48 bg=#e0e0e0 ink=#202020
 - "Y" 336 158 8 12 bg=#e0e0e0 ink=#202020

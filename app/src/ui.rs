@@ -70,6 +70,7 @@ pub mod bar;
 pub mod cards;
 pub mod compose;
 mod hide;
+pub mod icons;
 pub mod mac;
 pub mod mark;
 mod pause;

@@ -1,9 +1,8 @@
 thread "" 0 0 390 778 bg=#e0e0e0 ink=#202020
 thread-bar "" 0 0 390 48 bg=#e0e0e0 ink=#202020
-back "" 16 12 55 24 bg=#e0e0e0 ink=#202020 label="Back"
-- "Back" 28 14 31 20 bg=#e0e0e0 ink=#202020
-thread-heading "Thread" 79 14 48 21 bg=#e0e0e0 ink=#202020
-thread-place "#identities" 134 14 64 20 bg=#e0e0e0 ink=#606060 label="#identities"
+back "" 16 2 44 44 bg=#e0e0e0 ink=#202020 label="Back"
+thread-heading "Thread" 68 14 48 21 bg=#e0e0e0 ink=#202020
+thread-place "#identities" 124 14 64 20 bg=#e0e0e0 ink=#606060 label="#identities"
 thread-posts "" 0 48 390 658 bg=#e0e0e0 ink=#202020
 thread-top "" 16 -1803 358 16 empty
 - "Wed 2 Dec 2026" 151 -1775 88 12 empty
@@ -11,7 +10,6 @@ mark-owner "" 16 -1747 28 28 empty
 - "Y" 26 -1739 8 12 empty
 - "You" 54 -1747 24 20 empty
 - "11:10" 84 -1743 24 12 empty
-- "✓" 115 -1746 11 18 empty
 - "Touch ID needed for every decision I send is ridiculous. \u{2066}What's\u{2069} the threat model?" 54 -1725 320 45 empty
 - "Surveyor put this in Identities and added design." 16 -1675 358 12 empty
 - "Design" 54 -1647 43 20 empty
@@ -27,7 +25,6 @@ mark-owner "" 16 -721 28 28 empty
 - "Y" 26 -713 8 12 empty
 - "You" 54 -721 24 20 empty
 - "11:21" 84 -717 23 12 empty
-- "✓" 115 -720 11 18 empty
 - "Yes, drop the \u{2066}per-answer\u{2069} touch." 54 -699 320 22 empty
 - "HTML" 64 -665 46 22 empty
 - "timeline.html" 120 -664 78 20 empty
@@ -85,9 +82,8 @@ question-18 "" 54 110 320 584 bg=#e0e0e0 ink=#202020
 - "B, Keep the touch for approvals and buttons only" 78 634 272 40 bg=#e0e0e0 ink=#202020
 - "Photo" 28 735 36 20 bg=#e0e0e0 ink=#202020
 - "File" 92 735 22 20 bg=#e0e0e0 ink=#202020
-reply "" 172 719 138 51 bg=#e0e0e0 ink=#808080
-send "" 318 719 56 24 bg=#e0e0e0 ink=#808080 label="Send"
-- "Send" 330 721 32 20 bg=#e0e0e0 ink=#808080
+reply "" 172 719 150 51 bg=#e0e0e0 ink=#808080
+send "" 330 719 44 44 bg=#c0c0c0 ink=#e0e0e0 label="Send"
 home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#606060
 bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#2080e0 label="Home"
 - "Home" 45 813 31 12 bg=#e0e0e0 ink=#2080e0

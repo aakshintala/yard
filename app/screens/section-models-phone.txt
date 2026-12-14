@@ -1,14 +1,11 @@
 section "" 0 0 390 778 bg=#e0e0e0 ink=#202020
-back "" 16 12 55 24 bg=#e0e0e0 ink=#202020 label="Back"
-- "Back" 28 14 31 20 bg=#e0e0e0 ink=#202020
-- "Models" 79 14 295 21 bg=#e0e0e0 ink=#202020
-- "models.fix" 16 66 211 20 bg=#e0e0e0 ink=#202020
-- "[\"fiber/codex/gpt-6.1-t…" 235 70 126 12 bg=#e0e0e0 ink=#606060
-- "›" 369 66 5 20 bg=#e0e0e0 ink=#808080
+back "" 16 2 44 44 bg=#e0e0e0 ink=#202020 label="Back"
+- "Models" 68 14 306 21 bg=#e0e0e0 ink=#202020
+- "models.fix" 16 66 196 20 bg=#e0e0e0 ink=#202020
+- "[\"fiber/codex/gpt-6.1-t…" 220 70 126 12 bg=#e0e0e0 ink=#606060
 - "Default [\"claude-sonnet-5-5\"]. Set by flywheel: claude weekly at 9%, resets Thursday" 0 96 390 32 bg=#e0e0e0 ink=#606060
-- "roles.surveyor.model" 16 138 230 20 bg=#e0e0e0 ink=#202020
-- "[\"claude-opus-5-5\"]" 254 142 107 12 bg=#e0e0e0 ink=#606060
-- "›" 369 138 5 20 bg=#e0e0e0 ink=#808080
+- "roles.surveyor.model" 16 138 215 20 bg=#e0e0e0 ink=#202020
+- "[\"claude-opus-5-5\"]" 239 142 107 12 bg=#e0e0e0 ink=#606060
 - "Default [\"claude-opus-5-5\"]. The file's value" 0 168 390 20 bg=#e0e0e0 ink=#606060
 home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#606060
 bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#2080e0 label="Home"

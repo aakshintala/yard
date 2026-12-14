@@ -736,12 +736,11 @@ pub fn view<S: 'static>(
         .on_input_paste(paste)
         .build(k)
         .key("compose-text");
-    let send = Button::new(match (sending, checking) {
+    let send = super::icons::send(match (sending, checking) {
         (true, _) => "Sending",
         (_, true) => "Checking",
         _ => "Send",
     })
-    .variant(ButtonVariant::Contrast)
     .disabled(sending || checking || empty)
     .on_press(move |st: &mut S| send(st))
     .build(k)

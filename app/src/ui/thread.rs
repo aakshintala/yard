@@ -1089,19 +1089,11 @@ fn tick_mark(p: &Post, k: &Kit) -> El {
             .collect::<Vec<_>>()
             .join("\n")
     };
-    let mark = if p.picked_up_by_all {
-        el().w(14.0)
-            .h(14.0)
-            .radius(7.0)
-            .fill(k.c.info.icon)
-            .center()
-            .child(text("✓").font(k.ty.text_xsmall).color(k.c.white))
-    } else {
-        el().w(14.0)
-            .h(14.0)
-            .center()
-            .child(text("✓").font(k.ty.text_xsmall).color(k.c.text_faint))
-    };
+    let all = p.picked_up_by_all;
+    let (side, ink) = if all { (10.0, k.c.white) } else { (12.0, k.c.text_faint) };
+    let mark = el().w(14.0).h(14.0).center();
+    let mark = if all { mark.radius(7.0).fill(k.c.info.icon) } else { mark }
+        .child(super::icons::mark(&super::icons::CHECK, side, ink));
     mark.key(format!("tick-{}", p.id)).role("image").label(label)
 }
 
@@ -1332,7 +1324,7 @@ fn reply(t: &Thread, k: &Kit, device: &Device) -> El {
             .on_press(move |st: &mut State| send(st, id))
             .build(k)
             .key("send"),
-        None => Button::new("Send")
+        None => super::icons::send("Send")
             .disabled(t.sending || t.checking() || empty)
             .on_press(move |st: &mut State| send(st, id))
             .build(k)
@@ -1738,6 +1730,7 @@ pub(crate) mod tests {
         fake.answer_writes(200, r#"{"ok":true,"text":"Sent","post":99}"#);
         let mut rt = opened(&fake, PHONE, 10);
         type_reply(&mut rt, "Yes");
+        crate::ui::icons::assert_glyph(&rt, "send", "Send");
         rt.click("send");
         until(&mut rt, |st| shown(st).is_some_and(|t| !t.sending && t.draft.text.is_empty()));
         let written = fake.written();
