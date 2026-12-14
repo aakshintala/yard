@@ -9,6 +9,7 @@
 pub mod actor;
 pub mod authz;
 pub mod console;
+pub mod dead_holds;
 pub mod gate;
 pub mod hold;
 pub mod hosts;
@@ -952,9 +953,11 @@ pub fn reserve_unfinished(
         let mut unclaimed_for = hold.claim_by_ms.map(|by| by - now_ms);
         let overdue = unclaimed_for.is_some_and(|left| left <= 0);
         let ended = hold.until_ms.is_some_and(|until| until < now_ms);
+        let mut seen = false;
         if overdue || ended || unclaimed_for.is_some() {
-            let runs = guards.is_none_or(|guards| guards.contains(&hold.key))
+            seen = guards.is_some_and(|guards| guards.contains(&hold.key))
                 || slot::guard_runs(config, host, hold);
+            let runs = seen || guards.is_none();
             if !runs && (overdue || ended) {
                 store.drop_slot_hold(&hold.key)?;
                 continue;
@@ -965,7 +968,9 @@ pub fn reserve_unfinished(
                 unclaimed_for = Some(within);
             }
         }
-        if ended {
+        // One kept only as the guards are not known keeps its end, so the
+        // pass at the worker's register drops it if its guard is gone.
+        if ended && seen {
             let grace = i64::try_from(gate::HOLD_GRACE.as_millis()).unwrap_or(i64::MAX);
             store.extend_slot_hold(&hold.key, now_ms.saturating_add(grace))?;
         }
