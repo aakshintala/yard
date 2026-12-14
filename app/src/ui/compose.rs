@@ -163,6 +163,13 @@ impl Draft {
         self
     }
 
+    /// This draft with no place: its empty text is "New thread" and a message with no pick goes
+    /// to General.
+    pub fn unplaced(mut self) -> Draft {
+        self.start = None;
+        self
+    }
+
     /// The box's empty text: where its message goes (console-api.md, the composer).
     pub fn empty_text(&self) -> String {
         match &self.start {
@@ -533,9 +540,16 @@ impl Draft {
         let mut channel = None;
         let mut tags: Vec<String> = Vec::new();
         let mut cc: Vec<String> = Vec::new();
-        // The place counts as a pick ahead of the text's: a channel picked in the text replaces
-        // it, and a role's page keeps its role.
-        for named in self.start.iter().cloned().chain(self.named()) {
+        // The place is where the message goes when the text picks nothing to replace it: a
+        // channel picked in the text replaces any place, a role picked replaces a role's page,
+        // and a Copy alone leaves the place be. A channel's place keeps the roles picked.
+        let picks = self.named();
+        let place = self.start.clone().filter(|s| {
+            !picks.iter().any(|p| {
+                matches!(p, Named::Channel(_)) || matches!((s, p), (Named::Tag(_), Named::Tag(_)))
+            })
+        });
+        for named in place.into_iter().chain(picks) {
             match named {
                 Named::Channel(c) => channel = Some(c),
                 Named::Tag(r) if !tags.contains(&r) => tags.push(r),
@@ -1076,6 +1090,37 @@ mod tests {
         assert_eq!(n.to, Some(To::One("surveyor".into())));
         assert_eq!(n.cc, ["flywheel"]);
         assert!(n.tags.is_empty() && n.work.is_none());
+    }
+
+    #[test]
+    fn a_role_picked_on_a_role_page_replaces_its_role() {
+        let mut d = Draft::at(Named::Tag("surveyor".into()));
+        typed(&mut d, "@", true);
+        d.pick(Named::Tag("flywheel".into()));
+        let n = d.new_thread();
+        assert_eq!(n.to, Some(To::One("flywheel".into())));
+        assert!(n.tags.is_empty() && n.work.is_none());
+    }
+
+    #[test]
+    fn a_channel_picked_on_a_role_page_replaces_its_role() {
+        let mut d = Draft::at(Named::Tag("surveyor".into()));
+        typed(&mut d, "#", true);
+        d.pick(Named::Channel(Some("identities".into())));
+        let n = d.new_thread();
+        assert_eq!(n.work.as_deref(), Some("identities"));
+        assert!(n.to.is_none() && n.tags.is_empty());
+    }
+
+    #[test]
+    fn a_role_picked_in_a_channel_is_tagged_in_it() {
+        let mut d = Draft::at(Named::Channel(Some("identities".into())));
+        typed(&mut d, "@", true);
+        d.pick(Named::Tag("flywheel".into()));
+        let n = d.new_thread();
+        assert_eq!(n.work.as_deref(), Some("identities"));
+        assert_eq!(n.tags, ["flywheel"]);
+        assert!(n.to.is_none());
     }
 
     #[test]

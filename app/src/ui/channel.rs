@@ -160,6 +160,9 @@ pub struct Channel {
     nav: Option<Nav>,
     names: Names,
     pub draft: Draft,
+    /// The box was opened from Home, Inbox or System, so its empty text is "New thread" and not
+    /// the place's; its message still goes to the place.
+    bare: bool,
     /// The files attached to the draft.
     pub files: Vec<Attached>,
     pub sending: bool,
@@ -189,6 +192,7 @@ impl Channel {
             None => Draft::at(place.start()),
         };
         Channel {
+            bare: false,
             place,
             read: Read::Loading,
             rows: Vec::new(),
@@ -207,6 +211,15 @@ impl Channel {
             rects: HashMap::new(),
             stepped: None,
             laid: 0,
+        }
+    }
+
+    /// A box as a new one starts in this place.
+    fn blank(&self) -> Draft {
+        if self.bare {
+            Draft::new()
+        } else {
+            Draft::at(self.place.start())
         }
     }
 
@@ -256,9 +269,23 @@ fn find(st: &mut State) -> Option<&mut Channel> {
 
 /// Opens `place` from Home, and reads its threads.
 pub fn open(st: &mut State, place: Place) {
+    open_as(st, place, false);
+}
+
+/// Opens `place` for a new thread asked from Home, Inbox or System: the box reads "New thread"
+/// and its message goes to the place without a name in it.
+pub fn open_bare(st: &mut State, place: Place) {
+    open_as(st, place, true);
+}
+
+fn open_as(st: &mut State, place: Place, bare: bool) {
     let nav = home::nav(st).cloned();
     let saved = st.prefs.get::<Saved>(&place.key());
     let mut c = Channel::new(place, nav, saved);
+    if bare {
+        c.bare = true;
+        c.draft = c.draft.unplaced();
+    }
     c.files = attach::restored(st, &c.place.key());
     c.unsure = st.prefs.get::<Unsure>(&c.place.unsure_key());
     super::open_place(st, Screen::Channel(c));
@@ -298,7 +325,7 @@ fn keep(st: &mut State) {
     };
     let key = c.place.key();
     let saved = c.draft.saved();
-    let _ = if saved == Draft::at(c.place.start()).saved() {
+    let _ = if saved == c.blank().saved() {
         st.prefs.remove(&key)
     } else {
         st.prefs.set(&key, &saved)
@@ -385,7 +412,7 @@ fn landed(
     if sent && let Some(u) = c.unsure.take() {
         // The thread is there: the draft that sent it is done with, unless it was edited since.
         if c.draft.new_thread().text == u.text {
-            c.draft = Draft::at(c.place.start());
+            c.draft = c.blank();
         }
         keep(st);
         attach::sent(st, Target::NewThread, &u.files);
@@ -586,7 +613,7 @@ fn sent_landed(
         // An upload failed: its chip says why and offers Retry.
         None => {}
         Some(Ok(())) => {
-            c.draft = Draft::at(place.start());
+            c.draft = c.blank();
             keep(st);
             attach::sent(st, Target::NewThread, &up.all());
             load(st, None);
@@ -989,7 +1016,8 @@ mod tests {
     use crate::client::Method;
     use crate::fixtures::Fake;
     use crate::ui_tests::{
-        KEPT, PHONE, WIDE, compare, has, home_settled, kept, press, read, runtime, texts, until,
+        KEPT, PHONE, WIDE, compare, has, home_settled, kept, placeholder, press, read, runtime,
+        texts, until,
     };
 
     fn home(fake: &Arc<Fake>, size: (f32, f32)) -> Runtime<State> {
@@ -1089,6 +1117,23 @@ mod tests {
         let mut rt = opened(&fake, WIDE, "channel-identities");
         assert!(has(&rt, "home") && has(&rt, "channel"));
         compare(&mut rt, "channel-1200");
+    }
+
+    #[test]
+    fn a_long_root_in_a_phone_channel_is_a_cut_row_with_show_more() {
+        // The fixture as the console serves it: the long root of 85 that the drawing above cuts
+        // short, so the list is taller than its window and sticks to the foot with the first row
+        // cut. No drawing is kept of it, since a cut row draws differently on the Mac and on Linux;
+        // each row is there and the long root is cut with its "Show more".
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened(&fake, PHONE, "channel-identities");
+        let ids = channel(&mut rt, |c| c.rows.iter().map(|r| r.id).collect::<Vec<_>>());
+        assert_eq!(ids, [10, 75, 80, 85]);
+        assert!(channel(&mut rt, |c| c.rows.iter().any(|r| r.id == 85 && r.root_more)));
+        for id in ids {
+            assert!(has(&rt, &format!("entry-{id}")), "{id}");
+        }
+        assert!(has(&rt, "more-85"));
     }
 
     #[test]
@@ -1570,7 +1615,7 @@ mod tests {
         for (row, empty_text) in places {
             let mut rt = opened(&fake, PHONE, row);
             assert_eq!(channel(&mut rt, |c| c.draft.text().to_owned()), "");
-            assert_eq!(channel(&mut rt, |c| c.draft.empty_text()), empty_text);
+            assert_eq!(placeholder(&rt, "compose-text").as_deref(), Some(empty_text));
             // An empty box has no message to send.
             rt.click("compose-text");
             rt.frame(1.0 / 60.0);

@@ -170,6 +170,27 @@ pub(crate) fn texts(rt: &Runtime<State>) -> Vec<String> {
         .collect()
 }
 
+/// The empty text of the field keyed `key`, read from the accessibility tree the screen builds
+/// (on the input inside the keyed element), so it fails if the view stops passing it on.
+pub(crate) fn placeholder(rt: &Runtime<State>, key: &str) -> Option<String> {
+    fn inside(node: &serde_json::Value) -> Option<String> {
+        match node["placeholder"].as_str() {
+            Some(p) => Some(p.to_owned()),
+            None => node["children"].as_array()?.iter().find_map(inside),
+        }
+    }
+    fn find(node: &serde_json::Value, key: &str) -> Option<String> {
+        if node["key"].as_str() == Some(key) {
+            return inside(node);
+        }
+        node["children"]
+            .as_array()?
+            .iter()
+            .find_map(|c| find(c, key))
+    }
+    find(&rt.accessibility_json(), key)
+}
+
 pub(crate) fn has(rt: &Runtime<State>, key: &str) -> bool {
     rt.find(key).is_some()
 }

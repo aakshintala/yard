@@ -1482,8 +1482,8 @@ pub(crate) mod tests {
     use crate::client::Method;
     use crate::fixtures::Fake;
     use crate::ui_tests::{
-        KEPT, PHONE, WIDE, compare, has, home_settled, kept, press, read, rect, runtime, texts,
-        until,
+        KEPT, PHONE, WIDE, compare, has, home_settled, kept, placeholder, press, read, rect, runtime,
+        texts, until,
     };
 
     /// Home read from `fake`, with thread `id` opened over it and read.
@@ -1510,6 +1510,14 @@ pub(crate) mod tests {
 
     fn draft_text(rt: &mut Runtime<State>) -> String {
         read(rt, |st| shown(st).map(|t| t.draft.text.clone()).unwrap_or_default())
+    }
+
+    #[test]
+    fn the_reply_box_starts_empty_with_its_empty_text() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened(&fake, PHONE, 10);
+        assert_eq!(draft_text(&mut rt), "");
+        assert_eq!(placeholder(&rt, "reply").as_deref(), Some("Reply"));
     }
 
     fn kept_draft(rt: &mut Runtime<State>, id: u64) -> Option<String> {
