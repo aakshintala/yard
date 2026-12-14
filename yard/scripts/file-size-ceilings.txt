@@ -10,6 +10,8 @@
 2253 app/src/ui/cards.rs
 # t-736: the box starts empty, tested by one test per place's empty text read from the rendered field and one for a send from an empty-addressed channel box; the channel drawing keeps the full fixture's long, clipped row
 2057 app/src/ui/channel.rs
+# t-775: a thread's entry draws its root's files, read from the console its rows came from (the origin kept on the channel); its tests are in channel_files_tests.rs
+2068 app/src/ui/channel.rs
 # t-308: the Fit import for labels that wrap at large text
 2004 app/src/ui/search.rs
 # t-604: the regression tests for the fake console's write wait must stay beside the restart helper
@@ -481,6 +483,8 @@
 # t-608: the worker config's lease_check, a field tests shorten and no file sets
 # t-694: delete_branch tells the runner to record the close before the branch goes
 2759 yard/src/worker/mod.rs
+# t-772: the heartbeat sender lists the runner's guards, so yardd frees a dead build hold between registers
+2763 yard/src/worker/mod.rs
 # t-620: the runner's call table gains `remove` (body in runner/remove.rs) and its `events` reports a trailing partial event
 # t-614: the unread-bytes peer test polls with a bound for the peer's end, which macOS kqueue may not show at once
 1749 yard/src/worker/runner.rs
@@ -604,6 +608,8 @@
 2923 yard/src/service/console/tests/threads.rs
 # t-448: the unread rule counts a reaction to the owner's post, and thread reads draw each post's reactions
 1890 yard/src/service/console/topics.rs
+# t-775: a thread row carries `root_files`, its root's files in the shape of `posts[].files`
+1896 yard/src/service/console/topics.rs
 # t-448: the two reaction routes (POST and DELETE /api/posts/{id}/reactions)
 3416 yard/src/service/server.rs
 # t-448: the reactions module and its public items are declared and re-exported here
@@ -843,10 +849,30 @@
 7175 yard/src/ports/job_runner/live/tests.rs
 # t-730: the test order literal gains the new `every_job` field
 9424 yard/src/worker/tests.rs
+# t-650: the settings tests of a role-list alert key stay beside the alert-key tests and their helpers
+2120 yard/src/settings.rs
+# t-650: the copy-closing tests of the condition alerts stay beside the condition tests and their helpers
+# t-650: legacy copies are found by their text (untracked_copies), with a regression test beside the others
+1752 yard/src/store/conditions.rs
+# t-530: a job result's event literal gains its `node` field
+2315 yard/src/cli/tests/parks.rs
+# t-530: the --against-open test of a job node renamed with its brief kept
+2156 yard/src/cli/tests/tickets.rs
+# t-530: job result literals gain `node`, and the test of a renamed job node being gone
+5718 yard/src/conductor/position.rs
+# t-530: job result event literals gain their `node` field
+19241 yard/tests/end_to_end.rs
+# t-530: job result event literals gain their `node` field
+1964 yard/tests/position_fold.rs
+# t-530: the conductor writes the job node's name into each job result and records a build's node when it is sent and reads it back on a reattached job, with the merge of main
+9870 yard/src/conductor/drive.rs
+# t-530: job result event literals gain their `node` field, and the tests of a build's recorded node, taken and reattached, with the merge of main
+19632 yard/tests/end_to_end.rs
 # t-255: merge of main; cards 1 adds the --card flag, `card check` and their dispatch on top of main
 2284 yard/src/cli.rs
 # t-527: the compacted and failed-twice alerts post the rest of a long write list as replies
-1682 yard/src/store/activations.rs
+# t-650: the failed-twice alert's continuation also goes to each copy's topic
+1686 yard/src/store/activations.rs
 # t-740: `yard export --topic` args (subcommand or --topic), its read routing and the client's --out write
 # t-555: merge of main; set to the size after the merge (deploy pick plus main's changes)
 2278 yard/src/cli.rs
@@ -867,6 +893,8 @@
 1874 yard/src/service/console/topics.rs
 # t-208 (roles.md R17): review fix: a removed role's note is refused before the standing rewrite
 5780 yard/src/store/posts.rs
+# t-745: the quick_check guard at start: its module, its error and its two calls in main
+2774 yard/src/service/mod.rs
 # t-702: grew 9815 -> 9822 lines: check_failed calls yard's own ceiling raise, and the check step puts back a raise a dead pass left, on top of the merges of main
 9822 yard/src/conductor/drive.rs
 # t-702: the fold skips check.file_size_only and takes check.ceilings_raised as the new head, not a passed check
@@ -877,12 +905,14 @@
 19390 yard/tests/end_to_end.rs
 # t-718: a worker's register frees its dead holds each time it names its guards, and a test drives it over a real connection
 3131 yard/src/service/workers.rs
+# t-745: Store::bare, so a read-only open builds a Store without migrating
+1652 yard/src/store/mod.rs
 # t-265: the limits leave the code (settings 2) and the merge of main
 9820 yard/src/conductor/drive.rs
 # t-265: the limits leave the code (settings 2) and the merge of main
 5607 yard/src/conductor/position.rs
 # t-265: the limits leave the code (settings 2) and the merge of main
-7219 yard/src/config.rs
+7160 yard/src/config.rs
 # t-265: the limits leave the code (settings 2) and the merge of main
 7633 yard/src/dispatcher.rs
 # t-265: the limits leave the code (settings 2) and the merge of main; a test that the gate brakes by the factor it was given
@@ -921,10 +951,20 @@
 1653 yard/src/store/mod.rs
 # t-208 (roles.md R17): as merged with main, the standing-topic redirect in write_post_seen
 5801 yard/src/store/posts.rs
+# t-745: the quick_check guard at start (the merge of main grew the file by 2 more)
+2776 yard/src/service/mod.rs
+# t-745: Store::bare for the read-only open (the merge of main grew the file by 2 more)
+1654 yard/src/store/mod.rs
+# t-745: the owner lock's two error variants, its module line and the guard in open_configured
+1673 yard/src/store/mod.rs
+# t-745: the owner lock taken in start-up, before the quick_check guard (the merge of main grew the file by 3)
+2777 yard/src/service/mod.rs
+# t-745: the merge of main grew the file by 1 more
+2778 yard/src/service/mod.rs
 # t-255: merge of main; set to the size after the merge (cards 1 on top of main's changes)
 2292 yard/src/cli.rs
-# t-255: merge of main; set to the size after the merge (cards 1 on top of main's changes)
-2273 yard/src/service/authz.rs
+# t-771: grew 2273 -> 2275 lines: the unpark and adopt arm, with its variant's flags in AdoptArgs, no longer fits one line
+2275 yard/src/service/authz.rs
 # t-255: merge of main; set to the size after the merge (cards 1 on top of main's changes)
 2772 yard/src/service/mod.rs
 # t-255: merge of main; set to the size after the merge (cards 1 on top of main's changes)
@@ -935,3 +975,19 @@
 2473 yard/src/service/console/tests/writes.rs
 # t-448: the test of `yard react` and its refusals, beside the other post tests
 1971 yard/src/cli/tests/board.rs
+# t-745: the merge of main added the reactions module line and its re-export
+1675 yard/src/store/mod.rs
+# t-745: the owner lock's shared guard on a writable store: its field, its error variant and its take in open_configured
+1691 yard/src/store/mod.rs
+# t-778: the tests that unpark refuses a questions park, with or without a ruling or --recheck, stay beside the parked_on_questions tests
+2363 yard/src/cli/tests/parks.rs
+# t-208 (roles.md R17): as merged with main, the standing topic's console tests
+2996 yard/src/service/console/tests/threads.rs
+# t-208 (roles.md R17): as merged with main, Direct keeps the standing topic
+1898 yard/src/service/console/topics.rs
+# t-208 (roles.md R17): as merged with main, standing topics opened at start
+2780 yard/src/service/mod.rs
+# t-208 (roles.md R17): as merged with main, the standing topic accessors
+1697 yard/src/store/mod.rs
+# t-208 (roles.md R17): as merged with main, the standing-topic redirect in write_post_seen
+5939 yard/src/store/posts.rs

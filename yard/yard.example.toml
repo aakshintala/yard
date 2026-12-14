@@ -21,7 +21,9 @@ worktrees = "worktrees"
 [repos."example/widgets"]
 # The branch lanes merge in and PRs are opened against.
 base_branch = "main"
-# The local check, run with /bin/sh -c in the worktree.
+# The local check, run with /bin/sh -c in the worktree. Yard's own repo runs
+# its repo-wide file checks first, from the repo root, a few seconds:
+#   check = "sh yard/scripts/repo-checks.sh && ..."
 check = "cargo test"
 # Optional: a shell command that runs the tests named in its arguments. A
 # failed check's failing tests run again once in the worktree, and those
@@ -64,8 +66,9 @@ check_tests = "cargo test -- --exact"
 # pushed head merged with the base branch as fetched then. It runs as the
 # check does (a build slot, check_env, check_timeout_secs) and is meant to
 # take seconds. A failure sends the lane's last build or fix job back once
-# with its output, then parks job_failed. Unset, none runs. Yard's own repo:
-#   merge_check = "sh yard/scripts/merge-check.sh"
+# with its output, then parks job_failed. Unset, none runs. Yard's own repo
+# runs its repo-wide file checks, merge-check.sh among them:
+#   merge_check = "sh yard/scripts/repo-checks.sh"
 # merge_check = "scripts/merge-check.sh"
 # Optional: GitHub logins whose comment on a ticket's issue is a sighting:
 # it ends the ticket's `sighting` hold. Default none.
@@ -511,6 +514,12 @@ worker_token_days = 30
 # The charter file, relative to this file, not to roles.d; a role needs
 # one for a brief.
 # charter = "roles.d/coordinator.md"
+# The role that ratifies a major decision this role makes in its own area
+# when `yard post --kind decision --major` leaves out --to
+# (docs/design/roles.md, section 2b). Another configured role, not this one.
+# Defaults: flywheel for surveyor, surveyor for flywheel and switchyard; any
+# other role has none and needs --to.
+# ratifier = "surveyor"
 # The models the role runs on, a [models] step: one table, a list, or a
 # table of small, normal and deep (docs/design/models.md, section 1).
 # model = { model = "claude-opus-5-5", effort = "medium", family = "anthropic" }
@@ -584,10 +593,13 @@ stale_hours = 4
 absent_minutes = 30
 
 # Who gets the alerts a role acts on (docs/design/console-api.md, Amendment
-# 15): each key names a configured role. The owner gets one when the role is
+# 15): each key names a configured role, or a list of them where the first
+# takes the alert and the rest get a copy. The owner gets one when the role is
 # what it is about, cannot be reached (no connected `yard wait` and no
 # activation that can start), hands it on with `yard alert hand`, or has not
-# answered it for owner_after_minutes (at least 1).
+# answered it for owner_after_minutes (at least 1). The keys after it route the
+# wait conditions' alerts (docs/design/parks.md, section 1); `fit` unset goes
+# to the role `host` names.
 # [alerts]
 # host = "switchyard"
 # github_repo = "switchyard"
@@ -595,6 +607,21 @@ absent_minutes = 30
 # token_cap = "flywheel"
 # activation_failed = "switchyard"
 # owner_after_minutes = 60
+# main = "flywheel"
+# release = "flywheel"
+# quota = "flywheel"
+# ci = "switchyard"
+# fit = "switchyard"
+# github = ["switchyard", "flywheel"]
+# check_outside_main = "flywheel"
+
+# Who takes a question park, by its kind (docs/design/pipeline.md, section 2).
+# A kind named here wins over a role whose `parks` lists `question`; the
+# kinds are design, process and tools.
+# [questions]
+# design = "surveyor"
+# process = "flywheel"
+# tools = "switchyard"
 
 # Optional: pipelines beside the built-in `default` (docs/design/pipeline.md,
 # section 1). Each node is a table under its pipeline, in walk order, with a

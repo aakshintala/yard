@@ -61,6 +61,9 @@ impl Store {
             headline: None,
             quiet: true,
             detail: None,
+            card: None,
+            card_text: None,
+            card_answer: None,
         })?;
         self.conn.execute(
             "INSERT INTO standing_topics (role, topic, at) VALUES (?1, ?2, ?3)",

@@ -193,6 +193,11 @@ impl Store {
         Ok(())
     }
 
+    /// `[alerts]` as this store routes it now.
+    pub fn alerts(&self) -> &crate::config::Alerts {
+        &self.routing.alerts
+    }
+
     /// The routing this store was opened with.
     #[cfg(test)]
     pub(crate) fn routing(&self) -> &super::ParkRouting {
