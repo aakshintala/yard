@@ -171,7 +171,7 @@ By default a list holds only the threads the owner is subscribed to. Under `work
 | `topics[].last_from` | string | The newest post's sender | posts.sender |
 | `topics[].root_text` | string | The root's text, cut at 600 bytes on a character boundary | posts.body |
 | `topics[].root_more` | bool | `root_text` was cut | posts.body |
-| `topics[].root_files` | array | The root's files, in the shape of `posts[].files`, so a thread's entry draws them as the open thread does; `[]` when the root has none; not built (t-775) | files |
+| `topics[].root_files[]` | array | The root's files, in the shape of `posts[].files[]` and the same order; `[]` for a root with none. A thread's entry draws them under `root_text` as the open thread draws them on the root: an image within the entry's width, a row for any other kind (t-775) | files |
 | `topics[].repliers` | string[] | Up to three configured roles that replied, latest first, each once | posts.sender |
 | `topics[].unread` | bool | The owner is subscribed, and it holds a post that is neither the owner's nor an `event` post newer than the owner's last look; with no `reads` row, any such post makes it unread, and a thread holding only the owner's post is not unread | reads, posts |
 | `topics[].activity` | array | One entry per role that is working on the thread or has it (The board, Whether anything is being done), `working` first, then the earliest `since`, a tie going to the role the owner's newest post names first; `[]` when no role is in either state | activations, post_pickups |
@@ -243,7 +243,7 @@ The owner's Direct threads with one role: a row for every thread with no channel
 |---|---|---|---|
 | `role` | string | The role | the path |
 | `standing` | integer or null | The role's standing topic with the owner (roles.md section 10), which the composer always replies in; `null` while the role has none | posts |
-| `topics[].id`, `topics[].title`, `topics[].at`, `topics[].last_at`, `topics[].last_id`, `topics[].last_from`, `topics[].subscribers`, `topics[].root_text`, `topics[].root_more`, `topics[].repliers`, `topics[].unread` | | A thread row, as in `GET /api/topics` | topics |
+| `topics[].id`, `topics[].title`, `topics[].at`, `topics[].last_at`, `topics[].last_id`, `topics[].last_from`, `topics[].subscribers`, `topics[].root_text`, `topics[].root_more`, `topics[].root_files`, `topics[].repliers`, `topics[].unread` | | A thread row, as in `GET /api/topics` | topics |
 | `activity` | array | The entries of the `activity` of the role's Direct threads, one per role: `working` first, then the newest `since`, so the row shows the latest; `[]` when none | as a thread's |
 | `activity[].role`, `activity[].since` | string, ms | As a thread's | as a thread's |
 | `activity[].state` | `working` or `has_it` | As a thread's | as a thread's |
@@ -467,6 +467,14 @@ Fixture: `fixtures/system*.json`: `system.json` a busy day, with a host whose ti
 | `hosts[].waiting.lanes`, `hosts[].waiting.builds`, `hosts[].waiting.jobs` | integer, integer, integer | Tickets whose open row of `ticket_waits` names this host with reason `lane_cap`, `build_slot` or `job_cap`. A row with no host counts on no host | ticket_waits |
 | `hosts[].worker` | object or null | `{version, threads}`: the worker's version and the `test_threads` its latest `capacity` gave (`threads` null until one does). For a host not connected, the last it sent; `null` if it never sent one in this run. A host inside `yardd` gives `yardd`'s version and its own `test_threads` | memory: the worker's `register` and `capacity`; configuration |
 | `hosts[].worker_token` | object or null | The host's worker token, when it needs saying: `state` is `not_issued`, `expires_soon` or `expired`, and `days`, the whole days left, comes with `expires_soon` only. `null` when a token is issued with more than 7 days left, and for a host that runs in process. The System page's host row shows one line: "Worker token not issued", "Worker token expires in <n> days" or "Worker token expired", the last in the warning colour | tokens: the `worker:<host>` rows (identities.md (A worker's token on its link)) |
+| `repo_hosts[].repo`, `repo_hosts[].host` | string, string | One entry per repo (`<owner>/<name>`) and host with a build that held a slot in the last 7 days: a conductor check or a `yard slot run` command (repos.md section 6). Ordered by repo, then host; none gives `[]` | builds |
+| `repo_hosts[].checks_per_ticket` | object or null | `{mean, p90}`: the checks each ticket merged in the 7 days ran on this host; `null` when none merged | builds; events `merge.done` |
+| `repo_hosts[].check_minutes` | object or null | `{median, p90, base_median, base_p90}`, minutes: a check's own run, and its base run; a pair nothing measured is `null`, and the object is `null` when neither was | builds |
+| `repo_hosts[].slot_busy_pct` | number or null | The slot time this repo's builds held over the host's slot time available in the 7 days, percent. Available is the builds cap in effect times how long it was in effect, summed over the 7 days (repos.md section 6); held time counts only up to the cap of its stretch, so it never passes 100; `null` for a host with no cap known | builds |
+| `repo_hosts[].slot_wait_minutes` | object or null | `{median, p90}`, minutes: how long a check waited for its slot; `null` with no check | builds |
+| `repo_hosts[].build_peak_mem_gb` | object or null | `{median, max}`, GB: the peak of a build's process group's summed resident memory, sampled every second. A failed check's rerun and base run are builds of their own. A build that ended before its first sample is left out; `null` when none was sampled | builds |
+| `repo_hosts[].slot_dir_gb` | object[] | `{dir, gb}`: each of the repo's slot directories on the host, as last read; `[]` when not read | memory: the slot directory sizes (repos.md section 3) |
+| `repo_hosts[].job_builds.count`, `repo_hosts[].job_builds.slot_minutes` | integer, number | Builds jobs ran through `yard slot run` that their guard claimed, and the slot minutes they held in the 7 days | builds |
 | `launching.on` | bool | Launching is on | memory (pause state) |
 | `launching.paused_by` | string or null | Who paused: `owner`, a role, `admin` or `red-main`. The console's button is `owner`; `yard pause` is the actor the socket resolves: until tokens are enforced, the `--by` it was given, and `admin` with none | memory |
 | `launching.reason` | string or null | The reason the pause was given (`{"reason"}` on the button, `yard pause --reason`): one line, at most 200 bytes. Cleared by a resume and lost on a restart, as the pause is | memory |
@@ -958,7 +966,21 @@ Five cards describe faults a role repairs. They go to that role, and reach the o
 | A role reached its day's token cap | The role that paces the work | `[alerts] token_cap = "flywheel"` |
 | An activation ended badly twice | The role that runs the machines | `[alerts] activation_failed = "switchyard"` |
 
-Each role key is refused at load unless it names a configured role. The post to the role is the owner's card less the lines written to the owner ("Nothing is needed from you"): the same first line, what it means, and the detail. It is an `alert`, posted once.
+Each role key takes a role's name or a list of names: the first takes the alert and the rest get a copy. A name that is not a configured role, or an empty list, fails config load. A role listed twice counts once. Yard records each copy when it writes it, so the alert's end closes every copy, whatever the list says by then. A copy written before yard recorded them is found by its text, whoever it went to. A role's close of its copy ends an alert a role may close (an activation that ended badly twice), as its close of the first role's post does, and a long writes list continues in the topic of each copy. A dispatch stop's alert goes to each role `[alerts] host` lists as a plain post, with no copy to close.
+
+The same table routes the condition alerts of parks.md section 1, which are not among the five and get no owner card:
+
+| Condition | Key, with its default |
+|---|---|
+| `main:<repo>` | `main = "flywheel"` |
+| `release:<repo>` | `release = "flywheel"` |
+| `quota:<step>` | `quota = "flywheel"` |
+| `ci:<repo>` | `ci = "switchyard"` |
+| `fit:<step>` | `fit`, unset: the role `host` names |
+| `github` | `github = ["switchyard", "flywheel"]` |
+| A failed check outside the repo's main checks (dispatcher) | `check_outside_main = "flywheel"` |
+
+The post to the role is the owner's card less the lines written to the owner ("Nothing is needed from you"): the same first line, what it means, and the detail. It is an `alert`, posted once.
 
 One alert stands for a dead host: worker.md's, raised after `host_alert_secs`. parks.md section 1's `host:<name>` condition still holds the tickets that need the host and counts in the rounds report, but it raises no alert of its own. The host's other conditions, `host:<name>:disk`, `:memory` and `:harness`, keep their alerts after `[waits] alert_after_minutes`, and those go to the role `[alerts] host` names. They are not among the five alerts, so they get no owner card, hand-on or time limit.
 
@@ -971,10 +993,14 @@ The owner gets one of these as an `alert`, built by the card table above, whose 
 | Way | Rule | The opening line |
 |---|---|---|
 | The role hands it on | `yard alert hand <post> --why <text>`, by the alert's role or any role. `yardd` posts the owner's card and subscribes the role that ran it to that card's thread, so the owner's reply reaches it. Refused on a post that is not one of these five alerts, on one whose cause has ended, and on one the owner already has | "<Role>: <its words>" |
-| The role is not there | When the alert is due, the role it would go to is the role the card is about, or cannot be reached: it has no connected `yard wait` (parks.md section 4) and no activation can start for it, whatever the cause: it has none configured, it has no token cap and so may not be started, it is past its cap, or it was not restarted after failing twice. The alert goes to `owner` at once and not to the role | "<Role> would have had this and is not running." When the role is the card's subject: "This is about <role>, which would have had it." |
+| The role is not there | When the alert is due, the role it would go to is the role the card is about, or cannot be reached: it has not been present for `[alerts] present_minutes` (default 20) and no activation can start for it, whatever the cause: it has none configured, it has no token cap and so may not be started, it is past its cap, or it was not restarted after failing twice. The alert goes to `owner` at once and not to the role | "<Role> would have had this and is not running." When the role is the card's subject: "This is about <role>, which would have had it." |
 | The role goes quiet | The cause is still open and `[alerts] owner_after_minutes` (default 60) have passed since the alert or the role's last reply on it, whichever is later. A reply of any kind counts and starts the time again | "<Role> has had this for <duration> and last answered <duration> ago." (or "has not answered") |
 
 - The owner gets a card at most once per alert, whichever way comes first.
+- A role is present while it has a connected `yard wait` (parks.md section 4), and for `[alerts] present_minutes` after its last `yard wait` ended or its last write (a post, or a record on a ticket: an unpark, answer, move, ruling or note), whichever is later. A role between two waits is present. Writes are read from the store, so a restart does not forget them.
+- When `yardd` starts, every role counts as present for `present_minutes` from the start, since waiters reconnect after a restart. No alert reaches the owner as "not there" inside that window; one still due after it is judged then.
+- When more than three owner cards come due in one pass, `yardd` posts one card instead: "<n> things wait on you", a line per alert with its opening line and a link to its thread, where its controls are. Each alert still counts as sent, so none is sent again.
+- Nothing else `yardd` writes is addressed to the owner: the cards in this table, the stale-park, red-main, failing-check and recorded-answer cards, and a park or question whose taker is the owner.
 - A waiter on the host that is down does not count. For a host's alert, a `yard wait` whose connection comes from that host is not a connected waiter, since a dead machine's connection can stay half open. A role whose only waiter is there, and for which no activation can start, is not there, and the owner gets the card at once. An activation that can start still reaches the role: activations run beside `yardd`, which is up if it is writing the alert. It can start only while `[service] host`'s job runner is connected and the role has not failed twice and been left unrestarted. With no worker of the failed host connected since `yardd` started, its address is not known, and a waiter from any address does not count.
 - A host that is down: the role decides whether the machine may return. Forgetting a host loses work that was not pushed, and hardware is the owner's, so the role hands the card on when the machine needs hands or is gone for good.
 - The token cap: the role decides whether the work can wait for the reset, and hands the card on when it cannot, since the number is the owner's (roles.md).
@@ -1621,7 +1647,10 @@ The notification sheet and System's notifications card. Fixture: `fixtures/push.
 | `key_made_at` | string | When the pair was made, RFC 3339 in UTC (`2026-12-11T14:20:05Z`) | the key file's time |
 | `contact` | boolean | Whether `[console] push_contact` is set; while it is not, "Turn on" is refused 409 `contact` | config |
 | `settings.permission`, `settings.needs_you`, `settings.alerts`, `settings.replies` | boolean | The four switches | `push_switches` |
+| `app_off` | string or null | Why nothing goes to the Yard app (app.md, Notifications): "Push to the app is off: set <names> in [console]", naming each unset `apns_key_file`, `apns_key_id`, `apns_team_id` and `apns_topic`, or why the key file was refused. Null while push to the app is set up. Never the key's path or contents | config, the key file's mode |
+| `app_key_refused` | boolean | `app_off` is the key file refused, which System shows too | as above |
 | `devices[].id` | integer | The device; `DELETE /api/push/subscriptions/{id}` removes it, and a console it belongs to sends it in `X-Yard-Visible` | `push_subscriptions` |
+| `devices[].kind` | string | `web` for an installed console, `apns` for the Yard app | `push_subscriptions` |
 | `devices[].label` | string | The name the owner gave it when turning notifications on: 1 to 40 characters, filled in from the browser (`iPhone, Safari`, or `This device`) | as above |
 | `devices[].added_at` | ms | When it was subscribed | as above |
 | `devices[].last_sent_at` | ms or null | When a notification last reached its push service; null before the first | as above |
@@ -1655,6 +1684,7 @@ System answers three things in order: is anything wrong, what is it doing, what 
 | Trouble | A red main, by repo. A job running longer than `console.stuck_minutes`, by ticket. A host that is not connected. A host past its disk or memory guard. A backup that failed or is over 36 hours old. Each `conditions[]` and `trouble[]` entry the read gives. A trouble sentence links to its ticket or thread when it has one |
 | Needs attention | A card of rows, worst first: each trouble, each subscription that runs out before its reset, and each host whose lanes are all taken while tickets wait. A row holds its mark, what is wrong, and one line of what is being done or what it holds up, and opens its ticket, thread or section. With none: "Nothing needs attention." Nothing here reaches Inbox |
 | Machines | A table, one row per host: Machine, Lanes, Builds, Jobs, Disk, Memory, Worker. Lanes, Builds and Jobs are a dot per slot, filled when in use and a ring when free, with no figures: the dots are the count. The cell's accessible name and tooltip give them, "<u> of <c> lanes in use, <n> tickets waiting". Filled dots are the good colour, full or not: full lanes are what a busy yard looks like. They turn the watch colour only while tickets wait for that resource, with "+<n> waiting" after them. Disk and Memory are a status mark and "<n> GB free": bad past the host's floor (`hosts[].past`), watch within twice it. Worker is the worker's version and thread count, and when `hosts[].worker_token` is not null (identities.md (A worker's token on its link)) its line with the watch mark, or the bad mark once expired |
+| Builds | A table under the hosts, one row per entry of `repo_hosts[]`: repo, host, checks per ticket, check, base run, slots busy, slot wait, peak memory, slot directories and job builds. A pair reads "median / p90" (checks per ticket "mean / p90", peak memory "median / most"), with its unit in the column heading (min, GB, %). A field with no data shows "–". With no entry it is one line: "No checks in the last 7 days" |
 | A machine not connected | Its row holds the bad mark, its name and "not connected since <time>" across its cells; the vitals count it; and Needs attention has a row for it saying what its lanes hold up |
 | Work | A heading with "<n> running, <m> parked, <k> waiting" and a switch between the three lists, Running first. A row is one line: the ticket's id, its title, and for Running the step, the host and the time so far; for Parked the cause, the role and the park's age, newest first; for Waiting why it has not started. Waiting is every ready ticket that has no lane. A row opens the ticket |
 | Fuel | A heading with "<k> of <n> run out before their reset". One row per subscription: its name; "<n>% left"; a runway; the outcome; and "resets <day>". Rows are ordered by what will be left at reset, least first |

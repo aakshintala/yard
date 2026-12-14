@@ -12,7 +12,4 @@ ports::job_runner::live::tests::sccache::a_relative_wrapper_is_started_from_the_
 ports::job_runner::live::tests::sccache::a_stopped_check_leaves_the_shared_sccache_server_running t-751
 ports::job_runner::live::tests::sccache::a_stopped_model_job_leaves_the_shared_sccache_server_running t-751
 ports::job_runner::live::tests::sccache::a_timed_out_check_leaves_the_shared_sccache_server_running t-751
-# Overflows its 1.5 MiB stack on macOS since #1157 and aborts the lib test binary (t-771).
-cli::tests::basics::a_ticket_command_parses_in_a_bounded_stack t-771
-# Races yardd's close on macOS: set_read_timeout gets EINVAL (t-773).
-a_connection_over_the_cap_gets_an_error_and_an_idle_one_is_closed t-773
+ui_tests::an_answer_to_an_older_read_does_not_replace_a_newer_one t-800

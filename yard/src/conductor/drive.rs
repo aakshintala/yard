@@ -11,7 +11,7 @@ use super::event::{Event, Listed, Skipped};
 use super::evidence;
 use super::fix_quotes;
 use super::measure::measure;
-use super::pipeline::{Node, Pipeline, Session};
+use super::pipeline::{Brief, Node, NodeType, Pipeline, Session};
 use super::position::{
     CheckFailed, Facts, LOST_CHECKS, MergeRepair, MergeResolved, Position, REPAIRED_MERGE_FAILED,
     Repaired, Shape, environment_seen, failed_checks, next_step, place, spec_gap_seen, stuck_seen,
@@ -1543,6 +1543,13 @@ impl Conductor<'_> {
         Ok(fix_quotes::latest_quotes(&verifies, open))
     }
 
+    /// The jobs `yard job stop` stopped on a ticket. Its own frame keeps the
+    /// folded facts off `run_job`'s stack.
+    #[inline(never)]
+    fn stopped_jobs(&self, ticket: TicketId) -> Result<Vec<(JobId, String)>, ConductorError> {
+        Ok(Facts::fold(&self.events(ticket)?).stopped)
+    }
+
     fn events(&self, ticket: TicketId) -> Result<Vec<Event>, ConductorError> {
         let rows = self.store.counting(self.store.events(ticket)?)?;
         let read = |row| {
@@ -2187,6 +2194,7 @@ impl Conductor<'_> {
                     questions,
                     description,
                     warning,
+                    node: self.job_node(ticket, facts, step, Brief::Questions),
                 };
                 // Questions park the ticket. `questions.done` and the park go
                 // in together, so an answer cannot land between them and be
@@ -2263,6 +2271,7 @@ impl Conductor<'_> {
                     job,
                     report: result.log,
                     verdict: Some(verdict),
+                    node: self.job_node(ticket, facts, step, Brief::Diagnose),
                 }
             }
             Step::Build => return self.build_step(at, brief),
@@ -2564,6 +2573,24 @@ impl Conductor<'_> {
     /// Launch a job of `kind` for [`Self::step`] and wait for it: each job
     /// reads the tier when it launches, since a role may have changed it
     /// since this pass started and a step may launch more than one job.
+    /// The name of the `job` node of brief `brief` a result of `step`
+    /// is of: the one the walk stops at, else the pipeline's first of that
+    /// brief (a fix or a repair the merge guard or a failed check sent).
+    fn job_node(&self, ticket: &Ticket, facts: &Facts, step: Step, brief: Brief) -> Option<String> {
+        let shape = self.shape(ticket);
+        let pipeline = shape.pipeline;
+        pipeline
+            .job_due(shape, facts, step)
+            .filter(|node| node.kind == NodeType::Job(brief))
+            .or_else(|| {
+                pipeline
+                    .nodes
+                    .iter()
+                    .find(|node| node.kind == NodeType::Job(brief))
+            })
+            .map(|node| node.name.clone())
+    }
+
     fn step_job(
         &self,
         at: StepRun<'_>,
@@ -2684,7 +2711,15 @@ impl Conductor<'_> {
             false => self.git.current_head(worktree)?,
         };
         self.save_wip(ticket.id, job)?;
-        Ok(self.append(ticket.id, &Event::Built { job, commit })?)
+        // The result is of the node the job was sent for, which a restart on
+        // a changed config does not change, whether the job was taken or
+        // reattached to; a job from before it was recorded is of the node
+        // the config names now.
+        let node = self
+            .store
+            .job_producer(job)?
+            .or_else(|| self.job_node(ticket, facts, step, Brief::Build));
+        Ok(self.append(ticket.id, &Event::Built { job, commit, node })?)
     }
 
     /// [`Self::step`]'s `Check` arm, in its own frame (t-470).
@@ -3480,6 +3515,7 @@ impl Conductor<'_> {
             unclaimed,
             evidence_notes,
             claims,
+            node: self.job_node(ticket, facts, Step::Fix, Brief::Fix),
         });
         let rows = events
             .iter()
@@ -5142,7 +5178,11 @@ impl Conductor<'_> {
         // parks with no second repair (parks.md section 3a).
         let event = match commit == failure.commit {
             true => Event::CheckUnchanged { job, commit },
-            false => Event::CheckRepaired { job, commit },
+            false => Event::CheckRepaired {
+                job,
+                commit,
+                node: self.job_node(ticket, facts, Step::Check, Brief::Repair),
+            },
         };
         Ok(self.append(ticket.id, &event)?)
     }
@@ -6607,6 +6647,13 @@ impl Conductor<'_> {
                 use crate::conductor::pipeline::{Brief, NodeType};
                 let ticket = self.store.ticket(spec.ticket)?;
                 let facts = Facts::fold(&self.events(spec.ticket)?);
+                // A build's result is of the node it was sent for, which a
+                // restart on a changed config must still read back.
+                if author == "build"
+                    && let Some(node) = self.job_node(&ticket, &facts, step, Brief::Build)
+                {
+                    self.store.set_job_producer(job.id, &node)?;
+                }
                 let shape = self.shape(&ticket);
                 let named = match author {
                     "merge" => None,
@@ -6781,7 +6828,7 @@ impl Conductor<'_> {
             && self.store.handoff(job)?.is_none();
         // A job `yard job stop` stopped parks, with no retry or check repair,
         // also when it ended well before the stop reached it.
-        let stopped = Facts::fold(&self.events(spec.ticket)?).stopped;
+        let stopped = self.stopped_jobs(spec.ticket)?;
         let stopped = stopped.into_iter().find(|(stopped, _)| *stopped == job);
         // A build or fix that succeeded is saved once the conductor has
         // committed what it left, so the saved head is the one `build.done`

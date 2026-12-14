@@ -326,6 +326,7 @@
   ],
   "root_text": "Can the merge queue run on the box now, or is the box still too small?",
   "root_more": false,
+  "root_files": [],
   "repliers": [
     "coordinator",
     "switchyard",

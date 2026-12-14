@@ -34,10 +34,12 @@ fn pushed(world: &World, id: TicketId) {
                 questions: Vec::new(),
                 description: Default::default(),
                 warning: None,
+                node: None,
             },
             Event::Built {
                 job: JobId(2),
                 commit: sha("a"),
+                node: None,
             },
             Event::Checked {
                 job: JobId(3),
@@ -926,6 +928,70 @@ fn system_gives_each_hosts_cpu_pressure_median_and_p90() {
     assert_eq!(
         host(&json_of(&world, "/api/system")),
         json!({"median": 50, "p90": 90, "samples": 10})
+    );
+}
+
+/// repos.md section 6: `repo_hosts` gives each repo and host with a build
+/// in the last 7 days its figures, in minutes, GB and percent, with null for
+/// one nothing measured; no build gives an empty list.
+#[test]
+fn api_system_gives_each_repo_and_hosts_build_measures() {
+    let world = world("system-builds", Duration::from_secs(5));
+    assert_eq!(json_of(&world, "/api/system")["repo_hosts"], json!([]));
+    let hold = |key: &str, until_ms| crate::store::SlotHold {
+        key: key.to_string(),
+        host: "lane-host".to_string(),
+        ticket: None,
+        repo: "example/widgets".to_string(),
+        slot: 1,
+        builds: None,
+        mem_mb: 0,
+        disk_gb: 0,
+        until_ms,
+        claim_by_ms: None,
+        guard_pid: None,
+    };
+    let store = &world.store;
+    store.keep_slot_hold(&hold("check", None)).unwrap();
+    store.note_build_wait("check", 90_000).unwrap();
+    world.clock.advance(Duration::from_secs(600));
+    let measure = crate::ports::job_runner::BuildMeasure {
+        peak_mem_mb: Some(3072),
+        run_ms: Some(360_000),
+        ..Default::default()
+    };
+    store.note_build_measure("check", &measure).unwrap();
+    store.drop_slot_hold("check").unwrap();
+    let mut job = hold("job", Some(i64::MAX));
+    job.claim_by_ms = Some(i64::MAX);
+    store.keep_slot_hold(&job).unwrap();
+    store.claim_slot_hold("job", Some(1)).unwrap();
+    world.clock.advance(Duration::from_secs(300));
+    store.drop_slot_hold("job").unwrap();
+
+    let value = json_of(&world, "/api/system");
+    let builds = value["hosts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|h| h["name"] == "lane-host")
+        .unwrap()["builds"]
+        .as_f64()
+        .unwrap();
+    let busy = (15.0 * 100.0 / (builds * 7.0 * 24.0 * 60.0) * 10.0).round() / 10.0;
+    assert_eq!(
+        value["repo_hosts"],
+        json!([{
+            "repo": "example/widgets",
+            "host": "lane-host",
+            "checks_per_ticket": null,
+            "check_minutes": {"median": 6.0, "p90": 6.0, "base_median": null, "base_p90": null},
+            "slot_busy_pct": busy,
+            "slot_wait_minutes": {"median": 1.5, "p90": 1.5},
+            "build_peak_mem_gb": {"median": 3.0, "max": 3.0},
+            "slot_dir_gb": [],
+            "job_builds": {"count": 1, "slot_minutes": 5.0},
+        }])
     );
 }
 

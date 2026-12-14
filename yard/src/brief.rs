@@ -5,6 +5,7 @@
 //! Parts 1 to 3 are the stable part: the same bytes for every activation
 //! of a role until the preamble, the charter or an `always` lesson changes.
 
+use crate::config::authority::AUTHORITY_TITLE;
 use crate::config::{ASK_MAX_BYTES, PREAMBLE_MAX_BYTES, Role};
 use crate::store::{
     ALWAYS_HEADING, Commitment, CommitmentState, Decision, DecisionKind, EarlierActivation, Lesson,
@@ -77,6 +78,10 @@ pub enum BriefError {
     Preamble(usize),
     #[error("the charter is {size} bytes with its heading, more than charter_max_bytes {max}")]
     Charter { size: usize, max: usize },
+    #[error(
+        "the authority file is {size} bytes with its heading, more than authority_max_bytes {max}"
+    )]
+    Authority { size: usize, max: usize },
     #[error(
         "briefs/triage.md is {size} bytes, more than half of the triage role's \
          subject_max_bytes {max}"
@@ -225,14 +230,16 @@ struct About {
 }
 
 /// Build the brief `role` would get for `subject`. `preamble` is
-/// `briefs/activation.md` and `charter` the role's charter; `triage` is what
-/// a triage brief adds. Reads only.
+/// `briefs/activation.md`, `authority` the authority file and `charter` the
+/// role's charter; `triage` is what a triage brief adds. Reads only.
+#[allow(clippy::too_many_arguments)] // the fixed texts are read by the caller, fresh each brief
 pub fn build(
     store: &Store,
     name: &str,
     role: &Role,
     subject: Subject,
     preamble: &str,
+    authority: &str,
     charter: &str,
     triage: &Triage,
 ) -> Result<Brief, BriefError> {
@@ -245,6 +252,13 @@ pub fn build(
     if preamble_part.text.len() > PREAMBLE_MAX_BYTES + crate::briefs::PATH_MAX_BYTES {
         return Err(BriefError::Preamble(preamble_part.text.len()));
     }
+    let authority_part = whole(AUTHORITY_TITLE, authority, role.authority_max_bytes);
+    if authority_part.text.len() > role.authority_max_bytes {
+        return Err(BriefError::Authority {
+            size: authority_part.text.len(),
+            max: role.authority_max_bytes,
+        });
+    }
     let charter_part = whole("Charter", charter, role.charter_max_bytes);
     if charter_part.text.len() > role.charter_max_bytes {
         return Err(BriefError::Charter {
@@ -253,7 +267,12 @@ pub fn build(
         });
     }
     let (always_part, lessons_always) = always(store, name, role)?;
-    let mut parts = vec![preamble_part, charter_part, hold(always_part)];
+    let mut parts = vec![
+        preamble_part,
+        authority_part,
+        charter_part,
+        hold(always_part),
+    ];
     let stable_bytes = parts.iter().map(|part| part.text.len()).sum();
     parts.push(hold(commitments(store, name, role, &about)?));
     // The subject first: a `tool:` lesson matches the subject as rendered.
@@ -2446,6 +2465,7 @@ mod tests {
     };
 
     const PREAMBLE: &str = include_str!("../briefs/activation.md");
+    const AUTHORITY: &str = "## Kept for the owner\n\n- Credentials.\n";
     const CHARTER: &str = "# Coordinator\n\n## Standing rules\n\n- Never merge past red CI.\n";
     const ROLE: &str = "coordinator";
     const REPO: &str = "example/widgets";
@@ -2458,6 +2478,7 @@ mod tests {
             role,
             subject,
             PREAMBLE,
+            AUTHORITY,
             CHARTER,
             &Triage::default(),
         )
@@ -2551,7 +2572,10 @@ mod tests {
         };
         let on = |role: &Role, post: &Post| {
             let subject = Subject::parse(&format!("post:{}", post.id)).unwrap();
-            build(&store, ROLE, role, subject, PREAMBLE, CHARTER, &triage).unwrap()
+            build(
+                &store, ROLE, role, subject, PREAMBLE, AUTHORITY, CHARTER, &triage,
+            )
+            .unwrap()
         };
         let built = on(&Role::default(), &note);
         let subject = part(&built, "Subject");
@@ -2591,7 +2615,10 @@ mod tests {
             ..Role::default()
         };
         let subject = Subject::parse(&format!("post:{}", note.id)).unwrap();
-        let error = build(&store, ROLE, &small, subject, PREAMBLE, CHARTER, &triage).unwrap_err();
+        let error = build(
+            &store, ROLE, &small, subject, PREAMBLE, AUTHORITY, CHARTER, &triage,
+        )
+        .unwrap_err();
         assert!(matches!(error, BriefError::TriageText { .. }), "{error}");
 
         // The least budget the triage role may have keeps every instruction.
@@ -2675,7 +2702,10 @@ mod tests {
             ..Role::default()
         };
         let subject = Subject::parse(&format!("post:{}", note.id)).unwrap();
-        let built = build(&store, ROLE, &role, subject, PREAMBLE, CHARTER, &triage).unwrap();
+        let built = build(
+            &store, ROLE, &role, subject, PREAMBLE, AUTHORITY, CHARTER, &triage,
+        )
+        .unwrap();
         let text = part(&built, "Subject");
         assert!(text.len() <= crate::config::MIN_TRIAGE_SUBJECT_BYTES);
         // The last role's line is the last in the part, so nothing was cut
@@ -2712,7 +2742,10 @@ mod tests {
                 .collect(),
             text: triage.text.clone(),
         };
-        let error = build(&store, ROLE, &role, subject, PREAMBLE, CHARTER, &many).unwrap_err();
+        let error = build(
+            &store, ROLE, &role, subject, PREAMBLE, AUTHORITY, CHARTER, &many,
+        )
+        .unwrap_err();
         assert!(matches!(error, BriefError::TriageRoles { .. }), "{error}");
 
         // One-line forms that cannot fit are an error naming the budget key,
@@ -2728,7 +2761,10 @@ mod tests {
                 })
                 .unwrap();
         }
-        let error = build(&store, ROLE, &role, subject, PREAMBLE, CHARTER, &triage).unwrap_err();
+        let error = build(
+            &store, ROLE, &role, subject, PREAMBLE, AUTHORITY, CHARTER, &triage,
+        )
+        .unwrap_err();
         assert!(matches!(error, BriefError::TriageLists { .. }), "{error}");
         assert!(error.to_string().contains("subject_max_bytes"), "{error}");
     }
@@ -3593,6 +3629,7 @@ mod tests {
             &role,
             subject,
             PREAMBLE,
+            AUTHORITY,
             &at_cap,
             &Triage::default(),
         )
@@ -3606,6 +3643,7 @@ mod tests {
             &role,
             subject,
             PREAMBLE,
+            AUTHORITY,
             &over,
             &Triage::default(),
         )
@@ -3705,6 +3743,7 @@ mod tests {
             &Role::default(),
             Subject::parse(&format!("topic:{}", other.id)).unwrap(),
             PREAMBLE,
+            AUTHORITY,
             CHARTER,
             &Triage::default(),
         )
@@ -4781,204 +4820,5 @@ mod tests {
         assert!(!decisions.contains("left out"), "{decisions}");
     }
 
-    #[test]
-    fn a_due_subject_on_a_topic_or_a_post_trigger_takes_the_ticket_of_its_record() {
-        let (store, _clock) = store();
-        let t1 = ticket(&store, "subject", &[]).id;
-        let other = ticket(&store, "other", &[]).id;
-        decide(&store, Some(t1), "RULE ON T1", NewReach::default());
-        decide(&store, Some(other), "RULE ON OTHER", NewReach::default());
-        let root = write(&store, PostKind::Note, Some(t1), "A topic.");
-        let on_topic = store
-            .add_commitment(ROLE, &format!("topic:{}:closed", root.id), "follow up", 30)
-            .unwrap();
-        let on_post = store
-            .add_commitment(ROLE, "post:note", "answer the note", 30)
-            .unwrap();
-        // The note that fires `post:note` is about `t1`.
-        write(&store, PostKind::Note, Some(t1), "Another note.");
-        store.close_topic(root.id, "owner", None).unwrap();
-        assert_eq!(store.commitment(on_topic.id).unwrap().ticket, None);
-        assert_eq!(store.commitment(on_post.id).unwrap().ticket, None);
-        for commitment in [on_post.id, on_topic.id] {
-            let built = brief(&store, &format!("due:{commitment}"));
-            let decisions = part(&built, "Decisions");
-            assert!(
-                decisions.contains("RULE ON T1"),
-                "{commitment}: {decisions}"
-            );
-            assert!(!decisions.contains("RULE ON OTHER"), "{decisions}");
-        }
-    }
-
-    #[test]
-    fn a_due_subject_on_a_topic_closed_by_a_ticketless_answer_takes_the_topics_ticket() {
-        let (store, _clock) = store();
-        let t1 = ticket(&store, "subject", &[]).id;
-        let other = ticket(&store, "other", &[]).id;
-        decide(&store, Some(t1), "RULE ON T1", NewReach::default());
-        decide(&store, Some(other), "RULE ON OTHER", NewReach::default());
-        let root = write(&store, PostKind::Question, Some(t1), "A topic?");
-        let on_topic = store
-            .add_commitment(ROLE, &format!("topic:{}:closed", root.id), "follow up", 30)
-            .unwrap();
-        // The answer names no ticket, though its topic is on `t1`.
-        let answer = NewPost {
-            sender: ROLE.to_string(),
-            addressee: Some("surveyor".to_string()),
-            kind: PostKind::Answer,
-            ticket: None,
-            reply_to: Some(root.id),
-            body: "Done.".to_string(),
-        };
-        store.new_post(&answer).unwrap();
-        let fired = store.commitment(on_topic.id).unwrap();
-        assert!(fired.fired_post.is_some());
-        let built = brief(&store, &format!("due:{}", on_topic.id));
-        let decisions = part(&built, "Decisions");
-        assert!(decisions.contains("RULE ON T1"), "{decisions}");
-        assert!(!decisions.contains("RULE ON OTHER"), "{decisions}");
-    }
-
-    #[test]
-    fn a_topic_closed_by_an_answer_naming_another_ticket_takes_the_topics_ticket() {
-        let (store, _clock) = store();
-        let a = ticket(&store, "subject", &[]).id;
-        let b = ticket(&store, "other", &[]).id;
-        decide(&store, Some(a), "RULE ON A", NewReach::default());
-        decide(&store, Some(b), "RULE ON B", NewReach::default());
-        let repo_rule_a = NewReach {
-            repos: vec![REPO.to_string()],
-            ..repo_rule(REPO)
-        };
-        decide(&store, Some(a), "REPO RULE", repo_rule_a);
-        lesson(&store, &[&format!("ticket:{a}")], "LESSON ON A");
-        lesson(&store, &[&format!("ticket:{b}")], "LESSON ON B");
-        let root = write(&store, PostKind::Question, Some(a), "A topic?");
-        let on_topic = store
-            .add_commitment(ROLE, &format!("topic:{}:closed", root.id), "follow up", 30)
-            .unwrap();
-        let answer = NewPost {
-            sender: ROLE.to_string(),
-            addressee: Some("surveyor".to_string()),
-            kind: PostKind::Answer,
-            ticket: Some(b),
-            reply_to: Some(root.id),
-            body: "Done.".to_string(),
-        };
-        store.new_post(&answer).unwrap();
-        let fired = store.commitment(on_topic.id).unwrap();
-        assert!(fired.fired_post.is_some());
-        assert_eq!(fired.ticket, None);
-        let built = brief(&store, &format!("due:{}", on_topic.id));
-        let decisions = part(&built, "Decisions");
-        assert!(decisions.contains("RULE ON A"), "{decisions}");
-        assert!(decisions.contains("REPO RULE"), "{decisions}");
-        assert!(!decisions.contains("RULE ON B"), "{decisions}");
-        let text = built.text();
-        assert!(text.contains("LESSON ON A"), "{text}");
-        assert!(!text.contains("LESSON ON B"), "{text}");
-    }
-
-    #[test]
-    fn a_post_commitment_fired_by_a_ticketed_post_takes_that_posts_ticket() {
-        let (store, _clock) = store();
-        let a = ticket(&store, "subject", &[]).id;
-        let b = ticket(&store, "other", &[]).id;
-        decide(&store, Some(a), "RULE ON A", NewReach::default());
-        decide(&store, Some(b), "RULE ON B", NewReach::default());
-        lesson(&store, &[&format!("ticket:{a}")], "LESSON ON A");
-        lesson(&store, &[&format!("ticket:{b}")], "LESSON ON B");
-        let on_post = store
-            .add_commitment(ROLE, "post:note", "answer the note", 30)
-            .unwrap();
-        write(&store, PostKind::Note, Some(a), "A note.");
-        let fired = store.commitment(on_post.id).unwrap();
-        assert!(fired.fired_post.is_some());
-        assert_eq!(fired.ticket, None);
-        let built = brief(&store, &format!("due:{}", on_post.id));
-        let decisions = part(&built, "Decisions");
-        assert!(decisions.contains("RULE ON A"), "{decisions}");
-        assert!(!decisions.contains("RULE ON B"), "{decisions}");
-        let text = built.text();
-        assert!(text.contains("LESSON ON A"), "{text}");
-        assert!(!text.contains("LESSON ON B"), "{text}");
-    }
-
-    #[test]
-    fn the_longest_names_the_config_allows_keep_each_left_out_line_whole() {
-        let role_name = "r".repeat(crate::config::MAX_NAME_BYTES);
-        let repo = format!("example/{}", "w".repeat(crate::config::MAX_REPO_BYTES - 8));
-        let (store, clock) = store();
-        let t1 = store
-            .new_ticket(&NewTicket {
-                repo: repo.clone(),
-                ..crate::store::testing::new_ticket("subject", &[])
-            })
-            .unwrap()
-            .id;
-        let evidence = write(&store, PostKind::Note, Some(t1), "evidence");
-        for n in 0..200 {
-            store
-                .add_commitment(&role_name, "ticket:t-1:merged", &format!("c {n}"), 1000)
-                .unwrap();
-            let new = NewLesson {
-                role: role_name.clone(),
-                kind: LessonKind::Fact,
-                scopes: vec!["ticket:t-1".to_string()],
-                evidence: format!("P-{}", evidence.id),
-                text: format!("lesson {n} {}", "x".repeat(60)),
-                replaces: None,
-            };
-            store.add_lesson(&new, 8000).unwrap();
-        }
-        for n in 0..30 {
-            clock.advance(Duration::from_secs(1));
-            let reach = NewReach {
-                repos: vec![repo.clone()],
-                ..repo_rule(&repo)
-            };
-            decide(
-                &store,
-                Some(t1),
-                &format!("repo rule {n} {}", "y".repeat(60)),
-                reach,
-            );
-        }
-        let min = crate::config::MIN_PART_BYTES;
-        let role = Role {
-            commitments_max_bytes: min,
-            lessons_matched_max_bytes: min,
-            decisions_max_bytes: min,
-            ..Role::default()
-        };
-        let subject = Subject::parse(&format!("topic:{}", evidence.id)).unwrap();
-        let built = build(
-            &store,
-            &role_name,
-            &role,
-            subject,
-            PREAMBLE,
-            CHARTER,
-            &Triage::default(),
-        )
-        .unwrap();
-        for (name, line) in [
-            ("Commitments", format!("--role {role_name}`")),
-            (
-                "Lessons for this subject",
-                format!("--role {role_name} --subject {subject}`"),
-            ),
-            ("Decisions", format!("--repo {repo}`")),
-        ] {
-            let text = part(&built, name);
-            assert!(text.len() <= min, "{name}: {}", text.len());
-            let last = text.trim_end().lines().last().unwrap();
-            assert!(last.ends_with(&line), "{name}: {last}");
-            assert!(
-                last.split(' ').next().unwrap().parse::<usize>().is_ok(),
-                "{last}"
-            );
-        }
-    }
+    mod due_subjects;
 }

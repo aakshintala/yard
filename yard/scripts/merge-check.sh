@@ -18,6 +18,7 @@
 # its own as well (a read-only target dir, no network), so main's failure
 # counts only with rustc's `error: could not compile` in its output.
 #
+# MERGE_CHECK_VERSIONS_DONE: set by repo-checks.sh, which ran the listing.
 # Usage: merge-check.sh [<crate dir>], default the directory above this script.
 # CARGO names the cargo to run, default `cargo`.
 set -eu
@@ -31,49 +32,23 @@ for path in "$migrations" "$checks"; do
   fi
 done
 
-# The listed groups, one line each: `<version> <slug> <slug>...`, slugs sorted.
-# The block's quoted strings and its `&[` and `]` are read in order, past
-# its first line (the type and the outer `&[`): the version, then the slugs
-# between `&[` and `]`, then the reason, skipped.
-listed=$(
-  sed -n '/^const SHARED_VERSIONS/,/^];/p' "$checks" | sed 1d |
-    grep -o '"[^"]*"\|&\[\|\]' |
-    awk '
-      /^&\[$/ { inside = 1; slugs = ""; next }
-      /^\]$/ {
-        if (inside && version != "") print version slugs
-        inside = 0; version = ""; next
-      }
-      {
-        text = substr($0, 2, length($0) - 2)
-        if (inside) { slugs = slugs " " text; next }
-        if (text ~ /^[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]$/) version = text
-      }
-    ' |
-    while read -r version rest; do
-      printf '%s %s\n' "$version" "$(printf '%s\n' $rest | sort | tr '\n' ' ' | sed 's/ $//')"
-    done
-)
-
-# Every migration, one line each: `<version> <file name>`, in name order.
-names=$(cd "$migrations" && ls -1 -- *.sql | sort)
-failed=0
-for version in $(printf '%s\n' "$names" | sed 's/_.*//' | sort | uniq -d); do
-  files=$(printf '%s\n' "$names" | grep "^${version}_")
-  slugs=$(printf '%s\n' "$files" | sed "s/^${version}_//; s/\.sql\$//" | sort | tr '\n' ' ' | sed 's/ $//')
-  if printf '%s\n' "$listed" | grep -qxF "$version $slugs"; then
-    continue
+# The migration listing is `migration_clashes` in repo-checks.sh, which also
+# runs it over its once-listed files; run alone, this lists the directory once.
+# MERGE_CHECK_VERSIONS_DONE says the caller already ran it.
+if [ -z "${MERGE_CHECK_VERSIONS_DONE:-}" ]; then
+  REPO_CHECKS_LIB=1
+  . "$(dirname "$0")/repo-checks.sh"
+  names=$(mktemp)
+  (cd "$migrations" && ls -1 -- *.sql) >"$names"
+  if ! migration_clashes "${migrations#"$PWD"/}" "$checks" "$names"; then
+    rm -f "$names"
+    echo "Rename the newer migration to a version after every migration on the base branch:"
+    echo "the UTC time it is written, as YYYYMMDDHHMM (contracts.md, Migrations)."
+    exit 1
   fi
-  failed=1
-  echo "migration version $version is in more than one file:"
-  printf '%s\n' "$files" | sed "s|^|  ${migrations#"$PWD"/}/|"
-done
-if [ "$failed" -ne 0 ]; then
-  echo "Rename the newer migration to a version after every migration on the base branch:"
-  echo "the UTC time it is written, as YYYYMMDDHHMM (contracts.md, Migrations)."
-  exit 1
+  rm -f "$names"
+  echo "merge-check.sh: no two migrations share a version outside SHARED_VERSIONS"
 fi
-echo "merge-check.sh: no two migrations share a version outside SHARED_VERSIONS"
 
 # The clippy recheck. Outside a clone, or with no origin/main, there is no
 # main to have moved.

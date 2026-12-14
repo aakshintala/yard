@@ -362,11 +362,12 @@ pub(super) fn activation_command(
             .map_err(|error| CliError::Usage(format!("{}: {error}", path.display())))
     };
     let charter = read(charter_path)?;
+    let authority = config.authority.read().map_err(CliError::Usage)?;
     let subject = crate::store::Subject::parse(subject)?;
     if subject.kind == crate::store::SubjectKind::Improve {
         let preamble =
             crate::briefs::improve_preamble(&config.jobs.briefs).map_err(CliError::Usage)?;
-        let brief = crate::improve::build(store, role, &settings, &preamble, &charter)
+        let brief = crate::improve::build(store, role, &settings, &preamble, &authority, &charter)
             .map_err(CliError::Usage)?;
         let text = brief.text();
         let value = json!({
@@ -382,7 +383,7 @@ pub(super) fn activation_command(
         crate::briefs::activation_preamble(&config.jobs.briefs).map_err(CliError::Usage)?;
     let triage = crate::brief::triage_for(store, config, role, subject).map_err(CliError::Usage)?;
     let mut brief = crate::brief::build(
-        store, role, &settings, subject, &preamble, &charter, &triage,
+        store, role, &settings, subject, &preamble, &authority, &charter, &triage,
     )
     .map_err(|error| match error {
         crate::brief::BriefError::Store(error) => CliError::from(error),

@@ -228,6 +228,7 @@ fn job_from(row: &Row<'_>) -> rusqlite::Result<Job> {
             duration_ms: None,
             compactions: None,
             last_context: None,
+            build: Default::default(),
         },
         tier: match row.get::<_, Option<String>>(20)? {
             Some(_) => Some(parsed(row, 20)?),
@@ -460,6 +461,28 @@ impl Store {
         )?)
     }
 
+    /// Record the name of the `job` node the conductor sent `job` for, when
+    /// it is dispatched. The first name stays: a pass that finds the job
+    /// still running after a restart on a changed config is not sending it
+    /// again.
+    pub fn set_job_producer(&self, job: JobId, node: &str) -> Result<(), StoreError> {
+        self.conn.execute(
+            "UPDATE jobs SET producer = COALESCE(producer, ?2) WHERE id = ?1",
+            params![job.0, node],
+        )?;
+        Ok(())
+    }
+
+    /// The node recorded by [`Store::set_job_producer`]; none for a job from
+    /// before it was recorded.
+    pub fn job_producer(&self, job: JobId) -> Result<Option<String>, StoreError> {
+        Ok(self.conn.query_row(
+            "SELECT producer FROM jobs WHERE id = ?1",
+            params![job.0],
+            |row| row.get(0),
+        )?)
+    }
+
     /// The ticket's newest job of `kind` that has not ended, from any run.
     pub fn unfinished_job(
         &self,
@@ -602,6 +625,16 @@ impl Store {
                 usage.cost_source(),
             ],
         )?;
+        // A check's measures go on the build that held its slot, under the
+        // job's key (repos.md section 6).
+        if usage.build != Default::default() {
+            let key: String =
+                self.conn
+                    .query_row("SELECT key FROM jobs WHERE id = ?1", [job.0], |row| {
+                        row.get(0)
+                    })?;
+            self.note_build_measure(&key, &usage.build)?;
+        }
         // A run stored while the job ran holds what the job row knew then:
         // the session and harness are known only now.
         self.conn.execute(

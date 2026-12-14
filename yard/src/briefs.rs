@@ -219,6 +219,7 @@ mod tests {
             &crate::config::Role::default(),
             subject,
             &preamble,
+            "",
             "# Coordinator\n",
             &crate::brief::Triage::default(),
         );
@@ -242,6 +243,7 @@ mod tests {
             "flywheel",
             &crate::config::Role::default(),
             &preamble,
+            "",
             "# Flywheel\n",
         )
         .unwrap();
