@@ -810,6 +810,9 @@ fn watch_caller(gone: mpsc::Sender<()>) {
     });
 }
 
+mod bound;
+pub(super) use bound::run as run_bounded;
+
 #[cfg(test)]
 mod tests {
     use super::*;

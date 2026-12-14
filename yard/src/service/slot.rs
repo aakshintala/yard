@@ -21,6 +21,12 @@ use crate::worker::protocol::{CacheCall, Message};
 /// still held; `yard slot run` asks again.
 pub const TAKE_WAIT: Duration = Duration::from_secs(30);
 
+/// A take's wait: [`TAKE_WAIT`], or less when the caller names the time it has
+/// left (`yard slot run`'s cap, D-646-1).
+pub fn take_wait(wait_ms: Option<u64>) -> Duration {
+    wait_ms.map_or(TAKE_WAIT, |ms| TAKE_WAIT.min(Duration::from_millis(ms)))
+}
+
 /// The marker between a job's key and a `slot run`'s own part in the key
 /// its slot is held under.
 pub const MARK: &str = ".slot.";
@@ -1337,6 +1343,95 @@ mod tests {
         let slots = shared.slots(&host);
         assert_eq!(slots.number(&ended.key), Some(1));
         assert_eq!(slots.number(&unclaimed.key), Some(2));
+    }
+
+    /// A worker host's ended hold is kept while its guards are unknown, and
+    /// extended by the grace; the worker's register then names none running:
+    /// the hold must go, as a reload on a host yardd runs drops it.
+    #[test]
+    fn a_hold_kept_before_the_worker_registered_is_dropped_when_it_registers_with_no_guards() {
+        let config = config(Path::new("/tmp/yard-none"));
+        let host = config.service.host.clone();
+        let (store, _) = store();
+        let (id, job) = lane(&store, &host);
+        let ended = SlotHold {
+            key: format!("{job}{MARK}ended"),
+            host: host.clone(),
+            ticket: Some(id.0),
+            repo: "example/widgets".to_string(),
+            slot: 1,
+            builds: None,
+            mem_mb: 0,
+            disk_gb: 0,
+            until_ms: Some(1),
+            claim_by_ms: None,
+            guard_pid: None,
+        };
+        store.keep_slot_hold(&ended).unwrap();
+        let jobs = crate::ports::job_runner::fake::FakeJobRunner::new();
+        let first = Shared::new(8);
+        crate::service::reserve_unfinished(&store, &config, &host, &first, &jobs, None, None)
+            .unwrap();
+        assert_eq!(first.slots(&host).number(&ended.key), Some(1));
+        let registered = Shared::new(8);
+        crate::service::reserve_unfinished(
+            &store,
+            &config,
+            &host,
+            &registered,
+            &jobs,
+            Some(&[]),
+            Some(&[]),
+        )
+        .unwrap();
+        assert_eq!(registered.slots(&host).number(&ended.key), None);
+        assert!(store.slot_holds(&host).unwrap().is_empty());
+    }
+
+    /// The same ended hold, kept while the guards are unknown, is kept again
+    /// when the worker's register names its guard running, and only then is
+    /// its end moved on by the grace.
+    #[test]
+    fn a_hold_kept_before_the_worker_registered_stays_when_it_registers_with_its_guard() {
+        let config = config(Path::new("/tmp/yard-none"));
+        let host = config.service.host.clone();
+        let (store, _) = store();
+        let (id, job) = lane(&store, &host);
+        let ended = SlotHold {
+            key: format!("{job}{MARK}ended"),
+            host: host.clone(),
+            ticket: Some(id.0),
+            repo: "example/widgets".to_string(),
+            slot: 1,
+            builds: None,
+            mem_mb: 0,
+            disk_gb: 0,
+            until_ms: Some(1),
+            claim_by_ms: None,
+            guard_pid: None,
+        };
+        store.keep_slot_hold(&ended).unwrap();
+        let jobs = crate::ports::job_runner::fake::FakeJobRunner::new();
+        let first = Shared::new(8);
+        crate::service::reserve_unfinished(&store, &config, &host, &first, &jobs, None, None)
+            .unwrap();
+        assert_eq!(store.slot_holds(&host).unwrap()[0].until_ms, Some(1));
+        let registered = Shared::new(8);
+        let running = [ended.key.clone()];
+        crate::service::reserve_unfinished(
+            &store,
+            &config,
+            &host,
+            &registered,
+            &jobs,
+            Some(&[]),
+            Some(&running),
+        )
+        .unwrap();
+        assert_eq!(registered.slots(&host).number(&ended.key), Some(1));
+        let kept = store.slot_holds(&host).unwrap();
+        assert_eq!(kept.len(), 1);
+        assert!(kept[0].until_ms.is_some_and(|until| until > 1));
     }
 
     #[test]

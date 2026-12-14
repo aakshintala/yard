@@ -121,7 +121,7 @@ Alerts and brakes:
 ### 4.5 Reviews
 
 - One review job covers the Standards and Spec axes, following the `code-review` skill. The test-reliability rules appear once. With fences gone, this review judges whether the diff stays within the ticket's scope.
-- A behaviour review runs on every PR. Every finding blocks: the lane fixes it or refutes it with evidence, and a scoped verify judges. No ruling is needed to close a refutation.
+- A behaviour review runs on every PR. Every blocking finding blocks (a reviewer's `note` is posted on the PR and never a fix; review-rounds.md, section 1j): the lane fixes it or refutes it with evidence, and a scoped verify judges. No ruling is needed to close a refutation.
 - A behaviour finding blocks only when the PR introduced or changed that behaviour; the scoped verify decides that too. Older defects are filed as tickets.
 - A `spec_gap` finding parks for the role that filed the ticket, which rules with `yard unpark --ruling`.
 - Reviews come from a different model family than the author.

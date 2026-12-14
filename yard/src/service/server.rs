@@ -1142,9 +1142,7 @@ impl Server {
                 &self.shared,
                 lane,
                 job,
-                wait_ms.map_or(super::slot::TAKE_WAIT, |ms| {
-                    super::slot::TAKE_WAIT.min(Duration::from_millis(ms))
-                }),
+                super::slot::take_wait(*wait_ms),
                 gone,
             ),
             SlotCommand::Claim { key, pid } => {

@@ -993,23 +993,8 @@ pub fn run(cli: &Cli) -> Result<Output, CliError> {
     // client reads and writes the local file, never yardd.
     match &cli.command {
         Command::Build(BuildCommand::Slot {
-            command:
-                SlotCommand::Run {
-                    job,
-                    command,
-                    max_wait,
-                },
-        }) => {
-            let mut bounded = |command: Command, stdin: String, within: Option<Duration>| {
-                let request = Request {
-                    command,
-                    stdin,
-                    token: token.clone(),
-                };
-                send_within(config.as_ref(), &request, within)
-            };
-            return slot_run::run(job, command, *max_wait, cli.config.as_deref(), &mut bounded);
-        }
+            command: SlotCommand::Run { .. },
+        }) => return slot_run::run_bounded(cli, config.as_ref(), &token),
         Command::File {
             command: FileCommand::Get { id, out, by },
         } => return file::get(*id, out, by.clone(), &mut ask),
