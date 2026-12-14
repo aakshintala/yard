@@ -15,15 +15,11 @@ home-new "" 322 718 52 52 bg=#e0e0e0 ink=#202020 label="New thread"
 - "+" 343 734 9 21 bg=#e0e0e0 ink=#202020
 home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#202020
 bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#202020 label="Home, down"
-- "⌂" 56 792 9 21 bg=#e0e0e0 ink=#202020
-bar-home-dot "" 63 792 8 8 bg=#a04040 ink=#e0e0e0
+bar-home-dot "" 70 791 8 8 bg=#a04040 ink=#e0e0e0
 - "Home" 45 813 31 12 bg=#e0e0e0 ink=#202020
-bar-inbox "" 106 786 90 44 bg=#e0e0e0 ink=#202020 label="Inbox"
-- "✉" 146 792 9 21 bg=#e0e0e0 ink=#202020
+bar-inbox "" 106 786 90 44 bg=#e0e0e0 ink=#606060 label="Inbox"
 - "Inbox" 136 813 29 12 bg=#e0e0e0 ink=#606060
-bar-tickets "" 195 786 90 44 bg=#e0e0e0 ink=#202020 label="Tickets"
-- "◇" 232 792 15 21 bg=#e0e0e0 ink=#202020
+bar-tickets "" 195 786 90 44 bg=#e0e0e0 ink=#606060 label="Tickets"
 - "Tickets" 221 813 38 12 bg=#e0e0e0 ink=#606060
-bar-search "" 285 786 90 44 bg=#e0e0e0 ink=#202020 label="Search"
-- "⌕" 325 792 9 21 bg=#e0e0e0 ink=#202020
+bar-search "" 285 786 90 44 bg=#e0e0e0 ink=#606060 label="Search"
 - "Search" 311 813 37 12 bg=#e0e0e0 ink=#606060

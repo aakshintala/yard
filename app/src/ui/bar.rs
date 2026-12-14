@@ -6,7 +6,7 @@
 //! at the top right of home, New thread the round "+" on home, and System a row in home's "Yard"
 //! list.
 
-use rune::{El, col, el, row, text};
+use rune::{El, Icon, col, el, icon, row, text};
 use rune_kit::Kit;
 
 use super::{Screen, State, home};
@@ -38,6 +38,33 @@ fn current(st: &State) -> Tab {
     }
 }
 
+/// A tab's icon is this many points square, over its 10 point label (phone mock, INVENTORY.md 4).
+const ICON: f32 = 22.0;
+
+/// The phone mock's own tab icons (`yard/docs/design/mocks/phone/index.html`, `HOME`, `INBOX`,
+/// `TIX` and `MAG`): 24-unit outlines with no fill, stroked 2 wide in the tab's text colour.
+static HOME: Icon = Icon::svg(
+    "tab-home",
+    r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6h-6v6H4a1 1 0 0 1-1-1Z"/></svg>"#,
+);
+static INBOX: Icon = Icon::svg(
+    "tab-inbox",
+    r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 13h5l1.5 3h5L16 13h5"/><path d="M5.5 5h13L21 13v6a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-6Z"/></svg>"#,
+);
+static TICKETS: Icon = Icon::svg(
+    "tab-tickets",
+    r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 8h8M8 12h8M8 16h5"/></svg>"#,
+);
+static SEARCH: Icon = Icon::svg(
+    "tab-search",
+    r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg>"#,
+);
+
+/// The colour of a tab's icon and label: the current tab's is stronger.
+fn ink(now: bool, k: &Kit) -> rune::Color {
+    if now { k.c.text_base } else { k.c.text_muted }
+}
+
 /// A tab: `icon` over `shown`, named `label` for a screen reader.
 fn tab(
     key: &str,
@@ -59,27 +86,24 @@ fn tab(
         .label(label)
         .on_press(open)
         .child(icon)
-        .child(text(shown.to_owned()).font(k.ty.small).color(if now {
-            k.c.text_base
-        } else {
-            k.c.text_muted
-        }));
+        .child(text(shown.to_owned()).font(k.ty.small).color(ink(now, k)));
     if now {
         tab = tab.fill(k.c.bg_accent.alpha(0.18));
     }
     tab
 }
 
-fn glyph(icon: &str, k: &Kit) -> El {
-    text(icon.to_owned())
-        .font(k.ty.body_medium)
-        .color(k.c.text_base)
+/// A tab's icon, `ICON` points square, keyed `<tab>-icon`.
+fn glyph(key: &str, svg: &'static Icon, now: bool, k: &Kit) -> El {
+    icon(svg, ICON)
+        .key(format!("{key}-icon"))
+        .color(ink(now, k))
         .a11y_hidden()
 }
 
 /// Home's icon, with the health dot at its top right while yard is paused or down.
-fn home_icon(health: Option<home::Health>, k: &Kit) -> El {
-    let icon = glyph("⌂", k);
+fn home_icon(health: Option<home::Health>, now: bool, k: &Kit) -> El {
+    let icon = glyph("bar-home", &HOME, now, k);
     let Some(h) = health else {
         return icon;
     };
@@ -150,7 +174,7 @@ pub fn view(st: &State, k: &Kit) -> Option<El> {
                     .shadow(4.0, 16.0, k.c.text_base.alpha(0.15))
                     .child(tab(
                         "bar-home",
-                        home_icon(health, k),
+                        home_icon(health, now == Tab::Home, k),
                         "Home",
                         home_label,
                         now == Tab::Home,
@@ -159,7 +183,7 @@ pub fn view(st: &State, k: &Kit) -> Option<El> {
                     ))
                     .child(tab(
                         "bar-inbox",
-                        glyph("✉", k),
+                        glyph("bar-inbox", &INBOX, now == Tab::Inbox, k),
                         "Inbox",
                         "Inbox".into(),
                         now == Tab::Inbox,
@@ -168,7 +192,7 @@ pub fn view(st: &State, k: &Kit) -> Option<El> {
                     ))
                     .child(tab(
                         "bar-tickets",
-                        glyph("◇", k),
+                        glyph("bar-tickets", &TICKETS, now == Tab::Tickets, k),
                         "Tickets",
                         "Tickets".into(),
                         now == Tab::Tickets,
@@ -177,7 +201,7 @@ pub fn view(st: &State, k: &Kit) -> Option<El> {
                     ))
                     .child(tab(
                         "bar-search",
-                        glyph("⌕", k),
+                        glyph("bar-search", &SEARCH, now == Tab::Search, k),
                         "Search",
                         "Search".into(),
                         now == Tab::Search,
@@ -261,6 +285,44 @@ mod tests {
         check(&rt, "System");
         click(&mut rt, "bar-search");
         check(&rt, "search");
+    }
+
+    #[test]
+    fn the_tabs_draw_icons_not_text_glyphs() {
+        let fake = Arc::new(Fake::console());
+        let rt = home(&fake);
+        // Home's lists mark a work channel with ◇ of their own; only the bar's texts count here.
+        let all = rt.elements();
+        let bar = all
+            .iter()
+            .find(|e| e.key.as_deref() == Some("home-bar"))
+            .expect("the bar")
+            .path
+            .clone();
+        let shown: Vec<String> = all
+            .into_iter()
+            .filter(|e| !e.exiting && e.path.starts_with(&bar))
+            .filter_map(|e| e.text)
+            .collect();
+        assert_eq!(shown, ["Home", "Inbox", "Tickets", "Search"]);
+        for g in ["⌂", "✉", "◇", "⌕"] {
+            assert!(!shown.contains(&g.to_owned()), "{g} is drawn as text");
+        }
+    }
+
+    #[test]
+    fn each_tab_icon_is_22_points_square_above_its_label() {
+        let fake = Arc::new(Fake::console());
+        let rt = home(&fake);
+        for tab in ["bar-home", "bar-inbox", "bar-tickets", "bar-search"] {
+            let icon = rect(&rt, &format!("{tab}-icon"));
+            assert_eq!((icon[2], icon[3]), (22.0, 22.0), "{tab}: {icon:?}");
+            let button = rect(&rt, tab);
+            assert!(
+                icon[1] >= button[1] && icon[1] + icon[3] <= button[1] + button[3],
+                "{tab}: the icon is inside its button: {icon:?} {button:?}"
+            );
+        }
     }
 
     #[test]

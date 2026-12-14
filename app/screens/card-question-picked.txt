@@ -89,16 +89,12 @@ send "" 269 2275 105 24 bg=#e0e0e0 ink=#202020 label="Send answer"
 - "Send answer" 281 2277 81 20 bg=#e0e0e0 ink=#202020
 home-bar "" 0 2334 390 66 bg=#e0e0e0 ink=#202020
 bar-home "" 16 2342 90 44 bg=#e0e0e0 ink=#202020 label="Home"
-- "⌂" 56 2348 9 21 bg=#e0e0e0 ink=#202020
 - "Home" 45 2369 31 12 bg=#e0e0e0 ink=#202020
-bar-inbox "" 106 2342 90 44 bg=#e0e0e0 ink=#202020 label="Inbox"
-- "✉" 146 2348 9 21 bg=#e0e0e0 ink=#202020
+bar-inbox "" 106 2342 90 44 bg=#e0e0e0 ink=#606060 label="Inbox"
 - "Inbox" 136 2369 29 12 bg=#e0e0e0 ink=#606060
-bar-tickets "" 195 2342 90 44 bg=#e0e0e0 ink=#202020 label="Tickets"
-- "◇" 232 2348 15 21 bg=#e0e0e0 ink=#202020
+bar-tickets "" 195 2342 90 44 bg=#e0e0e0 ink=#606060 label="Tickets"
 - "Tickets" 221 2369 38 12 bg=#e0e0e0 ink=#606060
-bar-search "" 285 2342 90 44 bg=#e0e0e0 ink=#202020 label="Search"
-- "⌕" 325 2348 9 21 bg=#e0e0e0 ink=#202020
+bar-search "" 285 2342 90 44 bg=#e0e0e0 ink=#606060 label="Search"
 - "Search" 311 2369 37 12 bg=#e0e0e0 ink=#606060
 - "https://example.invalid/x.png" 90 78 192 23 bg=#e0e0e0 ink=#2080e0 label="https://example.invalid/x.png"
 - "run it" 62 215 34 23 bg=#e0e0e0 ink=#2080e0 label="run it"
