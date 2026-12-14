@@ -4,16 +4,20 @@ yardd runs as a systemd system unit, so it starts at boot with nobody logged in.
 
 ## 1. Binaries and briefs
 
-Build the commit `yard deploy pick` prints, never main's head as it stands: main's head may hold code no full run has passed (`docs/design/worker.md`, section 9a). On a first install, with no `yardd` to ask yet, take the newest commit of main whose full run on GitHub passed. Then:
+Build the commit `yard deploy pick` prints, never main's head as it stands: main's head may hold code no full run has passed (`docs/design/worker.md`, section 9a). Run the steps as one script with `bash -eu`, so a refused pick, a failed checkout or a failed build stops everything after it: nothing is built or installed from a checkout the pick did not name.
 
 ```sh
-commit=$(sudo -u yard YARD_CONFIG=/etc/yard/yard.toml yard deploy pick --repo <owner/name> | head -n 1) \
-  && git checkout --detach "$commit"
+pick=$(sudo -u yard YARD_CONFIG=/etc/yard/yard.toml yard deploy pick --repo <owner/name>)
+printf '%s\n' "$pick"
+commit=$(printf '%s\n' "$pick" | head -n 1)
+git checkout --detach "$commit"
 cargo build --release
 sudo install -m 755 target/release/yard target/release/yardd /usr/local/bin/
 sudo install -d -m 755 /usr/local/share/yard/briefs
 sudo install -m 644 briefs/*.md /usr/local/share/yard/briefs/
 ```
+
+On a first install there is no `yard` user, no config and no `yardd` yet (sections 2 to 8 make them), so `yard deploy pick` cannot run. Set `commit` by hand to the newest commit of main whose `yard` workflow run on GitHub finished with `success`, and run the lines from `git checkout` on. An upgrade (the Upgrade section) runs the whole block.
 
 yardd reads the briefs at run time and will not start without all of them.
 

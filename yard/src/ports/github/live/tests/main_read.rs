@@ -186,7 +186,7 @@ fn commit_runs(commit: &str, runs: &[(&str, &str)]) -> Reply {
         .iter()
         .map(|(status, conclusion)| {
             format!(
-                r#"{{"head_sha": "{commit}", "status": "{status}", "conclusion": {conclusion}}}"#
+                r#"{{"head_sha": "{commit}", "name": "yard", "status": "{status}", "conclusion": {conclusion}}}"#
             )
         })
         .collect();
@@ -222,6 +222,17 @@ fn a_commit_is_green_only_once_its_full_run_completed_with_success() {
     ));
     script.push(commit_runs(HEAD, &[("completed", r#""cancelled""#)]));
     script.push(commit_runs(HEAD, &[]));
+    // Only the app's workflow has run: its pass is not the full suite's.
+    script.push(reply(
+        &format!(
+            "GET /repos/example/widgets/actions/runs?branch=main&event=push&head_sha={HEAD}\
+             &per_page=100&page=1"
+        ),
+        200,
+        &format!(
+            r#"{{"total_count": 1, "workflow_runs": [{{"head_sha": "{HEAD}", "name": "app", "status": "completed", "conclusion": "success"}}]}}"#
+        ),
+    ));
     script.push(commit_runs(HEAD, &[("completed", ok)]));
     script.extend(base(
         check_runs(&[("test", "completed", r#""failure""#)]),
@@ -229,7 +240,7 @@ fn a_commit_is_green_only_once_its_full_run_completed_with_success() {
     ));
     let stub = Stub::start(script);
     let h = harness(&stub, "commit-ci");
-    let answers: Vec<_> = (0..5)
+    let answers: Vec<_> = (0..6)
         .map(|_| h.github.commit_ci(REPO, HEAD).unwrap())
         .collect();
     assert_eq!(
@@ -238,6 +249,7 @@ fn a_commit_is_green_only_once_its_full_run_completed_with_success() {
             Green,
             Running("in_progress".into()),
             Ended("cancelled".into()),
+            Missing,
             Missing,
             Ended("failure (test)".into()),
         ]

@@ -14,9 +14,9 @@ use crate::ports::github::{CommitCi, GitHub};
 /// How far back on main the pick looks for a green commit.
 pub const LOOKBACK: usize = 50;
 
-/// The build this binary is from, as a worker's `register` and
-/// `GET /api/system` report it: the first hex characters of its commit, set
-/// at build time as `YARD_BUILD`. `None` when the build does not know it.
+/// The build this binary is from: the first 12 hex characters of its commit,
+/// stamped as `YARD_BUILD` by `build.rs` (the environment's value wins).
+/// `None` when it was built outside a git checkout.
 pub fn running_build() -> Option<&'static str> {
     option_env!("YARD_BUILD")
         .filter(|build| !build.is_empty() && build.chars().all(|c| c.is_ascii_hexdigit()))
@@ -55,26 +55,32 @@ pub fn pick(
             break;
         }
     }
+    // No green commit in the last 50: nothing is deployable, a named older
+    // green commit included.
+    let Some(newest) = last_green.clone() else {
+        let reason = match wanted {
+            Some(wanted) => match github.commit_ci(repo, wanted)? {
+                CommitCi::Green => none_green(),
+                state => format!("{wanted} {}; {}", said(&state), none_green()),
+            },
+            None => none_green(),
+        };
+        return Ok(Pick::Refused {
+            reason,
+            last_green: None,
+        });
+    };
     let sha = match wanted {
-        None => last_green,
+        None => newest,
         // A commit older than the list is read too: a green push run on
         // main at it shows it was main's head once.
         Some(wanted) => match github.commit_ci(repo, wanted)? {
-            CommitCi::Green => Some(wanted.to_string()),
+            CommitCi::Green => wanted.to_string(),
             state => {
-                let mut reason = format!("{wanted} {}", said(&state));
-                if last_green.is_none() {
-                    reason.push_str(&format!("; {}", none_green()));
-                }
+                let reason = format!("{wanted} {}", said(&state));
                 return Ok(Pick::Refused { reason, last_green });
             }
         },
-    };
-    let Some(sha) = sha else {
-        return Ok(Pick::Refused {
-            reason: none_green(),
-            last_green: None,
-        });
     };
     Ok(Pick::Picked {
         rollback_from: rollback(&commits, &sha, running),
@@ -137,6 +143,16 @@ pub fn repo_of(config: &Config, repo: Option<&str>) -> Result<String, CliError> 
 /// `yard deploy pick`: exit 0 with the commit on the first line, exit 1
 /// refused with the reason and the last green commit.
 pub fn run(github: &dyn GitHub, repo: &str, sha: Option<&str>) -> Result<Output, CliError> {
+    run_from(github, repo, sha, running_build())
+}
+
+/// [`run`] with the running build given.
+fn run_from(
+    github: &dyn GitHub,
+    repo: &str,
+    sha: Option<&str>,
+    running: Option<&str>,
+) -> Result<Output, CliError> {
     if let Some(sha) = sha
         && (sha.len() != 40 || !sha.chars().all(|c| c.is_ascii_hexdigit()))
     {
@@ -144,7 +160,7 @@ pub fn run(github: &dyn GitHub, repo: &str, sha: Option<&str>) -> Result<Output,
             "deploy pick: {sha:?} is not a full commit hash: give all 40 hex characters"
         )));
     }
-    let picked = pick(github, repo, sha, running_build())
+    let picked = pick(github, repo, sha, running)
         .map_err(|e| CliError::Service(format!("deploy pick: {e}")))?;
     Ok(output(repo, picked))
 }

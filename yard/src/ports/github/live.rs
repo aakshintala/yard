@@ -1420,6 +1420,9 @@ const LONGEST_RUN_MS: i64 = 35 * 24 * 60 * 60 * 1_000;
 #[derive(Deserialize)]
 struct BaseRun {
     head_sha: String,
+    /// The workflow's name.
+    #[serde(default)]
+    name: String,
     status: String,
     conclusion: Option<String>,
     #[serde(default)]
@@ -2628,6 +2631,7 @@ mod base_run_tests {
     fn run(sha: &str, status: &str, conclusion: Option<&str>, updated_at: &str) -> BaseRun {
         BaseRun {
             head_sha: sha.to_string(),
+            name: String::new(),
             status: status.to_string(),
             conclusion: conclusion.map(str::to_string),
             updated_at: updated_at.to_string(),

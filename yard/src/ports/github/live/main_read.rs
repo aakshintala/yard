@@ -21,6 +21,11 @@ use super::{
 };
 use crate::ports::github::CommitCi;
 
+/// The workflow that is yard's full suite (`.github/workflows/yard.yml`):
+/// a commit is deployable only with a push run of it, whatever the other
+/// workflows (the app's) say.
+const FULL_WORKFLOW: &str = "yard";
+
 impl LiveGitHub {
     /// CI on the head of the base branch, read on one commit: pending while
     /// no push run on the head is listed or one has not finished, else its
@@ -67,10 +72,14 @@ impl LiveGitHub {
 
     /// CI on one commit of the base branch (`yard deploy pick`): its push
     /// runs first, as the read of the head does, and its checks only once
-    /// every run completed `success`. A run in any other state names it.
+    /// every run completed `success`, the full suite's among them. A run in
+    /// any other state names it.
     pub(super) fn read_commit_ci(&self, repo: &str, commit: &str) -> Result<CommitCi, PortError> {
         let runs = self.push_runs(repo, commit)?;
-        if runs.is_empty() {
+        // The full suite's own run must be there: another workflow's
+        // passing run and checks do not make the commit green while it is
+        // not yet created.
+        if !runs.iter().any(|run| run.name == FULL_WORKFLOW) {
             return Ok(CommitCi::Missing);
         }
         if let Some(run) = runs.iter().find(|run| run.status != "completed") {

@@ -116,6 +116,15 @@ fn with_no_green_commit_in_the_last_50_it_refuses() {
     );
     let out = output(REPO, picked);
     assert_eq!((out.code, out.text), (1, format!("refused: {none}")));
+    // A named green commit past the 50th is refused the same way.
+    let picked = pick(&github, REPO, Some(&sha('f')), None).unwrap();
+    assert_eq!(
+        picked,
+        Pick::Refused {
+            reason: none.to_string(),
+            last_green: None
+        }
+    );
     let named = format!("{:040x}", 3);
     let picked = pick(&github, REPO, Some(&named), None).unwrap();
     assert_eq!(
@@ -184,5 +193,28 @@ fn a_short_hash_is_refused_before_any_read() {
     assert!(
         error.to_string().contains("not a full commit hash"),
         "{error}"
+    );
+}
+
+/// The production path: `run` reads the build the binary was stamped with
+/// (`build.rs` sets `YARD_BUILD` from the checkout's commit), and
+/// `run_from` prints the rollback line for it.
+#[test]
+fn the_binary_is_stamped_with_its_commit_and_a_run_reports_the_rollback() {
+    let in_git = std::process::Command::new("git")
+        .args(["rev-parse", "--git-dir"])
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .output()
+        .is_ok_and(|out| out.status.success());
+    if in_git {
+        let build = running_build().expect("a build in a git checkout is stamped");
+        assert!(build.len() >= 7 && build.chars().all(|c| c.is_ascii_hexdigit()));
+    }
+    let github = history();
+    let out = run_from(&github, REPO, None, Some("aaaaaaaa")).unwrap();
+    assert_eq!(out.code, 0);
+    assert_eq!(
+        out.text,
+        format!("{}\nthis is a rollback from aaaaaaaa", sha('f'))
     );
 }
