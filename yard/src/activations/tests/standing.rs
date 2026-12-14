@@ -246,3 +246,31 @@ fn an_owner_note_after_a_third_member_joined_still_owes_the_role() {
     let owes = h.store.topic(root).unwrap().owes.unwrap_or_default();
     assert!(owes.split(',').any(|name| name == ROLE), "owes: {owes}");
 }
+
+#[test]
+fn the_standing_topic_opens_with_a_post_from_yardd() {
+    let (h, root) = standing();
+    let post = h.store.topic(root).unwrap().root;
+    assert_eq!(
+        post.sender, "yardd",
+        "the opening post is yardd's, not the owner's"
+    );
+    assert_eq!(post.addressee, ROLE);
+}
+
+#[test]
+fn the_standing_topic_is_between_the_owner_and_the_role_though_yardd_opened_it() {
+    let (h, root) = standing();
+    let topic = h.store.topic(root).unwrap();
+    let mut members = topic.members.clone();
+    members.sort();
+    assert_eq!(members, vec![ROLE.to_string(), "owner".to_string()]);
+    // The role's reply goes to the owner, not to `yardd`, and the owner's
+    // to the role, not to `yardd`'s reader.
+    let reply = h.post(ROLE, "", PostKind::Reply, Some(root));
+    assert_eq!(h.store.post(reply).unwrap().addressee, "owner");
+    let note = note(&h, None, &[], None);
+    assert_eq!((note.topic, note.addressee.as_str()), (Some(root), ROLE));
+    let answer = h.post("owner", "", PostKind::Reply, Some(reply));
+    assert_eq!(h.store.post(answer).unwrap().addressee, ROLE);
+}
