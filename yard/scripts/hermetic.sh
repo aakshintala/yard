@@ -50,7 +50,9 @@ root="${1:-$(cd "$(dirname "$0")/.." && pwd)}"
 [ -f "$root/Cargo.toml" ] || { echo "hermetic.sh: no Cargo.toml in $root" >&2; exit 2; }
 root="$(cd "$root" && pwd)"
 
-exec perl -e "$(cat <<'PERL'
+# perl reads the program from stdin: macOS's bash 3.2 cannot parse this
+# heredoc inside $(...).
+exec perl - "$root" <<'PERL'
 use strict;
 use warnings;
 
@@ -469,4 +471,3 @@ printf "hermetic.sh: %d files checked, %d breaks%s\n", scalar(@files), scalar(@f
     @found ? "; test code reaches the host only through src/testing/hermetic.rs (see this script's header)" : "";
 exit(@found ? 1 : 0);
 PERL
-)" "$root"

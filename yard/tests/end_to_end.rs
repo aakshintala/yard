@@ -11942,6 +11942,9 @@ fn adopt(world: &World, ticket: TicketId) -> Result<Vec<String>, ConductorError>
 #[path = "end_to_end/rewritten.rs"]
 mod rewritten;
 
+#[path = "end_to_end/ceilings_raise.rs"]
+mod ceilings_raise;
+
 /// The adoption is refused, saying `why`, and the record is as it was.
 fn adoption_refused(world: &World, ticket: TicketId, why: &str) {
     let before = world.record(ticket);
