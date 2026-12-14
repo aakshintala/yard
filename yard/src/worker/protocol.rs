@@ -22,7 +22,7 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// messages, which the crate version does not (t-719): the test in
 /// `protocol/fingerprint.rs` fails when this module's types change and it
 /// did not.
-pub const PROTOCOL: u32 = 2;
+pub const PROTOCOL: u32 = 3;
 
 /// The commit this binary was built from, its first 12 hex characters, or
 /// `unknown` (`build.rs`).
@@ -235,6 +235,13 @@ pub enum GitCall {
     RenumberMigrations {
         worktree: Worktree,
         migrations: crate::ports::git::Migrations,
+        merge: CommitSha,
+    },
+    /// [`crate::ports::git::Git::undo_renumber`]: the reply is the commit
+    /// the worktree went back to, if it did.
+    UndoRenumber {
+        worktree: Worktree,
+        head: CommitSha,
     },
     Reset {
         worktree: Worktree,
@@ -280,6 +287,11 @@ pub enum GitCall {
     Resolution {
         worktree: Worktree,
         commit: CommitSha,
+    },
+    FollowUp {
+        worktree: Worktree,
+        merge: CommitSha,
+        head: CommitSha,
     },
     ChangedPaths {
         worktree: Worktree,
@@ -381,6 +393,7 @@ impl GitCall {
             | GitCall::MergeMain { worktree }
             | GitCall::AbortMerge { worktree }
             | GitCall::RenumberMigrations { worktree, .. }
+            | GitCall::UndoRenumber { worktree, .. }
             | GitCall::Reset { worktree, .. }
             | GitCall::StrayPaths { worktree }
             | GitCall::DiscardStrays { worktree, .. }
@@ -391,6 +404,7 @@ impl GitCall {
             | GitCall::ReproducesMerge { worktree, .. }
             | GitCall::MergeTree { worktree, .. }
             | GitCall::Resolution { worktree, .. }
+            | GitCall::FollowUp { worktree, .. }
             | GitCall::ChangedPaths { worktree }
             | GitCall::PushedPaths { worktree, .. }
             | GitCall::Workflows { worktree }

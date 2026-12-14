@@ -330,6 +330,8 @@ fn resolved(commit: &str, conflicted: &[&str], differs: &[&str]) -> Event {
         added: 0,
         dropped: 0,
         full: None,
+        merge_commit: None,
+        follow_ups: Vec::new(),
     }
 }
 
@@ -344,6 +346,8 @@ fn a_resolution_past_a_measure_runs_the_code_and_behaviour_reviews_again_and_no_
         added: 101,
         dropped: 0,
         full: Some(Full::Added),
+        merge_commit: None,
+        follow_ups: Vec::new(),
     });
     let facts = Facts::fold(&events);
     assert!(facts.resolution.is_empty());

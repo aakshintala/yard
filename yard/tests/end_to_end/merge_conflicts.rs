@@ -1439,3 +1439,51 @@ fn a_tier_set_while_the_build_runs_is_the_tier_of_the_reviews_after_it() {
         assert_eq!(spec.tier, Tier::Deep, "{}", spec.kind);
     }
 }
+
+/// t-802: a repair whose job commits once more after its merge (a format
+/// fix) is accepted and pushed, and the ticket goes on to wait_ci.
+#[test]
+fn a_repair_with_a_commit_after_its_merge_is_pushed_and_waits_for_ci() {
+    let world = World::new();
+    let ticket = conflicting_at_ci_wait(&world);
+    conflict_in_widget(&world);
+    let worktree = world.worktree(ticket);
+    // The job's merge commit, then one single-parent commit on top of it,
+    // in the repair job alone.
+    let repairing = Cell::new(false);
+    let started = |kind| {
+        repairing.set(kind == JobKind::Fix);
+        Ok(())
+    };
+    let wait = || {
+        if repairing.replace(false) {
+            world.git.changed(&worktree)?;
+            let follow_up = world.git.commit_from_outside();
+            world.git.set_head(follow_up);
+            world.git.leave_unchanged();
+        }
+        Ok(())
+    };
+    let jobs = Hooked {
+        inner: &world.jobs,
+        started: &started,
+        wait: &wait,
+    };
+    let conductor = Conductor {
+        jobs: &jobs,
+        ..world.conductor("lane-a")
+    };
+
+    let report = conductor.run(ticket).unwrap();
+    assert!(
+        matches!(
+            report.outcome,
+            Outcome::Wait {
+                step: Step::WaitCi,
+                ..
+            }
+        ),
+        "{report:?}"
+    );
+    assert_eq!(world.git.pushed(), [sha("c1"), sha("c3")]);
+}

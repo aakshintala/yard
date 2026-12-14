@@ -1033,6 +1033,8 @@ impl World {
                         added: 0,
                         dropped: 0,
                         full: self.rng.chance(4).then_some(Full::Added),
+                        merge_commit: None,
+                        follow_ups: Vec::new(),
                     }
                 }
                 false => park(yard_next_step(facts), ParkReason::MergeConflict),
@@ -1422,6 +1424,8 @@ fn any_event(rng: &mut Rng) -> Event {
             added: 0,
             dropped: 0,
             full: None,
+            merge_commit: None,
+            follow_ups: Vec::new(),
         },
         38 => Event::MergeRefused {
             commit,
