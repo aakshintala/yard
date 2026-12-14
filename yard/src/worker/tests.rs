@@ -8362,7 +8362,7 @@ fn a_review_worker_with_no_url_asks_the_socket_for_its_fetch_token() {
     assert_eq!(request.token.as_deref(), Some("the-review-token"));
     assert!(matches!(
         request.command,
-        crate::cli::Command::GhToken { repo, workflows: false, read_only: false, job: Some(named) }
+        crate::cli::Command::GhToken(crate::cli::GhTokenArgs { repo, workflows: false, read_only: false, job: Some(named) })
             if repo == "o/r" && named == job
     ));
 }

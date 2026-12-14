@@ -919,8 +919,8 @@
 12650 yard/tests/service.rs
 # t-255: merge of main; set to the size after the merge (cards 1 on top of main's changes)
 2292 yard/src/cli.rs
-# t-255: merge of main; set to the size after the merge (cards 1 on top of main's changes)
-2273 yard/src/service/authz.rs
+# t-771: grew 2273 -> 2275 lines: the unpark and adopt arm, with its variant's flags in AdoptArgs, no longer fits one line
+2275 yard/src/service/authz.rs
 # t-255: merge of main; set to the size after the merge (cards 1 on top of main's changes)
 2772 yard/src/service/mod.rs
 # t-255: merge of main; set to the size after the merge (cards 1 on top of main's changes)
