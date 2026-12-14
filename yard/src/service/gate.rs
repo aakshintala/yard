@@ -1660,6 +1660,8 @@ pub struct Gated<'a> {
     pub lease: Duration,
     pub queue: Duration,
     pub retry: Duration,
+    /// `limits.spend_factor` as the pass began with it (D-265-1).
+    pub spend_factor: u32,
 }
 
 impl Gated<'_> {
@@ -1667,7 +1669,12 @@ impl Gated<'_> {
     /// job the conductor recorded under `key` is ended as not started, so
     /// no unfinished job is left behind the stop.
     fn brake(&self, key: &str, spec: &JobSpec) -> Result<(), PortError> {
-        match brake(self.store, spec.ticket, &mut Medians::new()) {
+        match brake(
+            self.store,
+            spec.ticket,
+            &mut Medians::new(),
+            self.spend_factor,
+        ) {
             Ok(false) => Ok(()),
             Ok(true) => {
                 let message = format!(
@@ -2210,7 +2217,7 @@ mod tests {
     use std::collections::HashSet;
     use std::path::PathBuf;
     use std::sync::Arc;
-    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
     use super::*;
     use crate::ports::job_runner::{JobModel, JobOutput};
@@ -2385,6 +2392,7 @@ mod tests {
             lease: LEASE,
             queue,
             retry: Duration::from_secs(60),
+            spend_factor: crate::config::Limits::DEFAULT.spend_factor,
         }
     }
 
@@ -3134,38 +3142,65 @@ mod tests {
         assert_eq!(slots.take("b1", Duration::ZERO, &need("r", 0, 0)), Ok(1));
         let in_read = Arc::new(AtomicBool::new(false));
         let go = Arc::new(AtomicBool::new(false));
+        // The newest read begun by the time the older read is out: a read
+        // applied after it began after the older read (t-721).
+        let begun = Arc::new(AtomicU64::new(0));
+        // Set by the older waiter's next read, which starts only after its
+        // slow read has applied or been dropped; it then waits for `check`.
+        let next_read = Arc::new(AtomicBool::new(false));
+        let check = Arc::new(AtomicBool::new(false));
+        // Set once a newer read has applied: from then the newer waiter's own
+        // reads wait for `check`, so only the guard can keep its mark set.
+        let freeze = Arc::new(AtomicBool::new(false));
+        // Set when the newer waiter's read is held by `freeze`: every read it
+        // began earlier has then applied, so none can repair the mark later.
+        let held_back = Arc::new(AtomicBool::new(false));
         let older = {
-            let (slots, in_read, go) = (slots.clone(), in_read.clone(), go.clone());
+            let (slots, in_read) = (slots.clone(), in_read.clone());
+            let (go, begun) = (go.clone(), begun.clone());
+            let (next_read, check) = (next_read.clone(), check.clone());
             std::thread::spawn(move || {
                 let first = Need {
                     ticket: Some(TicketId(2)),
                     ..need("r", 0, 0)
                 };
+                let inner = slots.clone();
                 slots.take_refreshing(
                     "older",
                     FOREVER,
                     &first,
                     &|_| {},
                     &mut || false,
-                    &mut |_| {
-                        // Reads the mark unset and returns it late.
-                        in_read.store(true, Ordering::SeqCst);
-                        while !go.load(Ordering::SeqCst) {
-                            std::thread::sleep(Duration::from_millis(5));
+                    &mut |asked| {
+                        let newer = asked.ticket == Some(TicketId(1));
+                        if newer && !in_read.load(Ordering::SeqCst) {
+                            // Its first read of the newer waiter reads the
+                            // mark unset and returns it late.
+                            begun.store(inner.lock().reads_begun, Ordering::SeqCst);
+                            in_read.store(true, Ordering::SeqCst);
+                            while !go.load(Ordering::SeqCst) {
+                                std::thread::sleep(Duration::from_millis(5));
+                            }
+                            return false;
                         }
-                        false
+                        // Every later read sees the mark, as the newer does.
+                        if newer
+                            && go.load(Ordering::SeqCst)
+                            && !next_read.swap(true, Ordering::SeqCst)
+                        {
+                            while !check.load(Ordering::SeqCst) {
+                                std::thread::sleep(Duration::from_millis(5));
+                            }
+                        }
+                        newer
                     },
                 )
             })
         };
-        let began = Instant::now();
-        while !in_read.load(Ordering::SeqCst) {
-            assert!(began.elapsed() < Duration::from_secs(20), "no read");
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        // The newer read begins after the older one and sees the mark.
+        slots.until(|taken| taken.queued == 1);
         let newer = {
-            let slots = slots.clone();
+            let (slots, freeze, check) = (slots.clone(), freeze.clone(), check.clone());
+            let held_back = held_back.clone();
             std::thread::spawn(move || {
                 let second = Need {
                     ticket: Some(TicketId(1)),
@@ -3177,26 +3212,48 @@ mod tests {
                     &second,
                     &|_| {},
                     &mut || false,
-                    &mut |asked| asked.ticket == Some(TicketId(1)),
+                    &mut |asked| {
+                        while freeze.load(Ordering::SeqCst) && !check.load(Ordering::SeqCst) {
+                            held_back.store(true, Ordering::SeqCst);
+                            std::thread::sleep(Duration::from_millis(5));
+                        }
+                        asked.ticket == Some(TicketId(1))
+                    },
                 )
             })
         };
         let began = Instant::now();
-        while !slots.lock().waiting.get("newer").is_some_and(|w| w.fix) {
+        while !in_read.load(Ordering::SeqCst) {
+            assert!(began.elapsed() < Duration::from_secs(20), "no read");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        // The newer waiter's read that began after the older one applies.
+        let after = begun.load(Ordering::SeqCst);
+        let began = Instant::now();
+        while slots.lock().reads_applied <= after {
             assert!(began.elapsed() < Duration::from_secs(20), "no newer read");
             std::thread::sleep(Duration::from_millis(5));
         }
-        go.store(true, Ordering::SeqCst);
-        // The older read applies now (well within the second before its next
-        // read); the newer mark must stand throughout.
-        let applying = Instant::now();
-        while applying.elapsed() < Duration::from_millis(400) {
-            assert!(
-                slots.lock().waiting.get("newer").is_some_and(|w| w.fix),
-                "an older read overwrote the newer mark"
-            );
+        assert!(slots.lock().waiting.get("newer").is_some_and(|w| w.fix));
+        freeze.store(true, Ordering::SeqCst);
+        let began = Instant::now();
+        while !held_back.load(Ordering::SeqCst) {
+            assert!(began.elapsed() < Duration::from_secs(20), "no held read");
             std::thread::sleep(Duration::from_millis(5));
         }
+        go.store(true, Ordering::SeqCst);
+        // The older read's next read begins only after the slow read applied
+        // (or was dropped); the newer mark must stand at that point.
+        let began = Instant::now();
+        while !next_read.load(Ordering::SeqCst) {
+            assert!(began.elapsed() < Duration::from_secs(20), "no next read");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(
+            slots.lock().waiting.get("newer").is_some_and(|w| w.fix),
+            "an older read overwrote the newer mark"
+        );
+        check.store(true, Ordering::SeqCst);
         slots.free_key("b1");
         slots.until(|taken| taken.keys.len() == 1);
         let held = slots.lock().keys.keys().next().cloned().unwrap();
@@ -3712,6 +3769,58 @@ mod tests {
         assert!(try_job(&gate, second));
     }
 
+    /// The gate's brake uses the factor the pass began with: a ticket at 2.5
+    /// times the median starts under the default 8 and is stopped under 2,
+    /// with the 2 in `spend.stopped`.
+    #[test]
+    fn the_gate_brakes_by_the_spend_factor_it_was_given() {
+        use crate::ports::job_runner::JobState;
+        use crate::ports::job_runner::Usage;
+        let jobs = Held::default();
+        let slots = BuildSlots::new(9);
+        let (store, ids) = claimed(5);
+        let spend = |id: TicketId, cost: f64| {
+            let run = store.start_run(id, "lane-host").unwrap();
+            let job = store.new_job(run, id, JobKind::Build).unwrap();
+            let model = crate::ports::job_runner::JobModel::of("example/large", "example");
+            store
+                .set_job_model(job.id, &model, crate::types::Tier::Normal)
+                .unwrap();
+            store.set_job_handle(job.id, "job").unwrap();
+            let usage = Usage {
+                cost_usd: Some(cost),
+                cost_estimated: Some(false),
+                ..Usage::default()
+            };
+            store
+                .finish_job_using(job.id, JobState::Succeeded, "log", Some(100), &usage)
+                .unwrap();
+            store.end_run(run, "done").unwrap();
+        };
+        for merged in &ids[..3] {
+            spend(*merged, 1.0);
+            let merge = serde_json::json!({"pr": 1, "commit": "m"});
+            store.append_event(*merged, "merge.done", &merge).unwrap();
+            store.close_ticket(*merged).unwrap();
+        }
+        let costly = ids[3];
+        spend(costly, 2.5);
+        let default = gate(&jobs, &slots, &store, FOREVER);
+        assert!(try_job(&default, costly), "8 times $1 lets $2.5 start");
+
+        let tight = Gated {
+            spend_factor: 2,
+            ..gate(&jobs, &slots, &store, FOREVER)
+        };
+        let error = tight
+            .start("again", &model_job(costly))
+            .expect_err("2 times $1 stops $2.5");
+        assert!(format!("{error:?}").contains("spend brake"), "{error:?}");
+        let events = store.events(costly).unwrap();
+        let stop = events.iter().rev().find(|e| e.name == "spend.stopped");
+        assert_eq!(stop.map(|e| e.payload["factor"].clone()), Some(2.into()));
+    }
+
     /// With `wait_secs = 0` a refused job asks again at once; its place does
     /// not end by a clock (D-340-2). The slot frees, the normal ticket asks
     /// first and is refused, and the urgent one gets it.
@@ -3731,6 +3840,7 @@ mod tests {
             )
             .unwrap();
         let gate = Gated {
+            spend_factor: crate::config::Limits::DEFAULT.spend_factor,
             retry: Duration::ZERO,
             ..gate(&jobs, &slots, &store, FOREVER)
         };

@@ -301,6 +301,7 @@ fn parked_on_round_limit(name: &str, bodies: &[&str]) -> (World, Vec<i64>) {
             .iter()
             .map(|body| (body.clone(), Cause::Implementation))
             .collect(),
+        notes: Vec::new(),
     };
     world
         .jobs
@@ -337,6 +338,7 @@ fn parked_on_surveyor(name: &str) -> World {
     let review = JobOutput::Review {
         blocks_main: Vec::new(),
         findings: vec![("doc line a user sees".to_string(), Cause::Implementation)],
+        notes: Vec::new(),
     };
     world
         .jobs

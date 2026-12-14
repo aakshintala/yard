@@ -38,7 +38,39 @@ fn main() -> Result<(), Box<dyn Error>> {
     let target = Path::new(&std::env::var("OUT_DIR")?).join("migrations.rs");
     std::fs::write(target, out)?;
     host_build_env();
+    stamp_build();
     Ok(())
+}
+
+/// Stamps the binary with its commit as `YARD_BUILD`, the first 12 hex
+/// characters, which `yard deploy pick` compares with main's commits to say
+/// a pick is a rollback. A `YARD_BUILD` already in the environment wins; a
+/// build outside a git checkout is not stamped.
+fn stamp_build() {
+    println!("cargo:rerun-if-env-changed=YARD_BUILD");
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .args(args)
+            .current_dir(env!("CARGO_MANIFEST_DIR"))
+            .output()
+            .ok()
+            .filter(|out| out.status.success())?;
+        Some(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    };
+    // A new commit moves the branch's ref, not HEAD: watch both.
+    if let Some(head) = git(&["rev-parse", "--git-path", "HEAD"]) {
+        println!("cargo:rerun-if-changed={head}");
+    }
+    if let Some(branch) = git(&["symbolic-ref", "-q", "HEAD"])
+        && let Some(path) = git(&["rev-parse", "--git-path", &branch])
+    {
+        println!("cargo:rerun-if-changed={path}");
+    }
+    let from_env = std::env::var("YARD_BUILD").ok().filter(|b| !b.is_empty());
+    let Some(build) = from_env.or_else(|| git(&["rev-parse", "--short=12", "HEAD"])) else {
+        return;
+    };
+    println!("cargo:rustc-env=YARD_BUILD={build}");
 }
 
 /// Hands the tests the host's cargo and toolchain settings as they are now,

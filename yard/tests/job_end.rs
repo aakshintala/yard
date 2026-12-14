@@ -161,6 +161,7 @@ impl World {
                 dispatch_stop_after: 5,
                 failed_test_pattern: None,
                 second_review: None,
+                limits: Default::default(),
             },
         };
         conductor.run(ticket).map_err(|halt| format!("{halt:?}"))

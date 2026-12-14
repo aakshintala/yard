@@ -619,3 +619,13 @@ absent_minutes = 30
 # required = true
 # max_lines = 3
 # readers = ["pr", "reviewer"]
+
+# How many pass errors, equal events or merge refusals park a ticket, and the
+# spend brake's multiple of the median. Each is today's default, and each can
+# be changed with `yard set` within its bound: a role may only lower one,
+# while admin and the owner may raise it. A pass reads them when it starts.
+# [limits]
+# pass_errors = 3      # 1 to 20
+# no_progress = 3      # 2 to 20
+# merge_refusals = 5   # 1 to 50
+# spend_factor = 8     # 1 to 20
