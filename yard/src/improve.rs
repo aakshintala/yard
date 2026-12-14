@@ -300,13 +300,13 @@ pub fn refusal(store: &Store, role: &str, command: &Command, stdin: &str) -> Opt
             // A topic opened to `owner` is a question or a note; any other
             // kind to owner is a standalone post.
             let to_owner = to == OWNER && matches!(kind, PostKind::Question | PostKind::Note);
-            // A proposed charter edit: a decision whose body is a charter's
-            // diff, to the role that ratifies it or, for a change to
+            // A proposed charter edit: a decision whose body is a diff that
+            // applies to a charter, to the role that ratifies it or, for a change to
             // `## May decide`, to owner, never to itself.
             let charter_edit = *kind == PostKind::Decision
                 && to != role
                 && store
-                    .charter_of(text.as_deref().unwrap_or(stdin))
+                    .charter_edit_of(text.as_deref().unwrap_or(stdin))
                     .is_some();
             if (report || to_owner || charter_edit) && only_owner(tags) && only_owner(cc) {
                 return None;
@@ -415,7 +415,10 @@ mod tests {
     fn a_charter_edit_to_another_role_is_allowed_and_any_other_post_to_one_is_not() {
         let (store, _) = crate::store::testing::store();
         let mut routing = crate::store::ParkRouting::default();
-        let charter = std::path::PathBuf::from("roles.d/switchyard.md");
+        let dir = crate::testing::TempDir::new("improve", "charter");
+        std::fs::create_dir(dir.path().join("roles.d")).unwrap();
+        let charter = dir.path().join("roles.d/switchyard.md");
+        std::fs::write(&charter, "# Switchyard\n").unwrap();
         routing.charters.insert("switchyard".to_string(), charter);
         let store = store.with_routing(routing);
         let diff = "--text=--- a/roles.d/switchyard.md\n+++ b/roles.d/switchyard.md\n\
@@ -453,6 +456,20 @@ mod tests {
         // edit, though `charter_of` once took the markers for one.
         let markers = "--text=Raise the budget.\n+++ roles.d/switchyard.md\n@@ not a diff\n";
         assert!(post("switchyard", "decision", markers).is_some());
+        // Nor does a headed body with no closing `@@` or no hunk line, or a
+        // diff of lines the charter does not have.
+        let head = "--text=Raise the budget.\n--- a/roles.d/switchyard.md\n\
+                    +++ b/roles.d/switchyard.md\n";
+        for body in [
+            "@@\n",
+            "@@ -1,0 +1,0\n",
+            "@@ -1,0 +1,0 @@\n",
+            "@@ -1,1 +1,2 @@\n # Other\n+Run it.\n",
+        ] {
+            assert!(post("switchyard", "decision", &format!("{head}{body}")).is_some());
+        }
+        let bare = "--text=+++ roles.d/switchyard.md\n@@\n";
+        assert!(post("switchyard", "decision", bare).is_some());
         assert!(post("switchyard", "note", diff).is_some());
         assert!(post("switchyard", "question", diff).is_some());
         assert!(post(ROLE, "decision", diff).is_some());

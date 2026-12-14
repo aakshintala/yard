@@ -28,7 +28,8 @@ fn header(line: &str) -> Option<(usize, usize, usize)> {
     };
     let (start, old) = range(words.next(), '-')?;
     let (_, new) = range(words.next(), '+')?;
-    Some((start, old, new))
+    // The closing `@@`: a line that only starts like a header is no header.
+    (words.next()? == "@@").then_some((start, old, new))
 }
 
 /// `\ No newline at end of file` follows the line it is about: an added
@@ -109,6 +110,9 @@ fn hunks(diff: &str) -> Result<Vec<Hunk<'_>>, String> {
             return Err(format!(
                 "a hunk has a line past its header's counts: {extra}"
             ));
+        }
+        if hunk.ops.is_empty() {
+            return Err(format!("a hunk with no lines: {line}"));
         }
         hunks.push(hunk);
     }
@@ -284,5 +288,15 @@ mod tests {
         assert!(!is_diff("+++ b/c.md\n@@ -1,1 +1,2 @@\n a\n+x\n"));
         // A header with no hunk.
         assert!(!is_diff("--- a/c.md\n+++ b/c.md\n"));
+        // A hunk header with no closing `@@`, or a hunk with no lines.
+        let head = "--- a/c.md\n+++ b/c.md\n";
+        for hunk in [
+            "@@\n",
+            "@@ -1,0 +1,0\n",
+            "@@ -1,0 +1,0 @@\n",
+            "@@ -1,1 +1,2\n a\n+x\n",
+        ] {
+            assert!(!is_diff(&format!("{head}{hunk}")), "{hunk}");
+        }
     }
 }

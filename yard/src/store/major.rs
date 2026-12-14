@@ -197,6 +197,17 @@ impl Store {
         })
     }
 
+    /// The role whose charter `body` edits, when `body` is a diff that
+    /// applies to that charter as the file now stands: the test the `improve`
+    /// scope's charter exception makes, so a body that only looks like a diff
+    /// is a general decision.
+    pub fn charter_edit_of(&self, body: &str) -> Option<String> {
+        let role = self.charter_of(body)?;
+        let text = std::fs::read_to_string(self.routing.charters.get(&role)?).ok()?;
+        charter_diff::patch(&text, body).ok()?;
+        Some(role)
+    }
+
     /// The ratifier section 2b gives a major decision by `author` with no
     /// `--to`, or `None` when it gives none: for a charter edit, a role that
     /// is neither its proposer nor the charter's own (the own-area default

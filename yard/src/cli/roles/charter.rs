@@ -178,29 +178,106 @@ fn apply_locked(
 }
 
 /// Put `text` in the file at `path` whole or not at all, and only if the file
-/// still holds `expected`: written beside it and renamed over it, with its
-/// permissions, so a crash or a full disk never leaves a truncated charter, a
-/// hard link to it is not written, and an edit made since `expected` was read
-/// (the owner's, say) is kept, not overwritten.
+/// still holds `expected`: written beside it, then swapped with it, so that
+/// the file the swap displaces is the one compared, and an edit made since
+/// `expected` was read (the owner's, say) is put back, not overwritten. A
+/// crash or a full disk never leaves a truncated charter, and a hard link to
+/// the charter is not written.
 fn replace(path: &Path, expected: &str, text: &str) -> std::io::Result<()> {
-    let name = path.file_name().unwrap_or_default().to_string_lossy();
-    let tmp = path.with_file_name(format!(".{name}.yard-new"));
-    let written = (|| {
-        let mut file = std::fs::File::create(&tmp)?;
-        file.write_all(text.as_bytes())?;
-        file.sync_all()?;
-        std::fs::set_permissions(&tmp, std::fs::metadata(path)?.permissions())?;
-        if std::fs::read_to_string(path)? != expected {
-            return Err(std::io::Error::other(format!(
-                "{name} was edited after it was read; the edit is kept, and the apply is retried"
-            )));
-        }
-        std::fs::rename(&tmp, path)
-    })();
-    if written.is_err() {
+    let tmp = staged_name(path);
+    if let Err(error) = stage(&tmp, path, text) {
         let _ = std::fs::remove_file(&tmp);
+        return Err(error);
     }
-    written
+    install(&tmp, path, expected, text)
+}
+
+/// Where `path`'s new text is written first.
+fn staged_name(path: &Path) -> std::path::PathBuf {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    path.with_file_name(format!(".{name}.yard-new"))
+}
+
+/// Write `text` to `tmp`, durably, with `path`'s permissions.
+fn stage(tmp: &Path, path: &Path, text: &str) -> std::io::Result<()> {
+    let mut file = std::fs::File::create(tmp)?;
+    file.write_all(text.as_bytes())?;
+    file.sync_all()?;
+    std::fs::set_permissions(tmp, std::fs::metadata(path)?.permissions())
+}
+
+/// Move the staged `tmp` into `path`, keeping an edit of `path` made since it
+/// held `expected`. Where the host can swap two files in one step, the file
+/// displaced is the one compared, so no edit falls between the comparison
+/// and the swap; an edit it finds is swapped back. Elsewhere the file is
+/// compared, then renamed over.
+fn install(tmp: &Path, path: &Path, expected: &str, text: &str) -> std::io::Result<()> {
+    let edited = || {
+        std::io::Error::other(format!(
+            "{} was edited after it was read; the edit is kept, and the apply is retried",
+            path.display()
+        ))
+    };
+    if exchange(tmp, path).is_err() {
+        let result = if std::fs::read_to_string(path)? == expected {
+            std::fs::rename(tmp, path)
+        } else {
+            Err(edited())
+        };
+        if result.is_err() {
+            let _ = std::fs::remove_file(tmp);
+        }
+        return result;
+    }
+    // `path` holds `text` and `tmp` what it displaced.
+    if std::fs::read_to_string(tmp).is_ok_and(|displaced| displaced == expected) {
+        return std::fs::remove_file(tmp);
+    }
+    exchange(tmp, path)?;
+    // What the swap back displaced is `text`, unless one more edit landed in
+    // between: that one stays in `tmp`.
+    if std::fs::read_to_string(tmp).is_ok_and(|back| back == text) {
+        let _ = std::fs::remove_file(tmp);
+    }
+    Err(edited())
+}
+
+/// Swap the files at `a` and `b` in one step, which neither a crash nor
+/// another writer sees half done.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn exchange(a: &Path, b: &Path) -> std::io::Result<()> {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+    let path = |path: &Path| -> std::io::Result<CString> {
+        Ok(CString::new(path.as_os_str().as_bytes())?)
+    };
+    let (a, b) = (path(a)?, path(b)?);
+    // SAFETY: `a` and `b` are NUL-terminated and outlive the call.
+    #[cfg(target_os = "linux")]
+    let code = unsafe {
+        libc::syscall(
+            libc::SYS_renameat2,
+            libc::AT_FDCWD,
+            a.as_ptr(),
+            libc::AT_FDCWD,
+            b.as_ptr(),
+            libc::RENAME_EXCHANGE,
+        )
+    };
+    // SAFETY: as above.
+    #[cfg(target_os = "macos")]
+    let code = unsafe { libc::renamex_np(a.as_ptr(), b.as_ptr(), libc::RENAME_SWAP) };
+    if code == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
+/// A host with no swap in one step: the caller compares, then renames.
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn exchange(_: &Path, _: &Path) -> std::io::Result<()> {
+    Err(std::io::ErrorKind::Unsupported.into())
 }
 
 /// Whether `line` is a heading of the owner's section, at any level and
@@ -256,19 +333,43 @@ mod tests {
         assert_ne!(protected(&renamed), protected(CHARTER));
     }
 
+    /// The owner's edit lands after the text was read and the new text staged,
+    /// the moment `replace` once compared in: the edit is kept, whichever way
+    /// the host installs.
     #[test]
     fn a_charter_edited_since_it_was_read_is_kept_not_overwritten() {
         let dir = crate::testing::TempDir::new("charter", "edited");
         let file = dir.path().join("charter.md");
+        let tmp = staged_name(&file);
         std::fs::write(&file, "read\n").unwrap();
-        // The owner edits between the read and the replacement.
+        stage(&tmp, &file, "patched\n").unwrap();
         std::fs::write(&file, "owner's edit\n").unwrap();
-        let error = replace(&file, "read\n", "patched\n").unwrap_err();
-        assert!(error.to_string().contains("edited after"), "{error}");
+        let error = install(&tmp, &file, "read\n", "patched\n").unwrap_err();
+        assert!(
+            error.to_string().contains("charter.md was edited after"),
+            "{error}"
+        );
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "owner's edit\n");
-        assert!(!dir.path().join(".charter.md.yard-new").exists());
+        assert!(!tmp.exists());
+        // The file as it was read is replaced.
         replace(&file, "owner's edit\n", "patched\n").unwrap();
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "patched\n");
+        assert!(!tmp.exists());
+    }
+
+    /// An edit made after the file was compared is not lost to the rename:
+    /// the file the swap displaces is the one compared.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn an_edit_after_the_comparison_is_found_in_the_file_the_swap_displaces() {
+        let dir = crate::testing::TempDir::new("charter", "swapped");
+        let (file, tmp) = (dir.path().join("charter.md"), dir.path().join("staged"));
+        std::fs::write(&file, "owner's edit\n").unwrap();
+        std::fs::write(&tmp, "patched\n").unwrap();
+        exchange(&tmp, &file).unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "patched\n");
+        assert_eq!(std::fs::read_to_string(&tmp).unwrap(), "owner's edit\n");
+        assert!(exchange(&dir.path().join("gone"), &file).is_err());
     }
 
     #[test]
