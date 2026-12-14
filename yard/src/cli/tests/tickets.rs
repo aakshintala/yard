@@ -1671,6 +1671,46 @@ fn pipeline_check_refuses_a_file_and_lists_the_tickets_it_would_park() {
     assert!(refused.contains("wait_ci `pass` → merge"), "{refused}");
 }
 
+/// t-530: a file that renames the build node, its brief kept, would park
+/// a ticket whose last result is the build's: `--against-open` names it.
+#[test]
+fn pipeline_check_against_open_names_a_ticket_whose_job_node_was_renamed() {
+    let world = World::new("pipeline-check-rename");
+    world.new_ticket("Work", &[]);
+    append_to_t1(
+        &world,
+        &Event::Built {
+            job: crate::types::JobId(1),
+            commit: crate::types::CommitSha("c1".to_string()),
+            node: None,
+        },
+    );
+    let file = world.dir.join("pipeline.toml");
+    let path = file.to_str().unwrap();
+    std::fs::write(&file, ONE_REVIEW).unwrap();
+    let kept = world
+        .yard(&["pipeline", "check", path, "--against-open"])
+        .unwrap();
+    assert_eq!(kept.value["parks"], serde_json::json!([]), "{}", kept.text);
+    std::fs::write(
+        &file,
+        ONE_REVIEW.replace("[pipeline.default.build]", "[pipeline.default.make]"),
+    )
+    .unwrap();
+    let renamed = world
+        .yard(&["pipeline", "check", path, "--against-open"])
+        .unwrap();
+    assert_eq!(renamed.value["parks"][0]["ticket"], "t-1");
+    assert_eq!(renamed.value["parks"][0]["node"], "build");
+    assert!(
+        renamed
+            .text
+            .contains("t-1 (example/widgets): its last node build is not in pipeline default"),
+        "{}",
+        renamed.text
+    );
+}
+
 /// `yard ticket place`: a role puts a ticket at a node of its pipeline
 /// under a decision on it, which releases a `pipeline_changed` park; a
 /// node the pipeline lacks and a decision on another ticket are refused.

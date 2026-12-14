@@ -31,6 +31,7 @@ fn passed(world: &World, id: TicketId, description: Description) {
         questions: Vec::new(),
         description,
         warning: None,
+        node: None,
     };
     append(world, id, &[asked]);
 }
@@ -407,6 +408,7 @@ fn a_ticket_shows_its_rounds_each_findings_cause_and_each_rounds_causes() {
             unclaimed: Vec::new(),
             claims: Vec::new(),
             evidence_notes: Vec::new(),
+            node: None,
         };
         append(&world, id, &[fixed]);
     };
@@ -512,6 +514,7 @@ fn a_retried_verify_closes_the_regression_the_first_one_added() {
         unclaimed: Vec::new(),
         claims: Vec::new(),
         evidence_notes: Vec::new(),
+        node: None,
     };
     append(&world, id, &[fixed]);
     let holder = holder("box");
