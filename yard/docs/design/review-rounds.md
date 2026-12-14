@@ -255,7 +255,7 @@ A finding with no severity counts as blocking. Only blocking findings become fix
 | Field | Meaning | Written by |
 |---|---|---|
 | Form field `severity` on each object of a review's `findings` | `blocks` or `note`; absent means `blocks`. Any other value is refused by `yard job end` | The `review`, `review-behaviour` and `review-merge` briefs, which define the two classes word for word as above |
-| `findings.severity` | `blocks`, `note`, or NULL on a finding recorded before this column, which reads as `blocks` | Migration `202612131400_finding_severity.sql`: `ALTER TABLE findings ADD COLUMN severity TEXT CHECK (severity IS NULL OR severity IN ('blocks', 'note'))`. A verify's new finding (section 1h) is `blocks` |
+| `findings.severity` | `blocks`, `note`, or NULL on a finding recorded before this column, which reads as `blocks` | Migration `202612131500_finding_severity.sql`: `ALTER TABLE findings ADD COLUMN severity TEXT CHECK (severity IS NULL OR severity IN ('blocks', 'note'))`. A verify's new finding (section 1h) is `blocks` |
 | `findings.state` `noted` | A note. Never `open`, so no fix is sent it, no verify answers it, no merge waits on it and no review miss counts it | `Store::record_review_marked`, in the review's transaction |
 | `review.done` `findings` | The blocking findings' ids only. A review whose findings are all notes ends `approved` | As before |
 

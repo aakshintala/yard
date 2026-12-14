@@ -166,6 +166,7 @@ impl Store {
     /// `notes` is recorded with the severity `note` and the state
     /// [`FindingState::Noted`], never open. `findings` are the blocking ones,
     /// and only their ids reach `event`.
+    #[allow(clippy::too_many_arguments)]
     pub fn record_review_marked(
         &self,
         held: Held<'_>,

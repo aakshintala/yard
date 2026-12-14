@@ -5,8 +5,8 @@
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate"><meta http-equiv="Pragma" content="no-cache"><meta http-equiv="Expires" content="0">
 <title>Yard (phone mock)</title>
 <style>
-@font-face { font-family: "Atkinson Hyperlegible Next"; font-weight: 400; src: url("fonts/AtkinsonHyperlegibleNext-Regular.woff2") format("woff2"); }
-@font-face { font-family: "Atkinson Hyperlegible Next"; font-weight: 700; src: url("fonts/AtkinsonHyperlegibleNext-Bold.woff2") format("woff2"); }
+@font-face { font-family: "Atkinson Hyperlegible Next"; font-weight: 400; src: url("../mac/fonts/AtkinsonHyperlegibleNext-Regular.woff2") format("woff2"); }
+@font-face { font-family: "Atkinson Hyperlegible Next"; font-weight: 700; src: url("../mac/fonts/AtkinsonHyperlegibleNext-Bold.woff2") format("woff2"); }
 /* Tokens copied from mock-mac.html. */
 :root { --ballast: #E9ECE6; --sheet: #FBFCFA; --ink: #1C2A24; --quiet: #5F6C65; --rule: #D3D9D1; --card: #fff;
   --lamp: #F2B705; --lamp-soft: #FCEFC2; --owner: #1E5A44; --owner-ink: #F3F8F4; --tick: #2563C9; --tint: rgba(30,90,68,.05); }
@@ -45,8 +45,11 @@ time, .num { font-family: system-ui, -apple-system, sans-serif; font-variant-num
 .glass .foot { position: absolute; bottom: 0; left: 0; right: 0; pointer-events: none; padding: 0 12px max(10px, calc(env(safe-area-inset-bottom) - 10px)); display: flex; flex-direction: column; gap: 8px; }
 .glass .foot > * { pointer-events: auto; }
 /* home: the Mac's left column at full width */
-.brand { padding: 2px 16px 8px; display: flex; align-items: baseline; gap: 8px; }
-.brand h1 { font-size: 28px; margin: 0; flex: 1; }
+.brand { padding: 2px 16px 0; display: flex; align-items: center; gap: 8px; }
+.brand h1 { font-size: 28px; line-height: 34px; margin: 0; }
+.brand + .sec { margin-top: 12px; }
+.hl { border: 0; background: none; padding: 0 6px; min-height: 44px; min-width: 32px; display: flex; gap: 6px; align-items: center; color: var(--quiet); font-size: 13px; }
+.live.paused, .gl i.paused { background: #D19A00; } .live.down, .gl i.down { background: #C0392B; }
 .brand small { color: var(--quiet); font-size: 13px; display: flex; gap: 5px; align-items: center; }
 .live { width: 8px; height: 8px; border-radius: 50%; background: #2E8B57; display: inline-block; }
 .find { margin: 0 12px 6px; width: calc(100% - 24px); border: 1px solid var(--rule); background: var(--card); color: var(--quiet); border-radius: 8px; padding: 8px 10px; text-align: left; display: flex; gap: 8px; align-items: center; }
@@ -71,6 +74,7 @@ time, .num { font-family: system-ui, -apple-system, sans-serif; font-variant-num
 .wh { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; row-gap: 0; } .wh b { font-weight: 700; } .wh time { color: var(--quiet); font-size: 12px; }
 .wh .pl { color: var(--quiet); font-size: 12px; }
 .need { background: var(--lamp-soft); border-radius: 5px; padding: 0 6px; font-size: 12px; font-weight: 700; white-space: nowrap; }
+.showmore { border: 0; background: none; padding: 6px 0; min-height: 32px; color: var(--owner); font-weight: 600; font-size: 14px; }
 .md p { margin: 2px 0; } .md ul { margin: 2px 0; padding-left: 20px; }
 .md code { font: 13px ui-monospace, SFMono-Regular, monospace; background: var(--ballast); padding: 1px 4px; border-radius: 4px; }
 .clamp { display: -webkit-box; -webkit-line-clamp: 8; -webkit-box-orient: vertical; overflow: hidden; }
@@ -107,15 +111,14 @@ time, .num { font-family: system-ui, -apple-system, sans-serif; font-variant-num
 .gl { position: relative; display: block; height: 22px; line-height: 0; } .gl i { position: absolute; right: -3px; top: -1px; width: 8px; height: 8px; border-radius: 50%; border: 1.5px solid var(--sheet); background: #2E8B57; }
 .gl b.tb { position: absolute; left: 13px; top: -5px; background: var(--lamp); color: #1c1c1c; border-radius: 9px; padding: 0 5px; font: 700 11px/16px system-ui, sans-serif; min-width: 17px; text-align: center; border: 1.5px solid var(--sheet); }
 .fab { align-self: flex-end; width: 52px; height: 52px; border-radius: 50%; border: 1px solid color-mix(in srgb, var(--rule) 70%, transparent); background: color-mix(in srgb, var(--sheet) 76%, transparent); -webkit-backdrop-filter: blur(20px) saturate(1.6); backdrop-filter: blur(20px) saturate(1.6); box-shadow: 0 4px 16px rgba(0,0,0,.15); color: var(--owner); display: grid; place-items: center; padding: 0; }
-.scroll.hm .it { padding-right: 64px; } .it .run { display: flex; gap: 5px; align-items: center; }
+.it .run { display: flex; gap: 5px; align-items: center; }
 .lst { font-size: 13px; color: var(--quiet); margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; } .lst b { color: var(--ink); font-weight: 600; }
 .fab svg { width: 22px; height: 22px; }
-.vsw { color: var(--quiet); font-size: 11px; padding: 0 16px; opacity: .75; display: flex; gap: 8px; } .vsw a { color: inherit; } .vsw b { color: var(--ink); }
 /* search */
-.sbox { flex: 1; display: flex; align-items: center; gap: 8px; background: var(--card); border: 1px solid var(--rule); border-radius: 8px; padding: 0 10px; color: var(--quiet); min-width: 0; }
+.sbox { flex: 1; display: flex; align-items: center; gap: 8px; height: 44px; border-radius: 22px; padding: 0 14px; color: var(--quiet); min-width: 0; }
 .sbox input { flex: 1; border: 0; background: none; padding: 8px 0; color: var(--ink); outline: none; min-width: 0; }
 .chips { display: flex; gap: 6px; padding: 2px 12px 8px; overflow-x: auto; flex: none; }
-.chip { flex: none; border: 1px solid var(--rule); background: var(--card); border-radius: 7px; padding: 3px 10px; font-size: 14px; white-space: nowrap; }
+.chip { flex: none; border: 1px solid var(--rule); background: var(--card); border-radius: 999px; padding: 5px 13px; font-size: 14px; white-space: nowrap; }
 .chip.on, .chip.set { background: var(--owner); color: var(--owner-ink); border-color: var(--owner); }
 .sres { display: flex; gap: 12px; width: 100%; text-align: left; border: 0; background: none; padding: 8px 16px; }
 .sres mark { background: var(--lamp-soft); color: inherit; border-radius: 3px; }
@@ -133,6 +136,7 @@ time, .num { font-family: system-ui, -apple-system, sans-serif; font-variant-num
 .toast { position: fixed; left: 16px; right: 16px; bottom: 90px; background: var(--ink); color: var(--sheet); padding: 8px 14px; border-radius: 8px; font-size: 14px; z-index: 30; text-align: center; }
 </style></head>
 <body><div id="app"></div>
+<script src="fixtures.js"></script>
 <script>
 // Role colours spread round the hue circle; dark green is the owner's alone. Same map in mock-mac.html.
 const COL = { owner: "#1E5A44", surveyor: "#2F5DA8", flywheel: "#7B3FA0", switchyard: "#B5452B", coordinator: "#B4306A", design: "#8A6A00", yardd: "#66736C" };
@@ -158,8 +162,9 @@ function evText(s) {
   s = s.replace(/\b(owner|surveyor|flywheel|switchyard|coordinator|design)\b/gi, w => NAME(w.toLowerCase()));
   return s.endsWith(".") || s.endsWith('"') ? s : s + ".";
 }
-const Q = new URLSearchParams(location.search), GLASS = true, VB = ["3", "dm"].includes(Q.get("bar")) ? Q.get("bar") : "";
-const J = p => fetch(`fixtures/${p}`, { cache: "no-store" }).then(r => r.json());
+const Q = new URLSearchParams(location.search), GLASS = true, SYS = ["paused", "down"].includes(Q.get("sys")) ? Q.get("sys") : "running";
+const SYSW = { running: "Running", paused: "Paused", down: "Down" }[SYS], sysDot = () => `<span class="live ${SYS}"></span>`;
+const J = p => p in window.FIX ? Promise.resolve(structuredClone(window.FIX[p])) : Promise.reject(new Error("no sample data: " + p));
 let nav, list, moreCh = false, lastChan = null; const cache = {};
 const app = document.getElementById("app");
 // Mock reactions, keyed by post id (a thread's root post id is the thread id).
@@ -186,10 +191,10 @@ function home() {
   const more = chs.length > 6 ? it("", '<span class="h">' + (moreCh ? "⌃" : "⌄") + "</span>", moreCh ? "Fewer channels" : "More channels", " muted", "").replace('data-go=""', "data-more") : "";
   const dm = nav.direct.map(d => it(`#c/@${d.role}`, mk(d.role), NAME(d.role), d.unread ? " unread" : "", badge(d.needs_you))).join("");
   app.innerHTML = `<div class="bar home"><b class="mini fl">Yard</b><span class="sp"></span><button type="button" class="ib fl" data-go="#settings" aria-label="Settings">${GEAR}</button></div>
-    <div class="scroll hm"><div class="vsw">Bar: ${["", "3", "dm"].map(v => v === VB ? `<b>${v || "default"}</b>` : `<a href="mock-phone.html${v ? "?bar=" + v : ""}">${v || "default"}</a>`).join(" ")}</div><div class="brand"><h1>Yard</h1></div>
+    <div class="scroll hm"><div class="brand"><h1>Yard</h1><button type="button" class="hl" data-go="#system" aria-label="System: ${SYSW}">${sysDot()}${SYS === "running" ? "" : `<span>${SYSW}</span>`}</button></div>
     <div class="sec">Channels<button type="button" class="plus" data-go="#new" aria-label="New channel">+</button></div>${shown.map(chRow).join("")}${more}
     <div class="sec">Direct</div>${dm}
-    <div class="sec">Yard</div>${it("#tickets", '<span class="h">▤</span>', "Tickets", "", '<span class="ct num">132</span>')}${it("#system", '<span class="h">∿</span>', "System", "", '<span class="ct run"><span class="live"></span>Running</span>')}${it("#reports", '<span class="h">▥</span>', "Reports", "", "")}</div>`;
+    <div class="sec">Yard</div>${it("#tickets", '<span class="h">▤</span>', "Tickets", "", '<span class="ct num">132</span>')}${it("#system", '<span class="h">∿</span>', "System", "", `<span class="ct run">${sysDot()}${SYSW}</span>`)}${it("#reports", '<span class="h">▥</span>', "Reports", "", "")}</div>`;
 }
 // The reply line: at most three faces, then +N; each phrase stays whole.
 function replyLine(t) {
@@ -259,15 +264,14 @@ function search(inSlug) {
 function page(title, body, raw) { app.innerHTML = `<div class="bar">${backBtn("")}<div class="ttl"><b>${title}</b></div></div><div class="scroll">${raw ? body : `<div class="stub">${body}</div>`}</div>`; }
 function tabs(h) {
   const inInbox = h === "#inbox" || h === "#c/needs" || (h.startsWith("#t/") && lastChan === "inbox");
-  const on = inInbox ? "i" : h === "#tickets" ? "t" : h === "#s" || h.startsWith("#s/") ? "q" : VB === "dm" && (h === "#direct" || h.startsWith("#c/@")) ? "d" : "h";
+  const on = inInbox ? "i" : h === "#tickets" ? "t" : h === "#s" || h.startsWith("#s/") ? "q" : "h";
   const n = list.filter(needsMe).length, tb = n ? `<b class="tb num">${n}</b>` : "";
   const INBOX = `<span class="gl"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 13h5l1.5 3h5L16 13h5"/><path d="M5.5 5h13L21 13v6a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-6Z"/></svg>${tb}</span>`;
-  const HOME = `<span class="gl"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6h-6v6H4a1 1 0 0 1-1-1Z"/></svg></span>`;
+  const HOME = `<span class="gl"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6h-6v6H4a1 1 0 0 1-1-1Z"/></svg>${SYS === "running" ? "" : `<i class="${SYS}"></i>`}</span>`;
   const TIX = `<span class="gl"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 8h8M8 12h8M8 16h5"/></svg></span>`, SRCH = `<span class="gl">${MAG}</span>`;
-  const DM = `<span class="gl"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12Z"/></svg></span>`;
   const t = (k, go, icon, label) => `<button type="button" class="${on === k ? "on" : ""}" data-go="${go}" aria-label="${label}">${icon}<span>${label}</span></button>`;
-  const T = { h: t("h", "#", HOME, "Home"), i: t("i", "#inbox", INBOX, "Inbox"), t: t("t", "#tickets", TIX, "Tickets"), d: t("d", "#direct", DM, "Direct"), q: t("q", "#s", SRCH, "Search") };
-  const order = { 3: "hiq", dm: "hidq" }[VB] || "hitq";
+  const T = { h: t("h", "#", HOME, "Home"), i: t("i", "#inbox", INBOX, "Inbox"), t: t("t", "#tickets", TIX, "Tickets"), q: t("q", "#s", SRCH, "Search") };
+  const order = "hitq";
   return `<nav class="tabs">${[...order].map(k => T[k]).join("")}</nav>`;
 }
 async function route() {
@@ -284,7 +288,6 @@ async function route() {
   else if (h === "#inbox" || h === "#c/needs") { lastChan = "inbox"; inbox(); }
   else if (h.startsWith("#c/")) await channel(decodeURIComponent(h.slice(3)));
   else if (h.startsWith("#t/")) await thread(+h.slice(3));
-  else if (h === "#direct") page("Direct", nav.direct.map(d => `<button type="button" class="it${d.unread ? " unread" : ""}" data-go="#c/@${d.role}">${mk(d.role)}<span class="n">${NAME(d.role)}</span>${d.needs_you ? `<span class="badge num">${d.needs_you}</span>` : ""}</button>`).join(""), true);
   else if (h === "#system") page("System", `<p>Yard is working on 4 tickets across 2 pieces of work. Nothing is stuck and main is green.</p><p class="q">(The System page as Amendment 13 draws it. Not mocked here.)</p>`);
   else if (h === "#settings") page("Settings", `<p>Devices and passkeys, backups, recorded answers, settings, and the stopping controls.</p><p class="q">(Not mocked here.)</p>`);
   else if (h === "#new") page("New thread", `<p class="q">(Pick a channel or a role, then write.)</p>`);
@@ -299,6 +302,8 @@ function wire(h) {
   if (app.querySelector(".bar.home")) foot.insertAdjacentHTML("beforeend", `<button type="button" class="fab" data-go="#new" aria-label="New thread"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg></button>`);
   foot.insertAdjacentHTML("beforeend", tabs(h));
   app.appendChild(foot); app.classList.toggle("glass", GLASS);
+  // A clamped post gets "Show more" only when its text is cut.
+  app.querySelectorAll(".md.clamp:not(.c2)").forEach(m => { if (m.scrollHeight > m.clientHeight + 2) m.insertAdjacentHTML("afterend", `<button type="button" class="showmore" data-showmore>Show more</button>`); });
   const sc = app.querySelector(".scroll"), bar = app.querySelector(".bar"); if (!sc) return;
   if (GLASS) { sc.style.paddingTop = (bar.classList.contains("home") ? 0 : bar.offsetHeight) + "px"; sc.style.paddingBottom = foot.offsetHeight + 8 + "px";
     if (bar.classList.contains("home")) sc.style.paddingTop = bar.offsetHeight - 8 + "px"; }
@@ -335,6 +340,7 @@ document.addEventListener("click", e => {
     else if (x === "copy") { navigator.clipboard?.writeText(el.dataset.text).catch(() => {}); toast("Copied"); }
     else toast({ fwd: "Pick a role or channel; a new thread starts there with this post quoted", link: "Link copied", share: "Opens the system share sheet: the post as a quote, with its author and place", more: "Opens the full emoji picker" }[x]);
     return; }
+  const sm = e.target.closest("[data-showmore]"); if (sm) { const m = sm.previousElementSibling, on = m.classList.toggle("clamp"); sm.textContent = on ? "Show more" : "Show less"; return; }
   const rb = e.target.closest("[data-react]"); if (rb) { react(rb.closest("[data-k]").dataset.k, rb.dataset.react); return; }
   if (e.target.closest("[data-more]")) { const sc = app.querySelector(".scroll"), y = sc.scrollTop; moreCh = !moreCh; home(); wire(""); app.querySelector(".scroll").scrollTop = y; return; }
   const b = e.target.closest("[data-back]"); if (b) { location.hash = b.dataset.back; return; }
