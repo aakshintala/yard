@@ -21,6 +21,7 @@ mod basics;
 mod board;
 mod commands;
 mod decisions;
+mod export;
 mod model_move;
 mod parks;
 mod red_main_verify;
