@@ -858,3 +858,11 @@
 19425 yard/tests/end_to_end.rs
 # t-554: after merging main, the notes field and module sit on top of main's growth
 12650 yard/tests/service.rs
+# t-208 (roles.md R17): as merged with main, the tests for the standing topic
+2830 yard/src/service/console/tests/threads.rs
+# t-208 (roles.md R17): as merged with main, the standing topics opened at start
+2773 yard/src/service/mod.rs
+# t-208 (roles.md R17): as merged with main, the standing_topics table's store accessors
+1653 yard/src/store/mod.rs
+# t-208 (roles.md R17): as merged with main, the standing-topic redirect in write_post_seen
+5801 yard/src/store/posts.rs
