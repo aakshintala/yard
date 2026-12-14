@@ -2549,12 +2549,12 @@ fn fetch_token_from(
     let mut last = None;
     for pause in FETCH_TOKEN_TRIES {
         std::thread::sleep(pause);
-        let command = crate::cli::Command::GhToken {
+        let command = crate::cli::Command::GhToken(crate::cli::GhTokenArgs {
             repo: repo.to_string(),
             workflows: false,
             read_only: false,
             job: Some(job.to_string()),
-        };
+        });
         match ask_yardd(config, token, command) {
             Ok(issued) => return Ok(issued),
             Err(error) => last = Some(error),
