@@ -929,3 +929,5 @@
 1971 yard/src/cli/tests/board.rs
 # t-745: the merge of main added the reactions module line and its re-export
 1675 yard/src/store/mod.rs
+# t-745: the owner lock's shared guard on a writable store: its field, its error variant and its take in open_configured
+1691 yard/src/store/mod.rs

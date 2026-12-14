@@ -278,6 +278,140 @@ fn a_running_yardd_owns_the_store_against_direct_and_a_second_yardd() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Start `yardd` on the config in `dir`, its stderr piped.
+fn start_yardd(dir: &std::path::Path) -> Child {
+    hermetic::command(env!("CARGO_BIN_EXE_yardd"))
+        .arg("--config")
+        .arg(dir.join("yard.toml"))
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap()
+}
+
+/// Wait until `yard status` gets an answer from the daemon of `dir`.
+fn wait_until_answering(dir: &std::path::Path, daemon: &mut Child) {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while !status_answers(dir) {
+        assert!(
+            daemon.try_wait().unwrap().is_none(),
+            "yardd stopped at start"
+        );
+        assert!(Instant::now() < deadline, "yardd never answered");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// t-745, D-745-9: a writer other than `yardd` that has the store open
+/// first (a `--direct` command still running) keeps `yardd` from starting
+/// beside it; once that store closes, `yardd` starts.
+#[test]
+fn yardd_does_not_start_beside_a_direct_store_that_is_still_open() {
+    let dir = PathBuf::from("/tmp").join(format!("yardd-direct-first-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let text = settings_config(&dir, "");
+    std::fs::write(dir.join("yard.toml"), &text).unwrap();
+    let config = yard::config::Config::parse(&text, &dir).unwrap();
+    let direct = Store::open_configured(&config, Arc::new(SystemClock)).unwrap();
+    // Refused, it stops at once; one that started would run until killed.
+    let mut refused = start_yardd(&dir);
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let status = loop {
+        if let Some(status) = refused.try_wait().unwrap() {
+            break status;
+        }
+        if Instant::now() > deadline {
+            let _ = refused.kill();
+            let _ = refused.wait();
+            panic!("yardd started beside a store another process has open for writing");
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    let mut said = String::new();
+    std::io::Read::read_to_string(&mut refused.stderr.take().unwrap(), &mut said).unwrap();
+    assert!(!status.success(), "{said}");
+    assert!(said.contains("open for writing"), "{said}");
+    // A second direct command shares the store with the first.
+    drop(Store::open_configured(&config, Arc::new(SystemClock)).unwrap());
+    drop(direct);
+    let mut daemon = Daemon(start_yardd(&dir));
+    wait_until_answering(&dir, &mut daemon.0);
+    drop(daemon);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// t-745, D-745-1: a marker left by a failed check is posted as one alert
+/// to the owner and one to the coordinator by the next `yardd` start on a
+/// store that passes, and renamed; a start after that posts nothing again.
+#[test]
+fn yardd_start_on_a_repaired_store_posts_the_earlier_failure_once() {
+    let dir = PathBuf::from("/tmp").join(format!("yardd-restart-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let text = settings_config(&dir, "");
+    std::fs::write(dir.join("yard.toml"), &text).unwrap();
+    let config = yard::config::Config::parse(&text, &dir).unwrap();
+    drop(Store::open(&config.database, Arc::new(SystemClock)).unwrap());
+    let marker = yard::service::quick_check::marker(&config.database);
+    std::fs::write(
+        &marker,
+        "2026-12-13T18:05:00Z\nTree 20 page 94638: btreeInitPage() returns error code 11\n",
+    )
+    .unwrap();
+    let alerts = |to: &str| {
+        let store = Store::open(&config.database, Arc::new(SystemClock)).unwrap();
+        store
+            .read_posts(&yard::store::PostFilter {
+                addressee: to,
+                after: 0,
+                kind: Some(yard::store::PostKind::Alert),
+                open_questions: false,
+            })
+            .unwrap()
+            .into_iter()
+            .filter(|post| post.body.starts_with("The store failed quick_check at"))
+            .collect::<Vec<_>>()
+    };
+    let archived = || {
+        std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|entry| entry.ok())
+            .filter(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with("yard.db.quick_check_failed.")
+            })
+            .count()
+    };
+
+    let mut daemon = Daemon(start_yardd(&dir));
+    wait_until_answering(&dir, &mut daemon.0);
+    for to in ["owner", "coordinator"] {
+        let posts = alerts(to);
+        assert_eq!(posts.len(), 1, "{to}: {posts:?}");
+        assert_eq!(posts[0].sender, "yardd");
+        assert!(
+            posts[0].body.starts_with(
+                "The store failed quick_check at 2026-12-13T18:05:00Z; it passes now."
+            ),
+            "{}",
+            posts[0].body
+        );
+        assert!(posts[0].body.contains("Tree 20 page 94638"));
+    }
+    assert!(!marker.exists());
+    assert_eq!(archived(), 1);
+
+    drop(daemon);
+    let mut daemon = Daemon(start_yardd(&dir));
+    wait_until_answering(&dir, &mut daemon.0);
+    assert_eq!(alerts("owner").len(), 1);
+    assert_eq!(alerts("coordinator").len(), 1);
+    assert_eq!(archived(), 1);
+    drop(daemon);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// settings.md: a file that fails its load alone still fails the start,
 /// whatever values are stored.
 #[test]

@@ -277,6 +277,12 @@ pub enum StoreError {
         path: std::path::PathBuf,
         pid: Option<u32>,
     },
+    #[error(
+        "another process has the store {} open for writing, such as a `yard --direct` command: \
+         wait for it to end, then start yardd",
+        .path.display()
+    )]
+    OpenElsewhere { path: std::path::PathBuf },
     #[error("the store's owner lock {} cannot be used: {source}", path.display())]
     OwnerLock {
         path: std::path::PathBuf,
@@ -595,6 +601,9 @@ pub struct Store {
     /// `[owner] once_days`: how long a topic's `once` record, or a pending
     /// one, holds from when it was written.
     once_days: i64,
+    /// The shared owner lock a writer other than `yardd` holds while this
+    /// store is open, so `yardd` cannot start beside it (t-745).
+    share: Option<store_lock::Share>,
 }
 
 /// A number no other store of this process has.
@@ -647,8 +656,9 @@ impl Store {
         config: &crate::config::Config,
         clock: Arc<dyn Clock>,
     ) -> Result<Store, StoreError> {
-        store_lock::refuse_while_owned(&config.database)?;
-        let store = Store::open_backed_up(&config.database, clock, &config.service.backup_dir)?;
+        let share = store_lock::share(&config.database)?;
+        let mut store = Store::open_backed_up(&config.database, clock, &config.service.backup_dir)?;
+        store.share = share;
         // Who gets each alert, as `yard set` left it
         // (`docs/design/settings.md`).
         let routing = match store.settings()?.iter().any(|row| row.ignored.is_none()) {
@@ -736,6 +746,7 @@ impl Store {
             caller_job: None,
             quota: Default::default(),
             once_days: i64::from(decision_life::ONCE_DAYS),
+            share: None,
         };
         Ok(store)
     }

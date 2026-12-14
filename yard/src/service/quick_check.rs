@@ -34,7 +34,24 @@ pub fn at_start(database: &Path, now: Timestamp) -> Result<(), String> {
         Ok(rows) => rows,
         Err(error) => vec![error.to_string()],
     };
-    let first = rows.first().cloned().unwrap_or_default();
+    Err(failed(database, now, &rows))
+}
+
+/// Write the marker for a failed check and say it in one line. A row can
+/// itself span lines (SQLite's `*** in database main ***` header comes with
+/// its finding in one row), so the line flattens them; the marker keeps each
+/// row whole.
+fn failed(database: &Path, now: Timestamp, rows: &[String]) -> String {
+    let first = rows
+        .first()
+        .map(|row| {
+            row.lines()
+                .map(str::trim)
+                .filter(|line| !line.is_empty())
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .unwrap_or_default();
     let mut text = format!("{}\n", format_stamp(now));
     for row in rows.iter().take(KEPT) {
         text.push_str(row);
@@ -48,10 +65,10 @@ pub fn at_start(database: &Path, now: Timestamp) -> Result<(), String> {
             marker.display()
         ),
     };
-    Err(format!(
+    format!(
         "the store {} fails quick_check, so nothing was written to it: {first}{written}",
         database.display()
-    ))
+    )
 }
 
 /// After a passing check and the store's open: when a marker is left from

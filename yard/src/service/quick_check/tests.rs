@@ -38,6 +38,29 @@ fn a_store_that_fails_quick_check_is_left_alone_and_marked() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// SQLite can answer one row of several lines; the stderr line stays one
+/// line and the marker keeps the row whole (D-745-1).
+#[test]
+fn a_quick_check_row_of_several_lines_is_one_stderr_line_and_kept_whole_in_the_marker() {
+    let dir = dir("multiline");
+    let database = dir.join("yard.db");
+    let row = "*** in database main ***\nTree 2 page 2 cell 0: Offset 4095 out of range 4073..4092";
+    let line = failed(
+        &database,
+        Timestamp(0),
+        &[row.to_string(), "second".to_string()],
+    );
+    assert!(!line.contains('\n'), "one line: {line:?}");
+    assert!(
+        line.contains("*** in database main *** Tree 2 page 2 cell 0: Offset 4095"),
+        "{line}"
+    );
+    assert!(!line.contains("second"), "{line}");
+    let marker = std::fs::read_to_string(marker(&database)).unwrap();
+    assert!(marker.contains(&format!("{row}\nsecond\n")), "{marker}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn a_good_store_and_a_missing_one_pass() {
     let dir = dir("passes");

@@ -2,7 +2,8 @@
 //! advisory lock on a file beside the database for its lifetime. Any other
 //! process that opens the store through [`Store::open_configured`] (the
 //! `--direct` path, for one) tries that lock without blocking and refuses
-//! while `yardd` holds it. The lock is a `flock` on `<store>.lock`, a file of
+//! while `yardd` holds it, and holds a shared lock of its own for as long as
+//! its store is open, so `yardd` cannot start beside it. The lock is a `flock` on `<store>.lock`, a file of
 //! its own: it is independent of SQLite's locks on the database, and the
 //! kernel drops it when `yardd` dies, so a crash leaves nothing to clean up.
 //!
@@ -74,9 +75,17 @@ impl Store {
         match flock(&file, libc::LOCK_EX | libc::LOCK_NB) {
             Ok(()) => {}
             Err(e) if e.kind() == ErrorKind::WouldBlock => {
-                return Err(StoreError::Owned {
-                    path: db.to_path_buf(),
-                    pid: owner_pid(&lock),
+                // Blocked by a writer that is not an owner (a `--direct`
+                // command holds a shared lock) or by another owner: a shared
+                // try tells them apart.
+                return Err(match flock(&file, libc::LOCK_SH | libc::LOCK_NB) {
+                    Ok(()) => StoreError::OpenElsewhere {
+                        path: db.to_path_buf(),
+                    },
+                    Err(_) => StoreError::Owned {
+                        path: db.to_path_buf(),
+                        pid: owner_pid(&lock),
+                    },
                 });
             }
             Err(e) => return Err(fail(e)),
@@ -88,21 +97,42 @@ impl Store {
     }
 }
 
-/// Refuse while another process owns the store at `db`: a shared,
-/// non-blocking try of the owner lock, dropped at once. No lock file means
-/// no `yardd` has run here, so the open goes ahead.
-pub(super) fn refuse_while_owned(db: &Path) -> Result<(), StoreError> {
+/// A shared `flock` on the owner lock, held for as long as the writable
+/// [`Store`] it came with. While it is held, `yardd` cannot take the
+/// exclusive lock, so it cannot start beside a `--direct` command that is
+/// still writing; dropping the `Store` releases it.
+#[derive(Debug)]
+pub(super) struct Share(#[allow(dead_code)] File);
+
+/// Join the store at `db` as a writer other than `yardd`: refuse while
+/// another process owns it, else take a shared, non-blocking `flock` on the
+/// owner lock, creating the lock file when no `yardd` has yet, and return it
+/// to be kept with the store. A process that holds the owner lock itself
+/// needs none. Taken before SQLite opens, so no writable connection exists
+/// without it.
+pub(super) fn share(db: &Path) -> Result<Option<Share>, StoreError> {
     let lock = lock_path(db);
     if held().iter().any(|(path, _)| *path == lock) {
-        return Ok(());
+        return Ok(None);
     }
     let file = match File::open(&lock) {
         Ok(file) => file,
-        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(e) if e.kind() == ErrorKind::NotFound => match OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&lock)
+        {
+            Ok(file) => file,
+            // No directory for the store: SQLite reports that, with its own words.
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+            Err(source) => return Err(StoreError::OwnerLock { path: lock, source }),
+        },
         Err(source) => return Err(StoreError::OwnerLock { path: lock, source }),
     };
     match flock(&file, libc::LOCK_SH | libc::LOCK_NB) {
-        Ok(()) => Ok(()),
+        Ok(()) => Ok(Some(Share(file))),
         Err(e) if e.kind() == ErrorKind::WouldBlock => Err(StoreError::Owned {
             path: db.to_path_buf(),
             pid: owner_pid(&lock),
