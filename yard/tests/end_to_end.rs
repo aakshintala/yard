@@ -3,6 +3,8 @@
 
 #[path = "../src/testing/hermetic.rs"]
 mod hermetic;
+#[path = "end_to_end/review_notes.rs"]
+mod review_notes;
 
 use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -116,6 +118,7 @@ impl World {
                 merge_check: None,
                 migrations: None,
                 quota: Default::default(),
+                models: Default::default(),
                 holder: holder.to_string(),
                 host: "test-host".to_string(),
                 lease: LEASE,
@@ -380,6 +383,7 @@ fn a_review_finding_is_fixed_and_verified_before_the_merge() {
     let review = JobOutput::Review {
         blocks_main: Vec::new(),
         findings: vec![(finding.to_string(), Cause::TestGap)],
+        notes: Vec::new(),
     };
     world
         .jobs
@@ -472,6 +476,7 @@ fn each_job_is_named_the_repo_docs_its_step_labels_and_diff_call_for() {
     let review = JobOutput::Review {
         blocks_main: Vec::new(),
         findings: vec![("The widget drops an item.".to_string(), Cause::TestGap)],
+        notes: Vec::new(),
     };
     world
         .jobs
@@ -1493,6 +1498,7 @@ fn rounds_alert_from_round_4_and_round_6_waits_for_an_acknowledgement() {
             "The widget drops its fourth item.".to_string(),
             Cause::Implementation,
         )],
+        notes: Vec::new(),
     };
     world
         .jobs
@@ -1667,6 +1673,7 @@ fn a_settle_landing_before_a_stuck_park_leaves_the_settled_finding_out_of_seen()
     let review = JobOutput::Review {
         findings,
         blocks_main: Vec::new(),
+        notes: Vec::new(),
     };
     world
         .jobs
@@ -1761,6 +1768,7 @@ fn a_verify_that_repeats_a_finding_with_no_current_quote_does_not_park() {
             "The parser splits on every comma.".to_string(),
             Cause::Implementation,
         )],
+        notes: Vec::new(),
     };
     world
         .jobs
@@ -1930,6 +1938,7 @@ fn one_finding(world: &World) {
     let review = JobOutput::Review {
         findings,
         blocks_main: Vec::new(),
+        notes: Vec::new(),
     };
     world
         .jobs
@@ -4747,8 +4756,14 @@ fn a_commit_by_hand_while_ci_is_failed_is_moved_not_taken_for_the_merge_and_gets
     let record = world.record(ticket);
     assert!(record.contains(&"worktree.moved".to_string()), "{record:?}");
     assert!(!record.contains(&"wait_ci.merged_main_before_rerun".to_string()));
-    assert!(!record.contains(&"check.failed".to_string()));
+    // The failure is recorded for a ruling to repair (t-711), and the ticket
+    // parks on it with no repair job.
+    assert!(
+        record.ends_with(&["check.failed".to_string(), "parked".to_string()]),
+        "{record:?}"
+    );
     assert_eq!(jobs_of(&world, JobKind::Build).len(), 1);
+    assert!(jobs_of(&world, JobKind::Fix).is_empty());
     assert!(world.github.reruns().is_empty());
 }
 
@@ -4782,6 +4797,7 @@ fn a_check_failed_on_a_merge_before_a_rerun_sends_the_fix_the_findings_it_was_se
     let review = JobOutput::Review {
         blocks_main: Vec::new(),
         findings: vec![(finding.to_string(), Cause::Implementation)],
+        notes: Vec::new(),
     };
     world
         .jobs
@@ -4855,6 +4871,7 @@ fn ci_green_on_a_fix_after_a_rerun_sights_no_flake() {
             "src/widget.rs:9: a fifth item is dropped".to_string(),
             Cause::Implementation,
         )],
+        notes: Vec::new(),
     };
     world
         .jobs
@@ -6352,6 +6369,7 @@ fn a_check_failed_after_a_fix_round_sends_the_fix_back_with_its_findings() {
     let review = JobOutput::Review {
         blocks_main: Vec::new(),
         findings: vec![(finding.to_string(), Cause::Implementation)],
+        notes: Vec::new(),
     };
     world
         .jobs
@@ -7258,6 +7276,7 @@ fn a_behaviour_finding_blocks_and_the_scoped_verify_may_add_one_from_the_fix_dif
     let review = JobOutput::Review {
         blocks_main: Vec::new(),
         findings: vec![(finding.to_string(), Cause::Implementation)],
+        notes: Vec::new(),
     };
     world
         .jobs
@@ -7309,6 +7328,7 @@ fn an_undecided_user_visible_finding_holds_the_merge_until_surveyor_settles_it()
     let review = JobOutput::Review {
         blocks_main: Vec::new(),
         findings: vec![(finding.to_string(), Cause::Implementation)],
+        notes: Vec::new(),
     };
     world
         .jobs
@@ -7373,6 +7393,7 @@ fn a_finding_held_for_surveyor_is_not_sent_to_the_next_fix() {
                 Cause::Implementation,
             ),
         ],
+        notes: Vec::new(),
     };
     world
         .jobs
@@ -7421,6 +7442,7 @@ fn a_verify_already_running_cannot_undo_a_settlement() {
                 Cause::Implementation,
             ),
         ],
+        notes: Vec::new(),
     };
     world
         .jobs
@@ -7512,6 +7534,7 @@ fn a_fix_that_changes_nothing_keeps_the_head_and_the_verify_gets_its_report() {
             "src/widget.rs:9: a fifth item is dropped".to_string(),
             Cause::Implementation,
         )],
+        notes: Vec::new(),
     };
     world
         .jobs
@@ -7580,6 +7603,7 @@ fn a_direct_run_at_verify_writes_no_pr_body_and_leaves_the_record_as_it_is() {
             "src/widget.rs:9: a fifth item is dropped".to_string(),
             Cause::Implementation,
         )],
+        notes: Vec::new(),
     };
     world
         .jobs
@@ -7645,6 +7669,7 @@ fn a_fix_committed_before_the_pass_died_is_pushed_and_verified() {
             "src/widget.rs:9: a fifth item is dropped".to_string(),
             Cause::Implementation,
         )],
+        notes: Vec::new(),
     };
     world
         .jobs
@@ -7718,6 +7743,7 @@ fn a_preexisting_behaviour_finding_closes_with_a_ticket_of_its_own() {
             "the widget crashes on an empty list (src/widget.rs)".to_string(),
             Cause::Implementation,
         )],
+        notes: Vec::new(),
     };
     world
         .jobs
@@ -7767,6 +7793,7 @@ fn verify_files(world: &World, texts: &[&str], elsewhere: &[&str], titles: &[(&s
             .iter()
             .map(|text| (text.to_string(), Cause::Implementation))
             .collect(),
+        notes: Vec::new(),
     };
     world
         .jobs
@@ -8166,6 +8193,7 @@ fn entry(model: &str, family: &str) -> yard::ports::job_runner::live::Model {
         effort: None,
         family: family.to_string(),
         provider: format!("p-{family}"),
+        quota_key: None,
     }
 }
 
@@ -8252,6 +8280,7 @@ fn a_ticket_raised_to_deep_after_its_build_runs_its_fix_on_the_deep_list() {
             "The widget drops its fourth item.".to_string(),
             Cause::Implementation,
         )],
+        notes: Vec::new(),
     };
     world
         .jobs
@@ -8309,6 +8338,7 @@ fn a_review_skips_the_builds_family_and_a_fix_keeps_it() {
             "The widget drops its fourth item.".to_string(),
             Cause::Implementation,
         )],
+        notes: Vec::new(),
     };
     world
         .jobs
@@ -10058,6 +10088,7 @@ fn try_run_with_deep_paths(
             merge_check: None,
             migrations: None,
             quota: Default::default(),
+            models: Default::default(),
             holder: "lane-a".to_string(),
             host: "test-host".to_string(),
             lease: LEASE,
@@ -10868,6 +10899,7 @@ fn identical_instant_failures_of_a_verify_stop_it_under_the_renamed_review() {
         .use_list(JobKind::Verify, Tier::Normal, vec![entry("v-1", "b")]);
     let review = JobOutput::Review {
         blocks_main: Vec::new(),
+        notes: Vec::new(),
         findings: vec![(
             "The parser splits on every comma.".to_string(),
             Cause::Implementation,
@@ -11407,6 +11439,7 @@ fn second_review_failures_stop_their_own_step_not_the_code_review() {
             JobOutput::Review {
                 findings: Vec::new(),
                 blocks_main: Vec::new(),
+                notes: Vec::new(),
             },
         );
         world.jobs.script_errors(JobKind::Review, "");
@@ -11523,6 +11556,7 @@ fn a_refusal_retried_on_one_commit_is_retried_again_on_a_later_commit() {
     let review = JobOutput::Review {
         blocks_main: Vec::new(),
         findings: vec![(finding.to_string(), Cause::Implementation)],
+        notes: Vec::new(),
     };
     world
         .jobs
@@ -12183,6 +12217,7 @@ fn a_verify_left_behind_before_an_adoption_does_not_close_the_adopted_heads_find
     let review = JobOutput::Review {
         blocks_main: Vec::new(),
         findings: vec![(blocking.to_string(), Cause::Implementation)],
+        notes: Vec::new(),
     };
     world
         .jobs
@@ -12588,6 +12623,7 @@ fn a_ticket_imported_at_round_5_parks_round_limit_before_its_first_fix_on_yard()
             "The widget drops its fourth item.".to_string(),
             Cause::Implementation,
         )],
+        notes: Vec::new(),
     };
     world
         .jobs
@@ -13759,6 +13795,7 @@ fn a_fix_whose_done_write_fails_is_adopted_not_started_again() {
             "src/widget.rs:9: a fifth item is dropped".to_string(),
             Cause::Implementation,
         )],
+        notes: Vec::new(),
     };
     world
         .jobs
@@ -15428,6 +15465,7 @@ fn a_fix_that_ends_blocked_on_a_red_main_counts_no_round_and_its_check_runs_agai
     let review = JobOutput::Review {
         blocks_main: Vec::new(),
         findings: vec![("The widget drops items.".to_string(), Cause::Implementation)],
+        notes: Vec::new(),
     };
     world
         .jobs
@@ -15532,6 +15570,7 @@ fn repair_due_on_red_main(world: &World) -> TicketId {
     let review = JobOutput::Review {
         blocks_main: Vec::new(),
         findings: vec![("The widget drops items.".to_string(), Cause::Implementation)],
+        notes: Vec::new(),
     };
     world
         .jobs
@@ -15778,6 +15817,48 @@ fn with_every_entry_of_its_tier_depleted_a_ticket_waits_and_takes_no_other_tier(
     assert!(detail.contains("p-d depleted until"), "{detail}");
 }
 
+/// F-3290: a ticket whose first job was ended unstarted for want of an
+/// entry has started no work, so a `critical` reading still keeps it from
+/// launching on the next pass: the pass waits again and runs no job.
+#[test]
+fn a_first_job_that_waited_on_critical_quota_waits_again_on_the_next_pass() {
+    let world = World::new();
+    // The ticket's first job is its questions pass: it and the build share
+    // the one entry whose provider is critical.
+    for kind in [JobKind::Questions, JobKind::Build] {
+        world
+            .jobs
+            .use_list(kind, Tier::Normal, vec![entry("c-1", "c")]);
+    }
+    world
+        .store
+        .set_quota_reading(&yard::store::QuotaReading {
+            provider: "p-c".to_string(),
+            status: "critical".to_string(),
+            left: Some(5),
+            resets_at: None,
+            at: Timestamp(1_000),
+            source: "feed".to_string(),
+        })
+        .unwrap();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+
+    for pass in 1..=2 {
+        let outcome = with_limits(&world).run(ticket).unwrap().outcome;
+        assert!(
+            matches!(
+                outcome,
+                Outcome::Wait {
+                    on: Wait::Quota(JobKind::Questions, _),
+                    ..
+                }
+            ),
+            "pass {pass}: {outcome:?}"
+        );
+    }
+    assert!(world.job_kinds().is_empty(), "{:?}", world.job_kinds());
+}
+
 /// A job that fails on its provider's limit marks the provider depleted
 /// until the reset its message gives, and starts again on the next entry as
 /// `job.retried` with `rule` `quota`.
@@ -15838,9 +15919,128 @@ fn a_limit_on_the_healthy_entry_retries_on_the_unknown_one_before_it() {
     assert_eq!(retry_rules(&world, ticket), ["quota"]);
     // No reset in the message: out for `backoff_minutes` from now.
     let reading = world.store.quota_readings().unwrap();
-    let healthy = reading.iter().find(|r| r.provider == "p-h").unwrap();
+    // The feed's reading is kept beside the job's, which is the one that holds.
+    let healthy = reading
+        .iter()
+        .find(|r| r.provider == "p-h" && r.source == "job")
+        .unwrap();
     assert_eq!(healthy.status, "depleted");
     assert_eq!(healthy.resets_at, Some(Timestamp(1_000 + 30 * 60_000)));
+}
+
+/// models.md M3: a limit whose message gives no reset takes the feed's
+/// reset time for the provider, not `backoff_minutes`.
+#[test]
+fn a_limit_with_no_reset_in_its_message_takes_the_feeds_reset() {
+    let world = World::new();
+    let list = vec![entry("h-1", "h"), entry("u-1", "u")];
+    world.jobs.use_list(JobKind::Build, Tier::Normal, list);
+    let reading = |provider: &str, left, reset| yard::store::QuotaReading {
+        provider: provider.to_string(),
+        status: "healthy".to_string(),
+        left: Some(left),
+        resets_at: Some(Timestamp(reset)),
+        at: Timestamp(1_000),
+        source: "feed".to_string(),
+    };
+    let feed = [
+        reading("p-h", 40, 9_000_000),
+        reading("p-h#weekly", 40, 9_000_000),
+        reading("p-h#session", 60, 4_000_000),
+    ];
+    world.store.set_feed_readings(&feed).unwrap();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    hits_limit(&world, JobKind::Build, "usage limit reached\n");
+
+    assert_eq!(
+        with_limits(&world).run(ticket).unwrap().outcome,
+        Outcome::Done
+    );
+
+    assert_eq!(models_of(&world, ticket, JobKind::Build), ["h-1", "u-1"]);
+    let readings = world.store.quota_readings().unwrap();
+    let hit = readings
+        .iter()
+        .find(|r| r.provider == "p-h" && r.source == "job")
+        .unwrap();
+    assert_eq!(
+        (hit.status.as_str(), hit.source.as_str()),
+        ("depleted", "job")
+    );
+    assert_eq!(hit.resets_at, Some(Timestamp(9_000_000)));
+}
+
+/// models.md section 2, D-183-1: a limit whose message gives no reset takes
+/// the reset of the quota of the entry the job ran on, from the list its
+/// pipeline node named (`models = "diagnose"`), not its kind's list. The
+/// node's list has the entry on `weekly`; the build list has the same model
+/// on `session`.
+#[test]
+fn a_limit_on_a_node_s_own_list_takes_the_reset_of_that_entry_s_quota() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world
+        .jobs
+        .use_list(JobKind::Build, Tier::Normal, vec![entry("h-1", "h")]);
+    let reading = |provider: &str, reset| yard::store::QuotaReading {
+        provider: provider.to_string(),
+        status: "healthy".to_string(),
+        left: Some(40),
+        resets_at: Some(Timestamp(reset)),
+        at: Timestamp(1_000),
+        source: "feed".to_string(),
+    };
+    world
+        .store
+        .set_feed_readings(&[
+            reading("p-h", 4_000_000),
+            reading("p-h#weekly", 9_000_000),
+            reading("p-h#session", 4_000_000),
+        ])
+        .unwrap();
+    hits_limit(&world, JobKind::Build, "usage limit reached\n");
+    let on = |quota_key: &str| {
+        let listed = yard::config::Model {
+            model: "h-1".to_string(),
+            effort: None,
+            family: "h".to_string(),
+            provider: Some("p-h".to_string()),
+            quota_key: Some(quota_key.to_string()),
+            display: None,
+            harness: None,
+        };
+        yard::config::Step(yard::config::Tiers {
+            small: vec![listed.clone()],
+            normal: vec![listed.clone()],
+            deep: vec![listed],
+        })
+    };
+    let text = FORMAT_PIPELINE
+        .replace("RECEIPT", "receipt = false")
+        .replace(
+            "brief = \"build\"\ndone = \"format\"",
+            "brief = \"build\"\nmodels = \"diagnose\"\ndone = \"format\"",
+        );
+    let mut conductor = with_limits(&world);
+    conductor.config.models.build = on("session");
+    conductor.config.models.diagnose = on("weekly");
+    conductor.config.pipelines = yard::conductor::pipeline_load::RepoPipelines {
+        loaded: yard::conductor::pipeline_load::load(&text).unwrap(),
+        setting: Some(yard::conductor::pipeline_load::PipelineSetting::One(
+            "fmt".to_string(),
+        )),
+    };
+
+    conductor.run(ticket).unwrap();
+
+    assert_eq!(models_of(&world, ticket, JobKind::Build), ["h-1"]);
+    let readings = world.store.quota_readings().unwrap();
+    let hit = readings
+        .iter()
+        .find(|r| r.provider == "p-h" && r.source == "job")
+        .unwrap();
+    assert_eq!(hit.status, "depleted");
+    assert_eq!(hit.resets_at, Some(Timestamp(9_000_000)));
 }
 
 /// A single-table config with no `provider`: the entry draws on
@@ -15854,6 +16054,7 @@ fn a_single_entry_with_no_provider_that_hits_a_limit_waits_and_fails_no_second_j
         effort: None,
         family: "a".to_string(),
         provider: "model:m-1".to_string(),
+        quota_key: None,
         harness: None,
     };
     world
@@ -18328,6 +18529,7 @@ fn an_unpark_with_a_ruling_closes_the_undecided_finding_it_rules_on() {
             "UNDECIDED: does the widget warn on a fourth item?".to_string(),
             Cause::Implementation,
         )],
+        notes: Vec::new(),
     };
     world
         .jobs
@@ -18523,6 +18725,7 @@ fn a_second_review_s_finding_is_fixed_and_verified_before_the_merge() {
         JobOutput::Review {
             findings: vec![],
             blocks_main: vec![],
+            notes: Vec::new(),
         },
     );
     world.jobs.script(
@@ -18534,6 +18737,7 @@ fn a_second_review_s_finding_is_fixed_and_verified_before_the_merge() {
                 Cause::Implementation,
             )],
             blocks_main: vec![],
+            notes: Vec::new(),
         },
     );
     let ticket = world.ticket(TicketKind::Task, &[]);
@@ -18743,6 +18947,7 @@ fn a_fix_on_the_second_reviewer_s_family_voids_that_review() {
         JobOutput::Review {
             findings: vec![],
             blocks_main: vec![],
+            notes: Vec::new(),
         },
     );
     world.jobs.script(
@@ -18754,6 +18959,7 @@ fn a_fix_on_the_second_reviewer_s_family_voids_that_review() {
                 Cause::Implementation,
             )],
             blocks_main: vec![],
+            notes: Vec::new(),
         },
     );
     let ticket = world.ticket(TicketKind::Task, &[]);
