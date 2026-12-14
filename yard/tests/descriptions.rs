@@ -158,6 +158,7 @@ impl World {
                 "The widget drops its fourth item.".to_string(),
                 Cause::TestGap,
             )],
+            notes: Vec::new(),
         };
         self.jobs
             .script(JobKind::Review, JobState::Succeeded, review);

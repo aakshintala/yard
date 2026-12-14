@@ -533,8 +533,9 @@ def cmd_use_reserve(args):
 
 # --- the bench's draw (docs/design/bench.md, section 4; D-567-1) -----------
 
-BENCH_SIZE = {"run": 8}
-BENCH_MINIMUM = {"bug": 2, "task": 2}
+BENCH_SIZE = {"run": 8, "review": 12}
+# A run suite's strata are the ticket's kind; a review suite's, its first review's outcome.
+BENCH_MINIMUM = {"run": {"bug": 2, "task": 2}, "review": {"fixed": 4, "clean": 2}}
 BENCH_TIERS = ("small", "normal", "deep")
 PRIVATE = 4
 
@@ -565,7 +566,7 @@ def read_suite(suite):
             if m:
                 out[m.group(1)] = m.group(2) if m.group(2) is not None else int(m.group(3))
     if out.get("kind") not in BENCH_SIZE:
-        raise SystemExit("suite.toml: kind %r is not drawn here; only %s (a review suite is t-569)" % (out.get("kind"), ", ".join(BENCH_SIZE)))
+        raise SystemExit("suite.toml: kind %r is not one of %s" % (out.get("kind"), ", ".join(BENCH_SIZE)))
     if out.get("tier") not in BENCH_TIERS:
         raise SystemExit("suite.toml: tier %r is not one of %s" % (out.get("tier"), ", ".join(BENCH_TIERS)))
     if not isinstance(out.get("seed"), int):
@@ -618,41 +619,84 @@ def bench_rejects(text, i, repo_dir):
     return sorted(set(why), key=why.index)
 
 
+def outcome(i):
+    """A review suite's stratum of a pool ticket: `fixed` when its first review filed a
+    finding labelled Real, `clean` when it filed none, else `other`."""
+    found = i["review"]["findings"]
+    if not found:
+        return "clean"
+    return "fixed" if any(f["label"] == "Real" for f in found) else "other"
+
+
+def frozen_head(i, repo_dir):
+    """(head, base, why) of a review pick (D-569-1, point 3). GitHub keeps
+    refs/pull/<n>/head after a squash merge: the head must be the one the store says the
+    first review saw. The base is the merge base of that head and the squash commit's
+    first parent, the pin. why is None when both hold."""
+    head = i["review"]["head"]
+    got = git_run(repo_dir, "rev-parse", "--verify", "-q", "refs/pull/%d/head^{commit}" % int(i["fix"]))
+    if got.returncode or not got.stdout.strip():
+        return None, None, "the clone has no refs/pull/%d/head" % int(i["fix"])
+    if got.stdout.strip() != head:
+        return None, None, "its PR's head is not the head its first review saw"
+    base = git_run(repo_dir, "merge-base", head, i["pin"])
+    if base.returncode or not base.stdout.strip():
+        return None, None, "its head has no merge base with the pin"
+    return head, base.stdout.strip(), None
+
+
 def draw_bench(pool, suite, repo_dir, patterns):
     """The suite's draw: one pass down the seed's order of the pool's tickets at the
     suite's tier, skipping those left out. A ticket takes a minimum's place while its
-    kind is short, else one of the free places; one whose text fails the check or the
-    scan is passed over and the walk goes on. In one pass this takes the first 2 bugs
-    and first 2 tasks, then the next tickets of any kind. No retries, no reserves."""
-    size = BENCH_SIZE[suite["kind"]]
-    need, free = dict(BENCH_MINIMUM), size - sum(BENCH_MINIMUM.values())
+    stratum is short, else one of the free places; one whose text fails the check or the
+    scan is passed over and the walk goes on. In one pass this takes the first of each
+    stratum to its minimum, then the next tickets of any stratum. No retries, no reserves.
+
+    A run suite's strata are kinds, 2 bugs and 2 tasks of 8. A review suite's are its
+    first review's outcome, 4 `fixed` and 2 `clean` of 12, from tickets that had a code
+    review; its pick is also passed over when its frozen head fails frozen_head or a
+    finding's text fails the scan. Its pin is the diff's base, and it records the head
+    and the known findings with their labels."""
+    kind = suite["kind"]
+    size, review = BENCH_SIZE[kind], kind == "review"
+    need = dict(BENCH_MINIMUM[kind])
+    free = size - sum(need.values())
+    stratum = outcome if review else (lambda i: i["kind"])
     left_out = {e["issue"] for e in pool.get("left_out", [])}
-    cands = order(suite["seed"], [i for i in pool["issues"] if i["tier"] == suite["tier"] and i["number"] not in left_out])
+    cands = order(suite["seed"], [i for i in pool["issues"] if i["tier"] == suite["tier"] and i["number"] not in left_out
+                                  and (not review or i.get("review"))])
     check_clone(repo_dir, [i["pin"] for i in cands])
     picks, passed = [], []
     for i in cands:
         if len(picks) == size:
             break
-        minimum = need.get(i["kind"], 0) > 0
+        minimum = need.get(stratum(i), 0) > 0
         if not minimum and not free:
             continue
-        text = task_text(i)
-        why = bench_rejects(text, i, repo_dir) + ["a private string: %s" % c for c in bench_scan.classes(text, patterns)]
+        pick, why = {"ticket": "t-%d" % i["number"], "kind": i["kind"], "pin": i["pin"]}, []
+        if review:
+            head, base, bad = frozen_head(i, repo_dir)
+            if bad:
+                passed.append({"ticket": pick["ticket"], "why": [bad]})
+                continue
+            found = i["review"]["findings"]
+            pick.update(pin=base, head=head, findings=[{"id": f["id"], "label": f["label"], "body": f["body"]} for f in found])
+            why += ["a finding's private string: %s" % c for c in bench_scan.classes("\n".join(f["body"] for f in found), patterns)]
+        text = task_text(dict(i, pin=pick["pin"]))
+        why = bench_rejects(text, dict(i, pin=pick["pin"]), repo_dir) + ["a private string: %s" % c for c in bench_scan.classes(text, patterns)] + why
         if why:
-            passed.append({"ticket": "t-%d" % i["number"], "why": why})
+            passed.append({"ticket": pick["ticket"], "why": why})
             continue
         if minimum:
-            need[i["kind"]] -= 1
+            need[stratum(i)] -= 1
         else:
             free -= 1
-        picks.append((i, text))
+        picks.append((pick, text))
     if len(picks) < size:
-        short = ["%d more %s" % (k, kind) for kind, k in need.items() if k] + (["%d of any kind" % free] if free else [])
+        short = ["%d more %s" % (k, s) for s, k in need.items() if k] + (["%d of any %s" % (free, "outcome" if review else "kind")] if free else [])
         raise ShortPool("the pool at tier %s cannot fill %d: %s short" % (suite["tier"], size, ", ".join(short)))
-    out = {"seed": suite["seed"], "kind": suite["kind"], "tier": suite["tier"],
-           "picks": [{"ticket": "t-%d" % i["number"], "kind": i["kind"], "pin": i["pin"]} for i, _ in picks],
-           "passed_over": passed}
-    return out, {"t-%d.md" % i["number"]: text for i, text in picks}
+    out = {"seed": suite["seed"], "kind": kind, "tier": suite["tier"], "picks": [p for p, _ in picks], "passed_over": passed}
+    return out, {"%s.md" % p["ticket"]: text for p, text in picks}
 
 
 def write_text(path, text):
