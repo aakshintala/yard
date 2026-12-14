@@ -1156,6 +1156,7 @@ impl Git for FakeGit {
     fn reset(&self, _worktree: &Worktree, to: &CommitSha) -> Result<(), PortError> {
         *self.merging.borrow_mut() = None;
         self.markers.borrow_mut().clear();
+        self.uncommitted.borrow_mut().clear();
         *self.head.borrow_mut() = Some(to.clone());
         Ok(())
     }

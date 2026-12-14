@@ -744,6 +744,19 @@ impl Facts {
                     facts.repaired = false;
                     facts.check_failed = None;
                 }
+                Event::CeilingsRaised { commit, .. } => {
+                    // Yard's raise of the ceilings is the head from here on,
+                    // and it is not a passed check: the check runs on it in
+                    // full, since the failed one does not show that the rest
+                    // of it passed (t-702). The head's job stays the one
+                    // whose code it holds.
+                    facts.head = Some(commit.clone());
+                    facts.answering = None;
+                    facts.rerun_unchanged = false;
+                    facts.recheck = false;
+                    facts.repair_unchanged = None;
+                    facts.check_failed = None;
+                }
                 Event::Checked { commit, .. } => {
                     facts.answering = None;
                     if facts.merge_owed {
@@ -1217,6 +1230,9 @@ impl Facts {
                 Event::JobModelPicked { .. }
                 | Event::JobStarted { .. }
                 | Event::CheckStarted { .. }
+                // The raise that follows, or the failed-check path, moves
+                // the position (t-702).
+                | Event::CheckFileSizeOnly { .. }
                 | Event::JobEnded { .. } => {}
                 Event::JobStopped { job, by, .. } => {
                     facts.stopped.push((*job, by.clone()));
