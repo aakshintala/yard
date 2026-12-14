@@ -146,6 +146,9 @@ pub fn reloaded_text(changed: &[String]) -> String {
 mod cpu_tests;
 
 #[cfg(test)]
+mod lock_tests;
+
+#[cfg(test)]
 pub(crate) mod tests {
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
@@ -186,7 +189,7 @@ pub(crate) mod tests {
         }
     }
 
-    fn server(live: &Live) -> Server {
+    pub(crate) fn server(live: &Live) -> Server {
         struct NoLanes;
         impl super::super::Lanes for NoLanes {
             fn pass(
@@ -224,7 +227,7 @@ pub(crate) mod tests {
     }
 
     /// Run `yard config reload` as admin.
-    fn reload(server: &Server) -> Response {
+    pub(crate) fn reload(server: &Server) -> Response {
         server.answer(&Request {
             command: command(),
             stdin: String::new(),
