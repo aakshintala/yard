@@ -152,8 +152,8 @@ def parse_suite(text):
 def check_suite(s, subscriptions, live=None, pool=None):
     """Section 3's rules and section 5's subscription rule. `live`, when given, is
     {"first": the first entry for the suite's step and tier in the recorded commit's
-    config, "review_family": the family of its first review entry at that tier, or None
-    when it cannot be told}. `pool`, when given, is that config's `pool_entries`: a
+    config, "review_family": the family of its first review entry at that tier, "build_family":
+    the family of its first build entry at that tier; each None when it cannot be told}. `pool`, when given, is that config's `pool_entries`: a
     suite model it lists must carry the pool's own family and provider, as `yard set`
     takes them from the pool. Raises Refused with the first rule broken."""
     if s.get("kind") not in ("run", "review"):
@@ -201,6 +201,12 @@ def check_suite(s, subscriptions, live=None, pool=None):
     if live is not None:
         if confs[0]["model"]["model"] != live["first"]:
             raise Refused("the first configuration is %s, not the first entry for %s at %s in the recorded commit's config (%s): it is the incumbent" % (confs[0]["model"]["model"], s["step"], s["tier"], live["first"]))
+        if s["step"] == "review":
+            if live.get("build_family") is None:
+                raise Refused("the build model's family at %s cannot be told from the base config's [[models.pool]], so the review family rule cannot be checked" % s["tier"])
+            for c in confs:
+                if c["model"]["family"] == live["build_family"]:
+                    raise Refused("configuration %s's review model is of family %s, the build model's: a review must be by another family" % (c["name"], c["model"]["family"]))
         if s["step"] == "build":
             if live.get("review_family") is None:
                 raise Refused("the review model's family at %s cannot be told from the base config's [[models.pool]], so the review family rule cannot be checked" % s["tier"])
@@ -224,7 +230,7 @@ def load_suite(d, subscriptions, lists=None, families=None, pool=None):
     return check_suite(s, subscriptions, live, pool)
 
 
-def read_tasks(d):
+def read_tasks(d, kind="run"):
     """draw.json's picks with each task's pin, title and body (draw.py's frozen text:
     the pin on the first line, then `# title`, then the body). A run suite has tickets."""
     try:
@@ -241,7 +247,7 @@ def read_tasks(d):
         title, _, body = rest.strip("\n").partition("\n")
         if pin.strip() != p["pin"] or not title.startswith("# "):
             raise Refused("tasks/%s.md does not start with its pin and a `# ` title" % p["ticket"])
-        if "head" in p and not re.fullmatch(r"[0-9a-f]{40}", str(p["head"])):
+        if (kind == "review" or "head" in p) and not re.fullmatch(r"[0-9a-f]{40}", str(p.get("head", ""))):
             raise Refused("draw.json gives %s no frozen head: a review pick has one" % p["ticket"])
         out.append(dict(p, title=title[2:].strip(), body=body.strip("\n") + "\n"))
     return out
@@ -318,7 +324,8 @@ def pool_families(text):
 def live_facts(lists, families, step, tier):
     first = (lists.get((step, tier)) or [None])[0]
     review = (lists.get(("review", tier)) or [None])[0]
-    return {"first": first, "review_family": families.get(review)}
+    build = (lists.get(("build", tier)) or [None])[0]
+    return {"first": first, "review_family": families.get(review), "build_family": families.get(build)}
 
 
 def model_sets(lists, step, tier, model):
@@ -889,7 +896,8 @@ def end_steps(world, args, suite, log, st, instances, results, patterns, save):
         except Exception as e:  # the end reading is reported; its absence is too
             log["quota_end"] = {"unread": type(e).__name__}
     if suite is not None and suite["kind"] == "review":
-        attempt("write the review measures", bench_review.write_review_results, results, suite["seed"], st.get("tasks", {}), log["ran"],
+        attempt("write the review measures", bench_review.write_review_results, results, suite["seed"], st.get("tasks", {}),
+                log["ran"] + [c for c in log["stopped"] if "review" in c],
                 lambda path, value: write_scanned(path, value, patterns))
     for cur in log["ran"] if suite is None or suite["kind"] == "run" else []:
         inst = instances.get(cur["configuration"])
@@ -934,7 +942,7 @@ def run(world, args):
         check_isolation(base)
         db = database_of(base)
         suite = load_suite(args.suite, subs)
-        tasks = read_tasks(args.suite)
+        tasks = read_tasks(args.suite, suite["kind"])
         st["tasks"] = {t["ticket"]: t for t in tasks}
         confs = [c["name"] for c in suite["configurations"]]
         mirrors = {c: {t["ticket"]: mirror.bench_mirror(args.product, name, t["ticket"], c, args.owner) for t in tasks} for c in confs}

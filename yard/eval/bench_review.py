@@ -125,9 +125,13 @@ def review_of(db, ticket_id):
 def advance(world, inst, cur, shown):
     """One pass of a review ticket's placement; True once its review is recorded. Filed,
     the ticket is claimed onto the frozen head and its first job starts: it is stopped,
-    which parks it. The park is released with a ruling, the decision `yard ticket place`
-    needs, and the ticket is placed at code_review at once. pipeline.md's normal review
-    step then runs; nothing else of yardd changes."""
+    which parks it. Unparking starts nothing only while the ticket cannot be dispatched,
+    so the ticket is marked `run` first (parks.md, "Tickets no lane works": no pass or job
+    starts, whatever its parks), unparked with a ruling, which is the decision `yard ticket
+    place` needs, placed at code_review, and only then released. No build job can start
+    between the unpark and the placement. pipeline.md's normal review step then runs;
+    nothing else of yardd changes. Each command's progress is kept in cur["placing"], so a
+    pass that fails part-way continues where it stopped."""
     t, d, config = "t-%d" % cur["id"], inst["dir"], inst["config"]
     step = cur.setdefault("placing", "filed")
     if step == "filed":
@@ -135,14 +139,24 @@ def advance(world, inst, cur, shown):
             world.inst(d, config, "lane", "stop", t, "--why", STOP_WHY)
         except RuntimeError:
             return False  # not claimed yet: no live claim to stop
-        cur["placing"] = "stopping"
+        cur["placing"] = step = "stopping"
         return False
     if step == "stopping":
         if ((shown or {}).get("waiting") or {}).get("reason") != "stopped":
             return False
+        step = "unparkable"
+    if step == "unparkable":
+        world.inst(d, config, "ticket", "mark", t, "run")
+        cur["placing"] = step = "held"
+    if step == "held":
         out = world.inst(d, config, "unpark", t, "--ruling", PLACE_RULING)
         cur["decision"] = "D-%d-%d" % (cur["id"], out["n"])
+        cur["placing"] = step = "unparked"
+    if step == "unparked":
         world.inst(d, config, "ticket", "place", t, "code_review", "--decision", cur["decision"])
+        cur["placing"] = step = "placed_held"
+    if step == "placed_held":
+        world.inst(d, config, "ticket", "mark", t, "run", "--clear")
         cur["placing"] = "placed"
         return False
     got = world.review_of(os.path.join(d, inst["db"]), cur["id"])
@@ -202,43 +216,61 @@ def measures(cur, known):
             "cost_usd": rv["cost_usd"], "known": counts, "unknown": counts[UNKNOWN], "judged": None}
 
 
+def moved(r):
+    """Whether a review saw another commit than the frozen head."""
+    return r["review"]["commit"] != r["head"]
+
+
 def write_review_results(results, seed, tasks, ran, write):
     """The blind strip, its key and each diff and configuration's measures, through
-    `write(path, value)`: bench_run's scanned write."""
+    `write(path, value)`: bench_run's scanned write. ran holds every completed review,
+    one that saw another commit than the frozen head included: its measures are written
+    (with head_moved), but it is left out of the strip, since its findings are on another
+    diff than the known ones."""
     for d in ("blind", "key"):
         os.makedirs(os.path.join(results, d), exist_ok=True)
     for ticket, t in sorted(tasks.items()):
         mine = [r for r in ran if r["ticket"] == ticket and "review" in r]
         if not mine:
             continue
-        strip, key = blind(seed, ticket, t["findings"], mine)
-        write(os.path.join(results, "blind", ticket + ".json"), strip)
-        write(os.path.join(results, "key", ticket + ".json"), key)
+        judged = [r for r in mine if not moved(r)]
+        if judged:
+            strip, key = blind(seed, ticket, t["findings"], judged)
+            write(os.path.join(results, "blind", ticket + ".json"), strip)
+            write(os.path.join(results, "key", ticket + ".json"), key)
         for r in mine:
             write(os.path.join(results, "%s.%s.json" % (ticket, r["configuration"])), measures(r, t["findings"]))
 
 
 def cmd_score(results, write):
-    """Reads judges/<diff>.json and writes each configuration's measures with them."""
+    """Reads judges/<diff>.json and writes each configuration's measures with them. A
+    configuration is found from its measures file, not from the key: one that filed nothing
+    has no finding in the key and is scored all the same."""
     with open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(results))), "draw.json")) as f:
         known = {p["ticket"]: p["findings"] for p in json.load(f)["picks"]}
     pending = 0
-    for name in sorted(os.listdir(os.path.join(results, "key"))):
-        ticket = name[:-5]
-        with open(os.path.join(results, "key", name)) as f:
-            key = json.load(f)
+    for name in sorted(os.listdir(results)):
+        path = os.path.join(results, name)
+        if not name.endswith(".json") or name == "run.json":
+            continue
+        with open(path) as f:
+            m = json.load(f)
+        if not isinstance(m, dict) or "configuration" not in m or "known" not in m or m.get("head_moved"):
+            continue
+        ticket = m["ticket"]
         try:
-            with open(os.path.join(results, "judges", name)) as f:
+            with open(os.path.join(results, "key", ticket + ".json")) as f:
+                key = json.load(f)
+        except OSError:
+            key = {}
+        try:
+            with open(os.path.join(results, "judges", ticket + ".json")) as f:
                 judges = json.load(f)
         except OSError:
             judges = {}
-        for conf in sorted({k["configuration"] for k in key.values()}):
-            path = os.path.join(results, "%s.%s.json" % (ticket, conf))
-            with open(path) as f:
-                m = json.load(f)
-            m["judged"] = score(known[ticket], key, judges, conf)
-            pending += "pending" in m["judged"]
-            write(path, m)
+        m["judged"] = score(known[ticket], key, judges, m["configuration"])
+        pending += "pending" in m["judged"]
+        write(path, m)
     return pending
 
 
