@@ -131,15 +131,15 @@ A job's build runs from the lane's worktree, a different path each ticket, so wi
 
 | Rule | Detail |
 |---|---|
-| Where it runs | `{slot_dir}/src`, the slot's copy, which the runner makes and keeps. Before the command, the runner makes the copy equal to the job's worktree: the files git sees there, tracked, and untracked but not ignored, copied over where they differ, and files of the copy no longer in the worktree removed. The `.git` directory is not copied: the copy holds files, not a repository |
+| Where it runs | `{slot_dir}/src`, the slot's copy, which the runner makes and keeps. Before the command, the runner makes the copy equal to the job's worktree: the files git sees there, tracked, and untracked but not ignored, copied over where they differ, and files of the copy no longer in the worktree removed. The worktree's `.git` is not copied. The runner writes `{slot_dir}/src/.git` as a file, `gitdir: <the job worktree's git directory>`, so git commands that only read (`git ls-files`, `git diff <base>...HEAD`, `git log`) work in the copy and see the job's commits and index |
 | The command | Runs in the copy, at the same path below `{slot_dir}/src` as the caller's directory in the worktree, with every `check_env` entry filled. Its output and exit status are the caller's, as with `slot` |
 | Afterwards | A file the command changed in the copy, tracked or untracked and not ignored, is copied back to the worktree, and one it removed is removed there, so `yard slot run -- cargo fmt` changes the job's files as it would in place. The job is blocked on the command, so nothing else writes the worktree meanwhile |
 | Two slots | Each slot has its own copy, as it has its own directory. Two builds never share one: a slot is held by one command at a time |
 | Size | The copy is one checkout of the repo's files, inside `{slot_dir}`, so `cache_max_gb` covers it. A slot directory removed for the cap is made again from the worktree by the next build |
 | A check | Unchanged: it already runs in the slot's checkout, at a commit |
-| What it cannot run | A build or test that reads the repository itself (`git log`, `git ls-files` in the workspace) finds none in the copy. A repo with such a step keeps `slot`, or runs that step outside `yard slot run` |
+| Git in the copy | Read only. The command runs with `GIT_OPTIONAL_LOCKS=0`, so `git status` does not rewrite the shared index. A step that writes git (commit, add, checkout, stash) runs in the job's worktree, outside `yard slot run`: the copy shares the worktree's index and HEAD, and a write from the copy would record the copy's paths |
 
-Which mode is cheaper still depends on the repo, so it stays a key. A Rust repo sets `slot_copy`.
+Which mode is cheaper still depends on the repo, so it stays a key. A Rust repo sets `slot_copy`, yard included: its whole-tree tests read `git ls-files` and `git diff`, which work in the copy.
 
 ### Keeping the directories small
 
