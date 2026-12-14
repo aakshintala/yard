@@ -82,6 +82,7 @@ The menu bar is Rune's `native_menu`, with the standard items and these commands
 
 - Every control has a name and a role in the accessibility tree. A test walks the tree of each screen and fails on an unnamed control.
 - Text follows the device's text size at each step up to the largest, with no clipped control. The app builds its kit with `Kit::with_text_scale` from the system's setting, and rendered tests at three sizes use the headless `--text-scale` flag.
+- Every pane that scrolls shows a scroll bar as the device's own do, following its setting. On the Mac that is System Settings, Appearance, "Show scroll bars": when it is "Automatically" or "When scrolling", a thin bar shows over the content while it scrolls and fades after; when it is "Always", the bar is always drawn and the content keeps clear of it. On the iPhone, the thin indicator shows while the content scrolls. The bar shows where the view is in the content and how much is left; on the Mac it can be dragged. No pane hides it.
 - One pass with VoiceOver on each device is an owner step.
 
 ## Where the code lives
@@ -97,6 +98,18 @@ The menu bar is Rune's `native_menu`, with the standard items and these commands
 - No done-when line needs a real window from a lane: a lane's shell may have no screen to open one on. A real window is looked at in an owner step, or by a role in its own session.
 - The repository's check command covers `app/` as well as `yard/`, so a lane's gate compiles and tests the app. The CI job for `app/` runs on every pull request, ends early when nothing under `app/` changed, and is a required check.
 - Nothing can press a control on an iPhone or in its simulator from a script. Each ticket that needs a hand on the phone names an owner step, and parks for it.
+
+## Budget
+
+The Mac app's memory and idle CPU, measured as `app-footprint.md` says, stay within these. A screen or change that crosses a line is fixed, or the line is raised here with the reason, in the same PR. The numbers come from the first measurement (`app-footprint.md`, 2026-12-13): 121 MB at rest, three quarters of it the window's drawing surfaces.
+
+| State | Physical footprint | CPU, averaged over a minute |
+|---|---|---|
+| At rest, window open, a window filling a 16-inch Retina screen | 140 MB | 1% |
+| After an hour of normal use, the same window | 200 MB (OPEN: provisional until measured) | 1% |
+| Hidden or minimised | 140 MB, lowered once the drawing surfaces are released (`app-footprint.md`, Causes and targets) | 0.5% (OPEN: provisional until measured) |
+
+The footprint is `footprint -p`, the number Activity Monitor shows; resident size is not the measure, since most of the footprint sits compressed. Rejected: a budget on resident size, which moves with the system's memory pressure and not with the app.
 
 ## Setting up the address
 

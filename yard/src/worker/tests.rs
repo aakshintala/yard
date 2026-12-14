@@ -299,6 +299,7 @@ fn check_order(lane: &Path) -> Order {
         session_keep_days: None,
         slot: None,
         ending: None,
+        every_job: None,
         token_limit: None,
         head: None,
     }
@@ -768,6 +769,7 @@ impl crate::service::Lanes for NoLanes {
         _: TicketId,
         _: &str,
         _: &str,
+        _: bool,
     ) -> Result<Vec<crate::store::EventRow>, crate::conductor::ConductorError> {
         unreachable!("the network API adopts nothing")
     }
@@ -1495,6 +1497,7 @@ fn a_worker_hosts_unfinished_job_is_reserved_once_its_worker_registers() {
             _: TicketId,
             _: &str,
             _: &str,
+            _: bool,
         ) -> Result<Vec<crate::store::EventRow>, crate::conductor::ConductorError> {
             unreachable!("admission refuses")
         }
@@ -3388,6 +3391,7 @@ fn a_worker_never_gets_a_file_it_names_read_back_in_a_prompt() {
         effort: None,
         family: "example".to_string(),
         provider: "model:example/builder".to_string(),
+        quota_key: None,
     };
     config
         .models
@@ -3555,6 +3559,7 @@ impl crate::service::Lanes for DroppingLanes {
         _: TicketId,
         _: &str,
         _: &str,
+        _: bool,
     ) -> Result<Vec<crate::store::EventRow>, crate::conductor::ConductorError> {
         unreachable!("the test adopts nothing")
     }
@@ -8791,6 +8796,7 @@ fn a_host_refusing_a_harness_is_offered_none_of_its_jobs() {
         effort: None,
         family: "example".to_string(),
         provider: "model:example/builder".to_string(),
+        quota_key: None,
     };
     config
         .models

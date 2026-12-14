@@ -1578,6 +1578,7 @@ fn one_ticket_from_open_pr_to_merge_logs_twenty_seven_calls() {
             merge_check: None,
             migrations: None,
             quota: Default::default(),
+            models: Default::default(),
             holder: "lane-a".to_string(),
             host: "test-host".to_string(),
             lease: Duration::from_secs(600),
@@ -1600,6 +1601,7 @@ fn one_ticket_from_open_pr_to_merge_logs_twenty_seven_calls() {
                 .join("briefs")
                 .into(),
             title_max: 80,
+            dispatch_stop_after: 5,
             failed_test_pattern: None,
             second_review: None,
             limits: Default::default(),

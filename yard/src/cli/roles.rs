@@ -21,7 +21,8 @@ pub fn by_of(command: &mut Command) -> Option<&mut Option<String>> {
             command: ImportCommand::Github { by, .. },
         }
         | Command::Export {
-            command: ExportCommand::Github { by, .. },
+            command: Some(ExportCommand::Github { by, .. }),
+            ..
         }
         | Command::Answer(AnswerArgs { by, .. })
         | Command::Settle { by, .. }
@@ -38,7 +39,7 @@ pub fn by_of(command: &mut Command) -> Option<&mut Option<String>> {
             command: ToolsCommand::Deploy { by, .. },
         }
         | Command::Host {
-            command: HostCommand::Forget { by, .. },
+            command: HostCommand::Forget { by, .. } | HostCommand::Resume { by, .. },
         }
         | Command::Alert {
             command: AlertCommand::Hand { by, .. },

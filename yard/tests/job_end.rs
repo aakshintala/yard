@@ -135,6 +135,7 @@ impl World {
                 merge_check: None,
                 migrations: None,
                 quota: Default::default(),
+                models: Default::default(),
                 holder: "lane-a".to_string(),
                 host: "test-host".to_string(),
                 lease: Duration::from_secs(600),
@@ -157,6 +158,7 @@ impl World {
                     .join("briefs")
                     .into(),
                 title_max: 80,
+                dispatch_stop_after: 5,
                 failed_test_pattern: None,
                 second_review: None,
                 limits: Default::default(),
@@ -2125,6 +2127,7 @@ fn a_build_that_records_done_and_is_killed_by_the_real_idle_watchdog_is_not_fail
         effort: None,
         family: "example".to_string(),
         provider: "model:example/builder".to_string(),
+        quota_key: None,
     };
     let mut models = HashMap::new();
     for tier in Tier::ALL {

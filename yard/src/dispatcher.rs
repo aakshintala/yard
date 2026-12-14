@@ -33,6 +33,7 @@ use std::time::Duration;
 
 use serde_json::json;
 
+use crate::conductor::pipeline::NodeType;
 use crate::conductor::{
     ConductorError, Event, Facts, Outcome, ParkReason, ParkReport, Position, Report, Shape, Step,
     Wait, place,
@@ -51,6 +52,7 @@ use crate::types::{TicketId, Timestamp};
 
 pub mod builds;
 mod cpu;
+pub mod quota_feed;
 pub mod release;
 mod waits;
 pub use waits::{HeldFor, LaneKey, Refusal, Unplaced, placed_word, wait_waiting};
@@ -112,6 +114,8 @@ pub struct Dispatcher {
     /// Where the once-per-ticket "placed nowhere" line goes; stderr unless a
     /// test takes it.
     unplaced_log: Box<dyn Fn(&str) + Send>,
+    /// The `[quota] feed`'s background reader.
+    quota_feed: quota_feed::Reader,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -152,6 +156,7 @@ impl Dispatcher {
             last_poll: HashMap::new(),
             releases: release::Reads::default(),
             unplaced_log: Box::new(|line| eprintln!("{line}")),
+            quota_feed: quota_feed::Reader::live(),
         };
         dispatcher.start_releases();
         Ok(dispatcher)
@@ -160,6 +165,11 @@ impl Dispatcher {
     /// Send the "placed nowhere" lines to `sink` instead of stderr.
     pub fn log_unplaced_to(&mut self, sink: impl Fn(&str) + Send + 'static) {
         self.unplaced_log = Box::new(sink);
+    }
+
+    /// Read the `[quota] feed` through `fetch` instead of over HTTP.
+    pub fn read_quota_feed_with(&mut self, fetch: quota_feed::Fetch) {
+        self.quota_feed = quota_feed::Reader::new(fetch);
     }
 
     /// Tick forever, `tick_secs` apart. A tick that panics is logged and
@@ -171,7 +181,24 @@ impl Dispatcher {
                 Ok(Err(error)) => eprintln!("yardd: dispatcher: {error}"),
                 Err(panic) => eprintln!("yardd: dispatcher: a tick panicked: {}", said(&*panic)),
             }
-            std::thread::sleep(Duration::from_secs(self.live.get().service.tick_secs));
+            self.pause(std::thread::sleep);
+        }
+    }
+
+    /// Wait out `tick_secs`, a second at a time, giving the quota feed's
+    /// reader a turn after each: reads start every `[quota] refresh_secs`
+    /// and finished ones are stored at once, whatever the tick's length.
+    fn pause(&mut self, mut sleep: impl FnMut(Duration)) {
+        let tick = Duration::from_secs(self.live.get().service.tick_secs);
+        let start = self.clock.monotonic();
+        loop {
+            let waited = self.clock.monotonic().saturating_sub(start);
+            if waited >= tick {
+                return;
+            }
+            sleep(Duration::from_secs(1).min(tick - waited));
+            let now = self.clock.monotonic();
+            self.quota_feed.turn(&self.store, &self.config.quota, now);
         }
     }
 
@@ -300,6 +327,8 @@ impl Dispatcher {
             eprintln!("yardd: recording the tick: {error}");
         }
         self.clear_builds(now);
+        let since = self.clock.monotonic();
+        self.quota_feed.turn(&self.store, &self.config.quota, since);
         let launched = self.launch();
         self.read_guards();
         backup?;
@@ -943,19 +972,30 @@ impl Dispatcher {
         host: &str,
     ) -> Fit {
         let diagnoses = Shape::from(ticket).diagnoses();
+        // Dispatch stops are read for the step the ticket is at, under the
+        // node its pipeline runs it as; the others do not hold it.
+        let target = self.stop_target(ticket);
         for kind in PIPELINE
             .into_iter()
             .filter(|kind| *kind != JobKind::Diagnose || diagnoses)
         {
             let tier = tiers.of(kind);
+            let node = match &target {
+                Ok(Some((step, node))) if *step == kind => Some(node.as_str()),
+                _ => None,
+            };
             let key = format!(
-                "{host}\n{}\n{kind}\n{tier:?}\n{:?}",
+                "{host}\n{}\n{kind}\n{tier:?}\n{:?}\n{node:?}",
                 ticket.repo, ticket.not_harness
             );
             let fit = *fits.entry(key).or_insert_with(|| {
                 match self.lanes.harness_gap(ticket.id, host, kind, tier) {
                     Some(true) => Fit::Gap(kind),
-                    Some(false) => Fit::Fits,
+                    Some(false) if target.is_err() => Fit::Unread,
+                    Some(false) => match node {
+                        Some(node) => self.stop_fit(ticket, host, kind, tier, node),
+                        None => Fit::Fits,
+                    },
                     None => Fit::Unread,
                 }
             });
@@ -964,6 +1004,82 @@ impl Dispatcher {
             }
         }
         Fit::Fits
+    }
+
+    /// The kind and pipeline node of the model job `ticket` runs next, which
+    /// a dispatch stop is read for; `None` where its step runs no model job.
+    /// A review or verify is under the node its configured pipeline runs it
+    /// as, as the conductor records a stop (`Pipeline::reviewer_node`).
+    fn stop_target(&self, ticket: &Ticket) -> Result<Option<(JobKind, String)>, StoreError> {
+        let events: Vec<Event> = self
+            .store
+            .events(ticket.id)?
+            .iter()
+            .filter_map(|row| Event::from_row(row).ok())
+            .collect();
+        let facts = Facts::fold(&events);
+        let shape = self.config.shape(ticket);
+        let step = match place(shape, &facts, None).position {
+            Position::Run(step) | Position::Wait { step, .. } => step,
+            _ => return Ok(None),
+        };
+        Ok(match step {
+            Step::Review => {
+                let node = shape.pipeline.reviewer_node(shape, &facts, false);
+                let kind = match shape.pipeline.node(&node).map(|node| node.kind) {
+                    Some(NodeType::Review(crate::store::ReviewKind::Behaviour)) => {
+                        JobKind::Behaviour
+                    }
+                    _ => JobKind::Review,
+                };
+                Some((kind, node))
+            }
+            Step::Verify => Some((
+                JobKind::Verify,
+                shape.pipeline.verify_node(&facts).to_string(),
+            )),
+            Step::Claim | Step::Questions => Some((JobKind::Questions, "questions".to_string())),
+            Step::Diagnose => Some((JobKind::Diagnose, "diagnose".to_string())),
+            Step::Build => Some((JobKind::Build, "build".to_string())),
+            Step::Fix => Some((JobKind::Fix, "fix".to_string())),
+            _ => None,
+        })
+    }
+
+    /// Whether dispatch stops on `host` (models.md, amendment 2026-12-11)
+    /// leave `ticket` an entry of its `kind` list at `tier` there, under the
+    /// pipeline node `node`: [`Fit::Stopped`] when they keep every entry out
+    /// that the host and marks allow. Quota is not read, as for a harness gap.
+    fn stop_fit(
+        &self,
+        ticket: &Ticket,
+        host: &str,
+        kind: JobKind,
+        tier: crate::types::Tier,
+        node: &str,
+    ) -> Fit {
+        // A review, behaviour or verify that review trust sends to the review
+        // worker runs there whichever host holds the ticket, so a stop of it
+        // is no reason to place the ticket elsewhere.
+        if matches!(kind, JobKind::Review | JobKind::Behaviour | JobKind::Verify)
+            && self.store.review_trusted().unwrap_or(true)
+        {
+            return Fit::Fits;
+        }
+        let stopped = match self.store.dispatch_stopped(host, node) {
+            Ok(stopped) if stopped.is_empty() => return Fit::Fits,
+            Ok(stopped) => stopped,
+            Err(_) => return Fit::Unread,
+        };
+        let quota = crate::ports::job_runner::QuotaView {
+            stopped,
+            ..Default::default()
+        };
+        match self.lanes.fit_pick(ticket.id, host, kind, tier, &quota) {
+            Some(pick) if pick.chosen.is_none() => Fit::Stopped(kind),
+            Some(_) => Fit::Fits,
+            None => Fit::Unread,
+        }
     }
 
     /// Why each of `hosts` can run no entry of the step it cannot: the host,
@@ -1190,7 +1306,12 @@ impl Dispatcher {
             }
         }
         let now = self.clock.monotonic();
-        let quota = self.store.quota_view()?;
+        // Launching reads `critical` as out: a ticket not yet in flight does
+        // not start on a provider kept for those that are (models.md, section 3).
+        // A ticket with a job already started is in flight, and is read with
+        // `critical` passing, as its conductor reads it.
+        let in_flight_quota = self.store.quota_view(&self.config.quota)?;
+        let quota = in_flight_quota.clone().launching();
         let mut out_of_quota_skipped: BTreeMap<String, Vec<(TicketId, Vec<String>)>> =
             BTreeMap::new();
         // The ready tickets no host fits, by the first step none can run,
@@ -1356,7 +1477,9 @@ impl Dispatcher {
                 if is_ready && !closing.contains(&id) {
                     let events = self.store.events(id)?;
                     let on = host.as_deref().unwrap_or(&self.config.service.host);
-                    if let Some((kind, out)) = self.out_of_quota(&quota, &ticket, &events, on) {
+                    let started = self.store.jobs(id)?.iter().any(crate::store::Job::started);
+                    let view = if started { &in_flight_quota } else { &quota };
+                    if let Some((kind, out)) = self.out_of_quota(view, &ticket, &events, on) {
                         let waiting = Waiting::new(Reason::NoModel)
                             .on(on)
                             .cause(kind.to_string())
@@ -2022,6 +2145,9 @@ pub fn placement(
     let mut unfits: Vec<(String, JobKind)> = Vec::new();
     // A connected host whose fit could not be read.
     let mut fit_unread: Option<&String> = None;
+    // The hosts that would take the ticket but where a dispatch stop keeps
+    // every entry of a step out, each with that step.
+    let mut stops: Vec<(String, JobKind)> = Vec::new();
     for host in config.host_order() {
         if !connected(config, shared, host)
             || awaiting.contains(host)
@@ -2041,6 +2167,10 @@ pub fn placement(
             }
             Fit::Unread => {
                 fit_unread.get_or_insert(host);
+                continue;
+            }
+            Fit::Stopped(step) => {
+                stops.push((host.clone(), step));
                 continue;
             }
         }
@@ -2098,6 +2228,16 @@ pub fn placement(
     // No host fits: the ticket stays ready. Not while a host that fits is
     // only kept from it by an unread gauge or fit, or a guard: that is the
     // wait to name.
+    // A host a dispatch stop keeps the ticket from would fit once resumed:
+    // the ticket waits on the stop, and opens no `fit:` alert of its own.
+    if best.is_none()
+        && !stops.is_empty()
+        && unread.is_none()
+        && fit_unread.is_none()
+        && !guarded_any
+    {
+        return Ok(Err(Unplaced::Stopped { hosts: stops }));
+    }
     if best.is_none()
         && !unfits.is_empty()
         && unread.is_none()
@@ -2167,6 +2307,9 @@ pub enum Fit {
     Gap(JobKind),
     /// The job runner could not say.
     Unread,
+    /// Dispatch stops on the host keep every entry of this step out
+    /// (models.md, amendment 2026-12-11).
+    Stopped(JobKind),
 }
 
 /// How many of `in_flight` on `host` are of `repo`.
@@ -2953,7 +3096,7 @@ impl Dispatcher {
         events: &[EventRow],
         host: &str,
     ) -> Option<(JobKind, Vec<String>)> {
-        if quota.out.is_empty() {
+        if quota.is_clear() {
             return None;
         }
         let events: Vec<Event> = events
@@ -2982,7 +3125,10 @@ impl Dispatcher {
                 .harness
                 .as_ref()
                 .is_some_and(|harness| ticket.not_harness.contains(harness));
-            match (marked, quota.out.get(&entry.provider())) {
+            match (
+                marked,
+                quota.bar(&entry.provider(), entry.quota_key.as_deref()),
+            ) {
                 (true, _) => {}
                 (false, Some(why)) if !out.contains(why) => out.push(why.clone()),
                 (false, Some(_)) => {}
@@ -3112,9 +3258,11 @@ fn record_wait(
             store.wait_end(id)?;
             return Ok(());
         }
-        // A `no_model` wait gives its lane up (models.md section 4).
-        let holds =
-            waiting.reason != Reason::NoModel && store.is_claimed(id)? && takes_lane(&store, id)?;
+        // A `no_model` wait gives its lane up (models.md section 4), and so
+        // does a `dispatch_stopped` one (amendment 2026-12-11).
+        let holds = !matches!(waiting.reason, Reason::NoModel | Reason::DispatchStopped)
+            && store.is_claimed(id)?
+            && takes_lane(&store, id)?;
         store.wait_set(id, &waiting.holding(holds))?;
         Ok(())
     })
@@ -3399,6 +3547,8 @@ mod tests {
     mod cpu;
     mod limits;
     mod main_read;
+    mod quota_feed;
+    mod stops;
     mod wait_rows;
 
     use super::*;
@@ -3426,6 +3576,7 @@ mod tests {
             _: TicketId,
             _: &str,
             _: &str,
+            _: bool,
         ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
             unreachable!("no adoption in this test")
         }
@@ -3702,6 +3853,7 @@ mod tests {
             _: TicketId,
             _: &str,
             _: &str,
+            _: bool,
         ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
             unreachable!("no adoption in this test")
         }
@@ -3799,6 +3951,7 @@ mod tests {
             _: TicketId,
             _: &str,
             _: &str,
+            _: bool,
         ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
             unreachable!("no adoption in this test")
         }
@@ -3907,6 +4060,7 @@ mod tests {
             _: TicketId,
             _: &str,
             _: &str,
+            _: bool,
         ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
             unreachable!("no adoption in this test")
         }
@@ -4152,6 +4306,7 @@ mod tests {
             _: TicketId,
             _: &str,
             _: &str,
+            _: bool,
         ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
             unreachable!("no adoption in this test")
         }
@@ -4164,7 +4319,7 @@ mod tests {
             _: crate::types::Tier,
             quota: &crate::ports::job_runner::QuotaView,
         ) -> Option<crate::ports::job_runner::Pick> {
-            let out = quota.out["p-out"].clone();
+            let out = quota.held["p-out"].clone();
             Some(crate::ports::job_runner::Pick {
                 chosen: None,
                 skipped: vec![
@@ -4234,7 +4389,7 @@ mod tests {
         let later = Timestamp(10_000_000);
         store.quota_depleted("p-x", later).unwrap();
         store.quota_depleted("p-y", later).unwrap();
-        let out = store.quota_view().unwrap().out;
+        let out = store.quota_view(&config.quota).unwrap().held;
         store
             .quota_keep("quota:build", &[(flying, vec![out["p-x"].clone()])], |_| {
                 true
@@ -4493,6 +4648,7 @@ mod tests {
             _: TicketId,
             _: &str,
             _: &str,
+            _: bool,
         ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
             unreachable!("no adoption in this test")
         }
@@ -4557,6 +4713,7 @@ mod tests {
             _: TicketId,
             _: &str,
             _: &str,
+            _: bool,
         ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
             unreachable!("no adoption in this test")
         }
@@ -4796,6 +4953,7 @@ mod tests {
             _: TicketId,
             _: &str,
             _: &str,
+            _: bool,
         ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
             unreachable!("no adoption in this test")
         }
@@ -4881,6 +5039,7 @@ mod tests {
             _: TicketId,
             _: &str,
             _: &str,
+            _: bool,
         ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
             unreachable!("no adoption in this test")
         }
@@ -5055,6 +5214,7 @@ mod tests {
             _: TicketId,
             _: &str,
             _: &str,
+            _: bool,
         ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
             unreachable!("no adoption in this test")
         }
@@ -5084,6 +5244,7 @@ mod tests {
             _: TicketId,
             _: &str,
             _: &str,
+            _: bool,
         ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
             unreachable!("no adoption in this test")
         }
@@ -5289,6 +5450,7 @@ mod tests {
             _: TicketId,
             _: &str,
             _: &str,
+            _: bool,
         ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
             unreachable!("no adoption in this test")
         }
@@ -5611,6 +5773,7 @@ mod tests {
             _: TicketId,
             _: &str,
             _: &str,
+            _: bool,
         ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
             unreachable!("no adoption in this test")
         }
@@ -5670,6 +5833,7 @@ mod tests {
             _: TicketId,
             _: &str,
             _: &str,
+            _: bool,
         ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
             unreachable!("no adoption in this test")
         }
@@ -5864,6 +6028,7 @@ mod tests {
             _: TicketId,
             _: &str,
             _: &str,
+            _: bool,
         ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
             unreachable!("no adoption in this test")
         }
@@ -6076,6 +6241,7 @@ mod tests {
             _: TicketId,
             _: &str,
             _: &str,
+            _: bool,
         ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
             unreachable!("no adoption in this test")
         }
@@ -6183,6 +6349,7 @@ mod tests {
             _: TicketId,
             _: &str,
             _: &str,
+            _: bool,
         ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
             unreachable!("no adoption in this test")
         }
@@ -7081,6 +7248,7 @@ mod tests {
             _: TicketId,
             _: &str,
             _: &str,
+            _: bool,
         ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
             unreachable!("no adoption in this test")
         }
@@ -7159,6 +7327,7 @@ mod tests {
             _: TicketId,
             _: &str,
             _: &str,
+            _: bool,
         ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
             unreachable!("no adoption in this test")
         }
@@ -7414,6 +7583,7 @@ mod tests {
             _: TicketId,
             _: &str,
             _: &str,
+            _: bool,
         ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
             unreachable!("no adoption in this test")
         }
