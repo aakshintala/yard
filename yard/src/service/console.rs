@@ -913,7 +913,7 @@ impl Console {
                     let triage = config.triage();
                     let limits = config.summary_limits();
                     by.run(&store, || {
-                        writes::run(&store, &roles, triage, target, body, limits)
+                        writes::run(&store, &roles, triage, target, body, by.signed(), limits)
                     })
                 }),
         };

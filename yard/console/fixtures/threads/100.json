@@ -29,7 +29,10 @@
     {
       "answered": null,
       "at": 1796216000000,
-      "card": false,
+      "card_rule": false,
+      "card": null,
+      "card_text": null,
+      "card_answer": null,
       "cc": [],
       "detail": null,
       "files": [],
