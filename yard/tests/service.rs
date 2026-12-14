@@ -6701,7 +6701,7 @@ fn a_connection_over_the_cap_gets_an_error_and_an_idle_one_is_closed() {
         over.is_some()
     });
     let over = over.unwrap();
-    over.set_read_timeout(Some(test_wait::bound())).unwrap();
+    over.set_read_timeout(Some(test_wait::bound())).ok(); // EINVAL on macOS if yardd closed
     let mut line = String::new();
     std::io::BufRead::read_line(&mut std::io::BufReader::new(over), &mut line).unwrap();
     match serde_json::from_str::<Response>(&line).unwrap() {
@@ -6712,7 +6712,7 @@ fn a_connection_over_the_cap_gets_an_error_and_an_idle_one_is_closed() {
     // ends at yardd's close, which must come within ten times the configured
     // timeout: the read's own timeout is that bound, not a tighter clock.
     let mut first = idle.into_iter().next().unwrap();
-    first.set_read_timeout(Some(timeout * 10)).unwrap();
+    first.set_read_timeout(Some(timeout * 10)).ok(); // as above: the reply is buffered
     let mut answer = String::new();
     std::io::Read::read_to_string(&mut first, &mut answer).unwrap();
     assert!(answer.contains("reading the request"), "{answer}");
