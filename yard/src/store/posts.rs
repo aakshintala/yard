@@ -1124,6 +1124,18 @@ impl Store {
         files: &[i64],
     ) -> Result<Post, StoreError> {
         check_sender(&new.sender)?;
+        // A removed role keeps its standing topic, but a note to it is
+        // refused as any post to it is: check the destination before the
+        // standing-topic rewrite clears it.
+        if let Some(addressee) = &new.addressee
+            && addressee != "all"
+            && !self.is_role(addressee)
+            && self.role_was_removed(addressee)?
+        {
+            return Err(StoreError::Board(format!(
+                "{addressee} was removed as a role: it is not a configured role"
+            )));
+        }
         // The owner's plain note to a role is a reply in its standing topic
         // (roles.md section 10, D-208-1).
         let standing = self.standing_post(new, tags, cc, work, quiet)?;

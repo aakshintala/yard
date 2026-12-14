@@ -196,3 +196,27 @@ fn restore_of_the_dm_session_ends_asking_for_open_matters_to_be_split_into_topic
         "{restored}"
     );
 }
+
+#[test]
+fn a_note_to_a_removed_role_is_refused_though_its_standing_topic_stays() {
+    let (mut h, root) = standing();
+    h.store.record_role_removed(ROLE, "owner", &[], &[]).unwrap();
+    let mut routing = h.config.park_routing();
+    routing.roles.retain(|name| name != ROLE);
+    h.store.set_routing(routing).unwrap();
+    let new = NewPost {
+        sender: "owner".to_string(),
+        addressee: Some(ROLE.to_string()),
+        kind: PostKind::Note,
+        ticket: None,
+        reply_to: None,
+        body: "a note".to_string(),
+    };
+    let refused = h
+        .store
+        .new_post_placed(&new, &[], &[], None, None)
+        .unwrap_err()
+        .to_string();
+    assert!(refused.contains("was removed as a role"), "{refused}");
+    assert_eq!(h.store.topic(root).unwrap().replies.len(), 0);
+}
