@@ -38,7 +38,7 @@ pub fn by_of(command: &mut Command) -> Option<&mut Option<String>> {
             command: ToolsCommand::Deploy { by, .. },
         }
         | Command::Host {
-            command: HostCommand::Forget { by, .. },
+            command: HostCommand::Forget { by, .. } | HostCommand::Resume { by, .. },
         }
         | Command::Alert {
             command: AlertCommand::Hand { by, .. },

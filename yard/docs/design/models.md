@@ -206,3 +206,19 @@ Checked: the lane hosts each serve a quota feed locally and log in to the same s
 | Old amendment | Now in |
 |---|---|
 | Amendment 2026-12-09: a host that cannot run a ticket's steps | Section 4, "A host that cannot run a ticket's steps", and its first-step row; "Where this shows elsewhere", contracts.md Conductor |
+
+## Amendment 2026-12-11: a step that fails instantly on a host stops there (DECISION-pipeline-3, D-548-1)
+
+Section 4, "A host that cannot run a ticket's steps", covers a host that refuses a harness by config. A host can also fail a step's jobs before any model runs for a cause no config names: a harness that does not start, a runner that refuses the job. Each job fails at once, the next takes its place, and the lane burns through them with nothing done.
+
+| Item | Rule |
+|---|---|
+| Instant failure | A job that failed before any model turn started: the runner refused it, or its harness failed to start (a start the job runner refused, or a failed job that used no tokens and left an error, in its text or the harness's own error output, or whose text matches a never-reached-a-model rule). No time threshold. A job counts once in a run, however often and in whatever order other jobs are offered between: a refused start leaves the job for the next pass to start again, and its refusals are one failure. The job that makes the stop is ended |
+| The same error | The same text, all of it, once every number and id (a run of digits, a hex id) is stripped. A word that only holds a digit, such as `fiber2`, keeps its letters |
+| The step | The pipeline node and the model entry (`<node>:<model>[:<effort>]`), so only the failing combination stops. The node is the author's own (`build`, `fix`, `repair` for a check repair, `merge` for a merge repair, `diagnose`, `questions`) or the review's (`code_review`, `behaviour_review`, `second_review` for the review of a diff touching the named paths, each under the name the ticket's pipeline gives its node; a verify takes the node whose findings it closes) |
+| The host | Where the job ran: for a review, behaviour or verify that review trust sends to the review worker, that worker, whichever host holds the ticket; else the ticket's host. The count, the stop, the alert and `yard host resume` all name it |
+| The count | Consecutive, per host and step, each job once. A job of the step that goes past a model turn (one that ends `blocked` or `question`, or is stopped by `yard job stop` after it, included), succeeds, or fails with a different error starts it again; a job cut before any model turn (a restart, a kill) leaves it as it was |
+| The stop | At `dispatch_stop_after` failures in a row (default 5, 2 to 50; settings.md), yardd stops dispatching the step on the host: a pick there passes the entry over. Event `dispatch.stopped`. The stop is kept in the store, so it outlives a restart, and `yard status` lists it. Nothing clears it on its own |
+| The alert | One alert per stop, naming the step, the host and the error, to the role `[alerts] host` names, as the `fit:<step>` alert. A stop after a resume raises a new one |
+| A ticket at a stopped step | When no other entry of the step may run on the host, its pass waits with reason `dispatch_stopped`, shown by `yard ticket show` and `yard waits`. It holds no lane. Placement offers a ready ticket only to a host where the stops leave an entry of the step it is at, under that step's node in its pipeline; with none, the ticket waits `dispatch_stopped` and opens no `fit:` condition. A ticket already placed stays placed: a role moves it with a `host:` mark (parks.md section 3) or resumes the step |
+| Resume | `yard host resume <host> <node>:<model>`, or `<node>` alone for every model of it, by any role or admin. Event `dispatch.resumed`, naming who |

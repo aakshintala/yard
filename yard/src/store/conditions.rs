@@ -109,7 +109,7 @@ pub fn harness_host(name: &str) -> Option<&str> {
 }
 
 /// Clears `flag` when dropped, on every return path of the post that set it.
-struct ResetFlag<'a>(&'a std::cell::Cell<bool>);
+pub(super) struct ResetFlag<'a>(pub(super) &'a std::cell::Cell<bool>);
 
 impl Drop for ResetFlag<'_> {
     fn drop(&mut self) {

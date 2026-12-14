@@ -2343,6 +2343,8 @@ mod tests {
             commit: sha("c1"),
             by: "flywheel".to_string(),
             note: "back on c1".to_string(),
+            rewritten: false,
+            abandoned: None,
         });
         assert_eq!(at(&events, Some(&green)), Position::Run(Step::Check));
         events.push(Event::Checked {

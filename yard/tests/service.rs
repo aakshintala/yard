@@ -146,11 +146,12 @@ impl Lanes for FakeLanes {
         ticket: TicketId,
         by: &str,
         note: &str,
+        rewritten: bool,
     ) -> Result<Vec<yard::store::EventRow>, ConductorError> {
         let store = Store::open(&self.config.database, self.clock.clone())?;
         let github = self.github.lock().unwrap();
         let git = self.git.lock().unwrap();
-        yard::conductor::adopt(&store, &*git, &*github, ticket, by, note)
+        yard::conductor::adopt(&store, &*git, &*github, ticket, by, note, rewritten)
     }
 }
 

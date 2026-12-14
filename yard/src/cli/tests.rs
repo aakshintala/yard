@@ -16,6 +16,7 @@ use crate::testing::TempDir;
 use crate::types::Timestamp;
 use parks::red_main_fix;
 
+mod adopted_output;
 mod basics;
 mod board;
 mod commands;

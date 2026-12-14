@@ -29,7 +29,7 @@ use crate::ports::github::{
 use crate::ports::job_runner::live::unusable as no_entry;
 use crate::ports::job_runner::{
     Blocked, BlockedKind, CheckEnd, CheckFailure, Description, Diagnosis, JobHandle, JobKind,
-    JobOutput, JobResult, JobRunner, JobSpec, JobState, LaneJob, MergeConflict, Usage,
+    JobOutput, JobResult, JobRunner, JobSpec, JobState, LaneJob, MergeConflict, QuotaView, Usage,
 };
 use crate::store::LaneSession;
 use crate::store::reviewer_forms;
@@ -111,6 +111,10 @@ pub struct Config {
     /// `[tickets] title_max`: the longest title yardd files, and past which
     /// the question pass's note names a ticket's title as too long.
     pub title_max: usize,
+    /// `dispatch_stop_after`: jobs of one step in a row that fail on this
+    /// host before any model turn, with the same error, before the step
+    /// stops dispatching here (models.md, amendment 2026-12-11).
+    pub dispatch_stop_after: u32,
     /// The repo's `failed_test_pattern`, with which main's failed CI logs
     /// are read for the known failing tests a brief names. `None`: the
     /// libtest line.
@@ -477,8 +481,7 @@ fn need<'a, T>(fact: &'a Option<T>, name: &'static str) -> Result<&'a T, Halt> {
 /// releases it at once whatever copies remain.
 struct PassLock(File);
 
-/// The pipeline node of the second review for named paths.
-const SECOND_REVIEW: &str = "second_review";
+use super::pipeline::SECOND_REVIEW;
 
 /// One call of [`Conductor::step`]: its arguments and the families that
 /// wrote the change, which the arms split out of it, and the jobs they
@@ -5972,6 +5975,10 @@ impl Conductor<'_> {
             }
             _ => None,
         };
+        // The dispatch stops of this step where the job runs, read at each
+        // pick: a stop another lane recorded since the last one bars its
+        // entry now.
+        let (host, step_node) = (self.exec_host(spec.kind, None)?, self.stop_node(spec)?);
         let spec = &JobSpec {
             not_harness: ticket.not_harness.clone(),
             lane: LaneJob {
@@ -5980,6 +5987,10 @@ impl Conductor<'_> {
                     .filter(|session| session.job.is_some())
                     .and_then(|session| session.model.clone()),
                 ..spec.lane.clone()
+            },
+            quota: QuotaView {
+                stopped: self.store.dispatch_stopped(&host, &step_node)?,
+                ..spec.quota.clone()
             },
             ..spec.clone()
         };
@@ -6031,9 +6042,18 @@ impl Conductor<'_> {
                         out.push(why.clone());
                     }
                 }
-                let wait = match out.is_empty() {
-                    true => Wait::NoModel(why),
-                    false => Wait::Quota(spec.kind, out),
+                // An entry a dispatch stop on this host keeps out makes it a
+                // wait on the stop: it holds no lane, and a resume ends it
+                // (`docs/design/models.md`, amendment 2026-12-11).
+                let stopped: Vec<String> = skipped
+                    .iter()
+                    .filter(|(_, why)| spec.quota.stops(why))
+                    .map(|(_, why)| why.clone())
+                    .collect();
+                let wait = match (stopped.is_empty(), out.is_empty()) {
+                    (false, _) => Wait::DispatchStopped(spec.kind, stopped),
+                    (true, true) => Wait::NoModel(why),
+                    (true, false) => Wait::Quota(spec.kind, out),
                 };
                 return Err(Halt::Wait(step, wait));
             }
@@ -6068,9 +6088,18 @@ impl Conductor<'_> {
                 // The marks are read again here, in the transaction: a mark
                 // set since the pick above leaves the job unstarted, and the
                 // next pick reads it.
+                // A dispatch stop recorded since the pick bars its entry too.
+                let stopped = match &model {
+                    Some((model, ..)) => self
+                        .store
+                        .dispatch_stop(&host, &step_node, &model.model)?
+                        .is_some(),
+                    None => false,
+                };
                 if started_at(rows, job.id).is_some_and(|had| had != started.revision)
                     || ticket.not_harness != spec.not_harness
                     || picked_model(rows, job.id).is_some_and(|was| barred.contains(&was))
+                    || stopped
                 {
                     return Ok((None, None));
                 }
@@ -6623,7 +6652,7 @@ impl Conductor<'_> {
                         // place.
                         self.jobs.stop(&job.key)?;
                         let log = "discarded: its inputs were written for another revision of the ticket, \
-                             or for an entry its not-harness marks pass over";
+                             or for an entry its not-harness marks or a dispatch stop pass over";
                         self.finish_stopped(job.id, &job.key, log)?;
                         continue;
                     };
@@ -6766,15 +6795,26 @@ impl Conductor<'_> {
             self.save_wip(spec.ticket, job)?;
         }
         if let Some((_, by)) = stopped {
+            let went_on = reached_model(&result);
             let spent = (result.tokens, result.usage);
             self.store
                 .end_job_with_next_write(spec.ticket, job, state, &result.log, spent);
+            // A job stopped after a model turn ends the run of instant
+            // failures; one stopped before it neither counts nor resets.
+            if went_on {
+                self.dispatch_went_on(spec, job, true)?;
+            }
             return Err(Halt::Park(ParkReport {
                 step,
                 reason: ParkReason::Stopped,
                 seen: format!("the {kind} job was stopped by {by}"),
                 logs: vec![result.log],
             }));
+        }
+        // A job that recorded a result went past a model turn: the run of
+        // instant failures ends, however it ended.
+        if handoff_park.is_some() || matches!(result.output, JobOutput::Blocked(_)) {
+            self.dispatch_went_on(spec, job, true)?;
         }
         if let Some(report) = handoff_park {
             let spent = (result.tokens, result.usage);
@@ -6816,6 +6856,31 @@ impl Conductor<'_> {
                 seen,
                 logs: vec![result.log],
             }));
+        }
+        // A job that failed before any model turn counts toward a dispatch
+        // stop of its step where it ran; one cut before a turn leaves the count,
+        // any other end resets it.
+        match self.instant_error(state, no_result, &result) {
+            Some(error) => {
+                if let Counted::Stopped(halt) =
+                    self.dispatch_failed(step, spec, job, true, &error)?
+                {
+                    // Ended here, in its own write: a halt discards what a
+                    // pass buffers, and the job must not be taken up again.
+                    self.store.finish_job_using(
+                        job,
+                        state,
+                        &result.log,
+                        result.tokens,
+                        &result.usage,
+                    )?;
+                    return Err(halt);
+                }
+            }
+            // Cut before any model turn: neither a success nor a different
+            // error, so the run of failures stands.
+            None if result.cut && !reached_model(&result) => {}
+            None => self.dispatch_went_on(spec, job, true)?,
         }
         let ended = (state, result.log.as_str(), result.tokens, &result.usage);
         let retried = match retry {
@@ -7242,28 +7307,47 @@ impl Conductor<'_> {
                 },
                 ..spec.clone()
             };
-            return match self.jobs.start(&job.key, spec) {
-                Err(error) if tools_lost(&error) => Err(tools_halt(step, error)),
-                started => {
-                    let handle = started?;
-                    self.lane_restarted(spec.ticket, job.id)?;
-                    self.lane_prompted(spec, &job.key, &handle, true)?;
-                    Ok((handle, true))
-                }
-            };
+            let handle = self.start_fresh(step, spec, job)?;
+            self.lane_restarted(spec.ticket, job.id)?;
+            self.lane_prompted(spec, &job.key, &handle, true)?;
+            return Ok((handle, true));
         }
-        // A start whose version is gone for good fails the job the same way:
-        // `job_failed`, naming it, never an anonymous `pass_failed`.
+        let handle = self.start_fresh(step, spec, job)?;
+        // The first job of a lane's session, or one that replaces it.
+        if spec.lane.restore.is_some() {
+            self.lane_prompted(spec, &job.key, &handle, true)?;
+        }
+        Ok((handle, true))
+    }
+
+    /// Start `job` fresh. A start whose version is gone for good fails the
+    /// job the same way: `job_failed`, naming it, never an anonymous
+    /// `pass_failed`. The runner refusing it, or its harness not starting, is
+    /// an instant failure, which counts toward a dispatch stop; a refusal of
+    /// yardd's own (the gate) is no failure of the step.
+    fn start_fresh(&self, step: Step, spec: &JobSpec, job: &Job) -> Result<JobHandle, Halt> {
         match self.jobs.start(&job.key, spec) {
             Err(error) if tools_lost(&error) => Err(tools_halt(step, error)),
-            started => {
-                let handle = started?;
-                // The first job of a lane's session, or one that replaces it.
-                if spec.lane.restore.is_some() {
-                    self.lane_prompted(spec, &job.key, &handle, true)?;
+            Err(PortError::Failed { port, message }) if port != "yardd" => {
+                // The job stays reserved and the next pass takes it up again:
+                // the store counts it once, however often it is refused.
+                if let Counted::Stopped(halt) =
+                    self.dispatch_failed(step, spec, job.id, false, &message)?
+                {
+                    // The job that made the stop is ended, so it is not
+                    // taken up again after a resume.
+                    self.store.finish_job_using(
+                        job.id,
+                        JobState::Failed,
+                        &message,
+                        None,
+                        &Usage::default(),
+                    )?;
+                    return Err(halt);
                 }
-                Ok((handle, true))
+                Err(PortError::Failed { port, message }.into())
             }
+            started => Ok(started?),
         }
     }
 
@@ -8941,6 +9025,9 @@ fn answered_park(
          the ruling.\n"
     ))
 }
+
+mod dispatch_stop;
+use dispatch_stop::{Counted, reached_model};
 
 #[cfg(test)]
 mod tests {

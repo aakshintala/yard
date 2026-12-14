@@ -768,6 +768,7 @@ impl crate::service::Lanes for NoLanes {
         _: TicketId,
         _: &str,
         _: &str,
+        _: bool,
     ) -> Result<Vec<crate::store::EventRow>, crate::conductor::ConductorError> {
         unreachable!("the network API adopts nothing")
     }
@@ -1495,6 +1496,7 @@ fn a_worker_hosts_unfinished_job_is_reserved_once_its_worker_registers() {
             _: TicketId,
             _: &str,
             _: &str,
+            _: bool,
         ) -> Result<Vec<crate::store::EventRow>, crate::conductor::ConductorError> {
             unreachable!("admission refuses")
         }
@@ -3555,6 +3557,7 @@ impl crate::service::Lanes for DroppingLanes {
         _: TicketId,
         _: &str,
         _: &str,
+        _: bool,
     ) -> Result<Vec<crate::store::EventRow>, crate::conductor::ConductorError> {
         unreachable!("the test adopts nothing")
     }
