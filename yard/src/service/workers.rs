@@ -1506,6 +1506,8 @@ mod tests {
             host: "lane-host".to_string(),
             token: TOKEN.to_string(),
             version: VERSION.to_string(),
+            protocol: PROTOCOL,
+            build: BUILD.to_string(),
             clones: PathBuf::from("clones"),
             worktrees: PathBuf::from("worktrees"),
             guards,
