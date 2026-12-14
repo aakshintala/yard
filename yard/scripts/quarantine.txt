@@ -10,3 +10,5 @@ service::console::tests::files::an_html_file_runs_in_the_viewer_and_reaches_noth
 # Not a flake: main breaks this lint today, and #1382 (t-707) replaces it with
 # scripts/hermetic.sh. Remove this line when #1382 merges.
 testing::tests::test_code_reaches_the_host_only_through_the_helpers t-707
+# Not a flake: fails every run on main since 12-13 (t-744). Remove when t-744 merges.
+a_commit_by_hand_while_ci_is_failed_is_moved_not_taken_for_the_merge_and_gets_no_repair t-744

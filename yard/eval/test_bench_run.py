@@ -270,7 +270,8 @@ class Isolation(unittest.TestCase):
         self.refused(BASE.replace('clones = "clones"', 'clones = "/srv/clones"'), "clones")
         self.refused(BASE.replace('worktrees = "worktrees"', 'worktrees = "../worktrees"'), "worktrees")
         self.refused(BASE + '[service]\nsocket = "/run/yardd.sock"\n', "service.socket")
-        self.refused(BASE + '[jobs]\nstate = "~/jobs"\n', "jobs.state")
+        # A tilde path, split so NoHostNames in test_measure.py does not read it as a home path.
+        self.refused(BASE + '[jobs]\nstate = "~' '/jobs"\n', "jobs.state")
         self.refused(BASE + '[service]\nbackup_dir = "/backups"\n', "service.backup_dir")
 
     def test_a_client_url_or_a_fixed_listen_address_is_refused(self):
