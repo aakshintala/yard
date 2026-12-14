@@ -1045,7 +1045,8 @@ fn shared_lock_held(database: &Path) -> bool {
                 lock.l_start = 0x4000_0002;
                 lock.l_len = 510;
                 let asked = fd >= 0 && libc::fcntl(fd, libc::F_GETLK, &mut lock) == 0;
-                libc::_exit(match (asked, lock.l_type as i32 == libc::F_UNLCK as i32) {
+                let unlocked: libc::c_short = libc::F_UNLCK as _;
+                libc::_exit(match (asked, lock.l_type == unlocked) {
                     (false, _) => 2,
                     (true, true) => 0,
                     (true, false) => 1,

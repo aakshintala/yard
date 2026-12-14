@@ -765,7 +765,7 @@
 # t-740: testing::yardd_reply and set_replaces, test fixtures for the export tests
 1645 yard/src/store/mod.rs
 # t-745: the quick_check guard at start: its module, its error and its two calls in main
-2769 yard/src/service/mod.rs
+2774 yard/src/service/mod.rs
 # t-744: the hand-commit test asserts check.failed then parked, as t-711 built it
 19390 yard/tests/end_to_end.rs
 # t-718: a worker's register frees its dead holds each time it names its guards, and a test drives it over a real connection
