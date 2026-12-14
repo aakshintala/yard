@@ -806,6 +806,16 @@
 6757 yard/src/ports/git/live.rs
 # t-659: live.rs after rustfmt of its tests
 6763 yard/src/ports/git/live.rs
+# t-719: System's hosts[].worker gains build, protocol and refused
+1770 yard/src/service/console.rs
+# t-719: yard status shows each worker host's build, protocol and refusal
+3491 yard/src/service/server.rs
+# t-719: the protocol refusal, the close-reason logs and their tests (with yard status); every Register literal names protocol and build
+3353 yard/src/service/workers.rs
+# t-719: each Register literal names protocol and build (on top of main's 9420)
+9412 yard/src/worker/tests.rs
+# t-719: the worker's register names its protocol and build (on top of main's 2759)
+2765 yard/src/worker/mod.rs
 # t-304: GET /api/system serves running[].stuck beside the ticket row it already builds
 1720 yard/src/service/console.rs
 # t-304: after merging main, the drawing walk holds this branch's covers list beside main's under-the-bar mask
@@ -1053,6 +1063,8 @@
 2777 yard/src/service/mod.rs
 # t-745: the merge of main grew the file by 1 more
 2778 yard/src/service/mod.rs
+# t-719: Shared gains down_refused, the refusal a host-down card was last told of
+2782 yard/src/service/mod.rs
 # t-255: merge of main; set to the size after the merge (cards 1 on top of main's changes)
 2292 yard/src/cli.rs
 # t-771: grew 2273 -> 2275 lines: the unpark and adopt arm, with its variant's flags in AdoptArgs, no longer fits one line
