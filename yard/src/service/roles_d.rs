@@ -28,9 +28,7 @@ pub const REFUSED_NAMES: [&str; 7] = [
     "review",
 ];
 
-/// The heading a new role's charter must hold: the part the owner decides
-/// (section 1).
-pub const MAY_DECIDE: &str = "## May decide";
+pub use crate::config::authority::{MAY_DECIDE, has_may_decide};
 
 /// The directory under `roles.d` a removed role's files move to.
 pub const REMOVED_DIR: &str = "removed";
@@ -67,11 +65,6 @@ pub fn name_refusal(name: &str, taken: &[&str]) -> Option<String> {
         return Some(format!("{name} is already a configured role"));
     }
     None
-}
-
-/// Whether `charter` holds the `## May decide` section's heading.
-pub fn has_may_decide(charter: &str) -> bool {
-    charter.lines().any(|line| line.trim_end() == MAY_DECIDE)
 }
 
 /// The text of `roles.d/<name>.toml` for a new role: the keys of its
@@ -422,7 +415,8 @@ fn close_topics(store: &Store, name: &str) -> Result<Vec<i64>, String> {
     let why = format!("{name} was removed as a role (yard role remove)");
     let mut closed = Vec::new();
     for topic in store.open_topics(name).map_err(error)? {
-        if topic.root.addressee != name {
+        // Its standing topic is never closed (roles.md section 10).
+        if topic.root.addressee != name || store.is_standing_topic(topic.root.id).map_err(error)? {
             continue;
         }
         store
@@ -1051,7 +1045,8 @@ mod tests {
     fn remove_refuses_a_role_in_the_config_file_and_one_the_config_names_elsewhere() {
         let dir = TempDir::new("roles-d", "remove-refused");
         let path = write(&dir, |text| {
-            text + "\n[roles]\nstandup_chair = \"scout\"\n\n[roles.lookout]\nmax_tokens_per_day = 5\n"
+            text.replacen("\n[roles]\n", "\n[roles]\nstandup_chair = \"scout\"\n", 1)
+                + "\n[roles.lookout]\nmax_tokens_per_day = 5\n"
         });
         role_files(&path, "scout", &table("scout"));
         let live = live(&path);

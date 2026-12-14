@@ -1,0 +1,812 @@
+use std::sync::Mutex;
+
+mod builds;
+mod cpu;
+mod error_counts;
+mod harness_waits;
+mod host_fit;
+mod limits;
+mod main_read;
+mod main_red;
+mod outside_main;
+mod panics;
+mod quota;
+mod quota_feed;
+mod stops;
+mod wait_rows;
+
+use super::*;
+use crate::ports::PortError;
+use crate::store::testing::{new_ticket, ticket};
+use crate::testing::TempDir;
+use error_counts::reasons;
+use host_fit::{Gap, two_hosts};
+use main_red::MainFailing;
+
+/// Every pass ends in an error before reaching the conductor.
+struct Failing;
+
+impl Lanes for Failing {
+    fn pass(&self, _: TicketId, _: &Shared) -> Result<Report, ConductorError> {
+        Err(ConductorError::Port(PortError::Failed {
+            port: "git",
+            message: "cannot lock ref".to_string(),
+        }))
+    }
+
+    fn main_ci(&self, _: &str) -> Result<BaseCi, ConductorError> {
+        Ok(BaseCi::Green)
+    }
+
+    fn adopt(
+        &self,
+        _: TicketId,
+        _: &str,
+        _: &str,
+        _: bool,
+    ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
+        unreachable!("no adoption in this test")
+    }
+}
+
+/// A clock that notes, each time it is read, whether the ticket counts
+/// as running: the store reads it as it appends the park.
+struct Watching {
+    shared: Arc<Shared>,
+    ticket: TicketId,
+    running: Mutex<Vec<bool>>,
+}
+
+impl Clock for Watching {
+    fn now(&self) -> Timestamp {
+        let running = self.shared.lock().running.contains(&self.ticket);
+        self.running.lock().unwrap().push(running);
+        Timestamp(1_000_000)
+    }
+}
+
+/// A config whose files live in a dir of the test's own, and the guard
+/// that removes that dir when the test ends, pass or fail: hold it for
+/// as long as the config is in use.
+fn config(name: &str) -> (Config, TempDir) {
+    let dir = TempDir::new("disp", name);
+    let mut config = Config::parse(&crate::config::testing::text("yard.db"), dir.path()).unwrap();
+    // No repo names its checks: any failed check on main makes it red.
+    for repo in config.repos.values_mut() {
+        repo.required_checks.clear();
+        repo.main_checks.clear();
+    }
+    (config, dir)
+}
+
+/// A failed backup that took longer than `backup_retry_secs` still waits
+/// that long after it ends (D22): the deadline is read after the
+/// attempt, not before it. A failure alerts the owner, once a day.
+#[test]
+fn a_slow_failed_backup_waits_the_retry_delay_after_it_ends() {
+    let (config, _dir) = config("backup-slow");
+    let retry = config.service.backup_retry_secs;
+    let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+    let clock: Arc<dyn Clock> = fake.clone();
+    let mut dispatcher =
+        Dispatcher::new(config, clock, Arc::new(Failing), Arc::new(Shared::new(1))).unwrap();
+    let tries = std::cell::Cell::new(0);
+    let fail = |took: u64| {
+        let fake = fake.clone();
+        let tries = &tries;
+        move |_: &Dispatcher, _: Timestamp| {
+            tries.set(tries.get() + 1);
+            fake.advance(Duration::from_secs(took));
+            Err(DispatchError::Backup {
+                path: PathBuf::from("backups"),
+                source: std::io::Error::other("no space left"),
+            })
+        }
+    };
+    let now = Timestamp(1_000);
+    // An attempt that ran twice the retry delay before it failed.
+    assert!(dispatcher.backup_by(now, fail(2 * retry)).is_err());
+    assert_eq!(tries.get(), 1);
+    // Half the delay after it ended, the next tick does not try again.
+    fake.advance(Duration::from_secs(retry / 2));
+    assert!(dispatcher.backup_by(now, fail(0)).is_ok());
+    assert_eq!(tries.get(), 1);
+    // The whole delay after it ended, it does.
+    fake.advance(Duration::from_secs(retry / 2));
+    assert!(dispatcher.backup_by(now, fail(0)).is_err());
+    assert_eq!(tries.get(), 2);
+
+    let alerts = dispatcher
+        .store
+        .posts_since(Timestamp(0))
+        .unwrap()
+        .into_iter()
+        .filter(|post| post.kind == crate::store::PostKind::Alert)
+        .collect::<Vec<_>>();
+    assert_eq!(alerts.len(), 1, "one alert a day, however many attempts");
+    assert_eq!(alerts[0].addressee, "owner");
+    assert!(
+        alerts[0].body.contains("no space left"),
+        "{}",
+        alerts[0].body
+    );
+}
+
+/// The tick stores the session log of a job this host ran itself, and
+/// past `keep_days` a run of a closed ticket loses its events and keeps
+/// its row while one of an open ticket keeps both.
+#[test]
+fn the_tick_stores_local_session_logs_and_deletes_old_ones() {
+    let (config, _dir) = config("session-log");
+    let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+    let clock: Arc<dyn Clock> = fake.clone();
+    let store = Store::open(&config.database, clock.clone()).unwrap();
+    let open = ticket(&store, "open", &[]).id;
+    let closed = ticket(&store, "closed", &[]).id;
+    let key = |ticket: TicketId| format!("t-{}-build-1000-1", ticket.0);
+    for ticket in [open, closed] {
+        let dir = config.jobs.state.join(key(ticket));
+        std::fs::create_dir_all(&dir).unwrap();
+        let lines = [
+            serde_json::json!({"kind": "said", "at": 1_000, "text": "kept"}),
+            serde_json::json!({"kind": "end", "at": 1_001, "status": "DONE", "text": ""}),
+        ];
+        let text: String = lines.iter().map(|l| format!("{l}\n")).collect();
+        std::fs::write(dir.join("events.jsonl"), text).unwrap();
+    }
+    store.close_ticket(closed).unwrap();
+    let dispatcher = Dispatcher::new(
+        config.clone(),
+        clock,
+        Arc::new(Failing),
+        Arc::new(Shared::new(1)),
+    )
+    .unwrap();
+    dispatcher.keep_session_log();
+    for ticket in [open, closed] {
+        let run = store.session_run(&key(ticket)).unwrap().unwrap();
+        assert_eq!(store.session_events(run.id).unwrap().len(), 2);
+    }
+    let days = config.session_log.keep_days + 1;
+    fake.advance(Duration::from_secs(days * 24 * 60 * 60));
+    dispatcher.keep_session_log();
+    let gone = store.session_run(&key(closed)).unwrap().unwrap();
+    assert!(store.session_events(gone.id).unwrap().is_empty());
+    assert_eq!(gone.events, 2);
+    let kept = store.session_run(&key(open)).unwrap().unwrap();
+    assert_eq!(store.session_events(kept.id).unwrap().len(), 2);
+}
+
+/// A job directory of a closed ticket goes once its job has ended and
+/// its log is stored; one still running, one of an open ticket and one
+/// whose job has not ended stay (D21).
+#[test]
+fn the_tick_removes_the_job_directories_of_a_closed_ticket_once_stored() {
+    let (config, _dir) = config("job-dirs");
+    let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+    let clock: Arc<dyn Clock> = fake.clone();
+    let store = Store::open(&config.database, clock.clone()).unwrap();
+    let open = ticket(&store, "open", &[]).id;
+    let closed = ticket(&store, "closed", &[]).id;
+    store.close_ticket(closed).unwrap();
+    let make = |key: String, events: bool, exit: bool| {
+        let dir = config.jobs.state.join(&key);
+        std::fs::create_dir_all(&dir).unwrap();
+        if events {
+            let lines = [
+                serde_json::json!({"kind": "said", "at": 1_000, "text": "kept"}),
+                serde_json::json!({"kind": "end", "at": 1_001, "status": "DONE", "text": ""}),
+            ];
+            let text: String = lines.iter().map(|l| format!("{l}\n")).collect();
+            std::fs::write(dir.join("events.jsonl"), text).unwrap();
+        }
+        if exit {
+            std::fs::write(dir.join("exit"), "ended").unwrap();
+        }
+        dir
+    };
+    let model = |ticket: TicketId| format!("t-{}-build-1000-1", ticket.0);
+    let ended_model = make(model(closed), true, true);
+    let ended_check = make(format!("t-{}-check-1000-2", closed.0), false, true);
+    let ended_base = make(format!("t-{}-check-1000-2-base", closed.0), false, true);
+    let running = make(format!("t-{}-build-1000-3", closed.0), true, false);
+    let of_open = make(model(open), true, true);
+    let dispatcher = Dispatcher::new(
+        config.clone(),
+        clock,
+        Arc::new(Failing),
+        Arc::new(Shared::new(1)),
+    )
+    .unwrap();
+    dispatcher.keep_session_log();
+    for gone in [&ended_model, &ended_check, &ended_base] {
+        assert!(!gone.exists(), "{gone:?} stays");
+    }
+    for kept in [&running, &of_open] {
+        assert!(kept.exists(), "{kept:?} goes");
+    }
+    // Its log was stored before the directory went.
+    let run = store.session_run(&model(closed)).unwrap().unwrap();
+    assert_eq!(store.session_events(run.id).unwrap().len(), 2);
+}
+
+/// A job that ended with an unterminated last event keeps it: the tick
+/// stores it as an `unreadable` event before it removes the directory,
+/// so the removal never discards an event not yet stored (D21).
+#[test]
+fn the_tick_stores_a_torn_last_event_before_it_removes_the_directory() {
+    let (config, _dir) = config("job-dirs-torn");
+    let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+    let clock: Arc<dyn Clock> = fake.clone();
+    let store = Store::open(&config.database, clock.clone()).unwrap();
+    let closed = ticket(&store, "closed", &[]).id;
+    store.close_ticket(closed).unwrap();
+    let key = format!("t-{}-build-1000-1", closed.0);
+    let dir = config.jobs.state.join(&key);
+    std::fs::create_dir_all(&dir).unwrap();
+    let said = serde_json::json!({"kind": "said", "at": 1_000, "text": "kept"});
+    std::fs::write(dir.join("events.jsonl"), format!("{said}\n{{\"kind\":\"sa")).unwrap();
+    std::fs::write(dir.join("exit"), "lost").unwrap();
+    let dispatcher = Dispatcher::new(
+        config.clone(),
+        clock,
+        Arc::new(Failing),
+        Arc::new(Shared::new(1)),
+    )
+    .unwrap();
+    dispatcher.keep_session_log();
+    assert!(!dir.exists());
+    let run = store.session_run(&key).unwrap().unwrap();
+    let kinds: Vec<String> = store
+        .session_events(run.id)
+        .unwrap()
+        .into_iter()
+        .map(|event| event.kind)
+        .collect();
+    assert_eq!(kinds, ["said", "unreadable"]);
+}
+
+/// Once a day the dispatcher deletes the GitHub calls older than
+/// `[store] github_call_days` (D21).
+#[test]
+fn the_daily_delete_removes_github_calls_past_their_days() {
+    let (config, _dir) = config("github-calls");
+    let days = u64::from(config.store.github_call_days);
+    let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+    let clock: Arc<dyn Clock> = fake.clone();
+    let mut dispatcher = Dispatcher::new(
+        config,
+        clock.clone(),
+        Arc::new(Failing),
+        Arc::new(Shared::new(1)),
+    )
+    .unwrap();
+    let call = |route: &str| crate::store::GithubCall {
+        app: "agents".to_string(),
+        method: "GET".to_string(),
+        route: route.to_string(),
+        status: Some(200),
+        remaining: None,
+        ticket: None,
+        actor: None,
+        outcome: None,
+    };
+    let routes = |store: &Store| -> Vec<String> {
+        let all = store.github_calls(Timestamp(0)).unwrap();
+        all.into_iter().map(|(_, call)| call.route).collect()
+    };
+    dispatcher.store.record_github_call(&call("/old")).unwrap();
+    fake.advance(Duration::from_secs((days - 1) * 86_400));
+    dispatcher.store.record_github_call(&call("/new")).unwrap();
+    dispatcher.delete_old_spans(clock.now());
+    assert_eq!(routes(&dispatcher.store), ["/old", "/new"]);
+    fake.advance(Duration::from_secs(2 * 86_400));
+    dispatcher.delete_old_spans(clock.now());
+    assert_eq!(routes(&dispatcher.store), ["/new"]);
+}
+
+/// Order O8 (D-531-1): the post goes to `[console] triage`, not to the
+/// repo's `import.triage`, which defaults to `surveyor`.
+#[test]
+fn an_untriaged_bug_is_posted_to_the_console_triage_role() {
+    let dir = TempDir::new("disp", "triage-role");
+    let text = format!(
+        "{}\n[console]\nlisten = \"127.0.0.1:0\"\ntriage = \"flywheel\"\n",
+        crate::config::testing::text("yard.db")
+    );
+    let config = Config::parse(&text, dir.path()).unwrap();
+    let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+    let clock: Arc<dyn Clock> = fake.clone();
+    let store = Store::open(&config.database, clock.clone()).unwrap();
+    let planned = ticket(&store, "planned", &[]).id;
+    store.set_milestone(planned, Some("v1")).unwrap();
+    let from = ticket(&store, "from", &[]).id;
+    let mut new = crate::store::testing::new_ticket("Drops an item", &[]);
+    new.kind = crate::store::TicketKind::Bug;
+    let bug = store.new_ticket(&new).unwrap().id;
+    store
+        .append_event(from, "flake.filed", &serde_json::json!({"ticket": bug}))
+        .unwrap();
+    fake.advance(Duration::from_secs(24 * 60 * 60));
+    let dispatcher =
+        Dispatcher::new(config, clock, Arc::new(Failing), Arc::new(Shared::new(1))).unwrap();
+    dispatcher.ask_triage();
+    let asked = store
+        .events(bug)
+        .unwrap()
+        .into_iter()
+        .find(|event| event.name == crate::store::TRIAGE_ASKED)
+        .unwrap();
+    assert_eq!(asked.payload["to"], "flywheel");
+}
+
+/// With a cap of one, ticket A finishing and ticket B starting never
+/// shows two lanes in use: the claims and the running set are read
+/// together.
+#[test]
+fn lanes_in_use_never_counts_a_finished_ticket_and_the_one_that_replaced_it() {
+    let (config, _dir) = config("lanes-handover");
+    let clock: Arc<dyn Clock> = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(
+        1_000_000,
+    )));
+    let store = Store::open(&config.database, clock.clone()).unwrap();
+    let tickets = [ticket(&store, "a", &[]).id, ticket(&store, "b", &[]).id];
+    let host = holder(&config.service.host);
+    let shared = Arc::new(Shared::new(1));
+    let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let handover = {
+        let (shared, done, host) = (shared.clone(), done.clone(), host.clone());
+        let (database, clock) = (config.database.clone(), clock.clone());
+        std::thread::spawn(move || {
+            let store = Store::open(&database, clock).unwrap();
+            let lease = Duration::from_secs(60);
+            for round in 0..2000 {
+                let this = tickets[round % 2];
+                // A pass is marked running, then claims; it releases its
+                // claim, then loses the mark.
+                shared.lock().running.insert(this);
+                store.claim(this, &host, lease).unwrap();
+                store.release_claim(this, &host).unwrap();
+                shared.lock().running.remove(&this);
+            }
+            done.store(true, std::sync::atomic::Ordering::SeqCst);
+        })
+    };
+    let mut most = 0;
+    while !done.load(std::sync::atomic::Ordering::SeqCst) {
+        let lanes = host_lanes(&store, &config, &shared, &config.service.host).unwrap();
+        most = most.max(lanes.taking.len());
+    }
+    handover.join().unwrap();
+    assert!(most <= 1, "{most} lanes in use at once, with a cap of one");
+}
+
+/// Run passes that error until the error count reaches [`MAX_ERRORS`].
+fn fail_out(config: &Config, shared: &Shared, clock: &Arc<dyn Clock>, id: TicketId) {
+    for _ in 0..MAX_ERRORS {
+        shared.lock().running.insert(id);
+        assert!(pass(&Failing, shared, clock, config, id).is_err());
+    }
+}
+
+#[test]
+fn a_ticket_counts_as_running_until_its_pass_failed_park_is_written() {
+    let (config, _dir) = config("running");
+    let shared = Arc::new(Shared::new(1));
+    let watching = Arc::new(Watching {
+        shared: shared.clone(),
+        ticket: TicketId(1),
+        running: Mutex::new(Vec::new()),
+    });
+    let clock: Arc<dyn Clock> = watching.clone();
+    let id = ticket(
+        &Store::open(&config.database, clock.clone()).unwrap(),
+        "a",
+        &[],
+    )
+    .id;
+    watching.running.lock().unwrap().clear();
+
+    fail_out(&config, &shared, &clock, id);
+
+    let store = Store::open(&config.database, clock.clone()).unwrap();
+    assert_eq!(store.events(id).unwrap().last().unwrap().name, "parked");
+    // The last read is the park's append.
+    assert_eq!(watching.running.lock().unwrap().last(), Some(&true));
+    assert!(!shared.lock().running.contains(&id));
+    assert!(!shared.lock().errors.contains_key(&id));
+}
+
+#[test]
+fn a_pass_failed_park_gets_the_hints_its_text_matches() {
+    let (mut config, _dir) = config("pass-failed-hint");
+    config
+        .repos
+        .get_mut("example/widgets")
+        .unwrap()
+        .environment_hints = vec![
+        crate::config::EnvironmentHint {
+            pattern: "cannot lock ref".to_string(),
+            hint: "clear the stale lock file".to_string(),
+        },
+        crate::config::EnvironmentHint {
+            pattern: "no such text".to_string(),
+            hint: "not added".to_string(),
+        },
+    ];
+    let shared = Shared::new(1);
+    let clock: Arc<dyn Clock> = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(
+        1_000_000,
+    )));
+    let store = Store::open(&config.database, clock.clone()).unwrap();
+    let id = ticket(&store, "a", &[]).id;
+
+    fail_out(&config, &shared, &clock, id);
+
+    let park = store.events(id).unwrap().pop().unwrap();
+    assert_eq!(park.name, "parked");
+    let seen = park.payload["seen"].as_str().unwrap();
+    assert!(
+        seen.ends_with("cannot lock ref\nclear the stale lock file"),
+        "{seen}"
+    );
+    assert!(!seen.contains("not added"), "{seen}");
+}
+
+#[test]
+fn a_park_that_fails_keeps_the_count_so_the_next_error_parks_again() {
+    let (config, _dir) = config("park-fails");
+    let shared = Shared::new(1);
+    let clock: Arc<dyn Clock> = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(
+        1_000_000,
+    )));
+    // No such ticket in the store: the park cannot be written.
+    let missing = TicketId(1);
+    Store::open(&config.database, clock.clone()).unwrap();
+
+    fail_out(&config, &shared, &clock, missing);
+    assert_eq!(
+        shared.lock().errors.get(&missing).map(|(_, count)| *count),
+        Some(MAX_ERRORS)
+    );
+    assert!(!shared.lock().running.contains(&missing));
+
+    // The ticket appears; the next error parks it.
+    let store = Store::open(&config.database, clock.clone()).unwrap();
+    let id = store.new_ticket(&new_ticket("a", &[])).unwrap().id;
+    assert_eq!(id, missing);
+    shared.lock().running.insert(id);
+    assert!(pass(&Failing, &shared, &clock, &config, id).is_err());
+    assert_eq!(store.events(id).unwrap().last().unwrap().name, "parked");
+    assert!(!shared.lock().errors.contains_key(&id));
+}
+
+/// Every pass ends in the error `0` makes: a lost claim, as a pass
+/// waiting on a job sees once a close request drops it, or another pass
+/// over the ticket at work.
+struct Losing(fn(TicketId) -> ConductorError);
+
+impl Lanes for Losing {
+    fn pass(&self, id: TicketId, _: &Shared) -> Result<Report, ConductorError> {
+        Err(self.0(id))
+    }
+
+    fn main_ci(&self, _: &str) -> Result<BaseCi, ConductorError> {
+        Ok(BaseCi::Green)
+    }
+
+    fn adopt(
+        &self,
+        _: TicketId,
+        _: &str,
+        _: &str,
+        _: bool,
+    ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
+        unreachable!("no adoption in this test")
+    }
+}
+
+#[test]
+fn a_lost_claim_after_a_close_request_neither_counts_nor_parks() {
+    let lost: [fn(TicketId) -> ConductorError; 2] = [
+        // The conductor's renewal in a job wait.
+        |ticket| {
+            ConductorError::Store(StoreError::ClaimLost {
+                ticket,
+                holder: "run@h".to_string(),
+            })
+        },
+        // The gate's check before a queued start.
+        |_| {
+            ConductorError::Port(PortError::ClaimLost {
+                port: "yardd",
+                message: "lost".to_string(),
+            })
+        },
+    ];
+    for (n, lost) in lost.into_iter().enumerate() {
+        let (config, _dir) = config(&format!("claim-lost-{n}"));
+        let shared = Shared::new(1);
+        let clock: Arc<dyn Clock> = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(
+            1_000_000,
+        )));
+        let store = Store::open(&config.database, clock.clone()).unwrap();
+        let id = ticket(&store, "a", &[]).id;
+        let close = json!({"reason": "duplicate", "by": "flywheel"});
+        store.append_event(id, "close.requested", &close).unwrap();
+
+        for _ in 0..MAX_ERRORS {
+            shared.lock().running.insert(id);
+            assert!(pass(&Losing(lost), &shared, &clock, &config, id).is_err());
+        }
+        let last = store.events(id).unwrap().pop().unwrap();
+        assert_eq!(last.name, "close.requested", "case {n}");
+        assert!(!shared.lock().errors.contains_key(&id), "case {n}");
+        assert!(!shared.lock().running.contains(&id), "case {n}");
+    }
+}
+
+#[test]
+fn pass_running_errors_neither_count_nor_park() {
+    let (config, _dir) = config("pass-running");
+    let shared = Shared::new(1);
+    let clock: Arc<dyn Clock> = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(
+        1_000_000,
+    )));
+    let store = Store::open(&config.database, clock.clone()).unwrap();
+    let id = ticket(&store, "a", &[]).id;
+
+    for _ in 0..MAX_ERRORS {
+        shared.lock().running.insert(id);
+        assert!(matches!(
+            pass(
+                &Losing(ConductorError::PassRunning),
+                &shared,
+                &clock,
+                &config,
+                id
+            ),
+            Err(ConductorError::PassRunning(_))
+        ));
+    }
+    assert!(reasons(&store, id).is_empty());
+    assert!(!shared.lock().errors.contains_key(&id));
+}
+
+/// A pass that never held the pass lock began no merge call, so its
+/// cleanup must keep another pass's in-flight merge fence: a merge
+/// hold stays refused while the first pass's GitHub call can land.
+struct WaitingOnPass;
+
+impl Lanes for WaitingOnPass {
+    fn pass(&self, _: TicketId, _: &Shared) -> Result<Report, ConductorError> {
+        Ok(Report {
+            outcome: Outcome::Wait {
+                step: Step::Merge,
+                on: Wait::PassRunning,
+            },
+            alerts: Vec::new(),
+        })
+    }
+
+    fn main_ci(&self, _: &str) -> Result<BaseCi, ConductorError> {
+        Ok(BaseCi::Green)
+    }
+
+    fn adopt(
+        &self,
+        _: TicketId,
+        _: &str,
+        _: &str,
+        _: bool,
+    ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
+        unreachable!("no adoption in this test")
+    }
+}
+
+#[test]
+fn a_pass_lock_refusal_keeps_another_pass_in_flight_merge_fence() {
+    let (config, _dir) = config("pass-running-fence");
+    let shared = Shared::new(1);
+    let clock: Arc<dyn Clock> = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(
+        1_000_000,
+    )));
+    let store = Store::open(&config.database, clock.clone()).unwrap();
+    let id = ticket(&store, "a", &[]).id;
+    let lease = Duration::from_secs(60);
+    let holder = "lane-a";
+    store.claim(id, holder, lease).unwrap();
+    let held = crate::store::Held {
+        ticket: id,
+        holder,
+        lease,
+    };
+    // Another pass's merge call is under way: a hold is refused.
+    assert_eq!(store.begin_merge(held).unwrap(), None);
+    let refused = || {
+        matches!(
+            store.set_merge_hold(id, true, "flywheel", Some("wait")),
+            Err(StoreError::Refused { .. })
+        )
+    };
+    assert!(refused());
+
+    // A second pass refused by the pass lock owns no call: the fence
+    // stays, as an error and as a wait.
+    shared.lock().running.insert(id);
+    assert!(matches!(
+        pass(
+            &Losing(ConductorError::PassRunning),
+            &shared,
+            &clock,
+            &config,
+            id
+        ),
+        Err(ConductorError::PassRunning(_))
+    ));
+    assert!(refused(), "an error refusal cleared the fence");
+    assert!(pass(&WaitingOnPass, &shared, &clock, &config, id).is_ok());
+    assert!(refused(), "a wait refusal cleared the fence");
+
+    // A pass that ran still ends the fence when it ends.
+    shared.lock().running.insert(id);
+    assert!(pass(&Failing, &shared, &clock, &config, id).is_err());
+    store
+        .set_merge_hold(id, true, "flywheel", Some("wait"))
+        .unwrap();
+}
+
+#[test]
+fn admission_refuses_a_ticket_whose_pass_is_running() {
+    let (config, _dir) = config("admit-running");
+    let clock: Arc<dyn Clock> = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(
+        1_000_000,
+    )));
+    let store = Store::open(&config.database, clock.clone()).unwrap();
+    let id = ticket(&store, "a", &[]).id;
+    let shared = Shared::new(1);
+    shared.lock().running.insert(id);
+
+    let admitted = admit(
+        &store,
+        &config,
+        &Failing,
+        &shared,
+        id,
+        None,
+        &mut Default::default(),
+    );
+    assert_eq!(
+        admitted.unwrap(),
+        Err(format!("a pass over {id} is running"))
+    );
+    assert!(shared.lock().running.contains(&id));
+}
+
+/// Every pass waits on a GitHub rate limit that asked for this long.
+struct Limited(Duration);
+
+impl Lanes for Limited {
+    fn pass(&self, _: TicketId, _: &Shared) -> Result<Report, ConductorError> {
+        let outcome = Outcome::Wait {
+            step: Step::WaitCi,
+            on: Wait::RateLimited(self.0),
+        };
+        Ok(Report {
+            outcome,
+            alerts: Vec::new(),
+        })
+    }
+
+    fn main_ci(&self, _: &str) -> Result<BaseCi, ConductorError> {
+        Ok(BaseCi::Green)
+    }
+
+    fn adopt(
+        &self,
+        _: TicketId,
+        _: &str,
+        _: &str,
+        _: bool,
+    ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
+        unreachable!("no adoption in this test")
+    }
+}
+
+#[test]
+fn a_tick_drops_an_upload_left_an_hour() {
+    let (config, _dir) = config("upload-sweep");
+    let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(
+        1_000_000,
+    )));
+    let clock: Arc<dyn Clock> = fake.clone();
+    let store = Store::open(&config.database, clock.clone()).unwrap();
+    let limits = crate::store::FileLimits {
+        floor_bytes: 0,
+        ..Default::default()
+    };
+    let file = store.add_file("a.txt", b"a", "surveyor", &limits).unwrap();
+    let upload = store.begin_upload("b.txt", 1, "surveyor", &limits).unwrap();
+    let shared = Arc::new(Shared::new(1));
+    let mut dispatcher = Dispatcher::new(
+        config.clone(),
+        clock,
+        Arc::new(Limited(Duration::ZERO)),
+        shared,
+    )
+    .unwrap();
+    fake.advance(Duration::from_secs(61 * 60));
+    dispatcher.tick().unwrap();
+    assert!(store.file(file.id).unwrap().is_none());
+    let kept = store.files_dir().unwrap().join(".uploads");
+    assert!(!kept.join(upload.to_string()).exists());
+}
+
+#[test]
+fn a_rate_limited_ticket_waits_as_long_as_github_asked() {
+    let (config, _dir) = config("rate-limited");
+    let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+    let clock: Arc<dyn Clock> = fake.clone();
+    let id = ticket(
+        &Store::open(&config.database, clock.clone()).unwrap(),
+        "a",
+        &[],
+    )
+    .id;
+    let wait = Duration::from_secs(config.service.wait_secs);
+    let asked = wait * 10;
+    let shared = Arc::new(Shared::new(1));
+    let mut dispatcher =
+        Dispatcher::new(config.clone(), clock, Arc::new(Limited(asked)), shared).unwrap();
+
+    assert_eq!(dispatcher.tick().unwrap(), [id]);
+    dispatcher.settle();
+    fake.advance(wait);
+    assert_eq!(dispatcher.tick().unwrap(), []);
+    fake.advance(asked - wait);
+    assert_eq!(dispatcher.tick().unwrap(), [id]);
+    dispatcher.settle();
+}
+
+/// `config` with one build entry, on provider `p-build`, at every tier,
+/// and `lanes` lanes on its host.
+fn one_build_entry(mut config: Config, lanes: u32) -> Config {
+    let entry = crate::config::Model {
+        model: "builder".to_string(),
+        effort: None,
+        family: "family-a".to_string(),
+        provider: Some("p-build".to_string()),
+        quota_key: None,
+        display: None,
+        harness: None,
+    };
+    config.models.build = crate::config::Step(crate::config::Tiers {
+        small: vec![entry.clone()],
+        normal: vec![entry.clone()],
+        deep: vec![entry],
+    });
+    let host = config.service.host.clone();
+    config.hosts.get_mut(&host).unwrap().lanes = lanes;
+    config
+}
+
+/// `id`'s record as it stands once its questions are done: its next job
+/// is its build.
+fn at_build(store: &Store, id: TicketId) {
+    let claimed = json!({
+        "holder": "earlier",
+        "worktree": {"path": "worktrees/earlier", "branch": "yard/earlier"},
+    });
+    store.append_event(id, "claim.done", &claimed).unwrap();
+    let asked = json!({"job": 9, "questions": []});
+    store.append_event(id, "questions.done", &asked).unwrap();
+}
+
+/// The `quota:` alerts and clearing notes `yardd` has posted.
+fn quota_posts(store: &Store) -> Vec<crate::store::Post> {
+    let posts = store.posts_since(Timestamp(0)).unwrap();
+    posts
+        .into_iter()
+        .filter(|post| post.body.starts_with("Wait quota:"))
+        .collect()
+}

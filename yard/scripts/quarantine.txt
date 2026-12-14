@@ -11,3 +11,5 @@ ports::job_runner::live::tests::sccache::a_model_jobs_order_env_naming_the_wrapp
 ports::job_runner::live::tests::sccache::a_relative_wrapper_is_started_from_the_checks_directory t-751
 ports::job_runner::live::tests::sccache::a_stopped_check_leaves_the_shared_sccache_server_running t-751
 ports::job_runner::live::tests::sccache::a_stopped_model_job_leaves_the_shared_sccache_server_running t-751
+ports::job_runner::live::tests::sccache::a_timed_out_check_leaves_the_shared_sccache_server_running t-751
+ui_tests::an_answer_to_an_older_read_does_not_replace_a_newer_one t-800

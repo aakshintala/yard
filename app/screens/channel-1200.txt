@@ -37,7 +37,8 @@ side-settings "" 0 764 300 36 bg=#e0e0e0 ink=#202020 label="Settings"
 - "Settings" 16 772 50 20 bg=#e0e0e0 ink=#202020
 main "" 300 28 900 772 bg=#e0e0e0 ink=#202020
 channel "" 300 28 900 772 bg=#e0e0e0 ink=#202020
-- "Identities" 316 42 868 21 bg=#e0e0e0 ink=#202020
+- "Identities" 316 42 804 21 bg=#e0e0e0 ink=#202020
+- "More" 1140 42 32 20 bg=#e0e0e0 ink=#202020
 channel-list "" 300 77 900 674 bg=#e0e0e0 ink=#202020
 - "2 Dec" 735 175 30 12 bg=#e0e0e0 ink=#808080
 mark-owner "" 316 199 28 28 bg=#e0e0e0 ink=#202020
@@ -73,7 +74,6 @@ mark-owner "" 316 495 28 28 bg=#e0e0e0 ink=#202020
 - "Show more" 354 723 830 12 bg=#e0e0e0 ink=#606060
 compose "" 312 755 876 34 bg=#e0e0e0 ink=#202020
 - "Attach" 324 761 41 20 bg=#e0e0e0 ink=#202020
-compose-text "" 385 755 740 34 bg=#e0e0e0 ink=#202020
-- "#identities " 393 763 724 18 bg=#e0e0e0 ink=#202020 label="New thread"
+compose-text "" 385 755 740 34 bg=#e0e0e0 ink=#808080
 compose-send "" 1132 759 56 24 bg=#e0e0e0 ink=#a0a0a0 label="Send"
 - "Send" 1144 761 32 20 bg=#e0e0e0 ink=#a0a0a0

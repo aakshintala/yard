@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 use super::{
-    ClosedWorkflows, Git, Located, MergeMain, MergeTree, Migrations, Remerged, Renumber,
+    ClosedWorkflows, FollowUp, Git, Located, MergeMain, MergeTree, Migrations, Remerged, Renumber,
     Renumbered, Resolution, Start, Undone, WorkflowFile, WorkflowFiles, Worktree, WorktreeState,
 };
 use crate::ports::PortError;
@@ -43,6 +43,8 @@ pub struct FakeGit {
     renumber: RefCell<Vec<Renumber>>,
     /// How many times `renumber_migrations` was called.
     renumber_calls: Cell<u32>,
+    /// The commits [`Git::renumber_migrations`] put on top of a job's.
+    renumber_commits: RefCell<Vec<CommitSha>>,
     removed: RefCell<Vec<Worktree>>,
     /// Each ticket whose build output `clear_build` deleted, in order.
     cleared: RefCell<Vec<TicketId>>,
@@ -126,6 +128,9 @@ pub struct FakeGit {
     /// its files, the binary conflicted files and the undone changes. Unset,
     /// each conflicted file shows with no line added or removed.
     remerge: RefCell<Option<Remerge>>,
+    /// The files `follow_up` shows for the commits after a merge; none by
+    /// default.
+    follow_up: RefCell<Vec<Remerged>>,
     /// The diff of the branch against main, as `diff_stat` gives it.
     diff_stat: RefCell<String>,
     /// The worktree's diff against its head, as `worktree_diff` gives it.
@@ -204,6 +209,7 @@ impl FakeGit {
             main_merges: RefCell::new(HashMap::new()),
             renumber: RefCell::new(Vec::new()),
             renumber_calls: Cell::new(0),
+            renumber_commits: RefCell::new(Vec::new()),
             removed: RefCell::new(Vec::new()),
             cleared: RefCell::new(Vec::new()),
             fail_remove: Cell::new(false),
@@ -245,6 +251,7 @@ impl FakeGit {
             saves: Cell::new(0),
             fail_state: Cell::new(false),
             remerge: RefCell::new(None),
+            follow_up: RefCell::new(Vec::new()),
             diff_stat: RefCell::new(
                 "3 files changed, 40 insertions(+), 2 deletions(-)".to_string(),
             ),
@@ -540,6 +547,16 @@ impl FakeGit {
     pub fn set_remerge(&self, remerged: Vec<Remerged>, binary: &[&str], undone: Vec<Undone>) {
         let binary = binary.iter().map(|file| file.to_string()).collect();
         *self.remerge.borrow_mut() = Some((remerged, binary, undone));
+    }
+
+    /// Make the merge `commit` one git makes clean: no resolution.
+    pub fn forget_conflict(&self, commit: &CommitSha) {
+        self.conflicted.borrow_mut().remove(commit);
+    }
+
+    /// The files `follow_up` shows from now on.
+    pub fn set_follow_up(&self, files: Vec<Remerged>) {
+        *self.follow_up.borrow_mut() = files;
     }
 
     /// What `diff_stat` returns from now on.
@@ -910,6 +927,32 @@ impl Git for FakeGit {
         }))
     }
 
+    fn follow_up(
+        &self,
+        _worktree: &Worktree,
+        merge: &CommitSha,
+        head: &CommitSha,
+    ) -> Result<FollowUp, PortError> {
+        Ok(FollowUp {
+            files: self.follow_up.borrow().clone(),
+            diff: format!("(the fake follow-up of {merge}..{head})"),
+            commits: {
+                let parents = self.parents.borrow();
+                let mut commits = Vec::new();
+                let mut at = head.clone();
+                while &at != merge {
+                    commits.push(at.clone());
+                    match parents.get(&at) {
+                        Some(parent) => at = parent.clone(),
+                        None => break,
+                    }
+                }
+                commits.reverse();
+                commits
+            },
+        })
+    }
+
     fn diff_stat(&self, _worktree: &Worktree) -> Result<String, PortError> {
         if self.fail_diff_stat.replace(false) {
             return Err(PortError::Failed {
@@ -1122,11 +1165,12 @@ impl Git for FakeGit {
         &self,
         _worktree: &Worktree,
         _migrations: &Migrations,
+        merge: &CommitSha,
     ) -> Result<Option<Renumbered>, PortError> {
         self.renumber_calls.set(self.renumber_calls.get() + 1);
         let head = self.branch_head();
-        let onto = self.main_merges.borrow().get(&head).cloned();
-        let parents = self.merges.borrow().get(&head).cloned();
+        let onto = self.main_merges.borrow().get(merge).cloned();
+        let parents = self.merges.borrow().get(merge).cloned();
         if (onto.is_none() && parents.is_none()) || self.renumber.borrow().is_empty() {
             return Ok(None);
         }
@@ -1135,6 +1179,12 @@ impl Git for FakeGit {
         self.parents
             .borrow_mut()
             .insert(commit.clone(), head.clone());
+        if &head != merge {
+            // A commit on top of the job's commits: a plain one.
+            *self.head.borrow_mut() = Some(commit.clone());
+            self.renumber_commits.borrow_mut().push(commit.clone());
+            return Ok(Some(Renumbered { commit, renumbers }));
+        }
         if let Some(onto) = onto {
             self.main_merges.borrow_mut().insert(commit.clone(), onto);
         }
@@ -1146,6 +1196,21 @@ impl Git for FakeGit {
         }
         *self.head.borrow_mut() = Some(commit.clone());
         Ok(Some(Renumbered { commit, renumbers }))
+    }
+
+    fn undo_renumber(
+        &self,
+        worktree: &Worktree,
+        head: &CommitSha,
+    ) -> Result<Option<CommitSha>, PortError> {
+        if !self.renumber_commits.borrow().contains(head) {
+            return Ok(None);
+        }
+        let Some(parent) = self.parents.borrow().get(head).cloned() else {
+            return Ok(None);
+        };
+        self.reset(worktree, &parent)?;
+        Ok(Some(parent))
     }
 
     fn abort_merge(&self, _worktree: &Worktree) -> Result<(), PortError> {
@@ -1302,9 +1367,14 @@ impl Git for FakeGit {
         Ok(worktree)
     }
 
-    fn clear_build(&self, _repo: &str, ticket: TicketId) -> Result<u64, PortError> {
+    fn clear_build(
+        &self,
+        _repo: &str,
+        ticket: TicketId,
+        _paths: Option<&[String]>,
+    ) -> Result<Vec<super::ClearedPath>, PortError> {
         self.cleared.borrow_mut().push(ticket);
-        Ok(0)
+        Ok(Vec::new())
     }
 
     fn delete_branch(

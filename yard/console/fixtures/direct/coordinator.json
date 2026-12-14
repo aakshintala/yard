@@ -33,10 +33,30 @@
       "last_from": "coordinator",
       "root_text": "How long until the Touch ID prompt is gone?",
       "root_more": false,
+      "root_files": [
+        {
+          "id": 5,
+          "name": "touch-id-prompt.png",
+          "kind": "png",
+          "size": 3059,
+          "width": 600,
+          "height": 800,
+          "removed": false,
+          "missing": false
+        }
+      ],
       "repliers": [
         "coordinator"
       ],
       "unread": true,
+      "reactions": [
+        {
+          "emoji": "+1",
+          "by": [
+            "owner"
+          ]
+        }
+      ],
       "activity": [
         {
           "role": "coordinator",

@@ -541,7 +541,7 @@ impl Store {
                     role,
                     Subject::of(SubjectKind::Topic, Some(topic.root.id)),
                     topic.root.ticket,
-                    false,
+                    post.sender == OWNER && self.is_standing_topic(topic.root.id)?,
                     YARDD,
                 )?;
             }
@@ -1331,18 +1331,22 @@ impl Store {
                             more = list.more;
                         }
                     }
+                    let key = failed_key(&row.role, subject);
                     let post = self.raise_alert(super::alerts::Raise {
                         kind: super::alerts::AlertKind::ActivationFailed,
-                        key: failed_key(&row.role, subject),
+                        key: key.clone(),
                         card,
                         ticket: row.ticket,
                         subject: Some(row.role.clone()),
                         away: None,
                     })?;
                     // A list too long for the detail goes on in the alert's
-                    // topic (D-527-1).
+                    // topic, and in each copy's (D-527-1).
                     if let Some(post) = post {
                         self.continue_card(&post, &more)?;
+                        for copy in self.alert_copies(&key)? {
+                            self.continue_card(&self.post(copy)?, &more)?;
+                        }
                     }
                 }
                 false => {

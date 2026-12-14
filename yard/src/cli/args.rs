@@ -20,6 +20,26 @@ pub enum CheckCommand {
     },
 }
 
+/// `yard card`'s arguments, in a struct of their own so the root parser's
+/// frame holds one call and not the subcommand's builder
+/// (`a_ticket_command_parses_in_a_bounded_stack`).
+#[derive(Debug, Clone, clap::Args, Serialize, Deserialize)]
+pub struct CardArgs {
+    #[command(subcommand)]
+    pub command: CardCommand,
+}
+
+#[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CardCommand {
+    /// Run the checks `yard post --card` runs on a card file, posting
+    /// nothing, and print the card's text form.
+    Check {
+        /// The card file: a JSON object with fields, buttons and values.
+        file: PathBuf,
+    },
+}
+
 #[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PipelineCommand {
@@ -316,6 +336,10 @@ pub enum SlotCommand {
         /// `YARD_JOB`.
         #[arg(long, env = "YARD_JOB")]
         job: String,
+        /// Give up, exit 75 and say to run it again, past this many seconds
+        /// waiting before the command starts; 0: no cap (repos.md section 3).
+        #[arg(long, env = "CARGO_SLOT_MAX_WAIT", default_value_t = super::slot_run::MAX_WAIT_SECS)]
+        max_wait: u64,
         /// The command and its arguments, after `--`.
         #[arg(last = true, required = true)]
         command: Vec<String>,
@@ -325,6 +349,10 @@ pub enum SlotCommand {
     Take {
         #[arg(long, env = "YARD_JOB")]
         job: String,
+        /// Wait at most this many milliseconds, if under yardd's own bound.
+        #[arg(long)]
+        #[serde(default)]
+        wait_ms: Option<u64>,
     },
     /// Claim the slot `slot run` took, as its guard; refused once it was
     /// given back. yardd only.
@@ -339,7 +367,14 @@ pub enum SlotCommand {
     },
     /// Free the slot `slot run` took. yardd only.
     #[command(hide = true)]
-    Free { key: String },
+    Free {
+        key: String,
+        /// The most memory the command's process group held at once, in MB,
+        /// when a sample found it (repos.md section 6).
+        #[arg(long)]
+        #[serde(default)]
+        peak_mem_mb: Option<u32>,
+    },
 }
 
 #[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
@@ -368,6 +403,21 @@ pub enum ToolsCommand {
         /// caller's own name. Default: the caller.
         #[arg(long)]
         by: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DeployCommand {
+    /// Print the newest commit of main whose full run passed, or check that
+    /// `sha` is one. Exit 0 with the commit printed; exit 1 refused, with
+    /// the reason and the last green commit. Never waits for a run.
+    Pick {
+        /// A full commit hash to check. Default: the newest green commit.
+        sha: Option<String>,
+        /// The repo, `owner/name`. Default: the one repo yardd serves.
+        #[arg(long)]
+        repo: Option<String>,
     },
 }
 
@@ -787,6 +837,35 @@ pub enum RoleCommand {
     Remove {
         /// The role.
         name: String,
+    },
+    /// A role's charter (docs/design/roles.md, section 1).
+    Charter {
+        #[command(subcommand)]
+        command: CharterCommand,
+    },
+}
+
+#[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CharterCommand {
+    /// Apply a ratified decision's unified diff to the role's charter and
+    /// append `charter.changed` with the old text. Only the decision's
+    /// ratifier runs it. Refused, writing nothing, when the decision is not
+    /// ratified, its ratifier is its proposer or the charter's own role,
+    /// the diff does not apply cleanly, the result is over
+    /// `charter_max_bytes`, or the diff changes the `## May decide` section,
+    /// which only the owner changes.
+    Apply {
+        /// The role whose charter changes.
+        role: String,
+        /// The decision post's id, `P-<n>` or `<n>`.
+        #[arg(long, value_parser = super::lessons::parse_post)]
+        decision: i64,
+        /// Who applies it: the decision's ratifier. Checked against the
+        /// caller's token: it must be the caller's own name. Default: the
+        /// caller.
+        #[arg(long)]
+        by: Option<String>,
     },
 }
 

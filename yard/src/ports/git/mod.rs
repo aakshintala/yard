@@ -72,8 +72,9 @@ pub struct Renumber {
     pub files: Vec<String>,
 }
 
-/// The merge commit at the head amended with the branch's migrations
-/// renumbered: `commit` is the new head, with the same parents.
+/// The branch's migrations renumbered: `commit` is the new head, the merge
+/// commit amended with the same parents, or, when the job committed after
+/// the merge, a commit of yard's on top of the head (t-802).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Renumbered {
     pub commit: CommitSha,
@@ -115,6 +116,22 @@ pub struct Resolution {
     /// undid, in file order.
     #[serde(default)]
     pub undone: Vec<Undone>,
+}
+
+/// The commits a repair job made after its merge commit, as one diff: what
+/// the merge's measures add and the `merge` review reads after the
+/// resolution (t-802, D-802-1).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FollowUp {
+    /// Per file the diff touches, the lines it adds and removes; a binary
+    /// file counts none.
+    pub files: Vec<Remerged>,
+    /// `git diff <merge> <head>`.
+    pub diff: String,
+    /// The commits after the merge up to the head, first-parent, oldest
+    /// first.
+    #[serde(default)]
+    pub commits: Vec<CommitSha>,
 }
 
 /// One file of a merge commit's remerge diff.
@@ -171,6 +188,19 @@ pub struct WorkflowFiles {
 pub struct ClosedWorkflows {
     pub commit: CommitSha,
     pub files: Vec<WorkflowFile>,
+}
+
+/// One `park_clean` path a [`Git::clear_build`] looked at, present in the
+/// worktree: deleted, with the bytes freed, or left whole, saying why.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClearedPath {
+    /// As listed, relative to the worktree.
+    pub path: String,
+    /// The bytes the worktree's disk gained; 0 when skipped.
+    pub bytes: u64,
+    /// Why it was left whole, when it was.
+    #[serde(default)]
+    pub skipped: Option<String>,
 }
 
 /// What a ticket's worktree holds now, read before a job is stopped.
@@ -254,6 +284,12 @@ pub const WIP_SUBJECT: &str = "yard: uncommitted work at the end of a job";
 /// a save only with this line too, and exactly one parent.
 pub const WIP_TRAILER: &str = "Yard-Wip: saved";
 
+/// The message of the commit yard adds on top of a repair job's commits
+/// when it renumbers the branch's migrations over them (t-802): a subject,
+/// then a trailer as the save commits carry.
+pub const RENUMBER_MESSAGE: &str =
+    "yard: renumber the branch's migrations after main's\n\nYard-Renumber: migrations";
+
 pub trait Git {
     /// Create the ticket's worktree and branch, or return the ones that exist.
     fn worktree(&self, repo: &str, ticket: TicketId) -> Result<Worktree, PortError>;
@@ -331,8 +367,11 @@ pub trait Git {
     /// rename every migration the branch adds, in order, to versions after
     /// the newest at the head, update each reference to their names (the
     /// name without its extension, not inside a longer name) in tracked
-    /// files, and amend the merge commit with it. A migration main has is
-    /// never renamed. `None`, with nothing changed, when no renumber is
+    /// files, and amend `merge`, the merge commit, with it when it is the
+    /// head, or, when commits sit above it, commit it on top of the head
+    /// with [`RENUMBER_MESSAGE`] (t-802). The branch's migrations are those
+    /// at the head and not at `merge`'s second parent. A migration main has
+    /// is never renamed. `None`, with nothing changed, when no renumber is
     /// needed or one cannot be done mechanically: the worktree has
     /// uncommitted changes, a version does not read as the format, or a
     /// reference is in a file that is not text.
@@ -340,7 +379,20 @@ pub trait Git {
         &self,
         worktree: &Worktree,
         migrations: &Migrations,
+        merge: &CommitSha,
     ) -> Result<Option<Renumbered>, PortError>;
+
+    /// When `head` is a renumber commit yard added on top of a job's commits
+    /// ([`RENUMBER_MESSAGE`], one parent), put the branch and the worktree
+    /// back on its parent and return it; `None`, with nothing changed,
+    /// otherwise. A pass that stopped after the renumber commit and before
+    /// the record of it left the commit as the head: the job's own head is
+    /// judged and renumbered again (t-802).
+    fn undo_renumber(
+        &self,
+        worktree: &Worktree,
+        head: &CommitSha,
+    ) -> Result<Option<CommitSha>, PortError>;
 
     /// Drop a merge left in progress, if any: the worktree is back at its head.
     fn abort_merge(&self, worktree: &Worktree) -> Result<(), PortError>;
@@ -415,6 +467,16 @@ pub trait Git {
         worktree: &Worktree,
         commit: &CommitSha,
     ) -> Result<Option<Resolution>, PortError>;
+
+    /// The diff from `merge`, a repair's merge commit, to `head`, the
+    /// commits after it (`git diff <merge> <head>`), with each file's line
+    /// counts (t-802).
+    fn follow_up(
+        &self,
+        worktree: &Worktree,
+        merge: &CommitSha,
+        head: &CommitSha,
+    ) -> Result<FollowUp, PortError>;
 
     /// The size of the ticket's branch against main, as `git diff
     /// --shortstat` gives it: files changed, lines added and removed.
@@ -524,11 +586,21 @@ pub trait Git {
     fn remove_worktree(&self, repo: &str, ticket: TicketId) -> Result<Worktree, PortError>;
 
     /// Delete the build output in the ticket's worktree, found by repo and
-    /// ticket: every directory named `target` that holds a `CACHEDIR.TAG`,
-    /// as cargo's do, so a source directory of that name is kept. The
-    /// worktree, its other files and its branch stay. Returns the bytes the
-    /// worktree's disk gained. A worktree that does not exist frees nothing.
-    fn clear_build(&self, repo: &str, ticket: TicketId) -> Result<u64, PortError>;
+    /// ticket: each of `paths` (the repo's `park_clean`, relative to the
+    /// worktree) that is a real directory, not a symlink, resolves inside
+    /// the worktree, holds cargo's `CACHEDIR.TAG` at its top and has no
+    /// tracked file under it. One that fails any of these is left whole and
+    /// returned with why; one that does not exist is left out. With no
+    /// `paths` (the repo set none), every directory named `target` that holds
+    /// a `CACHEDIR.TAG` at any depth goes, each returned. The worktree,
+    /// its other files, its git data and its branch stay. A worktree that
+    /// does not exist clears nothing.
+    fn clear_build(
+        &self,
+        repo: &str,
+        ticket: TicketId,
+        paths: Option<&[String]>,
+    ) -> Result<Vec<ClearedPath>, PortError>;
 
     /// Delete the ticket's branch on the remote and return its name. Found by
     /// repo and ticket, like [`Git::remove_worktree`]. A moved ticket's work

@@ -602,12 +602,19 @@ impl Console {
                     writes::Target::Open | writes::Target::Permission(_) | writes::Target::Settings
                 ))
         {
-            // `by` is there only for a write past the tiers.
-            return match (&by, method) {
-                (Some(by), "POST") => self.write(&write, by, content_type, body),
-                _ => {
+            // `by` is there only for a write past the tiers. A reaction is
+            // taken back by a `DELETE` of the path that adds it.
+            return match (&by, method, write) {
+                (Some(by), "POST", write) => self.write(&write, by, content_type, body),
+                (Some(by), "DELETE", writes::Target::React(id)) => {
+                    self.write(&writes::Target::Unreact(id), by, content_type, body)
+                }
+                (_, _, write) => {
                     let mut answer = Answer::error(405, true);
-                    answer.allow = Some("POST");
+                    answer.allow = Some(match write {
+                        writes::Target::React(_) => "POST, DELETE",
+                        _ => "POST",
+                    });
                     answer
                 }
             };
@@ -856,7 +863,7 @@ impl Console {
         };
         // A wait holds its connection and a thread for as long as it lasts, so
         // only so many at once: the rest of the slots stay for everything else.
-        let waiting = matches!(request.command, crate::cli::Command::Wait { .. });
+        let waiting = matches!(request.command, crate::cli::Command::Wait(_));
         if waiting && waits.fetch_add(1, Ordering::SeqCst) >= MAX_WAITS {
             waits.fetch_sub(1, Ordering::SeqCst);
             return error(503, "busy: too many waits at once, retry");
@@ -906,7 +913,7 @@ impl Console {
                     let triage = config.triage();
                     let limits = config.summary_limits();
                     by.run(&store, || {
-                        writes::run(&store, &roles, triage, target, body, limits)
+                        writes::run(&store, &roles, triage, target, body, by.signed(), limits)
                     })
                 }),
         };
@@ -1079,12 +1086,20 @@ impl Console {
         let workers = &self.shared.workers;
         let mut hosts = Vec::new();
         let mut running = Vec::new();
+        // Each host's build slots and slot directories, for `repo_hosts`.
+        let mut host_builds = std::collections::BTreeMap::new();
+        let mut host_dirs = std::collections::BTreeMap::new();
         for name in config.hosts.keys() {
             let caps = crate::dispatcher::caps(&store, &config, &self.shared, name)?;
             let jobs =
                 crate::dispatcher::job_caps(&store, &config, &self.shared, name, caps.lanes)?;
             let slots = self.shared.slots(name);
             let builds_busy = slots.in_use();
+            host_builds.insert(name.clone(), caps.builds);
+            host_dirs.insert(
+                name.clone(),
+                super::slot::slot_dirs(&config, &self.shared, name),
+            );
             let guards = slots.gauges_json();
             let connected = crate::dispatcher::connected(&config, &self.shared, name);
             // A host inside yardd is connected while yardd runs and runs
@@ -1094,6 +1109,9 @@ impl Console {
                     up_since,
                     json!({
                         "version": crate::worker::protocol::VERSION,
+                        "build": crate::worker::protocol::BUILD,
+                        "protocol": crate::worker::protocol::PROTOCOL,
+                        "refused": null,
                         "threads": crate::config::Host::test_threads_of(&config, name),
                     }),
                 ),
@@ -1107,11 +1125,25 @@ impl Console {
                         },
                     },
                     match workers.sent(name) {
-                        Some(sent) => json!({"version": sent.version, "threads": sent.threads}),
-                        None => store.host_worker(name)?.map_or(
-                            Value::Null,
-                            |kept| json!({"version": kept.version, "threads": kept.threads}),
-                        ),
+                        // The build and protocol its register named, and
+                        // why yardd refused it, if it did (t-719).
+                        Some(sent) => json!({
+                            "version": sent.version,
+                            "build": sent.build,
+                            "protocol": sent.protocol,
+                            "refused": sent.refused,
+                            "threads": sent.threads,
+                        }),
+                        // After a restart the store keeps the version alone.
+                        None => store.host_worker(name)?.map_or(Value::Null, |kept| {
+                            json!({
+                                "version": kept.version,
+                                "build": null,
+                                "protocol": null,
+                                "refused": null,
+                                "threads": kept.threads,
+                            })
+                        }),
                     },
                 ),
             };
@@ -1126,7 +1158,12 @@ impl Console {
             );
             // What runs: each ticket taking a lane here, parked ones left out.
             for ticket in &lanes.taking {
-                running.push(tickets::running(&store, *ticket, name)?);
+                running.push(tickets::running(
+                    &store,
+                    *ticket,
+                    name,
+                    Timestamp(self.clock.now().0 - stuck_ms),
+                )?);
             }
             hosts.push(json!({
                 "name": name,
@@ -1153,6 +1190,37 @@ impl Console {
                     false => Value::Null,
                 },
             }));
+        }
+        // A review worker yardd refused is not connected, and System says why
+        // (t-719). One that is connected, or never refused, is not listed.
+        let review = crate::store::REVIEW_WORKER;
+        if let Some(sent) = workers.sent(review).filter(|sent| sent.refused.is_some())
+            && workers.get(review).is_none()
+        {
+            {
+                hosts.push(json!({
+                    "name": review,
+                    "lanes": 0,
+                    "lanes_busy": 0,
+                    "lanes_held_parked": 0,
+                    "builds": 0,
+                    "builds_busy": 0,
+                    "past": [],
+                    "connected": false,
+                    "since": workers.down_since(review),
+                    "jobs": 0,
+                    "jobs_busy": 0,
+                    "waiting": {"lanes": 0, "builds": 0, "jobs": 0},
+                    "worker": {
+                        "version": sent.version,
+                        "build": sent.build,
+                        "protocol": sent.protocol,
+                        "refused": sent.refused,
+                        "threads": sent.threads,
+                    },
+                    "worker_token": null,
+                }));
+            }
         }
         let roles = config.role_names();
         let silent: Vec<Value> = store
@@ -1285,6 +1353,7 @@ impl Console {
         }
         Ok(json!({
             "hosts": hosts,
+            "repo_hosts": builds::repo_hosts(&store, &host_builds, &host_dirs)?,
             "launching": {
                 "on": !state.paused,
                 "paused_by": if state.paused { state.paused_by.clone() } else { None },
@@ -1697,6 +1766,7 @@ fn write(
 
 mod actions;
 mod activity;
+mod builds;
 mod files;
 mod passkey;
 mod push;
@@ -1708,7 +1778,7 @@ mod settings;
 use passkey::CHALLENGE_LIFE;
 pub use passkey::relying_party;
 mod tickets;
-mod topics;
+pub(crate) mod topics;
 mod writes;
 
 #[cfg(test)]

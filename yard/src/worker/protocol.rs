@@ -17,6 +17,25 @@ use crate::types::{CommitSha, TicketId};
 /// git checkout (`build.rs`), so it differs between builds of different code.
 pub const VERSION: &str = env!("YARD_VERSION");
 
+/// The protocol both sides speak: a worker whose `register.protocol` differs
+/// from `yardd`'s is refused (`docs/design/worker.md`, section 2). Raise it
+/// with any change to a message either side sends: a new message or call, a
+/// new required field, a changed meaning. `PROTOCOL` changes with the
+/// messages, which the crate version does not (t-719): the test in
+/// `protocol/fingerprint.rs` fails when this module's types change and it
+/// did not.
+pub const PROTOCOL: u32 = 3;
+
+/// The commit this binary was built from, its first 12 hex characters, or
+/// `unknown` (`build.rs`).
+pub const BUILD: &str = match option_env!("YARD_BUILD") {
+    Some(build) => build,
+    None => "unknown",
+};
+
+/// What a `register` that names no build is shown as.
+pub const UNKNOWN_BUILD: &str = "unknown";
+
 /// A job dir under the worker's state root, as `register` lists it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct JobEntry {
@@ -218,6 +237,13 @@ pub enum GitCall {
     RenumberMigrations {
         worktree: Worktree,
         migrations: crate::ports::git::Migrations,
+        merge: CommitSha,
+    },
+    /// [`crate::ports::git::Git::undo_renumber`]: the reply is the commit
+    /// the worktree went back to, if it did.
+    UndoRenumber {
+        worktree: Worktree,
+        head: CommitSha,
     },
     Reset {
         worktree: Worktree,
@@ -263,6 +289,11 @@ pub enum GitCall {
     Resolution {
         worktree: Worktree,
         commit: CommitSha,
+    },
+    FollowUp {
+        worktree: Worktree,
+        merge: CommitSha,
+        head: CommitSha,
     },
     ChangedPaths {
         worktree: Worktree,
@@ -312,10 +343,13 @@ pub enum GitCall {
     RemoveWorktree {
         repo: String,
     },
-    /// Delete the build output in the ticket's worktree; the reply is the
-    /// bytes freed ([`crate::ports::git::Git::clear_build`]).
+    /// Delete the build output in the ticket's worktree at `paths`; the
+    /// reply is each path cleared or skipped
+    /// ([`crate::ports::git::Git::clear_build`]).
     ClearBuild {
         repo: String,
+        #[serde(default)]
+        paths: Option<Vec<String>>,
     },
     DeleteBranch {
         repo: String,
@@ -361,6 +395,7 @@ impl GitCall {
             | GitCall::MergeMain { worktree }
             | GitCall::AbortMerge { worktree }
             | GitCall::RenumberMigrations { worktree, .. }
+            | GitCall::UndoRenumber { worktree, .. }
             | GitCall::Reset { worktree, .. }
             | GitCall::StrayPaths { worktree }
             | GitCall::DiscardStrays { worktree, .. }
@@ -371,6 +406,7 @@ impl GitCall {
             | GitCall::ReproducesMerge { worktree, .. }
             | GitCall::MergeTree { worktree, .. }
             | GitCall::Resolution { worktree, .. }
+            | GitCall::FollowUp { worktree, .. }
             | GitCall::ChangedPaths { worktree }
             | GitCall::PushedPaths { worktree, .. }
             | GitCall::Workflows { worktree }
@@ -511,6 +547,10 @@ pub struct Scope {
     pub review: bool,
 }
 
+fn is_zero(n: &u32) -> bool {
+    *n == 0
+}
+
 /// One lives per line read or written, briefly, so the size of `Launch`
 /// costs nothing worth a box.
 #[allow(clippy::large_enum_variant)]
@@ -522,6 +562,14 @@ pub enum Message {
         host: String,
         token: String,
         version: String,
+        /// The protocol the worker speaks ([`PROTOCOL`]). A worker from
+        /// before it sends none: protocol 0, which no `yardd` speaks.
+        #[serde(default, skip_serializing_if = "is_zero")]
+        protocol: u32,
+        /// The commit the worker was built from ([`BUILD`]); absent from a
+        /// worker before it, shown as [`UNKNOWN_BUILD`].
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        build: String,
         /// The worker's roots, which may differ from `yard.toml`'s.
         clones: PathBuf,
         worktrees: PathBuf,
@@ -687,6 +735,11 @@ pub enum Message {
         running: u32,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         gauges: Option<crate::gauges::Gauges>,
+        /// The keys of the slot guards the runner finds running, as
+        /// `register.guards`; `None` when it could not tell, which drops no
+        /// hold (repos.md, The command).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        guards: Option<Vec<String>>,
     },
     HeartbeatAck {
         seq: u64,
@@ -862,6 +915,10 @@ impl Message {
 }
 
 #[cfg(test)]
+#[path = "protocol/fingerprint.rs"]
+mod fingerprint;
+
+#[cfg(test)]
 mod tests {
     /// A register over any number of ended dirs stays under the budget and
     /// keeps every unfinished one.
@@ -945,6 +1002,8 @@ mod tests {
             host: "box".to_string(),
             token: "secret".to_string(),
             version: VERSION.to_string(),
+            protocol: PROTOCOL,
+            build: BUILD.to_string(),
             clones: PathBuf::from("/c"),
             worktrees: PathBuf::from("/w"),
             guards: Some(Vec::new()),
@@ -1328,6 +1387,7 @@ mod tests {
                 seq: 7,
                 running: 2,
                 gauges: None,
+                guards: None,
             },
             "heartbeat",
         );
@@ -1353,6 +1413,7 @@ mod tests {
                 seq: 8,
                 running: 0,
                 gauges: Some(gauges),
+                guards: Some(vec!["t-1-build-1~slot".to_string()]),
             },
             "heartbeat",
         );

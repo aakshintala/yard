@@ -4,12 +4,20 @@ yardd runs as a systemd system unit, so it starts at boot with nobody logged in.
 
 ## 1. Binaries and briefs
 
+Build the commit `yard deploy pick` prints, never main's head as it stands: main's head may hold code no full run has passed (`docs/design/worker.md`, section 9a). Run the steps as one script with `bash -eu`, so a refused pick, a failed checkout or a failed build stops everything after it: nothing is built or installed from a checkout the pick did not name.
+
 ```sh
+pick=$(sudo -u yard YARD_CONFIG=/etc/yard/yard.toml yard deploy pick --repo <owner/name>)
+printf '%s\n' "$pick"
+commit=$(printf '%s\n' "$pick" | head -n 1)
+git checkout --detach "$commit"
 cargo build --release
 sudo install -m 755 target/release/yard target/release/yardd /usr/local/bin/
 sudo install -d -m 755 /usr/local/share/yard/briefs
 sudo install -m 644 briefs/*.md /usr/local/share/yard/briefs/
 ```
+
+On a first install there is no `yard` user, no config and no `yardd` yet (sections 2 to 8 make them), so `yard deploy pick` cannot run. Set `commit` by hand to the newest commit of main whose `yard` workflow run on GitHub finished with `success`, and run the lines from `git checkout` on. An upgrade (the Upgrade section) runs the whole block.
 
 yardd reads the briefs at run time and will not start without all of them.
 
@@ -283,7 +291,7 @@ On this host there is no `yard` user, no `yard.toml` and no socket. `worker.toml
    worker_token = "/etc/yard/<host>-worker.token"
    ```
 
-2. On the lane host, install `yard` from the commit `yardd` runs (section 1; a worker whose version differs is refused). It needs no `yardd`, no briefs and no App keys.
+2. On the lane host, install `yard` from the commit `yardd` runs (section 1; a worker whose version or protocol differs is refused). It needs no `yardd`, no briefs and no App keys.
 
 3. Users. Make the `yard-clients` group and leave it empty: both units name it in `SupplementaryGroups=`, and systemd fails to start a unit whose group is missing. Make no `yard` user. The lane user gets `/bin/bash` with a locked password, not `/usr/sbin/nologin`: a harness that runs jobs through a per-user daemon builds each job's environment from the user's login shell, which fails with `nologin`.
 
@@ -470,7 +478,7 @@ worker_token = "/etc/yard/mac-worker.token"
 
 On the Mac, as the owner:
 
-1. Build `yard` from the commit the box runs, and install it where the config below names it. A worker whose version differs from `yardd`'s is refused. `/usr/local/bin` must be on the `PATH` of the shell that runs the steps below. Install each harness's program and log each harness in.
+1. Build `yard` from the commit the box runs, and install it where the config below names it. A worker whose version or protocol differs from `yardd`'s is refused, with a reason naming both builds. `/usr/local/bin` must be on the `PATH` of the shell that runs the steps below. Install each harness's program and log each harness in.
 
 ```sh
 cargo build --release
@@ -770,7 +778,7 @@ then = { park = "owner" }
 
 An install from before lanes left `yardd`'s user (no `yard-clients` group) does not take the steps below, which stop at one `yardd` restart: it takes "Moving an install off `yardd`'s user" at the end of this section, which stops every lane, orders the group, the users and the units before any start, and revokes every old credential before work resumes. Anything else:
 
-Build, then:
+Build the commit `yard deploy pick` prints (section 1; a refusal exits 1 and names the last green commit, and a line `this is a rollback from <sha>` says the pick is older than the running build), then:
 
 ```sh
 sudo systemctl stop yardd

@@ -1359,9 +1359,15 @@ impl Runner {
                 GitCall::RenumberMigrations {
                     worktree,
                     migrations,
-                } => json(serde_json::to_value(
-                    git.renumber_migrations(&worktree, &migrations)?,
-                )),
+                    merge,
+                } => json(serde_json::to_value(git.renumber_migrations(
+                    &worktree,
+                    &migrations,
+                    &merge,
+                )?)),
+                GitCall::UndoRenumber { worktree, head } => {
+                    json(serde_json::to_value(git.undo_renumber(&worktree, &head)?))
+                }
                 GitCall::Reset { worktree, to } => {
                     json(serde_json::to_value(git.reset(&worktree, &to)?))
                 }
@@ -1400,6 +1406,13 @@ impl Runner {
                 GitCall::Resolution { worktree, commit } => {
                     json(serde_json::to_value(git.resolution(&worktree, &commit)?))
                 }
+                GitCall::FollowUp {
+                    worktree,
+                    merge,
+                    head,
+                } => json(serde_json::to_value(
+                    git.follow_up(&worktree, &merge, &head)?,
+                )),
                 GitCall::ChangedPaths { worktree } => {
                     json(serde_json::to_value(git.changed_paths(&worktree)?))
                 }
@@ -1454,9 +1467,9 @@ impl Runner {
                 GitCall::RemoveWorktree { repo } => {
                     json(serde_json::to_value(git.remove_worktree(&repo, ticket)?))
                 }
-                GitCall::ClearBuild { repo } => {
-                    json(serde_json::to_value(git.clear_build(&repo, ticket)?))
-                }
+                GitCall::ClearBuild { repo, paths } => json(serde_json::to_value(
+                    git.clear_build(&repo, ticket, paths.as_deref())?,
+                )),
                 GitCall::State { repo } => json(serde_json::to_value(git.state(&repo, ticket)?)),
                 GitCall::Bundle {
                     repo,

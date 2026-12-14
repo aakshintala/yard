@@ -351,6 +351,8 @@ impl Console {
                 | Target::Picture
                 | Target::Files
                 | Target::File(_)
+                | Target::React(_)
+                | Target::Unreact(_)
                 // The owner's settings and passkeys: session writes
                 // (console-api.md, Amendment 13).
                 | Target::Settings

@@ -35,6 +35,12 @@ pub enum Event {
         description: Description,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         warning: Option<String>,
+        /// The `job` node this was the result of. Absent in records from
+        /// before job nodes were named, and when it is the default
+        /// pipeline's node of its brief, which is what a record with none
+        /// reads as.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        node: Option<String>,
     },
     /// Surveyor settled the question pass's questions.
     #[serde(rename = "questions.answered")]
@@ -58,6 +64,12 @@ pub enum Event {
         report: String,
         #[serde(flatten)]
         verdict: Option<Diagnosis>,
+        /// The `job` node this was the result of. Absent in records from
+        /// before job nodes were named, and when it is the default
+        /// pipeline's node of its brief, which is what a record with none
+        /// reads as.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        node: Option<String>,
     },
     /// A role ran the diagnosis once more on the `diagnose` step's `deep`
     /// list, after a cause not found (`yard diagnose again`). Once per
@@ -79,7 +91,16 @@ pub enum Event {
     #[serde(rename = "issue.reopened")]
     IssueReopened { issue: IssueNumber },
     #[serde(rename = "build.done")]
-    Built { job: JobId, commit: CommitSha },
+    Built {
+        job: JobId,
+        commit: CommitSha,
+        /// The `job` node this was the result of. Absent in records from
+        /// before job nodes were named, and when it is the default
+        /// pipeline's node of its brief, which is what a record with none
+        /// reads as.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        node: Option<String>,
+    },
     /// The local check passed on `commit`, the worktree's head when the
     /// check started; the head did not move while it ran.
     /// With `receipt`, no check ran: the receipt that check `job` left on
@@ -182,7 +203,16 @@ pub enum Event {
     /// The repair job `job` made `commit`, the head from here on, not yet
     /// checked.
     #[serde(rename = "check.repaired")]
-    CheckRepaired { job: JobId, commit: CommitSha },
+    CheckRepaired {
+        job: JobId,
+        commit: CommitSha,
+        /// The `job` node this was the result of. Absent in records from
+        /// before job nodes were named, and when it is the default
+        /// pipeline's node of its brief, which is what a record with none
+        /// reads as.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        node: Option<String>,
+    },
     /// The repair job `job` sent back to repair the failed local check on
     /// `commit` left the head where it was. The check runs again on
     /// `commit` before anything parks: a pass goes on, and a failure parks
@@ -295,6 +325,11 @@ pub enum Event {
     /// review of the resolution runs before the merge step; set, it names
     /// the measure past which the code and behaviour reviews run again in
     /// its place.
+    ///
+    /// `merge_commit` is set when the head `commit` is not the merge itself
+    /// (t-802): the repair job committed after its merge. `conflicted` and
+    /// `differs` read the merge commit, and the counts add the diff from it
+    /// to the head. Unset, `commit` is the merge.
     #[serde(rename = "merge.resolved")]
     MergeResolved {
         commit: CommitSha,
@@ -306,12 +341,21 @@ pub enum Event {
         dropped: u32,
         #[serde(default)]
         full: Option<Full>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        merge_commit: Option<CommitSha>,
+        /// The job's commits after the merge, oldest first, so the PR note
+        /// names them; empty when `commit` is the merge. Not yard's renumber
+        /// commit, which `migration.renumbered` names.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        follow_ups: Vec<CommitSha>,
     },
     /// Yard renumbered the branch's migration `from` to `to`, both entry
-    /// names in the repo's `migrations` directory, in `commit`, the merge of
-    /// main recorded with it: `from` took a version main's newest migration
-    /// has or sorts after. `files` are the files whose references to it were
-    /// updated. The reviews before it still count: only the version changed.
+    /// names in the repo's `migrations` directory, in `commit`: the merge of
+    /// main recorded with it, amended, or, when the repair job committed
+    /// after its merge, a commit of yard's on top of the job's (t-802).
+    /// `from` took a version main's newest migration has or sorts after.
+    /// `files` are the files whose references to it were updated. The
+    /// reviews before it still count: only the version changed.
     #[serde(rename = "migration.renumbered")]
     MigrationRenumbered {
         commit: CommitSha,
@@ -417,6 +461,12 @@ pub enum Event {
         /// record from before forms, whose claims are lines in `report`.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         claims: Vec<(FindingId, String)>,
+        /// The `job` node this was the result of. Absent in records from
+        /// before job nodes were named, and when it is the default
+        /// pipeline's node of its brief, which is what a record with none
+        /// reads as.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        node: Option<String>,
     },
     /// A fix job's `EVIDENCE` block for `finding`: what it measured or
     /// found, at most 20 lines. Appended with the job's `fix.done`, whether
@@ -739,6 +789,19 @@ pub fn default_review_node(kind: ReviewKind) -> &'static str {
 }
 
 impl Event {
+    /// The default pipeline's `job` node this event is the result of, by
+    /// its brief; `None` for an event no job node writes.
+    pub fn default_job_node(&self) -> Option<&'static str> {
+        match self {
+            Event::QuestionsAsked { .. } => Some("questions"),
+            Event::Diagnosed { .. } => Some("diagnose"),
+            Event::Built { .. } => Some("build"),
+            Event::CheckRepaired { .. } => Some("repair"),
+            Event::Fixed { .. } => Some("fix"),
+            _ => None,
+        }
+    }
+
     /// The default pipeline's node this event is of, and the outcome its
     /// name implies; `None` for an event no node writes as its result. A
     /// stored event with no `node` reads as this.
@@ -751,12 +814,17 @@ impl Event {
         };
         let judged = |open: bool| if open { "findings" } else { "approved" };
         match self {
-            Event::QuestionsAsked { .. } => mark("questions", "done"),
-            Event::Diagnosed { .. } => mark("diagnose", "done"),
-            Event::Built { .. } => mark("build", "done"),
+            Event::QuestionsAsked { node, .. }
+            | Event::Diagnosed { node, .. }
+            | Event::Built { node, .. }
+            | Event::CheckRepaired { node, .. }
+            | Event::Fixed { node, .. } => mark(
+                node.as_deref()
+                    .unwrap_or_else(|| self.default_job_node().unwrap_or_default()),
+                "done",
+            ),
             Event::Checked { .. } => mark("check", "pass"),
             Event::CheckFailed { .. } => mark("check", "fail"),
-            Event::CheckRepaired { .. } => mark("repair", "done"),
             Event::Pushed { .. } | Event::PrOpened { .. } => mark("publish", "done"),
             Event::CiPassed { .. } => mark("wait_ci", "pass"),
             Event::Reviewed {
@@ -774,7 +842,6 @@ impl Event {
                 node.as_deref().unwrap_or("code_review"),
                 judged(!open.is_empty()),
             ),
-            Event::Fixed { .. } => mark("fix", "done"),
             Event::Merged { .. } => mark("merge", "merged"),
             Event::CommandPassed { node, .. } => mark(node, "pass"),
             Event::CommandFailed { node, .. } => mark(node, "fail"),
@@ -823,11 +890,16 @@ impl Event {
         let mut payload = row.payload.clone();
         let outcome = match &mut payload {
             Value::Object(fields) => {
-                // A review's, a verify's and a command's `node` is a field
-                // of the event, as is a placement's.
+                // A job's, a review's, a verify's and a command's `node` is
+                // a field of the event, as is a placement's.
                 if !matches!(
                     row.name.as_str(),
-                    "review.done"
+                    "questions.done"
+                        | "diagnose.done"
+                        | "build.done"
+                        | "check.repaired"
+                        | "fix.done"
+                        | "review.done"
                         | "verify.done"
                         | "command.done"
                         | "command.failed"
@@ -853,7 +925,18 @@ impl Event {
                 *node = None;
             }
             Event::Verified { node, .. } if node.as_deref() == Some("code_review") => *node = None,
-            _ => {}
+            _ => {
+                let default = event.default_job_node();
+                if let Event::QuestionsAsked { node, .. }
+                | Event::Diagnosed { node, .. }
+                | Event::Built { node, .. }
+                | Event::CheckRepaired { node, .. }
+                | Event::Fixed { node, .. } = &mut event
+                    && node.as_deref() == default
+                {
+                    *node = None;
+                }
+            }
         }
         match (outcome, event.mark()) {
             (Some(stored), Some(mark)) if stored != json!(mark.outcome) => Ok(Event::Other {
@@ -898,6 +981,7 @@ mod tests {
             unclaimed: Vec::new(),
             evidence_notes: Vec::new(),
             claims: Vec::new(),
+            node: None,
         };
         let (name, payload) = event.to_row().unwrap();
         assert_eq!(name, "fix.done");

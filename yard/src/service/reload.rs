@@ -72,6 +72,10 @@ pub(super) fn reload_held(
     // holds) is not used, and `setting.ignored` says so once.
     crate::settings::at_start(&new, store).map_err(|error| error.to_string())?;
     let changed = changed_keys(&live.file(), &file);
+    // A role added has its standing topic with the owner (roles.md section 10).
+    store
+        .open_standing_topics(&new.role_names())
+        .map_err(|error| error.to_string())?;
     store
         .record_config_reloaded(by, &changed)
         .map_err(|error| error.to_string())?;
@@ -142,6 +146,9 @@ pub fn reloaded_text(changed: &[String]) -> String {
 mod cpu_tests;
 
 #[cfg(test)]
+mod lock_tests;
+
+#[cfg(test)]
 pub(crate) mod tests {
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
@@ -165,6 +172,7 @@ pub(crate) mod tests {
             &format!("{briefs:?}"),
             1,
         );
+        let text = text + &crate::config::testing::authority(dir);
         let path = dir.join("yard.toml");
         std::fs::write(&path, edit(text)).unwrap();
         path
@@ -182,7 +190,7 @@ pub(crate) mod tests {
         }
     }
 
-    fn server(live: &Live) -> Server {
+    pub(crate) fn server(live: &Live) -> Server {
         struct NoLanes;
         impl super::super::Lanes for NoLanes {
             fn pass(
@@ -220,7 +228,7 @@ pub(crate) mod tests {
     }
 
     /// Run `yard config reload` as admin.
-    fn reload(server: &Server) -> Response {
+    pub(crate) fn reload(server: &Server) -> Response {
         server.answer(&Request {
             command: command(),
             stdin: String::new(),

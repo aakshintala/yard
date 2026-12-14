@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use super::attach::{self, Attached, Target};
 use super::compose::{self, Draft, Named, Names, Saved};
-use super::{Device, Screen, State, home, mark, settings};
+use super::{Device, Screen, State, home, mark};
 use crate::client::nav::Nav;
 use crate::client::picture::WriteError;
 use crate::client::topics::{self, Page, Row};
@@ -49,7 +49,7 @@ impl Place {
         format!("unsure:{}", self.key())
     }
 
-    /// What its box starts with: the channel's `#<slug>`, or the role's `@<role>`.
+    /// Where its box sends when the text names nowhere else: the channel, or the role.
     fn start(&self) -> Named {
         match self {
             Place::Channel(topics::Channel::General, _) => Named::Channel(None),
@@ -157,14 +157,19 @@ pub struct Channel {
     /// A read of older threads is out.
     older: bool,
     /// The nav Home last read: the marks, and the names the box's panels list.
-    nav: Option<Nav>,
+    pub(super) nav: Option<Nav>,
     names: Names,
     pub draft: Draft,
+    /// The box was opened from Home, Inbox or System, so its empty text is "New thread" and not
+    /// the place's; its message still goes to the place.
+    bare: bool,
     /// The files attached to the draft.
     pub files: Vec<Attached>,
     pub sending: bool,
     /// Why the last send failed.
     pub line: Option<String>,
+    /// A Hide or Show of this channel is out, or its answer is being checked (`hide.rs`).
+    pub(super) hiding: bool,
     /// The send that got no answer, until a read says whether it went through.
     unsure: Option<Unsure>,
     /// Bumped by every read of the newest page; an answer to an older one changes nothing.
@@ -179,16 +184,19 @@ pub struct Channel {
     /// Layouts of the list since its rows last changed. The first places the list before it
     /// sticks to the bottom, so the top is not taken as reached until the second.
     laid: u8,
+    /// The console its rows were read from: the root's images are read from there.
+    origin: String,
 }
 
 impl Channel {
     pub fn new(place: Place, nav: Option<Nav>, saved: Option<Saved>) -> Channel {
         let names = nav.as_ref().map(Names::of).unwrap_or_default();
         let draft = match saved {
-            Some(saved) => Draft::restored(saved),
-            None => Draft::picked(place.start()),
+            Some(saved) => Draft::restored(saved).placed(place.start()),
+            None => Draft::at(place.start()),
         };
         Channel {
+            bare: false,
             place,
             read: Read::Loading,
             rows: Vec::new(),
@@ -200,6 +208,7 @@ impl Channel {
             files: Vec::new(),
             sending: false,
             line: None,
+            hiding: false,
             unsure: None,
             round: 0,
             fresh: None,
@@ -207,6 +216,16 @@ impl Channel {
             rects: HashMap::new(),
             stepped: None,
             laid: 0,
+            origin: String::new(),
+        }
+    }
+
+    /// A box as a new one starts in this place.
+    fn blank(&self) -> Draft {
+        if self.bare {
+            Draft::new()
+        } else {
+            Draft::at(self.place.start())
         }
     }
 
@@ -256,9 +275,23 @@ fn find(st: &mut State) -> Option<&mut Channel> {
 
 /// Opens `place` from Home, and reads its threads.
 pub fn open(st: &mut State, place: Place) {
+    open_as(st, place, false);
+}
+
+/// Opens `place` for a new thread asked from Home, Inbox or System: the box reads "New thread"
+/// and its message goes to the place without a name in it.
+pub fn open_bare(st: &mut State, place: Place) {
+    open_as(st, place, true);
+}
+
+fn open_as(st: &mut State, place: Place, bare: bool) {
     let nav = home::nav(st).cloned();
     let saved = st.prefs.get::<Saved>(&place.key());
     let mut c = Channel::new(place, nav, saved);
+    if bare {
+        c.bare = true;
+        c.draft = c.draft.unplaced();
+    }
     c.files = attach::restored(st, &c.place.key());
     c.unsure = st.prefs.get::<Unsure>(&c.place.unsure_key());
     super::open_place(st, Screen::Channel(c));
@@ -298,7 +331,7 @@ fn keep(st: &mut State) {
     };
     let key = c.place.key();
     let saved = c.draft.saved();
-    let _ = if saved == Draft::picked(c.place.start()).saved() {
+    let _ = if saved == c.blank().saved() {
         st.prefs.remove(&key)
     } else {
         st.prefs.set(&key, &saved)
@@ -314,6 +347,7 @@ fn load(st: &mut State, before: Option<i64>) {
         return;
     };
     let place = c.place.clone();
+    c.origin = origin.clone();
     if before.is_some() {
         c.older = true;
     }
@@ -385,7 +419,7 @@ fn landed(
     if sent && let Some(u) = c.unsure.take() {
         // The thread is there: the draft that sent it is done with, unless it was edited since.
         if c.draft.new_thread().text == u.text {
-            c.draft = Draft::picked(c.place.start());
+            c.draft = c.blank();
         }
         keep(st);
         attach::sent(st, Target::NewThread, &u.files);
@@ -586,7 +620,7 @@ fn sent_landed(
         // An upload failed: its chip says why and offers Retry.
         None => {}
         Some(Ok(())) => {
-            c.draft = Draft::picked(place.start());
+            c.draft = c.blank();
             keep(st);
             attach::sent(st, Target::NewThread, &up.all());
             load(st, None);
@@ -733,9 +767,9 @@ fn replies(r: &Row, nav: Option<&Nav>, k: &Kit) -> Option<El> {
 }
 
 /// One thread: who started it, with the "needs you" tag or "Done", the time, the root's text
-/// with "Show more" when it was cut, and the line of replies. A done thread is dimmed. A press
-/// opens the thread.
-fn entry(r: &Row, nav: Option<&Nav>, k: &Kit) -> El {
+/// with "Show more" when it was cut, the root's files as a post draws them, and the line of
+/// replies. A done thread is dimmed. A press opens the thread.
+fn entry(r: &Row, origin: &str, nav: Option<&Nav>, k: &Kit) -> El {
     let from = r.from.clone().unwrap_or_else(|| "owner".into());
     let mut head = row()
         .gap(8.0)
@@ -783,6 +817,9 @@ fn entry(r: &Row, nav: Option<&Nav>, k: &Kit) -> El {
                 .color(k.c.text_muted)
                 .key(format!("more-{}", r.id)),
         );
+    }
+    if let Some(files) = super::image::on_post(origin, &r.root_files, k) {
+        body = body.child(files);
     }
     if let Some(line) = replies(r, nav, k) {
         body = body.child(line);
@@ -891,7 +928,7 @@ fn list(c: &Channel, k: &Kit) -> El {
                     rows = rows.child(day_line(d.clone(), k));
                     last = Some(d);
                 }
-                rows = rows.child(entry(r, nav, k));
+                rows = rows.child(entry(r, &c.origin, nav, k));
             }
         }
     }
@@ -974,11 +1011,15 @@ pub fn view(c: &Channel, k: &Kit, back: bool, device: &Device) -> El {
         .key("channel")
         .w_full()
         .h_full()
-        .child(settings::head(&c.place.title(), back, k))
+        .child(super::hide::head(c, back, k))
         .child(el().w_full().h(1.0).fill(k.c.border_muted).a11y_hidden())
         .child(list(c, k))
         .child(foot(c, k, device.phone))
 }
+
+#[cfg(test)]
+#[path = "channel_files_tests.rs"]
+mod files_tests;
 
 #[cfg(test)]
 mod tests {
@@ -989,7 +1030,8 @@ mod tests {
     use crate::client::Method;
     use crate::fixtures::Fake;
     use crate::ui_tests::{
-        KEPT, PHONE, WIDE, compare, has, home_settled, kept, press, read, runtime, texts, until,
+        KEPT, PHONE, WIDE, compare, has, home_settled, kept, placeholder, press, read, rect,
+        runtime, texts, until,
     };
 
     fn home(fake: &Arc<Fake>, size: (f32, f32)) -> Runtime<State> {
@@ -1065,7 +1107,19 @@ mod tests {
         assert!(texts(&rt).contains(&"29 Nov".to_owned()), "a line for the day");
         // No reply, no line.
         assert!(!has(&rt, "replies-85"));
-        compare(&mut rt, "channel-phone");
+        // The long root of 85 is cut with its "Show more", and the list, taller than its window
+        // and stuck to the foot, cuts its first row at the top.
+        assert!(channel(&mut rt, |c| c.rows.iter().any(|r| r.id == 85 && r.root_more)));
+        assert!(has(&rt, "more-85"));
+        assert!(rect(&rt, "entry-10")[1] < rect(&rt, "channel-list")[1],
+            "the first row is cut by the list's top edge");
+        // A row cut by the list's edge draws differently on the Mac and on Linux, so the phone's
+        // drawing is compared on the Mac alone. The structure above holds on both.
+        if cfg!(target_os = "macos") {
+            compare(&mut rt, "channel-phone");
+        } else {
+            crate::access_tests::check(&mut rt, "channel-phone");
+        }
 
         let mut rt = opened(&fake, WIDE, "channel-identities");
         assert!(has(&rt, "home") && has(&rt, "channel"));
@@ -1104,7 +1158,7 @@ mod tests {
         assert!(fake.asked().contains(&format!("{KEPT}/api/direct/coordinator")));
         assert!(has(&rt, "entry-90") && has(&rt, "new-90"));
         assert!(texts(&rt).contains(&"Coordinator".to_owned()));
-        assert!(texts(&rt).contains(&"@coordinator ".to_owned()));
+        assert_eq!(channel(&mut rt, |c| c.draft.empty_text()), "Message Coordinator");
         compare(&mut rt, "role-phone");
     }
 
@@ -1118,7 +1172,7 @@ mod tests {
         for gone in ["Roles", "Let triage choose", "Piece of work"] {
             assert!(!words.contains(&gone.to_owned()), "{gone}");
         }
-        assert!(words.contains(&"#identities ".to_owned()), "{words:?}");
+        assert!(!words.contains(&"#identities ".to_owned()), "{words:?}");
     }
 
     #[test]
@@ -1152,12 +1206,12 @@ mod tests {
         typed(&mut rt, "can you look");
         rt.click("compose-send");
         until(&mut rt, |st| {
-            matches!(st.top(), Screen::Channel(c) if !c.sending && c.draft.text() == "#identities ")
+            matches!(st.top(), Screen::Channel(c) if !c.sending && c.draft.text().is_empty())
         });
         assert_eq!(
             sent(&fake),
             [json!({
-                "text": "#identities @surveyor can you look",
+                "text": "@surveyor can you look",
                 "work": "identities",
                 "to": null,
                 "tags": ["surveyor"],
@@ -1180,7 +1234,7 @@ mod tests {
         assert_eq!(
             sent(&fake),
             [json!({
-                "text": "@surveyor hello",
+                "text": "hello",
                 "work": null,
                 "to": "surveyor",
                 "tags": [],
@@ -1223,7 +1277,7 @@ mod tests {
         assert!(!channel(&mut rt, |c| c.checking()));
         assert_eq!(
             channel(&mut rt, |c| c.draft.text().to_owned()),
-            "#identities hi"
+            "hi"
         );
     }
 
@@ -1482,7 +1536,7 @@ mod tests {
         assert_eq!(
             body,
             json!({
-                "text": "#identities @surveyor cc @flywheel look",
+                "text": "@surveyor cc @flywheel look",
                 "work": "identities", "to": null, "tags": ["surveyor"], "cc": ["flywheel"],
                 "files": [],
             })
@@ -1495,7 +1549,7 @@ mod tests {
         assert_eq!(
             body,
             json!({
-                "text": "#general cc @flywheel look",
+                "text": "cc @flywheel look",
                 "work": null, "to": null, "tags": [], "cc": ["flywheel"], "files": [],
             })
         );
@@ -1507,7 +1561,7 @@ mod tests {
         assert_eq!(
             body,
             json!({
-                "text": "#general @surveyor look",
+                "text": "@surveyor look",
                 "work": null, "to": "surveyor", "tags": [], "cc": [], "files": [],
             })
         );
@@ -1519,7 +1573,7 @@ mod tests {
         assert_eq!(
             body,
             json!({
-                "text": "@surveyor cc @flywheel look",
+                "text": "cc @flywheel look",
                 "work": null, "to": "surveyor", "tags": [], "cc": ["flywheel"], "files": [],
             })
         );
@@ -1534,26 +1588,45 @@ mod tests {
         assert_eq!(
             body,
             json!({
-                "text": "#general @surveyor @flywheel look",
+                "text": "@surveyor @flywheel look",
                 "work": null, "to": ["surveyor", "flywheel"], "tags": [], "cc": [], "files": [],
             })
         );
     }
 
     #[test]
-    fn a_box_with_only_its_prefilled_name_sends_nothing() {
+    fn each_box_starts_empty_with_its_places_empty_text() {
         let fake = Arc::new(Fake::console());
-        for row in ["channel-identities", "role-surveyor"] {
+        let places = [
+            ("channel-identities", "New thread in #identities"),
+            ("channel-general", "New thread in General"),
+            ("role-surveyor", "Message Surveyor"),
+        ];
+        for (row, empty_text) in places {
             let mut rt = opened(&fake, PHONE, row);
+            assert_eq!(channel(&mut rt, |c| c.draft.text().to_owned()), "");
+            assert_eq!(placeholder(&rt, "compose-text").as_deref(), Some(empty_text));
+            // An empty box has no message to send.
             rt.click("compose-text");
             rt.frame(1.0 / 60.0);
-            press(&mut rt, Key::End);
             press(&mut rt, Key::Enter);
             rt.click("compose-send");
             rt.frame(1.0 / 60.0);
             assert!(!channel(&mut rt, |c| c.sending));
         }
         assert!(sent(&fake).is_empty(), "{:?}", sent(&fake));
+    }
+
+    #[test]
+    fn an_empty_addressed_channel_box_sends_to_that_channel() {
+        let body = sends("channel-identities", |_| {});
+        assert_eq!(
+            body,
+            json!({
+                "text": "look",
+                "work": "identities", "to": null, "tags": [], "cc": [], "files": [],
+            })
+        );
     }
 
     #[test]
@@ -1581,7 +1654,7 @@ mod tests {
         rt.frame(1.0 / 60.0);
         assert_eq!(
             channel(&mut rt, |c| c.draft.text().to_owned()),
-            "#identities cc @surveyor "
+            "cc @surveyor "
         );
     }
 
@@ -1606,7 +1679,7 @@ mod tests {
         typed(&mut rt, "not yet");
         let want = |c: &Channel| (c.draft.text().to_owned(), c.draft.new_thread());
         let before = channel(&mut rt, want);
-        assert_eq!(before.0, "#identities @surveyor not yet");
+        assert_eq!(before.0, "@surveyor not yet");
 
         // Leaving the page and coming back.
         rt.click("back");
@@ -1625,7 +1698,7 @@ mod tests {
         rt.click("channel-general");
         rt.frame(1.0 / 60.0);
         until(&mut rt, ready);
-        assert_eq!(channel(&mut rt, |c| c.draft.text().to_owned()), "#general ");
+        assert_eq!(channel(&mut rt, |c| c.draft.text().to_owned()), "");
         drop(rt);
 
         // A new launch.
@@ -1669,14 +1742,14 @@ mod tests {
 
     #[test]
     fn a_send_lost_after_yardd_stored_it_clears_the_draft_and_shows_one_post() {
-        let (fake, mut rt) = lost_send(true, vec![started(500, "#eval hi", AFTER_THE_SEND)]);
+        let (fake, mut rt) = lost_send(true, vec![started(500, "hi", AFTER_THE_SEND)]);
         until(&mut rt, |st| {
             settled(st)
                 && st.screens.iter().any(|(_, s)| {
                     matches!(s, Screen::Channel(c) if c.rows.iter().any(|r| r.id == 500))
                 })
         });
-        assert_eq!(channel(&mut rt, |c| c.draft.text().to_owned()), "#eval ");
+        assert_eq!(channel(&mut rt, |c| c.draft.text().to_owned()), "");
         assert!(!texts(&rt).contains(&"This may not have sent.".to_owned()));
         assert_eq!(channel(&mut rt, |c| c.rows.len()), 1);
         assert_eq!(sent(&fake).len(), 1, "nothing is sent again");
@@ -1687,23 +1760,23 @@ mod tests {
         let (fake, mut rt) = lost_send(false, vec![]);
         until(&mut rt, settled);
         assert!(texts(&rt).contains(&"This may not have sent.".to_owned()));
-        assert_eq!(channel(&mut rt, |c| c.draft.text().to_owned()), "#eval hi");
+        assert_eq!(channel(&mut rt, |c| c.draft.text().to_owned()), "hi");
         assert!(sent(&fake).is_empty());
         // Send is offered again, and only a press sends.
         fake.answer_writes(200, r#"{"ok":true}"#);
         rt.click("compose-send");
         until(&mut rt, settled);
         assert_eq!(sent(&fake).len(), 1);
-        assert_eq!(channel(&mut rt, |c| c.draft.text().to_owned()), "#eval ");
+        assert_eq!(channel(&mut rt, |c| c.draft.text().to_owned()), "");
         assert!(!texts(&rt).contains(&"This may not have sent.".to_owned()));
     }
 
     #[test]
     fn an_identical_post_from_before_the_send_does_not_count() {
-        let (_fake, mut rt) = lost_send(false, vec![started(400, "#eval hi", 1_000_000_000_000)]);
+        let (_fake, mut rt) = lost_send(false, vec![started(400, "hi", 1_000_000_000_000)]);
         until(&mut rt, settled);
         assert!(texts(&rt).contains(&"This may not have sent.".to_owned()));
-        assert_eq!(channel(&mut rt, |c| c.draft.text().to_owned()), "#eval hi");
+        assert_eq!(channel(&mut rt, |c| c.draft.text().to_owned()), "hi");
     }
 
     /// A lost send of `long` (over 600 bytes), stored or not, whose list row is cut at 600 bytes
@@ -1712,7 +1785,7 @@ mod tests {
         let fake = Arc::new(Fake::console());
         let mut rt = eval_page(&fake);
         fake.lose_writes(true);
-        let full = format!("#eval {long}");
+        let full = long.to_owned();
         let mut row = started(500, &full, AFTER_THE_SEND);
         row["root_text"] = full[..600].into();
         row["root_more"] = true.into();
@@ -1720,7 +1793,7 @@ mod tests {
         fake.after_write(EVAL, crate::fixtures::topics::page(&body, "work=eval"));
         let mut thread: Value = serde_json::from_str(crate::fixtures::thread::THREADS[0].1).unwrap();
         thread["id"] = 500.into();
-        thread["posts"][0]["text"] = format!("#eval {root}").into();
+        thread["posts"][0]["text"] = root.into();
         fake.serve("/api/topics/500", thread.to_string());
         compose_and_send(&mut rt, long);
         rt
@@ -1731,7 +1804,7 @@ mod tests {
         let long = "a".repeat(700);
         let mut rt = lost_long(&long, &long);
         until(&mut rt, settled);
-        assert_eq!(channel(&mut rt, |c| c.draft.text().to_owned()), "#eval ");
+        assert_eq!(channel(&mut rt, |c| c.draft.text().to_owned()), "");
         assert!(!texts(&rt).contains(&"This may not have sent.".to_owned()));
     }
 
@@ -1742,7 +1815,7 @@ mod tests {
         let mut rt = lost_long(&long, &other);
         until(&mut rt, settled);
         assert!(texts(&rt).contains(&"This may not have sent.".to_owned()));
-        assert_eq!(channel(&mut rt, |c| c.draft.text().to_owned()), format!("#eval {long}"));
+        assert_eq!(channel(&mut rt, |c| c.draft.text().to_owned()), long);
     }
 
     #[test]
@@ -1769,7 +1842,7 @@ mod tests {
         });
         until(&mut rt, settled);
         assert!(texts(&rt).contains(&"Send".to_owned()));
-        assert_eq!(channel(&mut rt, |c| c.draft.text().to_owned()), "#eval hi");
+        assert_eq!(channel(&mut rt, |c| c.draft.text().to_owned()), "hi");
         assert!(sent(&fake).is_empty(), "nothing is sent without a press");
     }
 
@@ -1928,7 +2001,7 @@ mod tests {
         rt.frame(1.0 / 60.0);
         assert_eq!(held(&mut rt), (10, 0));
         assert!(texts(&rt).contains(&"At most 10 files go on a post.".to_owned()));
-        assert_eq!(channel(&mut rt, |c| c.draft.text().to_owned()), "#identities ", "no path is typed");
+        assert_eq!(channel(&mut rt, |c| c.draft.text().to_owned()), "", "no path is typed");
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -1967,7 +2040,7 @@ mod tests {
         rt.frame(1.0 / 60.0);
         until(&mut rt, ready);
         assert_eq!(held(&mut rt), (0, 0), "the file left with the post");
-        assert_eq!(channel(&mut rt, |c| c.draft.text().to_owned()), "#eval ");
+        assert_eq!(channel(&mut rt, |c| c.draft.text().to_owned()), "");
     }
 
     #[test]
@@ -1975,7 +2048,7 @@ mod tests {
         let fake = Arc::new(Fake::console());
         let at = now_ms() + 60_000;
         serve_eval(&fake, vec![]);
-        let body = json!({ "topics": [started(500, "#eval hi", at)] }).to_string();
+        let body = json!({ "topics": [started(500, "hi", at)] }).to_string();
         fake.lose_writes(true);
         fake.after_write(EVAL, crate::fixtures::topics::page(&body, "work=eval"));
         let mut rt = left_while_sending(&fake);
@@ -1992,7 +2065,7 @@ mod tests {
             ready(st) && settled(st) && st.prefs.get::<Value>("unsure:draft:work:eval").is_none()
         });
         assert_eq!(held(&mut rt), (0, 0), "it was there: the file left the draft");
-        assert_eq!(channel(&mut rt, |c| c.draft.text().to_owned()), "#eval ");
+        assert_eq!(channel(&mut rt, |c| c.draft.text().to_owned()), "");
         assert_eq!(sent(&fake).len(), 1, "nothing is sent again");
     }
 }

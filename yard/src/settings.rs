@@ -31,7 +31,7 @@ const STEPS: [&str; 7] = [
 ];
 
 /// The keys that are numbers or role names, with their bounds.
-const FIXED: [(&str, Bound); 19] = [
+const FIXED: [(&str, Bound); 20] = [
     ("jobs.job_timeout_secs", Bound::Range(60, 86_400)),
     ("jobs.check_timeout_secs", Bound::Range(60, 86_400)),
     ("waits.alert_after_minutes", Bound::AtLeast(1)),
@@ -44,6 +44,7 @@ const FIXED: [(&str, Bound); 19] = [
     ("alerts.activation_failed", Bound::Role),
     ("alerts.token_cap", Bound::Role),
     ("alerts.owner_after_minutes", Bound::AtLeast(1)),
+    ("alerts.present_minutes", Bound::AtLeast(1)),
     ("store.wait_days", Bound::Range(1, 90)),
     ("store.github_call_days", Bound::AtLeast(1)),
     // `Limits::BOUNDS`, which a load holds; a test keeps the two alike.
@@ -75,8 +76,9 @@ pub const LIST: &str = "models.<step> and models.<step>.<small|normal|deep> (ste
      jobs.job_timeout_secs, jobs.check_timeout_secs, waits.alert_after_minutes, \
      waits.ci_minutes, parks.absent_minutes, service.host_alert_secs, \
      repos.<name>.ci_start_minutes, alerts.host, alerts.github_repo, alerts.ci_queued, \
-     alerts.activation_failed, alerts.token_cap, alerts.owner_after_minutes, store.wait_days, \
-     store.github_call_days, limits.pass_errors, limits.no_progress, limits.merge_refusals, limits.spend_factor, \
+     alerts.activation_failed, alerts.token_cap, alerts.owner_after_minutes, \
+     alerts.present_minutes, store.wait_days, store.github_call_days, limits.pass_errors, \
+     limits.no_progress, limits.merge_refusals, limits.spend_factor, \
      console.stuck_minutes, console.file_max_bytes, console.files_max_total_bytes, console.file_kinds, \
      dispatch_stop_after";
 
@@ -89,7 +91,7 @@ enum Bound {
     Range(i64, i64),
     /// A whole number, at least this.
     AtLeast(i64),
-    /// A configured role's name.
+    /// A configured role's name, or a non-empty list of them.
     Role,
     /// A non-empty list of the kinds of file the console knows.
     Kinds,
@@ -102,7 +104,7 @@ impl Bound {
             Bound::Models => "model names from the file's pool".to_string(),
             Bound::Range(low, high) => format!("{low} to {high}"),
             Bound::AtLeast(low) => format!("at least {low}"),
-            Bound::Role => "a configured role's name".to_string(),
+            Bound::Role => "a configured role's name, or a list of them".to_string(),
             Bound::Kinds => format!("one or more of {}", kind_words()),
         }
     }
@@ -280,13 +282,24 @@ impl Key {
                     "{name} is a whole number, at least {low}; {text} is not"
                 )),
             },
-            Bound::Role => match value.as_str() {
-                Some(role) if file.role_names().contains(&role) => Ok(value),
-                _ => Err(format!(
-                    "{name} is a configured role's name ({}); {text} is not",
-                    file.role_names().join(", ")
-                )),
-            },
+            Bound::Role => {
+                let roles = file.role_names();
+                let named: Option<Vec<&str>> = match &value {
+                    toml::Value::Array(list) => list.iter().map(toml::Value::as_str).collect(),
+                    one => one.as_str().map(|role| vec![role]),
+                };
+                match named {
+                    Some(named)
+                        if !named.is_empty() && named.iter().all(|role| roles.contains(role)) =>
+                    {
+                        Ok(value)
+                    }
+                    _ => Err(format!(
+                        "{name} is a configured role's name, or a list of them ({}); {text} is not",
+                        roles.join(", ")
+                    )),
+                }
+            }
             Bound::Kinds => {
                 let words = value
                     .as_array()
@@ -858,12 +871,13 @@ fn shown(config: &Config, key: &Key) -> String {
         ["parks", "absent_minutes"] => config.parks.absent_minutes.to_string(),
         ["service", "host_alert_secs"] => config.service.host_alert_secs.to_string(),
         ["alerts", "owner_after_minutes"] => config.alerts.owner_after_minutes.to_string(),
+        ["alerts", "present_minutes"] => config.alerts.present_minutes.to_string(),
         ["alerts", role] => config
             .alerts
             .roles()
             .iter()
             .find(|(name, _)| *name == role)
-            .map(|(_, role)| format!("{role:?}"))
+            .and_then(|(_, list)| written(&list.value()))
             .unwrap_or_default(),
         ["store", "wait_days"] => config.store.wait_days.to_string(),
         ["store", "github_call_days"] => config.store.github_call_days.to_string(),
@@ -1173,6 +1187,7 @@ mod tests {
             ("service.host_alert_secs", &["1"], &["0"]),
             ("repos.example/widgets.ci_start_minutes", &["1"], &["0"]),
             ("alerts.owner_after_minutes", &["1"], &["0"]),
+            ("alerts.present_minutes", &["1", "20"], &["0", "-1"]),
             ("store.wait_days", &["1", "90"], &["0", "91"]),
             ("store.github_call_days", &["1", "365"], &["0", "-1"]),
             ("dispatch_stop_after", &["2", "50"], &["1", "51"]),
@@ -1292,6 +1307,7 @@ mod tests {
             "{shown}"
         );
         assert!(shown.contains("models.fix = "), "{shown}");
+        assert!(shown.contains("alerts.present_minutes = 20"), "{shown}");
         set(&file, &store, "waits.ci_minutes", None, "flywheel", "green").unwrap();
         assert_eq!(
             in_force(&file, &store).unwrap().waits.ci_minutes,
@@ -1606,6 +1622,66 @@ mod tests {
         let file = file("");
         let keys: Vec<String> = Key::all(&file).into_iter().map(|key| key.name).collect();
         assert!(keys.contains(&"models.fix.small".to_string()), "{keys:?}");
+    }
+
+    /// An alert key shows as TOML a person can set again: a name, or a list
+    /// of names; the console prefills it and `yard settings --set` takes it.
+    #[test]
+    fn an_alert_key_shows_as_a_toml_role_name_or_list() {
+        let dir = crate::testing::TempDir::new("settings", "alert-list");
+        let dir = dir.to_path_buf();
+        std::fs::create_dir_all(dir.join("backups")).unwrap();
+        let text = format!(
+            "{}\n[roles.ops]\n\n[roles.pace]\n",
+            crate::config::testing::text("yard.db")
+        );
+        let file = Config::parse(&text, &dir).unwrap();
+        let clock: std::sync::Arc<dyn crate::ports::clock::Clock> = std::sync::Arc::new(
+            crate::ports::clock::fake::FakeClock::new(crate::types::Timestamp(1_000)),
+        );
+        let store = Store::open_configured(&file, clock).unwrap();
+        let row = |key: &str| {
+            let rows = view(&file, &store).unwrap();
+            rows.into_iter().find(|row| row["key"] == key).unwrap()
+        };
+        let before = row("alerts.host");
+        assert_eq!(before["value"], "\"switchyard\"");
+        assert_eq!(before["file"], "\"switchyard\"");
+        let why = refusal(set(
+            &file,
+            &store,
+            "alerts.host",
+            Some("[\"ops\", \"nobody\"]"),
+            "flywheel",
+            "w",
+        ));
+        assert!(why.contains("nobody"), "{why}");
+        set(
+            &file,
+            &store,
+            "alerts.host",
+            Some("[\"ops\", \"pace\"]"),
+            "flywheel",
+            "w",
+        )
+        .unwrap();
+        let after = row("alerts.host");
+        assert_eq!(after["value"], "[\"ops\", \"pace\"]");
+        assert_eq!(after["file"], "\"switchyard\"");
+        assert_eq!(
+            in_force(&file, &store).unwrap().alerts.host.names(),
+            ["ops", "pace"]
+        );
+        // What the console prefills is accepted as it stands.
+        set(
+            &file,
+            &store,
+            "alerts.host",
+            Some(after["value"].as_str().unwrap()),
+            "flywheel",
+            "again",
+        )
+        .unwrap();
     }
 
     /// The store each request and pass opens routes alerts by the value

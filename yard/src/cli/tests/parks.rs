@@ -7,11 +7,11 @@ fn the_cli_asks_the_client_url_when_the_config_sets_one() {
         testing::text("yard.db").replacen("[client]\n", &format!("[client]\nurl = {url:?}\n"), 1);
     let config = Config::parse(&text, Path::new("/nonexistent")).unwrap();
     let request = Request {
-        command: Command::Status {
+        command: Command::Status(StatusArgs {
             role: None,
             doing: None,
             waiting: Vec::new(),
-        },
+        }),
         stdin: String::new(),
         token: Some("yard_lane_x".to_string()),
     };
@@ -2015,6 +2015,7 @@ fn answer_needs_the_questions_park_last() {
         questions: vec!["Fade or cut?".to_string()],
         description: Default::default(),
         warning: None,
+        node: None,
     }
     .to_row()
     .unwrap();
@@ -2311,4 +2312,53 @@ fn a_note_to_the_lane_is_in_the_next_author_brief_once() {
             assert!(!spec.brief.contains(LANE_NOTE), "{}", spec.brief);
         }
     }
+}
+
+/// parks.md: `yard answer` releases a `questions` park; an unpark with a
+/// ruling spends the ruling on a release that cannot hold, so it is
+/// refused, names `yard answer`, and records nothing.
+#[test]
+fn unpark_refuses_a_questions_park_and_names_yard_answer() {
+    let world = parked_on_questions("unpark-questions");
+    let record = world.store.events(TicketId(1)).unwrap();
+    let error = world
+        .yard(&["unpark", "t-1", "--by", "surveyor", "--ruling", "fade"])
+        .unwrap_err();
+    assert!(error.to_string().contains("yard answer"), "{error}");
+    assert_eq!(world.store.events(TicketId(1)).unwrap(), record);
+    assert!(world.store.decisions(TicketId(1)).unwrap().is_empty());
+}
+
+/// A bare `yard unpark` of a `questions` park is refused the same way: it
+/// would leave the questions unanswered and park again at once.
+#[test]
+fn a_bare_unpark_refuses_a_questions_park_and_names_yard_answer() {
+    let world = parked_on_questions("unpark-questions-bare");
+    let record = world.store.events(TicketId(1)).unwrap();
+    let error = world
+        .yard(&["unpark", "t-1", "--by", "surveyor"])
+        .unwrap_err();
+    assert!(error.to_string().contains("yard answer t-1"), "{error}");
+    assert_eq!(world.store.events(TicketId(1)).unwrap(), record);
+}
+
+/// `--recheck` on a `questions` park names `yard answer` too, not the
+/// job_failed recheck refusal.
+#[test]
+fn unpark_recheck_refuses_a_questions_park_and_names_yard_answer() {
+    let world = parked_on_questions("unpark-questions-recheck");
+    let record = world.store.events(TicketId(1)).unwrap();
+    let error = world
+        .yard(&[
+            "unpark",
+            "t-1",
+            "--by",
+            "surveyor",
+            "--ruling",
+            "fade",
+            "--recheck",
+        ])
+        .unwrap_err();
+    assert!(error.to_string().contains("yard answer t-1"), "{error}");
+    assert_eq!(world.store.events(TicketId(1)).unwrap(), record);
 }

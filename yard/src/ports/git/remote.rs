@@ -8,8 +8,8 @@ use std::sync::Arc;
 use serde::de::DeserializeOwned;
 
 use super::{
-    ClosedWorkflows, Git, Located, MergeMain, MergeTree, Migrations, Renumbered, Resolution, Start,
-    WorkflowFiles, Worktree, WorktreeState,
+    ClosedWorkflows, FollowUp, Git, Located, MergeMain, MergeTree, Migrations, Renumbered,
+    Resolution, Start, WorkflowFiles, Worktree, WorktreeState,
 };
 use crate::ports::PortError;
 use crate::ports::job_runner::remote::{LaneToken, Workers};
@@ -153,16 +153,30 @@ impl Git for RemoteGit {
         &self,
         worktree: &Worktree,
         migrations: &Migrations,
+        merge: &CommitSha,
     ) -> Result<Option<Renumbered>, PortError> {
-        let migrations = migrations.clone();
+        let (migrations, merge) = (migrations.clone(), merge.clone());
         self.in_worktree(worktree, |worktree| GitCall::RenumberMigrations {
             worktree,
             migrations,
+            merge,
         })
     }
 
     fn abort_merge(&self, worktree: &Worktree) -> Result<(), PortError> {
         self.in_worktree(worktree, |worktree| GitCall::AbortMerge { worktree })
+    }
+
+    fn undo_renumber(
+        &self,
+        worktree: &Worktree,
+        head: &CommitSha,
+    ) -> Result<Option<CommitSha>, PortError> {
+        let head = head.clone();
+        self.in_worktree(worktree, |worktree| GitCall::UndoRenumber {
+            worktree,
+            head,
+        })
     }
 
     fn reset(&self, worktree: &Worktree, to: &CommitSha) -> Result<(), PortError> {
@@ -254,6 +268,20 @@ impl Git for RemoteGit {
         self.in_worktree(worktree, |worktree| GitCall::Resolution {
             worktree,
             commit,
+        })
+    }
+
+    fn follow_up(
+        &self,
+        worktree: &Worktree,
+        merge: &CommitSha,
+        head: &CommitSha,
+    ) -> Result<FollowUp, PortError> {
+        let (merge, head) = (merge.clone(), head.clone());
+        self.in_worktree(worktree, |worktree| GitCall::FollowUp {
+            worktree,
+            merge,
+            head,
         })
     }
 
@@ -357,9 +385,15 @@ impl Git for RemoteGit {
         self.call(ticket, GitCall::RemoveWorktree { repo })
     }
 
-    fn clear_build(&self, repo: &str, ticket: TicketId) -> Result<u64, PortError> {
+    fn clear_build(
+        &self,
+        repo: &str,
+        ticket: TicketId,
+        paths: Option<&[String]>,
+    ) -> Result<Vec<crate::ports::git::ClearedPath>, PortError> {
         let repo = repo.to_string();
-        self.call(ticket, GitCall::ClearBuild { repo })
+        let paths = paths.map(<[String]>::to_vec);
+        self.call(ticket, GitCall::ClearBuild { repo, paths })
     }
 
     fn delete_branch(

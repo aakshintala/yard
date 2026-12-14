@@ -58,13 +58,14 @@ The keep list has these names and no others. `--keep-list` refuses any other nam
 | `job retool` (worker.md, section 9; `--why` required, a `report` to flywheel when another name runs it) | yes | yes | yes | yes | yes | | | |
 | `job show` | yes | yes | yes | yes | yes | | | |
 | `tools deploy` (worker.md, section 9; no grant) | | yes | yes | yes | yes | | | |
+| `deploy pick` (worker.md, section 9a; read-only) | | yes | yes | yes | yes | | | |
 | `host forget` (worker.md) | | yes | yes | yes | yes | | | |
 | `caps` (repos.md) | | yes | yes | yes | yes | | | |
 | `settings` (settings.md) | | yes | yes | yes | yes | | | |
 | `cache clear` (repos.md) | | yes | yes | yes | yes | | | |
 | `set`, `settings` (settings.md) | | yes | yes | yes | yes | | | |
 | `config reload` (settings.md) | | yes | | | | | | |
-| `slot run` (repos.md) | | | | | | own, on its host | held | |
+| `slot run` (repos.md; a reviewer job's token too, for its own job on its host, copying nothing back: pipeline.md) | | | | | | own, on its host | held | |
 | `commitment add`, `done`, `drop` (roles.md) | | yes | own role | own role | own role | | | |
 | `lesson add`, `rescope`, `retire` (roles.md) | | yes | own role | own role | own role | | | |
 | `commitment list`, `lesson list` (roles.md) | yes | yes | yes | yes | yes | yes | yes | yes |

@@ -911,6 +911,7 @@ impl World {
                     questions,
                     description: Default::default(),
                     warning: None,
+                    node: None,
                 });
                 if let Position::Park(report) =
                     position(self.kind.into(), &self.events, None).position
@@ -923,6 +924,7 @@ impl World {
                 job: self.job(),
                 report: "logs/diagnose.log".to_string(),
                 verdict: None,
+                node: None,
             },
             Step::Build => {
                 let commit = self.commit("c");
@@ -930,6 +932,7 @@ impl World {
                 Event::Built {
                     job: self.job(),
                     commit,
+                    node: None,
                 }
             }
             Step::Check if facts.check_failed.is_some() => {
@@ -938,6 +941,7 @@ impl World {
                 Event::CheckRepaired {
                     job: self.job(),
                     commit,
+                    node: None,
                 }
             }
             Step::Check | Step::Push if moved => Event::WorktreeMoved {
@@ -1029,6 +1033,8 @@ impl World {
                         added: 0,
                         dropped: 0,
                         full: self.rng.chance(4).then_some(Full::Added),
+                        merge_commit: None,
+                        follow_ups: Vec::new(),
                     }
                 }
                 false => park(yard_next_step(facts), ParkReason::MergeConflict),
@@ -1083,6 +1089,7 @@ impl World {
                     unclaimed: Vec::new(),
                     claims: Vec::new(),
                     evidence_notes: Vec::new(),
+                    node: None,
                 }
             }
             Step::Verify => {
@@ -1225,14 +1232,20 @@ fn any_event(rng: &mut Rng) -> Event {
             questions: (0..rng.below(2)).map(|n| format!("q{n}")).collect(),
             description: Default::default(),
             warning: None,
+            node: None,
         },
         2 => Event::QuestionsAnswered { by },
         3 => Event::Diagnosed {
             job,
             report: "logs/d.log".to_string(),
             verdict: None,
+            node: None,
         },
-        4 => Event::Built { job, commit },
+        4 => Event::Built {
+            job,
+            commit,
+            node: None,
+        },
         5 => Event::Checked {
             job,
             commit,
@@ -1245,7 +1258,11 @@ fn any_event(rng: &mut Rng) -> Event {
             log: "logs/c.log".to_string(),
             running: None,
         },
-        7 => Event::CheckRepaired { job, commit },
+        7 => Event::CheckRepaired {
+            job,
+            commit,
+            node: None,
+        },
         8 => Event::WorktreeMoved { commit },
         9 => Event::Pushed { commit },
         10 => Event::PrOpened { pr: PrNumber(5) },
@@ -1296,6 +1313,7 @@ fn any_event(rng: &mut Rng) -> Event {
             unclaimed: Vec::new(),
             claims: Vec::new(),
             evidence_notes: Vec::new(),
+            node: None,
         },
         20 => Event::Verified {
             unquoted: Vec::new(),
@@ -1406,6 +1424,8 @@ fn any_event(rng: &mut Rng) -> Event {
             added: 0,
             dropped: 0,
             full: None,
+            merge_commit: None,
+            follow_ups: Vec::new(),
         },
         38 => Event::MergeRefused {
             commit,
@@ -1480,10 +1500,12 @@ fn reviewed(findings: &[i64]) -> Vec<Event> {
             questions: Vec::new(),
             description: Default::default(),
             warning: None,
+            node: None,
         },
         Event::Built {
             job: JobId(2),
             commit: commit.clone(),
+            node: None,
         },
         Event::Checked {
             job: JobId(2),
@@ -1594,6 +1616,7 @@ fn the_ci_check_fails_on_a_merge_before_ci_on_the_fixed_head() {
         unclaimed: Vec::new(),
         claims: Vec::new(),
         evidence_notes: Vec::new(),
+        node: None,
     });
     events.extend(shipped("f1").into_iter().take(2));
     let pr = green("f1");
@@ -1639,6 +1662,7 @@ fn the_park_check_fails_on_a_fold_that_runs_past_its_own_park() {
             questions: vec!["Which flag name?".to_string()],
             description: Default::default(),
             warning: None,
+            node: None,
         },
     ];
     let Position::Park(report) = position(TicketKind::Task.into(), &events, None).position else {
@@ -1929,6 +1953,7 @@ fn the_round_trip_check_fails_on_a_store_that_drops_a_field() {
         unclaimed: Vec::new(),
         claims: Vec::new(),
         evidence_notes: Vec::new(),
+        node: None,
     });
     let mut read = events.clone();
     if let Some(Event::Fixed { report, .. }) = read.last_mut() {
