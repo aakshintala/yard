@@ -871,6 +871,11 @@
 7175 yard/src/ports/job_runner/live/tests.rs
 # t-730: the test order literal gains the new `every_job` field
 9424 yard/src/worker/tests.rs
+# t-650: the settings tests of a role-list alert key stay beside the alert-key tests and their helpers
+2120 yard/src/settings.rs
+# t-650: the copy-closing tests of the condition alerts stay beside the condition tests and their helpers
+# t-650: legacy copies are found by their text (untracked_copies), with a regression test beside the others
+1752 yard/src/store/conditions.rs
 # t-530: a job result's event literal gains its `node` field
 2315 yard/src/cli/tests/parks.rs
 # t-530: the --against-open test of a job node renamed with its brief kept
@@ -888,7 +893,8 @@
 # t-255: merge of main; cards 1 adds the --card flag, `card check` and their dispatch on top of main
 2284 yard/src/cli.rs
 # t-527: the compacted and failed-twice alerts post the rest of a long write list as replies
-1682 yard/src/store/activations.rs
+# t-650: the failed-twice alert's continuation also goes to each copy's topic
+1686 yard/src/store/activations.rs
 # t-740: `yard export --topic` args (subcommand or --topic), its read routing and the client's --out write
 # t-555: merge of main; set to the size after the merge (deploy pick plus main's changes)
 2278 yard/src/cli.rs
@@ -922,7 +928,7 @@
 # t-265: the limits leave the code (settings 2) and the merge of main
 5607 yard/src/conductor/position.rs
 # t-265: the limits leave the code (settings 2) and the merge of main
-7219 yard/src/config.rs
+7160 yard/src/config.rs
 # t-265: the limits leave the code (settings 2) and the merge of main
 7633 yard/src/dispatcher.rs
 # t-265: the limits leave the code (settings 2) and the merge of main; a test that the gate brakes by the factor it was given
@@ -958,11 +964,11 @@
 # t-659: Lanes::clear_build takes the park_clean paths, as merged with main (D-659-10)
 2779 yard/src/service/mod.rs
 # t-659: park_clean keys and settings load, as merged with main again
-7231 yard/src/config.rs
+7174 yard/src/config.rs
 # t-659: Lanes::clear_build takes the park_clean paths, as merged with main again
 2781 yard/src/service/mod.rs
 # t-659: config.rs holds park_clean as an Option (unset means every tagged target, D-659-11)
-7232 yard/src/config.rs
+7174 yard/src/config.rs
 # t-659: the unset park_clean clear and its test, beside the listed-paths clear (D-659-11)
 6790 yard/src/ports/git/live.rs
 # t-745: the quick_check guard at start (the merge of main grew the file by 2 more)
@@ -995,3 +1001,5 @@
 1691 yard/src/store/mod.rs
 # t-778: the tests that unpark refuses a questions park, with or without a ruling or --recheck, stay beside the parked_on_questions tests
 2363 yard/src/cli/tests/parks.rs
+# t-659: Lanes::clear_build takes the park_clean paths, as merged with main again (D-659-11)
+2788 yard/src/service/mod.rs
