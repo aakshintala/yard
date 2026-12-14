@@ -10,6 +10,8 @@
 2253 app/src/ui/cards.rs
 # t-736: the box starts empty, tested by one test per place's empty text read from the rendered field and one for a send from an empty-addressed channel box; the channel drawing keeps the full fixture's long, clipped row
 2057 app/src/ui/channel.rs
+# t-785: the channel lists strictly by start with no Done; the diagnosis's order test, the closed-thread test and the header count test stay with the channel's test helpers (the header itself moved to channel/head.rs)
+2073 app/src/ui/channel.rs
 # t-775: a thread's entry draws its root's files, read from the console its rows came from (the origin kept on the channel); its tests are in channel_files_tests.rs
 2068 app/src/ui/channel.rs
 # t-308: the Fit import for labels that wrap at large text
@@ -654,6 +656,8 @@
 1726 app/src/ui_tests.rs
 # t-735: the merge of main left this file one line over; the ticket's side-by-side height check stays with the shared test helpers
 1727 app/src/ui_tests.rs
+# t-785: the header's count line joins KEYS, one line as app/AGENTS.md asks
+1749 app/src/ui_tests.rs
 # t-535: each JobSpec literal names the new token_limit field (a summary job's hard token limit)
 12609 yard/tests/service.rs
 # t-640: a move after a review needs only the save after the build
@@ -1153,6 +1157,8 @@
 1691 yard/src/store/mod.rs
 # t-778: the tests that unpark refuses a questions park, with or without a ruling or --recheck, stay beside the parked_on_questions tests
 2363 yard/src/cli/tests/parks.rs
+# t-785: the merge of main kept both the root files of t-775 and the no-Done entry
+2085 app/src/ui/channel.rs
 # t-659: Lanes::clear_build takes the park_clean paths, as merged with main again (D-659-11)
 2788 yard/src/service/mod.rs
 # t-793: started() records when yardd started, so every role is present for alerts.present_minutes after it
@@ -1179,6 +1185,10 @@
 1808 app/src/ui_tests.rs
 # t-181: the merges of main with the builds measures grew the store module past main's ceiling
 1693 yard/src/store/mod.rs
+# t-785: the merge of main kept the More menu header of hide.rs with the count line
+2088 app/src/ui/channel.rs
+# t-785: the merge of main added a line to the shared test helpers
+1809 app/src/ui_tests.rs
 # t-802: the worker protocol's FollowUp and UndoRenumber calls and the merge commit a renumber reads
 1513 yard/src/worker/protocol.rs
 # t-802: the runner dispatches the FollowUp and UndoRenumber calls
@@ -1197,6 +1207,10 @@
 2788 yard/src/service/mod.rs
 # t-208 (roles.md R17): as merged with main again, the standing topic's share of this file
 1699 yard/src/store/mod.rs
+# t-785: the header counts of a part-read channel, and the tests that the order is by root id and the counts hold across pages
+2181 app/src/ui/channel.rs
+# t-785: the merge of main moved the base to 1810 lines, and the drawing lists channel-counts
+1811 app/src/ui_tests.rs
 # t-802: the fake git names the commits after a merge, makes a merge read clean and undoes a renumber commit
 1536 yard/src/ports/git/fake.rs
 # t-350: readiness work (store.github_call_days is an operating setting: its bound, listing and tests) grew this file

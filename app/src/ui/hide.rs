@@ -32,7 +32,7 @@ fn work(c: &Channel) -> Option<(&str, bool)> {
 /// The header: Back, the title, then More with Hide, or "Show in sidebar", and the line a refused
 /// write leaves.
 pub(super) fn head(c: &Channel, back: bool, k: &Kit) -> El {
-    let mut bar = super::settings::head(&c.place.title(), back, k);
+    let mut bar = super::channel::head(c, back, k);
     let Some((slug, hidden)) = work(c) else {
         return bar;
     };
