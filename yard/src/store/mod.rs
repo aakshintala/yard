@@ -9,6 +9,7 @@ mod archive;
 mod baseline;
 mod blocks;
 mod brief_facts;
+mod builds;
 pub mod cards;
 mod claims;
 mod commitments;
@@ -41,7 +42,7 @@ pub use improve::{IMPROVE_LABEL, ImprovePeriod, SHARED_WORDS, normal_words, shar
 mod issue_sync;
 mod journal;
 mod lessons;
-mod major;
+pub mod major;
 mod marks;
 mod merge_holds;
 mod model_pins;
@@ -133,6 +134,7 @@ pub use activations::{
 pub use archive::{ARCHIVE_HITS, ArchiveHit, ArchiveRow};
 pub use blocks::{BlockedReport, BlockedStat};
 pub use brief_facts::EarlierActivation;
+pub use builds::{BUILD_DAYS, Pair, RepoHostBuilds};
 pub use claims::{Claim, Held, MergeLockKeeper};
 pub use commitments::{
     Commitment, CommitmentState, TEXT_MAX_BYTES, TRIGGER_FORMS, Trigger, YARDD, age_words,
