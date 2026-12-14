@@ -832,6 +832,12 @@
 2303 yard/src/cli/tests/parks.rs
 # split from cli.rs by t-544
 2112 yard/src/cli/tests/tickets.rs
+# t-208 (roles.md R17): yardd opens each role's standing topic with the owner when it starts, on top of main's growth after merging it
+2766 yard/src/service/mod.rs
+# t-208 (roles.md R17): the standing topic module and the flag that keeps a triage note out of it, on top of main's growth after merging it
+1651 yard/src/store/mod.rs
+# t-208 (roles.md R17): an owner's plain note becomes a reply in the standing topic, which is never closed or idle-closed
+5768 yard/src/store/posts.rs
 # t-304: after merging main again, this branch's system tests sit on top of main's new ones
 1723 app/src/ui_tests.rs
 # t-554: each JobOutput::Review literal names the new notes field (a reviewer's non-blocking notes)
@@ -953,6 +959,12 @@
 3421 yard/src/service/server.rs
 # t-740: testing::yardd_reply and set_replaces, test fixtures for the export tests
 1645 yard/src/store/mod.rs
+# t-208 (roles.md R17): review fix: console tests for the Direct standing topic
+2826 yard/src/service/console/tests/threads.rs
+# t-208 (roles.md R17): review fix: Direct keeps a standing topic with more than two members
+1874 yard/src/service/console/topics.rs
+# t-208 (roles.md R17): review fix: a removed role's note is refused before the standing rewrite
+5780 yard/src/store/posts.rs
 # t-745: the quick_check guard at start: its module, its error and its two calls in main
 2774 yard/src/service/mod.rs
 # t-702: grew 9815 -> 9822 lines: check_failed calls yard's own ceiling raise, and the check step puts back a raise a dead pass left, on top of the merges of main
@@ -1007,6 +1019,14 @@
 19425 yard/tests/end_to_end.rs
 # t-554: after merging main, the notes field and module sit on top of main's growth
 12650 yard/tests/service.rs
+# t-208 (roles.md R17): as merged with main, the tests for the standing topic
+2830 yard/src/service/console/tests/threads.rs
+# t-208 (roles.md R17): as merged with main, the standing topics opened at start
+2773 yard/src/service/mod.rs
+# t-208 (roles.md R17): as merged with main, the standing_topics table's store accessors
+1653 yard/src/store/mod.rs
+# t-208 (roles.md R17): as merged with main, the standing-topic redirect in write_post_seen
+5801 yard/src/store/posts.rs
 # t-304: after merging main, this branch's system tests sit on top of main's growth
 1751 app/src/ui_tests.rs
 # t-304: after merging main, the park cause tests sit on top of main's new tests
@@ -1069,9 +1089,25 @@
 1691 yard/src/store/mod.rs
 # t-778: the tests that unpark refuses a questions park, with or without a ruling or --recheck, stay beside the parked_on_questions tests
 2363 yard/src/cli/tests/parks.rs
+# t-208 (roles.md R17): as merged with main, the standing topic's console tests
+2939 yard/src/service/console/tests/threads.rs
+# t-208 (roles.md R17): as merged with main, Direct keeps the standing topic
+1898 yard/src/service/console/topics.rs
+# t-208 (roles.md R17): as merged with main, standing topics opened at start
+2780 yard/src/service/mod.rs
+# t-208 (roles.md R17): as merged with main, the standing topic accessors
+1697 yard/src/store/mod.rs
+# t-208 (roles.md R17): as merged with main, the standing-topic redirect in write_post_seen
+5934 yard/src/store/posts.rs
 # t-304: a channel carries whether its Hide or Show is out, so the header turns the button off and a late answer can not undo the last press
 2060 app/src/ui/channel.rs
 # t-304: the drawing helper checks a text under the System header on the part that shows, and its test beside it
 1808 app/src/ui_tests.rs
 # t-181: the merges of main with the builds measures grew the store module past main's ceiling
 1693 yard/src/store/mod.rs
+# t-208 (roles.md R17): as merged with main again, the standing topic's share of this file
+1905 yard/src/service/console/topics.rs
+# t-208 (roles.md R17): as merged with main again, the standing topic's share of this file
+2788 yard/src/service/mod.rs
+# t-208 (roles.md R17): as merged with main again, the standing topic's share of this file
+1699 yard/src/store/mod.rs

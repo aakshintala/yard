@@ -1141,9 +1141,12 @@ pub fn direct(
     if !roles.contains(&role) {
         return Ok(None);
     }
+    // The standing topic stays in this stream even after the role is tagged
+    // into it and it has more than two members (roles.md section 10).
+    let standing = store.standing_topic(role)?;
     let listed: Vec<Thread> = threads(store)?
         .into_iter()
-        .filter(|thread| thread.direct_with(role))
+        .filter(|thread| thread.direct_with(role) || Some(thread.topic.root.id) == standing)
         .collect();
     // The activity over all its Direct threads, one entry per role as in a
     // thread: `working` first, then the newest `since`, as the conversation
@@ -1169,9 +1172,8 @@ pub fn direct(
         .collect::<Result<Vec<_>, _>>()?;
     Ok(Some(json!({
         "role": role,
-        // roles.md R17 opens each role's standing topic with the owner; until
-        // it lands no role has one, and the page keeps the old composer rule.
-        "standing": null,
+        // The role's standing topic with the owner (roles.md section 10).
+        "standing": standing,
         "topics": topics,
         "next_before": next_before,
         "activity": activity,
