@@ -96,9 +96,11 @@ pub use sessions::{Compaction, Correction, RoleSession, Write, WriteKind};
 pub use settings::{ADMIN, SettingEvent, SettingRow, holds as holds_settings};
 mod slots;
 mod stale_parks;
+mod standing;
 mod standup;
 mod stop_notice;
 mod summaries;
+pub use standing::STANDING_RESTORE_LINE;
 pub use standup::{
     ChangeOp, FigureOf, LedgerEntry, LessonChange, Measured, Outcome, ProposedLesson, REPO_FIGURES,
     ROLE_FIGURES, SUMMARY_MAX_BYTES, number, standup_line, standup_name,
@@ -560,6 +562,9 @@ pub struct Store {
     /// Whether the post being written keeps configured host names: set
     /// around an alert whose subject is the hosts.
     keep_hosts: std::cell::Cell<bool>,
+    /// Whether the post being written keeps out of the standing topics
+    /// ([`Store::outside_standing`]).
+    no_standing: std::cell::Cell<bool>,
     /// Who takes each park: from config in `yardd` and the CLI.
     routing: ParkRouting,
     /// Each repo's `environment_hints`, added to the park of its tickets.
@@ -738,6 +743,7 @@ impl Store {
             runner_up: std::cell::Cell::new(true),
             hold_owner: std::cell::Cell::new(false),
             keep_hosts: std::cell::Cell::new(false),
+            no_standing: std::cell::Cell::new(false),
             routing: ParkRouting::default(),
             hints: Default::default(),
             forms: Default::default(),
