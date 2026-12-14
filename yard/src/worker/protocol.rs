@@ -22,7 +22,7 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// messages, which the crate version does not (t-719): the test in
 /// `protocol/fingerprint.rs` fails when this module's types change and it
 /// did not.
-pub const PROTOCOL: u32 = 2;
+pub const PROTOCOL: u32 = 3;
 
 /// The commit this binary was built from, its first 12 hex characters, or
 /// `unknown` (`build.rs`).
@@ -335,10 +335,13 @@ pub enum GitCall {
     RemoveWorktree {
         repo: String,
     },
-    /// Delete the build output in the ticket's worktree; the reply is the
-    /// bytes freed ([`crate::ports::git::Git::clear_build`]).
+    /// Delete the build output in the ticket's worktree at `paths`; the
+    /// reply is each path cleared or skipped
+    /// ([`crate::ports::git::Git::clear_build`]).
     ClearBuild {
         repo: String,
+        #[serde(default)]
+        paths: Option<Vec<String>>,
     },
     DeleteBranch {
         repo: String,

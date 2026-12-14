@@ -17,6 +17,7 @@ pub mod authority;
 pub mod glob;
 pub mod limits;
 pub mod live;
+pub mod park_clean;
 pub mod routes;
 
 pub use glob::Glob;
@@ -1882,6 +1883,14 @@ pub struct Repo {
     /// is removed before the next build in it. Unset: no cap.
     #[serde(default)]
     pub cache_max_gb: Option<u64>,
+    /// The build directories, relative to the worktree, an idle worktree
+    /// loses (repos.md section 5). Unset: every cargo-tagged `target`
+    /// directory at any depth, as before the key.
+    #[serde(default)]
+    pub park_clean: Option<Vec<String>>,
+    /// How long a park keeps them. Default 24 hours.
+    #[serde(default)]
+    pub park_clean_after: park_clean::ParkCleanAfter,
 }
 
 /// `[repos.<name>] job_build_dir`.
@@ -3732,6 +3741,8 @@ impl Config {
                     serde::de::Error::custom(format!("[repos.{name:?}.second_review] {error}"))
                 })?;
             }
+            park_clean::check_park_clean(repo.park_clean.as_deref().unwrap_or_default())
+                .map_err(|error| serde::de::Error::custom(format!("[repos.{name:?}] {error}")))?;
             if let Some(patterns) = &repo.failed_test_pattern {
                 patterns.compile().map_err(|error| {
                     serde::de::Error::custom(format!("[repos.{name:?}] {error}"))
@@ -4055,6 +4066,11 @@ impl Config {
                 "[alerts] owner_after_minutes is 0: it is at least 1",
             ));
         }
+        if config.alerts.present_minutes == 0 {
+            return Err(serde::de::Error::custom(
+                "[alerts] present_minutes is 0: it is at least 1",
+            ));
+        }
         if let Some(console) = &config.console {
             if let Some(role) = &console.yardd_replies_to
                 && !config.role_names().contains(&role.as_str())
@@ -4309,6 +4325,8 @@ pub(crate) mod testing {
     }
 }
 
+#[cfg(test)]
+mod alerts_tests;
 #[cfg(test)]
 mod cpu_tests;
 
@@ -5397,6 +5415,8 @@ type = "merge"
             briefs: None,
             job_build_dir: JobBuildDir::Slot,
             cache_max_gb: None,
+            park_clean: None,
+            park_clean_after: Default::default(),
         };
         let touches = |paths: &[&str]| {
             let paths: Vec<String> = paths.iter().map(|path| path.to_string()).collect();
@@ -6361,53 +6381,6 @@ type = "merge"
         let set = format!("{on}idle_close_days = 14\n");
         let config = Config::parse(&set, Path::new("")).unwrap();
         assert_eq!(config.idle_close_days(), 14, "an explicit value is kept");
-    }
-
-    #[test]
-    fn alerts_name_configured_roles_and_wait_at_least_a_minute_for_the_owner() {
-        let text = testing::text("yard.db");
-        let alerts = Config::parse(&text, Path::new(""))
-            .unwrap()
-            .park_routing()
-            .alerts;
-        assert_eq!(alerts.host, "switchyard");
-        assert_eq!(alerts.github_repo, "switchyard");
-        assert_eq!(alerts.ci_queued, "switchyard");
-        assert_eq!(alerts.token_cap, "flywheel");
-        assert_eq!(alerts.activation_failed, "switchyard");
-        assert_eq!(alerts.owner_after_minutes, 60);
-        let set = format!(
-            "{text}\n[roles.machines]\n\n[alerts]\nhost = \"machines\"\ntoken_cap = \"surveyor\"\n\
-             owner_after_minutes = 5\n"
-        );
-        let alerts = Config::parse(&set, Path::new("")).unwrap().alerts;
-        assert_eq!(
-            (
-                alerts.host.first(),
-                alerts.token_cap.first(),
-                alerts.owner_after_minutes
-            ),
-            ("machines", "surveyor", 5)
-        );
-        for key in [
-            "host",
-            "github_repo",
-            "ci_queued",
-            "token_cap",
-            "activation_failed",
-        ] {
-            let bad = format!("{text}\n[alerts]\n{key} = \"nobody\"\n");
-            let error = Config::parse(&bad, Path::new("")).unwrap_err().to_string();
-            assert!(
-                error.contains(&format!(
-                    "[alerts] {key} = \"nobody\" names no configured role"
-                )),
-                "{error}"
-            );
-        }
-        let zero = format!("{text}\n[alerts]\nowner_after_minutes = 0\n");
-        let error = Config::parse(&zero, Path::new("")).unwrap_err().to_string();
-        assert!(error.contains("owner_after_minutes is 0"), "{error}");
     }
 
     #[test]

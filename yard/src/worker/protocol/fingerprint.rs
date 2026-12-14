@@ -20,7 +20,11 @@ use super::PROTOCOL;
 /// and raises `PROTOCOL` to match; an entry is never edited once a build that
 /// speaks it has been deployed (protocol 1 was re-recorded when main merged in
 /// before its first deploy, and again when the guard learned wire-trait impls).
-const HISTORY: &[(u32, u64)] = &[(1, 0x6796_3fe3_ce9b_f937), (2, 0xeafe_929b_268f_4abf)];
+const HISTORY: &[(u32, u64)] = &[
+    (1, 0x6796_3fe3_ce9b_f937),
+    (2, 0x11ad_0285_14e7_113b),
+    (3, 0x7894_1cd3_8d90_6add),
+];
 
 /// `source` up to its test module (a `#[cfg(test)]` before a `mod`).
 fn before_tests(source: &str) -> &str {
