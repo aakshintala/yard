@@ -61,7 +61,11 @@ impl Store {
 
     /// Close the stale alert `root`, keyed `key`, for the park whose topic is
     /// `topic`, when that park is no longer open, its ticket is closed, or
-    /// its taker acted after the alert. Run inside one transaction.
+    /// its taker acted after the alert. The clearing line closes the alert's
+    /// thread, as every `yardd` card's does (console-api.md, "When it
+    /// ends"): an owner owes an alert's root until the topic closes, so
+    /// closing is what takes it out of Needs you. Run inside one
+    /// transaction.
     fn resolve_if_ended(&self, key: &str, root: i64, topic: i64) -> Result<(), StoreError> {
         let park = self.parks()?.into_iter().find(|park| park.topic == topic);
         let why = match park {
@@ -75,7 +79,11 @@ impl Store {
                         .query_row("SELECT at FROM posts WHERE id = ?1", [root], |row| {
                             row.get(0)
                         })?;
-                (self.last_taker_action(&park)? > alerted)
+                // `>=`: an alert is written only once the taker has been
+                // quiet for at least a minute, so any action at the alert's
+                // own millisecond came after it, and timestamps do not
+                // order two writes inside one millisecond.
+                (self.last_taker_action(&park)? >= alerted)
                     .then(|| format!("{} acted on the park.", cap(&park.taker)))
             }
         };
@@ -472,6 +480,29 @@ mod tests {
         assert!(landed_once, "some step let the post land");
     }
 
+    /// The clearing line `yardd` wrote on the alert for `topic`: the body of
+    /// the `closed` post in the alert's own thread.
+    fn clearing_line(store: &Store, topic: i64) -> String {
+        let root = store
+            .conn
+            .query_row(
+                "SELECT id FROM posts WHERE topic IS NULL AND sender = 'yardd' AND kind = 'alert'
+                   AND detail LIKE ?1",
+                [format!("%card: {}", super::stale_park_key(topic))],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let thread = store.topic(root).unwrap();
+        let line = thread
+            .replies
+            .iter()
+            .find(|post| post.kind == PostKind::Closed)
+            .expect("a clearing post on the alert's thread");
+        assert_eq!(line.sender, "yardd");
+        assert!(!line.body.trim().is_empty(), "a nonempty clearing line");
+        line.body.clone()
+    }
+
     #[test]
     fn an_unparked_ticket_resolves_its_stale_alert() {
         let (store, clock) = store();
@@ -490,6 +521,7 @@ mod tests {
             store.open_card(&key).unwrap().is_none(),
             "the park ended: the stale alert must be resolved"
         );
+        assert_eq!(clearing_line(&store, topic), "The park ended.");
     }
 
     /// The open stale alert for `topic`, after a pass.
@@ -509,6 +541,7 @@ mod tests {
             .move_park(id, "surveyor", "flywheel", "a judgement", || Ok(()))
             .unwrap();
         assert!(open_alert(&store, topic).is_none(), "the move resolves it");
+        assert_eq!(clearing_line(&store, topic), "The park ended.");
     }
 
     #[test]
@@ -519,6 +552,8 @@ mod tests {
         assert_eq!(alerts(&store).len(), 1, "the alert fired");
         store.close_ticket(id).unwrap();
         assert!(open_alert(&store, topic).is_none(), "the close resolves it");
+        // The close ends the park's topic too, so the park-ended line wins.
+        assert_eq!(clearing_line(&store, topic), "The park ended.");
     }
 
     #[test]
@@ -537,6 +572,59 @@ mod tests {
             .append_event(id, "note", &json!({"by": "flywheel"}))
             .unwrap();
         assert!(open_alert(&store, topic).is_none(), "the taker acted");
+        assert_eq!(clearing_line(&store, topic), "Flywheel acted on the park.");
+    }
+
+    /// The clock does not move between the alert and the taker's action, so
+    /// both carry one timestamp: the action still comes after the alert.
+    #[test]
+    fn a_taker_event_in_the_alerts_own_millisecond_resolves_it() {
+        let (store, clock) = store();
+        let (id, topic) = parked(&store);
+        clock.advance(MINUTE * 30);
+        assert_eq!(alerts(&store).len(), 1, "the alert fired");
+        store
+            .append_event(id, "note", &json!({"by": "flywheel"}))
+            .unwrap();
+        assert!(open_alert(&store, topic).is_none(), "the taker acted");
+        assert_eq!(clearing_line(&store, topic), "Flywheel acted on the park.");
+    }
+
+    #[test]
+    fn a_taker_post_in_the_alerts_own_millisecond_resolves_it() {
+        let (store, clock) = store();
+        let (id, topic) = parked(&store);
+        clock.advance(MINUTE * 30);
+        assert_eq!(alerts(&store).len(), 1, "the alert fired");
+        store
+            .new_post(&NewPost {
+                sender: "flywheel".into(),
+                addressee: None,
+                kind: PostKind::Reply,
+                ticket: Some(id),
+                reply_to: Some(topic),
+                body: "looking at the log".into(),
+            })
+            .unwrap();
+        assert!(open_alert(&store, topic).is_none(), "the taker posted");
+        assert_eq!(clearing_line(&store, topic), "Flywheel acted on the park.");
+    }
+
+    /// `yard settle` releases a park by appending `unparked`.
+    #[test]
+    fn a_settled_park_resolves_its_stale_alert() {
+        let (store, clock) = store();
+        let (id, topic) = parked(&store);
+        clock.advance(MINUTE * 30);
+        assert_eq!(alerts(&store).len(), 1, "the alert fired");
+        store
+            .append_event(id, "unparked", &json!({"by": "flywheel", "settled": true}))
+            .unwrap();
+        assert!(
+            open_alert(&store, topic).is_none(),
+            "the settle resolves it"
+        );
+        assert_eq!(clearing_line(&store, topic), "The park ended.");
     }
 
     /// Alerts written before resolving existed, for parks that ended with no
@@ -566,6 +654,7 @@ mod tests {
         for topic in [first, second] {
             let key = super::stale_park_key(topic);
             assert!(store.open_card(&key).unwrap().is_none(), "{topic} resolved");
+            assert!(!clearing_line(&store, topic).is_empty());
         }
     }
 }
