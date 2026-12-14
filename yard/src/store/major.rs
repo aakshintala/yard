@@ -141,16 +141,6 @@ pub enum DecisionStanding {
     Replaced,
 }
 
-/// Who ratifies a major decision of `author`'s own area when `--to` is left
-/// out: flywheel for surveyor's, surveyor for flywheel's and switchyard's.
-fn own_area_ratifier(author: &str) -> Option<&'static str> {
-    match author {
-        "surveyor" => Some("flywheel"),
-        "flywheel" | "switchyard" => Some("surveyor"),
-        _ => None,
-    }
-}
-
 fn refused(reason: impl Into<String>) -> StoreError {
     StoreError::ReachRefused(reason.into())
 }
@@ -201,9 +191,9 @@ impl Store {
     /// default.
     fn default_ratifier(&self, author: &str, charter: Option<&str>) -> Option<String> {
         let own_area = || {
-            own_area_ratifier(author)
+            (self.routing.ratifiers.get(author))
                 .filter(|role| self.is_role(role))
-                .map(String::from)
+                .cloned()
         };
         match charter {
             Some(own) if own != author || own_area().is_none() => self
@@ -680,6 +670,27 @@ mod tests {
             decide(&store, "surveyor", None, None),
             Err(StoreError::NoAddressee)
         ));
+    }
+
+    /// roles.md section 2b: `[roles.<name>] ratifier` names the own-area
+    /// ratifier of roles named otherwise; a role with none needs `--to`.
+    #[test]
+    fn a_configured_ratifier_takes_a_major_decision_with_no_to() {
+        let (store, _) = store();
+        let store = store.with_routing(ParkRouting {
+            roles: vec!["ops".into(), "design".into(), "pace".into()],
+            ratifiers: [("ops", "design"), ("design", "pace")]
+                .iter()
+                .map(|(role, ratifier)| (role.to_string(), ratifier.to_string()))
+                .collect(),
+            ..ParkRouting::default()
+        });
+        for (author, ratifier) in [("ops", "design"), ("design", "pace")] {
+            let post = decide(&store, author, None, Some(major())).unwrap();
+            assert_eq!(post.addressee, ratifier, "{author}");
+        }
+        let error = refusal(decide(&store, "pace", None, Some(major())));
+        assert!(error.contains("--to"), "{error}");
     }
 
     #[test]
