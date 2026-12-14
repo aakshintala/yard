@@ -1072,3 +1072,23 @@ fn a_chrome_path_that_is_not_utf8_is_passed_over() {
     assert_eq!(found, Ok(good));
     assert!(none.is_err());
 }
+
+/// A thread row carries its root's files, as `posts[].files` does (t-775).
+#[test]
+fn a_thread_row_carries_its_roots_files() {
+    let (world, phone) = enrolled_with("files-root-row", false);
+    let s = &phone.session;
+    let image = uploaded(&world, s, "shot.png", &png(320, 240));
+    let root = thread(&world, s, &[image]);
+    let (head, body) = call(&world, Some(s), "GET", "/api/topics?state=any", "", b"");
+    assert_eq!(status(&head), "200", "{head}");
+    let list: Value = serde_json::from_slice(&body).unwrap();
+    let row = list["topics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == root)
+        .expect("the thread's row");
+    assert_eq!(row["root_files"][0]["id"], image, "row: {row}");
+    assert_eq!(row["root_files"][0]["kind"], "png");
+}

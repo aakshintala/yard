@@ -203,6 +203,17 @@ Saving work after each job. A commit that exists on one host only is lost when t
 | Name | The ref is named for the ticket's own branch (`yard/t-<id>`), not for an imported remote branch it tracks |
 | Removed | With the remote branch, after merge or close: the ref under the ticket's own branch name is deleted, whichever remote branch was |
 
+A rewritten pushed head (t-798). A job that amends or rebases a commit already on the remote branch leaves a head the push step can never push as a fast-forward, and a role cannot repair it without git in the lane's worktree. Seen on t-233: a fix job amended a pushed merge, adding eight lines, and three passes failed.
+
+| Rule | Detail |
+|---|---|
+| The briefs | The build and fix briefs gain one line: "Add new commits. Never amend or rebase a commit that is already on the remote branch." |
+| When the push step rebuilds | The remote branch's head, as the push step reads it, is not an ancestor of the head to push, and it is the head this ticket last pushed, so no one else has pushed since. The lane's worktree held that head or a descendant of it, so the job's tree is its answer to it |
+| How | The conductor writes one commit in the lane's worktree with `git commit-tree`, which runs no hook: the tree, message and author of the head to push, with the remote head as its only parent. It moves the local branch to that commit with `git update-ref`; the worktree's files and index do not change. It pushes that commit as any head, and appends `push.rebuilt` with the head it replaced, the remote head and the new commit |
+| The check | Not run again: the new commit's tree is the tree the local check passed, and a receipt is for a tree (pipeline.md) |
+| Someone else pushed | The remote head is not the one this ticket last pushed: the ticket parks `head_moved`, as today |
+| A ticket already stranded | `yard unpark` with no ruling. The next push step rebuilds the head; no role runs git (t-233) |
+
 Moving a placed ticket. A lapsed claim never sends a lane elsewhere, so that two hosts cannot work one ticket. Two things move one: a role's mark, by the rules below, and `yardd` after a long wait for a lane, by the same rules (Moved after a lane wait, after this table):
 
 | Rule | Detail |
