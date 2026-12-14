@@ -1024,3 +1024,44 @@ fn doctor_reports_auto_merge_from_yardds_answer() {
             .is_some_and(|n| n.contains("yardd is not answering"))
     }));
 }
+
+/// POSIX locks this process holds on `path`'s inode, from /proc/locks.
+fn posix_locks_held(path: &Path) -> usize {
+    use std::os::unix::fs::MetadataExt;
+    let inode = fs::metadata(path).unwrap().ino();
+    let pid = std::process::id().to_string();
+    fs::read_to_string("/proc/locks")
+        .unwrap()
+        .lines()
+        .filter(|line| line.contains("POSIX") && line.split_whitespace().nth(4) == Some(&pid))
+        .filter(|line| {
+            line.split_whitespace()
+                .nth(5)
+                .is_some_and(|id| id.rsplit(':').next() == Some(&inode.to_string()))
+        })
+        .count()
+}
+
+#[test]
+fn the_start_checks_leave_an_open_stores_sqlite_locks_alone() {
+    let dir = temp_dir("database-locks");
+    let path = install(&dir);
+    let config = Config::load(&path).unwrap();
+    let clock: std::sync::Arc<dyn crate::ports::clock::Clock> = std::sync::Arc::new(
+        crate::ports::clock::fake::FakeClock::new(crate::types::Timestamp(1_000)),
+    );
+    let store = crate::store::Store::open(&config.database, clock).unwrap();
+    let before = posix_locks_held(&config.database);
+    assert!(
+        before > 0,
+        "the open store holds no lock; the probe is blind"
+    );
+    start_checks(&config);
+    assert_eq!(
+        posix_locks_held(&config.database),
+        before,
+        "start_checks dropped the store's fcntl locks"
+    );
+    drop(store);
+    let _ = fs::remove_dir_all(&dir);
+}

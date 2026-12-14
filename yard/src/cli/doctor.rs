@@ -115,11 +115,12 @@ pub fn start_checks(config: &Config) -> Vec<Check> {
         .iter()
         .map(|(key, dir)| Check::new(*key, writable(dir)))
         .collect();
-    // The database itself, when it is there already.
+    // The database itself, when it is there already. It is asked with
+    // access(2), never opened: `yardd` runs these checks on reload with its
+    // store open, and closing any fd on the file drops every fcntl lock the
+    // process's SQLite connections hold on it (t-781).
     if config.database.exists() {
-        let open = OpenOptions::new().write(true).open(&config.database);
-        let open = open
-            .map(drop)
+        let open = writable_file(&config.database)
             .map_err(|error| format!("{}: {error}", config.database.display()));
         checks[0].problem = checks[0].problem.take().or(open.err());
     }
@@ -807,6 +808,18 @@ fn on_path(program: &OsString, path: &OsString) -> Result<(), String> {
 
 /// Whether this process can make files in `dir`, or, if it does not exist
 /// yet, in the nearest directory above it that does. Leaves nothing behind.
+/// Whether this process may write `file`, asked without opening it.
+fn writable_file(file: &Path) -> std::io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    let c_path = std::ffi::CString::new(file.as_os_str().as_bytes())
+        .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidInput, error))?;
+    // SAFETY: `c_path` is a NUL-terminated string that outlives the call.
+    match unsafe { libc::access(c_path.as_ptr(), libc::W_OK) } {
+        0 => Ok(()),
+        _ => Err(std::io::Error::last_os_error()),
+    }
+}
+
 fn writable(dir: &Path) -> Result<(), String> {
     let mut at = dir;
     while !at.exists() {
