@@ -111,6 +111,11 @@ fn land_read(
                 p.read = Some((read.clone(), system.clone()));
                 p.app_off.clone_from(&app_off);
             }
+            Screen::Notifications(n) => {
+                if let Some(off) = &app_off {
+                    n.off.clone_from(off);
+                }
+            }
             Screen::Section(s) => s.refresh(read.clone(), system.clone()),
             Screen::Setting(s) => s.refresh(read.as_ref()),
             _ => {}
@@ -213,11 +218,13 @@ fn open_picture(st: &mut State) {
 }
 
 /// Notifications: the line `yardd` sends while push to the app is off, else the stub that stands
-/// for t-306's sheet.
-fn open_notifications(off: Option<String>) -> impl Fn(&mut State) + 'static {
-    move |st: &mut State| match off.clone() {
-        Some(off) => super::push(st, Screen::Notifications(Notifications { off })),
-        None => super::push(st, Screen::Stub(Stub::new("Notifications"))),
+/// for t-306's sheet. `read` is false while Settings is still reading, when `app_off` is not
+/// known yet: the press then does nothing, so it cannot open the stub for a push that is off.
+fn open_notifications(read: bool, off: Option<String>) -> impl Fn(&mut State) + 'static {
+    move |st: &mut State| match (read, off.clone()) {
+        (false, _) => {}
+        (true, Some(off)) => super::push(st, Screen::Notifications(Notifications { off })),
+        (true, None) => super::push(st, Screen::Stub(Stub::new("Notifications"))),
     }
 }
 
@@ -426,7 +433,7 @@ pub fn view(p: &Settings, k: &Kit, back: bool, device: &Device) -> El {
         .child(heading("What you see", k))
         .child(
             line("settings-notifications".into(), "Notifications", None, false, k)
-                .on_press(open_notifications(p.app_off.clone())),
+                .on_press(open_notifications(p.read.is_some(), p.app_off.clone())),
         )
         .child(
             line("settings-hidden".into(), "Hidden channels", None, false, k)
@@ -609,24 +616,62 @@ mod tests {
     #[test]
     fn notifications_with_push_to_the_app_off_shows_the_line_yardd_sends() {
         let fake = Arc::new(Fake::console());
-        let off = "Push to the app is off: set apns_key_id, apns_topic in [console]";
-        fake.serve(
-            "/api/push",
-            json!({"app_off": off, "app_key_refused": false, "devices": [
-                {"id": 1, "kind": "web", "label": "iPhone, Safari", "added_at": 1_796_198_400_000_i64,
-                 "last_sent_at": null, "failing": false}
-            ]})
-            .to_string(),
-        );
+        fake.serve("/api/push", crate::fixtures::push::PUSH_OFF);
+        let off: Value = serde_json::from_str(crate::fixtures::push::PUSH_OFF).unwrap();
+        let off = off["app_off"].as_str().unwrap().to_owned();
         let mut rt = settings(&fake);
         reach(&mut rt, "settings-notifications");
         click(&mut rt, "settings-notifications");
         let shown = texts(&rt);
-        assert!(shown.contains(&off.to_owned()), "the sheet draws app_off: {shown:?}");
+        assert!(shown.contains(&off), "the sheet draws app_off: {shown:?}");
         assert!(!shown.contains(&"Not built yet".to_owned()), "not the stub: {shown:?}");
         assert!(has(&rt, "notifications"), "the sheet is open: {shown:?}");
         assert!(!shown.contains(&"iPhone, Safari".to_owned()), "no device list: {shown:?}");
         assert!(!shown.contains(&"Turn on".to_owned()), "no Turn on: {shown:?}");
+        compare(&mut rt, "notifications-off-phone");
+    }
+
+    #[test]
+    fn notifications_pressed_while_the_read_is_out_opens_nothing_then_shows_the_line() {
+        let fake = Arc::new(Fake::console());
+        fake.serve("/api/push", crate::fixtures::push::PUSH_OFF);
+        fake.hold_reads("/api/push");
+        let mut rt = home(&fake, PHONE);
+        rt.click("home-settings");
+        rt.frame(1.0 / 60.0);
+        until(&mut rt, |st| matches!(st.top(), Screen::Settings(_)));
+        assert!(read(&mut rt, |st| matches!(st.top(), Screen::Settings(s) if s.read.is_none())));
+        click(&mut rt, "settings-notifications");
+        assert!(has(&rt, "settings") && !has(&rt, "stub") && !has(&rt, "notifications"));
+        fake.release_reads();
+        settled(&mut rt);
+        click(&mut rt, "settings-notifications");
+        assert!(has(&rt, "notifications"), "the line shows once the read has landed");
+        assert!(!texts(&rt).contains(&"Not built yet".to_owned()));
+    }
+
+    #[test]
+    fn notifications_when_the_push_read_fails_opens_the_stub() {
+        let fake = Arc::new(Fake::console());
+        fake.serve("/api/push", "not json");
+        let mut rt = settings(&fake);
+        reach(&mut rt, "settings-notifications");
+        click(&mut rt, "settings-notifications");
+        assert!(texts(&rt).contains(&"Not built yet".to_owned()), "a failed read falls back to the stub");
+        assert!(!has(&rt, "notifications"));
+    }
+
+    #[test]
+    fn a_later_read_that_says_push_is_off_reaches_the_open_sheet() {
+        let fake = Arc::new(Fake::console());
+        fake.serve("/api/push", crate::fixtures::push::PUSH_OFF);
+        let mut rt = settings(&fake);
+        reach(&mut rt, "settings-notifications");
+        click(&mut rt, "settings-notifications");
+        let newest = read(&mut rt, |st| st.settings_read);
+        rt.update(|st, _| land_read(st, newest, KEPT, None, None, Some("Push to the app is off: set apns_topic in [console]".to_owned())));
+        rt.frame(1.0 / 60.0);
+        assert!(texts(&rt).contains(&"Push to the app is off: set apns_topic in [console]".to_owned()));
     }
 
     #[test]
