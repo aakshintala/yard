@@ -556,9 +556,6 @@ pub struct Store {
     /// dispatcher last said: an alert to a role it cannot start is not
     /// reachable through an activation ([`Store::set_runner_up`]).
     runner_up: std::cell::Cell<bool>,
-    /// Set for a dispatcher pass: the owner's cards of its alerts wait for
-    /// its end ([`Store::hold_owner_cards`]).
-    hold_owner: std::cell::Cell<bool>,
     /// Whether the post being written keeps configured host names: set
     /// around an alert whose subject is the hosts.
     keep_hosts: std::cell::Cell<bool>,
@@ -741,7 +738,6 @@ impl Store {
             clock,
             ending: Default::default(),
             runner_up: std::cell::Cell::new(true),
-            hold_owner: std::cell::Cell::new(false),
             keep_hosts: std::cell::Cell::new(false),
             no_standing: std::cell::Cell::new(false),
             routing: ParkRouting::default(),

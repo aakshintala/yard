@@ -724,7 +724,6 @@ impl Store {
         after_minutes: u32,
         skip: &dyn Fn(&str) -> bool,
     ) -> Result<usize, StoreError> {
-        self.hold_owner_cards();
         let mut written = 0;
         for open in self.open_conditions()? {
             if open.alerted || skip(&open.name) {

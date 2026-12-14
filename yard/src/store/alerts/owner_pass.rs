@@ -21,16 +21,13 @@ impl Store {
     /// on it, whichever is later. More than three go as one card. Returns
     /// the cards written.
     pub fn alert_owner_quiet(&self, minutes: u32) -> Result<Vec<Post>, StoreError> {
-        self.hold_owner.set(false);
         self.joined(|| {
-            let mut due = self.due_held()?;
-            due.extend(self.due_after_start()?);
+            let mut due = self.due_after_start()?;
             let ids: Vec<i64> = self
                 .conn
                 .prepare(
                     "SELECT id FROM role_alerts
-                     WHERE ended_at IS NULL AND owner IS NULL AND post IS NOT NULL
-                       AND opening IS NULL ORDER BY id",
+                     WHERE ended_at IS NULL AND owner IS NULL AND post IS NOT NULL ORDER BY id",
                 )?
                 .query_map([], |row| row.get(0))?
                 .collect::<Result<_, _>>()?;
@@ -52,19 +49,6 @@ impl Store {
         })
     }
 
-    /// The alerts the owner's card of which this pass held back, with its
-    /// opening ([`Store::hold_owner_cards`]).
-    fn due_held(&self) -> Result<Vec<(i64, String)>, StoreError> {
-        Ok(self
-            .conn
-            .prepare(
-                "SELECT id, opening FROM role_alerts
-                 WHERE ended_at IS NULL AND owner IS NULL AND opening IS NOT NULL ORDER BY id",
-            )?
-            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
-            .collect::<Result<_, _>>()?)
-    }
-
     /// The alerts raised to a role in the window after `yardd` started,
     /// with the opening of their owner's card, once that window has passed:
     /// each whose role is not there now. Judged once a start.
@@ -79,8 +63,7 @@ impl Store {
             .conn
             .prepare(
                 "SELECT id, role, away FROM role_alerts
-                 WHERE ended_at IS NULL AND owner IS NULL AND post IS NOT NULL
-                   AND opening IS NULL ORDER BY id",
+                 WHERE ended_at IS NULL AND owner IS NULL AND post IS NOT NULL ORDER BY id",
             )?
             .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
             .collect::<Result<_, _>>()?;
@@ -310,69 +293,76 @@ mod tests {
     }
 
     #[test]
-    fn four_alerts_straight_to_the_owner_in_one_pass_go_as_one_card() {
-        let (store, _clock) = store();
-        // No wait, no activation: the role is not there, and no window holds.
-        store.hold_owner_cards();
-        let mut roots = Vec::new();
+    fn alerts_straight_to_the_owner_each_have_a_card_and_only_linked_ones_batch() {
+        let (store, clock) = store();
+        // No wait, no activation: the role is not there, so each goes at
+        // once as its own card, with its controls and no role thread.
         for key in ["github:a", "github:b", "github:c", "github:d"] {
-            let thread = raise(&store, key).unwrap().expect("its role's thread");
-            assert_eq!(thread.addressee, "switchyard");
-            roots.push(thread.id);
+            let card = raise(&store, key).unwrap().unwrap();
+            assert_eq!(card.addressee, "owner");
+            assert!(card.body.contains("Nothing is needed"), "{}", card.body);
         }
-        assert!(owner_alerts(&store).is_empty());
+        assert_eq!(owner_alerts(&store).len(), 4);
+        assert!(store.alert_owner_quiet(60).unwrap().is_empty());
+        // A mixed pass: four alerts with a role thread batch, each line
+        // linked, and the one straight to the owner stays its own card.
+        store.waiter_opened("switchyard", None).unwrap();
+        let roots: Vec<i64> = ["github:e", "github:f", "github:g", "github:h"]
+            .iter()
+            .map(|key| raise(&store, key).unwrap().unwrap().id)
+            .collect();
+        let own = store
+            .raise_alert(Raise {
+                kind: AlertKind::GithubRepo,
+                key: "github:i".to_string(),
+                card: Card {
+                    first: "About the role".to_string(),
+                    means: "x".to_string(),
+                    act: vec!["Do it.".to_string()],
+                    ..Card::default()
+                },
+                ticket: None,
+                subject: Some("switchyard".to_string()),
+                away: None,
+            })
+            .unwrap()
+            .unwrap();
+        assert!(own.body.contains("Do it."), "{}", own.body);
+        clock.advance(61 * MINUTE);
         let [card] = store.alert_owner_quiet(60).unwrap().try_into().unwrap();
         assert!(
             card.body.starts_with("4 things wait on you"),
             "{}",
             card.body
         );
-        assert!(
-            card.body
-                .contains("Switchyard would have had this and is not running.")
-        );
         for root in roots {
             assert!(card.body.contains(&format!("#{root}")), "{}", card.body);
         }
-        assert_eq!(owner_alerts(&store).len(), 1);
-        assert!(store.alert_owner_quiet(60).unwrap().is_empty());
-        // Outside a pass an alert goes at once.
-        assert!(raise(&store, "github:e").unwrap().is_some());
+        assert!(!card.body.contains("About the role"), "{}", card.body);
+        assert_eq!(owner_alerts(&store).len(), 6);
     }
 
     #[test]
-    fn a_held_alert_still_copies_to_the_roles_after_the_first() {
+    fn an_alert_straight_to_the_owner_still_copies_to_the_roles_after_the_first() {
         let (store, _clock) = store();
         let mut routing = store.routing.clone();
         routing.alerts.github_repo = crate::config::RoleList::of(&["switchyard", "flywheel"]);
         let store = store.with_routing(routing);
-        store.hold_owner_cards();
         raise(&store, "github:a").unwrap();
         assert_eq!(store.alert_copies("github:a").unwrap().len(), 1);
     }
 
     #[test]
-    fn a_condition_alert_for_an_absent_role_in_a_pass_is_kept_and_reaches_the_owner() {
+    fn a_condition_alert_for_an_absent_role_is_kept_and_reaches_the_owner() {
         let (store, clock) = store();
         store.condition_set("github:r", &[], None).unwrap();
         clock.advance(31 * MINUTE);
         assert_eq!(store.alert_due_conditions(30).unwrap(), 1);
         assert!(store.open_alert("github:r").unwrap().is_some(), "kept");
-        // Raised once: the next pass finds it alerted, and the owner's card
-        // comes at the pass's end.
+        // Raised once, and the owner has it.
         assert_eq!(store.alert_due_conditions(30).unwrap(), 0);
-        let [card] = store.alert_owner_quiet(60).unwrap().try_into().unwrap();
+        let [card] = owner_alerts(&store).try_into().unwrap();
         assert!(card.body.contains("not running"), "{}", card.body);
-    }
-
-    #[test]
-    fn two_held_alerts_go_one_by_one() {
-        let (store, _clock) = store();
-        store.hold_owner_cards();
-        for key in ["github:a", "github:b"] {
-            raise(&store, key).unwrap();
-        }
-        assert_eq!(store.alert_owner_quiet(60).unwrap().len(), 2);
     }
 
     #[test]
@@ -417,8 +407,8 @@ mod tests {
 
     #[test]
     fn a_batch_too_long_for_a_card_goes_on_a_second_card_with_every_link() {
-        let (store, _clock) = store();
-        store.hold_owner_cards();
+        let (store, clock) = store();
+        store.waiter_opened("switchyard", None).unwrap();
         for n in 0..40 {
             store
                 .raise_alert(Raise {
@@ -436,11 +426,12 @@ mod tests {
                 })
                 .unwrap();
         }
+        clock.advance(61 * MINUTE);
         let cards = store.alert_owner_quiet(60).unwrap();
         assert!(cards.len() > 1);
         let count: usize = cards
             .iter()
-            .map(|card| card.body.matches("not running.").count())
+            .map(|card| card.body.matches("Switchyard has had this for").count())
             .sum();
         assert_eq!(count, 40);
     }

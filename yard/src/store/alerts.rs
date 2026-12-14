@@ -156,14 +156,9 @@ impl Store {
                 )),
                 false => None,
             };
-            // In a dispatcher pass the owner's cards wait for its end, so
-            // more than three go as one ([`Store::alert_owner_quiet`]).
-            let held = self.hold_owner.get()
-                && opening.is_some()
-                && raise.kind != AlertKind::ActivationFailed;
             self.conn.execute(
-                "INSERT INTO role_alerts (kind, key, role, ticket, card, at, away, opening)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                "INSERT INTO role_alerts (kind, key, role, ticket, card, at, away)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
                 params![
                     raise.kind.word(),
                     raise.key,
@@ -172,15 +167,14 @@ impl Store {
                     serde_json::to_string(&raise.card)?,
                     self.now().0,
                     raise.away,
-                    opening.as_ref().filter(|_| held),
                 ],
             )?;
             let id = self.conn.last_insert_rowid();
-            // A held alert's role thread is written now, with its copies:
-            // the owner's batch card links to it. Only the owner's card waits.
+            // An alert the owner has at once has no role thread, so it has
+            // its own card and is not a line of a batch.
             let post = match opening {
-                Some(opening) if !held => self.owner_card_of(id, &opening, None)?,
-                _ => {
+                Some(opening) => self.owner_card_of(id, &opening, None)?,
+                None => {
                     let card = role_card(&raise.card).keyed(&raise.key);
                     let post =
                         self.write_card(PostKind::Alert, &role, raise.ticket, None, &card)?;
@@ -363,12 +357,6 @@ impl Store {
             [],
         )?;
         Ok(())
-    }
-
-    /// Hold the owner's cards of alerts raised from now until the next
-    /// [`Store::alert_owner_quiet`]: the dispatcher's pass sets it first.
-    pub fn hold_owner_cards(&self) {
-        self.hold_owner.set(true);
     }
 
     /// Whether the job runner that starts activations is up: `yardd`'s
