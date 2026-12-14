@@ -59,10 +59,6 @@ const APP_CSS: &str = include_str!("../../console/app.css");
 /// each answer was recorded.
 const RECORDED_ANSWERS_DAYS: i64 = 30;
 
-/// A running job that started longer ago than this counts as `stuck` on
-/// `GET /api/system`.
-const STUCK_MS: i64 = 60 * 60 * 1000;
-
 /// The network API: one `Request` per `POST`, with a bearer token
 /// (identities.md, section 2).
 pub const COMMAND: &str = "/v1/command";
@@ -606,12 +602,19 @@ impl Console {
                     writes::Target::Open | writes::Target::Permission(_) | writes::Target::Settings
                 ))
         {
-            // `by` is there only for a write past the tiers.
-            return match (&by, method) {
-                (Some(by), "POST") => self.write(&write, by, content_type, body),
-                _ => {
+            // `by` is there only for a write past the tiers. A reaction is
+            // taken back by a `DELETE` of the path that adds it.
+            return match (&by, method, write) {
+                (Some(by), "POST", write) => self.write(&write, by, content_type, body),
+                (Some(by), "DELETE", writes::Target::React(id)) => {
+                    self.write(&writes::Target::Unreact(id), by, content_type, body)
+                }
+                (_, _, write) => {
                     let mut answer = Answer::error(405, true);
-                    answer.allow = Some("POST");
+                    answer.allow = Some(match write {
+                        writes::Target::React(_) => "POST, DELETE",
+                        _ => "POST",
+                    });
                     answer
                 }
             };
@@ -910,7 +913,7 @@ impl Console {
                     let triage = config.triage();
                     let limits = config.summary_limits();
                     by.run(&store, || {
-                        writes::run(&store, &roles, triage, target, body, limits)
+                        writes::run(&store, &roles, triage, target, body, by.signed(), limits)
                     })
                 }),
         };
@@ -1055,6 +1058,10 @@ impl Console {
         let state = self.shared.lock().clone();
         let run = store.yardd_run_now()?;
         let up_since = run.as_ref().map(|run| run.started_at.0);
+        // A running job that started longer ago than `console.stuck_minutes`
+        // in force counts as stuck.
+        let stuck_minutes = crate::settings::in_force(&config, &store)?.stuck_minutes();
+        let stuck_ms = i64::from(stuck_minutes) * 60 * 1000;
         // Tickets waiting on each host, by what refused them: each ticket
         // has at most one open row, so a row is a ticket.
         let mut waits_on: std::collections::BTreeMap<(String, &str), usize> =
@@ -1292,7 +1299,7 @@ impl Console {
                 "since": state.paused_since.map(|at| at.0),
             },
             "merging": tickets::merging(&store)?,
-            "stuck": store.jobs_running_since(Timestamp(self.clock.now().0 - STUCK_MS))?,
+            "stuck": store.jobs_running_since(Timestamp(self.clock.now().0 - stuck_ms))?,
             "waiting": tickets::waiting(&store)?,
             "mains": mains,
             "conditions": conditions,

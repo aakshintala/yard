@@ -220,7 +220,7 @@ Moved after a lane wait. A placed ticket that parks gives up its lane (contracts
 | Rule | Detail |
 |---|---|
 | Which tickets | A placed ticket with no host mark and no job running or pending, that is not parked, held or blocked, and whose open `ticket_waits` row (worker.md section 6b) is `lane_cap` with cause `placed`, on its placed host, open for at least `service.lane_wait_move_secs` (settings.md; default 1800, and 0 turns the move off). A host mark is a role's choice of host, so a marked ticket is never moved this way |
-| Where it goes | Another connected host that lists the ticket's repo (`capacity.repos`), has a lane free once its own placed tickets that can run this tick have theirs, and is not refusing on memory, disk, CPU or tools (worker.md section 6b, `memory`, `disk`, `cpu`, `no_tools`). Of those, the one with the most free lanes, ties in config order, as worker.md section 6 places a ready ticket. With none, the ticket keeps waiting and the next tick looks again |
+| Where it goes | Another connected host that lists the ticket's repo (`capacity.repos`), takes the ticket by the claim rules of identities.md section 3 (so an `only_marked` host, which takes only tickets marked for it, is never a target), has a lane free once its own placed tickets that can run this tick have theirs, and is not refusing on memory, disk, CPU or tools (worker.md section 6b, `memory`, `disk`, `cpu`, `no_tools`). Of those, the one with the most free lanes, ties in config order, as worker.md section 6 places a ready ticket. With none, the ticket keeps waiting and the next tick looks again |
 | Saved work | Only a move that would go ahead without `--from-branch` by the Unsaved work row above: a `wip.saved` follows the last job's end, or no job of the ticket has ended. `yardd` never gives work up. A ticket it cannot move for this keeps waiting where it is, and its wait row's `detail` says `not moved: no save after the last job` |
 | What is written | `placement.moved` as for a mark, with `by: "yardd"` and `why: "lane_wait"`, in one transaction with the release of every claim on the ticket. No mark is set, so a later wait may move the ticket again |
 | On the new host | The dispatcher claims the ticket there and starts its job in the same tick, ahead of unstarted tickets (order.md section 3, `placed`), so the lane it moved for is not taken by fresh work first |
@@ -240,7 +240,21 @@ UNVERIFIED: that an installation token with `contents` write may push to a ref u
 
 Not yet done: the by-hand check above. The build of the saved ref could not run it, because it needs the agents App's installation token. The code saves to the ref, and a worktree made with no local branch starts from it; until this check passes, neither has run against GitHub.
 
-A ticket that can run only on some hosts is not a park: it carries the `host:<name>` mark from the start, set by whoever files it or by flywheel.
+Work a lane cannot do is split at filing. A ticket whose work needs something no lane has parks, and a role then does the step itself, often in minutes: t-738 asked a lane to hide the owner's running app through System Events, which waits on an Accessibility grant only the owner can give, and t-622 ran on the box when its figures had to come from the Mac. Each such park costs a lane run and a role's turn. So whoever files a ticket checks its work against this table first:
+
+| The work needs | At filing |
+|---|---|
+| macOS, a window, or figures from the Mac | The `host:mac` mark from the start: `yard ticket new --host <name>`, with the refusals of `yard ticket mark` (identities.md section 3). A Mac lane runs in the owner's login session, so it can open windows; the box has no display |
+| A step on the keep list: a permission grant such as Accessibility or Screen Recording, sudo on the Mac, a login, hardware, spend | That step is not in the ticket. It goes to the owner on a card. When the lane's part needs the step done first, the ticket is held (`yard ticket hold`) until it is |
+| Driving the owner's running app, or reading figures from it | A ticket that gives the app its own way to do it, a flag or a command, so a lane drives a copy it starts itself (t-763) |
+| A role's own access: box sudo under a ratified decision, a measurement on a running host | The role does it, and files a ticket only for code that follows from it |
+| A person's judgement: does it look right, is it smooth | The lane makes what is judged (a screenshot, a recording, figures) and a Done-when box names it. The judgement goes to the owner on a card |
+
+The test for the filer: every Done-when box is one a lane can check on the host the ticket is marked for. A box that cannot be written that way marks a split. A park that turns out to be one of these rows is split the same way by its taker, not unparked with a note.
+
+Rejected:
+- Host capabilities (`mac`, `gui`, `owner_present`) in place of the host mark. With one Mac, `mac` and `gui` name the same host `host:mac` names, and `owner_present` names a step no lane should wait on. Capabilities come back when a second Mac or a second host with a display joins.
+- `yardd` refusing a ticket whose text names a keep-list step. Tickets that only discuss sudo or a grant would be refused too; the filer's check is the rule.
 
 A park that needs code no lane can write, such as a fix to yard itself, becomes a ticket the role files, with the parked ticket blocked on it.
 
