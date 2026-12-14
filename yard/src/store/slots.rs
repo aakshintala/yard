@@ -58,6 +58,9 @@ impl Store {
             ],
         )?;
         self.note_start(&hold.host, kept > 0 && hold.claim_by_ms.is_none())?;
+        if kept > 0 {
+            self.note_build(hold)?;
+        }
         Ok(())
     }
 
@@ -82,6 +85,7 @@ impl Store {
              WHERE key = ?1",
             params![key, pid, self.now().0],
         )?;
+        self.note_build_claimed(key)?;
         let host: Option<String> = self
             .conn
             .query_row("SELECT host FROM slot_holds WHERE key = ?1", [key], |row| {
@@ -133,6 +137,7 @@ impl Store {
     pub fn drop_slot_hold(&self, key: &str) -> Result<(), StoreError> {
         self.conn
             .execute("DELETE FROM slot_holds WHERE key = ?1", [key])?;
+        self.note_build_freed(key)?;
         Ok(())
     }
 

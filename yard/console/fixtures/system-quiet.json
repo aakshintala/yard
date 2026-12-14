@@ -73,6 +73,7 @@
       "worker_token": null
     }
   ],
+  "repo_hosts": [],
   "launching": {
     "on": true,
     "paused_by": null,

@@ -78,6 +78,7 @@
       }
     }
   ],
+  "repo_hosts": [],
   "launching": {
     "on": true,
     "paused_by": null,
