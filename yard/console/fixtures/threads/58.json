@@ -35,7 +35,10 @@
       "kind": "alert",
       "text": "Fixed by pinning the time zone.",
       "detail": null,
-      "card": false,
+      "card_rule": false,
+      "card": null,
+      "card_text": null,
+      "card_answer": null,
       "headline": "Fixed by pinning the time zone. Watching for a week.",
       "tags": [],
       "cc": [],
@@ -46,7 +49,8 @@
       "to": null,
       "picked_up": [],
       "picked_up_by_all": false,
-      "files": []
+      "files": [],
+      "reactions": []
     }
   ],
   "summary": {
@@ -65,5 +69,6 @@
   "root_more": false,
   "repliers": [],
   "unread": false,
+  "reactions": [],
   "activity": []
 }

@@ -10,6 +10,7 @@ pub mod actor;
 pub mod authz;
 pub mod console;
 pub mod dead_holds;
+pub mod deploy_pick;
 pub mod gate;
 pub mod hold;
 pub mod hosts;
@@ -759,6 +760,7 @@ pub fn run_pass_on(
         lease: config.lease(),
         queue: config.lease() / 2,
         retry: Duration::from_secs(config.service.wait_secs),
+        spend_factor: config.limits.spend_factor,
     };
     let of = |config: &Config| conductor_config(config, &repo, host, &held_by);
     let cache: std::cell::RefCell<Option<(Arc<Config>, Rc<conductor::Config>)>> =
@@ -862,6 +864,7 @@ fn conductor_config(config: &Config, repo: &str, host: &str, held_by: &str) -> c
         dispatch_stop_after: config.dispatch_stop_after,
         failed_test_pattern: settings.and_then(|repo| repo.failed_test_pattern.clone()),
         second_review: settings.and_then(|repo| repo.second_review_gate()),
+        limits: config.limits,
     }
 }
 

@@ -58,6 +58,7 @@ The keep list has these names and no others. `--keep-list` refuses any other nam
 | `job retool` (worker.md, section 9; `--why` required, a `report` to flywheel when another name runs it) | yes | yes | yes | yes | yes | | | |
 | `job show` | yes | yes | yes | yes | yes | | | |
 | `tools deploy` (worker.md, section 9; no grant) | | yes | yes | yes | yes | | | |
+| `deploy pick` (worker.md, section 9a; read-only) | | yes | yes | yes | yes | | | |
 | `host forget` (worker.md) | | yes | yes | yes | yes | | | |
 | `caps` (repos.md) | | yes | yes | yes | yes | | | |
 | `settings` (settings.md) | | yes | yes | yes | yes | | | |
