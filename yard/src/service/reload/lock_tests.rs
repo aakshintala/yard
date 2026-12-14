@@ -48,6 +48,7 @@ fn close_from_another_process(database: &std::path::Path) {
 /// deletes the WAL if it finds itself alone.
 #[test]
 fn a_read_write_connection_opens_and_closes() {
+    // hermetic: the test below sets it for this child process.
     let Some(database) = std::env::var_os(CLOSER_DATABASE) else {
         return;
     };
