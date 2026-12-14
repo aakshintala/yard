@@ -2227,6 +2227,8 @@ pub fn started(
     shared.lock().restore_pause(store)?;
     // No wait of an earlier run is still open.
     store.waiters_reset()?;
+    // Every role is present for `[alerts] present_minutes` from now.
+    store.service_started()?;
     // No session from before the start can take an owner's answer
     // (D-283-1, 1).
     store.expire_permissions(None, crate::store::ExpiredWhy::Restart)?;

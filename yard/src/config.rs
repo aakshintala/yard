@@ -636,6 +636,10 @@ pub struct Alerts {
     /// it. At least 1.
     #[serde(default = "default_owner_after_minutes")]
     pub owner_after_minutes: u32,
+    /// Minutes a role counts as present after its last `yard wait` ended or
+    /// its last write, and every role after `yardd` starts. At least 1.
+    #[serde(default = "default_present_minutes")]
+    pub present_minutes: u32,
 }
 
 impl Default for Alerts {
@@ -647,6 +651,7 @@ impl Default for Alerts {
             token_cap: default_pacing_role(),
             activation_failed: default_machines_role(),
             owner_after_minutes: default_owner_after_minutes(),
+            present_minutes: default_present_minutes(),
         }
     }
 }
@@ -674,6 +679,10 @@ fn default_pacing_role() -> String {
 
 fn default_owner_after_minutes() -> u32 {
     60
+}
+
+fn default_present_minutes() -> u32 {
+    20
 }
 
 /// `[tickets]`: who hears of a ticket whose filer is not a role, and how
@@ -4083,6 +4092,11 @@ impl Config {
                 "[alerts] owner_after_minutes is 0: it is at least 1",
             ));
         }
+        if config.alerts.present_minutes == 0 {
+            return Err(serde::de::Error::custom(
+                "[alerts] present_minutes is 0: it is at least 1",
+            ));
+        }
         if let Some(console) = &config.console {
             if let Some(role) = &console.yardd_replies_to
                 && !config.role_names().contains(&role.as_str())
@@ -4336,6 +4350,8 @@ pub(crate) mod testing {
     }
 }
 
+#[cfg(test)]
+mod alerts_tests;
 #[cfg(test)]
 mod cpu_tests;
 
@@ -6470,53 +6486,6 @@ type = "merge"
         let set = format!("{on}idle_close_days = 14\n");
         let config = Config::parse(&set, Path::new("")).unwrap();
         assert_eq!(config.idle_close_days(), 14, "an explicit value is kept");
-    }
-
-    #[test]
-    fn alerts_name_configured_roles_and_wait_at_least_a_minute_for_the_owner() {
-        let text = testing::text("yard.db");
-        let alerts = Config::parse(&text, Path::new(""))
-            .unwrap()
-            .park_routing()
-            .alerts;
-        assert_eq!(alerts.host, "switchyard");
-        assert_eq!(alerts.github_repo, "switchyard");
-        assert_eq!(alerts.ci_queued, "switchyard");
-        assert_eq!(alerts.token_cap, "flywheel");
-        assert_eq!(alerts.activation_failed, "switchyard");
-        assert_eq!(alerts.owner_after_minutes, 60);
-        let set = format!(
-            "{text}\n[roles.machines]\n\n[alerts]\nhost = \"machines\"\ntoken_cap = \"surveyor\"\n\
-             owner_after_minutes = 5\n"
-        );
-        let alerts = Config::parse(&set, Path::new("")).unwrap().alerts;
-        assert_eq!(
-            (
-                alerts.host.as_str(),
-                alerts.token_cap.as_str(),
-                alerts.owner_after_minutes
-            ),
-            ("machines", "surveyor", 5)
-        );
-        for key in [
-            "host",
-            "github_repo",
-            "ci_queued",
-            "token_cap",
-            "activation_failed",
-        ] {
-            let bad = format!("{text}\n[alerts]\n{key} = \"nobody\"\n");
-            let error = Config::parse(&bad, Path::new("")).unwrap_err().to_string();
-            assert!(
-                error.contains(&format!(
-                    "[alerts] {key} = \"nobody\" names no configured role"
-                )),
-                "{error}"
-            );
-        }
-        let zero = format!("{text}\n[alerts]\nowner_after_minutes = 0\n");
-        let error = Config::parse(&zero, Path::new("")).unwrap_err().to_string();
-        assert!(error.contains("owner_after_minutes is 0"), "{error}");
     }
 
     #[test]

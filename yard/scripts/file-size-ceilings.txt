@@ -917,3 +917,7 @@
 1971 yard/src/cli/tests/board.rs
 # t-778: the tests that unpark refuses a questions park, with or without a ruling or --recheck, stay beside the parked_on_questions tests
 2363 yard/src/cli/tests/parks.rs
+# t-793: started() records when yardd started, so every role is present for alerts.present_minutes after it
+2774 yard/src/service/mod.rs
+# t-793: alerts.present_minutes joins FIXED, the key list and the shown values, with its bound and tests
+2054 yard/src/settings.rs
