@@ -52,6 +52,7 @@ use crate::types::{TicketId, Timestamp};
 
 pub mod builds;
 mod cpu;
+pub mod quota_feed;
 pub mod release;
 mod waits;
 pub use waits::{HeldFor, LaneKey, Refusal, Unplaced, placed_word, wait_waiting};
@@ -114,6 +115,8 @@ pub struct Dispatcher {
     /// Where the once-per-ticket "placed nowhere" line goes; stderr unless a
     /// test takes it.
     unplaced_log: Box<dyn Fn(&str) + Send>,
+    /// The `[quota] feed`'s background reader.
+    quota_feed: quota_feed::Reader,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -154,6 +157,7 @@ impl Dispatcher {
             last_poll: HashMap::new(),
             releases: release::Reads::default(),
             unplaced_log: Box::new(|line| eprintln!("{line}")),
+            quota_feed: quota_feed::Reader::live(),
         };
         dispatcher.start_releases();
         Ok(dispatcher)
@@ -162,6 +166,11 @@ impl Dispatcher {
     /// Send the "placed nowhere" lines to `sink` instead of stderr.
     pub fn log_unplaced_to(&mut self, sink: impl Fn(&str) + Send + 'static) {
         self.unplaced_log = Box::new(sink);
+    }
+
+    /// Read the `[quota] feed` through `fetch` instead of over HTTP.
+    pub fn read_quota_feed_with(&mut self, fetch: quota_feed::Fetch) {
+        self.quota_feed = quota_feed::Reader::new(fetch);
     }
 
     /// Tick forever, `tick_secs` apart. A tick that panics is logged and
@@ -173,7 +182,24 @@ impl Dispatcher {
                 Ok(Err(error)) => eprintln!("yardd: dispatcher: {error}"),
                 Err(panic) => eprintln!("yardd: dispatcher: a tick panicked: {}", said(&*panic)),
             }
-            std::thread::sleep(Duration::from_secs(self.live.get().service.tick_secs));
+            self.pause(std::thread::sleep);
+        }
+    }
+
+    /// Wait out `tick_secs`, a second at a time, giving the quota feed's
+    /// reader a turn after each: reads start every `[quota] refresh_secs`
+    /// and finished ones are stored at once, whatever the tick's length.
+    fn pause(&mut self, mut sleep: impl FnMut(Duration)) {
+        let tick = Duration::from_secs(self.live.get().service.tick_secs);
+        let start = self.clock.monotonic();
+        loop {
+            let waited = self.clock.monotonic().saturating_sub(start);
+            if waited >= tick {
+                return;
+            }
+            sleep(Duration::from_secs(1).min(tick - waited));
+            let now = self.clock.monotonic();
+            self.quota_feed.turn(&self.store, &self.config.quota, now);
         }
     }
 
@@ -302,6 +328,8 @@ impl Dispatcher {
             eprintln!("yardd: recording the tick: {error}");
         }
         self.clear_builds(now);
+        let since = self.clock.monotonic();
+        self.quota_feed.turn(&self.store, &self.config.quota, since);
         let launched = self.launch();
         self.read_guards();
         backup?;
@@ -1279,7 +1307,12 @@ impl Dispatcher {
             }
         }
         let now = self.clock.monotonic();
-        let quota = self.store.quota_view()?;
+        // Launching reads `critical` as out: a ticket not yet in flight does
+        // not start on a provider kept for those that are (models.md, section 3).
+        // A ticket with a job already started is in flight, and is read with
+        // `critical` passing, as its conductor reads it.
+        let in_flight_quota = self.store.quota_view(&self.config.quota)?;
+        let quota = in_flight_quota.clone().launching();
         let mut out_of_quota_skipped: BTreeMap<String, Vec<(TicketId, Vec<String>)>> =
             BTreeMap::new();
         // The ready tickets no host fits, by the first step none can run,
@@ -1445,7 +1478,9 @@ impl Dispatcher {
                 if is_ready && !closing.contains(&id) {
                     let events = self.store.events(id)?;
                     let on = host.as_deref().unwrap_or(&self.config.service.host);
-                    if let Some((kind, out)) = self.out_of_quota(&quota, &ticket, &events, on) {
+                    let started = self.store.jobs(id)?.iter().any(crate::store::Job::started);
+                    let view = if started { &in_flight_quota } else { &quota };
+                    if let Some((kind, out)) = self.out_of_quota(view, &ticket, &events, on) {
                         let waiting = Waiting::new(Reason::NoModel)
                             .on(on)
                             .cause(kind.to_string())
@@ -3058,7 +3093,7 @@ impl Dispatcher {
         events: &[EventRow],
         host: &str,
     ) -> Option<(JobKind, Vec<String>)> {
-        if quota.out.is_empty() {
+        if quota.is_clear() {
             return None;
         }
         let events: Vec<Event> = events
@@ -3087,7 +3122,10 @@ impl Dispatcher {
                 .harness
                 .as_ref()
                 .is_some_and(|harness| ticket.not_harness.contains(harness));
-            match (marked, quota.out.get(&entry.provider())) {
+            match (
+                marked,
+                quota.bar(&entry.provider(), entry.quota_key.as_deref()),
+            ) {
                 (true, _) => {}
                 (false, Some(why)) if !out.contains(why) => out.push(why.clone()),
                 (false, Some(_)) => {}
@@ -3496,6 +3534,7 @@ mod tests {
     mod builds;
     mod cpu;
     mod main_read;
+    mod quota_feed;
     mod stops;
     mod wait_rows;
 
@@ -4267,7 +4306,7 @@ mod tests {
             _: crate::types::Tier,
             quota: &crate::ports::job_runner::QuotaView,
         ) -> Option<crate::ports::job_runner::Pick> {
-            let out = quota.out["p-out"].clone();
+            let out = quota.held["p-out"].clone();
             Some(crate::ports::job_runner::Pick {
                 chosen: None,
                 skipped: vec![
@@ -4337,7 +4376,7 @@ mod tests {
         let later = Timestamp(10_000_000);
         store.quota_depleted("p-x", later).unwrap();
         store.quota_depleted("p-y", later).unwrap();
-        let out = store.quota_view().unwrap().out;
+        let out = store.quota_view(&config.quota).unwrap().held;
         store
             .quota_keep("quota:build", &[(flying, vec![out["p-x"].clone()])], |_| {
                 true

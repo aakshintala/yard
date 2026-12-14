@@ -22,6 +22,7 @@ mod board;
 mod charter;
 mod commands;
 mod decisions;
+mod export;
 mod model_move;
 mod parks;
 mod red_main_verify;
@@ -467,6 +468,7 @@ fn first_diagnosis_on(world: &mut World, first: &[(&str, Option<&str>)]) {
             effort: entry.effort.clone(),
             family: "family-a".to_string(),
             provider: entry.provider(),
+            quota_key: entry.quota_key.clone(),
         })
         .collect();
     world.jobs.use_list(JobKind::Diagnose, Tier::Normal, list);

@@ -168,6 +168,7 @@ pub(crate) fn models(
         effort: model.effort.clone(),
         family: model.family.clone(),
         provider: model.provider(),
+        quota_key: model.quota_key.clone(),
         harness: model.harness.clone(),
     };
     let steps = [

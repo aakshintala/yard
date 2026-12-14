@@ -58,6 +58,7 @@ mod live;
 mod park;
 mod roles;
 mod stop;
+mod thread_export;
 mod ticket_args;
 mod tickets;
 pub use activation::*;
@@ -68,6 +69,7 @@ pub use live::*;
 pub use park::*;
 pub use roles::*;
 pub use stop::*;
+pub use thread_export::export_topic;
 pub use ticket_args::*;
 pub(crate) use tickets::*;
 
@@ -596,10 +598,27 @@ pub enum Command {
         command: ImportCommand,
     },
     /// Send a repo's open tickets back to their issues for the old tools
-    /// (`docs/design/move.md`, section 8).
+    /// (`docs/design/move.md`, section 8), or with `--topic` print a thread
+    /// as Markdown (contracts.md, Board). A subcommand or `--topic`, never
+    /// both.
+    #[command(args_conflicts_with_subcommands = true, arg_required_else_help = true)]
     Export {
         #[command(subcommand)]
-        command: ExportCommand,
+        command: Option<ExportCommand>,
+        /// Print this thread as Markdown: its root, or any post in it. A
+        /// read, open to whoever may `yard read --topic` it.
+        #[arg(long)]
+        #[serde(default)]
+        topic: Option<i64>,
+        /// With `--topic`: write the Markdown to this file, not stdout.
+        /// Refused when the file exists, unless `--force`.
+        #[arg(long, requires = "topic")]
+        #[serde(default)]
+        out: Option<PathBuf>,
+        /// With `--out`: overwrite a file that exists.
+        #[arg(long, requires = "out")]
+        #[serde(default)]
+        force: bool,
     },
     /// Search and read the closed issues and comments the import archived
     /// (`docs/design/move.md`, section 3). Read-only; never a ticket.
@@ -857,6 +876,7 @@ fn delegated_refuses_writes(
 fn reads_only(command: &Command) -> bool {
     match command {
         Command::Read { .. }
+        | Command::Export { topic: Some(_), .. }
         | Command::Events { .. }
         | Command::Wait { .. }
         | Command::Waits { .. }
@@ -958,12 +978,7 @@ pub fn run(cli: &Cli) -> Result<Output, CliError> {
     if cli.direct {
         let yard = std::env::current_exe().map_err(CliError::Exe)?;
         let output = run_live(cli, &yard)?;
-        return match &cli.command {
-            Command::Park {
-                command: ParkCommand::Bundle { out, .. },
-            } => write_bundle(output, out),
-            _ => Ok(output),
-        };
+        return written(&cli.command, output);
     }
     let config = cli.config.as_deref().map(Config::load).transpose()?;
     let token = token(config.as_ref(), &env_token)?;
@@ -1033,11 +1048,21 @@ pub fn run(cli: &Cli) -> Result<Output, CliError> {
             &mut |line| eprintln!("yard: {line}"),
         );
     }
-    let output = send(config.as_ref(), &request)?;
-    match &cli.command {
+    written(&cli.command, send(config.as_ref(), &request)?)
+}
+
+/// What yardd answered, with a file the command names written by the
+/// caller: yardd is told no path.
+fn written(command: &Command, output: Output) -> Result<Output, CliError> {
+    match command {
         Command::Park {
             command: ParkCommand::Bundle { out, .. },
         } => write_bundle(output, out),
+        Command::Export {
+            out: Some(out),
+            force,
+            ..
+        } => thread_export::write_out(output, out, *force),
         _ => Ok(output),
     }
 }
@@ -1364,6 +1389,9 @@ pub(crate) fn request(command: &Command) -> Result<Request, CliError> {
     {
         *out = PathBuf::from("-");
     }
+    if let Command::Export { out, .. } = &mut command {
+        *out = None;
+    }
     let file = match &mut command {
         Command::Ticket {
             command: TicketCommand::New(new),
@@ -1484,7 +1512,9 @@ pub fn execute(command: &Command, env: &Env<'_>, stdin: &mut dyn Read) -> Result
         Command::Import { command } => {
             import_command(command, env.store, env.config, env.github, stdin)
         }
-        Command::Export { .. }
+        Command::Export {
+            command: Some(_), ..
+        }
         | Command::Ticket {
             command: TicketCommand::Return { .. },
         } => move_out(command, env.store, env.config, env.git, env.github),
@@ -1576,7 +1606,8 @@ pub fn move_out(
 ) -> Result<Output, CliError> {
     let report = match command {
         Command::Export {
-            command: ExportCommand::Github { repo, .. },
+            command: Some(ExportCommand::Github { repo, .. }),
+            ..
         } => crate::export::github(store, config, git, github, repo)?,
         Command::Ticket {
             command: TicketCommand::Return { ticket, why, by },
@@ -1745,6 +1776,12 @@ pub fn execute_store_on(
         Command::Run { .. } => Err(CliError::NeedsService("run")),
         Command::Adopt { .. } => Err(CliError::NeedsService("adopt")),
         Command::Import { .. } => Err(CliError::NeedsService("import")),
+        Command::Export {
+            topic: Some(topic), ..
+        } => export_topic(store, *topic),
+        Command::Export { command: None, .. } => Err(CliError::Usage(
+            "yard export takes a subcommand or --topic".to_string(),
+        )),
         Command::Export { .. } => Err(CliError::NeedsService("export")),
         Command::Pause { .. } => Err(CliError::NeedsService("pause")),
         Command::Resume { .. } => Err(CliError::NeedsService("resume")),

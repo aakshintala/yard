@@ -231,6 +231,8 @@ pub fn refusal(store: &Store, role: &str, command: &Command, stdin: &str) -> Opt
     let allowed = match command {
         Command::Events { .. }
         | Command::Read(_)
+        // A thread as Markdown is a read, as `read --topic` is.
+        | Command::Export { topic: Some(_), .. }
         | Command::Status { .. }
         | Command::Wait { .. }
         | Command::Improve { .. }
@@ -368,6 +370,14 @@ mod tests {
             .chain(args.iter().copied());
         let cli = crate::cli::Cli::try_parse_from(args).unwrap();
         refusal(&store, ROLE, &cli.command, "")
+    }
+
+    #[test]
+    fn a_thread_export_is_a_read_an_improve_run_may_make() {
+        assert_eq!(refused(&["read", "--topic", "1"]), None);
+        assert_eq!(refused(&["export", "--topic", "1"]), None);
+        // The GitHub export writes issues: not a read.
+        assert!(refused(&["export", "github", "example/widgets", "--by", ROLE]).is_some());
     }
 
     #[test]
