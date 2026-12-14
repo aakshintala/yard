@@ -65,7 +65,7 @@ The keep list has these names and no others. `--keep-list` refuses any other nam
 | `cache clear` (repos.md) | | yes | yes | yes | yes | | | |
 | `set`, `settings` (settings.md) | | yes | yes | yes | yes | | | |
 | `config reload` (settings.md) | | yes | | | | | | |
-| `slot run` (repos.md) | | | | | | own, on its host | held | |
+| `slot run` (repos.md; a reviewer job's token too, for its own job on its host, copying nothing back: pipeline.md) | | | | | | own, on its host | held | |
 | `commitment add`, `done`, `drop` (roles.md) | | yes | own role | own role | own role | | | |
 | `lesson add`, `rescope`, `retire` (roles.md) | | yes | own role | own role | own role | | | |
 | `commitment list`, `lesson list` (roles.md) | yes | yes | yes | yes | yes | yes | yes | yes |
