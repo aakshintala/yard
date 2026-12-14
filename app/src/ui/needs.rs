@@ -41,7 +41,7 @@ pub(super) fn recorded(nav: &Nav, k: &Kit) -> Option<El> {
         n => format!("{n} answers roles recorded in your name wait for you to confirm."),
     };
     Some(
-        home::press_row("needs-recorded".into(), line.clone(), super::system::open).child(
+        home::press_row("needs-recorded".into(), line.clone(), super::system::open_answers).child(
             text(line)
                 .font(k.ty.ui)
                 .color(k.c.text_base)

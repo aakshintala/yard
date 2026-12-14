@@ -16,7 +16,7 @@ mark-owner "" 16 -191 28 28 empty
 - "Surveyor put this in Identities and added design." 16 -119 358 12 empty
 - "Design" 54 -91 43 20 empty
 - "11:14" 103 -87 24 12 empty
-- "The prompt proves your device made one approval. The roles' sessions run as the same user that owns \u{2066}yard's\u{2069} records, so a session that set out to forge an answer would not go through the console at all." 54 -69 320 112 bg=#e0e0e0 ink=#e0e0e0
+- "The prompt proves your device made one approval. The roles' sessions run as the same user that owns \u{2066}yard's\u{2069} records, so a session that set out to forge an answer would not go through the console at all." 54 -69 320 112 cut by the top
 - "\u{2066}Sign-in\u{2069} by passkey stays. <img src=\"\u{2066}https://example.invalid/x.png\u{2069}\"> \u{2066}<script>alert(1)</script>\u{2069} is how a page would try to load more, and this one does not. Nor do" 54 55 320 90 bg=#e0e0e0 ink=#202020
 - "a diagram" 54 169 66 22 bg=#e0e0e0 ink=#202020
 - ", run it or open it." 54 215 320 22 bg=#e0e0e0 ink=#202020

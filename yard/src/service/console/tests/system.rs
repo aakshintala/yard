@@ -3,7 +3,7 @@
 
 use super::tickets::{LEASE, append, json_of, sha};
 use super::*;
-use crate::conductor::Event;
+use crate::conductor::{Event, ParkReason, ParkReport, Step};
 use crate::ports::git::Worktree;
 use crate::ports::job_runner::JobKind;
 use crate::store::ReviewKind;
@@ -164,20 +164,24 @@ fn api_system_serves_merging_stuck_and_each_kind_of_waiting() {
         value["waiting"],
         json!([
             {"ticket": on_owner.to_string(), "title": "On the owner", "kind": "owner",
-             "on": "owner", "since": owner_since, "why": null},
+             "on": "owner", "since": owner_since, "why": null,
+             "park": {"reason": "CI failed", "cause": "The checks failed and the fix did not hold"}},
             {"ticket": on_role.to_string(), "title": "On a role", "kind": "role",
-             "on": "surveyor", "since": role_since, "why": null},
+             "on": "surveyor", "since": role_since, "why": null,
+             "park": {"reason": "CI failed", "cause": "The checks failed and the fix did not hold"}},
             {"ticket": both.to_string(), "title": "Parked and blocked", "kind": "role",
-             "on": "flywheel", "since": both_since, "why": null},
+             "on": "flywheel", "since": both_since, "why": null,
+             "park": {"reason": "CI failed", "cause": "The checks failed and the fix did not hold"}},
             {"ticket": blocked.to_string(), "title": "Blocked", "kind": "blocker",
-             "on": format!("{blocker}, {other}"), "since": blocked_since, "why": null},
+             "on": format!("{blocker}, {other}"), "since": blocked_since, "why": null,
+             "park": null},
             // The blockers are ready, with no lane, and not looked at yet.
             {"ticket": blocker.to_string(), "title": "Blocker", "kind": "ready",
              "on": null, "since": world.store.ticket(blocker).unwrap().created_at.0,
-             "why": null},
+             "why": null, "park": null},
             {"ticket": other.to_string(), "title": "Other blocker", "kind": "ready",
              "on": null, "since": world.store.ticket(other).unwrap().created_at.0,
-             "why": null},
+             "why": null, "park": null},
         ])
     );
 
@@ -196,6 +200,153 @@ fn api_system_serves_merging_stuck_and_each_kind_of_waiting() {
         ["owner", "role", "role", "ready"],
         "the blocked one is ready now"
     );
+}
+
+/// A ticket stopped the way the conductor stops it: its `parked` row is a
+/// `ParkReport`, which has no summary, and the owner is the taker.
+fn stopped(world: &World, title: &str, reason: ParkReason, seen: &str) -> TicketId {
+    let id = ticket(world, title, &[]);
+    stop_at(world, id, reason, seen)
+}
+
+/// `stopped`, after a job that ended `blocked` with `summary` (see `handoff`).
+fn stopped_by_job(
+    world: &World,
+    title: &str,
+    reason: ParkReason,
+    seen: &str,
+    summary: &str,
+) -> TicketId {
+    let id = ticket(world, title, &[]);
+    handoff(world, id, summary);
+    stop_at(world, id, reason, seen)
+}
+
+fn stop_at(world: &World, id: TicketId, reason: ParkReason, seen: &str) -> TicketId {
+    let report = ParkReport {
+        step: Step::Build,
+        reason,
+        seen: seen.to_string(),
+        logs: Vec::new(),
+    };
+    append(world, id, &[Event::Parked(report)]);
+    world
+        .store
+        .move_park(id, "owner", "flywheel", "yours", || Ok(()))
+        .unwrap();
+    id
+}
+
+/// The job that stopped `ticket`: it ended `blocked` with `summary`, as `yard job
+/// end` records it, before the conductor parked the ticket.
+fn handoff(world: &World, ticket: TicketId, summary: &str) {
+    let run = world.store.start_run(ticket, "lane-host").unwrap();
+    let job = world.store.new_job(run, ticket, JobKind::Build).unwrap();
+    let form = json!({"blocked": {"kind": "environment", "details": "cargo was killed."},
+        "summary": summary});
+    world
+        .store
+        .end_job_with_form(
+            ticket,
+            Some(&job.key),
+            &job.key,
+            "blocked",
+            &form.to_string(),
+        )
+        .unwrap();
+}
+
+/// D-304-5: a parked row's `park` gives the reason in words and the cause the
+/// park alert names, for stops the conductor really writes: the summary of the
+/// stopping job's stored handoff, else the per-reason cause its `seen` gives,
+/// else the reason's headline.
+#[test]
+fn api_system_waiting_park_carries_the_reason_and_the_cause() {
+    let world = world("system-park-cause", Duration::from_secs(5));
+    let said = stopped_by_job(
+        &world,
+        "Said why",
+        ParkReason::Environment,
+        "no space left",
+        "the box was overloaded",
+    );
+    // An earlier job's summary is not the cause of a later job's stop: the later job
+    // started and wrote no form.
+    let silent = ticket(&world, "Said nothing", &[]);
+    handoff(&world, silent, "an old cause");
+    world
+        .store
+        .append_event(silent, "job.started", &json!({"job": 99, "revision": 1}))
+        .unwrap();
+    stop_at(&world, silent, ParkReason::Environment, "x");
+    let missing = stopped(
+        &world,
+        "No check",
+        ParkReason::CiMissing,
+        "no check started on c1c1c1c in 30 minutes",
+    );
+    let edit = stopped(
+        &world,
+        "Edits a workflow",
+        ParkReason::WorkflowEdit,
+        "The push of abc edits .github/workflows/ci.yml. Push abc to the branch with `yard gh-token --workflows`, then `yard unpark`.",
+    );
+    let failed = stopped(&world, "CI red", ParkReason::CiFailed, "red");
+
+    let value = json_of(&world, "/api/system");
+    let park = |id: TicketId| {
+        value["waiting"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|w| w["ticket"] == id.to_string())
+            .unwrap_or_else(|| panic!("{id} in {value}"))["park"]["cause"]
+            .clone()
+    };
+    assert_eq!(park(said), "the box was overloaded");
+    assert_eq!(park(silent), "The machine or a tool failed, not the change");
+    assert_eq!(park(missing), "no check started on c1c1c1c");
+    assert_eq!(park(edit), "it edits .github/workflows/ci.yml");
+    assert_eq!(park(failed), "The checks failed and the fix did not hold");
+    assert_eq!(
+        value["waiting"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|w| w["ticket"] == said.to_string())
+            .unwrap()["park"]["reason"],
+        "The machine or a tool failed"
+    );
+}
+
+/// A ticket holding a lane has `stuck` set when one of its jobs, not ended, started
+/// over an hour ago, and not before.
+#[test]
+fn api_system_running_marks_each_stuck_ticket() {
+    let world = world("system-running-stuck", Duration::from_secs(5));
+    let old = ticket(&world, "Old job", &[]);
+    pushed(&world, old);
+    let new = ticket(&world, "New job", &[]);
+    pushed(&world, new);
+    let run = world.store.start_run(old, "lane-host").unwrap();
+    world.store.new_job(run, old, JobKind::Build).unwrap();
+    world.clock.advance(Duration::from_secs(61 * 60));
+    let run = world.store.start_run(new, "lane-host").unwrap();
+    world.store.new_job(run, new, JobKind::Build).unwrap();
+
+    let value = json_of(&world, "/api/system");
+    let stuck = |id: TicketId| {
+        value["running"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["ticket"] == id.to_string())
+            .unwrap_or_else(|| panic!("{id} in {}", value["running"]))["stuck"]
+            .clone()
+    };
+    assert_eq!(stuck(old), true);
+    assert_eq!(stuck(new), false);
+    assert_eq!(value["stuck"], 1);
 }
 
 /// What the socket answers `argv` from yardd's own uid.
