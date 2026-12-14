@@ -26,8 +26,8 @@ fn alerts_name_configured_roles_and_wait_at_least_a_minute_for_the_owner() {
     let alerts = Config::parse(&set, Path::new("")).unwrap().alerts;
     assert_eq!(
         (
-            alerts.host.as_str(),
-            alerts.token_cap.as_str(),
+            alerts.host.first(),
+            alerts.token_cap.first(),
             alerts.owner_after_minutes
         ),
         ("machines", "surveyor", 5)

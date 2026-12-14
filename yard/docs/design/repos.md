@@ -133,7 +133,7 @@ A job's build runs from the lane's worktree, a different path each ticket, so wi
 |---|---|
 | Where it runs | `{slot_dir}/src`, the slot's copy, which the runner makes and keeps. Before the command, the runner makes the copy equal to the job's worktree: the files git sees there, tracked, and untracked but not ignored, copied over where they differ, and files of the copy no longer in the worktree removed. The worktree's `.git` is not copied. The runner writes `{slot_dir}/src/.git` as a file, `gitdir: <the job worktree's git directory>`, so git commands that only read (`git ls-files`, `git diff <base>...HEAD`, `git log`) work in the copy and see the job's commits and index |
 | The command | Runs in the copy, at the same path below `{slot_dir}/src` as the caller's directory in the worktree, with every `check_env` entry filled. Its output and exit status are the caller's, as with `slot` |
-| Afterwards | A file the command changed in the copy, tracked or untracked and not ignored, is copied back to the worktree, and one it removed is removed there, so `yard slot run -- cargo fmt` changes the job's files as it would in place. The job is blocked on the command, so nothing else writes the worktree meanwhile |
+| Afterwards | A file the command changed in the copy, tracked or untracked and not ignored, is copied back to the worktree, and one it removed is removed there, so `yard slot run -- cargo fmt` changes the job's files as it would in place. A reviewer job's command (a review or a verify) copies nothing back: its worktree is not written. The job is blocked on the command, so nothing else writes the worktree meanwhile |
 | Two slots | Each slot has its own copy, as it has its own directory. Two builds never share one: a slot is held by one command at a time |
 | Size | The copy is one checkout of the repo's files, inside `{slot_dir}`, so `cache_max_gb` covers it. A slot directory removed for the cap is made again from the worktree by the next build |
 | A check | Unchanged: it already runs in the slot's checkout, at a commit |
@@ -232,7 +232,7 @@ A configured count then changes only when a host's hardware does, not when the w
 |---|---|
 | `checks_per_ticket` | Local checks per merged ticket: mean and 90th percentile |
 | `check_minutes` | Median and 90th percentile time of a check, and of a base run |
-| `slot_busy_pct` | Share of the time the host's build slots were held |
+| `slot_busy_pct` | Share of the time the host's build slots were held: held slot time over available slot time, where available is the `builds` cap in effect times how long it was in effect, summed over the window. Each change of a host's effective `builds` cap (`yard caps`, a reload, the worker's `capacity`) is recorded with the host, the cap and the time; before the first in the window, the cap read at its start, or the current cap when none is recorded. Held time counts only up to each interval's cap, so the share never passes 100 (D-181-5) |
 | `slot_wait_minutes` | Median and 90th percentile time a check waited for a slot |
 | `build_peak_mem_gb` | Median and most memory one build used, from the build's process group |
 | `slot_dir_gb` | Each slot directory's size |
