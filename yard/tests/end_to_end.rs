@@ -329,6 +329,9 @@ use adoption_and_notes::{description_is, hand_pushed, posts_on};
 mod merge_repairs;
 use merge_repairs::{EditAtPick, file_world};
 
+#[path = "end_to_end/merge_follow_ups.rs"]
+mod merge_follow_ups;
+
 #[path = "end_to_end/red_main.rs"]
 mod red_main;
 use red_main::{holders_of, review_worker_runs, trust_on_at, with_limits, world_on_file};

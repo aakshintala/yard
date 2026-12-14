@@ -1179,6 +1179,12 @@
 1808 app/src/ui_tests.rs
 # t-181: the merges of main with the builds measures grew the store module past main's ceiling
 1693 yard/src/store/mod.rs
+# t-802: the worker protocol's FollowUp and UndoRenumber calls and the merge commit a renumber reads
+1513 yard/src/worker/protocol.rs
+# t-802: the runner dispatches the FollowUp and UndoRenumber calls
+1803 yard/src/worker/runner.rs
+# t-802: the folded resolutions carry merge_commit and the follow-up commits
+1968 yard/tests/position_fold.rs
 # t-659: the unset park_clean clear skips a target holding tracked files, and its test (F-3512)
 6798 yard/src/ports/git/live.rs
 # t-659: Lanes::clear_build takes the park_clean paths, as merged with main again
@@ -1191,3 +1197,5 @@
 2788 yard/src/service/mod.rs
 # t-208 (roles.md R17): as merged with main again, the standing topic's share of this file
 1699 yard/src/store/mod.rs
+# t-802: the fake git names the commits after a merge, makes a merge read clean and undoes a renumber commit
+1536 yard/src/ports/git/fake.rs
