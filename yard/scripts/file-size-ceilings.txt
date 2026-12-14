@@ -945,3 +945,5 @@
 1727 yard/src/service/console.rs
 # t-304: the drawing helper leaves a text cut by the screen top uncoloured, so a scrolled-off row no longer depends on the host rasteriser
 1757 app/src/ui_tests.rs
+# t-304: the drawing helper also leaves out a text scrolled up under the System header, whose pixels are the header glyphs and differ with the host rasteriser
+1765 app/src/ui_tests.rs
