@@ -299,6 +299,7 @@ fn check_order(lane: &Path) -> Order {
         session_keep_days: None,
         slot: None,
         ending: None,
+        every_job: None,
         token_limit: None,
         head: None,
     }
@@ -3404,6 +3405,7 @@ fn a_worker_never_gets_a_file_it_names_read_back_in_a_prompt() {
         effort: None,
         family: "example".to_string(),
         provider: "model:example/builder".to_string(),
+        quota_key: None,
     };
     config
         .models
@@ -8807,6 +8809,7 @@ fn a_host_refusing_a_harness_is_offered_none_of_its_jobs() {
         effort: None,
         family: "example".to_string(),
         provider: "model:example/builder".to_string(),
+        quota_key: None,
     };
     config
         .models

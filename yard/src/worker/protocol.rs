@@ -1096,6 +1096,7 @@ mod tests {
             slot: None,
             head: None,
             ending: None,
+            every_job: None,
             token_limit: None,
         };
         let key = "t-1-check-1-1".to_string();

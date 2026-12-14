@@ -81,6 +81,7 @@ The keep list has these names and no others. `--keep-list` refuses any other nam
 | Owner answer (decision kind `owner`) | yes, with passkey | | | | | | | |
 | `pause`, `resume` | yes, with passkey | yes | yes | yes | yes | | | |
 | `post`, `read`, `wait` (board, stage 2) | note or answer, with passkey | yes | yes | yes | yes | `read` and `wait` only | | |
+| `export --topic` (a `read`: allowed to exactly the callers `read --topic` allows; contracts.md, Board) | yes | yes | yes | yes | yes | yes | | |
 | `close` (a thread on the board) | yes | yes | yes | yes | yes | | | |
 | Ratify a team decision (stage 2) | | | yes, not its own | yes, not its own | yes, not its own | | | |
 | Append conductor events | | yes | | | | | held, not `review.done` or `verify.done` | `review.done`, `verify.done` for tickets yardd sent it |

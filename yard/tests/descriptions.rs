@@ -103,6 +103,7 @@ impl World {
                 merge_check: None,
                 migrations: None,
                 quota: Default::default(),
+                models: Default::default(),
                 holder: "lane-a".to_string(),
                 host: "test-host".to_string(),
                 lease: Duration::from_secs(600),
@@ -156,6 +157,7 @@ impl World {
                 "The widget drops its fourth item.".to_string(),
                 Cause::TestGap,
             )],
+            notes: Vec::new(),
         };
         self.jobs
             .script(JobKind::Review, JobState::Succeeded, review);

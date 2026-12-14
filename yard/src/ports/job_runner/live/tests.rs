@@ -22,6 +22,7 @@ use crate::testing::wait::{self, wait_until};
 use crate::types::FindingId;
 use crate::types::{CommitSha, ReviewId, TicketId, Tier};
 
+mod every_job;
 mod pasted_text;
 mod sccache;
 mod test_report;
@@ -104,6 +105,7 @@ impl Setup {
             effort: effort.map(str::to_string),
             family: name.to_string(),
             provider: format!("model:{name}"),
+            quota_key: None,
         };
         let models = HashMap::from([
             (
@@ -2588,6 +2590,7 @@ fn entry(model: &str, family: &str) -> Model {
         effort: None,
         family: family.to_string(),
         provider: format!("p-{family}"),
+        quota_key: None,
     }
 }
 
@@ -4563,7 +4566,8 @@ fn the_review_of_a_merge_resolution_gets_the_merge_review_brief_with_its_section
 }
 
 /// The form the merge review brief shows must be one `yard job end` takes:
-/// a reviewer who copies it records its finding instead of being refused.
+/// a reviewer who copies it records its blocking finding and its note
+/// instead of being refused.
 #[test]
 fn the_merge_review_brief_example_is_a_form_job_end_takes() {
     let brief = fs::read_to_string(
@@ -4577,8 +4581,14 @@ fn the_merge_review_brief_example_is_a_form_job_end_takes() {
         .and_then(|rest| rest.split("\n```").next())
         .unwrap();
     let form: serde_json::Value = serde_json::from_str(example).unwrap();
-    let findings = crate::store::reviewer_forms::review_findings(&form).unwrap();
-    assert_eq!(findings.len(), 1);
+    let output = crate::store::reviewer_forms::review_output(&form).unwrap();
+    let JobOutput::Review {
+        findings, notes, ..
+    } = output
+    else {
+        panic!("{output:?}")
+    };
+    assert_eq!((findings.len(), notes.len()), (1, 1));
 }
 
 /// The log a repair brief quotes comes from the store, where a worker's

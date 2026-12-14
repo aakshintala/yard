@@ -33,6 +33,7 @@ pub struct FakeGitHub {
     closed: RefCell<Vec<(IssueNumber, IssueClose)>>,
     pr_comments: RefCell<Vec<(PrNumber, String)>>,
     fail_close: Cell<bool>,
+    fail_upsert: Cell<bool>,
     fail_body: Cell<bool>,
     fail_remove_label: Cell<bool>,
     before_open: RefCell<Option<Box<dyn FnOnce() + Send>>>,
@@ -135,6 +136,7 @@ impl FakeGitHub {
             closed: RefCell::new(Vec::new()),
             pr_comments: RefCell::new(Vec::new()),
             fail_close: Cell::new(false),
+            fail_upsert: Cell::new(false),
             fail_body: Cell::new(false),
             fail_remove_label: Cell::new(false),
             before_open: RefCell::new(None),
@@ -606,6 +608,11 @@ impl FakeGitHub {
     pub fn lose_lock_in_next_merge(&self, act: impl FnOnce() + Send + 'static) {
         self.before_next_merge(act);
         self.await_loss.set(true);
+    }
+
+    /// The next `upsert_comment` call fails.
+    pub fn fail_next_upsert_comment(&self) {
+        self.fail_upsert.set(true);
     }
 
     pub fn fail_next_close_issue(&self) {
@@ -1173,12 +1180,25 @@ impl GitHub for FakeGitHub {
         _repo: &str,
         issue: IssueNumber,
     ) -> Result<Vec<IssueComment>, PortError> {
+        // The comments a test added, then the marked ones `upsert_comment` wrote.
+        let upserted = self.comments.borrow();
         Ok(self
             .issue_comments
             .borrow()
             .iter()
             .filter(|(n, _)| *n == issue)
             .map(|(_, comment)| comment.clone())
+            .chain(
+                upserted
+                    .iter()
+                    .filter(|(n, _)| *n == issue)
+                    .map(|(_, body)| IssueComment {
+                        author: String::new(),
+                        body: body.clone(),
+                        url: String::new(),
+                        created_at: Timestamp(0),
+                    }),
+            )
             .collect())
     }
 
@@ -1283,6 +1303,9 @@ impl GitHub for FakeGitHub {
         marker: &str,
         body: &str,
     ) -> Result<CommentWrite, PortError> {
+        if self.fail_upsert.replace(false) {
+            return Err(failed(format!("commenting on #{issue} failed")));
+        }
         let text = format!("{marker}\n\n{body}");
         let mut comments = self.comments.borrow_mut();
         let found = comments

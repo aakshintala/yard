@@ -1011,6 +1011,7 @@ fn settle_closes_findings_held_for_surveyor_with_a_ruling() {
                 "UNDECIDED: does a full widget refuse a fifth item?".to_string(),
                 Cause::Implementation,
             )],
+            notes: Vec::new(),
         };
         jobs.script(JobKind::Review, JobState::Succeeded, review);
         let verify = JobOutput::Verify {
@@ -5414,6 +5415,7 @@ fn under_on_settle_is_any_roles_and_carries_its_name() {
                 "UNDECIDED: does a full widget refuse a fifth item?".to_string(),
                 Cause::Implementation,
             )],
+            notes: Vec::new(),
         };
         jobs.script(JobKind::Review, JobState::Succeeded, review);
         let verify = JobOutput::Verify {
@@ -5491,6 +5493,7 @@ fn a_role_named_only_in_the_config_holds_every_role_command() {
                 "UNDECIDED: does a full widget refuse a fifth item?".to_string(),
                 Cause::Implementation,
             )],
+            notes: Vec::new(),
         };
         jobs.script(JobKind::Review, JobState::Succeeded, review);
         let verify = JobOutput::Verify {
