@@ -30,6 +30,7 @@ fn coordinator(fake: &Arc<Fake>, size: (f32, f32)) -> Runtime<State> {
 fn an_entry_whose_root_has_an_image_draws_it_and_a_press_opens_it() {
     for size in [PHONE, WIDE] {
         let fake = Arc::new(Fake::console());
+        fake.file(5, &crate::pictures::tests::picture(600, 800, false, ::image::ImageFormat::Png));
         let mut rt = coordinator(&fake, size);
         // Thread 90's root holds image 5, 600 by 800.
         assert!(has(&rt, "file-5"), "{size:?}: the root's image is drawn");
@@ -39,8 +40,11 @@ fn an_entry_whose_root_has_an_image_draws_it_and_a_press_opens_it() {
         assert!(y >= entry[1] && y + h <= entry[1] + entry[3] + 0.5, "{size:?}: its space is held");
         assert!(h <= super::super::image::TALL + 0.5, "{size:?}: {w}x{h}");
         assert!((w / h - 0.75).abs() < 0.01, "{size:?}: held from its size: {w}x{h}");
+        // Its pixels are read from the channel's origin and decoded, not only its space held.
+        until(&mut rt, |_| super::super::image::loaded(KEPT, 5));
         rt.click("file-5");
         until(&mut rt, |st| matches!(st.top(), Screen::Image(_)));
+        until(&mut rt, |_| super::super::image::full_loaded(KEPT, 5));
     }
 }
 
