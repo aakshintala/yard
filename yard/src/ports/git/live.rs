@@ -3172,7 +3172,7 @@ mod tests {
     }
 
     /// No `park_clean`: every tagged `target` goes at any depth, as before
-    /// the key; an untagged one stays.
+    /// the key; an untagged one stays, and one holding a tracked file is skipped.
     #[test]
     fn clearing_the_build_with_no_paths_removes_every_tagged_target_directory() {
         let sandbox = Sandbox::new();
@@ -3183,8 +3183,16 @@ mod tests {
         }
         std::fs::create_dir_all(path.join("src/target")).unwrap();
         std::fs::write(path.join("src/target/mod.rs"), "source").unwrap();
+        std::fs::create_dir_all(path.join("kept/target")).unwrap();
+        std::fs::write(path.join("kept/target/CACHEDIR.TAG"), "Signature").unwrap();
+        sandbox.run(&path, &["add", "-f", "kept/target/CACHEDIR.TAG"]);
         let cleared = sandbox.git.clear_build(REPO, TICKET, None).unwrap();
-        let mut named: Vec<_> = cleared.iter().map(|c| c.path.as_str()).collect();
+        let skipped = cleared.iter().find(|c| c.skipped.is_some()).unwrap();
+        assert_eq!(skipped.path, "kept/target");
+        assert!(path.join("kept/target/CACHEDIR.TAG").exists());
+        let mut named: Vec<_> = (cleared.iter().filter(|c| c.skipped.is_none()))
+            .map(|c| c.path.as_str())
+            .collect();
         named.sort_unstable();
         assert_eq!(named, ["app/deep/target", "crate/target", "target"]);
         let gone = |p: &str| !path.join(p).exists();

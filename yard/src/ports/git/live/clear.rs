@@ -21,7 +21,7 @@ impl LiveGit {
     ) -> Result<Vec<ClearedPath>, PortError> {
         let Some(paths) = paths else {
             let mut cleared = Vec::new();
-            remove_build_dirs(root, root, &mut cleared)
+            self.remove_build_dirs(root, root, &mut cleared)
                 .map_err(|error| failed(format!("cannot clear {}: {error}", root.display())))?;
             return Ok(cleared);
         };
@@ -90,39 +90,53 @@ impl LiveGit {
         }
         Ok(cleared)
     }
-}
 
-/// Delete each build directory under `dir`: a directory named `target`
-/// holding a `CACHEDIR.TAG`, each pushed on `cleared` by its path under
-/// `root` with the bytes it freed. Symlinks are not followed and `.git` is
-/// not entered, so nothing outside the worktree, and no source, goes.
-fn remove_build_dirs(
-    root: &Path,
-    dir: &Path,
-    cleared: &mut Vec<ClearedPath>,
-) -> std::io::Result<()> {
-    for entry in fs::read_dir(dir)? {
-        let entry = entry?;
-        if !entry.file_type()?.is_dir() || entry.file_name() == ".git" {
-            continue;
-        }
-        let path = entry.path();
-        if entry.file_name() == "target" && path.join("CACHEDIR.TAG").is_file() {
+    /// Delete each build directory under `dir`: a directory named `target`
+    /// holding a `CACHEDIR.TAG` and no tracked file, each pushed on `cleared`
+    /// by its path under `root` with the bytes it freed (one holding tracked
+    /// files is pushed skipped). Symlinks are not followed and `.git` is not
+    /// entered, so nothing outside the worktree, and no source, goes.
+    fn remove_build_dirs(
+        &self,
+        root: &Path,
+        dir: &Path,
+        cleared: &mut Vec<ClearedPath>,
+    ) -> std::io::Result<()> {
+        for entry in fs::read_dir(dir)? {
+            let entry = entry?;
+            if !entry.file_type()?.is_dir() || entry.file_name() == ".git" {
+                continue;
+            }
+            let path = entry.path();
+            if entry.file_name() != "target" || !path.join("CACHEDIR.TAG").is_file() {
+                self.remove_build_dirs(root, &path, cleared)?;
+                continue;
+            }
+            let rel = path
+                .strip_prefix(root)
+                .unwrap_or(&path)
+                .display()
+                .to_string();
+            let tracked = self.git(root, &["ls-files", "--", &format!(":(literal){rel}")]);
+            if !tracked.is_ok_and(|out| out.trim().is_empty()) {
+                let skipped = Some("holds tracked files, or the index is unreadable".to_string());
+                cleared.push(ClearedPath {
+                    path: rel,
+                    bytes: 0,
+                    skipped,
+                });
+                continue;
+            }
             let before = crate::gauges::free_bytes(root).unwrap_or(0);
             fs::remove_dir_all(&path)?;
             let after = crate::gauges::free_bytes(root).unwrap_or(0);
+            let bytes = after.saturating_sub(before);
             cleared.push(ClearedPath {
-                path: path
-                    .strip_prefix(root)
-                    .unwrap_or(&path)
-                    .display()
-                    .to_string(),
-                bytes: after.saturating_sub(before),
+                path: rel,
+                bytes,
                 skipped: None,
             });
-        } else {
-            remove_build_dirs(root, &path, cleared)?;
         }
+        Ok(())
     }
-    Ok(())
 }

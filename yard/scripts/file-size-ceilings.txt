@@ -1069,3 +1069,7 @@
 2788 yard/src/service/mod.rs
 # t-181: the merges of main with the builds measures grew the store module past main's ceiling
 1693 yard/src/store/mod.rs
+# t-659: the unset park_clean clear skips a target holding tracked files, and its test (F-3512)
+6798 yard/src/ports/git/live.rs
+# t-659: Lanes::clear_build takes the park_clean paths, as merged with main again
+2796 yard/src/service/mod.rs
