@@ -550,7 +550,16 @@ impl Server {
             // move.md sections 6 and 8: written through the box's clone and
             // the agents App, with what the redactor keeps out of a PR body
             // kept out of the comment too.
-            Command::Export { .. }
+            // A read: the thread as Markdown, from the store alone.
+            Command::Export {
+                topic: Some(topic), ..
+            } => {
+                let store = Store::open_configured(&self.config.get(), self.clock.clone())?;
+                crate::cli::export_topic(&store, *topic)
+            }
+            Command::Export {
+                command: Some(_), ..
+            }
             | Command::Ticket {
                 command: TicketCommand::Return { .. },
             } => self.move_command(request),
@@ -711,6 +720,12 @@ impl Server {
             Command::Host {
                 command: HostCommand::Forget { .. },
             } => self.host_forget(&request.command),
+            Command::Host {
+                command: HostCommand::Resume { host, step, by },
+            } => {
+                let store = Store::open_configured(&self.config.get(), self.clock.clone())?;
+                crate::cli::host_resume(&store, host, step, by.as_deref().unwrap_or("admin"))
+            }
             Command::Restart {
                 command: RestartCommand::Role { role },
             } => {
@@ -777,7 +792,8 @@ impl Server {
                 command: TicketCommand::Return { ticket, .. },
             } => store.ticket(*ticket)?.repo,
             Command::Export {
-                command: crate::cli::ExportCommand::Github { repo, .. },
+                command: Some(crate::cli::ExportCommand::Github { repo, .. }),
+                ..
             } => repo.clone(),
             _ => unreachable!("matched above"),
         };
@@ -1857,6 +1873,7 @@ pub fn status(
         }
     }
     let conditions = store.open_conditions()?;
+    let dispatch_stops = store.dispatch_stops()?;
     let lanes = host_lanes(&store, config, shared, &config.service.host)?;
     let lane_cap = dispatcher::caps(&store, config, shared, &config.service.host)?.lanes;
     let state = shared.lock().clone();
@@ -2085,6 +2102,7 @@ pub fn status(
         "keys": state.keys,
         "jobs_without_cost": costless,
         "jobs_at_zero": at_zero,
+        "dispatch_stops": dispatch_stops,
     });
     let mut text = match (state.paused, &state.pause_reason) {
         (true, Some(reason)) => format!("launching: paused: {reason}"),
@@ -2185,6 +2203,9 @@ pub fn status(
         if let Some(detail) = &open.detail {
             text += &format!("\t{detail}");
         }
+    }
+    for stop in &dispatch_stops {
+        text += &format!("\n{}", stop.line());
     }
     Ok((value, text))
 }
@@ -2327,8 +2348,9 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
             .as_ref()
             .filter(|path| path.as_os_str() != "-")
             .map(|_| "prompt_file"),
+        // The caller writes `--out`; the client sends none.
+        Command::Export { out, .. } => out.as_ref().map(|_| "out"),
         Command::Claim { .. }
-        | Command::Export { .. }
         | Command::Decision { .. }
         | Command::Milestone { .. }
         | Command::Settle { .. }
@@ -2473,7 +2495,8 @@ fn claimed_name(command: &Command) -> Option<&str> {
             command: ImportCommand::Github { by, .. },
         }
         | Command::Export {
-            command: crate::cli::ExportCommand::Github { by, .. },
+            command: Some(crate::cli::ExportCommand::Github { by, .. }),
+            ..
         }
         | Command::Answer(crate::cli::AnswerArgs { by, .. })
         | Command::Settle { by, .. }
@@ -2494,7 +2517,7 @@ fn claimed_name(command: &Command) -> Option<&str> {
             command: ToolsCommand::Deploy { by, .. },
         }
         | Command::Host {
-            command: HostCommand::Forget { by, .. },
+            command: HostCommand::Forget { by, .. } | HostCommand::Resume { by, .. },
         }
         | Command::Alert {
             command: crate::cli::AlertCommand::Hand { by, .. },

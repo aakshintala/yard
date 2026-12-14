@@ -156,6 +156,20 @@ fn refused(reason: impl Into<String>) -> StoreError {
 }
 
 impl Store {
+    /// The newest decision that replaces post `id` and stands, as
+    /// `yard read --decisions` counts it: none while no replacement stands.
+    pub fn replaced_by(&self, id: i64) -> Result<Option<i64>, StoreError> {
+        use rusqlite::OptionalExtension as _;
+        let sql = format!(
+            "SELECT r.id FROM posts r WHERE r.replaces = ?1 AND {} ORDER BY r.id DESC LIMIT 1",
+            stands("r")
+        );
+        Ok(self
+            .conn
+            .query_row(&sql, [id], |row| row.get(0))
+            .optional()?)
+    }
+
     /// The role whose charter `body` is a diff of: a `+++` header naming
     /// the charter file `[roles.<name>] charter` names, and a hunk.
     pub(super) fn charter_of(&self, body: &str) -> Option<String> {
