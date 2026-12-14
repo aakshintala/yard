@@ -119,14 +119,11 @@ pub struct Post {
     pub detail: Option<String>,
     /// On a role's question to the owner: its card as the role wrote it,
     /// with `v` (`docs/design/console-cards.md`). None on every other post.
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub card: Option<serde_json::Value>,
     /// The card's text form, derived when the post was written.
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub card_text: Option<String>,
     /// On the owner's answer by a card's button: `source`, `values`,
     /// `changed` and `signed`. None on every other post.
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub card_answer: Option<serde_json::Value>,
 }
 
@@ -320,6 +317,14 @@ impl Topic {
                 .map_or_else(|_| first_line(), |question| question.title),
             _ => first_line(),
         }
+    }
+
+    /// Whether `question`, the root or one inside the topic, has an answer.
+    pub fn is_answered(&self, question: &Post) -> bool {
+        self.replies.iter().any(|answer| {
+            answer.kind == PostKind::Answer
+                && answered_by(answer, &self.root, &self.replies) == question.id
+        })
     }
 
     /// The members other than `name`, comma-separated in join order. In a
@@ -3869,7 +3874,12 @@ mod tests {
             .new_post(&post("surveyor", "owner", PostKind::Question, "tier?"))
             .unwrap();
         let json = serde_json::to_value(&root).unwrap();
-        assert_eq!(json.as_object().unwrap().len(), 8, "{json}");
+        // The card members stay as null, so a reader tells absent from null.
+        assert_eq!(json.as_object().unwrap().len(), 11, "{json}");
+        assert!(!json.as_object().unwrap().contains_key("topic"), "{json}");
+        for key in ["card", "card_text", "card_answer"] {
+            assert!(json[key].is_null() && json.as_object().unwrap().contains_key(key));
+        }
         let reply = store.new_post(&reply("owner", root.id, "why?")).unwrap();
         assert_eq!(serde_json::to_value(&reply).unwrap()["topic"], root.id);
     }

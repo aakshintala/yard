@@ -70,6 +70,39 @@ fn a_card_on_a_question_to_the_owner_is_stored_with_its_version_and_read_as_text
         "{}",
         read.text
     );
+    // So does a read of the question by its id.
+    let read = world.yard(&["read", "--id", &id.to_string()]).unwrap();
+    assert!(
+        read.text.contains(&format!("Card:\n{CARD_TEXT}")),
+        "{}",
+        read.text
+    );
+    // A JSON read keeps the card members, null where there is nothing.
+    let note = world
+        .yard(&[
+            "post",
+            "--from",
+            "owner",
+            "--to",
+            "surveyor",
+            "--kind",
+            "reply",
+            "--reply-to",
+            &id.to_string(),
+            "--text",
+            "ok",
+        ])
+        .unwrap();
+    let topic = world.value(&["read", "--topic", &id.to_string(), "--json"]);
+    let root = topic["root"].as_object().unwrap();
+    assert_eq!(root["card"]["v"], 1);
+    assert_eq!(root["card_text"], CARD_TEXT);
+    assert!(root.contains_key("card_answer") && root["card_answer"].is_null());
+    let reply = topic["replies"][0].as_object().unwrap();
+    assert_eq!(reply["id"], note.value["id"]);
+    for key in ["card", "card_text", "card_answer"] {
+        assert!(reply.contains_key(key) && reply[key].is_null(), "{key}");
+    }
     let read = world.yard(&["read", "--for", "owner"]).unwrap();
     assert!(
         read.text.contains("[Schedule it] [Not this week]"),

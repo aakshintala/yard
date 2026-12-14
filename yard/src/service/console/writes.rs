@@ -1141,6 +1141,14 @@ fn answer_write(
         _ => return Err(StoreError::NotAQuestion(id).into()),
     };
     if let Some(card) = &question.card {
+        // A second answer is refused (console-cards.md, Pressing a button).
+        if topic.is_answered(&question) {
+            return Err(Refusal::coded(
+                409,
+                "answered",
+                &format!("question {} is answered already", question.id),
+            ));
+        }
         return card_answer(store, &question, card, asked, body.len(), signed);
     }
     let Choice {

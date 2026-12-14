@@ -226,7 +226,7 @@ pub(super) fn read_command(command: &Command, store: &Store) -> Result<Output, C
         (Some(id), _, _) => {
             let post = store.post(*id)?;
             store.pick_up_as_caller(&[post.id])?;
-            let text = post.body.clone();
+            let text = post_text(&post);
             let id = post.id;
             file::with_files(store, Output::raw(post, text)?, &[id])
         }

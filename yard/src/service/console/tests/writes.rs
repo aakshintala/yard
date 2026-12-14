@@ -5,7 +5,7 @@
 use super::passkey::{
     Authenticator, enrolled, enrolled_in, enrolled_with, request, send_with, sign,
 };
-use super::topics::{Q2, Q95};
+use super::topics::{N100, Q2, Q95};
 use super::*;
 use crate::ports::PortError;
 use crate::ports::job_runner::{JobHandle, JobKind, JobResult, JobRunner, JobSpec, JobState, Pick};
@@ -2271,6 +2271,66 @@ fn a_keep_list_card_takes_the_same_tier_and_24_kb_of_escapes_fits_its_challenge(
         answer.card_answer.unwrap()["changed"],
         json!(["a", "b", "c"])
     );
+}
+
+#[test]
+fn a_signed_press_on_a_keep_list_card_is_stored_signed() {
+    let (world, phone) = enrolled("w-card-signed");
+    let card = json!({
+        "fields": [{"key": "a", "type": "text", "label": "A", "lines": "one"}],
+        "buttons": [{"id": "go", "label": "Go", "says": "Install it now"}],
+        "values": {"a": "x"}
+    });
+    let question = card_question(&world, "switchyard", Q2, &card);
+    let path = format!("/api/questions/{question}/answer");
+    let body = r#"{"source": "go", "values": {"a": "y"}}"#;
+    let s = Some(phone.session.as_str());
+    // The session alone is refused; the passkey's signature answers.
+    let answer = request(world.addr, s, "POST", &path, body, None);
+    assert_eq!(status(&answer), "401", "{answer}");
+    let assertion = sign(world.addr, &phone, &path, body);
+    let answer = request(world.addr, s, "POST", &path, body, Some(&assertion));
+    assert_eq!(status(&answer), "200", "{answer}");
+    let answers = world.store.owner_answers("switchyard").unwrap();
+    assert_eq!(answers.len(), 1);
+    assert_eq!(answers[0].passkey.as_deref(), Some("phone"));
+    assert!(answers[0].signed);
+    let card_answer = world.store.post(answers[0].post.id).unwrap().card_answer;
+    assert_eq!(card_answer.unwrap()["signed"], true);
+}
+
+#[test]
+fn a_second_press_on_an_answered_question_inside_an_open_thread_is_409() {
+    let (world, phone) = enrolled_with("w-card-twice", false);
+    let thread = root(&world, "surveyor", "owner", PostKind::Note, N100);
+    let inner = world
+        .store
+        .new_post(&NewPost {
+            sender: "surveyor".to_string(),
+            addressee: Some("owner".to_string()),
+            kind: PostKind::Question,
+            ticket: None,
+            reply_to: Some(thread),
+            body: Q95.to_string(),
+        })
+        .unwrap();
+    let inner = world
+        .store
+        .put_card(inner, &example_card().to_string())
+        .unwrap()
+        .id;
+    let path = format!("/api/questions/{inner}/answer");
+    let body = json!({"source": "skip", "values": {
+        "day": "2026-12-10", "hosts": ["box"], "note": ""}})
+    .to_string();
+    let (code, value) = post_json(world.addr, &phone, &path, &body);
+    assert_eq!(code, "200", "{value}");
+    assert!(topic(&world, thread).open, "the thread stays open");
+    let before = topic(&world, thread).replies.len();
+    let (code, value) = post_json(world.addr, &phone, &path, &body);
+    assert_eq!(code, "409", "{value}");
+    assert_eq!(value["error"], "answered", "{value}");
+    assert_eq!(topic(&world, thread).replies.len(), before);
 }
 
 /// A permission request of a running activation, waiting on the owner.

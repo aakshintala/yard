@@ -501,6 +501,13 @@ pub fn authorize(
             _ if role => Ok(()),
             _ => refuse("deploy tools"),
         },
+        // Read-only: names the commit of main to deploy yardd from
+        // (worker.md, section 9a).
+        Command::Deploy { .. } => match who {
+            Admin => Ok(()),
+            _ if role => Ok(()),
+            _ => refuse("pick a deploy commit"),
+        },
         // A host failed, not a change: switchyard takes the park, and any
         // role may give the host up once its lease has ended, or resume a
         // step stopped on it (models.md, amendment 2026-12-11).
@@ -933,6 +940,7 @@ pub fn always_applied(command: &Command) -> bool {
             | Command::Push { .. }
             | Command::Job { .. }
             | Command::Tools { .. }
+            | Command::Deploy { .. }
             | Command::Host { .. }
             | Command::Alert { .. }
             | Command::Review { .. }
@@ -1480,6 +1488,8 @@ mod tests {
         row(&["job", "show", "4"], &facts, "-yyyy----");
         row(&["tools", "deploy", "abc123"], &facts, "-yyyy----");
         assert!(always_applied(&command(&["tools", "deploy", "abc123"])));
+        row(&["deploy", "pick"], &facts, "-yyyy----");
+        assert!(always_applied(&command(&["deploy", "pick"])));
         assert!(always_applied(&command(&[
             "job", "stop", "t-1", "--why", "W"
         ])));
