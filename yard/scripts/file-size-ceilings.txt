@@ -735,7 +735,8 @@
 # t-183: models M3 (readings from a feed): the feed reader, quota_key, the merge of main and the review fixes
 9815 yard/src/conductor/drive.rs
 # t-183: models M3 (readings from a feed): the feed reader, quota_key and the merge of main
-7179 yard/src/config.rs
+# t-301: merge of main; set to the size after the merge (the four [console] apns_* settings and their path resolution live here)
+7209 yard/src/config.rs
 # t-183: models M3 (readings from a feed): the feed reader, quota_key, the merge of main and the review fixes (the wait between ticks gives the feed reader its turns)
 7620 yard/src/dispatcher.rs
 # t-183: models M3 (readings from a feed): the feed reader, quota_key and the merge of main
