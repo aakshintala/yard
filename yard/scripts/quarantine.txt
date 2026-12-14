@@ -1,0 +1,12 @@
+# Flaky tests that CI and the lane's check_tests skip, by their full libtest
+# name, one per line with the ticket that fixes it. The coordinator adds a
+# line the day a test is seen to flake; the fixing PR removes its line.
+# Lines starting with # and blank lines are ignored.
+service::gate::tests::an_older_read_applied_after_a_newer_one_is_dropped t-721
+service::gate::tests::a_waiting_build_is_a_fix_as_of_when_the_slot_frees t-686
+service::workers::tests::peers_whose_token_is_being_checked_still_count_against_the_cap t-573
+ports::job_runner::live::tests::sccache::a_failed_start_is_followed_by_a_detached_probe_that_starts_the_server t-737
+service::console::tests::files::an_html_file_runs_in_the_viewer_and_reaches_nothing flake
+# Not a flake: main breaks this lint today, and #1382 (t-707) replaces it with
+# scripts/hermetic.sh. Remove this line when #1382 merges.
+testing::tests::test_code_reaches_the_host_only_through_the_helpers t-707
