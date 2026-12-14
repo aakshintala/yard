@@ -1,9 +1,9 @@
 {
   "activity": [],
   "at": 1796188000000,
+  "ci_failed": null,
   "closed_at": null,
   "closed_by": null,
-  "ci_failed": null,
   "continued_in": [],
   "continues": null,
   "from": "surveyor",
@@ -85,6 +85,7 @@
         "recommendation": "A. Renaming is an explicit choice, and the tooltip keeps the command available. Surveyor would write the answer into docs/tabs.md in the same PR."
       },
       "quote": null,
+      "reactions": [],
       "reply_to": null,
       "sender": "surveyor",
       "tags": [],
@@ -105,6 +106,7 @@
       "picked_up_by_all": false,
       "question": null,
       "quote": null,
+      "reactions": [],
       "reply_to": 1,
       "sender": "owner",
       "tags": [],
@@ -125,6 +127,7 @@
       "picked_up_by_all": false,
       "question": null,
       "quote": null,
+      "reactions": [],
       "reply_to": 1,
       "sender": "surveyor",
       "tags": [],
@@ -178,6 +181,7 @@
     ],
     "recommendation": "A. Renaming is an explicit choice, and the tooltip keeps the command available. Surveyor would write the answer into docs/tabs.md in the same PR."
   },
+  "reactions": [],
   "reading": [],
   "repliers": [
     "surveyor"
@@ -185,20 +189,20 @@
   "replies": 2,
   "root_more": false,
   "root_tags": [],
-  "triage_note": false,
   "root_text": "When a pane is renamed, should its tab show the new name only, or the name plus the running command?",
   "sightings_7d": null,
   "state": "open",
   "summary": {
-    "text": null,
-    "upto": null,
     "at": null,
+    "error": null,
     "pending": false,
-    "error": null
+    "text": null,
+    "upto": null
   },
   "ticket": "t-49",
   "title": "When a pane is renamed, should its tab show the new name only, or the name plus the running command?",
   "to": "owner",
+  "triage_note": false,
   "unread": true,
   "work": null
 }

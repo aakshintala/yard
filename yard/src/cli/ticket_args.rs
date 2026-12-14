@@ -209,6 +209,23 @@ pub enum TicketCommand {
     },
 }
 
+/// The flags of `yard react`, in a struct of their own so clap's builder for
+/// them gets a frame of its own (see `a_ticket_command_parses_in_a_bounded_stack`).
+#[derive(Debug, Clone, Args, Serialize, Deserialize)]
+pub struct ReactArgs {
+    /// The post reacted to.
+    pub post: i64,
+    /// One emoji, or `+1`.
+    pub emoji: String,
+    /// Who reacts: a member of the post's thread. Checked against the
+    /// caller's token: it must be the caller's own name.
+    #[arg(long)]
+    pub from: String,
+    /// Take the reaction back; one that is not there does nothing.
+    #[arg(long)]
+    pub remove: bool,
+}
+
 #[derive(Debug, Clone, Args, Serialize, Deserialize)]
 pub struct PostArgs {
     /// Who writes it: a name.

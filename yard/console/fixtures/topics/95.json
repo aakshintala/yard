@@ -1,9 +1,9 @@
 {
   "activity": [],
   "at": 1796192000000,
+  "ci_failed": null,
   "closed_at": 1796204000000,
   "closed_by": "owner",
-  "ci_failed": null,
   "continued_in": [],
   "continues": null,
   "from": "switchyard",
@@ -68,6 +68,7 @@
         "recommendation": "A. A flat battery costs more than a wait."
       },
       "quote": null,
+      "reactions": [],
       "reply_to": null,
       "sender": "switchyard",
       "tags": [],
@@ -88,6 +89,7 @@
       "picked_up_by_all": false,
       "question": null,
       "quote": null,
+      "reactions": [],
       "reply_to": 95,
       "sender": "owner",
       "tags": [],
@@ -126,25 +128,26 @@
     ],
     "recommendation": "A. A flat battery costs more than a wait."
   },
+  "reactions": [],
   "reading": [],
   "repliers": [],
   "replies": 1,
   "root_more": false,
   "root_tags": [],
-  "triage_note": false,
   "root_text": "Should lanes on the Mac pause while it runs on battery?",
   "sightings_7d": null,
   "state": "closed",
   "summary": {
-    "text": null,
-    "upto": null,
     "at": null,
+    "error": null,
     "pending": false,
-    "error": null
+    "text": null,
+    "upto": null
   },
   "ticket": null,
   "title": "Should lanes on the Mac pause while it runs on battery?",
   "to": "owner",
+  "triage_note": false,
   "unread": false,
   "work": null
 }
