@@ -145,7 +145,7 @@ and its `card_answer` is `{"source": "go", "values": {"day": "2026-12-10", "host
 
 ### What roles are told
 
-The activation preamble gains a short section, and `briefs/` one file of three worked cards (a pick with a note, several values, a date with a number).
+The activation preamble gains a short section, and `briefs/` one file of three worked cards (a pick with a note, several values, a date with a number), `briefs/cards.md`. The cards are not in the brief: the section names the file by its path, which `yardd` fills in where the preamble says `{{cards}}`, from the briefs directory it read the preamble from, and the role reads it when it writes a card. Part 1's budget rises to 7,700 bytes for the section and that path (roles.md, Brief layout and budgets). A test runs `yard card check` on each worked card. Rejected: the three cards inside the preamble, about 1,500 bytes more read by every activation, most of which ask nothing of the owner.
 
 - Use a card when the answer is more than one of a few options: several values, a pick plus a reason, a date or a number.
 - Use the question's options when a few labelled choices with their arguments are the whole answer. Use plain text when the owner should think aloud.
