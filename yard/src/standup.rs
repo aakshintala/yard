@@ -7,8 +7,8 @@
 
 use crate::brief::{Brief, Part, whole};
 use crate::cli::{
-    ActivationCommand, Command, JournalCommand, LedgerCommand, LessonCommand, PostArgs,
-    TicketCommand,
+    ActivationCommand, CloseArgs, Command, ExportArgs, JournalCommand, LedgerCommand,
+    LessonCommand, PostArgs, TicketCommand,
 };
 use crate::store::{OWNER, PostKind, Store, standup_name};
 
@@ -77,19 +77,19 @@ pub fn refusal(store: &Store, role: &str, standup: i64, command: &Command) -> Op
     let chair = role == store.standup_chair();
     let reads = matches!(
         command,
-        Command::Events { .. }
+        Command::Events(_)
             | Command::Read(_)
             // A thread as Markdown is a read, as `read --topic` is.
-            | Command::Export { topic: Some(_), .. }
-            | Command::Status { .. }
-            | Command::Wait { .. }
+            | Command::Export(ExportArgs { topic: Some(_), .. })
+            | Command::Status(_)
+            | Command::Wait(_)
             | Command::Search(crate::cli::SearchArgs { .. })
-            | Command::Query { .. }
+            | Command::Query(_)
             | Command::Improve { .. }
             | Command::Ticket {
-                command: TicketCommand::Show { .. }
-                    | TicketCommand::Template { .. }
-                    | TicketCommand::List { .. },
+                command: TicketCommand::Show(_)
+                    | TicketCommand::Template(_)
+                    | TicketCommand::List(_),
             }
             | Command::Lesson {
                 command: LessonCommand::List { .. },
@@ -131,7 +131,7 @@ pub fn refusal(store: &Store, role: &str, standup: i64, command: &Command) -> Op
             cc,
             ..
         }) => chair && to.as_deref() == Some(OWNER) && tags.is_empty() && cc.is_empty(),
-        Command::Close { id, .. } => chair && in_topic(*id),
+        Command::Close(CloseArgs { id, .. }) => chair && in_topic(*id),
         Command::Ledger { .. } => chair,
         _ => false,
     };

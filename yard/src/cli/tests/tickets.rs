@@ -1341,11 +1341,11 @@ fn a_blank_resolution_note_is_refused() {
 fn a_close_while_a_pass_runs_ends_that_pass_with_the_claim_lost() {
     let world = World::new("close-claimed");
     world.new_ticket("Work", &[]);
-    let close = TicketCommand::Close {
+    let close = TicketCommand::Close(TicketCloseArgs {
         ticket: TicketId(1),
         note: "Abandoned.".to_string(),
         by: Some("surveyor".to_string()),
-    };
+    });
     let jobs = During {
         jobs: &world.jobs,
         during: std::cell::RefCell::new(Some(Box::new(|| {
@@ -1366,11 +1366,11 @@ fn a_close_while_a_pass_runs_ends_that_pass_with_the_claim_lost() {
         jobs: &jobs,
         git: &world.git,
     };
-    let run = Command::Run {
+    let run = Command::Run(RunArgs {
         ticket: TicketId(1),
         host: Some("lane-host".to_string()),
         holder: Some("lane-a".to_string()),
-    };
+    });
 
     let error = execute(&run, &env, &mut "".as_bytes()).unwrap_err();
 
@@ -1521,11 +1521,11 @@ fn a_second_pass_over_a_ticket_on_one_host_exits_at_once() {
 fn a_closing_pass_waits_while_another_pass_holds_the_ticket() {
     let world = World::new("close-waits");
     world.new_ticket("Work", &[]);
-    let close = TicketCommand::Close {
+    let close = TicketCommand::Close(TicketCloseArgs {
         ticket: TicketId(1),
         note: "Abandoned.".to_string(),
         by: Some("surveyor".to_string()),
-    };
+    });
     let second = std::cell::RefCell::new(None);
     let jobs = During {
         jobs: &world.jobs,
