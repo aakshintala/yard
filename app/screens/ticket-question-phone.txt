@@ -14,7 +14,7 @@ ticket-facts "" 16 209 358 168 bg=#e0e0e0 ink=#202020
 - "●" 136 221 12 20 bg=#e0e0e0 ink=#806000 label="Parked"
 - "Parked" 154 221 43 20 bg=#e0e0e0 ink=#202020
 - "Threads" 28 249 96 60 bg=#e0e0e0 ink=#606060
-- "Renamed panes (t-49) is stopped: The builder has questions before it can go on" 136 249 226 60 bg=#e0e0e0 ink=#202020 label="Renamed panes (t-49) is stopped: The builder has questions before it can go on"
+- "t-49 stopped in questions: The builder has questions before it can go on" 136 249 226 60 bg=#e0e0e0 ink=#202020 label="t-49 stopped in questions: The builder has questions before it can go on"
 - "Filed" 28 317 96 20 bg=#e0e0e0 ink=#606060
 - "2 Dec 10:40" 136 317 226 20 bg=#e0e0e0 ink=#202020
 - "Issue #5290" 28 345 76 20 bg=#e0e0e0 ink=#202020 label="Issue #5290"

@@ -346,6 +346,13 @@ pub fn authorize(
                 _ => refuse("record a note with an unpark: only a role or admin may"),
             }
         }
+        // models.md section 3: a role moves a ticket to another model; a
+        // lane never picks its own.
+        Command::Unpark(UnparkArgs { model: Some(_), .. }) => match who {
+            Owner | Admin => Ok(()),
+            _ if role => Ok(()),
+            _ => refuse("move a ticket to another model: a lane or worker may not"),
+        },
         // A recheck says the host, not the change, failed the check: a
         // role's claim, never a lane's about its own work.
         Command::Unpark(UnparkArgs { recheck: true, .. }) => match who {
@@ -487,11 +494,12 @@ pub fn authorize(
             _ => refuse("deploy tools"),
         },
         // A host failed, not a change: switchyard takes the park, and any
-        // role may give the host up once its lease has ended.
+        // role may give the host up once its lease has ended, or resume a
+        // step stopped on it (models.md, amendment 2026-12-11).
         Command::Host { .. } => match who {
             Admin => Ok(()),
             _ if role => Ok(()),
-            _ => refuse("forget a host"),
+            _ => refuse("forget a host or resume a step on it"),
         },
         // Any role may hand yardd's alert to the owner (console-api.md
         // Amendment 15).
@@ -1935,6 +1943,8 @@ mod tests {
             "-yyyy----",
         );
         row(&["unpark", "t-1", "--waive-proof"], &facts, "-yyyy----");
+        // models.md section 3: a lane never moves its ticket to a model.
+        row(&["unpark", "t-1", "--model", "m"], &facts, "yyyyy----");
         // A recheck says the host failed the check: the owner or a role
         // may, the lane whose check it is may not.
         row(&["unpark", "t-1", "--recheck"], &facts, "yyyyy----");

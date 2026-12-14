@@ -1,0 +1,149 @@
+//! The `every-job.md` section (`docs/design/harness.md`, section 1): every
+//! model session yardd starts is told to run its commands in the foreground,
+//! on every harness, whatever `carries_env` says.
+
+use super::*;
+
+fn section(setup: &Setup) -> String {
+    let text = fs::read_to_string(setup.config().briefs.shared.join(EVERY_JOB_BRIEF)).unwrap();
+    text.trim_end().to_string()
+}
+
+fn runner(setup: &Setup, carries_env: bool) -> LiveJobRunner {
+    let mut config = setup.harnessed(&[]);
+    for harness in config.harness.table.values_mut() {
+        harness.carries_env = carries_env;
+    }
+    LiveJobRunner::new(config)
+}
+
+fn activation(setup: &Setup) -> JobSpec {
+    JobSpec {
+        models: None,
+        kind: JobKind::Activation,
+        brief: "## How an activation works\n\nThe brief.\n".to_string(),
+        activation: Some(crate::ports::job_runner::ActivationJob {
+            id: 9,
+            model: "example/role:high".to_string(),
+            timeout_ms: 60_000,
+            token: "role-token-for-9".to_string(),
+            compact_window_tokens: 120_000,
+            permission_wait_secs: None,
+        }),
+        ..setup.spec(JobKind::Activation)
+    }
+}
+
+/// A job kind's prompt on a harness that carries the environment, one on a
+/// harness that does not, and an activation's all end with the section, in
+/// the order and not only as prepared.
+#[test]
+fn every_model_sessions_prompt_ends_with_the_foreground_rule() {
+    let setup = Setup::new("every-job");
+    let section = section(&setup);
+    assert!(section.contains("in the foreground"), "{section}");
+    assert!(
+        section.contains("never end a turn waiting on a background task or monitor"),
+        "{section}"
+    );
+    let build = setup.spec(JobKind::Build);
+    for carries_env in [true, false] {
+        let order = runner(&setup, carries_env).prepare(&build).unwrap();
+        assert_eq!(
+            order.every_job.as_deref(),
+            Some(format!("{section}\n").as_str())
+        );
+    }
+    let order = runner(&setup, true).prepare(&activation(&setup)).unwrap();
+    assert!(order.every_job.is_some());
+    assert!(
+        order
+            .prompt
+            .unwrap()
+            .starts_with("## How an activation works")
+    );
+}
+
+/// What the harness is sent as its prompt: the stand-in keeps its first
+/// stdin line, a message whose longest string is the prompt.
+fn delivered(setup: &Setup, n: u32) -> String {
+    fn longest(value: &serde_json::Value, best: &mut String) {
+        match value {
+            serde_json::Value::String(text) if text.len() > best.len() => *best = text.clone(),
+            serde_json::Value::Array(items) => items.iter().for_each(|v| longest(v, best)),
+            serde_json::Value::Object(map) => map.values().for_each(|v| longest(v, best)),
+            _ => {}
+        }
+    }
+    let file = setup.bin(&format!("claude-{n}.stdin"));
+    wait_for_file(&file);
+    let message: serde_json::Value =
+        serde_json::from_str(fs::read_to_string(&file).unwrap().trim()).unwrap();
+    let mut prompt = String::new();
+    longest(&message, &mut prompt);
+    prompt
+}
+
+/// The prompt a harness gets ends with the section on a harness that
+/// carries the environment and on one that does not, where it comes after
+/// the ending's lines; a resumed session and an activation get it too.
+#[test]
+fn the_prompt_the_harness_gets_ends_with_the_section_on_every_harness() {
+    for carries_env in [true, false] {
+        let setup = Setup::new(if carries_env {
+            "every-job-env"
+        } else {
+            "every-job-no-env"
+        });
+        let tail = format!("{}\n", section(&setup));
+        setup.record("DONE", "Done.");
+        let runner = runner(&setup, carries_env);
+        let mut build = setup.spec(JobKind::Build);
+        build.token = Some(crate::ports::job_runner::LaneToken(
+            "yard_lane_x".to_string(),
+        ));
+        let job = runner.start("t-3-build-1-1", &build).unwrap();
+        runner.wait_for(&job, wait::bound()).unwrap();
+        let sent = delivered(&setup, 1);
+        assert!(sent.ends_with(&tail), "{sent}");
+        assert_eq!(sent.contains("this job's key:"), !carries_env, "{sent}");
+        // A resume replaces the prepared prompt, and still ends with it.
+        let resumed = runner
+            .resume("t-3-build-1-2", &job, &build, "Carry on.")
+            .unwrap();
+        runner.wait_for(&resumed, wait::bound()).unwrap();
+        let sent = delivered(&setup, 2);
+        assert!(sent.starts_with("Carry on."), "{sent}");
+        assert!(sent.ends_with(&tail), "{sent}");
+        // An activation's. On a harness that does not carry the
+        // environment an activation fails before this change (`ending`
+        // finds no brief in its order), so only the first is run.
+        if carries_env {
+            let job = runner
+                .start("t-0-activation-1000-9", &activation(&setup))
+                .unwrap();
+            runner.wait_for(&job, wait::bound()).unwrap();
+            // The harness adds its status-line instruction after the prompt.
+            assert!(delivered(&setup, 3).contains(&tail));
+        }
+    }
+}
+
+/// A repo's own `briefs` directory replaces the section, as any brief; a job
+/// that runs no model gets no prompt.
+#[test]
+fn a_repo_may_own_the_section_and_a_check_gets_none() {
+    let setup = Setup::new("every-job-own");
+    let own = setup.root.join("own-briefs");
+    fs::create_dir_all(&own).unwrap();
+    fs::write(own.join(EVERY_JOB_BRIEF), "OWN RULE\n").unwrap();
+    let mut config = setup.harnessed(&[]);
+    let base = config.briefs.shared.clone();
+    config.briefs = crate::briefs::Briefs::new(&base, Some(&own));
+    let repo = LiveJobRunner::new(config);
+    let order = repo.prepare(&setup.spec(JobKind::Build)).unwrap();
+    assert_eq!(order.every_job.as_deref(), Some("OWN RULE\n"));
+    let check = repo.prepare(&setup.spec(JobKind::Check)).unwrap();
+    assert_eq!(check.prompt, None);
+    assert_eq!(check.every_job, None);
+}

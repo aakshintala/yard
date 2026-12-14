@@ -21,6 +21,8 @@ pub use decision_life::{
 };
 mod decisions;
 mod descriptions;
+mod dispatch_stops;
+pub use dispatch_stops::{DispatchStop, STOPPED as DISPATCH_STOPPED, error_key, stopped_why};
 mod events;
 mod experiment;
 mod files;
@@ -42,7 +44,9 @@ mod lessons;
 mod major;
 mod marks;
 mod merge_holds;
+mod model_pins;
 pub use merge_holds::{MergeHold, TICKET_MERGE_HOLD};
+pub use model_pins::ModelPin;
 mod milestones;
 pub use milestones::{MILESTONE_RANKED, MilestoneRow, Ranked, series_label};
 #[cfg(test)]
@@ -419,6 +423,9 @@ pub enum StoreError {
     BadEvidence(String),
     #[error("evidence {0} does not exist")]
     NoEvidence(String),
+    /// `yard host resume` named no dispatch stop in force.
+    #[error("{0}")]
+    NoDispatchStop(String),
     #[error("a command lesson holds its command in a code span: `like this`")]
     NoCodeSpan,
     #[error("the text is blank")]
@@ -557,6 +564,9 @@ pub struct Store {
     /// what a lane's reads of the session log are held to (harness.md
     /// section 3).
     caller_job: Option<String>,
+    /// The `[quota]` keys a condition's detail reads readings with: their
+    /// floors and how old a feed reading may be (models.md section 3).
+    quota: crate::config::Quota,
     /// `[owner] once_days`: how long a topic's `once` record, or a pending
     /// one, holds from when it was written.
     once_days: i64,
@@ -625,6 +635,7 @@ impl Store {
             .with_forms(config)
             .with_redactor(crate::ports::github::redact::Known::from_config(config))
             .with_tools_repo(config.tools.as_ref().map(|tools| tools.repo.clone()))
+            .with_quota(config.quota.clone())
             .with_once_days(config.owner.once_days)
             // Until a caller that hears the workers says otherwise, a host
             // that runs through a worker is taken to take only marked
@@ -690,6 +701,7 @@ impl Store {
             activation: None,
             caller: None,
             caller_job: None,
+            quota: Default::default(),
             once_days: i64::from(decision_life::ONCE_DAYS),
         };
         store.migrate()?;
