@@ -786,6 +786,10 @@
 3666 yard/src/ports/job_runner/live.rs
 # t-714: the diagnosis's reproduction test for a root behind a link sits beside the_check_is_told_its_worktree, which it mirrors
 7174 yard/src/ports/job_runner/live/tests.rs
+# t-646 (D-646-1): a slot take waits no longer than what is left of slot run's cap
+3385 yard/src/service/server.rs
+# t-646 (D-646-1): the slot run wait-cap test sits in its own module; service.rs only names it
+12648 yard/tests/service.rs
 # t-719: System's hosts[].worker gains build, protocol and refused
 1770 yard/src/service/console.rs
 # t-719: yard status shows each worker host's build, protocol and refusal
@@ -825,6 +829,8 @@
 2829 yard/tests/job_end.rs
 # t-683: each JobOutput::Verify literal names the new blocks_main field, on top of merges of main
 # t-544: cli.rs now holds the dispatch and the mod lines; its modules are under src/cli/. Its size at the head
+# t-646 (D-646-1): slot run passes its --max-wait and a bounded ask to slot_run::run
+2204 yard/src/cli.rs
 2189 yard/src/cli.rs
 # t-555: the `deploy` command (yard deploy pick) and its needs-service arm
 2197 yard/src/cli.rs
@@ -836,6 +842,8 @@
 2303 yard/src/cli/tests/parks.rs
 # split from cli.rs by t-544
 2112 yard/src/cli/tests/tickets.rs
+# t-646 (D-646-1): the cap bounds every ask, the claim and the directory's making, each with its test
+1511 yard/src/cli/slot_run.rs
 # t-208 (roles.md R17): yardd opens each role's standing topic with the owner when it starts, on top of main's growth after merging it
 2766 yard/src/service/mod.rs
 # t-208 (roles.md R17): the standing topic module and the flag that keeps a triage note out of it, on top of main's growth after merging it
@@ -925,6 +933,12 @@
 7175 yard/src/ports/job_runner/live/tests.rs
 # t-730: the test order literal gains the new `every_job` field
 9424 yard/src/worker/tests.rs
+# t-646 (D-646-1): merge of main plus slot run's cap passing its bound and ask through the dispatch arm
+2248 yard/src/cli.rs
+# t-646 (D-646-1): merge of main plus a slot take's server-side bound
+3403 yard/src/service/server.rs
+# t-646 (D-646-1): merge of main; service.rs only names the slot_wait test module
+12649 yard/tests/service.rs
 # t-650: the settings tests of a role-list alert key stay beside the alert-key tests and their helpers
 2120 yard/src/settings.rs
 # t-650: the copy-closing tests of the condition alerts stay beside the condition tests and their helpers
@@ -1023,6 +1037,10 @@
 19425 yard/tests/end_to_end.rs
 # t-554: after merging main, the notes field and module sit on top of main's growth
 12650 yard/tests/service.rs
+# t-646 (D-646-1): slot run's CLI dispatch lives in cli/slot_run/bound.rs, which slot_run.rs declares
+1514 yard/src/cli/slot_run.rs
+# t-646 (D-646-1): service.rs names the slot_wait test module; set to the size after the merge of main
+12698 yard/tests/service.rs
 # t-208 (roles.md R17): as merged with main, the tests for the standing topic
 2830 yard/src/service/console/tests/threads.rs
 # t-208 (roles.md R17): as merged with main, the standing topics opened at start
@@ -1061,6 +1079,10 @@
 2473 yard/src/service/console/tests/writes.rs
 # t-448: the test of `yard react` and its refusals, beside the other post tests
 1971 yard/src/cli/tests/board.rs
+# t-646 (D-646-4): the free of a late slot hands off to the freer through a testable step; merge of main adds the peak-memory figure to the free
+1609 yard/src/cli/slot_run.rs
+# t-646 (D-646-1): merge of main; service.rs names the slot_wait test module
+12680 yard/tests/service.rs
 # t-304: GET /api/system serves running[].stuck and waiting[].park beside the rows it already builds
 1727 yard/src/service/console.rs
 # t-304: the drawing helper leaves a text cut by the screen top uncoloured, so a scrolled-off row no longer depends on the host rasteriser
@@ -1115,6 +1137,8 @@
 2088 app/src/ui/channel.rs
 # t-785: the merge of main added a line to the shared test helpers
 1809 app/src/ui_tests.rs
+# t-646 (D-646-1): take_wait bounds a slot take by what is left of slot run's cap
+1525 yard/src/service/slot.rs
 # t-208 (roles.md R17): as merged with main again, the standing topic's share of this file
 1905 yard/src/service/console/topics.rs
 # t-208 (roles.md R17): as merged with main again, the standing topic's share of this file
