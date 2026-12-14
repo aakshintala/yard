@@ -286,6 +286,7 @@ pub fn authorize(
         Command::Events { .. }
         | Command::Status { .. }
         | Command::Pipeline { .. }
+        | Command::Card(_)
         | Command::Waits { .. }
         | Command::Stats { .. }
         | Command::Flake { .. } => Ok(()),
@@ -451,7 +452,7 @@ pub fn authorize(
         Command::Milestone {
             command: MilestoneCommand::List { .. },
         } => Ok(()),
-        Command::Settle { .. } => match who {
+        Command::Settle(_) => match who {
             Admin => Ok(()),
             _ if role => Ok(()),
             _ => refuse("settle findings: only a role or admin rules"),
@@ -501,6 +502,13 @@ pub fn authorize(
             Admin => Ok(()),
             _ if role => Ok(()),
             _ => refuse("deploy tools"),
+        },
+        // Read-only: names the commit of main to deploy yardd from
+        // (worker.md, section 9a).
+        Command::Deploy { .. } => match who {
+            Admin => Ok(()),
+            _ if role => Ok(()),
+            _ => refuse("pick a deploy commit"),
         },
         // A host failed, not a change: switchyard takes the park, and any
         // role may give the host up once its lease has ended, or resume a
@@ -642,7 +650,7 @@ pub fn authorize(
             _ if role => Ok(()),
             _ => refuse("read the board"),
         },
-        Command::Post(_) | Command::Close { .. } => match who {
+        Command::Post(_) | Command::Close { .. } | Command::React(_) => match who {
             Owner | Admin => Ok(()),
             _ if role => Ok(()),
             Lane(_) => {
@@ -934,6 +942,7 @@ pub fn always_applied(command: &Command) -> bool {
             | Command::Push { .. }
             | Command::Job { .. }
             | Command::Tools { .. }
+            | Command::Deploy { .. }
             | Command::Host { .. }
             | Command::Alert { .. }
             | Command::Review { .. }
@@ -1481,6 +1490,8 @@ mod tests {
         row(&["job", "show", "4"], &facts, "-yyyy----");
         row(&["tools", "deploy", "abc123"], &facts, "-yyyy----");
         assert!(always_applied(&command(&["tools", "deploy", "abc123"])));
+        row(&["deploy", "pick"], &facts, "-yyyy----");
+        assert!(always_applied(&command(&["deploy", "pick"])));
         assert!(always_applied(&command(&[
             "job", "stop", "t-1", "--why", "W"
         ])));

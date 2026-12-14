@@ -36,7 +36,10 @@
       "kind": "note",
       "text": "How long until the Touch ID prompt is gone?",
       "detail": null,
-      "card": false,
+      "card_rule": false,
+      "card": null,
+      "card_text": null,
+      "card_answer": null,
       "headline": null,
       "tags": [],
       "cc": [],
@@ -52,7 +55,15 @@
         }
       ],
       "picked_up_by_all": true,
-      "files": []
+      "files": [],
+      "reactions": [
+        {
+          "emoji": "+1",
+          "by": [
+            "owner"
+          ]
+        }
+      ]
     },
     {
       "id": 91,
@@ -61,7 +72,10 @@
       "kind": "reply",
       "text": "About two hours.",
       "detail": null,
-      "card": false,
+      "card_rule": false,
+      "card": null,
+      "card_text": null,
+      "card_answer": null,
       "headline": "About two hours. The ticket is ready and ninth in line.",
       "tags": [],
       "cc": [],
@@ -72,7 +86,8 @@
       "to": null,
       "picked_up": [],
       "picked_up_by_all": false,
-      "files": []
+      "files": [],
+      "reactions": []
     }
   ],
   "summary": {
@@ -93,6 +108,14 @@
     "coordinator"
   ],
   "unread": true,
+  "reactions": [
+    {
+      "emoji": "+1",
+      "by": [
+        "owner"
+      ]
+    }
+  ],
   "activity": [
     {
       "role": "coordinator",

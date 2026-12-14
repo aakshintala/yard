@@ -577,6 +577,8 @@ pub(super) fn run_pass(
                 .repos
                 .get(&repo)
                 .and_then(|repo| repo.second_review_gate()),
+            limits: crate::settings::in_force(env.config, env.store)
+                .map_or(env.config.limits, |now| now.limits),
         },
     };
     outcome(&conductor.run(ticket)?)
