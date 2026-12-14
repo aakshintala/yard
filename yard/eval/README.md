@@ -91,3 +91,11 @@ Tests: `python3 -m unittest discover -s eval` from `yard/`.
 | `python3 -I eval/mirror.py bench-make --product <owner/name> --suite <s> --ticket t-<n> --configuration <c> --commit <pin> --clone <clone>` / `bench-archive ...` | Makes `<name>-bench-<s>-t-<n>-<c>` holding the pin alone, as `make` does without placeholders, so the ticket is its issue 1; archives it |
 
 `bench.subscriptions` in `config` lists the providers yard has a subscription on; a configuration on any other is refused.
+
+## The bench's report
+
+`bench_report.py` turns a run's measures into its report (`docs/design/bench.md`, section 7; D-570-1). It reads `run.json`, each `<ticket>.<configuration>.json` and, for a `run` suite, the judges' `judges/<ticket>.<configuration>.json`, and names one result per candidate against the first configuration: Not settled first, then Replace, Fallback and Keep.
+
+| Command | Does |
+|---|---|
+| `python3 -I eval/bench_report.py bench/<suite>/results/<run>` | Writes `bench/<suite>/results/<run>.md`: the measures per ticket or diff and configuration, the figures each result used with the pairs or diffs named, every stop and its reason, a review suite's Unknown count, and the small-difference line. Exit 1, writing nothing, when a merged ticket has no judges file, an item split by 2 has no ruling, or a review measure is not scored; 2 for bad input; 4 when the text fails `bench_scan.py` |
