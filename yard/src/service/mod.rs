@@ -2617,12 +2617,17 @@ mod tests {
     fn a_pass_store_knows_whether_the_job_runner_that_starts_activations_is_connected() {
         let dir = temp_dir("pass-store");
         let charter = dir.join("charter.md");
-        std::fs::write(&charter, "# Flywheel\n").unwrap();
-        let roles = format!(
-            "\n[roles.flywheel]\ncharter = {:?}\nmax_tokens_per_day = 100\n\
+        std::fs::write(
+            &charter,
+            format!("# Flywheel\n{}", crate::config::testing::MAY_DECIDE),
+        )
+        .unwrap();
+        let roles = crate::config::testing::authority(&dir)
+            + &format!(
+                "\n[roles.flywheel]\ncharter = {:?}\nmax_tokens_per_day = 100\n\
              model = {{ model = \"model-a\", effort = \"medium\", family = \"family-a\" }}\n",
-            charter.display().to_string()
-        );
+                charter.display().to_string()
+            );
         let local = crate::config::testing::text("yard.db") + &roles;
         // The same service host, run by a worker no one has connected.
         let remote = local

@@ -84,7 +84,12 @@ pub fn by_of(command: &mut Command) -> Option<&mut Option<String>> {
             command: ActivationCommand::Start { by, .. },
         }
         | Command::Role {
-            command: RoleCommand::Mark { by, .. } | RoleCommand::Picture { by, .. },
+            command:
+                RoleCommand::Mark { by, .. }
+                | RoleCommand::Picture { by, .. }
+                | RoleCommand::Charter {
+                    command: CharterCommand::Apply { by, .. },
+                },
         }
         | Command::Ledger {
             command: LedgerCommand::Measure { by, .. } | LedgerCommand::Outcome { by, .. },

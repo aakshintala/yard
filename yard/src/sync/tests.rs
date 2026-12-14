@@ -158,6 +158,7 @@ fn an_outside_comment_is_archived_and_topiced_and_in_no_brief() {
             Subject::parse(&subject).unwrap(),
             "",
             "",
+            "",
             &crate::brief::Triage::default(),
         )
         .unwrap();

@@ -5,6 +5,7 @@
 //! Parts 1 to 3 are the stable part: the same bytes for every activation
 //! of a role until the preamble, the charter or an `always` lesson changes.
 
+use crate::config::authority::AUTHORITY_TITLE;
 use crate::config::{ASK_MAX_BYTES, PREAMBLE_MAX_BYTES, Role};
 use crate::store::{
     ALWAYS_HEADING, Commitment, CommitmentState, Decision, DecisionKind, EarlierActivation, Lesson,
@@ -77,6 +78,10 @@ pub enum BriefError {
     Preamble(usize),
     #[error("the charter is {size} bytes with its heading, more than charter_max_bytes {max}")]
     Charter { size: usize, max: usize },
+    #[error(
+        "the authority file is {size} bytes with its heading, more than authority_max_bytes {max}"
+    )]
+    Authority { size: usize, max: usize },
     #[error(
         "briefs/triage.md is {size} bytes, more than half of the triage role's \
          subject_max_bytes {max}"
@@ -225,14 +230,16 @@ struct About {
 }
 
 /// Build the brief `role` would get for `subject`. `preamble` is
-/// `briefs/activation.md` and `charter` the role's charter; `triage` is what
-/// a triage brief adds. Reads only.
+/// `briefs/activation.md`, `authority` the authority file and `charter` the
+/// role's charter; `triage` is what a triage brief adds. Reads only.
+#[allow(clippy::too_many_arguments)] // the fixed texts are read by the caller, fresh each brief
 pub fn build(
     store: &Store,
     name: &str,
     role: &Role,
     subject: Subject,
     preamble: &str,
+    authority: &str,
     charter: &str,
     triage: &Triage,
 ) -> Result<Brief, BriefError> {
@@ -245,6 +252,13 @@ pub fn build(
     if preamble_part.text.len() > PREAMBLE_MAX_BYTES {
         return Err(BriefError::Preamble(preamble_part.text.len()));
     }
+    let authority_part = whole(AUTHORITY_TITLE, authority, role.authority_max_bytes);
+    if authority_part.text.len() > role.authority_max_bytes {
+        return Err(BriefError::Authority {
+            size: authority_part.text.len(),
+            max: role.authority_max_bytes,
+        });
+    }
     let charter_part = whole("Charter", charter, role.charter_max_bytes);
     if charter_part.text.len() > role.charter_max_bytes {
         return Err(BriefError::Charter {
@@ -253,7 +267,12 @@ pub fn build(
         });
     }
     let (always_part, lessons_always) = always(store, name, role)?;
-    let mut parts = vec![preamble_part, charter_part, hold(always_part)];
+    let mut parts = vec![
+        preamble_part,
+        authority_part,
+        charter_part,
+        hold(always_part),
+    ];
     let stable_bytes = parts.iter().map(|part| part.text.len()).sum();
     parts.push(hold(commitments(store, name, role, &about)?));
     // The subject first: a `tool:` lesson matches the subject as rendered.
@@ -2446,6 +2465,7 @@ mod tests {
     };
 
     const PREAMBLE: &str = include_str!("../briefs/activation.md");
+    const AUTHORITY: &str = "## Kept for the owner\n\n- Credentials.\n";
     const CHARTER: &str = "# Coordinator\n\n## Standing rules\n\n- Never merge past red CI.\n";
     const ROLE: &str = "coordinator";
     const REPO: &str = "example/widgets";
@@ -2458,6 +2478,7 @@ mod tests {
             role,
             subject,
             PREAMBLE,
+            AUTHORITY,
             CHARTER,
             &Triage::default(),
         )
@@ -2551,7 +2572,10 @@ mod tests {
         };
         let on = |role: &Role, post: &Post| {
             let subject = Subject::parse(&format!("post:{}", post.id)).unwrap();
-            build(&store, ROLE, role, subject, PREAMBLE, CHARTER, &triage).unwrap()
+            build(
+                &store, ROLE, role, subject, PREAMBLE, AUTHORITY, CHARTER, &triage,
+            )
+            .unwrap()
         };
         let built = on(&Role::default(), &note);
         let subject = part(&built, "Subject");
@@ -2591,7 +2615,10 @@ mod tests {
             ..Role::default()
         };
         let subject = Subject::parse(&format!("post:{}", note.id)).unwrap();
-        let error = build(&store, ROLE, &small, subject, PREAMBLE, CHARTER, &triage).unwrap_err();
+        let error = build(
+            &store, ROLE, &small, subject, PREAMBLE, AUTHORITY, CHARTER, &triage,
+        )
+        .unwrap_err();
         assert!(matches!(error, BriefError::TriageText { .. }), "{error}");
 
         // The least budget the triage role may have keeps every instruction.
@@ -2675,7 +2702,10 @@ mod tests {
             ..Role::default()
         };
         let subject = Subject::parse(&format!("post:{}", note.id)).unwrap();
-        let built = build(&store, ROLE, &role, subject, PREAMBLE, CHARTER, &triage).unwrap();
+        let built = build(
+            &store, ROLE, &role, subject, PREAMBLE, AUTHORITY, CHARTER, &triage,
+        )
+        .unwrap();
         let text = part(&built, "Subject");
         assert!(text.len() <= crate::config::MIN_TRIAGE_SUBJECT_BYTES);
         // The last role's line is the last in the part, so nothing was cut
@@ -2712,7 +2742,10 @@ mod tests {
                 .collect(),
             text: triage.text.clone(),
         };
-        let error = build(&store, ROLE, &role, subject, PREAMBLE, CHARTER, &many).unwrap_err();
+        let error = build(
+            &store, ROLE, &role, subject, PREAMBLE, AUTHORITY, CHARTER, &many,
+        )
+        .unwrap_err();
         assert!(matches!(error, BriefError::TriageRoles { .. }), "{error}");
 
         // One-line forms that cannot fit are an error naming the budget key,
@@ -2728,7 +2761,10 @@ mod tests {
                 })
                 .unwrap();
         }
-        let error = build(&store, ROLE, &role, subject, PREAMBLE, CHARTER, &triage).unwrap_err();
+        let error = build(
+            &store, ROLE, &role, subject, PREAMBLE, AUTHORITY, CHARTER, &triage,
+        )
+        .unwrap_err();
         assert!(matches!(error, BriefError::TriageLists { .. }), "{error}");
         assert!(error.to_string().contains("subject_max_bytes"), "{error}");
     }
@@ -3573,6 +3609,7 @@ mod tests {
             &role,
             subject,
             PREAMBLE,
+            AUTHORITY,
             &at_cap,
             &Triage::default(),
         )
@@ -3586,6 +3623,7 @@ mod tests {
             &role,
             subject,
             PREAMBLE,
+            AUTHORITY,
             &over,
             &Triage::default(),
         )
@@ -3685,6 +3723,7 @@ mod tests {
             &Role::default(),
             Subject::parse(&format!("topic:{}", other.id)).unwrap(),
             PREAMBLE,
+            AUTHORITY,
             CHARTER,
             &Triage::default(),
         )
@@ -4939,6 +4978,7 @@ mod tests {
             &role,
             subject,
             PREAMBLE,
+            AUTHORITY,
             CHARTER,
             &Triage::default(),
         )

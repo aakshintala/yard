@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use crate::ports::job_runner::JobKind;
 use crate::types::Tier;
 
+pub mod authority;
 pub mod glob;
 pub mod live;
 
@@ -124,6 +125,10 @@ pub struct Config {
     /// section 4, "The stand-up").
     #[serde(skip)]
     pub standup: Standup,
+    /// `[roles] authority` and `authority_max_bytes` (`docs/design/roles.md`,
+    /// section 1).
+    #[serde(skip)]
+    pub authority: authority::Authority,
     /// `[pipeline.<name>]` and `[forms.<name>]`: read from the text by
     /// `conductor::pipeline_load` into `pipelines`, so taken here as is.
     #[serde(default, rename = "pipeline", deserialize_with = "taken")]
@@ -263,7 +268,9 @@ fn with_role_files(
                 ),
             });
         }
-        if STANDUP_KEYS.contains(&name.as_str()) {
+        if STANDUP_KEYS.contains(&name.as_str())
+            || authority::AUTHORITY_KEYS.contains(&name.as_str())
+        {
             return Err(ConfigError::Roles {
                 path: file.clone(),
                 message: format!("{name} is a key of [roles], not a role's name"),
@@ -687,6 +694,10 @@ pub struct Role {
     /// Config load fails when the charter is larger.
     #[serde(default = "default_charter_max_bytes")]
     pub charter_max_bytes: usize,
+    /// `[roles] authority_max_bytes`, put on every role by config load so
+    /// it counts in the role's brief sums. Not a key of a role's table.
+    #[serde(skip, default = "default_authority_max_bytes")]
+    pub authority_max_bytes: usize,
     /// Whether the table sets `effort`, a key it no longer has: the effort
     /// is the picked entry's, on the `model` step. Set, config load fails.
     #[serde(default, rename = "effort", deserialize_with = "present")]
@@ -840,6 +851,7 @@ impl Default for Role {
         Role {
             charter: None,
             charter_max_bytes: default_charter_max_bytes(),
+            authority_max_bytes: default_authority_max_bytes(),
             effort_set: false,
             commitments_cap: default_commitments_cap(),
             lessons_always_max_bytes: default_part_max_bytes(),
@@ -950,9 +962,10 @@ pub const MAX_REPO_BYTES: usize = 140;
 
 impl Role {
     /// Each part budget of a brief, by name, in brief order.
-    pub fn part_budgets(&self) -> [(&'static str, usize); 12] {
+    pub fn part_budgets(&self) -> [(&'static str, usize); 13] {
         [
             ("briefs/activation.md", PREAMBLE_MAX_BYTES),
+            ("authority_max_bytes", self.authority_max_bytes),
             ("charter_max_bytes", self.charter_max_bytes),
             ("lessons_always_max_bytes", self.lessons_always_max_bytes),
             ("commitments_max_bytes", self.commitments_max_bytes),
@@ -972,7 +985,7 @@ impl Role {
     pub fn improve_budgets(&self) -> Vec<(&'static str, usize)> {
         crate::improve::INPUTS
             .iter()
-            .map(|input| (input.name, input.budget.unwrap_or(self.charter_max_bytes)))
+            .map(|input| (input.name, crate::improve::budget(input, self)))
             .collect()
     }
 
@@ -1048,9 +1061,12 @@ impl Role {
             ));
         }
         if let Some(path) = &self.charter {
-            let size = std::fs::metadata(path)
-                .map_err(|error| format!("[roles.{name}] charter {}: {error}", path.display()))?
-                .len();
+            let text = std::fs::read_to_string(path)
+                .map_err(|error| format!("[roles.{name}] charter {}: {error}", path.display()))?;
+            if let Some(fault) = authority::may_decide_fault(name, path, &text) {
+                return Err(fault);
+            }
+            let size = text.len() as u64;
             if size + CHARTER_WRAP_BYTES as u64 > self.charter_max_bytes as u64 {
                 return Err(format!(
                     "[roles.{name}] charter {} is {size} bytes, and with the \
@@ -1071,6 +1087,10 @@ fn default_part_max_bytes() -> usize {
 
 fn default_charter_max_bytes() -> usize {
     12000
+}
+
+fn default_authority_max_bytes() -> usize {
+    authority::DEFAULT_AUTHORITY_MAX_BYTES
 }
 
 fn default_subject_max_bytes() -> usize {
@@ -3654,12 +3674,15 @@ impl Config {
         for (path, value) in sets {
             put(&mut table, path, value.clone()).map_err(serde::de::Error::custom)?;
         }
-        // `[roles]` holds two settings beside the roles' tables: read them
-        // out first, so the rest deserializes as the role tables it is.
+        // `[roles]` holds settings beside the roles' tables: read them out
+        // first, so the rest deserializes as the role tables it is.
+        let (authority, authority_given) = authority::take(&mut table)?;
         let (mut config, standup, chair_given): (Config, Standup, bool) =
             match standup_keys(&mut table)? {
                 // As written, so an error names its line.
-                None if sets.is_empty() => (toml::from_str(text)?, Standup::default(), false),
+                None if sets.is_empty() && !authority_given => {
+                    (toml::from_str(text)?, Standup::default(), false)
+                }
                 None => (
                     toml::Value::Table(table).try_into()?,
                     Standup::default(),
@@ -3669,6 +3692,7 @@ impl Config {
             };
         config.file = std::sync::Arc::new((text.to_string(), base.to_path_buf()));
         config.standup = standup;
+        config.authority = authority;
         if config.jobs.path.is_empty() {
             return Err(serde::de::Error::custom(no_jobs_path("[jobs] path")));
         }
@@ -3727,9 +3751,10 @@ impl Config {
             }
         }
         config.role_order = table_order(text, "roles")?;
-        config
-            .role_order
-            .retain(|name| !STANDUP_KEYS.contains(&name.as_str()));
+        config.role_order.retain(|name| {
+            !STANDUP_KEYS.contains(&name.as_str())
+                && !authority::AUTHORITY_KEYS.contains(&name.as_str())
+        });
         // A chair named must be a configured role (roles.md section 4).
         if chair_given
             && !config
@@ -3854,12 +3879,25 @@ impl Config {
                 resolve(path);
             }
         }
+        if let Some(path) = &mut config.authority.path {
+            resolve(path);
+        }
         for (name, role) in config.roles.iter_mut().flatten() {
             if let Some(path) = &mut role.charter {
                 resolve(path);
             }
+            role.authority_max_bytes = config.authority.max_bytes;
             role.check(name).map_err(serde::de::Error::custom)?;
         }
+        let charted = config
+            .roles
+            .iter()
+            .flatten()
+            .find(|(_, role)| role.charter.is_some());
+        config
+            .authority
+            .check(charted.map(|(name, _)| name.as_str()))
+            .map_err(serde::de::Error::custom)?;
         config
             .models
             .check_families()
@@ -4252,6 +4290,27 @@ fn table_order(text: &str, table: &str) -> Result<Vec<String>, toml::de::Error> 
 
 #[cfg(test)]
 pub(crate) mod testing {
+    use std::path::Path;
+
+    /// The `## May decide` section every charter holds, for a test's charter.
+    pub(crate) const MAY_DECIDE: &str = "\n## May decide\n\n- Its own lane.\n";
+
+    /// Write an authority file in `dir` and return the `[roles]` table that
+    /// names it, for a config whose roles have charters.
+    pub(crate) fn authority(dir: &Path) -> String {
+        format!(
+            "\n[roles]\nauthority = {:?}\n",
+            authority_file(dir).display().to_string()
+        )
+    }
+
+    /// Write an authority file in `dir` and return its path.
+    pub(crate) fn authority_file(dir: &Path) -> std::path::PathBuf {
+        let path = dir.join("authority.md");
+        std::fs::write(&path, "## Kept for the owner\n\n- Credentials.\n").unwrap();
+        path
+    }
+
     /// The example config, `yard.example.toml`, with `database` as its
     /// database.
     pub(crate) fn text(database: &str) -> String {
@@ -4317,7 +4376,8 @@ mod tests {
         // would close with no chair's turn, so the load fails.
         let charters = crate::testing::TempDir::new("config-chair", "charter");
         let charter = charters.join("c.md");
-        std::fs::write(&charter, "# C\n").unwrap();
+        std::fs::write(&charter, format!("# C\n{}", testing::MAY_DECIDE)).unwrap();
+        let authority = testing::authority_file(charters.path());
         let moved = |name: &str| {
             format!(
                 "[roles.{name}]\ncharter = {:?}\n\
@@ -4325,10 +4385,14 @@ mod tests {
                 charter.display().to_string()
             )
         };
-        let two = format!("{}\n{}", moved("surveyor"), moved("switchyard"));
+        let two = format!(
+            "[roles]\nauthority = {authority:?}\n\n{}\n{}",
+            moved("surveyor"),
+            moved("switchyard")
+        );
         let error = Config::parse(&with(&two), dir).unwrap_err().to_string();
         assert!(error.contains("standup_chair \"flywheel\""), "{error}");
-        let chaired = format!("[roles]\nstandup_chair = \"surveyor\"\n\n{two}");
+        let chaired = two.replacen("[roles]\n", "[roles]\nstandup_chair = \"surveyor\"\n", 1);
         Config::parse(&with(&chaired), dir).unwrap();
         let error = Config::parse(&with("[roles]\nstandup_wait_minutes = 0\n"), dir)
             .unwrap_err()
@@ -5826,7 +5890,9 @@ type = "merge"
     fn a_charter_over_its_cap_or_budgets_past_the_brief_cap_fail_config_load() {
         let full = testing::text("yard.db");
         let dir = crate::testing::TempDir::new("charter", "cap");
-        std::fs::write(dir.path().join("charter.md"), "x".repeat(101)).unwrap();
+        let charter = "x".repeat(101 - testing::MAY_DECIDE.len()) + testing::MAY_DECIDE;
+        std::fs::write(dir.path().join("charter.md"), charter).unwrap();
+        let full = full + &testing::authority(dir.path());
         let table =
             |more: &str| format!("{full}\n[roles.coordinator]\ncharter = \"charter.md\"\n{more}");
         let config = Config::parse(&table("charter_max_bytes = 115\n"), dir.path()).unwrap();
@@ -5862,29 +5928,31 @@ type = "merge"
                 assert!(error.contains(&format!("{key} is {small}")), "{error}");
             }
         }
-        let error = Config::parse(&table("subject_max_bytes = 35900\n"), dir.path()).unwrap_err();
+        let error = Config::parse(&table("subject_max_bytes = 29900\n"), dir.path()).unwrap_err();
         let error = error.to_string();
-        assert!(error.contains("subject_max_bytes 35900"), "{error}");
+        assert!(error.contains("subject_max_bytes 29900"), "{error}");
         assert!(error.contains("headlines_max_bytes 3000"), "{error}");
         assert!(error.contains("decisions_max_bytes 6000"), "{error}");
         assert!(error.contains("journal_max_bytes 4000"), "{error}");
+        assert!(error.contains("authority_max_bytes 6000"), "{error}");
         assert!(
             error.contains("sum to 98500, more than brief_max_bytes 98304"),
             "{error}"
         );
-        let raised = table("subject_max_bytes = 35900\nbrief_max_bytes = 98500\n");
+        let raised = table("subject_max_bytes = 29900\nbrief_max_bytes = 98500\n");
         assert!(Config::parse(&raised, dir.path()).is_ok());
         // The improve brief's input budgets, the charter's among them,
         // hold to improve_brief_max_bytes (roles.md section 4).
-        let low = table("improve_brief_max_bytes = 137999\n");
+        let low = table("improve_brief_max_bytes = 143999\n");
         let error = Config::parse(&low, dir.path()).unwrap_err().to_string();
         assert!(error.contains("owner 16000"), "{error}");
         assert!(error.contains("charter 12000"), "{error}");
+        assert!(error.contains("authority 6000"), "{error}");
         assert!(
-            error.contains("sum to 138000, more than improve_brief_max_bytes 137999"),
+            error.contains("sum to 144000, more than improve_brief_max_bytes 143999"),
             "{error}"
         );
-        let exact = table("improve_brief_max_bytes = 138000\nimprove_every_hours = 0\n");
+        let exact = table("improve_brief_max_bytes = 144000\nimprove_every_hours = 0\n");
         let parsed = Config::parse(&exact, dir.path()).unwrap();
         assert_eq!(parsed.role("coordinator").improve_every_hours, 0);
         // Two budgets at the largest integer a config holds refuse, naming

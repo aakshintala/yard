@@ -439,6 +439,7 @@ fn compact_note_prints_the_summary_instruction_and_restore_puts_the_brief_back()
 fn activation_brief_prints_the_brief_and_records_nothing() {
     let mut world = World::new("activation-brief");
     let charter = world.dir.join("charter.md");
+    world.config.authority.path = Some(crate::config::testing::authority_file(&world.dir));
     std::fs::write(&charter, "## Standing rules\n\n- Rule one.\n").unwrap();
     world.config.jobs.briefs = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("briefs");
     let role = crate::config::Role {
@@ -516,6 +517,7 @@ fn activation_brief_prints_the_brief_and_records_nothing() {
 fn activation_and_topic_attach_commands_act_on_the_store() {
     let mut world = World::new("activation-commands");
     let charter = world.dir.join("charter.md");
+    world.config.authority.path = Some(crate::config::testing::authority_file(&world.dir));
     std::fs::write(&charter, "Land tickets.\n").unwrap();
     let role: crate::config::Role = toml::from_str(&format!(
         "charter = {:?}\nmodel = {{ model = \"m\", family = \"f\" }}\n\

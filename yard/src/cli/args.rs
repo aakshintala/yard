@@ -788,6 +788,35 @@ pub enum RoleCommand {
         /// The role.
         name: String,
     },
+    /// A role's charter (docs/design/roles.md, section 1).
+    Charter {
+        #[command(subcommand)]
+        command: CharterCommand,
+    },
+}
+
+#[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CharterCommand {
+    /// Apply a ratified decision's unified diff to the role's charter and
+    /// append `charter.changed` with the old text. Only the decision's
+    /// ratifier runs it. Refused, writing nothing, when the decision is not
+    /// ratified, its ratifier is its proposer or the charter's own role,
+    /// the diff does not apply cleanly, the result is over
+    /// `charter_max_bytes`, or the diff changes the `## May decide` section,
+    /// which only the owner changes.
+    Apply {
+        /// The role whose charter changes.
+        role: String,
+        /// The decision post's id, `P-<n>` or `<n>`.
+        #[arg(long, value_parser = super::lessons::parse_post)]
+        decision: i64,
+        /// Who applies it: the decision's ratifier. Checked against the
+        /// caller's token: it must be the caller's own name. Default: the
+        /// caller.
+        #[arg(long)]
+        by: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]

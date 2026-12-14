@@ -19,6 +19,7 @@ use parks::red_main_fix;
 mod adopted_output;
 mod basics;
 mod board;
+mod charter;
 mod commands;
 mod decisions;
 mod model_move;
@@ -126,9 +127,14 @@ impl World {
     /// Give `flywheel` activations: a charter, a model and a budget.
     fn activate_flywheel(&mut self) {
         let charter = self.dir.join("charter.md");
-        std::fs::write(&charter, "# Flywheel\n\nLand tickets.\n").unwrap();
+        let text = format!(
+            "# Flywheel\n\nLand tickets.\n{}",
+            crate::config::testing::MAY_DECIDE
+        );
+        std::fs::write(&charter, text).unwrap();
         let path = self.dir.join("yard.toml");
         let text = std::fs::read_to_string(&path).unwrap()
+            + &crate::config::testing::authority(&self.dir)
             + &format!(
                 "\n[roles.flywheel]\ncharter = {:?}\nmax_tokens_per_day = 1000000\n\
                      model = {{ model = \"model-a\", effort = \"medium\", family = \"family-a\" }}\n",

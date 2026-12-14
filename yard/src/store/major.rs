@@ -158,7 +158,7 @@ fn refused(reason: impl Into<String>) -> StoreError {
 impl Store {
     /// The role whose charter `body` is a diff of: a `+++` header naming
     /// the charter file `[roles.<name>] charter` names, and a hunk.
-    pub(super) fn charter_of(&self, body: &str) -> Option<String> {
+    pub fn charter_of(&self, body: &str) -> Option<String> {
         if !body.lines().any(|line| line.starts_with("@@")) {
             return None;
         }

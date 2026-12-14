@@ -5823,17 +5823,22 @@ fn a_host_alert_goes_to_the_owner_when_the_roles_only_waiter_is_on_that_host() {
 /// whichever worker host is down.
 fn config_with_switchyard_activating(dir: &Path, listen: &str) -> Config {
     let charter = dir.join("switchyard.md");
-    fs::write(&charter, "# Switchyard\n").unwrap();
+    fs::write(
+        &charter,
+        format!("# Switchyard\n{}", crate::config::testing::MAY_DECIDE),
+    )
+    .unwrap();
     let text = yard_text(dir, listen).replacen(
         "# The host, from [hosts], yardd runs conductor passes on.\nhost = \"lane-host\"",
         "host = \"control\"",
         1,
-    ) + &format!(
-        "\n[hosts.control]\nlanes = 1\nbuilds = 1\n\n[roles.switchyard]\ncharter = {:?}\n\
+    ) + &crate::config::testing::authority(dir)
+        + &format!(
+            "\n[hosts.control]\nlanes = 1\nbuilds = 1\n\n[roles.switchyard]\ncharter = {:?}\n\
          model = {{ model = \"model-a\", effort = \"medium\", family = \"family-a\" }}\n\
          max_tokens_per_day = 100000000\n",
-        charter.display().to_string()
-    );
+            charter.display().to_string()
+        );
     Config::parse(&text, dir).unwrap()
 }
 

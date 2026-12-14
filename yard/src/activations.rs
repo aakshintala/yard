@@ -224,17 +224,21 @@ fn brief_of(
         std::fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display()))
     };
     let charter = read(charter_path)?;
+    // Read each brief, so an owner's edit is in the next one.
+    let authority = config.authority.read()?;
     match subject.kind {
         // The self-improvement run has its own brief (section 4).
         SubjectKind::Improve => {
             let preamble = read(&config.jobs.briefs.join(crate::improve::PREAMBLE_FILE))?;
-            crate::improve::build(store, name, &role, &preamble, &charter)
+            crate::improve::build(store, name, &role, &preamble, &authority, &charter)
         }
         _ => {
             let preamble = read(&config.jobs.briefs.join(crate::brief::PREAMBLE_FILE))?;
             let triage = crate::brief::triage_for(store, config, name, subject)?;
-            crate::brief::build(store, name, &role, subject, &preamble, &charter, &triage)
-                .map_err(|error| error.to_string())
+            crate::brief::build(
+                store, name, &role, subject, &preamble, &authority, &charter, &triage,
+            )
+            .map_err(|error| error.to_string())
         }
     }
 }
@@ -1197,7 +1201,11 @@ mod tests {
     fn build(role: &str) -> Harness {
         let dir = crate::testing::TempDir::new("activation-charter", "build");
         let charter = dir.join("charter.md");
-        std::fs::write(&charter, "# Flywheel\n\nLand tickets.\n").unwrap();
+        let text = format!(
+            "# Flywheel\n\nLand tickets.\n{}",
+            crate::config::testing::MAY_DECIDE
+        );
+        std::fs::write(&charter, text).unwrap();
         // Another role's table may name the same charter.
         let role = role.replace("{CHARTER}", &format!("{:?}", charter.display().to_string()));
         let role = role.as_str();
@@ -1206,11 +1214,12 @@ mod tests {
             "briefs = \"briefs\"",
             &format!("briefs = {:?}", briefs.display().to_string()),
             1,
-        ) + &format!(
-            "\n[roles.{ROLE}]\ncharter = {:?}\n\
+        ) + &crate::config::testing::authority(dir.path())
+            + &format!(
+                "\n[roles.{ROLE}]\ncharter = {:?}\n\
              model = {{ model = \"model-a\", effort = \"medium\", family = \"family-a\" }}\n{role}\n",
-            charter.display().to_string()
-        );
+                charter.display().to_string()
+            );
         let config = Config::parse(&text, Path::new("")).unwrap();
         let clock = Arc::new(FakeClock::new(crate::types::Timestamp(1_000)));
         let store = Store::in_memory(clock.clone())
@@ -3047,7 +3056,11 @@ mod tests {
     fn a_note_tagging_another_role_starts_it_too_and_the_addressee_only_once() {
         let other_dir = crate::testing::TempDir::new("activation-charter", "other");
         let other = other_dir.join("charter.md");
-        std::fs::write(&other, "# Switchyard\n\nLand tickets.\n").unwrap();
+        let text = format!(
+            "# Switchyard\n\nLand tickets.\n{}",
+            crate::config::testing::MAY_DECIDE
+        );
+        std::fs::write(&other, text).unwrap();
         let h = build(&format!(
             "max_tokens_per_day = 100\n[roles.switchyard]\ncharter = {:?}\n\
              model = {{ model = \"model-b\", family = \"family-b\" }}\n",
@@ -5160,7 +5173,10 @@ mod tests {
                 .chain(command.split(' '))
                 .collect();
             let cli = <crate::cli::Cli as clap::Parser>::parse_from(words);
-            assert_eq!(crate::improve::refusal(&h.store, ROLE, &cli.command), None);
+            assert_eq!(
+                crate::improve::refusal(&h.store, ROLE, &cli.command, ""),
+                None
+            );
         }
     }
 

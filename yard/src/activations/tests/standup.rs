@@ -640,7 +640,12 @@ fn a_standup_token_permits_a_reply_in_its_topic_and_refuses_unpark() {
 fn a_chair_that_starts_no_activations_fails_config_load_beside_two_moved_roles() {
     let dir = crate::testing::TempDir::new("activation-charter", "chair");
     let charter = dir.join("charter.md");
-    std::fs::write(&charter, "# Flywheel\n\nLand tickets.\n").unwrap();
+    let text = format!(
+        "# Flywheel\n\nLand tickets.\n{}",
+        crate::config::testing::MAY_DECIDE
+    );
+    std::fs::write(&charter, text).unwrap();
+    let authority = crate::config::testing::authority_file(dir.path());
     let moved = |name: &str| {
         format!(
             "[roles.{name}]\ncharter = {:?}\nmodel = {{ model = \"m\", effort = \"medium\", \
@@ -650,7 +655,7 @@ fn a_chair_that_starts_no_activations_fails_config_load_beside_two_moved_roles()
     };
     let text = crate::config::testing::text("yard.db")
         + &format!(
-            "\n[roles]\nstandup_chair = \"switchyard\"\n\n{}\n{}\n[roles.switchyard]\n\
+            "\n[roles]\nauthority = {authority:?}\nstandup_chair = \"switchyard\"\n\n{}\n{}\n[roles.switchyard]\n\
              activations = false\n",
             moved(ROLE),
             moved(OTHER)

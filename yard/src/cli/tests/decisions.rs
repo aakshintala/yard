@@ -751,6 +751,7 @@ fn read_decisions_outside_an_activation_prints_nothing_new() {
 fn read_decisions_takes_the_ticket_and_repo_a_brief_names_when_it_leaves_decisions_out() {
     let mut world = World::new("read-decisions-scope");
     let charter = world.dir.join("charter.md");
+    world.config.authority.path = Some(crate::config::testing::authority_file(&world.dir));
     std::fs::write(&charter, "## Standing rules\n\n- Rule one.\n").unwrap();
     world.config.jobs.briefs = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("briefs");
     let role = crate::config::Role {

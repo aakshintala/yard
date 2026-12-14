@@ -728,3 +728,25 @@
 7175 yard/src/ports/job_runner/live/tests.rs
 # t-730: the test order literal gains the new `every_job` field
 9424 yard/src/worker/tests.rs
+# t-194: the authority file and charter edits by decision (Roles R10) reach this file: its config, brief part or test fixtures
+5864 yard/src/activations.rs
+# t-194: the authority file and charter edits by decision (Roles R10) reach this file: its config, brief part or test fixtures
+5004 yard/src/brief.rs
+# t-194: the authority file and charter edits by decision (Roles R10) reach this file: its config, brief part or test fixtures
+2240 yard/src/cli.rs
+# t-194: the authority file and charter edits by decision (Roles R10) reach this file: its config, brief part or test fixtures
+1562 yard/src/cli/tests/decisions.rs
+# t-194: the authority file and charter edits by decision (Roles R10) reach this file: its config, brief part or test fixtures
+7188 yard/src/config.rs
+# t-194: the authority file and charter edits by decision (Roles R10) reach this file: its config, brief part or test fixtures
+2268 yard/src/service/authz.rs
+# t-194: the authority file and charter edits by decision (Roles R10) reach this file: its config, brief part or test fixtures
+2768 yard/src/service/mod.rs
+# t-194: the authority file and charter edits by decision (Roles R10) reach this file: its config, brief part or test fixtures
+3416 yard/src/service/server.rs
+# t-194: the authority file and charter edits by decision (Roles R10) reach this file: its config, brief part or test fixtures
+1600 yard/src/store/mod.rs
+# t-194: the authority file and charter edits by decision (Roles R10) reach this file: its config, brief part or test fixtures
+1808 yard/src/sync/tests.rs
+# t-194: the authority file and charter edits by decision (Roles R10) reach this file: its config, brief part or test fixtures
+9429 yard/src/worker/tests.rs
