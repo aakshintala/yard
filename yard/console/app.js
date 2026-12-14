@@ -2795,11 +2795,13 @@ function pushSheet() {
   else here = `${perm === "denied" ? `<p class="q">Notifications are blocked for Yard in this device's settings. Allow them there, then turn them on here.</p>` : ""}
     <div class="field"><label for="push-label">This device <span class="note">Its name in the list below.</span></label><input type="text" id="push-label" maxlength="${LABEL_MAX}" value="${esc(deviceLabel())}"></div>
     <button type="button" class="send" data-push="on">Turn on</button>`;
-  const devices = p.devices.length ? `<ul class="devices">${p.devices.map(d => `<li><span><b>${esc(d.label)}</b>${mine && mine.id === d.id ? " (this device)" : ""}<br><span class="note">${d.last_sent_at ? `Last sent to ${when(d.last_sent_at)}` : "Nothing sent yet"}${d.failing ? `. <span class="bad">Sends are failing</span>` : ""}</span></span>
+  // While push to the app is off, its devices are not listed: the explanation stands in their place (app.md, Notifications).
+  const shown = p.app_off ? p.devices.filter(d => d.kind !== "apns") : p.devices;
+  const devices = shown.length ? `<ul class="devices">${shown.map(d => `<li><span><b>${esc(d.label)}</b>${mine && mine.id === d.id ? " (this device)" : ""}<br><span class="note">${d.last_sent_at ? `Last sent to ${when(d.last_sent_at)}` : "Nothing sent yet"}${d.failing ? `. <span class="bad">Sends are failing</span>` : ""}</span></span>
       <button type="button" class="new" data-push="remove" data-device="${esc(d.id)}" aria-label="Remove ${esc(d.label)}">Remove</button></li>`).join("")}</ul>` : `<p class="note">No device has notifications on.</p>`;
   const switches = PUSH_SWITCHES.map(([k, t]) => `<div class="field"><label class="toggle"><input type="checkbox" role="switch" class="switch" data-pushset="${k}"${p.settings[k] ? " checked" : ""}>${esc(t)}</label></div>`).join("");
   actionSheet("Notifications", `${here}${contact}<h4>Send a notification when</h4>${switches}<h4>Devices</h4>${devices}${p.app_off ? `<p class="note" id="push-app-off">${esc(p.app_off)}</p>` : ""}
-    <button type="button" class="new" data-push="test"${p.devices.length ? "" : " disabled"}>Send a test</button>`);
+    <button type="button" class="new" data-push="test"${shown.length ? "" : " disabled"}>Send a test</button>`);
 }
 async function openPushSheet() { pushSheet(); await load("push"); if ($("#sheet").open) pushSheet(); }
 const keyBytes = b64 => Uint8Array.from(atob(b64.replace(/-/g, "+").replace(/_/g, "/") + "=".repeat((4 - b64.length % 4) % 4)), c => c.charCodeAt(0));

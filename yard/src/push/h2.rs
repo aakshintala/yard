@@ -10,28 +10,46 @@ use super::{Answer, parse_retry_after};
 /// Send `request`, an `https` request, over HTTP/2, all of it held to
 /// `limit`. `Err` when no answer came.
 pub fn send(request: ureq::http::Request<Vec<u8>>, limit: Duration) -> Result<Answer, String> {
+    send_via(request, limit, 443, None)
+}
+
+/// `send` to `port`, trusting `extra_root` besides the public roots: the
+/// tests' fake push service has a certificate of its own.
+pub(super) fn send_via(
+    request: ureq::http::Request<Vec<u8>>,
+    limit: Duration,
+    port: u16,
+    extra_root: Option<rustls::pki_types::CertificateDer<'static>>,
+) -> Result<Answer, String> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .map_err(|error| format!("starting the HTTP/2 client: {error}"))?;
     runtime.block_on(async {
-        tokio::time::timeout(limit, exchange(request))
+        tokio::time::timeout(limit, exchange(request, port, extra_root))
             .await
             .map_err(|_| format!("no answer in {}s", limit.as_secs()))?
     })
 }
 
-async fn exchange(request: ureq::http::Request<Vec<u8>>) -> Result<Answer, String> {
+async fn exchange(
+    request: ureq::http::Request<Vec<u8>>,
+    port: u16,
+    extra_root: Option<rustls::pki_types::CertificateDer<'static>>,
+) -> Result<Answer, String> {
     let host = request
         .uri()
         .host()
         .ok_or("the request names no host")?
         .to_string();
-    let tcp = tokio::net::TcpStream::connect((host.as_str(), 443))
+    let tcp = tokio::net::TcpStream::connect((host.as_str(), port))
         .await
         .map_err(|error| format!("connecting to {host}: {error}"))?;
     let mut roots = rustls::RootCertStore::empty();
     roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    if let Some(root) = extra_root {
+        roots.add(root).map_err(|error| error.to_string())?;
+    }
     let mut config = rustls::ClientConfig::builder_with_provider(Arc::new(
         rustls::crypto::ring::default_provider(),
     ))

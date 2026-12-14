@@ -6228,8 +6228,13 @@ test("notifications: the sheet says which app setting is unset, and never the ke
   const page = boot({ fixtures: true, fetch: down });
   page.run(`data.push = ${JSON.stringify(fixture("push.json"))}; pushSheet()`);
   assert.match(page.el("#sheet-body").innerHTML, /<h4>Devices<\/h4>.*id="push-app-off">Push to the app is off: set apns_key_id, apns_topic in \[console\]<\/p>/s);
-  page.run(`data.push = ${JSON.stringify({ ...fixture("push.json"), app_off: null })}; pushSheet()`);
+  const mixed = [...fixture("push.json").devices, { id: 3, kind: "apns", label: "Owner iPhone, app", added_at: 1796200000000, last_sent_at: null, failing: false }];
+  page.run(`data.push = ${JSON.stringify({ ...fixture("push.json"), devices: mixed })}; pushSheet()`);
+  assert.doesNotMatch(page.el("#sheet-body").innerHTML, /Owner iPhone, app/, "the app's devices give way to the explanation while push to the app is off");
+  assert.match(page.el("#sheet-body").innerHTML, /iPhone, Safari/, "the browsers' devices stay");
+  page.run(`data.push = ${JSON.stringify({ ...fixture("push.json"), app_off: null, devices: mixed })}; pushSheet()`);
   assert.doesNotMatch(page.el("#sheet-body").innerHTML, /push-app-off/);
+  assert.match(page.el("#sheet-body").innerHTML, /Owner iPhone, app/, "set up, the app's devices are listed");
 });
 
 test("notifications: the icon's badge follows the Needs you count and clears at zero", async () => {

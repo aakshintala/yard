@@ -26,7 +26,8 @@
 # the Hidden channels row, place and Hide/Show in sidebar controls (t-313)
 # t-618: the park bar and card draw a workflow_edit park from its state (park_offer), as merged with main
 # t-255: question cards (post, check, answer, reads, console) grew this file; the card code is its own module where it can be
-3883 yard/console/app.js
+# t-301: the Notifications sheet lists no app device while push to the app is off, so its explanation stands in their place
+3885 yard/console/app.js
 # tests for Hidden channels at 390px and 1280px (t-313) beside the screens they share helpers with
 # t-301: tests for the app-push line on the Notifications sheet and System, beside the other notification tests and their helpers
 6259 yard/console/app.test.js
@@ -35,7 +36,8 @@
 6295 yard/console/app.test.js
 # t-255: question cards (post, check, answer, reads, console) grew this file; the card code is its own module where it can be
 # t-301: merge of main; set to the size after the merge (the app-push sheet and System tests)
-6310 yard/console/app.test.js
+# t-301: a mixed device list with the app off, in the sheet test
+6315 yard/console/app.test.js
 # the Settings screen (t-324): five groups, the foot, passkey rename/remove and the stopping controls
 # t-618: the park bar draws a workflow_edit park's own controls, with no bare continue, and the send-back sheet asks for a ruling
 3820 yard/console/app.js
@@ -629,7 +631,7 @@
 2923 yard/src/service/console/tests/threads.rs
 # t-448: the unread rule counts a reaction to the owner's post, and thread reads draw each post's reactions
 # t-301: merge of main; set to the size after the merge (the Needs you count for the app badge lives here)
-1902 yard/src/service/console/topics.rs
+1903 yard/src/service/console/topics.rs
 1890 yard/src/service/console/topics.rs
 # t-775: a thread row carries `root_files`, its root's files in the shape of `posts[].files`
 1896 yard/src/service/console/topics.rs
