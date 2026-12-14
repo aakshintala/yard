@@ -82,6 +82,8 @@ pub fn live_ports(
         briefs: None,
         job_build_dir: crate::config::JobBuildDir::Slot,
         cache_max_gb: None,
+        park_clean: None,
+        park_clean_after: Default::default(),
     });
     let git = live_git(config, yard, &repo.base_branch);
     let github = live_github(config, &repo.base_branch, tokens)?;
