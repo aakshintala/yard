@@ -33,7 +33,7 @@
 .it .run { margin-left: auto; display: flex; gap: 5px; align-items: center; color: var(--quiet); font-size: 12px; } .it.on .run { color: var(--owner-ink); }
 .find { margin: 0 10px 8px; border: 1px solid var(--rule); background: var(--sheet); color: var(--quiet); border-radius: 18px; padding: 6px 14px; text-align: left; display: flex; gap: 8px; }
 .find kbd { margin-left: auto; font: 12px system-ui; color: var(--quiet); }
-.nav { overflow-y: auto; flex: 1; padding-bottom: 12px; scrollbar-width: none; } .nav::-webkit-scrollbar { display: none; }
+.nav { overflow-y: auto; flex: 1; padding-bottom: 12px; }
 .sec { color: var(--quiet); font-size: 12px; font-weight: 700; margin: 14px 16px 3px; display: flex; align-items: center; min-height: 22px; }
 .sec .plus { margin-left: auto; margin-right: -6px; border: 0; background: none; color: var(--quiet); font-size: 17px; line-height: 1; width: 24px; height: 22px; border-radius: 6px; opacity: 0; } .sec:hover .plus { opacity: 1; }
 .it { display: flex; align-items: center; gap: 9px; width: calc(100% - 16px); margin: 0 8px; border: 0; background: none; border-radius: 7px; padding: 4px 8px; text-align: left; min-height: 30px; color: inherit; text-decoration: none; font-size: 15px; }
@@ -52,7 +52,7 @@
 .top .tl { display: flex; align-items: baseline; gap: 10px; flex: none; min-width: 0; } .top .tl b { font-size: 17px; } .top .tl small { color: var(--quiet); font-size: 13px; white-space: nowrap; }
 .ib { border: 0; background: none; border-radius: 7px; min-width: 30px; height: 30px; color: var(--quiet); font-size: 18px; text-decoration: none; display: inline-grid; place-items: center; } .ib:hover { background: var(--ballast); color: var(--ink); }
 .sp { flex: 1; }
-.scroll { flex: 1; overflow-y: auto; min-height: 0; scrollbar-width: none; } .scroll::-webkit-scrollbar { display: none; }
+.scroll { flex: 1; overflow-y: auto; min-height: 0; }
 /* capsules: filter fields and filter buttons */
 .pill { border: 1px solid var(--rule); background: var(--card); border-radius: 999px; padding: 3px 12px; font-size: 13px; color: var(--quiet); white-space: nowrap; display: inline-flex; align-items: center; gap: 6px; }
 .pill:hover { color: var(--ink); }
