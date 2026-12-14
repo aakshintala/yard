@@ -84,7 +84,8 @@ mod tests {
                 .slots(host)
                 .reserve_numbered(&held.key, None, need, Some(held.slot));
         }
-        let freed = drop_dead_holds(&store, &shared, host, &[live.key.clone()]).unwrap();
+        let freed =
+            drop_dead_holds(&store, &shared, host, std::slice::from_ref(&live.key)).unwrap();
         assert_eq!(freed, 1);
         assert_eq!(shared.slots(host).number(&dead.key), None);
         assert_eq!(shared.slots(host).number(&live.key), Some(2));
