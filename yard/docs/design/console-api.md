@@ -150,6 +150,7 @@ By default a list holds only the threads the owner is subscribed to. Under `work
 | `topics[].last_from` | string | The newest post's sender | posts.sender |
 | `topics[].root_text` | string | The root's text, cut at 600 bytes on a character boundary | posts.body |
 | `topics[].root_more` | bool | `root_text` was cut | posts.body |
+| `topics[].root_files` | array | The root's files, in the shape of `posts[].files`, so a thread's entry draws them as the open thread does; `[]` when the root has none; not built (t-775) | files |
 | `topics[].repliers` | string[] | Up to three configured roles that replied, latest first, each once | posts.sender |
 | `topics[].unread` | bool | The owner is subscribed, and it holds a post that is neither the owner's nor an `event` post newer than the owner's last look; with no `reads` row, any such post makes it unread, and a thread holding only the owner's post is not unread | reads, posts |
 | `topics[].activity` | array | One entry per role that is working on the thread or has it (The board, Whether anything is being done), `working` first, then the earliest `since`, a tie going to the role the owner's newest post names first; `[]` when no role is in either state | activations, post_pickups |
