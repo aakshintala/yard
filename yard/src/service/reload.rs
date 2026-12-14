@@ -72,6 +72,10 @@ pub(super) fn reload_held(
     // holds) is not used, and `setting.ignored` says so once.
     crate::settings::at_start(&new, store).map_err(|error| error.to_string())?;
     let changed = changed_keys(&live.file(), &file);
+    // A role added has its standing topic with the owner (roles.md section 10).
+    store
+        .open_standing_topics(&new.role_names())
+        .map_err(|error| error.to_string())?;
     store
         .record_config_reloaded(by, &changed)
         .map_err(|error| error.to_string())?;

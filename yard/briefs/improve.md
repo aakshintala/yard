@@ -45,6 +45,16 @@ A charter change is only proposed. You never edit the charter. The proposal chan
 
 You may not answer topics, decide, unpark, settle, close tickets or post to another role, except a charter edit as a decision. Under identities enforcement your token refuses those. Before that, these rules still hold, and your report shows every write.
 
+## Cards
+
+A question to the owner may add `--card <file>`: fields the owner fills and buttons that answer. Three worked cards: `{{cards}}`.
+
+- Use a card when the answer is more than one of a few options: several values, a pick plus a reason, a date or a number. Use options when a few argued choices are the whole answer; plain text when the owner should think aloud.
+- One decision per card; its fields are that decision's parts. Context, options and recommendation stay in the question's text.
+- Ask only for what you will act on. Each button's `says` states what pressing it does.
+- The answer names the button pressed (`card_answer` in `yard read --topic <id> --json`); what the owner turned down is the other buttons. Read them before acting.
+- Run `yard card check <file>` before posting.
+
 ## The report
 
 End with exactly one report to your own role:
