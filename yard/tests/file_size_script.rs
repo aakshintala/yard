@@ -238,6 +238,25 @@ fn on_a_pr_a_touched_file_past_its_ceiling_fails_saying_to_raise_it() {
 }
 
 #[test]
+fn on_a_pr_a_touched_file_grown_past_3000_lines_says_to_split_it_or_ask() {
+    // t-702: yard raises no file over 3,000 lines, so its fix job is told
+    // to split it or ask.
+    let repo = Repo::new("pr-past-stop");
+    repo.file("yard/src/big.rs", 2900, true)
+        .ceilings("2900 yard/src/big.rs\n");
+    repo.commit("base");
+    repo.file("yard/src/big.rs", 3100, true);
+    repo.commit("grow");
+    let (ok, text) = repo.run_env(&[("FILE_SIZE_BASE", "HEAD~1")]);
+    assert!(!ok, "{text}");
+    assert!(
+        text.contains("FAIL yard/src/big.rs: 3100 lines")
+            && text.contains("over 3000 lines, so yard does not raise it: split it, or ask"),
+        "{text}"
+    );
+}
+
+#[test]
 fn on_main_a_file_past_its_ceiling_only_warns() {
     let repo = grown_since_base("main-warn", "yard/src/other.rs");
     let (ok, text) = repo.run_env(&[("GITHUB_EVENT_NAME", "push")]);

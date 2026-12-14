@@ -44,6 +44,7 @@ use crate::types::{
 use red_main_brief::{red_main_review, red_main_verify};
 use serde_json::json;
 
+mod ceilings;
 mod merge_readback;
 mod red_main_brief;
 mod strays;
@@ -4803,6 +4804,11 @@ impl Conductor<'_> {
     ) -> Result<(), Halt> {
         let worktree = need(&facts.worktree, "a worktree")?;
         if self.merge_main_before_rerun(ticket.id, worktree)? {
+            return Ok(());
+        }
+        // A check failed on file size alone gets yard's own raise of the
+        // ceilings, not a repair (pipeline.md section 5).
+        if self.raise_ceilings(ticket, facts, job, &commit, &result.output)? {
             return Ok(());
         }
         // A merge of main (clean or repaired) that fails the check sends the
