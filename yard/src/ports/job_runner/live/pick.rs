@@ -1,0 +1,227 @@
+//! Picking a job's model from the configured list (`docs/design/models.md`).
+
+use super::*;
+
+/// Walk `list` and take the first entry the rules of `docs/design/models.md`
+/// section 3 allow. The family rules: a review, behaviour or verify job never
+/// runs on a family recorded on the ticket's build and fix jobs; a fix job
+/// takes the build's family when the list has an entry of it. An entry whose
+/// `harness` the ticket is marked `not-harness:` for is passed over
+/// (move.md section 9). The quota rules: an entry whose provider is out is
+/// skipped (a job that fails on a limit marks its provider out, so its retry
+/// takes another entry), as is one whose reading is `depleted` or under its
+/// provider's `min_left`; of those left, an entry whose reading is known to
+/// have room is taken before one with no reading, each in list order.
+pub fn pick_from(list: &[Model], spec: &JobSpec) -> Pick {
+    let reviews = matches!(
+        spec.kind,
+        JobKind::Review | JobKind::Behaviour | JobKind::Verify
+    );
+    let quota = &spec.quota;
+    // Quota's own reason an entry may not run: its provider is out, or this
+    // job already hit its limit on it.
+    // A dispatch stop on this host bars the entry the same way.
+    let quota_bar = |entry: &Model| {
+        let name = entry.name();
+        quota.stopped.get(&name).cloned().or_else(|| {
+            quota
+                .bar(&entry.provider, entry.quota_key.as_deref())
+                .cloned()
+                .or_else(|| {
+                    quota
+                        .tried
+                        .contains(&name)
+                        .then(|| QuotaView::tried_why(&name))
+                })
+        })
+    };
+    // The build's family is a preference only while the list has an entry of
+    // it that may run: with every one out, or passed over for its harness, a
+    // fix takes another family (section 3).
+    let builder = match spec.kind {
+        JobKind::Fix => spec.builder.as_ref().filter(|family| {
+            list.iter().any(|entry| {
+                &entry.family == *family && !marked_off(entry, spec) && quota_bar(entry).is_none()
+            })
+        }),
+        _ => None,
+    };
+    let listed: Vec<(String, String)> = list
+        .iter()
+        .map(|entry| (entry.model.clone(), entry.provider.clone()))
+        .collect();
+    let marked: Vec<String> = list
+        .iter()
+        .filter(|entry| marked_off(entry, spec))
+        .map(Model::name)
+        .collect();
+    // Each entry and why it may not run; `None` for one that may.
+    let barred: Vec<Option<String>> = list
+        .iter()
+        .map(|entry| match builder {
+            _ if marked_off(entry, spec) => Some(format!(
+                "{MARKED_OFF}{}",
+                entry.harness.as_deref().unwrap_or_default()
+            )),
+            _ if reviews && spec.authors.contains(&entry.family) => Some(family_why(&entry.family)),
+            Some(family) if *family != entry.family => {
+                Some(format!("not the build's family {family}"))
+            }
+            _ => quota_bar(entry),
+        })
+        .collect();
+    let may = |i: &usize| barred[*i].is_none();
+    let known = |i: &usize| quota.is_known(&list[*i].provider, list[*i].quota_key.as_deref());
+    // The retry of a job that never reached a model stays on the entry that
+    // job ran on, for any reason but its own rules: quota, read since, does
+    // not move it (section 3).
+    let same = quota.same.as_ref().and_then(|name| {
+        let at = list.iter().position(|entry| entry.name() == *name)?;
+        let rules = match builder {
+            _ if marked_off(&list[at], spec) => false,
+            _ if quota.stopped.contains_key(name) => false,
+            _ if reviews && spec.authors.contains(&list[at].family) => false,
+            Some(family) => *family == list[at].family,
+            None => true,
+        };
+        rules.then_some(at)
+    });
+    // The lane's session's model is taken ahead of the list's order while
+    // it may run: quota and the ticket's marks bar it, the build's family
+    // does not, since the session is the build's own or replaced it
+    // (`docs/design/pipeline.md`, section 4).
+    let continues = spec.lane.session_model.as_deref().map(model_id);
+    let session = continues.and_then(|id| {
+        list.iter().position(|entry| {
+            entry.model == id && !marked_off(entry, spec) && quota_bar(entry).is_none()
+        })
+    });
+    let chosen = same.or(session).or_else(|| {
+        (0..list.len())
+            .filter(may)
+            .find(known)
+            .or_else(|| (0..list.len()).find(may))
+    });
+    let skipped = list
+        .iter()
+        .zip(&barred)
+        .take(chosen.unwrap_or(list.len()))
+        .map(|(entry, why)| {
+            let why = match (&quota.same, same, why) {
+                (Some(name), Some(_), _) => format!("the retry stays on {name}"),
+                (_, _, Some(why)) => why.clone(),
+                (..) if session.is_some() => format!(
+                    "the lane's session runs on {}",
+                    continues.unwrap_or_default()
+                ),
+                (..) => format!(
+                    "no reading of {}: tried after an entry known to have room",
+                    entry.provider
+                ),
+            };
+            (entry.name(), why)
+        })
+        .collect();
+    Pick {
+        chosen: chosen.map(|i| JobModel {
+            model: list[i].name(),
+            family: list[i].family.clone(),
+            provider: list[i].provider.clone(),
+        }),
+        skipped,
+        list: listed,
+        marked,
+        harness_gap: false,
+    }
+}
+
+/// The model id of an entry's name, `<model>[:<effort>]`, effort left out.
+pub fn model_id(name: &str) -> &str {
+    match name.rsplit_once(':') {
+        Some((id, "low" | "medium" | "high" | "xhigh" | "max")) => id,
+        _ => name,
+    }
+}
+
+/// Why an entry of a family that wrote the change may not run a review,
+/// behaviour or verify job.
+pub fn family_why(family: &str) -> String {
+    format!("family {family} wrote the change")
+}
+
+/// What a pick says of an entry passed over for its harness, before the
+/// harness's name.
+pub const MARKED_OFF: &str = "the ticket is marked not-harness:";
+
+/// Whether the ticket's `not-harness:` marks pass `entry` over.
+pub(super) fn marked_off(entry: &Model, spec: &JobSpec) -> bool {
+    entry
+        .harness
+        .as_ref()
+        .is_some_and(|harness| spec.not_harness.contains(harness))
+}
+
+/// [`pick_from`] over `list` on a host that refuses the harness `refuses`
+/// names for an entry: such an entry is passed over, with that reason, and
+/// the pick is a harness gap when no entry is chosen and the ticket's
+/// `not-harness` marks pass over each entry the host leaves (D-164-1).
+pub fn pick_refused(
+    list: &[Model],
+    spec: &JobSpec,
+    refuses: impl Fn(&Model) -> Option<String>,
+) -> Pick {
+    let usable: Vec<Model> = list
+        .iter()
+        .filter(|entry| refuses(entry).is_none())
+        .cloned()
+        .collect();
+    let mut pick = pick_from(&usable, spec);
+    pick.harness_gap = pick.chosen.is_none()
+        && !list.is_empty()
+        && usable.iter().all(|entry| marked_off(entry, spec));
+    // Only an entry before the one chosen was passed over: a refused entry
+    // after it is no fallback (models.md, section 3).
+    let before = pick
+        .chosen
+        .as_ref()
+        .and_then(|chosen| list.iter().position(|entry| entry.name() == chosen.model))
+        .unwrap_or(list.len());
+    for entry in &list[..before] {
+        if let Some(name) = refuses(entry) {
+            let why = format!("this host refuses harness {name}");
+            pick.skipped.push((entry.name(), why));
+        }
+    }
+    pick.list = list
+        .iter()
+        .map(|entry| (entry.model.clone(), entry.provider.clone()))
+        .collect();
+    pick.marked = list
+        .iter()
+        .filter(|entry| marked_off(entry, spec))
+        .map(Model::name)
+        .collect();
+    pick
+}
+
+/// Why no entry of a step's list may run: each entry and the rule that
+/// passed over it.
+pub fn unusable(kind: JobKind, tier: Tier, skipped: &[(String, String)]) -> String {
+    let entries: Vec<String> = skipped
+        .iter()
+        .map(|(model, why)| format!("{model} ({why})"))
+        .collect();
+    format!(
+        "no entry of the {kind} list at tier {tier} is usable: {}",
+        entries.join(", ")
+    )
+}
+
+/// Keys name dirs, so only plain names are accepted.
+pub(crate) fn check_key(key: &str) -> Result<(), PortError> {
+    let plain = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
+    match !key.is_empty() && key.chars().all(plain) {
+        true => Ok(()),
+        false => Err(failed(format!("not a usable job key: {key:?}"))),
+    }
+}
