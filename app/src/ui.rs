@@ -50,6 +50,7 @@ screens! {
     Home: home,
     Image: image,
     Needs: needs,
+    Notifications: notifications,
     Passkey: passkey,
     Picture: picture,
     Search: search,
