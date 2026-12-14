@@ -378,6 +378,13 @@ pub fn authorize(
             _ if role => Ok(()),
             _ => refuse("import issues: only a role or admin may"),
         },
+        // A thread as Markdown is a read: whoever may read the thread
+        // (contracts.md, Board).
+        Command::Export { topic: Some(_), .. } => match who {
+            Owner | Admin | Lane(_) => Ok(()),
+            _ if role => Ok(()),
+            _ => refuse("read the board"),
+        },
         // move.md section 8: the export writes issues as its role.
         Command::Export { .. } => match who {
             Admin => Ok(()),
@@ -953,8 +960,8 @@ pub fn always_applied(command: &Command) -> bool {
             // role; a lane or a stranger never runs it, whatever `enforce`.
             | Command::Import { .. }
             // move.md section 8: the export and a return write issues as
-            // a role, the same way.
-            | Command::Export { .. }
+            // a role, the same way. `--topic` is a read, held as `read` is.
+            | Command::Export { command: Some(_), .. }
             | Command::Ticket {
                 command: TicketCommand::Return { .. }
             }
@@ -1497,6 +1504,9 @@ mod tests {
             "yyyyy----",
         );
         row(&["read", "--for", "x"], &facts, "yyyyyy---");
+        // `export --topic` is a read: allowed to exactly whom `read` is.
+        row(&["export", "--topic", "1"], &facts, "yyyyyy---");
+        assert!(!always_applied(&command(&["export", "--topic", "1"])));
         row(&["wait", "--for", "x", "--after", "0"], &facts, "yyyyyy---");
         row(&["close", "1", "--by", "x"], &facts, "yyyyy----");
         // Pieces of work and streams: a role or the owner, never a lane.
