@@ -69,7 +69,9 @@ fn serve(answers: Vec<(u16, Option<&'static str>)>) -> (u16, mpsc::Receiver<Seen
                 if let Some(wait) = retry_after {
                     answer = answer.header("retry-after", wait);
                 }
-                respond.send_response(answer.body(()).unwrap(), true).unwrap();
+                respond
+                    .send_response(answer.body(()).unwrap(), true)
+                    .unwrap();
                 // Keep the connection until the client has read the answer.
                 let _ = tokio::time::timeout(Duration::from_secs(2), connection.accept()).await;
             }
