@@ -217,6 +217,9 @@ pub struct Model {
     pub family: String,
     /// The subscription the model draws on.
     pub provider: String,
+    /// A limit inside the provider that applies to this model alone: the
+    /// entry reads that limit's quota reading, not the provider's.
+    pub quota_key: Option<String>,
     /// The entry's `harness` key: a ticket marked `not-harness:` with it
     /// skips the entry (move.md section 9).
     pub harness: Option<String>,
@@ -224,7 +227,7 @@ pub struct Model {
 
 impl Model {
     /// The entry as an order carries it: `<model>:<effort>`.
-    fn name(&self) -> String {
+    pub(super) fn name(&self) -> String {
         match &self.effort {
             Some(effort) => format!("{}:{effort}", self.model),
             None => self.model.clone(),
@@ -543,6 +546,11 @@ pub struct Order {
     /// `None` for a job that runs no model.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ending: Option<String>,
+    /// A model job's `every-job.md` brief: the supervisor ends the prompt
+    /// with it on every harness, after `ending`, whatever the prompt is
+    /// (a resume's included). `None` for a job that runs no model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub every_job: Option<String>,
     /// The most input plus output tokens a model job may use: a builtin
     /// job's supervisor stops it once its turns reach this. `None`: no
     /// limit.
@@ -1057,11 +1065,10 @@ impl LiveJobRunner {
     /// whose harness it refuses is passed over, with that reason.
     pub fn pick_refusing(&self, spec: &JobSpec, refused: &[String]) -> Option<Pick> {
         // A pipeline node's `models` names the step whose list the job walks.
-        let list = self
-            .config
-            .models
-            .get(&(spec.models.unwrap_or(spec.kind), spec.tier))?;
-        Some(pick_refused(list, spec, |entry| {
+        let key = spec.models.unwrap_or(spec.kind);
+        let lists = |tier| self.config.models.get(&(key, tier)).map(Vec::as_slice);
+        let (list, spec) = super::pin::walked(spec, lists)?;
+        Some(pick_refused(&list, &spec, |entry| {
             let harness = self.config.harness.serving(&entry.model)?;
             refused.contains(&harness.name).then_some(harness.name)
         }))
@@ -1911,6 +1918,13 @@ impl LiveJobRunner {
     /// whose model runs on one is refused.
     pub fn prepare_refusing(&self, spec: &JobSpec, refused: &[String]) -> Result<Order, PortError> {
         let mut order = self.prepare_order(spec, refused)?;
+        // Every model session yardd starts, on every harness, is told to
+        // run its commands in the foreground (harness.md, section 1). It
+        // rides beside the prompt, not in it: a resume replaces the prompt,
+        // and the supervisor puts the section last, after `ending`.
+        if order.prompt.is_some() {
+            order.every_job = Some(self.config.briefs.read(EVERY_JOB_BRIEF).map_err(failed)?);
+        }
         if let Some(model) = &order.model {
             order.harness = self.config.harness.serving(model);
             harness_of(&order)?;
@@ -1945,6 +1959,7 @@ impl LiveJobRunner {
             permission: None,
             format: None,
             ending: None,
+            every_job: None,
             token_limit: spec.token_limit,
         };
         if spec.kind == JobKind::Check {
@@ -2870,6 +2885,11 @@ fn resumed_brief(briefs: &crate::briefs::Briefs, news: &str) -> Result<String, P
 /// `{{build}}` are filled in by the supervisor (`builtin.rs`).
 pub const ENDING_BRIEF: &str = "ending.md";
 
+/// What every model session's prompt ends with, in the briefs dir, on every
+/// harness: run each command in the foreground and never end a turn waiting
+/// on a background task, which a non-interactive session stops.
+pub const EVERY_JOB_BRIEF: &str = "every-job.md";
+
 /// The section a `task` ticket's question brief gets, in the briefs dir.
 pub const TASK_QUESTIONS_BRIEF: &str = "questions-task.md";
 
@@ -3115,7 +3135,8 @@ fn record_state(kind: JobKind, record: Option<&Value>) -> JobState {
 /// `harness` the ticket is marked `not-harness:` for is passed over
 /// (move.md section 9). The quota rules: an entry whose provider is out is
 /// skipped (a job that fails on a limit marks its provider out, so its retry
-/// takes another entry); of those left, an entry whose provider is known to
+/// takes another entry), as is one whose reading is `depleted` or under its
+/// provider's `min_left`; of those left, an entry whose reading is known to
 /// have room is taken before one with no reading, each in list order.
 pub fn pick_from(list: &[Model], spec: &JobSpec) -> Pick {
     let reviews = matches!(
@@ -3129,12 +3150,15 @@ pub fn pick_from(list: &[Model], spec: &JobSpec) -> Pick {
     let quota_bar = |entry: &Model| {
         let name = entry.name();
         quota.stopped.get(&name).cloned().or_else(|| {
-            quota.out.get(&entry.provider).cloned().or_else(|| {
-                quota
-                    .tried
-                    .contains(&name)
-                    .then(|| QuotaView::tried_why(&name))
-            })
+            quota
+                .bar(&entry.provider, entry.quota_key.as_deref())
+                .cloned()
+                .or_else(|| {
+                    quota
+                        .tried
+                        .contains(&name)
+                        .then(|| QuotaView::tried_why(&name))
+                })
         })
     };
     // The build's family is a preference only while the list has an entry of
@@ -3173,7 +3197,7 @@ pub fn pick_from(list: &[Model], spec: &JobSpec) -> Pick {
         })
         .collect();
     let may = |i: &usize| barred[*i].is_none();
-    let known = |i: &usize| quota.known.contains(&list[*i].provider);
+    let known = |i: &usize| quota.is_known(&list[*i].provider, list[*i].quota_key.as_deref());
     // The retry of a job that never reached a model stays on the entry that
     // job ran on, for any reason but its own rules: quota, read since, does
     // not move it (section 3).
