@@ -20,6 +20,26 @@ pub enum CheckCommand {
     },
 }
 
+/// `yard card`'s arguments, in a struct of their own so the root parser's
+/// frame holds one call and not the subcommand's builder
+/// (`a_ticket_command_parses_in_a_bounded_stack`).
+#[derive(Debug, Clone, clap::Args, Serialize, Deserialize)]
+pub struct CardArgs {
+    #[command(subcommand)]
+    pub command: CardCommand,
+}
+
+#[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CardCommand {
+    /// Run the checks `yard post --card` runs on a card file, posting
+    /// nothing, and print the card's text form.
+    Check {
+        /// The card file: a JSON object with fields, buttons and values.
+        file: PathBuf,
+    },
+}
+
 #[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PipelineCommand {
