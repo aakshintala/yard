@@ -9,7 +9,9 @@
 
 use rusqlite::{OptionalExtension, params};
 
-use super::posts::{CLOSES, HEADLINE_MAX, NewPost, OWNER, Post, PostKind};
+use super::posts::{
+    CLOSES, HEADLINE_MAX, NewPost, OWNER, Post, PostKind, RESOLVED_DETAIL, RESOLVES,
+};
 use super::{Store, StoreError};
 use crate::types::{TicketId, Timestamp};
 
@@ -426,7 +428,8 @@ impl Store {
         Ok(Some(post))
     }
 
-    /// The open topic root from `yardd` to the owner keyed by `key`.
+    /// The open, unresolved topic root from `yardd` to the owner keyed by
+    /// `key`.
     pub fn open_card(&self, key: &str) -> Result<Option<i64>, StoreError> {
         self.open_card_or_legacy(key, None)
     }
@@ -448,6 +451,7 @@ impl Store {
                                         AND substr(r.body, 1, length(?2)) = ?2))
                        AND NOT EXISTS (SELECT 1 FROM posts c
                                        WHERE c.topic = r.id AND {CLOSES})
+                       AND NOT EXISTS (SELECT 1 FROM posts e WHERE {RESOLVES})
                      ORDER BY r.id DESC LIMIT 1"
                 ),
                 params![key_line(key), legacy.unwrap_or(""), OWNER],
@@ -477,6 +481,31 @@ impl Store {
         Ok(Some(closed))
     }
 
+    /// The card keyed by `key` has ended, but its thread goes on: write the
+    /// clearing line `text` in it as an `event` from `yardd`, which takes the
+    /// alert out of Needs you and leaves the thread open for replies
+    /// (console-api.md, "When it ends": resolving closes nothing). Nothing
+    /// when none is open. Returns the event.
+    pub fn resolve_card(&self, key: &str, text: &str) -> Result<Option<Post>, StoreError> {
+        let tx = self.join()?;
+        let Some(root) = self.open_card(key)? else {
+            return Ok(None);
+        };
+        let root = self.post(root)?;
+        let event = self.topic_event(&root, Some(root.id), text.to_string())?;
+        self.conn.execute(
+            "UPDATE posts SET detail = ?2 WHERE id = ?1",
+            params![event.id, RESOLVED_DETAIL],
+        )?;
+        if let Some(tx) = tx {
+            tx.commit()?;
+        }
+        Ok(Some(Post {
+            detail: Some(RESOLVED_DETAIL.to_string()),
+            ..event
+        }))
+    }
+
     /// Close every open failing-check card of `ticket` but the one for the
     /// head `keep`, with `why` saying what ended.
     pub fn close_red_checks(
@@ -502,6 +531,7 @@ impl Store {
              WHERE r.topic IS NULL AND r.sender = 'yardd' AND r.addressee = ?1
                AND r.detail IS NOT NULL
                AND NOT EXISTS (SELECT 1 FROM posts c WHERE c.topic = r.id AND {CLOSES})
+               AND NOT EXISTS (SELECT 1 FROM posts e WHERE {RESOLVES})
              ORDER BY r.id"
         ))?;
         let rows: Vec<(i64, String)> = statement
