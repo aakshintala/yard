@@ -9,7 +9,11 @@ use std::fmt::Write;
 use std::path::Path;
 
 fn main() -> Result<(), Box<dyn Error>> {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/store/migrations");
+    // Read at run time, not with `env!`: build slots share one target dir, so
+    // this script, once compiled, runs for every checkout that builds there,
+    // and cargo sets `CARGO_MANIFEST_DIR` to the one building now.
+    let manifest = std::env::var("CARGO_MANIFEST_DIR")?;
+    let dir = Path::new(&manifest).join("src/store/migrations");
     println!("cargo:rerun-if-changed={}", dir.display());
     let mut names = Vec::new();
     for entry in std::fs::read_dir(&dir)? {
@@ -38,7 +42,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let target = Path::new(&std::env::var("OUT_DIR")?).join("migrations.rs");
     std::fs::write(target, out)?;
     host_build_env();
-    stamp_build();
+    stamp_build(Path::new(&manifest));
     Ok(())
 }
 
@@ -46,12 +50,12 @@ fn main() -> Result<(), Box<dyn Error>> {
 /// characters, which `yard deploy pick` compares with main's commits to say
 /// a pick is a rollback. A `YARD_BUILD` already in the environment wins; a
 /// build outside a git checkout is not stamped.
-fn stamp_build() {
+fn stamp_build(manifest: &Path) {
     println!("cargo:rerun-if-env-changed=YARD_BUILD");
     let git = |args: &[&str]| {
         let out = std::process::Command::new("git")
             .args(args)
-            .current_dir(env!("CARGO_MANIFEST_DIR"))
+            .current_dir(manifest)
             .output()
             .ok()
             .filter(|out| out.status.success())?;

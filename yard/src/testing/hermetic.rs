@@ -510,6 +510,17 @@ pub(crate) fn build_command(cargo: &OsStr, yard: &Path) -> Command {
     command
 }
 
+/// `program` from the toolchain, such as `rustc`, in the environment
+/// [`build_command`] gives cargo: the pinned `PATH`, `HOME` and rustup
+/// settings, and nothing else of the host's. For a test that compiles a file
+/// itself, as one compiling `build.rs` does.
+pub(crate) fn toolchain_command(program: impl AsRef<OsStr>) -> Command {
+    let mut command = Command::new(program);
+    command.env_clear();
+    command.envs(build_env(compiled_host()));
+    command
+}
+
 pub(crate) fn build_yard_with(cargo: &OsStr, yard: &Path) {
     let out = build_command(cargo, yard).output().expect("cargo runs");
     assert!(
