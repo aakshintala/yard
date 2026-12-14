@@ -1,7 +1,17 @@
 #!/usr/bin/env python3
-"""The bench's run of a `run` suite (docs/design/bench.md, section 5; D-568-1, D-568-2, D-568-3).
+"""The bench's run of a suite (docs/design/bench.md, section 5; D-568-1, D-568-2, D-568-3,
+and for a `review` suite D-569-1 and D-569-2).
 
   bench_run.py <suite> --commit <sha>   run the suite's drawn tickets under each configuration
+
+A review suite runs the same steps with these changes (bench_review.py): each mirror's
+base branch is the diff's base, and before a ticket is filed its frozen head is pushed
+as the branch `yard/t-<n>` the instance will give it. The ticket's first job is stopped,
+the park released with a ruling, and the ticket placed at code_review under it. Once its
+first review.done is recorded its jobs are stopped and it has ended. Replayed rulings
+do not apply. At the end the run writes blind/<diff>.json for the judges, key/<diff>.json
+apart, and each diff and configuration's measures; `bench_review.py score` adds the
+judges' verdicts.
 
 Run from `yard/`, as `yard bench run` does. Every setting but the two arguments has a
 default: a flag, else `eval/config`'s `bench.run`, else what the checkout and the base
@@ -82,6 +92,7 @@ def _load(name):
 
 
 bench_scan = _load("bench_scan")
+bench_review = _load("bench_review")
 mirror = _load("mirror")
 second_yardd = _load("second_yardd")
 
@@ -145,12 +156,11 @@ def check_suite(s, subscriptions, live=None, pool=None):
     when it cannot be told}. `pool`, when given, is that config's `pool_entries`: a
     suite model it lists must carry the pool's own family and provider, as `yard set`
     takes them from the pool. Raises Refused with the first rule broken."""
-    if s.get("kind") == "review":
-        raise Refused("a review suite is not run by yard bench run")
-    if s.get("kind") != "run":
-        raise Refused("kind %r is not run" % s.get("kind"))
-    if s.get("step") not in RUN_STEPS:
-        raise Refused("step %r is not one of a run suite's steps: %s" % (s.get("step"), ", ".join(RUN_STEPS)))
+    if s.get("kind") not in ("run", "review"):
+        raise Refused("kind %r is not run or review" % s.get("kind"))
+    steps = RUN_STEPS if s["kind"] == "run" else ("review",)
+    if s.get("step") not in steps:
+        raise Refused("step %r is not one of a %s suite's steps: %s" % (s.get("step"), s["kind"], ", ".join(steps)))
     if s.get("tier") not in TIERS:
         raise Refused("tier %r is not one of %s" % (s.get("tier"), ", ".join(TIERS)))
     if not isinstance(s.get("host"), str) or not NAME.fullmatch(s["host"]):
@@ -231,6 +241,8 @@ def read_tasks(d):
         title, _, body = rest.strip("\n").partition("\n")
         if pin.strip() != p["pin"] or not title.startswith("# "):
             raise Refused("tasks/%s.md does not start with its pin and a `# ` title" % p["ticket"])
+        if "head" in p and not re.fullmatch(r"[0-9a-f]{40}", str(p["head"])):
+            raise Refused("draw.json gives %s no frozen head: a review pick has one" % p["ticket"])
         out.append(dict(p, title=title[2:].strip(), body=body.strip("\n") + "\n"))
     return out
 
@@ -505,6 +517,15 @@ class World:
                 lacks.append(app)
         return lacks
 
+    def push(self, repo, commit, branch):
+        bench_review.push(mirror.git, self.args.clone, repo, commit, branch)
+
+    def next_ticket(self, db):
+        return bench_review.next_ticket(db)
+
+    def review_of(self, db, ticket_id):
+        return bench_review.review_of(db, ticket_id)
+
     def build(self, d):
         second_yardd.build(self.args.commit, self.args.clone, d)
 
@@ -728,6 +749,12 @@ def account_for(log):
 
 def start_ticket(world, suite, inst, c, t, run_id, st):
     repo = inst["mirrors"][t["ticket"]]
+    want = None
+    if suite["kind"] == "review":
+        # The ticket's branch must hold the frozen head before yardd claims the ticket, so
+        # the head is pushed under the id the instance will give it (D-569-2).
+        want = world.next_ticket(os.path.join(inst["dir"], inst["db"]))
+        world.push(repo, t["head"], "yard/t-%d" % want)
     issue = world.file(repo, t["title"], t["body"], run_id)
     with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False) as f:
         f.write(t["body"])
@@ -735,7 +762,12 @@ def start_ticket(world, suite, inst, c, t, run_id, st):
         out = world.inst(inst["dir"], inst["config"], "ticket", "new", "--repo", repo, "--title", t["title"], "--body-file", f.name, "--kind", t["kind"], "--tier", suite["tier"], "--github-issue", str(issue))
     finally:
         os.remove(f.name)
-    st["current"][c] = {"ticket": t["ticket"], "configuration": c, "id": ticket_id(out), "issue": issue, "repo": repo, "started": world.now()}
+    got = ticket_id(out)
+    if want is not None and got != want:
+        raise RuntimeError("the instance gave t-%d, not t-%d, whose branch holds the frozen head" % (got, want))
+    st["current"][c] = {"ticket": t["ticket"], "configuration": c, "id": got, "issue": issue, "repo": repo, "started": world.now()}
+    if want is not None:
+        st["current"][c]["head"] = t["head"]
 
 
 def answer_questions(world, instances, st, log_prefix):
@@ -771,6 +803,18 @@ def run_tickets(world, suite, instances, tasks, log, st, rule, args, run_id, sav
                 log["ran"].append(cur)
                 del current[c]
                 save()
+            elif suite["kind"] == "review" and bench_review.advance(world, inst, cur, shown[c]):
+                # Its first review is recorded: nothing after it is measured (section 5).
+                stop_jobs(world, inst, cur)
+                cur["jobs_stopped"], cur["ended"] = True, world.now()
+                cur["cost_usd"] = cur["review"]["cost_usd"]
+                st["ended_costs"].append(cur["cost_usd"])
+                if cur["review"]["commit"] != cur["head"]:
+                    record_stopped(world, instances, cur, log, "head moved: the review saw another commit than the frozen head")
+                else:
+                    log["ran"].append(cur)
+                del current[c]
+                save()
         try:
             used = spend(log["quota_start"], world.quota(), providers)
         except Exception as e:
@@ -798,7 +842,8 @@ def run_tickets(world, suite, instances, tasks, log, st, rule, args, run_id, sav
                 cur["jobs_stopped"] = True
                 del current[c]
                 save()
-        answer_questions(world, instances, st, args.rulings_log)
+        if suite["kind"] == "run":  # a review run replays no rulings (D-569-1)
+            answer_questions(world, instances, st, args.rulings_log)
         world.sleep(args.poll_secs)
 
 
@@ -843,7 +888,10 @@ def end_steps(world, args, suite, log, st, instances, results, patterns, save):
             log["quota_end"] = world.quota()
         except Exception as e:  # the end reading is reported; its absence is too
             log["quota_end"] = {"unread": type(e).__name__}
-    for cur in log["ran"]:
+    if suite is not None and suite["kind"] == "review":
+        attempt("write the review measures", bench_review.write_review_results, results, suite["seed"], st.get("tasks", {}), log["ran"],
+                lambda path, value: write_scanned(path, value, patterns))
+    for cur in log["ran"] if suite is None or suite["kind"] == "run" else []:
         inst = instances.get(cur["configuration"])
         if inst is None:
             continue
@@ -887,6 +935,7 @@ def run(world, args):
         db = database_of(base)
         suite = load_suite(args.suite, subs)
         tasks = read_tasks(args.suite)
+        st["tasks"] = {t["ticket"]: t for t in tasks}
         confs = [c["name"] for c in suite["configurations"]]
         mirrors = {c: {t["ticket"]: mirror.bench_mirror(args.product, name, t["ticket"], c, args.owner) for t in tasks} for c in confs}
         taken = [r for c in confs for r in mirrors[c].values() if world.run_exists(r, run_id)]
