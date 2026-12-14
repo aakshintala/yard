@@ -21,7 +21,7 @@ use super::step::{Outcome, ParkReason, ParkReport, Step, Wait};
 use crate::config::{Docs, EnvironmentHint, MergeMeasure, touches_deep};
 use crate::dispatcher::{PLACED, UNPARKED, placed};
 use crate::ports::PortError;
-use crate::ports::git::{Git, Located, MergeMain, Resolution, Start, Worktree};
+use crate::ports::git::{FollowUp, Git, Located, MergeMain, Resolution, Start, Worktree};
 use crate::ports::github::{
     BaseCi, Check, CheckState, FailedLog, GitHub, IssueClose, Mergeable, OpenPr, PrRead,
     PrSnapshot, PrState, PrWait, Rerun, Reruns, ReviewStatus, Squash,

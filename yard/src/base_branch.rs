@@ -138,7 +138,7 @@ mod tests {
         // The worker's config with no repo's settings: each order brings
         // its own base branch.
         (
-            "worker/mod.rs",
+            "worker/config.rs",
             "base_branch: \"main\".to_string()",
             "default",
         ),

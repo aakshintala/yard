@@ -199,7 +199,7 @@ pub(crate) fn has(rt: &Runtime<State>, key: &str) -> bool {
 /// it, each as `#rrggbb` rounded to steps of 0x20 so that the edge of a glyph, which differs by
 /// a shade between rasterisers, does not show. Text drawn in the colour of what is behind it has
 /// the same colour for both.
-fn colours(w: u32, h: u32, rgba: &[u8], scale: f32, rect: [f32; 4]) -> String {
+pub(crate) fn colours(w: u32, h: u32, rgba: &[u8], scale: f32, rect: [f32; 4]) -> String {
     let [x, y, rw, rh] = rect.map(|v| v * scale);
     let (x0, y0) = (x.floor().max(0.0) as u32, y.floor().max(0.0) as u32);
     let (x1, y1) = (

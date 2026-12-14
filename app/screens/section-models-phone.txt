@@ -10,16 +10,12 @@ back "" 16 12 55 24 bg=#e0e0e0 ink=#202020 label="Back"
 - "[\"claude-opus-5-5\"]" 254 142 107 12 bg=#e0e0e0 ink=#606060
 - "›" 369 138 5 20 bg=#e0e0e0 ink=#808080
 - "Default [\"claude-opus-5-5\"]. The file's value" 0 168 390 20 bg=#e0e0e0 ink=#606060
-home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#202020
-bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#202020 label="Home"
-- "⌂" 56 792 9 21 bg=#e0e0e0 ink=#202020
-- "Home" 45 813 31 12 bg=#e0e0e0 ink=#202020
-bar-inbox "" 106 786 90 44 bg=#e0e0e0 ink=#202020 label="Inbox"
-- "✉" 146 792 9 21 bg=#e0e0e0 ink=#202020
+home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#606060
+bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#2080e0 label="Home"
+- "Home" 45 813 31 12 bg=#e0e0e0 ink=#2080e0
+bar-inbox "" 106 786 90 44 bg=#e0e0e0 ink=#606060 label="Inbox"
 - "Inbox" 136 813 29 12 bg=#e0e0e0 ink=#606060
-bar-tickets "" 195 786 90 44 bg=#e0e0e0 ink=#202020 label="Tickets"
-- "◇" 232 792 15 21 bg=#e0e0e0 ink=#202020
+bar-tickets "" 195 786 90 44 bg=#e0e0e0 ink=#606060 label="Tickets"
 - "Tickets" 221 813 38 12 bg=#e0e0e0 ink=#606060
-bar-search "" 285 786 90 44 bg=#e0e0e0 ink=#202020 label="Search"
-- "⌕" 325 792 9 21 bg=#e0e0e0 ink=#202020
+bar-search "" 285 786 90 44 bg=#e0e0e0 ink=#606060 label="Search"
 - "Search" 311 813 37 12 bg=#e0e0e0 ink=#606060

@@ -1189,6 +1189,12 @@
 2088 app/src/ui/channel.rs
 # t-785: the merge of main added a line to the shared test helpers
 1809 app/src/ui_tests.rs
+# t-802: the worker protocol's FollowUp and UndoRenumber calls and the merge commit a renumber reads
+1513 yard/src/worker/protocol.rs
+# t-802: the runner dispatches the FollowUp and UndoRenumber calls
+1803 yard/src/worker/runner.rs
+# t-802: the folded resolutions carry merge_commit and the follow-up commits
+1968 yard/tests/position_fold.rs
 # t-659: the unset park_clean clear skips a target holding tracked files, and its test (F-3512)
 6798 yard/src/ports/git/live.rs
 # t-659: Lanes::clear_build takes the park_clean paths, as merged with main again
@@ -1205,3 +1211,5 @@
 2181 app/src/ui/channel.rs
 # t-785: the merge of main moved the base to 1810 lines, and the drawing lists channel-counts
 1811 app/src/ui_tests.rs
+# t-802: the fake git names the commits after a merge, makes a merge read clean and undoes a renumber commit
+1536 yard/src/ports/git/fake.rs
