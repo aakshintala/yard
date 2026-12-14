@@ -70,13 +70,13 @@ What a post's text links to. `console-api.md` gives `#<post id>` and `t-<n>` (Th
 | `PR #<n>`, `pull request #<n>`, `issue #<n>`, `<owner>/<repo>#<n>` | GitHub in the system browser, not a post: `https://github.com/<repo>/pull/<n>`, or `/issues/<n>` for an issue. `<repo>` is the one written, else the thread's ticket's repo, else the post's `repo`. With none of those the text stays text |
 | `t-<n>` | That ticket's page, as `console-api.md` gives, with its "No ticket t-<n>" page for a 404 |
 | `D-<t>-<n>` | Ticket `t-<t>`'s page, scrolled to that decision. A decision the page does not list opens the ticket's page at the top |
-| `#<slug>`, a letter first | That channel, when the app's channel list holds the slug; otherwise text |
-| `@<role>` | Direct with that role, when the role is in the app's list; otherwise text |
+| `#<slug>`, a letter first | That channel, when the channel list the app has loaded holds the slug, hidden channels included; otherwise text, never a not-found screen |
+| `@<role>` | Direct with that role, when the role is in the roles the app has loaded; otherwise text |
 | A URL, `https://` or `http://` | The system browser, sending no referrer |
 
 Left as text, because the app has nothing to open for them: commit hashes, file paths and `path:line`, `DECISION-<x>-<n>` names, and the web page's own addresses.
 
-Copy link on a post copies `#<post id>`, which links again wherever it is pasted into a post.
+Copy link on a post copies `#<post id>`, which links again wherever it is pasted into a post. `console-api.md`'s Copy link row, which copies an address, is the web page's; the app has no address of its own to copy.
 
 Each row has a test of its match and of where a press goes, including `PR #<n>` not opening post `<n>`, a reference in a code span staying text, and a post of another thread opening in its own thread.
 
