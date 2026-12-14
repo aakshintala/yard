@@ -1731,10 +1731,11 @@ pub fn place(shape: Shape, facts: &Facts, pr: Option<&PrRead>) -> Derived {
                 )
             }
             Step::Fix
-                if facts
-                    .open_findings
-                    .iter()
-                    .all(|id| facts.surveyor.contains(id)) =>
+                if !facts.open_findings.is_empty()
+                    && facts
+                        .open_findings
+                        .iter()
+                        .all(|id| facts.surveyor.contains(id)) =>
             {
                 park(
                     Step::Fix,
@@ -2040,6 +2041,7 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
+    mod empty_surveyor;
     mod gap_ruling;
     use crate::conductor::pipeline::Pipeline;
     use crate::ports::github::{Check, Mergeable, PrWait};
@@ -2343,6 +2345,8 @@ mod tests {
             commit: sha("c1"),
             by: "flywheel".to_string(),
             note: "back on c1".to_string(),
+            rewritten: false,
+            abandoned: None,
         });
         assert_eq!(at(&events, Some(&green)), Position::Run(Step::Check));
         events.push(Event::Checked {

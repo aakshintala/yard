@@ -86,7 +86,7 @@ What waits on the owner, then alerts. Fixture: `fixtures/needs-you.json`.
 | `alerts[].text` | string | One line | posts.body |
 | `alerts[].ticket` | string or null | Ticket the alert names; the row opens it | posts.ticket |
 
-`topics` holds every question to the owner with no answer and every alert to the owner whose cause is open (The board, Needs you). A park the owner takes is in Needs you too; it opens no thread, so its entry is `{kind: "park", ticket, title, reason, since}` and opens the ticket's page. The other rows are topic summaries, the shape `GET /api/topics` lists, oldest first by `last_at`, so the one that has waited longest on the owner is on top. A question stays until the owner answers it, an alert until its cause ends, and a park until it is released. An expired permission request's thread stays until the owner's read mark reaches its last post: its row has `state` `closed` and `owes` `owner`, `GET /api/topics?state=open` lists it with `owes` `["owner"]`, and `nav.needs_you` counts it. Alerts are alert posts addressed to `owner` or `all` from the last 24 hours that are not a topic's root, plus yardd's own: a ticket whose next round is round 4 or later (the round `position` says is starting, so a ticket stopped before its round shows too). An alert to the owner is a topic root: it is listed in `topics` and not again in `alerts`, so `nav.needs_you` counts it once.
+`topics` holds every question to the owner with no answer and every alert to the owner whose cause is open (The board, Needs you). A park the owner takes is in Needs you too; it opens no thread, so its entry is `{kind: "park", ticket, title, reason, since}` and opens the ticket's page. The other rows are topic summaries, the shape `GET /api/topics` lists, oldest first by `last_at`, so the one that has waited longest on the owner is on top. A question stays until the owner answers it, an alert until its cause ends or the owner dismisses it (Needs you, Dismiss), and a park until it is released. An expired permission request's thread stays until the owner's read mark reaches its last post: its row has `state` `closed` and `owes` `owner`, `GET /api/topics?state=open` lists it with `owes` `["owner"]`, and `nav.needs_you` counts it. Alerts are alert posts addressed to `owner` or `all` from the last 24 hours that are not a topic's root, plus yardd's own: a ticket whose next round is round 4 or later (the round `position` says is starting, so a ticket stopped before its round shows too). An alert to the owner is a topic root: it is listed in `topics` and not again in `alerts`, so `nav.needs_you` counts it once.
 
 The question body. A question's body is a JSON object with the fields `topic`, `keep_list`, `title`, `context`, `options` and `recommendation` (see `GET /api/topics/{id}`, `question`), checked by `yard post --kind question`. Every other post is plain text. Parsing headings out of free text breaks on the first role that writes them differently.
 
@@ -293,7 +293,9 @@ One ticket. Fixture: `fixtures/tickets/*.json`. Unknown id: 404. Every ticket th
 | `park.step` | string | Step it parked on | `parked`.step |
 | `park.reason` | string | Why | `parked`.reason, in words |
 | `park.seen` | string | What the conductor saw | `parked`.seen |
-| `park.who` | string or null | Who has it: the owner, a role, or a lane agent | not stored yet: no record names the lane agent |
+| `park.who` | string or null | Who has it: the park's taker, a role or the owner, by name. A moved park names the one it moved to; `null` when no park topic is open | the open `park` topic's addressee |
+| `blocked_by[]` | array | The tickets this one waits on, `{ticket, title, state}`: `state` is that ticket's `group` as `tickets[]` gives it (`null` for one that is itself blocked and unclaimed). Open ones first, then by id; `[]` with none | deps (`blocked_by`) |
+| `blocks[]` | array | The tickets that wait on this one, in the same form and order | deps (`ticket_id`) |
 | `question` | integer or null | The open question topic about this ticket, if any | posts (as in needs-you) |
 | `decisions[].id` | string | `D-<n>-<k>` | decisions.ticket_id, decisions.n |
 | `decisions[].text` | string | The decision in one sentence | decisions.text |
@@ -591,11 +593,13 @@ Every topic write is a post from `owner`, made under the board's rules (contract
 | `POST /api/topics/{id}/summary` | `{}` | Summarise (The board, Summarise) |
 | `POST /api/topics/{id}/subscribe`, `POST /api/topics/{id}/unsubscribe` | `{}` | `yard topic subscribe` and `yard topic unsubscribe` by `owner` (The board, Subscriptions). Unsubscribing a thread the owner is not subscribed to changes nothing |
 | `POST /api/topics/{id}/seen` | `{"post": <post id>}` | Records the owner's last look at the thread in `reads`. The value only moves forward: a lower id is accepted and changes nothing. 400 for a post not in the thread, 404 for no such thread. A session write |
+| `POST /api/seen?in=<work slug, "general" or "role:<name>">` | none | Marks every thread the owner is subscribed to in that channel or role's page read: each one's `reads` row moves to its newest post, under the same only-forward rule. Returns `{"marked": <n>}`. 404 for no such channel or role. A session write |
 | `POST /api/works` | `{"name": "...", "scope": "..."}`, or with `"keeper": "<role>"` | `yard work open` by `owner`. `name` and `scope` are each one line, not blank, at most 140 bytes. `keeper` must be a configured role. The slug is made from the name: lower case, runs of other characters to `-`. 400 for a field that breaks these; 409 when the slug exists, naming it |
 | `POST /api/works/{slug}/hidden` | `{"hidden": true}` or `false` | `yard work hide` or `show` by `owner`. A session write: 404 for an unknown work, 400 `general` for General |
 | `POST /api/decisions/{id}/retract` | `{}` | A session write. `{id}` is the name of an owner answer a role recorded in session (`D-<ticket>-<n>`, or `D-P<topic>-<n>`): it stops counting, `decision.retracted` is appended, a ticket it unparked that has not merged is parked again on `questions`, and the recording role gets an `alert` (identities.md, section 4a). Replies `{"ok": true, "text": ..., "reparked": <ticket> or null}`; 404 for no such decision, 409 for one that is not such a record or is already retracted |
 | `POST /api/decisions/{id}/confirm` | `{}` | A signed write, of the tier of an answer to a keep-list question (identities.md section 4). `{id}` names a `pending` owner answer a role recorded in session: `decision.confirmed` is appended, it approves its keep-list item from then, and each `--for` role gets its `alert` (identities.md section 4a). Replies `{"ok": true, "text": ..., "state": ...}`; 404 for no such decision, 409 for one that is not such a record or is not `pending` |
 | `POST /api/decisions/{id}/end` | `{}`, or `{"why": "..."}` | A session write. `{id}` names an owner answer a role recorded in session that holds: `decision.ended` is appended with the owner as actor and `why` (by default "the owner ended it on the console"), and it stops holding; nothing is parked (identities.md section 4a). Replies `{"ok": true, "text": ..., "state": "ended"}`; 404 for no such decision, 409 for one that is not such a record or does not hold (a `replaced` record included, which `yard decision end` takes) |
+| `POST /api/needs-you/dismiss` | `{"topics": [<topic id>, ...]}` | A session write. Dismisses each alert named (Needs you, Dismiss): one `event` from `owner` in each thread. 400 when `topics` is empty, or names a topic that is not an alert root addressed to `owner`, and then nothing is written. An alert already dismissed or resolved is accepted and changes nothing. Replies `{"ok": true, "text": "Dismissed <n> alerts", "dismissed": <n>}`, `<n>` counting those that left Needs you. Writes no button post: the events record it |
 | `POST /api/actions/pause` | `{}` or `{"reason": "..."}` | Pauses launching (memory), holding the reason when given: one line, at most 200 bytes, else 400 |
 | `POST /api/actions/resume` | `{}` or `{"confirm": true}` | Resumes launching. Answers 409 `confirm` while the pause holds a reason or a base branch is red, unless the body confirms; checked against the state at the press, not what the page last loaded |
 | `POST /api/actions/restart-role` | `{"role": "..."}` | Cancels the role's running activation through the job runner; the next tag, note or commitment starts a fresh one. 404 for an unknown role, 409 `<role> has nothing running` otherwise. Until activations run through `yardd` (roles.md section 3), it answers 409. Confirm sheet: "Stops <role>'s current session. It starts again the next time something is addressed to it." |
@@ -625,7 +629,7 @@ Tiers of the board writes (identities.md section 4):
 
 | Tier | Writes | Why |
 |---|---|---|
-| Session | `POST /api/topics`, a reply with `tags`, `POST /api/works` with no keeper, `POST /api/topics/{id}/place`, `POST /api/topics/{id}/title`, `POST /api/topics/{id}/summary`, `POST /api/topics/{id}/seen`, `POST /api/works/{slug}/hidden` | Words on the board and a label on a thread. What each can spend is capped (the role's daily budget, the summary cap), and a placement is undone by placing again |
+| Session | `POST /api/topics`, a reply with `tags`, `POST /api/works` with no keeper, `POST /api/topics/{id}/place`, `POST /api/topics/{id}/title`, `POST /api/topics/{id}/summary`, `POST /api/topics/{id}/seen`, `POST /api/seen`, `POST /api/works/{slug}/hidden`, `POST /api/needs-you/dismiss` | Words on the board and a label on a thread. What each can spend is capped (the role's daily budget, the summary cap), and a placement is undone by placing again |
 | Action | `POST /api/works` with a keeper | Each takes the one-use challenge, and with `[console] signed_writes` on a fresh assertion, as the action buttons do |
 
 Each button press that took effect is recorded on the board as a post from `owner` to `all` (contracts.md, Board), carrying the ticket when the press names one, with one plain line saying what it did ("Paused launching: <reason>"). It opens no thread. `yard pause` writes the same post from its actor. Activity shows it as a `button` row naming who pressed it ("You paused launching: <reason>", "Flywheel paused launching: <reason>"). A press that changes nothing writes none.
@@ -714,6 +718,8 @@ A post's first line is its headline: at most 140 bytes, and a post whose first l
 | `alert` to a role: the owner retracted an answer it recorded | The owner took back an answer you recorded |
 | A post to the owner: a role recorded the owner's answer in session | {Role} recorded an answer as yours |
 | The notice to the `stopped` park's taker: `yard job stop` or `yard lane stop` stopped a job | `<ticket> was stopped by <actor>: <reason>`, such as `t-312 was stopped by admin: duplicate of t-318`. A role's notice, so the id stays. `<reason>` is the first non-empty line of `--why`, trimmed; a first line over 140 bytes has the reason cut at a character boundary and ended with "…", so the whole is at most 140 bytes. The body holds the full `--why`, every line. A stop by the owner (the console's Stop) carries no `--why` |
+| A report to a role: a ticket has had a number of conflicts with main repaired | `<ticket> has had <n> conflicts with main repaired`. A role's report, so the id stays. The body gives the diff against main and the files per repair, and ends with `Ticket: <full title>`, never cut |
+| `alert` to a role: a failed check outside the repo's `main_checks` | ``The check `<name>` failed on main of <repo> on <day> (UTC), but it does not make main red``. The body names the run. The words before the comma are the key that sends it at most once a check a day |
 | `event` | The event's one-line text, which the console shows as the quiet line |
 
 ### Subscriptions
@@ -745,14 +751,28 @@ A role that wants the owner to see a thread tags the owner.
 
 ### Needs you
 
-Needs you holds questions to the owner with no answer, parks the owner takes, and alerts to the owner whose cause is open. Every other post is unread in its thread, and the thread list marks it.
+Needs you holds questions to the owner with no answer, parks the owner takes, and alerts to the owner whose cause is open and that the owner has not dismissed. Every other post is unread in its thread, and the thread list marks it.
 
 | Mark | Means | Clears |
 |---|---|---|
-| Needs you | Something waits on the owner, as above | When the question is answered, the park released or the alert's cause ends |
+| Needs you | Something waits on the owner, as above | When the question is answered, the park released, or the alert's cause ends or the owner dismisses it |
 | Unread | A post the owner has not seen | On opening the thread |
 
 Needs you is Inbox's first section ("Screens", Inbox). An item in a hidden channel is in Needs you and sends its notification, as from any channel.
+
+#### Dismiss
+
+The owner can take an alert out of Needs you without its cause ending: the owner has seen it and does not want it counted.
+
+| Item | Rule |
+|---|---|
+| What can be dismissed | An alert in Needs you: a topic whose root is an `alert` addressed to `owner`, `yardd`'s or a role's. A question, a park the owner takes and a permission card cannot be dismissed: each ends only by the owner's answer or the park's end |
+| What it does | The alert leaves Needs you, `nav.needs_you` and the icon's count. Its thread stays where it is placed, and keeps its posts, members and replies. Dismissing does not resolve the alert: `yardd` or the role still resolves it when its cause ends, with the clearing line, as for any alert |
+| What the thread shows | An `event` from `owner`: "You dismissed this alert". It is not unread and adds to no count |
+| A role's alert handed to the owner | Dismissing the owner's card leaves the role's alert as it was: the role still has the fault |
+| What comes back | Nothing comes back by itself. A new alert is a new topic, and it is in Needs you until it is dismissed too: a park that stops again, or moves to a new taker, raises its own alert (parks.md section 4) |
+| Who dismisses | Only the owner. A role cannot dismiss an alert to the owner |
+| Undo | None. The thread is still in its channel, and replying in it reaches the role as before |
 
 ### Unread
 
@@ -803,7 +823,7 @@ A Direct thread has no channel, and its subscribers are the owner and one role. 
 | Replies | A `post`. With a post selected, `reply_to` is that post and the screen shows it quoted above the reply |
 | Tags a role | Typing `@` in the box picks a role from a list; the page sends the picked names as `tags` beside the text, not as text for `yardd` to parse. The role is subscribed and an activation starts. Before sending, the box shows which roles the post will start |
 | Refers to a post | `#<post id>` in a body renders as a link to that post in its thread |
-| Refers to a ticket | `t-<n>` in a post's body is a link to that ticket's page; an id the store does not hold is left as text |
+| Refers to a ticket | `t-<n>` in a post's body is a link to that ticket's page; an id the store does not hold is left as text. The app cannot know the store: it links every `t-<n>` matched on a word boundary outside code spans, code blocks and a link's own text, and a press on an id the server does not hold (404) opens a page reading "No ticket t-<n>" with Back. That page is the app's form of the store rule |
 | Answers a question card | `POST /api/questions/{id}/answer` takes optional `text`, stored after the option's key and label in the answer |
 
 Triage. The triage role's activation places a thread the owner started with no role named, tags the roles that should answer, and writes one line saying so. It does not answer on their behalf. A duplicate of another of the owner's threads is not placed: the triage role replies in the duplicate itself, `--reply-to` the root, saying which thread it repeats. It writes nothing in the other thread, where it may not be subscribed, and a reply there would not settle the root's activation. System names a thread still untriaged an hour after it opened (`trouble[]`, kind `untriaged`).
@@ -853,7 +873,7 @@ One rule holds for every post `yardd` addresses to `owner`, and for a park whose
 |---|---|
 | The first line | What happened, as a sentence a person outside the factory can read. A host and a repo are named by name. This line is the headline and the row in Inbox. Where it would pass the headline's 140 bytes, the parts filled in from data (a title, a check's name, a repo, a host, what a role was doing) are cut, the longest first, each at a character and ending with "…", until it fits; the template's own words and a ticket's id are never cut, and no template's fixed words with an id pass 100 bytes |
 | What it means | One sentence on what is stopped or at risk: "<n> tickets on it wait", "Yard will not merge it", "Its work waits until tomorrow" |
-| What you can do | Each way out as a control on the card with one line on its effect: a line that starts "Ask <role>: " is drawn as that button. A card with no control says "Nothing is needed from you" and who has it. Where that is always so, it is not a post: it is an Activity entry or a line on System. A card that names a role carries "Ask <role>", which starts a thread to that role with the card's first line quoted |
+| What you can do | Each way out as a control on the card with one line on its effect: a line that starts "Ask <role>: " is drawn as that button. A card with no control says "Nothing is needed from you" and who has it. Where that is always so, it is not a post: it is an Activity entry or a line on System. A card that names a role carries "Ask <role>", which starts a thread to that role with the card's first line quoted. Every alert card carries "Dismiss" last, with the line "Takes it out of Needs you. Yard still resolves it when its cause ends." (Needs you, Dismiss). Dismiss is not a way out: a card whose only control is Dismiss still says "Nothing is needed from you" |
 | The evidence | The facts the first lines rest on, set out: check names, paths, counts. A time is the owner's local time (the zone of `[console] time_zone`, by default the host's) and how long ago; a duration is in minutes, hours or days. Never a count of seconds or milliseconds, never a full commit id (seven characters, linked when the commit is on GitHub) |
 | The detail | A park's `seen` text, a command, a job's log names, a working directory and JSON go under "Show the detail", closed. Nothing above it depends on reading it. The post carries its detail apart from its text |
 | Commands | A `yard` command is never the owner's way out. Where only a command does it, the card names the role that runs it, and the owner's reply reaches that role ("A reply to `yardd`" below) |
@@ -964,22 +984,22 @@ Parks no job wrote:
 | Reason | Cause | Next |
 |---|---|---|
 | `merge_conflict` | `conflicts with main in <first file> and <n> more files` | `Next: repair the conflict, or unpark to let a fix job try (yard unpark <id>).` |
-| `ci_failed` | `<check name> failed after a fix` | `Next: read the failing check, then unpark with a ruling (yard unpark <id> --ruling).` |
+| `ci_failed` | `<check name> failed after a fix` | `Next: read the failing check, then unpark with a ruling (yard unpark <id> --ruling <text>).` |
 | `ci_missing` | `no check started on <short sha>`, with `: the PR conflicts with main` when GitHub reports it | `Next: unpark once checks can run (yard unpark <id>).` |
 | `merge_refused` | `GitHub refused the merge: <GitHub's message, first line>` | `Next: fix what GitHub names, then unpark (yard unpark <id>).` |
 | `head_moved` | `someone else pushed to <branch>` | `Next: decide whose commits stay, then unpark (yard unpark <id>).` |
-| `finding_stuck` | `still open after two fixes: <the finding's first line>` | `Next: settle the finding (yard settle <id>) or unpark with a ruling.` |
-| `round_limit`, `no_progress` | `<n> rounds without progress` | `Next: rule on what is left, then unpark (yard unpark <id> --ruling).` |
+| `finding_stuck` | `still open after two fixes: <the finding's first line>` | `Next: settle the finding (yard settle <id>) or unpark with a ruling (yard unpark <id> --ruling <text>).` |
+| `round_limit`, `no_progress` | `<n> rounds without progress` | `Next: rule on what is left, then unpark (yard unpark <id> --ruling <text>).` |
 | `spend.stopped` | `reached its spending limit of <limit>` | `Next: unpark if the rest is worth it (yard unpark <id>).` |
 | `workflow_edit` | `it edits <workflow path>` | `Next: the owner approves the workflow change.` |
 | `pr_closed` | `its pull request was closed without merging` | `Next: reopen it and unpark, or close the ticket.` |
-| `nothing_built` | `the builder made no change` | `Next: rule on what to build, then unpark (yard unpark <id> --ruling).` |
+| `nothing_built` | `the builder made no change` | `Next: rule on what to build, then unpark (yard unpark <id> --ruling <text>).` |
 | `stopped` | `stopped by <actor>: <first line of --why>` | `Next: unpark when it should run again (yard unpark <id>).` |
 | `pass_failed` | `yard failed three times on this: <last error, first line>` | `Next: fix yard, then unpark (yard unpark <id>).` |
 | `host_lost` | `lost <host> at <clock time>: <the worker's last error or "no word from it">` | `Next: unpark once <host> reconnects, or it runs on another host when one fits (yard unpark <id>).` |
 | `host_fit`, `ready_failed`, `imported`, any other | The reason's headline in the Headlines table | `Next: read the detail, then unpark or close (yard unpark <id>).` |
 
-A job-written park (`questions`, `question`, `spec_gap`, `environment`, `denied`, `main_red`, `job_failed`) uses the job's `summary` and these next steps: questions `Next: answer it (yard answer <id>).`; environment `Next: unpark when the host is fixed or quieter (yard unpark <id>).`; denied `Next: rule on the command (parks.md, denied).`; job_failed `Next: read the log, then unpark or close (yard unpark <id>).`
+A job-written park (`questions`, `question`, `spec_gap`, `environment`, `denied`, `main_red`, `job_failed`) uses the job's `summary` and these next steps: questions and question `Next: answer it (yard answer <id> --text <text>).`; spec_gap `Next: decide it (yard unpark <id> --ruling <text>).`; environment `Next: unpark when the host is fixed or quieter (yard unpark <id>).`; denied `Next: rule on the command (parks.md, denied).`; job_failed `Next: read the log, then unpark or close (yard unpark <id>).`
 
 The same rules hold for `yardd`'s `alert` posts to a role: the news first, with the ticket id where there is one; no line telling the addressee what it already is; a ticket's title, when given, on the body's last line in full and never cut in the headline.
 
@@ -1052,11 +1072,13 @@ The look: `mocks/mac/mock-ticket.html`.
 | Two zones | Where the page's own width is 900px or more: a main column of at most 680px and beside it a rail 240px wide that stays in view while the main column scrolls. Narrower, as in the second card: one column, with the facts as a tinted panel between the head and the body, in two columns of label and value. A rail in a narrow card squeezes the text |
 | The head | "← Tickets" on a page and nothing in the second card; the title; then the status block |
 | The status block | The state's mark, one sentence of what the ticket is doing, and where it helps a quiet second line. Running: the step and host, then "Started <time>". Merged: "Merged <date> after <n> review rounds." Ready, blocked and held: what it waits on. Parked: the block is filled in the soft warning colour with a bar at its left; the sentence is "Parked for <role>: <cause>.", the second line gives the park's reason and since when, and Unpark and Answer are at the right. They are the page's only buttons; Move to a role is in ⋯ |
-| The facts | In the rail, each a quiet label over its value, in this order: State, Milestone, PR, Review, Cost, Labels, Threads, Filed. Then links to Changes and the issue. A fact with no value is left out, and Cost with no recorded cost reads "<n> jobs, not recorded". The milestone and each label open Tickets filtered to it; a thread opens the thread |
-| Sections | Problem as prose, then "Done when" and "Activity", then Decisions when it holds something, the Sessions card (see "Sessions"), then Spend and Blocks when they hold something. Each section has a hairline above it and a heading with a quiet count: "<n> of <m>" for Done when, "<n> steps, <m> failures" for Activity |
-| Done when | A box per line, ticked once the ticket merges. A ticked box's accessible description, shown on hover and on focus, says who claimed it and which review confirmed it |
+| Answer | Always drawn on a parked ticket and never disabled: a park always waits on someone, and Answer is how the owner speaks to it. With `question` set it opens that question; else it opens the ticket's newest linked thread with the box focused; with no linked thread it opens the Direct conversation with the park's taker, the box focused and starting "t-<n>: ". A job-failed park takes the second or third case |
+| The facts | In the rail, each a quiet label over its value, in this order: State, Milestone, PR, Review, Cost, Labels, Threads, Filed. Then links to Changes and the issue. A fact with no value is left out, and Cost with no recorded cost reads "<n> jobs, not recorded". The milestone and each label open Tickets filtered to it; a thread opens the thread. The app has no Tickets list yet, so it draws the milestone and labels as plain text until t-713 builds the list and the link |
+| Sections | Problem as prose, then "Done when" and "Activity", then Decisions when it holds something, the Sessions card (see "Sessions"), then Spend, then Blocks when `blocked_by[]` or `blocks[]` holds something. Each section has a hairline above it and a heading with a quiet count: "<n> of <m>" for Done when, "<n> steps, <m> failures" for Activity |
+| Blocks | Heading "Blocks" with a quiet count of the open edges. Up to two groups: "Waits on" (`blocked_by[]`) and "Holds up" (`blocks[]`); a group with no rows is not drawn. A row is the state's mark, `t-<n>` and the title; a closed row (state `done`) is quiet, and a row opens that ticket |
+| Done when | A box per line, ticked once the ticket merges. A ticked box's accessible description, shown on hover and on focus, says who claimed it and which review confirmed it: the claim step's `source` (else its `host`), and the review's reviewers and round |
 | Activity | Phases down one line, oldest first: Filed, then one per entry of a stage (Build, Review round 1, Fix, Review round 2, Merged). A phase's row holds its mark, its name, its outcome in a few words, its span of time and a chevron. A phase starts open when it is the current one or holds a failure, a finding, a park or a running step; the rest start folded. "Expand all" opens every phase |
-| A step | Routine steps are quiet and indented under their phase: a claim, a job's start and end, a passed check, a push, passed CI and a review with no finding. Four stand out in the text colour: a failure, with a link to its log; a park; a review finding, as a card holding its severity, its file, its text and how it was resolved; and a role's action, with the role's mark and its reason |
+| A step | Routine steps are quiet and indented under their phase: a claim, a job's start and end, a passed check, a push, passed CI and a review with no finding. Four stand out in the text colour: a failure, with a link to its log; a park; a review finding, as a card holding its severity, its file, its text and how it was resolved; and a role's action, with the role's mark and its reason. In the read, `stands_out` is `null` for a routine step, else `failure`, `park`, `finding` or `action`. A `failure` step carries `run` (the session run whose log it links; the app opens that run's stub); a `finding` step carries `finding`: `{severity, file, text, resolution}`; an `action` step carries `source` (the role) and `reason`. A finding is not a failure: Activity's failure count holds `failure` steps only |
 | The read | `GET /api/tickets/{id}` gives `phases[]`: `{name, state, from, to, outcome, steps: [...]}` with `state` one of `done`, `now`, `parked`, `merged`, each step an activity entry with `stands_out`; and `closed_at`, stored when the ticket closes |
 
 ## Screens
@@ -1153,7 +1175,7 @@ The widths, the rail's hidden state and the thread-by-itself state are the devic
 | Back | The Back button goes to the place this table names, by setting the hash as any other move does. It does not step back through the browser's history. The browser's own back, and the system's back swipe, still step through the hash. The page adds no swipe of its own beyond the post swipe in "A post's actions" |
 | The box | In a channel and a thread the box is a one-line pill, 44px tall, floating above the bottom bar. On focus it opens to two lines and grows with its text to eight, and Send shows while it is open or holds text |
 
-From 900px nothing floats over content: a window has room for a header row, and floating panels cover text the reader is scrolling to.
+From 900px nothing floats over content but a channel's unread pill (A channel and a role's page, New replies): a window has room for a header row, and floating panels cover text the reader is scrolling to. The pill is small, sits over the top of the list rather than the text being read, and goes once the reader scrolls up to what it points at.
 
 ### A channel and a role's page
 
@@ -1168,7 +1190,7 @@ Every channel is one kind. A role's page is a channel of the same shape, holding
 | No title | An entry shows no title: the first post says what the thread is about |
 | The reply line | Under the entry, at every width: the marks of the first three subscribers in order of name, the owner's included, then "+<n>" for the rest; the reply count; "Last reply <time>"; and a dot when the thread holds an unread post, which has the accessible name "Unread". A thread with no reply has no such line |
 | Needs you | An entry that needs the owner carries a yellow "needs you" tag beside the name |
-| New replies | When an entry with unread posts is off screen, a button reads "<n> threads with new replies" and steps to each in turn |
+| New replies | While an entry with unread posts sits above the view, a pill floats at the top of the channel, centred under its header: "↑ <n> unread threads" (one: "thread") and "Mark all read". <n> counts the unread entries above the view. The count scrolls to the oldest of them. The pill goes once no unread entry is above the view, by scrolling or by the jump. Mark all read sends `POST /api/seen` for the channel, which clears every entry's dot and the channel's bold, and the pill goes. Under 900px the pill floats under the channel's top. The mock is `mocks/mac/mock-mac.html?pill=1` |
 | An unsubscribed thread | Stays where it started, drawn as any other entry, with a small glyph after the name |
 | Writing | The box at the foot starts a new thread in that channel; on a role's page it posts as the Direct composer does |
 | Row actions | Rows in lists have no swipe; a long press on one opens that thread's ⋯ menu |
@@ -1179,7 +1201,7 @@ Inbox is a page at every width. Its route is `#inbox`, and `#needs` opens it. It
 
 | Item | Rule |
 |---|---|
-| Needs you | The first section, headed "Needs you": every item that needs the owner (The board, "Needs you"). An entry is drawn in full, with its place ("#console", "Surveyor") after the name, and stays until it no longer needs the owner. With none it reads "Nothing waits on you." |
+| Needs you | The first section, headed "Needs you": every item that needs the owner (The board, "Needs you"). An entry is drawn in full, with its place ("#console", "Surveyor") after the name, and stays until it no longer needs the owner. With none it reads "Nothing waits on you." An alert's entry carries Dismiss. While the section holds an alert, its heading carries "Dismiss alerts", which first asks "Take <n> alerts out of Needs you? Questions and stops stay." and then dismisses every alert the section shows, in one `POST /api/needs-you/dismiss` |
 | Unread | The second section, headed "Unread": every other thread the owner is subscribed to that holds an unread post, the latest post first. An entry is its root cut at two lines, then one quiet line of the latest post, "<Name>: <its first line>". Opening the thread marks it read, and it leaves the section at the next read. With none it reads "All read." |
 | Its count | The count beside Inbox, in the left column and in the phone's bar, is the Needs you section's alone. Unread threads make Inbox bold and add no number |
 

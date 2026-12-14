@@ -46,6 +46,7 @@ Operating settings, the whole list:
 | `roles.<name>.model` | The file's | As above |
 | `jobs.job_timeout_secs`, `jobs.check_timeout_secs` | The file's | 60 to 86400 |
 | `waits.alert_after_minutes`, `waits.ci_minutes`, `parks.absent_minutes`, `service.host_alert_secs`, `repos.<name>.ci_start_minutes` | The file's | At least 1 |
+| `service.lane_wait_move_secs` | 1800 | 0, which turns the move off, or 300 to 86400. How long a placed ticket waits for a lane on its host before `yardd` moves it to a host with a free one (parks.md section 3, Moved after a lane wait) |
 | `limits.pass_errors` | 3 | 1 to 20. Errors in a row before `pass_failed`. A role may only lower it |
 | `limits.no_progress` | 3 | 2 to 20. Equal events in a row before `no_progress`. A role may only lower it |
 | `limits.merge_refusals` | 5 | 1 to 50. A role may only lower it |
@@ -63,6 +64,7 @@ Operating settings, the whole list:
 | `console.workflow_diff_max_lines` | 200 | At least 20. Lines of a workflow file's diff a permissions question shows (console-api.md (The `permissions:` question)) |
 | `merge_lock_lease_secs` | 60 | From 60 to 600: the merge call sends a 30 second request only with more than 30 seconds of the lease left. How long a repo's merge lock lasts without renewal; its holder's keeper thread renews it at a third of this, from the take until the release (contracts.md, the merge step; t-473) |
 | `store.wait_days` | 90 | From 1 to 90. Days a closed row of `ticket_waits` (worker.md section 6b) or `ticket_blocks` (parks.md section 5a) is kept |
+| `dispatch_stop_after` | 5 | From 2 to 50. Jobs of one step in a row that fail on a host before any model turn, with the same error, before yardd stops dispatching that step there and alerts (models.md, amendment 2026-12-11) |
 | `console.file_max_bytes` | 10 MB | 1 KiB to 100 MiB. The largest file a post carries (console-api.md (Files on a post)) |
 | `console.files_max_total_bytes` | 5 GB | From `console.file_max_bytes` in force up to 10 GiB; a value below the largest file is refused. The most `files/` holds |
 | `console.file_kinds` | Every kind | A non-empty list of the kinds of file the console knows, each once. The kinds a post takes |

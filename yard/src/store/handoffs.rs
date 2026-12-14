@@ -6,6 +6,7 @@ use rusqlite::{OptionalExtension, params};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 
+use super::stop_notice::summary_fault;
 use super::{Store, StoreError};
 use crate::ports::job_runner::JobKind;
 use crate::types::{JobId, TicketId, Timestamp};
@@ -49,6 +50,8 @@ enum Shape {
     Evidence,
     /// A diagnosis's reproduction: `{"test", "command", "local", "ci_job"}`.
     Reproduce,
+    /// What stopped a job, one line (console-api.md, "A stop's notice").
+    Summary,
 }
 
 /// Whether a field must be given with a `done` (or a reviewer's) outcome.
@@ -146,7 +149,7 @@ const REJECTED: Field = text("rejected", Need::No, None, &[Author]);
 const TRAPS: Field = text("traps", Need::No, None, &[Author]);
 const STATE: Field = text("state", Need::No, None, &[Author]);
 /// The fields an author form carries with a `question` or `blocked` outcome.
-const ENDS: [Field; 4] = [
+const ENDS: [Field; 5] = [
     text("question", Need::No, None, &[Role]),
     Field {
         name: "kind",
@@ -165,6 +168,7 @@ const ENDS: [Field; 4] = [
         max_bytes: None,
         readers: &[Role],
     },
+    shaped("summary", Shape::Summary, Need::No, &[Role]),
 ];
 
 /// A node's form: the outcomes it may end with and its fields.
@@ -295,6 +299,7 @@ fn needed(field: &Field, outcome: &str) -> Need {
         ("question", "question" | "checked") => Need::Filled,
         ("question", "kind") => Need::Present,
         ("blocked", "blocked") => Need::Present,
+        ("question" | "blocked", "summary") => Need::Filled,
         ("question" | "blocked", _) => Need::No,
         _ => field.need,
     }
@@ -428,6 +433,9 @@ pub fn validate_against(
             Shape::Claims => faults.extend(claims_faults(value)),
             Shape::Evidence => faults.extend(evidence_faults(value)),
             Shape::Reproduce => faults.extend(reproduce_faults(value)),
+            Shape::Summary => {
+                faults.extend(summary_fault(value, needed(field, outcome) == Need::Filled))
+            }
         }
     }
     if node == "diagnose" && outcome == "done" {
@@ -1313,7 +1321,7 @@ mod tests {
         let (store, _) = store();
         let (ticket, _, key) = running(&store, "work");
         let question = r#"{"question": "A or B? A keeps the API.", "kind": "design",
-                           "checked": "docs/spec.md 4.4"}"#;
+                           "checked": "docs/spec.md 4.4", "summary": "which API to keep"}"#;
         assert!(
             store
                 .end_job_with_form(ticket, Some(&key), &key, "question", question)
@@ -1322,7 +1330,8 @@ mod tests {
         let (ticket, _, key) = running(&store, "other");
         let blocked = r#"{"blocked": {"kind": "denied", "details": "rm -rf target",
                           "command": "rm -rf target", "cwd": "/work/t-1",
-                          "refused": "denied by the guard"}}"#;
+                          "refused": "denied by the guard"},
+                          "summary": "the guard refused rm -rf target"}"#;
         assert!(
             store
                 .end_job_with_form(ticket, Some(&key), &key, "blocked", blocked)
@@ -1615,7 +1624,8 @@ mod tests {
                     .any(|line| line == "`checked`: required with outcome question"),
                 "{node}: {found:?}"
             );
-            let form = json!({"question": "A or B?", "kind": "design", "checked": "docs/a.md"});
+            let form = json!({"question": "A or B?", "kind": "design", "checked": "docs/a.md",
+                              "summary": "A or B"});
             assert!(
                 validate(node, "question", &form.to_string()).is_ok(),
                 "{node}"

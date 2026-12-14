@@ -100,6 +100,8 @@ pub struct Verdict<'a> {
     /// New P1 findings on lines the fix diff added or changed: each takes
     /// the cause `regression`.
     pub new: &'a [String],
+    /// The places in `new` of those marked `blocks_main` (t-683).
+    pub blocks_main: &'a [usize],
     /// Findings about behaviour this change did not introduce: each closes,
     /// takes the cause `older` and gets a ticket of its own.
     pub preexisting: &'a [(FindingId, NewTicket)],
@@ -316,6 +318,7 @@ impl Store {
             job,
             sent,
             new,
+            blocks_main,
             preexisting,
             elsewhere,
             ..
@@ -392,11 +395,12 @@ impl Store {
                     |row| row.get(0),
                 )?;
                 let regression = text(&Cause::Regression)?;
-                for body in new {
+                for (n, body) in new.iter().enumerate() {
+                    let blocks = i64::from(blocks_main.contains(&n));
                     let id = self.conn.query_row(
-                        "INSERT INTO findings (review_id, body, state, cause)
-                         VALUES (?1, ?2, ?3, ?4) RETURNING id",
-                        params![review, body, open, regression],
+                        "INSERT INTO findings (review_id, body, state, cause, blocks_main)
+                         VALUES (?1, ?2, ?3, ?4, ?5) RETURNING id",
+                        params![review, body, open, regression, blocks],
                         |row| row.get(0),
                     )?;
                     ids.push(FindingId(id));
@@ -628,6 +632,7 @@ mod tests {
             sent: &findings,
             open: &findings[1..],
             surveyor: &[],
+            blocks_main: &[],
             new: &new,
             preexisting: &[],
             causes: &[],
@@ -802,6 +807,7 @@ mod tests {
             sent: &sent,
             open: &[],
             surveyor: &[],
+            blocks_main: &[],
             new: &[],
             preexisting: &[],
             causes: &[],
@@ -864,6 +870,7 @@ mod tests {
             sent: &findings,
             open: &findings,
             surveyor: &[],
+            blocks_main: &[],
             new: &new,
             preexisting: &[],
             causes: &[],
@@ -969,6 +976,7 @@ mod tests {
             sent: &findings,
             open: &open,
             surveyor: &[],
+            blocks_main: &[],
             new: &new,
             preexisting: &filed,
             causes: &causes,
@@ -1007,6 +1015,7 @@ mod tests {
             sent: &open,
             open: &open,
             surveyor: &[],
+            blocks_main: &[],
             new: &[],
             preexisting: &[],
             causes: &[],
@@ -1042,6 +1051,7 @@ mod tests {
             sent: &findings,
             open: &[host],
             surveyor: &[],
+            blocks_main: &[],
             new: &[],
             preexisting: &filed,
             causes: &[(host, Cause::Environment)],
@@ -1068,6 +1078,7 @@ mod tests {
             sent: &findings,
             open: &[],
             surveyor: &[],
+            blocks_main: &[],
             new: &[],
             preexisting: &[],
             causes: &[(host, Cause::Implementation)],
@@ -1097,6 +1108,7 @@ mod tests {
             sent: &[],
             open: &[],
             surveyor: &[],
+            blocks_main: &[],
             new: &[],
             preexisting: &[],
             causes: &[],
@@ -1205,6 +1217,7 @@ mod tests {
             sent: &findings,
             open: &[a],
             surveyor: &[a],
+            blocks_main: &[],
             new: &[],
             preexisting: &filed,
             causes: &[],
@@ -1278,6 +1291,7 @@ mod tests {
             sent: &findings,
             open: &findings[..2],
             surveyor: &findings[1..2],
+            blocks_main: &[],
             new: &[],
             preexisting: &filed,
             causes: &[],
@@ -1329,6 +1343,7 @@ mod tests {
             sent: &findings,
             open: &findings,
             surveyor: &[],
+            blocks_main: &[],
             new: &[],
             preexisting: &filed,
             causes: &[],
@@ -1376,6 +1391,7 @@ mod tests {
             sent: &findings,
             open: &findings[1..],
             surveyor: &[],
+            blocks_main: &[],
             new: &[],
             preexisting: &filed,
             causes: &[],
@@ -1438,6 +1454,7 @@ mod tests {
             sent: &findings,
             open: &[],
             surveyor: &[],
+            blocks_main: &[],
             new: &new,
             preexisting: &[],
             causes: &[],

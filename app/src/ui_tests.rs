@@ -46,6 +46,8 @@ pub(crate) fn device(size: (f32, f32), profile: Profile) -> Device {
         now: || NOW,
         zone: utc,
         pane: [size.0, size.1],
+        controls: 0.0,
+        band: 0.0,
         unsaved: false,
     }
 }
@@ -271,10 +273,12 @@ fn drawing(rt: &mut Runtime<State>) -> String {
         "mark-owner",
         "thread",
         "thread-bar",
-        "thread-title",
+        "thread-heading",
+        "thread-place",
         "thread-top",
-        "thread-whole-title",
-        "thread-members",
+        "thread-about",
+        "thread-continues",
+        "thread-continued-in",
         "thread-posts",
         "thread-loading",
         "thread-error",
@@ -319,6 +323,9 @@ fn drawing(rt: &mut Runtime<State>) -> String {
         "question-34",
         "form-18",
         "permission-19",
+        "ticket-block",
+        "ticket-rail",
+        "ticket-facts",
     ];
     // The kit's root holds the screen and, over it, any sheet.
     let screen = rt
@@ -349,12 +356,22 @@ fn drawing(rt: &mut Runtime<State>) -> String {
                 .unwrap();
             (at, [rx, ry, rx + rw, ry + rh])
         });
+    // The bar floats over the page: an element drawn before it and reaching into it has the
+    // bar's pixels at that place, the bar's glyphs, which differ with the host's fonts.
+    let bar = all
+        .iter()
+        .position(|e| e.key.as_deref() == Some("home-bar"))
+        .map(|at| (at, all[at].rect));
     for (i, e) in all.into_iter().enumerate().filter(|(_, e)| !e.exiting) {
         let key = e.key.as_deref().filter(|k| KEYS.contains(k));
         let text = e.text.as_deref().filter(|t| !t.is_empty());
         if key.is_none() && text.is_none() {
             continue;
         }
+        let under_bar = bar.is_some_and(|(at, [bx, by, bw, bh])| {
+            let [x, y, w, h] = e.rect;
+            i < at && x < bx + bw && x + w > bx && y < by + bh && y + h > by
+        });
         if key.is_none()
             && covered.is_some_and(|(at, [x0, y0, x1, y1])| {
                 let [x, y, w, h] = e.rect;
@@ -368,7 +385,11 @@ fn drawing(rt: &mut Runtime<State>) -> String {
             "{} {:?} {x} {y} {rw} {rh} {}",
             key.unwrap_or("-"),
             text.unwrap_or(""),
-            colours(w, h, &rgba, scale, e.rect)
+            if under_bar {
+                "under the bar".to_owned()
+            } else {
+                colours(w, h, &rgba, scale, e.rect)
+            }
         );
         if let Some(label) = &e.label {
             out += &format!(" label={label:?}");
@@ -376,6 +397,36 @@ fn drawing(rt: &mut Runtime<State>) -> String {
         out.push('\n');
     }
     out
+}
+
+/// On the Mac, no text or control of any screen but the full-size image (D-430-1) is under the
+/// window's close, minimise and zoom buttons (t-430). Every kept drawing passes through here,
+/// so every screen the drawings cover is checked at the widths they are drawn at.
+fn clear_of_the_window_buttons(rt: &mut Runtime<State>, name: &str) {
+    let phone = rt
+        .elements()
+        .iter()
+        .any(|e| e.key.as_deref() == Some("screen") && e.rect[2] == PHONE.0);
+    if phone || read(rt, |st| matches!(st.top(), ui::Screen::Image(_))) {
+        return;
+    }
+    let lights = rune::Chrome::DEFAULT
+        .traffic_light_rects()
+        .expect("the Mac's buttons");
+    for e in rt.elements().into_iter().filter(|e| !e.exiting) {
+        if !(e.text.is_some() || e.focusable) {
+            continue;
+        }
+        let [x, y, w, h] = e.rect;
+        for [lx, ly, lw, lh] in lights {
+            assert!(
+                !(x < lx + lw && lx < x + w && y < ly + lh && ly < y + h),
+                "{name}: {:?} {:?} is under the window's buttons",
+                e.key,
+                e.rect
+            );
+        }
+    }
 }
 
 pub(crate) fn compare(rt: &mut Runtime<State>, name: &str) {
@@ -388,6 +439,8 @@ pub(crate) fn compare(rt: &mut Runtime<State>, name: &str) {
             break;
         }
     }
+    clear_of_the_window_buttons(rt, name);
+    crate::ui::split::level(rt, name);
     let now = drawing(rt);
     if std::env::var_os("UPDATE_SCREENS").is_some() {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -858,6 +911,8 @@ fn an_open_home_follows_the_clock_when_it_is_drawn_again() {
         now: || CLOCK.load(std::sync::atomic::Ordering::SeqCst),
         zone: utc,
         pane: [PHONE.0, PHONE.1],
+        controls: 0.0,
+        band: 0.0,
         unsaved: false,
     };
     let mut rt = runtime_with(&fake, kept(KEPT), device, PHONE);
@@ -970,7 +1025,7 @@ impl Fetch for Owing {
     }
 }
 
-fn home_owing(n: usize, size: (f32, f32)) -> Runtime<State> {
+pub(crate) fn home_owing(n: usize, size: (f32, f32)) -> Runtime<State> {
     let mut rt = headless(
         ui::app(
             Arc::new(Owing(n)) as _,
@@ -1098,7 +1153,11 @@ fn the_card_holds_five_and_more_opens_every_owed_thread() {
     assert!(has(&rt, "owed-1") && has(&rt, "owed-7"));
     rt.click("owed-7");
     rt.frame(1.0 / 60.0);
-    assert!(texts(&rt).contains(&"Owed thread 7".to_owned()));
+    let opened = read(&mut rt, |st| match st.top() {
+        Screen::Thread(t) => Some(t.id),
+        _ => None,
+    });
+    assert_eq!(opened, Some(7), "owed-7 opens thread 7");
     assert_eq!(read(&mut rt, State::depth), 3);
 
     // On the Mac the Needs you row opens the same list in the main column.
@@ -1651,4 +1710,18 @@ fn an_owed_row_names_its_channel_and_a_hidden_one_is_not_listed() {
     assert!(!shown.contains(&"Secret".to_owned()));
     let rt = home_over(&Console::new(placed_and_hidden), WIDE);
     assert!(has(&rt, "channel-eval") && !has(&rt, "channel-secret"));
+}
+
+#[test]
+fn mac_home_title_sits_below_the_window_controls_at_600_and_1200() {
+    for size in [(600.0, 800.0), WIDE] {
+        let mut rt = home_ready(size);
+        rt.set_chrome_insets(rune::ChromeInsets::default().with_top(28.0));
+        rt.frame(0.0);
+        let [_, y, _, _] = rect(&rt, "home-title");
+        assert!(
+            y >= 28.0,
+            "home-title top {y} is under the controls at {size:?}"
+        );
+    }
 }

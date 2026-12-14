@@ -36,7 +36,7 @@ A job that did not finish is retried once before the ticket parks. Two cases sha
 
 | Case | Rule |
 |---|---|
-| Ended its turn with no result recorded (`no_result`) | As before: a fresh job with the brief unchanged, plus what the first job left uncommitted |
+| Ended its turn with no result recorded (`no_result`) | As before: a fresh job with the brief unchanged, plus what the first job left uncommitted and the ask to run the tests in the foreground and end through `yard job end` only after they exit. A `STATUS: DONE` in its text does not make it done |
 | Cut short (`cut`): a model job whose supervisor or host went with no end recorded (the job's `exit` is `lost`: a restart, a lost worker), or whose harness process was killed with no result line while its supervisor lived (the record says `cut`) | The same: a fresh job in a new session, even on a `continue` node, with the same brief and the same note about uncommitted work. The note is added on every runner, with the way to end only where jobs end through `yard job end` |
 
 The retry is logged as `job.retried` with the first job's id and its rule. A second cut or no-result on the same commit, in either order, parks `job_failed` as today. A timeout, a stop, a harness that reported an error or a limit, and a check or command job are not cuts and keep their own rules; `check.lost` is unchanged.
@@ -203,7 +203,7 @@ Saving work after each job. A commit that exists on one host only is lost when t
 | Name | The ref is named for the ticket's own branch (`yard/t-<id>`), not for an imported remote branch it tracks |
 | Removed | With the remote branch, after merge or close: the ref under the ticket's own branch name is deleted, whichever remote branch was |
 
-Moving a placed ticket. Today nothing moves one: a lapsed claim never sends a lane elsewhere, so that two hosts cannot work one ticket. A role's mark is the one thing that does:
+Moving a placed ticket. A lapsed claim never sends a lane elsewhere, so that two hosts cannot work one ticket. Two things move one: a role's mark, by the rules below, and `yardd` after a long wait for a lane, by the same rules (Moved after a lane wait, after this table):
 
 | Rule | Detail |
 |---|---|
@@ -214,6 +214,27 @@ Moving a placed ticket. Today nothing moves one: a lapsed claim never sends a la
 | The old host | Its worktree is no longer the ticket's. The worker removes it when it next registers, for every ticket moved off that host and not placed on it now (the ticket is not closed), and a job it reports for the ticket after the move is stopped and its result dropped. A ticket moved back to a host that holds such a worktree has it removed before the pass re-roots it, so it never runs against the old files |
 | The new host | Makes its worktree from the saved head, as below. A move that gave work up (`after_job`) resets a local ticket branch the host kept from an earlier stay to the start the move recorded (the saved commit, or the branch's head), and drops it for `saved: "none"` with nothing pushed, so the work given up never comes back with a move away and back. A ticket moved with `saved: "none"` has no work to restore: with no branch pushed either, its worktree starts fresh from the branch's initial base and the ticket does not park |
 | Two moves at once | The source is read again inside the move's transaction. A move whose source is no longer the ticket's placement is refused, writes nothing and leaves the other move's claim alone |
+
+Moved after a lane wait. A placed ticket that parks gives up its lane (contracts.md, the lane cap), and after the unpark waits for one on the host it is placed on, however many lanes other hosts have free. A priority does not shorten that wait: the ticket already ranks `placed` above unstarted work (order.md section 3), and what it lacks is a lane. Measured over Dec 8 to 14: of 1,187 idle hours on tickets with a pull request open over 6 hours, about 1,000 were spent waiting for a lane on the ticket's own host, 16 were `outranked`, and 684 of the 719 measured `lane_cap` hours began at an unpark. Waits over an hour had a median of 3.8 hours. So `yardd` moves such a ticket to a host with a free lane:
+
+| Rule | Detail |
+|---|---|
+| Which tickets | A placed ticket with no host mark and no job running or pending, that is not parked, held or blocked, and whose open `ticket_waits` row (worker.md section 6b) is `lane_cap` with cause `placed`, on its placed host, open for at least `service.lane_wait_move_secs` (settings.md; default 1800, and 0 turns the move off). A host mark is a role's choice of host, so a marked ticket is never moved this way |
+| Where it goes | Another connected host that lists the ticket's repo (`capacity.repos`), has a lane free once its own placed tickets that can run this tick have theirs, and is not refusing on memory, disk, CPU or tools (worker.md section 6b, `memory`, `disk`, `cpu`, `no_tools`). Of those, the one with the most free lanes, ties in config order, as worker.md section 6 places a ready ticket. With none, the ticket keeps waiting and the next tick looks again |
+| Saved work | Only a move that would go ahead without `--from-branch` by the Unsaved work row above: a `wip.saved` follows the last job's end, or no job of the ticket has ended. `yardd` never gives work up. A ticket it cannot move for this keeps waiting where it is, and its wait row's `detail` says `not moved: no save after the last job` |
+| What is written | `placement.moved` as for a mark, with `by: "yardd"` and `why: "lane_wait"`, in one transaction with the release of every claim on the ticket. No mark is set, so a later wait may move the ticket again |
+| On the new host | The dispatcher claims the ticket there and starts its job in the same tick, ahead of unstarted tickets (order.md section 3, `placed`), so the lane it moved for is not taken by fresh work first |
+| The old host | Its worktree stops being the ticket's, as for a mark. A connected old host is sent `remove_worktree` once the move is written, not at its next registration: a host that stays connected may not register again for days, and a worktree's build output runs to gigabytes |
+| What a move costs | The new host's first check of the ticket. A ticket's first passing check on a host took a median of 9.8 minutes on the box against 4.9 for its later ones, and 7.7 against 4.3 on the Mac (Dec 10 to 14, from `check.started`, so slot queueing is left out). About 5 extra minutes, well under the default wait of 30 |
+| Moving back | Only by the same rule, after another full wait on the new host. Each move needs `service.lane_wait_move_secs` of waiting first, so a ticket cannot bounce between hosts faster than that |
+| Where it shows | The ticket's topic gets one line, "Moved from <from> to <to> by yardd after <n> minutes waiting for a lane". `yard ticket show` lists the move with the ticket's events |
+
+Rejected:
+- Raising the priority of a ticket whose pull request has been open more than some hours. The ticket already ranks first on its host. A higher priority would still wait for that host's lane.
+- Letting an unparked ticket outrank fresh work for its host's next lane. It already does under `placed`, and `outranked` was 16 of the 1,000 hours.
+- Keeping a parked ticket's lane until its unpark. A park can last days, and a lane held through it does no work.
+- A cap on open pull requests. The waiting is for lanes, not caused by how many pull requests are open, and a cap also stops work a free host could do.
+- Moving at the unpark, with no wait. A move costs about 5 minutes of check, and the old host's lane may free sooner than that.
 
 UNVERIFIED: that an installation token with `contents` write may push to a ref under `refs/yard/`, and that no workflow starts for it. No ruleset can target such a ref, and a workflow whose `push` trigger filters on `branches` cannot match it; a workflow with a bare `on: push` is the open case. Both are settled by hand on the scratch repo before the rule is relied on: push a saved ref with the token, list it with `git/matching-refs/yard/wip/`, and find no run for its commit.
 
@@ -257,7 +278,7 @@ A PR closed without merging parks `pr_closed` first, as any closed PR does; the 
 
 A check the host failed, not the change (t-335). A failed check is not always the change's: a broken tool on the host (t-332's cache server) fails every check, and a repair job then finds nothing to change. Two rules:
 
-- `yard unpark <ticket> --recheck` on a `job_failed` park at the check step runs the check again first, with no repair job. A pass goes on to push. A failure sends the job that made the head to repair it, as a first failure does: it is not parked as a plain unpark's rerun is (a head no build or fix job made gets no repair, as today). Rerunning a check is a claim that the host, not the change, failed it, so the role makes it explicitly; a plain unpark does what the table above says. With `--ruling` (or `--note`) the check still runs first: a pass goes on and the ruling is recorded, unused; a failure starts the repair with the ruling in its brief. On any other park `--recheck` is refused, and the refusal names the park's reason and step. A lane may not recheck its own ticket.
+- `yard unpark <ticket> --recheck` on a `job_failed` park at the check step runs the check again first, with no repair job. A pass goes on to push. A failure sends the job that made the head to repair it, as a first failure does: it is not parked as a plain unpark's rerun is (a head no build or fix job made gets no repair: its `check.failed` is recorded and it parks, so a ruling on that park starts a fix job, t-711). Rerunning a check is a claim that the host, not the change, failed it, so the role makes it explicitly; a plain unpark does what the table above says. With `--ruling` (or `--note`) the check still runs first: a pass goes on and the ruling is recorded, unused; a failure starts the repair with the ruling in its brief. On any other park `--recheck` is refused, and the refusal names the park's reason and step. A lane may not recheck its own ticket.
 - A repair job that leaves the head where it was (it says the check passes and changes nothing) is recorded as `check.unchanged`, and the check runs again on that head before the ticket parks. A pass goes on to push. A failure parks `job_failed` as before, saying the repair changed nothing, with the new check's log and the one the repair was sent; it does not go back to repair, since the repair job just said there was nothing to change. This check is part of that repair's round and adds no park of its own; the one park it may end in counts as any park does.
 
 ### 3b. A `workflow_edit` park: sending the change back, and closing the ticket
@@ -312,6 +333,7 @@ Where roles share `yardd`'s account. A role's session that runs under `yardd`'s 
 | A moved park | A `park.moved` opens a new topic to the new taker, which starts a fresh clock and allows a fresh alert: the new taker can sit on it too. So the alert is once per taker, bounded by the number of moves (D-149-1) |
 | A taker that is not there | The limit is `[parks] absent_minutes` (default 30) while the taker has no running activation and no connected `yard wait`. A taker is connected while a `yard wait --for <taker>` call is open, and for 60 seconds after one returns. A `yard wait` that is retrying after `yardd` restarted is not connected. A taker that is working gets the 4 hours; one that is gone is reported at once |
 | What happens | One `alert` post to `owner`, naming the ticket, the reason, the taker and the age. Not repeated for that park while its taker stays the same |
+| When it is resolved | `yardd` resolves the alert once its cause ends, with the clearing line on the alert's thread (console-api.md, "When it ends"). The line is an `event` from `yardd`: it takes the alert out of Needs you, `nav.needs_you` and the badge, and closes nothing, so a reply in the thread still reaches the taker. The cause ends when the park is unparked, moved or settled, its ticket closes, or its taker acts on it after the alert (an action as in Stale). Each pass checks every open stale alert, not the transitions, so alerts left open from before this rule are resolved on the first pass (t-758) |
 | With activations (roles.md section 3) | An activation on a park that ends unsettled twice already posts its alert (roles.md section 3; console-api.md (Alerts a role acts on) says who gets it); the stale rule covers a taker that never started |
 | A parked ticket and its lane | A parked ticket does not take a lane (#131), so a stale park costs a ticket's time and no capacity |
 
@@ -337,7 +359,7 @@ Assisted. A merged ticket is assisted when, between its first `claim.done` and i
 |---|---|
 | `parked`, `spend.stopped` (a stop) | `rounds.acknowledged` |
 | A decision post on the ticket by a role (`yard note`), or a decision recorded on it (`yard decide`), which the next brief carries: a post or a row, with no event | A decision post by `yardd`, or one whose reach is `repo` |
-| `unparked` (`yard unpark`, with or without a note or ruling) | `ticket.marked`, `ticket.not_harness`, `placement.moved` (a mark) |
+| `unparked` (`yard unpark`, with or without a note or ruling) | `ticket.marked`, `ticket.not_harness`, `placement.moved` (a mark, or `yardd`'s move after a lane wait) |
 | `questions.answered` (`yard answer`) | `ticket.fixes_main`, `role.mark_changed` (labels) |
 | `findings.settled` (`yard settle`) | A priority, a block or unblock: these write no event on the ticket |
 | `park.moved` | A reply in its topic that no job reads: a post, not a record on the ticket |
