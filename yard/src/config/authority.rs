@@ -102,10 +102,12 @@ impl Authority {
                 None => Ok(()),
             };
         };
-        let size = std::fs::metadata(path)
+        // Read as text, as a brief does: a directory or non-UTF-8 file fails
+        // here, not in every role's brief.
+        let size = std::fs::read_to_string(path)
             .map_err(|error| format!("[roles] authority {}: {error}", path.display()))?
             .len();
-        if size + AUTHORITY_WRAP_BYTES as u64 > self.max_bytes as u64 {
+        if size + AUTHORITY_WRAP_BYTES > self.max_bytes {
             return Err(format!(
                 "[roles] authority {} is {size} bytes, and with the {AUTHORITY_WRAP_BYTES} \
                  bytes of its heading more than authority_max_bytes {}",
@@ -161,7 +163,7 @@ impl Authority {
 
 /// Whether `a` and `b` are one file: the same canonical path, or on Unix
 /// the same device and inode, which a hard link is and a path is not.
-fn same_file(a: &Path, b: &Path) -> bool {
+pub(crate) fn same_file(a: &Path, b: &Path) -> bool {
     let (Ok(x), Ok(y)) = (a.canonicalize(), b.canonicalize()) else {
         return a == b;
     };
@@ -267,6 +269,21 @@ mod tests {
     }
 
     #[test]
+    fn an_authority_that_is_a_directory_or_not_text_fails_load() {
+        let dir = crate::testing::TempDir::new("authority", "not-text");
+        let charter = format!("# Coordinator\n{}", testing::MAY_DECIDE);
+        std::fs::create_dir(dir.path().join("folder")).unwrap();
+        let error = load(dir.path(), &charter, "authority = \"folder\"\n").unwrap_err();
+        assert!(
+            error.contains("[roles] authority") && error.contains("folder"),
+            "{error}"
+        );
+        std::fs::write(dir.path().join("binary.md"), [0xff, 0xfe, 0x00]).unwrap();
+        let error = load(dir.path(), &charter, "authority = \"binary.md\"\n").unwrap_err();
+        assert!(error.contains("binary.md"), "{error}");
+    }
+
+    #[test]
     fn a_charter_with_no_may_decide_section_fails_load_naming_the_role() {
         let dir = crate::testing::TempDir::new("authority", "may-decide");
         testing::authority_file(dir.path());
@@ -294,5 +311,91 @@ mod tests {
         );
         let error = Config::parse(&text, dir.path()).unwrap_err().to_string();
         assert!(error.contains("is the authority file"), "{error}");
+    }
+
+    #[test]
+    fn a_charter_over_its_cap_or_budgets_past_the_brief_cap_fail_config_load() {
+        let full = testing::text("yard.db");
+        let dir = crate::testing::TempDir::new("charter", "cap");
+        let charter = "x".repeat(101 - testing::MAY_DECIDE.len()) + testing::MAY_DECIDE;
+        std::fs::write(dir.path().join("charter.md"), charter).unwrap();
+        let full = full + &testing::authority(dir.path());
+        let table =
+            |more: &str| format!("{full}\n[roles.coordinator]\ncharter = \"charter.md\"\n{more}");
+        let config = Config::parse(&table("charter_max_bytes = 115\n"), dir.path()).unwrap();
+        let role = config.role("coordinator");
+        assert_eq!(role.charter, Some(dir.path().join("charter.md")));
+        assert_eq!(
+            (role.decisions_max_bytes, role.brief_max_bytes),
+            (6000, 98304)
+        );
+        // The cap holds the rendered part: the file and its 14-byte heading.
+        let error = Config::parse(&table("charter_max_bytes = 114\n"), dir.path()).unwrap_err();
+        assert!(
+            error.to_string().contains("101 bytes")
+                && error
+                    .to_string()
+                    .contains("more than charter_max_bytes 114"),
+            "{error}"
+        );
+        for key in [
+            "subject_max_bytes",
+            "commitments_max_bytes",
+            "decisions_max_bytes",
+            "factory_max_bytes",
+            "headlines_max_bytes",
+            "journal_max_bytes",
+            "journal_session_max_bytes",
+            "lessons_matched_max_bytes",
+            "lessons_always_max_bytes",
+        ] {
+            for small in [0, 1, 511] {
+                let error = Config::parse(&table(&format!("{key} = {small}\n")), dir.path());
+                let error = error.unwrap_err().to_string();
+                assert!(error.contains(&format!("{key} is {small}")), "{error}");
+            }
+        }
+        let error = Config::parse(&table("subject_max_bytes = 29900\n"), dir.path()).unwrap_err();
+        let error = error.to_string();
+        assert!(error.contains("subject_max_bytes 29900"), "{error}");
+        assert!(error.contains("headlines_max_bytes 3000"), "{error}");
+        assert!(error.contains("decisions_max_bytes 6000"), "{error}");
+        assert!(error.contains("journal_max_bytes 4000"), "{error}");
+        assert!(error.contains("authority_max_bytes 6000"), "{error}");
+        assert!(
+            error.contains("sum to 98600, more than brief_max_bytes 98304"),
+            "{error}"
+        );
+        let raised = table("subject_max_bytes = 29900\nbrief_max_bytes = 98600\n");
+        assert!(Config::parse(&raised, dir.path()).is_ok());
+        // The improve brief's input budgets, the charter's among them,
+        // hold to improve_brief_max_bytes (roles.md section 4).
+        let low = table("improve_brief_max_bytes = 143999\n");
+        let error = Config::parse(&low, dir.path()).unwrap_err().to_string();
+        assert!(error.contains("owner 16000"), "{error}");
+        assert!(error.contains("charter 12000"), "{error}");
+        assert!(error.contains("authority 6000"), "{error}");
+        assert!(
+            error.contains("sum to 144000, more than improve_brief_max_bytes 143999"),
+            "{error}"
+        );
+        let exact = table("improve_brief_max_bytes = 144000\nimprove_every_hours = 0\n");
+        let parsed = Config::parse(&exact, dir.path()).unwrap();
+        assert_eq!(parsed.role("coordinator").improve_every_hours, 0);
+        // Two budgets at the largest integer a config holds refuse, naming
+        // the budgets and the sum, rather than overflow the sum.
+        let huge = i64::MAX;
+        let wrapped = format!("subject_max_bytes = {huge}\ndecisions_max_bytes = {huge}\n");
+        let error = Config::parse(&table(&wrapped), dir.path()).unwrap_err();
+        let error = error.to_string();
+        assert!(
+            error.contains(&format!("subject_max_bytes {huge}")),
+            "{error}"
+        );
+        assert!(
+            error.contains(&format!("decisions_max_bytes {huge}")),
+            "{error}"
+        );
+        assert!(error.contains("more than brief_max_bytes"), "{error}");
     }
 }

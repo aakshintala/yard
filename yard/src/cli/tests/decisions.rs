@@ -772,8 +772,7 @@ fn read_decisions_takes_the_ticket_and_repo_a_brief_names_when_it_leaves_decisio
         args.extend(more);
         world.yard(&args).unwrap()
     };
-    // Twelve on the ticket pass the cap of ten; eight repo rules pass
-    // the budget.
+    // Twelve on the ticket pass the cap of ten; eight repo rules pass the budget.
     let rulings: Vec<String> = (1..=12).map(|n| format!("Ruling {n}.")).collect();
     for text in &rulings {
         post(text, &["--ticket", &ticket]);

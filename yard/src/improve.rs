@@ -449,6 +449,10 @@ mod tests {
         // A decision that is no charter's diff, another kind, or the diff to
         // itself: refused.
         assert!(post("switchyard", "decision", "--text=Raise the cap.").is_some());
+        // A general decision that only carries a diff's markers is no charter
+        // edit, though `charter_of` once took the markers for one.
+        let markers = "--text=Raise the budget.\n+++ roles.d/switchyard.md\n@@ not a diff\n";
+        assert!(post("switchyard", "decision", markers).is_some());
         assert!(post("switchyard", "note", diff).is_some());
         assert!(post("switchyard", "question", diff).is_some());
         assert!(post(ROLE, "decision", diff).is_some());

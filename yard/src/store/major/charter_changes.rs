@@ -2,7 +2,10 @@
 //! (`docs/design/roles.md`, section 1). It has no ticket, so it is a row of
 //! the append-only `audit` record, whose `subject` is {`role`, `by`,
 //! `decision`, `bytes`, `old`}: `bytes` the charter's new size and `old`
-//! its text before.
+//! its text before. The file is replaced between two records: `charter.applying`
+//! {`role`, `by`, `decision`, `old`, `new`} first, so an apply cut short after
+//! the replacement is finished by the next, and `charter.changed` once the file
+//! holds the new text.
 
 use serde_json::json;
 
@@ -10,6 +13,9 @@ use crate::store::{Store, StoreError};
 
 /// The `audit` action of `yard role charter apply`.
 pub const CHARTER_CHANGED: &str = "charter.changed";
+
+/// The `audit` action written before the charter file is replaced.
+const CHARTER_APPLYING: &str = "charter.applying";
 
 impl Store {
     /// The role that ratified decision `decision`: the sender of the first
@@ -23,8 +29,42 @@ impl Store {
         Ok(rows.next().transpose()?)
     }
 
+    /// Append `charter.applying`: the change of `role`'s charter from `old`
+    /// to `new` under `decision`, committed before the file is replaced, so
+    /// that an apply cut short after the replacement can be finished.
+    pub fn record_charter_applying(
+        &self,
+        role: &str,
+        by: &str,
+        decision: i64,
+        old: &str,
+        new: &str,
+    ) -> Result<(), StoreError> {
+        let subject = json!({
+            "role": role,
+            "by": by,
+            "decision": decision,
+            "old": old,
+            "new": new,
+        });
+        self.record(by, CHARTER_APPLYING, &subject)
+    }
+
+    /// The `old` and `new` text of the newest `charter.applying` for
+    /// `decision`: what a cut short apply was replacing, and with what.
+    pub fn charter_applying(&self, decision: i64) -> Result<Option<(String, String)>, StoreError> {
+        let text = |change: &serde_json::Value, key: &str| change[key].as_str().map(str::to_string);
+        Ok(self
+            .audit_payloads(CHARTER_APPLYING)?
+            .iter()
+            .rev()
+            .find(|change| change["decision"] == decision)
+            .and_then(|change| Some((text(change, "old")?, text(change, "new")?))))
+    }
+
     /// Append `charter.changed` for `role`'s charter, changed by `by` under
-    /// `decision` to `bytes` bytes from `old`.
+    /// `decision` to `bytes` bytes from `old`, once the file holds the new
+    /// text.
     pub fn record_charter_changed(
         &self,
         role: &str,
@@ -52,36 +92,6 @@ impl Store {
             .any(|change| change["decision"] == decision))
     }
 
-    /// Change a charter from `old` to `new`: the record of it in a
-    /// transaction, `write` of `new`, and only then the commit. When the
-    /// write or the commit fails the old text is written back and nothing
-    /// is recorded, so a charter is changed only with its record.
-    pub fn apply_charter_change(
-        &self,
-        role: &str,
-        by: &str,
-        decision: i64,
-        old: &str,
-        new: &str,
-        write: impl Fn(&str) -> std::io::Result<()>,
-    ) -> Result<(), StoreError> {
-        let tx = self.transaction()?;
-        self.record_charter_changed(role, by, decision, new.len(), old)?;
-        let failed = |why: String| StoreError::Board(format!("the charter was not changed: {why}"));
-        write(new).map_err(|error| failed(error.to_string()))?;
-        if let Err(error) = tx.commit() {
-            return Err(match write(old) {
-                Ok(()) => failed(error.to_string()),
-                Err(restore) => StoreError::Board(format!(
-                    "the charter changed but its record did not commit ({error}), and the \
-                     old text could not be put back ({restore}): the charter file holds the \
-                     text of P-{decision}'s change with no record of it"
-                )),
-            });
-        }
-        Ok(())
-    }
-
     /// Every `charter.changed`, oldest first, as its payload.
     pub fn charter_changes(&self) -> Result<Vec<serde_json::Value>, StoreError> {
         self.audit_payloads(CHARTER_CHANGED)
@@ -107,17 +117,24 @@ mod tests {
     use crate::store::testing::store;
 
     #[test]
-    fn a_failed_write_records_nothing_and_a_good_one_records_once() {
+    fn an_intent_is_found_by_its_decision_and_changed_is_recorded_once_written() {
         let (store, _) = store();
-        let fail = |_: &str| Err(std::io::Error::other("disk full"));
-        let error = store
-            .apply_charter_change("flywheel", "surveyor", 7, "old", "new", fail)
-            .unwrap_err();
-        assert!(error.to_string().contains("disk full"), "{error}");
-        assert!(store.charter_changes().unwrap().is_empty());
+        assert!(store.charter_applying(7).unwrap().is_none());
+        store
+            .record_charter_applying("flywheel", "surveyor", 7, "old", "new")
+            .unwrap();
+        store
+            .record_charter_applying("flywheel", "surveyor", 7, "old2", "new2")
+            .unwrap();
+        assert_eq!(
+            store.charter_applying(7).unwrap(),
+            Some(("old2".to_string(), "new2".to_string()))
+        );
+        assert!(store.charter_applying(8).unwrap().is_none());
+        // An intent alone is not a change: the decision may be applied.
         assert!(!store.charter_applied(7).unwrap());
         store
-            .apply_charter_change("flywheel", "surveyor", 7, "old", "new", |_| Ok(()))
+            .record_charter_changed("flywheel", "surveyor", 7, 4, "old2")
             .unwrap();
         assert!(store.charter_applied(7).unwrap());
         assert_eq!(store.charter_changes().unwrap().len(), 1);

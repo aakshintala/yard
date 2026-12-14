@@ -7,6 +7,7 @@
 //! objections are replies in its topic.
 
 mod charter_changes;
+pub mod charter_diff;
 
 use std::path::Path;
 
@@ -175,7 +176,7 @@ impl Store {
     /// The role whose charter `body` is a diff of: a `+++` header naming
     /// the charter file `[roles.<name>] charter` names, and a hunk.
     pub fn charter_of(&self, body: &str) -> Option<String> {
-        if !body.lines().any(|line| line.starts_with("@@")) {
+        if !charter_diff::is_diff(body) {
             return None;
         }
         body.lines().find_map(|line| {
@@ -546,7 +547,7 @@ mod tests {
 
     fn charter_diff(file: &str) -> String {
         format!(
-            "Read at: none.\n--- a/{file}\n+++ b/{file}\n@@ -1,2 +1,3 @@\n ## Standing rules\n+- Never retry a red CI twice.\n"
+            "Read at: none.\n--- a/{file}\n+++ b/{file}\n@@ -1,1 +1,2 @@\n ## Standing rules\n+- Never retry a red CI twice.\n"
         )
     }
 

@@ -22,7 +22,6 @@ use super::lines::{Deadline, read_line_max};
 use super::owner::{owner_command, push_command};
 use super::tokens::token_command;
 use super::{Lanes, Shared, holder};
-use crate::cli::RoleCommand as Role;
 use crate::cli::{
     ActivationCommand, BuildCommand, CacheCommand, CliError, Command, CommitmentCommand,
     ConfigCommand, DecisionCommand, DiagnoseCommand, HostCommand, ImportCommand, JobCommand,
@@ -2388,7 +2387,10 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
         | Command::Work { .. }
         | Command::Topic { .. }
         | Command::Role {
-            command: Role::Mark { .. } | Role::Remove { .. } | Role::Charter { .. },
+            command:
+                crate::cli::RoleCommand::Mark { .. }
+                | crate::cli::RoleCommand::Remove { .. }
+                | crate::cli::RoleCommand::Charter { .. },
         }
         | Command::Token { .. }
         | Command::Owner { .. }
@@ -2577,14 +2579,6 @@ fn claimed_name(command: &Command) -> Option<&str> {
         | Command::Activation {
             command: ActivationCommand::Start { by, .. },
         }
-        | Command::Role {
-            command:
-                Role::Mark { by, .. }
-                | Role::Picture { by, .. }
-                | Role::Charter {
-                    command: crate::cli::CharterCommand::Apply { by, .. },
-                },
-        }
         | Command::Ledger {
             command:
                 crate::cli::LedgerCommand::Measure { by, .. }
@@ -2602,6 +2596,7 @@ fn claimed_name(command: &Command) -> Option<&str> {
         Command::Ticket {
             command: TicketCommand::New(new),
         } => new.by.as_deref(),
+        Command::Role { command } => command.claimed(),
         Command::Close(CloseArgs { by: name, .. })
         | Command::Post(crate::cli::PostArgs { from: name, .. })
         | Command::React(crate::cli::ReactArgs { from: name, .. }) => Some(name),

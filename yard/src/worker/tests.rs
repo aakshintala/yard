@@ -5830,14 +5830,13 @@ fn config_with_switchyard_activating(dir: &Path, listen: &str) -> Config {
         "# The host, from [hosts], yardd runs conductor passes on.\nhost = \"lane-host\"",
         "host = \"control\"",
         1,
-    ) + &crate::config::testing::authority(dir)
-        + &format!(
-            "\n[hosts.control]\nlanes = 1\nbuilds = 1\n\n[roles.switchyard]\ncharter = {:?}\n\
+    ) + &format!(
+        "\n[hosts.control]\nlanes = 1\nbuilds = 1\n\n[roles.switchyard]\ncharter = {:?}\n\
          model = {{ model = \"model-a\", effort = \"medium\", family = \"family-a\" }}\n\
          max_tokens_per_day = 100000000\n",
-            charter.display().to_string()
-        );
-    Config::parse(&text, dir).unwrap()
+        charter.display().to_string()
+    );
+    Config::parse(&(text + &crate::config::testing::authority(dir)), dir).unwrap()
 }
 
 /// console-api.md Amendment 15: a host's alert goes to the role when the

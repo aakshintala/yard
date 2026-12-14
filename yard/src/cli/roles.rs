@@ -21,6 +21,20 @@ pub fn role_rest(
     }
 }
 
+impl RoleCommand {
+    /// The name a `role` command claims with `--by`, held to the caller's.
+    pub fn claimed(&self) -> Option<&str> {
+        match self {
+            Self::Mark { by, .. }
+            | Self::Picture { by, .. }
+            | Self::Charter {
+                command: CharterCommand::Apply { by, .. },
+            } => by.as_deref(),
+            _ => None,
+        }
+    }
+}
+
 /// The `by` of a command whose record carries one: `ack`, `unpark`,
 /// `adopt`, `answer`, `settle`, `ticket close`, `ticket tier`, `ticket edit`,
 /// `ticket priority`, `miss` and `session record`.

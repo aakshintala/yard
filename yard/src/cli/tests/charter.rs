@@ -29,23 +29,27 @@ fn charter(world: &World) -> String {
 
 /// surveyor proposes `diff` to switchyard; its id.
 fn propose(world: &World, diff: &str) -> String {
+    propose_on(world, diff, &[])
+}
+
+/// [`propose`] with `more` flags, such as `--ticket`.
+fn propose_on(world: &World, diff: &str, more: &[&str]) -> String {
     // `--text=`: a diff's first line starts with dashes.
     let text = format!("--text={diff}");
-    world
-        .yard(&[
-            "post",
-            "--from",
-            "surveyor",
-            "--to",
-            "switchyard",
-            "--kind",
-            "decision",
-            "--headline",
-            "Add a standing rule",
-            &text,
-        ])
-        .unwrap()
-        .text
+    let mut args = vec![
+        "post",
+        "--from",
+        "surveyor",
+        "--to",
+        "switchyard",
+        "--kind",
+        "decision",
+        "--headline",
+        "Add a standing rule",
+        &text,
+    ];
+    args.extend(more);
+    world.yard(&args).unwrap().text
 }
 
 /// switchyard ratifies `decision`; the reply's id.
@@ -289,4 +293,93 @@ fn a_charter_edit_to_the_owner_is_posted_and_is_never_applied() {
     let id = post["id"].as_i64().unwrap().to_string();
     // No role ratifies it, and an apply of it is refused.
     refused(&world, &id, "switchyard", "is not ratified");
+}
+
+#[test]
+fn a_decision_a_standing_replacement_cancelled_is_refused() {
+    let world = charted("charter-replaced");
+    let ticket = world.new_ticket("T", &[])["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let decision = propose_on(&world, ADD_RULE, &["--ticket", &ticket]);
+    ratify(&world, &decision);
+    let replacement = world.value(&[
+        "post",
+        "--from",
+        "surveyor",
+        "--to",
+        "switchyard",
+        "--kind",
+        "decision",
+        "--ticket",
+        &ticket,
+        "--headline",
+        "Drop the rule",
+        "--replaces",
+        &format!("P-{decision}"),
+        "--text",
+        "Not this rule after all.",
+    ]);
+    let why = format!("is replaced by P-{}", replacement["id"]);
+    refused(&world, &decision, "switchyard", &why);
+}
+
+#[test]
+fn a_ratifier_whose_own_charter_is_the_same_file_is_refused() {
+    let mut world = charted("charter-shared");
+    // switchyard's charter is flywheel's file: ratifying and applying a diff
+    // of flywheel's charter would change its own.
+    let roles = world.config.roles.as_mut().unwrap();
+    let shared = roles["flywheel"].clone();
+    roles.insert("switchyard".to_string(), shared);
+    world.store = Store::open(&world.config.database, world.clock.clone())
+        .unwrap()
+        .with_routing(world.config.park_routing());
+    let decision = propose(&world, ADD_RULE);
+    ratify(&world, &decision);
+    refused(&world, &decision, "switchyard", "whose own charter file");
+}
+
+/// What an apply cut short leaves: the intent, and the file as it stood.
+fn intent(world: &World, decision: &str, old: &str, new: &str) -> i64 {
+    let id: i64 = decision.parse().unwrap();
+    world
+        .store
+        .record_charter_applying("flywheel", "switchyard", id, old, new)
+        .unwrap();
+    id
+}
+
+#[test]
+fn an_apply_cut_short_after_the_replacement_is_finished_by_the_next() {
+    let world = charted("charter-cut-short");
+    let decision = propose(&world, ADD_RULE);
+    ratify(&world, &decision);
+    let new = CHARTER.replace("Land tickets.\n", "Land tickets.\nMerge only green.\n");
+    let id = intent(&world, &decision, CHARTER, &new);
+    // The rename happened, the record did not.
+    std::fs::write(world.dir.join("charter.md"), &new).unwrap();
+    assert!(!world.store.charter_applied(id).unwrap());
+    let applied = apply(&world, &decision, "switchyard").unwrap();
+    assert_eq!(applied.value["bytes"], new.len());
+    assert_eq!(charter(&world), new);
+    let changes = world.store.charter_changes().unwrap();
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0]["old"], CHARTER);
+    assert!(world.store.charter_applied(id).unwrap());
+}
+
+#[test]
+fn an_apply_cut_short_before_the_replacement_is_applied_by_the_next() {
+    let world = charted("charter-cut-early");
+    let decision = propose(&world, ADD_RULE);
+    ratify(&world, &decision);
+    let new = CHARTER.replace("Land tickets.\n", "Land tickets.\nMerge only green.\n");
+    let id = intent(&world, &decision, CHARTER, &new);
+    assert_eq!(charter(&world), CHARTER);
+    apply(&world, &decision, "switchyard").unwrap();
+    assert_eq!(charter(&world), new);
+    assert!(world.store.charter_applied(id).unwrap());
+    assert_eq!(world.store.charter_changes().unwrap().len(), 1);
 }
