@@ -242,7 +242,11 @@ impl Store {
                  address it with --to to the role whose area it touches"
             )));
         }
-        if !self.is_role(&ratifier) {
+        // A charter edit to the owner is the proposal of a change to
+        // `## May decide`, which only the owner applies: no role ratifies it,
+        // and `yard role charter apply` refuses it as unratified.
+        let to_owner = charter.is_some() && ratifier == OWNER;
+        if !to_owner && !self.is_role(&ratifier) {
             return Err(refused(format!(
                 "a major decision is addressed with --to to the role that ratifies it, and \
                  {ratifier} is not a configured role"

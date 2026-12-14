@@ -798,16 +798,13 @@ fn a_late_ticket_and_an_applied_charter_edit_are_in_the_next_standups_ledger() {
     let first = root(&h);
     // Flywheel's run still runs; it files a ticket after the open.
     acting(&mut h, Some((fly, ROLE)));
-    let filed = crate::store::testing::ticket(&h.store, "filed late", &[]);
+    crate::store::testing::ticket(&h.store, "filed late", &[]);
     acting(&mut h, None);
     let decision = h.post(ROLE, OTHER, PostKind::Note, None);
-    // The diff is ratified at once, but only an apply is an edit.
+    // The diff is ratified at once, but only an apply is an edit: the record
+    // `yard role charter apply` writes.
     h.store
-        .append_event(
-            filed.id,
-            "charter.changed",
-            &json!({"role": OTHER, "by": ROLE, "decision": decision, "bytes": 3}),
-        )
+        .record_charter_changed(OTHER, ROLE, decision, 3, "old")
         .unwrap();
     h.store.close_topic(first.id, ROLE, None).unwrap();
     h.jobs.hold(false);

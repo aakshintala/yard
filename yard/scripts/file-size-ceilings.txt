@@ -736,8 +736,8 @@
 2240 yard/src/cli.rs
 # t-194: the authority file and charter edits by decision (Roles R10) reach this file: its config, brief part or test fixtures
 1562 yard/src/cli/tests/decisions.rs
-# t-194: the authority file and charter edits by decision (Roles R10) reach this file: its config, brief part or test fixtures
-7188 yard/src/config.rs
+# t-194: the authority file and charter edits by decision (Roles R10) reach this file: its config, brief part or test fixtures; a charter that is the authority file (by a link too) fails load, checked beside the authority check
+7197 yard/src/config.rs
 # t-194: the authority file and charter edits by decision (Roles R10) reach this file: its config, brief part or test fixtures
 2268 yard/src/service/authz.rs
 # t-194: the authority file and charter edits by decision (Roles R10) reach this file: its config, brief part or test fixtures

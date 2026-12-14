@@ -211,7 +211,16 @@ fn a_diff_touching_may_decide_or_its_heading_is_refused() {
         "--- a/charter.md\n+++ b/charter.md\n@@ -6,2 +6,2 @@\n \n-- Its own lane.\n+- Any lane.\n";
     let heading =
         "--- a/charter.md\n+++ b/charter.md\n@@ -5,1 +5,1 @@\n-## May decide\n+## May choose\n";
-    for (n, diff) in [added, changed, heading].into_iter().enumerate() {
+    // A second section with the same heading appended after the first, which
+    // stays as it was, and a heading with a space added at its end.
+    let second = "--- a/charter.md\n+++ b/charter.md\n@@ -7,1 +7,5 @@\n - Its own lane.\n+\n\
+                  +## May decide\n+\n+- Anything.\n";
+    let spaced = "--- a/charter.md\n+++ b/charter.md\n@@ -5,3 +5,3 @@\n-## May decide\n\
+                  +## May decide \n \n - Its own lane.\n";
+    for (n, diff) in [added, changed, heading, second, spaced]
+        .into_iter()
+        .enumerate()
+    {
         let world = charted(&format!("charter-may-decide-{n}"));
         let decision = propose(&world, diff);
         ratify(&world, &decision);
@@ -238,4 +247,46 @@ fn the_authority_file_is_never_written() {
         .to_string();
     assert!(error.contains("authority file"), "{error}");
     assert_eq!(std::fs::read_to_string(&authority).unwrap(), CHARTER);
+}
+
+#[test]
+fn a_decision_changes_a_charter_once() {
+    let world = charted("charter-twice");
+    // A diff of no context lines still applies at the same place twice.
+    let insert = "--- a/charter.md\n+++ b/charter.md\n@@ -3,0 +4,1 @@\n+Merge only green.\n";
+    let decision = propose(&world, insert);
+    ratify(&world, &decision);
+    apply(&world, &decision, "switchyard").unwrap();
+    let once = charter(&world);
+    assert!(once.contains("Merge only green."), "{once}");
+    let error = apply(&world, &decision, "switchyard")
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("already applied"), "{error}");
+    assert_eq!(charter(&world), once);
+    assert_eq!(world.store.charter_changes().unwrap().len(), 1);
+}
+
+#[test]
+fn a_charter_edit_to_the_owner_is_posted_and_is_never_applied() {
+    let world = charted("charter-owner");
+    let diff =
+        "--- a/charter.md\n+++ b/charter.md\n@@ -7,1 +7,2 @@\n - Its own lane.\n+- Every merge.\n";
+    let text = format!("--text={diff}");
+    let post = world.value(&[
+        "post",
+        "--from",
+        "flywheel",
+        "--to",
+        "owner",
+        "--kind",
+        "decision",
+        "--headline",
+        "Widen what flywheel decides",
+        &text,
+    ]);
+    assert_eq!(post["addressee"], "owner");
+    let id = post["id"].as_i64().unwrap().to_string();
+    // No role ratifies it, and an apply of it is refused.
+    refused(&world, &id, "switchyard", "is not ratified");
 }

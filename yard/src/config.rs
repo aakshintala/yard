@@ -3898,6 +3898,15 @@ impl Config {
             .authority
             .check(charted.map(|(name, _)| name.as_str()))
             .map_err(serde::de::Error::custom)?;
+        for (name, role) in config.roles.iter().flatten() {
+            if let Some(fault) = role
+                .charter
+                .as_deref()
+                .and_then(|path| config.authority.clash(name, path))
+            {
+                return Err(serde::de::Error::custom(fault));
+            }
+        }
         config
             .models
             .check_families()

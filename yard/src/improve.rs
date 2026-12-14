@@ -299,9 +299,9 @@ pub fn refusal(store: &Store, role: &str, command: &Command, stdin: &str) -> Opt
             // kind to owner is a standalone post.
             let to_owner = to == OWNER && matches!(kind, PostKind::Question | PostKind::Note);
             // A proposed charter edit: a decision whose body is a charter's
-            // diff, to the role that ratifies it, never itself or owner.
+            // diff, to the role that ratifies it or, for a change to
+            // `## May decide`, to owner, never to itself.
             let charter_edit = *kind == PostKind::Decision
-                && to != OWNER
                 && to != role
                 && store
                     .charter_of(text.as_deref().unwrap_or(stdin))
@@ -311,7 +311,8 @@ pub fn refusal(store: &Store, role: &str, command: &Command, stdin: &str) -> Opt
             }
             return Some(
                 "an improve activation posts only its report to itself, a topic opened to \
-                 owner, or a charter edit as a decision to another role (roles.md section 4)"
+                 owner, or a charter edit as a decision to another role or to owner \
+                 (roles.md section 4)"
                     .to_string(),
             );
         }
@@ -441,6 +442,10 @@ mod tests {
         assert!(post("switchyard", "note", diff).is_some());
         assert!(post("switchyard", "question", diff).is_some());
         assert!(post(ROLE, "decision", diff).is_some());
+        // A change to `## May decide` goes to owner; any other post there is
+        // as before.
+        assert_eq!(post("owner", "decision", diff), None);
+        assert!(post("owner", "decision", "--text=Raise the cap.").is_some());
     }
 
     #[test]
