@@ -155,10 +155,7 @@ impl LiveGitHub {
                 run: run_attempt,
                 queued: run.queued(),
                 platform,
-                conclusion: match run.status.as_str() {
-                    "completed" => run.conclusion.clone(),
-                    _ => None,
-                },
+                conclusion: run.conclusion.clone(),
             });
         }
         let statuses = statuses.iter().map(|status| Check {
@@ -373,7 +370,8 @@ impl LiveGitHub {
         for job in self
             .jobs(repo, run.id, 1)?
             .iter()
-            .filter(|job| failed_conclusion(&job.status, job.conclusion.as_deref()))
+            // The first attempt has finished: the run is past it or failed.
+            .filter(|job| job.failed(true))
         {
             let log = self.call(
                 App::Agents,
