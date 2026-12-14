@@ -60,6 +60,26 @@ What each control does is `console-api.md`'s: The thread's bar, A post's actions
 - Selecting text in one post offers Quote: on iPhone just below the selection, on the Mac above it and in the right-click menu.
 - Each write and each platform's way in has a test.
 
+## Links in a post
+
+What a post's text links to. `console-api.md` gives `#<post id>` and `t-<n>` (The owner as a participant); this section is the app's whole list. Nothing inside a code span, a code block or a link's own text is linked. A reference opens where the thing lives, not in the screen the press came from: a post of a ticket's thread opens in that thread even from a Direct conversation.
+
+| In the text | Opens |
+|---|---|
+| `#<n>`, digits only, not after a letter, digit, `/`, `#`, `@`, `.` or `-` | The thread holding post `<n>`, scrolled to it, with the post marked for 2 seconds. `GET /api/topics/{id}` takes any post of a thread and names the root. A 404 opens a page reading "No post #<n>" with Back |
+| `PR #<n>`, `pull request #<n>`, `issue #<n>`, `<owner>/<repo>#<n>` | GitHub in the system browser, not a post: `https://github.com/<repo>/pull/<n>`, or `/issues/<n>` for an issue. `<repo>` is the one written, else the thread's ticket's repo, else the post's `repo`. With none of those the text stays text |
+| `t-<n>` | That ticket's page, as `console-api.md` gives, with its "No ticket t-<n>" page for a 404 |
+| `D-<t>-<n>` | Ticket `t-<t>`'s page, scrolled to that decision. A decision the page does not list opens the ticket's page at the top |
+| `#<slug>`, a letter first | That channel, when the app's channel list holds the slug; otherwise text |
+| `@<role>` | Direct with that role, when the role is in the app's list; otherwise text |
+| A URL, `https://` or `http://` | The system browser, sending no referrer |
+
+Left as text, because the app has nothing to open for them: commit hashes, file paths and `path:line`, `DECISION-<x>-<n>` names, and the web page's own addresses.
+
+Copy link on a post copies `#<post id>`, which links again wherever it is pasted into a post.
+
+Each row has a test of its match and of where a press goes, including `PR #<n>` not opening post `<n>`, a reference in a code span staying text, and a post of another thread opening in its own thread.
+
 ## Glyphs and words on buttons
 
 A button whose action every phone user knows is a glyph, on iPhone and on the Mac. A button that answers, confirms or changes something keeps its words.
