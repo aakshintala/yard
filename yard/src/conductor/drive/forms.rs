@@ -1,0 +1,493 @@
+//! Briefs and forms: lane news, diagnoses, claims and reports.
+
+use super::*;
+
+/// What a lane's session is given again after the harness compacts it: the
+/// ticket's id, title and body with its done-when list, every decision on
+/// it, and its open findings. Not a handoff: the summary covers what one
+/// would say (`docs/design/pipeline.md`, section 4).
+pub(super) fn restore_brief(store: &Store, ticket: &Ticket) -> Result<String, StoreError> {
+    let findings: String = store
+        .open_findings(ticket.id)?
+        .iter()
+        .map(|finding| {
+            format!(
+                "- [{}] ({}) {}\n",
+                finding.id.0, finding.cause, finding.body
+            )
+        })
+        .collect();
+    let findings = match findings.is_empty() {
+        true => "None.\n".to_string(),
+        false => findings,
+    };
+    Ok(format!(
+        "## Ticket {}\n\n{}\n\n## Decisions on it\n\n{}\n## Open findings\n\n{findings}",
+        ticket.id,
+        ticket_text(&ticket.title, ticket.body.trim_end()),
+        amendments(store, ticket.id)?,
+    ))
+}
+
+/// What a resumed session is sent of `brief`, its node's full brief, as new
+/// since `session`'s last prompt: the notes the brief opens with; the
+/// ticket's text only when it was edited since; the decisions in force since;
+/// and everything the brief adds after the ticket's text, such as a CI
+/// failure, a diagnosis or what an earlier turn left.
+pub(super) fn lane_news(
+    store: &Store,
+    ticket: &Ticket,
+    brief: &str,
+    session: &LaneSession,
+) -> Result<String, StoreError> {
+    let text = ticket_text(&ticket.title, &ticket.body);
+    let (notes, rest) = match brief.find(&text) {
+        Some(at) => (&brief[..at], &brief[at + text.len()..]),
+        None => ("", brief),
+    };
+    let mut news = notes.to_string();
+    if session.revision != Some(ticket.revision) {
+        news.push_str(&format!(
+            "## The ticket was edited\n\nThe ticket was edited since your last prompt. It \
+             now reads:\n\n{text}\n\n"
+        ));
+    }
+    let since = session.prompted_at.unwrap_or(Timestamp(0));
+    let mut new: String = amendment_items(store, ticket.id)?
+        .iter()
+        .filter(|item| item.in_force_at > since)
+        .map(|item| format!("{}\n", item.line))
+        .collect();
+    if new.is_empty() {
+        new.push_str("None since your last prompt.\n");
+    }
+    let rest = rest.replacen(
+        &format!("## Amendments\n\n{}", amendments(store, ticket.id)?),
+        &format!("## Amendments since your last prompt\n\n{new}"),
+        1,
+    );
+    news.push_str(rest.trim_start());
+    Ok(news)
+}
+
+/// The ticket's text a brief begins with: its title, then its body.
+pub(super) fn ticket_text(title: &str, body: &str) -> String {
+    format!("{title}\n\n{body}")
+}
+
+/// The brief section of a fix sent for CI: what failed on `commit`, with
+/// the last [`CI_LOG_LINES`] lines of each failed job's log.
+pub(super) fn ci_failure(commit: &CommitSha, logs: &[FailedLog]) -> String {
+    let mut text = format!(
+        "## CI failed\n\nCI failed on {commit} and a role ruled on it: the amendments hold \
+         the ruling. Make the change it names so CI passes, without weakening or deleting a \
+         test the ticket asked for. Leave your changes uncommitted: yard commits them. There are \
+         no findings for this fix: give no `claims`.\n"
+    );
+    if logs.is_empty() {
+        text.push_str("\nGitHub gave no failed job's log.\n");
+    }
+    for FailedLog { job, log } in logs {
+        let tail = match log.is_empty() {
+            true => "(GitHub no longer has this log)".to_string(),
+            false => last_lines(log, CI_LOG_LINES),
+        };
+        text.push_str(&format!("\n### {job}\n\n```text\n{tail}\n```\n"));
+    }
+    text
+}
+
+/// How many lines of each failed CI job's log a CI fix's brief carries.
+pub(super) const CI_LOG_LINES: usize = 200;
+
+/// How many lines of a failed merge check's log `merge_check.failed`
+/// carries: as many as a failed check's repair is given.
+pub(super) const MERGE_CHECK_LINES: usize = 200;
+
+/// How many lines of a failed merge check's log the `seen` of its park
+/// carries.
+pub(super) const MERGE_CHECK_SEEN_LINES: usize = 20;
+
+pub(super) fn last_lines(text: &str, count: usize) -> String {
+    let lines: Vec<&str> = text.lines().collect();
+    lines[lines.len().saturating_sub(count)..].join("\n")
+}
+
+/// The first line of `text` that is not blank.
+pub(super) fn first_line(text: &str) -> &str {
+    text.lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or_default()
+}
+
+/// The note a ticket's filer gets when the question pass finds its body
+/// missing a part it opens with (`docs/design/descriptions.md`, section 3),
+/// or when its title is longer than `title_max` (section 7), as an imported
+/// one may be: what is wrong, and that the build goes on. `None` when
+/// nothing is.
+pub(super) fn missing_parts_note(
+    ticket: &Ticket,
+    description: Description,
+    title_max: usize,
+) -> Option<String> {
+    let mut lines = Vec::new();
+    let missing = description.missing();
+    if !missing.is_empty() {
+        let parts = missing
+            .iter()
+            .map(|part| format!("`## {part}`"))
+            .collect::<Vec<_>>()
+            .join(" and ");
+        lines.push(format!(
+            "the question pass finds no {parts} part: what goes wrong today and what is \
+             different after, in words a reader who has not seen the code follows."
+        ));
+    }
+    let length = chars(&ticket.title);
+    if length > title_max {
+        lines.push(format!(
+            "its title is too long: {length} characters, over the limit of {title_max}. \
+             Retitle it with `yard ticket edit --title`."
+        ));
+    }
+    if lines.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "{} {}: {} The build goes on; nothing parks.",
+        ticket.id,
+        ticket.title,
+        lines.join(" And ")
+    ))
+}
+
+/// A build's brief: the ticket's, then the confirmed cause's file, line and
+/// reproduction, which the build must make pass, then the diagnosis report's
+/// text, read here, so a build on another host does not need this host's
+/// files (review-rounds.md, section 2a).
+pub(super) fn with_diagnosis(brief: String, facts: &Facts, handoff: Option<String>) -> String {
+    let Some(path) = &facts.diagnosis else {
+        return brief;
+    };
+    let cause = match &facts.verdict {
+        Some(Diagnosis::Confirmed {
+            file,
+            line,
+            test,
+            command,
+            test_patch,
+            ..
+        }) => {
+            let mut lines = vec![format!("Cause: `{file}:{line}`")];
+            if let Some(test) = test {
+                lines.push(format!("Reproduction, a test: `{test}`"));
+            }
+            if let Some(command) = command {
+                lines.push(format!("Reproduction, a command: `{command}`"));
+            }
+            lines.push(
+                "The reproduction above must pass when you are done; keep it as a test."
+                    .to_string(),
+            );
+            if let Some(patch) = test_patch {
+                lines.push(format!(
+                    "\nThe diagnosis wrote this test and saw it fail. Keep it and make it \
+                     pass; do not weaken it.\n\n```diff\n{}\n```",
+                    patch.trim_end()
+                ));
+            }
+            format!("\n\n## Diagnosis\n\n{}", lines.join("\n"))
+        }
+        _ => String::new(),
+    };
+    // The diagnosis's handoff; a diagnosis recorded before forms gave its
+    // report as text.
+    let report = handoff.unwrap_or_else(|| read_report(path));
+    format!("{brief}{cause}\n\n## Diagnosis report\n\n{report}")
+}
+
+/// The node of the author's job `spec` starts, whose form it ends with
+/// through `yard job end`: `repair` for a check repair and `merge` for a
+/// merge repair (each a build or fix job), else its kind's. `None` for a
+/// job that is not an author's.
+pub(super) fn author_node(spec: &JobSpec) -> Option<&'static str> {
+    author_name(spec.kind, spec.repair.is_some(), spec.conflict.is_some())
+}
+
+/// [`author_node`] for a job of `kind`, a check repair or a merge repair
+/// when `repair` or `conflict`.
+pub(super) fn author_name(kind: JobKind, repair: bool, conflict: bool) -> Option<&'static str> {
+    match kind {
+        JobKind::Build | JobKind::Fix if repair => Some("repair"),
+        JobKind::Build | JobKind::Fix if conflict => Some("merge"),
+        JobKind::Build => Some("build"),
+        JobKind::Fix => Some("fix"),
+        JobKind::Diagnose => Some("diagnose"),
+        JobKind::Questions => Some("questions"),
+        _ => None,
+    }
+}
+
+/// The strings of a JSON list; anything else gives none.
+pub(super) fn strings(value: &serde_json::Value) -> Vec<String> {
+    value
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(serde_json::Value::as_str)
+        .map(str::to_string)
+        .collect()
+}
+
+/// The verdict a diagnosis's form gives, as `yard job end` checked it: a
+/// confirmed cause with its place and reproduction, or what was ruled out.
+pub(super) fn diagnosis_of(form: &serde_json::Value) -> Option<Diagnosis> {
+    let text = |value: &serde_json::Value| {
+        value
+            .as_str()
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .map(str::to_string)
+    };
+    match form["verdict"].as_str()? {
+        "confirmed" => {
+            let reproduce = &form["reproduce"];
+            Some(Diagnosis::Confirmed {
+                file: text(&form["file"])?,
+                line: form["line"].as_u64()?,
+                test: text(&reproduce["test"]),
+                command: text(&reproduce["command"]),
+                local: reproduce["local"].as_bool()?,
+                ci_job: text(&reproduce["ci_job"]),
+                written: reproduce["written"].as_bool().unwrap_or(false),
+                test_patch: None,
+            })
+        }
+        "not_found" => {
+            let ruled_out = strings(&form["ruled_out"]);
+            (!ruled_out.is_empty()).then_some(Diagnosis::NotFound { ruled_out })
+        }
+        _ => None,
+    }
+}
+
+/// A diagnosis's handoff as the build and the reviewers read it: what goes
+/// wrong, the cause, and what was ruled out.
+pub(super) fn diagnosis_report(form: &serde_json::Value) -> String {
+    let mut lines = Vec::new();
+    let text = |name: &str| form[name].as_str().unwrap_or_default().trim().to_string();
+    for (label, name) in [("Symptoms", "symptoms"), ("Cause", "cause")] {
+        let value = text(name);
+        if !value.is_empty() {
+            lines.push(format!("{label}: {value}"));
+        }
+    }
+    let ruled_out = strings(&form["ruled_out"]);
+    if !ruled_out.is_empty() {
+        lines.push("Ruled out:".to_string());
+        lines.extend(ruled_out.iter().map(|entry| format!("- {entry}")));
+    }
+    let rejected = text("rejected");
+    if !rejected.is_empty() {
+        lines.push(format!("Tried and dropped: {rejected}"));
+    }
+    lines.join("\n")
+}
+
+/// A fix form's `claims`, in the form's order: each finding it names, with
+/// its claim word and line.
+pub(super) fn form_claims(form: &serde_json::Value) -> Vec<(FindingId, String, String)> {
+    form["claims"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter_map(|(key, claim)| {
+            let id = crate::store::finding_key(key)?;
+            let word = claim["claim"].as_str()?.to_string();
+            let line = claim["line"]
+                .as_str()
+                .unwrap_or_default()
+                .trim()
+                .to_string();
+            Some((FindingId(id), word, line))
+        })
+        .collect()
+}
+
+/// A fix form's `evidence`, in the form's order.
+pub(super) fn form_evidence(form: &serde_json::Value) -> Vec<(FindingId, String)> {
+    form["evidence"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter_map(|(key, text)| {
+            let id = crate::store::finding_key(key)?;
+            Some((FindingId(id), text.as_str()?.trim_end().to_string()))
+        })
+        .collect()
+}
+
+/// The open findings for a verify, each with the last fix's claim beside it,
+/// its latest evidence and the last fix's notes on its evidence:
+/// those it was sent and claimed no fix for first, then the rest in order.
+pub(super) fn claimed(findings: Vec<Finding>, facts: &Facts) -> Vec<Finding> {
+    let (mut first, mut rest) = (Vec::new(), Vec::new());
+    for mut finding in findings {
+        let line = facts
+            .fix_claims
+            .iter()
+            .find(|(id, _)| *id == finding.id)
+            .map(|(_, line)| line.clone());
+        let unclaimed = facts.fix_unclaimed.contains(&finding.id);
+        let sent = facts.fix_findings.is_empty() || facts.fix_findings.contains(&finding.id);
+        let claim = match line {
+            Some(line) if unclaimed => format!("unclaimed: {line}"),
+            Some(line) => line,
+            None if unclaimed => "unclaimed: the fix gave no claim for it".to_string(),
+            None if sent => "none: the fix gave no claim for it".to_string(),
+            None => "none: the fix was not sent it".to_string(),
+        };
+        finding.body = format!("{}\n  - The fix's claim: {claim}", finding.body);
+        if let Some((_, job, text)) = facts.evidence.iter().find(|(of, ..)| *of == finding.id) {
+            finding.body = format!(
+                "{}\n  - Evidence from fix job {job}, a claim to check:\n{}",
+                finding.body,
+                describe::quoted(text, "    ")
+            );
+        }
+        for note in facts
+            .fix_evidence_notes
+            .iter()
+            .filter(|note| note.finding == finding.id)
+        {
+            finding.body = format!("{}\n  - Evidence note: {}", finding.body, note.case.says());
+        }
+        match unclaimed {
+            true => first.push(finding),
+            false => rest.push(finding),
+        }
+    }
+    first.extend(rest);
+    first
+}
+
+/// The last fix's notes on evidence for a finding that is not an
+/// open one, so no finding in the verify carries them: a section for the
+/// brief, or nothing. The ids are not findings to judge.
+pub(super) fn unmatched_notes(findings: &[Finding], facts: &Facts) -> String {
+    let lines: Vec<String> = facts
+        .fix_evidence_notes
+        .iter()
+        .filter(|note| findings.iter().all(|finding| finding.id != note.finding))
+        .map(|note| format!("- id {}: {}", note.finding.0, note.case.says()))
+        .collect();
+    match lines.is_empty() {
+        true => String::new(),
+        false => format!(
+            "\n\n## Evidence notes\n\nThe fix's evidence for ids that are not findings \
+             open in this verify. They are not findings to judge:\n\n{}",
+            lines.join("\n")
+        ),
+    }
+}
+
+/// The findings the last verify of this fix kept open with no line quoted
+/// from the commit it verified: a section for the retry's brief, or nothing
+/// (D-203-1).
+pub(super) fn unquoted_note(
+    unquoted: &[FindingId],
+    open: &[FindingId],
+    commit: &CommitSha,
+) -> String {
+    let ids: Vec<String> = unquoted
+        .iter()
+        .filter(|id| open.contains(id))
+        .map(|id| id.0.to_string())
+        .collect();
+    if ids.is_empty() {
+        return String::new();
+    }
+    format!(
+        "\n\n## Kept open with no quote\n\nThe last verify of this fix kept {} open without \
+         quoting a line of {commit} that still shows the defect, or without saying why the \
+         fix's named test does not cover it. Judge them again against the fix report above. \
+         Keep one open only with its quote; one left open again without a quote counts toward \
+         `finding_stuck`.",
+        ids.join(", ")
+    )
+}
+
+/// `record` with `by`, the actor of the review or verify it records, in its
+/// payload: the review worker's identity once trust is on, and nothing before.
+pub(super) fn recorded_by(
+    (name, mut payload): (String, serde_json::Value),
+    by: Option<&str>,
+) -> (String, serde_json::Value) {
+    if let (Some(by), serde_json::Value::Object(fields)) = (by, &mut payload) {
+        fields.insert("by".to_string(), serde_json::json!(by));
+    }
+    (name, payload)
+}
+
+/// Whether a `kind` job ends through `yard job end`, where its runner's jobs
+/// can run it: an author's job (build, fix, diagnose, questions, and the
+/// check and merge repairs that run as a build or fix) or a reviewer's. Its
+/// form is its result; its text is never read for a `STATUS:` line.
+pub fn ends_by_form(kind: JobKind) -> bool {
+    is_reviewer(kind)
+        || matches!(
+            kind,
+            JobKind::Build | JobKind::Fix | JobKind::Diagnose | JobKind::Questions
+        )
+}
+
+/// Whether a `kind` job gives its result only through `yard job end`, so a
+/// runner whose jobs cannot run it cannot give one.
+pub fn ends_only_through_tool(kind: JobKind) -> bool {
+    is_reviewer(kind) || kind == JobKind::Diagnose
+}
+
+/// Whether a `kind` job is a reviewer's: a review, a behaviour review or a
+/// verify, which ends with its findings in its form.
+pub fn is_reviewer(kind: JobKind) -> bool {
+    matches!(kind, JobKind::Review | JobKind::Behaviour | JobKind::Verify)
+}
+
+/// A job's report, for a brief. Decoded lossily: a copy cut to its last
+/// 64 MiB can start inside a UTF-8 character.
+pub(super) fn read_report(path: &str) -> String {
+    match std::fs::read(path) {
+        Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+        Err(error) => format!("(the report at {path} cannot be read: {error})"),
+    }
+}
+
+/// An event as the name and payload the store appends.
+/// `resolved`, a `merge.resolved` measured on a merge of main, as the
+/// resolution of `head`, that merge amended by a renumber of the branch's
+/// migrations.
+pub(super) fn resolved_at(resolved: Event, head: &CommitSha) -> Event {
+    match resolved {
+        Event::MergeResolved {
+            conflicted,
+            differs,
+            added,
+            dropped,
+            full,
+            ..
+        } => Event::MergeResolved {
+            commit: head.clone(),
+            conflicted,
+            differs,
+            added,
+            dropped,
+            full,
+        },
+        other => other,
+    }
+}
+
+pub(super) fn row(event: &Event) -> Result<(String, serde_json::Value), StoreError> {
+    Ok(event.to_record()?)
+}

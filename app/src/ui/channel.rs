@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use super::attach::{self, Attached, Target};
 use super::compose::{self, Draft, Named, Names, Saved};
-use super::{Device, Screen, State, home, mark, settings};
+use super::{Device, Screen, State, home, mark};
 use crate::client::nav::Nav;
 use crate::client::picture::WriteError;
 use crate::client::topics::{self, Page, Row};
@@ -157,7 +157,7 @@ pub struct Channel {
     /// A read of older threads is out.
     older: bool,
     /// The nav Home last read: the marks, and the names the box's panels list.
-    nav: Option<Nav>,
+    pub(super) nav: Option<Nav>,
     names: Names,
     pub draft: Draft,
     /// The box was opened from Home, Inbox or System, so its empty text is "New thread" and not
@@ -168,6 +168,8 @@ pub struct Channel {
     pub sending: bool,
     /// Why the last send failed.
     pub line: Option<String>,
+    /// A Hide or Show of this channel is out, or its answer is being checked (`hide.rs`).
+    pub(super) hiding: bool,
     /// The send that got no answer, until a read says whether it went through.
     unsure: Option<Unsure>,
     /// Bumped by every read of the newest page; an answer to an older one changes nothing.
@@ -206,6 +208,7 @@ impl Channel {
             files: Vec::new(),
             sending: false,
             line: None,
+            hiding: false,
             unsure: None,
             round: 0,
             fresh: None,
@@ -1005,7 +1008,7 @@ pub fn view(c: &Channel, k: &Kit, back: bool, device: &Device) -> El {
         .key("channel")
         .w_full()
         .h_full()
-        .child(settings::head(&c.place.title(), back, k))
+        .child(super::hide::head(c, back, k))
         .child(el().w_full().h(1.0).fill(k.c.border_muted).a11y_hidden())
         .child(list(c, k))
         .child(foot(c, k, device))

@@ -1449,14 +1449,14 @@ test("System shows the cards, today's merges from nav, and held workers at the t
   assert.doesNotMatch(none.el("#thread").innerHTML, /holding a worker/);
 });
 
-test("System's Workers card gives a host's worker token one line, the expired one in the warning colour", async () => {
+test("System's Workers card gives a host's worker token one line and a refused worker its reason, the bad ones in the warning colour", async () => {
   const soon = await systemAt(() => {});
   assert.match(soon.el("#thread").innerHTML, /<dt>Mac, worker token<\/dt><dd class="">Worker token expires in 3 days<\/dd>/);
-  assert.doesNotMatch(soon.el("#thread").innerHTML, /Box, worker token/, "a token with more than 7 days left says nothing");
-  const unissued = await systemAt(j => { j.hosts[1].worker_token = { state: "not_issued" }; });
-  assert.match(unissued.el("#thread").innerHTML, /<dd class="">Worker token not issued<\/dd>/);
-  const expired = await systemAt(j => { j.hosts[1].worker_token = { state: "expired" }; });
-  assert.match(expired.el("#thread").innerHTML, /<dd class="bad">Worker token expired<\/dd>/);
+  assert.doesNotMatch(soon.el("#thread").innerHTML, /Box, worker token|worker refused/, "a token with more than 7 days left, or a worker that registered, says nothing");
+  assert.match((await systemAt(j => { j.hosts[1].worker_token = { state: "not_issued" }; })).el("#thread").innerHTML, /<dd class="">Worker token not issued<\/dd>/);
+  const why = "worker build 170a8577 speaks protocol 0; yardd 1232c6ff needs 1: upgrade the worker";
+  assert.match((await systemAt(j => { j.hosts[1].worker.refused = why; })).el("#thread").innerHTML, new RegExp(`<dt>Mac, worker refused</dt><dd class="bad">${why}</dd>`));
+  assert.match((await systemAt(j => { j.hosts[1].worker_token = { state: "expired" }; })).el("#thread").innerHTML, /<dd class="bad">Worker token expired<\/dd>/);
 });
 
 test("System states each role with no daily budget whose posts started nothing, at the top", async () => {
