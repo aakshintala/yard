@@ -1,0 +1,414 @@
+//! The facts a ticket's event record folds into.
+
+use super::super::event::Event;
+use super::super::evidence::Note as EvidenceNote;
+use super::super::measure::Full;
+use super::super::step::{ParkReason, ParkReport, Step};
+use crate::ports::git::Worktree;
+use crate::ports::github::RunAttempt;
+use crate::ports::job_runner::{Diagnosis, JobKind};
+use crate::store::{Cause, ReviewKind};
+use crate::types::{CommitSha, FindingId, JobId, PrNumber, Tier};
+
+/// What the event record says, folded into one value.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Facts {
+    /// The review trust counter, read with the events (identities.md, the
+    /// amendment of 2026-12-06): an act that posts `yard/review` or merges
+    /// reads it again under the review gate and does neither if it moved.
+    /// Set by the pass, not by the fold.
+    pub review_epoch: i64,
+    pub worktree: Option<Worktree>,
+    /// The question pass ran.
+    pub questions_asked: bool,
+    /// The questions it found; none means it passed straight through.
+    pub questions: Vec<String>,
+    /// Surveyor settled the questions.
+    pub questions_answered: bool,
+    /// Where the diagnosis report is.
+    pub diagnosis: Option<String>,
+    /// The last diagnosis's verdict; `None` for a record from before
+    /// verdicts, which reads as a confirmed cause.
+    pub verdict: Option<Diagnosis>,
+    /// An `unparked` with a ruling came after the last diagnosis: a role
+    /// gave the cause, and the build goes on with it.
+    pub cause_ruled: bool,
+    /// The record holds a `diagnose.again`: the diagnosis that follows it
+    /// runs on the `diagnose` step's `deep` list, and no role may ask again.
+    pub diagnosed_again: bool,
+    /// The next diagnosis runs on the `deep` list: a `diagnose.again` came
+    /// after the last `capture.filed` and `ticket.reopened`.
+    pub diagnose_deep: bool,
+    /// The capture tickets a role filed on the ticket's `cause_not_found`
+    /// parks (`yard ticket capture`), oldest first.
+    pub captures: Vec<crate::types::TicketId>,
+    /// Every cause a diagnosis that found none ruled out, oldest first,
+    /// each once: the next diagnosis's brief carries them.
+    pub ruled_out: Vec<String>,
+    /// A sighting opened the ticket again after a `quiet` close.
+    pub reopened: bool,
+    /// The last diagnosis confirmed a cause that fails only where the local
+    /// check does not run (`local: false`), and no role has waived its
+    /// proof since: the fix merges only once a CI job proves it.
+    pub proof_needed: bool,
+    /// The CI job that proves the fix: the diagnosis's `ci_job`, or the one
+    /// a role named with `yard unpark --ci-job` since.
+    pub ci_job: Option<String>,
+    /// The newest commit on the branch: the build's, then each fix's or
+    /// main merge's.
+    pub head: Option<CommitSha>,
+    /// The commit the local check last passed on.
+    pub checked: Option<CommitSha>,
+    /// The kind of job that made the head, a build or a fix; `None` for a
+    /// head no job made (a commit by hand, a merge of main).
+    pub head_job: Option<JobKind>,
+    /// The head's build or fix round has used its one check repair.
+    pub repaired: bool,
+    /// The local check failed on the head and a repair job is due.
+    pub check_failed: Option<CheckFailed>,
+    /// The commit whose check repair ended blocked by a red main
+    /// (`check.main_red`): once main is green it is merged in and the check
+    /// runs again.
+    pub check_main_red: Option<CommitSha>,
+    /// The commits a check was lost on in a row: one entry per loss, cleared by
+    /// an `unparked`, a new head and any check result that is not a loss.
+    pub lost: Vec<CommitSha>,
+    /// The commits a check lost its lane token on in a row (`check.lost`
+    /// with `token_lost`), cleared as `lost` is.
+    pub token_lost: Vec<CommitSha>,
+    /// The commit last pushed.
+    pub pushed: Option<CommitSha>,
+    /// Every commit the record shows pushed, oldest first.
+    pub pushed_all: Vec<CommitSha>,
+    pub pr: Option<PrNumber>,
+    /// The commit CI was last asked to rerun failed jobs on.
+    pub rerun: Option<CommitSha>,
+    /// The failed tests that rerun's first attempt named.
+    pub rerun_tests: Vec<String>,
+    /// The Actions runs rerun on that commit, each with the attempt asked for.
+    pub rerun_runs: Vec<RunAttempt>,
+    /// The commit CI was last seen green on.
+    pub ci_passed: Option<CommitSha>,
+    /// The kinds of review recorded: the first review is done once both the
+    /// code (Standards and Spec) and the behaviour review are.
+    pub reviewed: Vec<ReviewKind>,
+    /// The `review` nodes recorded as done, by name: one entry per review of
+    /// a code or behaviour kind, the node it names or the default
+    /// pipeline's of that kind.
+    pub reviewed_nodes: Vec<String>,
+    /// The `review` node each finding was raised under, with a verify's new
+    /// findings under the node it was the job of.
+    pub raised_under: Vec<(String, FindingId)>,
+    /// The newest review of each kind and node (review-rounds.md, 1i).
+    pub last_reviews: Vec<super::super::supersede::LastReview>,
+    pub open_findings: Vec<FindingId>,
+    /// Of the open findings, the `UNDECIDED` ones the last verify held for
+    /// surveyor. The merge waits on them.
+    pub surveyor: Vec<FindingId>,
+    /// The head before the last fix: the fix diff is from here to `head`.
+    pub fix_base: Option<CommitSha>,
+    /// Where the last fix job's report is.
+    pub fix_report: Option<String>,
+    /// The findings the last fix was sent, when its record names them.
+    pub fix_findings: Vec<FindingId>,
+    /// Of those, the ones the last fix's report claims no fix for.
+    pub fix_unclaimed: Vec<FindingId>,
+    /// The notes on the last fix's `EVIDENCE` blocks.
+    pub fix_evidence_notes: Vec<EvidenceNote>,
+    /// The last fix's claims from its form: each finding it named, with
+    /// its claim and line. Empty for a fix recorded before forms.
+    pub fix_claims: Vec<(FindingId, String)>,
+    /// The earlier job node a role's answer to a `question` park sent the
+    /// ticket back to (`yard answer --then`): it runs again before the walk
+    /// goes on, until a job of it ends done.
+    pub sent_back: Option<String>,
+    /// Each finding's latest evidence, with the fix job that gave it, in
+    /// the order the findings first got one.
+    pub evidence: Vec<(FindingId, JobId, String)>,
+    /// Each finding's cause, from the last `review.done` or `verify.done`
+    /// that set it. A finding with none reads as `implementation`.
+    pub causes: Vec<(FindingId, Cause)>,
+    /// The findings an `unparked` ruling answered as `spec_gap`: they park
+    /// the ticket no more.
+    pub ruled: Vec<FindingId>,
+    /// Of `ruled`, the findings a ruling on a `spec_gap` park named: decided,
+    /// so no verify holds them for surveyor again (t-616).
+    pub gap_ruled: Vec<FindingId>,
+    /// The last verify's job, and the host reading its runner took when it
+    /// gave a finding the cause `environment`.
+    pub verify_job: Option<JobId>,
+    pub verify_reading: Option<String>,
+    /// The findings surveyor settled. Settlement is final: a verify that
+    /// names one, before or after, does not open it again.
+    pub settled: Vec<FindingId>,
+    /// A fix was made since the findings were last judged.
+    pub fix_unverified: bool,
+    /// Each finding the last verify left open, with how many verifies in a
+    /// row have left it open, counted from the verify that added it. An
+    /// `unparked` after a `finding_stuck` park starts the counts again.
+    pub left_open: Vec<(FindingId, u32)>,
+    /// The findings the last verify of the fix kept open with no quoted
+    /// line (D-203-1): that verify was not counted, and the next verify of
+    /// the same fix is its retry, which counts as any verify does. Cleared
+    /// by that retry and by a fix.
+    pub unquoted: Vec<FindingId>,
+    pub fixes: u32,
+    /// The reason of the last park when it was one that ends a count (a
+    /// merge refusal or a stuck finding), until an unpark releases it.
+    pub held_park: Option<ParkReason>,
+    /// A `finding_stuck`, `round_limit`, `ci_failed` or `surveyor` park
+    /// released by an unpark with a ruling, and no fix since: one fix round
+    /// runs before either brake parks again, and after `ci_failed` it runs
+    /// in place of the rerun. Cleared by the fix, or by CI passing.
+    pub fix_owed: Option<ParkReason>,
+    /// How many times GitHub refused the merge since the last
+    /// `merge_refused` park.
+    pub merge_refusals: u32,
+    /// Yard marked the draft PR ready (`pr.ready`): heads wait for
+    /// `required_checks` from here on.
+    pub marked_ready: bool,
+    /// Marking the PR ready failed once on an error that may clear, since
+    /// the last `pr.ready` or `unparked`.
+    pub ready_retried: bool,
+    /// The pushed commit and GitHub's message of the last refusal.
+    pub refused: Option<(CommitSha, String)>,
+    /// A merge of main that conflicted and was sent to a fix job, not yet
+    /// repaired or parked: the next pass waits on or judges that job.
+    pub merge_repair: Option<MergeRepair>,
+    /// Every merge of main a fix job finished, oldest first, with the
+    /// measure of its resolution. There is no cap: every conflict is sent to
+    /// a repair.
+    pub repairs: Vec<Repaired>,
+    /// The head is a merge of main a fix job finished: the repair named.
+    pub repaired_merge: Option<MergeRepair>,
+    /// The head is a merge of main, clean or repaired, that has its one
+    /// repair of a failed check (D-241-1): the lane's last build or fix goes
+    /// back once, with the failed log, whatever the base shows.
+    pub merge_grant: bool,
+    /// The merges of main git does not reproduce whose resolution no review
+    /// has read yet, oldest first: the merge step waits on one review of them
+    /// all. A later merge adds to the list; it never replaces an earlier one.
+    pub resolution: Vec<MergeResolved>,
+    pub acknowledged: bool,
+    pub merged: bool,
+    /// The merge commit, when the conductor merged.
+    pub merge_commit: Option<CommitSha>,
+    /// Why the ticket is to close with no merge, when someone asked.
+    pub close_reason: Option<String>,
+    /// Who asked last for the close with no merge.
+    pub closed_by: Option<String>,
+    pub noted: bool,
+    pub issue_closed: bool,
+    pub worktree_removed: bool,
+    pub pr_closed: bool,
+    pub branch_deleted: bool,
+    pub finished: bool,
+    /// The tier the conductor raised the ticket to, when the diff first
+    /// touched a deep path. See [`Facts::tier`].
+    pub raised: Option<Tier>,
+    /// The newest `second_review.due`: the pushed head it found, the
+    /// `second_review` paths its diff touches, and the files that change
+    /// what a required check does.
+    pub second_review: Option<SecondReviewDue>,
+    /// Each `second_review.approved`: the role and the head it approved.
+    pub approvals: Vec<(String, CommitSha)>,
+    /// The newest event that counts toward `limits.no_progress`, and how many
+    /// times in a row the record shows it. Every event counts, known to the
+    /// fold or not, but `parked` and `job.model_picked`, which neither join
+    /// nor break the run, and `unparked`, which ends it.
+    pub repeated: Option<(Event, u32)>,
+    /// The model jobs started once more because they never reached a model:
+    /// each kind, the head it ran on, and the rule that matched.
+    pub retried: Vec<(JobKind, Option<CommitSha>, String)>,
+    /// The jobs `yard job stop` stopped, and who stopped each.
+    pub stopped: Vec<(JobId, String)>,
+    /// The record's last event, but for those a role or the CLI adds (a tier
+    /// set, a settle, an answer, a stop, a close request), is `unparked`: the
+    /// pass reads the worktree's head before anything else.
+    pub unparked: bool,
+    /// Who stopped a job last, when no park or unpark has followed: the
+    /// ticket parks next, whatever its job's end recorded meanwhile.
+    pub stop_pending: Option<String>,
+    /// The unpark of such a park dropped the failure and no check has ended
+    /// since: a failure of that rerun parks, whatever the base shows.
+    pub rerun_unchanged: bool,
+    /// The ruling an `unparked` gave on a park a repair answers: a
+    /// check-step `job_failed` park whose check failed, a `merge_conflict`
+    /// park past the claim, or a `surveyor` park. The repair or fix job it
+    /// starts names that park and the ruling in its brief. Cleared by the
+    /// next park or by what ends the repair.
+    pub answering: Option<String>,
+    /// A ruling released a `merge_conflict` park past the claim: current
+    /// main is merged on top of the branch as it stands, and a conflict goes
+    /// to the merge repair, before anything else runs.
+    pub merge_owed: bool,
+    /// The failed check the last park reported, for a ruling's repair to
+    /// answer: a check-step `job_failed` park whose check ran and failed
+    /// (a repair that changed nothing, or a rerun that failed again), or a
+    /// `merge_conflict` park of a repaired merge that failed its check.
+    /// A lost or no-result check is none.
+    pub parked_failure: Option<CheckFailed>,
+    /// The failure a plain unpark dropped to rerun the check; the rerun's
+    /// failure parks with its log, so a later ruling can start the repair.
+    pub rerun_failure: Option<CheckFailed>,
+    /// `yard unpark --recheck` released a check-step `job_failed` park and
+    /// no check has ended since: the check runs again, and a failure goes to
+    /// the repair, as a first failure does (parks.md section 3a).
+    pub recheck: bool,
+    /// The repair job sent back to repair the failed check left the head
+    /// where it was (`check.unchanged`), and no check has ended since: the
+    /// check runs again, and a failure parks `job_failed` saying the repair
+    /// changed nothing, with no second repair.
+    pub repair_unchanged: Option<JobKind>,
+    /// With `merge_owed`: the failed check on the head the ruled park
+    /// reported. Main already in the branch sends it to the check repair.
+    pub owed_failure: Option<CheckFailed>,
+    /// The head a ruling's merge of main left as it was (main already in the
+    /// branch) and whose check then passed, until the next unpark. GitHub's
+    /// conflict read of that head is waited on, not parked on (D-244-1).
+    pub ruled_check: Option<CommitSha>,
+    /// An unpark released a `workflow_edit` park a close's save opened, and
+    /// no park has followed: the save is pushed with no compare, since the
+    /// taker pushed the change to the saved ref (parks.md section 3b).
+    pub close_save_released: bool,
+    /// Each `command` node's passes, by node, with the commit each passed
+    /// on: the node is done only on the head.
+    pub commands: Vec<(String, CommitSha)>,
+    /// How many of `commands` came before the last fix: a command with no
+    /// receipt does not count those, since a fix that changed no file
+    /// leaves the head as it was and the walk's laps are not kept.
+    pub commands_before_fix: usize,
+    /// The `command` node whose failure `check_failed` holds; `None` when it
+    /// is the check's own.
+    pub command_failed: Option<String>,
+    /// The node a role last put the ticket at (`yard ticket place`): the
+    /// walk starts there.
+    pub placed: Option<String>,
+    /// The unparks of a park at a `park` node since the last placement: each releases one `park` node of the walk.
+    pub park_releases: u32,
+    /// The last event that is a node's result since the last placement:
+    /// what tells a node that went with a pipeline change.
+    pub last_done: Option<Event>,
+    /// How many times each node's work ended, for a node's `limit`: a job
+    /// node by its brief's name (`build`, `diagnose`, `questions`), a
+    /// `command` node by its own name, counted when its command passed or failed.
+    pub node_runs: std::collections::BTreeMap<String, u32>,
+    /// The checks that ended on the head since the last unpark or
+    /// placement, in order, `true` for a pass: each visit of a `check` node
+    /// in a cycle is the outcome of its own.
+    pub check_results: Vec<bool>,
+}
+
+/// The end of the `seen` of the `merge_conflict` park of a repaired merge
+/// that failed the local check.
+pub const REPAIRED_MERGE_FAILED: &str = "the repaired merge fails the local check";
+
+impl Facts {
+    /// The merge a ruling owed is settled: it was made, or the check ran.
+    pub(super) fn settle_owed(&mut self) {
+        self.merge_owed = false;
+        self.owed_failure = None;
+    }
+
+    /// The failed check `report` reports, when it reports one that ran and
+    /// failed on the head (a lost or no-result check is none): the check
+    /// repair's own park, which names the failed check's log; a rerun that
+    /// failed again, which names its own log and the earlier one; and the
+    /// park of a repaired merge that failed its check.
+    pub(super) fn parked_failure_of(&self, report: &ParkReport) -> Option<CheckFailed> {
+        if report.step != Step::Check {
+            return None;
+        }
+        let named = |failure: &CheckFailed| report.logs.contains(&failure.log);
+        match report.reason {
+            ParkReason::JobFailed => {
+                let known = [&self.check_failed, &self.owed_failure];
+                if let Some(failure) = known.into_iter().flatten().find(|f| named(f)) {
+                    return Some(failure.clone());
+                }
+                let rerun = self.rerun_failure.as_ref().filter(|f| named(f));
+                rerun
+                    .zip(report.logs.first())
+                    .map(|(failure, log)| CheckFailed {
+                        log: log.clone(),
+                        ..failure.clone()
+                    })
+            }
+            ParkReason::MergeConflict if report.seen.ends_with(REPAIRED_MERGE_FAILED) => {
+                Some(CheckFailed {
+                    job: JobId(0),
+                    commit: self.head.clone()?,
+                    tests: Vec::new(),
+                    running: None,
+                    log: report.logs.first()?.clone(),
+                })
+            }
+            _ => None,
+        }
+    }
+}
+
+/// A failed local check waiting on its repair job.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CheckFailed {
+    /// The check job that failed. A repair job started for this failure has a
+    /// later id.
+    pub job: JobId,
+    pub commit: CommitSha,
+    pub tests: Vec<String>,
+    /// For a check killed at its timeout, the tests still running then.
+    pub running: Option<Vec<String>>,
+    pub log: String,
+}
+
+/// How many lost checks on one head are run again before the next loss
+/// parks.
+pub const LOST_CHECKS: usize = 2;
+
+/// A conflicting merge of main sent to a fix job.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MergeRepair {
+    /// The main commit merged.
+    pub main: CommitSha,
+    /// The files that conflicted.
+    pub files: Vec<String>,
+    /// The fix job, once it finished the merge.
+    pub job: Option<JobId>,
+    /// The ticket's newest job when the repair started; see
+    /// [`Event::MergeRepairStarted`].
+    pub after_job: Option<JobId>,
+}
+
+/// A merge of main a fix job finished (`merge.repaired`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Repaired {
+    pub main: CommitSha,
+    pub files: Vec<String>,
+    pub commit: CommitSha,
+    /// The measure that reset the reviews, from its `merge.resolved`; `None`
+    /// when one `merge` review reads the resolution.
+    pub full: Option<Full>,
+}
+
+/// A merge of main whose resolution is to be reviewed (`merge.resolved`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MergeResolved {
+    pub commit: CommitSha,
+    pub conflicted: Vec<String>,
+    pub differs: Vec<String>,
+}
+
+/// How many verifies in a row that leave a finding open park the ticket with
+/// `finding_stuck`.
+pub const STUCK: u32 = 2;
+
+/// What a `second_review.due` found of a pushed head.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SecondReviewDue {
+    pub head: CommitSha,
+    pub paths: Vec<String>,
+    pub check: Vec<String>,
+    /// The repo's `second_review.role` when it was found: only its approval
+    /// of the head counts.
+    pub role: String,
+}
