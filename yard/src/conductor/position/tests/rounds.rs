@@ -819,20 +819,31 @@ fn a_claims_only_fix_with_no_commit_goes_to_verify() {
 }
 
 /// t-803: every fix round counts toward the round limit, though none
-/// changed the head. A claims-only fix adds no finding, and a finding two
-/// verifies leave open is stuck, so the history is the one the existing
-/// round-limit test uses: a verify that keeps a different finding open after
-/// each fix. The fix events here are claims-only at one head.
+/// changed the head. Findings 1 to 8 are open from the first review; each
+/// claims-only fix claims one, and its verify closes it. The findings the
+/// verifies leave open twice are stuck: a bare unpark of that park lets the
+/// next fix run, as a role's does, so the rounds go on to the limit.
 #[test]
 fn fix_rounds_with_no_change_reach_the_round_limit_and_park() {
-    let mut events = up_to_review(&[1]);
+    let all: Vec<i64> = (1..=8).collect();
+    let mut events = up_to_review(&all);
     for n in 1..=5u32 {
         let finding = i64::from(n);
         events.push(claims_only_fix(n, &[(finding, &format!("line {n}"))]));
         assert_eq!(at(&events, None), Position::Run(Step::Verify));
-        events.push(verified_at_c1(200 + finding, &[finding + 1]));
-        if n < 5 {
-            assert_eq!(at(&events, None), Position::Run(Step::Fix));
+        let open: Vec<i64> = ((finding + 1)..=8).collect();
+        events.push(verified_at_c1(200 + finding, &open));
+        match at(&events, None) {
+            Position::Run(Step::Fix) => {}
+            Position::Park(report) if report.reason == ParkReason::FindingStuck => {
+                events.push(parked(Step::Verify, ParkReason::FindingStuck));
+                events.push(unparked(None));
+                assert_eq!(at(&events, None), Position::Run(Step::Fix));
+            }
+            Position::Park(report) if n == 5 => {
+                assert_eq!(report.reason, ParkReason::RoundLimit)
+            }
+            other => panic!("round {n}: unexpected {other:?}"),
         }
     }
     let derived = position(TicketKind::Task.into(), &events, None);
