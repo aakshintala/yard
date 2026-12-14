@@ -177,6 +177,16 @@ class Suite(unittest.TestCase):
         self.refused(edit('family = "a"', 'family = "z"'), "lists it as a")
         self.refused(edit('model = { model = "m-inc", family = "a", provider = "claude" }', 'model = { model = "m-inc", family = "a", provider = "codex" }'), "lists it as claude")
 
+    def test_a_pool_entry_with_no_provider_draws_on_model_colon_name(self):
+        # yard's pool takes `model:<name>` for an entry that names no provider: a suite that
+        # labels that model with a subscribed provider is refused.
+        pool = {"m-inc": {"family": "a", "provider": None}, "m-alt": {"family": "c", "provider": None}}
+        with self.assertRaises(b.Refused) as e:
+            b.check_suite(b.parse_suite(SUITE), ["claude", "codex"], pool=pool)
+        self.assertIn("lists it as model:m-inc", str(e.exception))
+        ok = {"m-inc": {"family": "a", "provider": "claude"}, "m-alt": {"family": "c", "provider": "codex"}}
+        b.check_suite(b.parse_suite(SUITE), ["claude", "codex"], pool=ok)
+
     def test_a_model_the_pool_does_not_list_is_taken_as_the_suite_gives_it(self):
         self.assertEqual(suite()["configurations"][1]["model"]["model"], "m-alt")
 

@@ -180,7 +180,11 @@ def check_suite(s, subscriptions, live=None, pool=None):
             raise Refused("configuration %s is on provider %s, which has no subscription: a run uses subscription quota only" % (name, model["provider"]))
     if pool is not None:
         for c in confs:
-            have = pool.get(c["model"]["model"])
+            name = c["model"]["model"]
+            have = pool.get(name)
+            if have:
+                # An entry with no provider draws on `model:<name>` (src/config.rs, Model::provider).
+                have = {"family": have.get("family"), "provider": have.get("provider") or "model:" + name}
             for key in ("family", "provider"):
                 if have and have.get(key) and have[key] != c["model"][key]:
                     raise Refused("configuration %s says %s is of %s %s, but the pool lists it as %s: `yard set` takes the pool's" % (c["name"], c["model"]["model"], key, c["model"][key], have[key]))
