@@ -21,6 +21,12 @@ use crate::worker::protocol::{CacheCall, Message};
 /// still held; `yard slot run` asks again.
 pub const TAKE_WAIT: Duration = Duration::from_secs(30);
 
+/// A take's wait: [`TAKE_WAIT`], or less when the caller names the time it has
+/// left (`yard slot run`'s cap, D-646-1).
+pub fn take_wait(wait_ms: Option<u64>) -> Duration {
+    wait_ms.map_or(TAKE_WAIT, |ms| TAKE_WAIT.min(Duration::from_millis(ms)))
+}
+
 /// The marker between a job's key and a `slot run`'s own part in the key
 /// its slot is held under.
 pub const MARK: &str = ".slot.";

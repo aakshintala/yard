@@ -1148,13 +1148,13 @@ impl Server {
         };
         let store = Store::open_configured(&self.config.get(), self.clock.clone())?;
         match command {
-            SlotCommand::Take { job } => super::slot::take(
+            SlotCommand::Take { job, wait_ms } => super::slot::take(
                 &self.config.get(),
                 &store,
                 &self.shared,
                 lane,
                 job,
-                super::slot::TAKE_WAIT,
+                super::slot::take_wait(*wait_ms),
                 gone,
             ),
             SlotCommand::Claim { key, pid } => {
