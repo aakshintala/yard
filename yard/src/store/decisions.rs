@@ -1032,6 +1032,7 @@ mod tests {
                 questions: Vec::new(),
                 description: Default::default(),
                 warning: None,
+                node: None,
             };
             let (name, payload) = asked.to_row().unwrap();
             store.append_event(id, &name, &payload).unwrap();

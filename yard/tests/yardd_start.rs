@@ -264,6 +264,51 @@ fn yardd_does_not_start_on_a_file_that_fails_alone_whatever_is_set() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// t-530: `yardd` refuses to start on a config that renames the build
+/// node, its brief kept, under an open ticket whose last result is the
+/// build's.
+#[test]
+fn yardd_refuses_to_start_on_a_renamed_job_node_with_its_brief_kept() {
+    let dir = PathBuf::from("/tmp").join(format!("yardd-rename-{}", std::process::id()));
+    let renamed = ONE_REVIEW.replace("[pipeline.default.build]", "[pipeline.default.make]");
+    let text = settings_config(&dir, &renamed);
+    std::fs::write(dir.join("yard.toml"), &text).unwrap();
+    let config = yard::config::Config::parse(&text, &dir).unwrap();
+    let store = Store::open(&config.database, Arc::new(SystemClock)).unwrap();
+    let ticket = store
+        .new_ticket(&NewTicket {
+            github_issue: None,
+            repo: "example/widgets".to_string(),
+            title: "Add the widget".to_string(),
+            body: "It should hold three items.".to_string(),
+            kind: TicketKind::Task,
+            internal: false,
+            blocked_by: Vec::new(),
+            tier: Tier::Normal,
+        })
+        .unwrap()
+        .id;
+    let built = serde_json::json!({
+        "job": 1, "commit": "c1", "node": "build", "outcome": "done"
+    });
+    store.append_event(ticket, "build.done", &built).unwrap();
+
+    let out = hermetic::command(env!("CARGO_BIN_EXE_yardd"))
+        .arg("--config")
+        .arg(dir.join("yard.toml"))
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("--accept-pipeline-parks"), "{stderr}");
+    assert!(
+        stderr.contains("t-1 (example/widgets): its last node build is not in pipeline default"),
+        "{stderr}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A pipeline with one review, a code review: a ticket whose last node
 /// done is the default's behaviour review has lost it.
 const ONE_REVIEW: &str = r#"

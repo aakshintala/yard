@@ -111,7 +111,7 @@ The rule is unchanged: the position is the first node the record does not show a
 
 The fold stays keyed on the branch's newest commit where it is today: `check`, `command`, `publish` and `wait_ci` done on an older commit are not done.
 
-A pipeline changed while tickets are open: a ticket's position is derived against the pipeline as it now is. A ticket whose last done node no longer exists parks with `pipeline_changed`, naming the node, for flywheel. `yardd` refuses to start on a config that would park an open ticket this way and names the tickets, unless it is started with `--accept-pipeline-parks`; `yard pipeline check --against-open` gives the same list beforehand.
+A pipeline changed while tickets are open: a ticket's position is derived against the pipeline as it now is. A ticket whose last done node no longer exists parks with `pipeline_changed`, naming the node, for flywheel. The node is matched by the name its result carries, not by its type or brief: a `job` node renamed with its brief kept no longer exists for a ticket whose last result is of it. `yardd` refuses to start on a config that would park an open ticket this way and names the tickets, unless it is started with `--accept-pipeline-parks`; `yard pipeline check --against-open` gives the same list beforehand.
 
 The remedy for such a park, and for any ticket a role must put somewhere by hand, is `yard ticket place <ticket> <node> --decision <id>`. It is a role's command. It appends `ticket.placed` {`node`, `by`, `decision`}, and the walk starts from that node. It cannot make an unreviewed head merge: the merge guard reads the head, not the placement.
 

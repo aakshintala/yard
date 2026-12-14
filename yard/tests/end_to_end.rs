@@ -543,10 +543,12 @@ fn a_pr_read_with_a_stale_head_or_no_checks_is_a_wait() {
             questions: Vec::new(),
             description: Default::default(),
             warning: None,
+            node: None,
         },
         Event::Built {
             job,
             commit: commit.clone(),
+            node: None,
         },
         Event::Checked {
             job,
@@ -1245,10 +1247,12 @@ fn waiting_on_a_stale_head(world: &World) -> (TicketId, Worktree) {
             questions: Vec::new(),
             description: Default::default(),
             warning: None,
+            node: None,
         },
         Event::Built {
             job,
             commit: commit.clone(),
+            node: None,
         },
         Event::Checked {
             job,
@@ -5887,10 +5891,12 @@ fn with_check_left_running(world: &World, ticket: TicketId) -> yard::store::Job 
             questions: Vec::new(),
             description: Default::default(),
             warning: None,
+            node: None,
         },
         Event::Built {
             job: JobId(2),
             commit: sha("c1"),
+            node: None,
         },
     ] {
         append(world, ticket, &event);
@@ -5946,10 +5952,12 @@ fn a_receipt_does_not_answer_a_check_of_a_worktree_with_uncommitted_changes() {
             questions: Vec::new(),
             description: Default::default(),
             warning: None,
+            node: None,
         },
         Event::Built {
             job: JobId(2),
             commit: sha("c1"),
+            node: None,
         },
     ] {
         append(&world, ticket, &event);
@@ -6294,10 +6302,12 @@ fn a_merge_of_main_the_pass_died_before_recording_keeps_its_repair_at_the_local_
             questions: Vec::new(),
             description: Default::default(),
             warning: None,
+            node: None,
         },
         Event::Built {
             job: JobId(2),
             commit: sha("A"),
+            node: None,
         },
     ] {
         append(&world, ticket, &event);
@@ -6978,10 +6988,12 @@ fn a_failed_check_on_a_head_no_job_made_parks_with_no_repair() {
             questions: Vec::new(),
             description: Default::default(),
             warning: None,
+            node: None,
         },
         Event::Built {
             job: JobId(2),
             commit: sha("A"),
+            node: None,
         },
     ] {
         append(&world, ticket, &event);
@@ -7020,10 +7032,12 @@ fn a_pass_that_died_while_the_repair_ran_waits_on_that_job_and_starts_no_second(
             questions: Vec::new(),
             description: Default::default(),
             warning: None,
+            node: None,
         },
         Event::Built {
             job: JobId(2),
             commit: sha("A"),
+            node: None,
         },
         Event::CheckFailed {
             job: JobId(3),
@@ -7108,10 +7122,12 @@ fn failed_check_awaiting_repair(world: &World, ticket: TicketId) -> yard::types:
             questions: Vec::new(),
             description: Default::default(),
             warning: None,
+            node: None,
         },
         Event::Built {
             job: JobId(2),
             commit: sha("A"),
+            node: None,
         },
         Event::CheckFailed {
             job: JobId(3),
@@ -10387,10 +10403,12 @@ fn a_check_left_behind_on_an_earlier_commit_is_discarded_and_the_new_head_checke
             questions: Vec::new(),
             description: Default::default(),
             warning: None,
+            node: None,
         },
         Event::Built {
             job: JobId(2),
             commit: sha("A"),
+            node: None,
         },
     ] {
         append(&world, ticket, &event);
@@ -10480,10 +10498,12 @@ fn the_push_loop_from_the_incident_parks_and_after_an_unpark_reaches_the_ci_wait
             questions: Vec::new(),
             description: Default::default(),
             warning: None,
+            node: None,
         },
         Event::Built {
             job: JobId(2),
             commit: sha("c0"),
+            node: None,
         },
         Event::Checked {
             job: JobId(3),
@@ -10502,6 +10522,7 @@ fn the_push_loop_from_the_incident_parks_and_after_an_unpark_reaches_the_ci_wait
             unclaimed: Vec::new(),
             evidence_notes: Vec::new(),
             claims: Vec::new(),
+            node: None,
         },
         Event::Checked {
             job: JobId(5),
@@ -11788,6 +11809,7 @@ fn a_build_job_that_ended_with_no_done_event_is_taken_and_not_run_again() {
             questions: Vec::new(),
             description: Default::default(),
             warning: None,
+            node: None,
         },
     ] {
         append(&world, ticket, &event);

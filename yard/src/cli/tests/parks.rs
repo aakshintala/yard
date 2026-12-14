@@ -2005,6 +2005,7 @@ fn answer_needs_the_questions_park_last() {
         questions: vec!["Fade or cut?".to_string()],
         description: Default::default(),
         warning: None,
+        node: None,
     }
     .to_row()
     .unwrap();

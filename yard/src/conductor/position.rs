@@ -2091,6 +2091,7 @@ mod tests {
         Event::Built {
             job: JobId(1),
             commit: sha(commit),
+            node: None,
         }
     }
 
@@ -2201,6 +2202,7 @@ mod tests {
             questions: questions.iter().map(|q| q.to_string()).collect(),
             description: Default::default(),
             warning: None,
+            node: None,
         }
     }
 
@@ -2212,6 +2214,7 @@ mod tests {
             Event::Built {
                 job: JobId(1),
                 commit: sha("c1"),
+                node: None,
             },
             Event::PrOpened { pr: PrNumber(5) },
         ];
@@ -2240,6 +2243,7 @@ mod tests {
             unclaimed: Vec::new(),
             claims: Vec::new(),
             evidence_notes: Vec::new(),
+            node: None,
         }];
         events.extend(shipped(&commit));
         events.push(Event::Verified {
@@ -2298,6 +2302,7 @@ mod tests {
                 Event::Built {
                     job: JobId(1),
                     commit: sha("c1"),
+                    node: None,
                 },
                 Step::Check,
             ),
@@ -2366,6 +2371,7 @@ mod tests {
             job: JobId(1),
             report: "logs/job-1.log".to_string(),
             verdict: None,
+            node: None,
         });
         assert_eq!(bug(&events), Position::Run(Step::Build));
     }
@@ -2375,6 +2381,7 @@ mod tests {
             job: JobId(job),
             report: format!("logs/job-{job}.log"),
             verdict: Some(verdict),
+            node: None,
         }
     }
 
@@ -2661,6 +2668,7 @@ mod tests {
             Event::Built {
                 job: JobId(1),
                 commit: sha("c1abcdef99"),
+                node: None,
             },
             Event::Checked {
                 job: JobId(2),
@@ -2778,6 +2786,7 @@ mod tests {
             unclaimed: Vec::new(),
             claims: Vec::new(),
             evidence_notes: Vec::new(),
+            node: None,
         });
         assert_eq!(at(&events, None), Position::Run(Step::Check));
         events.extend(shipped("c2"));
@@ -2810,6 +2819,7 @@ mod tests {
             unclaimed: Vec::new(),
             claims: Vec::new(),
             evidence_notes: Vec::new(),
+            node: None,
         });
         events.extend(shipped("c2"));
         events.push(Event::FindingsSettled {
@@ -3406,6 +3416,7 @@ mod tests {
             Event::Built {
                 job: JobId(1),
                 commit: sha("c1"),
+                node: None,
             },
             Event::PrOpened { pr: PrNumber(5) },
         ];
@@ -3438,6 +3449,7 @@ mod tests {
             unclaimed: Vec::new(),
             claims: Vec::new(),
             evidence_notes: Vec::new(),
+            node: None,
         });
         let facts = Facts::fold(&events);
         assert_eq!(facts.fix_owed, None);
@@ -3453,6 +3465,7 @@ mod tests {
             Event::Built {
                 job: JobId(1),
                 commit: sha("c1"),
+                node: None,
             },
             Event::PrOpened { pr: PrNumber(5) },
         ];
@@ -3493,6 +3506,7 @@ mod tests {
             unclaimed: Vec::new(),
             claims: Vec::new(),
             evidence_notes: Vec::new(),
+            node: None,
         });
         events.extend(shipped("f1"));
         events.pop();
@@ -3509,6 +3523,7 @@ mod tests {
             unclaimed: Vec::new(),
             claims: Vec::new(),
             evidence_notes: Vec::new(),
+            node: None,
         });
         let facts = Facts::fold(&events);
         assert_eq!(facts.head, Some(sha("f2")));
@@ -3531,6 +3546,7 @@ mod tests {
             unclaimed: Vec::new(),
             claims: Vec::new(),
             evidence_notes: Vec::new(),
+            node: None,
         });
         let derived = position(TicketKind::Task.into(), &events, None);
         assert_eq!(derived.position, Position::Run(Step::Check));
@@ -3687,10 +3703,12 @@ mod tests {
         let built = Event::Built {
             job: JobId(1),
             commit: sha("c1"),
+            node: None,
         };
         let repaired = Event::CheckRepaired {
             job: JobId(2),
             commit: sha("c2"),
+            node: None,
         };
         let mut events = vec![claimed(), built, repaired];
         assert!(Facts::fold(&events).repaired);
@@ -4025,6 +4043,7 @@ mod tests {
             Event::Built {
                 job: JobId(1),
                 commit: sha("c1"),
+                node: None,
             },
             Event::CheckFailed {
                 job: JobId(2),
@@ -4077,6 +4096,7 @@ mod tests {
             Event::Built {
                 job: JobId(1),
                 commit: sha("c1"),
+                node: None,
             },
             Event::Parked(ParkReport {
                 step: Step::Check,
@@ -4104,6 +4124,7 @@ mod tests {
             Event::Built {
                 job: JobId(1),
                 commit: sha("c1"),
+                node: None,
             },
         ];
         events.extend(repaired_merge("r1"));
@@ -4147,6 +4168,7 @@ mod tests {
             Event::Built {
                 job: JobId(1),
                 commit: sha("c1"),
+                node: None,
             },
             Event::Parked(ParkReport {
                 step: Step::Check,
@@ -4249,6 +4271,7 @@ mod tests {
         events.push(Event::CheckRepaired {
             job: JobId(8),
             commit: sha("r1"),
+            node: None,
         });
         events.extend(shipped("r1"));
         let green = pr_read("r1", PrState::Open, &[CheckState::Passed]);
@@ -4376,6 +4399,7 @@ mod tests {
             unclaimed: Vec::new(),
             claims: Vec::new(),
             evidence_notes: Vec::new(),
+            node: None,
         });
         events.extend(shipped("c2"));
         assert_eq!(Facts::fold(&events).fix_base, Some(sha("c1")));
@@ -4419,6 +4443,7 @@ mod tests {
             unclaimed: Vec::new(),
             claims: Vec::new(),
             evidence_notes: Vec::new(),
+            node: None,
         });
         events.extend(shipped("c2"));
         events.push(Event::Verified {
@@ -4500,6 +4525,7 @@ mod tests {
             unclaimed: Vec::new(),
             claims: Vec::new(),
             evidence_notes: Vec::new(),
+            node: None,
         });
         events.extend(shipped("c2"));
         events.push(Event::FindingsSettled {
@@ -4533,6 +4559,7 @@ mod tests {
             Event::Built {
                 job: JobId(1),
                 commit: sha("c1"),
+                node: None,
             },
             Event::Checked {
                 job: JobId(2),
@@ -4608,6 +4635,7 @@ mod tests {
             unclaimed: Vec::new(),
             claims: Vec::new(),
             evidence_notes: Vec::new(),
+            node: None,
         });
         events.push(Event::WorktreeMoved { commit: sha("x9") });
         events.extend(shipped("x9"));
@@ -4972,6 +5000,7 @@ mod tests {
             Event::Built {
                 job: JobId(1),
                 commit: sha("c1"),
+                node: None,
             },
         ];
         assert_eq!(walked(&rushed, &built), Step::Check);
@@ -5011,6 +5040,7 @@ mod tests {
             Event::Built {
                 job: JobId(1),
                 commit: sha(commit),
+                node: None,
             },
         ]
     }
@@ -5045,6 +5075,7 @@ mod tests {
         events.push(Event::CheckRepaired {
             job: JobId(3),
             commit: sha("c2"),
+            node: None,
         });
         assert_eq!(walked(&pipeline, &events), Step::Command);
         events.push(Event::CommandPassed {
@@ -5239,6 +5270,7 @@ mod tests {
             unclaimed: Vec::new(),
             claims: Vec::new(),
             evidence_notes: Vec::new(),
+            node: None,
         });
         assert_eq!(walked(&pipeline, &events), Step::Command);
         pipeline
@@ -5553,5 +5585,68 @@ mod tests {
             pipeline.gone(&Facts::fold(&events)).as_deref(),
             Some("behaviour_review")
         );
+    }
+
+    /// A job node renamed with its brief kept is gone for a ticket whose
+    /// last result is of it: the result names its node, and a record with
+    /// none is of the default's node by name, not by brief (t-530).
+    #[test]
+    fn a_job_node_renamed_with_its_brief_kept_is_gone() {
+        let mut renamed = Pipeline::default_pipeline().clone();
+        for node in &mut renamed.nodes {
+            if node.name == "build" {
+                node.name = "make".to_string();
+            }
+            for (_, to) in &mut node.edges {
+                if to == "build" {
+                    *to = "make".to_string();
+                }
+            }
+        }
+        let built = |node: Option<&str>| {
+            vec![
+                claimed(),
+                asked(&[]),
+                Event::Built {
+                    job: JobId(2),
+                    commit: CommitSha("c1".to_string()),
+                    node: node.map(str::to_string),
+                },
+            ]
+        };
+        let default = Pipeline::default_pipeline();
+        // A record from before results named a job node, or one of the
+        // default's `build`.
+        assert_eq!(
+            renamed.gone(&Facts::fold(&built(None))).as_deref(),
+            Some("build")
+        );
+        assert!(default.gone(&Facts::fold(&built(None))).is_none());
+        // A result of `make` is of the renamed node, and gone from the
+        // default.
+        assert!(renamed.gone(&Facts::fold(&built(Some("make")))).is_none());
+        assert_eq!(
+            default.gone(&Facts::fold(&built(Some("make")))).as_deref(),
+            Some("make")
+        );
+        // The name survives the record; the default's reads back as none.
+        for node in [Some("make"), None] {
+            let event = built(node).pop().unwrap();
+            let (name, payload) = event.to_record().unwrap();
+            let row = crate::store::EventRow {
+                seq: 1,
+                ticket: TicketId(1),
+                name,
+                payload,
+                at: crate::types::Timestamp(0),
+            };
+            assert_eq!(Event::from_row(&row).unwrap(), event);
+        }
+        let stored = Event::Built {
+            job: JobId(2),
+            commit: CommitSha("c1".to_string()),
+            node: Some("build".to_string()),
+        };
+        assert_eq!(stored.to_record().unwrap().1["node"], "build");
     }
 }
