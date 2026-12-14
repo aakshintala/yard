@@ -212,7 +212,7 @@ fn read(jobs: &dyn JobRunner, handle: &JobHandle) -> Result<(Ended, Option<u32>)
 }
 
 /// The brief `name` gets for `subject` from the store as it is now.
-fn brief_of(
+pub(crate) fn brief_of(
     store: &Store,
     config: &Config,
     name: &str,
@@ -229,11 +229,11 @@ fn brief_of(
     match subject.kind {
         // The self-improvement run has its own brief (section 4).
         SubjectKind::Improve => {
-            let preamble = read(&config.jobs.briefs.join(crate::improve::PREAMBLE_FILE))?;
+            let preamble = crate::briefs::improve_preamble(&config.jobs.briefs)?;
             crate::improve::build(store, name, &role, &preamble, &authority, &charter)
         }
         _ => {
-            let preamble = read(&config.jobs.briefs.join(crate::brief::PREAMBLE_FILE))?;
+            let preamble = crate::briefs::activation_preamble(&config.jobs.briefs)?;
             let triage = crate::brief::triage_for(store, config, name, subject)?;
             crate::brief::build(
                 store, name, &role, subject, &preamble, &authority, &charter, &triage,

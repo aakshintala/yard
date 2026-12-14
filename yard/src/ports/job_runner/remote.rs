@@ -489,10 +489,17 @@ pub struct Workers {
 
 /// A worker's version, from its `register`, and its `test_threads`, from
 /// its latest `capacity` (`None` until one gives it).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct WorkerSent {
     pub version: String,
     pub threads: Option<u32>,
+    /// The commit and protocol its `register` named (t-719); `None` where
+    /// only the version is known.
+    pub build: Option<String>,
+    pub protocol: Option<u32>,
+    /// Why `yardd` refused its last `register`, once its token was proven:
+    /// the host is not connected, and this says why.
+    pub refused: Option<String>,
 }
 
 impl Default for Workers {
@@ -586,13 +593,23 @@ impl Workers {
     /// registration is a new worker: the threads of the last one are dropped
     /// until this one sends its `capacity`.
     pub fn note_version(&self, host: &str, version: &str) {
-        self.lock_sent().insert(
-            host.to_string(),
+        self.note_sent(
+            host,
             WorkerSent {
                 version: version.to_string(),
-                threads: None,
+                ..WorkerSent::default()
             },
         );
+    }
+
+    /// Note what `host`'s worker gave in its `register`, accepted or refused
+    /// as `sent.refused` says. A refused worker's note never stands over a
+    /// connected one's: that one is still what the host runs.
+    pub fn note_sent(&self, host: &str, sent: WorkerSent) {
+        if sent.refused.is_some() && self.get(host).is_some() {
+            return;
+        }
+        self.lock_sent().insert(host.to_string(), sent);
     }
 
     /// Note the `test_threads` of `host`'s worker's latest `capacity`.

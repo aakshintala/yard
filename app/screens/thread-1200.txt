@@ -109,8 +109,8 @@ mark-owner "" 776 -558 28 28 empty
 - "Unchanged: \u{2066}sign-in\u{2069} by passkey" 846 -145 338 22 empty
 - "yard decision record --owner-said D-118-2 --text \"Keep the touch off for answers; keep it for sign-in and for every keep-list action\"" 827 -98 1037 20 empty
 - "The change: \u{2066}https://example.com/pull/118\u{2069}" 814 -42 370 22 empty
-- "Flywheel" 814 -8 56 20 bg=#e0e0e0 ink=#e0e0e0
-- "11:52" 876 -4 25 12 bg=#e0e0e0 ink=#e0e0e0
+- "Flywheel" 814 -8 56 20 cut by the top
+- "11:52" 876 -4 25 12 cut by the top
 - "Fine by me. Resume should ask \"are you sure\" when the pause had a reason or main is red." 814 14 370 45 bg=#e0e0e0 ink=#202020
 - "Switchyard" 814 71 69 20 bg=#e0e0e0 ink=#202020
 - "11:58" 889 75 25 12 bg=#e0e0e0 ink=#808080

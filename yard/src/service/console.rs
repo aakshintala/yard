@@ -1109,6 +1109,9 @@ impl Console {
                     up_since,
                     json!({
                         "version": crate::worker::protocol::VERSION,
+                        "build": crate::worker::protocol::BUILD,
+                        "protocol": crate::worker::protocol::PROTOCOL,
+                        "refused": null,
                         "threads": crate::config::Host::test_threads_of(&config, name),
                     }),
                 ),
@@ -1122,11 +1125,25 @@ impl Console {
                         },
                     },
                     match workers.sent(name) {
-                        Some(sent) => json!({"version": sent.version, "threads": sent.threads}),
-                        None => store.host_worker(name)?.map_or(
-                            Value::Null,
-                            |kept| json!({"version": kept.version, "threads": kept.threads}),
-                        ),
+                        // The build and protocol its register named, and
+                        // why yardd refused it, if it did (t-719).
+                        Some(sent) => json!({
+                            "version": sent.version,
+                            "build": sent.build,
+                            "protocol": sent.protocol,
+                            "refused": sent.refused,
+                            "threads": sent.threads,
+                        }),
+                        // After a restart the store keeps the version alone.
+                        None => store.host_worker(name)?.map_or(Value::Null, |kept| {
+                            json!({
+                                "version": kept.version,
+                                "build": null,
+                                "protocol": null,
+                                "refused": null,
+                                "threads": kept.threads,
+                            })
+                        }),
                     },
                 ),
             };
@@ -1141,7 +1158,12 @@ impl Console {
             );
             // What runs: each ticket taking a lane here, parked ones left out.
             for ticket in &lanes.taking {
-                running.push(tickets::running(&store, *ticket, name)?);
+                running.push(tickets::running(
+                    &store,
+                    *ticket,
+                    name,
+                    Timestamp(self.clock.now().0 - stuck_ms),
+                )?);
             }
             hosts.push(json!({
                 "name": name,
@@ -1168,6 +1190,37 @@ impl Console {
                     false => Value::Null,
                 },
             }));
+        }
+        // A review worker yardd refused is not connected, and System says why
+        // (t-719). One that is connected, or never refused, is not listed.
+        let review = crate::store::REVIEW_WORKER;
+        if let Some(sent) = workers.sent(review).filter(|sent| sent.refused.is_some())
+            && workers.get(review).is_none()
+        {
+            {
+                hosts.push(json!({
+                    "name": review,
+                    "lanes": 0,
+                    "lanes_busy": 0,
+                    "lanes_held_parked": 0,
+                    "builds": 0,
+                    "builds_busy": 0,
+                    "past": [],
+                    "connected": false,
+                    "since": workers.down_since(review),
+                    "jobs": 0,
+                    "jobs_busy": 0,
+                    "waiting": {"lanes": 0, "builds": 0, "jobs": 0},
+                    "worker": {
+                        "version": sent.version,
+                        "build": sent.build,
+                        "protocol": sent.protocol,
+                        "refused": sent.refused,
+                        "threads": sent.threads,
+                    },
+                    "worker_token": null,
+                }));
+            }
         }
         let roles = config.role_names();
         let silent: Vec<Value> = store

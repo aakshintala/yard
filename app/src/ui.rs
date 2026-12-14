@@ -50,6 +50,7 @@ screens! {
     Home: home,
     Image: image,
     Needs: needs,
+    Notifications: notifications,
     Passkey: passkey,
     Picture: picture,
     Search: search,
@@ -68,14 +69,19 @@ pub mod attach;
 pub mod bar;
 pub mod cards;
 pub mod compose;
+mod hide;
 pub mod mac;
 pub mod mark;
+mod pause;
 pub mod signin;
 pub mod split;
+mod system_page;
 pub mod ticket_link;
 
 #[cfg(test)]
 mod foot_tests;
+#[cfg(test)]
+mod system_tests;
 
 /// The app's identifier: where its settings are kept.
 pub const APP_ID: &str = "dev.yard.app";
@@ -137,6 +143,11 @@ pub struct State {
     device: Device,
     /// The About sheet is open.
     pub about: bool,
+    /// A channel's More menu is open (`hide.rs`).
+    channel_more: bool,
+    /// The works whose Hide or Show is out or being checked: one write at a time for each, so a
+    /// late answer can not undo the owner's last press (`hide.rs`).
+    hiding: Vec<String>,
     /// Bumped by every read; an answer to an older one changes nothing.
     attempt: u64,
     /// Bumped by every read of Settings; only the newest lands.
@@ -262,6 +273,8 @@ impl State {
             handle,
             device,
             about: false,
+            channel_more: false,
+            hiding: Vec::new(),
             attempt: 0,
             settings_read: 0,
             #[cfg(test)]
@@ -422,6 +435,7 @@ fn poll(st: &mut State, now: f64, tx: &mut Tx) -> bool {
     st.prune();
     changed |= st.screens.len() != held;
     changed |= thread::reveal(st, tx);
+    changed |= system::reveal(st, tx);
     changed |= search::tick(st, now, tx);
     mac::sync(st);
     let on_screen = narrow_target(st);
@@ -699,6 +713,8 @@ pub fn view(st: &State, cx: &mut Cx<State>) -> El {
     }
     about_sheet(st, &k, cx.window_size().0, &mut layer);
     search::picker(st, &k, width, &mut layer);
+    pause::layer(st, &k, width, &mut layer);
+    hide::layer(st, &k, &mut layer);
     signin::sheet(st, &k, cx.window_size().0, &mut layer);
     rune_kit::root(body, layer)
 }
