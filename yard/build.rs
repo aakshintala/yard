@@ -102,7 +102,13 @@ const REPOSITORY_SELECTORS: [&str; 11] = [
 impl Version {
     /// The version of the package in `dir`.
     pub fn of(dir: &Path) -> Version {
-        let package = env!("CARGO_PKG_VERSION");
+        // Read when the script runs; a script compiled by cargo also has it
+        // from its compile. `env!` would refuse a script compiled without
+        // cargo (tests/build_script.rs).
+        let package = std::env::var("CARGO_PKG_VERSION")
+            .ok()
+            .or_else(|| option_env!("CARGO_PKG_VERSION").map(String::from))
+            .unwrap_or_else(|| "0.0.0".into());
         let git = |args: &[&str]| {
             let mut command = std::process::Command::new("git");
             // `-C` does not override these: a build run from a git hook has
