@@ -44,6 +44,7 @@ use crate::types::{
 use red_main_brief::{red_main_review, red_main_verify};
 use serde_json::json;
 
+mod ceilings;
 mod merge_readback;
 mod model_pin;
 mod notes;
@@ -129,6 +130,9 @@ pub struct Config {
     /// The repo's `second_review`, as the merge step reads it: `None` when
     /// it sets none (move.md, "A second review for named paths").
     pub second_review: Option<crate::config::SecondReviewGate>,
+    /// `[limits]` as they were when the pass began: a `yard set` during the
+    /// pass is taken by the next one (settings.md, D-265-1).
+    pub limits: crate::config::Limits,
 }
 
 pub struct Conductor<'a> {
@@ -147,7 +151,9 @@ pub struct Conductor<'a> {
 impl Conductor<'_> {
     /// The ticket's shape, on its repo's pipeline for its kind.
     fn shape(&self, ticket: &Ticket) -> Shape {
-        Shape::from(ticket).on(self.config.pipelines.for_kind(ticket.kind))
+        Shape::from(ticket)
+            .on(self.config.pipelines.for_kind(ticket.kind))
+            .under(self.config.limits)
     }
 }
 
@@ -2731,6 +2737,7 @@ impl Conductor<'_> {
             return Ok(());
         }
         let commit = commit.clone();
+        self.discard_interrupted_raise(ticket, worktree, &commit)?;
         // A check job a dead pass left running is reattached to, not
         // answered by a receipt: it may be running yet. Its command
         // and `check_env` are the ones it started under, which this
@@ -4815,6 +4822,11 @@ impl Conductor<'_> {
     ) -> Result<(), Halt> {
         let worktree = need(&facts.worktree, "a worktree")?;
         if self.merge_main_before_rerun(ticket.id, worktree)? {
+            return Ok(());
+        }
+        // A check failed on file size alone gets yard's own raise of the
+        // ceilings, not a repair (pipeline.md section 5).
+        if self.raise_ceilings(ticket, facts, job, &commit, &result.output)? {
             return Ok(());
         }
         // A merge of main (clean or repaired) that fails the check sends the
