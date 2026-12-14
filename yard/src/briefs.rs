@@ -67,8 +67,17 @@ pub const PATH_MAX_BYTES: usize = 4096;
 /// `activation.md`, brief part 1, from `[jobs] briefs` (`shared`), with
 /// `{{cards}}` filled by the path of the worked cards there.
 pub fn activation_preamble(shared: &Path) -> Result<String, String> {
+    preamble(shared, crate::brief::PREAMBLE_FILE)
+}
+
+/// `improve.md`, the self-improvement run's preamble, filled the same way.
+pub fn improve_preamble(shared: &Path) -> Result<String, String> {
+    preamble(shared, crate::improve::PREAMBLE_FILE)
+}
+
+fn preamble(shared: &Path, file: &str) -> Result<String, String> {
     let cards = shared.join(CARDS_FILE).display().to_string();
-    Briefs::from(shared.to_path_buf()).fill(crate::brief::PREAMBLE_FILE, &[("cards", &cards)])
+    Briefs::from(shared.to_path_buf()).fill(file, &[("cards", &cards)])
 }
 
 /// `text` with each `{{key}}` of `values` replaced in one pass: a value is
@@ -214,5 +223,32 @@ mod tests {
             &crate::brief::Triage::default(),
         );
         assert!(built.is_ok(), "{:?}", built.err().map(|e| e.to_string()));
+    }
+
+    /// An improve activation's brief carries the Cards section with the
+    /// worked cards' path, within the part-1 budget.
+    #[test]
+    fn an_improve_activations_brief_contains_the_cards_section() {
+        let shipped = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs");
+        let root = dir("improve");
+        for name in [crate::improve::PREAMBLE_FILE, CARDS_FILE] {
+            std::fs::copy(shipped.join(name), root.join(name)).unwrap();
+        }
+        let preamble = improve_preamble(&root).unwrap();
+        assert!(!preamble.contains("{{"), "{preamble}");
+        let (store, _) = crate::store::testing::store();
+        let built = crate::improve::build(
+            &store,
+            "flywheel",
+            &crate::config::Role::default(),
+            &preamble,
+            "# Flywheel\n",
+        )
+        .unwrap();
+        let text = built.text();
+        let path = root.join(CARDS_FILE).display().to_string();
+        assert!(text.contains("## Cards\n"), "{text}");
+        assert!(text.contains(&format!("Three worked cards: `{path}`.")));
+        assert!(text.contains("Run `yard card check <file>` before posting"));
     }
 }

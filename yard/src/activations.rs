@@ -227,7 +227,7 @@ fn brief_of(
     match subject.kind {
         // The self-improvement run has its own brief (section 4).
         SubjectKind::Improve => {
-            let preamble = read(&config.jobs.briefs.join(crate::improve::PREAMBLE_FILE))?;
+            let preamble = crate::briefs::improve_preamble(&config.jobs.briefs)?;
             crate::improve::build(store, name, &role, &preamble, &charter)
         }
         _ => {

@@ -364,7 +364,8 @@ pub(super) fn activation_command(
     let charter = read(charter_path)?;
     let subject = crate::store::Subject::parse(subject)?;
     if subject.kind == crate::store::SubjectKind::Improve {
-        let preamble = read(&config.jobs.briefs.join(crate::improve::PREAMBLE_FILE))?;
+        let preamble =
+            crate::briefs::improve_preamble(&config.jobs.briefs).map_err(CliError::Usage)?;
         let brief = crate::improve::build(store, role, &settings, &preamble, &charter)
             .map_err(CliError::Usage)?;
         let text = brief.text();
