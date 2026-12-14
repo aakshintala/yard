@@ -632,6 +632,13 @@ impl Server {
                 let store = Store::open_configured(&self.config.get(), self.clock.clone())?;
                 super::tools::deploy(&store, &self.config.get(), &*self.lanes, sha, named(by)?)
             }
+            Command::Deploy {
+                command: crate::cli::DeployCommand::Pick { sha, repo },
+            } => {
+                let repo = super::deploy_pick::repo_of(&self.config.get(), repo.as_deref())?;
+                let (_, github) = self.lanes.move_ports(&repo)?;
+                super::deploy_pick::run(&*github, &repo, sha.as_deref())
+            }
             Command::Review {
                 command: ReviewCommand::AutoMerge,
             } => {
@@ -2242,6 +2249,7 @@ fn refuse_reserved(command: &Command) -> Result<(), CliError> {
         command,
         Command::Post(crate::cli::PostArgs { .. })
             | Command::Close { .. }
+            | Command::React(_)
             | Command::Work { .. }
             | Command::Topic { .. }
     );
@@ -2324,6 +2332,12 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
         },
         // A post's files go up in chunks first and travel as ids.
         Command::Post(crate::cli::PostArgs { files, .. }) if !files.is_empty() => Some("file"),
+        // The client reads a card file and sends its text as `card_body`.
+        Command::Post(crate::cli::PostArgs { card: Some(_), .. }) => Some("card"),
+        // `card check` is local: the client opens the file, never yardd.
+        Command::Card(crate::cli::CardArgs {
+            command: crate::cli::CardCommand::Check { .. },
+        }) => Some("file"),
         Command::File {
             command: crate::cli::FileCommand::Get { .. },
         } => Some("out"),
@@ -2365,7 +2379,7 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
         Command::Claim { .. }
         | Command::Decision { .. }
         | Command::Milestone { .. }
-        | Command::Settle { .. }
+        | Command::Settle(_)
         | Command::Run { .. }
         | Command::Events { .. }
         | Command::Ack { .. }
@@ -2382,6 +2396,7 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
         | Command::Status { .. }
         | Command::Read(crate::cli::ReadArgs { .. })
         | Command::Close { .. }
+        | Command::React(_)
         | Command::Wait { .. }
         | Command::Work { .. }
         | Command::Topic { .. }
@@ -2405,6 +2420,7 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
         | Command::Job { .. }
         | Command::Build(_)
         | Command::Tools { .. }
+        | Command::Deploy { .. }
         | Command::Host { .. }
         | Command::Alert { .. }
         | Command::Review { .. }
@@ -2511,7 +2527,7 @@ fn claimed_name(command: &Command) -> Option<&str> {
             ..
         }
         | Command::Answer(crate::cli::AnswerArgs { by, .. })
-        | Command::Settle { by, .. }
+        | Command::Settle(crate::cli::SettleArgs { by, .. })
         | Command::Decision {
             command:
                 DecisionCommand::Record { by, .. }
@@ -2596,7 +2612,8 @@ fn claimed_name(command: &Command) -> Option<&str> {
             command: TicketCommand::New(new),
         } => new.by.as_deref(),
         Command::Close { by: name, .. }
-        | Command::Post(crate::cli::PostArgs { from: name, .. }) => Some(name),
+        | Command::Post(crate::cli::PostArgs { from: name, .. })
+        | Command::React(crate::cli::ReactArgs { from: name, .. }) => Some(name),
         Command::Status { role, .. } => role.as_deref(),
         Command::Commitment {
             command: CommitmentCommand::Add { role, .. },

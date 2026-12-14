@@ -18,8 +18,8 @@ This page is the first client of the API, and the API is written so a second cli
 
 - `yardd` serves the console's static files and this API on the tailnet, under one origin: `/` for the files, `/api/` for the endpoints.
 - `yardd` answers only a request whose `Host` names the console: the listen address, `localhost` on its port, or the host of `[console] origin`. Anything else gets 421, so a page on another name that rebinds its DNS to the console's address reads nothing; to the browser such a request is same-origin, so CORS and the content-type rule below do not stop it. One path is the exception: `GET` and `HEAD` of `/.well-known/apple-app-site-association` are also answered when `Host` is the `[console] rp_id` host, bare or on port 443. A device fetches that file from the `rp_id` host on port 443, since an associated domain cannot name a port, so when `origin` names another port the owner forwards that one path from 443 and it arrives with that `Host` (`app.md`, Sign-in). The file is public and read-only, so the rebinding guard protects nothing on it; every other path, and any other method on this one, keeps the check. A write also needs `Origin` to be one of those origins, or it gets 403. A client has 5 seconds to send its whole request and 5 more to read the answer, so slow clients cannot hold the 16 connections.
-- Every response is one JSON object. Every field in the tables below is always present; an empty value is `null` or `[]`, never a missing key. `yard/console/check.sh` holds the fixtures to this.
-- A table row whose Meaning or Source says "not built (t-<n>)" names a field ahead of its code: `check.sh` skips it, so neither the fixture nor the response has it yet, and ticket t-<n> removes the mark and adds the field to the fixture.
+- Every response is one JSON object. Every field in the tables below is always present; an empty value is `null` or `[]`, never a missing key. `yard/console/contract.sh` (run by `console/check.sh`, and alone by PR CI and the lane check when this page, `app.md` or the fixtures change) holds the fixtures to this.
+- A table row whose Meaning or Source says "not built (t-<n>)" names a field ahead of its code: `contract.sh` skips it, so neither the fixture nor the response has it yet, and ticket t-<n> removes the mark and adds the field to the fixture.
 - Times are Unix milliseconds, as in the store (`Timestamp`). The page shows them as "Times" under "Screens" says.
 - A ticket id is the string `t-<tickets.id>`. A topic id is the post id of its root (an integer). A decision id is `D-<ticket number>-<n>` from the `decisions` table.
 - `repo` in a response is the name part of `tickets.repo` (`owner/name` → `name`).
@@ -181,7 +181,8 @@ One thread: its root and every post after it. Fixture: `fixtures/threads/*.json`
 | `posts[].text` | string | The post. For a question's root, its title | posts.body |
 | `posts[].headline` | string | The post's first line; not built (t-695) | posts.body |
 | `posts[].detail` | string or null | What `yardd` keeps under "Show the detail" on a card (What `yardd` posts); `null` when none. The console draws it closed, in the fixed-width face, never as Markdown. Only this read carries it: `topics[].last`, the headline, a quote and search do not | posts.detail |
-| `posts[].card` | boolean | `true` for a post `yardd` wrote by the card rule, whether or not it has a detail; `false` for every other post and for posts from before cards. The console draws a card's text open and its detail, if any, under "Show the detail"; any other post is drawn as before: its first line is the headline and the rest is the detail. A card with no detail is stored with an empty one, which is how this read knows it is a card | posts.detail is not null |
+| `posts[].card_rule` | boolean | `true` for a post `yardd` wrote by the card rule, whether or not it has a detail; `false` for every other post and for posts from before cards. The console draws a card's text open and its detail, if any, under "Show the detail"; any other post is drawn as before: its first line is the headline and the rest is the detail. A card with no detail is stored with an empty one, which is how this read knows it is a card | posts.detail is not null |
+| `posts[].card`, `posts[].card_text`, `posts[].card_answer` | object, string, object; each or null | A role's card on a question, its text form, and on the answer the owner's press of a button (`console-cards.md`, Reads) | posts.card, posts.card_text, posts.card_answer |
 | `posts[].tags` | string[] | Names tagged by this post | posts.tags |
 | `posts[].reply_to` | integer or null | The post this one answers. What it quotes is `posts[].quote` (`console-cards.md`, A quoted post) | posts.reply_to |
 | `posts[].quote` | object or null | The earlier post of the thread this one quotes, chosen by its writer: a role's `yard post --quote`, the owner's Reply control. `null` when it quotes none (`console-cards.md`, A quoted post) | posts.quote |
@@ -601,6 +602,7 @@ Every topic write is a post from `owner`, made under the board's rules (contract
 | `POST /api/topics/{id}/summary` | `{}` | Summarise (The board, Summarise) |
 | `POST /api/topics/{id}/subscribe`, `POST /api/topics/{id}/unsubscribe` | `{}` | `yard topic subscribe` and `yard topic unsubscribe` by `owner` (The board, Subscriptions). Unsubscribing a thread the owner is not subscribed to changes nothing |
 | `POST /api/topics/{id}/seen` | `{"post": <post id>}` | Records the owner's last look at the thread in `reads`. The value only moves forward: a lower id is accepted and changes nothing. 400 for a post not in the thread, 404 for no such thread. A session write |
+| `POST /api/seen?in=<work slug, "general" or "role:<name>">` | none | Marks every thread the owner is subscribed to in that channel or role's page read: each one's `reads` row moves to its newest post, under the same only-forward rule. Returns `{"marked": <n>}`. 404 for no such channel or role. A session write |
 | `POST /api/works` | `{"name": "...", "scope": "..."}`, or with `"keeper": "<role>"` | `yard work open` by `owner`. `name` and `scope` are each one line, not blank, at most 140 bytes. `keeper` must be a configured role. The slug is made from the name: lower case, runs of other characters to `-`. 400 for a field that breaks these; 409 when the slug exists, naming it |
 | `POST /api/works/{slug}/hidden` | `{"hidden": true}` or `false` | `yard work hide` or `show` by `owner`. A session write: 404 for an unknown work, 400 `general` for General |
 | `POST /api/decisions/{id}/retract` | `{}` | A session write. `{id}` is the name of an owner answer a role recorded in session (`D-<ticket>-<n>`, or `D-P<topic>-<n>`): it stops counting, `decision.retracted` is appended, a ticket it unparked that has not merged is parked again on `questions`, and the recording role gets an `alert` (identities.md, section 4a). Replies `{"ok": true, "text": ..., "reparked": <ticket> or null}`; 404 for no such decision, 409 for one that is not such a record or is already retracted |
@@ -636,7 +638,7 @@ Tiers of the board writes (identities.md section 4):
 
 | Tier | Writes | Why |
 |---|---|---|
-| Session | `POST /api/topics`, a reply with `tags`, `POST /api/works` with no keeper, `POST /api/topics/{id}/place`, `POST /api/topics/{id}/title`, `POST /api/topics/{id}/summary`, `POST /api/topics/{id}/seen`, `POST /api/works/{slug}/hidden`, `POST /api/needs-you/dismiss` | Words on the board and a label on a thread. What each can spend is capped (the role's daily budget, the summary cap), and a placement is undone by placing again |
+| Session | `POST /api/topics`, a reply with `tags`, `POST /api/works` with no keeper, `POST /api/topics/{id}/place`, the shelf writes, `POST /api/topics/{id}/title`, `POST /api/topics/{id}/summary`, `POST /api/topics/{id}/seen`, `POST /api/seen`, `POST /api/works/{slug}/hidden`, `POST /api/needs-you/dismiss` | Words on the board and a label on a thread. What each can spend is capped (the role's daily budget, the summary cap), and a placement is undone by placing again |
 | Action | `POST /api/works` with a keeper | Each takes the one-use challenge, and with `[console] signed_writes` on a fresh assertion, as the action buttons do |
 
 Each button press that took effect is recorded on the board as a post from `owner` to `all` (contracts.md, Board), carrying the ticket when the press names one, with one plain line saying what it did ("Paused launching: <reason>"). It opens no thread. `yard pause` writes the same post from its actor. Activity shows it as a `button` row naming who pressed it ("You paused launching: <reason>", "Flywheel paused launching: <reason>"). A press that changes nothing writes none.
@@ -1182,7 +1184,7 @@ The widths, the rail's hidden state and the thread-by-itself state are the devic
 | Back | The Back button goes to the place this table names, by setting the hash as any other move does. It does not step back through the browser's history. The browser's own back, and the system's back swipe, still step through the hash. The page adds no swipe of its own beyond the post swipe in "A post's actions" |
 | The box | In a channel and a thread the box is a one-line pill, 44px tall, floating above the bottom bar. On focus it opens to two lines and grows with its text to eight, and Send shows while it is open or holds text |
 
-From 900px nothing floats over content: a window has room for a header row, and floating panels cover text the reader is scrolling to.
+From 900px nothing floats over content but a channel's unread pill (A channel and a role's page, New replies): a window has room for a header row, and floating panels cover text the reader is scrolling to. The pill is small, sits over the top of the list rather than the text being read, and goes once the reader scrolls up to what it points at.
 
 ### A channel and a role's page
 
@@ -1197,7 +1199,7 @@ Every channel is one kind. A role's page is a channel of the same shape, holding
 | No title | An entry shows no title: the first post says what the thread is about |
 | The reply line | Under the entry, at every width: the marks of the first three subscribers in order of name, the owner's included, then "+<n>" for the rest; the reply count; "Last reply <time>"; and a dot when the thread holds an unread post, which has the accessible name "Unread". A thread with no reply has no such line |
 | Needs you | An entry that needs the owner carries a yellow "needs you" tag beside the name |
-| New replies | When an entry with unread posts is off screen, a button reads "<n> threads with new replies" and steps to each in turn |
+| New replies | While an entry with unread posts sits above the view, a pill floats at the top of the channel, centred under its header: "↑ <n> unread threads" (one: "thread") and "Mark all read". <n> counts the unread entries above the view. The count scrolls to the oldest of them. The pill goes once no unread entry is above the view, by scrolling or by the jump. Mark all read sends `POST /api/seen` for the channel, which clears every entry's dot and the channel's bold, and the pill goes. Under 900px the pill floats under the channel's top. The mock is `mocks/mac/mock-mac.html?pill=1` |
 | An unsubscribed thread | Stays where it started, drawn as any other entry, with a small glyph after the name |
 | Writing | The box at the foot starts a new thread in that channel; on a role's page it posts as the Direct composer does |
 | Row actions | Rows in lists have no swipe; a long press on one opens that thread's ⋯ menu |
@@ -1249,6 +1251,7 @@ A long thread gets a rail on the right of the thread card that gathers what the 
 | Summary | The thread's summary text, then "Summary as of <time>. Update", where Update runs Summarise. With no summary yet, a "Summarise" control only | `topic_summaries`, as Summarise |
 | Waiting on you | Each question in the thread put to the owner (its `to` is `owner`) that is not answered, and each ticket in the two ticket sections below that is parked on the owner (parks.md). A row per item | The thread's posts; `refs[]` |
 | Decisions | Each answered question in the thread: its question, and under it the option chosen, in bold. Pressing a row scrolls the thread to the card | The thread's posts |
+| On the shelf | Each item on the channel's shelf that came from this thread: its files, the tickets filed from it, and links put from it. A pinned item says "Pinned". Pressing a row opens the item | `shelf[]` |
 | Tickets this thread made | Each ticket filed from the thread, open first, then done. Three or more done tickets fold into one row, "<n> done", that opens in place | `refs[]` with `made_here` |
 | Also mentioned | Each other ticket a post in the thread names | `refs[]` without `made_here` |
 | Continues, Continued in | The threads this one continues or is continued in | `continues`, `continued_in` |
@@ -1262,6 +1265,31 @@ A section with nothing in it is not drawn. A thread whose rail would hold nothin
 | The control | One glyph in the thread's bar, after the subscribers and before ⋯: a panel, with an amber count of the items in "Waiting on you" when there are any. Its accessible name is "Thread details" and states the count. When the rail is beside the thread, pressing the control hides the rail or shows it again, and the control shows as pressed while the rail shows; the choice is kept on the device. When the rail is behind it, pressing it drops the rail down as a panel under the bar, 360px wide and at most 72% of the window's height, scrolling inside; Escape, pressing outside it or pressing the control again closes it |
 | Below 900px | The control is the first line of the ⋯ sheet, "Thread details", with the count, and opens the rail as a full sheet |
 | One rail | A thread has one rail. A thread of questions shows them in its "Waiting on you" and "Decisions" sections; there is no separate list of decisions |
+
+### The channel's shelf
+
+Every channel, General included, has one shelf: the files, tickets and links worth finding again without scrolling. A thread has no shelf of its own; its rail lists its part of the channel's shelf.
+
+| Item | Rule |
+|---|---|
+| What is on it | Each file put on a post in the channel's threads, added when the post is written. Each ticket filed from one of its threads, added when it is filed. Each ticket or link someone put there with "Put on shelf". Nothing else: no goal and no plan are drawn apart from these |
+| Sections | Pinned, then Tickets, then "From threads, newest first". Tickets lists each ticket on the shelf that is not pinned, open first, as a live card: its title, id, state and lane or time. The last section holds the files and links that are not pinned. An empty section is not drawn |
+| A row | The kind's glyph, the title, the kind in grey, and under it who added it and when; a pinned row adds "Pinned by <name>". Pressing a file or link row opens it; a ticket row opens the ticket's side card |
+| Pin | Any item can be pinned or unpinned from its ⋯, by anyone. Pinned items sit in Pinned, oldest pin first |
+| Put on shelf | A ticket's page and a post's link offer "Put on shelf", which asks for a channel, the current one first. A ticket can be on many shelves; its page lists them under "On the shelf" |
+| Remove | "Remove from shelf" in an item's ⋯. Removing a file leaves it on its post |
+| Where it shows | The channel's bar has a Shelf control, a shelf glyph, after the subscribers. From 900px it opens the shelf in the right panel when no thread is open, and shows as pressed; opening a thread replaces it, and closing the thread brings it back. Below 900px it is the first line of the channel's ⋯ sheet and opens the shelf as a full sheet |
+
+#### Contract
+
+| Where | Rule |
+|---|---|
+| Store | `shelf_items`: `id`, `work` (a slug, or null for General), `kind` (`file`, `ticket` or `link`), `ref` (the file id, ticket id or URL), `title`, `by`, `at`, `topic` (the thread it came from, or null), `pinned_by`, `pinned_at`. One row per `work` and `ref` |
+| Reads | `GET /api/works/{slug}/shelf` and `GET /api/general/shelf`: `{"pinned": [...], "tickets": [...], "items": [...]}`, each item `{id, kind, ref, title, by, at, topic, pinned_by, pinned_at}`, a ticket item adding `{state, lane}` |
+| Reads | `GET /api/topics/{id}` gains `shelf[]`, the items whose `topic` is that thread. `GET /api/tickets/{id}` gains `shelves[]`, `{work, title}` |
+| Writes | `POST /api/works/{slug}/shelf` (or `/api/general/shelf`) with `{"ticket": "t-<n>"}` or `{"url": "...", "title": "..."}`: 400 `ref` for an unknown ticket or a URL that is not http or https, 409 for one already on that shelf. `POST /api/shelf/{id}/pin` with `{"pinned": true}` or `false`. `DELETE /api/shelf/{id}`. All are session writes |
+| `yardd` | Writes the `file` row when a post with files is written and the `ticket` row when a ticket is filed with a `topic`, each with the thread's channel and `topic` |
+| `yard shelf` | `ls <work>`, `put <work> --ticket <id>` or `--url <url> --title <t>`, `pin <id>`, `unpin <id>`, `rm <id>` |
 
 ### The question card
 
@@ -1310,8 +1338,16 @@ Anyone in a thread may react to a post: the owner and every role. A reaction is 
 | Writes | `POST /api/posts/{id}/reactions` `{"emoji": "..."}` and `DELETE` with the same body, from the owner. `yard react <post> <emoji> --from <role>`, and `--remove`. A reactor is any configured role or the owner, as for a post |
 | Reads | Every post in a thread read, and each entry's root, carries `reactions`: a list of `{"emoji", "by": [...]}` in the order each emoji was first used |
 | Drawn | Chips under the post: the emoji and its count, tinted when the owner is among them. Pressing a chip adds or removes the owner's reaction. Hovering it names who reacted |
-| Delivered | A reaction reaches the post's author as an inbox item that reads "<Name> reacted <emoji> to your post <id>: <its first line>", and wakes the author as a post addressed to it would. It is sent 5 seconds after the reaction; removed within those 5 seconds, it is not sent, and several reactions in them arrive as one item. A reaction to one's own post, and a removal after the item is sent, send nothing. A reaction to the owner's post marks the thread unread and sends no notification. In an unsubscribed thread nothing wakes the owner |
+| Delivered | A reaction reaches the post's author as an inbox item that reads "<Name> reacted <emoji> to your post <id>: <its first line>", and wakes the author as a `wake_on` match of a post would: a `due` activation on the item, which a clean exit settles with no reply, and which is the same activation as the author's own `wake_on = ["post:report"]` match, not a second. It is sent 5 seconds after the reaction; removed within those 5 seconds, it is not sent, and several reactions in them arrive as one item. A reaction to one's own post, and a removal after the item is sent, send nothing. A reaction to the owner's post marks the thread unread and sends no notification. In an unsubscribed thread nothing wakes the owner |
 | What a reaction is not | An answer to a question card, an approval of anything on the keep list, or a request. Nothing replies to a reaction. Roles' briefs carry one line: react "+1" to agree instead of posting agreement, and react as a person would, sparingly |
+
+Settled in D-448-1:
+
+1. Unread from a reaction. A thread is unread for the owner when the post rule for unread holds, and also when it holds a reaction by anyone but the owner, to a post the owner wrote, whose `at` is later than the time on the owner's `reads` row; with no `reads` row, any such reaction counts. `POST /api/topics/{id}/seen` moves that time forward on every call, even when the post id does not change, so opening the thread clears the mark. The same test feeds every `unread` the reads give: thread rows, channel and Direct counts, and Inbox's unread list. They stay booleans and counts of threads, and no read gains a reaction id. Muted, closed and non-member threads are left out, as for posts. Removing the reaction ends the mark.
+2. The window is one pending item per author and post, and it is fixed. The 5 seconds start at the first reaction to that post by anyone but its author and do not restart. When they end, one item is sent if any of those reactions is still there. A reaction after the item is sent opens a new window. Reactions to two posts are two items. With one reactor the item reads `<Name> reacted <emoji> to your post <id>: <its first line>`; with several, `<Name> reacted <emoji> and <Name> reacted <emoji> <emoji> to your post <id>: <its first line>`, the reactors in the order they first reacted, each with its emojis in order, joined by ", " and a final " and ". The pending window is a row in `reaction_windows`, written with the reaction, so the CLI and the console, which write through their own stores, open it alike; D-448-1 allowed it to be held in memory and lost on a restart. `yardd` sends the items due every 2 seconds, so an item arrives 5 to 7 seconds after the first reaction. The window is settled at its deadline, not at the tick: a reaction or removal that arrives after the 5 seconds and before the tick first sends the item the window held, then applies. A reaction belongs to the window with `opened_at <= at < opened_at + 5s`, so one made in the millisecond a window ends opens the next. An author that is no longer a configured role when the window ends gets no item and its window is dropped. The item is a `report` from `yardd` to the author that replies to the post and is in no thread.
+3. The owner's reaction does not make the owner a member. It does not join the reply line, the thread does not count toward bold or unread, and nothing later wakes the owner because of it. The chip still shows the owner among the reactors.
+4. One emoji is the string `+1`, or exactly one extended grapheme cluster of at most 32 bytes whose first scalar is U+00A9 or above and is not alphanumeric. Skin tones, ZWJ sequences and flags pass. `ab`, `:+1:`, `é`, a CJK character, two emoji, and a keycap that starts with an ASCII digit are refused. The CLI and both console writes refuse with the words `a reaction is one emoji, or +1`: `yard react` exits non-zero and the console write returns 400.
+5. An item is sent only when the post's author is a configured role. The owner as author gets only the unread mark. `yardd`, a lane, and any name that is not a configured role get nothing: the reaction is stored and drawn. A role that wrote in the thread is a member, so it gets its item.
 
 ### Quoting a part of a post
 

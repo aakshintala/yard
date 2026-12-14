@@ -1689,6 +1689,8 @@ pub struct Gated<'a> {
     pub lease: Duration,
     pub queue: Duration,
     pub retry: Duration,
+    /// `limits.spend_factor` as the pass began with it (D-265-1).
+    pub spend_factor: u32,
 }
 
 impl Gated<'_> {
@@ -1696,7 +1698,12 @@ impl Gated<'_> {
     /// job the conductor recorded under `key` is ended as not started, so
     /// no unfinished job is left behind the stop.
     fn brake(&self, key: &str, spec: &JobSpec) -> Result<(), PortError> {
-        match brake(self.store, spec.ticket, &mut Medians::new()) {
+        match brake(
+            self.store,
+            spec.ticket,
+            &mut Medians::new(),
+            self.spend_factor,
+        ) {
             Ok(false) => Ok(()),
             Ok(true) => {
                 let message = format!(
@@ -2414,6 +2421,7 @@ mod tests {
             lease: LEASE,
             queue,
             retry: Duration::from_secs(60),
+            spend_factor: crate::config::Limits::DEFAULT.spend_factor,
         }
     }
 
@@ -3831,6 +3839,58 @@ mod tests {
         assert!(try_job(&gate, second));
     }
 
+    /// The gate's brake uses the factor the pass began with: a ticket at 2.5
+    /// times the median starts under the default 8 and is stopped under 2,
+    /// with the 2 in `spend.stopped`.
+    #[test]
+    fn the_gate_brakes_by_the_spend_factor_it_was_given() {
+        use crate::ports::job_runner::JobState;
+        use crate::ports::job_runner::Usage;
+        let jobs = Held::default();
+        let slots = BuildSlots::new(9);
+        let (store, ids) = claimed(5);
+        let spend = |id: TicketId, cost: f64| {
+            let run = store.start_run(id, "lane-host").unwrap();
+            let job = store.new_job(run, id, JobKind::Build).unwrap();
+            let model = crate::ports::job_runner::JobModel::of("example/large", "example");
+            store
+                .set_job_model(job.id, &model, crate::types::Tier::Normal)
+                .unwrap();
+            store.set_job_handle(job.id, "job").unwrap();
+            let usage = Usage {
+                cost_usd: Some(cost),
+                cost_estimated: Some(false),
+                ..Usage::default()
+            };
+            store
+                .finish_job_using(job.id, JobState::Succeeded, "log", Some(100), &usage)
+                .unwrap();
+            store.end_run(run, "done").unwrap();
+        };
+        for merged in &ids[..3] {
+            spend(*merged, 1.0);
+            let merge = serde_json::json!({"pr": 1, "commit": "m"});
+            store.append_event(*merged, "merge.done", &merge).unwrap();
+            store.close_ticket(*merged).unwrap();
+        }
+        let costly = ids[3];
+        spend(costly, 2.5);
+        let default = gate(&jobs, &slots, &store, FOREVER);
+        assert!(try_job(&default, costly), "8 times $1 lets $2.5 start");
+
+        let tight = Gated {
+            spend_factor: 2,
+            ..gate(&jobs, &slots, &store, FOREVER)
+        };
+        let error = tight
+            .start("again", &model_job(costly))
+            .expect_err("2 times $1 stops $2.5");
+        assert!(format!("{error:?}").contains("spend brake"), "{error:?}");
+        let events = store.events(costly).unwrap();
+        let stop = events.iter().rev().find(|e| e.name == "spend.stopped");
+        assert_eq!(stop.map(|e| e.payload["factor"].clone()), Some(2.into()));
+    }
+
     /// With `wait_secs = 0` a refused job asks again at once; its place does
     /// not end by a clock (D-340-2). The slot frees, the normal ticket asks
     /// first and is refused, and the urgent one gets it.
@@ -3850,6 +3910,7 @@ mod tests {
             )
             .unwrap();
         let gate = Gated {
+            spend_factor: crate::config::Limits::DEFAULT.spend_factor,
             retry: Duration::ZERO,
             ..gate(&jobs, &slots, &store, FOREVER)
         };
