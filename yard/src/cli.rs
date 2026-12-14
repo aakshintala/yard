@@ -2063,6 +2063,9 @@ pub fn execute_store_on(
                 guard,
             )
         }
+        Command::Unpark(UnparkArgs { model: Some(_), .. }) => {
+            unpark_to_model(command, store, config, guard)
+        }
         Command::Unpark(UnparkArgs { .. }) => unpark_command(command, store, stdin, guard, on_base),
         Command::Diagnose {
             command: DiagnoseCommand::Again { ticket, by },
