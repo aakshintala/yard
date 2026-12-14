@@ -74,7 +74,7 @@ impl Conductor<'_> {
         merged: &CommitSha,
         event: impl FnOnce(CommitSha) -> Event,
     ) -> Result<CommitSha, ConductorError> {
-        let (head, renumbered) = self.renumber(worktree, merged)?;
+        let (head, renumbered) = self.renumber(worktree, merged, merged)?;
         let resolved = self
             .merge_resolved(worktree, merged)?
             .map(|resolved| resolved_at(resolved, &head));
@@ -82,21 +82,25 @@ impl Conductor<'_> {
         Ok(head)
     }
 
-    /// Renumber the branch's migrations in `merged`, the merge of main at
-    /// the worktree's head, when the repo names its `migrations`: the head
-    /// from here on and a `migration.renumbered` per migration renamed. With
-    /// no renumber needed, or none that can be done mechanically, the head
-    /// stays `merged` and a clash fails the check as before.
+    /// Renumber the branch's migrations after `merged`, a merge of main at
+    /// or below the worktree's head `head`, when the repo names its
+    /// `migrations`: the head from here on and a `migration.renumbered` per
+    /// migration renamed. The merge is amended when it is the head; above
+    /// the job's commits after it, the renumber is a commit of its own on
+    /// top (t-802). With no renumber needed, or none that can be done
+    /// mechanically, the head stays `head` and a clash fails the check as
+    /// before.
     pub(super) fn renumber(
         &self,
         worktree: &Worktree,
         merged: &CommitSha,
+        head: &CommitSha,
     ) -> Result<(CommitSha, Vec<Event>), ConductorError> {
         let Some(migrations) = &self.config.migrations else {
-            return Ok((merged.clone(), Vec::new()));
+            return Ok((head.clone(), Vec::new()));
         };
-        let Some(done) = self.git.renumber_migrations(worktree, migrations)? else {
-            return Ok((merged.clone(), Vec::new()));
+        let Some(done) = self.git.renumber_migrations(worktree, migrations, merged)? else {
+            return Ok((head.clone(), Vec::new()));
         };
         let events = done
             .renumbers
@@ -172,7 +176,7 @@ impl Conductor<'_> {
                 // A merge that renumbers the branch's migrations is a head
                 // GitHub's merge of the pushed one would not give: it is
                 // recorded, and checked, pushed and merged in its turn.
-                let (head, renumbered) = self.renumber(worktree, &commit)?;
+                let (head, renumbered) = self.renumber(worktree, &commit, &commit)?;
                 if !renumbered.is_empty() {
                     let resolved = self
                         .merge_resolved(worktree, &commit)?
@@ -379,17 +383,42 @@ impl Conductor<'_> {
         worktree: &Worktree,
         commit: &CommitSha,
     ) -> Result<Option<Event>, ConductorError> {
-        let Some(resolution) = self.git.resolution(worktree, commit)? else {
-            return Ok(None);
+        self.merge_resolved_to(worktree, commit, commit)
+    }
+
+    /// [`Conductor::merge_resolved`] of `merge` with the job's commits after
+    /// it up to `head` (t-802): their diff from the merge adds its lines to
+    /// the counts, and the event names `head` with `merge` as its
+    /// `merge_commit`. With `head` the merge itself, the same as
+    /// `merge_resolved`.
+    pub(super) fn merge_resolved_to(
+        &self,
+        worktree: &Worktree,
+        merge: &CommitSha,
+        head: &CommitSha,
+    ) -> Result<Option<Event>, ConductorError> {
+        let resolution = self.git.resolution(worktree, merge)?;
+        let follow_up = match head == merge {
+            true => FollowUp::default(),
+            false => self.git.follow_up(worktree, merge, head)?,
         };
-        let measured = measure(&resolution, &self.config().merge);
+        // A merge git makes clean has no resolution, but the job's commits
+        // after it are still the job's text: measured and reviewed alone.
+        let resolution = match resolution {
+            Some(resolution) => resolution,
+            None if follow_up.commits.is_empty() => return Ok(None),
+            None => Resolution::default(),
+        };
+        let measured = measure(&resolution, &follow_up.files, &self.config().merge);
         Ok(Some(Event::MergeResolved {
-            commit: commit.clone(),
+            commit: head.clone(),
             conflicted: resolution.conflicted,
             differs: resolution.differs,
             added: measured.added,
             dropped: measured.dropped,
             full: measured.full,
+            merge_commit: (head != merge).then(|| merge.clone()),
+            follow_ups: follow_up.commits,
         }))
     }
 
