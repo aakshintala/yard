@@ -812,6 +812,9 @@ mod tests {
             headline: None,
             quiet: false,
             detail: None,
+            card: None,
+            card_text: None,
+            card_answer: None,
         };
         let outside = store.insert_post(outside).unwrap();
         assert!(!store.sendable(&outside).unwrap());
@@ -866,6 +869,9 @@ mod tests {
             headline: None,
             quiet: false,
             detail: None,
+            card: None,
+            card_text: None,
+            card_answer: None,
         };
         let event = store.insert_post(event).unwrap();
         store.send_and_activate_on_post(&event).unwrap();

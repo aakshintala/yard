@@ -10,6 +10,7 @@ pub mod actor;
 pub mod authz;
 pub mod console;
 pub mod dead_holds;
+pub mod deploy_pick;
 pub mod gate;
 pub mod hold;
 pub mod hosts;

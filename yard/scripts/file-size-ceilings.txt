@@ -8,23 +8,27 @@
 # t-308: the form card's buttons, the folded question's chip and the permission buttons wrap at large text sizes
 # t-308: the test that pressing the words of a check or a pick option toggles it stays beside the form card's helpers
 2253 app/src/ui/cards.rs
-2000 app/src/ui/channel.rs
+# t-736: the box starts empty, tested by one test per place's empty text read from the rendered field and one for a send from an empty-addressed channel box; the channel drawing keeps the full fixture's long, clipped row
+2057 app/src/ui/channel.rs
 # t-308: the Fit import for labels that wrap at large text
 2004 app/src/ui/search.rs
 # t-604: the regression tests for the fake console's write wait must stay beside the restart helper
 # t-605: a failed settings write shows a line by the reply box; its tests use the thread tests' private helpers; one test per write path (send record, unsure answer, removal, attached files)
 # t-307: Command-R quotes the last post (the quote line, quote_last and its test stay with the thread's private helpers)
-3030 app/src/ui/thread.rs
+# t-736: the reply box's empty text is tested on the rendered field
+2944 app/src/ui/thread.rs
 # t-605: every test Device names the new unsaved field
 # t-327 (D-327-2): the drawing leaves out the colours of what the floating bar covers, the bar's glyphs differing with the host's fonts
 # t-327: the merge of main left this file one line over; the ticket's drawing-harness change (D-327-2) stays with the shared test helpers
 1671 app/src/ui_tests.rs
 # the Hidden channels row, place and Hide/Show in sidebar controls (t-313)
 # t-618: the park bar and card draw a workflow_edit park from its state (park_offer), as merged with main
-3882 yard/console/app.js
+# t-255: question cards (post, check, answer, reads, console) grew this file; the card code is its own module where it can be
+3883 yard/console/app.js
 # tests for Hidden channels at 390px and 1280px (t-313) beside the screens they share helpers with
 # t-618: the park bar and card draw a workflow_edit park from its state (park_offer), as merged with main
-6284 yard/console/app.test.js
+# t-255: question cards (post, check, answer, reads, console) grew this file; the card code is its own module where it can be
+6299 yard/console/app.test.js
 # the Settings screen (t-324): five groups, the foot, passkey rename/remove and the stopping controls
 # t-618: the park bar draws a workflow_edit park's own controls, with no bare continue, and the send-back sheet asks for a ruling
 3820 yard/console/app.js
@@ -194,7 +198,8 @@
 # t-548: the dispatch stop (models.md, amendment 2026-12-11) adds its config field, wait reason, command and test plumbing here; t-529: the sccache aggregate test asserts its child run reached the summary line, with a unit test of that check
 6861 yard/src/ports/job_runner/live/tests.rs
 # t-548: the dispatch stop (models.md, amendment 2026-12-11) adds its config field, wait reason, command and test plumbing here
-2216 yard/src/service/authz.rs
+# t-255: question cards (post, check, answer, reads, console) grew this file; the card code is its own module where it can be
+2263 yard/src/service/authz.rs
 1678 yard/src/service/console.rs
 # t-644: main was already past this ceiling; plus this ticket's lines (squash commit_title/commit_message)
 # t-644: after merging main (D-644-4)
@@ -275,6 +280,9 @@
 # t-232 pipelines load from config: grew again after main moved under the branch
 7091 yard/src/ports/job_runner/live/tests.rs
 # t-232 pipelines load from config: this file grew with the pipeline work and merges of main
+2242 yard/src/service/authz.rs
+# t-555: `deploy pick` is every role's and admin's, always applied, with its table test row
+2252 yard/src/service/authz.rs
 # t-548: merge of main; set to the size after the merge (the dispatch stop adds its field, reason, command and tests here)
 2243 yard/src/service/authz.rs
 1683 yard/src/service/console.rs
@@ -300,17 +308,23 @@
 1715 yard/src/service/console.rs
 # t-184: GET /api/system gains `models`, section 5's measures (models.md), one line beside `quota`
 1706 yard/src/service/console.rs
+1694 yard/src/service/console/tests/passkey.rs
+# t-255: question cards (post, check, answer, reads, console) grew this file; the card code is its own module where it can be
+2795 yard/src/service/console/tests/threads.rs
 # t-265: its Console literal names stuck_minutes
 1695 yard/src/service/console/tests/passkey.rs
 2766 yard/src/service/console/tests/threads.rs
 # t-232 pipelines load from config: this file grew with the pipeline loader, command node, placement and their tests
-2180 yard/src/service/console/tests/writes.rs
-1828 yard/src/service/console/topics.rs
+# t-255: question cards (post, check, answer, reads, console) grew this file; the card code is its own module where it can be
+2413 yard/src/service/console/tests/writes.rs
+# t-255: question cards (post, check, answer, reads, console) grew this file; the card code is its own module where it can be
+1877 yard/src/service/console/topics.rs
 3838 yard/src/service/gate.rs
 # t-548: the dispatch stop (models.md, amendment 2026-12-11) adds its config field, wait reason, command and test plumbing here
 2658 yard/src/service/mod.rs
 # t-548: the dispatch stop (models.md, amendment 2026-12-11) adds its config field, wait reason, command and test plumbing here
-3364 yard/src/service/server.rs
+# t-255: question cards (post, check, answer, reads, console) grew this file; the card code is its own module where it can be
+3419 yard/src/service/server.rs
 1581 yard/src/service/tools.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 3025 yard/src/service/workers.rs
@@ -345,10 +359,14 @@
 # raised for t-623 (DECISION-trial-1): red-main fix gets one review round and first claim on build slots
 # O10 adds red_main_holds_merges (config, reload, hold, status, tests); the key must live beside the other repo keys
 # t-667 (repos.md S7): an in-process host's runner takes its build_threads where it takes test_threads; a restart restores the last build start; a running guard's unclaimed hold stays unclaimed
+2757 yard/src/service/mod.rs
+# t-555: the deploy_pick module line
+2758 yard/src/service/mod.rs
 # t-265: the conductor config and the gate take the limits in force
 2759 yard/src/service/mod.rs
 # t-718: a restart keeps a worker host's ended hold without extending it while its guards are unknown, so its register drops a dead one; set to the size after the merge of main
-2769 yard/src/service/mod.rs
+# t-555: merge of main; set to the size after the merge (deploy pick plus main's changes)
+2770 yard/src/service/mod.rs
 # t-597: LiveLanes::pass_on split out of pass so a test drives the production pass wiring
 2724 yard/src/service/mod.rs
 2670 yard/src/service/mod.rs
@@ -367,6 +385,9 @@
 # O10 adds red_main_holds_merges (config, reload, hold, status, tests); the key must live beside the other repo keys
 # t-232 pipelines load from config: this file grew with the pipeline work and merges of main
 # t-648: import opens its GitHub port against the imported repo's base branch
+3383 yard/src/service/server.rs
+# t-555: the `deploy pick` dispatch (its logic is in service/deploy_pick.rs) and its names_a_path row
+3391 yard/src/service/server.rs
 # t-548: merge of main; set to the size after the merge (the dispatch stop adds its field, reason, command and tests here)
 3401 yard/src/service/server.rs
 # `yard work hide` and `show` name their actor by --by (t-313)
@@ -401,7 +422,8 @@
 # t-232 pipelines load from config: this file grew with the pipeline work and merges of main
 2026 yard/src/settings.rs
 1671 yard/src/store/activations.rs
-1972 yard/src/store/commitments.rs
+# t-255: question cards (post, check, answer, reads, console) grew this file; the card code is its own module where it can be
+1975 yard/src/store/commitments.rs
 1602 yard/src/store/conditions.rs
 1539 yard/src/store/experiment.rs
 # t-232 pipelines load from config: this file grew with the pipeline loader, command node, placement and their tests
@@ -440,6 +462,10 @@
 # t-232 pipelines load from config: this file grew with the pipeline work and merges of main
 2189 yard/src/store/parks.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
+# t-255: merge of main; the question card (card, card_text, card_answer on a post) sits on top of main
+5911 yard/src/store/posts.rs
+# t-255: question cards (post, check, answer, reads, console) grew this file; the card code is its own module where it can be
+1870 yard/src/store/standup.rs
 # t-232 pipelines load from config: this file grew with the pipeline loader, command node, placement and their tests
 # t-758 a resolved alert is owed by no one: the resolving event's marker and the owes_for check live beside the owing rules
 5783 yard/src/store/posts.rs
@@ -558,16 +584,35 @@
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # O10 adds red_main_holds_merges (config, reload, hold, status, tests); the key must live beside the other repo keys
 # t-667 (repos.md S7): the CPU guard's placement test module, in tests/service/cpu.rs
-12643 yard/tests/service.rs
+# t-255: question cards (post, check, answer, reads, console) grew this file; the card code is its own module where it can be
+12757 yard/tests/service.rs
 12637 yard/tests/service.rs
 # t-640: a move after a review needs only the save after the build
 12637 yard/tests/service.rs
 # t-232 pipelines load from config: this file grew with the pipeline work and merges of main
 12609 yard/tests/service.rs
 12606 yard/tests/service.rs
+# t-448: the role-brief reaction line and its test over the brief template
+4984 yard/src/brief.rs
+# t-448: the `yard react` command with `--remove` and its tests
+2291 yard/src/cli.rs
+# t-448: the activation brief cap rises from 6600 to 6700 for the reaction line, with its doc comment and the two tests that quote the sum
+7220 yard/src/config.rs
+# t-448: thread reads and rows carry `reactions`
+1722 yard/src/service/console.rs
+# t-448: tests for reactions on thread reads, the owner mark and opening clearing it
+2923 yard/src/service/console/tests/threads.rs
+# t-448: the unread rule counts a reaction to the owner's post, and thread reads draw each post's reactions
+1890 yard/src/service/console/topics.rs
+# t-448: the two reaction routes (POST and DELETE /api/posts/{id}/reactions)
+3416 yard/src/service/server.rs
+# t-448: the reactions module and its public items are declared and re-exported here
+1649 yard/src/store/mod.rs
 # t-735: every kept drawing is checked for side-by-side panes of different heights, before a rewrite as well as a compare
 1721 app/src/ui_tests.rs
 # the reproduction of t-430 (Home's title under the Mac's window controls) is named ui_tests::, and Device gained a field its fixtures set; every kept drawing is checked there for text under the window buttons
+# t-736: `placeholder` reads a field's empty text from the accessibility tree, for the channel, thread and Mac tests
+1748 app/src/ui_tests.rs
 # t-734: the thread's bar draws "Thread" and its place, and its first block "About" and the Continues lines; their five keys join KEYS, one line each as app/AGENTS.md asks, and the owed-7 test asserts the opened thread's id
 1726 app/src/ui_tests.rs
 # t-735: the merge of main left this file one line over; the ticket's side-by-side height check stays with the shared test helpers
@@ -722,6 +767,8 @@
 # t-683: each JobOutput::Verify literal names the new blocks_main field, on top of merges of main
 # t-544: cli.rs now holds the dispatch and the mod lines; its modules are under src/cli/. Its size at the head
 2189 yard/src/cli.rs
+# t-555: the `deploy` command (yard deploy pick) and its needs-service arm
+2197 yard/src/cli.rs
 # split from cli.rs by t-544
 1926 yard/src/cli/tests/board.rs
 # split from cli.rs by t-544
@@ -796,14 +843,22 @@
 7175 yard/src/ports/job_runner/live/tests.rs
 # t-730: the test order literal gains the new `every_job` field
 9424 yard/src/worker/tests.rs
+# t-255: merge of main; cards 1 adds the --card flag, `card check` and their dispatch on top of main
+2284 yard/src/cli.rs
 # t-527: the compacted and failed-twice alerts post the rest of a long write list as replies
 1682 yard/src/store/activations.rs
 # t-740: `yard export --topic` args (subcommand or --topic), its read routing and the client's --out write
-2270 yard/src/cli.rs
+# t-555: merge of main; set to the size after the merge (deploy pick plus main's changes)
+2278 yard/src/cli.rs
 # t-740: the `export --topic` arm (a read, as `read`) and its table row
-2262 yard/src/service/authz.rs
+# t-555: merge of main; set to the size after the merge (deploy pick plus main's changes)
+2272 yard/src/service/authz.rs
 # t-740: yardd renders `export --topic`; names_a_path names its --out
 3413 yard/src/service/server.rs
+# t-255: merge of main; the question-card module and the card fields in the post test helpers add these lines on top of main
+1652 yard/src/store/mod.rs
+# t-555: merge of main; set to the size after the merge (deploy pick plus main's changes)
+3421 yard/src/service/server.rs
 # t-740: testing::yardd_reply and set_replaces, test fixtures for the export tests
 1645 yard/src/store/mod.rs
 # t-208 (roles.md R17): review fix: console tests for the Direct standing topic
@@ -866,3 +921,17 @@
 1653 yard/src/store/mod.rs
 # t-208 (roles.md R17): as merged with main, the standing-topic redirect in write_post_seen
 5801 yard/src/store/posts.rs
+# t-255: merge of main; set to the size after the merge (cards 1 on top of main's changes)
+2292 yard/src/cli.rs
+# t-255: merge of main; set to the size after the merge (cards 1 on top of main's changes)
+2273 yard/src/service/authz.rs
+# t-255: merge of main; set to the size after the merge (cards 1 on top of main's changes)
+2772 yard/src/service/mod.rs
+# t-255: merge of main; set to the size after the merge (cards 1 on top of main's changes)
+3427 yard/src/service/server.rs
+# t-255: round 9 adds the 409 on a repeat press, the signed-press and repeat-press tests, the card text on a read by id and the null card members
+5921 yard/src/store/posts.rs
+# t-255: round 9 adds the 409 on a repeat press, the signed-press and repeat-press tests, the card text on a read by id and the null card members
+2473 yard/src/service/console/tests/writes.rs
+# t-448: the test of `yard react` and its refusals, beside the other post tests
+1971 yard/src/cli/tests/board.rs

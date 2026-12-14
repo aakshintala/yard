@@ -602,12 +602,19 @@ impl Console {
                     writes::Target::Open | writes::Target::Permission(_) | writes::Target::Settings
                 ))
         {
-            // `by` is there only for a write past the tiers.
-            return match (&by, method) {
-                (Some(by), "POST") => self.write(&write, by, content_type, body),
-                _ => {
+            // `by` is there only for a write past the tiers. A reaction is
+            // taken back by a `DELETE` of the path that adds it.
+            return match (&by, method, write) {
+                (Some(by), "POST", write) => self.write(&write, by, content_type, body),
+                (Some(by), "DELETE", writes::Target::React(id)) => {
+                    self.write(&writes::Target::Unreact(id), by, content_type, body)
+                }
+                (_, _, write) => {
                     let mut answer = Answer::error(405, true);
-                    answer.allow = Some("POST");
+                    answer.allow = Some(match write {
+                        writes::Target::React(_) => "POST, DELETE",
+                        _ => "POST",
+                    });
                     answer
                 }
             };
@@ -906,7 +913,7 @@ impl Console {
                     let triage = config.triage();
                     let limits = config.summary_limits();
                     by.run(&store, || {
-                        writes::run(&store, &roles, triage, target, body, limits)
+                        writes::run(&store, &roles, triage, target, body, by.signed(), limits)
                     })
                 }),
         };
