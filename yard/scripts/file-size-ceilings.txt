@@ -1097,3 +1097,5 @@
 1808 app/src/ui_tests.rs
 # t-181: the merges of main with the builds measures grew the store module past main's ceiling
 1693 yard/src/store/mod.rs
+# t-646 (D-646-1): take_wait bounds a slot take by what is left of slot run's cap
+1525 yard/src/service/slot.rs
