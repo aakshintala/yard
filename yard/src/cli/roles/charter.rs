@@ -9,7 +9,7 @@ use std::sync::{Mutex, PoisonError};
 
 use serde_json::json;
 
-use super::{CliError, Output};
+use crate::cli::{CliError, Output};
 use crate::config::authority::MAY_DECIDE;
 use crate::config::{CHARTER_WRAP_BYTES, Config};
 use crate::store::{PostKind, Store};

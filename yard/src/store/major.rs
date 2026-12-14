@@ -6,6 +6,8 @@
 //! decision written since R19 is a topic root, so its ratification and its
 //! objections are replies in its topic.
 
+mod charter_changes;
+
 use std::path::Path;
 
 use rusqlite::params;

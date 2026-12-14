@@ -52,7 +52,6 @@ pub use lessons::{LessonCommand, SessionCommand};
 mod activation;
 mod args;
 mod board;
-mod charter;
 mod credentials;
 mod live;
 mod park;
@@ -1899,18 +1898,7 @@ pub fn execute_store_on(
         Command::Role {
             command: RoleCommand::Picture { file, clear, by },
         } => role_picture(store, config, file.as_deref(), *clear, by.as_deref(), stdin),
-        Command::Role {
-            command:
-                RoleCommand::Charter {
-                    command: CharterCommand::Apply { role, decision, by },
-                },
-        } => charter::apply(store, config, role, *decision, named(by)?),
-        Command::Role {
-            command: RoleCommand::Add { .. },
-        } => Err(CliError::NeedsService("role add")),
-        Command::Role {
-            command: RoleCommand::Remove { .. },
-        } => Err(CliError::NeedsService("role remove")),
+        Command::Role { command } => roles::role_rest(command, store, config),
         Command::Work {
             command: command @ (WorkCommand::Hide { slug, by } | WorkCommand::Show { slug, by }),
         } => {

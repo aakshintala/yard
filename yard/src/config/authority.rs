@@ -3,13 +3,26 @@
 //! `## May decide` section every charter holds (`docs/design/roles.md`,
 //! section 1).
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+
+use super::Role;
 
 /// The keys of `[roles]` this module reads out of it.
 pub const AUTHORITY_KEYS: [&str; 2] = ["authority", "authority_max_bytes"];
 
 /// The default `[roles] authority_max_bytes`.
 pub const DEFAULT_AUTHORITY_MAX_BYTES: usize = 6000;
+
+/// The serde default of a role's `authority_max_bytes`.
+pub(super) fn default_max_bytes() -> usize {
+    DEFAULT_AUTHORITY_MAX_BYTES
+}
+
+/// Whether `name` is a key of `[roles]` and not a role's name.
+pub(super) fn is_key(name: &str) -> bool {
+    AUTHORITY_KEYS.contains(&name) || super::STANDUP_KEYS.contains(&name)
+}
 
 /// The authority part's heading, as a brief renders it.
 pub const AUTHORITY_TITLE: &str = "Authority";
@@ -115,6 +128,22 @@ impl Authority {
         self.path.as_deref().is_some_and(|own| same_file(own, path))
     }
 
+    /// Why the file does not hold for `roles`, if it does not: it is unset or
+    /// missing, over its cap, or a charter.
+    pub(super) fn check_roles(&self, roles: &Option<BTreeMap<String, Role>>) -> Result<(), String> {
+        let charters: Vec<_> = (roles.iter().flatten())
+            .filter_map(|(name, role)| Some((name, role.charter.as_deref()?)))
+            .collect();
+        self.check(charters.first().map(|(name, _)| name.as_str()))?;
+        match charters
+            .iter()
+            .find_map(|(name, path)| self.clash(name, path))
+        {
+            Some(fault) => Err(fault),
+            None => Ok(()),
+        }
+    }
+
     /// Why role `name`'s charter `path` may not be the authority file, if it
     /// is: the file only the owner changes cannot be a charter, which a
     /// ratified decision changes.
@@ -147,16 +176,44 @@ fn same_file(a: &Path, b: &Path) -> bool {
     false
 }
 
-/// Why `charter`, role `name`'s charter text, does not hold the section
-/// only the owner changes, if it does not.
-pub(super) fn may_decide_fault(name: &str, path: &Path, charter: &str) -> Option<String> {
-    (!has_may_decide(charter)).then(|| {
-        format!(
+/// The size of role `name`'s charter at `path`, or why it may not be one: it
+/// is unreadable or has no section only the owner changes.
+pub(super) fn charter_size(name: &str, path: &Path) -> Result<u64, String> {
+    let text = std::fs::read_to_string(path)
+        .map_err(|error| format!("[roles.{name}] charter {}: {error}", path.display()))?;
+    match has_may_decide(&text) {
+        true => Ok(text.len() as u64),
+        false => Err(format!(
             "[roles.{name}] charter {} has no {MAY_DECIDE:?} section: the owner's part of a \
              charter is required (docs/design/roles.md, section 1)",
             path.display()
+        )),
+    }
+}
+
+/// A test's charter and authority files.
+#[cfg(test)]
+pub(crate) mod files {
+    use std::path::{Path, PathBuf};
+
+    /// The `## May decide` section every charter holds, for a test's charter.
+    pub(crate) const MAY_DECIDE: &str = "\n## May decide\n\n- Its own lane.\n";
+
+    /// Write an authority file in `dir` and return the `[roles]` table that
+    /// names it, for a config whose roles have charters.
+    pub(crate) fn authority(dir: &Path) -> String {
+        format!(
+            "\n[roles]\nauthority = {:?}\n",
+            authority_file(dir).display().to_string()
         )
-    })
+    }
+
+    /// Write an authority file in `dir` and return its path.
+    pub(crate) fn authority_file(dir: &Path) -> PathBuf {
+        let path = dir.join("authority.md");
+        std::fs::write(&path, "## Kept for the owner\n\n- Credentials.\n").unwrap();
+        path
+    }
 }
 
 #[cfg(test)]

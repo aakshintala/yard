@@ -5824,11 +5824,7 @@ fn a_host_alert_goes_to_the_owner_when_the_roles_only_waiter_is_on_that_host() {
 /// whichever worker host is down.
 fn config_with_switchyard_activating(dir: &Path, listen: &str) -> Config {
     let charter = dir.join("switchyard.md");
-    fs::write(
-        &charter,
-        format!("# Switchyard\n{}", crate::config::testing::MAY_DECIDE),
-    )
-    .unwrap();
+    fs::write(&charter, "# Switchyard\n## May decide\n").unwrap();
     let text = yard_text(dir, listen).replacen(
         "# The host, from [hosts], yardd runs conductor passes on.\nhost = \"lane-host\"",
         "host = \"control\"",

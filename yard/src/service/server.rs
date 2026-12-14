@@ -22,6 +22,7 @@ use super::lines::{Deadline, read_line_max};
 use super::owner::{owner_command, push_command};
 use super::tokens::token_command;
 use super::{Lanes, Shared, holder};
+use crate::cli::RoleCommand as Role;
 use crate::cli::{
     ActivationCommand, BuildCommand, CacheCommand, CliError, Command, CommitmentCommand,
     ConfigCommand, DecisionCommand, DiagnoseCommand, HostCommand, ImportCommand, JobCommand,
@@ -2374,10 +2375,7 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
         | Command::Work { .. }
         | Command::Topic { .. }
         | Command::Role {
-            command:
-                crate::cli::RoleCommand::Mark { .. }
-                | crate::cli::RoleCommand::Remove { .. }
-                | crate::cli::RoleCommand::Charter { .. },
+            command: Role::Mark { .. } | Role::Remove { .. } | Role::Charter { .. },
         }
         | Command::Token { .. }
         | Command::Owner { .. }
@@ -2567,9 +2565,9 @@ fn claimed_name(command: &Command) -> Option<&str> {
         }
         | Command::Role {
             command:
-                crate::cli::RoleCommand::Mark { by, .. }
-                | crate::cli::RoleCommand::Picture { by, .. }
-                | crate::cli::RoleCommand::Charter {
+                Role::Mark { by, .. }
+                | Role::Picture { by, .. }
+                | Role::Charter {
                     command: crate::cli::CharterCommand::Apply { by, .. },
                 },
         }
@@ -3397,22 +3395,11 @@ pub(crate) mod tests {
                 token: actor::Presented::None,
             };
             let identity = |name: &str| caller(actor::Actor::Identity(name.to_string()));
-            assert!(server.admit(&command, "", &identity("lane:t-1")).is_err());
-            assert!(
-                server
-                    .admit(&command, "", &caller(actor::Actor::Uid(501)))
-                    .is_err()
-            );
-            assert!(
-                server
-                    .admit(&command, "", &identity("role:surveyor"))
-                    .is_ok()
-            );
-            assert!(
-                server
-                    .admit(&command, "", &caller(actor::Actor::Admin))
-                    .is_ok()
-            );
+            let admit = |who: actor::Caller| server.admit(&command, "", &who);
+            assert!(admit(identity("lane:t-1")).is_err());
+            assert!(admit(caller(actor::Actor::Uid(501))).is_err());
+            assert!(admit(identity("role:surveyor")).is_ok());
+            assert!(admit(caller(actor::Actor::Admin)).is_ok());
         }
     }
 

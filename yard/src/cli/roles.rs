@@ -1,5 +1,26 @@
 use super::*;
 
+mod charter;
+
+/// The `role` commands `execute_store_on` leaves to this file: a role is
+/// added or removed by the service, and a charter edit is applied here.
+pub fn role_rest(
+    command: &RoleCommand,
+    store: &Store,
+    config: &Config,
+) -> Result<Output, CliError> {
+    match command {
+        RoleCommand::Charter {
+            command: CharterCommand::Apply { role, decision, by },
+        } => charter::apply(store, config, role, *decision, named(by)?),
+        RoleCommand::Add { .. } => Err(CliError::NeedsService("role add")),
+        RoleCommand::Remove { .. } => Err(CliError::NeedsService("role remove")),
+        RoleCommand::Mark { .. } | RoleCommand::Picture { .. } => {
+            unreachable!("matched in execute_store_on")
+        }
+    }
+}
+
 /// The `by` of a command whose record carries one: `ack`, `unpark`,
 /// `adopt`, `answer`, `settle`, `ticket close`, `ticket tier`, `ticket edit`,
 /// `ticket priority`, `miss` and `session record`.

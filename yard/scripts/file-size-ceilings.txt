@@ -760,19 +760,19 @@
 # t-194: the authority file and charter edits by decision (Roles R10) reach this file: its config, brief part or test fixtures
 1562 yard/src/cli/tests/decisions.rs
 # t-194: the authority file and charter edits by decision (Roles R10) reach this file: its config, brief part or test fixtures; a charter that is the authority file (by a link too) fails load, checked beside the authority check
-7197 yard/src/config.rs
+7196 yard/src/config.rs
 # t-194: the authority file and charter edits by decision (Roles R10) reach this file: its config, brief part or test fixtures
-2268 yard/src/service/authz.rs
+2267 yard/src/service/authz.rs
 # t-194: the authority file and charter edits by decision (Roles R10) reach this file: its config, brief part or test fixtures
-2768 yard/src/service/mod.rs
+2765 yard/src/service/mod.rs
 # t-194: the authority file and charter edits by decision (Roles R10) reach this file: its config, brief part or test fixtures
-3416 yard/src/service/server.rs
+3415 yard/src/service/server.rs
 # t-194: the authority file and charter edits by decision (Roles R10) reach this file: its config, brief part or test fixtures
 1600 yard/src/store/mod.rs
 # t-194: the authority file and charter edits by decision (Roles R10) reach this file: its config, brief part or test fixtures
 1808 yard/src/sync/tests.rs
 # t-194: the authority file and charter edits by decision (Roles R10) reach this file: its config, brief part or test fixtures
-9429 yard/src/worker/tests.rs
+9427 yard/src/worker/tests.rs
 # t-740: `yard export --topic` args (subcommand or --topic), its read routing and the client's --out write
 2270 yard/src/cli.rs
 # t-740: the `export --topic` arm (a read, as `read`) and its table row

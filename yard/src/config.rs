@@ -125,8 +125,7 @@ pub struct Config {
     /// section 4, "The stand-up").
     #[serde(skip)]
     pub standup: Standup,
-    /// `[roles] authority` and `authority_max_bytes` (`docs/design/roles.md`,
-    /// section 1).
+    /// `[roles] authority` and `authority_max_bytes` (roles.md, section 1).
     #[serde(skip)]
     pub authority: authority::Authority,
     /// `[pipeline.<name>]` and `[forms.<name>]`: read from the text by
@@ -268,9 +267,7 @@ fn with_role_files(
                 ),
             });
         }
-        if STANDUP_KEYS.contains(&name.as_str())
-            || authority::AUTHORITY_KEYS.contains(&name.as_str())
-        {
+        if authority::is_key(name) {
             return Err(ConfigError::Roles {
                 path: file.clone(),
                 message: format!("{name} is a key of [roles], not a role's name"),
@@ -722,9 +719,8 @@ pub struct Role {
     /// Config load fails when the charter is larger.
     #[serde(default = "default_charter_max_bytes")]
     pub charter_max_bytes: usize,
-    /// `[roles] authority_max_bytes`, put on every role by config load so
-    /// it counts in the role's brief sums. Not a key of a role's table.
-    #[serde(skip, default = "default_authority_max_bytes")]
+    /// `[roles] authority_max_bytes`, put on each role by config load.
+    #[serde(skip, default = "authority::default_max_bytes")]
     pub authority_max_bytes: usize,
     /// Whether the table sets `effort`, a key it no longer has: the effort
     /// is the picked entry's, on the `model` step. Set, config load fails.
@@ -879,7 +875,7 @@ impl Default for Role {
         Role {
             charter: None,
             charter_max_bytes: default_charter_max_bytes(),
-            authority_max_bytes: default_authority_max_bytes(),
+            authority_max_bytes: authority::default_max_bytes(),
             effort_set: false,
             commitments_cap: default_commitments_cap(),
             lessons_always_max_bytes: default_part_max_bytes(),
@@ -1089,12 +1085,7 @@ impl Role {
             ));
         }
         if let Some(path) = &self.charter {
-            let text = std::fs::read_to_string(path)
-                .map_err(|error| format!("[roles.{name}] charter {}: {error}", path.display()))?;
-            if let Some(fault) = authority::may_decide_fault(name, path, &text) {
-                return Err(fault);
-            }
-            let size = text.len() as u64;
+            let size = authority::charter_size(name, path)?;
             if size + CHARTER_WRAP_BYTES as u64 > self.charter_max_bytes as u64 {
                 return Err(format!(
                     "[roles.{name}] charter {} is {size} bytes, and with the \
@@ -1115,10 +1106,6 @@ fn default_part_max_bytes() -> usize {
 
 fn default_charter_max_bytes() -> usize {
     12000
-}
-
-fn default_authority_max_bytes() -> usize {
-    authority::DEFAULT_AUTHORITY_MAX_BYTES
 }
 
 fn default_subject_max_bytes() -> usize {
@@ -3779,10 +3766,7 @@ impl Config {
             }
         }
         config.role_order = table_order(text, "roles")?;
-        config.role_order.retain(|name| {
-            !STANDUP_KEYS.contains(&name.as_str())
-                && !authority::AUTHORITY_KEYS.contains(&name.as_str())
-        });
+        config.role_order.retain(|name| !authority::is_key(name));
         // A chair named must be a configured role (roles.md section 4).
         if chair_given
             && !config
@@ -3907,9 +3891,7 @@ impl Config {
                 resolve(path);
             }
         }
-        if let Some(path) = &mut config.authority.path {
-            resolve(path);
-        }
+        config.authority.path.iter_mut().for_each(resolve);
         for (name, role) in config.roles.iter_mut().flatten() {
             if let Some(path) = &mut role.charter {
                 resolve(path);
@@ -3917,24 +3899,7 @@ impl Config {
             role.authority_max_bytes = config.authority.max_bytes;
             role.check(name).map_err(serde::de::Error::custom)?;
         }
-        let charted = config
-            .roles
-            .iter()
-            .flatten()
-            .find(|(_, role)| role.charter.is_some());
-        config
-            .authority
-            .check(charted.map(|(name, _)| name.as_str()))
-            .map_err(serde::de::Error::custom)?;
-        for (name, role) in config.roles.iter().flatten() {
-            if let Some(fault) = role
-                .charter
-                .as_deref()
-                .and_then(|path| config.authority.clash(name, path))
-            {
-                return Err(serde::de::Error::custom(fault));
-            }
-        }
+        (config.authority.check_roles(&config.roles)).map_err(serde::de::Error::custom)?;
         config
             .models
             .check_families()
@@ -4327,27 +4292,7 @@ fn table_order(text: &str, table: &str) -> Result<Vec<String>, toml::de::Error> 
 
 #[cfg(test)]
 pub(crate) mod testing {
-    use std::path::Path;
-
-    /// The `## May decide` section every charter holds, for a test's charter.
-    pub(crate) const MAY_DECIDE: &str = "\n## May decide\n\n- Its own lane.\n";
-
-    /// Write an authority file in `dir` and return the `[roles]` table that
-    /// names it, for a config whose roles have charters.
-    pub(crate) fn authority(dir: &Path) -> String {
-        format!(
-            "\n[roles]\nauthority = {:?}\n",
-            authority_file(dir).display().to_string()
-        )
-    }
-
-    /// Write an authority file in `dir` and return its path.
-    pub(crate) fn authority_file(dir: &Path) -> std::path::PathBuf {
-        let path = dir.join("authority.md");
-        std::fs::write(&path, "## Kept for the owner\n\n- Credentials.\n").unwrap();
-        path
-    }
-
+    pub(crate) use super::authority::files::{MAY_DECIDE, authority, authority_file};
     /// The example config, `yard.example.toml`, with `database` as its
     /// database.
     pub(crate) fn text(database: &str) -> String {
@@ -4414,7 +4359,6 @@ mod tests {
         let charters = crate::testing::TempDir::new("config-chair", "charter");
         let charter = charters.join("c.md");
         std::fs::write(&charter, format!("# C\n{}", testing::MAY_DECIDE)).unwrap();
-        let authority = testing::authority_file(charters.path());
         let moved = |name: &str| {
             format!(
                 "[roles.{name}]\ncharter = {:?}\n\
@@ -4422,11 +4366,7 @@ mod tests {
                 charter.display().to_string()
             )
         };
-        let two = format!(
-            "[roles]\nauthority = {authority:?}\n\n{}\n{}",
-            moved("surveyor"),
-            moved("switchyard")
-        );
+        let two = testing::authority(charters.path()) + &moved("surveyor") + &moved("switchyard");
         let error = Config::parse(&with(&two), dir).unwrap_err().to_string();
         assert!(error.contains("standup_chair \"flywheel\""), "{error}");
         let chaired = two.replacen("[roles]\n", "[roles]\nstandup_chair = \"surveyor\"\n", 1);

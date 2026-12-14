@@ -584,15 +584,9 @@ pub fn authorize(
             ),
             _ => refuse("set a role's mark: only the role itself or admin may"),
         },
-        // A charter edit is applied by the role that ratified it, which the
-        // command checks; no lane, admin or owner applies one (roles.md
-        // section 1). `--by` is held to the caller's name before this.
         Command::Role {
             command: RoleCommand::Charter { .. },
-        } => match who {
-            Who::Role(_) => Ok(()),
-            _ => refuse("apply a charter edit: only the role that ratified it does"),
-        },
+        } => check(Ok(role), "apply a charter edit: only a role may"),
         // A picture (console-api.md, Amendment 2026-12-05 (6)): a role sets
         // only its own, by the name its token gives; the owner sets theirs on
         // the console. `--by` is held to the caller's name before this.
@@ -1312,13 +1306,8 @@ mod tests {
         row(&["events", "t-1"], &facts, "yyyyyyyy-");
         row(&["status"], &facts, "yyyyyyyy-");
         row(&["settings"], &facts, "-yyyy----");
-        // A charter edit is applied by the role that ratified it (roles.md
-        // section 1): no lane, worker, owner or admin.
-        row(
-            &["role", "charter", "apply", "flywheel", "--decision", "P-1"],
-            &facts,
-            "--yyy----",
-        );
+        let apply = ["role", "charter", "apply", "r", "--decision", "P-1"];
+        row(&apply, &facts, "--yyy----");
         // Setting a role's status line: the caller's name is checked against
         // `--role` outside the table, like `--by`.
         row(

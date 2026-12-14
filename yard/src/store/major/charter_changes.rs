@@ -6,7 +6,7 @@
 
 use serde_json::json;
 
-use super::{Store, StoreError};
+use crate::store::{Store, StoreError};
 
 /// The `audit` action of `yard role charter apply`.
 pub const CHARTER_CHANGED: &str = "charter.changed";

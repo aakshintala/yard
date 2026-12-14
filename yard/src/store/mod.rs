@@ -59,7 +59,6 @@ mod parks;
 mod pause;
 mod permissions;
 pub use permissions::{Asked, ExpiredWhy, PermissionAsk, PermissionRequest};
-mod charter_changes;
 mod pickups;
 mod pictures;
 mod posts;
