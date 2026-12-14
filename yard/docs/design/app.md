@@ -66,7 +66,7 @@ The menu bar is Rune's `native_menu`, with the standard items and these commands
 
 | Command | Key | What it does |
 |---|---|---|
-| New thread | Command-N | In a channel or a role's page, focuses its new-thread box. On Home, Inbox and System, opens General with its box focused. "No other screen offers it" is about controls on the screen; a menu command is not one. |
+| New thread | Command-N | In a channel or a role's page, focuses its new-thread box. On Home, Inbox and System, opens General with its box focused; that box reads "New thread" (console-api.md, the composer) and sends to General. "No other screen offers it" is about controls on the screen; a menu command is not one. |
 | Next thread, Previous thread | Option-Down, Option-Up | Walks the list the open thread was reached from (a channel, a role's page or Inbox), the list Back returns to. With no thread open, opens the first thread of the list on screen. Neither wraps. Disabled on Home and System, which hold no list of threads. |
 | Next thread that needs you | Option-Shift-Down | Opens the next Needs you entry that opens a thread, in Needs you order, from the open thread's place, wrapping at the end. Ticket pages are skipped. With none left it does nothing, and VoiceOver hears "Nothing needs you". |
 | Reply | Command-R | Focuses the open thread's reply box, with the selected post quoted above it, else the last post that is not an event: the reply carries `reply_to`, and Clear on the quote drops it. A thread's root is not quoted (console-api.md, "The root"), so a thread of one post is answered whole. The app has no post selection yet, so the last post is the one quoted. |

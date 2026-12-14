@@ -63,8 +63,10 @@ mod pickups;
 mod pictures;
 mod posts;
 mod push;
+mod question_card;
 mod quota;
 mod reach;
+mod reactions;
 mod receipts;
 mod reloads;
 mod review_trust;
@@ -196,8 +198,10 @@ pub use posts::{
     post_activations, post_headline, red_main_title, replaced_text_headline,
 };
 pub use push::{PUSH_FAILED, PUSH_REMOVED, PUSH_SUBSCRIBED, PushDevice, PushSwitches};
+pub use question_card::{ANSWER_MAX_BYTES, CardAnswer, QuestionCard};
 pub use quota::QuotaReading;
 pub use reach::{NewReach, Reach, ReachKind, RepoDecision, RepoDecisionState};
+pub use reactions::{AGREE, NOT_ONE_EMOJI, ReactionGroup, WINDOW_MS, check_emoji};
 pub use receipts::{ReceiptKey, command_hash};
 pub use review_trust::{
     REVIEW_ASKED_AGAIN, REVIEW_PASS_FENCED, REVIEW_RECEIPT, REVIEW_RECEIPT_REFUSED, REVIEW_WORKER,
@@ -1100,6 +1104,9 @@ pub(crate) mod testing {
                 headline: Some(headline.to_string()),
                 quiet: false,
                 detail: Some(detail.to_string()),
+                card: None,
+                card_text: None,
+                card_answer: None,
             })
             .unwrap()
     }
