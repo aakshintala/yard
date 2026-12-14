@@ -765,3 +765,11 @@
 9853 yard/src/conductor/drive.rs
 # t-530: job result event literals gain their `node` field, and the tests of a build's recorded node, with the merge of main
 19528 yard/tests/end_to_end.rs
+# t-740: `yard export --topic` args (subcommand or --topic), its read routing and the client's --out write
+2270 yard/src/cli.rs
+# t-740: the `export --topic` arm (a read, as `read`) and its table row
+2262 yard/src/service/authz.rs
+# t-740: yardd renders `export --topic`; names_a_path names its --out
+3413 yard/src/service/server.rs
+# t-740: testing::yardd_reply and set_replaces, test fixtures for the export tests
+1645 yard/src/store/mod.rs
