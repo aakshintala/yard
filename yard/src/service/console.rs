@@ -1053,8 +1053,7 @@ impl Console {
         let up_since = run.as_ref().map(|run| run.started_at.0);
         // A running job that started longer ago than `console.stuck_minutes`
         // in force counts as stuck.
-        let stuck_minutes = crate::settings::in_force(&config, &store)
-            .map_or_else(|_| config.stuck_minutes(), |now| now.stuck_minutes());
+        let stuck_minutes = crate::settings::in_force(&config, &store)?.stuck_minutes();
         let stuck_ms = i64::from(stuck_minutes) * 60 * 1000;
         // Tickets waiting on each host, by what refused them: each ticket
         // has at most one open row, so a row is a ticket.

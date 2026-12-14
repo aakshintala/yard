@@ -297,8 +297,7 @@
 # routes for GET/POST /api/settings and POST /api/passkeys/{id} (t-324)
 # O10 adds red_main_holds_merges (config, reload, hold, status, tests); the key must live beside the other repo keys
 # t-667 (repos.md S7): GET /api/system gives each host's cpu_pressure beside its other host fields
-# t-265: the stuck test reads console.stuck_minutes in force rather than a constant
-1716 yard/src/service/console.rs
+1715 yard/src/service/console.rs
 # t-184: GET /api/system gains `models`, section 5's measures (models.md), one line beside `quota`
 1706 yard/src/service/console.rs
 # t-265: its Console literal names stuck_minutes
@@ -792,8 +791,8 @@
 7219 yard/src/config.rs
 # t-265: the limits leave the code (settings 2) and the merge of main
 7633 yard/src/dispatcher.rs
-# t-265: the limits leave the code (settings 2) and the merge of main
-4629 yard/src/service/gate.rs
+# t-265: the limits leave the code (settings 2) and the merge of main; a test that the gate brakes by the factor it was given
+4681 yard/src/service/gate.rs
 # t-265: the limits leave the code (settings 2) and the merge of main
 2771 yard/src/service/mod.rs
 # t-265: the limits leave the code (settings 2) and the merge of main
@@ -804,5 +803,5 @@
 19394 yard/tests/end_to_end.rs
 # t-265: the limits leave the code (settings 2) and the merge of main
 2832 yard/tests/job_end.rs
-# t-265: the limits leave the code (settings 2) and the merge of main
-12653 yard/tests/service.rs
+# t-265: the limits leave the code (settings 2) and the merge of main; a test that a set limits.spend_factor is the admission brake's factor
+12693 yard/tests/service.rs

@@ -2285,6 +2285,46 @@ fn the_spend_brake_stops_a_ticket_past_spend_factor_times_the_median() {
     assert_eq!(world.tick(), [costly]);
 }
 
+/// A stored `limits.spend_factor` of 2 is the brake's factor at admission:
+/// a ticket at 2.5 times the median stops, though the default 8 lets it
+/// run, and `spend.stopped` records the 2.
+#[test]
+fn a_set_spend_factor_is_the_brakes_factor_and_the_stop_records_it() {
+    let mut world = World::new("brake-set-factor");
+    for title in ["m1", "m2", "m3"] {
+        let merged = world.ticket(title, TicketKind::Task);
+        spent_on(
+            &world.store,
+            merged,
+            JobKind::Build,
+            Some(Tier::Normal),
+            Some(1.0),
+        );
+        let merge = json!({"pr": 1, "commit": "m"});
+        world
+            .store
+            .append_event(merged, "merge.done", &merge)
+            .unwrap();
+        world.store.close_ticket(merged).unwrap();
+    }
+    let costly = world.ticket("costly", TicketKind::Task);
+    spent_on(
+        &world.store,
+        costly,
+        JobKind::Build,
+        Some(Tier::Normal),
+        Some(2.5),
+    );
+    world.ask(&["set", "limits.spend_factor", "2", "--why", "brake sooner"]);
+
+    assert_eq!(world.tick(), Vec::<TicketId>::new());
+    let events = world.store.events(costly).unwrap();
+    let stop = events.last().unwrap();
+    assert_eq!(stop.name, "spend.stopped");
+    assert_eq!(stop.payload["factor"], 2);
+    assert_ne!(2, SPEND_FACTOR, "the default would have let it run");
+}
+
 /// A started job of `kind` on `id` that cost `cost_usd`, picked under
 /// `tier` when one is given.
 fn spent_on(store: &Store, id: TicketId, kind: JobKind, tier: Option<Tier>, cost_usd: Option<f64>) {
