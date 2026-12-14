@@ -16,10 +16,12 @@ use crate::types::Tier;
 pub mod glob;
 pub mod limits;
 pub mod live;
+pub mod routes;
 
 pub use glob::Glob;
 pub use limits::{DEFAULT_STUCK_MINUTES, Limits};
 pub use live::Live;
+pub use routes::{Alerts, Questions, RoleList};
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -112,6 +114,9 @@ pub struct Config {
     /// it instead (console-api.md Amendment 15).
     #[serde(default)]
     pub alerts: Alerts,
+    /// The role each question kind parks for (pipeline.md section 2).
+    #[serde(default)]
+    pub questions: Questions,
     /// Required, but read as absent here so the error names the key: an
     /// empty `unknown_filer` fails the load below.
     #[serde(default)]
@@ -611,71 +616,6 @@ fn default_absent_minutes() -> u32 {
     30
 }
 
-/// `[alerts]` (console-api.md Amendment 15): the role each of five alerts
-/// from `yardd` goes to, and how long it may go unanswered by that role
-/// before the owner gets it.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Alerts {
-    /// A host is down, and its disk, memory and harness conditions.
-    #[serde(default = "default_machines_role")]
-    pub host: String,
-    /// GitHub does not answer for a repo.
-    #[serde(default = "default_machines_role")]
-    pub github_repo: String,
-    /// A required check has been queued too long.
-    #[serde(default = "default_machines_role")]
-    pub ci_queued: String,
-    /// A role reached its day's token cap.
-    #[serde(default = "default_pacing_role")]
-    pub token_cap: String,
-    /// An activation ended badly twice.
-    #[serde(default = "default_machines_role")]
-    pub activation_failed: String,
-    /// Minutes an alert may go unanswered by its role before the owner gets
-    /// it. At least 1.
-    #[serde(default = "default_owner_after_minutes")]
-    pub owner_after_minutes: u32,
-}
-
-impl Default for Alerts {
-    fn default() -> Alerts {
-        Alerts {
-            host: default_machines_role(),
-            github_repo: default_machines_role(),
-            ci_queued: default_machines_role(),
-            token_cap: default_pacing_role(),
-            activation_failed: default_machines_role(),
-            owner_after_minutes: default_owner_after_minutes(),
-        }
-    }
-}
-
-impl Alerts {
-    /// Each role key with its name, as the settings name them.
-    pub fn roles(&self) -> [(&'static str, &str); 5] {
-        [
-            ("host", &self.host),
-            ("github_repo", &self.github_repo),
-            ("ci_queued", &self.ci_queued),
-            ("token_cap", &self.token_cap),
-            ("activation_failed", &self.activation_failed),
-        ]
-    }
-}
-
-fn default_machines_role() -> String {
-    "switchyard".to_string()
-}
-
-fn default_pacing_role() -> String {
-    "flywheel".to_string()
-}
-
-fn default_owner_after_minutes() -> u32 {
-    60
-}
-
 /// `[tickets]`: who hears of a ticket whose filer is not a role, and how
 /// long a title may be.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -765,6 +705,10 @@ pub struct Role {
     /// list only.
     #[serde(default)]
     pub parks: Vec<String>,
+    /// Who ratifies a major decision of the role's own area when `--to` is
+    /// left out (roles.md section 2b). Unset, `routes::default_ratifier`.
+    #[serde(default)]
+    pub ratifier: Option<String>,
     /// Grants the role holds beyond the shared set (identities.md section
     /// 1). For a built-in role they add to its column's defaults.
     #[serde(default)]
@@ -886,6 +830,7 @@ impl Default for Role {
             factory_max_bytes: default_factory_max_bytes(),
             brief_max_bytes: default_brief_max_bytes(),
             parks: Vec::new(),
+            ratifier: None,
             may: Vec::new(),
             may_not: Vec::new(),
             model: None,
@@ -3428,6 +3373,8 @@ impl Config {
                 .as_ref()
                 .and_then(|console| console.yardd_replies_to.clone()),
             alerts: self.alerts.clone(),
+            questions: self.questions.clone(),
+            ratifiers: self.ratifiers(),
             workflow_diff_max_lines: self
                 .console
                 .as_ref()
@@ -4091,13 +4038,7 @@ impl Config {
                 config.triage()
             )));
         }
-        for (key, role) in config.alerts.roles() {
-            if !config.role_names().contains(&role) {
-                return Err(serde::de::Error::custom(format!(
-                    "[alerts] {key} = {role:?} names no configured role"
-                )));
-            }
-        }
+        routes::check(&config).map_err(serde::de::Error::custom)?;
         if config.alerts.owner_after_minutes == 0 {
             return Err(serde::de::Error::custom(
                 "[alerts] owner_after_minutes is 0: it is at least 1",
@@ -6512,8 +6453,8 @@ type = "merge"
         let alerts = Config::parse(&set, Path::new("")).unwrap().alerts;
         assert_eq!(
             (
-                alerts.host.as_str(),
-                alerts.token_cap.as_str(),
+                alerts.host.first(),
+                alerts.token_cap.first(),
                 alerts.owner_after_minutes
             ),
             ("machines", "surveyor", 5)

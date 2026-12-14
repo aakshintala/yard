@@ -232,7 +232,7 @@ A configured count then changes only when a host's hardware does, not when the w
 |---|---|
 | `checks_per_ticket` | Local checks per merged ticket: mean and 90th percentile |
 | `check_minutes` | Median and 90th percentile time of a check, and of a base run |
-| `slot_busy_pct` | Share of the time the host's build slots were held |
+| `slot_busy_pct` | Share of the time the host's build slots were held: held slot time over available slot time, where available is the `builds` cap in effect times how long it was in effect, summed over the window. Each change of a host's effective `builds` cap (`yard caps`, a reload, the worker's `capacity`) is recorded with the host, the cap and the time; before the first in the window, the cap read at its start, or the current cap when none is recorded. Held time counts only up to each interval's cap, so the share never passes 100 (D-181-5) |
 | `slot_wait_minutes` | Median and 90th percentile time a check waited for a slot |
 | `build_peak_mem_gb` | Median and most memory one build used, from the build's process group |
 | `slot_dir_gb` | Each slot directory's size |

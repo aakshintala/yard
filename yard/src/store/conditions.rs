@@ -2,22 +2,22 @@
 //! that clears by itself and holds tickets while it lasts. One record per
 //! condition, not per ticket; each ticket that waits on it is a holder. Its
 //! alert and the note that clears it are `yardd`'s posts to the role that
-//! can act, named by [`condition_roles`].
+//! can act, named by `[alerts]` (`config::Alerts::condition`).
 //!
 //! | Name | Waits on | Reaches |
 //! |---|---|---|
-//! | `github` | GitHub not answering | switchyard, and flywheel as well |
+//! | `github` | GitHub not answering | `[alerts] github` |
 //! | `github:<repo>` | GitHub not answering for the repo | `[alerts] github_repo` |
 //! | `host:<name>` | the host's worker not connected | no alert: worker.md's host alert covers it (D-341-1) |
 //! | `host:<name>:disk` | the host's disk under its floor, with work waiting | `[alerts] host` |
 //! | `host:<name>:memory` | the host's memory under its floor, with work waiting | `[alerts] host` |
 //! | `host:<name>:harness` | a ticket marked for the host whose step has no harness entry the host can run (D-164-1) | `[alerts] host` |
-//! | `main:<repo>` | the repo's main red | flywheel |
-//! | `release:<repo>` | the repo's newest counting release run red (order.md, Amendment 2026-12-09) | flywheel |
-//! | `ci:<repo>` | a ticket's head checks past `[waits] ci_minutes` | switchyard |
+//! | `main:<repo>` | the repo's main red | `[alerts] main` |
+//! | `release:<repo>` | the repo's newest counting release run red (order.md, Amendment 2026-12-09) | `[alerts] release` |
+//! | `ci:<repo>` | a ticket's head checks past `[waits] ci_minutes` | `[alerts] ci` |
 //! | `ci-queued:<repo>` | a required check queued past `ci_minutes` | `[alerts] ci_queued` |
-//! | `quota:<step>` | no entry of the step's model list may run on quota | flywheel |
-//! | `fit:<step>` | a ready ticket no host can run every step of: `<step>` is the earliest step any host cannot run, and each host is named with its own first such step (models.md M6) | `[alerts] host` |
+//! | `quota:<step>` | no entry of the step's model list may run on quota | `[alerts] quota` |
+//! | `fit:<step>` | a ready ticket no host can run every step of: `<step>` is the earliest step any host cannot run, and each host is named with its own first such step (models.md M6) | `[alerts] fit`, else `[alerts] host` |
 //!
 //! Each alert to a role is the root of a topic, which `yardd` closes with
 //! the clearing line when the condition ends (console-api.md Amendment 15).
@@ -66,18 +66,6 @@ pub struct WaitStat {
     pub open_secs: i64,
     /// The most tickets it held at once, over its spans in the window.
     pub peak_tickets: u32,
-}
-
-/// Who hears of condition `name` where no setting says: the role its
-/// alert and clearing line go to, and the other roles sent the same. The
-/// roles `[alerts]` names come from [`Store::condition_role`].
-pub fn condition_roles(name: &str) -> (&'static str, &'static [&'static str]) {
-    match name.split_once(':').map_or(name, |(kind, _)| kind) {
-        "github" if name == "github" => ("switchyard", &["flywheel"]),
-        "host" | "ci" | "fit" => ("switchyard", &[]),
-        "main" | "release" | "quota" => ("flywheel", &[]),
-        _ => (OWNER, &[]),
-    }
 }
 
 /// Which of Amendment 15's five alerts condition `name` raises, if one.
@@ -868,13 +856,26 @@ impl Store {
     /// with `body`. An alert from before alerts to a role were topics gets
     /// the clearing line as a note replying to it, as it did then.
     fn clear_alert(&self, name: &str, alert: i64, body: &str) -> Result<(), StoreError> {
-        let (role, also) = self.condition_roles_now(name);
-        for to in std::iter::once(role.as_str()).chain(also.iter().copied()) {
-            let root = match to == role {
-                true => Some(alert),
-                false => self.alert_copy(alert, to)?,
+        // The roles the alert went to, as it was raised: its own addressee,
+        // each copy kept for it, and each copy written before copies were
+        // kept, found by its text. None of it reads `[alerts]`, which may
+        // name other roles by now.
+        let role = self.condition_role(name);
+        let root = self.post(alert)?;
+        let mut roots = vec![(root.addressee.clone(), alert)];
+        for copy in self.alert_copies(name)? {
+            roots.push((self.post(copy)?.addressee, copy));
+        }
+        for (to, copy) in self.untracked_copies(&root)? {
+            if !roots.iter().any(|(_, kept)| *kept == copy) {
+                roots.push((to, copy));
+            }
+        }
+        for (to, root) in roots {
+            let to = match to.is_empty() {
+                true => role.clone(),
+                false => to,
             };
-            let Some(root) = root else { continue };
             let post = self.post(root)?;
             match self.is_root(&post)? {
                 true if self.refuse_closed(root).is_ok() => {
@@ -884,7 +885,7 @@ impl Store {
                 false => {
                     self.new_post(&NewPost {
                         sender: "yardd".to_string(),
-                        addressee: Some(to.to_string()),
+                        addressee: Some(to),
                         kind: PostKind::Note,
                         ticket: None,
                         reply_to: Some(root),
@@ -893,25 +894,23 @@ impl Store {
                 }
             }
         }
+        self.conn
+            .execute("DELETE FROM alert_copies WHERE key = ?1", [name])?;
         Ok(())
     }
 
-    /// The role condition `name`'s alert goes to: the one `[alerts]` names
-    /// for a host's guards, a repo's GitHub outage and a queued check, else
-    /// [`condition_roles`]'s.
+    /// The role condition `name`'s alert goes to: the first `[alerts]`
+    /// names for it, the owner when no key routes it.
     pub fn condition_role(&self, name: &str) -> String {
-        let alerts = &self.routing.alerts;
-        match alert_kind(name) {
-            Some(kind) => kind.role(alerts).to_string(),
-            None if name.starts_with("host:") && !host_wait(name) => alerts.host.clone(),
-            None if name.starts_with("fit:") => alerts.host.clone(),
-            None => condition_roles(name).0.to_string(),
-        }
+        self.condition_roles_now(name).0
     }
 
     /// [`Self::condition_role`] and the other roles sent the same.
-    fn condition_roles_now(&self, name: &str) -> (String, &'static [&'static str]) {
-        (self.condition_role(name), condition_roles(name).1)
+    fn condition_roles_now(&self, name: &str) -> (String, Vec<String>) {
+        match self.routing.alerts.condition(name) {
+            Some(list) => (list.first().to_string(), list.rest().to_vec()),
+            None => (OWNER.to_string(), Vec::new()),
+        }
     }
 
     /// Raise the open span of condition `name` to the tickets holding the
@@ -1064,7 +1063,7 @@ impl Store {
     }
 
     /// Write `yardd`'s `kind` post for condition `name` to its role and to
-    /// each other role [`condition_roles`] names, one post each: an alert
+    /// each other role `[alerts]` names for it, one post each: an alert
     /// is no topic, so it takes no copies. A clearing note replies to the
     /// alert its role was sent. Returns the role's post id.
     fn condition_post(
@@ -1081,7 +1080,7 @@ impl Store {
         // redactor's host mask would read "[host]" for each (models.md M6).
         self.keep_hosts.set(name.starts_with("fit:"));
         let _reset = ResetFlag(&self.keep_hosts);
-        for to in std::iter::once(role).chain(also.iter().copied()) {
+        for to in std::iter::once(role).chain(also.iter().map(String::as_str)) {
             let reply_to = match alert {
                 Some(alert) if to != role => self.alert_copy(alert, to)?,
                 alert => alert,
@@ -1104,8 +1103,12 @@ impl Store {
                 &[],
                 headline.as_deref(),
             )?;
-            if to == role {
-                first = post.id;
+            match to == role {
+                true => first = post.id,
+                // Kept, so the clearing finds it whatever `[alerts]` says
+                // by then.
+                false if kind == PostKind::Alert => self.keep_alert_copy(name, post.id)?,
+                false => {}
             }
         }
         Ok(first)
@@ -1162,6 +1165,27 @@ impl Store {
             )
             .optional()?)
     }
+
+    /// The copies of alert `root` to roles other than its own, whoever they
+    /// went to: yardd's alerts after it with its text. A copy written
+    /// before copies were kept in `alert_copies` is found only so.
+    fn untracked_copies(
+        &self,
+        root: &crate::store::Post,
+    ) -> Result<Vec<(String, i64)>, StoreError> {
+        Ok(self
+            .conn
+            .prepare(
+                "SELECT addressee, id FROM posts
+                 WHERE id > ?1 AND sender = 'yardd' AND kind = 'alert' AND body = ?2
+                   AND addressee IS NOT NULL AND addressee IS NOT ?3
+                 ORDER BY id",
+            )?
+            .query_map(params![root.id, root.body, root.addressee], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })?
+            .collect::<Result<_, _>>()?)
+    }
 }
 
 #[cfg(test)]
@@ -1182,6 +1206,121 @@ mod tests {
             .into_iter()
             .filter(|post| post.addressee == addressee)
             .collect()
+    }
+
+    /// The routing of a config with roles `ops`, `pace` and `design` added,
+    /// and `[alerts]` set by `alerts`.
+    fn routed(alerts: &str) -> crate::store::ParkRouting {
+        let text = format!(
+            "{}\n[roles.ops]\n\n[roles.pace]\n\n[roles.design]\n\n[alerts]\n{alerts}\n",
+            crate::config::testing::text("yard.db")
+        );
+        crate::config::Config::parse(&text, std::path::Path::new(""))
+            .unwrap()
+            .park_routing()
+    }
+
+    fn open_alerts(store: &Store, roles: &[&str]) -> Vec<bool> {
+        roles
+            .iter()
+            .map(|role| {
+                let [alert] = posts_to(store, role)
+                    .into_iter()
+                    .filter(|post| post.kind == PostKind::Alert)
+                    .collect::<Vec<_>>()
+                    .try_into()
+                    .unwrap_or_else(|posts| panic!("{role} has one alert: {posts:?}"));
+                store.topic(alert.id).unwrap().open
+            })
+            .collect()
+    }
+
+    /// console-api.md (Alerts a role acts on): each role a key lists after
+    /// the first gets a copy of the alert, and the alert's end closes every
+    /// copy, whatever `[alerts]` says by then.
+    #[test]
+    fn a_condition_alert_closes_the_copies_it_wrote_after_the_routes_change() {
+        let (mut store, _) = store();
+        store
+            .set_routing(routed("main = [\"ops\", \"pace\"]"))
+            .unwrap();
+        let t = ticket(&store, "a", &[]).id;
+        store.condition_hold("main:r", t).unwrap();
+        assert!(store.condition_alert("main:r", 0, Some("test")).unwrap());
+        assert_eq!(open_alerts(&store, &["ops", "pace"]), [true, true]);
+        // A reload drops pace from the key, and adds design.
+        store
+            .set_routing(routed("main = [\"ops\", \"design\"]"))
+            .unwrap();
+        assert!(store.condition_release("main:r", t).unwrap());
+        assert_eq!(open_alerts(&store, &["ops", "pace"]), [false, false]);
+        assert!(
+            posts_to(&store, "design").is_empty(),
+            "no copy was written to design, so nothing clears there"
+        );
+    }
+
+    /// F-3469, F-3476: an alert raised before copies were kept has its
+    /// flywheel copy only as a post. The alert's end closes it, whatever
+    /// `[alerts] github` lists by then.
+    #[test]
+    fn a_github_alert_from_before_copies_were_kept_closes_its_copy_after_a_route_change() {
+        for github in ["[\"ops\", \"pace\"]", "\"ops\""] {
+            let (mut store, _) = store();
+            let t = ticket(&store, "a", &[]).id;
+            store.condition_hold("github", t).unwrap();
+            assert!(store.condition_alert("github", 0, Some("down")).unwrap());
+            assert_eq!(
+                open_alerts(&store, &["switchyard", "flywheel"]),
+                [true, true]
+            );
+            // The upgrade: no copy was recorded for the alert before it.
+            store.conn.execute("DELETE FROM alert_copies", []).unwrap();
+            store
+                .set_routing(routed(&format!("github = {github}")))
+                .unwrap();
+            assert!(store.condition_release("github", t).unwrap());
+            assert_eq!(
+                open_alerts(&store, &["switchyard", "flywheel"]),
+                [false, false],
+                "github = {github}"
+            );
+        }
+    }
+
+    /// The five alerts that are not conditions' own: a key's list reaches
+    /// every role, and the cause's end closes each copy.
+    #[test]
+    fn a_role_alert_goes_to_every_role_its_key_lists_and_ends_with_all_of_them() {
+        let (mut store, _) = store();
+        store
+            .set_routing(routed("host = [\"ops\", \"pace\", \"ops\"]"))
+            .unwrap();
+        store.waiter_opened("ops", None).unwrap();
+        let raise = || crate::store::alerts::Raise {
+            kind: crate::store::alerts::AlertKind::Host,
+            key: "host box".to_string(),
+            card: crate::store::cards::Card {
+                first: "Box is down".to_string(),
+                means: "One ticket waits.".to_string(),
+                act: Vec::new(),
+                evidence: Vec::new(),
+                detail: None,
+                key: None,
+            },
+            ticket: None,
+            subject: None,
+            away: None,
+        };
+        store.raise_alert(raise()).unwrap().expect("an alert");
+        assert_eq!(open_alerts(&store, &["ops", "pace"]), [true, true]);
+        // The copy is a fault alert too: its holder cannot close it early.
+        let copy = posts_to(&store, "pace")[0].id;
+        assert!(store.close_topic(copy, "pace", Some("done")).is_err());
+        // The routes change before the cause ends.
+        store.set_routing(routed("host = \"ops\"")).unwrap();
+        assert_eq!(store.end_alerts("host box", "Box is back").unwrap(), 1);
+        assert_eq!(open_alerts(&store, &["ops", "pace"]), [false, false]);
     }
 
     #[test]
