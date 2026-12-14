@@ -238,14 +238,15 @@ A device that holds both the installed page and the app would be sent each notif
 
 ## The box on iPhone
 
-The reply box and the new-thread box on iPhone take the whole width, so the text has room. Nothing but the text field sits beside it.
+The reply box and the new-thread box on iPhone take the whole width, so the text has room. Its controls are icons, and Photo and File sit in a + menu.
 
 | State | What shows |
 |---|---|
-| Not focused | One row: a + button, the text field with its placeholder, and the paste control when the system offers one. There is no Send button while the box is empty |
-| Focused | The box grows upward into a card the width of the screen. The text field is on top, at full width, and grows as text is typed, up to 40% of the screen's height. Under it is one row of controls: + at the left, then the paste control, and Send at the right as an arrow icon, dimmed while the box holds no text and no file. The tab bar is hidden while the keyboard is up, and shows again when the box loses focus |
+| Not focused | One row: a + button, the text field, the paste control when the system offers one, and Send as an arrow icon while the box holds text or a file. An empty box has no Send. A draft longer than one line shows its first line, cut with an ellipsis |
+| Focused | The box grows upward into a card the width of the screen. The text field is on top, at full width, and grows as text is typed, up to 40% of the screen's height. Under it is one row of controls: + at the left, then the paste control, and Send at the right as an arrow icon, dimmed while the box holds no text and no file. The tab bar is hidden while the box is focused, and only then: another field's keyboard, such as Search's, leaves it shown |
+| Leaving the card | A tap outside the card, a scroll of the thread or channel, or the keyboard's own dismissal ends focus and returns the box to its one row. The draft, its text and its files, stays |
 | The + menu | Rune's menu, anchored to +: "Photo" (the photo library) and "File" (the Files picker). A later attach source joins this menu, not the row |
-| Attached files | Their chips show above the text field, inside the card |
+| Attached files | Their chips show above the box in both states: above the one row, and inside the card above the text field |
 
 - Every control in the row is an icon of 22px with a target of at least 44 by 44 points, and a VoiceOver label: "Attach", "Paste" and "Send".
 - The paste control stays in the row and never goes in the menu, because the system draws it and requires it to be on screen.
