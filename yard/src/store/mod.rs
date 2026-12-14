@@ -565,6 +565,9 @@ pub struct Store {
     /// what a lane's reads of the session log are held to (harness.md
     /// section 3).
     caller_job: Option<String>,
+    /// The `[quota]` keys a condition's detail reads readings with: their
+    /// floors and how old a feed reading may be (models.md section 3).
+    quota: crate::config::Quota,
     /// `[owner] once_days`: how long a topic's `once` record, or a pending
     /// one, holds from when it was written.
     once_days: i64,
@@ -633,6 +636,7 @@ impl Store {
             .with_forms(config)
             .with_redactor(crate::ports::github::redact::Known::from_config(config))
             .with_tools_repo(config.tools.as_ref().map(|tools| tools.repo.clone()))
+            .with_quota(config.quota.clone())
             .with_once_days(config.owner.once_days)
             // Until a caller that hears the workers says otherwise, a host
             // that runs through a worker is taken to take only marked
@@ -698,6 +702,7 @@ impl Store {
             activation: None,
             caller: None,
             caller_job: None,
+            quota: Default::default(),
             once_days: i64::from(decision_life::ONCE_DAYS),
         };
         store.migrate()?;
