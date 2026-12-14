@@ -40,16 +40,16 @@ pub(super) fn summary_fault(value: &Value, required: bool) -> Option<String> {
     Some(format!("`summary`: {fault}; it must be {RULE}"))
 }
 
+/// What `stop_basis` works out: the stopping job, the built cause with its
+/// second part, and the Cause.
+type StopBasis = (Option<Handoff>, Option<(String, String)>, String);
+
 impl Store {
     /// The job that stopped at `row`, the cause built for `reason` from the
     /// stop's record, and the Cause (the stopping job's `summary`, else the
     /// built cause, else the reason's headline). The one place the Cause is
     /// worked out: the notice and `GET /api/system`'s Parked row both read it.
-    fn stop_basis(
-        &self,
-        row: &EventRow,
-        reason: &str,
-    ) -> Result<(Option<Handoff>, Option<(String, String)>, String), StoreError> {
+    fn stop_basis(&self, row: &EventRow, reason: &str) -> Result<StopBasis, StoreError> {
         let events = self.events(row.ticket)?;
         let before: Vec<&EventRow> = events.iter().filter(|e| e.seq < row.seq).collect();
         let job = self.stopping_handoff(&before)?;

@@ -985,7 +985,7 @@ fn a_resume_whose_reply_was_lost_but_was_taken_shows_running() {
 
 #[test]
 fn a_pause_that_never_arrived_says_so_once_the_read_shows_yard_still_running() {
-    let (_, mut rt) = lost_write(
+    let (_, rt) = lost_write(
         SYSTEM,
         SYSTEM,
         false,
