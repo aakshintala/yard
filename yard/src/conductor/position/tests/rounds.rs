@@ -819,16 +819,21 @@ fn a_claims_only_fix_with_no_commit_goes_to_verify() {
 }
 
 /// t-803: every fix round counts toward the round limit, though none
-/// changed the head.
+/// changed the head. A claims-only fix adds no finding, and a finding two
+/// verifies leave open is stuck, so the history is the one the existing
+/// round-limit test uses: a verify that keeps a different finding open after
+/// each fix. The fix events here are claims-only at one head.
 #[test]
 fn fix_rounds_with_no_change_reach_the_round_limit_and_park() {
     let mut events = up_to_review(&[1]);
     for n in 1..=5u32 {
         let finding = i64::from(n);
         events.push(claims_only_fix(n, &[(finding, &format!("line {n}"))]));
-        // Each verify closes the finding judged and keeps a new one open,
-        // so no finding is stuck and no two fixes claim the same.
+        assert_eq!(at(&events, None), Position::Run(Step::Verify));
         events.push(verified_at_c1(200 + finding, &[finding + 1]));
+        if n < 5 {
+            assert_eq!(at(&events, None), Position::Run(Step::Fix));
+        }
     }
     let derived = position(TicketKind::Task.into(), &events, None);
     assert_eq!(derived.rounds.round, 6);
@@ -838,29 +843,92 @@ fn fix_rounds_with_no_change_reach_the_round_limit_and_park() {
     }
 }
 
-/// t-803: the verifies between three claims-only fixes with the same head
-/// and claims do not break the run: they park `no_progress`, before the
-/// round limit.
+/// t-803: the t-350 history, claims-only fixes at one head with no verify
+/// run between them, parks `no_progress` at the third, whatever the job
+/// and round of each. Each fix on its own goes to the verify.
 #[test]
-fn claims_only_fixes_with_verifies_between_park_no_progress_before_the_round_limit() {
+fn three_claims_only_fixes_in_a_row_park_no_progress_at_the_third() {
     let mut events = up_to_review(&[1]);
     for n in 1..=3u32 {
         events.push(claims_only_fix(n, &[(1, "fine")]));
-        if n < 3 {
-            events.push(verified_at_c1(200 + i64::from(n), &[1]));
+        match (n, at(&events, None)) {
+            (3, Position::Park(report)) => {
+                assert_eq!(report.reason, ParkReason::NoProgress);
+                assert!(
+                    report
+                        .seen
+                        .starts_with("the last 3 events are the same: fix.done")
+                );
+            }
+            (3, other) => panic!("expected a no_progress park, got {other:?}"),
+            (_, position) => assert_eq!(position, Position::Run(Step::Verify)),
         }
     }
-    let derived = position(TicketKind::Task.into(), &events, None);
-    assert!(derived.rounds.round < 6);
-    match derived.position {
-        Position::Park(report) => {
-            assert_eq!(report.reason, ParkReason::NoProgress);
-            assert!(
-                report
-                    .seen
-                    .starts_with("the last 3 events are the same: fix.done")
-            );
-        }
+}
+
+/// t-803: with a verify between the fixes, a finding the verifies leave
+/// open is stuck at the second verify, before a third equal fix could be
+/// dispatched: `finding_stuck` stands, and no `no_progress` is owed.
+#[test]
+fn verifies_between_equal_claims_only_fixes_park_finding_stuck_first() {
+    let mut events = up_to_review(&[1]);
+    events.push(claims_only_fix(1, &[(1, "fine")]));
+    events.push(verified_at_c1(201, &[1]));
+    assert_eq!(at(&events, None), Position::Run(Step::Fix));
+    events.push(claims_only_fix(2, &[(1, "fine")]));
+    events.push(verified_at_c1(202, &[1]));
+    match at(&events, None) {
+        Position::Park(report) => assert_eq!(report.reason, ParkReason::FindingStuck),
+        other => panic!("expected a finding_stuck park, got {other:?}"),
+    }
+}
+
+/// t-803: the verify, review, evidence and smell events between two equal
+/// fixes neither join nor break the run: the third equal fix parks
+/// `no_progress`, and none of those events counts as a fix itself.
+#[test]
+fn events_between_equal_fixes_neither_join_nor_break_the_run() {
+    let between = |n: i64| {
+        vec![
+            verified_at_c1(300 + n, &[1]),
+            Event::Reviewed {
+                node: None,
+                job: JobId(400 + n),
+                review: ReviewId(n),
+                commit: sha("c1"),
+                findings: vec![FindingId(1)],
+                kind: ReviewKind::Code,
+                causes: vec![Cause::Implementation],
+            },
+            Event::FindingEvidence {
+                job: JobId(500 + n),
+                finding: FindingId(1),
+                text: "evidence".to_string(),
+            },
+            Event::PipelineSmell {
+                job: JobId(600 + n),
+                finding: FindingId(1),
+                smell: "smell".to_string(),
+                line: "l".to_string(),
+                why: "w".to_string(),
+            },
+        ]
+    };
+    let count = |events: &[Event]| Facts::fold(events).repeated.map(|(_, n)| n);
+    let mut events = up_to_review(&[1]);
+    events.push(claims_only_fix(1, &[(1, "fine")]));
+    for n in 1..=2u32 {
+        events.extend(between(i64::from(n)));
+        assert_eq!(
+            count(&events),
+            Some(n),
+            "events between fixes joined the run"
+        );
+        events.push(claims_only_fix(n + 1, &[(1, "fine")]));
+        assert_eq!(count(&events), Some(n + 1));
+    }
+    match at(&events, None) {
+        Position::Park(report) => assert_eq!(report.reason, ParkReason::NoProgress),
         other => panic!("expected a no_progress park, got {other:?}"),
     }
 }
