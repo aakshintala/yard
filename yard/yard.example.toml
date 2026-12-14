@@ -497,6 +497,12 @@ worker_token_days = 30
 # [roles]
 # standup_chair = "flywheel"
 # standup_wait_minutes = 30
+# The authority file, the owner's alone: carried whole before the charter in
+# every brief, and yard role charter apply never writes it. Required once a
+# role has a charter. Its cap counts in each role's sum within
+# brief_max_bytes.
+# authority = "authority.md"
+# authority_max_bytes = 6000
 #
 # roles.d/coordinator.toml, every key optional:
 # Open commitments the role may have at most. Default 30.

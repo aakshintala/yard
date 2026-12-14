@@ -5518,6 +5518,28 @@ fn under_on_settle_is_any_roles_and_carries_its_name() {
     assert_eq!(last_by(&world, a), ("unparked".into(), "switchyard".into()));
 }
 
+/// A charter and the authority file every brief carries before it, written
+/// to temp files: the charter's path, to remove, and the `[roles]` and
+/// `[roles.coordinator]` tables that name them.
+fn coordinator_role(name: &str) -> (std::path::PathBuf, String) {
+    let charter = hermetic::temp_path(&format!("{name}-charter.md"));
+    std::fs::write(
+        &charter,
+        "# Coordinator\n\n## May decide\n\n- Its own lane.\n",
+    )
+    .unwrap();
+    let authority = hermetic::temp_path(&format!("{name}-authority.md"));
+    std::fs::write(&authority, "# Authority\n\nThe owner's rules.\n").unwrap();
+    let tables = format!(
+        "\n[roles]\nauthority = {:?}\n\n[roles.coordinator]\ncharter = {:?}\n\
+         max_tokens_per_day = 1000000\n\
+         model = {{ model = \"model-a\", effort = \"medium\", family = \"family-a\" }}\n",
+        authority.display().to_string(),
+        charter.display().to_string()
+    );
+    (charter, tables)
+}
+
 /// [`enforcing`] under `on`, with `tables` added to the config.
 fn enforcing_with(name: &str, tables: &str) -> World {
     let tables = tables.to_string();
@@ -9488,16 +9510,8 @@ fn under_on_a_role_marks_a_miss_on_its_own_post_with_its_own_token() {
 /// counts the role's stamped notes that reply to nothing.
 #[test]
 fn a_post_with_an_activation_token_is_stamped_and_counted_as_an_unprompted_note() {
-    let charter = hermetic::temp_path("stamp-charter.md");
-    std::fs::write(&charter, "# Coordinator\n\nCoordinate.\n").unwrap();
-    let world = enforcing_with(
-        "stamp",
-        &format!(
-            "\n[roles.coordinator]\ncharter = {:?}\nmax_tokens_per_day = 1000000\n\
-             model = {{ model = \"model-a\", effort = \"medium\", family = \"family-a\" }}\n",
-            charter.display().to_string()
-        ),
-    );
+    let (charter, roles) = coordinator_role("stamp");
+    let world = enforcing_with("stamp", &roles);
     let store = Store::open(&world.config().database, world.clock.clone())
         .unwrap()
         .with_routing(world.config().park_routing());
@@ -9634,16 +9648,8 @@ fn activation_cost_quality_lists_each_figure_with_its_ids() {
 /// run` is: a role's own token, outside an activation, is refused.
 #[test]
 fn job_wait_is_refused_to_a_role_token_outside_an_activation() {
-    let charter = hermetic::temp_path("wait-charter.md");
-    std::fs::write(&charter, "# Coordinator\n\nCoordinate.\n").unwrap();
-    let world = enforcing_with(
-        "wait",
-        &format!(
-            "\n[roles.coordinator]\ncharter = {:?}\nmax_tokens_per_day = 1000000\n\
-             model = {{ model = \"model-a\", effort = \"medium\", family = \"family-a\" }}\n",
-            charter.display().to_string()
-        ),
-    );
+    let (charter, roles) = coordinator_role("wait");
+    let world = enforcing_with("wait", &roles);
     let store = Store::open(&world.config().database, world.clock.clone())
         .unwrap()
         .with_routing(world.config().park_routing());
@@ -9687,16 +9693,8 @@ fn job_wait_is_refused_to_a_role_token_outside_an_activation() {
 /// admin reads any.
 #[test]
 fn a_journal_line_needs_an_activation_token_and_a_role_reads_only_its_own() {
-    let charter = hermetic::temp_path("journal-charter.md");
-    std::fs::write(&charter, "# Coordinator\n\nCoordinate.\n").unwrap();
-    let world = enforcing_with(
-        "journal",
-        &format!(
-            "\n[roles.coordinator]\ncharter = {:?}\nmax_tokens_per_day = 1000000\n\
-             model = {{ model = \"model-a\", effort = \"medium\", family = \"family-a\" }}\n",
-            charter.display().to_string()
-        ),
-    );
+    let (charter, roles) = coordinator_role("journal");
+    let world = enforcing_with("journal", &roles);
     let store = Store::open(&world.config().database, world.clock.clone())
         .unwrap()
         .with_routing(world.config().park_routing());
@@ -9819,16 +9817,8 @@ fn a_role_searches_and_queries_the_store_and_a_lane_may_not() {
 /// the label `improve` in `yard ticket list`.
 #[test]
 fn an_improve_token_runs_only_the_runs_writes_and_its_refusals_are_recorded() {
-    let charter = hermetic::temp_path("improve-charter.md");
-    std::fs::write(&charter, "# Coordinator\n\nCoordinate.\n").unwrap();
-    let world = enforcing_with(
-        "improve-scope",
-        &format!(
-            "\n[roles.coordinator]\ncharter = {:?}\nmax_tokens_per_day = 1000000\n\
-             model = {{ model = \"model-a\", effort = \"medium\", family = \"family-a\" }}\n",
-            charter.display().to_string()
-        ),
-    );
+    let (charter, roles) = coordinator_role("improve");
+    let world = enforcing_with("improve-scope", &roles);
     let store = Store::open(&world.config().database, world.clock.clone())
         .unwrap()
         .with_routing(world.config().park_routing());
@@ -12332,15 +12322,8 @@ fn a_repo_with_no_release_hold_makes_neither_read_and_merges_as_before() {
 /// the expiry message. Nothing here fakes the ask command or its answer.
 #[test]
 fn a_prompt_goes_from_the_supervisor_through_yardd_to_the_owner_and_back() {
-    let charter = hermetic::temp_path("perm-charter.md");
-    std::fs::write(&charter, "# Coordinator\n\nCoordinate.\n").unwrap();
-    let world = World::with("perm-real", |text| {
-        format!(
-            "{text}\n[roles.coordinator]\ncharter = {:?}\nmax_tokens_per_day = 1000000\n\
-             model = {{ model = \"model-a\", effort = \"medium\", family = \"family-a\" }}\n",
-            charter.display().to_string()
-        )
-    });
+    let (charter, roles) = coordinator_role("perm");
+    let world = World::with("perm-real", |text| format!("{text}{roles}"));
     let store = Store::open(&world.config().database, world.clock.clone())
         .unwrap()
         .with_routing(world.config().park_routing());

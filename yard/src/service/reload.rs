@@ -168,6 +168,7 @@ pub(crate) mod tests {
             &format!("{briefs:?}"),
             1,
         );
+        let text = text + &crate::config::testing::authority(dir);
         let path = dir.join("yard.toml");
         std::fs::write(&path, edit(text)).unwrap();
         path
