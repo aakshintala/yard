@@ -1046,6 +1046,25 @@ mod tests {
     #[test]
     fn a_channel_draws_one_entry_per_thread_in_started_order() {
         let fake = Arc::new(Fake::console());
+        // The empty text wraps to two lines in the phone's box, so the long root of 85 would push
+        // the list past its window. A list that sticks to the foot cuts its first row, and a cut
+        // row draws differently on the Mac and on Linux. Cut that root short, keeping its
+        // "Show more", so the drawing holds every row whole.
+        let mut body: Value = serde_json::from_str(&crate::fixtures::topics::page(
+            crate::fixtures::topics::THREADS,
+            "work=identities",
+        ))
+        .unwrap();
+        for t in body["topics"].as_array_mut().unwrap() {
+            if t["id"] == 85 {
+                let first = t["root_text"].as_str().unwrap().split("\n\n").next().unwrap();
+                t["root_text"] = first.into();
+            }
+        }
+        fake.serve(
+            "/api/topics?work=identities&state=any&order=started",
+            body.to_string(),
+        );
         let mut rt = opened(&fake, PHONE, "channel-identities");
         assert!(
             fake.asked().contains(&format!(
