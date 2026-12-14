@@ -319,11 +319,12 @@ impl Store {
         opening: &str,
         handed_by: Option<&str>,
     ) -> Result<Post, StoreError> {
-        let (card, key, ticket): (String, String, Option<i64>) = self.conn.query_row(
-            "SELECT card, key, ticket FROM role_alerts WHERE id = ?1",
-            [id],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-        )?;
+        let (card, key, ticket, role_post): (String, String, Option<i64>, Option<i64>) =
+            self.conn.query_row(
+                "SELECT card, key, ticket, post FROM role_alerts WHERE id = ?1",
+                [id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )?;
         let mut card: Card = serde_json::from_str(&card)?;
         card.means = match card.means.is_empty() {
             true => opening.to_string(),
@@ -336,6 +337,12 @@ impl Store {
             None,
             &card.keyed(&key),
         )?;
+        // The card's list went on in replies in the role's topic: the
+        // owner's topic holds them too (D-527-1).
+        if let Some(root) = role_post {
+            let more = self.continuations(root)?;
+            self.continue_card(&post, &more)?;
+        }
         if let Some(role) = handed_by {
             self.add_member(post.id, role, YARDD)?;
         }

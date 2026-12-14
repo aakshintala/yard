@@ -225,6 +225,24 @@ pub fn compacted_card(
 }
 
 impl Store {
+    /// The texts of the replies that continue the card `root`'s list
+    /// ([`Store::continue_card`]), in the order written: what a card copied
+    /// to the owner carries over, so that its "Continued in n more posts"
+    /// is true in its own topic (D-527-1).
+    pub(super) fn continuations(&self, root: i64) -> Result<Vec<String>, StoreError> {
+        let mut statement = self.conn.prepare(
+            "SELECT body FROM posts
+             WHERE topic = ?1 AND reply_to = ?1 AND kind = 'reply' AND sender = ?2
+               AND body GLOB 'Part [0-9]* of [0-9]*.*'
+             ORDER BY id",
+        )?;
+        let bodies = statement
+            .query_map(rusqlite::params![root, super::commitments::YARDD], |row| {
+                row.get(0)
+            })?;
+        Ok(bodies.collect::<Result<_, _>>()?)
+    }
+
     /// Write each of `more` as a reply from `yardd` to the card `post`, in
     /// its topic and to the same role, in the caller's transaction, so that
     /// the role the card wakes finds its list whole (D-527-1).
@@ -256,7 +274,7 @@ mod tests {
         let mut out = HashSet::new();
         for line in lines.lines() {
             // The list's own lines: its head, its last line, a part's first.
-            if ["A-", "Part ", "Continued ", "card: "]
+            if ["A-", "Part ", "Continued ", "card: ", "activation A-"]
                 .iter()
                 .any(|own| line.starts_with(own))
             {
@@ -385,5 +403,211 @@ mod tests {
         assert_eq!(topic.replies.len(), more.len());
         let expected: HashSet<String> = writes.iter().cloned().collect();
         assert_eq!(named(&all), expected);
+    }
+    // The tests below end real activations, so that the lists come from
+    // the store's own record of what each wrote.
+
+    use crate::store::activations::{Activating, Ended};
+    use crate::store::posts::PostFilter;
+    use crate::store::{Exit, ParkRouting, Started};
+
+    /// 9,000 writes, none next to another: a grouped list well over a post.
+    fn long_list() -> Vec<String> {
+        (0..9000)
+            .map(|n| format!("post P-{}", 100 + 2 * n))
+            .collect()
+    }
+
+    /// A store where surveyor activates and switchyard, which takes the
+    /// alerts of a failed activation, is waiting.
+    fn routed() -> (Store, std::sync::Arc<crate::ports::clock::fake::FakeClock>) {
+        let (store, clock) = crate::store::testing::store();
+        let mut routing = ParkRouting {
+            roles: vec!["surveyor".to_string(), "switchyard".to_string()],
+            ..ParkRouting::default()
+        };
+        routing.activating.insert(
+            "surveyor".to_string(),
+            Activating {
+                wake_on: Vec::new(),
+                max_parallel: 3,
+                max_minutes: 30,
+                max_tokens_per_day: None,
+                improve_every_hours: 0,
+                always_max_bytes: 8000,
+            },
+        );
+        let store = store.with_routing(routing);
+        store.waiter_opened("switchyard", None).unwrap();
+        (store, clock)
+    }
+
+    /// A running activation of surveyor on `subject`, a restart of `retry_of`
+    /// when given, that wrote `writes`.
+    fn wrote(store: &Store, writes: &[String], retry_of: Option<i64>) -> i64 {
+        let id = match retry_of {
+            // The note that opened the subject queued it already.
+            None => {
+                let queued = store.startable_activations().unwrap();
+                queued.iter().find(|row| row.role == "surveyor").unwrap().id
+            }
+            Some(first) => {
+                store
+                    .startable_activations()
+                    .unwrap()
+                    .into_iter()
+                    .find(|row| row.retry_of == Some(first))
+                    .unwrap()
+                    .id
+            }
+        };
+        let row = store.activation(id).unwrap();
+        let started = Started {
+            key: row.job_key(),
+            ..Started::default()
+        };
+        store.mark_running(id, &started).unwrap();
+        for write in writes {
+            let reference: i64 = write.rsplit('-').next().unwrap().parse().unwrap();
+            store
+                .conn
+                .execute(
+                    "INSERT INTO writes (kind, ref, op, activation, at)
+                     VALUES ('post', ?1, 'new', ?2, 0)",
+                    rusqlite::params![reference, id],
+                )
+                .unwrap();
+        }
+        id
+    }
+
+    /// A note from the owner to surveyor: it queues an activation.
+    fn subject(store: &Store) {
+        store
+            .new_post(&NewPost {
+                sender: "owner".to_string(),
+                addressee: Some("surveyor".to_string()),
+                kind: PostKind::Note,
+                ticket: None,
+                reply_to: None,
+                body: "Look at this.".to_string(),
+            })
+            .unwrap();
+    }
+
+    /// The alerts `yardd` wrote to `to`.
+    fn alerts_to(store: &Store, to: &str) -> Vec<Post> {
+        let filter = PostFilter {
+            addressee: to,
+            after: 0,
+            kind: Some(PostKind::Alert),
+            open_questions: false,
+        };
+        store
+            .read_posts(&filter)
+            .unwrap()
+            .into_iter()
+            .filter(|post| post.kind == PostKind::Alert && post.sender == "yardd")
+            .collect()
+    }
+
+    /// Every write named by the topic of `root`, its detail and its
+    /// replies, checked to be what the detail says follows it.
+    fn topic_writes(store: &Store, root: i64) -> HashSet<String> {
+        let topic = store.topic(root).unwrap();
+        let detail = topic.root.detail.clone().unwrap();
+        let mut all = detail.clone();
+        for (k, reply) in topic.replies.iter().enumerate() {
+            assert_eq!(reply.sender, "yardd");
+            assert!(
+                reply.body.starts_with(&format!("Part {} of ", k + 1)),
+                "{:.40}",
+                reply.body
+            );
+            all.push('\n');
+            all.push_str(&reply.body);
+        }
+        let n = topic.replies.len();
+        assert!(n >= 1, "the list fits the detail: make it longer");
+        let follow = match n {
+            1 => "Continued in 1 more post in this topic.".to_string(),
+            _ => format!("Continued in {n} more posts in this topic."),
+        };
+        assert!(
+            detail.contains(&follow),
+            "{n} replies, detail ends {:?}",
+            &detail[detail.len().saturating_sub(120)..]
+        );
+        named(&all)
+    }
+
+    fn ended(store: &Store, id: i64, exit: Exit) {
+        store.end_activation(id, exit, &Ended::default()).unwrap();
+    }
+
+    /// D-527-1, through an activation's end: a compacted end of an
+    /// activation with a long list writes the alert and its parts.
+    #[test]
+    fn a_compacted_end_writes_every_write_in_the_alerts_topic() {
+        let (store, _) = routed();
+        let writes = long_list();
+        subject(&store);
+        let id = wrote(&store, &writes, None);
+        ended(&store, id, Exit::Compacted);
+        let [alert] = alerts_to(&store, "surveyor").try_into().unwrap();
+        let expected: HashSet<String> = writes.iter().cloned().collect();
+        assert_eq!(topic_writes(&store, alert.id), expected);
+    }
+
+    /// The second compacted end of a chain: one alert for the failure and
+    /// the writes, its list continued in the same way.
+    fn failed_twice(store: &Store, writes: &[String]) -> Post {
+        subject(store);
+        let first = wrote(store, &[], None);
+        ended(store, first, Exit::Compacted);
+        let second = wrote(store, writes, Some(first));
+        ended(store, second, Exit::Compacted);
+        let [alert] = alerts_to(store, "switchyard").try_into().unwrap();
+        alert
+    }
+
+    #[test]
+    fn a_failed_twice_alert_writes_every_write_in_its_topic() {
+        let (store, _) = routed();
+        let writes = long_list();
+        let alert = failed_twice(&store, &writes);
+        let expected: HashSet<String> = writes.iter().cloned().collect();
+        assert_eq!(topic_writes(&store, alert.id), expected);
+    }
+
+    /// F-3304: the owner's card of a failed-twice alert, handed on, holds
+    /// every write too.
+    #[test]
+    fn a_failed_twice_alert_handed_to_the_owner_carries_its_parts() {
+        let (store, _) = routed();
+        let writes = long_list();
+        let alert = failed_twice(&store, &writes);
+        let card = store
+            .hand_alert(alert.id, "switchyard", "the box needs hands")
+            .unwrap();
+        assert_eq!(card.addressee, "owner");
+        let expected: HashSet<String> = writes.iter().cloned().collect();
+        assert_eq!(topic_writes(&store, card.id), expected);
+        // The role's own topic is as it was.
+        assert_eq!(topic_writes(&store, alert.id), expected);
+    }
+
+    /// F-3310: the same when nobody answered and the owner gets the card.
+    #[test]
+    fn a_failed_twice_alert_nobody_answered_reaches_the_owner_with_its_parts() {
+        let (store, clock) = routed();
+        let writes = long_list();
+        let alert = failed_twice(&store, &writes);
+        let id = store.alert_of_post(alert.id).unwrap().unwrap().id;
+        clock.advance(std::time::Duration::from_secs(61 * 60));
+        let card = store.quiet_card(id, 60).unwrap().expect("due");
+        assert_eq!(card.addressee, "owner");
+        let expected: HashSet<String> = writes.iter().cloned().collect();
+        assert_eq!(topic_writes(&store, card.id), expected);
     }
 }
