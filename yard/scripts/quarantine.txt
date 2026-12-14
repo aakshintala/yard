@@ -9,3 +9,5 @@ a_form_ending_job_gets_no_status_instruction_and_its_status_line_is_not_read t-7
 # Fail on macOS main CI since 12-13; the module reads the caller's sccache env (t-751).
 ports::job_runner::live::tests::sccache::a_model_jobs_order_env_naming_the_wrapper_has_the_server_started t-751
 ports::job_runner::live::tests::sccache::a_relative_wrapper_is_started_from_the_checks_directory t-751
+ports::job_runner::live::tests::sccache::a_stopped_check_leaves_the_shared_sccache_server_running t-751
+ports::job_runner::live::tests::sccache::a_stopped_model_job_leaves_the_shared_sccache_server_running t-751

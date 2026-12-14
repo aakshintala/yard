@@ -14,10 +14,12 @@ use crate::ports::job_runner::JobKind;
 use crate::types::Tier;
 
 pub mod glob;
+pub mod limits;
 pub mod live;
 pub mod park_clean;
 
 pub use glob::Glob;
+pub use limits::{DEFAULT_STUCK_MINUTES, Limits};
 pub use live::Live;
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -92,6 +94,9 @@ pub struct Config {
     /// How long the store keeps what it records.
     #[serde(default)]
     pub store: StoreSettings,
+    /// `[limits]`: what parks a ticket, and the spend brake's multiple.
+    #[serde(default)]
+    pub limits: Limits,
     /// What a job's output shows of a provider's limit, and how long a
     /// provider that refused a job stays out (`docs/design/models.md`,
     /// section 2).
@@ -1296,6 +1301,10 @@ pub struct Console {
     /// default 120.
     #[serde(default = "silent_minutes")]
     pub silent_minutes: u32,
+    /// Minutes a running job may run before System calls it stuck
+    /// (`docs/design/settings.md`); at least 5.
+    #[serde(default = "stuck_minutes")]
+    pub stuck_minutes: u32,
     /// The command that starts `yardd`, which System shows while `yardd` is
     /// not answering (console-api.md Amendment 23). A kept setting; with
     /// none the page names no command.
@@ -1509,6 +1518,10 @@ pub const SILENT_MINUTES: std::ops::RangeInclusive<u32> = 10..=1440;
 
 fn silent_minutes() -> u32 {
     DEFAULT_SILENT_MINUTES
+}
+
+fn stuck_minutes() -> u32 {
+    DEFAULT_STUCK_MINUTES
 }
 
 /// `[console] triage` when none is given.
@@ -3312,6 +3325,27 @@ impl Config {
     }
 }
 
+/// The config as the table deserializes, with `[roles]`'s two settings
+/// read out first. Its own frame, so `parse_with`'s holds one `Config`
+/// rather than one per arm.
+#[inline(never)]
+fn deserialize(
+    text: &str,
+    mut table: toml::Table,
+    as_written: bool,
+) -> Result<(Config, Standup, bool), toml::de::Error> {
+    Ok(match standup_keys(&mut table)? {
+        // As written, so an error names its line.
+        None if as_written => (toml::from_str(text)?, Standup::default(), false),
+        None => (
+            toml::Value::Table(table).try_into()?,
+            Standup::default(),
+            false,
+        ),
+        Some((standup, given)) => (toml::Value::Table(table).try_into()?, standup, given),
+    })
+}
+
 impl Config {
     /// The roles: the keys of `[roles]` in the order the file gives them,
     /// then the [`DEFAULT_ROLES`] it leaves out, which stay roles. The names
@@ -3563,6 +3597,13 @@ impl Config {
             .map_or(DEFAULT_SILENT_MINUTES, |console| console.silent_minutes)
     }
 
+    /// `[console] stuck_minutes`, or its default with no console.
+    pub fn stuck_minutes(&self) -> u32 {
+        self.console
+            .as_ref()
+            .map_or(DEFAULT_STUCK_MINUTES, |console| console.stuck_minutes)
+    }
+
     /// `[console] start_command`, or none.
     pub fn start_command(&self) -> Option<&str> {
         self.console
@@ -3661,6 +3702,7 @@ impl Config {
     pub fn shape(&self, ticket: &crate::store::Ticket) -> crate::conductor::Shape {
         crate::conductor::Shape::from(ticket)
             .on(self.repo_pipelines(&ticket.repo).for_kind(ticket.kind))
+            .under(self.limits)
     }
 
     /// Each repo's `milestones`, for the one read that seeds the store's
@@ -3692,13 +3734,7 @@ impl Config {
         }
         // `[roles]` holds two settings beside the roles' tables: read them
         // out first, so the rest deserializes as the role tables it is.
-        let (mut config, standup, chair_given): (Config, Standup, bool) =
-            match standup_keys(&mut table)? {
-                // As written, so an error names its line.
-                None if sets.is_empty() => (*read_config(text, None)?, Standup::default(), false),
-                None => (*read_config(text, Some(table))?, Standup::default(), false),
-                Some((standup, given)) => (*read_config(text, Some(table))?, standup, given),
-            };
+        let (mut config, standup, chair_given) = deserialize(text, table, sets.is_empty())?;
         config.file = std::sync::Arc::new((text.to_string(), base.to_path_buf()));
         config.standup = standup;
         if config.jobs.path.is_empty() {
@@ -4084,7 +4120,15 @@ impl Config {
                     SILENT_MINUTES.end()
                 )));
             }
+            if console.stuck_minutes < limits::MIN_STUCK_MINUTES {
+                return Err(serde::de::Error::custom(format!(
+                    "[console] stuck_minutes is {}: it is at least {}",
+                    console.stuck_minutes,
+                    limits::MIN_STUCK_MINUTES
+                )));
+            }
         }
+        config.limits.check().map_err(serde::de::Error::custom)?;
         // A fallback title is a word and `…`, so a limit under 2 cannot hold
         // one (`docs/design/descriptions.md`, section 7).
         if config.tickets.title_max < 2 {
@@ -4282,17 +4326,6 @@ fn table_order(text: &str, table: &str) -> Result<Vec<String>, toml::de::Error> 
     .collect();
     keys.sort_by_key(|key| key.span().start);
     Ok(keys.into_iter().map(toml::Spanned::into_inner).collect())
-}
-
-/// `table` as a config, or `text` as written when there is no table, so an
-/// error names its line. Boxed and not inlined, to keep the deserializer's
-/// frame out of `Config::parse_with`'s (clippy's stack-size threshold).
-#[inline(never)]
-fn read_config(text: &str, table: Option<toml::Table>) -> Result<Box<Config>, toml::de::Error> {
-    Ok(Box::new(match table {
-        None => toml::from_str(text)?,
-        Some(table) => toml::Value::Table(table).try_into()?,
-    }))
 }
 
 #[cfg(test)]

@@ -130,6 +130,9 @@ pub struct Config {
     /// The repo's `second_review`, as the merge step reads it: `None` when
     /// it sets none (move.md, "A second review for named paths").
     pub second_review: Option<crate::config::SecondReviewGate>,
+    /// `[limits]` as they were when the pass began: a `yard set` during the
+    /// pass is taken by the next one (settings.md, D-265-1).
+    pub limits: crate::config::Limits,
 }
 
 pub struct Conductor<'a> {
@@ -148,7 +151,9 @@ pub struct Conductor<'a> {
 impl Conductor<'_> {
     /// The ticket's shape, on its repo's pipeline for its kind.
     fn shape(&self, ticket: &Ticket) -> Shape {
-        Shape::from(ticket).on(self.config.pipelines.for_kind(ticket.kind))
+        Shape::from(ticket)
+            .on(self.config.pipelines.for_kind(ticket.kind))
+            .under(self.config.limits)
     }
 }
 
