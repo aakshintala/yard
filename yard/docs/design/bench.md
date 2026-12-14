@@ -149,9 +149,22 @@ The result is named before the run, so the report cannot move it.
 | Keep | Anything else | Anything else |
 | Not settled | Fewer than 6 tickets ran to an end in every configuration, or the run stopped at its quota cap | Fewer than 10 diffs ran in every configuration |
 
-Replace means the candidate may become the first entry for that step and tier. Fallback means it may sit behind the incumbent on the list. Keep means the list stays as it is. A role changing `[models]` links the report in the PR that changes it, or says in that PR why no bench was run. The design role writes the report from the collected measures, in `bench/<suite>/results/`.
+Replace means the candidate may become the first entry for that step and tier. Fallback means it may sit behind the incumbent on the list. Keep means the list stays as it is. A role changing `[models]` links the report in the PR that changes it, or says in that PR why no bench was run. `eval/bench_report.py` writes the report from the collected measures and the judges' files, in `bench/<suite>/results/`.
 
-8 tickets show a large difference and hide a small one. The report says so, and gives no significance figure.
+How the figures are taken (D-570-1):
+
+| Point | Rule |
+|---|---|
+| Layer B, `run` suite | The judges write `judges/<ticket>.<configuration>.json` under `results/<run>/`: `{"a": [s1..s5], "b": [s1..s5], "ruling": {"<item index>": score}}`, the items in eval.md section 7's rubric order (spec fit, docs, tests, code rules, size), each 0, 1 or 2, and an item index counting from 1. An item's score is the ruling when the judges differ by 2, otherwise the mean of a and b. A ticket's Layer B total is the sum of its five item scores, 0 to 10, so "no more than 1 below" means one rubric point. A merged ticket with no judges file, or an item split by 2 with no ruling, makes the script exit 1 naming it. A ticket that did not merge has no Layer B |
+| Which tickets count, `run` suite | Ended means merged, or stopped by the cost or 24-hour rule, or stopped by a tooling bug: each is that configuration's result. A ticket stopped by the quota cap, or by the run's own end, counts for no configuration and is not ended. Merged counts are per configuration, over every ticket. Median Layer B total and median cost are taken over the pairs, one candidate against the incumbent, in which both merged, as eval.md section 9 does |
+| Not settled, `run` suite | As the table above, and also fewer than 4 tickets merged in both the candidate and the incumbent: a median over one to three pairs names nothing |
+| `review` suite | Totals over the diff set: every diff that ran in every configuration with no `head_moved: true` in any. Recall is the total Real findings found, false findings the total false findings, cost the total cost, all over that set. "At most one finding fewer" compares the recall totals. Not settled's 10-diff count is the size of that set. A measure in the set that `bench_review.py score` has not scored, or whose split waits on a ruling, makes the script exit 1 |
+| One result per candidate | Each candidate against the first configuration, so a three-configuration report can say Replace for one and Keep or Fallback for the other. Where both say Replace, the report lists both and the role's `[models]` PR chooses and says why |
+| Order | Not settled is checked first and overrides the rest; then Replace, then Fallback, then Keep |
+| The report holds | The per-ticket or per-diff measures for each configuration; the merged counts, medians or totals the result used, with the pair or diff set named; every stop and its reason; for a `review` suite, the number of Unknown findings in the set; and the line below, with no significance figure |
+| Writing it | `python3 -I eval/bench_report.py bench/<suite>/results/<run>` writes `bench/<suite>/results/<run>.md`. The text passes `eval/bench_scan.py` first; a match writes nothing and exits 4 |
+
+8 tickets (12 diffs) show a large difference and hide a small one. The report says so, and gives no significance figure.
 
 ## 8. Not covered
 
