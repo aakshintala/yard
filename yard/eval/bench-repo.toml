@@ -1,0 +1,5 @@
+# One mirror's [repos] table in a bench instance's config (bench_run.py fills {repo} and
+# {branch}: the run's branch, bench/<run>, the mirror's default branch).
+[repos."{repo}"]
+base_branch = "{branch}"
+check = "cargo test --manifest-path yard/Cargo.toml"
