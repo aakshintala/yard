@@ -60,6 +60,10 @@ impl Briefs {
 /// says `{{cards}}`, and a role reads them when it writes a card.
 pub const CARDS_FILE: &str = "cards.md";
 
+/// The longest path the budget of part 1 leaves out: `{{cards}}` is filled
+/// with one, and a briefs directory of any length the host allows is valid.
+pub const PATH_MAX_BYTES: usize = 4096;
+
 /// `activation.md`, brief part 1, from `[jobs] briefs` (`shared`), with
 /// `{{cards}}` filled by the path of the worked cards there.
 pub fn activation_preamble(shared: &Path) -> Result<String, String> {
@@ -147,7 +151,15 @@ mod tests {
         assert!(path.len() > 150, "{path}");
         let part = crate::brief::whole("How an activation works", &preamble, 0);
         let max = crate::config::PREAMBLE_MAX_BYTES;
-        assert!(part.text.len() <= max, "{} > {max}", part.text.len());
+        // The path is the only part of the budget that varies with the host.
+        let template = std::fs::read_to_string(shipped.join(crate::brief::PREAMBLE_FILE)).unwrap();
+        let bare = crate::brief::whole("How an activation works", &template, 0);
+        assert!(
+            bare.text.len() - "{{cards}}".len() <= max,
+            "{}",
+            bare.text.len()
+        );
+        assert!(part.text.len() <= max + PATH_MAX_BYTES);
         assert!(!preamble.contains("{{"), "{preamble}");
         let cards = preamble.split("## Cards\n\n").nth(1).unwrap();
         let cards = &cards[..cards.find("\n## ").unwrap()];
@@ -169,5 +181,38 @@ mod tests {
         }
         // `yard doctor` checks the file is installed with the other briefs.
         assert!(crate::cli::doctor::brief_files().contains(&CARDS_FILE.to_string()));
+    }
+
+    /// A briefs directory of any length the host allows still builds the
+    /// brief: the path in `{{cards}}` is not part of part 1's budget.
+    #[test]
+    fn a_long_briefs_path_does_not_break_the_activation_brief() {
+        let shipped = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs");
+        let root = dir("longbuild");
+        let long = root.join("d/".repeat(120));
+        std::fs::create_dir_all(&long).unwrap();
+        std::fs::copy(shipped.join("activation.md"), long.join("activation.md")).unwrap();
+        let preamble = activation_preamble(&long).unwrap();
+        let (store, _) = crate::store::testing::store();
+        let new = crate::store::NewPost {
+            sender: "surveyor".to_string(),
+            addressee: Some("coordinator".to_string()),
+            kind: crate::store::PostKind::Note,
+            ticket: None,
+            reply_to: None,
+            body: "Look.".to_string(),
+        };
+        let post = store.new_post_headed(&new, &[], &[], Some("Look")).unwrap();
+        let subject = crate::store::Subject::parse(&format!("post:{}", post.id)).unwrap();
+        let built = crate::brief::build(
+            &store,
+            "coordinator",
+            &crate::config::Role::default(),
+            subject,
+            &preamble,
+            "# Coordinator\n",
+            &crate::brief::Triage::default(),
+        );
+        assert!(built.is_ok(), "{:?}", built.err().map(|e| e.to_string()));
     }
 }

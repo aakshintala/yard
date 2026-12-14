@@ -242,7 +242,7 @@ pub fn build(
     let about = about(store, subject)?;
     let note = triage_note(store, name, subject)?;
     let preamble_part = whole("How an activation works", preamble, PREAMBLE_MAX_BYTES);
-    if preamble_part.text.len() > PREAMBLE_MAX_BYTES {
+    if preamble_part.text.len() > PREAMBLE_MAX_BYTES + crate::briefs::PATH_MAX_BYTES {
         return Err(BriefError::Preamble(preamble_part.text.len()));
     }
     let charter_part = whole("Charter", charter, role.charter_max_bytes);
