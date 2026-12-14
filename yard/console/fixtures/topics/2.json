@@ -78,6 +78,7 @@
         "recommendation": "A. The unit is reversible in one step, and the risk it removes (a reboot stopping the factory) is the larger one."
       },
       "quote": null,
+      "reactions": [],
       "reply_to": null,
       "sender": "switchyard",
       "tags": [],
@@ -121,6 +122,7 @@
     ],
     "recommendation": "A. The unit is reversible in one step, and the risk it removes (a reboot stopping the factory) is the larger one."
   },
+  "reactions": [],
   "reading": [],
   "repliers": [],
   "replies": 0,

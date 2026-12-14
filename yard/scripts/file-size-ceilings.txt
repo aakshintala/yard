@@ -592,6 +592,22 @@
 # t-232 pipelines load from config: this file grew with the pipeline work and merges of main
 12609 yard/tests/service.rs
 12606 yard/tests/service.rs
+# t-448: the role-brief reaction line and its test over the brief template
+4984 yard/src/brief.rs
+# t-448: the `yard react` command with `--remove` and its tests
+2291 yard/src/cli.rs
+# t-448: the activation brief cap rises from 6600 to 6700 for the reaction line, with its doc comment and the two tests that quote the sum
+7220 yard/src/config.rs
+# t-448: thread reads and rows carry `reactions`
+1722 yard/src/service/console.rs
+# t-448: tests for reactions on thread reads, the owner mark and opening clearing it
+2923 yard/src/service/console/tests/threads.rs
+# t-448: the unread rule counts a reaction to the owner's post, and thread reads draw each post's reactions
+1890 yard/src/service/console/topics.rs
+# t-448: the two reaction routes (POST and DELETE /api/posts/{id}/reactions)
+3416 yard/src/service/server.rs
+# t-448: the reactions module and its public items are declared and re-exported here
+1649 yard/src/store/mod.rs
 # t-735: every kept drawing is checked for side-by-side panes of different heights, before a rewrite as well as a compare
 1721 app/src/ui_tests.rs
 # the reproduction of t-430 (Home's title under the Mac's window controls) is named ui_tests::, and Device gained a field its fixtures set; every kept drawing is checked there for text under the window buttons
@@ -895,3 +911,5 @@
 5921 yard/src/store/posts.rs
 # t-255: round 9 adds the 409 on a repeat press, the signed-press and repeat-press tests, the card text on a read by id and the null card members
 2473 yard/src/service/console/tests/writes.rs
+# t-448: the test of `yard react` and its refusals, beside the other post tests
+1971 yard/src/cli/tests/board.rs

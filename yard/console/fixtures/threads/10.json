@@ -61,7 +61,8 @@
         }
       ],
       "picked_up_by_all": true,
-      "files": []
+      "files": [],
+      "reactions": []
     },
     {
       "id": 11,
@@ -84,7 +85,8 @@
       "to": null,
       "picked_up": [],
       "picked_up_by_all": false,
-      "files": []
+      "files": [],
+      "reactions": []
     },
     {
       "id": 12,
@@ -138,7 +140,8 @@
           "removed": false,
           "missing": false
         }
-      ]
+      ],
+      "reactions": []
     },
     {
       "id": 13,
@@ -188,7 +191,8 @@
           "removed": false,
           "missing": false
         }
-      ]
+      ],
+      "reactions": []
     },
     {
       "id": 14,
@@ -215,7 +219,8 @@
       "to": null,
       "picked_up": [],
       "picked_up_by_all": false,
-      "files": []
+      "files": [],
+      "reactions": []
     },
     {
       "id": 15,
@@ -238,7 +243,8 @@
       "to": null,
       "picked_up": [],
       "picked_up_by_all": false,
-      "files": []
+      "files": [],
+      "reactions": []
     },
     {
       "id": 16,
@@ -261,7 +267,8 @@
       "to": null,
       "picked_up": [],
       "picked_up_by_all": false,
-      "files": []
+      "files": [],
+      "reactions": []
     },
     {
       "id": 17,
@@ -284,7 +291,8 @@
       "to": null,
       "picked_up": [],
       "picked_up_by_all": false,
-      "files": []
+      "files": [],
+      "reactions": []
     },
     {
       "id": 18,
@@ -336,7 +344,8 @@
       "to": "owner",
       "picked_up": [],
       "picked_up_by_all": false,
-      "files": []
+      "files": [],
+      "reactions": []
     }
   ],
   "summary": {
@@ -359,5 +368,6 @@
     "flywheel"
   ],
   "unread": true,
+  "reactions": [],
   "activity": []
 }

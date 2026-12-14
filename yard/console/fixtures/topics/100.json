@@ -41,6 +41,7 @@
       "picked_up_by_all": false,
       "question": null,
       "quote": null,
+      "reactions": [],
       "reply_to": null,
       "sender": "owner",
       "tags": [],
@@ -64,6 +65,7 @@
       "picked_up_by_all": false,
       "question": null,
       "quote": null,
+      "reactions": [],
       "reply_to": 100,
       "sender": "flywheel",
       "tags": [],
@@ -72,6 +74,7 @@
     }
   ],
   "question": null,
+  "reactions": [],
   "reading": [],
   "repliers": [
     "flywheel"

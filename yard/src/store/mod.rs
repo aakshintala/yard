@@ -66,6 +66,7 @@ mod push;
 mod question_card;
 mod quota;
 mod reach;
+mod reactions;
 mod receipts;
 mod reloads;
 mod review_trust;
@@ -200,6 +201,7 @@ pub use push::{PUSH_FAILED, PUSH_REMOVED, PUSH_SUBSCRIBED, PushDevice, PushSwitc
 pub use question_card::{ANSWER_MAX_BYTES, CardAnswer, QuestionCard};
 pub use quota::QuotaReading;
 pub use reach::{NewReach, Reach, ReachKind, RepoDecision, RepoDecisionState};
+pub use reactions::{AGREE, NOT_ONE_EMOJI, ReactionGroup, WINDOW_MS, check_emoji};
 pub use receipts::{ReceiptKey, command_hash};
 pub use review_trust::{
     REVIEW_ASKED_AGAIN, REVIEW_PASS_FENCED, REVIEW_RECEIPT, REVIEW_RECEIPT_REFUSED, REVIEW_WORKER,
