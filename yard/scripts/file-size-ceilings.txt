@@ -753,5 +753,5 @@
 9424 yard/src/worker/tests.rs
 # t-527: the compacted and failed-twice alerts post the rest of a long write list as replies
 1682 yard/src/store/activations.rs
-# t-527: registering writes_list.rs
-1600 yard/src/store/mod.rs
+# t-527: registering writes_list.rs, on top of main's growth after merging main
+1605 yard/src/store/mod.rs
