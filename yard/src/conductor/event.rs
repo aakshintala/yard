@@ -325,6 +325,11 @@ pub enum Event {
     /// review of the resolution runs before the merge step; set, it names
     /// the measure past which the code and behaviour reviews run again in
     /// its place.
+    ///
+    /// `merge_commit` is set when the head `commit` is not the merge itself
+    /// (t-802): the repair job committed after its merge. `conflicted` and
+    /// `differs` read the merge commit, and the counts add the diff from it
+    /// to the head. Unset, `commit` is the merge.
     #[serde(rename = "merge.resolved")]
     MergeResolved {
         commit: CommitSha,
@@ -336,12 +341,21 @@ pub enum Event {
         dropped: u32,
         #[serde(default)]
         full: Option<Full>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        merge_commit: Option<CommitSha>,
+        /// The job's commits after the merge, oldest first, so the PR note
+        /// names them; empty when `commit` is the merge. Not yard's renumber
+        /// commit, which `migration.renumbered` names.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        follow_ups: Vec<CommitSha>,
     },
     /// Yard renumbered the branch's migration `from` to `to`, both entry
-    /// names in the repo's `migrations` directory, in `commit`, the merge of
-    /// main recorded with it: `from` took a version main's newest migration
-    /// has or sorts after. `files` are the files whose references to it were
-    /// updated. The reviews before it still count: only the version changed.
+    /// names in the repo's `migrations` directory, in `commit`: the merge of
+    /// main recorded with it, amended, or, when the repair job committed
+    /// after its merge, a commit of yard's on top of the job's (t-802).
+    /// `from` took a version main's newest migration has or sorts after.
+    /// `files` are the files whose references to it were updated. The
+    /// reviews before it still count: only the version changed.
     #[serde(rename = "migration.renumbered")]
     MigrationRenumbered {
         commit: CommitSha,

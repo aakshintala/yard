@@ -285,72 +285,107 @@ impl Conductor<'_> {
         } else if self.git.changed(worktree)? {
             Some("the repair left uncommitted changes".to_string())
         } else {
-            let commit = self.git.current_head(worktree)?;
-            let parents = self.git.parents(worktree, &commit)?;
+            let mut commit = self.git.current_head(worktree)?;
+            // A pass that stopped after yard's renumber commit and before
+            // the record of it left that commit as the head: the job's own
+            // head is judged, and renumbered again, not yard's commit read
+            // as the job's (t-802).
+            if commit != *head
+                && let Some(job) = self.git.undo_renumber(worktree, &commit)?
+            {
+                commit = job;
+            }
             let markers = self.git.conflict_markers(worktree, &pending.files)?;
             // The job may merge a newer main than the one asked for: a second
             // parent whose history holds `main` is accepted, whether or not
             // it is still in main's history (main may have been force-pushed
             // meanwhile), and it is the main recorded, since it is what the
-            // head contains (D-399-1).
-            let merged = match &parents[..] {
-                [first, second] if first == head => (second == main
-                    || self.git.is_ancestor(worktree, main, second)?)
-                .then(|| second.clone()),
-                _ => None,
+            // head contains (D-399-1). The job may commit after its merge,
+            // a format fix say: the first-parent history from the head
+            // reaches the merge through single-parent commits only (t-802).
+            let mut at = commit.clone();
+            let merged = loop {
+                match &self.git.parents(worktree, &at)?[..] {
+                    [first, second] => {
+                        break (first == head
+                            && (second == main
+                                || self.git.is_ancestor(worktree, main, second)?))
+                        .then(|| (at.clone(), second.clone()));
+                    }
+                    [only] if only != head => at = only.clone(),
+                    _ => break None,
+                }
             };
             match merged {
                 None => Some(format!(
                     "the repair made no merge commit: the head {commit} is not a merge commit \
-                     of {head} and {main} or a later main"
+                     of {head} and {main} or a later main, nor single-parent commits after one"
                 )),
                 Some(_) if !markers.is_empty() => Some(format!(
                     "the repair left conflict markers in {}",
                     markers.join(", ")
                 )),
-                Some(merged) => {
-                    // Measured on the job's merge, before yard's renumber of
-                    // the branch's migrations amends it (t-542).
-                    let (head, renumbered) = self.renumber(worktree, &commit)?;
-                    let resolved = self
-                        .merge_resolved(worktree, &commit)?
-                        .map(|resolved| resolved_at(resolved, &head));
-                    let commit = head;
-                    let full = match &resolved {
-                        Some(Event::MergeResolved { full, .. }) => *full,
-                        _ => None,
-                    };
-                    let mut repairs = facts.repairs.clone();
-                    repairs.push(Repaired {
-                        main: merged.clone(),
-                        files: pending.files.clone(),
-                        commit: commit.clone(),
-                        full,
-                    });
-                    // The PR opened with the ticket's body: say which review rule
-                    // applied to each repaired merge. Idempotent, so a pass that
-                    // dies before the event repeats it.
-                    if let Some(pr) = facts.pr {
-                        let note = merge_note(&repairs);
-                        let body = self.pr_body(ticket, Some(&note))?;
-                        self.github
-                            .for_ticket(ticket.id)
-                            .set_pr_body(&ticket.repo, pr, &body)?;
+                Some((merge, merged)) => {
+                    // Measured on the job's merge and its commits after it,
+                    // before yard's renumber of the branch's migrations
+                    // amends the merge or lands on top (t-542, t-802).
+                    let (head, renumbered) = self.renumber(worktree, &merge, &commit)?;
+                    // The renumber is a commit or an amend in the worktree and
+                    // nothing yet in the record: a failure before the record
+                    // puts the job's head back, so the retry judges the job's
+                    // own commits and renumbers again, the event with it.
+                    let recorded = (|| -> Result<(), Halt> {
+                        let resolved = self
+                            .merge_resolved_to(worktree, &merge, &commit)?
+                            .map(|resolved| resolved_at(resolved, &head));
+                        let merge_commit = (merge != commit).then_some(merge);
+                        let commit = head.clone();
+                        let (full, follow_ups) = match &resolved {
+                            Some(Event::MergeResolved {
+                                full, follow_ups, ..
+                            }) => (*full, follow_ups.clone()),
+                            _ => (None, Vec::new()),
+                        };
+                        let mut repairs = facts.repairs.clone();
+                        repairs.push(Repaired {
+                            main: merged.clone(),
+                            files: pending.files.clone(),
+                            commit: commit.clone(),
+                            full,
+                            merge_commit,
+                            follow_ups,
+                        });
+                        // The PR opened with the ticket's body: say which review rule
+                        // applied to each repaired merge. Idempotent, so a pass that
+                        // dies before the event repeats it.
+                        if let Some(pr) = facts.pr {
+                            let note = merge_note(&repairs);
+                            let body = self.pr_body(ticket, Some(&note))?;
+                            self.github.for_ticket(ticket.id).set_pr_body(
+                                &ticket.repo,
+                                pr,
+                                &body,
+                            )?;
+                        }
+                        let event = Event::MergeRepaired {
+                            job,
+                            commit: commit.clone(),
+                            main: merged,
+                            files: pending.files.clone(),
+                        };
+                        // The report lands in the transaction that records the repair,
+                        // so a failure before it leaves the repair to judge again.
+                        let report = match repairs.len().is_multiple_of(REPAIRS_REPORTED) {
+                            true => Some(self.repairs_report(ticket, worktree, &repairs)?),
+                            false => None,
+                        };
+                        self.append_merge_resolved(ticket.id, event, resolved, renumbered, report)?;
+                        Ok(())
+                    })();
+                    if recorded.is_err() && head != commit {
+                        let _ = self.git.reset(worktree, &commit);
                     }
-                    let event = Event::MergeRepaired {
-                        job,
-                        commit: commit.clone(),
-                        main: merged,
-                        files: pending.files.clone(),
-                    };
-                    // The report lands in the transaction that records the repair,
-                    // so a failure before it leaves the repair to judge again.
-                    let report = match repairs.len().is_multiple_of(REPAIRS_REPORTED) {
-                        true => Some(self.repairs_report(ticket, worktree, &repairs)?),
-                        false => None,
-                    };
-                    self.append_merge_resolved(ticket.id, event, resolved, renumbered, report)?;
-                    return Ok(());
+                    return recorded;
                 }
             }
         };
