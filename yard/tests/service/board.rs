@@ -1,0 +1,412 @@
+use super::*;
+
+#[test]
+fn a_wait_through_the_socket_returns_a_post_written_after_it_began() {
+    let world = World::new("board-wait");
+    let socket = world.config().service.socket.clone();
+    let listener = yard::service::bind(&socket, None).unwrap();
+    let server = world.server();
+    std::thread::spawn(move || server.serve(listener));
+    let path = world.config_path.clone();
+
+    let waiter = {
+        let path = path.clone();
+        std::thread::spawn(move || {
+            cli::run(&cli(
+                &path,
+                &["wait", "--for", "owner", "--after", "0", "--timeout", "30"],
+            ))
+        })
+    };
+    wait_until("the wait has begun", || {
+        world.shared.waits.load(Ordering::SeqCst) == 1
+    });
+
+    let body = world.dir.join("question.md");
+    std::fs::write(&body, question("Which tier?")).unwrap();
+    let posted = cli::run(&cli(
+        &path,
+        &[
+            "post",
+            "--from",
+            "surveyor",
+            "--to",
+            "owner",
+            "--kind",
+            "question",
+            "--text-file",
+            body.to_str().unwrap(),
+        ],
+    ))
+    .unwrap();
+    assert_eq!(posted.text, "1");
+
+    let got = waiter.join().unwrap().unwrap();
+    assert_eq!(
+        got.text,
+        format!(
+            "1\t1000000\tsurveyor\towner\tquestion\t-\t-\t{}\nseen: 1 1",
+            question("Which tier?")
+        )
+    );
+    assert_eq!(got.code, 0);
+    wait_until("the wait has ended", || {
+        world.shared.waits.load(Ordering::SeqCst) == 0
+    });
+}
+
+#[test]
+fn a_card_posted_through_the_socket_goes_as_its_text_and_is_stored() {
+    let world = World::new("board-card");
+    let socket = world.config().service.socket.clone();
+    let listener = yard::service::bind(&socket, None).unwrap();
+    let server = world.server();
+    std::thread::spawn(move || server.serve(listener));
+    let path = world.config_path.clone();
+    let card = world.dir.join("card.json");
+    std::fs::write(
+        &card,
+        r#"{"fields": [{"key": "ok", "type": "check", "label": "Restart the box"}],
+            "buttons": [{"id": "go", "label": "Go", "says": "Go ahead"}],
+            "values": {"ok": true}}"#,
+    )
+    .unwrap();
+    let posted = cli::run(&cli(
+        &path,
+        &[
+            "post",
+            "--from",
+            "surveyor",
+            "--to",
+            "owner",
+            "--kind",
+            "question",
+            "--text",
+            &question("Restart?"),
+            "--card",
+            card.to_str().unwrap(),
+        ],
+    ))
+    .unwrap();
+    let stored = world.store.post(posted.text.parse().unwrap()).unwrap();
+    assert_eq!(stored.card.unwrap()["v"], 1);
+    assert_eq!(
+        stored.card_text.as_deref(),
+        Some("Restart the box: yes\n[Go]")
+    );
+}
+
+#[test]
+fn a_wait_with_a_timeout_too_long_to_count_gets_an_error_response_through_the_socket() {
+    let world = World::new("board-cap");
+    let socket = world.config().service.socket.clone();
+    let listener = yard::service::bind(&socket, None).unwrap();
+    let server = world.server();
+    std::thread::spawn(move || server.serve(listener));
+
+    let refused = cli::run(&cli(
+        &world.config_path,
+        &[
+            "wait",
+            "--for",
+            "owner",
+            "--after",
+            "0",
+            "--timeout",
+            "18446744073709551615",
+        ],
+    ));
+    let message = refused.unwrap_err().to_string();
+    assert!(message.contains("too long"), "{message}");
+    wait_until("the wait has stopped", || {
+        world.shared.waits.load(Ordering::SeqCst) == 0
+    });
+}
+
+#[test]
+fn a_waiting_client_that_disconnects_leaves_nothing_running_in_yardd() {
+    let world = World::new("board-gone");
+    let socket = world.config().service.socket.clone();
+    let listener = yard::service::bind(&socket, None).unwrap();
+    let server = world.server();
+    std::thread::spawn(move || server.serve(listener));
+
+    let request = Request {
+        command: cli(
+            &world.config_path,
+            &["wait", "--for", "owner", "--after", "0"],
+        )
+        .command,
+        stdin: String::new(),
+        token: None,
+    };
+    let mut client = std::os::unix::net::UnixStream::connect(&socket).unwrap();
+    std::io::Write::write_all(
+        &mut client,
+        format!("{}\n", serde_json::to_string(&request).unwrap()).as_bytes(),
+    )
+    .unwrap();
+    wait_until("the wait has begun", || {
+        world.shared.waits.load(Ordering::SeqCst) == 1
+    });
+    drop(client);
+    wait_until("the wait has stopped", || {
+        world.shared.waits.load(Ordering::SeqCst) == 0
+    });
+}
+
+#[test]
+fn the_board_commands_work_direct_and_refuse_what_the_contract_refuses() {
+    let world = World::new("board-direct");
+    let path = &world.config_path;
+    let ticket = world.ticket("one", TicketKind::Task);
+    let t = ticket.to_string();
+
+    let made = cli::run(&cli(
+        path,
+        &[
+            "--direct",
+            "post",
+            "--from",
+            "owner",
+            "--to",
+            "all",
+            "--kind",
+            "question",
+            "--ticket",
+            &t,
+            "--text",
+            &question("Tier?"),
+        ],
+    ))
+    .unwrap();
+    assert_eq!(made.text, "1");
+    let answer = cli::run(&cli(
+        path,
+        &[
+            "--direct",
+            "post",
+            "--from",
+            "owner",
+            "--to",
+            "all",
+            "--kind",
+            "answer",
+            "--reply-to",
+            "1",
+            "--text",
+            "normal",
+        ],
+    ))
+    .unwrap();
+    assert_eq!(answer.value["reply_to"], 1);
+
+    let flywheel = cli::run(&cli(path, &["--direct", "read", "--for", "flywheel"])).unwrap();
+    // `--direct` reads the system clock, so the time is not checked here.
+    assert!(
+        flywheel
+            .text
+            .lines()
+            .next()
+            .is_some_and(|line| line.ends_with(&format!(
+                "\towner\tall\tquestion\t{t}\t-\t{}",
+                question("Tier?")
+            ))),
+        "{}",
+        flywheel.text
+    );
+    let open = cli::run(&cli(
+        path,
+        &["--direct", "read", "--for", "all", "--open-questions"],
+    ))
+    .unwrap();
+    assert_eq!(open.text, "", "the answer closed question 1");
+    let body = cli::run(&cli(path, &["--direct", "read", "--id", "2"])).unwrap();
+    assert_eq!(body.text, "normal");
+
+    // clap refuses these before anything is sent.
+    for args in [
+        vec!["--direct", "read", "--id", "1", "--for", "owner"],
+        vec![
+            "--direct", "post", "--from", "owner", "--to", "owner", "--kind", "shout", "--text",
+            "x",
+        ],
+        vec![
+            "--direct", "post", "--from", "owner", "--to", "owner", "--kind", "note",
+        ],
+    ] {
+        assert!(
+            Cli::try_parse_from(["yard", "--config", "c"].iter().chain(&args)).is_err(),
+            "{args:?} parsed"
+        );
+    }
+    // The command refuses these, and writes nothing.
+    for args in [
+        vec![
+            "--direct",
+            "read",
+            "--for",
+            "owner",
+            "--open-questions",
+            "--kind",
+            "note",
+        ],
+        vec![
+            "--direct", "post", "--from", "all", "--to", "owner", "--kind", "note", "--text", "x",
+        ],
+        vec![
+            "--direct", "post", "--from", "owner", "--to", "owner", "--kind", "note", "--text",
+            "  ",
+        ],
+        vec![
+            "--direct", "post", "--from", "owner", "--to", "owner", "--kind", "note", "--text",
+            "x", "--ticket", "t-99",
+        ],
+        vec![
+            "--direct",
+            "post",
+            "--from",
+            "owner",
+            "--to",
+            "owner",
+            "--kind",
+            "answer",
+            "--reply-to",
+            "2",
+            "--text",
+            "x",
+        ],
+        vec![
+            "--direct", "post", "--from", "owner", "--to", "owner", "--kind", "answer", "--text",
+            "x",
+        ],
+        vec!["--direct", "read", "--id", "77"],
+    ] {
+        assert!(
+            cli::run(&cli(path, &args)).is_err(),
+            "{args:?} was accepted"
+        );
+    }
+    let everyone = cli::run(&cli(path, &["--direct", "read", "--for", "all"])).unwrap();
+    // The question and its answer: the refused posts wrote nothing.
+    assert_eq!(everyone.text.lines().count(), 2);
+}
+
+#[test]
+fn a_topic_is_replied_to_read_listed_and_closed_through_the_cli() {
+    let world = World::new("board-topics");
+    let path = &world.config_path;
+    let t = world.ticket("one", TicketKind::Task).to_string();
+    let yard = |args: &[&str]| {
+        let mut all = vec!["--direct"];
+        all.extend(args);
+        cli::run(&cli(path, &all))
+    };
+    let root = yard(&[
+        "post",
+        "--from",
+        "surveyor",
+        "--to",
+        "owner",
+        "--kind",
+        "question",
+        "--ticket",
+        &t,
+        "--text",
+        &question("Tier?"),
+    ])
+    .unwrap();
+    assert_eq!(root.text, "1");
+    let open = yard(&["read", "--for", "owner", "--open-questions"]).unwrap();
+    assert!(
+        open.text.starts_with("1\t")
+            && open.text.ends_with(&format!(
+                "\tsurveyor\towner\tquestion\t{t}\t-\t{}",
+                question("Tier?")
+            )),
+        "--open-questions keeps its eight fields: {}",
+        open.text
+    );
+    let reply = yard(&[
+        "post",
+        "--from",
+        "owner",
+        "--kind",
+        "reply",
+        "--reply-to",
+        "1",
+        "--text",
+        "why?",
+    ])
+    .unwrap();
+    assert_eq!(reply.value["addressee"], "surveyor");
+    assert!(
+        yard(&[
+            "post",
+            "--from",
+            "flywheel",
+            "--kind",
+            "reply",
+            "--reply-to",
+            "1",
+            "--text",
+            "x",
+        ])
+        .is_err()
+    );
+
+    let topic = yard(&["read", "--topic", "2"]).unwrap();
+    let lines: Vec<&str> = topic.text.lines().collect();
+    // The owner owes the unanswered question through its own replies, and
+    // surveyor the reply to the owner's.
+    assert_eq!(lines[0], "topic\t1\topen\towner,surveyor");
+    assert!(lines[1].starts_with("1\t") && lines[2].starts_with("2\t"));
+    assert_eq!(lines[3], "seen: 2");
+    assert_eq!(lines.len(), 4);
+
+    let listed = yard(&["read", "--for", "owner", "--open-topics"]).unwrap();
+    assert_eq!(
+        listed.text,
+        format!(
+            "1\tquestion\t{t}\tsurveyor\towner,surveyor\t{}",
+            question("Tier?")
+        )
+    );
+
+    let closed = yard(&["close", "1", "--by", "owner", "--text", "settled"]).unwrap();
+    assert_eq!(closed.text, "3");
+    assert_eq!(closed.value["kind"], "closed");
+    let topic = yard(&["read", "--topic", "1"]).unwrap();
+    assert!(
+        topic.text.starts_with("topic\t1\tclosed\t-\n"),
+        "{}",
+        topic.text
+    );
+    let again = yard(&["close", "1", "--by", "surveyor"]).unwrap_err();
+    assert_eq!(again.to_string(), "topic 1 is closed");
+    assert_eq!(
+        yard(&["read", "--for", "owner", "--open-topics"])
+            .unwrap()
+            .text,
+        ""
+    );
+
+    // clap refuses these before anything is sent.
+    for args in [
+        vec!["--direct", "read", "--topic", "1", "--for", "owner"],
+        vec![
+            "--direct",
+            "read",
+            "--for",
+            "owner",
+            "--open-topics",
+            "--open-questions",
+        ],
+        vec!["--direct", "close", "1"],
+    ] {
+        assert!(
+            Cli::try_parse_from(["yard", "--config", "c"].iter().chain(&args)).is_err(),
+            "{args:?} parsed"
+        );
+    }
+}
