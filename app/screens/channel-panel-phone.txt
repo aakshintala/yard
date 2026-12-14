@@ -1,14 +1,15 @@
 channel "" 0 0 390 778 bg=#e0e0e0 ink=#202020
 back "" 16 12 55 24 bg=#e0e0e0 ink=#202020 label="Back"
 - "Back" 28 14 31 20 bg=#e0e0e0 ink=#202020
-- "Identities" 79 8 295 21 bg=#e0e0e0 ink=#202020
-channel-counts "4 threads, 1 needs you" 79 29 295 12 bg=#e0e0e0 ink=#808080
+- "Identities" 79 8 231 21 bg=#e0e0e0 ink=#202020
+channel-counts "4 threads, 1 needs you" 79 29 231 12 bg=#e0e0e0 ink=#808080
+- "More" 330 14 32 20 bg=#e0e0e0 ink=#202020
 channel-list "" 0 49 390 629 bg=#e0e0e0 ink=#202020
 - "29 Nov" 176 -30 38 12 empty
 mark-owner "" 16 -6 28 28 bg=#e0e0e0 ink=#202020
 - "Y" 26 2 8 12 bg=#e0e0e0 ink=#e0e0e0
-- "You" 54 -6 24 20 bg=#e0e0e0 ink=#e0e0e0
-- "18:20" 86 -2 28 12 bg=#e0e0e0 ink=#e0e0e0
+- "You" 54 -6 24 20 cut by the top
+- "18:20" 86 -2 28 12 cut by the top
 - "The sign-in page reads like a legal notice." 54 18 320 20 bg=#e0e0e0 ink=#202020
 - "2 replies" 54 44 44 12 bg=#e0e0e0 ink=#606060
 - "Last reply 18:40" 126 44 82 12 bg=#e0e0e0 ink=#808080

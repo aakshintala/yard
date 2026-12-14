@@ -37,8 +37,9 @@ side-settings "" 0 764 300 36 bg=#e0e0e0 ink=#202020 label="Settings"
 - "Settings" 16 772 50 20 bg=#e0e0e0 ink=#202020
 main "" 300 28 900 772 bg=#e0e0e0 ink=#202020
 channel "" 300 28 900 772 bg=#e0e0e0 ink=#202020
-- "Identities" 316 36 868 21 bg=#e0e0e0 ink=#202020
-channel-counts "4 threads, 1 needs you" 316 57 868 12 bg=#e0e0e0 ink=#808080
+- "Identities" 316 36 804 21 bg=#e0e0e0 ink=#202020
+channel-counts "4 threads, 1 needs you" 316 57 804 12 bg=#e0e0e0 ink=#808080
+- "More" 1140 42 32 20 bg=#e0e0e0 ink=#202020
 channel-list "" 300 77 900 674 bg=#e0e0e0 ink=#202020
 - "29 Nov" 731 203 38 12 bg=#e0e0e0 ink=#808080
 mark-owner "" 316 227 28 28 bg=#e0e0e0 ink=#202020

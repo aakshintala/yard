@@ -25,7 +25,7 @@ fn counts(rows: &[Row]) -> String {
 
 /// Back when a screen is under it, then the place's name over the quiet line of counts once
 /// the threads are read.
-pub(super) fn head(c: &Channel, back: bool, k: &Kit) -> El {
+pub(in crate::ui) fn head(c: &Channel, back: bool, k: &Kit) -> El {
     let mut bar = row().w_full().min_h(48.0).px(16.0).gap(8.0).center_y();
     if back {
         bar = bar.child(

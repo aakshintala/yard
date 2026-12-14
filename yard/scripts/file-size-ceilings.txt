@@ -22,6 +22,9 @@
 # t-736: the reply box's empty text is tested on the rendered field
 2944 app/src/ui/thread.rs
 # t-605: every test Device names the new unsaved field
+1656 app/src/ui_tests.rs
+# t-304: the drawing helper leaves out the words a dialog covers (the Pause sheet)
+1657 app/src/ui_tests.rs
 # t-327 (D-327-2): the drawing leaves out the colours of what the floating bar covers, the bar's glyphs differing with the host's fonts
 # t-327: the merge of main left this file one line over; the ticket's drawing-harness change (D-327-2) stays with the shared test helpers
 1671 app/src/ui_tests.rs
@@ -485,6 +488,9 @@
 2457 yard/src/store/parks.rs
 2301 yard/src/store/parks.rs
 # t-640: a move needs no save after a review or verify, which saves nothing
+2319 yard/src/store/parks.rs
+# t-304: a park carries its cause (park_cause), which GET /api/system's waiting[].park serves
+2297 yard/src/store/parks.rs
 # t-232 pipelines load from config: this file grew with the pipeline work and merges of main
 2189 yard/src/store/parks.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
@@ -702,6 +708,10 @@
 12644 yard/tests/service.rs
 # t-535: names the new token_limit field in JobSpec literals, and merges of main
 12641 yard/tests/service.rs
+# t-304: GET /api/system serves running[].stuck beside the ticket row it already builds
+1711 yard/src/service/console.rs
+# t-304: the park cause tests drive real server-written stops, one end-to-end test for the cause order
+18277 yard/tests/end_to_end.rs
 # t-682: the conflict-repair report ends with the ticket's whole title, and the main_red brief note asks for a summary
 9780 yard/src/conductor/drive.rs
 # t-682: the main-check alert leads with the news, and its test pins the first line
@@ -776,6 +786,10 @@
 3666 yard/src/ports/job_runner/live.rs
 # t-714: the diagnosis's reproduction test for a root behind a link sits beside the_check_is_told_its_worktree, which it mirrors
 7174 yard/src/ports/job_runner/live/tests.rs
+# t-304: GET /api/system serves running[].stuck beside the ticket row it already builds
+1720 yard/src/service/console.rs
+# t-304: after merging main, the drawing walk holds this branch's covers list beside main's under-the-bar mask
+1674 app/src/ui_tests.rs
 # t-639: head.adopted gains rewritten and abandoned, named in the fold test's HeadAdopted fixture
 5555 yard/src/conductor/position.rs
 # t-639: Lanes::adopt gains a rewritten parameter, one line in each of the 20 test fakes here
@@ -812,6 +826,8 @@
 2303 yard/src/cli/tests/parks.rs
 # split from cli.rs by t-544
 2112 yard/src/cli/tests/tickets.rs
+# t-304: after merging main again, this branch's system tests sit on top of main's new ones
+1723 app/src/ui_tests.rs
 # t-554: each JobOutput::Review literal names the new notes field (a reviewer's non-blocking notes)
 2313 yard/src/cli/tests/parks.rs
 # t-554: each JobOutput::Review literal names the new notes field (a reviewer's non-blocking notes)
@@ -828,12 +844,16 @@
 2216 yard/src/cli.rs
 # t-639: after merging main, the head count of the file
 18407 yard/tests/end_to_end.rs
+# t-304: the park cause tests drive real server-written stops, and one end-to-end test covers the cause order
+18467 yard/tests/end_to_end.rs
 # t-702: the fold counts check.ceilings_raised as a passed check whose commit is the new head
 5563 yard/src/conductor/position.rs
 # t-702: includes the tests of yard's own ceiling raise (end_to_end/ceilings_raise.rs)
 18410 yard/tests/end_to_end.rs
 # t-726: the surveyor park needs an open finding (one more guard line after rustfmt); its tests live in conductor/position/tests/empty_surveyor.rs
 5557 yard/src/conductor/position.rs
+# t-304: the park cause tests drive real server-written stops, and one end-to-end test covers the cause order
+19292 yard/tests/end_to_end.rs
 # t-181: the System tab's builds table for each repo and host
 3899 yard/console/app.js
 # t-181: the test for the System tab's builds table sits with the other System tests
@@ -939,6 +959,10 @@
 19390 yard/tests/end_to_end.rs
 # t-718: a worker's register frees its dead holds each time it names its guards, and a test drives it over a real connection
 3131 yard/src/service/workers.rs
+# t-304: after merging main, this branch's system tests sit on top of main's new drawing-walk lines
+1730 app/src/ui_tests.rs
+# t-304: after merging main, the park cause tests sit on top of main's new tests
+19463 yard/tests/end_to_end.rs
 # t-745: Store::bare, so a read-only open builds a Store without migrating
 1652 yard/src/store/mod.rs
 # t-265: the limits leave the code (settings 2) and the merge of main
@@ -977,6 +1001,10 @@
 19425 yard/tests/end_to_end.rs
 # t-554: after merging main, the notes field and module sit on top of main's growth
 12650 yard/tests/service.rs
+# t-304: after merging main, this branch's system tests sit on top of main's growth
+1751 app/src/ui_tests.rs
+# t-304: after merging main, the park cause tests sit on top of main's new tests
+19505 yard/tests/end_to_end.rs
 # t-745: the quick_check guard at start (the merge of main grew the file by 2 more)
 2776 yard/src/service/mod.rs
 # t-745: Store::bare for the read-only open (the merge of main grew the file by 2 more)
@@ -1001,6 +1029,12 @@
 2473 yard/src/service/console/tests/writes.rs
 # t-448: the test of `yard react` and its refusals, beside the other post tests
 1971 yard/src/cli/tests/board.rs
+# t-304: GET /api/system serves running[].stuck and waiting[].park beside the rows it already builds
+1727 yard/src/service/console.rs
+# t-304: the drawing helper leaves a text cut by the screen top uncoloured, so a scrolled-off row no longer depends on the host rasteriser
+1757 app/src/ui_tests.rs
+# t-304: the drawing helper also leaves out a text scrolled up under the System header, whose pixels are the header glyphs and differ with the host rasteriser
+1765 app/src/ui_tests.rs
 # t-181: the System tab's builds table; the split tickets cut it after this lands (D-181-3)
 3900 yard/console/app.js
 # t-181: the test of the System tab's builds table; the split tickets cut it after this lands (D-181-3)
@@ -1029,5 +1063,13 @@
 2363 yard/src/cli/tests/parks.rs
 # t-785: the merge of main kept both the root files of t-775 and the no-Done entry
 2085 app/src/ui/channel.rs
+# t-304: a channel carries whether its Hide or Show is out, so the header turns the button off and a late answer can not undo the last press
+2060 app/src/ui/channel.rs
+# t-304: the drawing helper checks a text under the System header on the part that shows, and its test beside it
+1808 app/src/ui_tests.rs
 # t-181: the merges of main with the builds measures grew the store module past main's ceiling
 1693 yard/src/store/mod.rs
+# t-785: the merge of main kept the More menu header of hide.rs with the count line
+2088 app/src/ui/channel.rs
+# t-785: the merge of main added a line to the shared test helpers
+1809 app/src/ui_tests.rs
