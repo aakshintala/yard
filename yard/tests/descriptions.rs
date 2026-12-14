@@ -129,6 +129,7 @@ impl World {
                 dispatch_stop_after: 5,
                 failed_test_pattern: None,
                 second_review: None,
+                limits: Default::default(),
             },
         };
         conductor.run(ticket).unwrap()
@@ -157,6 +158,7 @@ impl World {
                 "The widget drops its fourth item.".to_string(),
                 Cause::TestGap,
             )],
+            notes: Vec::new(),
         };
         self.jobs
             .script(JobKind::Review, JobState::Succeeded, review);

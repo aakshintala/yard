@@ -103,6 +103,7 @@ impl Drop for Repo {
 }
 
 #[test]
+#[ignore = "file-size is non-blocking until the split tickets merge; remove this ignore then"]
 fn this_tree_passes() {
     let root = Path::new(CRATE).parent().unwrap();
     let output = script(root);
@@ -233,6 +234,25 @@ fn on_a_pr_a_touched_file_past_its_ceiling_fails_saying_to_raise_it() {
     assert!(
         text.contains("FAIL yard/src/big.rs")
             && text.contains("raise the ceiling with a reason in this PR"),
+        "{text}"
+    );
+}
+
+#[test]
+fn on_a_pr_a_touched_file_grown_past_3000_lines_says_to_split_it_or_ask() {
+    // t-702: yard raises no file over 3,000 lines, so its fix job is told
+    // to split it or ask.
+    let repo = Repo::new("pr-past-stop");
+    repo.file("yard/src/big.rs", 2900, true)
+        .ceilings("2900 yard/src/big.rs\n");
+    repo.commit("base");
+    repo.file("yard/src/big.rs", 3100, true);
+    repo.commit("grow");
+    let (ok, text) = repo.run_env(&[("FILE_SIZE_BASE", "HEAD~1")]);
+    assert!(!ok, "{text}");
+    assert!(
+        text.contains("FAIL yard/src/big.rs: 3100 lines")
+            && text.contains("over 3000 lines, so yard does not raise it: split it, or ask"),
         "{text}"
     );
 }

@@ -373,6 +373,21 @@ pub enum ToolsCommand {
 
 #[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+pub enum DeployCommand {
+    /// Print the newest commit of main whose full run passed, or check that
+    /// `sha` is one. Exit 0 with the commit printed; exit 1 refused, with
+    /// the reason and the last green commit. Never waits for a run.
+    Pick {
+        /// A full commit hash to check. Default: the newest green commit.
+        sha: Option<String>,
+        /// The repo, `owner/name`. Default: the one repo yardd serves.
+        #[arg(long)]
+        repo: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum RestartCommand {
     /// Cancel a role's running session; the next tag, note or commitment
     /// starts a fresh one. Nothing runs through yardd until roles.md R5, so

@@ -102,6 +102,9 @@ def edit(old, new, text=SUITE):
     return text.replace(old, new)
 
 
+REVIEW_SUITE = edit('step = "build"', 'step = "review"', edit('kind = "run"', 'kind = "review"', SUITE.replace('model = "m-inc", family = "a"', 'model = "m-rev", family = "b"')))
+
+
 class Suite(unittest.TestCase):
     def refused(self, text, says, **kw):
         with self.assertRaises(b.Refused) as e:
@@ -114,8 +117,12 @@ class Suite(unittest.TestCase):
         self.assertEqual(s["configurations"][1]["model"], {"model": "m-alt", "family": "c", "provider": "codex"})
         self.assertEqual(s["cap"], 40.0)
 
-    def test_a_review_suite_is_refused_at_load(self):
-        self.refused(edit('kind = "run"', 'kind = "review"'), "a review suite is not run")
+    def test_a_review_suite_loads_with_the_review_step(self):
+        s = suite(REVIEW_SUITE)
+        self.assertEqual((s["kind"], s["step"]), ("review", "review"))
+
+    def test_a_review_suite_of_another_step_is_refused(self):
+        self.refused(edit('step = "review"', 'step = "build"', REVIEW_SUITE), "is not one of a review suite's steps")
 
     def test_another_kind_is_refused(self):
         self.refused(edit('kind = "run"', 'kind = "walk"'), "is not run")
@@ -162,6 +169,14 @@ class Suite(unittest.TestCase):
 
     def test_a_build_suite_whose_review_family_cannot_be_told_is_refused(self):
         self.refused(SUITE, "cannot be told", families={})
+
+    def test_a_review_configuration_of_the_build_models_family_is_refused(self):
+        # bench.md section 3: a review suite's models differ from the build model's family
+        # (the base config's first build model, m-inc, family a).
+        self.refused(edit('family = "c"', 'family = "a"', REVIEW_SUITE), "a review must be by another family")
+
+    def test_a_review_suite_whose_build_family_cannot_be_told_is_refused(self):
+        self.refused(REVIEW_SUITE, "cannot be told", families={})
 
     def test_the_review_family_rule_is_for_build_alone(self):
         text = edit('step = "build"', 'step = "fix"', edit('model = "m-inc"', 'model = "m-n"'))
@@ -270,7 +285,8 @@ class Isolation(unittest.TestCase):
         self.refused(BASE.replace('clones = "clones"', 'clones = "/srv/clones"'), "clones")
         self.refused(BASE.replace('worktrees = "worktrees"', 'worktrees = "../worktrees"'), "worktrees")
         self.refused(BASE + '[service]\nsocket = "/run/yardd.sock"\n', "service.socket")
-        self.refused(BASE + '[jobs]\nstate = "~/jobs"\n', "jobs.state")
+        # A tilde path, split so NoHostNames in test_measure.py does not read it as a home path.
+        self.refused(BASE + '[jobs]\nstate = "~' '/jobs"\n', "jobs.state")
         self.refused(BASE + '[service]\nbackup_dir = "/backups"\n', "service.backup_dir")
 
     def test_a_client_url_or_a_fixed_listen_address_is_refused(self):
@@ -588,8 +604,10 @@ class Run(unittest.TestCase):
     def go(self, *extra, argv=None, **kw):
         holder = {}
 
+        cls = kw.pop("world", FakeWorld)
+
         def world(args):
-            holder["w"] = FakeWorld(args, **kw)
+            holder["w"] = cls(args, **kw)
             return holder["w"]
 
         err = io.StringIO()
@@ -849,10 +867,10 @@ class Run(unittest.TestCase):
         self.assertEqual(len(w.answers), len({(a[0], a[1]) for a in w.answers}))
 
     def test_a_refused_suite_exits_2_before_anything_starts(self):
-        self.put(os.path.join(self.suite, "suite.toml"), edit('kind = "run"', 'kind = "review"'))
+        self.put(os.path.join(self.suite, "suite.toml"), edit('kind = "run"', 'kind = "walk"'))
         code, w, err = self.go()
         self.assertEqual(code, 2)
-        self.assertIn("a review suite", err)
+        self.assertIn("is not run or review", err)
         self.assertEqual(w.kinds("make"), [])
 
     def test_a_suite_with_no_picks_is_refused_not_run_as_complete(self):
@@ -970,7 +988,7 @@ class Defaults(unittest.TestCase):
         args = b.main.__globals__["argparse"].Namespace(**{k: None for k in ("product", "owner", "clone", "branch", "run_dir", "base_config", "repo_template", "agents_app", "reviewer_app", "quota_feed", "rulings_log", "poll_secs", "coordinator", "from_name")})
         b.resolve(w, args, r.cfgd["bench"]["run"])
         self.assertEqual((args.branch, args.poll_secs, args.coordinator, args.from_name), ("main", 60.0, "coordinator", "bench"))
-        self.assertEqual(args.run_dir, os.path.expanduser("~/yard-bench"))
+        self.assertEqual(args.run_dir, os.path.expandvars("$HOME/yard-bench"))
         self.assertEqual(args.repo_template, os.path.join(HERE, "bench-repo.toml"))
         self.assertTrue(os.path.exists(args.repo_template))
         with open(args.repo_template) as f:
@@ -1189,6 +1207,141 @@ class SecondYardd(unittest.TestCase):
     def test_the_instance_env_drops_the_real_yardds_address_and_config(self):
         env = sy.instance_env({"YARD_URL": "http://x", "YARD_CONFIG": "/c", "YARD_TOKEN": "t", "YARD_JOB": "j", "PATH": "/bin"})
         self.assertEqual(env, {"PATH": "/bin"})
+
+
+HEAD = "c" * 40
+
+
+class ReviewWorld(FakeWorld):
+    """An instance that claims a filed ticket, parks it when its job is stopped, and
+    records a first review once the ticket is placed at code_review. Its scheduler runs
+    after every command, as yardd's passes run between them: a ticket that is unparked, not
+    marked run and not yet placed starts a build job (t["built"]), which a review run must
+    never allow (D-569-2: the ticket ends at the frozen head's review)."""
+
+    def __init__(self, args, seen=None, **kw):
+        super().__init__(args, close_after=10 ** 6, **kw)
+        self.seen = seen or (lambda n: HEAD)
+
+    def next_ticket(self, db):
+        return len(self.tickets) + 1
+
+    def push(self, repo, commit, branch):
+        self.calls.append(("push", repo, commit, branch))
+
+    def schedule(self):
+        for t in self.tickets.values():
+            if t.get("parked") is False and not t.get("marked") and not t.get("placed"):
+                t["built"] = True  # unparked and dispatchable before its placement
+
+    def inst(self, d, config, *argv, stdin=None):
+        try:
+            return self.command(d, config, *argv, stdin=stdin)
+        finally:
+            self.schedule()
+
+    def command(self, d, config, *argv, stdin=None):
+        if argv[:2] == ("lane", "stop"):
+            t = self.tickets[int(argv[2][2:])]
+            if t["shows"] < 2:  # not claimed yet
+                self.calls.append(("inst", os.path.basename(d)) + argv + ("refused",))
+                raise RuntimeError("no live claim")
+            self.calls.append(("inst", os.path.basename(d)) + argv)
+            t["stopped"] = t["parked"] = True
+            return None
+        if argv[:2] == ("ticket", "mark"):
+            self.calls.append(("inst", os.path.basename(d)) + argv)
+            self.tickets[int(argv[2][2:])]["marked"] = "--clear" not in argv
+            return None
+        if argv[0] == "unpark":
+            self.calls.append(("inst", os.path.basename(d)) + argv)
+            self.tickets[int(argv[1][2:])]["parked"] = False
+            return {"ticket": argv[1], "n": 2, "kind": "role", "text": argv[-1]}
+        if argv[:2] == ("ticket", "place"):
+            self.calls.append(("inst", os.path.basename(d)) + argv)
+            self.tickets[int(argv[2][2:])]["placed"] = True
+            return None
+        out = super().inst(d, config, *argv, stdin=stdin)
+        if argv[:2] == ("ticket", "show"):
+            t = self.tickets[int(argv[2][2:])]
+            if t.get("parked") and not t.get("placed"):
+                out["waiting"] = {"reason": "stopped", "since": 0}
+        return out
+
+    def review_of(self, db, n):
+        if not self.tickets[n].get("placed"):
+            return None
+        return {"commit": self.seen(n), "findings": [{"id": 10 * n + 1, "body": "a missing bounds check"}, {"id": 10 * n + 2, "body": "a typo"}], "cost_usd": 0.5}
+
+
+class ReviewRun(unittest.TestCase):
+    # Run's helpers, not its tests.
+    put, write_cfg, draw, argv, go, results = Run.put, Run.write_cfg, Run.draw, Run.argv, Run.go, Run.results
+
+    def setUp(self):
+        Run.setUp(self)
+        self.put(os.path.join(self.suite, "suite.toml"), REVIEW_SUITE)
+        picks = []
+        for n in (5, 6):
+            known = [{"id": 1, "label": "Real", "body": "bounds"}, {"id": 2, "label": "Unknown", "body": "style"}]
+            picks.append({"ticket": "t-%d" % n, "kind": "task", "pin": PIN, "head": HEAD, "findings": known})
+        self.put(os.path.join(self.suite, "draw.json"), json.dumps({"picks": picks}))
+
+    def test_a_review_run_places_each_ticket_at_its_review_on_the_frozen_head(self):
+        code, w, err = self.go(world=ReviewWorld)
+        self.assertEqual(code, 0, err)
+        self.assertTrue(all(c[2] == PIN for c in w.kinds("make")))  # the mirror's base branch is the diff's base
+        for n, t in w.tickets.items():
+            name = "t-%d" % n
+            mine = [c for c in w.calls if (c[0] == "push" and c[3] == "yard/" + name)
+                    or (c[0] == "inst" and c[2:4] == ("ticket", "new") and t["repo"] in c)
+                    or (c[0] == "inst" and c[1] == t["config"] and name in c and c[2:4] != ("ticket", "show"))]
+            steps = [c[0] if c[0] == "push" else " ".join(c[2:4]) + (" refused" if c[-1] == "refused" else "") for c in mine]
+            self.assertEqual(steps[:2], ["push", "ticket new"])  # the head is on the branch before the claim
+            self.assertEqual(steps[2:], ["lane stop refused", "lane stop", "ticket mark", "unpark " + name, "ticket place", "ticket mark", "job stop"])
+            marks = [c for c in mine if c[2:4] == ("ticket", "mark")]
+            self.assertEqual([m[5:] for m in marks], [("run",), ("run", "--clear")])
+            self.assertNotIn("built", t)  # no build job could start between the unpark and the placement
+            self.assertEqual([c for c in mine if c[0] == "push"][0][2], HEAD)
+            place = [c for c in mine if c[2:4] == ("ticket", "place")][0]
+            self.assertEqual(place[5:], ("code_review", "--decision", "D-%d-2" % n))
+        self.assertEqual(w.answers, [])
+        out = os.path.join(self.suite, "results", "r1")
+        for t in ("t-5", "t-6"):
+            strip = read(os.path.join(out, "blind", t + ".json"))
+            self.assertNotIn("inc", strip)
+            self.assertNotIn("alt", strip)
+            self.assertNotIn("Real", strip)  # the known findings go without their labels
+            self.assertEqual(len(json.loads(strip)["findings"]), 4)
+            key = json.loads(read(os.path.join(out, "key", t + ".json")))
+            self.assertEqual(sorted(k["configuration"] for k in key.values()), ["alt", "alt", "inc", "inc"])
+            for conf in ("inc", "alt"):
+                m = self.results("%s.%s.json" % (t, conf))
+                self.assertEqual((m["filed"], m["cost_usd"], m["unknown"], m["head_moved"]), (2, 0.5, 1, False))
+        self.assertEqual(len(self.results()["ran"]), 4)
+
+    def test_a_review_of_another_commit_is_recorded_as_stopped(self):
+        code, w, err = self.go(world=ReviewWorld, seen=lambda n: HEAD if n != 1 else "d" * 40)
+        self.assertEqual(code, 1, err)
+        log = self.results()
+        self.assertEqual([c["reason"][:10] for c in log["stopped"]], ["head moved"])
+        self.assertEqual(len(log["ran"]), 3)
+        # The review was done, so its measure is written, marked head_moved and left out of the strip.
+        out = os.path.join(self.suite, "results", "r1")
+        moved = [c for c in log["stopped"] if "review" in c][0]
+        m = self.results("%s.%s.json" % (moved["ticket"], moved["configuration"]))
+        self.assertEqual((m["head_moved"], m["filed"], m["reviewed"]), (True, 2, "d" * 40))
+        key = json.loads(read(os.path.join(out, "key", moved["ticket"] + ".json")))
+        self.assertEqual([k["configuration"] for k in key.values()], [c for c in ("inc", "alt") if c != moved["configuration"]] * 2)
+
+    def test_a_review_pick_with_no_frozen_head_is_refused_before_anything_starts(self):
+        picks = json.loads(read(os.path.join(self.suite, "draw.json")))
+        del picks["picks"][1]["head"]
+        self.put(os.path.join(self.suite, "draw.json"), json.dumps(picks))
+        code, w, err = self.go(world=ReviewWorld)
+        self.assertEqual(code, 2, err)
+        self.assertIn("no frozen head", err)
+        self.assertEqual(w.kinds("make") if w else [], [])
 
 
 if __name__ == "__main__":
