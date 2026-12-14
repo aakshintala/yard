@@ -854,3 +854,7 @@
 19425 yard/tests/end_to_end.rs
 # t-554: after merging main, the notes field and module sit on top of main's growth
 12650 yard/tests/service.rs
+# t-745: the quick_check guard at start (the merge of main grew the file by 2 more)
+2776 yard/src/service/mod.rs
+# t-745: Store::bare for the read-only open (the merge of main grew the file by 2 more)
+1654 yard/src/store/mod.rs

@@ -3268,16 +3268,6 @@ fn the_cli_writes_through_the_socket_and_direct_only_when_asked() {
     assert_eq!(shown.value["state"], "closed");
     let status = cli::run(&cli(path, &["status"])).unwrap();
     assert_eq!(status.value["paused"], false);
-
-    // While a yardd answers, it is the store's one writer (t-745): --direct
-    // opens the store as yardd does, so it is refused.
-    let refused = cli::run(&cli(path, &["--direct", "ticket", "list"])).unwrap_err();
-    assert!(
-        refused.to_string().contains("the store's one writer"),
-        "{refused}"
-    );
-    // The socket file gone, nothing answers there, and --direct opens the
-    // store again.
     std::fs::remove_file(socket).unwrap();
     let direct = cli::run(&cli(path, &["--direct", "pause"])).unwrap_err();
     assert_eq!(

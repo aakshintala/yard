@@ -5,7 +5,7 @@ use crate::ports::clock::SystemClock;
 use crate::store::PostFilter;
 
 fn dir(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("quick-check-{name}-{}", std::process::id()));
+    let dir = crate::testing::temp_path(&format!("quick-check-{name}"));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     dir
