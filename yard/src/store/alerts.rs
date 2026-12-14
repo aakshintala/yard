@@ -12,7 +12,7 @@ pub(super) mod writes_list;
 
 use rusqlite::{OptionalExtension, params};
 
-use super::cards::{Card, cap, duration_words};
+use super::cards::{Card, POST_MAX_BYTES, cap, duration_words};
 use super::commitments::YARDD;
 use super::posts::{OWNER, Post, PostKind};
 use super::{Store, StoreError};
@@ -332,6 +332,24 @@ impl Store {
             true => opening.to_string(),
             false => format!("{opening} {}", card.means),
         };
+        // The card's list went on in replies in the role's topic: the
+        // owner's topic holds them too (D-527-1). The owner's text is
+        // longer by the opening, so its list is laid out again for what
+        // its detail now has room for.
+        let mut more = match role_post {
+            Some(root) => self.continuations(root)?,
+            None => Vec::new(),
+        };
+        if let Some(list) = card.detail.as_deref().and_then(|detail| {
+            writes_list::reflow(
+                detail,
+                &more,
+                POST_MAX_BYTES.saturating_sub(card.body().len()),
+            )
+        }) {
+            card.detail = Some(list.detail);
+            more = list.more;
+        }
         let post = self.write_card(
             PostKind::Alert,
             OWNER,
@@ -339,12 +357,7 @@ impl Store {
             None,
             &card.keyed(&key),
         )?;
-        // The card's list went on in replies in the role's topic: the
-        // owner's topic holds them too (D-527-1).
-        if let Some(root) = role_post {
-            let more = self.continuations(root)?;
-            self.continue_card(&post, &more)?;
-        }
+        self.continue_card(&post, &more)?;
         if let Some(role) = handed_by {
             self.add_member(post.id, role, YARDD)?;
         }

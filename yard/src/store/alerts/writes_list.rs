@@ -87,35 +87,76 @@ pub fn writes_detail(id: i64, writes: &[String], room: usize) -> Option<WritesLi
             more: Vec::new(),
         });
     }
-    // The detail keeps room for its last line; each part for its first.
+    let all: Vec<&str> = std::iter::once(head.as_str())
+        .chain(lines.iter().map(String::as_str))
+        .collect();
+    Some(continued(&all, room))
+}
+
+/// `lines` as a detail of at most `room` bytes, ending with how many posts
+/// follow, and the replies that hold the rest, whole lines only; the first
+/// line stays in the detail. The detail keeps room for its last line, each
+/// part for its first.
+fn continued(lines: &[&str], room: usize) -> WritesList {
     const TAIL: usize = 64;
-    let mut rest = lines.iter().map(String::as_str);
-    let mut shown = vec![head.as_str()];
-    let mut size = head.len();
-    let mut next = None;
-    for line in rest.by_ref() {
+    if lines.join("\n").len() <= room {
+        return WritesList {
+            detail: lines.join("\n"),
+            more: Vec::new(),
+        };
+    }
+    let mut shown = vec![lines[0]];
+    let mut size = lines[0].len();
+    let mut split = lines.len();
+    for (at, line) in lines.iter().enumerate().skip(1) {
         if size + 1 + line.len() + TAIL > room {
-            next = Some(line);
+            split = at;
             break;
         }
         size += 1 + line.len();
         shown.push(line);
     }
-    let parts = pack(next.into_iter().chain(rest), BODY_MAX_BYTES - TAIL);
+    let parts = pack(lines[split..].iter().copied(), BODY_MAX_BYTES - TAIL);
     let n = parts.len();
     let follow = match n {
-        1 => "Continued in 1 more post in this topic.".to_string(),
-        _ => format!("Continued in {n} more posts in this topic."),
+        0 => None,
+        1 => Some("Continued in 1 more post in this topic.".to_string()),
+        _ => Some(format!("Continued in {n} more posts in this topic.")),
     };
-    shown.push(&follow);
-    Some(WritesList {
+    shown.extend(follow.as_deref());
+    WritesList {
         detail: shown.join("\n"),
         more: parts
             .iter()
             .enumerate()
             .map(|(k, part)| format!("Part {} of {n}.\n{part}", k + 1))
             .collect(),
-    })
+    }
+}
+
+/// The list a card's `detail` and the replies `more` that continue it
+/// hold, laid out again for a card whose text leaves the detail `room`:
+/// the owner's copy of an alert, whose text its hand-off reason grew. Every
+/// line stays, whole, and the count the detail ends with is the new one.
+/// None for a detail that holds no list.
+pub fn reflow(detail: &str, more: &[String], room: usize) -> Option<WritesList> {
+    let mut lines: Vec<&str> = detail.lines().collect();
+    let listed = lines.iter().any(|line| {
+        line.starts_with("A-") && (line.ends_with(" wrote:") || line.ends_with(" wrote, grouped:"))
+    });
+    if !listed {
+        return None;
+    }
+    if lines
+        .last()
+        .is_some_and(|line| line.starts_with("Continued in ") && line.ends_with(" in this topic."))
+    {
+        lines.pop();
+    }
+    for part in more {
+        lines.extend(part.lines().skip(1));
+    }
+    Some(continued(&lines, room.saturating_sub(KEY_SLACK)))
 }
 
 /// `lines` joined into as few texts of at most `max` bytes as hold them in
@@ -602,6 +643,40 @@ mod tests {
         assert_eq!(topic_writes(&store, card.id), expected);
         // The role's own topic is as it was.
         assert_eq!(topic_writes(&store, alert.id), expected);
+    }
+
+    /// F-3392, F-3403: a long hand-off reason leaves the owner's detail
+    /// less room than the role's had, and its list is laid out again for
+    /// it: every write, and a count that is true there.
+    #[test]
+    fn a_long_hand_off_reason_leaves_the_owners_list_whole() {
+        let (store, _) = routed();
+        let writes = long_list();
+        let alert = failed_twice(&store, &writes);
+        let card = store
+            .hand_alert(alert.id, "switchyard", &"x".repeat(20_000))
+            .unwrap();
+        let expected: HashSet<String> = writes.iter().cloned().collect();
+        assert_eq!(topic_writes(&store, card.id), expected);
+        assert_eq!(topic_writes(&store, alert.id), expected);
+    }
+
+    /// F-3403: a list the role's detail held whole, and the owner's cannot.
+    #[test]
+    fn a_list_the_role_held_whole_continues_in_the_owners_topic() {
+        let (store, _) = routed();
+        let writes: Vec<String> = (0..5500)
+            .map(|n| format!("post P-{}", 100 + 2 * n))
+            .collect();
+        let alert = failed_twice(&store, &writes);
+        let expected: HashSet<String> = writes.iter().cloned().collect();
+        let own = store.topic(alert.id).unwrap();
+        assert!(own.replies.is_empty(), "the role's detail holds it whole");
+        assert_eq!(named(own.root.detail.as_deref().unwrap()), expected);
+        let card = store
+            .hand_alert(alert.id, "switchyard", &"x".repeat(20_000))
+            .unwrap();
+        assert_eq!(topic_writes(&store, card.id), expected);
     }
 
     /// F-3310: the same when nobody answered and the owner gets the card.
