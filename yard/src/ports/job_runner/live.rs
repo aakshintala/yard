@@ -1530,27 +1530,6 @@ impl LiveJobRunner {
         Ok(CheckEnd::of(&exit) == CheckEnd::TimedOut)
     }
 
-    /// What the check `key` measured (repos.md section 6): the peak memory
-    /// of its own run, its rerun and its base run, each a build of its own,
-    /// and the time of its own run and its base run. A run with no `measure`
-    /// gives nothing.
-    fn check_measure(&self, key: &str) -> super::BuildMeasure {
-        let read = |key: &str| -> super::BuildMeasure {
-            fs::read_to_string(self.dir(key).join(supervise::MEASURE))
-                .ok()
-                .and_then(|text| serde_json::from_str(&text).ok())
-                .unwrap_or_default()
-        };
-        let (check, rerun, base) = (read(key), read(&rerun_key(key)), read(&base_key(key)));
-        super::BuildMeasure {
-            peak_mem_mb: check.peak_mem_mb,
-            rerun_peak_mem_mb: rerun.peak_mem_mb,
-            base_peak_mem_mb: base.peak_mem_mb,
-            run_ms: check.run_ms,
-            base_ms: base.run_ms,
-        }
-    }
-
     /// What a failed check leaves for the rest of the failed-check path
     /// after its rerun: the tests that failed again, and those that passed
     /// on the rerun (flaky). A check with no rerun keeps every test its log
@@ -3704,6 +3683,7 @@ impl JobRunner for LiveJobRunner {
 
 #[cfg(test)]
 mod machine_sccache;
+mod measure;
 mod sccache;
 #[cfg(test)]
 mod tests;

@@ -719,7 +719,7 @@
 # t-181: the test for the System tab's builds table sits with the other System tests
 6294 yard/console/app.test.js
 # t-181: a check's result carries its peak memory and its run and base times
-3691 yard/src/ports/job_runner/live.rs
+3689 yard/src/ports/job_runner/live.rs
 # t-181: the system read passes each host's slot count and slot directories to the builds rows
 1725 yard/src/service/console.rs
 # t-181: a slot take reports how long the build waited, through the hold ledger
@@ -732,8 +732,6 @@
 1599 yard/src/store/mod.rs
 # t-181: the wait of a check kept across takes that ran out (F-3244), with its test
 4641 yard/src/service/gate.rs
-# t-181: a check result gives each run's measure apart (F-3247), with its test
-7225 yard/src/ports/job_runner/live/tests.rs
 # t-730 (harness.md S1): prepare_refusing puts every-job.md in the order, and its brief name and the order's field sit with the others
 3684 yard/src/ports/job_runner/live.rs
 # t-730 (harness.md S1): one line, the mod line of the new tests in tests/every_job.rs
