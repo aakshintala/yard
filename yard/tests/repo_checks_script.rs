@@ -396,6 +396,8 @@ fn a_host_read_in_test_code_fails_the_lint_naming_the_file_and_line() {
         "scripts/hermetic.sh",
         &std::fs::read_to_string(Path::new(CRATE).join("scripts/hermetic.sh")).unwrap(),
     );
+    // hermetic.sh reads the workspace members from the root's Cargo.toml.
+    tree.write("Cargo.toml", "[workspace]\nmembers = [\".\"]\n");
     tree.write(
         "src/lib.rs",
         "#[cfg(test)]\nmod tests {\n    fn t() { std::env::var(\"YARD_TOKEN\"); }\n}\n",
