@@ -86,7 +86,6 @@ body.resizing, body.resizing * { cursor: col-resize !important; user-select: non
 .cards .side { background: none; border: 0; margin: -8px 0 -8px; }
 .cards .pane, .cards .pane + .pane { border: 1px solid rgba(0,0,0,.1); border-radius: 14px; overflow: hidden; }
 .cards .top.scrolled { box-shadow: 0 1px 0 rgba(0,0,0,.1); }
-.cards .scroll { scrollbar-width: none; } .cards .scroll::-webkit-scrollbar, .cards .nav::-webkit-scrollbar { display: none; } .cards .nav { scrollbar-width: none; }
 .cards .ent { margin: 0 8px; padding: 8px 12px; border-radius: 8px; }
 .cards .box { padding: 0 12px 12px; } .cards .box .in { max-width: none; border-radius: 22px; min-height: 44px; align-items: center; padding: 4px 4px 4px 18px; border: 1px solid rgba(0,0,0,.12); background: var(--card); }
 .cards .box textarea { height: 22px; } .cards .box .send { border-radius: 16px; height: 34px; } .cards .box .hint:empty { display: none; }
@@ -161,6 +160,14 @@ body.resizing, body.resizing * { cursor: col-resize !important; user-select: non
 .af { display: flex; gap: 10px; padding: 8px 20px; cursor: pointer; align-items: flex-start; } .af:hover { background: var(--tint); }
 .af .ic { width: 34px; height: 34px; border-radius: 8px; font-size: 15px; } .af .n { font-weight: 700; } .af .w { color: var(--quiet); font-size: 13px; }
 .af .k { color: var(--quiet); font-size: 12px; margin-left: 6px; font-weight: 400; }
+/* the thread's rail (console-api.md, The thread's rail), with the thread's shelf items in it */
+.tbody { flex: 1; display: flex; min-height: 0; } .tmain { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+.trail { width: 260px; flex: none; border-left: 1px solid var(--rule); overflow-y: auto; padding: 4px 0 16px; }
+.trail .h2 { margin: 14px 16px 4px; } .trail .rr { display: flex; gap: 8px; padding: 4px 16px; font-size: 13px; cursor: pointer; align-items: baseline; } .trail .rr:hover { background: var(--tint); }
+.trail .g { width: 12px; flex: none; text-align: center; color: var(--quiet); } .trail .rr .t { flex: 1; } .trail .rr .ref { color: var(--quiet); font-size: 11px; white-space: nowrap; }
+.trail .sum { padding: 2px 16px; font-size: 13px; } .trail .sum small { display: block; color: var(--quiet); margin-top: 4px; }
+.trail .dec { padding: 4px 16px; font-size: 13px; } .trail .dec b { display: block; }
+.ib.rc[aria-pressed=true] { background: var(--ballast); color: var(--ink); }
 </style><meta http-equiv="Cache-Control" content="no-store"></head>
 <body><div id="app"></div>
 <script>
@@ -198,7 +205,12 @@ const W = "fiber-0-0-2", WH = "# fiber-0-0-2";
 const FT = [
   { id: 300, day: "Yesterday", at: "17:40", by: "owner", text: "This channel is the first batch of Fiber 0.0.2. **Goal:** t-631, t-647, t-644, t-643 and t-641 merged by Friday.", reps: ["surveyor", "flywheel"], n: 5, last: "Yesterday 18:30", where: WH },
   { id: 301, day: "Today", at: "12:12", by: "design", text: "The mock for the unread pill is up: one pill over the channel, counting threads with new replies.", reps: ["owner"], n: 2, last: "12:20", where: WH, att: [{ k: "Mock", n: "mock-mac.html?pill=1" }, { k: "Screenshot", n: "pill-1280.png" }] },
-  { id: 302, day: "Today", at: "12:30", by: "owner", text: "First batch target is Friday. What's still open?", reps: ["surveyor", "flywheel"], n: 4, last: "12:52", where: WH, att: [{ k: "Doc", n: "first-batch.md" }] },
+  { id: 302, day: "Today", at: "12:30", by: "owner", text: "First batch target is Friday. What's still open?", reps: ["surveyor", "flywheel"], n: 4, last: "12:52", where: WH, att: [{ k: "Doc", n: "first-batch.md" }],
+    ps: [{ by: "owner", at: "12:30" },
+      { by: "surveyor", at: "12:36", md: "Two of five are open risks. t-644 has questions for Design about the restart budget, and t-643's CI failed on macOS." },
+      { by: "surveyor", at: "12:38", md: "I filed t-644 and t-647 from this thread last week; both are on the shelf." },
+      { by: "flywheel", at: "12:44", md: "t-643 looks like a flake: the same test passed on Linux. I'm rerunning it once." },
+      { by: "owner", at: "12:52", md: "OK. Design, can you answer t-644 today?" }] },
   { id: 303, day: "Today", at: "12:41", by: "yardd", y: 1, text: "t-641 merged (#1449): memory is stamped at write.", reps: [], n: 0, where: WH },
   { id: 304, day: "Today", at: "12:47", by: "surveyor", text: "Spec chapter run.md: decision 4 now names the progress policy.", reps: ["design", "owner"], n: 3, last: "13:05", where: WH, att: [{ k: "Spec", n: "run.md, spec PR #83" }] },
   { id: 305, day: "Today", at: "12:58", by: "yardd", y: 1, text: "t-644 is stopped: the builder has questions before it can go on. It waits on Design.", reps: [], n: 0, where: WH },
@@ -212,6 +224,14 @@ const TK = [
   { id: "t-643", t: "Run log keeps content by reference", st: "CI failed, rerunning", c: "bad", at: "lane box-1" },
   { id: "t-641", t: "Memory stamped at write", st: "Merged", c: "done", at: "12:41" },
 ];
+// The rail of each thread that has one. "On the shelf" is the new section: this thread's items on the channel's shelf.
+const RAIL = {
+  301: { sum: "Design's pill mock: one pill over the channel, counting threads with new replies. You agreed on threads.", dec: [["Does the pill count threads or posts?", "Threads"]], shelf: [0, 1] },
+  302: { sum: "Friday holds if t-644's questions are answered today and t-643's CI failure is a flake.", wait: ["t-644: the connector restart budget, 3 or 5 tries?"], made: [["t-644", "Connector restart budget", "o"], ["t-647", "Approvals survive a hub restart", "o"]], shelf: [2], pinned: true },
+  304: { sum: "run.md decision 4 names the progress policy. Merged as spec PR #83.", also: [["t-631", "Hub refuses a run with no budget", "o"]], shelf: [3] },
+  307: { sum: "Checks used 14% of the box and 4% of the Mac. Disk clears come from the box's root disk.", shelf: [4] },
+};
+let railOn = true;
 const IC = { Goal: "◎", Doc: "▤", Spec: "§", Mock: "▢", Report: "▥", Screenshot: "▣" };
 const AF = [
   { pin: 1, k: "Goal", n: "Fiber 0.0.2 first batch", w: "Done when 5 tickets merge. 1 of 5 merged. Pinned by You.", src: 300 },
@@ -317,14 +337,14 @@ function box(placeholder, hint = "") {
 const fullBtn = () => `<button class="ib ex" aria-label="${full ? "Collapse thread" : "Expand thread"}" title="${full ? "Collapse thread" : "Expand thread to the channel's width"}" aria-pressed="${full}" data-full><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">${full ? "<path d=\"M9.5 2.5v4h4M9.5 6.5l4.5-4.5M6.5 13.5v-4h-4M6.5 9.5L2 14\"/>" : "<path d=\"M10 2.5h3.5V6M13.5 2.5L9 7M6 13.5H2.5V10M2.5 13.5L7 9\"/>"}</svg></button>`;
 // A clamped post gets "Show more" only when its text is cut.
 function showMore(root) { root.querySelectorAll(".md.c8").forEach(m => { if (m.scrollHeight > m.clientHeight + 2) m.insertAdjacentHTML("afterend", `<button class="showmore" data-showmore>Show more</button>`); }); }
-function thread() {
+function threadCore() {
   const t = ALLT.find(x => x.id === open);
   const members = t.mem || ["owner", ...new Set([t.by, ...t.reps])].filter((v, i, a) => a.indexOf(v) === i);
   const posts = (t.id === 5 ? POSTS : t.ps ? t.ps.map(x => x.ev ? x : { ...x, md: x.md || t.text }) : [{ by: t.by, at: t.at, md: t.text }]).map((x, i, a) => {
     if (x.ev) return `<div class="ev"><span class="evm" aria-hidden="true">◆</span>${esc(x.ev)}<time>${x.at}</time></div>`;
     const cont = i && a[i - 1].by === x.by;
     const q = x.q ? `<div class="qc"><b>${esc(x.q.q)}</b><div class="opts">${x.q.opts.map((o, j) => `<button class="${j ? "" : "rec"}">${esc(o)}</button>`).join("")}</div></div>` : "";
-    return `<div class="post${cont ? " cont" : ""}" data-ctx data-k="p${i}">${av(x.by)}<div class="eb">${cont ? "" : `<div class="wh"><b>${NAME(x.by)}</b><time>${x.at}</time></div>`}<div class="md">${md(x.md)}</div>${i === 0 && !t.ps ? atts(t) : ""}${q}${rxHtml("p" + i)}</div>${hov}</div>`; }).join("");
+    return `<div class="post${cont ? " cont" : ""}" data-ctx data-k="p${i}">${av(x.by)}<div class="eb">${cont ? "" : `<div class="wh"><b>${NAME(x.by)}</b><time>${x.at}</time></div>`}<div class="md">${md(x.md)}</div>${i === 0 ? atts(t) : ""}${q}${rxHtml("p" + i)}</div>${hov}</div>`; }).join("");
   const doneLine = t.done ? `<div class="ev">Yard marked this thread done when Console 19 merged. A reply reopens it.</div>` : "";
   return `<div class="top"><div class="tp"><span class="tl"><b>Thread</b><small>${t.where ? esc(t.where) : "# console"}</small></span>
     <span class="sp"></span><span class="mem">${members.map(mk).join("")}<small>${members.length}</small></span></div><button class="ib" aria-label="Thread actions" data-menu="th">⋯</button>${fullBtn()}<button class="ib" aria-label="Close" data-close>×</button></div>
@@ -335,6 +355,26 @@ function shelfPane() {
   const row = a => `<div class="af" data-open="${a.src}"><span class="ic">${IC[a.k]}</span><div class="eb"><div class="n">${esc(a.n)}<span class="k">${a.k}</span></div><div class="w">${esc(a.w)}</div></div></div>`;
   return `<div class="top"><div class="tp"><span class="tl"><b>Shelf</b><small>${WH}</small></span><span class="sp"></span></div><button class="ib" aria-label="Close shelf" data-close>×</button></div>
     <div class="scroll"><div class="h2">Pinned</div>${AF.filter(a => a.pin).map(row).join("")}<div class="h2">Tickets</div>${TK.map(k => `<div class="af" data-tk="${k.id}"><span class="ic"><span class="dot ${k.c}"></span></span><div class="eb"><div class="n">${esc(k.t)}</div><div class="w">${k.id}, ${k.st}, ${k.at}</div></div></div>`).join("")}<div class="h2">From threads, newest first</div>${AF.filter(a => !a.pin).map(row).join("")}</div>`;
+}
+function thread() {
+  const h = threadCore(), r = SV === "artifacts" && RAIL[open]; if (!r) return h;
+  const i = h.indexOf('<div class="scroll">'); let top = h.slice(0, i), rest = h.slice(i);
+  const nw = (r.wait || []).length;
+  top = top.replace('<button class="ib" aria-label="Thread actions"', `<button class="ib rc" data-rail aria-pressed="${railOn && full}" aria-label="Thread details${nw ? `, ${nw} waiting on you` : ""}" title="Thread details">▥${nw ? `<span class="badge num" style="font-size:11px;margin-left:2px">${nw}</span>` : ""}</button><button class="ib" aria-label="Thread actions"`);
+  if (!(railOn && full)) return top + rest;
+  const it = FT.find(t => t.id === open), A = it.att || [];
+  const row = (g, t, ref, attr = "") => `<div class="rr"${attr}><span class="g">${g}</span><span class="t">${esc(t)}</span><span class="ref">${ref}</span></div>`;
+  const sec = (name, body) => body ? `<div class="h2">${name}</div>${body}` : "";
+  const rail = `<aside class="trail" aria-label="Thread details">
+    ${sec("Summary", `<div class="sum">${esc(r.sum)}<small>Summary as of 13:20. <a href="#" style="color:var(--owner)">Update</a></small></div>`)}
+    ${sec("Waiting on you", (r.wait || []).map(w => row('<span class="dot wait" style="display:inline-block"></span>', w, "")).join(""))}
+    ${sec("Decisions", (r.dec || []).map(d => `<div class="dec">${esc(d[0])}<b>${esc(d[1])}</b></div>`).join(""))}
+    ${sec("On the shelf", A.map((a, j) => row(IC[a.k], a.n, (r.pinned && j === 0 ? "Pinned, " : "") + a.k)).join(""))}
+    ${sec("Tickets this thread made", (r.made || []).map(m => row("○", m[1], m[0], ` data-tk="${m[0]}"`)).join(""))}
+    ${sec("Also mentioned", (r.also || []).map(m => row("○", m[1], m[0], ` data-tk="${m[0]}"`)).join(""))}
+  </aside>`;
+  const j = rest.lastIndexOf('<div class="box">');
+  return top + `<div class="tbody"><div class="tmain">${rest.slice(0, j)}${rest.slice(j)}</div>${rail}</div>`;
 }
 function needs() {
   const dm = { id: 0, by: "surveyor", at: "13:02", needs: true, text: "Fiber 0.0.2: which lens first? A question with three options, waiting on you.", reps: [], n: 0 };
@@ -417,7 +457,8 @@ document.addEventListener("click", e => {
   const sm = e.target.closest("[data-showmore]"); if (sm) { e.stopPropagation(); const m = sm.previousElementSibling, on = m.classList.toggle("c8"); sm.textContent = on ? "Show more" : "Show less"; return; }
   if (e.target.closest("[data-close]")) { if (open) open = null; else shelf = false; render(); return; }
   const g = e.target.closest("[data-go]"); if (g) { place = g.dataset.go; open = null; render(); return; }
-  const o = e.target.closest("[data-open]"); if (o) { if (o.dataset.in) place = o.dataset.in; open = +o.dataset.open; render(); }
+  if (e.target.closest("[data-rail]")) { if (!full) { full = true; railOn = true; } else railOn = !railOn; render(); return; }
+  const o = e.target.closest("[data-open]"); if (o) { if (o.dataset.in) place = o.dataset.in; open = +o.dataset.open; if (SV === "artifacts" && RAIL[open]) full = true; render(); }
 });
 document.addEventListener("contextmenu", e => { const c = e.target.closest("[data-ctx]"); if (!c) return; e.preventDefault(); menu(e.clientX, e.clientY, "post"); });
 document.addEventListener("keydown", e => { if (e.key === "Escape") { if (menuEl) { menuEl.remove(); menuEl = null; } else if (open) { open = null; render(); } } });
