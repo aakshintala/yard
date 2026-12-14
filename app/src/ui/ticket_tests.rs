@@ -297,7 +297,7 @@ fn answer_opens_the_question_else_the_newest_thread_else_the_takers_direct_conve
         _ => (None, String::new()),
     });
     assert_eq!(place, Some(Place::Role("flywheel".into())));
-    assert_eq!(draft, "@flywheel t-38: ");
+    assert_eq!(draft, "t-38: ");
     assert!(focused_in(&mut rt, "compose-text"));
 }
 
