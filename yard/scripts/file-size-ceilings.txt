@@ -758,3 +758,9 @@
 7175 yard/src/ports/job_runner/live/tests.rs
 # t-730: the test order literal gains the new `every_job` field
 9424 yard/src/worker/tests.rs
+# t-646 (D-646-1): merge of main plus slot run's cap passing its bound and ask through the dispatch arm
+2248 yard/src/cli.rs
+# t-646 (D-646-1): merge of main plus a slot take's server-side bound
+3403 yard/src/service/server.rs
+# t-646 (D-646-1): merge of main; service.rs only names the slot_wait test module
+12649 yard/tests/service.rs
