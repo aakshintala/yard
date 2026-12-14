@@ -6473,11 +6473,10 @@ fn linux_ci_runs_the_two_user_worker_test_with_a_lane_user() {
     let at = workflow
         .find(name)
         .expect("the workflow does not run the two-user worker test");
-    let step = &workflow[workflow[..at].rfind("- if:").unwrap()..at];
-    assert!(
-        step.contains("YARD_TEST_LANE_USER=yard-test-lane"),
-        "the step that runs the two-user worker test does not set YARD_TEST_LANE_USER"
-    );
+    // Only the shell command that names the test counts: join its continued lines.
+    let joined = workflow[..at].replace("\\\n", " ");
+    let command = joined.lines().last().unwrap();
+    assert!(command.contains("YARD_TEST_LANE_USER=yard-test-lane"));
 }
 
 /// A tools repo `o/tools` in the worker's clones, and the commit of each

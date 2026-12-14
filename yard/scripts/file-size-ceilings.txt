@@ -760,7 +760,7 @@
 # t-730: the test order literal gains the new `every_job` field
 9424 yard/src/worker/tests.rs
 # t-693: merge of main; the test that Linux CI runs the two-user worker test with a lane user sits on top of main's size
-9445 yard/src/worker/tests.rs
+9444 yard/src/worker/tests.rs
 # t-740: `yard export --topic` args (subcommand or --topic), its read routing and the client's --out write
 2270 yard/src/cli.rs
 # t-740: the `export --topic` arm (a read, as `read`) and its table row
