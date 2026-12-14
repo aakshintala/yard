@@ -685,6 +685,11 @@ pub enum Message {
         running: u32,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         gauges: Option<crate::gauges::Gauges>,
+        /// The keys of the slot guards the runner finds running, as
+        /// `register.guards`; `None` when it could not tell, which drops no
+        /// hold (repos.md, The command).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        guards: Option<Vec<String>>,
     },
     HeartbeatAck {
         seq: u64,
@@ -1314,6 +1319,7 @@ mod tests {
                 seq: 7,
                 running: 2,
                 gauges: None,
+                guards: None,
             },
             "heartbeat",
         );
@@ -1339,6 +1345,7 @@ mod tests {
                 seq: 8,
                 running: 0,
                 gauges: Some(gauges),
+                guards: Some(vec!["t-1-build-1~slot".to_string()]),
             },
             "heartbeat",
         );
