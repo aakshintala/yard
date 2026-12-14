@@ -36,7 +36,7 @@ A job that did not finish is retried once before the ticket parks. Two cases sha
 
 | Case | Rule |
 |---|---|
-| Ended its turn with no result recorded (`no_result`) | As before: a fresh job with the brief unchanged, plus what the first job left uncommitted |
+| Ended its turn with no result recorded (`no_result`) | As before: a fresh job with the brief unchanged, plus what the first job left uncommitted and the ask to run the tests in the foreground and end through `yard job end` only after they exit. A `STATUS: DONE` in its text does not make it done |
 | Cut short (`cut`): a model job whose supervisor or host went with no end recorded (the job's `exit` is `lost`: a restart, a lost worker), or whose harness process was killed with no result line while its supervisor lived (the record says `cut`) | The same: a fresh job in a new session, even on a `continue` node, with the same brief and the same note about uncommitted work. The note is added on every runner, with the way to end only where jobs end through `yard job end` |
 
 The retry is logged as `job.retried` with the first job's id and its rule. A second cut or no-result on the same commit, in either order, parks `job_failed` as today. A timeout, a stop, a harness that reported an error or a limit, and a check or command job are not cuts and keep their own rules; `check.lost` is unchanged.

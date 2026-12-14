@@ -293,7 +293,9 @@ One ticket. Fixture: `fixtures/tickets/*.json`. Unknown id: 404. Every ticket th
 | `park.step` | string | Step it parked on | `parked`.step |
 | `park.reason` | string | Why | `parked`.reason, in words |
 | `park.seen` | string | What the conductor saw | `parked`.seen |
-| `park.who` | string or null | Who has it: the owner, a role, or a lane agent | not stored yet: no record names the lane agent |
+| `park.who` | string or null | Who has it: the park's taker, a role or the owner, by name. A moved park names the one it moved to; `null` when no park topic is open | the open `park` topic's addressee |
+| `blocked_by[]` | array | The tickets this one waits on, `{ticket, title, state}`: `state` is that ticket's `group` as `tickets[]` gives it (`null` for one that is itself blocked and unclaimed). Open ones first, then by id; `[]` with none | deps (`blocked_by`) |
+| `blocks[]` | array | The tickets that wait on this one, in the same form and order | deps (`ticket_id`) |
 | `question` | integer or null | The open question topic about this ticket, if any | posts (as in needs-you) |
 | `decisions[].id` | string | `D-<n>-<k>` | decisions.ticket_id, decisions.n |
 | `decisions[].text` | string | The decision in one sentence | decisions.text |
@@ -714,6 +716,8 @@ A post's first line is its headline: at most 140 bytes, and a post whose first l
 | `alert` to a role: the owner retracted an answer it recorded | The owner took back an answer you recorded |
 | A post to the owner: a role recorded the owner's answer in session | {Role} recorded an answer as yours |
 | The notice to the `stopped` park's taker: `yard job stop` or `yard lane stop` stopped a job | `<ticket> was stopped by <actor>: <reason>`, such as `t-312 was stopped by admin: duplicate of t-318`. A role's notice, so the id stays. `<reason>` is the first non-empty line of `--why`, trimmed; a first line over 140 bytes has the reason cut at a character boundary and ended with "…", so the whole is at most 140 bytes. The body holds the full `--why`, every line. A stop by the owner (the console's Stop) carries no `--why` |
+| A report to a role: a ticket has had a number of conflicts with main repaired | `<ticket> has had <n> conflicts with main repaired`. A role's report, so the id stays. The body gives the diff against main and the files per repair, and ends with `Ticket: <full title>`, never cut |
+| `alert` to a role: a failed check outside the repo's `main_checks` | ``The check `<name>` failed on main of <repo> on <day> (UTC), but it does not make main red``. The body names the run. The words before the comma are the key that sends it at most once a check a day |
 | `event` | The event's one-line text, which the console shows as the quiet line |
 
 ### Subscriptions
@@ -803,7 +807,7 @@ A Direct thread has no channel, and its subscribers are the owner and one role. 
 | Replies | A `post`. With a post selected, `reply_to` is that post and the screen shows it quoted above the reply |
 | Tags a role | Typing `@` in the box picks a role from a list; the page sends the picked names as `tags` beside the text, not as text for `yardd` to parse. The role is subscribed and an activation starts. Before sending, the box shows which roles the post will start |
 | Refers to a post | `#<post id>` in a body renders as a link to that post in its thread |
-| Refers to a ticket | `t-<n>` in a post's body is a link to that ticket's page; an id the store does not hold is left as text |
+| Refers to a ticket | `t-<n>` in a post's body is a link to that ticket's page; an id the store does not hold is left as text. The app cannot know the store: it links every `t-<n>` matched on a word boundary outside code spans, code blocks and a link's own text, and a press on an id the server does not hold (404) opens a page reading "No ticket t-<n>" with Back. That page is the app's form of the store rule |
 | Answers a question card | `POST /api/questions/{id}/answer` takes optional `text`, stored after the option's key and label in the answer |
 
 Triage. The triage role's activation places a thread the owner started with no role named, tags the roles that should answer, and writes one line saying so. It does not answer on their behalf. A duplicate of another of the owner's threads is not placed: the triage role replies in the duplicate itself, `--reply-to` the root, saying which thread it repeats. It writes nothing in the other thread, where it may not be subscribed, and a reply there would not settle the root's activation. System names a thread still untriaged an hour after it opened (`trouble[]`, kind `untriaged`).
@@ -964,22 +968,22 @@ Parks no job wrote:
 | Reason | Cause | Next |
 |---|---|---|
 | `merge_conflict` | `conflicts with main in <first file> and <n> more files` | `Next: repair the conflict, or unpark to let a fix job try (yard unpark <id>).` |
-| `ci_failed` | `<check name> failed after a fix` | `Next: read the failing check, then unpark with a ruling (yard unpark <id> --ruling).` |
+| `ci_failed` | `<check name> failed after a fix` | `Next: read the failing check, then unpark with a ruling (yard unpark <id> --ruling <text>).` |
 | `ci_missing` | `no check started on <short sha>`, with `: the PR conflicts with main` when GitHub reports it | `Next: unpark once checks can run (yard unpark <id>).` |
 | `merge_refused` | `GitHub refused the merge: <GitHub's message, first line>` | `Next: fix what GitHub names, then unpark (yard unpark <id>).` |
 | `head_moved` | `someone else pushed to <branch>` | `Next: decide whose commits stay, then unpark (yard unpark <id>).` |
-| `finding_stuck` | `still open after two fixes: <the finding's first line>` | `Next: settle the finding (yard settle <id>) or unpark with a ruling.` |
-| `round_limit`, `no_progress` | `<n> rounds without progress` | `Next: rule on what is left, then unpark (yard unpark <id> --ruling).` |
+| `finding_stuck` | `still open after two fixes: <the finding's first line>` | `Next: settle the finding (yard settle <id>) or unpark with a ruling (yard unpark <id> --ruling <text>).` |
+| `round_limit`, `no_progress` | `<n> rounds without progress` | `Next: rule on what is left, then unpark (yard unpark <id> --ruling <text>).` |
 | `spend.stopped` | `reached its spending limit of <limit>` | `Next: unpark if the rest is worth it (yard unpark <id>).` |
 | `workflow_edit` | `it edits <workflow path>` | `Next: the owner approves the workflow change.` |
 | `pr_closed` | `its pull request was closed without merging` | `Next: reopen it and unpark, or close the ticket.` |
-| `nothing_built` | `the builder made no change` | `Next: rule on what to build, then unpark (yard unpark <id> --ruling).` |
+| `nothing_built` | `the builder made no change` | `Next: rule on what to build, then unpark (yard unpark <id> --ruling <text>).` |
 | `stopped` | `stopped by <actor>: <first line of --why>` | `Next: unpark when it should run again (yard unpark <id>).` |
 | `pass_failed` | `yard failed three times on this: <last error, first line>` | `Next: fix yard, then unpark (yard unpark <id>).` |
 | `host_lost` | `lost <host> at <clock time>: <the worker's last error or "no word from it">` | `Next: unpark once <host> reconnects, or it runs on another host when one fits (yard unpark <id>).` |
 | `host_fit`, `ready_failed`, `imported`, any other | The reason's headline in the Headlines table | `Next: read the detail, then unpark or close (yard unpark <id>).` |
 
-A job-written park (`questions`, `question`, `spec_gap`, `environment`, `denied`, `main_red`, `job_failed`) uses the job's `summary` and these next steps: questions `Next: answer it (yard answer <id>).`; environment `Next: unpark when the host is fixed or quieter (yard unpark <id>).`; denied `Next: rule on the command (parks.md, denied).`; job_failed `Next: read the log, then unpark or close (yard unpark <id>).`
+A job-written park (`questions`, `question`, `spec_gap`, `environment`, `denied`, `main_red`, `job_failed`) uses the job's `summary` and these next steps: questions and question `Next: answer it (yard answer <id> --text <text>).`; spec_gap `Next: decide it (yard unpark <id> --ruling <text>).`; environment `Next: unpark when the host is fixed or quieter (yard unpark <id>).`; denied `Next: rule on the command (parks.md, denied).`; job_failed `Next: read the log, then unpark or close (yard unpark <id>).`
 
 The same rules hold for `yardd`'s `alert` posts to a role: the news first, with the ticket id where there is one; no line telling the addressee what it already is; a ticket's title, when given, on the body's last line in full and never cut in the headline.
 
@@ -1052,11 +1056,13 @@ The look: `mocks/mac/mock-ticket.html`.
 | Two zones | Where the page's own width is 900px or more: a main column of at most 680px and beside it a rail 240px wide that stays in view while the main column scrolls. Narrower, as in the second card: one column, with the facts as a tinted panel between the head and the body, in two columns of label and value. A rail in a narrow card squeezes the text |
 | The head | "← Tickets" on a page and nothing in the second card; the title; then the status block |
 | The status block | The state's mark, one sentence of what the ticket is doing, and where it helps a quiet second line. Running: the step and host, then "Started <time>". Merged: "Merged <date> after <n> review rounds." Ready, blocked and held: what it waits on. Parked: the block is filled in the soft warning colour with a bar at its left; the sentence is "Parked for <role>: <cause>.", the second line gives the park's reason and since when, and Unpark and Answer are at the right. They are the page's only buttons; Move to a role is in ⋯ |
-| The facts | In the rail, each a quiet label over its value, in this order: State, Milestone, PR, Review, Cost, Labels, Threads, Filed. Then links to Changes and the issue. A fact with no value is left out, and Cost with no recorded cost reads "<n> jobs, not recorded". The milestone and each label open Tickets filtered to it; a thread opens the thread |
-| Sections | Problem as prose, then "Done when" and "Activity", then Decisions when it holds something, the Sessions card (see "Sessions"), then Spend and Blocks when they hold something. Each section has a hairline above it and a heading with a quiet count: "<n> of <m>" for Done when, "<n> steps, <m> failures" for Activity |
-| Done when | A box per line, ticked once the ticket merges. A ticked box's accessible description, shown on hover and on focus, says who claimed it and which review confirmed it |
+| Answer | Always drawn on a parked ticket and never disabled: a park always waits on someone, and Answer is how the owner speaks to it. With `question` set it opens that question; else it opens the ticket's newest linked thread with the box focused; with no linked thread it opens the Direct conversation with the park's taker, the box focused and starting "t-<n>: ". A job-failed park takes the second or third case |
+| The facts | In the rail, each a quiet label over its value, in this order: State, Milestone, PR, Review, Cost, Labels, Threads, Filed. Then links to Changes and the issue. A fact with no value is left out, and Cost with no recorded cost reads "<n> jobs, not recorded". The milestone and each label open Tickets filtered to it; a thread opens the thread. The app has no Tickets list yet, so it draws the milestone and labels as plain text until t-713 builds the list and the link |
+| Sections | Problem as prose, then "Done when" and "Activity", then Decisions when it holds something, the Sessions card (see "Sessions"), then Spend, then Blocks when `blocked_by[]` or `blocks[]` holds something. Each section has a hairline above it and a heading with a quiet count: "<n> of <m>" for Done when, "<n> steps, <m> failures" for Activity |
+| Blocks | Heading "Blocks" with a quiet count of the open edges. Up to two groups: "Waits on" (`blocked_by[]`) and "Holds up" (`blocks[]`); a group with no rows is not drawn. A row is the state's mark, `t-<n>` and the title; a closed row (state `done`) is quiet, and a row opens that ticket |
+| Done when | A box per line, ticked once the ticket merges. A ticked box's accessible description, shown on hover and on focus, says who claimed it and which review confirmed it: the claim step's `source` (else its `host`), and the review's reviewers and round |
 | Activity | Phases down one line, oldest first: Filed, then one per entry of a stage (Build, Review round 1, Fix, Review round 2, Merged). A phase's row holds its mark, its name, its outcome in a few words, its span of time and a chevron. A phase starts open when it is the current one or holds a failure, a finding, a park or a running step; the rest start folded. "Expand all" opens every phase |
-| A step | Routine steps are quiet and indented under their phase: a claim, a job's start and end, a passed check, a push, passed CI and a review with no finding. Four stand out in the text colour: a failure, with a link to its log; a park; a review finding, as a card holding its severity, its file, its text and how it was resolved; and a role's action, with the role's mark and its reason |
+| A step | Routine steps are quiet and indented under their phase: a claim, a job's start and end, a passed check, a push, passed CI and a review with no finding. Four stand out in the text colour: a failure, with a link to its log; a park; a review finding, as a card holding its severity, its file, its text and how it was resolved; and a role's action, with the role's mark and its reason. In the read, `stands_out` is `null` for a routine step, else `failure`, `park`, `finding` or `action`. A `failure` step carries `run` (the session run whose log it links; the app opens that run's stub); a `finding` step carries `finding`: `{severity, file, text, resolution}`; an `action` step carries `source` (the role) and `reason`. A finding is not a failure: Activity's failure count holds `failure` steps only |
 | The read | `GET /api/tickets/{id}` gives `phases[]`: `{name, state, from, to, outcome, steps: [...]}` with `state` one of `done`, `now`, `parked`, `merged`, each step an activity entry with `stands_out`; and `closed_at`, stored when the ticket closes |
 
 ## Screens

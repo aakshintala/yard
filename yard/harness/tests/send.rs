@@ -86,6 +86,7 @@ fn spec(dir: &Path) -> Spec {
         prompt_tool: None,
         keep_days: None,
         compact_tokens: None,
+        status: true,
     }
 }
 

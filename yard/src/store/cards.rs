@@ -559,23 +559,61 @@ pub fn park_controls() -> [String; 2] {
     ]
 }
 
-/// A park topic: to the owner, a card with the two controls; to a role, the
-/// same first line and the role named as the one who has it. `detail` is
-/// the park's fields in the form they have always had: reason, step,
-/// `seen`, logs, the count and the commands that end it.
+/// What a stop's notice says (console-api.md, "A stop's notice"): the
+/// ticket, the step it stopped in, the cause, what happened and the next
+/// step.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Stop {
+    pub id: TicketId,
+    /// The ticket's full title, the body's last line.
+    pub title: String,
+    /// The park's step as recorded; `None` for a park with none.
+    pub step: Option<String>,
+    /// The job's `summary`, the per-reason cause or the reason's headline.
+    pub cause: String,
+    /// What happened, in at most three sentences; empty when nothing more
+    /// than the cause is known.
+    pub happened: String,
+    /// The `Next:` line.
+    pub next: String,
+}
+
+/// A stop's headline: `<id> stopped in <step>: <cause>`, `stopped before
+/// merge` for a park at merge and `stopped` for one with no step. Cut to the
+/// headline's 140 bytes in the cause only.
+pub fn stop_headline(stop: &Stop) -> String {
+    let at = match stop.step.as_deref().map(str::trim) {
+        None | Some("") => "stopped".to_string(),
+        Some("merge") => "stopped before merge".to_string(),
+        Some(step) => format!("stopped in {step}"),
+    };
+    first_line(&[
+        words(format!("{} {at}: ", stop.id)),
+        fill(stop.cause.as_str()),
+    ])
+}
+
+/// A stop's notice to its taker. The headline; what happened, with who
+/// handed it over and why when it was moved; the `Next:` line; to the owner
+/// as taker, `controls` (the two of the park card unless the park offers
+/// others); and `Ticket: <full title>` last, never cut. It names no one it
+/// waits on: it goes to the taker only. `detail` is the park's fields in the
+/// form they have always had: reason, step, `seen`, logs, the count and the
+/// commands that end it.
 pub fn park_card(
-    title: &str,
-    id: TicketId,
-    headline: &str,
+    stop: &Stop,
     taker: &str,
     moved: Option<&Moved>,
+    controls: Option<Vec<String>>,
     now: Timestamp,
     detail: String,
 ) -> Card {
-    let [name, id_part] = ticket_parts(title, id);
-    let first = first_line(&[name, id_part, words(" is stopped: "), fill(headline)]);
-    let means = match moved {
-        Some(moved) => format!(
+    let mut means: Vec<String> = Vec::new();
+    if !stop.happened.trim().is_empty() {
+        means.push(stop.happened.trim().to_string());
+    }
+    if let Some(moved) = moved {
+        means.push(format!(
             "{} handed it to {} at {}: {}",
             cap(&moved.by),
             match taker {
@@ -584,19 +622,19 @@ pub fn park_card(
             },
             clock_words(moved.at, now),
             moved.why.trim()
-        ),
-        None if taker == super::posts::OWNER => {
-            "It waits on you: no role takes this kind of stop.".to_string()
-        }
-        None => format!("It waits on {taker}."),
-    };
-    let act = match taker {
-        super::posts::OWNER => park_controls().to_vec(),
-        role => vec![nothing_needed(&format!("{role} has it."))],
-    };
+        ));
+    }
+    let mut act = vec![stop.next.clone()];
+    if taker == super::posts::OWNER {
+        act.extend(controls.unwrap_or_else(|| park_controls().to_vec()));
+    }
+    act.push(format!(
+        "Ticket: {}",
+        stop.title.replace(['\r', '\n'], " ").trim()
+    ));
     Card {
-        first,
-        means,
+        first: stop_headline(stop),
+        means: means.join("\n\n"),
         act,
         evidence: Vec::new(),
         detail: Some(detail),
@@ -1051,6 +1089,18 @@ mod tests {
     const SHA: &str = "3f9c2a1b4d5e6f708192a3b4c5d6e7f8091a2b3c";
     const SEEN: &str = "error[E0425]: cannot find value `seen_marker` in this scope";
 
+    /// A `ci_failed` stop of t-5 in the ci step.
+    fn stop() -> Stop {
+        Stop {
+            id: TicketId(5),
+            title: "Fix it".into(),
+            step: Some("ci".into()),
+            cause: "ci-tests failed after a fix".into(),
+            happened: String::new(),
+            next: crate::store::stop_notice::next_line("ci_failed", TicketId(5)),
+        }
+    }
+
     fn moved() -> Moved {
         Moved {
             by: "flywheel".into(),
@@ -1068,39 +1118,15 @@ mod tests {
         vec![
             (
                 "park to the owner, moved",
-                park_card(
-                    "Fix it",
-                    TicketId(5),
-                    "CI failed",
-                    OWNER,
-                    Some(&moved()),
-                    NOW,
-                    detail.clone(),
-                ),
+                park_card(&stop(), OWNER, Some(&moved()), None, NOW, detail.clone()),
             ),
             (
                 "park to the owner",
-                park_card(
-                    "Fix it",
-                    TicketId(5),
-                    "CI failed",
-                    OWNER,
-                    None,
-                    NOW,
-                    detail.clone(),
-                ),
+                park_card(&stop(), OWNER, None, None, NOW, detail.clone()),
             ),
             (
                 "park to a role",
-                park_card(
-                    "Fix it",
-                    TicketId(5),
-                    "CI failed",
-                    "switchyard",
-                    None,
-                    NOW,
-                    detail.clone(),
-                ),
+                park_card(&stop(), "switchyard", None, None, NOW, detail.clone()),
             ),
             (
                 "host",
@@ -1173,7 +1199,13 @@ mod tests {
                 tokens_back("builder")
             );
             text += &format!("\n{}", wait_cleared("ci-queued:o/r", 45 * 60_000));
-            assert!(!command.is_match(&text), "{name}: a command in {text}");
+            // A stop's `Next:` line names its command ("A stop's notice").
+            let commands: Vec<&str> = text
+                .lines()
+                .filter(|line| !line.starts_with("Next: "))
+                .collect();
+            let commands = commands.join("\n");
+            assert!(!command.is_match(&commands), "{name}: a command in {text}");
             assert!(!seconds.is_match(&text), "{name}: seconds in {text}");
             assert!(!sha.is_match(&text), "{name}: a commit id in {text}");
             assert!(!text.contains("seen_marker"), "{name}: seen in {text}");
@@ -1188,15 +1220,14 @@ mod tests {
     #[test]
     fn a_park_moved_to_the_owner_says_who_and_why_and_gives_both_controls() {
         let card = park_card(
-            "Fix it",
-            TicketId(5),
-            "CI failed",
+            &stop(),
             OWNER,
             Some(&moved()),
+            None,
             NOW,
             "reason: ci_failed".into(),
         );
-        assert_eq!(card.first, "Fix it (t-5) is stopped: CI failed");
+        assert_eq!(card.first, "t-5 stopped in ci: ci-tests failed after a fix");
         let at = clock_words(Timestamp(NOW.0 - HOUR), NOW);
         assert_eq!(
             card.means,
@@ -1205,45 +1236,13 @@ mod tests {
         assert_eq!(
             card.act,
             vec![
+                "Next: read the failing check, then unpark with a ruling (yard unpark t-5 --ruling <text>).".to_string(),
                 "Let it continue: the ticket runs again from where it stopped, with your note if you give one".to_string(),
                 "Hand to a role: the stop and this thread go to the role you pick, with your reason".to_string(),
+                "Ticket: Fix it".to_string(),
             ]
         );
         assert_eq!(card.detail.as_deref(), Some("reason: ci_failed"));
-    }
-
-    #[test]
-    fn a_park_no_role_takes_waits_on_the_owner_with_both_controls() {
-        let card = park_card(
-            "Fix it",
-            TicketId(5),
-            "CI failed",
-            OWNER,
-            None,
-            NOW,
-            String::new(),
-        );
-        assert_eq!(
-            card.means,
-            "It waits on you: no role takes this kind of stop."
-        );
-        assert_eq!(card.act.to_vec(), park_controls().to_vec());
-    }
-
-    #[test]
-    fn a_park_a_role_takes_needs_nothing_from_the_owner() {
-        let card = park_card(
-            "Fix it",
-            TicketId(5),
-            "CI failed",
-            "switchyard",
-            None,
-            NOW,
-            String::new(),
-        );
-        assert_eq!(card.first, "Fix it (t-5) is stopped: CI failed");
-        assert_eq!(card.means, "It waits on switchyard.");
-        assert_eq!(card.act, vec![nothing_needed("switchyard has it.")]);
     }
 
     #[test]
@@ -1409,15 +1408,14 @@ mod tests {
             recorded_answer_card("builder", &long, Timestamp(0), Timestamp(0)),
             // A park move's reason, in the means.
             park_card(
-                "Fix it",
-                TicketId(5),
-                "the job failed",
+                &stop(),
                 OWNER,
                 Some(&Moved {
                     by: "flywheel".into(),
                     why: long.clone(),
                     at: Timestamp(0),
                 }),
+                None,
                 Timestamp(0),
                 long.clone(),
             ),

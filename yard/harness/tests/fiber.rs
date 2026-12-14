@@ -230,6 +230,7 @@ fn spec(hub: &Hub) -> Spec {
         prompt_tool: None,
         keep_days: None,
         compact_tokens: None,
+        status: true,
     }
 }
 
@@ -763,6 +764,7 @@ fn live_fiber_takes_a_steer_during_a_tool_call() {
         prompt_tool: None,
         keep_days: None,
         compact_tokens: None,
+        status: true,
     };
     let handle = Handle::default();
     let h = handle.clone();

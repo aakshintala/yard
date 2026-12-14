@@ -146,9 +146,9 @@ The round alert at 4 and `round_limit` at 6 apply as usual, and so does #141's `
 
 A finding that does not bear on whether a change fixes main does not keep main red for another round. While a ticket carries `fixes_main` (order.md section 4) and its repo's main is red:
 
-- Its review brief says so and names main's failing checks. The reviewer sets `"blocks_main": true` on a finding that says the change does not fix that failure. The verify confirms or refutes findings as usual and never sets the flag. Nothing reads a finding's text.
+- Its review brief says so and names main's failing checks. The reviewer sets `"blocks_main": true` on a finding that says the change does not fix that failure. The verify confirms or refutes findings as usual and does not change the flag on a finding it was sent; its brief says main is red too, and it gives a `new` finding as `{"text", "blocks_main": true}` when the new defect leaves that failure unfixed (t-683). Nothing reads a finding's text.
 - After every review and every scoped verify of the ticket, each open finding without `blocks_main` is closed as `deferred`: the conductor files a follow-up ticket for it, with the parent's milestone and a body that names the finding, records the ticket's id on the finding (`findings.follow_up`), and appends `finding.deferred` {`finding`, `ticket`}. A deferred finding counts no review miss: it was right. A `spec_gap` finding is deferred the same way unless it has `blocks_main`, in which case it parks as section 1d says.
-- Only `blocks_main` findings go to a fix round. A verify's new `regression` findings have no flag, so they are deferred too. The round alert and `round_limit` cap the rounds here too.
+- Only `blocks_main` findings go to a fix round. A verify's new `regression` finding without `blocks_main` is deferred too; one with it goes to a fix round. The round alert and `round_limit` cap the rounds here too.
 - No finding is deferred while an open one has the cause `environment`: that verify runs again.
 
 When main is green, or the mark is cleared, the normal rounds apply to whatever is open; what was deferred stays deferred. Nothing here skips CI: the PR still passes the required checks.

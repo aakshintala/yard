@@ -7,6 +7,7 @@ pub mod fake;
 pub mod format;
 pub mod live;
 pub mod permission;
+pub mod pin;
 pub mod reading;
 pub mod remote;
 pub mod slots;
@@ -223,14 +224,23 @@ pub struct LaneJob {
     pub compact_window_tokens: Option<u64>,
 }
 
-/// The quota readings as a pick reads them.
+/// The quota readings as a pick reads them. A reading is keyed by its
+/// provider, or by `<provider>#<quota_key>` for one limit inside it
+/// ([`QuotaView::key`]).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct QuotaView {
-    /// The providers that may not run, each with why: `<provider>
-    /// depleted until <time>`.
+    /// The providers a job refused on their limit, each with why:
+    /// `<provider> depleted until <time>`. Every entry of the provider is
+    /// out, whatever its `quota_key` and whatever the feed says since.
+    pub held: std::collections::BTreeMap<String, String>,
+    /// The readings that keep an entry out, each with why: the feed's
+    /// `depleted`, or `left` under the provider's `min_left`.
     pub out: std::collections::BTreeMap<String, String>,
-    /// The providers known to have room (`healthy` or `warning`): their
-    /// entries are tried before those of providers with no reading.
+    /// The `critical` readings, each with why: they pass for a ticket in
+    /// flight and not to launch one ([`QuotaView::launching`]).
+    pub critical: std::collections::BTreeMap<String, String>,
+    /// The readings known to have room (`healthy`, `warning` or
+    /// `critical`): their entries are tried before those with no reading.
     pub known: std::collections::BTreeSet<String>,
     /// The entries (`<model>[:<effort>]`) this logical job has already
     /// started on in the pass, each of which failed on a limit: a quota
@@ -241,9 +251,66 @@ pub struct QuotaView {
     /// reached a model and this is its one retry: the retry starts on the
     /// same entry, whatever the readings say now (section 3).
     pub same: Option<String>,
+    /// The entries (`<model>[:<effort>]`) of this step stopped on the host
+    /// the job runs on, each with why: repeated instant failures stopped
+    /// dispatch there until a resume (models.md, amendment 2026-12-11). A
+    /// pick passes them over, a retry's `same` too.
+    pub stopped: std::collections::BTreeMap<String, String>,
+    /// The entry a role pinned the step to with `yard unpark --model`: the
+    /// job runs on it alone, waiting on quota while its provider is out
+    /// (models.md, section 3; D-185-1).
+    /// Boxed: `JobSpec` holds a `QuotaView`, and `run_job`'s frame sits near
+    /// the stack lint.
+    pub pin: Option<Box<crate::store::ModelPin>>,
 }
 
 impl QuotaView {
+    /// What joins a provider and its `quota_key` in a reading's key.
+    pub const KEY_SEP: char = '#';
+
+    /// The key of the reading an entry reads: its provider's, or its
+    /// `quota_key`'s inside the provider when it has one.
+    pub fn key(provider: &str, quota_key: Option<&str>) -> String {
+        match quota_key {
+            Some(quota_key) => format!("{provider}{}{quota_key}", Self::KEY_SEP),
+            None => provider.to_string(),
+        }
+    }
+
+    /// Why quota keeps the entry on `provider` (and `quota_key`) out, or
+    /// `None` when it may run.
+    pub fn bar(&self, provider: &str, quota_key: Option<&str>) -> Option<&String> {
+        self.held
+            .get(provider)
+            .or_else(|| self.out.get(&Self::key(provider, quota_key)))
+    }
+
+    /// Whether the entry's reading is known to have room.
+    pub fn is_known(&self, provider: &str, quota_key: Option<&str>) -> bool {
+        self.known.contains(&Self::key(provider, quota_key))
+    }
+
+    /// The view for launching a ticket, or for its first job: a `critical`
+    /// reading keeps its entries out too (section 3: finish what is
+    /// started before starting more).
+    pub fn launching(mut self) -> QuotaView {
+        for (key, why) in std::mem::take(&mut self.critical) {
+            self.out.entry(key).or_insert(why);
+        }
+        self
+    }
+
+    /// Whether no reading keeps any entry out.
+    pub fn is_clear(&self) -> bool {
+        self.held.is_empty() && self.out.is_empty()
+    }
+
+    /// Whether `why`, the reason an entry was passed over, is a dispatch
+    /// stop's.
+    pub fn stops(&self, why: &str) -> bool {
+        self.stopped.values().any(|stopped| stopped == why)
+    }
+
     /// Why a quota retry passes over `entry`.
     pub fn tried_why(entry: &str) -> String {
         format!("{entry} hit its limit on this job")
@@ -252,7 +319,10 @@ impl QuotaView {
     /// Whether `why`, the reason an entry was passed over, is one quota
     /// gives: its provider is out, or this job already hit its limit on it.
     pub fn gives(&self, why: &str) -> bool {
-        self.out.values().any(|out| out == why)
+        self.held
+            .values()
+            .chain(self.out.values())
+            .any(|out| out == why)
             || self.tried.iter().any(|entry| Self::tried_why(entry) == why)
     }
 }
@@ -508,6 +578,10 @@ pub enum JobOutput {
     Verify {
         open: Vec<FindingId>,
         new: Vec<String>,
+        /// The places in `new` of those the verify marked `blocks_main`:
+        /// on a red main's fix, the new defect leaves main red (t-683).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        blocks_main: Vec<usize>,
         surveyor: Vec<FindingId>,
         preexisting: Vec<FindingId>,
         /// Findings whose cause the verify changed, with the new cause.
@@ -597,15 +671,6 @@ pub enum JobOutput {
     /// form keeps a finding open.
     Reading {
         reading: String,
-    },
-    /// A job whose kind answers with a block, that ended done but whose last
-    /// message holds no block, or one that does not parse: `error` says
-    /// which. Its work may be done and only its delivery failed, so the
-    /// conductor runs it once more (rule `no_block`). A block that parses but
-    /// names a finding the job was not sent, or names one twice, is not this:
-    /// it is [`JobOutput::None`].
-    NoBlock {
-        error: String,
     },
     /// A build or fix job sent back to repair a failed local check that
     /// ended `blocked` with kind `main_red`: the failure is main's, which is

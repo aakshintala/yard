@@ -1,6 +1,7 @@
-//! A thread (app.md, ticket 6): a one-row header, then one scroll holding the whole title and
-//! the members, and every post in one layout (console-api.md, Amendments 2026-12-05 (2) and (7),
-//! and 2026-12-07 (16)); the reply box under it. On the Mac it opens in the rail.
+//! A thread (app.md, ticket 6): a one-row header, "Thread" and its place with no title (D-734-1),
+//! then one scroll opening with what the thread is about and the members, and every post in one
+//! layout (console-api.md, Amendments 2026-12-05 (2) and (7), and 2026-12-07 (16)); the reply
+//! box under it. On the Mac it opens in the rail.
 //!
 //! The whole thread is read with `GET /api/topics/{id}` and shown in windows (D-299-1): the
 //! newest [`WINDOW`] posts, and the next [`WINDOW`] above each time the top is reached.
@@ -14,7 +15,7 @@ use std::collections::HashSet;
 use std::rc::Rc;
 
 use rune::{
-    Align, El, LocalTime, ScrollPos, ScrollSpec, Span, TextEdit, Tx, col, el, row,
+    Align, El, LocalTime, ScrollPos, ScrollSpec, TextEdit, Tx, col, el, row,
     text,
 };
 use rune_kit::markdown::{Case, Dialect, Highlight, MissingImage};
@@ -22,6 +23,7 @@ use rune_kit::search::Fold;
 use serde::{Deserialize, Serialize};
 use rune_kit::{Button, ButtonVariant, Kit, Markdown, TextArea};
 
+mod bar;
 mod finder;
 
 pub use finder::Find;
@@ -99,7 +101,7 @@ pub struct Thread {
 
 pub enum Read {
     Loading,
-    Ready(client::Thread),
+    Ready(Box<client::Thread>),
     Failed,
 }
 
@@ -490,7 +492,7 @@ fn land(t: &mut Thread, thread: client::Thread) -> (Option<u64>, Vec<cards::Subm
     t.title = thread.title.clone();
     t.cards.start(&thread);
     let answered = t.cards.settle(&thread);
-    t.read = Read::Ready(thread);
+    t.read = Read::Ready(Box::new(thread));
     if let Some(post) = first {
         show(t, post);
     }
@@ -529,14 +531,6 @@ fn bounds(first: Option<u64>, last: Option<u64>, posts: &[Post]) -> (usize, usiz
     (from, to.max(from))
 }
 
-/// The byte ranges of the search's words in the thread's title; none unless opened from search
-/// (D-317-3).
-fn title_marks(t: &Thread) -> Vec<std::ops::Range<usize>> {
-    t.find.as_ref().map_or_else(Vec::new, |f| {
-        super::search::matched(&t.title, &words(&f.words))
-    })
-}
-
 /// Whether the title holds every word of the search, as a hit on the title alone does. A title
 /// that holds only some of the words, with the rest in the posts, is not one.
 fn title_hit(t: &Thread) -> bool {
@@ -547,29 +541,6 @@ fn title_hit(t: &Thread) -> bool {
                 .iter()
                 .all(|w| !super::search::matched(&t.title, &[w]).is_empty())
     })
-}
-
-/// The words of the title the search marked, for the tests.
-#[cfg(test)]
-pub(super) fn title_marked(t: &Thread) -> Vec<String> {
-    title_marks(t)
-        .into_iter()
-        .map(|r| t.title[r].to_owned())
-        .collect()
-}
-
-/// The title drawn with the search's words marked.
-fn titled(t: &Thread, k: &Kit) -> El {
-    let spans: Vec<Span> = title_marks(t)
-        .into_iter()
-        .map(|r| Span {
-            weight: Some(650.0),
-            bg: Some(k.c.warning.bg),
-            bg_pad: 1.0,
-            ..Span::new(r.start, r.end)
-        })
-        .collect();
-    text(t.title.clone()).spans(spans)
 }
 
 /// Reads every open thread again every [`EVERY`] seconds, unless its last read has not landed.
@@ -1056,17 +1027,15 @@ fn body(t: &Thread, p: &Post, k: &Kit) -> El {
         Some(head) if !open => head,
         _ => p.text.as_str(),
     };
-    let markdown = Markdown::new(shown)
-        .highlights(marks(t, p, shown))
+    let shown = super::ticket_link::link(shown);
+    let markdown = Markdown::new(&shown)
+        .highlights(marks(t, p, &shown))
         .scroll_wide(true)
         .html_as_text(true)
         .wrap_anywhere(true)
         .missing_image(MissingImage::AltText)
         .selectable(true)
-        .on_link_tx(|_: &mut State, url: &str, tx: &mut Tx| {
-            // Only a web or mail link opens; anything else is refused there.
-            let _ = tx.open_url(url);
-        })
+        .on_link_tx(super::ticket_link::press)
         .build(k);
     let mut out = col()
         .w_full()
@@ -1276,58 +1245,31 @@ fn more_newer(st: &mut State, id: u64) {
     t.last = (end < posts.len()).then(|| posts[end - 1].id);
 }
 
-/// The first block of the scroll: the whole title, wrapped, and the members.
-fn top(t: &Thread, thread: Option<&client::Thread>, k: &Kit) -> El {
-    let mut out = col().key("thread-top").w_full().gap(4.0).pt(12.0).pb(4.0).child(
-        titled(t, k)
-            .font(k.ty.body_medium)
-            .color(k.c.text_base)
+/// The first block of the scroll: "About <ticket>." and the "Continues" and "Continued in" lines.
+/// No title and no members: a thread on screen draws no title, and the subscribers are not in
+/// this block (console-api.md, The thread's bar; D-734-1).
+fn top(thread: Option<&client::Thread>, k: &Kit) -> El {
+    let mut out = col().key("thread-top").w_full().gap(4.0).pt(12.0).pb(4.0);
+    let Some(thread) = thread else {
+        return out;
+    };
+    let line = |words: String, key: &str| {
+        text(words)
+            .font(k.ty.small)
+            .color(k.c.text_muted)
             .wrap()
-            .key("thread-whole-title"),
-    );
-    if let Some(thread) = thread.filter(|th| !th.members.is_empty()) {
-        let names: Vec<String> = thread.members.iter().map(|m| home::name(m)).collect();
-        out = out.child(
-            text(names.join(", "))
-                .font(k.ty.small)
-                .color(k.c.text_muted)
-                .wrap()
-                .key("thread-members"),
-        );
+            .key(key)
+    };
+    if let Some(ticket) = &thread.ticket {
+        out = out.child(line(format!("About {ticket}."), "thread-about"));
+    }
+    if let Some(c) = &thread.continues {
+        out = out.child(line(format!("Continues {}.", c.title), "thread-continues"));
+    }
+    for c in &thread.continued_in {
+        out = out.child(line(format!("Continued in {}.", c.title), "thread-continued-in"));
     }
     out
-}
-
-/// The header: Back, and the title on one line.
-fn bar(t: &Thread, back: bool, k: &Kit) -> El {
-    let mut bar = row()
-        .key("thread-bar")
-        .w_full()
-        .min_h(48.0)
-        .px(16.0)
-        .gap(8.0)
-        .center_y();
-    if back {
-        bar = bar.child(
-            Button::new("Back")
-                .variant(ButtonVariant::Ghost)
-                .on_press(super::back)
-                .build(k)
-                .key("back"),
-        );
-    }
-    // Pressing the title brings the whole of it, and the members, back into view.
-    bar.child(
-        titled(t, k)
-            .font(k.ty.body_medium)
-            .color(k.c.text_base)
-            .grow(1.0)
-            .min_w(0.0)
-            .fit(k)
-            .key("thread-title")
-            .role("button")
-            .on_press(|_: &mut State, tx: &mut Tx| tx.scroll_into_view("thread-top")),
-    )
 }
 
 /// The reply box: two lines growing to eight, and Send. Return sends on a hardware keyboard and
@@ -1402,10 +1344,10 @@ fn reply(t: &Thread, k: &Kit, device: &Device) -> El {
 pub fn view(t: &Thread, k: &Kit, back: bool, device: &Device) -> El {
     let id = t.id;
     let ready = match &t.read {
-        Read::Ready(thread) => Some(thread),
+        Read::Ready(thread) => Some(&**thread),
         _ => None,
     };
-    let mut content = col().w_full().grow(1.0).justify_end().px(16.0).pb(12.0).child(top(t, ready, k));
+    let mut content = col().w_full().grow(1.0).justify_end().px(16.0).pb(12.0).child(top(ready, k));
     content = match &t.read {
         Read::Ready(thread) => content
             .child(posts(t, window(t, &thread.posts), k))
@@ -1468,14 +1410,14 @@ pub fn view(t: &Thread, k: &Kit, back: bool, device: &Device) -> El {
         .key("thread")
         .w_full()
         .h_full()
-        .child(bar(t, back, k))
+        .child(bar::bar(t, ready, back, k))
         .child(middle)
         .children(finder::bar(t, k))
         .child(reply(t, k, device))
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::sync::Arc;
 
     use rune::{Key, Runtime};
@@ -1489,7 +1431,7 @@ mod tests {
     };
 
     /// Home read from `fake`, with thread `id` opened over it and read.
-    fn opened(fake: &Arc<Fake>, size: (f32, f32), id: u64) -> Runtime<State> {
+    pub(crate) fn opened(fake: &Arc<Fake>, size: (f32, f32), id: u64) -> Runtime<State> {
         let mut rt = runtime(fake, kept(KEPT), size);
         rt.update(|st, _| home::refresh(st));
         until(&mut rt, home_settled);
@@ -1580,7 +1522,7 @@ mod tests {
             let fake = Arc::new(Fake::console());
             let mut rt = opened(&fake, size, 10);
             let words = texts(&rt);
-            assert!(words.contains(&"Touch ID on every answer".to_owned()));
+            assert!(words.contains(&"#identities".to_owned()), "the place: {words:?}");
             assert!(words.iter().any(|w| w.starts_with("Thu 2 Dec") || w.contains("Dec 2026")), "a day line: {words:?}");
             assert!(has(&rt, "day-10") && !has(&rt, "day-12"), "one day, one line");
             assert!(has(&rt, "tick-10") && has(&rt, "tick-13"), "the owner's posts carry ticks");
@@ -1643,24 +1585,6 @@ mod tests {
             // The post, and the thread, did not move with it.
             assert_eq!(rect(&rt, "thread-posts"), column);
         }
-    }
-
-    #[test]
-    fn the_header_is_one_row_and_the_whole_title_and_members_open_the_scroll() {
-        let fake = Arc::new(Fake::console());
-        let rt = opened(&fake, PHONE, 10);
-        assert_eq!(rect(&rt, "thread-bar")[3], 48.0);
-        assert!(rect(&rt, "thread-title")[3] < 30.0, "the title is cut to one line");
-        let top = rect(&rt, "thread-top");
-        let first = rect(&rt, "day-10");
-        assert!(top[1] < first[1], "the title and members come first");
-        let members = rt
-            .elements()
-            .into_iter()
-            .find(|e| e.key.as_deref() == Some("thread-members"))
-            .and_then(|e| e.text)
-            .unwrap();
-        assert!(members.contains("Surveyor") && members.contains("Design"), "{members}");
     }
 
     #[test]
@@ -1767,21 +1691,6 @@ mod tests {
         rt.frame(1.5);
         until(&mut rt, |st| shown(st).is_some_and(|t| t.idle()));
         assert_eq!(reads(&fake), before + 1);
-    }
-
-    #[test]
-    fn pressing_the_title_brings_back_the_whole_title_and_the_members() {
-        let fake = Arc::new(Fake::console());
-        fake.serve("/api/topics/500", long(60));
-        let mut rt = opened(&fake, PHONE, 500);
-        assert!(rect(&rt, "thread-top")[1] + rect(&rt, "thread-top")[3] < 0.0, "read down: the block is above the view");
-        rt.click("thread-title");
-        for _ in 0..90 {
-            rt.frame(1.0 / 60.0);
-        }
-        let top = rect(&rt, "thread-top");
-        let view = rect(&rt, "thread-posts");
-        assert!(top[1] >= view[1] - 0.5, "{top:?} in {view:?}");
     }
 
     #[test]
@@ -2793,7 +2702,7 @@ mod tests {
     }
 
     /// Thread 500: one post with an image, a document, and a removed and a missing file.
-    fn with_files(fake: &Fake) {
+    pub(crate) fn with_files(fake: &Fake) {
         fake.serve(
             "/api/topics/500",
             serde_json::json!({"id": 500, "title": "Files", "state": "open",
@@ -2842,7 +2751,7 @@ mod tests {
     }
 
     /// Opens image 7 by a press and waits for its pixels.
-    fn image_open(rt: &mut Runtime<State>) {
+    pub(crate) fn image_open(rt: &mut Runtime<State>) {
         rt.click("file-7");
         until(rt, |st| matches!(st.top(), Screen::Image(i) if image::full_loaded(&i.origin, i.id)));
         for _ in 0..30 {

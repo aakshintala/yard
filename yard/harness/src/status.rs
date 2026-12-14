@@ -5,7 +5,8 @@
 //! `status_line`) and `src/status_instruction.txt` at commit
 //! d49f502d038d0eb01c0abac6388e2f7387591f8e.
 
-/// Appended to every prompt after a blank line.
+/// Appended after a blank line to the prompt of a run that reports through
+/// a final `STATUS:` line.
 pub const INSTRUCTION: &str = include_str!("status_instruction.txt");
 
 /// The statuses a final `STATUS:` line may give.
@@ -20,6 +21,14 @@ pub const STATUSES: [&str; 5] = [
 /// The prompt the harness is given: the brief, a blank line, the instruction.
 pub fn with_instruction(prompt: &str) -> String {
     format!("{}\n\n{}", prompt.trim_end(), INSTRUCTION.trim_end())
+}
+
+/// `prompt` with the instruction when `status`, else as it is.
+pub fn prompt(prompt: &str, status: bool) -> String {
+    match status {
+        true => with_instruction(prompt),
+        false => prompt.to_string(),
+    }
 }
 
 /// The status of a finished run: the last non-blank line when it is
@@ -83,5 +92,7 @@ mod tests {
         let p = with_instruction("do it\n");
         assert!(p.starts_with("do it\n\nEnd your final message"));
         assert!(p.ends_with("STATUS: NEEDS_CONTEXT."));
+        assert_eq!(prompt("do it\n", true), p);
+        assert_eq!(prompt("do it\n", false), "do it\n");
     }
 }

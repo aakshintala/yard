@@ -24,6 +24,8 @@ The app draws what the page draws, by `console-api.md`. A screen's layout is dec
 
 A change to what a screen shows is made in `console-api.md` and reaches both clients. The app adds no endpoint of its own except the three under Server.
 
+Nothing the app draws sits under the window's own controls. On the Mac every screen starts below the band at the top of the window that holds its close, minimise and zoom buttons (the larger of the safe area's top and the room Rune reports for the controls, `Cx::chrome_insets` and `Cx::titlebar_inset`); the band is empty and drags the window. The one exception is the full-size image screen, which covers the whole window with the window's controls over the image, as an image viewer does; its own controls and text sit below the band, clear of the controls' area (D-430-1, D-430-3). On the iPhone the safe area alone decides.
+
 ## The toolkit
 
 Rune has no release. The app pins one commit of its `dev` branch, with the patch entries Rune's README lists at the same commit. A bump of the pin is its own pull request. It carries the changes the bump forces, such as a call Rune renamed, and no other change to the app.
@@ -80,6 +82,7 @@ The menu bar is Rune's `native_menu`, with the standard items and these commands
 
 - Every control has a name and a role in the accessibility tree. A test walks the tree of each screen and fails on an unnamed control.
 - Text follows the device's text size at each step up to the largest, with no clipped control. The app builds its kit with `Kit::with_text_scale` from the system's setting, and rendered tests at three sizes use the headless `--text-scale` flag.
+- Every pane that scrolls shows a scroll bar as the device's own do, following its setting. On the Mac that is System Settings, Appearance, "Show scroll bars": when it is "Automatically" or "When scrolling", a thin bar shows over the content while it scrolls and fades after; when it is "Always", the bar is always drawn and the content keeps clear of it. On the iPhone, the thin indicator shows while the content scrolls. The bar shows where the view is in the content and how much is left; on the Mac it can be dragged. No pane hides it.
 - One pass with VoiceOver on each device is an owner step.
 
 ## Where the code lives

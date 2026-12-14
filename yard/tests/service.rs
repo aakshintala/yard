@@ -146,11 +146,12 @@ impl Lanes for FakeLanes {
         ticket: TicketId,
         by: &str,
         note: &str,
+        rewritten: bool,
     ) -> Result<Vec<yard::store::EventRow>, ConductorError> {
         let store = Store::open(&self.config.database, self.clock.clone())?;
         let github = self.github.lock().unwrap();
         let git = self.git.lock().unwrap();
-        yard::conductor::adopt(&store, &*git, &*github, ticket, by, note)
+        yard::conductor::adopt(&store, &*git, &*github, ticket, by, note, rewritten)
     }
 }
 
@@ -1016,6 +1017,7 @@ fn settle_closes_findings_held_for_surveyor_with_a_ruling() {
             quotes: Vec::new(),
             reading: None,
             open: vec![yard::types::FindingId(1)],
+            blocks_main: Vec::new(),
             new: Vec::new(),
             surveyor: vec![yard::types::FindingId(1)],
             preexisting: Vec::new(),
@@ -5378,6 +5380,7 @@ fn under_on_settle_is_any_roles_and_carries_its_name() {
             quotes: Vec::new(),
             reading: None,
             open: vec![yard::types::FindingId(1)],
+            blocks_main: Vec::new(),
             new: Vec::new(),
             surveyor: vec![yard::types::FindingId(1)],
             preexisting: Vec::new(),
@@ -5454,6 +5457,7 @@ fn a_role_named_only_in_the_config_holds_every_role_command() {
             quotes: Vec::new(),
             reading: None,
             open: vec![yard::types::FindingId(1)],
+            blocks_main: Vec::new(),
             new: Vec::new(),
             surveyor: vec![yard::types::FindingId(1)],
             preexisting: Vec::new(),

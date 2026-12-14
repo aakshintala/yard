@@ -79,6 +79,7 @@ Every word a job is told lives in a brief file, with its variable parts as `{{pl
 | `repair.md` | A check repair's brief: the failure and the repair's end form | `{{tests}}`, `{{output}}`, `{{log}}` |
 | `resumed.md` | A resumed session's brief, in place of the ticket | `{{news}}` |
 | `ending.md` | What a session without the job's environment is told so it can end its job and run a build in a slot (harness.md, section 1); yardd puts it in the order and the supervisor fills it | `{{facts}}`, `{{command}}`, `{{build}}` |
+| `every-job.md` | Every model session's prompt, on every harness: run each command in the foreground and never end a turn waiting on a background task (harness.md, section 1) | none |
 | `existing-work.md` | The brief of a ticket whose work exists on its branch | `{{pr}}`, ` (PR #<n>)` or empty |
 | `standup-chair.md`, `standup-read.md` | The stand-up activation's ask, for the chair and for every other role | `{{standup}}`, `{{topic}}` |
 
@@ -113,7 +114,7 @@ A build tool may tie its cache to the path and the file times of the source it b
 | `{cache}` | `<worktrees>/.cache/<owner>/<name>`, a directory the worker makes, on the lanes disk |
 | `{slot_dir}` | `{cache}/slot-{slot}`, the slot's own directory, which the worker makes |
 
-A Rust repo sets `check_env = ["CARGO_TARGET_DIR={slot_dir}/target", "CARGO_INCREMENTAL=0"]`. Yard knows nothing about cargo; any build tool with a cache directory uses the same placeholders. `{slot_dir}` is the slot's build directory: the unit of `cache_max_gb`, of the size `yard status` shows (`slot_dir_gb`), and of `build_free_gb`'s "empty or just removed". Anything else a repo puts under `{cache}` is shared by its slots: kept, removed by `yard cache clear`, and outside the per-slot cap.
+A Rust repo sets `check_env = ["CARGO_TARGET_DIR={slot_dir}/target", "CARGO_INCREMENTAL=1", "RUSTC_WRAPPER=", "CARGO_BUILD_RUSTC_WRAPPER="]`. The two empty entries turn off a host's compiler wrapper for checks: sccache refuses incremental builds outright, and the slot's directory already keeps dependencies built. Incremental builds pay off here because the slot's checkout never moves: measured on the Mac, a one-line change rebuilt in 32 to 53 s with incremental on, against 137 s with it off. Cargo ties incremental state to the source path, so a warm directory used from a new path gains nothing. Incremental state makes a slot's directory about half again larger (5 to 7 GB for yard after a few builds), and `cache_max_gb` must allow for it. Yard knows nothing about cargo; any build tool with a cache directory uses the same placeholders. `{slot_dir}` is the slot's build directory: the unit of `cache_max_gb`, of the size `yard status` shows (`slot_dir_gb`), and of `build_free_gb`'s "empty or just removed". Anything else a repo puts under `{cache}` is shared by its slots: kept, removed by `yard cache clear`, and outside the per-slot cap.
 
 ### Builds inside a job's session take a slot too
 
@@ -148,7 +149,7 @@ UNVERIFIED, each to be measured on the large repo (#175):
 |---|---|
 | When is a pushed head's CI green | Every name in `required_checks` is present and passed, and no check on the head is pending or failed. With an empty list: the checks that exist have all passed, and there is at least one |
 | At the merge step | The checks are read and judged again; a pending one waits and a failed one goes to the rerun path (#171) |
-| When is main red | A check named in `main_checks` failed on main's head. A check that is still running is not red (#164). A failed check outside the list is not red. With `main_checks` empty, which needs `required_checks` empty too, any failed check on main's head is red |
+| When is main red | A check named in `main_checks` failed on main's head, once every push workflow run on that commit has finished (order.md section 4, Which run decides main). A check that is still running is not red (#164), and nor is anything read while a push run on the head is queued, waiting or running. A failed check outside the list is not red. With `main_checks` empty, which needs `required_checks` empty too, any failed check on main's head is red |
 | A red check outside a `main_checks` that names at least one | One `alert` to flywheel per check name per day, naming the run. Main is not held |
 | What a red main holds | Every merge but a `fixes_main` ticket's (order.md section 4), while `red_main_holds_merges` is `true`, the default. With `red_main_holds_merges = false` a red main holds no merge; it is red still, so its alert, the `main_red` wait and its fix's place first in the order stay (order.md section 4 (Whether a red main holds merges)). The key changes with `yard config reload` |
 
