@@ -465,7 +465,7 @@ Fixture: `fixtures/system*.json`: `system.json` a busy day, with a host whose ti
 | `hosts[].jobs` | integer or null | The host's job slots: its job cap in effect (worker.md section 6a); `null` for no cap | memory: the job slots' cap |
 | `hosts[].jobs_busy` | integer | Job slots in use | memory: the job slots' count |
 | `hosts[].waiting.lanes`, `hosts[].waiting.builds`, `hosts[].waiting.jobs` | integer, integer, integer | Tickets whose open row of `ticket_waits` names this host with reason `lane_cap`, `build_slot` or `job_cap`. A row with no host counts on no host | ticket_waits |
-| `hosts[].worker` | object or null | `{version, threads}`: the worker's version and the `test_threads` its latest `capacity` gave (`threads` null until one does). For a host not connected, the last it sent; `null` if it never sent one in this run. A host inside `yardd` gives `yardd`'s version and its own `test_threads` | memory: the worker's `register` and `capacity`; configuration |
+| `hosts[].worker` | object or null | `{version, build, protocol, refused, threads}`: the worker's version, the `build` and `protocol` its `register` named (worker.md section 2), why `yardd` refused that register (null if it did not), and the `test_threads` its latest `capacity` gave (`threads` null until one does). For a host not connected, the last it sent; `null` if it never sent one in this run, and after a restart of `yardd` only `version` and `threads` are kept. A host inside `yardd` gives `yardd`'s version, build and protocol and its own `test_threads` | memory: the worker's `register` and `capacity`; configuration |
 | `hosts[].worker_token` | object or null | The host's worker token, when it needs saying: `state` is `not_issued`, `expires_soon` or `expired`, and `days`, the whole days left, comes with `expires_soon` only. `null` when a token is issued with more than 7 days left, and for a host that runs in process. The System page's host row shows one line: "Worker token not issued", "Worker token expires in <n> days" or "Worker token expired", the last in the warning colour | tokens: the `worker:<host>` rows (identities.md (A worker's token on its link)) |
 | `repo_hosts[].repo`, `repo_hosts[].host` | string, string | One entry per repo (`<owner>/<name>`) and host with a build that held a slot in the last 7 days: a conductor check or a `yard slot run` command (repos.md section 6). Ordered by repo, then host; none gives `[]` | builds |
 | `repo_hosts[].checks_per_ticket` | object or null | `{mean, p90}`: the checks each ticket merged in the 7 days ran on this host; `null` when none merged | builds; events `merge.done` |
@@ -844,7 +844,7 @@ An `alert` addressed to `owner` is a thread root, so trouble arrives as a thread
 
 A Direct thread has no channel, and its subscribers are the owner and one role. The Direct conversation with a role is those threads, shown as one conversation.
 
-- The Direct composer always replies in the role's standing topic with the owner (roles.md section 10). Until the standing topics exist (roles.md (The standing topic with the owner)), it replies in the newest thread with the role, or starts a new one when there is none. A thread the role split out of the standing topic still shows in the Direct conversation, and a reply to one of its posts, made with that post's Reply control, goes to that thread.
+- The Direct composer always replies in the role's standing topic with the owner (roles.md section 10). A thread the role split out of the standing topic still shows in the Direct conversation, and a reply to one of its posts, made with that post's Reply control, goes to that thread.
 - A talk with several roles is a thread in a channel. A role that tags another role into a Direct thread through `yard post` subscribes it, and the thread shows in General from then: a role pulling another role in is how work is handed on. "Screens", The Direct box, says what the page offers.
 
 ### The owner as a participant
@@ -1719,7 +1719,7 @@ Quota is the fuel yard burns to do work; spend is what work cost, in dollars, an
 | `db_bytes` | The database's size |
 | `silent` | `[{role, since}]` |
 | `start_command` | Null with none set |
-| On each of `hosts[]` | `connected`, `since` (when it connected, or when it went away), `jobs` (its job slots), `jobs_busy`, `waiting: {lanes, builds, jobs}` (distinct tickets whose open `ticket_waits` row names the host with reason `lane_cap`, `build_slot` or `job_cap`; a row with no host counts on none) and `worker: {version, threads}` (for a host not connected, the last it sent, null if never) |
+| On each of `hosts[]` | `connected`, `since` (when it connected, or when it went away), `jobs` (its job slots), `jobs_busy`, `waiting: {lanes, builds, jobs}` (distinct tickets whose open `ticket_waits` row names the host with reason `lane_cap`, `build_slot` or `job_cap`; a row with no host counts on none) and `worker: {version, build, protocol, refused, threads}` (for a host not connected, the last it sent, null if never) |
 | On each of `waiting[]` | `why`: the ticket's open `ticket_waits` row, `{reason, host, cause, detail, since}`, which the page words from worker.md 6b's reasons, null before its first tick ("Not looked at yet") |
 
 `waiting[]`, `passkeys[]`, `backup` and `recorded_answers[]` stay in the read. There is no `merged_today` and no `quota_warn_pct`.

@@ -1179,6 +1179,22 @@ impl Store {
         files: &[i64],
     ) -> Result<Post, StoreError> {
         check_sender(&new.sender)?;
+        // A removed role's name is no addressee (roles.md, Amendment
+        // 2026-12-09); checked before the standing rewrite clears it.
+        if let Some(addressee) = &new.addressee
+            && addressee != "all"
+            && !self.is_role(addressee)
+            && self.role_was_removed(addressee)?
+        {
+            return Err(StoreError::Board(format!(
+                "{addressee} was removed as a role: it is not a configured role"
+            )));
+        }
+        // The owner's plain note to a role is a reply in its standing topic
+        // (roles.md section 10, D-208-1).
+        let standing = self.standing_post(new, tags, cc, work, quiet)?;
+        let standing_role = self.standing_owed(new, tags, standing.is_some())?;
+        let new = standing.as_ref().unwrap_or(new);
         if quiet {
             self.check_quiet(new, tags, cc)?;
         }
@@ -1194,19 +1210,14 @@ impl Store {
         let new = decided.as_ref().unwrap_or(new);
         let mut verdict = None;
         let mut tagged = tags.to_vec();
+        // With a third member an untagged reply owes no one: tag the role.
+        tagged.extend(standing_role);
         let headline =
             post_headline(&new.sender, new.kind, &new.body, headline).map_err(StoreError::Board)?;
         if let Some(addressee) = &new.addressee
             && addressee != "all"
         {
             check_name(addressee)?;
-            // A removed role's name is no addressee (roles.md, Amendment
-            // 2026-12-09): a post to it would sit unread.
-            if !self.is_role(addressee) && self.role_was_removed(addressee)? {
-                return Err(StoreError::Board(format!(
-                    "{addressee} was removed as a role: it is not a configured role"
-                )));
-            }
         }
         for name in tags.iter().chain(cc) {
             check_name(name)?;
@@ -1946,6 +1957,7 @@ impl Store {
         let tx = self.join()?;
         let root = self.topic_root(id)?;
         self.refuse_closed_seen(root.id, seen)?;
+        self.refuse_standing_close(root.id)?;
         let yardd = by == super::commitments::YARDD;
         // A park's topic lives as long as the park: only `yardd` closes it.
         if root.kind == PostKind::Park && !yardd {
@@ -2551,6 +2563,7 @@ impl Store {
                         OR (r.kind = 'alert' AND r.sender = 'yardd' AND r.addressee = ?3))
                    AND EXISTS (SELECT 1 FROM topic_members m WHERE m.topic = r.id)
                    AND NOT EXISTS (SELECT 1 FROM posts c WHERE c.topic = r.id AND {CLOSES})
+                   AND NOT EXISTS (SELECT 1 FROM standing_topics s WHERE s.topic = r.id)
                    AND NOT EXISTS (SELECT 1 FROM role_alerts a
                                    WHERE (a.owner = r.id OR a.post = r.id) AND a.ended_at IS NULL)
                    AND (SELECT MAX(p.at) FROM posts p
