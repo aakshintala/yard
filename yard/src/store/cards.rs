@@ -46,7 +46,7 @@ pub fn fill(text: impl Into<String>) -> Part {
 const CUT_MIN: usize = 4;
 
 /// `text` cut at a character boundary to at most `max` bytes, ending "…".
-fn cut(text: &str, max: usize) -> String {
+pub(crate) fn cut(text: &str, max: usize) -> String {
     if text.len() <= max {
         return text.to_string();
     }
