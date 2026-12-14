@@ -101,9 +101,12 @@ jobs:
   # The app's Apple platform code (macOS and iOS) compiles and runs only on a
   # Mac: `cargo check` for iOS, and the app's whole test suite on macOS. Runs
   # when app/ changes; on any other PR platform-scope skips it, which passes.
+  # It runs unless platform-scope said skip=true: a scope job that failed or
+  # never reported (GitHub once left one in_progress) runs the tests, since a
+  # skipped check counts as passing.
   platform:
     needs: platform-scope
-    if: needs.platform-scope.outputs.skip == 'false'
+    if: ${{ !cancelled() && needs.platform-scope.outputs.skip != 'true' }}
     runs-on: macos-latest
     timeout-minutes: 30
     defaults:
