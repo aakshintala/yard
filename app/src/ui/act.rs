@@ -2,7 +2,7 @@
 //! the workers. Each row of Settings opens this sheet, which says what the control does and
 //! asks for what it acts on; nothing is sent until Confirm is pressed.
 
-use rune::{El, ScrollSpec, TextEdit, col, row, text};
+use rune::{El, ScrollSpec, TextEdit, Tx, col, row, text};
 use rune_kit::{Button, ButtonVariant, Kit, TextInput};
 
 use super::settings::{self, line, note};
@@ -49,7 +49,7 @@ pub struct Act {
     pub line: Option<String>,
 }
 
-pub fn open(st: &mut State, which: Stopping) {
+pub fn open(st: &mut State, which: Stopping, tx: &mut Tx) {
     let choices = match which {
         Stopping::Role => home::role_names(st)
             .into_iter()
@@ -62,7 +62,7 @@ pub fn open(st: &mut State, which: Stopping) {
     };
     let reading = which == Stopping::Lane;
     let act = Act { which, choices, pick: None, why: TextEdit::default(), reading, busy: false, line: None };
-    super::push(st, Screen::Act(act));
+    super::push(st, Screen::Act(act), tx);
     if reading {
         read_tickets(st);
     }

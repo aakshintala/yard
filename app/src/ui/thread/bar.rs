@@ -1,7 +1,7 @@
 //! The thread's bar: Back, "Thread" and the place, with no title (console-api.md, The thread's
 //! bar; D-734-1).
 
-use rune::{El, el, row, text};
+use rune::{El, Tx, el, row, text};
 use rune_kit::{Button, ButtonVariant, Kit};
 
 use super::Thread;
@@ -67,12 +67,12 @@ pub(super) fn bar(t: &Thread, thread: Option<&client::Thread>, back: bool, k: &K
                 .key("thread-place")
                 .role("link")
                 .label(shown)
-                .on_press(move |st: &mut State| {
+                .on_press(move |st: &mut State, tx: &mut Tx| {
                     // Under 900 points the thread is drawn alone: it closes so the place shows.
                     if st.width.get() < crate::ui::WIDE {
-                        crate::ui::back(st);
+                        crate::ui::back(st, tx);
                     }
-                    channel::open(st, to.clone());
+                    channel::open(st, to.clone(), tx);
                 }),
         );
     }

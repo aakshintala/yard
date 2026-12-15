@@ -54,17 +54,17 @@ pub(super) fn head(title: &str, back: bool, k: &Kit) -> El {
 
 /// Opens Settings: from the gear at the top right of home under 900 points, from the foot of
 /// the left column from 900, and from the Mac's menu.
-pub fn open(st: &mut State) {
-    super::open_place(st, Screen::Settings(Settings { read: None, app_off: None }));
+pub fn open(st: &mut State, tx: &mut Tx) {
+    super::open_place(st, Screen::Settings(Settings { read: None, app_off: None }), tx);
     load(st);
 }
 
 /// The Mac's "Settings…" on Command-comma. An open thread is closed: kept above Settings it
 /// would cover the main column in a window of 900 to 1100 points and be the only screen below
 /// 900.
-pub fn open_from_menu(st: &mut State, _: &mut Tx) {
+pub fn open_from_menu(st: &mut State, tx: &mut Tx) {
     if !matches!(st.top(), Screen::Settings(_)) {
-        super::bar::leave(st, open);
+        super::bar::leave(st, open, tx);
     }
 }
 
@@ -212,28 +212,28 @@ pub(super) fn size(bytes: u64) -> String {
     format!("{bytes} bytes")
 }
 
-fn open_picture(st: &mut State) {
+fn open_picture(st: &mut State, tx: &mut Tx) {
     let hash = super::home::nav(st).and_then(|n| n.picture("owner").map(str::to_owned));
-    super::push(st, Screen::Picture(Picture::new(hash)));
+    super::push(st, Screen::Picture(Picture::new(hash)), tx);
 }
 
 /// Notifications: the line `yardd` sends while push to the app is off, else the stub that stands
 /// for t-306's sheet. `read` is false while Settings is still reading, when `app_off` is not
 /// known yet: the press then does nothing, so it cannot open the stub for a push that is off.
-fn open_notifications(read: bool, off: Option<String>) -> impl Fn(&mut State) + 'static {
-    move |st: &mut State| match (read, off.clone()) {
+fn open_notifications(read: bool, off: Option<String>) -> impl Fn(&mut State, &mut Tx) + 'static {
+    move |st: &mut State, tx: &mut Tx| match (read, off.clone()) {
         (false, _) => {}
-        (true, Some(off)) => super::push(st, Screen::Notifications(Notifications { off })),
-        (true, None) => super::push(st, Screen::Stub(Stub::new("Notifications"))),
+        (true, Some(off)) => super::push(st, Screen::Notifications(Notifications { off }), tx),
+        (true, None) => super::push(st, Screen::Stub(Stub::new("Notifications")), tx),
     }
 }
 
-fn open_section(kind: Kind) -> impl Fn(&mut State) + 'static {
-    move |st: &mut State| section::open(st, kind)
+fn open_section(kind: Kind) -> impl Fn(&mut State, &mut Tx) + 'static {
+    move |st: &mut State, tx: &mut Tx| section::open(st, kind, tx)
 }
 
-fn open_stopping(which: Stopping) -> impl Fn(&mut State) + 'static {
-    move |st: &mut State| act::open(st, which)
+fn open_stopping(which: Stopping) -> impl Fn(&mut State, &mut Tx) + 'static {
+    move |st: &mut State, tx: &mut Tx| act::open(st, which, tx)
 }
 
 /// "Add a device": the console's enrol page in the system browser (D-326-1).
@@ -300,8 +300,8 @@ fn devices(system: Option<&System>, k: &Kit) -> El {
                 let held = p.clone();
                 out = out.child(
                     line(format!("settings-passkey-{}", p.id), &p.label, Some(used), false, k)
-                        .on_press(move |st: &mut State| {
-                            super::push(st, Screen::Passkey(Passkey::new(&held, only)))
+                        .on_press(move |st: &mut State, tx: &mut Tx| {
+                            super::push(st, Screen::Passkey(Passkey::new(&held, only)), tx)
                         }),
                 );
             }
@@ -1196,7 +1196,7 @@ mod tests {
         assert_eq!(bar(&rt), [true; 5], "a channel");
         // Inbox and Tickets leave the thread for the stub that stands for each.
         for (tab, name) in [("bar-inbox", "Inbox"), ("bar-tickets", "Tickets")] {
-            rt.update(|st, _| super::super::thread::open(st, KEPT.into(), 10, "Opened".into()));
+            rt.update(|st, tx| super::super::thread::open(st, KEPT.into(), 10, "Opened".into(), tx));
             until(&mut rt, |st| matches!(st.top(), Screen::Thread(_)));
             assert_eq!(bar(&rt), [true; 5], "a thread");
             click(&mut rt, tab);
@@ -1227,7 +1227,7 @@ mod tests {
             assert!(panel[0] >= 12.0 && panel[0] + panel[2] <= PHONE.0 - 12.0, "{screen} {panel:?}");
         };
         check(&rt, "settings");
-        rt.update(|st, _| super::super::thread::open(st, KEPT.into(), 10, "Opened".into()));
+        rt.update(|st, tx| super::super::thread::open(st, KEPT.into(), 10, "Opened".into(), tx));
         until(&mut rt, |st| matches!(st.top(), Screen::Thread(_)));
         check(&rt, "thread");
         // What the thread holds at its foot, its reply box, ends above the bar.
@@ -1376,7 +1376,7 @@ mod tests {
         // column, and from 1100 it sits in the rail.
         for size in [PHONE, (800.0, 720.0), (1000.0, 720.0), MAC] {
             let mut rt = home(&fake, size);
-            rt.update(|st, _| super::super::thread::open(st, KEPT.into(), 10, "Opened".into()));
+            rt.update(|st, tx| super::super::thread::open(st, KEPT.into(), 10, "Opened".into(), tx));
             until(&mut rt, |st| matches!(st.top(), Screen::Thread(_)));
             rt.update(open_from_menu);
             until(&mut rt, |st| matches!(st.top(), Screen::Settings(s) if s.read.is_some()));

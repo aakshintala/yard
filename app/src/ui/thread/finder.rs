@@ -194,12 +194,12 @@ mod tests {
     };
 
     /// Home, then thread 30 opened over it by `open`, and read.
-    fn opened(open: impl FnOnce(&mut State) + 'static) -> Runtime<State> {
+    fn opened(open: impl FnOnce(&mut State, &mut Tx) + 'static) -> Runtime<State> {
         let fake = Arc::new(Fake::console());
         let mut rt = runtime(&fake, kept(KEPT), PHONE);
         rt.update(|st, _| home::refresh(st));
         until(&mut rt, home_settled);
-        rt.update(move |st, _| open(st));
+        rt.update(open);
         until(&mut rt, settled);
         rt
     }
@@ -238,7 +238,7 @@ mod tests {
 
     #[test]
     fn command_f_opens_the_bar_with_its_field_focused_and_return_finds() {
-        let mut rt = opened(|st| thread::open(st, KEPT.into(), 30, "Title".into()));
+        let mut rt = opened(|st, tx| thread::open(st, KEPT.into(), 30, "Title".into(), tx));
         assert!(!has(&rt, "find-bar"));
         command_f(&mut rt);
         assert!(has(&rt, "find-bar"));
@@ -267,7 +267,7 @@ mod tests {
 
     #[test]
     fn a_query_over_200_bytes_is_not_sent_and_the_bar_says_why() {
-        let mut rt = opened(|st| thread::open(st, KEPT.into(), 30, "Title".into()));
+        let mut rt = opened(|st, tx| thread::open(st, KEPT.into(), 30, "Title".into(), tx));
         command_f(&mut rt);
         for _ in 0..201 {
             press(&mut rt, Key::Text("a".into()));
@@ -283,7 +283,7 @@ mod tests {
 
     #[test]
     fn a_thread_opened_from_search_holds_its_words_in_the_field() {
-        let mut rt = opened(|st| thread::open_found(st, KEPT.into(), 30, "Title".into(), "the box"));
+        let mut rt = opened(|st, tx| thread::open_found(st, KEPT.into(), 30, "Title".into(), "the box", tx));
         assert_eq!(field_text(&mut rt), "the box");
         assert_eq!(count(&rt), "1 of 4");
     }

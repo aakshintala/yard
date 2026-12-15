@@ -3,7 +3,7 @@
 //! owner with "Not what I said", and Backups. Each is drawn from the reads Settings made, and
 //! drawn again when Settings reads again.
 
-use rune::{El, ScrollSpec, col, row, text};
+use rune::{El, ScrollSpec, Tx, col, row, text};
 use rune_kit::{Button, ButtonVariant, Kit};
 
 use super::setting::Setting;
@@ -67,11 +67,11 @@ impl Section {
     }
 }
 
-pub fn open(st: &mut State, kind: Kind) {
+pub fn open(st: &mut State, kind: Kind, tx: &mut Tx) {
     let (read, system) = settings::last(st);
     let roles = home::role_names(st);
     let section = Section { kind, read, system, roles, confirming: None, busy: false, line: None };
-    super::push(st, Screen::Section(section));
+    super::push(st, Screen::Section(section), tx);
 }
 
 fn find(st: &mut State) -> Option<&mut Section> {
@@ -139,8 +139,8 @@ fn operating(s: &Section, read: &Read, k: &Kit) -> El {
         out = out
             .child(
                 line(format!("setting-{}", o.key), &o.key, Some(short(&client::typed(&o.value))), false, k)
-                    .on_press(move |st: &mut State| {
-                        super::push(st, Screen::Setting(Setting::new(&held)))
+                    .on_press(move |st: &mut State, tx: &mut Tx| {
+                        super::push(st, Screen::Setting(Setting::new(&held)), tx)
                     }),
             )
             .child(
@@ -182,7 +182,7 @@ fn roles(s: &Section, k: &Kit) -> El {
         let r = role.clone();
         out = out.child(
             line(format!("settings-role-{role}"), &home::name(role), None, false, k)
-                .on_press(move |st: &mut State| super::sheet::open(st, &r)),
+                .on_press(move |st: &mut State, tx: &mut Tx| super::sheet::open(st, &r, tx)),
         );
     }
     out

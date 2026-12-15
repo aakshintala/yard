@@ -21,7 +21,7 @@ pub fn ticket(url: &str) -> Option<&str> {
 /// otherwise, anything else refused there.
 pub fn press(st: &mut State, url: &str, tx: &mut Tx) {
     match ticket(url) {
-        Some(id) => super::ticket::open(st, id.to_owned()),
+        Some(id) => super::ticket::open(st, id.to_owned(), tx),
         None => drop(tx.open_url(url)),
     }
 }

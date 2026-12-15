@@ -258,7 +258,7 @@ fn drawn(st: &State) -> Option<&Search> {
 /// channel or role's page it is opened from. Already open, it stays as it is, with the field in
 /// focus. A thread over it that would cover it, under 1100 points, is closed; from 1100 the
 /// thread stays in the rail.
-pub fn open(st: &mut State) {
+pub fn open(st: &mut State, tx: &mut Tx) {
     let Some(origin) = st.kept() else {
         return;
     };
@@ -272,13 +272,13 @@ pub fn open(st: &mut State) {
         // Narrow, Search opens over the place it was opened from, so Back returns to it. Wide,
         // it takes the main column, as the other places do.
         if st.width.get() < WIDE {
-            super::push(st, screen);
+            super::push(st, screen, tx);
         } else {
-            super::open_place(st, screen);
+            super::open_place(st, screen, tx);
         }
     }
     if super::rail_covers(st) {
-        super::back(st);
+        super::back(st, tx);
     }
 }
 
@@ -460,12 +460,12 @@ fn close_picker(st: &mut State) {
 
 /// Escape closes the panel when it is drawn and no picker is open over it. A thread in the rail
 /// stays open. Returns whether it closed it.
-pub(super) fn escape(st: &mut State) -> bool {
+pub(super) fn escape(st: &mut State, tx: &mut Tx) -> bool {
     if !drawn(st).is_some_and(|s| s.picker.is_none()) {
         return false;
     }
     if matches!(st.top(), Screen::Search(_)) {
-        super::back(st);
+        super::back(st, tx);
     } else {
         // The rail's thread is on top: close the place under it and keep the thread.
         let rail = *st.nav.top();
@@ -509,7 +509,7 @@ pub(super) fn key(st: &mut State, key: &Key, tx: &mut Tx) -> bool {
         (Key::Up, Some(i)) => Some(i - 1),
         (Key::Enter, Some(i)) => {
             let (f, typed) = (s.results[i].clone(), s.asked.words.clone());
-            open_result(st, &f, &typed);
+            open_result(st, &f, &typed, tx);
             return true;
         }
         _ => return false,
@@ -631,7 +631,7 @@ fn result(f: &Found, words: &[&str], typed: &str, selected: bool, k: &Kit) -> El
     let open = {
         let f = f.clone();
         let typed = typed.to_owned();
-        move |st: &mut State| open_result(st, &f, &typed)
+        move |st: &mut State, tx: &mut Tx| open_result(st, &f, &typed, tx)
     };
     let mut out = col()
         .key(key)
@@ -663,13 +663,13 @@ fn result(f: &Found, words: &[&str], typed: &str, selected: bool, k: &Kit) -> El
 /// Opens a result: a thread at its first match, in the rail from 900 points; a ticket as the
 /// stub its page stands in for until ticket 23 (app.md) builds the ticket screen, which a search
 /// result opens.
-fn open_result(st: &mut State, f: &Found, typed: &str) {
+fn open_result(st: &mut State, f: &Found, typed: &str, tx: &mut Tx) {
     let Some(origin) = find(st).map(|s| s.origin.clone()) else {
         return;
     };
     match f {
-        Found::Topic(t) => thread::open_found(st, origin, t.id, t.title.clone(), typed),
-        Found::Ticket(t) => super::ticket::open(st, t.id.clone()),
+        Found::Topic(t) => thread::open_found(st, origin, t.id, t.title.clone(), typed, tx),
+        Found::Ticket(t) => super::ticket::open(st, t.id.clone(), tx),
     }
 }
 
@@ -1101,7 +1101,7 @@ mod tests {
             Some(("eval".to_owned(), "Eval".to_owned())),
             "In starts set to the channel"
         );
-        rt.update(|st, _| super::super::back(st));
+        rt.update(super::super::back);
         for _ in 0..60 {
             rt.frame(1.0 / 60.0);
         }
@@ -1444,7 +1444,7 @@ mod tests {
     /// Opens thread 30 from search for `q`, as the row does, and waits for its read.
     fn open_found(rt: &mut Runtime<State>, q: &str) {
         let (origin, q) = (KEPT.to_owned(), q.to_owned());
-        rt.update(move |st, _| thread::open_found(st, origin, 30, "Title".into(), &q));
+        rt.update(move |st, tx| thread::open_found(st, origin, 30, "Title".into(), &q, tx));
         until(rt, thread_ready);
     }
 
@@ -1765,7 +1765,7 @@ mod tests {
     fn a_picker_lists_the_nav_that_landed_after_search_opened() {
         let fake = Arc::new(Fake::console());
         let mut rt = runtime(&fake, kept(KEPT), PHONE);
-        rt.update(|st, _| open_search(st));
+        rt.update(super::open);
         assert!(read(&mut rt, |st| home::nav_now(st).is_none()));
         rt.update(|st, _| home::refresh(st));
         until(&mut rt, |st| home::nav_now(st).is_some());
@@ -1775,10 +1775,6 @@ mod tests {
         for name in ["General", "Flaky tests", "Surveyor's page"] {
             assert!(shown.iter().any(|t| t == name), "In lists {name}: {shown:?}");
         }
-    }
-
-    fn open_search(st: &mut State) {
-        super::open(st);
     }
 
     #[test]

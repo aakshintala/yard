@@ -30,7 +30,7 @@ fn home(fake: &Arc<Fake>, size: (f32, f32)) -> Runtime<State> {
 fn opened(fake: &Arc<Fake>, size: (f32, f32), id: &str) -> Runtime<State> {
     let mut rt = home(fake, size);
     let id = id.to_owned();
-    rt.update(move |st, _| open(st, id));
+    rt.update(move |st, tx| open(st, id, tx));
     until(&mut rt, settled);
     rt
 }
@@ -381,7 +381,7 @@ fn the_pr_and_the_changes_and_issue_links_open_in_the_browser() {
 fn a_running_row_of_system_opens_its_ticket() {
     let fake = Arc::new(Fake::console());
     let mut rt = home(&fake, PHONE);
-    rt.update(|st, _| super::super::system::open(st));
+    rt.update(super::super::system::open);
     until(&mut rt, |_| true);
     let start = std::time::Instant::now();
     while !has(&rt, "running-t-41") {
@@ -404,7 +404,7 @@ fn a_ticket_id_in_a_post_opens_its_page() {
         .to_string(),
     );
     let mut rt = home(&fake, PHONE);
-    rt.update(|st, _| thread::open(st, KEPT.into(), 700, "Links".into()));
+    rt.update(|st, tx| thread::open(st, KEPT.into(), 700, "Links".into(), tx));
     let start = std::time::Instant::now();
     while rt.accessibility_action_by_role("link", "t-38", Action::Click, None) != Ok(true) {
         assert!(start.elapsed().as_secs() < 10, "{:?}", texts(&rt));
@@ -496,15 +496,15 @@ fn answer_keeps_a_saved_draft_and_puts_the_tickets_reference_at_its_head() {
         let mut rt = home(&fake, PHONE);
         let saved: crate::ui::compose::Saved =
             serde_json::from_value(json!({"text": saved, "picks": []})).unwrap();
-        rt.update(move |st, _| {
+        rt.update(move |st, tx| {
             st.prefs.set("draft:role:flywheel", &saved).unwrap();
-            open(st, "t-38".into());
+            open(st, "t-38".into(), tx);
         });
         until(&mut rt, settled);
         click(&mut rt, "ticket-answer");
         let first = draft(&mut rt);
         // Pressing Answer again does not add it twice.
-        rt.update(|st, _| open(st, "t-38".into()));
+        rt.update(|st, tx| open(st, "t-38".into(), tx));
         until(&mut rt, settled);
         click(&mut rt, "ticket-answer");
         assert_eq!(draft(&mut rt), first);

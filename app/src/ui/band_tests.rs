@@ -107,7 +107,7 @@ fn every_screen(size: (f32, f32)) -> Vec<(&'static str, Runtime<State>)> {
     let mut out = Vec::new();
     out.push(("home", home_ready(size)));
     let mut rt = home_ready(size);
-    rt.update(|st, _| crate::ui::act::open(st, crate::ui::act::Stopping::Workers));
+    rt.update(|st, tx| crate::ui::act::open(st, crate::ui::act::Stopping::Workers, tx));
     settled(&mut rt);
     out.push(("act", rt));
     let fake = Arc::new(Fake::console());
@@ -141,7 +141,7 @@ fn every_screen(size: (f32, f32)) -> Vec<(&'static str, Runtime<State>)> {
     out.push(("passkey", settings(&["settings-passkey-2"])));
     out.push(("picture", settings(&["settings-picture"])));
     let mut rt = home_ready(size);
-    rt.update(|st, _| crate::ui::search::open(st));
+    rt.update(crate::ui::search::open);
     settled(&mut rt);
     out.push(("search", rt));
     out.push(("section", settings(&["settings-roles"])));
@@ -151,21 +151,24 @@ fn every_screen(size: (f32, f32)) -> Vec<(&'static str, Runtime<State>)> {
     ));
     out.push(("settings", settings(&[])));
     let mut rt = home_ready(size);
-    rt.update(|st, _| crate::ui::push(st, Screen::Stub(crate::ui::stub::Stub::new("Settings"))));
+    rt.update(|st, tx| {
+        crate::ui::push(st, Screen::Stub(crate::ui::stub::Stub::new("Settings")), tx)
+    });
     settled(&mut rt);
     out.push(("stub", rt));
     let mut rt = home_ready(size);
-    rt.update(|st, _| {
+    rt.update(|st, tx| {
         let off = "Push to the app is off: set apns_topic in [console]".to_owned();
         crate::ui::push(
             st,
             Screen::Notifications(crate::ui::notifications::Notifications { off }),
+            tx,
         )
     });
     settled(&mut rt);
     out.push(("notifications", rt));
     let mut rt = home_ready(size);
-    rt.update(|st, _| crate::ui::system::open(st));
+    rt.update(crate::ui::system::open);
     settled(&mut rt);
     out.push(("system", rt));
     out.push(("thread", opened(&Arc::new(Fake::console()), size, 500)));
@@ -175,15 +178,15 @@ fn every_screen(size: (f32, f32)) -> Vec<(&'static str, Runtime<State>)> {
     image_open(&mut rt);
     out.push(("image", rt));
     let mut rt = home_ready(size);
-    rt.update(|st, _| crate::ui::hidden::open(st));
+    rt.update(crate::ui::hidden::open);
     settled(&mut rt);
     out.push(("hidden", rt));
     let mut rt = home_ready(size);
-    rt.update(|st, _| crate::ui::sheet::open(st, "surveyor"));
+    rt.update(|st, tx| crate::ui::sheet::open(st, "surveyor", tx));
     settled(&mut rt);
     out.push(("sheet", rt));
     let mut rt = home_ready(size);
-    rt.update(|st, _| crate::ui::ticket::open(st, "t-38".into()));
+    rt.update(|st, tx| crate::ui::ticket::open(st, "t-38".into(), tx));
     until(
         &mut rt,
         |st| matches!(st.top(), Screen::Ticket(t) if !matches!(t.read, crate::ui::ticket::Read::Loading)),
@@ -192,17 +195,18 @@ fn every_screen(size: (f32, f32)) -> Vec<(&'static str, Runtime<State>)> {
     let page = crate::ui_tests::read(&mut rt, |st| *st.nav.top());
     out.push(("ticket", rt));
     let mut rt = home_ready(size);
-    rt.update(|st, _| crate::ui::ticket::open(st, "t-38".into()));
+    rt.update(|st, tx| crate::ui::ticket::open(st, "t-38".into(), tx));
     until(
         &mut rt,
         |st| matches!(st.top(), Screen::Ticket(t) if !matches!(t.read, crate::ui::ticket::Read::Loading)),
     );
-    rt.update(move |st, _| {
+    rt.update(move |st, tx| {
         crate::ui::ticket_sheet::open(
             st,
             page,
             "t-38".into(),
             crate::ui::ticket_sheet::Which::Unpark,
+            tx,
         )
     });
     settled(&mut rt);

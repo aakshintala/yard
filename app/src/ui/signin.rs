@@ -253,7 +253,7 @@ mod tests {
     fn send(rt: &mut Runtime<State>) {
         rt.update(|st, _| super::super::home::refresh(st));
         until(rt, home_settled);
-        rt.update(|st, _| thread::open(st, KEPT.into(), 10, "Opened".into()));
+        rt.update(|st, tx| thread::open(st, KEPT.into(), 10, "Opened".into(), tx));
         until(rt, |st| matches!(st.top(), Screen::Thread(t) if t.idle()));
         rt.update(|st, _| {
             if let Screen::Thread(t) = st.top_mut() {

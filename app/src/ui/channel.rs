@@ -278,17 +278,17 @@ fn find(st: &mut State) -> Option<&mut Channel> {
 }
 
 /// Opens `place` from Home, and reads its threads.
-pub fn open(st: &mut State, place: Place) {
-    open_as(st, place, false);
+pub fn open(st: &mut State, place: Place, tx: &mut Tx) {
+    open_as(st, place, false, tx);
 }
 
 /// Opens `place` for a new thread asked from Home, Inbox or System: the box reads "New thread"
 /// and its message goes to the place without a name in it.
-pub fn open_bare(st: &mut State, place: Place) {
-    open_as(st, place, true);
+pub fn open_bare(st: &mut State, place: Place, tx: &mut Tx) {
+    open_as(st, place, true, tx);
 }
 
-fn open_as(st: &mut State, place: Place, bare: bool) {
+fn open_as(st: &mut State, place: Place, bare: bool, tx: &mut Tx) {
     let nav = home::nav(st).cloned();
     let saved = st.prefs.get::<Saved>(&place.key());
     let mut c = Channel::new(place, nav, saved);
@@ -298,7 +298,7 @@ fn open_as(st: &mut State, place: Place, bare: bool) {
     }
     c.files = attach::restored(st, &c.place.key());
     c.unsure = st.prefs.get::<Unsure>(&c.place.unsure_key());
-    super::open_place(st, Screen::Channel(c));
+    super::open_place(st, Screen::Channel(c), tx);
     load(st, None);
 }
 
@@ -829,9 +829,9 @@ fn entry(r: &Row, origin: &str, nav: Option<&Nav>, k: &Kit) -> El {
         .gap(10.0)
         .role("button")
         .label(r.title.clone())
-        .on_press(move |st: &mut State| {
+        .on_press(move |st: &mut State, tx: &mut Tx| {
             if let Some(origin) = st.kept() {
-                super::thread::open(st, origin, id, title.clone())
+                super::thread::open(st, origin, id, title.clone(), tx)
             }
         })
         .on_layout(move |st: &mut State, rect: [f32; 4]| {
@@ -2001,7 +2001,7 @@ mod tests {
     }
 
     fn open_thread_10(rt: &mut Runtime<State>) {
-        rt.update(|st, _| super::super::thread::open(st, KEPT.into(), 10, "Opened".into()));
+        rt.update(|st, tx| super::super::thread::open(st, KEPT.into(), 10, "Opened".into(), tx));
         until(rt, |st| matches!(st.top(), Screen::Thread(_)));
         for _ in 0..40 {
             rt.frame(1.0 / 60.0);

@@ -3,7 +3,7 @@
 //! leaves. The head and its Pause sheet are in `pause.rs`; the confirm cards in `system.rs`.
 
 use rune::shape::Shape;
-use rune::{El, FillRule, col, el, row, text};
+use rune::{El, FillRule, Tx, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, Kit};
 
 use super::system::{List, System};
@@ -419,18 +419,18 @@ fn tickets(n: u32) -> String {
     }
 }
 
-fn opener(o: Opens) -> impl Fn(&mut State) + 'static {
-    move |st: &mut State| match &o {
+fn opener(o: Opens) -> impl Fn(&mut State, &mut Tx) + 'static {
+    move |st: &mut State, tx: &mut Tx| match &o {
         Opens::Nothing => {}
         Opens::Section(key) => {
             if let Some(s) = super::system::find(st) {
                 s.to_section = Some(key);
             }
         }
-        Opens::Ticket(id) => super::ticket::open(st, id.clone()),
+        Opens::Ticket(id) => super::ticket::open(st, id.clone(), tx),
         Opens::Thread(id, title) => {
             if let Some(origin) = st.kept() {
-                super::thread::open(st, origin, *id, title.clone());
+                super::thread::open(st, origin, *id, title.clone(), tx);
             }
         }
     }

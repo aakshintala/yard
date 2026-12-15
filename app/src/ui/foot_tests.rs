@@ -53,7 +53,7 @@ fn settle(rt: &mut Runtime<State>, keys: &[&str]) {
 /// Home, then thread `id` opened over it and read.
 fn opened(fake: &Arc<Fake>, size: (f32, f32), id: u64) -> Runtime<State> {
     let mut rt = home(fake, size);
-    rt.update(move |st, _| thread::open(st, KEPT.into(), id, "Opened".into()));
+    rt.update(move |st, tx| thread::open(st, KEPT.into(), id, "Opened".into(), tx));
     until(&mut rt, thread_idle);
     settle(
         &mut rt,

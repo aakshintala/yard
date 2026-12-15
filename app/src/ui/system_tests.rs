@@ -41,7 +41,7 @@ fn system(body: &str, size: (f32, f32)) -> (Arc<Fake>, Runtime<State>) {
 }
 
 fn opened(mut rt: Runtime<State>) -> Runtime<State> {
-    rt.update(|st, _| super::system::open(st));
+    rt.update(super::system::open);
     until(&mut rt, settled);
     rt.frame(1.0 / 60.0);
     rt
@@ -397,12 +397,12 @@ fn resume_sends_and_a_confirm_asks_again_with_its_reasons() {
 
 /// Leaves System and opens it again, as another screen.
 fn reopened(rt: &mut Runtime<State>) {
-    rt.update(|st, _| crate::ui::back(st));
+    rt.update(crate::ui::back);
     for _ in 0..40 {
         rt.frame(1.0 / 60.0);
     }
     assert!(read(rt, |st| find_ref(st).is_none()), "System was left");
-    rt.update(|st, _| super::system::open(st));
+    rt.update(super::system::open);
     until(rt, settled);
     rt.frame(1.0 / 60.0);
 }
@@ -999,7 +999,7 @@ fn each_stuck_ticket_has_its_trouble_row_that_opens_it_and_counts() {
         let key = attention_row(&rt, &format!("{ticket} is running longer than it should"));
         click(&mut rt, &key);
         assert_eq!(top_ticket(&mut rt).as_deref(), Some(ticket));
-        rt.update(|st, _| crate::ui::back(st));
+        rt.update(crate::ui::back);
         for _ in 0..40 {
             rt.frame(1.0 / 60.0);
         }

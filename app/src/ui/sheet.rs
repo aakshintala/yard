@@ -4,7 +4,7 @@
 //! commitment by a note to the role, which "Message <role>" at the foot opens.
 
 use crate::ui::Fit as _;
-use rune::{El, ScrollSpec, col, row, text};
+use rune::{El, ScrollSpec, Tx, col, row, text};
 use rune_kit::{Button, ButtonVariant, Kit};
 
 use super::channel::{self, Place};
@@ -31,7 +31,7 @@ enum Read {
 }
 
 /// Opens `role`'s sheet and reads it and its threads with the owner.
-pub fn open(st: &mut State, role: &str) {
+pub fn open(st: &mut State, role: &str, tx: &mut Tx) {
     let Some(origin) = st.kept() else { return };
     let (mark, picture) = home::nav(st).map_or((None, None), |n| {
         (n.mark(role).cloned(), n.picture(role).map(str::to_owned))
@@ -45,6 +45,7 @@ pub fn open(st: &mut State, role: &str) {
             picture,
             read: Read::Loading,
         }),
+        tx,
     );
     let name = role.to_owned();
     super::run(
@@ -115,8 +116,8 @@ fn body(s: &Sheet, role: &Role, threads: Option<&Page>, now: i64, k: &Kit) -> El
             topics.sort_by_key(|t| std::cmp::Reverse(t.last_at));
             for t in topics {
                 let (origin, id, title) = (s.origin.clone(), t.id, t.title.clone());
-                let open = move |st: &mut State| {
-                    super::thread::open(st, origin.clone(), id, title.clone());
+                let open = move |st: &mut State, tx: &mut Tx| {
+                    super::thread::open(st, origin.clone(), id, title.clone(), tx);
                 };
                 out = out.child(
                     home::press_row(format!("sheet-thread-{}", t.id), t.title.clone(), open)
@@ -250,7 +251,7 @@ pub fn view(s: &Sheet, k: &Kit, back: bool, device: &Device) -> El {
     let foot = row().w_full().px(16.0).py(8.0).child(
         Button::new(format!("Message {shown}"))
             .variant(ButtonVariant::Outline)
-            .on_press(move |st: &mut State| channel::open(st, Place::Role(role.clone())))
+            .on_press(move |st: &mut State, tx: &mut Tx| channel::open(st, Place::Role(role.clone()), tx))
             .build(k)
             .key("sheet-message"),
     );
@@ -287,7 +288,7 @@ mod tests {
         let mut rt = runtime(fake, kept(KEPT), PHONE);
         rt.update(|st, _| home::refresh(st));
         until(&mut rt, home_settled);
-        rt.update(move |st, _| open(st, role));
+        rt.update(move |st, tx| open(st, role, tx));
         until(
             &mut rt,
             |st| matches!(st.top(), Screen::Sheet(s) if !matches!(s.read, Read::Loading)),

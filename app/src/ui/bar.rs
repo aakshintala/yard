@@ -6,7 +6,7 @@
 //! at the top right of home, New thread the round "+" on home, and System a row in home's "Yard"
 //! list.
 
-use rune::{El, Icon, col, el, icon, row, text};
+use rune::{El, Icon, Tx, col, el, icon, row, text};
 use rune_kit::Kit;
 
 use super::{Screen, State, home};
@@ -141,7 +141,7 @@ fn tab(
     shown: &str,
     label: String,
     now: bool,
-    open: fn(&mut State),
+    open: fn(&mut State, &mut Tx),
     k: &Kit,
 ) -> El {
     let mut tab = col()
@@ -205,30 +205,30 @@ fn home_icon(health: Option<home::Health>, now: bool, k: &Kit) -> El {
     )
 }
 
-fn go_home(st: &mut State) {
+fn go_home(st: &mut State, _: &mut Tx) {
     home::go_home(st);
 }
 
 /// Leaves what is open for the place a tab names. `open_place` keeps an open thread in the rail
 /// of a wide window; here there is no rail, and the thread would stay on top of the place.
-pub(super) fn leave(st: &mut State, open: fn(&mut State)) {
+pub(super) fn leave(st: &mut State, open: fn(&mut State, &mut Tx), tx: &mut Tx) {
     drop(st.nav.pop_to_root());
     st.prune();
-    open(st);
+    open(st, tx);
 }
 
 /// Search keeps the place it is opened from (its In chip), so it does not leave the stack first.
-fn open_search(st: &mut State) {
-    super::search::open(st);
+fn open_search(st: &mut State, tx: &mut Tx) {
+    super::search::open(st, tx);
 }
 
 /// Inbox and Tickets open as stubs until their screens are built (app/README.md).
-fn open_inbox(st: &mut State) {
-    leave(st, |st| home::open_stub("Inbox".into())(st));
+fn open_inbox(st: &mut State, tx: &mut Tx) {
+    leave(st, |st, tx| home::open_stub("Inbox".into())(st, tx), tx);
 }
 
-fn open_tickets(st: &mut State) {
-    leave(st, |st| home::open_stub("Tickets".into())(st));
+fn open_tickets(st: &mut State, tx: &mut Tx) {
+    leave(st, |st, tx| home::open_stub("Tickets".into())(st, tx), tx);
 }
 
 /// The bar for the screen drawn, `None` where it does not belong: the address field.

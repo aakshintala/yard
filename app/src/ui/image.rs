@@ -218,7 +218,7 @@ pub struct Image {
 }
 
 /// Opens image `file` of `origin` at full size.
-pub fn open(st: &mut State, origin: String, file: &File) {
+pub fn open(st: &mut State, origin: String, file: &File, tx: &mut Tx) {
     let (w, h) = file.image().unwrap_or((1, 1));
     want_full(st, &origin, file.id);
     super::push(
@@ -230,6 +230,7 @@ pub fn open(st: &mut State, origin: String, file: &File) {
             natural: [w as f32, h as f32],
             zoom: StageZoom::default(),
         }),
+        tx,
     );
 }
 
@@ -360,7 +361,7 @@ fn tile(origin: &str, f: &File, w: u32, h: u32, k: &Kit) -> El {
                 want(st, &seen, id);
             }
         })
-        .on_press(move |st: &mut State| open(st, opens.clone(), &file));
+        .on_press(move |st: &mut State, tx: &mut Tx| open(st, opens.clone(), &file, tx));
     if let Some(p) = pixels(origin, id) {
         out = out.pixels_fit(&p, SurfaceFit::Fill);
     }

@@ -53,7 +53,7 @@ pub fn items(on: Enabled) -> Vec<MenuItem<State>> {
             .id("new-thread")
             .menu("File")
             .key_equivalent(key("cmd+n")),
-        MenuItem::new("Search", |st: &mut State, _| super::search::open(st))
+        MenuItem::new("Search", super::search::open)
             .id("search")
             .menu("Edit")
             .key_equivalent(key("cmd+k")),
@@ -64,17 +64,17 @@ pub fn items(on: Enabled) -> Vec<MenuItem<State>> {
         .menu("Edit")
         .key_equivalent(key("cmd+f"))
         .enabled(on.thread),
-        MenuItem::new("Back", |st: &mut State, _| super::back(st))
+        MenuItem::new("Back", super::back)
             .id("back")
             .menu("Go")
             .key_equivalent(key("cmd+bracketleft"))
             .enabled(on.back),
-        MenuItem::new("Previous Thread", |st: &mut State, _| walk(st, -1))
+        MenuItem::new("Previous Thread", |st: &mut State, tx| walk(st, -1, tx))
             .id("previous-thread")
             .menu("Go")
             .key_equivalent(key("alt+up"))
             .enabled(on.walk),
-        MenuItem::new("Next Thread", |st: &mut State, _| walk(st, 1))
+        MenuItem::new("Next Thread", |st: &mut State, tx| walk(st, 1, tx))
             .id("next-thread")
             .menu("Go")
             .key_equivalent(key("alt+down"))
@@ -143,7 +143,7 @@ pub fn walked(list: &[(u64, String)], open: Option<u64>, by: isize) -> Option<&(
 }
 
 /// Next and previous thread (D-307-1, point 1).
-fn walk(st: &mut State, by: isize) {
+fn walk(st: &mut State, by: isize, tx: &mut Tx) {
     let Some(list) = list(st) else {
         return;
     };
@@ -151,7 +151,7 @@ fn walk(st: &mut State, by: isize) {
         return;
     };
     if let Some(origin) = st.kept() {
-        thread::open(st, origin, id, title);
+        thread::open(st, origin, id, title, tx);
     }
 }
 
@@ -189,7 +189,7 @@ fn next_needing(st: &mut State, tx: &mut Tx) {
         return;
     };
     if let Some(origin) = st.kept() {
-        thread::open(st, origin, id, title);
+        thread::open(st, origin, id, title, tx);
     }
 }
 
@@ -197,11 +197,11 @@ fn next_needing(st: &mut State, tx: &mut Tx) {
 /// box of General, which reads "New thread" as Home's box does.
 fn new_thread(st: &mut State, tx: &mut Tx) {
     if !matches!(base(st), Screen::Channel(_)) {
-        channel::open_bare(st, Place::Channel(Channel::General, "General".into()));
+        channel::open_bare(st, Place::Channel(Channel::General, "General".into()), tx);
     }
     // A thread drawn over the channel goes, so its box shows.
     if super::rail_covers(st) {
-        super::back(st);
+        super::back(st, tx);
     }
     tx.focus_when_shown("compose-text", true);
 }
@@ -492,10 +492,11 @@ mod tests {
     fn next_and_previous_walk_a_channel_and_next_needs_you_walks_needs_you() {
         let fake = Arc::new(Fake::console());
         let mut rt = home(&fake);
-        rt.update(|st, _| {
+        rt.update(|st, tx| {
             channel::open(
                 st,
                 Place::Channel(Channel::Work("identities".into()), "identities".into()),
+                tx,
             )
         });
         until(
@@ -511,17 +512,17 @@ mod tests {
                 .collect::<Vec<_>>()
         });
         assert!(ids.len() >= 2, "{ids:?}");
-        rt.update(|st, _| walk(st, 1));
+        rt.update(|st, tx| walk(st, 1, tx));
         assert_eq!(read(&mut rt, open_id), Some(ids[0]), "none open: the first");
-        rt.update(|st, _| walk(st, 1));
+        rt.update(|st, tx| walk(st, 1, tx));
         assert_eq!(read(&mut rt, open_id), Some(ids[1]));
         assert_eq!(
             read(&mut rt, |st| st.depth()),
             3,
             "in place of the last thread"
         );
-        rt.update(|st, _| walk(st, -1));
-        rt.update(|st, _| walk(st, -1));
+        rt.update(|st, tx| walk(st, -1, tx));
+        rt.update(|st, tx| walk(st, -1, tx));
         assert_eq!(read(&mut rt, open_id), Some(ids[0]), "no wrap");
         let on = read(&mut rt, enabled);
         assert!(on.walk && on.thread && on.back);

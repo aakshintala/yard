@@ -257,16 +257,16 @@ pub(super) fn find_uid(st: &mut State, id: u64, uid: u64) -> Option<&mut Thread>
 
 /// Opens thread `id` of the console at `origin`, named `title` until its read lands, with the
 /// draft it was left with.
-pub fn open(st: &mut State, origin: String, id: u64, title: String) {
-    open_with(st, origin, id, title, None);
+pub fn open(st: &mut State, origin: String, id: u64, title: String, tx: &mut Tx) {
+    open_with(st, origin, id, title, None, tx);
 }
 
 /// Opens thread `id` from search: at the first post that holds `words`, with them marked.
-pub fn open_found(st: &mut State, origin: String, id: u64, title: String, words: &str) {
-    open_with(st, origin, id, title, Some(Find::new(words)));
+pub fn open_found(st: &mut State, origin: String, id: u64, title: String, words: &str, tx: &mut Tx) {
+    open_with(st, origin, id, title, Some(Find::new(words)), tx);
 }
 
-fn open_with(st: &mut State, origin: String, id: u64, title: String, find: Option<Find>) {
+fn open_with(st: &mut State, origin: String, id: u64, title: String, find: Option<Find>, tx: &mut Tx) {
     if let Screen::Thread(t) = st.top_mut()
         && t.id == id
     {
@@ -321,7 +321,7 @@ fn open_with(st: &mut State, origin: String, id: u64, title: String, find: Optio
         quoting: None,
         cards,
     };
-    super::open_thread(st, Screen::Thread(thread));
+    super::open_thread(st, Screen::Thread(thread), tx);
     refresh(st, id);
 }
 
@@ -1435,7 +1435,7 @@ pub(crate) mod tests {
         let mut rt = runtime(fake, kept(KEPT), size);
         rt.update(|st, _| home::refresh(st));
         until(&mut rt, home_settled);
-        rt.update(move |st, _| open(st, KEPT.into(), id, "Opened".into()));
+        rt.update(move |st, tx| open(st, KEPT.into(), id, "Opened".into(), tx));
         until(&mut rt, |st| {
             shown(st).is_some_and(|t| !matches!(t.read, Read::Loading) && t.idle())
         });
@@ -1647,8 +1647,8 @@ pub(crate) mod tests {
         let stale: client::Thread = serde_json::from_str(&long(3)).unwrap();
         let old = read(&mut rt, |st| (shown(st).unwrap().uid, shown(st).unwrap().seq));
         rt.update(move |st, tx| {
-            crate::ui::back(st);
-            open(st, KEPT.into(), 10, "Again".into());
+            crate::ui::back(st, tx);
+            open(st, KEPT.into(), 10, "Again".into(), tx);
             // The first screen's read, answered late: its number is the new screen's first.
             landed(st, 10, old, Some(stale), tx);
             let t = find(st, 10).unwrap();
@@ -1668,12 +1668,12 @@ pub(crate) mod tests {
         rt.update(|st, _| {
             st.nav = rune_kit::NavigationStackState::new(0).with_transition_duration(0.3);
         });
-        rt.update(|st, _| open(st, KEPT.into(), 10, "Opened".into()));
+        rt.update(|st, tx| open(st, KEPT.into(), 10, "Opened".into(), tx));
         until(&mut rt, |st| shown(st).is_some_and(|t| t.idle()));
         rt.frame(0.5);
-        rt.update(|st, _| {
-            crate::ui::back(st);
-            open(st, KEPT.into(), 10, "Again".into());
+        rt.update(|st, tx| {
+            crate::ui::back(st, tx);
+            open(st, KEPT.into(), 10, "Again".into(), tx);
             let threads = st.screens.iter().filter(|(_, s)| matches!(s, Screen::Thread(_))).count();
             assert_eq!(threads, 2, "the one sliding out is still held");
         });
@@ -1794,13 +1794,13 @@ pub(crate) mod tests {
     fn a_reply_taken_after_the_owner_left_forgets_the_kept_draft() {
         let fake = Arc::new(Fake::console());
         let mut rt = opened(&fake, PHONE, 10);
-        rt.update(|st, _| {
+        rt.update(|st, tx| {
             set_draft(st, "On its way");
             send(st, 10);
-            crate::ui::back(st);
+            crate::ui::back(st, tx);
         });
         until(&mut rt, |st| st.prefs.get::<String>(&draft_key(KEPT, 10)).is_none());
-        rt.update(|st, _| open(st, KEPT.into(), 10, "Again".into()));
+        rt.update(|st, tx| open(st, KEPT.into(), 10, "Again".into(), tx));
         assert_eq!(draft_text(&mut rt), "");
         assert_eq!(writes(&fake, 10, "reply").len(), 1);
     }
@@ -1907,15 +1907,15 @@ pub(crate) mod tests {
         let mut rt = opened(&fake, PHONE, 10);
         fake.lose_writes(true);
         fake.after_write("/api/topics/10", with_owner_post("Yes", crate::ui_tests::NOW + 1000));
-        rt.update(|st, _| {
+        rt.update(|st, tx| {
             set_draft(st, "Yes");
             send(st, 10);
-            crate::ui::back(st);
+            crate::ui::back(st, tx);
         });
         // The answer is lost with no thread open to hear it.
         until(&mut rt, |st| st.prefs.get::<Unsure>(&unsure_key(KEPT, 10)).is_some());
         assert_eq!(kept_draft(&mut rt, 10).as_deref(), Some("Yes"));
-        rt.update(|st, _| open(st, KEPT.into(), 10, "Again".into()));
+        rt.update(|st, tx| open(st, KEPT.into(), 10, "Again".into(), tx));
         assert!(read(&mut rt, |st| shown(st).unwrap().checking()), "Send is held on reopening");
         until(&mut rt, |st| shown(st).is_some_and(|t| t.idle() && t.unsure.is_none()));
         assert_eq!(draft_text(&mut rt), "", "the post is there: the draft is done with");
@@ -1926,11 +1926,11 @@ pub(crate) mod tests {
     /// Sends "Yes" from thread 10 and opens the thread again before the send's answer can
     /// arrive: the answer lands on a later frame than this update.
     fn send_and_reopen(rt: &mut Runtime<State>) {
-        rt.update(|st, _| {
+        rt.update(|st, tx| {
             set_draft(st, "Yes");
             send(st, 10);
-            crate::ui::back(st);
-            open(st, KEPT.into(), 10, "Again".into());
+            crate::ui::back(st, tx);
+            open(st, KEPT.into(), 10, "Again".into(), tx);
             let t = find(st, 10).unwrap();
             assert!(t.sending && t.unsure.is_some(), "the reopened screen starts with Send held");
             // A press on the reopened screen before the answer posts nothing.
@@ -1996,7 +1996,7 @@ pub(crate) mod tests {
         let mut rt = runtime(&fake, prefs, PHONE);
         rt.update(|st, _| home::refresh(st));
         until(&mut rt, home_settled);
-        rt.update(|st, _| open(st, KEPT.into(), 10, "Opened".into()));
+        rt.update(|st, tx| open(st, KEPT.into(), 10, "Opened".into(), tx));
         until(&mut rt, |st| shown(st).is_some_and(|t| t.idle()));
         rt.update(|st, _| {
             set_draft(st, "Yes");
@@ -2024,7 +2024,7 @@ pub(crate) mod tests {
         let mut rt = runtime(&fake, prefs, PHONE);
         rt.update(|st, _| home::refresh(st));
         until(&mut rt, home_settled);
-        rt.update(|st, _| open(st, KEPT.into(), 10, "Opened".into()));
+        rt.update(|st, tx| open(st, KEPT.into(), 10, "Opened".into(), tx));
         until(&mut rt, |st| shown(st).is_some_and(|t| t.idle()));
         // A reply the console stored without answering is read back from memory, not sent again.
         fake.lose_writes(true);
@@ -2069,7 +2069,7 @@ pub(crate) mod tests {
         let mut rt = runtime(&fake, prefs, PHONE);
         rt.update(|st, _| home::refresh(st));
         until(&mut rt, home_settled);
-        rt.update(|st, _| open(st, KEPT.into(), 10, "Opened".into()));
+        rt.update(|st, tx| open(st, KEPT.into(), 10, "Opened".into(), tx));
         until(&mut rt, |st| shown(st).is_some_and(|t| t.idle()));
         (fake, rt, file)
     }
@@ -2171,7 +2171,7 @@ pub(crate) mod tests {
         let mut rt = runtime(fake, prefs, PHONE);
         rt.update(|st, _| home::refresh(st));
         until(&mut rt, home_settled);
-        rt.update(|st, _| open(st, KEPT.into(), 10, "Opened".into()));
+        rt.update(|st, tx| open(st, KEPT.into(), 10, "Opened".into(), tx));
         until(&mut rt, |st| shown(st).is_some_and(|t| t.idle()));
         rt.update(|st, _| {
             set_draft(st, "Yes");
@@ -2187,7 +2187,7 @@ pub(crate) mod tests {
         // The reopened thread's read runs on a worker: held back, it cannot land (and settle the
         // send) before the hold is looked at.
         fake.hold_reads("/api/topics/10");
-        rt.update(|st, _| open(st, KEPT.into(), 10, "Again".into()));
+        rt.update(|st, tx| open(st, KEPT.into(), 10, "Again".into(), tx));
         rt.frame(1.0 / 60.0);
         assert!(read(&mut rt, |st| shown(st).unwrap().checking()), "Send is held after the restart");
         assert!(send_disabled(&mut rt));
@@ -2290,7 +2290,7 @@ pub(crate) mod tests {
         until(&mut rt, home_settled);
         let answered = |fake: &Fake| fake.answered().iter().filter(|u| u.ends_with("/api/topics/10")).count();
         let before = answered(&fake);
-        rt.update(|st, _| open(st, KEPT.into(), 10, "Again".into()));
+        rt.update(|st, tx| open(st, KEPT.into(), 10, "Again".into(), tx));
         // The worker has been answered: it queues the result at once, ahead of the frame.
         while answered(&fake) == before {
             std::thread::yield_now();
@@ -2325,7 +2325,7 @@ pub(crate) mod tests {
         let mut rt = runtime(&fake, prefs, PHONE);
         rt.update(|st, _| home::refresh(st));
         until(&mut rt, home_settled);
-        rt.update(|st, _| open(st, KEPT.into(), 10, "Again".into()));
+        rt.update(|st, tx| open(st, KEPT.into(), 10, "Again".into(), tx));
         until(&mut rt, |st| shown(st).is_some_and(|t| t.idle() && t.unsure.is_none()));
         assert!(writes(&fake, 10, "reply").is_empty(), "nothing is sent again");
         std::fs::remove_dir_all(&dir).ok();
@@ -2369,14 +2369,14 @@ pub(crate) mod tests {
         let mut rt = runtime(&fake, prefs, PHONE);
         rt.update(|st, _| home::refresh(st));
         until(&mut rt, home_settled);
-        rt.update(|st, _| open(st, KEPT.into(), 10, "Opened".into()));
+        rt.update(|st, tx| open(st, KEPT.into(), 10, "Opened".into(), tx));
         until(&mut rt, |st| shown(st).is_some_and(|t| t.idle()));
         type_reply(&mut rt, "Half a thought");
         drop(rt);
         let mut rt = runtime(&fake, rune::prefs::Prefs::at(&file), PHONE);
         rt.update(|st, _| home::refresh(st));
         until(&mut rt, home_settled);
-        rt.update(|st, _| open(st, KEPT.into(), 10, "Opened".into()));
+        rt.update(|st, tx| open(st, KEPT.into(), 10, "Opened".into(), tx));
         assert_eq!(draft_text(&mut rt), "Half a thought");
         std::fs::remove_dir_all(&dir).ok();
     }
@@ -2401,7 +2401,7 @@ pub(crate) mod tests {
         rt.click("back");
         rt.frame(1.0 / 60.0);
         assert!(read(&mut rt, |st| shown(st).is_none()));
-        rt.update(|st, _| open(st, KEPT.into(), 10, "Again".into()));
+        rt.update(|st, tx| open(st, KEPT.into(), 10, "Again".into(), tx));
         rt.frame(1.0 / 60.0);
         assert_eq!(
             read(&mut rt, |st| shown(st).unwrap().draft.text.clone()),
@@ -2534,7 +2534,7 @@ pub(crate) mod tests {
         rt.frame(1.0 / 60.0);
         assert!(texts(&rt).contains(&"That image could not be read".to_owned()));
         // With the thread closed no box is on screen, and the control is taken off.
-        rt.update(|st, _| crate::ui::back(st));
+        rt.update(crate::ui::back);
         rt.frame(1.0 / 60.0);
         assert_eq!(crate::platform::placed(), None);
     }
@@ -2640,7 +2640,7 @@ pub(crate) mod tests {
         let mut rt = runtime(&fake, prefs, PHONE);
         rt.update(|st, _| home::refresh(st));
         until(&mut rt, home_settled);
-        rt.update(|st, _| open(st, KEPT.into(), 10, "Opened".into()));
+        rt.update(|st, tx| open(st, KEPT.into(), 10, "Opened".into(), tx));
         until(&mut rt, |st| shown(st).is_some_and(|t| t.idle()));
         paste_image(&mut rt);
         type_reply(&mut rt, "Later");
@@ -2652,7 +2652,7 @@ pub(crate) mod tests {
         });
         rt.update(|st, _| home::refresh(st));
         until(&mut rt, home_settled);
-        rt.update(|st, _| open(st, KEPT.into(), 10, "Opened".into()));
+        rt.update(|st, tx| open(st, KEPT.into(), 10, "Opened".into(), tx));
         until(&mut rt, |st| shown(st).is_some_and(|t| t.idle()));
         assert_eq!(draft_text(&mut rt), "Later");
         assert_eq!(text_of(&rt, "chip-name-0").as_deref(), Some("pasted-1.png"));
@@ -2900,7 +2900,7 @@ pub(crate) mod tests {
         });
         rt.update(|st, _| home::refresh(st));
         until(&mut rt, home_settled);
-        rt.update(|st, _| open(st, KEPT.into(), 10, "Opened".into()));
+        rt.update(|st, tx| open(st, KEPT.into(), 10, "Opened".into(), tx));
         until(&mut rt, |st| shown(st).is_some_and(|t| t.idle()));
         paste_image(&mut rt);
         type_reply(&mut rt, "Yes");
@@ -2933,7 +2933,7 @@ pub(crate) mod tests {
         let mut rt = runtime(&fake, prefs, PHONE);
         rt.update(|st, _| home::refresh(st));
         until(&mut rt, home_settled);
-        rt.update(|st, _| open(st, KEPT.into(), 10, "Opened".into()));
+        rt.update(|st, tx| open(st, KEPT.into(), 10, "Opened".into(), tx));
         until(&mut rt, |st| shown(st).is_some_and(|t| t.idle()));
         paste_image(&mut rt);
         assert!(!has(&rt, "chip-0"), "a file that would not survive a restart is not shown as attached");

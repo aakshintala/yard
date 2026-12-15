@@ -5,7 +5,7 @@
 
 use std::sync::Arc;
 
-use rune::{El, ScrollSpec, TextEdit, col, row, text};
+use rune::{El, ScrollSpec, TextEdit, Tx, col, row, text};
 use rune_kit::{Button, ButtonVariant, Kit, TextInput};
 
 use super::settings::{self, line, note};
@@ -36,7 +36,7 @@ pub struct TicketSheet {
     pub line: Option<String>,
 }
 
-pub fn open(st: &mut State, page: u64, ticket: String, which: Which) {
+pub fn open(st: &mut State, page: u64, ticket: String, which: Which, tx: &mut Tx) {
     let roles = match which {
         Which::Move => home::role_names(st)
             .into_iter()
@@ -58,7 +58,7 @@ pub fn open(st: &mut State, page: u64, ticket: String, which: Which) {
         busy: false,
         line: None,
     };
-    super::push(st, Screen::TicketSheet(sheet));
+    super::push(st, Screen::TicketSheet(sheet), tx);
 }
 
 fn find(st: &mut State, id: u64) -> Option<&mut TicketSheet> {
@@ -111,32 +111,40 @@ fn confirm(st: &mut State) {
 /// Sends `job`, and once more after a sign-in when the console asks for one.
 fn dispatch(st: &mut State, id: u64, job: Job, again: bool) {
     let Some(origin) = st.kept() else {
-        return landed(st, id, Err(WriteError::NoAnswer));
+        return failed(st, id, WriteError::NoAnswer);
     };
     let held = Arc::clone(&job);
     let started = super::run(
         st,
         move |f| held(f, &origin),
-        move |st, answer, _| match answer {
+        move |st, answer, tx| match answer {
             Err(WriteError::SignIn) if !again => {
                 let then: super::signin::Again = Box::new(move |st, signed| {
                     if signed {
                         dispatch(st, id, job, true);
                     } else {
-                        landed(st, id, Err(WriteError::SignIn));
+                        failed(st, id, WriteError::SignIn);
                     }
                 });
                 super::signin::refused(st, then);
             }
-            answer => landed(st, id, answer),
+            answer => landed(st, id, answer, tx),
         },
     );
     if !started {
-        landed(st, id, Err(WriteError::NoAnswer));
+        failed(st, id, WriteError::NoAnswer);
     }
 }
 
-fn landed(st: &mut State, id: u64, answer: Result<Sent, WriteError>) {
+/// A send that did not land: the sheet stays, with the line that says why.
+fn failed(st: &mut State, id: u64, e: WriteError) {
+    if let Some(s) = find(st, id) {
+        s.busy = false;
+        s.line = Some(e.line());
+    }
+}
+
+fn landed(st: &mut State, id: u64, answer: Result<Sent, WriteError>, tx: &mut Tx) {
     let Some(s) = find(st, id) else { return };
     s.busy = false;
     let said = match answer {
@@ -156,7 +164,7 @@ fn landed(st: &mut State, id: u64, answer: Result<Sent, WriteError>) {
     };
     let page = s.page;
     if *st.nav.top() == id {
-        super::back(st);
+        super::back(st, tx);
     }
     if let Some((_, Screen::Ticket(t))) = st.screens.iter_mut().find(|(i, _)| *i == page) {
         t.line = Some(said);

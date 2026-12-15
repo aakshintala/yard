@@ -359,16 +359,16 @@ impl State {
 }
 
 /// Opens `screen` over the one drawn; [`back`] returns to it.
-pub fn push(st: &mut State, screen: Screen) {
+pub fn push(st: &mut State, screen: Screen, tx: &mut Tx) {
     let id = st.next;
     st.next += 1;
     st.screens.push((id, screen));
-    drop(st.nav.push_at(id, st.clock));
+    NavigationStack::push(&mut st.nav, id, tx);
 }
 
 /// Closes the screen drawn and returns to the one that opened it. Does nothing at the bottom.
-pub fn back(st: &mut State) {
-    drop(st.nav.pop_at(st.clock));
+pub fn back(st: &mut State, tx: &mut Tx) {
+    NavigationStack::pop(&mut st.nav, tx);
 }
 
 /// Closes every screen and opens `screen` alone, with nothing to go back to.
@@ -393,25 +393,30 @@ fn thread(screen: &Screen) -> bool {
 /// Opens a place picked on Home: a channel, a role's page, Needs you or System. On a narrow
 /// window Home is at the bottom, so this is a push. On a wide one the place replaces the one in
 /// the main column and an open thread stays in the rail.
-pub fn open_place(st: &mut State, screen: Screen) {
+pub fn open_place(st: &mut State, screen: Screen, tx: &mut Tx) {
     if st.depth() == 1 {
-        return push(st, screen);
+        return push(st, screen, tx);
     }
     let rail = thread(st.top()).then(|| *st.nav.top());
     drop(st.nav.pop_to_root());
     let id = st.next;
     st.next += 1;
     st.screens.push((id, screen));
-    drop(st.nav.push_at(id, st.clock));
-    if let Some(rail) = rail {
-        drop(st.nav.push_at(rail, st.clock));
-    }
+    // The last push goes through Rune's, which keeps focus asked for on the page it opens.
+    let top = match rail {
+        Some(rail) => {
+            drop(st.nav.push_at(id, st.clock));
+            rail
+        }
+        None => id,
+    };
+    NavigationStack::push(&mut st.nav, top, tx);
     st.nav.settle();
     st.prune();
 }
 
 /// Opens a thread: in place of one already open, else over what is drawn.
-pub fn open_thread(st: &mut State, screen: Screen) {
+pub fn open_thread(st: &mut State, screen: Screen, tx: &mut Tx) {
     if thread(st.top()) {
         let id = st.next;
         st.next += 1;
@@ -419,7 +424,7 @@ pub fn open_thread(st: &mut State, screen: Screen) {
         st.nav.replace(id);
         st.prune();
     } else {
-        push(st, screen);
+        push(st, screen, tx);
     }
 }
 
@@ -732,15 +737,30 @@ fn narrow_target(st: &State) -> Option<attach::Target> {
 /// One screen at a time on Rune's stack, which slides and pops by the edge swipe.
 fn narrow(st: &State, k: &Kit, device: &Device) -> El {
     let below = |id: &u64| st.nav.entries().first() != Some(id) && st.nav.entries().contains(id);
+    // Rune mounts every screen on the stack, the covered ones hidden. The app draws only those
+    // Rune shows: the top, the one a push or a swipe slides over, and the one a pop slides off.
+    // A covered screen is drawn empty, so its keys and texts are not on the page twice.
+    let entries = st.nav.entries();
+    let under = entries.len().checked_sub(2).map(|i| entries[i]);
+    let shown = |id: &u64| {
+        use rune_kit::shell::NavigationPhase::*;
+        id == st.nav.top()
+            || match st.nav.phase() {
+                Popping { removed, .. } => removed == id,
+                Pushing { .. } | Swiping { .. } | CancellingSwipe { .. } => under == Some(*id),
+                Idle => false,
+            }
+    };
     let stack = NavigationStack::new("stack", &st.nav)
         .page(|id| {
-            NavigationPage::new(
-                format!("s{id}"),
-                "",
-                draw(st.screen(*id), k, below(id), device),
-            )
-            .hide_bar(true)
-            .background(k.c.bg_base)
+            let screen = if shown(id) {
+                draw(st.screen(*id), k, below(id), device)
+            } else {
+                el()
+            };
+            NavigationPage::new(format!("s{id}"), "", screen)
+                .hide_bar(true)
+                .background(k.c.bg_base)
         })
         .bind(|st: &mut State| &mut st.nav)
         .build(k);
@@ -857,10 +877,10 @@ fn keep_clock_fresh(handle: AppHandle<State>) {
 fn keys(st: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     match &ev.key {
         Key::Text(t) if ev.mods.cmd && t.eq_ignore_ascii_case("k") => {
-            search::open(st);
+            search::open(st, tx);
             true
         }
-        Key::Escape => search::escape(st),
+        Key::Escape => search::escape(st, tx),
         Key::Up | Key::Down | Key::Enter if !ev.mods.cmd && !ev.mods.alt && !ev.mods.shift => {
             search::key(st, &ev.key, tx)
         }

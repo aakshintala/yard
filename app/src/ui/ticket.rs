@@ -44,7 +44,7 @@ pub enum Read {
 }
 
 /// Opens ticket `id`'s page over what is drawn, and reads it.
-pub fn open(st: &mut State, id: String) {
+pub fn open(st: &mut State, id: String, tx: &mut Tx) {
     let Some(origin) = st.kept() else { return };
     let nav = home::nav(st).cloned();
     let page = Ticket {
@@ -59,7 +59,7 @@ pub fn open(st: &mut State, id: String) {
         line: None,
         nav,
     };
-    super::push(st, Screen::Ticket(page));
+    super::push(st, Screen::Ticket(page), tx);
     let at = *st.nav.top();
     if let Screen::Ticket(t) = st.top_mut() {
         t.at = at;
@@ -152,15 +152,15 @@ fn answer(at: u64) -> impl Fn(&mut State, &mut Tx) + 'static {
         let Read::Ready(d) = &t.read else { return };
         let origin = t.origin.clone();
         if let Some(q) = d.question {
-            return thread::open(st, origin, q as u64, "Question".into());
+            return thread::open(st, origin, q as u64, "Question".into(), tx);
         }
         if let Some(th) = d.threads.last() {
             let (topic, title) = (th.topic as u64, th.title.clone());
-            thread::open(st, origin, topic, title);
+            thread::open(st, origin, topic, title, tx);
             return tx.focus_when_shown("reply", false);
         }
         let (taker, id) = (t.taker.clone(), t.id.clone());
-        channel::open(st, Place::Role(taker));
+        channel::open(st, Place::Role(taker), tx);
         // A draft the owner left is kept; the ticket's reference is put at its head.
         if let Some((_, Screen::Channel(c))) = st.screens.last_mut() {
             c.draft.lead_with(&format!("{id}:"));
@@ -193,12 +193,12 @@ fn expand_all(at: u64) -> impl Fn(&mut State) + 'static {
     }
 }
 
-fn sheet(at: u64, which: Which) -> impl Fn(&mut State) + 'static {
-    move |st: &mut State| {
+fn sheet(at: u64, which: Which) -> impl Fn(&mut State, &mut Tx) + 'static {
+    move |st: &mut State, tx: &mut Tx| {
         let Some(t) = find(st, at) else { return };
         let id = t.id.clone();
         t.more = false;
-        ticket_sheet::open(st, at, id, which);
+        ticket_sheet::open(st, at, id, which, tx);
     }
 }
 
@@ -534,8 +534,8 @@ fn facts(t: &Ticket, d: &Detail, panel: bool, k: &Kit) -> Vec<El> {
                     .wrap()
                     .role("link")
                     .label(th.title.clone())
-                    .on_press(move |st: &mut State| {
-                        thread::open(st, origin.clone(), topic, title.clone())
+                    .on_press(move |st: &mut State, tx: &mut Tx| {
+                        thread::open(st, origin.clone(), topic, title.clone(), tx)
                     })
                     .key(format!("ticket-thread-{}", th.topic)),
             );
@@ -713,7 +713,7 @@ fn edge(e: &Edge, group: &str, k: &Kit) -> El {
         .center_y()
         .role("button")
         .label(format!("{} {}", e.ticket, e.title))
-        .on_press(move |st: &mut State| open(st, id.clone()))
+        .on_press(move |st: &mut State, tx: &mut Tx| open(st, id.clone(), tx))
         .child(kind.mark(k))
         .child(text(e.ticket.clone()).font(k.ty.ui).color(ink))
         .child(text(e.title.clone()).font(k.ty.ui).color(ink).wrap().grow(1.0).min_w(0.0))
@@ -820,8 +820,8 @@ fn step(e: &Entry, nav: Option<&Nav>, key: String, k: &Kit) -> El {
                         .color(k.c.text_base)
                         .role("link")
                         .label(format!("Log of session {run}"))
-                        .on_press(move |st: &mut State| {
-                            super::push(st, Screen::Stub(Stub::new(stub.clone())))
+                        .on_press(move |st: &mut State, tx: &mut Tx| {
+                            super::push(st, Screen::Stub(Stub::new(stub.clone())), tx)
                         })
                         .key(format!("step-log-{key}")),
                 );
@@ -916,7 +916,9 @@ fn sessions(t: &Ticket, k: &Kit) -> El {
                 .center_y()
                 .role("button")
                 .label(name.clone())
-                .on_press(move |st: &mut State| super::push(st, Screen::Stub(Stub::new(stub.clone()))))
+                .on_press(move |st: &mut State, tx: &mut Tx| {
+                    super::push(st, Screen::Stub(Stub::new(stub.clone())), tx)
+                })
                 .child(text(name).font(k.ty.ui).color(k.c.text_base))
                 .child(
                     text(detail.join(" · "))

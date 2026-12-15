@@ -105,7 +105,7 @@ pub(super) fn find_with_id(st: &mut State) -> Option<(u64, &mut System)> {
 }
 
 /// Opens System as a place picked on Home, and reads it.
-pub fn open(st: &mut State) {
+pub fn open(st: &mut State, tx: &mut Tx) {
     let Some(origin) = st.kept() else { return };
     super::open_place(
         st,
@@ -131,13 +131,14 @@ pub fn open(st: &mut State) {
             seq: 0,
             reading: false,
         }),
+        tx,
     );
     refresh(st);
 }
 
 /// Needs you's line: System opened at "Answers recorded for you", where the confirm card is.
-pub(super) fn open_answers(st: &mut State) {
-    open(st);
+pub(super) fn open_answers(st: &mut State, tx: &mut Tx) {
+    open(st, tx);
     if let Screen::System(s) = st.top_mut() {
         s.to_answers = true;
     }
@@ -651,7 +652,7 @@ mod tests {
         for (button, what) in [("yes", "confirm"), ("no", "retract")] {
             let fake = Arc::new(Fake::console());
             let mut rt = home(&fake, WIDE);
-            rt.update(|st, _| open(st));
+            rt.update(open);
             until(&mut rt, settled);
             click(&mut rt, &format!("confirm-D-131-1-{button}"));
             let asked = if what == "confirm" { "Is this what you said?" } else { "Not what you said?" };
@@ -676,7 +677,7 @@ mod tests {
     fn confirm_asks_for_a_challenge_over_its_own_request_and_retract_does_not() {
         let fake = Arc::new(Fake::console());
         let mut rt = home(&fake, WIDE);
-        rt.update(|st, _| open(st));
+        rt.update(open);
         until(&mut rt, settled);
         click(&mut rt, "confirm-D-131-1-yes");
         click(&mut rt, "confirm-send-D-131-1");
@@ -687,7 +688,7 @@ mod tests {
         assert!(!has(&rt, "confirm-error"));
         let fake = Arc::new(Fake::console());
         let mut rt = home(&fake, WIDE);
-        rt.update(|st, _| open(st));
+        rt.update(open);
         until(&mut rt, settled);
         click(&mut rt, "confirm-D-131-1-no");
         click(&mut rt, "confirm-send-D-131-1");
@@ -699,7 +700,7 @@ mod tests {
         let fake = Arc::new(Fake::console());
         fake.answer_writes(409, r#"{"error":"it is no longer pending"}"#);
         let mut rt = home(&fake, WIDE);
-        rt.update(|st, _| open(st));
+        rt.update(open);
         until(&mut rt, settled);
         click(&mut rt, "confirm-D-131-1-yes");
         click(&mut rt, "confirm-send-D-131-1");
@@ -733,7 +734,7 @@ mod tests {
             .collect();
         fake.serve("/api/system", system.to_string());
         let mut rt = home(&fake, WIDE);
-        rt.update(|st, _| open(st));
+        rt.update(open);
         until(&mut rt, settled);
         for (i, (state, words)) in states.iter().enumerate() {
             let key = format!("confirm-state-D-1-{i}");
@@ -751,7 +752,7 @@ mod tests {
 
     fn opened(fake: &Arc<Fake>) -> Runtime<State> {
         let mut rt = home(fake, WIDE);
-        rt.update(|st, _| open(st));
+        rt.update(open);
         until(&mut rt, settled);
         rt
     }

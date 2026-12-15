@@ -3,7 +3,7 @@
 //! rows do. Hiding and "Show in sidebar" are t-304's.
 
 use crate::ui::Fit as _;
-use rune::{El, ScrollSpec, col, text};
+use rune::{El, ScrollSpec, Tx, col, text};
 use rune_kit::Kit;
 
 use super::channel::{self, Place};
@@ -32,11 +32,11 @@ fn hidden(nav: &Nav) -> Vec<Work> {
 
 /// Opens the list. It starts from the nav Home has read; with none (Home's read is still out, or
 /// failed) it reads the nav itself, and the screen fills when that lands.
-pub fn open(st: &mut State) {
+pub fn open(st: &mut State, tx: &mut Tx) {
     let known = home::nav(st).map(hidden);
     let read = known.map_or(Read::Loading, Read::Ready);
     let loading = matches!(read, Read::Loading);
-    super::push(st, Screen::Hidden(Hidden { read }));
+    super::push(st, Screen::Hidden(Hidden { read }), tx);
     let Some(origin) = st.kept().filter(|_| loading) else {
         return;
     };
@@ -72,8 +72,8 @@ pub fn view(h: &Hidden, k: &Kit, back: bool, _device: &Device) -> El {
         let place = Place::Channel(Channel::Work(w.slug.clone()), w.name.clone());
         let sign = if w.kind == "work" { "◇" } else { "≈" };
         rows = rows.child(
-            home::press_row(format!("hidden-{}", w.slug), w.name.clone(), move |st| {
-                channel::open(st, place.clone())
+            home::press_row(format!("hidden-{}", w.slug), w.name.clone(), move |st, tx| {
+                channel::open(st, place.clone(), tx)
             })
             .child(
                 text(sign)
@@ -122,7 +122,7 @@ mod tests {
         let mut rt = runtime(fake, kept(KEPT), PHONE);
         rt.update(|st, _| home::refresh(st));
         until(&mut rt, home_settled);
-        rt.update(|st, _| open(st));
+        rt.update(open);
         rt.frame(1.0 / 60.0);
         rt
     }
@@ -173,7 +173,7 @@ mod tests {
         nav["works"][4]["hidden"] = true.into();
         fake.serve("/api/nav", nav.to_string());
         let mut rt = runtime(&fake, kept(KEPT), PHONE);
-        rt.update(|st, _| open(st));
+        rt.update(open);
         assert!(texts(&rt).contains(&"Loading".to_owned()));
         until(&mut rt, |st| matches!(st.top(), Screen::Hidden(h) if matches!(h.read, Read::Ready(_))));
         rt.frame(1.0 / 60.0);
@@ -186,7 +186,7 @@ mod tests {
         let fake = Arc::new(Fake::console());
         fake.serve("/api/nav", "{");
         let mut rt = runtime(&fake, kept(KEPT), PHONE);
-        rt.update(|st, _| open(st));
+        rt.update(open);
         until(&mut rt, |st| matches!(st.top(), Screen::Hidden(h) if matches!(h.read, Read::Failed)));
         rt.frame(1.0 / 60.0);
         let shown = texts(&rt);

@@ -978,7 +978,7 @@ fn an_open_home_follows_the_clock_when_it_is_drawn_again() {
 }
 
 fn open_stub(rt: &mut Runtime<State>, name: &'static str) {
-    rt.update(move |st, _| ui::push(st, Screen::Stub(Stub::new(name))));
+    rt.update(move |st, tx| ui::push(st, Screen::Stub(Stub::new(name)), tx));
     rt.frame(1.0 / 60.0);
 }
 
@@ -1018,7 +1018,7 @@ fn two_stubs_deep_back_goes_one_step_at_a_time() {
     rt.frame(1.0 / 60.0);
     assert!(has(&rt, "home") && !has(&rt, "stub"));
     // At the bottom, back does nothing.
-    rt.update(|st, _| ui::back(st));
+    rt.update(ui::back);
     rt.frame(1.0 / 60.0);
     assert!(has(&rt, "home"));
     assert_eq!(read(&mut rt, State::depth), 1);

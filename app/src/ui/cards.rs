@@ -1370,7 +1370,7 @@ mod tests {
         let mut rt = runtime(fake, kept(KEPT), size);
         rt.update(|st, _| home::refresh(st));
         until(&mut rt, home_settled);
-        rt.update(move |st, _| open(st, KEPT.into(), id, "Opened".into()));
+        rt.update(move |st, tx| open(st, KEPT.into(), id, "Opened".into(), tx));
         until(&mut rt, settled);
         rt
     }
@@ -2109,11 +2109,11 @@ mod tests {
             unsure(st, 10, 18, sent);
         });
         until(&mut rt, |st| shown(st).is_some_and(|t| !t.reading));
-        rt.update(|st, _| crate::ui::back(st));
+        rt.update(crate::ui::back);
         // The console had taken it. Reopened, the thread settles it and clears the reply box.
         fake.come_back();
         fake.serve("/api/topics/10", edited(10, answered_with_note));
-        rt.update(|st, _| open(st, KEPT.into(), 10, "Again".into()));
+        rt.update(|st, tx| open(st, KEPT.into(), 10, "Again".into(), tx));
         until(&mut rt, |st| {
             shown(st).is_some_and(|t| t.cards.unsure.is_empty() && !t.reading)
         });
@@ -2138,7 +2138,7 @@ mod tests {
         fake.hold_writes();
         rt.click("send");
         rt.frame(1.0 / 60.0);
-        rt.update(|st, _| crate::ui::back(st));
+        rt.update(crate::ui::back);
         fake.fall_silent();
         fake.release_writes();
         until(&mut rt, |st| {
@@ -2150,7 +2150,7 @@ mod tests {
                 })
         });
         fake.come_back();
-        rt.update(|st, _| open(st, KEPT.into(), 10, "Again".into()));
+        rt.update(|st, tx| open(st, KEPT.into(), 10, "Again".into(), tx));
         until(&mut rt, |st| {
             shown(st).is_some_and(|t| t.cards.unsure.is_empty() && !t.reading)
         });

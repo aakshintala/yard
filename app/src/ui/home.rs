@@ -9,7 +9,7 @@ use crate::ui::Fit as _;
 use std::cell::Cell;
 use std::rc::Rc;
 
-use rune::{El, ScrollPos, ScrollSpec, col, el, row, text};
+use rune::{El, ScrollPos, ScrollSpec, Tx, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, Kit, Spinner};
 
 use super::channel::{self, Place};
@@ -365,7 +365,7 @@ fn header(home: &Home, settings: bool, k: &Kit) -> El {
 }
 
 /// A row that opens what it names.
-pub(super) fn press_row(key: String, label: String, open: impl Fn(&mut State) + 'static) -> El {
+pub(super) fn press_row(key: String, label: String, open: impl Fn(&mut State, &mut Tx) + 'static) -> El {
     row()
         .key(key)
         .w_full()
@@ -396,11 +396,11 @@ fn heading(words: &str, k: &Kit) -> El {
 pub fn owed_row(t: &Owed, nav: &Nav, k: &Kit) -> El {
     let id = t.id;
     let title = t.title.clone();
-    let open = move |st: &mut State| {
+    let open = move |st: &mut State, tx: &mut Tx| {
         let Some(origin) = find(st).map(|h| h.origin.clone()) else {
             return;
         };
-        super::thread::open(st, origin, id, title.clone())
+        super::thread::open(st, origin, id, title.clone(), tx)
     };
     press_row(format!("owed-{id}"), t.title.clone(), open)
         .center_y()
@@ -441,7 +441,7 @@ pub fn owed_row(t: &Owed, nav: &Nav, k: &Kit) -> El {
         )
 }
 
-fn open_needs(st: &mut State) {
+fn open_needs(st: &mut State, tx: &mut Tx) {
     let Some(Home {
         read: Read::Ready(lists),
         ..
@@ -454,7 +454,7 @@ fn open_needs(st: &mut State) {
         return refresh(st);
     };
     let (owed, nav) = (n.topics.clone(), lists.nav.clone());
-    super::open_place(st, Screen::Needs(needs::Needs::new(owed, nav)));
+    super::open_place(st, Screen::Needs(needs::Needs::new(owed, nav)), tx);
 }
 
 /// The card: up to five owed threads and "<n> more", in yellow, the colour of what is owed.
@@ -529,8 +529,8 @@ pub(super) fn needs_failed(k: &Kit) -> El {
         )
 }
 
-pub(super) fn open_stub(name: String) -> impl Fn(&mut State) + 'static {
-    move |st: &mut State| super::open_place(st, Screen::Stub(Stub::new(name.clone())))
+pub(super) fn open_stub(name: String) -> impl Fn(&mut State, &mut Tx) + 'static {
+    move |st: &mut State, tx: &mut Tx| super::open_place(st, Screen::Stub(Stub::new(name.clone())), tx)
 }
 
 /// A role's activity, drawn with no words: a spinner while it is `working`, a still dot while it
@@ -569,7 +569,7 @@ fn roles(nav: &Nav, k: &Kit) -> El {
             _ => shown.clone(),
         };
         let role = d.role.clone();
-        let open = move |st: &mut State| channel::open(st, Place::Role(role.clone()));
+        let open = move |st: &mut State, tx: &mut Tx| channel::open(st, Place::Role(role.clone()), tx);
         let mut line = press_row(format!("role-{}", d.role), label, open)
             .child(mark::view(
                 d.mark.as_ref(),
@@ -626,7 +626,7 @@ fn channels(nav: &Nav, k: &Kit) -> El {
     let mut out = col().w_full().child(heading("Channels", k));
     for (slug, channel, sign, shown, unread) in rows {
         let place = Place::Channel(channel, shown.clone());
-        let open = move |st: &mut State| channel::open(st, place.clone());
+        let open = move |st: &mut State, tx: &mut Tx| channel::open(st, place.clone(), tx);
         let mut line = press_row(format!("channel-{slug}"), shown.clone(), open)
             .child(
                 text(sign)
