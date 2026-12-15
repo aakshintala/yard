@@ -552,6 +552,12 @@ pub(super) fn run_pass(
                 .repos
                 .get(&repo)
                 .and_then(|repo| repo.merge_check.clone()),
+            merge_method: env
+                .config
+                .repos
+                .get(&repo)
+                .map(|repo| repo.merge_method)
+                .unwrap_or_default(),
             migrations: env
                 .config
                 .repos
