@@ -506,9 +506,13 @@ fn a_close_requested_on_a_blocked_ticket_is_launched() {
     let a = world.ticket("a", TicketKind::Task);
     let b = world.ticket("b", TicketKind::Task);
     world.store.block(b, a).unwrap();
-    world.ask(&[
-        "ticket", "close", "t-2", "--note", "dup", "--by", "surveyor",
-    ]);
+    // A request already pending, as one written before D-830-1: a close
+    // asked for now of a ticket never placed is done in the command.
+    let request = json!({"reason": "dup", "by": "surveyor"});
+    world
+        .store
+        .request_close(b, "close.requested", &request)
+        .unwrap();
 
     assert_eq!(world.tick(), [a, b]);
     assert_eq!(world.last_event(b), "after_merge.done");
@@ -648,6 +652,7 @@ fn settle_closes_findings_held_for_surveyor_with_a_ruling() {
             causes: Vec::new(),
             elsewhere: Vec::new(),
             titles: Default::default(),
+            failed: Vec::new(),
         };
         jobs.script(JobKind::Verify, JobState::Succeeded, verify);
     }

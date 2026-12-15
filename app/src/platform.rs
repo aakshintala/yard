@@ -29,6 +29,10 @@ pub enum PasskeyError {
 /// thread.
 pub trait Passkey: Send + Sync {
     fn get(&self, options: &Value) -> Result<Value, PasskeyError>;
+    /// Makes a new passkey on this device from the WebAuthn creation options `yardd` sends (its
+    /// `publicKey` object) and gives it as the page's `PublicKeyCredential.toJSON()` does. It
+    /// blocks as [`Passkey::get`] does.
+    fn create(&self, options: &Value) -> Result<Value, PasskeyError>;
 }
 
 /// A device with no passkey: Linux, and a run with no window.
@@ -39,6 +43,10 @@ impl Passkey for NoPasskey {
         Err(PasskeyError::Failed(
             "this device cannot use a passkey".into(),
         ))
+    }
+
+    fn create(&self, options: &Value) -> Result<Value, PasskeyError> {
+        self.get(options)
     }
 }
 
@@ -97,8 +105,10 @@ pub fn pick_picture<S: 'static>(
     }
     #[cfg(all(target_os = "macos", not(test)))]
     if let Some(handle) = handle {
-        let picked = mac::pick("Your picture", &KINDS);
-        return handle.update(move |s, _| done(s, picked));
+        let handle = handle.clone();
+        return mac::pick("Your picture", &KINDS, move |picked| {
+            handle.update(move |s, _| done(s, picked));
+        });
     }
     let _ = handle;
     let options = FileDialogOptions {
@@ -150,8 +160,11 @@ pub fn pick_files<S: 'static>(
     }
     #[cfg(all(target_os = "macos", not(test)))]
     if let Some(handle) = handle {
-        let picked = mac::pick_files("Attach files").and_then(|paths| read_all(&paths, most));
-        return handle.update(move |s, tx| done(s, picked, tx));
+        let handle = handle.clone();
+        return mac::pick_files("Attach files", move |paths| {
+            let picked = paths.and_then(|paths| read_all(&paths, most));
+            handle.update(move |s, tx| done(s, picked, tx));
+        });
     }
     let _ = handle;
     #[cfg(test)]
