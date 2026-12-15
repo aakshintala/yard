@@ -963,8 +963,10 @@ mod tests {
     };
 
     /// Draws frames until `done` holds. A read lands on the frame after it posts its answer, so
-    /// between frames the test waits on the post itself, with no sleep and no deadline.
+    /// between frames the test waits on the post, or 5 ms when none comes: a change that needs
+    /// only another frame, with no post, is seen too. Fails after 10 s, naming `done`.
     fn until(rt: &mut Runtime<State>, done: impl Fn(&State) -> bool) {
+        let start = std::time::Instant::now();
         loop {
             let seen = crate::ui::posted::count();
             rt.frame(1.0 / 60.0);
@@ -972,7 +974,12 @@ mod tests {
                 rt.frame(1.0 / 60.0);
                 return;
             }
-            crate::ui::posted::wait_past(seen);
+            assert!(
+                start.elapsed() < std::time::Duration::from_secs(10),
+                "{} never held",
+                std::any::type_name_of_val(&done)
+            );
+            crate::ui::posted::wait_past(seen, std::time::Duration::from_millis(5));
         }
     }
 
