@@ -118,13 +118,10 @@ impl Conductor<'_> {
                 let mut events = self.events(ticket.id)?;
                 events.push(asked.clone());
                 let mut rows = vec![asked.to_record().map_err(StoreError::Json)?];
-                let parked = match place(self.shape(ticket), &Facts::fold(&events), None).position {
-                    Position::Park(mut report) => {
-                        rows.push(self.parked_row(&mut report)?);
-                        Some(report)
-                    }
-                    _ => None,
-                };
+                let mut parked = self.parked_by(ticket, &events);
+                if let Some(report) = parked.as_mut() {
+                    rows.push(self.parked_row(report)?);
+                }
                 self.store
                     .append_held_noting(self.held(ticket.id), &rows, note.as_deref())?;
                 return match parked {
@@ -517,6 +514,16 @@ impl Conductor<'_> {
                     .find(|node| node.kind == NodeType::Job(brief))
             })
             .map(|node| node.name.clone())
+    }
+
+    /// The park `events` place the ticket at, if any. Its own frame keeps
+    /// the folded `Facts` out of [`Self::step`]'s, which is at the lint's
+    /// limit.
+    fn parked_by(&self, ticket: &Ticket, events: &[Event]) -> Option<ParkReport> {
+        match place(self.shape(ticket), &Facts::fold(events), None).position {
+            Position::Park(report) => Some(report),
+            _ => None,
+        }
     }
 
     pub(super) fn step_job(
