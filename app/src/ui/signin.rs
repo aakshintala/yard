@@ -90,15 +90,18 @@ fn keep(keychain: &Credentials, origin: &str, token: &str) -> Result<(), Failed>
 }
 
 /// Signs in at `origin`, keeps the token and gives it to `fetch`, in that order: the client never
-/// holds a token the Keychain does not.
+/// holds a token the Keychain does not. With no keychain (a `--data-dir` copy) the token lives
+/// only until the app closes, and no credential is written.
 fn session(
     fetch: &dyn crate::client::Fetch,
     passkey: &dyn crate::platform::Passkey,
-    keychain: &Credentials,
+    keychain: Option<&Credentials>,
     origin: &str,
 ) -> Result<(), Failed> {
     let token = auth::sign_in(fetch, passkey, origin)?;
-    keep(keychain, origin, &token)?;
+    if let Some(keychain) = keychain {
+        keep(keychain, origin, &token)?;
+    }
     fetch.set_token(origin, Some(token));
     Ok(())
 }
@@ -114,9 +117,10 @@ fn sign_in(st: &mut State, tx: &mut Tx) {
     st.signin.failed = None;
     let epoch = st.signin.epoch;
     let passkey = Arc::clone(&st.passkey);
-    let keychain = st.keychain.clone();
-    let work =
-        move |fetch: &dyn crate::client::Fetch| session(fetch, &*passkey, &keychain, &origin);
+    let keychain = st.keep_session.then(|| st.keychain.clone());
+    let work = move |fetch: &dyn crate::client::Fetch| {
+        session(fetch, &*passkey, keychain.as_ref(), &origin)
+    };
     if !super::run(st, work, move |st, answer, tx| {
         landed(st, epoch, answer, tx)
     }) {
@@ -328,6 +332,23 @@ mod tests {
         assert_eq!(error(&mut rt), None);
     }
 
+    /// A `--data-dir` copy signs in for this run alone: the token reaches the client and no
+    /// credential is written.
+    #[test]
+    fn a_data_dir_copy_signs_in_without_writing_a_credential() {
+        let fake = console();
+        let passkey = Arc::new(Passkeys::signing());
+        let mut rt = app(&fake, &passkey);
+        rt.update(|st, _| st.keep_session = false);
+        send(&mut rt);
+        until(&mut rt, open);
+        rt.click("signin-go");
+        until(&mut rt, |st| !open(st) && draft_empty(st));
+        assert_eq!(fake.token(KEPT).as_deref(), Some("tok-1"));
+        let kept = read(&mut rt, |st| st.keychain.read(&service(KEPT)).unwrap());
+        assert!(kept.is_none());
+    }
+
     fn draft_empty(st: &State) -> bool {
         matches!(st.top(), Screen::Thread(t) if t.draft.text.is_empty())
     }
@@ -366,7 +387,12 @@ mod tests {
         let fake = console();
         // An origin with a NUL cannot be an account: the Keychain refuses it.
         let origin = "https://yard.example.ts.net\0";
-        let failed = session(&*fake, &Passkeys::signing(), &Credentials::memory(), origin);
+        let failed = session(
+            &*fake,
+            &Passkeys::signing(),
+            Some(&Credentials::memory()),
+            origin,
+        );
         let Err(Failed::Refused(why)) = failed else {
             panic!("{failed:?}");
         };

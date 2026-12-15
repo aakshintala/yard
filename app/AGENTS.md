@@ -77,12 +77,15 @@ target/debug/yard-app --tree tree.json
 | `src/ui/split.rs` | The Mac's column widths: the left column and the thread, the boundaries that drag them, the widths kept on the device, and whether the thread fits beside the channel |
 | `src/ui/thread/bar.rs` | The thread's bar: Back, "Thread" and its place, which opens it; no title |
 | `src/ui/thread/finder.rs` | Find in thread: the find bar, its field, the count and its Previous, Next and Close |
-| `src/main.rs` | Starts the app |
+| `src/main.rs` | Starts the app, exiting 2 on a bad flag of its own |
+| `src/flags.rs` | The app's own flags, `--data-dir` and `--measure-state`; every other argument is Rune's |
+| `src/ui/measure.rs` | `--measure-state`: once Home has read, the window hidden, minimised, or the longest channel scrolled foot to top and back |
 | `src/fixtures.rs` | Tests only: a fake console serving the console's fixtures (`yard/console/fixtures/`), and the list of reads it serves |
 | `src/fixtures/<read>.rs` | Tests only: one read's fixtures and the path it answers |
 | `src/ui_tests.rs` | Every screen rendered with no window and compared with its kept drawing |
 | `src/access_tests.rs` | Tests only: each screen's accessibility tree walked for unnamed controls, and the screen drawn at three text sizes, scrolled from top to foot at each, for clipped controls and texts |
 | `src/access_walk.rs` | Tests only: the walk of an accessibility tree for a control with no name or no role, shared with `tests/text_scale.rs` |
+| `tests/flags.rs` | The binary run with a bad `--measure-state` or a flag with no value: it exits 2 |
 | `tests/text_scale.rs` | The binary run with Rune's `--text-scale` flag at the same three sizes: the flag reaches the drawing, and the tree has no unnamed control |
 | `tests/window/` | `run.sh`: the Mac's two boundaries dragged in a real window with Rune's `--window-script` against `serve.py`, a console on plain HTTP that serves the fixtures, then the app opened again on the kept widths. Run by hand on the Mac after `cargo build`; not part of `cargo test` |
 | `screens/` | The kept drawings, one file per screen |

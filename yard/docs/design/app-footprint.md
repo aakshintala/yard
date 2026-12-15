@@ -14,7 +14,13 @@ Every step runs from a terminal on the Mac with no extra permission, against the
    - `heap -s $P`: the live malloc heap, its node count and fragmentation.
    - `ps -o rss,%cpu,time -p $P`: resident size.
    - `top -l 31 -s 2 -pid $P -stats pid,cpu,power,idlew,mem,threads`: CPU and energy impact, every 2 seconds for a minute. Drop the first sample (it has no interval) and average the rest.
-4. Repeat step 3 with the window hidden (Command-H), minimised (Command-M), while scrolling a long channel from its foot to its top, and after an hour of normal use. These states need a hand on the keyboard, or Accessibility permission for a script to press the keys, which a job does not have.
+4. Repeat step 3 in each state, with a copy that puts itself there (`app.md`, The toolkit), so no key press and no Accessibility permission is needed. Seed a scratch directory with the console's address and start one copy per state, beside the owner's copy:
+   ```sh
+   D=$(mktemp -d); cp ~/Library/Application\ Support/dev.yard.app/prefs.json "$D/"
+   /Applications/Yard.app/Contents/MacOS/yard-app --data-dir "$D" --measure-state hidden 2> "$TMPDIR/state.log" &
+   P=$!
+   ```
+   Wait for `yard-app: measuring hidden` in `$TMPDIR/state.log`, then run step 3 against `$P`, and `kill $P` when done. Do the same with `minimised` and `scrolling`. Energy is `top`'s power column, which needs no sudo. The hour of normal use still needs a person.
 
 For where malloc memory goes by caller, quit the app and start it with stack logging on, so every allocation from launch carries its stack: `MallocStackLogging=full /Applications/Yard.app/Contents/MacOS/yard-app &`. Then, with `P=$(pgrep -x yard-app)`:
 
@@ -103,10 +109,9 @@ Idle with the window open, over 30 samples of 2 seconds: CPU averages 0.3%, neve
 
 ## Not yet measured
 
-- OPEN, t-743: hidden and minimised. A job could not press Command-H or Command-M: AppleScript through System Events waits on an Accessibility prompt, and `NSRunningApplication.hide()` from another process returned false.
-- OPEN, t-743: scrolling a long channel, CPU and energy.
-- OPEN, t-753: measured sizes by owner. The tables above give measured totals and bounds from the code: the GPU memory, the heap by node size, avatars. What an attach cannot show is which texture or which caller owns a block: the per-resource trace and the malloc-caller history need a fresh start of the app, which a job cannot do while the owner's copy is running (a second copy shares its settings file).
-- OPEN, t-743: after an hour of normal use (channels, threads, images open). This is the number that shows whether the store of posts, the image cache or the glyph atlas grows without bound.
+- OPEN: hidden, minimised and scrolling: footprint, CPU and energy. Step 4 now measures them with `--data-dir` and `--measure-state` (t-763); no run has been recorded yet. Before these flags a job could not press Command-H or Command-M: AppleScript through System Events waits on an Accessibility prompt, and `NSRunningApplication.hide()` from another process returned false.
+- OPEN, t-753: measured sizes by owner. The tables above give measured totals and bounds from the code: the GPU memory, the heap by node size, avatars. What an attach cannot show is which texture or which caller owns a block: the per-resource trace and the malloc-caller history need a fresh start of the app, which a job could not do while the owner's copy is running, as a second copy shared its settings file; `--data-dir` now gives a copy its own (t-763).
+- OPEN: after an hour of normal use (channels, threads, images open). This is the number that shows whether the store of posts, the image cache or the glyph atlas grows without bound.
 
 Each is step 4 above, taken by the owner or by a job once a script may press keys. The largest cause found then gets a ticket with a target, as the swap chain does below.
 
