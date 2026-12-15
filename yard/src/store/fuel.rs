@@ -72,7 +72,13 @@ pub fn project(
     let runs_out = (projected < 0.0 && rate > 0.0)
         .then(|| Timestamp(now.0 + (left.max(0) as f64 / rate * DAY_MS as f64) as i64))
         .filter(|at| *at < reset);
-    (Some(projected.round() as i64), runs_out)
+    // A projection under zero stays below zero when rounded: -0.4 is -1.
+    let at_reset = if projected < 0.0 {
+        projected.floor()
+    } else {
+        projected.round()
+    };
+    (Some(at_reset as i64), runs_out)
 }
 
 impl Fuel {

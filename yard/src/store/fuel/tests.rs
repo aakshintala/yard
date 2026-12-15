@@ -100,6 +100,10 @@ fn the_projection_says_when_it_runs_out_before_its_reset() {
         project(30, 10.0, now, reset(5)),
         (Some(-20), Some(Timestamp(now.0 + 3 * DAY_MS)))
     );
+    // 1 left at 1.2 a day, 1 day to go: -0.2 rounds to below zero, not 0.
+    let (at_reset, runs_out) = project(1, 1.2, now, reset(1));
+    assert_eq!(at_reset, Some(-1));
+    assert!(runs_out.is_some());
     // No reset: nothing projected.
     assert_eq!(project(30, 10.0, now, None), (None, None));
     // No burn: it lasts.
