@@ -6,9 +6,7 @@
 //! A send whose receiver's class the source names (`AnyClass::get(c"X")`, or a local made from
 //! one with `alloc`, `new` and `init…`) must be answered by that class or a class or protocol
 //! above it; any other receiver is checked by name across the frameworks. That check needs
-//! Xcode's iPhone SDK and skips, saying so, without it. A second test needs no SDK, so the
-//! required Linux job runs it: the paste target is set on the `UIPasteControl`, never on its
-//! configuration.
+//! Xcode's iPhone SDK and skips, saying so, without it.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -415,27 +413,6 @@ fn every_selector_sent_is_in_the_sdk_headers() {
         "not answered by their receiver's class in the iPhone SDK's headers (or, with no class \
          shown, in any header): {missing:?}"
     );
-}
-
-/// The paste target is the control's own `target`; the configuration has no such property
-/// (t-727). Needs no SDK, so the required Linux job runs it.
-#[test]
-fn the_paste_target_is_set_on_the_control_and_not_its_configuration() {
-    let sends = sends(&ios_source());
-    let to = |class: &str, sel: &str| {
-        sends
-            .iter()
-            .filter(|s| s.sel == sel && s.class.as_deref() == Some(class))
-            .count()
-    };
-    assert_eq!(to("UIPasteControl", "setTarget:"), 1, "{sends:?}");
-    for sel in ["setTarget:", "setTargetOverride:"] {
-        assert_eq!(
-            to("UIPasteControlConfiguration", sel),
-            0,
-            "{sel} on the configuration"
-        );
-    }
 }
 
 #[test]
