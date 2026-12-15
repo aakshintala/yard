@@ -1,21 +1,33 @@
 //! Needs you (Amendment D-297-1, option A): every thread the owner owes, one row each as on
 //! Home's card, with no limit of five. "<n> more" opens it on iPhone, and on the Mac it is the
 //! main column until a place is picked. An inbox replaces it later.
+//!
+//! An alert's row is dismissed by a swipe left, a touch's or the Mac trackpad's two fingers, or
+//! several at once in Select (app.md, Needs you; D-843-1). Each sends one write naming every
+//! topic, so all go or none do; each row it took shows "Dismissed" for a second, then leaves.
 
-use rune::{El, ScrollSpec, col, row, text};
-use rune_kit::{Button, ButtonVariant, Kit};
+use std::sync::Arc;
+
+use rune::{El, GesturePhase, ScrollSpec, Tx, WheelEvent, col, el, row, text};
+use rune_kit::{Button, ButtonVariant, Kit, SwipeAction, SwipeEvent, SwipeRow, SwipeSide, SwipeState};
 
 use super::home::{self, Home, Read};
-use super::owner_cards::{self, Dismissing};
+use super::owner_cards::{self, Land};
 use super::{Device, Screen, State};
 use crate::client::nav::Nav;
 use crate::client::needs_you::Owed;
+
+/// How long a dismissed row shows "Dismissed" before it leaves.
+const SHOWN: f64 = 1.0;
+
+/// Points a trackpad's two fingers move sideways over a row to open or close its swipe.
+const REVEAL: f32 = 40.0;
 
 pub struct Needs {
     pub owed: Vec<Owed>,
     /// The nav read with them: the marks and the channels' names.
     nav: Nav,
-    /// Its Dismiss and Dismiss alerts.
+    /// Its swipe, Select and their writes.
     pub(super) dismiss: Dismissing,
 }
 
@@ -26,13 +38,45 @@ impl Needs {
     }
 }
 
-/// Home's read has landed: an open Needs you list shows it.
+/// Needs you's Dismiss: the row swiped open, Select's chosen rows, the write out and what it
+/// came to.
+#[derive(Default)]
+pub struct Dismissing {
+    /// Select is on: circles on the alerts' rows, and the bar with "Dismiss <n>".
+    selecting: bool,
+    chosen: Vec<u64>,
+    /// The topics whose write is out, and whether Select's bar sent it.
+    sending: Vec<u64>,
+    batch: bool,
+    /// Rows yardd dismissed, each drawn as "Dismissed" until the clock passes its time.
+    shown: Vec<(u64, f64)>,
+    /// Rows that have left, until a read no longer holds them.
+    left: Vec<u64>,
+    /// A swiped row's refusal, under its title until the next action on it.
+    row_line: Option<(u64, String)>,
+    /// Select's refusal, over the bar's buttons.
+    bar_line: Option<String>,
+    /// The row swiped open.
+    swipe: SwipeState<u64>,
+    /// The row a trackpad's sideways gesture is over, and how far it has moved.
+    wheel: Option<(u64, f32)>,
+}
+
+/// Home's read has landed: an open Needs you list shows it, and forgets the rows that left.
 pub(super) fn land(st: &mut State, owed: &[Owed], nav: &Nav) {
+    let held = |id: &u64| owed.iter().any(|t| t.id == *id);
     for (_, s) in &mut st.screens {
-        if let Screen::Needs(n) = s {
-            n.owed = owed.to_vec();
-            n.nav = nav.clone();
-        }
+        let d = match s {
+            Screen::Needs(n) => {
+                n.owed = owed.to_vec();
+                n.nav = nav.clone();
+                &mut n.dismiss
+            }
+            Screen::Home(h) => &mut h.dismiss,
+            _ => continue,
+        };
+        d.left.retain(held);
+        d.chosen.retain(held);
     }
 }
 
@@ -56,11 +100,290 @@ pub(super) fn recorded(nav: &Nav, k: &Kit) -> Option<El> {
     )
 }
 
+/// The id of Needs you's screen: the open Needs you screen, else Home, whose read the Mac's main
+/// column draws it from.
+fn dismissing_id(st: &State) -> Option<u64> {
+    let open = st.nav.entries().to_vec();
+    let needs = st
+        .screens
+        .iter()
+        .any(|(i, s)| open.contains(i) && matches!(s, Screen::Needs(_)));
+    st.screens.iter().find_map(|(i, s)| match s {
+        Screen::Needs(_) if open.contains(i) => Some(*i),
+        Screen::Home(_) if !needs => Some(*i),
+        _ => None,
+    })
+}
+
+/// Needs you's state on screen `id`.
+fn dismissing_at(st: &mut State, id: u64) -> Option<&mut Dismissing> {
+    st.screens.iter_mut().find_map(|(i, s)| match s {
+        Screen::Needs(n) if *i == id => Some(&mut n.dismiss),
+        Screen::Home(h) if *i == id => Some(&mut h.dismiss),
+        _ => None,
+    })
+}
+
+fn dismissing(st: &mut State) -> Option<&mut Dismissing> {
+    dismissing_id(st).and_then(|id| dismissing_at(st, id))
+}
+
+/// The swipe of the Needs you drawn, or a spare one while none is.
+fn swipe(st: &mut State) -> &mut SwipeState<u64> {
+    let at = dismissing_id(st).and_then(|id| st.screens.iter().position(|(i, _)| *i == id));
+    match at.map(|n| &mut st.screens[n].1) {
+        Some(Screen::Needs(n)) => &mut n.dismiss.swipe,
+        Some(Screen::Home(h)) => &mut h.dismiss.swipe,
+        _ => &mut st.spare_swipe,
+    }
+}
+
+/// Dismisses `topics` in one write. Each row shows "Dismissing…" while it is out (on the bar
+/// when Select sent it), "Dismissed" once yardd takes it, or the refusal. The answer lands on
+/// the screen that sent it.
+fn dismiss(st: &mut State, topics: Vec<u64>, batch: bool) {
+    let Some(screen) = dismissing_id(st) else {
+        return;
+    };
+    let Some(d) = dismissing_at(st, screen).filter(|d| d.sending.is_empty()) else {
+        return;
+    };
+    if topics.is_empty() {
+        return;
+    }
+    d.sending = topics.clone();
+    d.batch = batch;
+    d.bar_line = None;
+    d.row_line = None;
+    let land: Land = Arc::new(move |st, answer| {
+        let until = st.clock + SHOWN;
+        let Some(d) = dismissing_at(st, screen) else {
+            return;
+        };
+        let sent = std::mem::take(&mut d.sending);
+        match answer {
+            Ok(_) => {
+                d.chosen.retain(|id| !sent.contains(id));
+                d.shown.extend(sent.iter().map(|id| (*id, until)));
+            }
+            Err(e) if d.batch => d.bar_line = Some(e.line()),
+            Err(e) => d.row_line = sent.first().map(|id| (*id, e.line())),
+        }
+    });
+    owner_cards::send(st, topics, land, false);
+}
+
+/// Each frame: a row whose second of "Dismissed" is over leaves, Select ends once none is left
+/// showing, and Home reads again so the list follows yardd.
+pub(super) fn tick(st: &mut State, now: f64, tx: &mut Tx) -> bool {
+    let mut left = false;
+    for (_, s) in &mut st.screens {
+        let d = match s {
+            Screen::Needs(n) => &mut n.dismiss,
+            Screen::Home(h) => &mut h.dismiss,
+            _ => continue,
+        };
+        let held = d.shown.len();
+        let (over, on): (Vec<_>, Vec<_>) = d.shown.iter().partition(|(_, at)| *at <= now);
+        d.left.extend(over.iter().map(|(id, _)| *id));
+        d.shown = on;
+        if d.shown.len() == held {
+            if let Some(at) = d.shown.iter().map(|(_, at)| *at).reduce(f64::min) {
+                tx.wake_at(at);
+            }
+            continue;
+        }
+        left = true;
+        if d.shown.is_empty() && d.sending.is_empty() {
+            d.selecting = false;
+            d.bar_line = None;
+        }
+    }
+    if left {
+        home::refresh(st);
+    }
+    left
+}
+
+fn select(on: bool) -> impl Fn(&mut State) + 'static {
+    move |st: &mut State| {
+        let Some(d) = dismissing(st) else {
+            return;
+        };
+        d.selecting = on;
+        d.chosen.clear();
+        d.bar_line = None;
+        d.row_line = None;
+        drop(d.swipe.close());
+    }
+}
+
+fn choose(st: &mut State, id: u64) {
+    let Some(d) = dismissing(st) else {
+        return;
+    };
+    match d.chosen.iter().position(|c| *c == id) {
+        Some(n) => drop(d.chosen.remove(n)),
+        None => d.chosen.push(id),
+    }
+}
+
+/// The rows Select can choose: the alerts that have not left or been dismissed.
+fn choosable(owed: &[Owed], d: &Dismissing) -> Vec<u64> {
+    owed.iter()
+        .filter(|t| t.alert() && !gone(d, t.id))
+        .map(|t| t.id)
+        .collect()
+}
+
+fn gone(d: &Dismissing, id: u64) -> bool {
+    d.left.contains(&id) || d.shown.iter().any(|(s, _)| *s == id)
+}
+
+fn select_all(owed: Vec<u64>) -> impl Fn(&mut State) + 'static {
+    move |st: &mut State| {
+        if let Some(d) = dismissing(st) {
+            d.chosen = owed.clone();
+        }
+    }
+}
+
+fn dismiss_chosen(st: &mut State) {
+    let Some(chosen) = dismissing(st).map(|d| d.chosen.clone()) else {
+        return;
+    };
+    dismiss(st, chosen, true);
+}
+
+/// A trackpad's two fingers moving sideways over row `id` (never a touch, whose swipe is the
+/// row's own, nor a mouse wheel): left opens its Dismiss, right closes it.
+fn wheel(st: &mut State, id: u64, ev: WheelEvent) -> bool {
+    if ev.touch || ev.momentum || !ev.precise {
+        return false;
+    }
+    let Some(d) = dismissing(st) else {
+        return false;
+    };
+    let sideways = ev.dx.abs() > ev.dy.abs();
+    match (ev.phase, &mut d.wheel) {
+        (GesturePhase::Ended, _) => {
+            let Some((_, moved)) = d.wheel.take().filter(|(row, _)| *row == id) else {
+                return false;
+            };
+            if moved <= -REVEAL {
+                d.row_line = None;
+                let width = d.swipe.config().action_width;
+                let side = SwipeSide::Trailing;
+                drop(d.swipe.step(SwipeEvent::Open { id, side, width }));
+            } else if moved >= REVEAL {
+                drop(d.swipe.close_row(id));
+            }
+            true
+        }
+        (GesturePhase::Moved, Some((row, moved))) if *row == id => {
+            *moved += ev.dx;
+            true
+        }
+        _ if sideways => {
+            d.wheel = Some((id, ev.dx));
+            true
+        }
+        _ => {
+            d.wheel = None;
+            false
+        }
+    }
+}
+
+/// Select's circle: empty, or filled with a tick when chosen.
+fn circle(on: bool, k: &Kit) -> El {
+    let c = el().w(22.0).h(22.0).radius(11.0).a11y_hidden();
+    match on {
+        true => c.fill(k.c.text_accent).center().child(
+            text("\u{2713}")
+                .font(k.ty.small_medium)
+                .color(k.c.white),
+        ),
+        false => c.border(1.5, k.c.text_faint),
+    }
+}
+
+/// One row: as on Home's card, an alert's with its swipe; in Select, an alert's with its circle
+/// and any other dimmed and inert (D-843-1 (4)); "Dismissed" for its second once yardd took it.
+fn entry(t: &Owed, nav: &Nav, d: &Dismissing, k: &Kit) -> Option<El> {
+    let id = t.id;
+    if d.left.contains(&id) {
+        return None;
+    }
+    if d.shown.iter().any(|(s, _)| *s == id) {
+        return Some(
+            row()
+                .key(format!("dismissed-{id}"))
+                .w_full()
+                .min_h(52.0)
+                .px(16.0)
+                .py(8.0)
+                .center_y()
+                .child(text("Dismissed").font(k.ty.ui).color(k.c.text_muted)),
+        );
+    }
+    let plain = || row().w_full().px(16.0).py(8.0).gap(10.0).center_y();
+    if d.selecting {
+        if !t.alert() {
+            let parts = home::owed_parts(t, nav, true, None, k);
+            return Some(plain().key(format!("owed-{id}")).children(parts));
+        }
+        let on = d.chosen.contains(&id);
+        let parts = home::owed_parts(t, nav, false, None, k);
+        return Some(
+            plain()
+                .key(format!("select-{id}"))
+                .role("check-box")
+                .label(t.title.clone())
+                .checked(on)
+                .on_press(move |st: &mut State| choose(st, id))
+                .child(circle(on, k))
+                .children(parts),
+        );
+    }
+    if !t.alert() {
+        return Some(home::owed_row(t, nav, k));
+    }
+    let line = match &d.row_line {
+        _ if d.sending.contains(&id) => Some(("Dismissing\u{2026}".to_owned(), k.c.text_faint)),
+        Some((row, why)) if *row == id => Some((why.clone(), k.c.danger.fg)),
+        _ => None,
+    };
+    let line = line.map(|(words, colour)| {
+        text(words)
+            .font(k.ty.small)
+            .color(colour)
+            .wrap()
+            .w_full()
+            .key(format!("row-line-{id}"))
+    });
+    Some(
+        SwipeRow::new(
+            format!("swipe-{id}"),
+            id,
+            &d.swipe,
+            home::owed_row_with(t, nav, line, k),
+        )
+        .trailing(
+            SwipeAction::new("dismiss", "Dismiss")
+                .danger()
+                .disabled(!d.sending.is_empty())
+                .on_trigger(move |st: &mut State| dismiss(st, vec![id], false)),
+        )
+        .context_menu(false)
+        .bind(swipe)
+        .build(k)
+        .on_wheel(move |st: &mut State, ev, _: &mut Tx| wheel(st, id, ev)),
+    )
+}
+
 fn list(owed: &[Owed], nav: &Nav, d: &Dismissing, k: &Kit) -> El {
     let mut rows = col().w_full().pb(16.0);
-    if let Some(lines) = owner_cards::needs_lines(owed, d, k) {
-        rows = rows.child(lines);
-    }
     if let Some(line) = recorded(nav, k) {
         rows = rows.child(line);
     }
@@ -73,13 +396,7 @@ fn list(owed: &[Owed], nav: &Nav, d: &Dismissing, k: &Kit) -> El {
                 .py(8.0),
         );
     }
-    for t in owed {
-        let entry = home::owed_row(t, nav, k).grow(1.0).min_w(0.0);
-        rows = rows.child(match owner_cards::dismiss_row(t, d, k) {
-            Some(dismiss) => row().w_full().center_y().child(entry).child(dismiss),
-            None => entry,
-        });
-    }
+    rows = rows.children(owed.iter().filter_map(|t| entry(t, nav, d, k)));
     col()
         .key("needs-list")
         .w_full()
@@ -89,10 +406,81 @@ fn list(owed: &[Owed], nav: &Nav, d: &Dismissing, k: &Kit) -> El {
         .child(rows)
 }
 
-fn screen(owed: &[Owed], nav: &Nav, d: &Dismissing, k: &Kit, back: bool) -> El {
-    let mut bar = row().w_full().min_h(48.0).px(16.0).gap(8.0).center_y();
+/// Select's bar: "Select all" and "Dismiss <n>", with a refusal over them. On iPhone it is a
+/// panel in the tab bar's place; on the Mac, a bar along the column's foot (D-843-1 (1)).
+fn bar(owed: &[Owed], d: &Dismissing, phone: bool, k: &Kit) -> El {
+    let all = choosable(owed, d);
+    let n = d.chosen.iter().filter(|c| all.contains(c)).count();
+    let busy = d.batch && !d.sending.is_empty();
+    let label = match n {
+        _ if busy => "Dismissing\u{2026}".to_owned(),
+        0 => "Dismiss".to_owned(),
+        n => format!("Dismiss {n}"),
+    };
+    let buttons = row()
+        .w_full()
+        .gap(8.0)
+        .flex_wrap()
+        .center_y()
+        .child(
+            Button::new("Select all")
+                .variant(ButtonVariant::Ghost)
+                .on_press(select_all(all))
+                .build(k)
+                .key("select-all"),
+        )
+        .child(el().grow(1.0))
+        .child(
+            Button::new(label)
+                .variant(ButtonVariant::Contrast)
+                .disabled(n == 0 || busy)
+                .on_press(dismiss_chosen)
+                .build(k)
+                .key("dismiss-chosen"),
+        );
+    let inner = col()
+        .w_full()
+        .gap(6.0)
+        .children(d.bar_line.as_ref().map(|l| {
+            text(l.clone())
+                .font(k.ty.small)
+                .color(k.c.danger.fg)
+                .wrap()
+                .w_full()
+                .key("select-line")
+        }))
+        .child(buttons);
+    match phone {
+        true => col().key("select-bar").w_full().px(12.0).pt(4.0).pb(10.0).child(
+            inner
+                .px(12.0)
+                .py(6.0)
+                .radius(22.0)
+                .fill(k.c.bg_base.alpha(0.8))
+                .border(1.0, k.c.border_muted)
+                .shadow(4.0, 16.0, k.c.text_base.alpha(0.15)),
+        ),
+        false => col()
+            .key("select-bar")
+            .w_full()
+            .fill(k.c.bg_base)
+            .child(el().w_full().h(1.0).fill(k.c.border_muted))
+            .child(inner.px(16.0).py(8.0)),
+    }
+}
+
+/// iPhone's bar while Needs you selects, in the tab bar's place.
+pub(super) fn phone_bar(st: &State, k: &Kit) -> Option<El> {
+    let Screen::Needs(n) = st.top() else {
+        return None;
+    };
+    (n.dismiss.selecting).then(|| bar(&n.owed, &n.dismiss, true, k))
+}
+
+fn screen(owed: &[Owed], nav: &Nav, d: &Dismissing, k: &Kit, back: bool, wide: bool) -> El {
+    let mut top = row().w_full().min_h(48.0).px(16.0).gap(8.0).center_y();
     if back {
-        bar = bar.child(
+        top = top.child(
             Button::new("Back")
                 .variant(ButtonVariant::Ghost)
                 .on_press(super::back)
@@ -100,32 +488,50 @@ fn screen(owed: &[Owed], nav: &Nav, d: &Dismissing, k: &Kit, back: bool) -> El {
                 .key("back"),
         );
     }
-    bar = bar.child(
+    top = top.child(
         text("Needs you")
             .font(k.ty.body_medium)
             .color(k.c.text_base)
-            .grow(1.0),
+            .wrap()
+            .grow(1.0)
+            .min_w(0.0),
     );
-    if let Some(dismiss) = owner_cards::dismiss_alerts(owed, d, k) {
-        bar = bar.child(dismiss);
+    if d.selecting {
+        top = top.child(
+            Button::new("Done")
+                .variant(ButtonVariant::Ghost)
+                .on_press(select(false))
+                .build(k)
+                .key("needs-done"),
+        );
+    } else if !choosable(owed, d).is_empty() {
+        top = top.child(
+            Button::new("Select")
+                .variant(ButtonVariant::Ghost)
+                .on_press(select(true))
+                .build(k)
+                .key("needs-select"),
+        );
     }
     col()
         .key("needs")
         .w_full()
         .h_full()
-        .child(bar)
+        .child(top)
         .child(list(owed, nav, d, k))
+        .children((wide && d.selecting).then(|| bar(owed, d, false, k)))
 }
 
-pub fn view(n: &Needs, k: &Kit, back: bool, _device: &Device) -> El {
-    screen(&n.owed, &n.nav, &n.dismiss, k, back)
+pub fn view(n: &Needs, k: &Kit, back: bool, device: &Device) -> El {
+    let wide = device.pane[0] >= super::WIDE;
+    screen(&n.owed, &n.nav, &n.dismiss, k, back, wide)
 }
 
 /// The main column on the Mac before a place is picked: Needs you, from Home's read.
 pub fn view_home(home: &Home, k: &Kit) -> El {
     match &home.read {
         Read::Ready(lists) => match &lists.needs {
-            Some(n) => screen(&n.topics, &lists.nav, &home.dismiss, k, false),
+            Some(n) => screen(&n.topics, &lists.nav, &home.dismiss, k, false, true),
             None => col()
                 .key("needs")
                 .w_full()
@@ -135,3 +541,7 @@ pub fn view_home(home: &Home, k: &Kit) -> El {
         _ => col().key("needs").w_full().h_full(),
     }
 }
+
+#[cfg(test)]
+#[path = "needs_tests.rs"]
+mod tests;

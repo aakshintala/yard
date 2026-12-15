@@ -200,6 +200,8 @@ pub struct State {
     pub(crate) enrol: enrol::Enrol,
     /// What a gesture lands in when its image has closed under it.
     spare_zoom: StageZoom,
+    /// The swipe Needs you's rows bind to while no Needs you is drawn.
+    spare_swipe: rune_kit::SwipeState<u64>,
     /// Where files attached to drafts are copied between launches.
     attached: Option<PathBuf>,
     /// A line over the window, and the clock when it goes.
@@ -272,6 +274,7 @@ impl State {
             placed: None,
             unsaved: false,
             spare_zoom: StageZoom::default(),
+            spare_swipe: Default::default(),
             asked: HashSet::new(),
             #[cfg(test)]
             tried: 0,
@@ -445,6 +448,7 @@ fn poll(st: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed |= thread::reveal(st, tx);
     changed |= system::reveal(st, tx);
     changed |= search::tick(st, now, tx);
+    changed |= needs::tick(st, now, tx);
     mac::sync(st);
     if home::pulled(st) {
         home::refresh(st);
@@ -761,7 +765,7 @@ fn narrow(st: &State, k: &Kit, device: &Device) -> El {
     // 2026-12-08 (21)); it stays while the screens slide.
     // While iPhone's box is focused, the bar is hidden and the stack takes its room; the tree
     // keeps its shape so the box keeps its focus (app.md, The box on iPhone).
-    let bar = bar::view(st, k);
+    let bar = needs::phone_bar(st, k).or_else(|| bar::view(st, k));
     let hidden = bar.is_some() && phone_box::hides_bar(st);
     match bar {
         // The bar floats: out of flow, pinned to the foot over the stack. The stack keeps the

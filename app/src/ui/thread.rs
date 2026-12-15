@@ -1153,6 +1153,9 @@ fn post(t: &Thread, p: &Post, grouped: bool, k: &Kit) -> El {
         if owner {
             head = head.child(tick_mark(p, k));
         }
+        if let Some(dismiss) = super::owner_cards::header(t, p, k) {
+            head = head.w_full().child(el().grow(1.0)).child(dismiss);
+        }
         main = main.child(head);
     }
     let mut said = match (&t.read, &p.question, &p.permission) {

@@ -1,9 +1,9 @@
 //! The controls on the cards `yardd` writes to the owner (app.md, How the app draws cards;
 //! console-api.md, One rule for every card to the owner), drawn as the page draws them, each with
-//! its line on its effect: "Ask <role>" on a card whose text has an `Ask <role>: ` line; a park's
-//! "Let it continue" and "Hand to a role", through the ticket sheet's Unpark and Move; and an
-//! alert's "Dismiss", last. Needs you's Dismiss on each alert and "Dismiss alerts" in its heading,
-//! which asks first (console-api.md, Needs you, Dismiss), are here too: one write takes them all.
+//! its line on its effect: "Ask <role>" on a card whose text has an `Ask <role>: ` line, and a
+//! park's "Let it continue" and "Hand to a role", through the ticket sheet's Unpark and Move. An
+//! alert's Dismiss is text at the right of its header, with no line (D-843-1 (3)); the write it
+//! sends is the one Needs you's swipe and Select send too (`needs.rs`).
 
 use std::sync::Arc;
 
@@ -13,9 +13,9 @@ use rune_kit::{Button, ButtonVariant, Kit};
 use super::channel::{self, Place};
 use super::thread::{Read, Thread};
 use super::ticket_sheet::{self, Which};
-use super::{Screen, State, home, settings};
+use super::{Screen, State, home};
 use crate::client::Fetch;
-use crate::client::needs_you::{self, Owed};
+use crate::client::needs_you;
 use crate::client::picture::WriteError;
 use crate::client::thread::{Post, Thread as Topic};
 
@@ -24,25 +24,28 @@ const SEND_BACK: &str =
 const ASK: &str = "Opens the role's page with this card's first line quoted in its box.";
 const HAND: &str = "The stop and this thread go to the role you pick, with your reason.";
 const CONTINUE: &str = "It runs again from where it stopped, with your note if you give one.";
-const DISMISS: &str = "Takes it out of Needs you. Yard still resolves it when its cause ends.";
 /// The event the console writes in a thread when the owner dismisses its alert.
 const DISMISSED: &str = "You dismissed this alert";
 
-/// A thread's owner-card controls: a Dismiss out, and what the last write came to.
+/// A thread's owner-card controls: what the last write came to, and its header's Dismiss.
 #[derive(Default)]
 pub struct Owner {
-    pub sending: bool,
     pub line: Option<String>,
+    pub dismiss: Header,
 }
 
-/// Needs you's Dismiss and Dismiss alerts: the question asked first, a write out, its answer.
-#[derive(Default)]
-pub struct Dismissing {
-    /// "Dismiss alerts" was pressed over these alerts: the question waits for its answer, and
-    /// lapses once the alerts Needs you holds are not these.
-    pub asking: Option<Vec<u64>>,
-    pub sending: bool,
-    pub line: Option<String>,
+/// What an alert's Dismiss in its header reads (D-843-1 (3)).
+#[derive(Default, Clone, PartialEq, Debug)]
+pub enum Header {
+    /// "Dismiss".
+    #[default]
+    Ready,
+    /// "Dismissing…": the write is out, and a tap does nothing.
+    Sending,
+    /// "Dismissed": yardd took it.
+    Done,
+    /// "Not sent: <reason>", until the next tap, which reads "Dismiss" again.
+    Failed(String),
 }
 
 /// The role an `Ask <role>: ` line in a card's text names (console-api.md, What you can do).
@@ -77,18 +80,64 @@ fn park(th: &Topic) -> Option<&str> {
     th.ticket.as_deref()
 }
 
-/// An alert to the owner, open and not dismissed: its root carries Dismiss. A park cannot be
-/// dismissed.
+/// An alert to the owner: its root's header carries Dismiss while it is owed, and "Dismissed"
+/// once the owner dismissed it. A park cannot be dismissed.
 fn alert(th: &Topic) -> bool {
     let root = th.posts.first();
     root.is_some_and(|r| r.kind == "alert")
         && th.to.as_deref() == Some("owner")
         && th.kind != "park"
-        && owed(th)
-        && !th
-            .posts
-            .iter()
-            .any(|p| p.kind == "event" && p.sender == "owner" && p.text == DISMISSED)
+}
+
+/// The owner dismissed the thread: the console wrote its event in it.
+fn dismissed(th: &Topic) -> bool {
+    th.posts
+        .iter()
+        .any(|p| p.kind == "event" && p.sender == "owner" && p.text == DISMISSED)
+}
+
+/// At the right end of post `p`'s header, when it is the root of an alert to the owner: Dismiss,
+/// what its write came to, or "Dismissed".
+pub(super) fn header(t: &Thread, p: &Post, k: &Kit) -> Option<El> {
+    let Read::Ready(th) = &t.read else {
+        return None;
+    };
+    if th.posts.first().map(|r| r.id) != Some(p.id) || !alert(th) {
+        return None;
+    }
+    let key = format!("dismiss-{}", th.id);
+    let words = |w: &str, c| {
+        text(w.to_owned())
+            .font(k.ty.small)
+            .color(c)
+            .key(key.clone())
+    };
+    if dismissed(th) || t.owner.dismiss == Header::Done {
+        return Some(words("Dismissed", k.c.text_faint));
+    }
+    if !owed(th) {
+        return None;
+    }
+    let id = th.id;
+    let (said, colour) = match &t.owner.dismiss {
+        Header::Ready => ("Dismiss".to_owned(), k.c.text_accent),
+        Header::Sending => ("Dismissing\u{2026}".to_owned(), k.c.text_faint),
+        Header::Failed(why) => (why.clone(), k.c.danger.fg),
+        Header::Done => unreachable!(),
+    };
+    let busy = t.owner.dismiss == Header::Sending;
+    Some(
+        text(said.clone())
+            .font(k.ty.small_medium)
+            .color(colour)
+            .wrap()
+            .min_w(0.0)
+            .key(key)
+            .role("button")
+            .label(said)
+            .disabled(busy)
+            .on_press(move |st: &mut State| dismiss_thread(st, id)),
+    )
 }
 
 fn effect(words: String, k: &Kit) -> El {
@@ -99,17 +148,10 @@ fn effect(words: String, k: &Kit) -> El {
         .w_full()
 }
 
-fn control(
-    label: String,
-    key: String,
-    busy: bool,
-    press: impl Fn(&mut State) + 'static,
-    k: &Kit,
-) -> El {
+fn control(label: String, key: String, press: impl Fn(&mut State) + 'static, k: &Kit) -> El {
     row().child(
         Button::new(label)
             .variant(ButtonVariant::Outline)
-            .disabled(busy)
             .on_press(press)
             .build(k)
             .key(key),
@@ -124,8 +166,7 @@ pub(super) fn controls(t: &Thread, p: &Post, k: &Kit) -> Option<El> {
     let root = th.posts.first().is_some_and(|r| r.id == p.id);
     let ask = asked(p);
     let park = park(th).filter(|_| root);
-    let dismiss = root && alert(th);
-    if ask.is_none() && park.is_none() && !dismiss {
+    if ask.is_none() && park.is_none() {
         return None;
     }
     let mut out = col()
@@ -138,7 +179,7 @@ pub(super) fn controls(t: &Thread, p: &Post, k: &Kit) -> Option<El> {
         let (role, quote) = (role.to_owned(), format!("> {}\n\n", headline(p)));
         let press = move |st: &mut State| ask_role(st, &role, &quote);
         out = out
-            .child(control(label, format!("ask-{}", p.id), false, press, k))
+            .child(control(label, format!("ask-{}", p.id), press, k))
             .child(effect(ASK.into(), k));
     }
     if let Some(ticket) = park {
@@ -151,7 +192,6 @@ pub(super) fn controls(t: &Thread, p: &Post, k: &Kit) -> Option<El> {
                 .child(control(
                     "Let it continue".into(),
                     format!("continue-{}", p.id),
-                    false,
                     press,
                     k,
                 ))
@@ -165,7 +205,6 @@ pub(super) fn controls(t: &Thread, p: &Post, k: &Kit) -> Option<El> {
                     .child(control(
                         "Send back without the workflow change".into(),
                         format!("send-back-{}", p.id),
-                        false,
                         press,
                         k,
                     ))
@@ -178,23 +217,10 @@ pub(super) fn controls(t: &Thread, p: &Post, k: &Kit) -> Option<El> {
             .child(control(
                 "Hand to a role".into(),
                 format!("hand-{}", p.id),
-                false,
                 press,
                 k,
             ))
             .child(effect(HAND.into(), k));
-    }
-    if dismiss {
-        let id = th.id;
-        out = out
-            .child(control(
-                "Dismiss".into(),
-                format!("dismiss-{}", p.id),
-                t.owner.sending,
-                move |st: &mut State| dismiss_thread(st, id),
-                k,
-            ))
-            .child(effect(DISMISS.into(), k));
     }
     if let Some(l) = &t.owner.line {
         out = out.child(effect(l.clone(), k).key(format!("owner-line-{}", p.id)));
@@ -259,10 +285,10 @@ pub(super) fn sheet_landed(st: &mut State, page: u64, said: &str) {
     super::thread::refresh(st, id);
 }
 
-type Land = Arc<dyn Fn(&mut State, Result<String, WriteError>) + Send + Sync>;
+pub(super) type Land = Arc<dyn Fn(&mut State, Result<String, WriteError>) + Send + Sync>;
 
 /// Sends the dismiss of `topics`, and once more after a sign-in when the console asks for one.
-fn send(st: &mut State, topics: Vec<u64>, land: Land, again: bool) {
+pub(super) fn send(st: &mut State, topics: Vec<u64>, land: Land, again: bool) {
     let Some(origin) = st.kept() else {
         return land(st, Err(WriteError::NoAnswer));
     };
@@ -286,163 +312,30 @@ fn send(st: &mut State, topics: Vec<u64>, land: Land, again: bool) {
     }
 }
 
+/// The header's Dismiss: sends the write, or after a refusal reads "Dismiss" again.
 fn dismiss_thread(st: &mut State, id: u64) {
-    let Some(t) = super::thread::find(st, id).filter(|t| !t.owner.sending) else {
+    let Some(t) = super::thread::find(st, id) else {
         return;
     };
-    t.owner.sending = true;
-    t.owner.line = Some("Sending".into());
+    match t.owner.dismiss {
+        Header::Ready => t.owner.dismiss = Header::Sending,
+        Header::Failed(_) => return t.owner.dismiss = Header::Ready,
+        Header::Sending | Header::Done => return,
+    }
     let land: Land = Arc::new(move |st, answer| {
+        let ok = answer.is_ok();
         if let Some(t) = super::thread::find(st, id) {
-            t.owner.sending = false;
-            t.owner.line = Some(settings::said(answer, "Dismissed"));
+            t.owner.dismiss = match answer {
+                Ok(_) => Header::Done,
+                Err(e) => Header::Failed(e.line()),
+            };
         }
-        super::thread::refresh(st, id);
-        home::refresh(st);
+        if ok {
+            super::thread::refresh(st, id);
+            home::refresh(st);
+        }
     });
     send(st, vec![id], land, false);
-}
-
-/// The id of Needs you's screen: the open Needs you screen, else Home, whose read the Mac's main
-/// column draws it from.
-fn dismissing_id(st: &State) -> Option<u64> {
-    let open = st.nav.entries().to_vec();
-    let needs = st
-        .screens
-        .iter()
-        .any(|(i, s)| open.contains(i) && matches!(s, Screen::Needs(_)));
-    st.screens.iter().find_map(|(i, s)| match s {
-        Screen::Needs(_) if open.contains(i) => Some(*i),
-        Screen::Home(_) if !needs => Some(*i),
-        _ => None,
-    })
-}
-
-/// Needs you's state on screen `id`.
-fn dismissing_at(st: &mut State, id: u64) -> Option<&mut Dismissing> {
-    st.screens.iter_mut().find_map(|(i, s)| match s {
-        Screen::Needs(n) if *i == id => Some(&mut n.dismiss),
-        Screen::Home(h) if *i == id => Some(&mut h.dismiss),
-        _ => None,
-    })
-}
-
-/// Dismisses `topics` from Needs you, then reads Home (and so Needs you) again. The answer lands
-/// on the screen that sent it, whichever is open by then.
-fn dismiss_needs(st: &mut State, topics: Vec<u64>) {
-    let Some(screen) = dismissing_id(st) else {
-        return;
-    };
-    let Some(d) = dismissing_at(st, screen).filter(|d| !d.sending) else {
-        return;
-    };
-    d.asking = None;
-    d.sending = true;
-    d.line = Some("Sending".into());
-    let land: Land = Arc::new(move |st, answer| {
-        if let Some(d) = dismissing_at(st, screen) {
-            d.sending = false;
-            d.line = Some(settings::said(answer, "Dismissed"));
-        }
-        home::refresh(st);
-    });
-    send(st, topics, land, false);
-}
-
-fn ask(on: Option<Vec<u64>>) -> impl Fn(&mut State) + 'static {
-    move |st: &mut State| {
-        if let Some(d) = dismissing_id(st).and_then(|id| dismissing_at(st, id)) {
-            d.asking = on.clone();
-        }
-    }
-}
-
-fn alert_ids(owed: &[Owed]) -> Vec<u64> {
-    owed.iter().filter(|t| t.alert()).map(|t| t.id).collect()
-}
-
-/// Whether the question is still about the alerts Needs you holds.
-fn asking(owed: &[Owed], d: &Dismissing) -> bool {
-    d.asking.as_ref().is_some_and(|a| *a == alert_ids(owed))
-}
-
-/// "Dismiss alerts" for Needs you's heading, while it holds an alert.
-pub(super) fn dismiss_alerts(owed: &[Owed], d: &Dismissing, k: &Kit) -> Option<El> {
-    owed.iter().any(Owed::alert).then(|| {
-        Button::new("Dismiss alerts")
-            .variant(ButtonVariant::Ghost)
-            .disabled(d.sending || asking(owed, d))
-            .on_press(ask(Some(alert_ids(owed))))
-            .build(k)
-            .key("dismiss-alerts")
-    })
-}
-
-/// Under Needs you's heading: the question "Dismiss alerts" asks first, and the last answer.
-pub(super) fn needs_lines(owed: &[Owed], d: &Dismissing, k: &Kit) -> Option<El> {
-    let alerts = alert_ids(owed);
-    let mut out = col().w_full().px(16.0).pb(8.0).gap(6.0);
-    if asking(owed, d) && !alerts.is_empty() {
-        let n = alerts.len();
-        let what = if n == 1 {
-            "1 alert".to_owned()
-        } else {
-            format!("{n} alerts")
-        };
-        out = out.key("dismiss-alerts-ask").child(
-            text(format!(
-                "Take {what} out of Needs you? Questions and stops stay."
-            ))
-            .font(k.ty.ui)
-            .color(k.c.text_base)
-            .wrap()
-            .w_full(),
-        );
-        out = out.child(
-            row()
-                .w_full()
-                .flex_wrap()
-                .gap(8.0)
-                .child(
-                    Button::new("Dismiss alerts")
-                        .variant(ButtonVariant::Contrast)
-                        .on_press(move |st: &mut State| dismiss_needs(st, alerts.clone()))
-                        .build(k)
-                        .key("dismiss-alerts-confirm"),
-                )
-                .child(
-                    Button::new("Cancel")
-                        .variant(ButtonVariant::Ghost)
-                        .on_press(ask(None))
-                        .build(k)
-                        .key("dismiss-alerts-cancel"),
-                ),
-        );
-    } else if let Some(l) = &d.line {
-        out = out.child(effect(l.clone(), k).key("dismiss-line"));
-    } else {
-        return None;
-    }
-    Some(out)
-}
-
-/// Dismiss beside an alert's row in Needs you.
-pub(super) fn dismiss_row(t: &Owed, d: &Dismissing, k: &Kit) -> Option<El> {
-    let id = t.id;
-    t.alert().then(|| {
-        el_pad(
-            Button::new("Dismiss")
-                .variant(ButtonVariant::Ghost)
-                .disabled(d.sending)
-                .on_press(move |st: &mut State| dismiss_needs(st, vec![id]))
-                .build(k)
-                .key(format!("dismiss-{id}")),
-        )
-    })
-}
-
-fn el_pad(button: El) -> El {
-    row().pr(16.0).center_y().child(button)
 }
 
 #[cfg(test)]

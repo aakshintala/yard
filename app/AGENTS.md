@@ -67,7 +67,8 @@ target/debug/yard-app --tree tree.json
 | `src/ui/<screen>.rs` | One screen each: the address field, Home, Needs you, a channel or a role's page (`channel.rs`), Search, Settings and the screens its rows open (`section.rs`, `setting.rs`, `passkey.rs`, and `act.rs` for the stopping controls, which send nothing until Confirm), Your picture, System's "Answers recorded for you" with the confirm card (`system.rs`), and the stub that stands for a screen not built yet |
 | `src/ui/ticket.rs`, `ticket_sheet.rs`, `ticket_link.rs` | The ticket page and its "No ticket t-<n>" page, the Unpark and Move to a role sheets, and the links a post's `t-<n>` becomes |
 | `src/ui/cards.rs` | The cards a thread draws under a post: a question's options, a form card's fields and buttons, and a permission card, each with the writes that answer it |
-| `src/ui/owner_cards.rs` | The controls on the cards `yardd` writes to the owner (Ask <role>, Let it continue, Hand to a role, Dismiss, each with its line), and Needs you's Dismiss and Dismiss alerts with its confirmation |
+| `src/ui/owner_cards.rs` | The controls on the cards `yardd` writes to the owner (Ask <role>, Let it continue and Hand to a role, each with its line, and an alert's Dismiss in the card's header) |
+| `src/ui/needs.rs` | Needs you: its rows, an alert's swipe to Dismiss (a touch, or the Mac trackpad's two fingers), and Select with its bar |
 | `src/ui/compose.rs` | The box at the foot of a channel: its `@` and `#` panel, the roles and channel it names, and where the thread it starts goes |
 | `src/client/auth.rs` | Sign-in with the passkey, the fresh assertion each signed write asks for, and enrolling a passkey from a one-time code |
 | `src/ui/signin.rs` | The sign-in sheet, and the session token kept in the Keychain |
