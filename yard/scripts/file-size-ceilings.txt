@@ -1261,8 +1261,8 @@
 1786 yard/src/service/console.rs
 # t-728: the measure_build field in a test config put job_end.rs one line over
 2894 yard/tests/job_end.rs
-# t-823: a diagnosis's `host` and its record's `host_refused` in these tests' literals, and the conductor Config's host_marks
-2898 yard/tests/job_end.rs
+# t-823: a diagnosis's `host` and its record's `host_refused` in these tests' literals, and the conductor Config's host_marks and, after main's flake fields, two lines more
+2900 yard/tests/job_end.rs
 # t-823: the Diagnosed literals carry host_refused
 1970 yard/tests/position_fold.rs
 # t-823: the Confirmed diagnosis literals carry host

@@ -132,77 +132,7 @@ impl Conductor<'_> {
                     None => Ok(()),
                 };
             }
-            Step::Diagnose => {
-                let worktree = need(&facts.worktree, "a worktree")?;
-                let brief = self.with_earlier(brief, facts)?;
-                let brief = self.with_hosts(brief);
-                let (job, result) = job(JobKind::Diagnose, worktree, brief, Vec::new())?;
-                let JobOutput::Diagnosis(mut verdict) = result.output else {
-                    return Err(unusable(step, JobKind::Diagnose, result));
-                };
-                // A test the diagnosis wrote is read from the worktree, so a
-                // build on another host has it (review-rounds.md, 2e).
-                if let Diagnosis::Confirmed {
-                    written: true,
-                    test_patch,
-                    ..
-                } = &mut verdict
-                {
-                    let diff = self.git.worktree_diff(worktree)?;
-                    let lines = diff.lines().count();
-                    let fault = match lines {
-                        0 => Some(
-                            "said it wrote a test, and the worktree's diff is empty".to_string(),
-                        ),
-                        n if n > TEST_PATCH_LINES => Some(format!(
-                            "said it wrote one test, and the worktree's diff is {n} lines, \
-                             more than {TEST_PATCH_LINES}"
-                        )),
-                        _ => None,
-                    };
-                    if let Some(fault) = fault {
-                        return Err(Halt::Park(ParkReport {
-                            step,
-                            reason: ParkReason::JobFailed,
-                            seen: format!("the diagnose job {fault}"),
-                            logs: vec![result.log],
-                        }));
-                    }
-                    // The test must reach the wip ref, or a build on another
-                    // host starts without it.
-                    if let Some(failed) = self.store.held_event(ticket.id, WIP_FAILED) {
-                        let error = failed["error"].as_str().unwrap_or_default();
-                        return Err(Halt::Park(ParkReport {
-                            step,
-                            reason: ParkReason::JobFailed,
-                            seen: format!(
-                                "the diagnose job wrote a test, and saving the worktree failed: {error}"
-                            ),
-                            logs: vec![result.log],
-                        }));
-                    }
-                    *test_patch = Some(diff);
-                }
-                let host = match &verdict {
-                    Diagnosis::Confirmed {
-                        local: false,
-                        host: Some(host),
-                        ..
-                    } => Some(host.clone()),
-                    _ => None,
-                };
-                let diagnosed = |host_refused| Event::Diagnosed {
-                    job,
-                    report: result.log.clone(),
-                    verdict: Some(verdict.clone()),
-                    host_refused,
-                    node: self.job_node(ticket, facts, step, Brief::Diagnose),
-                };
-                if let Some(host) = host {
-                    return self.mark_diagnosed(ticket, &host, diagnosed);
-                }
-                diagnosed(None)
-            }
+            Step::Diagnose => return self.diagnose_step(at, brief),
             Step::Build => return self.build_step(at, brief),
             Step::Check => return self.check_step(at, brief),
             Step::Command => return self.command(ticket, run, facts, brief),
@@ -642,7 +572,7 @@ impl Conductor<'_> {
 impl Conductor<'_> {
     /// A diagnose brief's list of the hosts the ticket may be marked for,
     /// which its `reproduce.host` names (review-rounds.md, section 2c).
-    fn with_hosts(&self, brief: String) -> String {
+    pub(super) fn with_hosts(&self, brief: String) -> String {
         let config = self.config();
         let hosts: Vec<&str> = config
             .host_marks
@@ -669,7 +599,7 @@ impl Conductor<'_> {
     /// mark, or a hand mark naming another host, goes into the diagnosis
     /// instead, and the ticket parks `no_ci_job` at `diagnose`
     /// (review-rounds.md, section 2c).
-    fn mark_diagnosed(
+    pub(super) fn mark_diagnosed(
         &self,
         ticket: &Ticket,
         host: &str,
