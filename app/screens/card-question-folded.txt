@@ -11,8 +11,7 @@ mark-owner "" 16 1534 28 28 bg=#e0e0e0 ink=#202020
 - "Y" 26 1542 8 12 bg=#e0e0e0 ink=#202020
 - "You" 54 1534 24 20 bg=#e0e0e0 ink=#202020
 - "10:00" 84 1538 28 12 bg=#e0e0e0 ink=#808080
-- "✓" 120 1535 11 18 bg=#2060c0 ink=#e0e0e0
-- "Can the merge queue run on the box now, or is the box still too small?" 54 1556 320 45 bg=#e0e0e0 ink=#202020
+- "Can the merge queue run on the box now, or is the box still too small?\u{a0}\u{e000}" 54 1556 320 45 bg=#e0e0e0 ink=#202020
 - "Surveyor put this in Fiber cutover and added flywheel." 16 1607 358 12 bg=#e0e0e0 ink=#808080
 - "Flywheel" 54 1635 56 20 bg=#e0e0e0 ink=#202020
 - "10:09" 116 1639 28 12 bg=#e0e0e0 ink=#808080
@@ -34,8 +33,7 @@ mark-owner "" 16 2183 28 28 bg=#e0e0e0 ink=#202020
 - "Y" 26 2191 8 12 bg=#e0e0e0 ink=#202020
 - "You" 54 2183 24 20 bg=#e0e0e0 ink=#202020
 - "10:52" 84 2187 28 12 bg=#e0e0e0 ink=#808080
-- "✓" 119 2184 11 18 bg=#e0e0e0 ink=#808080
-- "A third slower is fine for a week. Go ahead, \u{2066}@flywheel\u{2069}." 54 2205 320 45 bg=#e0e0e0 ink=#202020
+- "A third slower is fine for a week. Go ahead, \u{2066}@flywheel\u{2069}.\u{a0}\u{e000}" 54 2205 320 45 bg=#e0e0e0 ink=#202020
 - "Attach" 28 2291 41 20 bg=#e0e0e0 ink=#202020
 reply "" 89 2275 222 51 bg=#e0e0e0 ink=#808080
 send "" 318 2275 56 24 bg=#e0e0e0 ink=#808080 label="Send"

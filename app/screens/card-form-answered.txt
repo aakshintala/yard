@@ -5,33 +5,33 @@ back "" 16 40 55 24 bg=#e0e0e0 ink=#202020 label="Back"
 thread-heading "Thread" 79 42 48 21 bg=#e0e0e0 ink=#202020
 thread-place "#identities" 134 42 64 20 bg=#e0e0e0 ink=#606060 label="#identities"
 thread-posts "" 0 76 390 2186 bg=#e0e0e0 ink=#202020
-thread-top "" 16 -369 358 16 empty
-- "Wed 2 Dec 2026" 151 -341 88 12 empty
-mark-owner "" 16 -313 28 28 empty
-- "Y" 26 -305 8 12 empty
-- "You" 54 -313 24 20 empty
-- "11:10" 84 -309 24 12 empty
-- "✓" 115 -312 11 18 empty
-- "Touch ID needed for every decision I send is ridiculous. \u{2066}What's\u{2069} the threat model?" 54 -291 320 45 empty
-- "Surveyor put this in Identities and added design." 16 -240 358 12 empty
-- "Design" 54 -212 43 20 empty
-- "11:14" 103 -208 24 12 empty
-- "The prompt proves your device made one approval. The roles' sessions run as the same user that owns \u{2066}yard's\u{2069} records, so a session that set out to forge an answer would not go through the console at all." 54 -190 320 112 empty
-- "\u{2066}Sign-in\u{2069} by passkey stays. <img src=\"\u{2066}https://example.invalid/x.png\u{2069}\"> \u{2066}<script>alert(1)</script>\u{2069} is how a page would try to load more, and this one does not. Nor do" 54 -66 320 90 cut by the top
-- "a diagram" 54 47 66 22 bg=#e0e0e0 ink=#202020
-- ", run it or open it." 54 94 320 22 bg=#e0e0e0 ink=#202020
-- "PDF" 64 671 35 22 bg=#e0e0e0 ink=#606060
-- "rollout-plan.pdf" 109 672 95 20 bg=#e0e0e0 ink=#202020
-- "182.0 KB" 214 676 46 12 bg=#e0e0e0 ink=#606060
-mark-owner "" 16 713 28 28 bg=#e0e0e0 ink=#202020
-- "Y" 26 721 8 12 bg=#e0e0e0 ink=#202020
-- "You" 54 713 24 20 bg=#e0e0e0 ink=#202020
-- "11:21" 84 717 23 12 bg=#e0e0e0 ink=#808080
-- "✓" 115 714 11 18 bg=#2060c0 ink=#e0e0e0
-- "Yes, drop the \u{2066}per-answer\u{2069} touch." 54 735 320 22 bg=#e0e0e0 ink=#202020
-- "HTML" 64 769 46 22 bg=#e0e0e0 ink=#606060
-- "timeline.html" 120 770 78 20 bg=#e0e0e0 ink=#202020
-- "6.1 KB" 208 774 31 12 bg=#e0e0e0 ink=#606060
+thread-top "" 16 -381 358 16 empty
+- "Wed 2 Dec 2026" 151 -353 88 12 empty
+mark-owner "" 16 -325 28 28 empty
+- "Y" 26 -317 8 12 empty
+- "You" 54 -325 24 20 empty
+- "11:10" 84 -321 24 12 empty
+- "Touch ID needed for every decision I send is ridiculous. \u{2066}What's\u{2069} the threat model?\u{a0}\u{e000}" 54 -303 320 45 empty
+tick-10 "" 296 -272 8 8 empty label="Picked up by Surveyor, 11:10"
+- "Surveyor put this in Identities and added design." 16 -252 358 12 empty
+- "Design" 54 -224 43 20 empty
+- "11:14" 103 -220 24 12 empty
+- "The prompt proves your device made one approval. The roles' sessions run as the same user that owns \u{2066}yard's\u{2069} records, so a session that set out to forge an answer would not go through the console at all." 54 -202 320 112 empty
+- "\u{2066}Sign-in\u{2069} by passkey stays. <img src=\"\u{2066}https://example.invalid/x.png\u{2069}\"> \u{2066}<script>alert(1)</script>\u{2069} is how a page would try to load more, and this one does not. Nor do" 54 -78 320 90 cut by the top
+- "a diagram" 54 36 66 22 bg=#e0e0e0 ink=#202020
+- ", run it or open it." 54 82 320 22 bg=#e0e0e0 ink=#202020
+- "PDF" 64 659 35 22 bg=#e0e0e0 ink=#606060
+- "rollout-plan.pdf" 109 660 95 20 bg=#e0e0e0 ink=#202020
+- "182.0 KB" 214 664 46 12 bg=#e0e0e0 ink=#606060
+mark-owner "" 16 701 28 28 bg=#e0e0e0 ink=#202020
+- "Y" 26 709 8 12 bg=#e0e0e0 ink=#202020
+- "You" 54 701 24 20 bg=#e0e0e0 ink=#202020
+- "11:21" 84 705 23 12 bg=#e0e0e0 ink=#808080
+- "Yes, drop the \u{2066}per-answer\u{2069} touch." 54 723 320 22 bg=#e0e0e0 ink=#202020
+- "HTML" 64 758 46 22 bg=#e0e0e0 ink=#606060
+- "timeline.html" 120 759 78 20 bg=#e0e0e0 ink=#202020
+- "6.1 KB" 208 763 31 12 bg=#e0e0e0 ink=#606060
+tick-13 "" 54 792 8 8 bg=#e0e0e0 ink=#2080e0 label="Picked up by Design, 11:21\nPicked up by Switchyard, 11:21"
 - "Design" 54 811 43 20 bg=#e0e0e0 ink=#202020
 - "11:40" 103 815 26 12 bg=#e0e0e0 ink=#808080
 - "Written up as a design change. \u{2066}I've\u{2069} asked switchyard, flywheel and coordinator one question each." 54 833 320 67 bg=#e0e0e0 ink=#202020
@@ -92,8 +92,7 @@ mark-owner "" 16 2206 28 28 bg=#e0e0e0 ink=#202020
 - "Y" 26 2214 8 12 bg=#e0e0e0 ink=#202020
 - "You" 54 2206 24 20 bg=#e0e0e0 ink=#202020
 - "12:02" 84 2210 28 12 bg=#e0e0e0 ink=#808080
-- "✓" 119 2207 11 18 bg=#e0e0e0 ink=#808080
-- "Schedule the window" 54 2228 320 22 bg=#e0e0e0 ink=#202020
+- "Schedule the window\u{a0}\u{e000}" 54 2228 320 22 bg=#e0e0e0 ink=#202020
 - "Attach" 28 2291 41 20 bg=#e0e0e0 ink=#202020
 reply "" 89 2275 222 51 bg=#e0e0e0 ink=#808080
 send "" 318 2275 56 24 bg=#e0e0e0 ink=#808080 label="Send"
@@ -107,8 +106,8 @@ bar-tickets "" 195 2342 90 44 bg=#e0e0e0 ink=#606060 label="Tickets"
 - "Tickets" 221 2369 38 12 bg=#e0e0e0 ink=#606060
 bar-search "" 285 2342 90 44 bg=#e0e0e0 ink=#606060 label="Search"
 - "Search" 311 2369 37 12 bg=#e0e0e0 ink=#606060
-- "https://example.invalid/x.png" 90 -44 192 23 empty label="https://example.invalid/x.png"
-- "run it" 62 94 34 23 bg=#e0e0e0 ink=#2080e0 label="run it"
-- "open it" 117 94 45 23 bg=#e0e0e0 ink=#2080e0 label="open it"
+- "https://example.invalid/x.png" 90 -55 192 23 empty label="https://example.invalid/x.png"
+- "run it" 62 82 34 23 bg=#e0e0e0 ink=#2080e0 label="run it"
+- "open it" 117 82 45 23 bg=#e0e0e0 ink=#2080e0 label="open it"
 - "https://example.com/pull/118" 141 1251 190 23 bg=#e0e0e0 ink=#2080e0 label="https://example.com/pull/118"
 - "https://example.com/notes" 54 1453 178 23 bg=#e0e0e0 ink=#2080e0 label="https://example.com/notes"
