@@ -18,6 +18,14 @@
 #   fixtures     each GitHub fixture is replayed by a test in replay.rs
 #   hermetic     scripts/hermetic.sh, the hermetic-test lint (its header owns
 #                the rule): perl, no build
+#   features     no dev-dependency changes the features of a package the
+#                normal build uses (t-851): `cargo tree` (CARGO names its
+#                cargo, default `cargo`), no build. `cargo test` resolves
+#                features with dev-dependencies and `cargo build` without, so
+#                a difference makes the yard binary a test builds
+#                (testing::yard_binary) recompile that package and every
+#                crate above it. The fix: turn the feature on in
+#                [dependencies] too.
 # It prints each failure as `<file>:<line>: <what>`, then each check's result
 # and time, and exits 1 naming the checks that failed (2 on a usage error).
 #
@@ -176,7 +184,7 @@ if [ ! -d yard/scripts ]; then
   exit 2
 fi
 
-all="merge-check leak-scan deploy briefs fixtures hermetic"
+all="merge-check leak-scan deploy briefs fixtures hermetic features"
 checks="${*:-$all}"
 for name in $checks; do
   case " $all " in
@@ -713,6 +721,33 @@ check_hermetic() {
   return "$hermetic_status"
 }
 
+# Each package of the workspace's normal and build graph, with its features,
+# as `cargo tree` resolves them without dev-dependencies and with them; a
+# package the two list with different features fails, named once per
+# difference as `yard/Cargo.toml:1: <package>: ...`. A package only
+# dev-dependencies bring is not compared.
+check_features() {
+  for edges in normal,build normal,build,dev; do
+    (cd yard && "${CARGO:-cargo}" tree --workspace --prefix none -e "$edges" \
+      -f '{p}|{f}') >"$scratch/tree-$edges" 2>"$scratch/tree-err" || {
+      cat "$scratch/tree-err"
+      echo "yard/Cargo.toml:1: cargo tree -e $edges failed"
+      return 1
+    }
+  done
+  awk '
+    { sub(/ \(\*\)$/, "") ; sub(/ \(proc-macro\)/, "") }
+    FILENAME == ARGV[1] { normal[$0] = 1; split($0, p, "|"); innormal[p[1]] = 1; next }
+    {
+      split($0, p, "|")
+      if (!(p[1] in innormal) || ($0 in normal) || seen[$0]++) next
+      printf "yard/Cargo.toml:1: %s: features with dev-dependencies are [%s], not as the normal build has them; turn them on in [dependencies]\n", p[1], p[2]
+      failed = 1
+    }
+    END { exit failed }
+  ' "$scratch/tree-normal,build" "$scratch/tree-normal,build,dev"
+}
+
 failed=""
 for name in $checks; do
   start=$(now_ms)
@@ -724,6 +759,7 @@ for name in $checks; do
     briefs) check_briefs || status=$? ;;
     fixtures) check_fixtures || status=$? ;;
     hermetic) check_hermetic || status=$? ;;
+    features) check_features || status=$? ;;
   esac
   ms=$(($(now_ms) - start))
   result=ok

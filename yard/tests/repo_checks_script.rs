@@ -1,7 +1,8 @@
 //! `scripts/repo-checks.sh`, the checks of the repo's files as a whole (t-582):
 //! it passes on this tree, so main's full suite covers it and the two cannot
 //! drift, and a break seeded in each text check fails, naming the file and
-//! line. The hermetic lint it runs is `scripts/hermetic.sh`, perl only.
+//! line. The hermetic lint it runs is `scripts/hermetic.sh`, perl only. The
+//! features check runs `cargo tree`; here, on this tree, `true` stands in.
 
 #[path = "../src/testing/hermetic.rs"]
 mod hermetic;
@@ -41,6 +42,7 @@ fn every_check_passes_on_this_tree() {
         "briefs",
         "fixtures",
         "hermetic",
+        "features",
     ] {
         assert!(
             text.contains(&format!("repo-checks.sh: {check}: ok, ")),
@@ -477,4 +479,56 @@ fn two_migrations_at_one_version_fail_the_merge_check() {
     assert!(text.contains("migration version 202601010000"), "{text}");
     assert!(text.contains("202601010000_a.sql"), "{text}");
     assert!(text.contains("202601010000_b.sql"), "{text}");
+}
+
+/// A dev-dependency that turns on a feature of a package the normal build
+/// also uses fails the features check, naming the package; the same feature
+/// turned on in [dependencies] too passes (t-851). The cargo is the one that
+/// built this test, with its rustc beside it.
+#[test]
+fn a_dev_dependency_that_adds_a_feature_fails_the_features_check() {
+    let tree = Tree::new("features");
+    tree.write(
+        "shared/Cargo.toml",
+        "[package]\nname = \"shared\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n\
+         [features]\nextra = []\n",
+    );
+    tree.write("shared/src/lib.rs", "");
+    tree.write("src/lib.rs", "");
+    let manifest = |normal: &str| {
+        format!(
+            "[package]\nname = \"top\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n\
+             [workspace]\nmembers = [\".\", \"shared\"]\n\n\
+             [dependencies]\nshared = {{ path = \"shared\"{normal} }}\n\n\
+             [dev-dependencies]\nshared = {{ path = \"shared\", features = [\"extra\"] }}\n"
+        )
+    };
+    let cargo = Path::new(env!("CARGO"));
+    let run = || {
+        let output = hermetic::command("sh")
+            .arg(Path::new(CRATE).join("scripts/repo-checks.sh"))
+            .arg("features")
+            .current_dir(&tree.0)
+            .env("CARGO", cargo)
+            .env("RUSTC", cargo.with_file_name("rustc"))
+            .output()
+            .unwrap();
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        (output.status.success(), text)
+    };
+    tree.write("Cargo.toml", &manifest(""));
+    let (passed, text) = run();
+    assert!(!passed, "{text}");
+    assert!(
+        text.contains("yard/Cargo.toml:1: shared v0.1.0 (") && text.contains("are [extra]"),
+        "{text}"
+    );
+    tree.write("Cargo.toml", &manifest(", features = [\"extra\"]"));
+    let (passed, text) = run();
+    assert!(passed, "{text}");
+    assert!(text.contains("repo-checks.sh: features: ok, "), "{text}");
 }
