@@ -456,6 +456,11 @@ pub fn authorize(
             _ if role => Ok(()),
             _ => refuse("settle findings: only a role or admin rules"),
         },
+        Command::Finding { .. } => match who {
+            Admin => Ok(()),
+            _ if role => Ok(()),
+            _ => refuse("correct a finding's cause: only a role or admin rules"),
+        },
         // Only a lane or a reviewer job ends a job, and yardd refuses it any
         // job but the one its token names (`docs/design/pipeline.md`,
         // section 2).

@@ -1,8 +1,10 @@
-//! `GET /api/needs-you`: the threads the owner owes, oldest first by `last_at`.
+//! `GET /api/needs-you`: the threads the owner owes, oldest first by `last_at`; and
+//! `POST /api/needs-you/dismiss`, which takes alerts out of it (console-api.md, Needs you, Dismiss).
 
 use serde::Deserialize;
 
-use super::{Fetch, ReadError};
+use super::picture::{WriteError, write};
+use super::{Fetch, Method, ReadError};
 
 /// `GET <origin>/api/needs-you`.
 pub fn get(fetch: &dyn Fetch, origin: &str) -> Result<NeedsYou, ReadError> {
@@ -25,6 +27,23 @@ pub struct Owed {
     /// Its piece of work or stream; none for General.
     #[serde(default)]
     pub work: Option<String>,
+    /// `question` or `alert`: only an alert may be dismissed.
+    #[serde(default)]
+    pub kind: String,
+}
+
+impl Owed {
+    pub fn alert(&self) -> bool {
+        self.kind == "alert"
+    }
+}
+
+/// `POST <origin>/api/needs-you/dismiss` with the alerts `topics` names, a session write. The
+/// console's words come back: "Dismissed <n> alerts".
+pub fn dismiss(fetch: &dyn Fetch, origin: &str, topics: &[u64]) -> Result<String, WriteError> {
+    let body = serde_json::json!({ "topics": topics });
+    let url = format!("{origin}/api/needs-you/dismiss");
+    write(fetch, Method::Json, &url, body.to_string().as_bytes()).map(|w| w.text)
 }
 
 #[cfg(test)]
@@ -41,5 +60,27 @@ mod tests {
         assert_eq!(n.topics[0].id, 2);
         assert_eq!(n.topics[0].asked_by, "switchyard");
         assert_eq!(n.topics[0].work, None);
+        let alerts: Vec<u64> = n
+            .topics
+            .iter()
+            .filter(|t| t.alert())
+            .map(|t| t.id)
+            .collect();
+        assert_eq!(alerts, [215]);
+    }
+
+    #[test]
+    fn dismiss_names_the_alerts_in_one_write() {
+        let fake = Fake::console();
+        fake.answer_writes(
+            200,
+            r#"{"ok":true,"text":"Dismissed 2 alerts","dismissed":2}"#,
+        );
+        let said = dismiss(&fake, "https://yard.example.ts.net", &[215, 60]).unwrap();
+        let (_, url, body) = fake.written().pop().unwrap();
+        assert_eq!(url, "https://yard.example.ts.net/api/needs-you/dismiss");
+        let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(body, serde_json::json!({ "topics": [215, 60] }));
+        assert_eq!(said, "Dismissed 2 alerts");
     }
 }

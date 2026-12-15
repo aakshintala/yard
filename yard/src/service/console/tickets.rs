@@ -1070,6 +1070,9 @@ fn step_text(event: &Event) -> Option<String> {
             }
         }
         Event::FindingsSettled { by, .. } => format!("Findings settled by {by}"),
+        Event::FindingsCauseSet { cause, by, .. } => {
+            format!("Findings' cause set to {cause} by {by}")
+        }
         Event::Merged { .. } => "Merged".to_string(),
         Event::MergeRefused { count, .. } => format!("GitHub refused the merge ({count})"),
         Event::MergeCheckFailed { .. } => "Merge check failed".to_string(),

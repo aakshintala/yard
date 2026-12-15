@@ -397,6 +397,70 @@ fn a_failed_check_is_rerun_once_and_a_second_failure_parks_with_its_name() {
     );
 }
 
+#[test]
+fn a_repo_with_reruns_off_parks_a_failed_check_with_no_rerun() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world.github.open_with(CheckState::Failed);
+    let mut conductor = world.conductor("lane-a");
+    conductor.config.rerun_failed_checks = false;
+    conductor.run(ticket).unwrap();
+    for _ in 0..2 {
+        let Outcome::Park(report) = conductor.run(ticket).unwrap().outcome else {
+            panic!("expected a park");
+        };
+        assert_eq!(report.step, Step::WaitCi);
+        assert_eq!(report.reason, ParkReason::CiFailed);
+        assert_eq!(
+            report.seen,
+            "failed checks, not rerun (rerun_failed_checks is off): ci"
+        );
+    }
+    assert_eq!(world.github.reruns(), Vec::<CommitSha>::new());
+    assert!(!world.record(ticket).contains(&"wait_ci.rerun".to_string()));
+}
+
+#[test]
+fn a_repo_with_reruns_off_merges_a_moved_main_before_parking_a_failed_check() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world.github.open_with(CheckState::Failed);
+    // Main moves on after the claim: the merge of main is not a rerun.
+    world
+        .git
+        .set_merge_main_after(1, MergeMain::Merged(sha("m1")));
+    let mut conductor = world.conductor("lane-a");
+    conductor.config.rerun_failed_checks = false;
+    let mut parked = None;
+    let mut seen = Vec::new();
+    for _ in 0..6 {
+        let outcome = conductor.run(ticket).unwrap().outcome;
+        seen.push(format!("{outcome:?}"));
+        // The merged head's own CI fails too.
+        if world
+            .record(ticket)
+            .contains(&"wait_ci.merged_main_before_rerun".to_string())
+        {
+            let snapshot = FakeGitHub::snapshot_at(&sha("m1"), CheckState::Failed, 1);
+            world.github.set_pr(PrNumber(1), snapshot).unwrap();
+        }
+        if let Outcome::Park(report) = outcome {
+            parked = Some(report);
+            break;
+        }
+    }
+    let report = parked.unwrap_or_else(|| panic!("no park: {seen:?}"));
+    assert_eq!(report.reason, ParkReason::CiFailed);
+    assert_eq!(
+        report.seen,
+        "failed checks, not rerun (rerun_failed_checks is off): ci"
+    );
+    let record = world.record(ticket);
+    assert!(record.contains(&"wait_ci.merged_main_before_rerun".to_string()));
+    assert!(!record.contains(&"wait_ci.rerun".to_string()));
+    assert_eq!(world.github.reruns(), Vec::<CommitSha>::new());
+}
+
 /// Every post addressed to the owner, of any kind and from anyone.
 fn owner_posts(world: &World) -> Vec<String> {
     world
