@@ -23,6 +23,7 @@ import argparse
 import json
 import os
 import random
+import re
 import sqlite3
 import sys
 import tempfile
@@ -102,9 +103,34 @@ def _read(db, sql, args=()):
 
 
 def next_ticket(db):
-    """The id the instance gives the next ticket it files: the run files every one."""
-    rows = _read(db, "SELECT max(id) FROM tickets")
-    return (rows[0][0] or 0) + 1 if rows else 1
+    """The id the instance gives the next ticket it files: the run files every one. The
+    store's ids never go back, so a sequence moved on by start_ids counts as well."""
+    top = _read(db, "SELECT max(id) FROM tickets")
+    seq = _read(db, "SELECT seq FROM sqlite_sequence WHERE name = 'tickets'")
+    return max([0] + [r[0] or 0 for r in top + seq]) + 1
+
+
+TICKET_BRANCH = re.compile(r"refs/heads/yard/t-(\d+)")
+
+
+def ticket_branch_ids(refs):
+    """The ticket ids whose branch `yard/t-<n>` a mirror holds, from its refs."""
+    return {int(m.group(1)) for m in map(TICKET_BRANCH.fullmatch, refs) if m}
+
+
+def start_ids(db, after):
+    """Moves the instance's next ticket id past `after`, never back. A reused mirror keeps
+    earlier runs' ticket branches, and a fresh instance starts its ids at 1, so the run
+    starts them past every branch the mirror holds rather than push onto one (D-569-2).
+    yardd does not change: the store's ids come from its sequence, which only grows."""
+    con = sqlite3.connect(db, timeout=30)
+    try:
+        with con:
+            if not con.execute("SELECT 1 FROM sqlite_sequence WHERE name = 'tickets'").fetchall():
+                con.execute("INSERT INTO sqlite_sequence (name, seq) VALUES ('tickets', 0)")
+            con.execute("UPDATE sqlite_sequence SET seq = max(seq, ?, (SELECT coalesce(max(id), 0) FROM tickets)) WHERE name = 'tickets'", (after,))
+    finally:
+        con.close()
 
 
 def review_of(db, ticket_id):
