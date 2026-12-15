@@ -281,6 +281,19 @@ pub(super) fn adds_for_a_role(command: &Command) -> bool {
     )
 }
 
+/// A file upload's `--by`: admin uploads for the role it posts `--from`
+/// (t-837); every other caller's `--by` is held to its own name.
+pub(super) fn uploads_a_file(command: &Command) -> bool {
+    matches!(
+        command,
+        Command::File {
+            command: crate::cli::FileCommand::Begin { .. }
+                | crate::cli::FileCommand::Chunk { .. }
+                | crate::cli::FileCommand::End { .. }
+        }
+    )
+}
+
 /// The actor a command names by argument, when it names one: `--by` on
 /// `ack`, `unpark`, `adopt`, `answer`, `settle`, `pause`, `close`,
 /// `ticket close`, `ticket tier`, `ticket edit` and `ticket priority`, `--from` on `post`, `--role` on `status`,
