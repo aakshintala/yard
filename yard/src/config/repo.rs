@@ -494,9 +494,12 @@ pub struct Import {
     /// A regex: a sentence or list item it matches is a blocking sentence.
     #[serde(default = "default_blocked_marker")]
     pub blocked_marker: String,
-    /// The role that triages: takes the parks of unmapped issues and gates.
-    #[serde(default = "default_triage_role")]
-    pub triage: String,
+    /// The role that triages the repo: takes the parks of unmapped issues
+    /// and gates, its bugs' milestone asks and its unclaimed `spec_gap`
+    /// parks. Unset, `[console] triage` does; read it through
+    /// [`crate::config::Config::repo_triage`] (D-741-1).
+    #[serde(default)]
+    pub triage: Option<String>,
     /// The role that takes a park file's park when it names none.
     #[serde(default = "default_scheduler_role")]
     pub scheduler: String,
@@ -517,7 +520,7 @@ impl Default for Import {
             ruling_pattern: None,
             plan_pattern: None,
             blocked_marker: default_blocked_marker(),
-            triage: default_triage_role(),
+            triage: None,
             scheduler: default_scheduler_role(),
         }
     }
@@ -532,10 +535,6 @@ fn default_kind() -> crate::store::TicketKind {
 
 fn default_blocked_marker() -> String {
     DEFAULT_BLOCKED_MARKER.to_string()
-}
-
-fn default_triage_role() -> String {
-    "surveyor".to_string()
 }
 
 fn default_scheduler_role() -> String {
