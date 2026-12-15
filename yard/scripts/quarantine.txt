@@ -12,6 +12,5 @@ ports::job_runner::live::tests::sccache::a_relative_wrapper_is_started_from_the_
 ports::job_runner::live::tests::sccache::a_stopped_check_leaves_the_shared_sccache_server_running t-751
 ports::job_runner::live::tests::sccache::a_stopped_model_job_leaves_the_shared_sccache_server_running t-751
 ports::job_runner::live::tests::sccache::a_timed_out_check_leaves_the_shared_sccache_server_running t-751
-ui_tests::an_answer_to_an_older_read_does_not_replace_a_newer_one t-800
 # Failed on Linux main CI 12-15: reads the connection before the re-register lands (t-821).
 worker::tests::rotation::a_worker_with_under_seven_days_rotates_and_registers_with_the_new_token t-821
