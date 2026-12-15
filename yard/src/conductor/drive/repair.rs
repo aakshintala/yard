@@ -540,6 +540,43 @@ impl Conductor<'_> {
         Ok((Some(RedMain { commit, failed }), false))
     }
 
+    /// Main's newest red commit behind a head that is still running its push
+    /// run, with the counted checks that failed on it: the commits are read
+    /// newest first, a commit still running is passed over, and the first one
+    /// that has finished decides, so a green one means main is not red.
+    /// `None` when none is red within [`crate::dispatcher::GREEN_LOOKBACK`] commits or the
+    /// adapter cannot list them (order.md section 4).
+    pub(super) fn newest_red_main(&self, ticket: &Ticket) -> Result<Option<RedMain>, PortError> {
+        let github = self.github.for_ticket(ticket.id);
+        let config = self.config();
+        let named =
+            crate::ports::github::main_counted(&config.main_checks, &config.required_checks);
+        let commits = match github.base_commits(&ticket.repo, crate::dispatcher::GREEN_LOOKBACK) {
+            Ok(commits) => commits,
+            Err(PortError::NotImplemented { .. }) => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        for commit in commits {
+            match github.commit_main_state(&ticket.repo, &commit.0, named)? {
+                BaseCi::Pending => continue,
+                BaseCi::Green => return Ok(None),
+                BaseCi::Red => {}
+            }
+            let mut failed: Vec<String> = Vec::new();
+            for check in github.commit_failed(&ticket.repo, &commit.0)? {
+                let counted = named.is_empty() || named.contains(&check.name);
+                if counted && !failed.contains(&check.name) {
+                    failed.push(check.name);
+                }
+            }
+            return Ok((!failed.is_empty()).then_some(RedMain {
+                commit: Some(commit),
+                failed,
+            }));
+        }
+        Ok(None)
+    }
+
     /// The `seen` of a park on a failed check. A check killed at its
     /// timeout says so, with the seconds and the tests still running then,
     /// so the reader knows it is a hang and not a test failing; `repaired`:
