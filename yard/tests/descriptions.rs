@@ -130,6 +130,7 @@ impl World {
                 dispatch_stop_after: 5,
                 failed_test_pattern: None,
                 second_review: None,
+                close_issue: Default::default(),
                 limits: Default::default(),
             },
         };
