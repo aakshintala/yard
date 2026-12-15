@@ -1071,3 +1071,18 @@ fn a_display_matches_the_recorded_identity_with_its_effort() {
         None
     );
 }
+
+/// `[order] main_fix_first` (order.md section 3, D-658-1): off by default,
+/// on when the file says so, and a key the table does not know fails.
+#[test]
+fn order_main_fix_first_loads_and_defaults_to_false() {
+    let full = testing::text("yard.db");
+    assert!(!full.contains("[order]"));
+    let config = Config::parse(&full, Path::new("")).unwrap();
+    assert!(!config.order.main_fix_first);
+    let set = format!("{full}\n[order]\nmain_fix_first = true\n");
+    let config = Config::parse(&set, Path::new("")).unwrap();
+    assert!(config.order.main_fix_first);
+    let unknown = format!("{full}\n[order]\nfix_first = true\n");
+    assert!(Config::parse(&unknown, Path::new("")).is_err());
+}

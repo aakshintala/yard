@@ -135,6 +135,9 @@ pub struct Config {
     /// empty `unknown_filer` fails the load below.
     #[serde(default)]
     pub tickets: Tickets,
+    /// `[order]`: the start order's one choice (order.md section 3).
+    #[serde(default)]
+    pub order: Order,
     /// Per-role settings, by role name. A role with no table takes the
     /// defaults. The roles are its keys and [`DEFAULT_ROLES`].
     #[serde(default)]

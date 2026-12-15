@@ -610,6 +610,8 @@ pub struct Store {
     /// `[owner] once_days`: how long a topic's `once` record, or a pending
     /// one, holds from when it was written.
     once_days: i64,
+    /// `[order] main_fix_first`: a red main's fix leads the ready list.
+    main_fix_first: bool,
     /// The shared owner lock a writer other than `yardd` holds while this
     /// store is open, so `yardd` cannot start beside it (t-745).
     share: Option<store_lock::Share>,
@@ -682,6 +684,7 @@ impl Store {
             .with_tools_repo(config.tools.as_ref().map(|tools| tools.repo.clone()))
             .with_quota(config.quota.clone())
             .with_once_days(config.owner.once_days)
+            .with_main_fix_first(config.order.main_fix_first)
             // Until a caller that hears the workers says otherwise, a host
             // that runs through a worker is taken to take only marked
             // tickets, as `dispatcher::only_marked` takes one not heard from.
@@ -756,6 +759,7 @@ impl Store {
             caller_job: None,
             quota: Default::default(),
             once_days: i64::from(decision_life::ONCE_DAYS),
+            main_fix_first: false,
             share: None,
         };
         Ok(store)

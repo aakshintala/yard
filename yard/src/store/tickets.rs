@@ -1421,9 +1421,16 @@ impl Store {
             .collect())
     }
 
+    /// The store with `[order] main_fix_first` as config gives it.
+    pub fn with_main_fix_first(mut self, main_fix_first: bool) -> Self {
+        self.main_fix_first = main_fix_first;
+        self
+    }
+
     /// The ready list with each ticket's [`Effective`] priority, in the
     /// order the dispatcher starts them (`docs/design/order.md`, section
-    /// 3): effectively `urgent` tickets first, those whose `fixes_main`
+    /// 3): with `[order] main_fix_first`, a ticket whose `fixes_main` mark
+    /// is in effect first outright; then effectively `urgent` tickets first, those whose `fixes_main`
     /// mark is in effect leading, by the time each was marked (section 4),
     /// then by the time `urgent` was set, earliest first; then a
     /// [started](Store::started) `normal` ticket before an unstarted one (the
@@ -1456,6 +1463,7 @@ impl Store {
             // Amendment 2026-12-10 (2), as read with D-451-1).
             let leads = started.contains(&ticket.id) && effective.level != Priority::Low;
             (
+                self.main_fix_first && effective.fixes_main_at.is_none(),
                 !urgent,
                 effective.fixes_main_at.is_none(),
                 effective.fixes_main_at,
@@ -2442,6 +2450,32 @@ mod tests {
             .set_fixes_main(fix, true, "surveyor", Some("main fails"))
             .unwrap();
         assert_eq!(ready_in(&store), vec![fix, pressing, started]);
+    }
+
+    /// `[order] main_fix_first` either way (D-658-1): a red main's fix of
+    /// `normal` priority, marked after an `urgent` ticket was set and
+    /// started, leads it. With the key off the fix leads as the first
+    /// `urgent` ticket (section 4 makes it `urgent`); with it on, first
+    /// outright.
+    #[test]
+    fn a_red_main_fix_leads_a_started_urgent_ticket_with_main_fix_first_either_way() {
+        for first in [false, true] {
+            let (store, clock) = store();
+            let store = store.with_main_fix_first(first);
+            let fix = ticket(&store, "fix", &[]).id;
+            let pressing = ticket(&store, "urgent, started", &[]).id;
+            urgent(&store, pressing);
+            build_done(&store, pressing);
+            assert_eq!(ready_in(&store), vec![pressing, fix], "{first}");
+            store
+                .record_main(&store.ticket(fix).unwrap().repo, true)
+                .unwrap();
+            clock.advance(Duration::from_secs(1));
+            store
+                .set_fixes_main(fix, true, "surveyor", Some("main fails"))
+                .unwrap();
+            assert_eq!(ready_in(&store), vec![fix, pressing], "{first}");
+        }
     }
 
     #[test]

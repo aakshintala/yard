@@ -418,6 +418,7 @@ impl Dispatcher {
                 urgent_at,
                 milestone: milestones.get(&id).copied().unwrap_or(usize::MAX),
                 id,
+                main_fix_first: self.config.order.main_fix_first,
             };
             keyed.push((key, (id, host)));
         }

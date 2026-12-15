@@ -369,6 +369,7 @@ fn key(id: i64) -> LaneKey {
         urgent_at: None,
         milestone: usize::MAX,
         id: t(id),
+        main_fix_first: false,
     }
 }
 
@@ -476,4 +477,54 @@ fn tied_urgent_tickets_are_ahead_on_id_not_milestone() {
     let (first, second) = (urgent(1, 7), urgent(2, 3));
     assert!(first.order() < second.order());
     assert_eq!(first.ahead_on(&second), "id");
+}
+
+/// A red main's fix as the store keys it (`urgent`, section 4), against an
+/// `urgent` ticket set earlier and started: the fix leads with
+/// `[order] main_fix_first` off and on (D-658-1).
+#[test]
+fn a_red_main_fix_leads_a_started_urgent_ticket_either_way() {
+    for first in [false, true] {
+        let fix = LaneKey {
+            level: Some(Priority::Urgent),
+            not_fix: false,
+            fixes_main_at: Some(Timestamp(9)),
+            urgent_at: Some(Timestamp(9)),
+            main_fix_first: first,
+            ..key(2)
+        };
+        let pressing = LaneKey {
+            level: Some(Priority::Urgent),
+            urgent_at: Some(Timestamp(1)),
+            unplaced: false,
+            resumed: Some(Timestamp(1)),
+            main_fix_first: first,
+            ..key(1)
+        };
+        assert!(fix.order() < pressing.order(), "{first}");
+        assert_eq!(fix.ahead_on(&pressing), "main_fix", "{first}");
+    }
+}
+
+/// The key alone: with `[order] main_fix_first` a key marked as the fix
+/// goes before an `urgent` one whatever its own level; without it,
+/// priority sorts first.
+#[test]
+fn main_fix_first_puts_the_fix_before_priority() {
+    let urgent = |first| LaneKey {
+        level: Some(Priority::Urgent),
+        urgent_at: Some(Timestamp(1)),
+        main_fix_first: first,
+        ..key(1)
+    };
+    let fix = |first| LaneKey {
+        not_fix: false,
+        fixes_main_at: Some(Timestamp(5)),
+        main_fix_first: first,
+        ..key(2)
+    };
+    assert!(urgent(false).order() < fix(false).order());
+    assert_eq!(urgent(false).ahead_on(&fix(false)), "priority");
+    assert!(fix(true).order() < urgent(true).order());
+    assert_eq!(fix(true).ahead_on(&urgent(true)), "main_fix");
 }

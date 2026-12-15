@@ -329,6 +329,20 @@ fn default_absent_minutes() -> u32 {
     30
 }
 
+/// `[order]`: whether a red main's fix goes before every other ticket,
+/// `urgent` ones and started ones included, in the ready list and for a
+/// lane (`docs/design/order.md`, section 3). Global: lanes are shared
+/// across repos, so the order is one order. A file key, changed with
+/// `yard config reload`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Order {
+    /// With `true`, a ticket whose `fixes_main` mark is in effect sorts
+    /// first outright. Default `false`: priority sorts first.
+    #[serde(default)]
+    pub main_fix_first: bool,
+}
+
 /// `[tickets]`: who hears of a ticket whose filer is not a role, and how
 /// long a title may be.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]

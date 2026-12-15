@@ -344,11 +344,12 @@ pub fn placed_word(placed: bool) -> &'static str {
 }
 
 /// Where a ticket that needs a lane stands for one (worker.md section 6a):
-/// the order is `(tier, not_fix, fixes_main_at, !lead, milestone, level,
+/// the order is `(first_fix, tier, not_fix, fixes_main_at, !lead, milestone, level,
 /// unplaced, resumed, at)`, where `tier` puts `urgent` first, `lead` puts a
 /// started or resumed `normal` ticket before the milestone, and `milestone`
 /// counts for the tickets that are neither `urgent` nor leading (order.md
-/// section 3);
+/// section 3), and `first_fix` puts a red main's fix first outright when
+/// `[order] main_fix_first` is set (D-658-1);
 /// `urgent_at`, `milestone` and `id` are the parts of `at`, the ready
 /// list's order, that name why one went first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -366,9 +367,13 @@ pub struct LaneKey {
     pub urgent_at: Option<Timestamp>,
     pub milestone: usize,
     pub id: TicketId,
+    /// `[order] main_fix_first`: the fix goes before every other ticket,
+    /// priority and the lead included.
+    pub main_fix_first: bool,
 }
 
 type LaneOrder = (
+    bool,
     u8,
     bool,
     Option<Timestamp>,
@@ -401,8 +406,14 @@ impl LaneKey {
         }
     }
 
+    /// Not the fix of a red main, while the fix goes first outright.
+    fn behind_fix(&self) -> bool {
+        self.main_fix_first && self.not_fix
+    }
+
     pub fn order(&self) -> LaneOrder {
         (
+            self.behind_fix(),
             self.tier(),
             self.not_fix,
             self.fixes_main_at,
@@ -418,7 +429,9 @@ impl LaneKey {
     /// The first key on which `self`, given a lane first, went before
     /// `behind`.
     pub fn ahead_on(&self, behind: &LaneKey) -> &'static str {
-        if self.tier() != behind.tier() {
+        if self.behind_fix() != behind.behind_fix() {
+            "main_fix"
+        } else if self.tier() != behind.tier() {
             "priority"
         } else if (self.not_fix, self.fixes_main_at) != (behind.not_fix, behind.fixes_main_at) {
             "main_fix"
