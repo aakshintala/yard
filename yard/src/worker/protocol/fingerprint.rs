@@ -4,6 +4,14 @@
 //! changes the fingerprint, and the test fails until `PROTOCOL` is raised and
 //! the new pair recorded. A change to a comment changes nothing.
 //!
+//! The record is generated (t-839, `docs/design/worker.md` section 2): this
+//! file's `HISTORY` and `PROTOCOL`, alone in `version.rs`. From `yard/`,
+//! `UPDATE_PROTOCOL=1 cargo test -q fingerprint` appends `(last + 1, the
+//! fingerprint)` to `HISTORY` and writes that number to `version.rs` when the
+//! messages differ from the last entry, and changes nothing when they match.
+//! A merge of main takes main's two files and runs it, so the number rises
+//! at most once over main's.
+//!
 //! Types a message carries from another module (an order, a job's output,
 //! a git start) are in it too: from the names this module's code uses, the
 //! fingerprint follows every `struct` and `enum` named in `src/` (before its
@@ -17,8 +25,8 @@ use super::PROTOCOL;
 
 /// Each protocol number and the fingerprint of the messages it names, oldest
 /// first. A change to the messages appends `(PROTOCOL + 1, its fingerprint)`
-/// and raises `PROTOCOL` to match; an entry is never edited once a build that
-/// speaks it has been deployed (protocol 1 was re-recorded when main merged in
+/// and raises `PROTOCOL` to match, both by the regenerate command above; an
+/// entry is never edited once a build that speaks it has been deployed (protocol 1 was re-recorded when main merged in
 /// before its first deploy, and again when the guard learned wire-trait impls).
 const HISTORY: &[(u32, u64)] = &[
     (1, 0x6796_3fe3_ce9b_f937),
@@ -47,12 +55,17 @@ fn before_tests(source: &str) -> &str {
 }
 
 /// The fingerprint of `source`'s code before its tests: comments, whitespace
-/// and the line that sets `PROTOCOL` left out, FNV-1a over what is left.
+/// and the lines that set or bring in `PROTOCOL` left out, FNV-1a over what
+/// is left.
 fn fingerprint(source: &str) -> u64 {
     let code = before_tests(source);
     let mut hash = FNV_START;
     for line in code.lines() {
-        if line.trim_start().starts_with("pub const PROTOCOL") {
+        let trimmed = line.trim();
+        if trimmed.starts_with("pub const PROTOCOL")
+            || trimmed == "pub use version::PROTOCOL;"
+            || trimmed == "mod version;"
+        {
             continue;
         }
         hash = feed(hash, without_comment(line));
@@ -260,33 +273,156 @@ fn without_comment(line: &str) -> &str {
     line
 }
 
-/// The messages are the ones `PROTOCOL` was recorded with.
+/// The entries of `HISTORY` in `source`, this file's text.
+fn recorded(source: &str) -> Vec<(u32, u64)> {
+    let mut lines = source
+        .lines()
+        .skip_while(|line| !line.starts_with("const HISTORY"));
+    lines.next();
+    lines
+        .take_while(|line| line.trim() != "];")
+        .map(|line| {
+            let entry = line.trim().trim_start_matches('(').trim_end_matches("),");
+            let (number, print) = entry
+                .split_once(',')
+                .expect("an entry is (number, fingerprint)");
+            let print = print.trim().trim_start_matches("0x").replace('_', "");
+            (
+                number.trim().parse().expect("a protocol number"),
+                u64::from_str_radix(&print, 16).expect("a hex fingerprint"),
+            )
+        })
+        .collect()
+}
+
+/// `print` as `HISTORY` writes it: `0x6796_3fe3_ce9b_f937`.
+fn hex(print: u64) -> String {
+    let digits = format!("{print:016x}");
+    let groups: Vec<&str> = (0..4).map(|at| &digits[at * 4..at * 4 + 4]).collect();
+    format!("0x{}", groups.join("_"))
+}
+
+/// `version.rs` for protocol `number`.
+fn version_file(number: u32) -> String {
+    format!("pub const PROTOCOL: u32 = {number};\n")
+}
+
+/// This file's text and `version.rs`'s for messages whose fingerprint is
+/// `now`, given this file's text `source`: unchanged when the last entry of
+/// `HISTORY` has `now`; else with `(last + 1, now)` appended, even when an
+/// older entry has `now` (a revert), since numbers only go up.
+fn regenerate(source: &str, now: u64) -> (String, String) {
+    let &(last, print) = recorded(source).last().expect("HISTORY has an entry");
+    if print == now {
+        return (source.to_string(), version_file(last));
+    }
+    let start = source
+        .find("\nconst HISTORY")
+        .expect("HISTORY in the source");
+    let end = start + source[start..].find("\n];").expect("HISTORY's end");
+    let entry = format!("\n    ({}, {}),", last + 1, hex(now));
+    let text = format!("{}{entry}{}", &source[..end], &source[end..]);
+    (text, version_file(last + 1))
+}
+
+/// The messages are the ones `PROTOCOL` was recorded with. With
+/// `UPDATE_PROTOCOL=1`, it records them instead: see the module doc.
 #[test]
 fn protocol_is_raised_when_the_messages_change() {
     let (now, _) = current();
+    if std::env::var("UPDATE_PROTOCOL").as_deref() == Ok("1") {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/worker/protocol");
+        let (this, version) = (dir.join("fingerprint.rs"), dir.join("version.rs"));
+        let (text, number) = regenerate(&std::fs::read_to_string(&this).unwrap(), now);
+        for (path, new) in [(this, text), (version, number)] {
+            if std::fs::read_to_string(&path).ok().as_deref() != Some(new.as_str()) {
+                std::fs::write(&path, new).unwrap();
+            }
+        }
+        return;
+    }
     let &(last, recorded) = HISTORY.last().unwrap();
     assert_eq!(
         (last, recorded),
         (PROTOCOL, now),
-        "the worker protocol's messages changed (fingerprint {now:#018x}): raise PROTOCOL to {} \
-         and append ({}, {now:#018x}) to HISTORY in src/worker/protocol/fingerprint.rs",
-        last + 1,
+        "the worker protocol's messages changed (fingerprint {now:#018x}): from yard/, run \
+         `UPDATE_PROTOCOL=1 cargo test -q fingerprint` to raise PROTOCOL to {} and record it",
         last + 1,
     );
 }
 
-/// The history only goes up, and no fingerprint stands for two protocols.
+/// The history only goes up, one at a time, and no entry repeats the one
+/// before it. An older fingerprint may come back under a new number (a
+/// revert): a worker built at the number between speaks other messages.
 #[test]
 fn the_protocol_history_rises() {
     for pair in HISTORY.windows(2) {
         assert!(pair[0].0 < pair[1].0, "{pair:?}");
+        assert_ne!(pair[0].1, pair[1].1, "{pair:?}");
     }
-    for (at, entry) in HISTORY.iter().enumerate() {
-        assert!(
-            HISTORY[at + 1..].iter().all(|later| later.1 != entry.1),
-            "{entry:?}"
-        );
-    }
+    assert_eq!(
+        recorded(include_str!("fingerprint.rs")),
+        HISTORY,
+        "the regenerate command reads HISTORY as it is compiled"
+    );
+}
+
+/// The text of a record at protocol 2: this file's shape, cut short.
+const RECORD: &str = "//! doc\n\nconst HISTORY: &[(u32, u64)] = &[\n    (1, 0x0000_0000_0000_0011),\n    (2, 0x0000_0000_0000_0022),\n];\n\nfn rest() {}\n";
+
+/// Unchanged messages leave both files as they are.
+#[test]
+fn regenerating_unchanged_messages_changes_nothing() {
+    let (text, version) = regenerate(RECORD, 0x22);
+    assert_eq!(text, RECORD);
+    assert_eq!(version, version_file(2));
+    let real = include_str!("fingerprint.rs");
+    let &(last, print) = recorded(real).last().unwrap();
+    assert_eq!(
+        regenerate(real, print),
+        (real.to_string(), include_str!("version.rs").to_string())
+    );
+    assert_eq!(include_str!("version.rs"), version_file(last));
+}
+
+/// Changed messages append exactly one entry and raise `version.rs` by one;
+/// regenerating again appends nothing more.
+#[test]
+fn regenerating_changed_messages_appends_one_entry() {
+    let (text, version) = regenerate(RECORD, 0xabcd_0123_4567_89ef);
+    assert_eq!(
+        text,
+        RECORD.replace("0022),\n];", "0022),\n    (3, 0xabcd_0123_4567_89ef),\n];")
+    );
+    assert_eq!(version, "pub const PROTOCOL: u32 = 3;\n");
+    assert_eq!(
+        recorded(&text),
+        [(1, 0x11), (2, 0x22), (3, 0xabcd_0123_4567_89ef)]
+    );
+    assert_eq!(regenerate(&text, 0xabcd_0123_4567_89ef), (text, version));
+}
+
+/// A branch that raised to 3 merges main, which raised to 3 for other
+/// messages: taking main's files and regenerating gives 4, and a branch whose
+/// messages match main's appends nothing.
+#[test]
+fn regenerating_after_a_merge_of_main_rises_once_over_main() {
+    let (main, main_version) = regenerate(RECORD, 0x33);
+    assert_eq!(main_version, version_file(3));
+    let (merged, version) = regenerate(&main, 0x44);
+    assert_eq!(version, version_file(4));
+    assert_eq!(recorded(&merged).last(), Some(&(4, 0x44)));
+    assert_eq!(recorded(&merged).len(), 4);
+    assert_eq!(regenerate(&main, 0x33), (main, main_version));
+}
+
+/// Messages put back to an older protocol's still take a new number: a
+/// worker built at the number between sends other messages.
+#[test]
+fn regenerating_a_revert_appends_a_new_number() {
+    let (text, version) = regenerate(RECORD, 0x11);
+    assert_eq!(version, version_file(3));
+    assert_eq!(recorded(&text), [(1, 0x11), (2, 0x22), (3, 0x11)]);
 }
 
 /// A comment or a blank line is not a change to the messages; a new field,
