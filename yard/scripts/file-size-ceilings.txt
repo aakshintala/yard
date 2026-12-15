@@ -1274,3 +1274,11 @@
 1546 yard/src/worker/protocol.rs
 # t-798: the worker runs the MoveBranch call
 1806 yard/src/worker/runner.rs
+# t-838: the fake takes main's copy of generated files (once per path, failing on request) and commits a merge whose every conflict it took
+1642 yard/src/ports/git/fake.rs
+# t-838: the TakeMain call
+1551 yard/src/worker/protocol.rs
+# t-838: the worker runs the TakeMain call
+1809 yard/src/worker/runner.rs
+# t-838: its conductor Config literal names generated
+2899 yard/tests/job_end.rs

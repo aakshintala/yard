@@ -674,3 +674,46 @@ fn a_conflict_resolved_as_one_parents_version_shows_against_the_other() {
     assert!(against_base.contains("-theirs"), "{}", resolution.diff);
     assert!(against_base.contains("+mine"), "{}", resolution.diff);
 }
+
+#[test]
+fn take_main_resolves_conflicted_paths_to_mains_copy_and_drops_those_main_deleted() {
+    let sandbox = Sandbox::new();
+    let base = sandbox.checkout("base");
+    sandbox.write(&base, "screens/a.txt", "base a\n");
+    sandbox.write(&base, "screens/b.txt", "base b\n");
+    sandbox.run(&base, &["add", "--all"]);
+    sandbox.run(&base, &["commit", "--quiet", "-m", "screens"]);
+    sandbox.run(&base, &["push", "--quiet", "origin", "main"]);
+    let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+    sandbox.write(&worktree.path, "screens/a.txt", "mine a\n");
+    sandbox.write(&worktree.path, "screens/b.txt", "mine b\n");
+    sandbox.git.commit(&worktree, "t-7: work").unwrap();
+    let other = sandbox.checkout("other");
+    sandbox.write(&other, "screens/a.txt", "theirs a\n");
+    sandbox.run(&other, &["rm", "--quiet", "screens/b.txt"]);
+    sandbox.run(&other, &["commit", "--quiet", "-am", "main moves"]);
+    sandbox.run(&other, &["push", "--quiet", "origin", "main"]);
+    let MergeMain::Conflict { paths, .. } = sandbox.git.merge_main(&worktree).unwrap() else {
+        panic!("expected a conflict");
+    };
+    assert_eq!(paths, ["screens/a.txt", "screens/b.txt"]);
+
+    sandbox.git.take_main(&worktree, &paths).unwrap();
+
+    let a = fs::read_to_string(worktree.path.join("screens/a.txt")).unwrap();
+    assert_eq!(a, "theirs a\n");
+    assert!(!worktree.path.join("screens/b.txt").exists());
+    // Nothing is left unmerged, so the merge commits as it stands.
+    let unmerged = sandbox.run(&worktree.path, &["diff", "--name-only", "--diff-filter=U"]);
+    assert_eq!(unmerged, "");
+    sandbox.run(&worktree.path, &["commit", "--quiet", "--no-edit"]);
+    let merge = sandbox.git.head(&worktree.path).unwrap();
+    assert_eq!(sandbox.git.parents(&worktree, &merge).unwrap().len(), 2);
+}
+
+#[test]
+fn take_main_of_no_paths_does_nothing() {
+    let sandbox = Sandbox::new();
+    let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+    sandbox.git.take_main(&worktree, &[]).unwrap();
+}

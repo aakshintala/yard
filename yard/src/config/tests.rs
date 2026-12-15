@@ -2,6 +2,7 @@
 
 use super::*;
 
+mod generated;
 mod models_and_roles;
 mod sections;
 
@@ -1146,6 +1147,7 @@ fn a_deep_path_prefix_matches_whole_components_only() {
         merge_check: None,
         merge_method: Default::default(),
         migrations: None,
+        generated: Vec::new(),
         base_branch: "main".to_string(),
         check: "true".to_string(),
         check_tests: None,
