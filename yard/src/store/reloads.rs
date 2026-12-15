@@ -2,8 +2,8 @@
 //! (`docs/design/settings.md`, "`yard config reload`"), and `role.added` and
 //! `role.removed`, of `yard role add` and `remove`. It has no ticket, so
 //! it is a row of the append-only `audit` record, whose `subject` is the
-//! JSON object {`by`, `changed`}: the key names that differ, never their
-//! values.
+//! JSON object {`by`, `changed`, `roles`}: the key names that differ, never
+//! their values, and the names of the roles the config now in force holds.
 
 use rusqlite::params;
 use serde_json::json;
@@ -23,12 +23,17 @@ pub const ROLE_REMOVED: &str = "role.removed";
 
 impl Store {
     /// Append `config.reloaded` for a reload `by` ran that changed the keys
-    /// `changed`.
-    pub fn record_config_reloaded(&self, by: &str, changed: &[String]) -> Result<(), StoreError> {
+    /// `changed` and left `roles` as the configured roles.
+    pub fn record_config_reloaded(
+        &self,
+        by: &str,
+        changed: &[String],
+        roles: &[&str],
+    ) -> Result<(), StoreError> {
         self.record(
             by,
             CONFIG_RELOADED,
-            &json!({ "by": by, "changed": changed }),
+            &json!({ "by": by, "changed": changed, "roles": roles }),
         )
     }
 
@@ -89,15 +94,42 @@ impl Store {
     }
 
     /// Why a write that names `role` as a park's taker or a commitment's
-    /// owner is refused: `yard role remove` took it away. A writer calls it
-    /// inside the write's transaction. The removal appends `role.removed` in
-    /// the transaction that last checks the role's work, after the config
-    /// without it is in force, so a write that checked the config from before
-    /// cannot land after that transaction and name the role.
+    /// owner is refused: the config in force no longer holds it. A writer
+    /// calls it inside the write's transaction. The config in force is what
+    /// the latest of `config.reloaded` (the roles it left) and `role.removed`
+    /// (appended in the transaction that last checks the removed role's work,
+    /// after the reload) says, so a write that checked the config from before
+    /// cannot land after that and name the role, whether the role was taken
+    /// away by `yard role remove` or by editing `roles.d` and reloading, and
+    /// a role put back by either is a role again. With neither on record, or
+    /// a `config.reloaded` from before it named the roles, the role is taken
+    /// to be configured.
     pub(super) fn removed_role(&self, role: &str) -> Result<Option<String>, StoreError> {
-        Ok(self.role_was_removed(role)?.then(|| {
-            format!("{role} was removed as a role (yard role remove): it is not a configured role")
-        }))
+        // The owner is no role: no config lists it.
+        if role == super::OWNER {
+            return Ok(None);
+        }
+        let mut statement = self.conn.prepare(
+            "SELECT action, subject FROM audit WHERE action IN (?1, ?2) ORDER BY seq DESC",
+        )?;
+        let mut rows = statement.query([CONFIG_RELOADED, ROLE_REMOVED])?;
+        while let Some(row) = rows.next()? {
+            let action: String = row.get(0)?;
+            let subject: serde_json::Value =
+                serde_json::from_str(&row.get::<_, String>(1)?).unwrap_or_default();
+            let gone = match action.as_str() {
+                ROLE_REMOVED if subject["name"] == role => true,
+                CONFIG_RELOADED => match subject["roles"].as_array() {
+                    Some(roles) => !roles.iter().any(|name| name == role),
+                    None => continue,
+                },
+                _ => continue,
+            };
+            return Ok(gone.then(|| {
+                format!("{role} was removed as a role: it is not in the config in force")
+            }));
+        }
+        Ok(None)
     }
 
     pub(super) fn record(

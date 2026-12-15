@@ -442,7 +442,7 @@ mod tests {
     use crate::service::reload::tests::{live, write};
     use crate::store::{LessonKind, NewLesson, NewPost, NewToken, PostKind};
     use crate::testing::TempDir;
-    use crate::types::Timestamp;
+    use crate::types::{TicketId, Timestamp};
 
     const CHARTER: &str = "# Scout\n\nScout the repos for stale tickets.\n\n## May decide\n\nWhich ticket to look at first.\n";
 
@@ -1213,6 +1213,132 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    /// A role set up with a `job_failed` park, a ticket parked with
+    /// owner and a store a request opened with that config: the role is
+    /// still in the request's config when the test takes it away.
+    fn stale_request(name: &str) -> (Live, Store, Store, TicketId) {
+        let dir = TempDir::new("roles-d", name);
+        let path = write(&dir, |text| text);
+        role_files(
+            &path,
+            "scout",
+            &(table("scout") + "parks = [\"job_failed\"]\n"),
+        );
+        let live = live(&path);
+        let store = store(&live);
+        let ticket = crate::store::testing::ticket(&store, "t", &[]).id;
+        let request = self::store(&live);
+        let parked = serde_json::json!({"step": "build", "reason": "spec_gap"});
+        assert_eq!(request.park_taker("spec_gap", ticket).unwrap(), "surveyor");
+        request.append_event(ticket, "parked", &parked).unwrap();
+        // Keep the directory for the test's length.
+        std::mem::forget(dir);
+        (live, store, request, ticket)
+    }
+
+    fn refused_for_scout(request: &Store, ticket: TicketId) {
+        let payload = serde_json::json!({"step": "build", "reason": "job_failed"});
+        let error = request
+            .append_event(ticket, "parked", &payload)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("scout was removed as a role"), "{error}");
+        let error = request
+            .move_park(ticket, "scout", "admin", "to scout", || Ok(()))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("scout was removed as a role"), "{error}");
+        let trigger = format!("ticket:{ticket}:merged");
+        let error = request
+            .add_commitment("scout", &trigger, "check it", 30)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("scout was removed as a role"), "{error}");
+        let error = request
+            .add_repeating_commitment("scout", "every:1h", "look", 30, Some(1000))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("scout was removed as a role"), "{error}");
+        // Nothing of the refused writes stayed.
+        assert_eq!(request.parks().unwrap().len(), 1);
+        assert_eq!(request.parks().unwrap()[0].taker, "surveyor");
+        let open = [CommitmentState::Open];
+        assert!(
+            request
+                .commitments(Some("scout"), &open)
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_park_move_or_repeating_commitment_for_a_removed_role_is_refused_and_leaves_nothing() {
+        let (live, store, request, ticket) = stale_request("late-move");
+        remove(&live, &store, &Shared::new(1), "admin", "scout").unwrap();
+        refused_for_scout(&request, ticket);
+        // The owner is no configured role and still takes a park.
+        request
+            .move_park(ticket, crate::store::OWNER, "admin", "to the owner", || {
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    /// `docs/design/settings.md` lets an admin edit `roles.d` and reload: a
+    /// role taken away that way is refused as one `yard role remove` took.
+    #[test]
+    fn a_role_removed_by_editing_roles_d_and_reloading_is_refused_too() {
+        let (live, store, request, ticket) = stale_request("late-edit");
+        let dir = live
+            .get()
+            .source
+            .clone()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .join(ROLES_DIR);
+        std::fs::remove_file(dir.join("scout.toml")).unwrap();
+        crate::service::reload::reload(&live, &store, &Shared::new(1), "admin").unwrap();
+        assert!(!live.get().role_names().contains(&"scout"));
+        refused_for_scout(&request, ticket);
+    }
+
+    /// A role `yard role remove` took away and an admin put back by hand,
+    /// then reloaded, is a configured role again: no `role.added` is
+    /// written, so the last CLI event must not decide.
+    #[test]
+    fn a_role_restored_by_hand_and_reloaded_takes_parks_and_commitments_again() {
+        let (live, store, _, ticket) = stale_request("restored");
+        let shared = Shared::new(1);
+        remove(&live, &store, &shared, "admin", "scout").unwrap();
+        let dir = live
+            .get()
+            .source
+            .clone()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .join(ROLES_DIR);
+        for entry in std::fs::read_dir(dir.join(REMOVED_DIR)).unwrap() {
+            let from = entry.unwrap().path();
+            let name = from.file_name().unwrap().to_str().unwrap().to_string();
+            let (stem, ext) = name.rsplit_once('.').unwrap();
+            let stem = stem.rsplit_once('-').unwrap().0;
+            std::fs::rename(&from, dir.join(format!("{stem}.{ext}"))).unwrap();
+        }
+        crate::service::reload::reload(&live, &store, &shared, "admin").unwrap();
+        assert!(live.get().role_names().contains(&"scout"));
+        let fresh = self::store(&live);
+        let trigger = format!("ticket:{ticket}:merged");
+        fresh
+            .add_commitment("scout", &trigger, "check it", 30)
+            .unwrap();
+        fresh
+            .move_park(ticket, "scout", "admin", "to scout", || Ok(()))
+            .unwrap();
+        assert_eq!(fresh.parks().unwrap()[0].taker, "scout");
     }
 
     #[test]
