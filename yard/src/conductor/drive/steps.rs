@@ -1092,10 +1092,58 @@ impl Conductor<'_> {
             reading,
             quotes,
             titles,
+            mut failed,
         } = result.output
         else {
             return Err(unusable(step, JobKind::Verify, result));
         };
+        // A cause `environment` with no failed command is no evidence the
+        // host failed (t-819): the form refuses it, and one that arrives
+        // anyway (an old brief, a form bypassed) is dropped, with its
+        // rejected `failed` entry. So is an `environment` cause that stands
+        // from before the evidence was asked for, when this verify leaves it
+        // out and no verify gave it a command. The finding keeps its earlier
+        // cause, or, when that one is `environment` with no command, takes
+        // `implementation` in the store and the event alike. It needs no
+        // quote and goes to a fix; this verify does not count it toward
+        // `finding_stuck` (D-819-1).
+        let evidenced = |id: &FindingId| {
+            facts
+                .verify_failed
+                .iter()
+                .any(|(known, text)| known == id && names_the_failure(text))
+        };
+        let mut refused: Vec<FindingId> = causes
+            .iter()
+            .filter(|(id, cause)| {
+                *cause == crate::store::Cause::Environment
+                    && !failed
+                        .iter()
+                        .any(|(known, text)| known == id && names_the_failure(text))
+            })
+            .map(|(id, _)| *id)
+            .collect();
+        for id in &open {
+            let stands = !causes.iter().any(|(known, _)| known == id)
+                && facts.causes.iter().any(|(known, cause)| {
+                    known == id && *cause == crate::store::Cause::Environment
+                });
+            if stands && !evidenced(id) {
+                refused.push(*id);
+            }
+        }
+        causes.retain(|(id, _)| !refused.contains(id));
+        failed.retain(|(id, _)| !refused.contains(id));
+        for id in &refused {
+            let environment = facts
+                .causes
+                .iter()
+                .any(|(known, cause)| known == id && *cause == crate::store::Cause::Environment);
+            if environment {
+                causes.push((*id, crate::store::Cause::Implementation));
+            }
+        }
+        let refused: Vec<FindingId> = refused.into_iter().filter(|id| open.contains(id)).collect();
         // An open finding needs a line, quoted from the verified
         // commit, that still shows it, and why the fix's test does
         // not cover it; without both it is unverified (D-203-1). A
@@ -1108,7 +1156,7 @@ impl Conductor<'_> {
                 .chain(&facts.causes)
                 .find(|(known, _)| known == id)
                 .is_some_and(|(_, cause)| *cause == crate::store::Cause::Environment);
-            if surveyor.contains(id) || environment {
+            if surveyor.contains(id) || environment || refused.contains(id) {
                 continue;
             }
             let quoted = match quotes.iter().find(|(known, _)| known == id) {
@@ -1198,6 +1246,16 @@ impl Conductor<'_> {
                     .copied()
                     .filter(|id| open.contains(id))
                     .collect(),
+                failed: failed
+                    .iter()
+                    .filter(|(id, _)| open.contains(id))
+                    .cloned()
+                    .collect(),
+                refused: refused
+                    .iter()
+                    .copied()
+                    .filter(|id| open.contains(id))
+                    .collect(),
                 open,
                 surveyor,
                 causes: causes.clone(),
@@ -1227,6 +1285,21 @@ impl Conductor<'_> {
         self.defer_for_red_main(ticket)?;
         Ok(())
     }
+}
+
+/// A verify's failed evidence, as the form writes it, "`<command>`: <last
+/// error line>", with both parts filled. One that arrives without them (a
+/// form bypassed) is no evidence the host failed (t-819).
+fn names_the_failure(text: &str) -> bool {
+    let Some(rest) = text.trim().strip_prefix('`') else {
+        return false;
+    };
+    // The command may hold backticks itself, so any "`:" may be the one
+    // that ends it: the text names the failure when some split leaves both
+    // parts filled.
+    rest.match_indices("`:").any(|(at, delimiter)| {
+        !rest[..at].trim().is_empty() && !rest[at + delimiter.len()..].trim().is_empty()
+    })
 }
 
 /// The names of the failed checks on a ready read; none on any other.

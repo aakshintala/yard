@@ -195,6 +195,22 @@ fn reason_cause(
                 format!("Merging main conflicts in {}.", files.join(", ")),
             ))
         }
+        // A verify's `environment` finding parks with no stopping job: its
+        // `seen` gives each failed command and last error line (t-819).
+        "environment" => {
+            let failed: Vec<&str> = seen
+                .lines()
+                .filter_map(|line| line.trim().strip_prefix("failed: "))
+                .collect();
+            let first = failed.first()?;
+            Some((
+                format!("the host or a tool failed: {first}"),
+                format!(
+                    "The verify says the host or a tool failed, not the change:\n{}",
+                    failed.join("\n")
+                ),
+            ))
+        }
         "pr_closed" => fixed("its pull request was closed without merging"),
         "nothing_built" => fixed("the builder made no change"),
         "stopped" => {

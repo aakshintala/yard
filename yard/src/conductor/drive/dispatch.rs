@@ -478,6 +478,71 @@ impl Conductor<'_> {
         Ok(self.append(ticket.id, &event)?)
     }
 
+    /// [`Self::step`]'s `Diagnose` arm, in its own frame (t-470).
+    fn diagnose_step(&self, at: StepRun<'_>, brief: String) -> Result<(), Halt> {
+        let StepRun {
+            step,
+            ticket,
+            facts,
+            ..
+        } = at;
+        let worktree = need(&facts.worktree, "a worktree")?;
+        let brief = self.with_earlier(brief, facts)?;
+        let (job, result) =
+            self.step_job(at, JobKind::Diagnose, worktree, brief, Vec::new(), None)?;
+        let JobOutput::Diagnosis(mut verdict) = result.output else {
+            return Err(unusable(step, JobKind::Diagnose, result));
+        };
+        // A test the diagnosis wrote is read from the worktree, so a
+        // build on another host has it (review-rounds.md, 2e).
+        if let Diagnosis::Confirmed {
+            written: true,
+            test_patch,
+            ..
+        } = &mut verdict
+        {
+            let diff = self.git.worktree_diff(worktree)?;
+            let lines = diff.lines().count();
+            let fault = match lines {
+                0 => Some("said it wrote a test, and the worktree's diff is empty".to_string()),
+                n if n > TEST_PATCH_LINES => Some(format!(
+                    "said it wrote one test, and the worktree's diff is {n} lines, \
+                     more than {TEST_PATCH_LINES}"
+                )),
+                _ => None,
+            };
+            if let Some(fault) = fault {
+                return Err(Halt::Park(ParkReport {
+                    step,
+                    reason: ParkReason::JobFailed,
+                    seen: format!("the diagnose job {fault}"),
+                    logs: vec![result.log],
+                }));
+            }
+            // The test must reach the wip ref, or a build on another
+            // host starts without it.
+            if let Some(failed) = self.store.held_event(ticket.id, WIP_FAILED) {
+                let error = failed["error"].as_str().unwrap_or_default();
+                return Err(Halt::Park(ParkReport {
+                    step,
+                    reason: ParkReason::JobFailed,
+                    seen: format!(
+                        "the diagnose job wrote a test, and saving the worktree failed: {error}"
+                    ),
+                    logs: vec![result.log],
+                }));
+            }
+            *test_patch = Some(diff);
+        }
+        let event = Event::Diagnosed {
+            job,
+            report: result.log,
+            verdict: Some(verdict),
+            node: self.job_node(ticket, facts, step, Brief::Diagnose),
+        };
+        Ok(self.append(ticket.id, &event)?)
+    }
+
     /// The park `events` place the ticket at, if any. Its own frame, so the
     /// folded `Facts` is not on [`Self::step`]'s stack.
     #[inline(never)]

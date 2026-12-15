@@ -793,6 +793,8 @@ impl Facts {
                     causes,
                     reading,
                     unquoted,
+                    failed,
+                    refused,
                     node,
                     ..
                 } => {
@@ -802,6 +804,22 @@ impl Facts {
                     for (id, cause) in causes {
                         facts.set_cause(*id, *cause);
                     }
+                    // A verify that keeps a finding `environment` may omit
+                    // the cause and its evidence, as its cause stands
+                    // (review-rounds.md, section 1d): the command an
+                    // earlier verify named stays for it, and fresh evidence
+                    // replaces it. A finding no longer `environment` keeps
+                    // none.
+                    let mut kept = std::mem::take(&mut facts.verify_failed);
+                    kept.retain(|(id, _)| {
+                        !failed.iter().any(|(given, _)| given == id)
+                            && facts
+                                .causes
+                                .iter()
+                                .any(|(known, cause)| known == id && *cause == Cause::Environment)
+                    });
+                    kept.extend(failed.iter().cloned());
+                    facts.verify_failed = kept;
                     let live = |ids: &[FindingId]| -> Vec<FindingId> {
                         let settled = &facts.settled;
                         ids.iter()
@@ -827,6 +845,12 @@ impl Facts {
                         .into_iter()
                         .filter(|id| facts.open_findings.contains(id) && !retried.contains(id))
                         .collect();
+                    let counted: Vec<FindingId> = facts
+                        .open_findings
+                        .iter()
+                        .copied()
+                        .filter(|id| !unquoted.contains(id) && !refused.contains(id))
+                        .collect();
                     facts.left_open = facts
                         .open_findings
                         .iter()
@@ -836,9 +860,10 @@ impl Facts {
                                 .iter()
                                 .find(|(known, _)| known == id)
                                 .map_or(0, |(_, count)| *count);
-                            (*id, before + u32::from(!unquoted.contains(id)))
+                            (*id, before + u32::from(counted.contains(id)))
                         })
                         .collect();
+                    facts.verify_counted = counted;
                     facts.fix_unverified = !unquoted.is_empty();
                     facts.unquoted = unquoted;
                 }
@@ -963,8 +988,15 @@ impl Facts {
                         && !facts.fix_unverified
                     {
                         facts.fix_unverified = true;
-                        facts.left_open.retain_mut(|(_, count)| {
-                            *count -= 1;
+                        // Only the findings that verify counted lose the
+                        // count: one it did not (its cause was refused, or
+                        // its quote missing) keeps what an earlier verify
+                        // gave it.
+                        let counted = std::mem::take(&mut facts.verify_counted);
+                        facts.left_open.retain_mut(|(id, count)| {
+                            if counted.contains(id) {
+                                *count = count.saturating_sub(1);
+                            }
                             *count > 0
                         });
                     }

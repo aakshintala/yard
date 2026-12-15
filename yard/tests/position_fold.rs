@@ -1115,6 +1115,8 @@ impl World {
                     open,
                     surveyor,
                     causes: Default::default(),
+                    failed: Vec::new(),
+                    refused: Vec::new(),
                 }
             }
             // GitHub refuses a merge now and then (405): the step is tried
@@ -1327,6 +1329,8 @@ fn any_event(rng: &mut Rng) -> Event {
             open: vec![finding],
             surveyor: rng.chance(50).then_some(finding).into_iter().collect(),
             causes: Default::default(),
+            failed: Vec::new(),
+            refused: Vec::new(),
         },
         21 => Event::FindingsSettled {
             findings: vec![finding],
@@ -1646,6 +1650,8 @@ fn the_ci_check_fails_on_a_merge_before_ci_on_the_fixed_head() {
         open: Vec::new(),
         surveyor: Vec::new(),
         causes: Default::default(),
+        failed: Vec::new(),
+        refused: Vec::new(),
     });
     assert!(!holds(
         &MERGE_NEEDS_CI_ON_THE_READ_HEAD,
