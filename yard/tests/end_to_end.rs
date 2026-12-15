@@ -118,6 +118,7 @@ impl World {
                 merge_check: None,
                 merge_method: Default::default(),
                 migrations: None,
+                generated: Vec::new(),
                 quota: Default::default(),
                 models: Default::default(),
                 holder: holder.to_string(),
@@ -351,6 +352,8 @@ use merge_repairs::{EditAtPick, file_world};
 
 #[path = "end_to_end/merge_follow_ups.rs"]
 mod merge_follow_ups;
+#[path = "end_to_end/merge_generated.rs"]
+mod merge_generated;
 
 #[path = "end_to_end/red_main.rs"]
 mod red_main;

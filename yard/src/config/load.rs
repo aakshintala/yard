@@ -134,7 +134,11 @@ fn put(table: &mut toml::Table, path: &[String], value: toml::Value) -> Result<(
             _ => return Err(format!("{} is not a table", path[..=n].join("."))),
         };
     }
-    at.insert(last.clone(), value);
+    // An empty list is a set role model of none (settings.md): the key goes.
+    match value.as_array().is_some_and(Vec::is_empty) {
+        true => at.remove(last),
+        false => at.insert(last.clone(), value),
+    };
     Ok(())
 }
 
@@ -378,6 +382,31 @@ impl Config {
             .collect()
     }
 
+    /// What a load from a file warns about in `generated`: each glob that
+    /// matches no file git tracks in the repo's clone under `clones`
+    /// (repos.md section 2). A repo with no clone on this host, or whose
+    /// clone git cannot list, is not checked.
+    pub fn generated_warnings(&self) -> Vec<String> {
+        let mut warnings = Vec::new();
+        for (name, repo) in &self.repos {
+            if repo.generated.is_empty() {
+                continue;
+            }
+            let Some(tracked) = tracked_files(&self.clones.join(name)) else {
+                continue;
+            };
+            for entry in &repo.generated {
+                if !tracked.iter().any(|path| entry.paths.matches(path)) {
+                    warnings.push(format!(
+                        "[repos.{name:?}] generated {:?} matches no file tracked in the repo",
+                        entry.paths.as_str()
+                    ));
+                }
+            }
+        }
+        warnings
+    }
+
     /// What a load from a file warns about until each role's table is
     /// moved: one line per `[roles.<name>]` table in the config file, naming
     /// the role and the file it moves to (`docs/design/roles.md`, Amendment
@@ -574,7 +603,13 @@ impl Config {
         })?;
         config.source = Some(absolute);
         config.role_files = role_files;
-        for warning in config.warnings().into_iter().chain(config.move_warnings()) {
+        let generated = config.generated_warnings();
+        for warning in config
+            .warnings()
+            .into_iter()
+            .chain(config.move_warnings())
+            .chain(generated)
+        {
             eprintln!("yard: config {}: {warning}", path.display());
         }
         // It parsed as a config, so it parses as a table.
@@ -688,6 +723,14 @@ impl Config {
                 if report.trim().is_empty() || outside {
                     return Err(serde::de::Error::custom(format!(
                         "[repos.{name:?}] test_report {report:?} is not a path inside the worktree"
+                    )));
+                }
+            }
+            for entry in &repo.generated {
+                if entry.regenerate.trim().is_empty() {
+                    return Err(serde::de::Error::custom(format!(
+                        "[repos.{name:?}] generated {:?} has an empty regenerate command",
+                        entry.paths.as_str()
                     )));
                 }
             }
@@ -860,6 +903,15 @@ impl Config {
             return Err(serde::de::Error::custom(format!(
                 "merge_lock_lease_secs is {}: it is from {MIN_MERGE_LOCK_LEASE_SECS} to 600",
                 config.merge_lock_lease_secs
+            )));
+        }
+        let move_secs = config.service.lane_wait_move_secs;
+        if move_secs != 0 && !LANE_WAIT_MOVE_SECS.contains(&move_secs) {
+            return Err(serde::de::Error::custom(format!(
+                "[service] lane_wait_move_secs is {move_secs}: it is 0, which turns the move off, \
+                 or {} to {}",
+                LANE_WAIT_MOVE_SECS.start(),
+                LANE_WAIT_MOVE_SECS.end()
             )));
         }
         if !(2..=50).contains(&config.dispatch_stop_after) {
@@ -1240,4 +1292,28 @@ fn table_order(text: &str, table: &str) -> Result<Vec<String>, toml::de::Error> 
     .collect();
     keys.sort_by_key(|key| key.span().start);
     Ok(keys.into_iter().map(toml::Spanned::into_inner).collect())
+}
+
+/// The files git tracks in the clone at `clone`, or `None` when there is no
+/// clone there or git cannot list it.
+fn tracked_files(clone: &Path) -> Option<Vec<String>> {
+    if !clone.is_dir() {
+        return None;
+    }
+    let output = std::process::Command::new("git")
+        .arg("-C")
+        .arg(clone)
+        .args(["ls-files", "-z"])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    Some(
+        text.split('\0')
+            .filter(|path| !path.is_empty())
+            .map(str::to_string)
+            .collect(),
+    )
 }
