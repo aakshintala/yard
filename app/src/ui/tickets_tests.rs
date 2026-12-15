@@ -5,7 +5,7 @@ use rune::Runtime;
 use super::*;
 use crate::client::Fetch;
 use crate::fixtures::Fake;
-use crate::ui_tests::{KEPT, MAC, PHONE, WIDE, NOW, compare, has, home_settled, kept, read, runtime, texts, until};
+use crate::ui_tests::{KEPT, MAC, PHONE, WIDE, NOW, compare, has, rect, home_settled, kept, read, runtime, texts, until};
 
 /// The width the ticket's rendered tests name for the Mac.
 const WIDEST: (f32, f32) = (1280.0, 800.0);
@@ -249,6 +249,25 @@ fn from_900_a_row_opens_a_card_beside_the_list_that_closes_or_opens_as_a_page() 
     assert!(read(&mut rt, |st| ticket_ready(st, "t-55")));
     click(&mut rt, "back");
     assert!(read(&mut rt, |st| matches!(st.top(), Screen::Tickets(_))));
+}
+
+#[test]
+fn the_card_sits_beside_the_list_at_every_width_from_900() {
+    for width in [900.0, 960.0, 1079.0, 1080.0, 1200.0] {
+        let mut rt = listed((width, 800.0));
+        click(&mut rt, "tickets-row-t-55");
+        until(&mut rt, |st| ticket_ready(st, "t-55"));
+        for _ in 0..60 {
+            rt.frame(1.0 / 60.0);
+        }
+        let main = rect(&rt, "main");
+        let card = rect(&rt, "card");
+        // Side by side with no overlap, the list keeping 320 and the card 240 at least.
+        assert!(card[0] >= main[0] + main[2] - 0.5, "{width}: main {main:?} card {card:?}");
+        assert!(main[2] >= 320.0 && card[2] >= 240.0, "{width}: main {main:?} card {card:?}");
+        assert!(card[0] + card[2] <= width + 0.5, "{width}: card {card:?}");
+        assert!(has(&rt, "tickets-row-t-55"), "{width}");
+    }
 }
 
 #[test]

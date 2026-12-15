@@ -388,6 +388,16 @@ fn rail_covers(st: &State) -> bool {
 
 /// The second card's width beside the Tickets list, at first (console-api.md, "Two cards").
 const CARD: f32 = 560.0;
+/// The Tickets list keeps this much beside the card, and the card is never under `CARD_MIN`:
+/// from 900 points the card is always beside the list, so in a window too narrow for 560 it
+/// takes what the list leaves (app.md, Tickets in the app).
+const LIST_MIN: f32 = 320.0;
+const CARD_MIN: f32 = 240.0;
+
+/// The second card's width when the left column leaves `room` points for the list and the card.
+fn card_width(room: f32) -> f32 {
+    CARD.min(room - LIST_MIN).max(CARD_MIN)
+}
 
 /// Whether `screen` is a ticket in the second card beside the Tickets list.
 fn ticket_card(screen: &Screen) -> bool {
@@ -796,12 +806,12 @@ fn wide(
     let side = rail.or(card);
     let left = st.widths.left();
     let drawn_width = side.map_or(width - left, |s| {
-        if !st.widths.beside(width) {
+        if ticket_card(s) {
+            width - left - card_width(width - left)
+        } else if !st.widths.beside(width) {
             width - left
-        } else if thread(s) {
-            width - left - st.widths.thread(width)
         } else {
-            width - left - CARD.min(width - left - 320.0)
+            width - left - st.widths.thread(width)
         }
     });
     // A place opened over another, as Your picture over Settings, goes back to it.
@@ -839,16 +849,16 @@ fn wide(
     let mut beside = None;
     if let (Some(t), false) = (side, system) {
         let is_card = ticket_card(t);
-        let w = if !st.widths.beside(width) {
+        let w = if is_card {
+            card_width(width - left)
+        } else if !st.widths.beside(width) {
             0.0
-        } else if is_card {
-            CARD.min(width - left - 320.0)
         } else {
             st.widths.thread(width)
         };
         let inner = if is_card {
             let own = Device {
-                pane: [if w > 0.0 { w } else { width - left }, device.pane[1]],
+                pane: [w, device.pane[1]],
                 ..device.clone()
             };
             draw(t, k, false, &own)
