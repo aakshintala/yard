@@ -217,6 +217,7 @@ pub(super) fn control(t: &Thread, thread: &client::Thread, wide: bool, k: &Kit) 
         return None;
     }
     let id = t.id;
+    let open = t.rail_open;
     if !wide {
         return Some(
             IconButton::new(&MORE)
@@ -233,14 +234,14 @@ pub(super) fn control(t: &Thread, thread: &client::Thread, wide: bool, k: &Kit) 
                 .label("Thread actions"),
         );
     }
-    let open = t.rail_open;
     let button = IconButton::new(&PANEL)
         .variant(IconButtonVariant::Ghost)
         .side(44.0)
         .help("Thread details")
         .expanded(open)
         .on_press(move |st: &mut State| {
-            let shut = st.rail.panel == Some(id);
+            // This screen's own state, not the id kept in `st.rail.panel`: Back leaves that behind.
+            let shut = open;
             close(st);
             if !shut {
                 st.rail.panel = Some(id);
@@ -464,6 +465,11 @@ mod tests {
     /// and the one it continues in, and a ticket of each kind in `refs[]`: parked on the
     /// owner, made here and open, three made here and done, and one named.
     fn served(fake: &Fake) {
+        served_with(fake, 0);
+    }
+
+    /// `served`, with `filler` long posts ahead of the rest.
+    fn served_with(fake: &Fake, filler: u64) {
         let mut thread: serde_json::Value =
             serde_json::from_str(crate::fixtures::thread::serve("/api/topics/30").unwrap()).unwrap();
         thread["id"] = 500.into();
@@ -474,6 +480,12 @@ mod tests {
         ask["answered"] = serde_json::Value::Null;
         ask["text"] = "Keep the Mac's queue as a spare?\nIt costs one lane.".into();
         posts.push(ask);
+        let mut long = posts.iter().find(|p| p["question"].is_null()).unwrap().clone();
+        long["text"] = "Filler. ".repeat(60).into();
+        for i in 0..filler {
+            long["id"] = (1000 + i).into();
+            posts.push(long.clone());
+        }
         thread["continues"] = serde_json::json!({"id": 80, "title": "The box's first week"});
         thread["continued_in"] = serde_json::json!([{"id": 85, "title": "The third worker"}]);
         let r = |id: &str, title: &str, state: &str, made: bool, waits: bool, shown: &str| {
@@ -623,14 +635,39 @@ mod tests {
     #[test]
     fn a_question_row_scrolls_to_its_post() {
         let fake = Arc::new(Fake::console());
-        served(&fake);
+        // Long posts after the question push it above the window: the thread opens at its end.
+        served_with(&fake, 30);
         let mut rt = opened(&fake, WIDE, 500);
+        let [_, y, _, h] = crate::ui_tests::rect(&rt, "post-34");
+        assert!(y < 0.0 || y + h > WIDE.1, "the question starts out of view: y {y}, h {h}");
         rt.click("thread-rail");
         rt.frame(1.0 / 60.0);
         rt.click("rail-row-2");
         rt.frame(1.0 / 60.0);
         assert!(!has(&rt, "rail-panel"));
         assert!(has(&rt, "post-34"), "the question is drawn");
+        let [_, y, _, h] = crate::ui_tests::rect(&rt, "post-34");
+        assert!(y >= 0.0 && y + h <= WIDE.1, "the question is in view: y {y}, h {h}");
+    }
+
+    #[test]
+    fn after_back_the_same_thread_opens_its_rail_on_the_first_press() {
+        let fake = Arc::new(Fake::console());
+        served(&fake);
+        let mut rt = opened(&fake, WIDE, 500);
+        rt.click("thread-rail");
+        rt.frame(1.0 / 60.0);
+        assert!(has(&rt, "rail-panel"));
+        rt.update(|st, _| crate::ui::back(st));
+        rt.frame(1.0 / 60.0);
+        rt.update(|st, _| {
+            super::super::open(st, crate::ui_tests::KEPT.into(), 500, "Opened".into())
+        });
+        crate::ui_tests::until(&mut rt, |st| matches!(st.top(), Screen::Thread(t) if t.id == 500));
+        rt.frame(1.0 / 60.0);
+        rt.click("thread-rail");
+        rt.frame(1.0 / 60.0);
+        assert!(has(&rt, "rail-panel"), "one press opens it");
     }
 
     #[test]
