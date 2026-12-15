@@ -119,6 +119,9 @@ pub struct Config {
     /// How long the repo's merge lock lasts without renewal; renewed at a
     /// third of it. Taken only when `merge_check` is set (t-473).
     pub merge_lock_lease: Duration,
+    /// The repo's `rerun_failed_checks`: `false`, a failed check parks
+    /// `ci_failed` once main is in the branch, with no rerun asked for.
+    pub rerun_failed_checks: bool,
     /// The repo's `[pull_requests]`: whether PRs open as drafts, with which
     /// labels, and the checks a draft's head is judged against (move.md,
     /// Amendment 2026-12-12, F9).
