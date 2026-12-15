@@ -56,3 +56,35 @@ fn a_merge_with_no_unused_save_notes_nothing() {
     assert_eq!(world.run(ticket), done());
     assert_eq!(notes_on(&world, ticket), Vec::<String>::new());
 }
+
+#[test]
+fn a_failed_look_for_an_unused_save_keeps_the_ref_until_a_retry_reads_it() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world.git.set_unused_save(Some(sha("s1")));
+    world.git.fail_next_unused_save();
+    let died = world.conductor("lane-a").run(ticket);
+    assert!(matches!(died, Err(ConductorError::Port(_))), "{died:?}");
+    // The ref is still there: nothing was deleted and nothing noted.
+    assert_eq!(world.git.deleted_branches(), Vec::<String>::new());
+    assert_eq!(notes_on(&world, ticket), Vec::<String>::new());
+
+    assert_eq!(world.run(ticket), done());
+    assert_eq!(notes_on(&world, ticket), [UNUSED]);
+}
+
+#[test]
+fn an_unused_save_is_noted_once_when_the_delete_stops_before_it_is_recorded() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world.git.set_unused_save(Some(sha("s1")));
+    world.git.fail_next_delete_after_deleting();
+    let died = world.conductor("lane-a").run(ticket);
+    assert!(matches!(died, Err(ConductorError::Port(_))), "{died:?}");
+    // The ref is gone, so a retry cannot read the save again: the note was
+    // written before the delete.
+    assert_eq!(notes_on(&world, ticket), [UNUSED]);
+
+    assert_eq!(world.run(ticket), done());
+    assert_eq!(notes_on(&world, ticket), [UNUSED]);
+}

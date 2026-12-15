@@ -123,27 +123,28 @@ impl Conductor<'_> {
         // Last, so the PR closed above can no longer reopen onto a deleted branch.
         // The branch's delete removes its wip ref too. A save in it that the
         // pushed head does not hold was never laid over for a job (parks.md
-        // section 3): the note says so, with the delete's event, so a retry
-        // does not post it twice. A failed look only loses the note.
+        // section 3): the note says so, recorded with `after_merge.save_unused`
+        // before the delete, so a retry after the ref is gone still has it and
+        // posts it once. A failed look is an error: the ref stays until a
+        // retry reads it.
         if !facts.branch_deleted {
-            let unused = self
-                .git
-                .unused_save(&ticket.repo, ticket.id, facts.pushed.as_ref())
-                .unwrap_or_else(|error| {
-                    eprintln!(
-                        "yardd: {}: the look for an unused save failed: {error}",
-                        ticket.id
-                    );
-                    None
-                });
-            let imported = ticket.branch.as_deref();
-            let branch = self.git.delete_branch(&ticket.repo, ticket.id, imported)?;
-            let row = Event::BranchDeleted { branch }
+            if !facts.save_unused
+                && let Some(save) =
+                    self.git
+                        .unused_save(&ticket.repo, ticket.id, facts.pushed.as_ref())?
+            {
+                let row = Event::SaveUnused {
+                    commit: save.clone(),
+                }
                 .to_record()
                 .map_err(StoreError::Json)?;
-            let note = unused.map(|save| format!("Saved work {} was not used", save.0));
-            self.store
-                .append_held_noting(self.held(ticket.id), &[row], note.as_deref())?;
+                let note = format!("Saved work {} was not used", save.0);
+                self.store
+                    .append_held_noting(self.held(ticket.id), &[row], Some(&note))?;
+            }
+            let imported = ticket.branch.as_deref();
+            let branch = self.git.delete_branch(&ticket.repo, ticket.id, imported)?;
+            self.append(ticket.id, &Event::BranchDeleted { branch })?;
         }
         // Closing, the event and the release are one transaction: a closed
         // ticket with no `after_merge.done` could never be claimed again to

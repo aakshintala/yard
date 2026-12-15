@@ -124,6 +124,8 @@ pub struct FakeGit {
     saves: Cell<u32>,
     /// The next `state` fails, as a worktree git cannot read.
     fail_state: Cell<bool>,
+    fail_unused_save: Cell<bool>,
+    fail_after_delete: Cell<bool>,
     /// What the remerge diff of every merge a job finishes shows, when set:
     /// its files, the binary conflicted files and the undone changes. Unset,
     /// each conflicted file shows with no line added or removed.
@@ -256,6 +258,8 @@ impl FakeGit {
             fail_save: Cell::new(false),
             saves: Cell::new(0),
             fail_state: Cell::new(false),
+            fail_unused_save: Cell::new(false),
+            fail_after_delete: Cell::new(false),
             remerge: RefCell::new(None),
             follow_up: RefCell::new(Vec::new()),
             diff_stat: RefCell::new(
@@ -365,6 +369,17 @@ impl FakeGit {
     /// Make the next `state` fail, as a worktree git cannot read.
     pub fn fail_next_state(&self) {
         self.fail_state.set(true);
+    }
+
+    /// Make the next `unused_save` fail, as a fetch of the wip ref that fails.
+    pub fn fail_next_unused_save(&self) {
+        self.fail_unused_save.set(true);
+    }
+
+    /// Make the next `delete_branch` delete the branch and its wip ref, then
+    /// fail, as a process that stopped before it recorded the delete.
+    pub fn fail_next_delete_after_deleting(&self) {
+        self.fail_after_delete.set(true);
     }
 
     /// How many times a close tried to save a worktree.
@@ -865,6 +880,12 @@ impl Git for FakeGit {
         _ticket: TicketId,
         _head: Option<&CommitSha>,
     ) -> Result<Option<CommitSha>, PortError> {
+        if self.fail_unused_save.replace(false) {
+            return Err(PortError::Failed {
+                port: "git",
+                message: "git fetch: connection reset".to_string(),
+            });
+        }
         Ok(self.unused_save.borrow().clone())
     }
 
@@ -1425,10 +1446,18 @@ impl Git for FakeGit {
         imported: Option<&str>,
     ) -> Result<String, PortError> {
         let branch = imported.map_or_else(|| located(ticket).branch, str::to_string);
+        // The wip ref goes with the branch, and the save in it.
+        self.unused_save.borrow_mut().take();
         let mut deleted = self.deleted.borrow_mut();
         // Deleting a branch already gone adds nothing.
         if !deleted.contains(&branch) {
             deleted.push(branch.clone());
+        }
+        if self.fail_after_delete.replace(false) {
+            return Err(PortError::Failed {
+                port: "git",
+                message: "stopped after the delete".to_string(),
+            });
         }
         Ok(branch)
     }

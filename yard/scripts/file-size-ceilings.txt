@@ -1195,8 +1195,8 @@
 1803 yard/src/worker/runner.rs
 # t-802: the folded resolutions carry merge_commit and the follow-up commits
 1968 yard/tests/position_fold.rs
-# t-659: the unset park_clean clear skips a target holding tracked files, and its test (F-3512)
-6798 yard/src/ports/git/live.rs
+# t-747: the reroot makes its worktree beside its path and moves it in with the kept save, a restore waits out a merge in progress, and their live tests
+6877 yard/src/ports/git/live.rs
 # t-659: Lanes::clear_build takes the park_clean paths, as merged with main again
 2796 yard/src/service/mod.rs
 # t-646 (D-646-1): take_wait bounds a slot take by what is left of slot run's cap
@@ -1213,9 +1213,9 @@
 1811 app/src/ui_tests.rs
 # t-802: the fake git names the commits after a merge, makes a merge read clean and undoes a renumber commit
 1536 yard/src/ports/git/fake.rs
-# t-747: the fake keeps a reroot's save aside, records each restore and answers the unused-save look
-1577 yard/src/ports/git/fake.rs
-# t-747: the worker carries the restore of a kept save and the unused-save look
-1525 yard/src/worker/protocol.rs
+# t-747: the fake can fail the unused-save look and stop after a delete, for the save-note retry tests
+1606 yard/src/ports/git/fake.rs
+# t-747: a tombstoned ticket's worker still answers the unused-save look
+1527 yard/src/worker/protocol.rs
 # t-747: the runner dispatches the restore of a kept save and the unused-save look
 1811 yard/src/worker/runner.rs

@@ -581,6 +581,11 @@ pub enum Event {
     /// After merge, third sub-step: the worktree and its build output are gone.
     #[serde(rename = "after_merge.worktree_removed")]
     WorktreeRemoved { path: std::path::PathBuf },
+    /// After merge, before the branch's delete removes its wip ref: that ref
+    /// held a save the pushed head lacks. Recorded with the ticket's note, so
+    /// a retry after the delete still has the commit and notes nothing twice.
+    #[serde(rename = "after_merge.save_unused")]
+    SaveUnused { commit: CommitSha },
     /// After merge, the remote lane branch is gone.
     #[serde(rename = "after_merge.branch_deleted")]
     BranchDeleted { branch: String },

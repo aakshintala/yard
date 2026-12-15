@@ -129,6 +129,29 @@ fn a_push_after_remove_worktree_and_delete_branch_fails_and_the_branch_stays_gon
 }
 
 #[test]
+fn the_look_for_an_unused_save_answers_after_the_worktree_is_removed() {
+    use crate::ports::git::Worktree;
+    use crate::types::CommitSha;
+
+    let dir = temp_dir("unused_save");
+    seed_repo(&dir);
+    let (_worker, _listener, mut yardd, _thread) = connected(&dir);
+    let repo = "example/widgets".to_string();
+    let _: Worktree = git_ok(&mut yardd, 1, GitCall::Worktree { repo: repo.clone() });
+    let _: Worktree = git_ok(
+        &mut yardd,
+        2,
+        GitCall::RemoveWorktree { repo: repo.clone() },
+    );
+    // A close removes the worktree before it looks for a save the branch's
+    // delete would drop (t-747): the removal's tombstone must not refuse it.
+    let unused: Option<CommitSha> = git_ok(&mut yardd, 3, GitCall::UnusedSave { repo, head: None });
+    assert_eq!(unused, None);
+    yardd.drop_connection();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn a_ticket_placed_on_the_host_again_after_its_worktree_was_removed_takes_git_calls() {
     use crate::ports::git::Worktree;
 

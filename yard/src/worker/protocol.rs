@@ -471,7 +471,8 @@ impl GitCall {
     }
 
     /// Whether the call is one of those a closed ticket still takes: the
-    /// removals, clearing its build output, deleting its saved ref 30 days
+    /// removals, clearing its build output, reading its wip ref for an unused
+    /// save before the branch's delete removes it, deleting its saved ref 30 days
     /// on, and the save a close
     /// retries. A close that died after the worktree went but before it
     /// recorded that retries the save, which finds no worktree and does
@@ -481,6 +482,7 @@ impl GitCall {
             self,
             GitCall::RemoveWorktree { .. }
                 | GitCall::ClearBuild { .. }
+                | GitCall::UnusedSave { .. }
                 | GitCall::DeleteBranch { .. }
                 | GitCall::SaveClosed { .. }
                 | GitCall::ClosedWorkflows { .. }

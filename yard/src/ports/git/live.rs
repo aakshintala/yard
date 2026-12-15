@@ -901,6 +901,11 @@ impl LiveGit {
     ) -> Result<(), PortError> {
         self.git(dir, &["read-tree", "-m", "-u", "HEAD", files])?;
         self.git(dir, &["reset", "--quiet"])?;
+        self.move_into_place(clone, dir, path)
+    }
+
+    /// Moves the worktree at `dir` to `path`.
+    fn move_into_place(&self, clone: &Path, dir: &Path, path: &Path) -> Result<(), PortError> {
         let args: [&OsStr; 4] = [
             "worktree".as_ref(),
             "move".as_ref(),
@@ -1904,21 +1909,30 @@ impl Git for LiveGit {
             fs::create_dir_all(parent)
                 .map_err(|error| failed(format!("{}: {error}", parent.display())))?;
         }
-        // `--force`: the branch may still be checked out at the old root of
-        // this clone, which is not this one's to remove.
+        // A worktree that keeps a save is made beside its path, with the
+        // note of the save in its git dir, and moved into place once both
+        // are there: a crash never leaves the real path usable without the
+        // note. `--force`: the branch may still be checked out at the old
+        // root of this clone, which is not this one's to remove.
+        let dir = if over.is_some() {
+            &staging
+        } else {
+            &located.path
+        };
         let add = [
             "worktree".as_ref(),
             "add".as_ref(),
             "--force".as_ref(),
             "--quiet".as_ref(),
-            located.path.as_os_str(),
+            dir.as_os_str(),
             located.branch.as_ref(),
         ];
         self.git::<&OsStr>(&clone, &add)?;
         if let Some(save) = over {
-            let kept = self.kept_save(&located.path)?;
+            let kept = self.kept_save(dir)?;
             fs::write(&kept, format!("{save}\n"))
                 .map_err(|error| failed(format!("{}: {error}", kept.display())))?;
+            self.move_into_place(&clone, dir, &located.path)?;
         }
         // The lock is held: set the clone's extension here, the rest in the worktree.
         self.git(&clone, &["config", "extensions.worktreeConfig", "true"])?;
@@ -1937,6 +1951,16 @@ impl Git for LiveGit {
             return Ok(None);
         };
         let save = save.trim().to_string();
+        // A merge in progress (a repair job's) keeps the index its job
+        // resolves: laying files over it would refuse, or lose the
+        // resolution. The save stays kept for the next job after the merge
+        // is committed.
+        if self
+            .run(path, &["rev-parse", "--verify", "--quiet", "MERGE_HEAD"])?
+            .success
+        {
+            return Ok(None);
+        }
         // The save's change against its parent, merged onto the head as it is
         // now. Exit 1 is a conflict: the tree is written with its markers.
         let base = format!("--merge-base={save}^");
@@ -4580,6 +4604,121 @@ mod tests {
             "upstream\n"
         );
         assert_eq!(sandbox.git.restore_saved(&worktree).unwrap(), None);
+    }
+
+    /// The worktree `dirty` made, saved and lost, rerooted from its save.
+    fn rerooted_from_a_save(sandbox: &Sandbox) -> (Worktree, CommitSha) {
+        let (worktree, commit) = dirty(sandbox);
+        sandbox.git.push(&worktree).unwrap();
+        sandbox.git.save_wip(&worktree).unwrap();
+        let clone = sandbox.git.clones.join(REPO);
+        let path = worktree.path.to_str().unwrap().to_string();
+        sandbox.run(&clone, &["worktree", "remove", "--force", &path]);
+        sandbox.run(&clone, &["branch", "-D", "yard/t-7"]);
+        (worktree, commit)
+    }
+
+    fn locate_wip(sandbox: &Sandbox) -> Worktree {
+        let located = sandbox
+            .git
+            .locate(REPO, TICKET, &elsewhere(), None, &Start::Wip)
+            .unwrap();
+        let Located::Rerooted { worktree, .. } = located else {
+            panic!("{located:?}")
+        };
+        worktree
+    }
+
+    #[test]
+    fn a_save_conflicting_with_a_merged_head_is_laid_over_as_conflict_markers() {
+        let sandbox = Sandbox::new();
+        rerooted_from_a_save(&sandbox);
+        // Main changes the file the save also changes; the branch's own
+        // commits leave it alone, so the merge of main is clean.
+        sandbox.push_to_main("other", "README", "from main\n");
+        let worktree = locate_wip(&sandbox);
+        let MergeMain::Merged(merged) = sandbox.git.merge_main(&worktree).unwrap() else {
+            panic!("main did not merge")
+        };
+        assert!(sandbox.git.restore_saved(&worktree).unwrap().is_some());
+        assert_eq!(sandbox.git.head(&worktree.path).unwrap(), merged);
+        let readme = fs::read_to_string(worktree.path.join("README")).unwrap();
+        assert!(readme.contains("<<<<<<<"), "{readme}");
+        assert!(readme.contains("from main"), "{readme}");
+        assert!(readme.contains("changed"), "{readme}");
+        // The rest of the save came over whole, and it is consumed.
+        assert_eq!(
+            fs::read_to_string(worktree.path.join("untracked")).unwrap(),
+            "two\n"
+        );
+        assert_eq!(sandbox.git.restore_saved(&worktree).unwrap(), None);
+    }
+
+    #[test]
+    fn a_merge_repair_with_a_kept_save_keeps_its_merge_and_gets_the_save_after_it() {
+        let sandbox = Sandbox::new();
+        rerooted_from_a_save(&sandbox);
+        // Main changes a file the branch's own commit made: the merge of
+        // main conflicts and is left in progress for a repair job.
+        sandbox.push_to_main("other", "committed", "from main\n");
+        let worktree = locate_wip(&sandbox);
+        let MergeMain::Conflict { paths, .. } = sandbox.git.merge_main(&worktree).unwrap() else {
+            panic!("main merged")
+        };
+        assert_eq!(paths, ["committed"]);
+        // The repair job's start: nothing is laid over the unresolved merge,
+        // and its markers are as the merge left them.
+        let before = fs::read_to_string(worktree.path.join("committed")).unwrap();
+        assert!(sandbox.git.restore_saved(&worktree).unwrap().is_none());
+        assert_eq!(
+            fs::read_to_string(worktree.path.join("committed")).unwrap(),
+            before
+        );
+        assert!(before.contains("<<<<<<<"), "{before}");
+        assert!(!worktree.path.join("untracked").exists());
+        // The merge resolved and committed, the next job gets the save.
+        sandbox.write(&worktree.path, "committed", "resolved\n");
+        sandbox.run(&worktree.path, &["add", "committed"]);
+        sandbox.run(&worktree.path, &["commit", "--quiet", "--no-edit"]);
+        assert!(sandbox.git.restore_saved(&worktree).unwrap().is_some());
+        assert_eq!(
+            fs::read_to_string(worktree.path.join("untracked")).unwrap(),
+            "two\n"
+        );
+        assert_eq!(
+            fs::read_to_string(worktree.path.join("committed")).unwrap(),
+            "resolved\n"
+        );
+    }
+
+    #[test]
+    fn a_reroot_that_stopped_before_it_was_in_place_is_made_again_with_its_save() {
+        let sandbox = Sandbox::new();
+        rerooted_from_a_save(&sandbox);
+        let worktree = locate_wip(&sandbox);
+        // The process stopped with the worktree made beside its path and not
+        // yet moved: the real path is not usable, the staging one is.
+        let clone = sandbox.git.clones.join(REPO);
+        let staging = super::restoring(&worktree.path);
+        sandbox.run(
+            &clone,
+            &[
+                "worktree",
+                "move",
+                worktree.path.to_str().unwrap(),
+                staging.to_str().unwrap(),
+            ],
+        );
+        assert!(!worktree.path.exists());
+        let again = locate_wip(&sandbox);
+        assert_eq!(again.path, worktree.path);
+        assert!(!sandbox.git.changed(&again).unwrap());
+        assert!(sandbox.git.restore_saved(&again).unwrap().is_some());
+        assert_eq!(
+            fs::read_to_string(again.path.join("untracked")).unwrap(),
+            "two\n"
+        );
+        assert!(!staging.exists());
     }
 
     #[test]
