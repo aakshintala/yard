@@ -234,7 +234,7 @@ impl Channel {
     }
 
     /// A send got no answer and no read has yet found that it did not go through.
-    fn checking(&self) -> bool {
+    pub(super) fn checking(&self) -> bool {
         self.unsure.as_ref().is_some_and(|u| u.check != Check::Missing)
     }
 
@@ -930,6 +930,7 @@ fn list(c: &Channel, k: &Kit) -> El {
         .grow(1.0)
         .min_h(0.0)
         .scroll(ScrollSpec::stick_bottom())
+        .keyboard_dismiss_mode(rune::KeyboardDismissMode::OnDrag)
         .on_layout(|st: &mut State, rect: [f32; 4]| {
             if let Some(c) = find(st) {
                 c.view = Some(rect);
@@ -941,7 +942,7 @@ fn list(c: &Channel, k: &Kit) -> El {
 
 /// The foot: the button for threads with new replies off screen, why a send failed, the open
 /// panel, the files attached, and the box. A drop on it attaches to the box.
-fn foot(c: &Channel, k: &Kit, phone: bool) -> El {
+fn foot(c: &Channel, k: &Kit, device: &Device) -> El {
     let mut out = col()
         .key("compose-foot")
         .w_full()
@@ -977,9 +978,7 @@ fn foot(c: &Channel, k: &Kit, phone: bool) -> El {
     if let Some(panel) = compose::panel(&c.draft, &c.names, pick, k) {
         out = out.child(panel);
     }
-    if let Some(chips) = attach::chips(&c.files, Target::NewThread, c.sending, k) {
-        out = out.child(chips);
-    }
+    let chips = attach::chips(&c.files, Target::NewThread, c.sending, k);
     let hooks = compose::Hooks {
         edit,
         changed,
@@ -987,15 +986,13 @@ fn foot(c: &Channel, k: &Kit, phone: bool) -> El {
         send,
         paste,
     };
-    let buttons = attach::buttons(Target::NewThread, phone, c.sending, k);
-    out.child(compose::view(
-        &c.draft,
-        c.sending,
-        c.checking(),
-        buttons,
-        hooks,
-        k,
-    ))
+    if device.phone {
+        return out.child(super::phone_box::channel(c, chips, hooks, device, k));
+    }
+    let attach = attach::button(Target::NewThread, c.sending, k);
+    let (sending, checking) = (c.sending, c.checking());
+    out.children(chips)
+        .child(compose::view(&c.draft, sending, checking, attach, hooks, k))
 }
 
 pub fn view(c: &Channel, k: &Kit, back: bool, device: &Device) -> El {
@@ -1006,7 +1003,7 @@ pub fn view(c: &Channel, k: &Kit, back: bool, device: &Device) -> El {
         .child(super::hide::head(c, back, k))
         .child(el().w_full().h(1.0).fill(k.c.border_muted).a11y_hidden())
         .child(list(c, k))
-        .child(foot(c, k, device.phone))
+        .child(foot(c, k, device))
 }
 
 #[cfg(test)]
@@ -1182,7 +1179,8 @@ mod tests {
     fn the_box_has_no_role_control_and_no_chip() {
         let fake = Arc::new(Fake::console());
         let rt = opened(&fake, PHONE, "channel-identities");
-        assert!(has(&rt, "compose-text") && has(&rt, "compose-send"));
+        // On iPhone, Send shows once the box holds text (app.md, The box on iPhone).
+        assert!(has(&rt, "compose-text") && !has(&rt, "compose-send"));
         assert!(!has(&rt, "compose-panel"));
         let words = texts(&rt);
         for gone in ["Roles", "Let triage choose", "Piece of work"] {
@@ -1941,7 +1939,8 @@ mod tests {
         });
         assert!(texts(&rt).contains(&"This may not have sent.".to_owned()));
         assert!(channel(&mut rt, |c| c.checking()), "Send is not offered");
-        assert!(texts(&rt).contains(&"Checking".to_owned()));
+        // iPhone's Send is an arrow: held, it is dimmed rather than saying "Checking".
+        assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("compose-send") && e.disabled));
         rt.click("compose-send");
         rt.frame(1.0 / 60.0);
         assert!(!channel(&mut rt, |c| c.sending), "a press does nothing");
@@ -1951,7 +1950,7 @@ mod tests {
             tick(st);
         });
         until(&mut rt, settled);
-        assert!(texts(&rt).contains(&"Send".to_owned()));
+        assert!(!channel(&mut rt, |c| c.checking()), "Send is offered again");
         assert_eq!(channel(&mut rt, |c| c.draft.text().to_owned()), "hi");
         assert!(sent(&fake).is_empty(), "nothing is sent without a press");
     }

@@ -157,6 +157,10 @@ fn answer(at: u64) -> impl Fn(&mut State, &mut Tx) + 'static {
         if let Some(th) = d.threads.last() {
             let (topic, title) = (th.topic as u64, th.title.clone());
             thread::open(st, origin, topic, title, tx);
+            // On iPhone a kept draft shows as its first line until the box is the card.
+            if st.device.phone {
+                st.boxed = Some(super::attach::Target::Reply(topic));
+            }
             return tx.focus_when_shown("reply", false);
         }
         let (taker, id) = (t.taker.clone(), t.id.clone());
@@ -164,6 +168,10 @@ fn answer(at: u64) -> impl Fn(&mut State, &mut Tx) + 'static {
         // A draft the owner left is kept; the ticket's reference is put at its head.
         if let Some((_, Screen::Channel(c))) = st.screens.last_mut() {
             c.draft.lead_with(&format!("{id}:"));
+        }
+        // The led draft is not empty: the box must be the card for its field to take focus.
+        if st.device.phone {
+            st.boxed = Some(super::attach::Target::NewThread);
         }
         tx.focus_when_shown("compose-text", false);
     }
