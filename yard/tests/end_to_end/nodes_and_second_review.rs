@@ -586,6 +586,7 @@ fn an_unpark_with_a_ruling_closes_the_undecided_finding_it_rules_on() {
         preexisting: Vec::new(),
         causes: Vec::new(),
         elsewhere: Vec::new(),
+        failed: Vec::new(),
     };
     world
         .jobs
