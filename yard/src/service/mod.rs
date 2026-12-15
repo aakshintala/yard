@@ -12,6 +12,7 @@ pub mod console;
 mod daemon;
 pub mod dead_holds;
 pub mod deploy_pick;
+pub mod drops;
 pub mod gate;
 pub mod hold;
 pub mod hosts;
@@ -103,6 +104,9 @@ pub struct Shared {
     /// What the console tells the notification sender: which device's
     /// console is in view, and the tests asked for.
     pub push: Arc<crate::push::Hub>,
+    /// The log of dropped and refused connections, one line per peer and
+    /// reason per minute.
+    pub drops: drops::Drops,
 }
 
 /// The longest reason a pause may carry, in bytes.
@@ -323,6 +327,7 @@ impl Shared {
             tokens: TokenCache::default(),
             read_local_gauges: std::sync::atomic::AtomicBool::new(false),
             push: Arc::default(),
+            drops: drops::Drops::default(),
         }
     }
 
