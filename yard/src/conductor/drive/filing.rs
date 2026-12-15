@@ -576,6 +576,15 @@ mod workflow_edit_text_tests {
             changes: Vec::new(),
         };
         let report = workflow_edit(Step::Push, &CommitSha("abc".to_string()), &edits, None);
-        assert!(report.seen.contains("yard park bundle"), "{}", report.seen);
+        let seen = &report.seen;
+        assert!(
+            seen.contains("`yard park bundle <ticket> --out <file>`"),
+            "{seen}"
+        );
+        assert!(seen.contains("`yard gh-token --workflows`"), "{seen}");
+        assert!(seen.contains("your own clone"), "{seen}");
+        for banned in ["git -C", "in the lane", "lane's worktree", "cd "] {
+            assert!(!seen.contains(banned), "{banned}: {seen}");
+        }
     }
 }
