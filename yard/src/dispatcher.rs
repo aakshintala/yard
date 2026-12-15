@@ -153,9 +153,6 @@ pub struct Dispatcher {
     unplaced_log: Box<dyn Fn(&str) + Send>,
     /// The `[quota] feed`'s background reader.
     quota_feed: quota_feed::Reader,
-    /// Since when each worker's host, connected with a free lane, has
-    /// served none of the repos with ready tickets (D-820-1).
-    serves_none_since: BTreeMap<String, Timestamp>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -198,7 +195,6 @@ impl Dispatcher {
             releases: release::Reads::default(),
             unplaced_log: Box::new(|line| eprintln!("{line}")),
             quota_feed: quota_feed::Reader::live(),
-            serves_none_since: BTreeMap::new(),
         };
         dispatcher.start_releases();
         Ok(dispatcher)

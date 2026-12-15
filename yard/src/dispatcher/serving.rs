@@ -9,8 +9,8 @@ impl Dispatcher {
     /// one alert, once the host is connected with free lanes and has served
     /// none of the repos with ready tickets for [`SERVES_NONE_AFTER_MS`];
     /// closed, with nothing posted, as soon as it serves one, has no free
-    /// lane or is not connected. A repo counts when it has a ready ticket
-    /// not marked for another host.
+    /// lane or is not connected. A repo counts when it has a ready ticket,
+    /// whatever host it is marked for.
     pub(super) fn read_serving(&mut self) {
         let ready = match self.store.ready_ordered() {
             Ok(ready) => ready,
@@ -25,16 +25,18 @@ impl Dispatcher {
             let name = serves_none_condition(&host);
             let kept = match self.serves_none(&host, &ready) {
                 Ok(Some(detail)) => {
-                    let since = *self.serves_none_since.entry(host.clone()).or_insert(now);
-                    match now.0 - since.0 >= SERVES_NONE_AFTER_MS {
-                        true => self.store.serves_none_open(&host, &detail).map(|_| ()),
-                        false => Ok(()),
-                    }
+                    // Kept in the store: a restart does not restart the wait.
+                    self.store.serves_none_since(&host, now).and_then(|since| {
+                        match now.0 - since.0 >= SERVES_NONE_AFTER_MS {
+                            true => self.store.serves_none_open(&host, &detail).map(|_| ()),
+                            false => Ok(()),
+                        }
+                    })
                 }
-                Ok(None) => {
-                    self.serves_none_since.remove(&host);
-                    self.store.condition_close(&name).map(|_| ())
-                }
+                Ok(None) => self
+                    .store
+                    .serves_none_clear(&host)
+                    .and_then(|()| self.store.condition_close(&name).map(|_| ())),
                 Err(error) => Err(error),
             };
             if let Err(error) = kept {
@@ -70,11 +72,12 @@ impl Dispatcher {
         }
         let mut missed: BTreeMap<&str, &str> = BTreeMap::new();
         for (ticket, _) in ready {
-            if ticket.host_mark.as_deref().is_some_and(|mark| mark != host) {
-                continue;
-            }
             if !capacity.repos.contains(&ticket.repo) {
                 missed.insert(&ticket.repo, "no clone");
+            } else if ticket.host_mark.as_deref().is_some_and(|mark| mark != host) {
+                // A clone of its repo: the host serves it, whoever the
+                // ticket is marked for.
+                return Ok(None);
             } else if mark_bars(&self.config, &self.shared, ticket, host, false).is_some() {
                 missed.insert(&ticket.repo, "only_marked");
             } else {

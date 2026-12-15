@@ -808,3 +808,26 @@ fn serves_none_names_only_marked_and_reopens_with_one_more_alert() {
     assert!(s.condition().is_none(), "closed once disconnected");
     assert_eq!(s.alerts().len(), 2, "nothing posted on close");
 }
+
+/// A ready ticket marked for another host still names its repo: a host with
+/// a free lane and no clone of it serves none of the repos with ready
+/// tickets, so the condition opens and the alert names the repo.
+#[test]
+fn serves_none_counts_a_repo_whose_only_ticket_is_marked_for_another_host() {
+    let mut s = serving("serves-none-other-mark", false);
+    let from = s.rig.from.clone();
+    let ready = s.rig.store.ready_ordered().unwrap();
+    let id = ready[0].0.id;
+    s.rig.store.set_host_mark(id, Some(&from), "admin").unwrap();
+    s.rig.tick();
+    s.rig.advance(600);
+    s.rig.tick();
+    let open = s.condition().expect("open");
+    let detail = format!("Serves none of {} (no clone)", s.repo);
+    assert_eq!(open.detail.as_deref(), Some(detail.as_str()));
+    assert_eq!(s.alerts().len(), 1);
+    // A clone of it closes the condition, whoever the ticket is marked for.
+    s.capacity(vec![s.repo.clone()], false);
+    s.rig.tick();
+    assert!(s.condition().is_none());
+}

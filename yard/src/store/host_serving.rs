@@ -4,9 +4,12 @@
 //! tick; the store opens it with its one alert to the coordinator, and
 //! closes it with nothing posted.
 
+use rusqlite::params;
+
 use super::conditions::ResetFlag;
 use super::posts::{NewPost, PostKind};
 use super::{Store, StoreError};
+use crate::types::Timestamp;
 
 /// How long a host serves none of the ready repos before the condition
 /// opens: longer than a worker's first heartbeat and repo scan. A constant,
@@ -30,6 +33,31 @@ pub fn serves_none_host(name: &str) -> Option<&str> {
 }
 
 impl Store {
+    /// Since when `host` has served none of the ready repos: `now` when it
+    /// had not been marked, else the time kept, which survives a restart.
+    pub fn serves_none_since(&self, host: &str, now: Timestamp) -> Result<Timestamp, StoreError> {
+        let conn = &self.conn;
+        conn.execute(
+            "INSERT OR IGNORE INTO host_serves_none_since (host, since) VALUES (?1, ?2)",
+            params![host, now.0],
+        )?;
+        let since = conn.query_row(
+            "SELECT since FROM host_serves_none_since WHERE host = ?1",
+            params![host],
+            |row| row.get(0),
+        )?;
+        Ok(Timestamp(since))
+    }
+
+    /// Forget `host`'s mark: it serves a ready repo, or has no free lane.
+    pub fn serves_none_clear(&self, host: &str) -> Result<(), StoreError> {
+        self.conn.execute(
+            "DELETE FROM host_serves_none_since WHERE host = ?1",
+            params![host],
+        )?;
+        Ok(())
+    }
+
     /// Open `host`'s `serves_none` condition naming `detail` (as "Serves
     /// none of <repo> (no clone)"), and on the opening alone send the
     /// coordinator one alert naming the host, the repos and the reason, in
@@ -66,5 +94,31 @@ impl Store {
             })?;
             Ok(true)
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_since_time_is_kept_until_cleared() {
+        let store = Store::in_memory(std::sync::Arc::new(
+            crate::ports::clock::fake::FakeClock::new(Timestamp(1)),
+        ))
+        .unwrap();
+        assert_eq!(
+            store.serves_none_since("a", Timestamp(5)).unwrap(),
+            Timestamp(5)
+        );
+        assert_eq!(
+            store.serves_none_since("a", Timestamp(99)).unwrap(),
+            Timestamp(5)
+        );
+        store.serves_none_clear("a").unwrap();
+        assert_eq!(
+            store.serves_none_since("a", Timestamp(99)).unwrap(),
+            Timestamp(99)
+        );
     }
 }
