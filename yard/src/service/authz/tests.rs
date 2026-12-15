@@ -1254,3 +1254,17 @@ fn the_store_answers_from_the_claim_and_the_record() {
     clock.advance(Duration::from_secs(61));
     assert_eq!(Facts::holder(&store, ticket).unwrap(), None);
 }
+
+/// A verify's brief and its token agree: the ending brief every model job
+/// gets offers `yard slot run`, so the reviewer token must permit it.
+#[test]
+fn a_verify_brief_offers_slot_run_only_when_the_token_permits_it() {
+    let offered = include_str!("../../../briefs/ending.md").contains("yard slot run");
+    let slot = command(&["slot", "run", "--job", "t-530-verify-1", "--", "true"]);
+    let reviewer = Actor::Identity("reviewer:t-530".to_string());
+    let permitted = authorize(&reviewer, &slot, &holding(), &config()).is_ok();
+    assert!(
+        !offered || permitted,
+        "the brief offers `yard slot run` but the reviewer token refuses it"
+    );
+}

@@ -323,7 +323,7 @@ The trial of this design needs these numbers, each from the store:
 - spec.md 4.4: the step list is the default pipeline; "Each step is a fresh model job" and the fix-job sentence are replaced by section 4.
 - contracts.md, Events: each node event gains `node` and `outcome`; `command.done`, `command.failed`; `job.ended` {`job`, `outcome`, `handoff`}; `check.done` gains `receipt`; `job.model_picked` gains `session` and `why`. "How the position is derived" opens with the walk of the graph.
 - contracts.md, Migrations: `handoffs`, `check_receipts`; `sessions.kind` gains `lane`.
-- identities.md section 2: `job end` for a lane on its own job, and a new identity, the reviewer job's token, which permits only `job end` on its own job; `pipeline show` for every identity; `check forget` and `pipeline check` for a role.
+- identities.md section 2: `job end` for a lane on its own job, and a new identity, the reviewer job's token, which permits `job end` on its own job and `slot run` for it, and nothing else (DECISION-797-1); `pipeline show` for every identity; `check forget` and `pipeline check` for a role.
 - parks.md: reasons `question` and `pipeline_changed`. identities.md: `ticket place` for a role. contracts.md: `ticket.placed`.
 - descriptions.md: the PR's description is built from `changed`, `check`, `left_out` and `weakened` of the newest author handoff.
 - review-rounds.md sections 1c and 3: the claim lines and `EVIDENCE` blocks become form fields; the limits are unchanged.
