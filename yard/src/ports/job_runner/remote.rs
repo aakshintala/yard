@@ -1389,7 +1389,8 @@ impl JobRunner for RemoteJobRunner {
         // A job its worker stopped before it wrote anything has no files, so
         // no local copy to mark: say so as the worker's, naming its host, not
         // as a missing path on this side (t-849).
-        if ended.files.is_empty() {
+        // One whose dir exists from an earlier partial copy is marked as before.
+        if ended.files.is_empty() && !self.policy.state().join(key).is_dir() {
             return Err(failed(format!(
                 "worker {}: job {key} ended ({}) with no files to copy",
                 self.host,

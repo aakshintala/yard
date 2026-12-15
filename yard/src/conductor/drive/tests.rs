@@ -754,15 +754,17 @@ fn a_repair_brief_leaves_out_a_ruling_that_stopped_holding() {
     assert!(brief.contains("no longer holds"), "{brief}");
 }
 
-/// t-849: a stop of a job on a remote host whose result cannot be copied
-/// names the host and no path of yardd's own `jobs/` dir.
-#[test]
-fn a_failed_result_of_a_remote_job_names_the_host_not_a_local_jobs_path() {
+/// A runner for a fake remote host "lane-host" whose worker answers `result`
+/// with `ended` and a `cancel` with an error saying `cancel_error`.
+fn t849_runner(
+    dir: &std::path::Path,
+    ended: crate::worker::protocol::Ended,
+    cancel_error: &str,
+) -> crate::ports::job_runner::remote::RemoteJobRunner {
     use crate::ports::job_runner::live::LiveJobRunner;
     use crate::ports::job_runner::remote::{Connection, RemoteJobRunner, Workers, no_lane_token};
-    use crate::ports::job_runner::{JobHandle, JobOutput, JobRunner, JobState, Usage};
-    use crate::worker::protocol::{Ended, Message};
-    use crate::worker::tests::{RIGHT, temp_dir, worker_config};
+    use crate::worker::protocol::{CallError, Message};
+    use crate::worker::tests::{RIGHT, worker_config};
     use std::io::{BufReader, Write};
     use std::net::{TcpListener, TcpStream};
     use std::sync::Arc;
@@ -778,45 +780,111 @@ fn a_failed_result_of_a_remote_job_names_the_host_not_a_local_jobs_path() {
             receiving.receive(message);
         }
     });
-    // A worker that answers `result` with a stopped job that has no files.
     let mut replies = server.try_clone().unwrap();
+    let cancel_error = cancel_error.to_string();
     std::thread::spawn(move || {
         let mut reader = BufReader::new(server);
         while let Ok(Some(message)) = crate::worker::read(&mut reader) {
-            if let Message::Result { id, .. } = message {
-                let ended = Ended {
-                    state: JobState::Failed,
-                    exit: "stopped".to_string(),
-                    log: "text".to_string(),
-                    tokens: None,
-                    usage: Usage::default(),
-                    cut: true,
-                    output: JobOutput::None,
-                    files: Vec::new(),
-                };
-                let ok = serde_json::to_value(ended).unwrap();
-                replies
-                    .write_all(Message::Reply { id, ok }.line().as_bytes())
-                    .unwrap();
-            }
+            let line = match message {
+                Message::Result { id, .. } => Message::Reply {
+                    id,
+                    ok: serde_json::to_value(&ended).unwrap(),
+                },
+                Message::Cancel { id, .. } => Message::Error {
+                    id,
+                    error: CallError {
+                        kind: "failed".to_string(),
+                        message: cancel_error.clone(),
+                        wait_secs: None,
+                    },
+                },
+                _ => continue,
+            };
+            replies.write_all(line.line().as_bytes()).unwrap();
         }
     });
     let workers = Arc::new(Workers::default());
     assert!(workers.insert(connection));
-    let dir = temp_dir("t849");
-    let runner = RemoteJobRunner {
+    RemoteJobRunner {
         workers,
         host: "lane-host".to_string(),
         lane_token: no_lane_token(),
-        policy: LiveJobRunner::new(worker_config(&dir, "127.0.0.1:1", RIGHT).live()),
+        policy: LiveJobRunner::new(worker_config(dir, "127.0.0.1:1", RIGHT).live()),
         review: None,
         order_review: None,
         send_mid_run: true,
-    };
+    }
+}
+
+fn t849_ended(files: Vec<crate::worker::protocol::JobFile>) -> crate::worker::protocol::Ended {
+    use crate::ports::job_runner::{JobOutput, JobState, Usage};
+    crate::worker::protocol::Ended {
+        state: JobState::Failed,
+        exit: "stopped".to_string(),
+        log: "text".to_string(),
+        tokens: None,
+        usage: Usage::default(),
+        cut: true,
+        output: JobOutput::None,
+        files,
+    }
+}
+
+/// t-849: a stop of a job on a remote host that fails names the worker's own
+/// error, and a result that cannot be copied names the host; neither names a
+/// path of yardd's own `jobs/` dir.
+#[test]
+fn a_failed_stop_of_a_remote_job_names_the_host_not_a_local_jobs_path() {
+    use crate::ports::job_runner::{JobHandle, JobRunner};
+    use crate::worker::tests::temp_dir;
+    let dir = temp_dir("t849");
+    let runner = t849_runner(&dir, t849_ended(Vec::new()), "worker lane-host: no such job");
+    let key = "t-1-build-1000-1";
+    let stop = runner.stop(key).unwrap_err().to_string();
+    assert!(stop.contains("lane-host"), "{stop}");
+    assert!(!stop.contains("jobs/"), "{stop}");
+    // No files and no local dir: the worker's, naming its host.
     let error = runner
-        .result(&JobHandle("t-1-build-1000-1".to_string()))
+        .result(&JobHandle(key.to_string()))
         .unwrap_err()
         .to_string();
     assert!(error.contains("lane-host"), "{error}");
     assert!(!error.contains("jobs/"), "{error}");
+}
+
+/// t-849: a job with no files whose local dir exists (a partial copy before)
+/// still gets its exit mark and returns, as before.
+#[test]
+fn a_remote_job_ended_with_no_files_marks_its_existing_local_dir() {
+    use crate::ports::job_runner::{JobHandle, JobRunner};
+    use crate::worker::tests::temp_dir;
+    let dir = temp_dir("t849-empty");
+    let runner = t849_runner(&dir, t849_ended(Vec::new()), "x");
+    let key = "t-1-build-1000-1";
+    std::fs::create_dir_all(runner.policy.state().join(key)).unwrap();
+    runner.result(&JobHandle(key.to_string())).unwrap();
+    let exit = std::fs::read_to_string(runner.policy.state().join(key).join("exit")).unwrap();
+    assert_eq!(exit, "stopped");
+}
+
+/// t-849: an exit mark that cannot be written names the job and the host.
+#[test]
+fn a_remote_exit_mark_that_cannot_be_written_names_the_job_and_host() {
+    use crate::ports::job_runner::{JobHandle, JobRunner};
+    use crate::worker::protocol::JobFile;
+    use crate::worker::tests::temp_dir;
+    let dir = temp_dir("t849-exit");
+    let file = JobFile {
+        name: "stderr".to_string(),
+        bytes: 0,
+    };
+    let runner = t849_runner(&dir, t849_ended(vec![file]), "x");
+    let key = "t-1-build-1000-1";
+    std::fs::create_dir_all(runner.policy.state().join(key).join("exit")).unwrap();
+    let error = runner
+        .result(&JobHandle(key.to_string()))
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("lane-host"), "{error}");
+    assert!(error.contains(key), "{error}");
 }
