@@ -1049,8 +1049,8 @@
 9427 yard/src/worker/tests.rs
 # t-265: the limits leave the code (settings 2) and the merge of main
 19394 yard/tests/end_to_end.rs
-# t-265: the limits leave the code (settings 2) and the merge of main
-2832 yard/tests/job_end.rs
+# t-703: tests for `yard session reset t-<n>` on a lane, and a closed ticket's refusal
+2892 yard/tests/job_end.rs
 # t-265: the limits leave the code (settings 2) and the merge of main; a test that a set limits.spend_factor is the admission brake's factor
 12693 yard/tests/service.rs
 # t-554: after merging main, the notes field and module sit on top of main's growth
