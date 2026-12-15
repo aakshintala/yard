@@ -99,9 +99,13 @@ pub fn view(p: Parts, device: &Device, k: &Kit) -> El {
         .gap(6.0)
         .on_focus_within_change(move |st: &mut State, on: bool, _: &mut Tx| within(st, to, on));
     // Chips show above the box in both states: above the row, and in the card above the text.
-    let out = match p.chips {
-        Some(chips) => out.child(chips),
-        None => out,
+    let (out, chips) = if focused {
+        (out, p.chips)
+    } else {
+        match p.chips {
+            Some(chips) => (out.child(chips), None),
+            None => (out, None),
+        }
     };
     let shell = |b: El| {
         b.key("phone-shell")
@@ -127,6 +131,7 @@ pub fn view(p: Parts, device: &Device, k: &Kit) -> El {
                 .pb(4.0)
                 .gap(4.0)
                 .radius(20.0)
+                .children(chips)
                 .child(field)
                 .child(controls),
         )
@@ -283,7 +288,8 @@ pub fn reply(
         field_key: "reply",
         label: "Reply",
         text: t.draft.text.clone(),
-        full: !t.draft.text.trim().is_empty() || !t.files.is_empty(),
+        // A picked option makes Send answer ready with no note, so the row offers Send too.
+        full: !t.draft.text.trim().is_empty() || !t.files.is_empty() || t.cards.pick.is_some(),
         ready: send.0,
         send_key: "send",
         send_label: send.1,
@@ -330,7 +336,7 @@ pub fn paste_shown(st: &State, to: Target) -> bool {
     }
     match (st.top(), to) {
         (Screen::Thread(t), Target::Reply(id)) if t.id == id => {
-            t.draft.text.trim().is_empty() && t.files.is_empty()
+            t.draft.text.trim().is_empty() && t.files.is_empty() && t.cards.pick.is_none()
         }
         (Screen::Channel(c), Target::NewThread) => c.draft.blank() && c.files.is_empty(),
         _ => false,
@@ -488,10 +494,19 @@ pub(crate) mod tests {
         let mut rt = opened(&fake, PHONE, 10);
         focus(&mut rt);
         paste(&mut rt, &"line\n".repeat(40));
-        // The height springs to its new size.
-        for _ in 0..90 {
+        // The height springs to its new size: wait until it stops changing.
+        let mut last = -1.0;
+        let mut settled = false;
+        for _ in 0..600 {
             frame(&mut rt);
+            let now = rect(&rt, "reply")[3];
+            if (now - last).abs() < 0.01 {
+                settled = true;
+                break;
+            }
+            last = now;
         }
+        assert!(settled, "the field's height never settled: {last}");
         let field = rect(&rt, "reply");
         assert!(field[3] > 100.0, "it grew: {field:?}");
         assert!(
@@ -515,9 +530,110 @@ pub(crate) mod tests {
         rt.click("attach-file");
         frame(&mut rt);
         assert!(rt.file_dialog().is_some(), "the files picker");
+        assert_eq!(last_pick(), Some(From::Files));
         rt.resolve_file_dialog_files(None).unwrap();
         frame(&mut rt);
         assert!(!has(&rt, "attach-file"), "the menu closed");
+    }
+
+    fn last_pick() -> Option<From> {
+        crate::platform::LAST_PICK.with(|l| l.get())
+    }
+
+    #[test]
+    fn photo_in_the_menu_reaches_the_photo_picker() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened(&fake, PHONE, 10);
+        assert_eq!(last_pick(), None);
+        rt.click("attach-plus");
+        frame(&mut rt);
+        rt.click("attach-photo");
+        frame(&mut rt);
+        assert_eq!(last_pick(), Some(From::Photos), "the photo library");
+        assert!(rt.file_dialog().is_some());
+        rt.resolve_file_dialog_files(None).unwrap();
+        frame(&mut rt);
+        assert!(!has(&rt, "attach-photo"), "the menu closed");
+    }
+
+    #[test]
+    fn a_tap_outside_the_card_ends_focus_and_brings_the_bar_back() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened(&fake, PHONE, 10);
+        focus(&mut rt);
+        assert!(!has(&rt, "home-bar"));
+        let [x, y, w, h] = rect(&rt, "thread-posts");
+        rt.pointer_down(x + w / 2.0, y + h / 4.0);
+        rt.pointer_up(x + w / 2.0, y + h / 4.0);
+        frame(&mut rt);
+        frame(&mut rt);
+        assert!(!has(&rt, "phone-controls"), "the card ended");
+        assert!(has(&rt, "home-bar"));
+    }
+
+    #[test]
+    fn a_scroll_of_the_posts_ends_focus_and_brings_the_bar_back() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened(&fake, PHONE, 10);
+        focus(&mut rt);
+        assert!(!has(&rt, "home-bar"));
+        let [x, y, w, h] = rect(&rt, "thread-posts");
+        let (cx, cy) = (x + w / 2.0, y + h / 2.0);
+        rt.pointer_down(cx, cy);
+        for step in 1..=6 {
+            rt.pointer_move(cx, cy - 12.0 * step as f32);
+            frame(&mut rt);
+        }
+        rt.pointer_up(cx, cy - 72.0);
+        frame(&mut rt);
+        frame(&mut rt);
+        assert!(!has(&rt, "phone-controls"), "the card ended");
+        assert!(has(&rt, "home-bar"));
+    }
+
+    #[test]
+    fn a_chip_sits_inside_the_focused_card_above_the_field() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened(&fake, PHONE, 10);
+        pick_file(&mut rt);
+        let path = std::env::temp_dir().join(format!("phone-chip-{}.txt", std::process::id()));
+        std::fs::write(&path, "x").unwrap();
+        rt.resolve_file_dialog_files(Some(vec![path.clone()]))
+            .unwrap();
+        frame(&mut rt);
+        focus(&mut rt);
+        assert!(has(&rt, "phone-controls"), "focused");
+        for _ in 0..60 {
+            frame(&mut rt);
+        }
+        let (card, chip, field) = (
+            rect(&rt, "phone-shell"),
+            rect(&rt, "chip-0"),
+            rect(&rt, "reply"),
+        );
+        let _ = std::fs::remove_file(path);
+        assert!(
+            chip[1] >= card[1] && chip[1] + chip[3] <= card[1] + card[3],
+            "{chip:?} in {card:?}"
+        );
+        assert!(
+            chip[1] + chip[3] <= field[1] + 0.5,
+            "above the text: {chip:?} {field:?}"
+        );
+    }
+
+    #[test]
+    fn a_picked_option_offers_send_answer_in_the_unfocused_row_with_no_note() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened(&fake, PHONE, 10);
+        rt.update(|st, _| {
+            if let Screen::Thread(t) = st.top_mut() {
+                t.cards.pick = Some((1, "Yes".into()));
+            }
+        });
+        frame(&mut rt);
+        assert!(!has(&rt, "phone-controls"));
+        assert!(has(&rt, "send") && !has(&rt, "attach-paste"));
     }
 
     #[test]
