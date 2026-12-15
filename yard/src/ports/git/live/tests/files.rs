@@ -118,7 +118,7 @@ fn exists_on_base_fetches_and_finds_only_files_on_main() {
     let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
     sandbox.write(&worktree.path, "docs/branch.md", "branch only\n");
     sandbox.git.commit(&worktree, "t-7: add a doc").unwrap();
-    sandbox.git.push(&worktree).unwrap();
+    sandbox.git.push(&worktree, None).unwrap();
     sandbox.push_to_main("other", "docs/units.md", "seconds\n");
 
     let on_base = |path: &str| sandbox.git.exists_on_base(REPO, path).unwrap();
