@@ -453,6 +453,7 @@ impl Console {
             );
             let mut out = Timed::new(stream, self.timeout);
             if let Err(error) = write(&mut out, &answer, method == "HEAD", true) {
+                // Logged through the limiter `drops::tests` tests, as an OS failure cannot be made on demand.
                 dropped(&format!("its answer could not be written: {error}"));
             }
             return;
@@ -518,6 +519,7 @@ impl Console {
         };
         let mut out = Timed::new(stream, self.timeout);
         if let Err(error) = write(&mut out, &answer, method == "HEAD", api) {
+            // As above: logged through the limiter `drops::tests` tests.
             dropped(&format!("its answer could not be written: {error}"));
         }
     }

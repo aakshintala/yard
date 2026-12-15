@@ -270,6 +270,7 @@ impl Listener {
                 }
             };
             let peer = tcp_peer(&stream);
+            // Every drop here and in `connection`, OS failures too, logs through `Drops::note` (tested in drops.rs).
             let dropped = |reason: String| me.shared.drops.note(&peer, &reason);
             if unregistered.fetch_add(1, Ordering::SeqCst) >= MAX_UNREGISTERED {
                 unregistered.fetch_sub(1, Ordering::SeqCst);
@@ -291,8 +292,7 @@ impl Listener {
                 stream: Some(clone),
             };
             let us = me.clone();
-            // No thread for it: the closure drops with its place and the
-            // connection, and the loop goes on.
+            // No thread for it: the closure drops with its place; the loop goes on.
             let spawned = std::thread::Builder::new().spawn(move || us.connection(stream, place));
             if let Err(error) = spawned {
                 dropped(format!("no thread for its connection: {error}"));

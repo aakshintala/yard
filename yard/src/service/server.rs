@@ -180,6 +180,7 @@ impl Server {
         let mut answer = serde_json::to_vec(&response).unwrap_or_default();
         answer.push(b'\n');
         if let Err(error) = write_by(&stream, &answer, Instant::now() + self.response_timeout) {
+            // An OS failure cannot be made on demand: it logs through the limiter `drops::tests` tests.
             let reason = format!("its answer could not be written: {error}");
             self.shared.drops.note(&peer, &reason);
         }
