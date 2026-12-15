@@ -223,6 +223,9 @@ pub(super) fn conductor_config(
             |repo| config.repo_check_timeout(repo),
         ),
         migrations: settings.and_then(|repo| repo.migrations.clone()),
+        generated: settings
+            .map(|repo| repo.generated.clone())
+            .unwrap_or_default(),
         pr_template: config.templates.pr(repo).clone(),
         briefs: config.briefs_for(repo),
         title_max: config.tickets.title_max,
