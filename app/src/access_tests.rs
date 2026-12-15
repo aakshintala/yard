@@ -312,10 +312,10 @@ fn text_follows_the_devices_text_size() {
         let roles = rt
             .elements()
             .into_iter()
-            .find(|e| e.text.as_deref() == Some("Roles"));
+            .find(|e| e.text.as_deref() == Some("Direct"));
         roles
             .and_then(|e| e.text_size)
-            .expect("Home draws the Roles heading")[1]
+            .expect("Home draws the Direct heading")[1]
     };
     let mut heights = Vec::new();
     for scale in SIZES {

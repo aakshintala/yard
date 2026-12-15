@@ -1,40 +1,46 @@
 home "" 0 28 300 772 bg=#c0c0c0 ink=#202020
-home-title "Yard" 16 40 268 21 bg=#c0c0c0 ink=#202020
-home-status "0 of 4 lanes busy · fiber green · yard green" 16 63 268 12 bg=#c0c0c0 ink=#404040
-side-search "" 16 83 268 32 bg=#a0a0a0 ink=#404040 label="Search"
-- "Search" 28 89 209 20 bg=#a0a0a0 ink=#404040
-- "⌘K" 247 93 25 12 bg=#a0a0a0 ink=#606060
-home-list "" 0 123 300 604 bg=#c0c0c0 ink=#202020
-needs-you "" 0 123 300 36 bg=#c0c0c0 ink=#604000 label="Needs you"
-- "Needs you" 16 131 251 20 bg=#c0c0c0 ink=#604000
-- "3" 277 135 7 12 bg=#c0c0c0 ink=#604000
-- "Roles" 0 159 300 32 bg=#c0c0c0 ink=#606060
-- "Coordinator" 48 200 221 20 bg=#c0c0c0 ink=#202020
-- "1" 279 204 5 12 bg=#c0c0c0 ink=#202020
-- "Surveyor" 48 238 236 20 bg=#c0c0c0 ink=#202020
-- "Flywheel" 48 276 236 20 bg=#c0c0c0 ink=#202020
-- "Switchyard" 48 314 236 20 bg=#c0c0c0 ink=#202020
-- "Design" 48 352 236 20 bg=#c0c0c0 ink=#202020
-- "Channels" 0 381 300 32 bg=#c0c0c0 ink=#606060
-- "#" 16 421 22 20 bg=#c0c0c0 ink=#606060
-- "General" 48 421 221 20 bg=#c0c0c0 ink=#202020
-- "1" 279 425 5 12 bg=#c0c0c0 ink=#202020
-- "◇" 16 457 22 20 bg=#c0c0c0 ink=#606060
-- "Identities" 48 457 221 20 bg=#c0c0c0 ink=#202020
-- "1" 279 461 5 12 bg=#c0c0c0 ink=#202020
-- "◇" 16 493 22 20 bg=#c0c0c0 ink=#606060
-- "Eval" 48 493 221 20 bg=#c0c0c0 ink=#202020
-- "1" 279 497 5 12 bg=#c0c0c0 ink=#202020
-- "◇" 16 529 22 20 bg=#c0c0c0 ink=#606060
-- "Fiber cutover" 48 529 236 20 bg=#c0c0c0 ink=#202020
-- "◇" 16 565 22 20 bg=#c0c0c0 ink=#606060
-- "Release notes" 48 565 236 20 bg=#c0c0c0 ink=#202020
-- "≈" 16 601 22 20 bg=#c0c0c0 ink=#606060
-- "Flaky tests" 48 601 236 20 bg=#c0c0c0 ink=#202020
-side-system "" 0 728 300 36 bg=#c0c0c0 ink=#202020 label="System"
-- "System" 16 736 46 20 bg=#c0c0c0 ink=#202020
-side-settings "" 0 764 300 36 bg=#c0c0c0 ink=#202020 label="Settings"
-- "Settings" 16 772 50 20 bg=#c0c0c0 ink=#202020
+home-title "Yard" 16 40 30 21 bg=#c0c0c0 ink=#202020
+home-health "" 54 44 14 14 bg=#006020 ink=#c0c0c0 label="Yard running"
+- "✓" 57 45 10 12 bg=#006020 ink=#c0c0c0
+side-search "" 16 69 268 32 bg=#a0a0a0 ink=#404040 label="Search"
+- "Search" 28 75 209 20 bg=#a0a0a0 ink=#404040
+- "⌘K" 247 79 25 12 bg=#a0a0a0 ink=#606060
+home-list "" 0 109 300 659 bg=#c0c0c0 ink=#202020
+needs-you "" 0 109 300 36 bg=#c0c0c0 ink=#202020 label="Inbox, 3"
+- "Inbox" 16 117 251 20 bg=#c0c0c0 ink=#202020
+- "3" 277 121 7 12 bg=#c0c0c0 ink=#604000
+- "Channels" 0 145 300 32 bg=#c0c0c0 ink=#606060
+- "#" 16 185 22 20 bg=#c0c0c0 ink=#606060
+- "General" 48 185 221 20 bg=#c0c0c0 ink=#202020
+- "1" 279 189 5 12 bg=#c0c0c0 ink=#202020
+- "◇" 16 221 22 20 bg=#c0c0c0 ink=#606060
+- "Identities" 48 221 221 20 bg=#c0c0c0 ink=#202020
+- "1" 279 225 5 12 bg=#c0c0c0 ink=#202020
+- "◇" 16 257 22 20 bg=#c0c0c0 ink=#606060
+- "Eval" 48 257 221 20 bg=#c0c0c0 ink=#202020
+- "1" 279 261 5 12 bg=#c0c0c0 ink=#202020
+- "◇" 16 293 22 20 bg=#c0c0c0 ink=#606060
+- "Fiber cutover" 48 293 236 20 bg=#c0c0c0 ink=#202020
+- "◇" 16 329 22 20 bg=#c0c0c0 ink=#606060
+- "Release notes" 48 329 236 20 bg=#c0c0c0 ink=#202020
+- "≈" 16 365 22 20 bg=#c0c0c0 ink=#606060
+- "Flaky tests" 48 365 236 20 bg=#c0c0c0 ink=#202020
+- "Direct" 0 393 300 32 bg=#c0c0c0 ink=#606060
+- "Coordinator" 48 434 236 20 bg=#c0c0c0 ink=#202020
+- "Surveyor" 48 472 236 20 bg=#c0c0c0 ink=#202020
+- "Flywheel" 48 510 236 20 bg=#c0c0c0 ink=#202020
+- "Switchyard" 48 548 236 20 bg=#c0c0c0 ink=#202020
+- "Design" 48 586 236 20 bg=#c0c0c0 ink=#202020
+- "Yard" 0 615 300 32 bg=#c0c0c0 ink=#606060
+home-tickets "" 0 647 300 36 bg=#c0c0c0 ink=#202020 label="Tickets"
+- "Tickets" 16 655 251 20 bg=#c0c0c0 ink=#202020
+- "9" 277 659 7 12 bg=#c0c0c0 ink=#404040
+home-system "" 0 683 300 36 bg=#c0c0c0 ink=#202020 label="System"
+- "System" 16 691 268 20 bg=#c0c0c0 ink=#202020
+home-reports "" 0 719 300 36 bg=#c0c0c0 ink=#202020 label="Reports"
+- "Reports" 16 727 268 20 bg=#c0c0c0 ink=#202020
+side-settings "" 8 772 33 24 bg=#c0c0c0 ink=#202020 label="Settings"
+- "⚙" 20 774 9 20 bg=#c0c0c0 ink=#202020
 main "" 300 28 900 772 bg=#c0c0c0 ink=#202020
 system "" 300 28 900 772 bg=#c0c0c0 ink=#202020
 - "System" 316 42 50 21 bg=#c0c0c0 ink=#202020

@@ -632,6 +632,7 @@ mod tests {
         for (size, name) in [(WIDE, "system-1200"), (PHONE, "system-phone")] {
             let fake = Arc::new(Fake::console());
             let mut rt = home(&fake, size);
+            crate::ui_tests::inbox(&mut rt);
             assert!(shows(&rt, "An answer a role recorded in your name waits for you to confirm."), "{name}: {:?}", texts(&rt));
             click(&mut rt, "needs-recorded");
             assert!(has(&rt, "system") && has(&rt, "confirm-D-131-1"));

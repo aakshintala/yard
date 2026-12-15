@@ -284,6 +284,7 @@ mod tests {
     }
 
     fn open_thread(rt: &mut rune::Runtime<State>) {
+        crate::ui_tests::inbox(rt);
         rt.click("owed-1");
         until(
             rt,

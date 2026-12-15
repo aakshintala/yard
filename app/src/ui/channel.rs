@@ -858,7 +858,8 @@ fn day_line(words: String, k: &Kit) -> El {
 
 fn list(c: &Channel, k: &Kit) -> El {
     let nav = c.nav.as_ref();
-    let mut rows = col().w_full().grow(1.0).justify_end().pb(8.0).child(
+    // Chat is at most 860 points wide, centred in the column (console-api.md, "The Mac's shell, from 900px").
+    let mut rows = col().w_full().max_w(CHAT).grow(1.0).justify_end().pb(8.0).child(
         // The top of the list: once it is on screen, the page of older threads is read.
         el().key("channel-top").w_full().h(1.0).on_layout(
             |st: &mut State, [_, y, _, _]: [f32; 4]| {
@@ -929,6 +930,7 @@ fn list(c: &Channel, k: &Kit) -> El {
         .w_full()
         .grow(1.0)
         .min_h(0.0)
+        .items_center()
         .scroll(ScrollSpec::stick_bottom())
         .on_layout(|st: &mut State, rect: [f32; 4]| {
             if let Some(c) = find(st) {
@@ -1006,8 +1008,16 @@ pub fn view(c: &Channel, k: &Kit, back: bool, device: &Device) -> El {
         .child(super::hide::head(c, back, k))
         .child(el().w_full().h(1.0).fill(k.c.border_muted).a11y_hidden())
         .child(list(c, k))
-        .child(foot(c, k, device.phone))
+        .child(
+            row()
+                .w_full()
+                .justify_center()
+                .child(foot(c, k, device.phone).max_w(CHAT)),
+        )
 }
+
+/// The widest chat is drawn, the list and the box under it alike.
+const CHAT: f32 = 860.0;
 
 #[cfg(test)]
 #[path = "channel_files_tests.rs"]

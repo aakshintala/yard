@@ -130,12 +130,7 @@ fn every_screen(size: (f32, f32)) -> Vec<(&'static str, Runtime<State>)> {
     settled(&mut rt);
     out.push(("field", rt));
     let mut rt = crate::ui_tests::home_owing(7, size);
-    let key = if has(&rt, "needs-more") {
-        "needs-more"
-    } else {
-        "needs-you"
-    };
-    click(&mut rt, key);
+    crate::ui_tests::inbox(&mut rt);
     settled(&mut rt);
     out.push(("needs", rt));
     out.push(("passkey", settings(&["settings-passkey-2"])));
@@ -341,7 +336,10 @@ fn no_screen_draws_anything_in_the_band() {
                     Screen::Ticket(_) => "ticket",
                     Screen::TicketSheet(_) => "ticket-sheet",
                 });
-                assert_eq!(opened, name, "the screen opened at {size:?}");
+                // From 900 points Home is the left column, with General open beside it.
+                let beside = name == "home" && size.0 >= crate::ui::WIDE;
+                let expected = if beside { "channel" } else { name };
+                assert_eq!(opened, expected, "the screen opened at {size:?}");
                 let image = name == "image";
                 // The image covers the window with the buttons over it (D-430-1): it has no
                 // band, and only what it draws on top of the picture stays clear of them.
@@ -375,7 +373,8 @@ fn the_phone_has_no_band() {
         assert_eq!(y, 0.0, "{name}");
         match name {
             "image" => assert_eq!(rect(&rt, "image-bar")[1], 0.0),
-            "home" => assert_eq!(rect(&rt, "home-title")[1].round(), 14.0, "as before t-430"),
+            // The large title (t-786) starts 2 points higher than the old one did before t-430.
+            "home" => assert_eq!(rect(&rt, "home-title")[1].round(), 12.0, "the large title"),
             _ => {}
         }
         layout.push_str(&layout_of(name, &rt));
