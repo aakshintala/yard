@@ -5,6 +5,7 @@ mod cpu;
 mod error_counts;
 mod harness_waits;
 mod host_fit;
+mod lane_wait_moves;
 mod limits;
 mod main_fix;
 mod main_read;
@@ -306,8 +307,8 @@ fn the_daily_delete_removes_github_calls_past_their_days() {
     assert_eq!(routes(&dispatcher.store), ["/new"]);
 }
 
-/// Order O8 (D-531-1): the post goes to `[console] triage`, not to the
-/// repo's `import.triage`, which defaults to `surveyor`.
+/// Order O8 (D-531-1, D-741-1): in a repo with no `import.triage`, the
+/// post goes to `[console] triage`, not to `surveyor`.
 #[test]
 fn an_untriaged_bug_is_posted_to_the_console_triage_role() {
     let dir = TempDir::new("disp", "triage-role");

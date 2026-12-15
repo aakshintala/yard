@@ -76,6 +76,73 @@ impl Store {
         })
     }
 
+    /// The owner dismisses the alerts whose roots are `roots`
+    /// (console-api.md, Needs you, Dismiss): one `event` from `owner` in each
+    /// thread still owed by the owner, which takes it out of Needs you and
+    /// leaves it unresolved. All or nothing: `Board` when `roots` is empty or
+    /// names a post that is not an alert root addressed to `owner`, and then
+    /// nothing is written. One already dismissed, resolved or closed changes
+    /// nothing. Returns how many left Needs you.
+    pub fn dismiss_alerts(&self, roots: &[i64]) -> Result<usize, StoreError> {
+        if roots.is_empty() {
+            return Err(StoreError::Board("name at least one alert".to_string()));
+        }
+        self.joined(|| {
+            let mut topics = Vec::new();
+            for &id in roots {
+                let post = match self.post(id) {
+                    Ok(post) => post,
+                    Err(StoreError::NoPost(_)) => return Err(not_alert(id)),
+                    Err(error) => return Err(error),
+                };
+                let alert = post.kind == PostKind::Alert && post.addressee == OWNER;
+                if !alert || !self.is_root(&post)? {
+                    return Err(not_alert(id));
+                }
+                topics.push(self.topic(id)?);
+            }
+            let mut dismissed = 0;
+            let mut done = std::collections::HashSet::new();
+            for topic in topics {
+                if !done.insert(topic.root.id)
+                    || !topic.open
+                    || super::resolved(&topic.replies)
+                    || super::dismissed(&topic.replies)
+                    || !topic.owed_by(OWNER)
+                {
+                    continue;
+                }
+                let body = "You dismissed this alert".to_string();
+                self.insert_post(Post {
+                    id: 0,
+                    at: self.now(),
+                    sender: OWNER.to_string(),
+                    addressee: "all".to_string(),
+                    kind: PostKind::Event,
+                    ticket: topic.root.ticket,
+                    reply_to: Some(topic.root.id),
+                    headline: Some(fit_headline(&body)),
+                    body,
+                    topic: Some(topic.root.id),
+                    tags: Vec::new(),
+                    cc: Vec::new(),
+                    decision: None,
+                    quiet: false,
+                    detail: Some(super::DISMISSED_DETAIL.to_string()),
+                    card: None,
+                    card_text: None,
+                    card_answer: None,
+                })?;
+                // Count only a thread that left: one still owed through
+                // another obligation (an open question) stays in Needs you.
+                if !self.topic(topic.root.id)?.owed_by(OWNER) {
+                    dismissed += 1;
+                }
+            }
+            Ok(dismissed)
+        })
+    }
+
     pub(in crate::store) fn is_member(&self, root: i64, name: &str) -> Result<bool, StoreError> {
         Ok(self.conn.query_row(
             "SELECT EXISTS (SELECT 1 FROM topic_members WHERE topic = ?1 AND name = ?2)",
@@ -630,4 +697,11 @@ fn names_ticket(body: &str, name: &str) -> bool {
         !before.is_some_and(|c| c.is_alphanumeric() || c == '-' || c == '_')
             && !after.is_some_and(|c| c.is_alphanumeric() || c == '_')
     })
+}
+
+/// The refusal of a dismiss that names `id`, which is no alert to the owner.
+fn not_alert(id: i64) -> StoreError {
+    StoreError::Board(format!(
+        "post {id} is not an alert to the owner: only an alert leaves Needs you by a dismiss"
+    ))
 }
