@@ -27,6 +27,7 @@ fn a_verifys_new_finding_that_leaves_main_red_gets_a_fix_round() {
         causes: Vec::new(),
         elsewhere: Vec::new(),
         titles: Default::default(),
+        failed: Vec::new(),
     };
     world
         .jobs

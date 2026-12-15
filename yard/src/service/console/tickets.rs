@@ -1210,6 +1210,8 @@ mod tests {
             unquoted: Vec::new(),
             node: None,
             warning: warning.map(str::to_string),
+            failed: Vec::new(),
+            refused: Vec::new(),
         };
         assert_eq!(step_text(&verified(None)).unwrap(), "Verified");
         assert_eq!(

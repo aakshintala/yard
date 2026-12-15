@@ -88,6 +88,7 @@ fn a_finding_two_verifies_leave_open_parks_with_its_first_line() {
             causes: Vec::new(),
             elsewhere: Vec::new(),
             titles: Default::default(),
+            failed: Vec::new(),
         };
         world
             .jobs
@@ -246,6 +247,7 @@ fn a_finding_that_leaves_main_red_gets_a_fix_round() {
         causes: Vec::new(),
         elsewhere: Vec::new(),
         titles: Default::default(),
+        failed: Vec::new(),
     };
     world
         .jobs
@@ -296,6 +298,7 @@ fn with_main_green_or_the_mark_cleared_the_normal_rounds_apply() {
             causes: Vec::new(),
             elsewhere: Vec::new(),
             titles: Default::default(),
+            failed: Vec::new(),
         };
         world
             .jobs
@@ -607,6 +610,7 @@ fn settling_one_of_two_stuck_findings_leaves_a_finding_stuck_park() {
             causes: Vec::new(),
             elsewhere: Vec::new(),
             titles: Default::default(),
+            failed: Vec::new(),
         };
         world
             .jobs
@@ -662,6 +666,7 @@ fn settling_after_a_tier_change_lifts_a_finding_stuck_park() {
             causes: Vec::new(),
             elsewhere: Vec::new(),
             titles: Default::default(),
+            failed: Vec::new(),
         };
         world
             .jobs
@@ -727,6 +732,7 @@ fn settling_the_last_stuck_finding_lifts_a_finding_stuck_park() {
             causes: Vec::new(),
             elsewhere: Vec::new(),
             titles: Default::default(),
+            failed: Vec::new(),
         };
         world
             .jobs
@@ -795,6 +801,7 @@ fn a_noted_unpark_of_a_round_limit_park_runs_one_fix_with_the_note() {
         causes: Vec::new(),
         elsewhere: Vec::new(),
         titles: Default::default(),
+        failed: Vec::new(),
     };
     world
         .jobs
@@ -1477,6 +1484,7 @@ fn a_spec_gap_park_is_released_only_by_a_ruling_that_reaches_the_fix_brief() {
         causes: Vec::new(),
         elsewhere: Vec::new(),
         titles: Default::default(),
+        failed: Vec::new(),
     };
     world
         .jobs
@@ -1511,17 +1519,25 @@ fn an_environment_finding_parks_for_switchyard_and_its_unpark_runs_the_verify_ag
     world
         .jobs
         .script(JobKind::Review, JobState::Succeeded, review);
-    let verify = |open: Vec<FindingId>, causes, reading| JobOutput::Verify {
-        quotes: quoted(&open),
-        reading,
-        open,
-        blocks_main: Vec::new(),
-        new: Vec::new(),
-        surveyor: Vec::new(),
-        preexisting: Vec::new(),
-        causes,
-        elsewhere: Vec::new(),
-        titles: Default::default(),
+    let verify = |open: Vec<FindingId>, causes: Vec<(FindingId, Cause)>, reading| {
+        let failed = causes
+            .iter()
+            .filter(|(_, cause)| *cause == Cause::Environment)
+            .map(|(id, _)| (*id, FAILED.to_string()))
+            .collect();
+        JobOutput::Verify {
+            quotes: quoted(&open),
+            reading,
+            open,
+            blocks_main: Vec::new(),
+            new: Vec::new(),
+            surveyor: Vec::new(),
+            preexisting: Vec::new(),
+            causes,
+            elsewhere: Vec::new(),
+            titles: Default::default(),
+            failed,
+        }
     };
     world.jobs.script(
         JobKind::Verify,
@@ -1538,9 +1554,14 @@ fn an_environment_finding_parks_for_switchyard_and_its_unpark_runs_the_verify_ag
     assert_eq!(park.value["report"]["step"], "fix");
     let seen = park.value["report"]["seen"].as_str().unwrap();
     assert!(
-        seen.starts_with("environment for switchyard: [1] the widget test fails\n"),
+        seen.starts_with(&format!(
+            "environment for switchyard: [1] the widget test fails\n  failed: {FAILED}\n"
+        )),
         "{seen}"
     );
+    // The notice names the command that failed (t-819).
+    let notice = world.store.open_park(TicketId(1)).unwrap().unwrap();
+    assert!(notice.body.contains(FAILED), "{}", notice.body);
     for part in [
         "\nhost: ",
         "\njob: ",
@@ -1575,6 +1596,143 @@ fn an_environment_finding_parks_for_switchyard_and_its_unpark_runs_the_verify_ag
     assert_eq!((started(JobKind::Fix), started(JobKind::Verify)), (1, 2));
 }
 
+/// The command and last error line a verify gives for its cause
+/// `environment` (t-819).
+const FAILED: &str = "`cargo test widget`: signal: 9, SIGKILL: kill";
+
+/// A verify that gives a finding the cause `environment` with no failed
+/// command, from an old brief or a form bypassed, does not park: the
+/// finding keeps its earlier cause, needs no quote, and goes straight to a
+/// fix job, and that verify does not count it toward `finding_stuck`
+/// (t-819, D-819-1).
+#[test]
+fn an_environment_cause_with_no_command_keeps_the_cause_and_sends_a_fix() {
+    let world = World::new("environment-no-command");
+    world.new_ticket("Work", &[]);
+    let review = JobOutput::Review {
+        blocks_main: Vec::new(),
+        findings: vec![("the widget test is missing".to_string(), Cause::TestGap)],
+        notes: Vec::new(),
+    };
+    world
+        .jobs
+        .script(JobKind::Review, JobState::Succeeded, review);
+    let verify = |open: Vec<FindingId>, causes| JobOutput::Verify {
+        quotes: Vec::new(),
+        reading: None,
+        open,
+        blocks_main: Vec::new(),
+        new: Vec::new(),
+        surveyor: Vec::new(),
+        preexisting: Vec::new(),
+        causes,
+        elsewhere: Vec::new(),
+        titles: Default::default(),
+        failed: Vec::new(),
+    };
+    for _ in 0..2 {
+        world.jobs.script(
+            JobKind::Verify,
+            JobState::Succeeded,
+            verify(vec![FindingId(1)], vec![(FindingId(1), Cause::Environment)]),
+        );
+    }
+    world.jobs.script(
+        JobKind::Verify,
+        JobState::Succeeded,
+        verify(Vec::new(), Vec::new()),
+    );
+    let done = drive(&world);
+    assert_eq!(done.code, EXIT_DONE, "{}", done.text);
+    let started = |kind| {
+        world
+            .jobs
+            .started()
+            .into_iter()
+            .filter(|spec| spec.kind == kind)
+            .count()
+    };
+    // Two refused verifies, each followed by a fix, then a verify that
+    // closes it: no park, and no re-verify for the missing quote.
+    assert_eq!((started(JobKind::Fix), started(JobKind::Verify)), (3, 3));
+    let record = world.store.events(TicketId(1)).unwrap();
+    assert!(
+        record.iter().all(|event| event.name != "parked"),
+        "{record:?}"
+    );
+    let verified: Vec<_> = record
+        .iter()
+        .filter(|event| event.name == "verify.done")
+        .collect();
+    assert_eq!(verified[0].payload["refused"], json!([1]));
+    assert!(verified[0].payload.get("causes").is_none(), "{verified:?}");
+    let finding = &world.store.findings(TicketId(1)).unwrap()[0];
+    assert_eq!(finding.cause, Cause::TestGap);
+}
+
+/// The same for a failed entry that names the finding but not both the
+/// command and its last error line: it is no evidence either (t-819).
+#[test]
+fn an_environment_cause_with_a_failed_entry_missing_a_part_is_no_evidence() {
+    for (at, entry) in [
+        "",
+        "`cargo test`:",
+        "`cargo test`:  ",
+        "cargo test: killed",
+        "``: killed",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let world = World::new(&format!("environment-bad-command-{at}"));
+        world.new_ticket("Work", &[]);
+        let review = JobOutput::Review {
+            blocks_main: Vec::new(),
+            findings: vec![("the widget test is missing".to_string(), Cause::TestGap)],
+            notes: Vec::new(),
+        };
+        world
+            .jobs
+            .script(JobKind::Review, JobState::Succeeded, review);
+        let verify = |open: Vec<FindingId>, causes, failed| JobOutput::Verify {
+            quotes: Vec::new(),
+            reading: None,
+            open,
+            blocks_main: Vec::new(),
+            new: Vec::new(),
+            surveyor: Vec::new(),
+            preexisting: Vec::new(),
+            causes,
+            elsewhere: Vec::new(),
+            titles: Default::default(),
+            failed,
+        };
+        world.jobs.script(
+            JobKind::Verify,
+            JobState::Succeeded,
+            verify(
+                vec![FindingId(1)],
+                vec![(FindingId(1), Cause::Environment)],
+                vec![(FindingId(1), entry.to_string())],
+            ),
+        );
+        world.jobs.script(
+            JobKind::Verify,
+            JobState::Succeeded,
+            verify(Vec::new(), Vec::new(), Vec::new()),
+        );
+        let done = drive(&world);
+        assert_eq!(done.code, EXIT_DONE, "{entry:?}: {}", done.text);
+        let record = world.store.events(TicketId(1)).unwrap();
+        assert!(
+            record.iter().all(|event| event.name != "parked"),
+            "{entry:?}: {record:?}"
+        );
+        let finding = &world.store.findings(TicketId(1)).unwrap()[0];
+        assert_eq!(finding.cause, Cause::TestGap, "{entry:?}");
+    }
+}
+
 /// A ruling on an `environment` park answers the host's repair, not a
 /// spec gap the same verify left open: the verify that runs after it
 /// decides whether the gap stands, and a gap that does parks for its
@@ -1594,17 +1752,25 @@ fn a_ruling_on_an_environment_park_does_not_answer_a_spec_gap() {
     world
         .jobs
         .script(JobKind::Review, JobState::Succeeded, review);
-    let verify = |open: Vec<FindingId>, causes| JobOutput::Verify {
-        quotes: quoted(&open),
-        reading: None,
-        open,
-        blocks_main: Vec::new(),
-        new: Vec::new(),
-        surveyor: Vec::new(),
-        preexisting: Vec::new(),
-        causes,
-        elsewhere: Vec::new(),
-        titles: Default::default(),
+    let verify = |open: Vec<FindingId>, causes: Vec<(FindingId, Cause)>| {
+        let failed = causes
+            .iter()
+            .filter(|(_, cause)| *cause == Cause::Environment)
+            .map(|(id, _)| (*id, FAILED.to_string()))
+            .collect();
+        JobOutput::Verify {
+            quotes: quoted(&open),
+            reading: None,
+            open,
+            blocks_main: Vec::new(),
+            new: Vec::new(),
+            surveyor: Vec::new(),
+            preexisting: Vec::new(),
+            causes,
+            elsewhere: Vec::new(),
+            titles: Default::default(),
+            failed,
+        }
     };
     world.jobs.script(
         JobKind::Verify,
@@ -1834,6 +2000,7 @@ fn a_not_a_gap_ruling_needs_a_document_on_the_base_branch() {
         causes: Vec::new(),
         elsewhere: Vec::new(),
         titles: Default::default(),
+        failed: Vec::new(),
     };
     world
         .jobs
@@ -1919,6 +2086,7 @@ fn a_bare_unpark_of_a_round_limit_park_runs_every_later_round() {
             causes: Vec::new(),
             elsewhere: Vec::new(),
             titles: Default::default(),
+            failed: Vec::new(),
         };
         world
             .jobs
@@ -1935,6 +2103,7 @@ fn a_bare_unpark_of_a_round_limit_park_runs_every_later_round() {
         causes: Vec::new(),
         elsewhere: Vec::new(),
         titles: Default::default(),
+        failed: Vec::new(),
     };
     world
         .jobs

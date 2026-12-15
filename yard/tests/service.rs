@@ -477,3 +477,6 @@ mod prompt;
 
 #[path = "service/run_mark.rs"]
 mod run_mark;
+
+#[path = "service/close_now.rs"]
+mod close_now;
