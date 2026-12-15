@@ -263,6 +263,11 @@ pub(super) fn note(words: impl Into<String>, k: &Kit) -> El {
 
 /// A row that opens its screen: its label, what it holds now, and "›".
 pub(super) fn line(key: String, label: &str, detail: Option<String>, red: bool, k: &Kit) -> El {
+    line_inked(key, label, detail, red, false, k)
+}
+
+/// A row as `line` draws it, its detail drawn as bad when `bad`.
+fn line_inked(key: String, label: &str, detail: Option<String>, red: bool, bad: bool, k: &Kit) -> El {
     let mut out = row()
         .key(key)
         .w_full()
@@ -281,7 +286,7 @@ pub(super) fn line(key: String, label: &str, detail: Option<String>, red: bool, 
                 .fit(k),
         );
     if let Some(d) = detail {
-        out = out.child(text(d).font(k.ty.small).color(k.c.text_muted));
+        out = out.child(text(d).font(k.ty.small).color(if bad { k.c.danger.fg } else { k.c.text_muted }));
     }
     out.child(text("›").font(k.ty.ui).color(k.c.text_faint).a11y_hidden())
 }
@@ -353,16 +358,19 @@ fn record(system: Option<&System>, k: &Kit) -> El {
         0 => "None in 30 days".to_owned(),
         n => n.to_string(),
     };
-    let backup = match s.backup.as_ref().and_then(|b| b.last_at) {
+    let last = match s.backup.as_ref().and_then(|b| b.last_at) {
         Some(at) => format!("Last {}", super::when(at)),
         None => "None yet".to_owned(),
     };
+    // A failed nightly push shows on the row, drawn as bad, without opening it.
+    let failed = s.backup.as_ref().is_some_and(|b| b.nightly_ok == Some(false));
+    let backup = if failed { format!("{last} · nightly push failed") } else { last };
     out.child(
         line("settings-answers".into(), "Answers recorded for you", Some(answers), false, k)
             .on_press(open_section(Kind::Answers)),
     )
     .child(
-        line("settings-backups".into(), "Backups", Some(backup), false, k)
+        line_inked("settings-backups".into(), "Backups", Some(backup), false, failed, k)
             .on_press(open_section(Kind::Backups)),
     )
 }
@@ -994,6 +1002,47 @@ mod tests {
             compare(&mut rt, name);
             click(&mut rt, "back");
         }
+    }
+
+    /// The ink of the first text showing `words`.
+    fn ink_of(rt: &Runtime<State>, words: &str) -> rune::Color {
+        rt.elements()
+            .into_iter()
+            .find(|e| e.text.as_deref() == Some(words))
+            .unwrap_or_else(|| panic!("no {words:?} in {:?}", texts(rt)))
+            .text_color
+            .expect("text has an ink")
+    }
+
+    #[test]
+    fn a_failed_nightly_push_is_drawn_as_bad_on_the_row_and_its_screen() {
+        let fake = Arc::new(Fake::console());
+        fake.serve("/api/system", crate::fixtures::system::TROUBLE);
+        let read: Value = serde_json::from_str(crate::fixtures::system::TROUBLE).unwrap();
+        let (last, at) = (read["backup"]["last_at"].as_i64().unwrap(), read["backup"]["nightly_at"].as_i64().unwrap());
+        let mut rt = settings(&fake);
+        // "Stop a lane" is drawn in the bad colour.
+        reach(&mut rt, "settings-stop-lane");
+        let bad = ink_of(&rt, "Stop a lane");
+        reach(&mut rt, "settings-backups");
+        let row = format!("Last {} · nightly push failed", super::super::when(last));
+        assert_eq!(ink_of(&rt, &row), bad, "the row's failed push is bad");
+        click(&mut rt, "settings-backups");
+        let push = format!("Nightly push failed, last worked {}", super::super::when(at));
+        assert_eq!(ink_of(&rt, &push), bad, "the screen's push line is bad");
+        assert_ne!(ink_of(&rt, "Copies go to second disk"), bad);
+    }
+
+    #[test]
+    fn a_nightly_push_that_worked_is_not_drawn_as_bad() {
+        let fake = Arc::new(Fake::console());
+        let read: Value = serde_json::from_str(crate::fixtures::system::SYSTEM).unwrap();
+        let at = read["backup"]["nightly_at"].as_i64().unwrap();
+        let mut rt = settings(&fake);
+        reach(&mut rt, "settings-backups");
+        click(&mut rt, "settings-backups");
+        let push = format!("Nightly push {}", super::super::when(at));
+        assert_eq!(ink_of(&rt, &push), ink_of(&rt, "Copies go to second disk"));
     }
 
     #[test]
