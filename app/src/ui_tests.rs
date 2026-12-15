@@ -236,7 +236,7 @@ fn below(rect: [f32; 4], top: f32) -> Option<[f32; 4]> {
 
 /// The drawing of a screen and any sheet over it: each keyed element of the app and each text,
 /// with where it sits and the colours rendered there, in tree order.
-fn drawing(rt: &mut Runtime<State>) -> String {
+pub(crate) fn drawing(rt: &mut Runtime<State>) -> String {
     const KEYS: &[&str] = &[
         "field",
         "address",
@@ -314,6 +314,13 @@ fn drawing(rt: &mut Runtime<State>) -> String {
         "thread-posts",
         "thread-loading",
         "thread-error",
+        "tick-10",
+        "tick-13",
+        "tick-801",
+        "tick-802",
+        "tick-803",
+        "tick-804",
+        "tick-805",
         "thread-try-again",
         "reply",
         "send",

@@ -1,0 +1,91 @@
+home "" 0 28 300 772 bg=#e0e0e0 ink=#202020
+home-title "Yard" 16 40 268 21 bg=#e0e0e0 ink=#202020
+home-status "Design has no daily budget: 3 posts to it since 09:50 started nothing." 16 63 268 24 bg=#e0e0e0 ink=#806000
+side-search "" 16 95 268 32 bg=#e0e0e0 ink=#606060 label="Search"
+- "Search" 28 101 209 20 bg=#e0e0e0 ink=#606060
+- "⌘K" 247 105 25 12 bg=#e0e0e0 ink=#808080
+home-list "" 0 135 300 592 bg=#e0e0e0 ink=#202020
+needs-you "" 0 135 300 36 bg=#e0e0e0 ink=#806000 label="Needs you"
+- "Needs you" 16 143 251 20 bg=#e0e0e0 ink=#806000
+- "3" 277 147 7 12 bg=#e0e0e0 ink=#806000
+- "Roles" 0 171 300 32 bg=#e0e0e0 ink=#808080
+- "Coordinator" 48 212 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 216 5 12 bg=#e0e0e0 ink=#202020
+- "Surveyor" 48 250 236 20 bg=#e0e0e0 ink=#202020
+- "Flywheel" 48 288 236 20 bg=#e0e0e0 ink=#202020
+- "Switchyard" 48 326 236 20 bg=#e0e0e0 ink=#202020
+- "Design" 48 364 236 20 bg=#e0e0e0 ink=#202020
+- "Channels" 0 393 300 32 bg=#e0e0e0 ink=#808080
+- "#" 16 433 22 20 bg=#e0e0e0 ink=#808080
+- "General" 48 433 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 437 5 12 bg=#e0e0e0 ink=#202020
+- "◇" 16 469 22 20 bg=#e0e0e0 ink=#808080
+- "Identities" 48 469 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 473 5 12 bg=#e0e0e0 ink=#202020
+- "◇" 16 505 22 20 bg=#e0e0e0 ink=#808080
+- "Eval" 48 505 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 509 5 12 bg=#e0e0e0 ink=#202020
+- "◇" 16 541 22 20 bg=#e0e0e0 ink=#808080
+- "Fiber cutover" 48 541 236 20 bg=#e0e0e0 ink=#202020
+- "◇" 16 577 22 20 bg=#e0e0e0 ink=#808080
+- "Release notes" 48 577 236 20 bg=#e0e0e0 ink=#202020
+- "≈" 16 613 22 20 bg=#e0e0e0 ink=#808080
+- "Flaky tests" 48 613 236 20 bg=#e0e0e0 ink=#202020
+side-system "" 0 728 300 36 bg=#e0e0e0 ink=#202020 label="System"
+- "System" 16 736 46 20 bg=#e0e0e0 ink=#202020
+side-settings "" 0 764 300 36 bg=#e0e0e0 ink=#202020 label="Settings"
+- "Settings" 16 772 50 20 bg=#e0e0e0 ink=#202020
+main "" 300 28 460 772 bg=#e0e0e0 ink=#202020
+needs "" 300 28 460 772 bg=#e0e0e0 ink=#202020
+- "Needs you" 316 42 309 21 bg=#e0e0e0 ink=#202020
+dismiss-alerts "" 633 40 111 24 bg=#e0e0e0 ink=#202020 label="Dismiss alerts"
+- "Dismiss alerts" 645 42 87 20 bg=#e0e0e0 ink=#202020
+needs-recorded "" 300 76 460 36 bg=#e0e0e0 ink=#202020 label="An answer a role recorded in your name waits for you to confirm."
+- "An answer a role recorded in your name waits for you to confirm." 316 84 428 20 bg=#e0e0e0 ink=#202020
+- "May I install yardd as a systemd service on the box, so it starts at boot with no login?" 350 120 320 20 bg=#e0e0e0 ink=#202020
+- "Switchyard in General" 350 142 320 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 05:40" 680 131 64 12 bg=#e0e0e0 ink=#808080
+- "When a pane is renamed, should its tab show the new name only, or the name plus the running command?" 350 170 323 20 bg=#e0e0e0 ink=#202020
+- "Surveyor in General" 350 192 323 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 13:35" 683 181 61 12 bg=#e0e0e0 ink=#808080
+- "t-38 parked twice on the same step: merge conflict after updating from main." 350 220 234 20 bg=#e0e0e0 ink=#202020
+- "Flywheel in General" 350 242 234 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 13:55" 594 231 61 12 bg=#e0e0e0 ink=#808080
+dismiss-215 "" 672 225 72 24 bg=#e0e0e0 ink=#202020 label="Dismiss"
+- "Dismiss" 684 227 48 20 bg=#e0e0e0 ink=#202020
+rail "" 760 28 440 772 bg=#e0e0e0 ink=#202020
+thread "" 760 28 440 772 bg=#e0e0e0 ink=#202020
+thread-bar "" 760 28 440 48 bg=#e0e0e0 ink=#202020
+back "" 776 40 55 24 bg=#e0e0e0 ink=#202020 label="Back"
+- "Back" 788 42 31 20 bg=#e0e0e0 ink=#202020
+thread-heading "Thread" 839 42 48 21 bg=#e0e0e0 ink=#202020
+thread-place "Design" 894 42 43 20 bg=#e0e0e0 ink=#606060 label="Design"
+thread-posts "" 760 76 440 652 bg=#e0e0e0 ink=#202020
+thread-top "" 776 310 408 16 bg=#e0e0e0 ink=#e0e0e0
+- "Wed 2 Dec 2026" 936 338 88 12 bg=#e0e0e0 ink=#606060
+mark-owner "" 776 366 28 28 bg=#e0e0e0 ink=#202020
+- "Y" 786 374 8 12 bg=#e0e0e0 ink=#202020
+- "You" 814 366 24 20 bg=#e0e0e0 ink=#202020
+- "11:10" 844 370 24 12 bg=#e0e0e0 ink=#808080
+- "Is the rollout ready?\u{a0}\u{e000}" 814 388 370 22 bg=#e0e0e0 ink=#202020
+tick-801 "" 948 396 8 8 bg=#e0e0e0 ink=#606060 label="Sent"
+- "And the front door?\u{a0}\u{e000}" 814 415 370 22 bg=#e0e0e0 ink=#202020
+tick-802 "" 947 423 8 8 bg=#e0e0e0 ink=#2080e0 label="Picked up by Design, 11:11"
+- "Ship it when both are green.\u{a0}\u{e000}" 814 441 370 22 bg=#e0e0e0 ink=#202020
+tick-803 "" 1004 449 8 8 bg=#e0e0e0 ink=#2080e0 label="Picked up by Design, 11:12"
+- "Design" 814 475 43 20 bg=#e0e0e0 ink=#202020
+- "11:13" 863 479 23 12 bg=#e0e0e0 ink=#808080
+- "Both green." 814 497 370 22 bg=#e0e0e0 ink=#202020
+mark-owner "" 776 532 28 28 bg=#e0e0e0 ink=#202020
+- "Y" 786 540 8 12 bg=#e0e0e0 ink=#202020
+- "You" 814 532 24 20 bg=#e0e0e0 ink=#202020
+- "11:20" 844 536 26 12 bg=#e0e0e0 ink=#808080
+- "The rollout waits for the queue to drain, then the front door switches over and the old path stays up for a day while design reads the logs twice.\u{a0}\u{e000}" 814 554 370 67 bg=#e0e0e0 ink=#202020
+tick-804 "" 1042 607 8 8 bg=#e0e0e0 ink=#2080e0 label="Picked up by Design, 11:20"
+- "Run this first:" 814 625 370 22 bg=#e0e0e0 ink=#202020
+- "cargo test" 827 672 345 20 bg=#e0e0e0 ink=#202020
+tick-805 "" 814 708 8 8 bg=#e0e0e0 ink=#2080e0 label="Picked up by Design, 11:21"
+- "Attach" 788 757 41 20 bg=#e0e0e0 ink=#202020
+reply "" 849 741 272 51 bg=#e0e0e0 ink=#808080
+send "" 1128 741 56 24 bg=#e0e0e0 ink=#808080 label="Send"
+- "Send" 1140 743 32 20 bg=#e0e0e0 ink=#808080

@@ -1,0 +1,283 @@
+//! The tick on the owner's post: a bare check at the end of its text, grey once `yardd` has
+//! stored it and blue once every role that owes has picked it up, its state in words on its
+//! label, on hover and on a long press (console-api.md, The thread, The tick; t-845).
+
+use rune::{El, InlineBox, icon, row, text};
+use rune_kit::markdown::{Block, Dialect, parse_with};
+use rune_kit::{InlineBoxItem, InlineDecorations, Kit, Markdown, TextRole};
+
+use super::{Thread, hm, toggle};
+use crate::client::thread::Post;
+use crate::ui::{State, home};
+
+/// Stands in the source for the tick until the Markdown's text hook draws it there: a
+/// private-use character no post carries.
+const MARK: char = '\u{E000}';
+
+/// The tick's height against the text's size: Inter's x-height.
+const X_HEIGHT: f32 = 0.55;
+
+/// What the tick says: "Sent", or who picked the post up and when, one line per role.
+pub fn label(p: &Post) -> String {
+    if p.picked_up.is_empty() {
+        return "Sent".to_owned();
+    }
+    p.picked_up
+        .iter()
+        .map(|u| format!("Picked up by {}, {}", home::name(&u.role), hm(u.at)))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Whether the post carries a tick: the owner's own posts do.
+pub fn carries(p: &Post) -> bool {
+    p.sender == "owner" && p.kind != "event"
+}
+
+/// `src` with the tick's stand-in after its last word, held to that word by a no-break space,
+/// or `None` when the text ends in a block that is not text (a code block, an image, a table
+/// or a rule): then the tick goes on its own line after it ([`own_line`]).
+pub fn after_last_word(src: &str) -> Option<String> {
+    let src = src.trim_end();
+    let shown = format!("{src}\u{00A0}{MARK}");
+    let parse = |s: &str| parse_with(s, Dialect::new().html_as_text(true));
+    let (before, after) = (parse(src), parse(&shown));
+    // The stand-in must not change what the text is, as it would turn a `---` heading's line
+    // into text.
+    let same = before.len() == after.len()
+        && std::iter::zip(&before, &after).all(|(a, b)| std::mem::discriminant(a) == std::mem::discriminant(b));
+    (same && ends_in_mark(&after)).then_some(shown)
+}
+
+/// Whether the last text the blocks draw is a paragraph or heading ending in the stand-in.
+fn ends_in_mark(blocks: &[Block]) -> bool {
+    match blocks.last() {
+        Some(Block::Para(i) | Block::Heading(_, i)) => i.text.trim_end().ends_with(MARK),
+        Some(Block::List { items, .. }) => items.last().is_some_and(|item| ends_in_mark(item)),
+        Some(Block::Quote(inner)) => ends_in_mark(inner),
+        _ => false,
+    }
+}
+
+/// The Markdown with its stand-in drawn as the tick, sized to the text it ends.
+pub fn hook(md: Markdown, t: &Thread, p: &Post, k: &Kit) -> Markdown {
+    let (thread, post, glyph, ink, said) = (t.id, p.id, k.glyph.check, ink(p, k), label(p));
+    let key = (post, p.picked_up_by_all, said.clone(), [ink.r, ink.g, ink.b, ink.a].map(f32::to_bits));
+    md.on_inline_text(move |ctx, content| {
+        let Some(at) = content.rfind(MARK) else {
+            return InlineDecorations::new();
+        };
+        let size = ctx.font().size * X_HEIGHT;
+        let tick = mark(thread, post, &said, icon(glyph, size).color(ink));
+        InlineDecorations::new().with_inline_box(
+            InlineBoxItem::replace(at..at + MARK.len_utf8(), InlineBox::new(size, size), tick)
+                .copy_replaced(false)
+                .a11y_exclude_replaced(true),
+        )
+    })
+    .on_inline_text_key(key)
+}
+
+/// The tick on a line of its own, at its start, after a post that ends in a block that is not
+/// text, or in files.
+pub fn own_line(t: &Thread, p: &Post, k: &Kit) -> El {
+    let size = k.ty.body.size * X_HEIGHT;
+    row()
+        .w_full()
+        .child(mark(t.id, p.id, &label(p), icon(k.glyph.check, size).color(ink(p, k))))
+}
+
+/// The tick's words under the post, while a long press holds them open.
+pub fn said(t: &Thread, p: &Post, k: &Kit) -> Option<El> {
+    t.ticks.contains(&p.id).then(|| {
+        text(label(p))
+            .font(k.ty.small)
+            .color(k.c.text_muted)
+            .wrap()
+            .key(format!("tick-said-{}", p.id))
+    })
+}
+
+/// Grey while stored, blue once picked up by all: the same mark, so nothing moves.
+fn ink(p: &Post, k: &Kit) -> rune::Color {
+    if p.picked_up_by_all {
+        k.role_color(TextRole::Link)
+    } else {
+        k.c.text_muted
+    }
+}
+
+fn mark(thread: u64, post: u64, said: &str, glyph: El) -> El {
+    let open = toggle(|t| &mut t.ticks, thread, post);
+    glyph
+        .key(format!("tick-{post}"))
+        .role("image")
+        .label(said)
+        .help(said)
+        .on_long_press(move |st: &mut State, _, _| open(st))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use rune::Runtime;
+
+    use super::*;
+    use crate::fixtures::Fake;
+    use crate::ui::thread::refresh;
+    use crate::ui::thread::tests::opened;
+    use crate::ui_tests::{PHONE, WIDE, compare, drawing, has, rect};
+
+    /// Thirty past eight, as the posts below are timed.
+    const AT: i64 = 1_796_209_800_000;
+
+    fn owner_post(id: u64, minute: i64, text: &str, picked: bool) -> serde_json::Value {
+        let picked_up: Vec<_> = if picked {
+            vec![serde_json::json!({"role": "design", "at": AT + minute * 60_000 + 20_000})]
+        } else {
+            vec![]
+        };
+        serde_json::json!({"id": id, "at": AT + minute * 60_000, "sender": "owner", "kind": "reply",
+            "text": text, "picked_up": picked_up, "picked_up_by_all": picked, "files": []})
+    }
+
+    /// A Direct thread with design: a run of three of the owner's posts, the first not yet
+    /// picked up unless `first`; a post that wraps to three lines at `size`; and one that ends
+    /// in a code block.
+    fn ticks(first: bool, size: (f32, f32)) -> String {
+        let long = if size == PHONE {
+            "The rollout waits for the queue to drain, then the front door switches over and the old path stays up for a day."
+        } else {
+            "The rollout waits for the queue to drain, then the front door switches over and the old path stays up for a day while design reads the logs twice."
+        };
+        let posts = vec![
+            owner_post(801, 0, "Is the rollout ready?", first),
+            owner_post(802, 1, "And the front door?", true),
+            owner_post(803, 2, "Ship it when both are green.", true),
+            serde_json::json!({"id": 806, "at": AT + 3 * 60_000, "sender": "design", "kind": "reply",
+                "text": "Both green.", "picked_up": [], "picked_up_by_all": false, "files": []}),
+            owner_post(804, 10, long, true),
+            owner_post(805, 11, "Run this first:\n\n```\ncargo test\n```", true),
+        ];
+        serde_json::json!({"id": 800, "title": "The rollout", "state": "open", "kind": "note",
+            "to": "design", "members": ["owner", "design"], "posts": posts})
+        .to_string()
+    }
+
+    fn open(first: bool, size: (f32, f32)) -> (Arc<Fake>, Runtime<State>) {
+        let fake = Arc::new(Fake::console());
+        fake.serve("/api/topics/800", ticks(first, size));
+        let rt = opened(&fake, size, 800);
+        (fake, rt)
+    }
+
+    fn label_of(rt: &Runtime<State>, key: &str) -> Option<String> {
+        rt.elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+            .and_then(|e| e.label)
+    }
+
+    /// The tick's line in the drawing: its place, size and colours.
+    fn drawn(rt: &mut Runtime<State>, key: &str) -> String {
+        let at = format!("{key} ");
+        drawing(rt).lines().find(|l| l.starts_with(&at)).unwrap_or_default().to_owned()
+    }
+
+    /// The colour the drawing gives the tick's ink.
+    fn ink_of(line: &str) -> &str {
+        let ink = line.split_whitespace().find_map(|w| w.strip_prefix("ink="));
+        ink.unwrap_or_else(|| panic!("no ink in {line:?}"))
+    }
+
+    #[test]
+    fn each_tick_ends_its_text_and_a_code_block_puts_it_on_a_line_of_its_own() {
+        for (size, name) in [(PHONE, "thread-ticks-390"), (WIDE, "thread-ticks-1200")] {
+            let (_fake, mut rt) = open(false, size);
+            let line = 22.4;
+            for id in [801, 802, 803, 804] {
+                let [tx, ty, tw, th] = rect(&rt, &format!("tick-{id}"));
+                let [bx, by, bw, bh] = rect(&rt, &format!("body-{id}"));
+                // Inside the text, on its last line, and short of the column's edge.
+                assert!(tx > bx && tx + tw < bx + bw - 4.0, "{name}: tick-{id} at {tx} in {bx}+{bw}");
+                assert!(ty >= by + bh - line && ty + th <= by + bh, "{name}: tick-{id} off the last line");
+                assert!(th <= 16.0 * X_HEIGHT + 0.5, "{name}: tick-{id} taller than an x");
+            }
+            // The long post wraps to three lines, its tick after the last word.
+            let lines = (rect(&rt, "body-804")[3] / line).round();
+            assert_eq!(lines, 3.0, "{name}: the long post's lines");
+            // After the code block, at the start of a line of its own.
+            let [tx, ty, ..] = rect(&rt, "tick-805");
+            let [bx, by, _, bh] = rect(&rt, "body-805");
+            assert!((tx - bx).abs() < 0.5 && ty >= by + bh, "{name}: tick-805 at {tx},{ty}");
+            assert!(!has(&rt, "tick-806"), "a role's post carries none");
+            assert_eq!(label_of(&rt, "tick-801").as_deref(), Some("Sent"));
+            let tree = rt.accessibility_json().to_string();
+            assert!(!tree.contains(MARK) && !tree.contains("\\ue000"), "{name}: the stand-in is read out");
+            assert!(label_of(&rt, "tick-802").is_some_and(|l| l.starts_with("Picked up by Design, ")));
+            let (grey, blue) = (drawn(&mut rt, "tick-801"), drawn(&mut rt, "tick-802"));
+            assert_ne!(ink_of(&grey), ink_of(&blue), "grey, then blue");
+            assert_eq!(ink_of(&blue), ink_of(&drawn(&mut rt, "tick-803")));
+            compare(&mut rt, name);
+        }
+    }
+
+    #[test]
+    fn a_pick_up_turns_the_tick_blue_and_names_who_without_moving_the_post() {
+        let (fake, mut rt) = open(false, PHONE);
+        let (tick, post) = (rect(&rt, "tick-801"), rect(&rt, "post-801"));
+        let before = drawn(&mut rt, "tick-801");
+        assert_eq!(label_of(&rt, "tick-801").as_deref(), Some("Sent"));
+        fake.serve("/api/topics/800", ticks(true, PHONE));
+        rt.update(|st, _| refresh(st, 800));
+        for _ in 0..120 {
+            if label_of(&rt, "tick-801").as_deref() != Some("Sent") {
+                break;
+            }
+            rt.frame(1.0 / 60.0);
+        }
+        let label = label_of(&rt, "tick-801").unwrap_or_default();
+        assert!(label.starts_with("Picked up by Design, "), "{label}");
+        assert_eq!((rect(&rt, "tick-801"), rect(&rt, "post-801")), (tick, post), "nothing moves");
+        let after = drawn(&mut rt, "tick-801");
+        assert_ne!(ink_of(&before), ink_of(&after), "{before} / {after}");
+        assert_eq!(ink_of(&after), ink_of(&drawn(&mut rt, "tick-802")), "the blue of the others");
+    }
+
+    #[test]
+    fn hover_on_the_mac_and_a_long_press_on_iphone_show_the_ticks_words() {
+        let (_fake, mut rt) = open(false, WIDE);
+        let [x, y, w, h] = rect(&rt, "tick-802");
+        rt.pointer_move(x + w / 2.0, y + h / 2.0);
+        rt.frame(1.0 / 60.0);
+        rt.frame(rt.help_delay);
+        rt.frame(0.5);
+        let shown = rt.help_tooltip().map(|(text, _)| text.to_owned());
+        assert!(shown.is_some_and(|t| t.starts_with("Picked up by Design, ")));
+
+        let (_fake, mut rt) = open(false, PHONE);
+        assert!(!has(&rt, "tick-said-801"));
+        let [x, y, w, h] = rect(&rt, "tick-801");
+        rt.pointer_down(x + w / 2.0, y + h / 2.0);
+        rt.frame(0.6);
+        rt.pointer_up(x + w / 2.0, y + h / 2.0);
+        rt.frame(1.0 / 60.0);
+        let said = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("tick-said-801"));
+        assert_eq!(said.and_then(|e| e.text).as_deref(), Some("Sent"));
+    }
+
+    #[test]
+    fn the_tick_follows_the_last_word_of_text_and_not_a_block() {
+        let at_end = |src: &str| after_last_word(src).map(|s| s.ends_with(MARK));
+        assert_eq!(at_end("Ship it.\n"), Some(true));
+        assert_eq!(at_end("# Done"), Some(true));
+        assert_eq!(at_end("- one\n- two"), Some(true));
+        assert_eq!(at_end("> quoted"), Some(true));
+        assert_eq!(at_end("Run this:\n\n```\ncargo test\n```"), None);
+        assert_eq!(at_end("Run this:\n\n```\ncargo test"), None);
+        assert_eq!(at_end("![a](b.png)"), None);
+        assert_eq!(at_end("| a |\n|---|\n| b |"), None);
+        assert_eq!(at_end("Title\n---"), None);
+    }
+}
