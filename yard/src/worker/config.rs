@@ -333,6 +333,7 @@ impl WorkerConfig {
             own_uid_sends: false,
             send_dir: Some(self.send_dir()),
             cache_max_gb: None,
+            measure_build: false,
             test_threads: self.test_threads,
         }
     }

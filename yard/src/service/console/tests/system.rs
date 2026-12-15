@@ -289,7 +289,7 @@ fn api_system_waiting_park_carries_the_reason_and_the_cause() {
         &world,
         "Edits a workflow",
         ParkReason::WorkflowEdit,
-        "The push of abc edits .github/workflows/ci.yml. Push abc to the branch with `yard gh-token --workflows`, then `yard unpark`.",
+        "The push of abc edits .github/workflows/ci.yml. Get it with `yard park bundle <ticket> --out <file>`, push abc to the branch with `yard gh-token --workflows`, then `yard unpark`.",
     );
     let failed = stopped(&world, "CI red", ParkReason::CiFailed, "red");
 
@@ -1168,7 +1168,49 @@ fn api_system_gives_each_repo_and_hosts_build_measures() {
             "build_peak_mem_gb": {"median": 3.0, "max": 3.0},
             "slot_dir_gb": [],
             "job_builds": {"count": 1, "slot_minutes": 5.0},
+            "cache_suspect": 0,
+            "worktree_build_gb": null,
         }])
+    );
+}
+
+/// A job that ended with a measured worktree build directory, and a
+/// recorded cache suspect, reach `repo_hosts` as `worktree_build_gb` and
+/// `cache_suspect` (repos.md section 6, t-728).
+#[test]
+fn api_system_shows_the_worktree_build_output_and_cache_suspects_that_were_stored() {
+    let world = world("system-worktree-build", Duration::from_secs(5));
+    let id = ticket(&world, "Built", &[]);
+    let run = world.store.start_run(id, "lane-host").unwrap();
+    let job = world.store.new_job(run, id, JobKind::Build).unwrap().id;
+    let usage = crate::ports::job_runner::Usage {
+        worktree_build_mb: Some(2048),
+        ..Default::default()
+    };
+    world
+        .store
+        .finish_job_using(
+            job,
+            crate::ports::job_runner::JobState::Succeeded,
+            "log",
+            None,
+            &usage,
+        )
+        .unwrap();
+    world
+        .store
+        .append_event(
+            id,
+            "cache.suspect",
+            &json!({"commit": "c1", "job": job.0, "host": "lane-host", "tests": ["a::b"]}),
+        )
+        .unwrap();
+    let rows = json_of(&world, "/api/system")["repo_hosts"].clone();
+    assert_eq!(rows[0]["host"], "lane-host");
+    assert_eq!(rows[0]["cache_suspect"], 1);
+    assert_eq!(
+        rows[0]["worktree_build_gb"],
+        json!({"median": 2.0, "max": 2.0})
     );
 }
 

@@ -1,7 +1,8 @@
 //! The device's passkey on the Mac and the iPhone: AuthenticationServices'
 //! `ASAuthorizationPlatformPublicKeyCredentialProvider`, reached through the Objective-C runtime.
 //! The device lets the app use a passkey for the console's host only when that host's
-//! `apple-app-site-association` names the app (app.md, Sign-in).
+//! `apple-app-site-association` names the app (app.md, Sign-in). The same prompt signs in and
+//! makes a new passkey from a one-time code (app.md, Enrol with a code).
 
 use std::cell::RefCell;
 use std::sync::{Mutex, OnceLock, mpsc};
@@ -48,6 +49,47 @@ impl Device {
     }
 }
 
+/// What the prompt is asked for: an assertion over a challenge, or a new passkey.
+enum Ask {
+    Get {
+        challenge: Vec<u8>,
+        allowed: Vec<Vec<u8>>,
+    },
+    Create {
+        challenge: Vec<u8>,
+        name: String,
+        user: Vec<u8>,
+    },
+}
+
+/// A base64url field of `options`, decoded.
+fn bytes_of(value: &Value) -> Option<Vec<u8>> {
+    value
+        .as_str()
+        .and_then(|c| URL_SAFE_NO_PAD.decode(c.trim_end_matches('=')).ok())
+}
+
+impl Device {
+    /// Puts the prompt up for `ask` on the UI thread and waits for the owner's answer.
+    fn ask(&self, rp: String, ask: Ask) -> Result<Value, PasskeyError> {
+        let (tx, rx) = mpsc::channel();
+        (self.0.lock().unwrap())(Box::new(move || {
+            // SAFETY: on the main thread; every class and selector is AuthenticationServices',
+            // with the types its headers give.
+            if let Err(tx) = unsafe { perform(&rp, &ask, tx) } {
+                let _ = tx.send(Err(PasskeyError::Failed(
+                    "the passkey prompt could not open".into(),
+                )));
+            }
+        }));
+        rx.recv().unwrap_or_else(|_| {
+            Err(PasskeyError::Failed(
+                "the passkey prompt closed with no answer".into(),
+            ))
+        })
+    }
+}
+
 impl Passkey for Device {
     fn get(&self, options: &Value) -> Result<Value, PasskeyError> {
         let failed = |why: &str| PasskeyError::Failed(why.into());
@@ -55,38 +97,42 @@ impl Passkey for Device {
             .as_str()
             .ok_or_else(|| failed("Yard sent no relying party"))?
             .to_owned();
-        let challenge = options["challenge"]
-            .as_str()
-            .and_then(|c| URL_SAFE_NO_PAD.decode(c.trim_end_matches('=')).ok())
-            .ok_or_else(|| failed("Yard sent no challenge"))?;
+        let challenge =
+            bytes_of(&options["challenge"]).ok_or_else(|| failed("Yard sent no challenge"))?;
         let allowed: Vec<Vec<u8>> = options["allowCredentials"]
             .as_array()
             .into_iter()
             .flatten()
-            .filter_map(|c| c["id"].as_str())
-            .filter_map(|id| URL_SAFE_NO_PAD.decode(id.trim_end_matches('=')).ok())
+            .filter_map(|c| bytes_of(&c["id"]))
             .collect();
-        let (tx, rx) = mpsc::channel();
-        (self.0.lock().unwrap())(Box::new(move || {
-            // SAFETY: on the main thread; every class and selector is AuthenticationServices',
-            // with the types its headers give.
-            if let Err(tx) = unsafe { perform(&rp, &challenge, &allowed, tx) } {
-                let _ = tx.send(Err(PasskeyError::Failed(
-                    "the passkey prompt could not open".into(),
-                )));
-            }
-        }));
-        rx.recv()
-            .unwrap_or_else(|_| Err(failed("the passkey prompt closed with no answer")))
+        self.ask(rp, Ask::Get { challenge, allowed })
+    }
+
+    fn create(&self, options: &Value) -> Result<Value, PasskeyError> {
+        let failed = |why: &str| PasskeyError::Failed(why.into());
+        let rp = options["rp"]["id"]
+            .as_str()
+            .ok_or_else(|| failed("Yard sent no relying party"))?
+            .to_owned();
+        let challenge =
+            bytes_of(&options["challenge"]).ok_or_else(|| failed("Yard sent no challenge"))?;
+        let user = bytes_of(&options["user"]["id"]).ok_or_else(|| failed("Yard sent no user"))?;
+        let name = options["user"]["name"]
+            .as_str()
+            .unwrap_or("Yard")
+            .to_owned();
+        self.ask(
+            rp,
+            Ask::Create {
+                challenge,
+                name,
+                user,
+            },
+        )
     }
 }
 
-unsafe fn perform(
-    rp: &str,
-    challenge: &[u8],
-    allowed: &[Vec<u8>],
-    tx: Answer,
-) -> Result<(), Answer> {
+unsafe fn perform(rp: &str, ask: &Ask, tx: Answer) -> Result<(), Answer> {
     let (Some(provider_class), Some(descriptor_class), Some(controller_class)) = (
         AnyClass::get(c"ASAuthorizationPlatformPublicKeyCredentialProvider"),
         AnyClass::get(c"ASAuthorizationPlatformPublicKeyCredentialDescriptor"),
@@ -102,14 +148,36 @@ unsafe fn perform(
         let Some(provider) = provider else {
             return Err(tx);
         };
-        let challenge = NSData::with_bytes(challenge);
-        let request: Option<Retained<AnyObject>> =
-            msg_send![&*provider, createCredentialAssertionRequestWithChallenge: &*challenge];
+        let request: Option<Retained<AnyObject>> = match ask {
+            Ask::Get { challenge, .. } => {
+                let challenge = NSData::with_bytes(challenge);
+                msg_send![&*provider, createCredentialAssertionRequestWithChallenge: &*challenge]
+            }
+            Ask::Create {
+                challenge,
+                name,
+                user,
+            } => {
+                let challenge = NSData::with_bytes(challenge);
+                let name = NSString::from_str(name);
+                let user = NSData::with_bytes(user);
+                msg_send![
+                    &*provider,
+                    createCredentialRegistrationRequestWithChallenge: &*challenge,
+                    name: &*name,
+                    userID: &*user
+                ]
+            }
+        };
         let Some(request) = request else {
             return Err(tx);
         };
         let required = ASAuthorizationPublicKeyCredentialUserVerificationPreferenceRequired;
         let _: () = msg_send![&*request, setUserVerificationPreference: required];
+        let allowed: &[Vec<u8>] = match ask {
+            Ask::Get { allowed, .. } => allowed,
+            Ask::Create { .. } => &[],
+        };
         let descriptors: Vec<Retained<AnyObject>> = allowed
             .iter()
             .filter_map(|id| {
@@ -137,7 +205,9 @@ unsafe fn perform(
         // One prompt at a time: one still up is answered as failed.
         let before = PENDING.with(|p| p.borrow_mut().replace((controller.clone(), delegate, tx)));
         if let Some((_, _, tx)) = before {
-            let _ = tx.send(Err(PasskeyError::Failed("another sign-in started".into())));
+            let _ = tx.send(Err(PasskeyError::Failed(
+                "another passkey prompt started".into(),
+            )));
         }
         let _: () = msg_send![&*controller, performRequests];
     }
@@ -225,17 +295,37 @@ unsafe extern "C-unwind" fn anchor(
     window.map_or(std::ptr::null_mut(), Retained::autorelease_return)
 }
 
-/// The assertion as `PublicKeyCredential.toJSON()` gives it, each field base64url.
+/// The assertion, or the new passkey, as `PublicKeyCredential.toJSON()` gives it, each field
+/// base64url.
 unsafe fn credential(authorization: &AnyObject) -> Option<Value> {
     unsafe {
         let made: Option<Retained<AnyObject>> = msg_send![authorization, credential];
         let made = made?;
+        let bytes =
+            |data: Option<Retained<NSData>>| data.map(|d| URL_SAFE_NO_PAD.encode(d.to_vec()));
+        let registration: bool = msg_send![&*made, respondsToSelector: sel!(rawAttestationObject)];
+        if registration {
+            let id = bytes(msg_send![&*made, credentialID])?;
+            let client = bytes(msg_send![&*made, rawClientDataJSON])?;
+            let attestation = bytes(msg_send![&*made, rawAttestationObject])?;
+            // The platform's own passkey: built into this device, as a browser reports it.
+            return Some(json!({
+                "id": id,
+                "rawId": id,
+                "type": "public-key",
+                "authenticatorAttachment": "platform",
+                "clientExtensionResults": {},
+                "response": {
+                    "clientDataJSON": client,
+                    "attestationObject": attestation,
+                    "transports": ["internal"],
+                },
+            }));
+        }
         let assertion: bool = msg_send![&*made, respondsToSelector: sel!(rawAuthenticatorData)];
         if !assertion {
             return None;
         }
-        let bytes =
-            |data: Option<Retained<NSData>>| data.map(|d| URL_SAFE_NO_PAD.encode(d.to_vec()));
         let id = bytes(msg_send![&*made, credentialID])?;
         let client = bytes(msg_send![&*made, rawClientDataJSON])?;
         let data = bytes(msg_send![&*made, rawAuthenticatorData])?;

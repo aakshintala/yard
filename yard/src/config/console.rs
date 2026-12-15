@@ -456,9 +456,25 @@ pub struct Service {
     /// How long after a failed backup the next is tried, in seconds.
     #[serde(default = "default_backup_retry_secs")]
     pub backup_retry_secs: u64,
-    /// How many backups are kept; the oldest beyond this are deleted.
+    /// How many hourly backups are kept; the oldest beyond this are
+    /// deleted. The newest copies taken before a migration are kept apart.
     #[serde(default = "default_backup_keep")]
     pub backup_keep: usize,
+    /// Where a copy is pushed each night, in order: `<host>:<dir>` (rsync
+    /// over SSH; a path with no `:` is a local directory) or
+    /// `rclone:<remote>:<dir>`. Empty, nothing is pushed.
+    #[serde(default)]
+    pub backup_push: Vec<String>,
+    /// How many nightly copies each destination's `daily/` keeps.
+    #[serde(default = "default_backup_push_days")]
+    pub backup_push_days: usize,
+    /// How many Sunday copies each destination's `weekly/` keeps.
+    #[serde(default = "default_backup_push_weeks")]
+    pub backup_push_weeks: usize,
+    /// How long one push may take, in seconds; past that it is stopped and
+    /// counts as failed.
+    #[serde(default = "default_backup_push_secs")]
+    pub backup_push_secs: u64,
     /// Optional: the address `yardd` listens on for workers (`yard worker`).
     /// Absent, no listener runs and every host runs its jobs in `yardd`.
     #[serde(default)]
@@ -503,10 +519,13 @@ fn default_lane_wait_move_secs() -> u64 {
     1800
 }
 
+/// The bound on `[service] lane_wait_move_secs`, besides 0.
+pub const LANE_WAIT_MOVE_SECS: std::ops::RangeInclusive<u64> = 300..=86_400;
+
 fn off_or_lane_wait<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<u64, D::Error> {
     use serde::de::Error;
     match u64::deserialize(deserializer)? {
-        secs if secs == 0 || (300..=86_400).contains(&secs) => Ok(secs),
+        secs if secs == 0 || LANE_WAIT_MOVE_SECS.contains(&secs) => Ok(secs),
         secs => Err(D::Error::custom(format!(
             "lane_wait_move_secs is 0 (off) or 300 to 86400; it is {secs}"
         ))),
@@ -542,5 +561,17 @@ fn default_backup_retry_secs() -> u64 {
 }
 
 fn default_backup_keep() -> usize {
-    24
+    6
+}
+
+fn default_backup_push_days() -> usize {
+    7
+}
+
+fn default_backup_push_weeks() -> usize {
+    4
+}
+
+fn default_backup_push_secs() -> u64 {
+    1800
 }

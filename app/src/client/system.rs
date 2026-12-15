@@ -426,7 +426,9 @@ pub struct Main {
 pub struct Trouble {
     /// `unstarted`, `untriaged`, or a kind the app does not know yet.
     pub kind: String,
-    pub role: String,
+    /// Null for a trouble no role owns, such as `backup_push`.
+    #[serde(default)]
+    pub role: Option<String>,
     pub count: u32,
     pub since: i64,
     /// The thread it links to, when it has one.

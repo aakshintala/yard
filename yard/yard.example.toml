@@ -107,6 +107,12 @@ merge_uncounted = ["Cargo.lock"]
 # Optional: globs of files in which any line a resolution adds or drops
 # resets the reviews, such as docs that state invariants. Default none.
 # merge_always_full = ["docs/contracts.md"]
+# Optional: generated files, each a glob and the command that writes them.
+# When main is merged into a branch, a conflicted file a glob matches takes
+# main's copy, and the command, run from the worktree's root, writes it
+# again from the merged code. A glob matching no tracked file is a warning.
+# Default none.
+# generated = [{ paths = "app/screens/*.txt", regenerate = "cd app && UPDATE_SCREENS=1 cargo test -q" }]
 # Optional: this repo's most lanes and builds on any one host, under the
 # host's own. Default none: the host's whole caps.
 # lanes = 1  # one lane of this repo at a time
@@ -366,15 +372,29 @@ tick_secs = 30
 # Optional: how long after a pass ends in a wait before it runs again, in
 # seconds. Default 60.
 wait_secs = 60
-# Where yardd writes backups of the database (VACUUM INTO).
+# Where yardd writes backups of the database (VACUUM INTO), each gzipped
+# as yard-<ms>.db.gz. To go back, gunzip the newest and restore it.
 backup_dir = "backups"
 # Optional: how often, in seconds. Default 3600.
 backup_secs = 3600
 # Optional: how long after a failed backup the next is tried, in seconds.
 # Default 300.
 backup_retry_secs = 300
-# Optional: how many backups to keep. Default 24.
-backup_keep = 24
+# Optional: how many hourly backups to keep. Default 6. The newest 3 copies
+# taken before a migration (yard-before-*) are kept apart from these.
+backup_keep = 6
+# Optional: where a copy goes each night, in order. "<host>:<dir>" is copied
+# with rsync over SSH as the user yardd runs as; "rclone:<remote>:<dir>" with
+# rclone to a remote set up with `rclone config`. Each gets daily/,
+# weekly/ (Sundays, UTC) and files/. Absent or empty, nothing is pushed.
+# backup_push = ["backup-host:/srv/yard", "rclone:offsite:yard"]
+# Optional: how many nightly copies each destination keeps. Default 7.
+backup_push_days = 7
+# Optional: how many Sunday copies each destination keeps. Default 4.
+backup_push_weeks = 4
+# Optional: how long one push may take, in seconds; past that it is stopped
+# and counts as failed. Default 1800.
+backup_push_secs = 1800
 # Optional: the address yardd listens on for workers, the box's tailnet
 # address. Absent, no listener runs. Required by any host with worker_token.
 worker_listen = "100.64.0.1:7879"

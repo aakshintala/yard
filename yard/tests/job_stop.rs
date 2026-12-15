@@ -158,7 +158,9 @@ impl World {
             git: &self.git,
             config: Config {
                 merge_check: None,
+                merge_method: Default::default(),
                 migrations: None,
+                generated: Vec::new(),
                 quota: Default::default(),
                 models: Default::default(),
                 holder: "lane-a".to_string(),
@@ -187,6 +189,9 @@ impl World {
                 dispatch_stop_after: 5,
                 failed_test_pattern: None,
                 second_review: None,
+                flake: Default::default(),
+                file_flake_tickets: true,
+                close_issue: Default::default(),
                 limits: Default::default(),
             },
         };
@@ -438,6 +443,7 @@ fn a_build_that_never_ends_parks_with_job_failed_after_the_timeout() {
         session_keep_days: 60,
         harness,
         cache_max_gb: None,
+        measure_build: false,
     });
     // The fake git's worktree is a relative path nothing made; the harness
     // is started in it, so the jobs run in a real dir instead.

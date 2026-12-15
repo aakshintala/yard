@@ -383,16 +383,27 @@ impl Store {
 
     /// The roles of `roles` that are silent (console-api.md Amendment 23,
     /// "A silent role"): a post a role owes on, in an open topic, has waited
-    /// longer than `minutes`. `since` is the oldest such post's time. Oldest
-    /// first, then by name; a role owing nothing so old is left out.
+    /// longer than `minutes`, and the role has written no post in any topic
+    /// and run no command since it (t-832). `since` is the oldest such
+    /// post's time. Oldest first, then by name; a role owing nothing so old
+    /// is left out.
     pub fn silent(&self, roles: &[&str], minutes: u32) -> Result<Vec<Silent>, StoreError> {
         let cut = self.now().0 - i64::from(minutes) * 60_000;
         let mut silent = Vec::new();
         for role in roles {
+            let (last_post, last_command) = self.last_act(role)?;
+            // A post is cleared by a later post of the role (by id, which
+            // millisecond ties cannot confuse) or by a command strictly
+            // later than it. A command has only a millisecond, so one in
+            // the post's own millisecond does not clear it (D-832-2).
+            let cleared = |post: &Post| {
+                last_post.is_some_and(|id| post.id < id)
+                    || last_command.is_some_and(|at| post.at < at)
+            };
             let oldest = self
                 .open_topics(role)?
                 .iter()
-                .filter_map(|topic| topic.owed_since(role).map(|post| post.at))
+                .filter_map(|topic| topic.owed_after(role, cleared).map(|post| post.at))
                 .min();
             if let Some(since) = oldest.filter(|since| since.0 < cut) {
                 silent.push(Silent {
@@ -403,6 +414,23 @@ impl Store {
         }
         silent.sort_by(|a, b| (a.since, &a.role).cmp(&(b.since, &b.role)));
         Ok(silent)
+    }
+
+    /// When `role` last acted: the id of its newest post in any topic, and
+    /// the last use of one of its tokens, a command it ran over the socket.
+    fn last_act(&self, role: &str) -> Result<(Option<i64>, Option<Timestamp>), StoreError> {
+        let post: Option<i64> = self.conn.query_row(
+            "SELECT MAX(id) FROM posts WHERE sender = ?1",
+            [role],
+            |row| row.get(0),
+        )?;
+        let command: Option<i64> = self.conn.query_row(
+            "SELECT MAX(last_used_at) FROM tokens
+             WHERE identity = ?1 OR identity = 'role:' || ?1",
+            [role],
+            |row| row.get(0),
+        )?;
+        Ok((post, command.map(Timestamp)))
     }
 
     /// The posts of a subject, newest first (`docs/design/roles.md`,

@@ -347,7 +347,26 @@ pub trait Git {
     /// A branch made by [`Git::worktree_on`] is pushed only while its remote
     /// branch is there: one deleted since fails with
     /// [`PortError::BranchMissing`], and is not made again.
-    fn push(&self, worktree: &Worktree) -> Result<CommitSha, PortError>;
+    ///
+    /// A head that rewrote a pushed commit is rebuilt on the remote head,
+    /// with its tree, only when the remote head is `own_last_push`: the
+    /// commit the conductor has recorded as this ticket's last push. Any other
+    /// remote head is rejected, whatever this clone has fetched since.
+    fn push(
+        &self,
+        worktree: &Worktree,
+        own_last_push: Option<&CommitSha>,
+    ) -> Result<CommitSha, PortError>;
+
+    /// Move the worktree's branch from `from` to `to`, a commit with the
+    /// same tree (a rebuilt head the push returned), without touching the
+    /// files or the index. Fails when the branch is not at `from`.
+    fn move_branch(
+        &self,
+        worktree: &Worktree,
+        from: &CommitSha,
+        to: &CommitSha,
+    ) -> Result<(), PortError>;
 
     /// Save the worktree's work to [`wip_ref`] of its branch on the remote,
     /// and return the commit pushed: the head when nothing is uncommitted,
@@ -396,6 +415,13 @@ pub trait Git {
 
     /// Drop a merge left in progress, if any: the worktree is back at its head.
     fn abort_merge(&self, worktree: &Worktree) -> Result<(), PortError>;
+
+    /// In a merge of main left in progress ([`MergeMain::Conflict`]), resolve
+    /// each of `paths` to main's copy, the one at `MERGE_HEAD`, and stage it:
+    /// a path main does not have is removed. The merge stays in progress,
+    /// with any other conflicted path as it was (repos.md section 2,
+    /// `generated`).
+    fn take_main(&self, worktree: &Worktree, paths: &[String]) -> Result<(), PortError>;
 
     /// Put the branch and the worktree's tracked files at `to`, dropping any
     /// merge in progress and any uncommitted change to a tracked file.

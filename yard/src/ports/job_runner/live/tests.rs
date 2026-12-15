@@ -24,11 +24,13 @@ use crate::types::{CommitSha, FindingId, ReviewId, TicketId, Tier};
 mod browser_to_ci;
 mod every_job;
 mod measure;
+mod merge_generated;
 mod pasted_text;
 mod sccache;
 mod test_report;
 mod threads;
 mod witness;
+mod worktree_build;
 use witness::{Witness, wait_for_session};
 
 /// A stand-in `claude`. Run `<n>` counts itself in `claude.count` and
@@ -162,6 +164,7 @@ impl Setup {
             own_uid_sends: false,
             send_dir: None,
             cache_max_gb: None,
+            measure_build: false,
             test_threads: 4,
         }
     }
@@ -4458,6 +4461,7 @@ fn a_fix_job_sent_a_conflicted_merge_gets_the_merge_brief_with_main_and_the_file
         conflict: Some(MergeConflict {
             main: CommitSha("abc123".to_string()),
             files: vec!["src/lib.rs".to_string(), "README.md".to_string()],
+            generated: Vec::new(),
         }),
         ..setup.spec(JobKind::Fix)
     };
@@ -6999,6 +7003,7 @@ fn only_build_and_fix_jobs_are_ordered_to_format() {
         conflict: Some(super::super::MergeConflict {
             main: CommitSha("abc".to_string()),
             files: vec!["lib.rs".to_string()],
+            generated: Vec::new(),
         }),
         ..setup.spec(JobKind::Fix)
     };

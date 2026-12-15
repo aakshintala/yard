@@ -187,7 +187,7 @@ fn a_worktree_on_a_remote_branch_starts_from_it_pushes_to_it_and_deletes_it() {
 
     sandbox.write(path, "new", "more\n");
     let commit = sandbox.git.commit(&worktree, "t-7: more").unwrap();
-    assert_eq!(sandbox.git.push(&worktree).unwrap(), commit);
+    assert_eq!(sandbox.git.push(&worktree, None).unwrap(), commit);
     assert_eq!(sandbox.remote_head("fix/thing"), commit.0);
     assert!(
         !sandbox
