@@ -485,6 +485,19 @@ pub trait Lanes: Send + Sync {
         Ok(())
     }
 
+    /// Remove `ticket`'s worktree of `repo` on `host`, which the ticket was
+    /// moved off (parks.md section 3, Moved after a lane wait): through the
+    /// host's worker when it has one. Lanes with no worktrees have none to
+    /// remove.
+    fn remove_worktree(
+        &self,
+        _host: &str,
+        _repo: &str,
+        _ticket: TicketId,
+    ) -> Result<(), PortError> {
+        Ok(())
+    }
+
     /// Stop the ticket's job started under `key` on this host, through the
     /// runner its passes use, and return once it no longer runs.
     fn stop_job(&self, ticket: TicketId, key: &str) -> Result<(), ConductorError> {
