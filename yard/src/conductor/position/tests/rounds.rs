@@ -994,3 +994,37 @@ fn a_different_claim_set_resets_the_no_progress_run() {
         })
     ));
 }
+
+#[test]
+fn a_fix_step_with_every_finding_settled_and_a_green_head_starts_no_job() {
+    let mut events = up_to_review(&[1]);
+    events.push(Event::FindingsSettled {
+        findings: vec![FindingId(1)],
+        by: "flywheel".to_string(),
+        cause: Some(Cause::Disputed),
+    });
+    events.push(Event::TicketPlaced {
+        node: "fix".to_string(),
+        by: "coordinator".to_string(),
+        decision: "D-1-1".to_string(),
+    });
+    let green = pr_read("c1", PrState::Open, &[CheckState::Passed]);
+    assert_ne!(at(&events, Some(&green)), Position::Run(Step::Fix));
+}
+
+#[test]
+fn a_fix_step_with_one_open_finding_and_a_green_head_still_runs() {
+    let mut events = up_to_review(&[1, 2]);
+    events.push(Event::FindingsSettled {
+        findings: vec![FindingId(1)],
+        by: "flywheel".to_string(),
+        cause: Some(Cause::Disputed),
+    });
+    events.push(Event::TicketPlaced {
+        node: "fix".to_string(),
+        by: "coordinator".to_string(),
+        decision: "D-1-1".to_string(),
+    });
+    let green = pr_read("c1", PrState::Open, &[CheckState::Passed]);
+    assert_eq!(at(&events, Some(&green)), Position::Run(Step::Fix));
+}
