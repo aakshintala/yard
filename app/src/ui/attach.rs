@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use rune::{AppHandle, ClipboardContent, El, Tx, col, row, text};
-use rune_kit::{Button, ButtonVariant, Kit};
+use rune_kit::Kit;
 use serde::{Deserialize, Serialize};
 
 use super::{State, channel, thread};
@@ -301,8 +301,8 @@ fn pasted_images(st: &mut State, to: Target, got: platform::Pasted, tx: &mut Tx)
 }
 
 /// The size of the paste control's place in the box, in points: the control shows its icon only,
-/// so that the box's field keeps its width on a phone.
-const PASTE_SIZE: (f32, f32) = (34.0, 34.0);
+/// in a target as large as the box's other controls (app.md, The box on iPhone).
+const PASTE_SIZE: (f32, f32) = (super::phone_box::TARGET, super::phone_box::TARGET);
 
 /// Records where `to`'s paste control belongs: its place in the box was laid out at `rect`.
 fn placed(st: &mut State, to: Target, rect: [f32; 4]) {
@@ -617,43 +617,30 @@ pub fn chips(list: &[Attached], to: Target, sending: bool, k: &Kit) -> Option<El
     Some(out)
 }
 
-fn send(st: &mut State, to: Target) {
+pub(super) fn send(st: &mut State, to: Target) {
     match to {
         Target::Reply(id) => thread::send(st, id),
         Target::NewThread => channel::send(st),
     }
 }
 
-/// The buttons that attach: Photo and File on iPhone, Attach on the Mac.
-pub fn buttons(to: Target, phone: bool, sending: bool, k: &Kit) -> El {
-    let button = |label: &str, key: &str, from: From| {
-        Button::new(label)
-            .variant(ButtonVariant::Ghost)
-            .disabled(sending)
-            .on_press(move |st: &mut State, tx: &mut Tx| pick(st, to, from, tx))
-            .build(k)
-            .key(key)
-    };
-    let out = row().gap(4.0).center_y();
-    if phone {
-        // The system's paste control is a native view over this place (see `sync_paste`).
-        let paste = rune::el()
-            .key("attach-paste")
-            .w(PASTE_SIZE.0)
-            .h(PASTE_SIZE.1)
-            .on_layout(move |st: &mut State, rect| placed(st, to, rect));
-        out.child(button("Photo", "attach-photo", From::Photos))
-            .child(button("File", "attach-file", From::Files))
-            .child(paste)
-    } else {
-        out.child(
-            glyph(&PLUS, "Attach")
-                .disabled(sending)
-                .on_press(move |st: &mut State, tx: &mut Tx| pick(st, to, From::Files, tx))
-                .build(k)
-                .key("attach"),
-        )
-    }
+/// The place of the system's paste control on iPhone: a native view over it (see `sync_paste`).
+pub fn paste_slot(to: Target) -> El {
+    rune::el()
+        .key("attach-paste")
+        .w(PASTE_SIZE.0)
+        .h(PASTE_SIZE.1)
+        .on_layout(move |st: &mut State, rect| placed(st, to, rect))
+}
+
+/// The Mac's button that attaches. iPhone's box has + and its menu instead (`phone_box`).
+pub fn button(to: Target, sending: bool, k: &Kit) -> El {
+    let button = glyph(&PLUS, "Attach")
+        .disabled(sending)
+        .on_press(move |st: &mut State, tx: &mut Tx| pick(st, to, From::Files, tx))
+        .build(k)
+        .key("attach");
+    row().gap(4.0).center_y().child(button)
 }
 
 /// The notice over the window, while it lasts.
