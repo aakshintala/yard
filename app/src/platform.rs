@@ -29,6 +29,10 @@ pub enum PasskeyError {
 /// thread.
 pub trait Passkey: Send + Sync {
     fn get(&self, options: &Value) -> Result<Value, PasskeyError>;
+    /// Makes a new passkey on this device from the WebAuthn creation options `yardd` sends (its
+    /// `publicKey` object) and gives it as the page's `PublicKeyCredential.toJSON()` does. It
+    /// blocks as [`Passkey::get`] does.
+    fn create(&self, options: &Value) -> Result<Value, PasskeyError>;
 }
 
 /// A device with no passkey: Linux, and a run with no window.
@@ -39,6 +43,10 @@ impl Passkey for NoPasskey {
         Err(PasskeyError::Failed(
             "this device cannot use a passkey".into(),
         ))
+    }
+
+    fn create(&self, options: &Value) -> Result<Value, PasskeyError> {
+        self.get(options)
     }
 }
 
@@ -97,8 +105,10 @@ pub fn pick_picture<S: 'static>(
     }
     #[cfg(all(target_os = "macos", not(test)))]
     if let Some(handle) = handle {
-        let picked = mac::pick("Your picture", &KINDS);
-        return handle.update(move |s, _| done(s, picked));
+        let handle = handle.clone();
+        return mac::pick("Your picture", &KINDS, move |picked| {
+            handle.update(move |s, _| done(s, picked));
+        });
     }
     let _ = handle;
     let options = FileDialogOptions {
@@ -150,8 +160,11 @@ pub fn pick_files<S: 'static>(
     }
     #[cfg(all(target_os = "macos", not(test)))]
     if let Some(handle) = handle {
-        let picked = mac::pick_files("Attach files").and_then(|paths| read_all(&paths, most));
-        return handle.update(move |s, tx| done(s, picked, tx));
+        let handle = handle.clone();
+        return mac::pick_files("Attach files", move |paths| {
+            let picked = paths.and_then(|paths| read_all(&paths, most));
+            handle.update(move |s, tx| done(s, picked, tx));
+        });
     }
     let _ = handle;
     #[cfg(test)]
@@ -197,43 +210,6 @@ pub fn read_file(path: &std::path::Path) -> Result<(String, Vec<u8>), String> {
     std::fs::read(path)
         .map(|bytes| (name.clone(), bytes))
         .map_err(|e| format!("Could not read {name}: {e}"))
-}
-
-/// What the system's paste control gave: each image as PNG bytes, or why none came.
-pub type Pasted = Result<Vec<Vec<u8>>, String>;
-
-/// What runs with a paste, on any thread.
-pub type Deliver = std::sync::Arc<dyn Fn(Pasted) + Send + Sync>;
-
-/// Puts the iPhone's system paste control (`UIPasteControl`) over `at`, `[x, y, w, h]` in window
-/// points, or takes it away with `None`. A press of it hands the images on the clipboard to
-/// `deliver`, with no prompt: the control is the owner's consent to paste. Nothing on the Mac,
-/// whose paste is a key; a test reads where it was put and presses it with [`press_paste`].
-pub fn paste_control(deliver: Deliver, at: Option<[f32; 4]>) {
-    #[cfg(all(target_os = "ios", not(test)))]
-    ios::paste_control(deliver, at);
-    #[cfg(test)]
-    PLACED.with(|p| *p.borrow_mut() = at.map(|at| (at, deliver)));
-    #[cfg(all(not(target_os = "ios"), not(test)))]
-    let _ = (deliver, at);
-}
-
-#[cfg(test)]
-thread_local! {
-    static PLACED: std::cell::RefCell<Option<([f32; 4], Deliver)>> = const { std::cell::RefCell::new(None) };
-}
-
-/// Where the paste control is, in a test.
-#[cfg(test)]
-pub fn placed() -> Option<[f32; 4]> {
-    PLACED.with(|p| p.borrow().as_ref().map(|(at, _)| *at))
-}
-
-/// Presses the paste control, in a test, with `pasted` on the clipboard.
-#[cfg(test)]
-pub fn press_paste(pasted: Pasted) {
-    let deliver = PLACED.with(|p| p.borrow().as_ref().map(|(_, d)| d.clone()));
-    deliver.expect("a paste control is up")(pasted);
 }
 
 /// Opens `url` in the system's browser. A test reads the request instead.

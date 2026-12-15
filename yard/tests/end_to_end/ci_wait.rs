@@ -1251,6 +1251,7 @@ fn rounds_alert_from_round_4_and_round_6_waits_for_an_acknowledgement() {
             causes: Vec::new(),
             elsewhere: Vec::new(),
             titles: Default::default(),
+            failed: Vec::new(),
         };
         world
             .jobs
@@ -1323,6 +1324,7 @@ fn a_settle_landing_before_a_round_limit_park_is_not_parked_over() {
             causes: Vec::new(),
             elsewhere: Vec::new(),
             titles: Default::default(),
+            failed: Vec::new(),
         };
         world
             .jobs
@@ -1424,6 +1426,7 @@ fn a_settle_landing_before_a_stuck_park_leaves_the_settled_finding_out_of_seen()
             causes: Vec::new(),
             elsewhere: Vec::new(),
             titles: Default::default(),
+            failed: Vec::new(),
         };
         world
             .jobs

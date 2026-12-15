@@ -532,6 +532,14 @@ impl Server {
                 // Admin adds a commitment or lesson for any role: the
                 // `--role` names the owner of the row, not the caller.
                 .filter(|_| !(name == "admin" && adds_for_a_role(command)))
+                // A role whose session shares yardd's uid reaches the socket
+                // as admin (identities.md): its note to the lane names the
+                // role it is, as the post to the owner it may send does.
+                .filter(|claimed| {
+                    !(name == "admin"
+                        && authz::notes_the_lane(command)
+                        && self.config.get().grants(claimed).is_some())
+                })
                 .map(|claimed| {
                     authz::Refusal(format!(
                         "{word} names {claimed} but the caller is {name}: leave the name out"
