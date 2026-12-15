@@ -193,8 +193,26 @@ fn a_remote_head_this_ticket_did_not_push_last_parks_head_moved_and_pushes_nothi
     assert_eq!(world.git.pushed(), [sha("c1")]);
 }
 
+/// t-798: the ticket is checked and parked at the push on `a1`, an amended
+/// `c1`, with the remote branch at `remote`.
+fn parked_at_push(world: &World, ticket: TicketId, remote: &str) {
+    rerun_then(world, ticket, 1, "c1", CheckState::Pending);
+    let failed = FakeGitHub::snapshot_at(&sha("c1"), CheckState::Failed, 2);
+    world.github.set_pr(PrNumber(1), failed).unwrap();
+    let Outcome::Park(_) = world.run(ticket).outcome else {
+        panic!("expected a park");
+    };
+    world.git.set_remote_head(Some(remote));
+    world.git.set_head(sha("a1"));
+    world.git.leave_unchanged();
+    unpark(world, ticket);
+    let Outcome::Park(_) = world.run(ticket).outcome else {
+        panic!("expected a park");
+    };
+}
+
 #[test]
-fn a_rebuild_whose_event_was_lost_is_recorded_not_taken_for_new_work() {
+fn a_failed_push_of_a_rebuild_leaves_the_branch_and_receipts_as_they_were_and_is_retried() {
     let world = World::new();
     let ticket = world.ticket(TicketKind::Task, &[]);
     rerun_then(&world, ticket, 1, "c1", CheckState::Pending);
@@ -203,17 +221,63 @@ fn a_rebuild_whose_event_was_lost_is_recorded_not_taken_for_new_work() {
     let Outcome::Park(_) = world.run(ticket).outcome else {
         panic!("expected a park");
     };
-    // A job amended c1 as a1. The push then rebuilt it as b1 on c1 and
-    // moved the branch, and the process stopped before `push.rebuilt`.
-    // The record gets as far as the checked a1 at the push, which parks on a
-    // remote head that is not c1 (that is the stop, here).
-    world.git.set_remote_head(Some("x1"));
+    world.git.set_remote_head(Some("c1"));
+    world.git.rebuild_next_push(sha("b1"));
     world.git.set_head(sha("a1"));
     world.git.leave_unchanged();
+    world.git.fail_next_push();
     unpark(&world, ticket);
-    let Outcome::Park(_) = world.run(ticket).outcome else {
-        panic!("expected a park");
-    };
+    let before = world.record(ticket).len();
+    // The pass fails at the push: nothing is recorded for it.
+    assert!(world.conductor("lane-a").run(ticket).is_err());
+    let rows = world.record(ticket)[before..].to_vec();
+    assert!(!rows.contains(&"push.rebuilt".to_string()), "{rows:?}");
+    assert!(!rows.contains(&"push.done".to_string()), "{rows:?}");
+    assert_eq!(world.git.pushed(), [sha("c1")]);
+    assert_eq!(
+        world.git.current_head(&world.worktree(ticket)).unwrap(),
+        sha("a1")
+    );
+
+    // The next pass retries: the same tree, so the check is not run again.
+    unpark(&world, ticket);
+    let before = world.record(ticket).len();
+    world.run(ticket);
+    let rows = world.record(ticket)[before..].to_vec();
+    assert!(rows.contains(&"push.rebuilt".to_string()), "{rows:?}");
+    assert!(!rows.iter().skip(1).any(|r| r == "check.done"), "{rows:?}");
+    assert_eq!(world.git.pushed(), [sha("c1"), sha("b1")]);
+}
+
+#[test]
+fn a_push_that_landed_without_its_event_is_recorded_and_the_branch_moved_with_receipts_kept() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    parked_at_push(&world, ticket, "x1");
+    // The push put b1, a1's tree on c1, on the remote and the process
+    // stopped: the branch is still at a1 and nothing was recorded.
+    world.git.set_parents("b1", &["c1"]);
+    world.git.set_tree("b1", "tree-a1");
+    world.git.set_remote_head(Some("b1"));
+    unpark(&world, ticket);
+    let before = world.record(ticket).len();
+    world.run(ticket);
+    let rows = world.record(ticket)[before..].to_vec();
+    assert!(rows.contains(&"push.rebuilt".to_string()), "{rows:?}");
+    assert!(!rows.contains(&"worktree.moved".to_string()), "{rows:?}");
+    assert!(!rows.contains(&"check.done".to_string()), "{rows:?}");
+    assert!(!rows.contains(&"review.done".to_string()), "{rows:?}");
+    assert_eq!(
+        world.git.current_head(&world.worktree(ticket)).unwrap(),
+        sha("b1")
+    );
+}
+
+#[test]
+fn a_rebuild_whose_branch_was_moved_but_event_lost_is_recorded_not_taken_for_new_work() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    parked_at_push(&world, ticket, "x1");
     world.git.set_parents("b1", &["c1"]);
     world.git.set_tree("b1", "tree-a1");
     world.git.set_remote_head(Some("b1"));

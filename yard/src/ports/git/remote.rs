@@ -149,6 +149,20 @@ impl Git for RemoteGit {
         })
     }
 
+    fn move_branch(
+        &self,
+        worktree: &Worktree,
+        from: &CommitSha,
+        to: &CommitSha,
+    ) -> Result<(), PortError> {
+        let (from, to) = (from.clone(), to.clone());
+        self.in_worktree(worktree, |worktree| GitCall::MoveBranch {
+            worktree,
+            from,
+            to,
+        })
+    }
+
     fn save_wip(&self, worktree: &Worktree) -> Result<CommitSha, PortError> {
         self.in_worktree(worktree, |worktree| GitCall::SaveWip { worktree })
     }

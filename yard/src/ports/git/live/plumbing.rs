@@ -491,7 +491,8 @@ impl LiveGit {
     /// but one with its tree on top of that commit (parks.md, "A rewritten
     /// pushed head"). Any other remote head, however this clone came to see
     /// it, is never built on: that push is rejected. The worktree's branch
-    /// moves to the rebuilt commit only after the push succeeds.
+    /// is not moved here: the conductor records the rebuild, then calls
+    /// [`Git::move_branch`].
     pub(super) fn push_commit(
         &self,
         worktree: &Worktree,
@@ -524,7 +525,6 @@ impl LiveGit {
             let lease = format!("--force-with-lease={heads}:{remote}");
             let refspec = format!("{}:{heads}", rebuilt.0);
             self.git(path, &["push", "--quiet", &lease, REMOTE, &refspec])?;
-            self.move_branch(worktree, commit, &rebuilt)?;
             return Ok(rebuilt);
         };
         let gone = || PortError::BranchMissing {
@@ -557,9 +557,6 @@ impl LiveGit {
         let args = ["push", "--quiet", &lease, REMOTE, &refspec];
         let push = self.run(path, &args)?;
         if push.success {
-            if &pushed != commit {
-                self.move_branch(worktree, commit, &pushed)?;
-            }
             return Ok(pushed);
         }
         // The lease failed or the push did: say which, for a branch gone
@@ -575,9 +572,9 @@ impl LiveGit {
 
     /// One commit with the tree, message and author of `commit` and `remote`
     /// as its only parent, written with `git commit-tree`, which runs no
-    /// hook. The branch is not moved here: [`LiveGit::move_branch`] does
-    /// that once the push has succeeded, so a push that fails leaves the
-    /// worktree as the job left it (parks.md, "A rewritten pushed head").
+    /// hook. The branch is not moved here: [`Git::move_branch`] does that
+    /// once the push has succeeded and the conductor has recorded it, so a
+    /// push that fails leaves the worktree as the job left it (parks.md, "A rewritten pushed head").
     fn rebuild_on(
         &self,
         worktree: &Worktree,
@@ -603,7 +600,7 @@ impl LiveGit {
     /// Move the worktree's branch from `from` to `to`, a rebuilt commit with
     /// the same tree, with `git update-ref`: the files and index do not
     /// change.
-    fn move_branch(
+    pub(super) fn update_branch(
         &self,
         worktree: &Worktree,
         from: &CommitSha,

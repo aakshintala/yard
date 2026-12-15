@@ -473,36 +473,57 @@ impl Conductor<'_> {
         Ok(true)
     }
 
-    /// Whether the worktree's head is a rebuild of `head` this ticket made
-    /// and did not record: a commit on `pushed`, the ticket's last push,
-    /// with the tree of `head`. A push that rebuilt a rewritten head moves
-    /// the branch to the rebuilt commit before `push.rebuilt` is appended,
-    /// so a stop between the two leaves exactly this. It appends
-    /// `push.rebuilt`, not `worktree.moved`: the tree is the one checked and
-    /// reviewed, so neither runs again (parks.md, "A rewritten pushed head").
+    /// Whether a push that rebuilt `head` on `pushed`, the ticket's last
+    /// push, stopped before it was recorded or before the branch moved. The
+    /// push goes first, then `push.rebuilt`, then the branch moves, so a stop
+    /// leaves one of three states, and each is finished here without a
+    /// `worktree.moved`, which would clear the check and the reviews of a
+    /// tree that did not change (parks.md, "A rewritten pushed head"):
+    /// - the push landed and nothing was recorded: the remote head is a
+    ///   commit on `pushed` with the tree of `head`. It is recorded and the
+    ///   branch moved to it;
+    /// - the worktree's head is already such a commit: it is recorded;
+    /// - `push.rebuilt` is recorded and the branch is still at the commit it
+    ///   replaced, with the tree of `head`: the branch moves to `head`.
     pub(super) fn unrecorded_rebuild(
         &self,
         ticket: TicketId,
         worktree: &Worktree,
         head: &CommitSha,
         pushed: Option<&CommitSha>,
+        remote: Option<&CommitSha>,
     ) -> Result<bool, ConductorError> {
         let Some(pushed) = pushed else {
             return Ok(false);
         };
-        let commit = self.git.current_head(worktree)?;
-        if &commit == head
-            || self.git.parents(worktree, &commit)? != [pushed.clone()]
-            || self.git.tree(worktree, &commit)? != self.git.tree(worktree, head)?
-        {
+        let current = self.git.current_head(worktree)?;
+        let tree = self.git.tree(worktree, head)?;
+        let on_pushed = |commit: &CommitSha| -> bool {
+            // A commit this clone does not hold is nobody's rebuild of ours.
+            self.git.parents(worktree, commit).ok().as_deref() == Some(std::slice::from_ref(pushed))
+                && self.git.tree(worktree, commit).ok().as_ref() == Some(&tree)
+        };
+        if &current != head && on_pushed(head) && self.git.tree(worktree, &current)? == tree {
+            self.git.move_branch(worktree, &current, head)?;
+            return Ok(true);
+        }
+        let commit = match remote {
+            _ if &current != head => current.clone(),
+            Some(remote) if remote != pushed && remote != head => remote.clone(),
+            _ => return Ok(false),
+        };
+        if !on_pushed(&commit) {
             return Ok(false);
         }
         let rebuilt = Event::PushRebuilt {
             replaced: head.clone(),
             remote: pushed.clone(),
-            commit,
+            commit: commit.clone(),
         };
         self.append(ticket, &rebuilt)?;
+        if commit != current {
+            self.git.move_branch(worktree, &current, &commit)?;
+        }
         Ok(true)
     }
 

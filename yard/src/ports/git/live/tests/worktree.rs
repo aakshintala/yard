@@ -919,7 +919,13 @@ fn an_amended_head_on_a_tracked_branch_is_rebuilt_with_its_message_and_the_branc
     assert_eq!(trees(&rebuilt.0), trees(&amended));
     let message = sandbox.run(&worktree.path, &["show", "-s", "--format=%s", &rebuilt.0]);
     assert_eq!(message, "t-7: amended");
-    // The worktree's branch is at the rebuilt commit, with nothing changed.
+    // The push leaves the branch where the job left it; the conductor moves
+    // it once the rebuild is recorded, with nothing else changed.
+    assert_eq!(sandbox.run(&worktree.path, &["rev-parse", "HEAD"]), amended);
+    sandbox
+        .git
+        .move_branch(&worktree, &CommitSha(amended.clone()), &rebuilt)
+        .unwrap();
     assert_eq!(
         sandbox.run(&worktree.path, &["rev-parse", "HEAD"]),
         rebuilt.0

@@ -358,6 +358,16 @@ pub trait Git {
         own_last_push: Option<&CommitSha>,
     ) -> Result<CommitSha, PortError>;
 
+    /// Move the worktree's branch from `from` to `to`, a commit with the
+    /// same tree (a rebuilt head the push returned), without touching the
+    /// files or the index. Fails when the branch is not at `from`.
+    fn move_branch(
+        &self,
+        worktree: &Worktree,
+        from: &CommitSha,
+        to: &CommitSha,
+    ) -> Result<(), PortError>;
+
     /// Save the worktree's work to [`wip_ref`] of its branch on the remote,
     /// and return the commit pushed: the head when nothing is uncommitted,
     /// else one commit on top of the head holding the worktree's files,

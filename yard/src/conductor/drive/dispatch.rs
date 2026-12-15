@@ -199,7 +199,15 @@ impl Conductor<'_> {
             Step::Push => {
                 let worktree = need(&facts.worktree, "a worktree")?;
                 let head = need(&facts.head, "a commit")?;
-                if self.unrecorded_rebuild(ticket.id, worktree, head, facts.pushed.as_ref())? {
+                let read = self.git.workflow_files(worktree)?;
+                let remote = read.remote.as_ref();
+                if self.unrecorded_rebuild(
+                    ticket.id,
+                    worktree,
+                    head,
+                    facts.pushed.as_ref(),
+                    remote,
+                )? {
                     return Ok(());
                 }
                 if self.worktree_moved(ticket.id, worktree, head)? {
@@ -208,8 +216,6 @@ impl Conductor<'_> {
                 // No lane or conductor token may push a workflow edit: the
                 // push is held for a role with the `workflows` grant, and a
                 // `permissions:` change asks the owner too.
-                let read = self.git.workflow_files(worktree)?;
-                let remote = read.remote.as_ref();
                 let edits = super::super::workflow_edits(&read.files);
                 if !edits.paths.is_empty() {
                     let branch = pr_branch(ticket, worktree);
@@ -277,7 +283,9 @@ impl Conductor<'_> {
                 // closed as withdrawn (parks.md section 3b).
                 self.store.withdraw_permissions(ticket.id)?;
                 // A head that rewrote the pushed one went as a rebuilt commit
-                // with its tree; the worktree's branch is at it now.
+                // with its tree. It is recorded first, then the branch moves
+                // to it: a stop between leaves a state the next pass finishes
+                // (`unrecorded_rebuild`).
                 if &commit != head
                     && let Some(remote) = remote
                 {
@@ -287,6 +295,7 @@ impl Conductor<'_> {
                         commit: commit.clone(),
                     };
                     self.append(ticket.id, &rebuilt)?;
+                    self.git.move_branch(worktree, head, &commit)?;
                 }
                 Event::Pushed { commit }
             }
