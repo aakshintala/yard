@@ -16,10 +16,12 @@ fn the_verify_brief_leaves_a_browser_the_host_cannot_start_to_ci() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let brief = fs::read_to_string(root.join("briefs/verify.md")).unwrap();
     for line in [
-        "A browser test this host cannot run, because the browser fails to start or is killed before it reports, is CI's to check",
+        "A browser test this host cannot run, because the browser fails to start or is killed before it reports, is CI's to check only when you have established that the pull request's CI runs it",
+        "A browser test CI does not run, or skips, is not CI's: its claim stays unverified here.",
+        "A finding that stays open keeps the quote of the remaining defect from the rule above",
         "Leave the browser part of a claim to CI and judge the rest here, running every test of the claim that needs no browser; those must still pass.",
         "A browser that will not start is not the cause `environment`: do not give it for that.",
-        "`why` that its browser part is left to CI because the browser does not start on this host.",
+        "`why` that its browser part is left to CI because the browser does not start on this host, with the CI step.",
     ] {
         assert!(brief.contains(line), "briefs/verify.md lacks: {line}");
     }
