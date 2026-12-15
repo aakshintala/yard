@@ -53,7 +53,7 @@ fn home(fake: &Arc<Fake>, size: (f32, f32)) -> Runtime<State> {
 
 fn opened(fake: &Arc<Fake>, size: (f32, f32)) -> Runtime<State> {
     let mut rt = home(fake, size);
-    rt.update(|st, _| open(st, KEPT.into(), 60, "Opened".into()));
+    rt.update(|st, tx| open(st, KEPT.into(), 60, "Opened".into(), tx));
     until(&mut rt, settled);
     rt
 }
@@ -237,7 +237,7 @@ fn ask_a_role_opens_its_page_with_the_cards_first_line_quoted() {
 /// Home read, with Needs you opened over it on the phone.
 fn needs(fake: &Arc<Fake>) -> Runtime<State> {
     let mut rt = home(fake, PHONE);
-    rt.update(|st, _| {
+    rt.update(|st, tx| {
         let Some(Screen::Home(h)) = st
             .screens
             .iter()
@@ -250,7 +250,7 @@ fn needs(fake: &Arc<Fake>) -> Runtime<State> {
             return;
         };
         let (owed, nav) = (lists.needs.clone().unwrap().topics, lists.nav.clone());
-        super::super::open_place(st, Screen::Needs(Needs::new(owed, nav)));
+        super::super::open_place(st, Screen::Needs(Needs::new(owed, nav)), tx);
     });
     until(&mut rt, settled);
     rt
@@ -368,7 +368,7 @@ fn a_dismiss_lands_on_the_screen_that_sent_it() {
     let id = read(&mut rt, dismissing_id).unwrap();
     // Press Dismiss, and leave Needs you before the answer comes.
     rt.click("dismiss-215");
-    rt.update(|st, _| super::super::back(st));
+    rt.update(super::super::back);
     until(&mut rt, home_settled);
     until(&mut rt, |st| {
         !fake.written().is_empty()

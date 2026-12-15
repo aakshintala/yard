@@ -7,7 +7,7 @@
 
 use std::sync::Arc;
 
-use rune::{El, col, row, text};
+use rune::{El, Tx, col, row, text};
 use rune_kit::{Button, ButtonVariant, Kit};
 
 use super::channel::{self, Place};
@@ -103,7 +103,7 @@ fn control(
     label: String,
     key: String,
     busy: bool,
-    press: impl Fn(&mut State) + 'static,
+    press: impl Fn(&mut State, &mut Tx) + 'static,
     k: &Kit,
 ) -> El {
     row().child(
@@ -136,7 +136,7 @@ pub(super) fn controls(t: &Thread, p: &Post, k: &Kit) -> Option<El> {
     if let Some(role) = ask {
         let label = format!("Ask {}", home::name(role));
         let (role, quote) = (role.to_owned(), format!("> {}\n\n", headline(p)));
-        let press = move |st: &mut State| ask_role(st, &role, &quote);
+        let press = move |st: &mut State, tx: &mut Tx| ask_role(st, &role, &quote, tx);
         out = out
             .child(control(label, format!("ask-{}", p.id), false, press, k))
             .child(effect(ASK.into(), k));
@@ -146,7 +146,8 @@ pub(super) fn controls(t: &Thread, p: &Post, k: &Kit) -> Option<El> {
         let plain = matches!(th.park_offer.as_deref(), None | Some("plain"));
         if plain {
             let ticket = ticket.to_owned();
-            let press = move |st: &mut State| sheet(st, id, &ticket, Which::Unpark);
+            let press =
+                move |st: &mut State, tx: &mut Tx| sheet(st, id, &ticket, Which::Unpark, tx);
             out = out
                 .child(control(
                     "Let it continue".into(),
@@ -160,7 +161,8 @@ pub(super) fn controls(t: &Thread, p: &Post, k: &Kit) -> Option<El> {
             out = out.child(effect(cannot(ticket, th.park_offer.as_deref()), k));
             if th.park_offer.as_deref() == Some("push") {
                 let ticket = ticket.to_owned();
-                let press = move |st: &mut State| sheet(st, id, &ticket, Which::Ruling);
+                let press =
+                    move |st: &mut State, tx: &mut Tx| sheet(st, id, &ticket, Which::Ruling, tx);
                 out = out
                     .child(control(
                         "Send back without the workflow change".into(),
@@ -173,7 +175,7 @@ pub(super) fn controls(t: &Thread, p: &Post, k: &Kit) -> Option<El> {
             }
         }
         let ticket = ticket.to_owned();
-        let press = move |st: &mut State| sheet(st, id, &ticket, Which::Move);
+        let press = move |st: &mut State, tx: &mut Tx| sheet(st, id, &ticket, Which::Move, tx);
         out = out
             .child(control(
                 "Hand to a role".into(),
@@ -191,7 +193,7 @@ pub(super) fn controls(t: &Thread, p: &Post, k: &Kit) -> Option<El> {
                 "Dismiss".into(),
                 format!("dismiss-{}", p.id),
                 t.owner.sending,
-                move |st: &mut State| dismiss_thread(st, id),
+                move |st: &mut State, _: &mut Tx| dismiss_thread(st, id),
                 k,
             ))
             .child(effect(DISMISS.into(), k));
@@ -223,26 +225,26 @@ fn cannot(ticket: &str, offer: Option<&str>) -> String {
 }
 
 /// "Ask <role>": the role's page, its box quoting the card's first line.
-fn ask_role(st: &mut State, role: &str, quote: &str) {
+fn ask_role(st: &mut State, role: &str, quote: &str, tx: &mut Tx) {
     // A thread drawn over the main column would hide the role's page and its box.
     if super::rail_covers(st) {
-        super::back(st);
+        super::back(st, tx);
     }
-    channel::open(st, Place::Role(role.to_owned()));
+    channel::open(st, Place::Role(role.to_owned()), tx);
     if let Some((_, Screen::Channel(c))) = st.screens.last_mut() {
         c.draft.quote(quote);
     }
 }
 
 /// The ticket sheet over the thread, which it reads again once its write is taken.
-fn sheet(st: &mut State, thread: u64, ticket: &str, which: Which) {
+fn sheet(st: &mut State, thread: u64, ticket: &str, which: Which, tx: &mut Tx) {
     let open = st.nav.entries().to_vec();
     let page = st.screens.iter().find_map(|(i, s)| match s {
         Screen::Thread(t) if t.id == thread && open.contains(i) => Some(*i),
         _ => None,
     });
     if let Some(page) = page {
-        ticket_sheet::open(st, page, ticket.to_owned(), which);
+        ticket_sheet::open(st, page, ticket.to_owned(), which, tx);
     }
 }
 
