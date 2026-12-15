@@ -32,9 +32,11 @@ system-list "" 0 48 390 730 bg=#e0e0e0 ink=#202020
 - "2 connected" 89 -492 285 12 empty
 - "box" 16 -467 358 20 empty
 - "Lanes" 16 -443 64 12 empty
-- "+2 waiting" 132 -443 54 12 empty
+- "+2 waiting" 302 -443 54 12 empty
 - "Builds" 16 -427 64 12 empty
+- "\u{a0}" 302 -427 3 12 empty
 - "Jobs" 16 -411 64 12 empty
+- "\u{a0}" 302 -411 3 12 empty
 - "Disk" 16 -395 64 12 empty
 - "not known" 88 -395 54 12 empty
 - "Memory" 16 -379 64 12 empty
@@ -43,8 +45,11 @@ system-list "" 0 48 390 730 bg=#e0e0e0 ink=#202020
 - "0.1.0, 4 threads" 88 -363 79 12 empty
 - "mac" 16 -345 358 20 empty
 - "Lanes" 16 -321 64 12 empty
+- "\u{a0}" 302 -321 3 12 empty
 - "Builds" 16 -305 64 12 empty
+- "\u{a0}" 302 -305 3 12 empty
 - "Jobs" 16 -289 64 12 empty
+- "\u{a0}" 302 -289 3 12 empty
 - "Disk" 16 -272 64 12 empty
 - "!" 93 -272 3 12 empty
 - "12 GB free" 107 -272 54 12 empty

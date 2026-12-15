@@ -1055,8 +1055,21 @@ fn machines_is_a_table_only_when_the_content_column_holds_all_its_columns() {
 /// The frames of mac's Machines rows on a phone, each from the top of mac's block, and the
 /// block's height, with `waiting` tickets waiting on its lanes.
 fn mac_rows(fake: &Arc<Fake>, rt: &mut Runtime<State>, waiting: u32) -> (Vec<[f32; 4]>, f32) {
+    mac_rows_of(fake, rt, waiting, None)
+}
+
+/// `mac_rows` with `lanes` slots on mac, when given.
+fn mac_rows_of(
+    fake: &Arc<Fake>,
+    rt: &mut Runtime<State>,
+    waiting: u32,
+    lanes: Option<u32>,
+) -> (Vec<[f32; 4]>, f32) {
     let body = edited(SYSTEM, |v| {
-        v["hosts"][1]["waiting"]["lanes"] = waiting.into()
+        v["hosts"][1]["waiting"]["lanes"] = waiting.into();
+        if let Some(n) = lanes {
+            v["hosts"][1]["lanes"] = n.into();
+        }
     });
     fake.serve("/api/system", &body);
     rt.update(|st, _| super::system::refresh(st));
@@ -1091,6 +1104,15 @@ fn a_phones_machines_rows_stay_put_as_waits_come_and_go() {
     assert_eq!(waits[1..], before[1..], "a row below Lanes moves");
     let (after, after_height) = mac_rows(&fake, &mut rt, 0);
     assert_eq!((after, after_height), (before, height));
+}
+
+#[test]
+fn a_phones_wait_text_does_not_wrap_even_with_many_dots() {
+    let (fake, mut rt) = system(SYSTEM, PHONE);
+    let (before, height) = mac_rows_of(&fake, &mut rt, 0, Some(22));
+    let (waits, waits_height) = mac_rows_of(&fake, &mut rt, 1, Some(22));
+    assert_eq!(waits_height, height, "the host's block changes height");
+    assert_eq!(waits, before, "a row changes with the wait");
 }
 
 /// The colour at the point `(x, y)`, in points, of what is drawn.

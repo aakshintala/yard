@@ -38,8 +38,11 @@ system-list "" 0 48 390 730 bg=#e0e0e0 ink=#202020
 - "1 of 2 connected" 89 576 285 12 bg=#e0e0e0 ink=#606060
 - "box" 16 600 358 20 bg=#e0e0e0 ink=#202020
 - "Lanes" 16 624 64 12 bg=#e0e0e0 ink=#808080
+- "\u{a0}" 302 624 3 12 bg=#e0e0e0 ink=#e0e0e0
 - "Builds" 16 640 64 12 bg=#e0e0e0 ink=#808080
+- "\u{a0}" 302 640 3 12 bg=#e0e0e0 ink=#e0e0e0
 - "Jobs" 16 656 64 12 bg=#e0e0e0 ink=#808080
+- "\u{a0}" 302 656 3 12 bg=#e0e0e0 ink=#e0e0e0
 - "Disk" 16 673 64 12 bg=#e0e0e0 ink=#808080
 - "!" 93 673 3 12 bg=#a04040 ink=#e0e0e0
 - "9 GB free" 107 673 49 12 bg=#e0e0e0 ink=#202020

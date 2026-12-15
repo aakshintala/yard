@@ -32,9 +32,11 @@ system-list "" 0 48 390 730 bg=#e0e0e0 ink=#202020
 - "2 connected" 89 245 285 12 bg=#e0e0e0 ink=#606060
 - "box" 16 269 358 20 bg=#e0e0e0 ink=#202020
 - "Lanes" 16 293 64 12 bg=#e0e0e0 ink=#808080
-- "+2 waiting" 132 293 54 12 bg=#e0e0e0 ink=#806000
+- "+2 waiting" 302 293 54 12 bg=#e0e0e0 ink=#806000
 - "Builds" 16 309 64 12 bg=#e0e0e0 ink=#808080
+- "\u{a0}" 302 309 3 12 bg=#e0e0e0 ink=#e0e0e0
 - "Jobs" 16 325 64 12 bg=#e0e0e0 ink=#808080
+- "\u{a0}" 302 325 3 12 bg=#e0e0e0 ink=#e0e0e0
 - "Disk" 16 341 64 12 bg=#e0e0e0 ink=#808080
 - "not known" 88 341 54 12 bg=#e0e0e0 ink=#808080
 - "Memory" 16 357 64 12 bg=#e0e0e0 ink=#808080
@@ -43,8 +45,11 @@ system-list "" 0 48 390 730 bg=#e0e0e0 ink=#202020
 - "0.1.0, 4 threads" 88 373 79 12 bg=#e0e0e0 ink=#606060
 - "mac" 16 391 358 20 bg=#e0e0e0 ink=#202020
 - "Lanes" 16 415 64 12 bg=#e0e0e0 ink=#808080
+- "\u{a0}" 302 415 3 12 bg=#e0e0e0 ink=#e0e0e0
 - "Builds" 16 431 64 12 bg=#e0e0e0 ink=#808080
+- "\u{a0}" 302 431 3 12 bg=#e0e0e0 ink=#e0e0e0
 - "Jobs" 16 447 64 12 bg=#e0e0e0 ink=#808080
+- "\u{a0}" 302 447 3 12 bg=#e0e0e0 ink=#e0e0e0
 - "Disk" 16 464 64 12 bg=#e0e0e0 ink=#808080
 - "!" 93 464 3 12 bg=#a04040 ink=#e0e0e0
 - "12 GB free" 107 464 54 12 bg=#e0e0e0 ink=#202020

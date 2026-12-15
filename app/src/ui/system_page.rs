@@ -691,7 +691,7 @@ fn section(
 }
 
 /// A dot per slot, filled when in use and a ring when free; the watch colour while tickets wait.
-fn dots(key: String, used: u32, slots: u32, waiting: u32, what: &str, k: &Kit) -> El {
+fn dots(key: String, used: u32, slots: u32, waiting: u32, what: &str, inline: bool, k: &Kit) -> El {
     let ink = if waiting > 0 {
         k.c.warning.fg
     } else {
@@ -724,7 +724,7 @@ fn dots(key: String, used: u32, slots: u32, waiting: u32, what: &str, k: &Kit) -
     if slots == 0 {
         out = out.child(text("none").font(k.ty.small).color(k.c.text_faint));
     }
-    if waiting > 0 {
+    if waiting > 0 && inline {
         out = out.child(
             text(format!("+{waiting} waiting"))
                 .font(k.ty.small)
@@ -804,6 +804,8 @@ const COLS: [(&str, f32); 7] = [
 ];
 /// The width of a label's column under 900 points, before the device's text size.
 const LABEL_W: f32 = 64.0;
+/// The room kept after a phone's dots for "+<n> waiting".
+const WAIT_W: f32 = 72.0;
 /// The gap between the table's columns.
 const COL_GAP: f32 = 8.0;
 
@@ -867,6 +869,7 @@ fn machines(sys: &client::System, wide: bool, down: Option<i64>, at: i64, k: &Ki
             );
             continue;
         }
+        let waits = [h.waiting.lanes, h.waiting.builds, h.waiting.jobs, 0, 0, 0];
         let cells = [
             dots(
                 format!("{key}-lanes"),
@@ -874,6 +877,7 @@ fn machines(sys: &client::System, wide: bool, down: Option<i64>, at: i64, k: &Ki
                 h.lanes,
                 h.waiting.lanes,
                 "lane",
+                wide,
                 k,
             ),
             dots(
@@ -882,6 +886,7 @@ fn machines(sys: &client::System, wide: bool, down: Option<i64>, at: i64, k: &Ki
                 h.builds,
                 h.waiting.builds,
                 "build",
+                wide,
                 k,
             ),
             match h.jobs {
@@ -891,6 +896,7 @@ fn machines(sys: &client::System, wide: bool, down: Option<i64>, at: i64, k: &Ki
                     cap,
                     h.waiting.jobs,
                     "job slot",
+                    wide,
                     k,
                 ),
                 None => text(format!("{} running, no cap", h.jobs_busy))
@@ -917,7 +923,27 @@ fn machines(sys: &client::System, wide: bool, down: Option<i64>, at: i64, k: &Ki
             // row, so its coming and going moves no other row (console-api.md, Machines under
             // 900 points).
             let mut host = col().key(key.clone()).w_full().gap(4.0).child(name);
-            for (cell, (label, _)) in cells.into_iter().zip(COLS.iter().skip(1)) {
+            for ((cell, wait), (label, _)) in cells.into_iter().zip(waits).zip(COLS.iter().skip(1))
+            {
+                // The wait's room is kept whether or not it shows, so the dots wrap the same.
+                let wait_text = if wait > 0 {
+                    text(format!("+{wait} waiting"))
+                        .font(k.ty.small)
+                        .color(k.c.warning.fg)
+                } else {
+                    // A no-break space, so the row keeps the height of a line of text.
+                    text("\u{a0}").font(k.ty.small)
+                };
+                let cell = if matches!(*label, "Lanes" | "Builds" | "Jobs") {
+                    row()
+                        .w_full()
+                        .gap(4.0)
+                        .center_y()
+                        .child(el().grow(1.0).shrink().min_w(0.0).child(cell))
+                        .child(el().w(k.text_size(WAIT_W)).child(wait_text))
+                } else {
+                    cell
+                };
                 host = host.child(
                     row()
                         .key(format!("{key}-row-{}", label.to_lowercase()))

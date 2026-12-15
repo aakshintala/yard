@@ -25,9 +25,11 @@ system-list "" 0 48 390 730 bg=#c0c0c0 ink=#202020
 - "Failed: test (run 7 on ubuntu-latest)." 52 327 310 20 bg=#e0e0e0 ink=#202020
 - "box" 16 514 358 20 bg=#c0c0c0 ink=#202020
 - "Lanes" 16 538 64 12 bg=#c0c0c0 ink=#606060
-- "+2 waiting" 132 538 54 12 bg=#c0c0c0 ink=#604000
+- "+2 waiting" 302 538 54 12 bg=#c0c0c0 ink=#604000
 - "Builds" 16 554 64 12 bg=#c0c0c0 ink=#606060
+- "\u{a0}" 302 554 3 12 bg=#c0c0c0 ink=#c0c0c0
 - "Jobs" 16 570 64 12 bg=#c0c0c0 ink=#606060
+- "\u{a0}" 302 570 3 12 bg=#c0c0c0 ink=#c0c0c0
 - "Disk" 16 586 64 12 bg=#c0c0c0 ink=#606060
 - "not known" 88 586 54 12 bg=#c0c0c0 ink=#606060
 - "Memory" 16 602 64 12 bg=#c0c0c0 ink=#606060
@@ -36,8 +38,11 @@ system-list "" 0 48 390 730 bg=#c0c0c0 ink=#202020
 - "0.1.0, 4 threads" 88 618 79 12 bg=#c0c0c0 ink=#404040
 - "mac" 16 636 358 20 bg=#c0c0c0 ink=#202020
 - "Lanes" 16 660 64 12 bg=#c0c0c0 ink=#606060
+- "\u{a0}" 302 660 3 12 bg=#c0c0c0 ink=#c0c0c0
 - "Builds" 16 676 64 12 bg=#c0c0c0 ink=#606060
+- "\u{a0}" 302 676 3 12 bg=#c0c0c0 ink=#c0c0c0
 - "Jobs" 16 692 64 12 bg=#c0c0c0 ink=#606060
+- "\u{a0}" 302 692 3 12 bg=#c0c0c0 ink=#c0c0c0
 - "Disk" 16 709 64 12 bg=#c0c0c0 ink=#606060
 - "!" 93 709 3 12 bg=#802020 ink=#c0c0c0
 - "12 GB free" 107 709 54 12 bg=#c0c0c0 ink=#202020
