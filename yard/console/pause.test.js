@@ -18,7 +18,11 @@ function boot({ signedIn = true, answer, confirms = [], system }) {
   for (const id of ids) els[id] = { textContent: "", value: "", hidden: false, disabled: false, addEventListener(n, f) { this[n] = f; } };
   const calls = [], asked = [], loc = { reloaded: 0, reload() { this.reloaded++; } };
   let sys = system;
+  const timers = [];
+  // The clock is fixed, so the time the state line shows does not depend on the day the test runs.
+  class FixedDate extends Date { static now() { return NOW; } constructor(...a) { a.length ? super(...a) : super(NOW); } }
   const ctx = vm.createContext({
+    Date: FixedDate, setInterval: (f, ms) => timers.push([f, ms]),
     document: { querySelector: s => els[s] || null }, JSON, Promise, Error, String, TextEncoder, btoa, location: loc,
     PublicKeyCredential: { parseRequestOptionsFromJSON: o => o },
     navigator: { credentials: { get: async o => ({ toJSON: () => ({ id: "cred", for: o.publicKey.challenge }) }) } },
@@ -33,8 +37,9 @@ function boot({ signedIn = true, answer, confirms = [], system }) {
     }
   });
   vm.runInContext(src, ctx);
-  return { els, calls, asked, loc, run: code => vm.runInContext(code, ctx), set: s => { sys = s; } };
+  return { els, calls, asked, loc, timers, run: code => vm.runInContext(code, ctx), set: s => { sys = s; } };
 }
+const NOW = new Date(2026, 11, 15, 12, 0).getTime();
 const RUNNING = { on: true, paused_by: null, reason: null, since: null };
 const at = (h, m) => new Date(2026, 11, 15, h, m).getTime();
 const PAUSED = { on: false, paused_by: "owner", reason: "the app is down", since: at(9, 5) };
@@ -129,6 +134,32 @@ test("Resume shows yardd's reasons and sends confirm only once the owner says ye
   ], "the confirmed press takes a new challenge");
   assert.equal(yes.els["#status"].textContent, "Launching resumed");
   assert.equal(yes.els["#state"].textContent, "Running");
+});
+
+test("the open page reads the state again, so another's pause or resume shows", async () => {
+  const page = boot({ system: RUNNING, answer: () => assert.fail("no write") });
+  await settle();
+  assert.equal(page.timers.length, 1);
+  page.set(PAUSED);
+  page.timers[0][0]();
+  await settle();
+  assert.equal(page.els["#state"].textContent, "Paused by you since 09:05: the app is down");
+  assert.equal(page.els["#pause"].hidden, true);
+  assert.equal(page.els["#resume"].hidden, false);
+});
+
+test("a press whose answer is lost is an unknown outcome, and the state is read again", async () => {
+  const page = boot({ system: RUNNING, answer: (p, body) => {
+    if (p === "/auth/challenge") return { reply: reply(200, { id: "c", assertion: false }) };
+    page.set(PAUSED);   // yardd took the press, the answer never came back
+    throw new Error("connection lost");
+  } });
+  await settle();
+  page.els["#pause"].click();
+  await settle();
+  assert.match(page.els["#status"].textContent, /^Unknown whether it was sent \(connection lost\)/);
+  assert.doesNotMatch(page.els["#status"].textContent, /^Not sent/);
+  assert.equal(page.els["#state"].textContent, "Paused by you since 09:05: the app is down");
 });
 
 test("a write refused for want of a session says to sign in and changes nothing", async () => {

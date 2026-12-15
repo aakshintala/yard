@@ -7,7 +7,8 @@
    confirm lists why; it is sent again with "confirm": true only once the owner has read that and said yes. */
 const $ = s => document.querySelector(s);
 const REASON_MAX = 200;   // bytes, as POST /api/actions/pause takes it
-const why = (j, r) => j.detail || j.error || `HTTP ${r.status}`;
+const REFRESH_MS = 5000;  // how often the open page reads the state again
+const why =(j, r) => j.detail || j.error || `HTTP ${r.status}`;
 async function postJSON(path, body, headers = {}) {
   const r = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json", Accept: "application/json", ...headers }, body: typeof body === "string" ? body : JSON.stringify(body) });
   return [r, await r.json().catch(() => ({}))];
@@ -52,7 +53,13 @@ async function press(action, body) {
     if (r.status === 401) { say("Not sent: you are not signed in. Reload this page to sign in."); return false; }
     if (!r.ok) { say(`Not sent: ${why(j, r)}`); return false; }
     const headers = j.assertion === true ? { "X-Yard-Assertion": btoa(JSON.stringify(await passkey(j.publicKey))) } : { "X-Yard-Challenge": j.id };
-    [r, j] = await postJSON(path, text, headers);
+    try { [r, j] = await postJSON(path, text, headers); }
+    catch (e) {
+      // The press may have reached yardd and committed with only the answer lost: the outcome is unknown, so read it.
+      say(`Unknown whether it was sent (${e.message}): the state line shows what yardd has now.`);
+      await load();
+      return false;
+    }
     if (r.status === 409 && j.error === "confirm" && !body.confirm) {
       if (!confirm(`${[].concat(j.detail || []).join("\n")}\n\nResume anyway?`)) { say("Not resumed."); return false; }
       body = { ...body, confirm: true };
@@ -93,5 +100,7 @@ if (signin) {
     run($("#pause"), "pause", reason ? { reason } : {});
   });
   $("#resume").addEventListener("click", () => run($("#resume"), "resume", {}));
+  // Launching can be paused or resumed elsewhere while this page is open: read it again, so the state is never stale.
   load();
+  setInterval(() => { if (!$("#pause").disabled && !$("#resume").disabled) load(); }, REFRESH_MS);
 }
