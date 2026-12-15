@@ -36,7 +36,7 @@ use yard::ports::github::{BaseCi, CheckState};
 use yard::ports::job_runner::fake::FakeJobRunner;
 use yard::ports::job_runner::{JobKind, JobModel, JobOutput, JobRunner, JobSpec, JobState, Usage};
 use yard::service::server::{Request, Response, Server};
-use yard::service::{Lanes, Ports, ServiceError, Shared, run_pass};
+use yard::service::{Lanes, Ports, ServiceError, Shared, run_pass, run_pass_on};
 use yard::store::{Caps, Cause, NewTicket, Store, TicketKind};
 use yard::types::{TicketId, Tier, Timestamp};
 
@@ -45,6 +45,8 @@ struct FakeLanes {
     /// The order a tick's passes run in, as `World::tick` launched them.
     turns: Turns,
     config: Config,
+    /// The config in force, which a reload replaces: each pass reads it.
+    live: yard::config::Live,
     clock: Arc<FakeClock>,
     github: Mutex<FakeGitHub>,
     jobs: Mutex<FakeJobRunner>,
@@ -77,7 +79,14 @@ impl Lanes for FakeLanes {
             git: &*git,
         };
         let host = shared.host_of(ticket, &self.config);
-        run_pass(ports, &self.config, shared, &host, ticket)
+        run_pass_on(
+            ports,
+            &self.live.get(),
+            Some(&self.live),
+            shared,
+            &host,
+            ticket,
+        )
     }
 
     fn main_ci(&self, _repo: &str) -> Result<BaseCi, ConductorError> {
@@ -276,6 +285,7 @@ impl World {
         let store = Store::open(&config.database, clock.clone()).unwrap();
         let lanes = Arc::new(FakeLanes {
             turns: Turns::default(),
+            live: config.clone().into(),
             config: config.clone(),
             clock: clock.clone(),
             github: Mutex::new(FakeGitHub::new()),
@@ -388,6 +398,9 @@ const WAIT: Duration = Duration::from_secs(61);
 
 #[path = "service/lanes.rs"]
 mod lanes;
+
+#[path = "service/merge_method.rs"]
+mod merge_method;
 
 #[path = "service/main_hold.rs"]
 mod main_hold;

@@ -62,6 +62,7 @@ impl LiveJobRunner {
             ending: None,
             every_job: None,
             token_limit: spec.token_limit,
+            measure_build: false,
         };
         if spec.kind == JobKind::Check {
             let mut check = CheckOrder {
@@ -126,6 +127,11 @@ impl LiveJobRunner {
             return Ok(order);
         }
         order.model = Some(self.model(spec, refused)?);
+        // A lane's model job ends by measuring the build output its worktree
+        // holds, where the repo's builds belong in a slot (repos.md
+        // section 6). A review job sent to the review worker runs in a
+        // checkout of its own, which is not measured.
+        order.measure_build = self.config.measure_build;
         // The author's jobs end by formatting their change; a merge repair
         // does not, so the resolution its review measures is its own.
         if matches!(spec.kind, JobKind::Build | JobKind::Fix) && spec.conflict.is_none() {

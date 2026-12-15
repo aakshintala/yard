@@ -561,6 +561,12 @@ pub(super) fn run_pass(
                 .repos
                 .get(&repo)
                 .and_then(|repo| repo.merge_check.clone()),
+            merge_method: env
+                .config
+                .repos
+                .get(&repo)
+                .map(|repo| repo.merge_method)
+                .unwrap_or_default(),
             migrations: env
                 .config
                 .repos
@@ -604,6 +610,17 @@ pub(super) fn run_pass(
                 .unwrap_or_default(),
             limits: crate::settings::in_force(env.config, env.store)
                 .map_or(env.config.limits, |now| now.limits),
+            flake: env
+                .config
+                .repos
+                .get(&repo)
+                .map(|repo| repo.flake)
+                .unwrap_or_default(),
+            file_flake_tickets: env
+                .config
+                .repos
+                .get(&repo)
+                .is_none_or(|repo| repo.file_flake_tickets),
         },
     };
     outcome(&conductor.run(ticket)?)

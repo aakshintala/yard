@@ -88,7 +88,9 @@
       "slot_wait_minutes": { "median": 1.5, "p90": 8.0 },
       "build_peak_mem_gb": { "median": 6.2, "max": 9.8 },
       "slot_dir_gb": [{ "dir": "slot-0", "gb": 14.2 }, { "dir": "slot-1", "gb": 12.9 }],
-      "job_builds": { "count": 17, "slot_minutes": 140.5 }
+      "job_builds": { "count": 17, "slot_minutes": 140.5 },
+      "cache_suspect": 2,
+      "worktree_build_gb": { "median": 1.4, "max": 3.1 }
     },
     {
       "repo": "example/yard",
@@ -99,7 +101,9 @@
       "slot_wait_minutes": { "median": 0.0, "p90": 0.5 },
       "build_peak_mem_gb": null,
       "slot_dir_gb": [],
-      "job_builds": { "count": 0, "slot_minutes": 0.0 }
+      "job_builds": { "count": 0, "slot_minutes": 0.0 },
+      "cache_suspect": 0,
+      "worktree_build_gb": null
     }
   ],
   "launching": {
