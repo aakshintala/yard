@@ -817,3 +817,21 @@ fn the_socket_refuses_a_ticket_filed_by_yardd_and_yardd_still_files_its_own() {
         .unwrap();
     assert_eq!(world.store.ticket(filed[0]).unwrap().filed_by, "yardd");
 }
+
+/// A role whose session shares `yardd`'s uid reaches the socket as admin
+/// (identities.md): its post `--from <role>` is only warned about under
+/// `warn`, and a note to the lane must be accepted the same way.
+#[test]
+fn a_role_sharing_the_uid_may_post_a_lane_note_under_warn() {
+    let world = enforcing("lane-note-shared-uid", "warn");
+    world.ticket("a", TicketKind::Task);
+    let ask = |to: &str, kind: &str, extra: &[&str]| {
+        let mut args = vec!["post", "--from", "surveyor", "--to", to, "--kind", kind, "--text", "x"];
+        args.extend(extra);
+        ask_as(&world, &args, own(), None)
+    };
+    let owner = ask("owner", "note", &[]);
+    assert!(matches!(owner, Response::Ok(_)), "{owner:?}");
+    let lane = ask("lane", "note", &["--ticket", "t-1"]);
+    assert!(matches!(lane, Response::Ok(_)), "{lane:?}");
+}
