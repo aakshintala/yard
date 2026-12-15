@@ -53,7 +53,7 @@ fn click(rt: &mut Runtime<State>, key: &str) {
 
 /// Sends a reply on thread 10, which is refused for want of a session: the sign-in sheet opens.
 fn refused(rt: &mut Runtime<State>) {
-    rt.update(|st, _| thread::open(st, KEPT.into(), 10, "Opened".into()));
+    rt.update(|st, tx| thread::open(st, KEPT.into(), 10, "Opened".into(), tx));
     until(rt, |st| matches!(st.top(), Screen::Thread(t) if t.idle()));
     rt.update(|st, _| {
         if let Screen::Thread(t) = st.top_mut() {
