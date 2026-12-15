@@ -334,7 +334,6 @@ fn drawing(rt: &mut Runtime<State>) -> String {
         "compose-line",
         "phone-shell",
         "attach-plus",
-        "attach-paste",
         "new-replies",
         "bar-search",
         "side-search",

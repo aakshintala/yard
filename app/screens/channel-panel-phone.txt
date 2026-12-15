@@ -46,6 +46,5 @@ compose-text "" 24 747 342 34 bg=#e0e0e0 ink=#202020
 - "@sur" 32 755 326 18 bg=#e0e0e0 ink=#202020 label="New thread"
 attach-plus "" 24 784 44 44 bg=#e0e0e0 ink=#202020 label="Attach"
 - "+" 39 795 15 22 bg=#e0e0e0 ink=#202020
-attach-paste "" 72 784 44 44 bg=#e0e0e0 ink=#e0e0e0
 compose-send "" 322 784 44 44 bg=#e0e0e0 ink=#202020 label="Send"
 - "↑" 335 795 19 22 bg=#e0e0e0 ink=#202020

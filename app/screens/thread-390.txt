@@ -87,8 +87,7 @@ question-18 "" 54 110 320 584 bg=#e0e0e0 ink=#202020
 phone-shell "" 16 719 358 51 bg=#e0e0e0 ink=#202020
 attach-plus "" 20 723 44 44 bg=#e0e0e0 ink=#202020 label="Attach"
 - "+" 35 734 15 22 bg=#e0e0e0 ink=#202020
-reply "" 68 728 254 34 bg=#e0e0e0 ink=#808080
-attach-paste "" 326 723 44 44 bg=#e0e0e0 ink=#e0e0e0
+reply "" 68 728 302 34 bg=#e0e0e0 ink=#808080
 home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#606060
 bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#2080e0 label="Home"
 - "Home" 45 813 31 12 bg=#e0e0e0 ink=#2080e0
