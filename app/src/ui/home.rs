@@ -288,8 +288,17 @@ fn hm(at: i64) -> String {
 }
 
 fn trouble(t: &Trouble) -> String {
-    let who = name(&t.role);
-    if t.kind == "untriaged" {
+    let who = name(t.role.as_deref().unwrap_or_default());
+    if t.kind == "backup_push" {
+        let n = t.count;
+        let places = if n == 1 { "destination" } else { "destinations" };
+        format!(
+            "The nightly backup push has failed at {n} {places} since {}.",
+            hm(t.since)
+        )
+    } else if t.kind == "backup_push_stale" {
+        format!("No nightly backup push has worked since {}.", hm(t.since))
+    } else if t.kind == "untriaged" {
         format!(
             "{who} has not placed a thread you started at {} or brought anyone in.",
             hm(t.since)

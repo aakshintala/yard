@@ -108,7 +108,11 @@ impl Dispatcher {
                 source,
             })?;
         // One `files/` beside the copies, synced after each (D-318-1 part 2).
-        crate::store::sync_files(&self.store.files_dir()?, &dir.join("files"))?;
+        // While a push reads `files/` it is left as it is: the sync waits for
+        // the next hourly backup, so a pushed copy's files are all there.
+        if self.push.as_ref().is_none_or(|push| push.is_finished()) {
+            crate::store::sync_files(&self.store.files_dir()?, &dir.join("files"))?;
+        }
         // The hourly copies, gzipped or from before gzip, to `backup_keep`;
         // the one just written is kept whatever its name.
         let hourly = copies(dir, crate::store::hourly_copy_time).map_err(error)?;

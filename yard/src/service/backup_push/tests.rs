@@ -263,7 +263,11 @@ fn a_failed_destination_is_retried_and_one_that_worked_is_not() {
     let pushes = store.backup_pushes(&destinations).unwrap();
     assert!(pushes[2].ok);
     assert!(due(&pushes, &destinations, Timestamp(next.0 + HOUR_MS)).is_empty());
-    assert!(due(&pushes, &destinations, Timestamp(next.0 + DAY - 1)).is_empty());
+    // Each is due 24 hours after its own last push.
+    assert_eq!(
+        due(&pushes, &destinations, Timestamp(first.0 + DAY)),
+        std::slice::from_ref(&good)
+    );
     assert_eq!(
         due(&pushes, &destinations, Timestamp(next.0 + DAY)),
         destinations
@@ -354,6 +358,42 @@ fn a_command_past_its_deadline_is_stopped_and_fails() {
     .unwrap_err();
     assert!(said.contains("stopped"), "{said}");
     assert!(started.elapsed() < Duration::from_secs(3));
+}
+
+#[test]
+fn a_destination_down_for_days_does_not_hold_back_a_healthy_one() {
+    let (good, bad) = ("good".to_string(), "bad".to_string());
+    let destinations = [good.clone(), bad.clone()];
+    let pushes = [ok("good", THURSDAY), failed("bad", THURSDAY)];
+    let now = Timestamp(THURSDAY + 2 * DAY);
+    assert_eq!(due(&pushes, &destinations, now), destinations);
+}
+
+#[test]
+fn a_deadline_stops_what_the_command_started_and_does_not_wait_on_its_pipes() {
+    let started = Instant::now();
+    // The shell exits at once; its background sleep holds the pipes open.
+    let said = run_until(
+        crate::testing::command("sh")
+            .arg("-c")
+            .arg("sleep 30 & echo $! ; sleep 30"),
+        Instant::now() + Duration::from_millis(200),
+        0,
+    )
+    .unwrap_err();
+    assert!(said.contains("stopped"), "{said}");
+    assert!(started.elapsed() < Duration::from_secs(3));
+    // And one that exits while a descendant holds the pipes is not waited on.
+    let started = Instant::now();
+    let out = run_until(
+        crate::testing::command("sh")
+            .arg("-c")
+            .arg("sleep 30 & echo $! > /dev/null; echo done"),
+        Instant::now() + Duration::from_secs(1),
+        1,
+    );
+    assert!(started.elapsed() < Duration::from_secs(5), "{out:?}");
+    assert_eq!(out.unwrap(), "done\n");
 }
 
 #[test]

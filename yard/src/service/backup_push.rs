@@ -67,27 +67,19 @@ impl Destination {
     }
 }
 
-/// The destinations due a push at `now`, in config order: one whose last
-/// push failed or that has none, and, once every destination's last push
-/// worked, all of them 24 hours after the newest of those.
+/// The destinations due a push at `now`, in config order: one with no
+/// push or whose last push failed, and one whose last push worked 24 hours
+/// ago or more. A destination that stays down never holds back another.
 pub fn due(pushes: &[BackupPushed], destinations: &[String], now: Timestamp) -> Vec<String> {
     let last = |destination: &String| pushes.iter().rev().find(|p| p.destination == *destination);
-    let retry: Vec<String> = destinations
+    destinations
         .iter()
-        .filter(|destination| last(destination).is_none_or(|p| !p.ok))
+        .filter(|destination| match last(destination) {
+            None => true,
+            Some(p) => !p.ok || now.0 - p.at.0 >= EVERY_MS,
+        })
         .cloned()
-        .collect();
-    if !retry.is_empty() {
-        return retry;
-    }
-    let newest = destinations
-        .iter()
-        .filter_map(|destination| last(destination).map(|p| p.at.0))
-        .max();
-    match newest {
-        Some(at) if now.0 - at < EVERY_MS => Vec::new(),
-        _ => destinations.to_vec(),
-    }
+        .collect()
 }
 
 /// Whether `at` falls on a Sunday, UTC. 1970-01-01 was a Thursday.
@@ -343,7 +335,10 @@ pub(crate) fn run_until(
     seconds: u64,
 ) -> Result<String, String> {
     let program = command.get_program().to_string_lossy().into_owned();
+    use std::os::unix::process::CommandExt;
+    // Its own process group, so the deadline stops what it started too.
     let mut child = command
+        .process_group(0)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -355,6 +350,8 @@ pub(crate) fn run_until(
         match child.try_wait() {
             Ok(Some(status)) => break status,
             Ok(None) if Instant::now() >= deadline => {
+                // SAFETY: signalling the group this child leads.
+                unsafe { libc::kill(-(child.id() as i32), libc::SIGKILL) };
                 let _ = child.kill();
                 let _ = child.wait();
                 return Err(format!("{program}: stopped past {seconds} s"));
@@ -363,8 +360,18 @@ pub(crate) fn run_until(
             Err(e) => return Err(format!("{program}: {e}")),
         }
     };
-    let stdout = stdout.join().unwrap_or_default();
-    let stderr = stderr.join().unwrap_or_default();
+    // A descendant that outlives the command and holds a pipe is stopped
+    // with its group, and the reads wait no longer than the deadline.
+    let readers = [&stdout, &stderr];
+    while readers.iter().any(|r| !r.is_finished()) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    // SAFETY: signalling the group this child led.
+    unsafe { libc::kill(-(child.id() as i32), libc::SIGKILL) };
+    let (stdout, stderr) = (
+        finished(stdout, deadline).ok_or_else(|| format!("{program}: stopped past {seconds} s"))?,
+        finished(stderr, deadline).unwrap_or_default(),
+    );
     if status.success() {
         Ok(stdout)
     } else {
@@ -372,6 +379,19 @@ pub(crate) fn run_until(
         let said = said.lines().last().unwrap_or("");
         Err(format!("{program}: {status}: {said}"))
     }
+}
+
+/// What a reader read, or `None` when it is still blocked a moment past
+/// the deadline.
+fn finished(reader: std::thread::JoinHandle<String>, deadline: Instant) -> Option<String> {
+    let limit = deadline.max(Instant::now()) + Duration::from_millis(500);
+    while !reader.is_finished() {
+        if Instant::now() >= limit {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    reader.join().ok()
 }
 
 /// Read one of `child`'s pipes on its own thread, so a full pipe never
