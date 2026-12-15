@@ -1239,3 +1239,5 @@
 1528 yard/src/worker/protocol.rs
 # t-728: the worker's config literal names measure_build, whether a job end measures the worktree's build output
 2893 yard/tests/job_end.rs
+# t-728: the merge of main (t-762, a refused merge as its own wire kind) and this branch's measure_build fields leave the file one line over
+1534 yard/src/worker/protocol.rs

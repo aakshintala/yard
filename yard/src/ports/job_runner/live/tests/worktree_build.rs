@@ -2,6 +2,7 @@
 //! repo's builds belong in a slot (repos.md section 6, `worktree_build_gb`).
 
 use super::*;
+use std::process::Command;
 
 /// A worktree holding a `target` build directory of 3 MiB plus a source
 /// file outside it.
@@ -52,4 +53,28 @@ fn a_target_without_a_cachedir_tag_is_not_build_output() {
         super::super::worktree_build::build_bytes(&setup.root.join("worktree")),
         0
     );
+}
+
+/// Build output that is not Cargo's (`build/`, named in the ignore file) is
+/// counted, and a tagged `target` that is also ignored counts once.
+#[test]
+fn ignored_build_output_of_any_tool_counts_once() {
+    let setup = Setup::new("worktree-build-ignored");
+    let worktree = setup.root.join("worktree");
+    fs::create_dir_all(worktree.join("build")).unwrap();
+    fs::write(worktree.join("build/bundle"), vec![0u8; 2 << 20]).unwrap();
+    fs::write(worktree.join(".gitignore"), "build/\ntarget/\n").unwrap();
+    assert!(
+        Command::new("git")
+            .arg("-C")
+            .arg(&worktree)
+            .arg("init")
+            .arg("-q")
+            .status()
+            .unwrap()
+            .success()
+    );
+    with_build_output(&setup);
+    let bytes = super::super::worktree_build::build_bytes(&worktree);
+    assert_eq!(bytes, (2 << 20) + (3 << 20));
 }

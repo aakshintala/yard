@@ -17,13 +17,13 @@ use crate::types::TicketId;
 pub const CACHE_SUSPECT: &str = "cache.suspect";
 
 impl Store {
-    /// CI failed `failed` on `commit` of `ticket` for good: no rerun is left
-    /// to pass it. When a local check passed that commit, and some failed
-    /// test has no `flake.seen` naming it, append `cache.suspect`, once per
-    /// commit, and say so. The failed tests are those the commit's
-    /// `wait_ci.rerun` read from the logs, else `failed`, the failed checks'
-    /// names. The host is the one whose check passed the commit, else
-    /// `fallback_host`.
+    /// CI failed the tests `failed` (named by the failing attempt's logs) on
+    /// `commit` of `ticket` for good: no rerun is left to pass it. When a
+    /// local check passed that commit, and some failed test has no
+    /// `flake.seen` naming it, append `cache.suspect`, once per commit, and
+    /// say so. With no test named nothing is recorded: a failed check is not
+    /// a failed test. The host is the one whose check passed the commit,
+    /// else `fallback_host`.
     pub fn note_ci_failed(
         &self,
         ticket: TicketId,
@@ -79,15 +79,7 @@ impl Store {
         else {
             return Ok(None);
         };
-        let mut tests: Vec<String> = named("wait_ci.rerun")?
-            .iter()
-            .filter_map(|rerun| rerun.get("tests").and_then(Value::as_array))
-            .flatten()
-            .filter_map(|test| test.as_str().map(str::to_string))
-            .collect();
-        if tests.is_empty() {
-            tests = failed.to_vec();
-        }
+        let mut tests = failed.to_vec();
         tests.sort();
         tests.dedup();
         let mut unflaked = Vec::new();

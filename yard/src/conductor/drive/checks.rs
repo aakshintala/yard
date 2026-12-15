@@ -17,17 +17,43 @@ impl Conductor<'_> {
         let Some(commit) = &facts.pushed else {
             return Ok(());
         };
-        let failed: Vec<String> = match pr {
+        // A failure on a macOS runner is a platform difference, not a cache
+        // (D-728-1): only the checks that ran elsewhere are read.
+        let failed: Vec<&Check> = match pr {
             Some(PrRead::Ready(snapshot)) => snapshot
                 .checks
                 .iter()
                 .filter(|check| check.state == CheckState::Failed)
-                .map(|check| check.name.clone())
+                .filter(|check| {
+                    !check
+                        .platform
+                        .as_deref()
+                        .is_some_and(|platform| platform.to_ascii_lowercase().contains("macos"))
+                })
                 .collect(),
             _ => Vec::new(),
         };
+        if failed.is_empty() {
+            return Ok(());
+        }
+        let pattern = self
+            .config()
+            .failed_test_pattern
+            .as_ref()
+            .and_then(|patterns| patterns.compile().ok());
+        let github = self.github.for_ticket(ticket.id);
+        let mut tests = Vec::new();
+        // A measure never holds a park: logs that cannot be read name no test.
+        for FailedLog { job, log } in github.failed_logs(&ticket.repo, commit).unwrap_or_default() {
+            if failed.iter().any(|check| check.name == job) {
+                tests.extend(crate::ports::github::log_failed_tests(
+                    pattern.as_ref(),
+                    &log,
+                ));
+            }
+        }
         self.store
-            .note_ci_failed(ticket.id, &commit.0, &failed, &self.config().host)?;
+            .note_ci_failed(ticket.id, &commit.0, &tests, &self.config().host)?;
         Ok(())
     }
 

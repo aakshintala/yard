@@ -3,7 +3,8 @@
 //! repo whose builds belong in a slot.
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use super::{ORDER, Order};
 
@@ -20,11 +21,59 @@ pub(super) fn measured(dir: &Path) -> Option<u32> {
     Some(u32::try_from(bytes.div_ceil(1 << 20)).unwrap_or(u32::MAX))
 }
 
-/// The bytes the build directories under `dir` hold: each directory named
-/// `target` holding a `CACHEDIR.TAG`, as `park_clean` finds them. Symlinks
-/// are not followed and `.git` is not entered. What cannot be read counts
-/// nothing.
+/// The bytes of build output under `dir`: what git ignores there (`target`,
+/// `build`, `dist`: whatever the repo's build leaves and its ignore file
+/// names) and each directory named `target` holding a `CACHEDIR.TAG`, as
+/// `park_clean` finds them, whether ignored or not. Symlinks are not
+/// followed and `.git` is not entered. What cannot be read counts nothing.
 pub(super) fn build_bytes(dir: &Path) -> u64 {
+    let ignored = ignored_paths(dir);
+    let mut total = 0u64;
+    for path in &ignored {
+        total = total.saturating_add(path_bytes(path));
+    }
+    total.saturating_add(tagged_bytes(dir, &ignored))
+}
+
+/// The paths under `dir` git ignores, an ignored directory as one entry.
+fn ignored_paths(dir: &Path) -> Vec<PathBuf> {
+    let Ok(out) = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args([
+            "ls-files",
+            "-z",
+            "--others",
+            "--ignored",
+            "--exclude-standard",
+            "--directory",
+        ])
+        .output()
+    else {
+        return Vec::new();
+    };
+    if !out.status.success() {
+        return Vec::new();
+    }
+    out.stdout
+        .split(|byte| *byte == 0)
+        .filter(|path| !path.is_empty())
+        .filter_map(|path| std::str::from_utf8(path).ok())
+        .map(|path| dir.join(path.trim_end_matches('/')))
+        .collect()
+}
+
+fn path_bytes(path: &Path) -> u64 {
+    match path.symlink_metadata() {
+        Ok(meta) if meta.is_dir() => tree_bytes(path),
+        Ok(meta) if meta.is_file() => meta.len(),
+        _ => 0,
+    }
+}
+
+/// The bytes of tagged `target` directories under `dir` that `ignored` does
+/// not already hold.
+fn tagged_bytes(dir: &Path, ignored: &[PathBuf]) -> u64 {
     let Ok(entries) = fs::read_dir(dir) else {
         return 0;
     };
@@ -33,14 +82,14 @@ pub(super) fn build_bytes(dir: &Path) -> u64 {
         let Ok(kind) = entry.file_type() else {
             continue;
         };
-        if !kind.is_dir() || entry.file_name() == ".git" {
+        let path = entry.path();
+        if !kind.is_dir() || entry.file_name() == ".git" || ignored.contains(&path) {
             continue;
         }
-        let path = entry.path();
         total = total.saturating_add(
             match entry.file_name() == "target" && path.join("CACHEDIR.TAG").is_file() {
                 true => tree_bytes(&path),
-                false => build_bytes(&path),
+                false => tagged_bytes(&path, ignored),
             },
         );
     }

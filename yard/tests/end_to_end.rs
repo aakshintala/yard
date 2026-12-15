@@ -292,6 +292,9 @@ use verify_and_close::{
 mod close_and_reruns;
 use close_and_reruns::{ci_failed_after_main_moved, from_ci_merge, rerun_then};
 
+#[path = "end_to_end/cache_suspect.rs"]
+mod cache_suspect;
+
 #[path = "end_to_end/check_failures.rs"]
 mod check_failures;
 use check_failures::{

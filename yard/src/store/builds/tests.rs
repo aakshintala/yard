@@ -504,14 +504,8 @@ fn a_hold_still_held_past_90_days_is_kept_and_counted() {
 }
 
 /// A local pass of the whole check on `commit` of `ticket`, by a check job
-/// of a run on `host`, then CI failing `tests` there for good.
-fn passed_then_ci_failed(
-    store: &Store,
-    ticket: TicketId,
-    host: &str,
-    commit: &str,
-    tests: &[&str],
-) {
+/// of a run on `host`.
+fn passed_then_ci_failed(store: &Store, ticket: TicketId, host: &str, commit: &str) {
     use crate::ports::job_runner::JobKind;
     let run = store.start_run(ticket, host).unwrap();
     let job = store.new_job(run, ticket, JobKind::Check).unwrap();
@@ -520,13 +514,6 @@ fn passed_then_ci_failed(
             ticket,
             "check.done",
             &json!({"job": job.id.0, "commit": commit}),
-        )
-        .unwrap();
-    store
-        .append_event(
-            ticket,
-            "wait_ci.rerun",
-            &json!({"commit": commit, "tests": tests, "runs": []}),
         )
         .unwrap();
 }
@@ -541,14 +528,15 @@ fn a_local_pass_then_a_ci_failure_with_no_flake_record_counts_once() {
     let a = ticket(&store, "a", &[]).id;
     let b = ticket(&store, "b", &[]).id;
     let c = ticket(&store, "c", &[]).id;
-    passed_then_ci_failed(&store, a, "h", "c1", &["cache::stale"]);
-    let noted = |ticket, commit| {
+    passed_then_ci_failed(&store, a, "h", "c1");
+    let noted = |ticket, commit, tests: &[&str]| {
+        let tests: Vec<String> = tests.iter().map(|test| test.to_string()).collect();
         store
-            .note_ci_failed(ticket, commit, &[], "conductor")
+            .note_ci_failed(ticket, commit, &tests, "conductor")
             .unwrap()
     };
-    assert!(noted(a, "c1"));
-    assert!(!noted(a, "c1"), "once per commit");
+    assert!(noted(a, "c1", &["cache::stale"]));
+    assert!(!noted(a, "c1", &["cache::stale"]), "once per commit");
     // A flake record names the other ticket's failed test.
     store
         .append_event(
@@ -557,10 +545,13 @@ fn a_local_pass_then_a_ci_failure_with_no_flake_record_counts_once() {
             &json!({"test": "flaky::one", "commit": "c0", "host": "ci", "source": "ci"}),
         )
         .unwrap();
-    passed_then_ci_failed(&store, b, "h", "c2", &["flaky::one"]);
-    assert!(!noted(b, "c2"));
+    passed_then_ci_failed(&store, b, "h", "c2");
+    assert!(!noted(b, "c2", &["flaky::one"]));
     // No local check passed this commit.
-    assert!(!noted(c, "c3"));
+    assert!(!noted(c, "c3", &["cache::stale"]));
+    // A failure naming no test is not a failed test.
+    passed_then_ci_failed(&store, c, "h", "c4");
+    assert!(!noted(c, "c4", &[]));
 
     let figures = store.repo_host_builds(&BTreeMap::new()).unwrap();
     let counted: Vec<(&str, &str, u32)> = figures
