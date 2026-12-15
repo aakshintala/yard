@@ -329,7 +329,38 @@ fn a_merge_repo_merges_with_a_merge_commit_carrying_the_same_title_and_message()
     let (_, merge) = &squashes[0];
     assert_eq!(merge.method, MergeMethod::Merge);
     assert_eq!(merge.title, "A full widget refuses a fourth item (#1)");
-    assert!(merge.message.starts_with("Closes #7\n"), "{merge:?}");
+    assert_eq!(
+        merge.message,
+        "Closes #7\n\n\
+         ## What changed\n\n\
+         - A full widget refuses a fourth item with an error.\n\n\
+         ## How to check\n\n\
+         - `cargo test widget_full`: 1 test passes"
+    );
+}
+
+#[test]
+fn a_merge_repos_branch_commits_never_close_an_issue_the_ticket_title_names() {
+    let mut world = World::new("mergebranchcommit");
+    world.merge_method = MergeMethod::Merge;
+    let ticket = world.ticket_titled("Fixes #12 in the widget", TICKET, Some(7));
+    world.build_says(ticket, CHANGED, CHECK);
+
+    world.run(ticket);
+
+    // The conductor's own commit carries the ticket's title, and under
+    // `merge` it reaches main: no closing keyword stays live in it.
+    let commits = world.git.commit_messages();
+    assert!(!commits.is_empty(), "{commits:?}");
+    for message in &commits {
+        assert!(!message.contains("Fixes #12"), "{commits:?}");
+    }
+    assert!(
+        commits
+            .iter()
+            .any(|message| message.contains("Fixes `#12`")),
+        "{commits:?}"
+    );
 }
 
 #[test]

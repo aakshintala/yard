@@ -123,7 +123,7 @@ A PR merges by its repo's `merge_method` (repos.md section 2): by default as one
 
 Only the link line can close an issue, in the commit as in the body: closing keywords in the blocks are made plain text the same way, and under `squash` no branch commit's message reaches main's log. Both texts go through the redaction of section 4.
 
-A repo whose `merge_method` is `merge` gets a merge commit with the same title and message as the table above. The branch's own commits reach main beside it, so their messages reach main's log too: a lane in such a repo keeps issue-closing keywords (`fixes`, `closes`, `resolves` before a `#N`) out of its commit messages (t-653, D-653-1).
+A repo whose `merge_method` is `merge` gets a merge commit with the same title and message as the table above. The branch's own commits reach main beside it, so their messages reach main's log too: a lane in such a repo keeps issue-closing keywords (`fixes`, `closes`, `resolves` before a `#N`) out of its commit messages (t-653, D-653-1), and the conductor's own commits (`<ticket id>: <ticket title>`, and its fix and repair commits) put a ticket title's closing references in a code span the same way as the PR title does.
 
 ## 5. The two templates
 
