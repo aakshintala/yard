@@ -118,12 +118,12 @@ impl Conductor<'_> {
                 let mut events = self.events(ticket.id)?;
                 events.push(asked.clone());
                 let mut rows = vec![asked.to_record().map_err(StoreError::Json)?];
-                let parked = match place(self.shape(ticket), &Facts::fold(&events), None).position {
-                    Position::Park(mut report) => {
+                let parked = match self.placed_park(ticket, &events) {
+                    Some(mut report) => {
                         rows.push(self.parked_row(&mut report)?);
                         Some(report)
                     }
-                    _ => None,
+                    None => None,
                 };
                 self.store
                     .append_held_noting(self.held(ticket.id), &rows, note.as_deref())?;
@@ -199,14 +199,23 @@ impl Conductor<'_> {
             Step::Push => {
                 let worktree = need(&facts.worktree, "a worktree")?;
                 let head = need(&facts.head, "a commit")?;
+                let read = self.git.workflow_files(worktree)?;
+                let remote = read.remote.as_ref();
+                if self.unrecorded_rebuild(
+                    ticket.id,
+                    worktree,
+                    head,
+                    facts.pushed.as_ref(),
+                    remote,
+                )? {
+                    return Ok(());
+                }
                 if self.worktree_moved(ticket.id, worktree, head)? {
                     return Ok(());
                 }
                 // No lane or conductor token may push a workflow edit: the
                 // push is held for a role with the `workflows` grant, and a
                 // `permissions:` change asks the owner too.
-                let read = self.git.workflow_files(worktree)?;
-                let remote = read.remote.as_ref();
                 let edits = super::super::workflow_edits(&read.files);
                 if !edits.paths.is_empty() {
                     let branch = pr_branch(ticket, worktree);
@@ -225,10 +234,28 @@ impl Conductor<'_> {
                 // fails to set then leaves nothing pushed, so the PR read
                 // does not find a head the record lacks. Idempotent, so a
                 // pass that dies before the event sets it again.
+                // A remote head the head does not hold is rebuilt on by the
+                // push only when it is this ticket's own last push; anyone
+                // else's parks (parks.md, "A rewritten pushed head").
+                if let Some(remote) = remote
+                    && facts.pushed.as_ref() != Some(remote)
+                    && !self.git.is_ancestor(worktree, remote, head)?
+                {
+                    return Err(Halt::Park(ParkReport {
+                        step,
+                        reason: ParkReason::HeadMoved,
+                        seen: format!(
+                            "the remote branch is at {}, which this ticket did not push last \
+                             and the head {} does not hold: someone pushed to the branch",
+                            remote.0, head.0
+                        ),
+                        logs: Vec::new(),
+                    }));
+                }
                 self.set_pr_body(ticket, facts)?;
                 // The branch was on the remote when the worktree was made. The
                 // push itself refuses to make it again if it was deleted since.
-                let pushed = self.git.push(worktree);
+                let pushed = self.git.push(worktree, facts.pushed.as_ref());
                 // A branch that put a workflow back to the base branch's
                 // content passes the blob compare and may still be refused
                 // for want of `workflows`: it parks all the same, with no
@@ -255,6 +282,21 @@ impl Conductor<'_> {
                 // `permissions:`: a question a held push asked the owner is
                 // closed as withdrawn (parks.md section 3b).
                 self.store.withdraw_permissions(ticket.id)?;
+                // A head that rewrote the pushed one went as a rebuilt commit
+                // with its tree. It is recorded first, then the branch moves
+                // to it: a stop between leaves a state the next pass finishes
+                // (`unrecorded_rebuild`).
+                if &commit != head
+                    && let Some(remote) = remote
+                {
+                    let rebuilt = Event::PushRebuilt {
+                        replaced: head.clone(),
+                        remote: remote.clone(),
+                        commit: commit.clone(),
+                    };
+                    self.append(ticket.id, &rebuilt)?;
+                    self.git.move_branch(worktree, head, &commit)?;
+                }
                 Event::Pushed { commit }
             }
             Step::OpenPr => {
@@ -490,6 +532,16 @@ impl Conductor<'_> {
             Step::AfterMerge => return self.after_merge(ticket, facts),
         };
         Ok(self.append(ticket.id, &event)?)
+    }
+
+    /// The park `events` place the ticket at, if any. Its own frame, so the
+    /// folded `Facts` is not on [`Self::step`]'s stack.
+    #[inline(never)]
+    fn placed_park(&self, ticket: &Ticket, events: &[Event]) -> Option<ParkReport> {
+        match place(self.shape(ticket), &Facts::fold(events), None).position {
+            Position::Park(report) => Some(report),
+            _ => None,
+        }
     }
 
     /// Launch a job of `kind` for [`Self::step`] and wait for it: each job
