@@ -17,6 +17,11 @@ impl Conductor<'_> {
         let Some(commit) = &facts.pushed else {
             return Ok(());
         };
+        // A ticket marked `host:<name>` (by hand, or by the `mac_checks`
+        // rule once built) fails on a platform difference, not a cache.
+        if ticket.host_mark.is_some() {
+            return Ok(());
+        }
         // A failure on a macOS runner is a platform difference, not a cache
         // (D-728-1): only the checks that ran elsewhere are read.
         let failed: Vec<&Check> = match pr {
