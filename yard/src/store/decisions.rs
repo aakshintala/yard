@@ -117,7 +117,7 @@ fn refuse_questions_park(ticket: TicketId, rows: &[EventRow]) -> Result<(), Stor
             ticket,
             reason: format!(
                 "{ticket} is parked questions: an unpark leaves them unanswered and it parks \
-                 again at once; answer them with `yard answer {ticket}`"
+                 again at once; answer them with `yard answer {ticket} --text-file <file>`"
             ),
         }),
         _ => Ok(()),

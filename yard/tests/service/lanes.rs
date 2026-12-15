@@ -73,7 +73,7 @@ fn parked_tickets_take_no_lane_and_an_unparked_one_waits_for_one() {
     assert!(
         status
             .text
-            .contains("\nparked: 2\nholding a lane while parked: t-1, t-2\n"),
+            .contains("\nparked: 2\nparked, claim kept here: t-1, t-2\n"),
         "{}",
         status.text
     );
@@ -93,7 +93,7 @@ fn parked_tickets_take_no_lane_and_an_unparked_one_waits_for_one() {
     assert!(
         status
             .text
-            .contains("\nparked: 2\nholding a lane while parked: t-2, t-3\n"),
+            .contains("\nparked: 2\nparked, claim kept here: t-2, t-3\n"),
         "{}",
         status.text
     );
@@ -107,16 +107,16 @@ fn status_counts_every_park() {
     world.pending_ci();
     let status = world.ask(&["status"]);
     assert!(status.text.contains("\nparked: none\n"), "{}", status.text);
-    assert!(!status.text.contains("holding a lane"), "{}", status.text);
+    assert!(!status.text.contains("claim kept here"), "{}", status.text);
 
-    // A park no host holds a lane for counts, and no holding line shows.
+    // A park no host holds a lane for counts, and no claim-kept line shows.
     let b = world.ticket("b", TicketKind::Task);
     park(&world, b, "questions");
     let status = world.ask(&["status"]);
     assert_eq!(status.value["parks"].as_array().unwrap().len(), 1);
     assert_eq!(status.value["parked"], json!([]));
     assert!(status.text.contains("\nparked: 1\n"), "{}", status.text);
-    assert!(!status.text.contains("holding a lane"), "{}", status.text);
+    assert!(!status.text.contains("claim kept here"), "{}", status.text);
 
     let held = world.ticket("held", TicketKind::Task);
     assert_eq!(world.tick(), [held]);
@@ -128,9 +128,9 @@ fn status_counts_every_park() {
     assert_eq!(status.value["parks"].as_array().unwrap().len(), 3);
     assert_eq!(status.value["parked"], json!([held.to_string()]));
     assert!(
-        status.text.contains(&format!(
-            "\nparked: 3\nholding a lane while parked: {held}\n"
-        )),
+        status
+            .text
+            .contains(&format!("\nparked: 3\nparked, claim kept here: {held}\n")),
         "{}",
         status.text
     );
@@ -863,4 +863,22 @@ fn a_cli_pause_writes_an_action_post_from_its_actor_and_a_repeat_writes_none() {
     );
     assert_eq!(lines().len(), 1);
     assert_eq!(world.shared.lock().paused_by.as_deref(), Some("flywheel"));
+}
+
+/// A parked ticket this host holds is a claim kept for an unpark, not a lane.
+#[test]
+fn status_names_a_parked_claim_kept_not_a_lane() {
+    let mut world = World::new("claim-kept-text");
+    world.pending_ci();
+    let a = world.ticket("a", TicketKind::Task);
+    assert_eq!(world.tick(), [a]);
+    park(&world, a, "job_failed");
+    let status = world.ask(&["status"]);
+    assert!(
+        status
+            .text
+            .contains("\nparked: 1\nparked, claim kept here: t-1\n"),
+        "{}",
+        status.text
+    );
 }
