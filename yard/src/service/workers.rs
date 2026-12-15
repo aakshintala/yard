@@ -17,6 +17,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
+use super::drops::tcp_peer;
 use super::lines::{Deadline, read_line_max};
 use super::{ServiceError, Shared, reserve_unfinished};
 use crate::cli::live_ports;
@@ -268,31 +269,45 @@ impl Listener {
                     continue;
                 }
             };
+            let peer = tcp_peer(&stream);
+            // Every drop here and in `connection`, OS failures too, logs through `Drops::note` (tested in drops.rs).
+            let dropped = |reason: String| me.shared.drops.note(&peer, &reason);
             if unregistered.fetch_add(1, Ordering::SeqCst) >= MAX_UNREGISTERED {
                 unregistered.fetch_sub(1, Ordering::SeqCst);
+                dropped(format!(
+                    "{MAX_UNREGISTERED} connections are open unregistered"
+                ));
                 continue;
             }
-            let Ok(clone) = stream.try_clone() else {
-                unregistered.fetch_sub(1, Ordering::SeqCst);
-                continue;
+            let clone = match stream.try_clone() {
+                Ok(clone) => clone,
+                Err(error) => {
+                    unregistered.fetch_sub(1, Ordering::SeqCst);
+                    dropped(format!("its socket could not be cloned: {error}"));
+                    continue;
+                }
             };
             let place = Unregistered {
                 open: unregistered.clone(),
                 stream: Some(clone),
             };
-            let me = me.clone();
-            // No thread for it: the closure drops with its place and the
-            // connection, and the loop goes on.
-            let spawned = std::thread::Builder::new().spawn(move || me.connection(stream, place));
+            let us = me.clone();
+            // No thread for it: the closure drops with its place; the loop goes on.
+            let spawned = std::thread::Builder::new().spawn(move || us.connection(stream, place));
             if let Err(error) = spawned {
-                eprintln!("yardd: worker connection: {error}");
+                dropped(format!("no thread for its connection: {error}"));
             }
         }
     }
 
     fn connection(&self, stream: TcpStream, place: Unregistered) {
-        let Ok(writer) = stream.try_clone() else {
-            return;
+        let peer = tcp_peer(&stream);
+        let dropped = |peer: &str, reason: &str| self.shared.drops.note(peer, reason);
+        let writer = match stream.try_clone() {
+            Ok(writer) => writer,
+            Err(error) => {
+                return dropped(&peer, &format!("its socket could not be cloned: {error}"));
+            }
         };
         let mut reader = BufReader::new(Deadline {
             stream: &stream,
@@ -328,7 +343,11 @@ impl Listener {
                     ),
                 },
                 Err(refusal) => {
-                    eprintln!("yardd: refused a worker: {}", refusal.detail);
+                    let named = match &message {
+                        Message::Register { host, .. } => format!("{peer} ({host})"),
+                        _ => peer.clone(),
+                    };
+                    dropped(&named, &refusal.detail);
                     let reason = match refusal.proven {
                         true => refusal.detail,
                         false => REFUSED.to_string(),
@@ -339,13 +358,10 @@ impl Listener {
                     return;
                 }
             },
-            Ok(None) => return,
-            Err(Unread::Quiet(detail)) => {
-                eprintln!("yardd: a worker's register was not read: {detail}");
-                return;
-            }
+            Ok(None) => return dropped(&peer, "closed before sending a register"),
+            Err(Unread::Quiet(detail)) => return dropped(&peer, &detail),
             Err(Unread::Refused { detail, reason }) => {
-                eprintln!("yardd: refused a worker: {detail}");
+                dropped(&peer, &detail);
                 let connection = Connection::new("", writer);
                 let _ = connection.send(&Message::Refused {
                     reason: reason.unwrap_or_else(|| REFUSED.to_string()),
@@ -356,8 +372,10 @@ impl Listener {
         };
         place.registered();
         reader.get_mut().until = None;
-        if stream.set_read_timeout(Some(self.silence)).is_err() {
-            return;
+        let peer = format!("{peer} ({host})");
+        if let Err(error) = stream.set_read_timeout(Some(self.silence)) {
+            let reason = format!("its read timeout could not be set: {error}");
+            return dropped(&peer, &reason);
         }
         let connection = Arc::new(Connection::new(&host, writer));
         // The deployer sends a worker that registers behind the newest deploy.
@@ -366,7 +384,7 @@ impl Listener {
         // files").
         connection.set_version(&sent.version);
         let refuse = |reason: String| {
-            eprintln!("yardd: refused {host}'s worker: {reason}");
+            dropped(&peer, &reason);
             let _ = connection.send(&Message::Refused { reason });
             connection.close();
         };
@@ -432,7 +450,8 @@ impl Listener {
             stop,
             token_expires_at: expires_at,
         };
-        if connection.send(&registered).is_err() {
+        if let Err(error) = connection.send(&registered) {
+            dropped(&peer, &format!("`registered` could not be sent: {error}"));
             connection.close();
             return;
         }
@@ -455,7 +474,7 @@ impl Listener {
         let early = match early {
             Ok(early) => early,
             Err(error) => {
-                eprintln!("yardd: removing {host}'s forgotten worktrees: {error}");
+                dropped(&peer, &format!("removing its forgotten worktrees: {error}"));
                 connection.close();
                 return;
             }
@@ -486,6 +505,7 @@ impl Listener {
                 })
                 .is_none()
             {
+                dropped(&peer, "its token was revoked or has expired");
                 self.lost(&host, &connection);
                 return;
             }
@@ -522,7 +542,7 @@ impl Listener {
                     break;
                 }
                 Err(error) => {
-                    eprintln!("yardd: closing {host}'s connection: {}", closed_by(&error));
+                    dropped(&peer, &closed_by(&error));
                     break;
                 }
             };
@@ -538,9 +558,7 @@ impl Listener {
             let taken = connection
                 .gated(|| self.take(&connection, &host, review, expires_at, message, &mut stores));
             if taken.is_none() {
-                eprintln!(
-                    "yardd: closing {host}'s connection: its token was revoked or has expired"
-                );
+                dropped(&peer, "its token was revoked or has expired");
                 break;
             }
         }
@@ -970,17 +988,26 @@ impl Listener {
         &self,
         reader: &mut BufReader<Deadline<'_, TcpStream>>,
     ) -> Result<Option<Message>, Unread> {
-        let quiet = |error: std::io::Error| Unread::Quiet(error.to_string());
+        let quiet = |error: std::io::Error| {
+            Unread::Quiet(match error.kind() {
+                std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock => format!(
+                    "sent no whole register within {} s",
+                    REGISTER_TIMEOUT.as_secs()
+                ),
+                _ => format!("reading its register failed: {error}"),
+            })
+        };
         let mut line = Vec::new();
         reader
             .by_ref()
             .take(MAX_REGISTER)
             .read_until(b'\n', &mut line)
             .map_err(quiet)?;
-        if line.is_empty() {
+        // End of stream mid-line is no register: closed unanswered.
+        if line.is_empty() || (!line.ends_with(b"\n") && (line.len() as u64) < MAX_REGISTER) {
             return Ok(None);
         }
-        if !line.ends_with(b"\n") && line.len() as u64 >= MAX_REGISTER {
+        if !line.ends_with(b"\n") {
             let too_long = |reader: &mut dyn BufRead, why: &str| {
                 let size = match drain_line(reader) {
                     Ok(more) => format!("{} bytes", MAX_REGISTER + more),
@@ -1020,9 +1047,15 @@ impl Listener {
                 )));
             }
         }
-        serde_json::from_slice(&line)
-            .map(Some)
-            .map_err(|error| Unread::bare(format!("malformed register: {error}")))
+        serde_json::from_slice(&line).map(Some).map_err(|error| {
+            // The line is no JSON, so nothing in it can be a token: the
+            // peer is told why (contracts.md, "Dropped connections").
+            let detail = format!("malformed register: {error}");
+            Unread::Refused {
+                reason: Some(detail.clone()),
+                detail,
+            }
+        })
     }
 
     fn check(&self, message: &Message) -> Result<(String, Proof), Refusal> {
@@ -1424,6 +1457,7 @@ mod tests {
     use crate::testing::wait::{self, wait_until};
 
     mod dead_holds;
+    mod drops;
     mod review_run_hold;
     use std::cell::Cell;
     use std::io::{Read, Write};
@@ -1774,16 +1808,6 @@ mod tests {
         let mut stream = connect(&addr);
         stream.write_all(line.as_bytes()).unwrap();
         refused_and_closed(&mut BufReader::new(stream), "refusal of the long line");
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    /// A first line that is not JSON is refused.
-    #[test]
-    fn a_malformed_register_is_refused() {
-        let (dir, addr) = listening("malformed", TOKEN);
-        let mut stream = connect(&addr);
-        stream.write_all(b"{not json\n").unwrap();
-        refused_and_closed(&mut BufReader::new(stream), "refusal of the malformed line");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -2805,30 +2829,6 @@ mod tests {
         let mut byte = [0_u8; 1];
         assert_eq!(peer.read(&mut byte).unwrap(), 0);
         drop(stream);
-    }
-
-    #[test]
-    fn idle_peers_are_capped_and_closed_once_the_register_time_is_up() {
-        let (dir, addr, open) = listening_counted("idle", TOKEN);
-        let idle: Vec<TcpStream> = (0..MAX_UNREGISTERED)
-            .map(|_| TcpStream::connect(&addr).unwrap())
-            .collect();
-        // Let the listener take every idle one before the next arrives.
-        wait_until("the listener to take a place for every idle peer", || {
-            open.load(Ordering::SeqCst) == MAX_UNREGISTERED
-        });
-        let started = Instant::now();
-        let mut over = TcpStream::connect(&addr).unwrap();
-        over.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
-        let mut byte = [0_u8; 1];
-        assert!(matches!(over.read(&mut byte), Ok(0) | Err(_)));
-        assert!(started.elapsed() < Duration::from_secs(2));
-        for mut stream in idle {
-            stream.set_read_timeout(Some(REGISTER_TIMEOUT * 2)).unwrap();
-            assert_eq!(stream.read(&mut byte).unwrap(), 0);
-        }
-        assert!(started.elapsed() < REGISTER_TIMEOUT + Duration::from_secs(2));
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
