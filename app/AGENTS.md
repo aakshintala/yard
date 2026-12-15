@@ -60,7 +60,7 @@ target/debug/yard-app --tree tree.json
 | `src/client.rs` | The `Fetch` seam every read goes through, the real HTTP client with its 10 second limit, and the list of reads |
 | `src/client/<read>.rs` | One read each: its `get` and the fields the app draws (`direct.rs`, `nav.rs`, `needs_you.rs`, `search.rs`, `system.rs`, `thread.rs`, `ticket.rs`, `tickets.rs`, `topics.rs`), `ticket.rs` also holding Unpark and Move to a role, `settings.rs`, which also holds the writes Settings makes, `picture.rs`, which reads a picture's bytes and sets or clears the owner's, `topics::start`, which starts a thread with a JSON `POST` (`Method::Json`), and `files.rs`, a file's fields, its bytes and its upload (`Fetch::upload`) |
 | `src/pictures.rs` | Pictures: kept by hash in `pictures/` beside the settings, decoded to draw, and fitted before upload as the console fits them (1024 pixels a side, 512 KB) |
-| `src/platform.rs`, `src/platform/` | Calls to Apple APIs: the one-image picker and the files picker, from the photo library or the Files picker on iPhone and the open panel on the Mac, opening a page in the browser, and the passkey prompt (`passkey.rs`); tests answer Rune's scripted dialog and a fake passkey (`fixtures::Passkeys`) |
+| `src/platform.rs`, `src/platform/` | Calls to Apple APIs: the one-image picker and the files picker, from the photo library or the Files picker on iPhone and the open panel on the Mac, opening a page in the browser, and the passkey prompts, signing and making one (`passkey.rs`); tests answer Rune's scripted dialog and a fake passkey (`fixtures::Passkeys`) |
 | `src/time.rs` | Times in the device's zone |
 | `src/profile.rs` | The development profile in the app's own bundle, and the day it ends |
 | `src/ui.rs` | The About sheet, the list of screens, the choice of which to draw, and the stack of open ones on Rune's `NavigationStack`: `push` opens a screen over the one drawn, `back` returns to the one that opened it, and the edge swipe pops one. Under 900 points wide one screen is drawn; from 900, Home's left column, the main column and the rail for a thread (`open_place`, `open_thread`) |
@@ -69,8 +69,9 @@ target/debug/yard-app --tree tree.json
 | `src/ui/cards.rs` | The cards a thread draws under a post: a question's options, a form card's fields and buttons, and a permission card, each with the writes that answer it |
 | `src/ui/owner_cards.rs` | The controls on the cards `yardd` writes to the owner (Ask <role>, Let it continue, Hand to a role, Dismiss, each with its line), and Needs you's Dismiss and Dismiss alerts with its confirmation |
 | `src/ui/compose.rs` | The box at the foot of a channel: its `@` and `#` panel, the roles and channel it names, and where the thread it starts goes |
-| `src/client/auth.rs` | Sign-in with the passkey, and the fresh assertion each signed write asks for |
+| `src/client/auth.rs` | Sign-in with the passkey, the fresh assertion each signed write asks for, and enrolling a passkey from a one-time code |
 | `src/ui/signin.rs` | The sign-in sheet, and the session token kept in the Keychain |
+| `src/ui/enrol.rs` | The "Enrol with a code" sheet, opened from the sign-in sheet and from Settings' "Add a device" |
 | `src/ui/attach.rs` | Files attached to a draft: kept in `attached/` beside the settings with the draft, uploaded on Send with progress on each chip, and where a drop goes |
 | `src/ui/phone_box.rs` | The reply box and the new-thread box on iPhone: one capsule while not focused, a card the width of the screen while focused, the tab bar hidden meanwhile, and the + menu that holds Photo and File |
 | `src/ui/image.rs` | Files on a post: images in a wrapping row and at full size on a screen of their own, and a row for any other kind |
