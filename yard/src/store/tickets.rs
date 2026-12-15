@@ -2478,6 +2478,23 @@ mod tests {
         }
     }
 
+    /// A store opened under a config takes `[order] main_fix_first` from it,
+    /// so a reload that reopens the dispatcher's store changes the ready list.
+    #[test]
+    fn a_store_opened_under_a_config_takes_main_fix_first_from_it() {
+        for first in [false, true] {
+            let dir = crate::testing::TempDir::new("tickets", "main-fix-first");
+            let mut config =
+                crate::config::Config::parse(&crate::config::testing::text("yard.db"), dir.path())
+                    .unwrap();
+            config.order.main_fix_first = first;
+            let clock =
+                std::sync::Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+            let store = Store::open_configured(&config, clock).unwrap();
+            assert_eq!(store.main_fix_first, first);
+        }
+    }
+
     #[test]
     fn started_tickets_keep_milestone_order_then_id() {
         let (store, _) = store();

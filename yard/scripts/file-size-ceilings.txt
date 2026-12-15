@@ -1278,3 +1278,7 @@
 1546 yard/src/worker/protocol.rs
 # t-798: the worker runs the MoveBranch call
 1806 yard/src/worker/runner.rs
+# t-658: after merging main, the store carries [order] main_fix_first on top of main's growth
+1734 yard/src/store/mod.rs
+# t-658: the test that a store opened under a config takes main_fix_first from it
+2801 yard/src/store/tickets.rs
