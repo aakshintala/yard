@@ -503,8 +503,8 @@ Fixture: `fixtures/system*.json`: `system.json` a busy day, with a host whose ti
 | `quota[].reset` | string | When it resets, in words | `quota_readings` (Fuel) |
 | `backup.last_at` | ms or null | Newest `VACUUM INTO` copy | the backup directory's newest file |
 | `backup.target` | string | Where copies go, in words (no path) | configuration |
-| `backup.nightly_at` | ms or null | Last nightly push | not stored yet |
-| `backup.nightly_ok` | bool or null | Whether it worked | not stored yet |
+| `backup.nightly_at` | ms or null | Last nightly push that worked at every destination; null when `backup_push` is empty | `backup_pushed` events |
+| `backup.nightly_ok` | bool or null | Whether the latest push worked at every destination; null when `backup_push` is empty | `backup_pushed` events |
 | `passkeys[].id` | integer | The passkey's row id, as `POST /api/passkeys/{id}` takes it; no key material | owner_credentials.id |
 | `passkeys[].label` | string | The passkey's label | owner_credentials.label; live passkeys only, newest first |
 | `passkeys[].kind` | `built_in`, `separate`, `unknown` | Built into the device it was made on, or a separate key or another device | the transports stored in owner_credentials.passkey at enrolment: `built_in` when they include `internal`, `separate` for any others (a phone used through the hybrid flow included), `unknown` when it holds none |
