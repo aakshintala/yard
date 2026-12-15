@@ -15,7 +15,7 @@ use yard::ports::clock::fake::FakeClock;
 use yard::ports::git::fake::FakeGit;
 use yard::ports::github::fake::FakeGitHub;
 use yard::ports::github::redact::{Redacting, Redactor};
-use yard::ports::github::{CheckState, GitHub};
+use yard::ports::github::{CheckState, GitHub, MergeMethod};
 use yard::ports::job_runner::fake::FakeJobRunner;
 use yard::ports::job_runner::{JobKind, JobOutput, JobState};
 use yard::store::{Cause, DecisionKind, NewTicket, Store, TicketKind};
@@ -35,6 +35,8 @@ struct World {
     git: FakeGit,
     /// The repo's `pr_template`; the shipped `pr.md` unless a test sets it.
     pr_template: PrTemplate,
+    /// The repo's `merge_method`; `squash` unless a test sets it.
+    merge_method: MergeMethod,
 }
 
 impl Drop for World {
@@ -60,6 +62,7 @@ impl World {
             jobs,
             git: FakeGit::new(),
             pr_template: PrTemplate::default(),
+            merge_method: MergeMethod::default(),
         }
     }
 
@@ -101,6 +104,7 @@ impl World {
             git: &self.git,
             config: Config {
                 merge_check: None,
+                merge_method: self.merge_method,
                 migrations: None,
                 quota: Default::default(),
                 models: Default::default(),
@@ -293,6 +297,7 @@ fn the_squash_commit_closes_only_through_the_link_line() {
     let (pr, squash) = &squashes[0];
     assert_eq!(*pr, PR);
     assert_eq!(squash.title, "A full widget refuses a fourth item (#1)");
+    assert_eq!(squash.method, MergeMethod::Squash);
     assert_eq!(
         squash.message,
         "Closes #7\n\n\
@@ -308,6 +313,23 @@ fn the_squash_commit_closes_only_through_the_link_line() {
         squash.message
     );
     assert!(!squash.message.contains("Done when"), "{}", squash.message);
+}
+
+#[test]
+fn a_merge_repo_merges_with_a_merge_commit_carrying_the_same_title_and_message() {
+    let mut world = World::new("mergemethod");
+    world.merge_method = MergeMethod::Merge;
+    let ticket = world.ticket(TICKET, Some(7));
+    world.build_says(ticket, CHANGED, CHECK);
+
+    world.run(ticket);
+
+    let squashes = world.github.squashes();
+    assert_eq!(squashes.len(), 1, "{squashes:?}");
+    let (_, merge) = &squashes[0];
+    assert_eq!(merge.method, MergeMethod::Merge);
+    assert_eq!(merge.title, "A full widget refuses a fourth item (#1)");
+    assert!(merge.message.starts_with("Closes #7\n"), "{merge:?}");
 }
 
 #[test]

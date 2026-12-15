@@ -91,6 +91,7 @@ fn a_first_start_whose_tools_are_gone_parks_job_failed_naming_the_version() {
         git: &git,
         config: Config {
             merge_check: None,
+            merge_method: Default::default(),
             migrations: None,
             quota: Default::default(),
             models: Default::default(),

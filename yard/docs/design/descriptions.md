@@ -113,7 +113,7 @@ The GitHub issue of an imported ticket is not rewritten by yard. The triage role
 
 ## 4a. The squash commit
 
-A PR merges as one squash commit, and yard sends that commit's title and message with the merge. GitHub's default message for a PR of several commits lists the branch's commit messages, so a lane commit saying "fixes #N" would close #N on merge.
+A PR merges by its repo's `merge_method` (repos.md section 2): by default as one squash commit, and yard sends that commit's title and message with the merge. GitHub's default message for a PR of several commits lists the branch's commit messages, so a lane commit saying "fixes #N" would close #N on merge.
 
 | Part | From |
 |---|---|
@@ -121,7 +121,9 @@ A PR merges as one squash commit, and yard sends that commit's title and message
 | Message | The PR body's template filled with the link line, the `CHANGED:` block and the `CHECK:` block only, so each shows where and under what text the PR body shows it (with the shipped template: the link line, `## What changed`, `## How to check`). A template that omits a block, or puts text around it on its line, does the same in the commit; text the template holds on lines of its own, or under another part's heading, is not sent. Nothing else: no problem text, Done when, decisions, notes or evidence (section 8) |
 | Source | The parts the PR is written from at the merge: the conductor writes the PR's title and body from them just before it merges, then sends the commit from the same parts, so a ticket edit made while CI ran cannot make the commit differ from the PR. A body edited by hand on GitHub is not sent |
 
-Only the link line can close an issue, in the commit as in the body: closing keywords in the blocks are made plain text the same way, and no branch commit's message reaches main's log. Both texts go through the redaction of section 4.
+Only the link line can close an issue, in the commit as in the body: closing keywords in the blocks are made plain text the same way, and under `squash` no branch commit's message reaches main's log. Both texts go through the redaction of section 4.
+
+A repo whose `merge_method` is `merge` gets a merge commit with the same title and message as the table above. The branch's own commits reach main beside it, so their messages reach main's log too: a lane in such a repo keeps issue-closing keywords (`fixes`, `closes`, `resolves` before a `#N`) out of its commit messages (t-653, D-653-1).
 
 ## 5. The two templates
 

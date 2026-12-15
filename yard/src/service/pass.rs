@@ -212,6 +212,7 @@ pub(super) fn conductor_config(
         receipt_days: settings.map_or(0, |repo| repo.receipt_days),
         pipelines: config.repo_pipelines(repo),
         merge_check: settings.and_then(|repo| repo.merge_check.clone()),
+        merge_method: settings.map(|repo| repo.merge_method).unwrap_or_default(),
         merge_lock_lease: config.merge_lock_lease(),
         pull_requests: settings
             .map(|repo| repo.pull_requests.clone())
