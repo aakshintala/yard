@@ -215,8 +215,16 @@ pub struct Facts {
     /// The newest event that counts toward `limits.no_progress`, and how many
     /// times in a row the record shows it. Every event counts, known to the
     /// fold or not, but `parked` and `job.model_picked`, which neither join
-    /// nor break the run, and `unparked`, which ends it.
+    /// nor break the run, and `unparked`, which ends it. A `fix.done` repeats
+    /// the one before when its head and claims are the same, whatever its job
+    /// and round; in a run of fixes the verifies, reviews and what a fix
+    /// appends with its end neither join nor break it (t-803).
     pub repeated: Option<(Event, u32)>,
+    /// The head the newest check results ran on, and how many results in a
+    /// row it has, with no event between but wip saves and job bookkeeping:
+    /// a pass that ended without moving the head (t-762). `unparked` ends it,
+    /// as any other event does.
+    pub same_head_checks: Option<(CommitSha, u32)>,
     /// The model jobs started once more because they never reached a model:
     /// each kind, the head it ran on, and the rule that matched.
     pub retried: Vec<(JobKind, Option<CommitSha>, String)>,

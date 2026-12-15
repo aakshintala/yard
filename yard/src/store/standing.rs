@@ -4,6 +4,7 @@
 
 use rusqlite::{OptionalExtension, params};
 
+use super::commitments::YARDD;
 use super::{NewPost, OWNER, Post, PostKind, Store, StoreError};
 
 /// The line `restore` ends with after a compaction of a `dm` session
@@ -12,8 +13,9 @@ pub const STANDING_RESTORE_LINE: &str = "This is your standing topic with the ow
      matter still open in it, open a topic of its own (with the ticket when there is one) and \
      name that topic here.";
 
-/// The standing topic's root: a quiet note from the owner to the role, so
-/// it asks nothing and starts nothing.
+/// The standing topic's root: a quiet note from `yardd` to the role, so it
+/// asks nothing and starts nothing. It is `yardd`'s: a post sent as the
+/// owner is only one the owner wrote, and roles read those as instructions.
 fn root_body(role: &str) -> String {
     format!(
         "The standing topic between the owner and {role} (roles.md section 10): the owner's \
@@ -34,9 +36,9 @@ impl Store {
         Ok(opened)
     }
 
-    /// Open `role`'s standing topic: its root is a quiet note from the owner
-    /// to the role, whose members are the two of them. Starts no
-    /// activation. Refused when the role has one already.
+    /// Open `role`'s standing topic: its root is a quiet note from `yardd`
+    /// to the role, and its members are the owner and the role, the two of
+    /// them. Starts no activation. Refused when the role has one already.
     pub fn open_standing_topic(&self, role: &str) -> Result<i64, StoreError> {
         super::posts::check_name(role)?;
         let tx = self.join()?;
@@ -48,7 +50,7 @@ impl Store {
         let root = self.insert_post(Post {
             id: 0,
             at: self.now(),
-            sender: OWNER.to_string(),
+            sender: YARDD.to_string(),
             addressee: role.to_string(),
             kind: PostKind::Note,
             ticket: None,
@@ -65,6 +67,12 @@ impl Store {
             card_text: None,
             card_answer: None,
         })?;
+        // The topic is between the owner and the role: `yardd` only opened it.
+        self.conn.execute(
+            "DELETE FROM topic_members WHERE topic = ?1 AND name = ?2",
+            params![root.id, YARDD],
+        )?;
+        self.add_member(root.id, OWNER, YARDD)?;
         self.conn.execute(
             "INSERT INTO standing_topics (role, topic, at) VALUES (?1, ?2, ?3)",
             params![role, root.id, root.at.0],
@@ -192,6 +200,21 @@ impl Store {
         }
     }
 
+    /// Who a reply by `sender` in the standing topic of `root` goes to, by
+    /// two names, when `root` is one: the role for the owner, the owner for
+    /// the role. `yardd` opened it but is no party to it.
+    pub(super) fn standing_other_party(
+        &self,
+        root: i64,
+        sender: &str,
+    ) -> Result<Option<String>, StoreError> {
+        Ok(match self.standing_role(root)? {
+            Some(role) if sender == OWNER => Some(role),
+            Some(role) if sender == role => Some(OWNER.to_string()),
+            _ => None,
+        })
+    }
+
     /// What `restore` adds at its end for session `session`: the line of
     /// roles.md section 10 when it is a `dm` session, else nothing.
     pub fn restore_tail(&self, session: Option<i64>) -> Result<String, StoreError> {
@@ -203,5 +226,84 @@ impl Store {
             true => format!("\n\n{STANDING_RESTORE_LINE}\n"),
             false => String::new(),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::MIGRATIONS;
+    use super::super::testing::store;
+    use super::*;
+
+    const FIX: &str = "202612141600_standing_topic_sender";
+
+    fn sent_as_owner(store: &Store) -> i64 {
+        store
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM posts WHERE sender = ?1",
+                [OWNER],
+                |row| row.get(0),
+            )
+            .unwrap()
+    }
+
+    #[test]
+    fn opening_standing_topics_writes_no_post_sent_as_the_owner() {
+        let (store, _) = store();
+        let opened = store
+            .open_standing_topics(&["flywheel", "surveyor"])
+            .unwrap();
+        assert_eq!(opened.len(), 2);
+        assert_eq!(sent_as_owner(&store), 0);
+        for root in opened {
+            assert_eq!(store.post(root).unwrap().sender, YARDD);
+        }
+    }
+
+    #[test]
+    fn the_migration_leaves_no_standing_topic_opened_by_the_owner() {
+        let (store, _) = store();
+        let roots = store
+            .open_standing_topics(&["flywheel", "surveyor"])
+            .unwrap();
+        // As the first build wrote them, beside a note the owner wrote.
+        store
+            .conn
+            .execute("UPDATE posts SET sender = ?1", [OWNER])
+            .unwrap();
+        let note = store
+            .outside_standing(|| {
+                store.new_post(&NewPost {
+                    sender: OWNER.to_string(),
+                    addressee: Some("flywheel".to_string()),
+                    kind: PostKind::Note,
+                    ticket: None,
+                    reply_to: None,
+                    body: "the owner's own".to_string(),
+                })
+            })
+            .unwrap()
+            .id;
+        let (_, sql) = MIGRATIONS.iter().find(|(name, _)| *name == FIX).unwrap();
+        store.conn.execute_batch(sql).unwrap();
+        for root in roots {
+            assert_eq!(store.post(root).unwrap().sender, YARDD);
+        }
+        let opened_by_owner: i64 = store
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM posts p JOIN standing_topics s ON s.topic = p.id
+                 WHERE p.sender = ?1",
+                [OWNER],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(opened_by_owner, 0);
+        assert_eq!(
+            store.post(note).unwrap().sender,
+            OWNER,
+            "the owner's own post stays"
+        );
     }
 }

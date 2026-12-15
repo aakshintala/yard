@@ -112,6 +112,36 @@ fn store_wait_days_defaults_to_90_and_takes_1_to_90() {
 }
 
 #[test]
+fn store_github_call_days_defaults_to_30_and_is_at_least_1() {
+    let full = testing::text("yard.db");
+    let config = Config::parse(&full, Path::new("")).unwrap();
+    assert_eq!(config.store.github_call_days, 30);
+    let set = full.replace("github_call_days = 30", "github_call_days = 7");
+    let config = Config::parse(&set, Path::new("")).unwrap();
+    assert_eq!(config.store.github_call_days, 7);
+    let zero = full.replace("github_call_days = 30", "github_call_days = 0");
+    let error = Config::parse(&zero, Path::new("")).unwrap_err().to_string();
+    assert!(error.contains("github_call_days"), "{error}");
+}
+
+#[test]
+fn service_backup_retry_secs_is_at_least_1() {
+    let full = testing::text("yard.db");
+    assert!(full.contains("backup_retry_secs = 300"));
+    let zero = full.replace("backup_retry_secs = 300", "backup_retry_secs = 0");
+    let error = Config::parse(&zero, Path::new("")).unwrap_err().to_string();
+    assert!(error.contains("backup_retry_secs"), "{error}");
+    let one = full.replace("backup_retry_secs = 300", "backup_retry_secs = 1");
+    assert_eq!(
+        Config::parse(&one, Path::new(""))
+            .unwrap()
+            .service
+            .backup_retry_secs,
+        1
+    );
+}
+
+#[test]
 fn owner_once_days_defaults_to_7_and_is_at_least_1() {
     let full = testing::text("yard.db");
     assert_eq!(

@@ -406,7 +406,7 @@ mod backup;
 
 #[path = "service/cli_socket.rs"]
 mod cli_socket;
-use cli_socket::{cli, question};
+use cli_socket::{cli, question, run_cli};
 
 #[path = "service/slots.rs"]
 mod slots;

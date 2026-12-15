@@ -16,7 +16,7 @@ fn the_cli_asks_the_client_url_when_the_config_sets_one() {
         token: Some("yard_lane_x".to_string()),
     };
     // The socket does not exist: only the URL can answer.
-    let output = send(Some(&config), &request).unwrap();
+    let output = send_to(Some(&config), &request, None).unwrap();
     assert_eq!(output.text, "from the network API");
     let sent = api.join().unwrap();
     assert!(sent.starts_with("POST /v1/command "), "{sent}");

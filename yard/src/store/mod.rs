@@ -37,6 +37,8 @@ mod helpers;
 mod host_workers;
 mod import;
 mod improve;
+mod main_fixes;
+pub use main_fixes::{MAIN_FIX_FILED, MAIN_FIX_NOTED, MainFix};
 pub mod reviewer_forms;
 pub use improve::{IMPROVE_LABEL, ImprovePeriod, SHARED_WORDS, normal_words, shared_run};
 mod issue_sync;
@@ -188,8 +190,8 @@ pub use owner_said::{
     DECISION_RETRACTED, OwnerSaid, Retraction, SAID_AT_SLACK_MS, SessionAnswer, parse_said_at,
 };
 pub use parks::{
-    BUILD_CLEARED, PARK_BUNDLED, PARK_MOVED, Park, ParkMoves, ParkRouting, WIP_FAILED, WIP_SAVED,
-    is_annotation, is_stop_event, is_wip, last_record, open_stop,
+    BUILD_CLEARED, LaneMove, PARK_BUNDLED, PARK_MOVED, Park, ParkMoves, ParkRouting, WIP_FAILED,
+    WIP_SAVED, is_annotation, is_stop_event, is_wip, last_record, open_stop,
 };
 pub use pause::Pause;
 pub use pickups::Pickup;
@@ -994,6 +996,22 @@ fn copy_name(
         }
     };
     Ok(Some(last))
+}
+
+/// Whether the backup at `path` reads whole: `PRAGMA quick_check` through a
+/// read-only connection, so the check writes nothing to it. The error says
+/// what failed, or the first problem the check reports.
+pub fn check_backup(path: &std::path::Path) -> Result<(), String> {
+    let flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY;
+    let conn = rusqlite::Connection::open_with_flags(path, flags)
+        .map_err(|error| format!("the backup does not open: {error}"))?;
+    let answer: String = conn
+        .query_row("PRAGMA quick_check", [], |row| row.get(0))
+        .map_err(|error| format!("the backup does not read: {error}"))?;
+    match answer.as_str() {
+        "ok" => Ok(()),
+        problem => Err(format!("the backup fails its check: {problem}")),
+    }
 }
 
 /// The time in the name of a copy taken before migrating,

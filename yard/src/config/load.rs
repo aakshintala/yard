@@ -602,7 +602,7 @@ impl Config {
     /// Parse config text with `sets` applied over it, each a key's path and
     /// the TOML value put there, and check the whole as a load does
     /// (`docs/design/settings.md`).
-    #[allow(clippy::large_stack_frames)] // the dispatch_stop_after check grew the frame past the lint; a load runs it once
+    #[allow(clippy::large_stack_frames)] // t-350 and the dispatch_stop_after check grew `Config` and the frame past the lint; a load runs it once
     pub fn parse_with(
         text: &str,
         base: &Path,
@@ -860,6 +860,17 @@ impl Config {
                 "[store] wait_days is {}: it is from 1 to 90",
                 config.store.wait_days
             )));
+        }
+        if config.store.github_call_days == 0 {
+            return Err(serde::de::Error::custom(
+                "[store] github_call_days is 0: it is at least 1",
+            ));
+        }
+        if config.service.backup_retry_secs == 0 {
+            return Err(serde::de::Error::custom(
+                "[service] backup_retry_secs is 0: it is at least 1, or a failed backup \
+                 is tried again every tick",
+            ));
         }
         if config.owner.once_days == 0 {
             return Err(serde::de::Error::custom(
