@@ -2158,6 +2158,10 @@ function systemHtml(d) {
     ? `<p class="held">${esc(nameOf(t.role))} has not placed <a href="#system/topic/${esc(t.topic)}">a thread you started at ${hm(t.since)}</a> or brought anyone in.</p>`
     : t.kind === "push"
     ? `<p class="held">Notifications to ${plural(t.count, "device", "devices")} have been failing since ${hm(t.since)}.</p>`
+    : t.kind === "backup_push"
+    ? `<p class="held">The nightly backup push has failed at ${plural(t.count, "destination", "destinations")} since ${hm(t.since)}.</p>`
+    : t.kind === "backup_push_stale"
+    ? `<p class="held">No nightly backup push has worked since ${hm(t.since)}.</p>`
     : `<p class="held">${esc(nameOf(t.role))} has no daily budget: ${plural(t.count, "post", "posts")} to it since ${hm(t.since)} started nothing.</p>`).join("");
   const lede = on ? "Everything is running. Trouble shows up as a thread under Needs you; this page is for when you want to look." : "Paused. Trouble still shows up as a thread under Needs you.";
   return `${banner}${heldLine}${trouble}<h2>System</h2><p class="lede">${lede}</p><div class="sysgrid">${cards.join("")}</div>`;

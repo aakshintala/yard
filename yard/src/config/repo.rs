@@ -175,6 +175,12 @@ pub struct Repo {
     /// the checks a draft's head is judged against. Absent: PRs open ready.
     #[serde(default)]
     pub pull_requests: PullRequests,
+    /// Whether yard closes a ticket's issue when the ticket closes
+    /// (repos.md section 2): `always`, `merged` (only on a merge) or
+    /// `never`. The resolution note is posted whichever it is. Default
+    /// `always`.
+    #[serde(default)]
+    pub close_issue: CloseIssue,
     /// `[repos.<repo>.second_review]` (move.md, "A second review for named
     /// paths"): the path prefixes whose change waits at merge for a review
     /// from a third model family or the approval of `role`. Absent: no head
@@ -246,6 +252,30 @@ pub enum JobBuildDir {
     Worktree,
     /// The command runs in `{slot_dir}/src`, a copy of the job's worktree.
     SlotCopy,
+}
+
+/// `[repos.<name>] close_issue`: which closes of a ticket close its issue.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CloseIssue {
+    /// Every close: `completed` on a merge, `not_planned` without one.
+    #[default]
+    Always,
+    /// A merge closes it `completed`; a close without a merge leaves it open.
+    Merged,
+    /// No close does: the issue is left open for the repo's people.
+    Never,
+}
+
+impl CloseIssue {
+    /// Whether a ticket closing, `merged` or not, closes its issue.
+    pub fn closes(self, merged: bool) -> bool {
+        match self {
+            CloseIssue::Always => true,
+            CloseIssue::Merged => merged,
+            CloseIssue::Never => false,
+        }
+    }
 }
 
 fn default_red_main_holds_merges() -> bool {

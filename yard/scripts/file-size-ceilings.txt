@@ -1245,6 +1245,8 @@
 # t-741: the import reads the repo triage role from Config::repo_triage, carried on its settings, and the poll's ticket takes it as an argument; a test that an omitted key parks for the console triage role
 2635 yard/src/import.rs
 # t-763: the merge of main (base 1822 lines) and this branch's runtime_args, which starts the app from its arguments for the --data-dir tests
-1840 app/src/ui_tests.rs
+1838 app/src/ui_tests.rs
 # t-763: the channel's list reports how far it scrolls (reach), so --measure-state scrolling can say no list scrolls instead of measuring nothing
-2200 app/src/ui/channel.rs
+2199 app/src/ui/channel.rs
+# t-789: the break-glass /pause page's route; its page and script live in console/actions.rs
+1786 yard/src/service/console.rs

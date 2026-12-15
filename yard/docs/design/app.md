@@ -120,11 +120,26 @@ The menu bar is Rune's `native_menu`, with the standard items and these commands
 | Back | Command-[ | Goes back one screen. |
 | Search | Command-K | Opens search. |
 | Settings | Command-comma | Opens Settings. |
+| Larger text, Smaller text | Command-=, Command-minus | Moves the text size one step up or down (Text size). Command-Shift-= (Command-+) is Larger text too. At the top or bottom step the command is disabled. |
+| Actual size | Command-0 | Puts the text size back to its default. |
 
 - The window remembers its size and place between launches.
 - The window has two boundaries that drag (D-735-1): the left column's edge, from 180 to 340 points, and the line between a channel and its thread, with the channel at least 320 points and the thread at least 460. The app has no inner rail, so console-api.md's 240 to 520 point rail rule is not built here. A thread pane starts at 440 points when that fits.
 - The thread sits beside its channel while the left column's current width plus 320 plus 460 fits the window; otherwise the thread covers the channel and the left column stays (console-api.md, A narrow window). A kept width that no longer fits is narrowed for drawing and kept as stored, so widening the window brings it back.
 - The app keeps running with its window closed, and shows the Needs you count on its Dock icon (`rune::taskbar::set_app_badge`): `nav.needs_you` with `pending_answers`. While the window is closed the app reads nav on Home's interval, so the count stays current; it stops when the app quits.
+
+### Text size
+
+The app has its own text size, on iPhone and the Mac, set in Settings, What you see, "Text size", and on the Mac by the menu's Larger text, Smaller text and Actual size.
+
+| Item | Rule |
+|---|---|
+| The steps | 85%, 100%, 115%, 130%, 150%, 175% and 200% of the kit's sizes. The default is 115% on the Mac, which draws the kit's 13 pt rows at 15 pt, and 100% on iPhone |
+| With the device's size | It multiplies the device's own text size (`Kit::with_text_scale`), so a larger system setting still makes text larger |
+| What it scales | Every text: rows, labels, headers, tables and posts. Spacing follows the kit's text-scaled metrics. Icons and the window's chrome do not change |
+| Where it is kept | On the device, as the window's size is, and kept between launches. It is not sent to `yardd`, so the phone and the Mac each keep their own |
+| The Settings row | "Text size", its value as a percentage, opening a screen with the seven steps as a list, the current one checked, and a line of sample text drawn at the step under the pointer or the selection. "Actual size" resets it |
+| Layouts | A layout that changes with text size, such as a wide table that gives way to cards, decides by whether its content fits at the size drawn, never by a fixed scale |
 
 ## Accessibility
 

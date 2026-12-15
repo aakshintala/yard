@@ -72,6 +72,7 @@ target/debug/yard-app --tree tree.json
 | `src/client/auth.rs` | Sign-in with the passkey, and the fresh assertion each signed write asks for |
 | `src/ui/signin.rs` | The sign-in sheet, and the session token kept in the Keychain |
 | `src/ui/attach.rs` | Files attached to a draft: kept in `attached/` beside the settings with the draft, uploaded on Send with progress on each chip, and where a drop goes |
+| `src/ui/phone_box.rs` | The reply box and the new-thread box on iPhone: one capsule while not focused, a card the width of the screen while focused, the tab bar hidden meanwhile, and the + menu that holds Photo and File |
 | `src/ui/image.rs` | Files on a post: images in a wrapping row and at full size on a screen of their own, and a row for any other kind |
 | `src/ui/mark.rs` | A role's mark, drawn from the console's `marks.json`, or its picture in a circle once loaded |
 | `src/ui/mac.rs` | The Mac's own: the menu bar and its keys, the commands they run (next and previous thread, next that needs you, new thread, reply), the Needs you count on the Dock icon, read while the window is closed, and the window's kept size and place |
@@ -87,6 +88,7 @@ target/debug/yard-app --tree tree.json
 | `src/access_tests.rs` | Tests only: each screen's accessibility tree walked for unnamed controls, and the screen drawn at three text sizes, scrolled from top to foot at each, for clipped controls and texts |
 | `src/access_walk.rs` | Tests only: the walk of an accessibility tree for a control with no name or no role, shared with `tests/text_scale.rs` |
 | `tests/flags.rs` | The binary run with a bad `--measure-state`, a flag with no value, or a flag followed by another flag (`--data-dir --measure-state scrolling`), or an empty `--data-dir`: it exits 2; a non-UTF-8 directory does not panic |
+| `src/live_tests.rs` | Tests only: `yardd` built from `../yard` into `target/yard-live` and started on a store `yard/examples/app_store.rs` sets up; the client's writes read back, and Home, the Mac's left column, a channel, a thread and a question card redrawn when the store changes under it |
 | `tests/text_scale.rs` | The binary run with Rune's `--text-scale` flag at the same three sizes: the flag reaches the drawing, and the tree has no unnamed control |
 | `tests/window/` | `run.sh`: the Mac's two boundaries dragged in a real window with Rune's `--window-script` against `serve.py`, a console on plain HTTP that serves the fixtures, then the app opened again on the kept widths. Run by hand on the Mac after `cargo build`; not part of `cargo test` |
 | `screens/` | The kept drawings, one file per screen |

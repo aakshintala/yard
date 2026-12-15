@@ -17,4 +17,6 @@ mod access_walk;
 #[cfg(test)]
 mod fixtures;
 #[cfg(test)]
+mod live_tests;
+#[cfg(test)]
 pub(crate) mod ui_tests;

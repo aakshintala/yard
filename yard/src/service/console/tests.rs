@@ -1299,13 +1299,16 @@ fn a_client_that_sends_slowly_is_dropped_at_its_deadline() {
 }
 
 mod activity;
+mod backup_push;
 mod command;
 mod dismiss;
+mod drops;
 mod fiber_end;
 mod files;
 mod hidden;
 mod parks;
 mod passkey;
+mod pause;
 mod pictures;
 mod push;
 mod roles;
