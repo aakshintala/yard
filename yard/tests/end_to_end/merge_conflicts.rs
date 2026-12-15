@@ -1209,6 +1209,7 @@ fn try_run_with_deep_paths(
         git: &world.git,
         config: Config {
             merge_check: None,
+            merge_method: Default::default(),
             migrations: None,
             quota: Default::default(),
             models: Default::default(),
