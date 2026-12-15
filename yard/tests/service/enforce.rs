@@ -135,9 +135,14 @@ pub(super) fn park(world: &World, ticket: TicketId, reason: &str) {
         .unwrap();
 }
 
+/// The last event and who it names. A close done at once ends in
+/// `after_merge.done`, which names no one: the close's own row says who.
 pub(super) fn last_by(world: &World, ticket: TicketId) -> (String, String) {
     let events = world.store.events(ticket).unwrap();
-    let last = events.last().unwrap();
+    let mut events = events.iter().rev();
+    let last = events
+        .find(|event| event.name != "after_merge.done")
+        .unwrap();
     let by = last.payload["by"].as_str().unwrap_or_default().to_string();
     (last.name.clone(), by)
 }
@@ -293,6 +298,7 @@ fn under_on_settle_is_any_roles_and_carries_its_name() {
             causes: Vec::new(),
             elsewhere: Vec::new(),
             titles: Default::default(),
+            failed: Vec::new(),
         };
         jobs.script(JobKind::Verify, JobState::Succeeded, verify);
     }
@@ -393,6 +399,7 @@ fn a_role_named_only_in_the_config_holds_every_role_command() {
             causes: Vec::new(),
             elsewhere: Vec::new(),
             titles: Default::default(),
+            failed: Vec::new(),
         };
         jobs.script(JobKind::Verify, JobState::Succeeded, verify);
     }

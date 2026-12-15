@@ -45,6 +45,7 @@ fn a_verify_already_running_cannot_undo_a_settlement() {
         causes: Vec::new(),
         elsewhere: Vec::new(),
         titles: Default::default(),
+        failed: Vec::new(),
     };
     world
         .jobs
@@ -337,6 +338,7 @@ fn a_preexisting_behaviour_finding_closes_with_a_ticket_of_its_own() {
         causes: Vec::new(),
         elsewhere: Vec::new(),
         titles: Default::default(),
+        failed: Vec::new(),
     };
     world
         .jobs
@@ -390,6 +392,7 @@ fn verify_files(world: &World, texts: &[&str], elsewhere: &[&str], titles: &[(&s
             .iter()
             .map(|(key, title)| (key.to_string(), title.to_string()))
             .collect(),
+        failed: Vec::new(),
     };
     world
         .jobs

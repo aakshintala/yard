@@ -1255,3 +1255,55 @@ mod workflow_edit {
         assert!(held(&world, ticket)["question"].is_i64());
     }
 }
+
+/// D-830-1: a close asked for while a pass over the ticket runs waits for
+/// that pass (its pass lock) and leaves its job alone; once the pass has
+/// ended, the next one stops what is left and closes.
+#[test]
+fn a_close_waits_for_a_running_pass_and_closes_once_it_has_ended() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let run = world.store.start_run(ticket, "lane-a").unwrap();
+    let job = world
+        .store
+        .new_job(run, ticket, yard::ports::job_runner::JobKind::Build)
+        .unwrap();
+    world
+        .store
+        .request_close(
+            ticket,
+            "close.requested",
+            &serde_json::json!({"reason": "dup", "by": "surveyor"}),
+        )
+        .unwrap();
+
+    // The running pass: its lock file is held.
+    std::fs::create_dir_all(&world.passes).unwrap();
+    let lock = std::fs::File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(world.passes.join(format!("{ticket}.lock")))
+        .unwrap();
+    lock.try_lock().unwrap();
+
+    let waited = world.run(ticket);
+    assert!(matches!(
+        waited.outcome,
+        Outcome::Wait {
+            on: Wait::PassRunning,
+            ..
+        }
+    ));
+    assert_eq!(world.store.unfinished_jobs(ticket).unwrap().len(), 1);
+    assert_eq!(world.store.unfinished_jobs(ticket).unwrap()[0].id, job.id);
+    assert_eq!(world.store.ticket(ticket).unwrap().state, TicketState::Open);
+
+    lock.unlock().unwrap();
+    world.run(ticket);
+    assert!(world.store.unfinished_jobs(ticket).unwrap().is_empty());
+    assert_eq!(
+        world.store.ticket(ticket).unwrap().state,
+        TicketState::Closed
+    );
+}
