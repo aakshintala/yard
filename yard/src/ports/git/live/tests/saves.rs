@@ -107,7 +107,7 @@ fn a_dirty_save_leaves_the_worktree_and_another_host_starts_with_the_files_uncom
     );
 
     // The branch was pushed once at the push step; the other host starts there.
-    sandbox.git.push(&worktree).unwrap();
+    sandbox.git.push(&worktree, None).unwrap();
     let other = other_host(&sandbox);
     let moved = other.worktree(REPO, TICKET).unwrap();
     let there = &moved.path;
@@ -141,7 +141,7 @@ fn a_saved_head_not_descending_from_the_branch_is_not_used() {
     sandbox.git.reset(&worktree, &old).unwrap();
     sandbox.write(&worktree.path, "other", "x\n");
     let pushed = sandbox.git.commit(&worktree, "t-7: other").unwrap();
-    sandbox.git.push(&worktree).unwrap();
+    sandbox.git.push(&worktree, None).unwrap();
     let remote = sandbox.root.join("remote.git");
     let line = sandbox.run(&remote, &["rev-parse", "refs/yard/wip/yard/t-7"]);
     assert_eq!(line, old.0);
@@ -177,7 +177,7 @@ fn deleting_the_branch_deletes_its_wip_ref() {
     let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
     sandbox.write(&worktree.path, "work", "one\n");
     sandbox.git.commit(&worktree, "t-7: work").unwrap();
-    sandbox.git.push(&worktree).unwrap();
+    sandbox.git.push(&worktree, None).unwrap();
     sandbox.git.save_wip(&worktree).unwrap();
     sandbox.git.delete_branch(REPO, TICKET, None).unwrap();
     let remote = sandbox.root.join("remote.git");
@@ -230,7 +230,7 @@ fn an_imported_branch_ticket_restores_saved_work_and_deletes_the_ref_it_saved_to
         "?? dirty"
     );
     // The branch still pushes to the imported one.
-    assert_eq!(other.push(&moved).unwrap(), head);
+    assert_eq!(other.push(&moved, None).unwrap(), head);
     assert_eq!(sandbox.remote_head("fix/thing"), head.0);
 
     sandbox
@@ -301,7 +301,7 @@ fn a_restore_a_crash_cut_short_is_made_again_with_the_saved_files() {
     let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
     sandbox.write(&worktree.path, "built", "one\n");
     let head = sandbox.git.commit(&worktree, "t-7: built").unwrap();
-    sandbox.git.push(&worktree).unwrap();
+    sandbox.git.push(&worktree, None).unwrap();
     sandbox.write(&worktree.path, "dirty", "two\n");
     sandbox.git.save_wip(&worktree).unwrap();
 
@@ -366,7 +366,7 @@ fn a_merge_of_a_main_the_clone_had_not_fetched_is_no_workflow_edit() {
     let path = &worktree.path;
     sandbox.write(path, "work", "one\n");
     sandbox.git.commit(&worktree, "t-7: work").unwrap();
-    sandbox.git.push(&worktree).unwrap();
+    sandbox.git.push(&worktree, None).unwrap();
     sandbox.push_to_main("other", ".github/workflows/ci.yml", "on: push\n");
     // Merged by URL, so the clone's `origin/main` stays at the seed.
     let remote = sandbox.root.join("remote.git");
@@ -406,7 +406,7 @@ fn the_close_compares_against_the_closed_ref_not_the_branch() {
     );
     sandbox.git.commit(&worktree, "t-7: ci").unwrap();
     // The branch holds the workflow; the closed ref does not exist.
-    sandbox.git.push(&worktree).unwrap();
+    sandbox.git.push(&worktree, None).unwrap();
     let compared = sandbox.git.closed_workflows(REPO, TICKET).unwrap().unwrap();
     assert_eq!(compared.files.len(), 1);
     assert_eq!(compared.files[0].remote, None);
