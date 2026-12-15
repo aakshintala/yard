@@ -81,6 +81,17 @@ impl Drop for Live {
 
 impl Live {
     fn start(name: &str) -> Live {
+        // The port is free when chosen, and another process may take it before `yardd` binds it:
+        // `yardd` then exits, and the whole start is tried again on a new port and a new store.
+        for attempt in 0..5 {
+            if let Some(live) = Live::try_start(&format!("{name}{attempt}")) {
+                return live;
+            }
+        }
+        panic!("yardd did not start in 5 tries");
+    }
+
+    fn try_start(name: &str) -> Option<Live> {
         let built = built();
         let dir = std::env::temp_dir().join(format!("yard-live-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -91,7 +102,9 @@ impl Live {
             .unwrap()
             .port();
         let out = run(&built.app_store, |c| c.arg(&dir).arg(port.to_string()));
-        let (session, role) = out.split_once('\n').unwrap();
+        let mut lines = out.lines();
+        let session = lines.next().unwrap();
+        let role = lines.next().unwrap();
         let daemon = Command::new(&built.yardd)
             .arg("--config")
             .arg(dir.join("yard.toml"))
@@ -107,7 +120,7 @@ impl Live {
         let origin = format!("http://127.0.0.1:{port}");
         let http = Arc::new(Http::new());
         http.set_token(&origin, Some(session.into()));
-        let live = Live {
+        let mut live = Live {
             dir,
             origin,
             http,
@@ -116,13 +129,16 @@ impl Live {
         };
         let start = Instant::now();
         while nav::get(&*live.http, &live.origin).is_err() {
+            if live.daemon.try_wait().unwrap().is_some() {
+                return None;
+            }
             assert!(
                 start.elapsed() < Duration::from_secs(60),
                 "yardd never answered"
             );
             std::thread::sleep(Duration::from_millis(100));
         }
-        live
+        Some(live)
     }
 
     /// A post from flywheel through `yard post`, which `yardd` writes: its id.
@@ -140,9 +156,14 @@ impl Live {
 
     /// A question from flywheel to the owner, which opens a thread: its id.
     fn ask(&self, title: &str) -> u64 {
+        self.ask_kept(title, false)
+    }
+
+    /// As [`Live::ask`], a keep-list question when `keep_list`, which is answered signed.
+    fn ask_kept(&self, title: &str, keep_list: bool) -> u64 {
         let body = json!({
             "topic": "yard",
-            "keep_list": false,
+            "keep_list": keep_list,
             "title": title,
             "context": [],
             "options": [
@@ -153,6 +174,32 @@ impl Live {
         });
         let body = body.to_string();
         self.post(&["--to", "owner", "--kind", "question", "--text", &body])
+    }
+
+    /// A question to the owner with a form card, as `yard post --card` posts one: its id.
+    fn ask_card(&self, title: &str) -> u64 {
+        let card = json!({
+            "fields": [
+                {"key": "day", "label": "Day", "type": "date"},
+                {"key": "note", "label": "Anything to keep running", "lines": "many", "type": "text"},
+            ],
+            "buttons": [
+                {"id": "go", "label": "Schedule it", "primary": true, "says": "Schedule the window"},
+                {"id": "skip", "label": "Not this week", "says": "No window this week"},
+            ],
+            "values": {"day": "2026-12-10", "note": ""},
+        });
+        let file = self.dir.join("card.json");
+        std::fs::write(&file, card.to_string()).unwrap();
+        let body = json!({
+            "topic": "yard", "keep_list": false, "title": title,
+            "context": [], "options": [], "recommendation": "Go.",
+        })
+        .to_string();
+        let file = file.display().to_string();
+        self.post(&[
+            "--to", "owner", "--kind", "question", "--card", &file, "--text", &body,
+        ])
     }
 
     /// A reply from flywheel in thread `id`, to its last post: the reply's id.
@@ -260,8 +307,16 @@ fn each_write_of_home_a_channel_a_thread_and_a_card_reads_back_from_yardd() {
     assert_eq!(read.work.as_deref(), Some(slug.as_str()));
     assert_eq!(read.posts[0].sender, "owner");
 
-    // App 6: a reply, then the owner's last look.
+    // App 6: a role's reply leaves the thread unread; the owner's last look clears it; then a
+    // reply of the owner's own reads back.
     let note = live.note(id, "It is.");
+    let unread = || {
+        let page = topics::get(fetch, origin, &Channel::Work(slug.clone()), None).unwrap();
+        page.topics.iter().find(|t| t.id == id).unwrap().unread
+    };
+    assert!(unread(), "a role's reply leaves the thread unread");
+    thread::seen(fetch, origin, id, note).unwrap();
+    assert!(!unread(), "the owner's last look clears it");
     thread::reply(fetch, origin, id, "Thanks.", &[], Some(note)).unwrap();
     let read = thread::get(fetch, origin, id).unwrap();
     let last = read.posts.last().unwrap();
@@ -269,10 +324,6 @@ fn each_write_of_home_a_channel_a_thread_and_a_card_reads_back_from_yardd() {
         (last.sender.as_str(), last.text.as_str()),
         ("owner", "Thanks.")
     );
-    thread::seen(fetch, origin, id, last.id).unwrap();
-    let page = topics::get(fetch, origin, &Channel::Work(slug.clone()), None).unwrap();
-    let row = page.topics.iter().find(|t| t.id == id).unwrap();
-    assert!(!row.unread, "{row:?}");
 
     // App 4 and 5: hidden, the channel leaves the sidebar; shown, it is back.
     let hidden = |on: bool| {
@@ -294,6 +345,27 @@ fn each_write_of_home_a_channel_a_thread_and_a_card_reads_back_from_yardd() {
     assert!(read.posts[0].answered.is_some(), "{:?}", read.posts[0]);
     let owed = needs_you::get(fetch, origin).unwrap();
     assert!(!owed.topics.iter().any(|o| o.id == asked), "{owed:?}");
+
+    // App 7: a keep-list question is answered signed (no assertion is asked of this console).
+    let kept = live.ask_kept("Keep it running?", true);
+    thread::answer(fetch, &NoPasskey, origin, kept, "B", "", &[]).unwrap();
+    let read = thread::get(fetch, origin, kept).unwrap();
+    assert!(read.posts[0].answered.is_some(), "{:?}", read.posts[0]);
+
+    // App 7: a form card's button and values.
+    let form = live.ask_card("Schedule the window?");
+    let read = thread::get(fetch, origin, form).unwrap();
+    assert!(read.posts[0].form().is_some(), "{:?}", read.posts[0]);
+    let values = json!({"day": "2026-12-11", "note": "the box"});
+    let values = values.as_object().unwrap();
+    thread::answer_card(fetch, &NoPasskey, origin, form, "go", values).unwrap();
+    let read = thread::get(fetch, origin, form).unwrap();
+    let answer = read.posts.iter().find_map(|p| p.card_answer.as_ref());
+    let answer = answer.unwrap_or_else(|| panic!("no card answer: {read:?}"));
+    assert_eq!(answer.source, "go");
+    assert_eq!(answer.values["day"], "2026-12-11");
+    // A permission answer needs a running activation, which `yardd` ends at start when it holds
+    // none: it is covered by the client's own tests (thread.rs), not sent here.
 }
 
 #[test]
@@ -307,6 +379,16 @@ fn the_phone_s_home_a_channel_a_thread_and_a_card_draw_what_yardd_holds() {
     // Home: the channel and the question the owner owes.
     assert!(has(&rt, &format!("channel-{slug}")), "{:?}", texts(&rt));
     assert!(has(&rt, &format!("owed-{asked}")), "{:?}", texts(&rt));
+    assert!(
+        shows(&rt, "Live phone"),
+        "the channel's name: {:?}",
+        texts(&rt)
+    );
+    assert!(
+        shows(&rt, "Keep the phone build?"),
+        "the question's title: {:?}",
+        texts(&rt)
+    );
     let later = live.ask("Ship the phone build?");
     redrawn(&mut rt, "a new question on Home", |rt| {
         has(rt, &format!("owed-{later}"))
@@ -352,11 +434,30 @@ fn the_phone_s_home_a_channel_a_thread_and_a_card_draw_what_yardd_holds() {
     redrawn(&mut rt, "the question card", |rt| {
         has(rt, &format!("pick-{asked}-A")) && has(rt, &format!("option-{asked}-B"))
     });
+    assert!(
+        shows(&rt, "Yes") && shows(&rt, "No"),
+        "the options' labels: {:?}",
+        texts(&rt)
+    );
     let fetch = &*live.http;
-    thread::answer(fetch, &NoPasskey, &live.origin, asked, "B", "", &[]).unwrap();
+    thread::answer(
+        fetch,
+        &NoPasskey,
+        &live.origin,
+        asked,
+        "B",
+        "Not this week.",
+        &[],
+    )
+    .unwrap();
     redrawn(&mut rt, "the answered card", |rt| {
-        !has(rt, &format!("pick-{asked}-A"))
+        !has(rt, &format!("pick-{asked}-A")) && shows(rt, "Not this week.")
     });
+    assert!(
+        shows(&rt, "Keep the phone build?"),
+        "the card keeps its question: {:?}",
+        texts(&rt)
+    );
 }
 
 #[test]
@@ -368,6 +469,16 @@ fn the_mac_s_left_column_draws_what_yardd_holds() {
     redrawn(&mut rt, "the channel and the question", |rt| {
         has(rt, &format!("channel-{slug}")) && has(rt, &format!("owed-{asked}"))
     });
+    assert!(
+        shows(&rt, "Live mac"),
+        "the channel's name: {:?}",
+        texts(&rt)
+    );
+    assert!(
+        shows(&rt, "Keep the Mac build?"),
+        "the question's title: {:?}",
+        texts(&rt)
+    );
 
     // A question asked later shows in the column on the next read.
     let later = live.ask("Ship the Mac build?");
@@ -378,7 +489,7 @@ fn the_mac_s_left_column_draws_what_yardd_holds() {
     // A channel opened later shows in the column on the next read.
     let more = live.work("Live mac two");
     redrawn(&mut rt, "a new channel in the left column", |rt| {
-        has(rt, &format!("channel-{more}"))
+        has(rt, &format!("channel-{more}")) && shows(rt, "Live mac two")
     });
     // Hidden from the console, it leaves.
     let url = format!("{}/api/works/{more}/hidden", live.origin);
