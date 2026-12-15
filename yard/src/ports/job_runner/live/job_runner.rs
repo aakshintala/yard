@@ -261,10 +261,14 @@ impl JobRunner for LiveJobRunner {
         // names, else the one its order picked, so a job that left no
         // record still says which runner wrote it.
         let picked = ordered_harness(&dir);
+        // Measured once the session is over, whatever its end: a stopped or
+        // timed out job leaves its build output as a finished one does.
+        let worktree_build_mb = super::worktree_build::measured(&dir);
         let named = |mut usage: Usage| {
             if usage.harness.is_none() {
                 usage.harness = picked.as_ref().map(|picked| picked.name.clone());
             }
+            usage.worktree_build_mb = worktree_build_mb;
             usage
         };
         let record = match self.ended_record(key, Duration::ZERO)? {
