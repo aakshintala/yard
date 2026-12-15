@@ -291,6 +291,39 @@ class PoolFromStore(Base):
         [entry] = [e for e in pool["left_out"] if e["issue"] == twice]
         self.assertIn("PR #900", entry["rules"][0]["why"])
 
+    def test_fetch_prs_pages_nested_connections_and_keeps_local_issues(self):
+        def page(nodes, more=False):
+            return {"pageInfo": {"hasNextPage": more, "endCursor": "c"}, "nodes": nodes}
+
+        def commit(m):
+            return {"commit": {"message": m}}
+
+        ref = lambda n, r: {"number": n, "repository": {"nameWithOwner": r}}
+        first = {"number": 7, "title": "T", "body": None,
+                 "closingIssuesReferences": page([ref(55, "other/repo")], True),
+                 "commits": page([commit("a")], True)}
+        asked = []
+
+        def graphql(query, variables, paginate=False):
+            asked.append(variables)
+            if paginate:
+                return [{"data": {"repository": {"pullRequests": {"nodes": [first]}}}}]
+            return {"data": {"repository": {"pullRequest": {
+                "closingIssuesReferences": page([ref(56, REPO)]), "commits": page([commit("b")])}}}}
+
+        [pr] = py.fetch_prs(REPO, graphql)
+        self.assertEqual(pr["closes"], [56])
+        self.assertEqual(pr["commits"], ["a", "b"])
+        self.assertEqual(asked[1]["number"], 7)
+
+    def test_names_ticket_ignores_another_repos_issue_and_finds_the_pr_number(self):
+        self.assertFalse(py.names_ticket("Fixes other/repo#55", 1, None, 55))
+        self.assertTrue(py.names_ticket("Fixes #55", 1, None, 55))
+        self.assertTrue(py.names_ticket("Follow-up to #123", 1, 123, None))
+        prs = [{"number": 9, "title": "Follow-up to #123", "body": "", "closes": [], "commits": []}]
+        ticket = {"id": 1, "github_issue": None}
+        self.assertEqual(py.named_by_pr(prs, ticket, 123), 9)
+
     def test_merged_prs_are_cached_per_repo(self):
         path = os.path.join(self.tmp.name, "cache", "prs.json")
         calls = []

@@ -32,6 +32,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 from datetime import datetime, timezone
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -58,8 +59,8 @@ class SetupFault(Exception):
 # --- the hosting service ----------------------------------------------------
 
 # Every merged PR of the repo, 50 a page: its title, body, the issues GitHub records it
-# closing, and its commits' messages: the first 100 commits and 50 closing references,
-# far past what one ticket's PR holds.
+# closing (with their repository) and its commits' messages. A PR with more than 100
+# commits or 50 closing references is read on, page by page, by PR_MORE.
 PRS_QUERY = """
 query($owner: String!, $name: String!, $endCursor: String) {
   repository(owner: $owner, name: $name) {
@@ -67,29 +68,61 @@ query($owner: String!, $name: String!, $endCursor: String) {
       pageInfo { hasNextPage endCursor }
       nodes {
         number title body
-        closingIssuesReferences(first: 50) { nodes { number } }
-        commits(first: 100) { nodes { commit { message } } }
+        closingIssuesReferences(first: 50) { pageInfo { hasNextPage endCursor } nodes { number repository { nameWithOwner } } }
+        commits(first: 100) { pageInfo { hasNextPage endCursor } nodes { commit { message } } }
       }
     }
   }
 }
 """
 
+# One PR's later pages of its closing references and commits; a connection already read
+# to its end is asked from its last cursor and comes back empty.
+PR_MORE = """
+query($owner: String!, $name: String!, $number: Int!, $refs: String, $commits: String) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      closingIssuesReferences(first: 50, after: $refs) { pageInfo { hasNextPage endCursor } nodes { number repository { nameWithOwner } } }
+      commits(first: 100, after: $commits) { pageInfo { hasNextPage endCursor } nodes { commit { message } } }
+    }
+  }
+}
+"""
 
-def fetch_prs(repo):
-    """Every merged PR of `repo` as {number, title, body, closes, commits}, from `gh`."""
-    owner, name = repo.split("/", 1)
-    run = subprocess.run(["gh", "api", "graphql", "--paginate", "--slurp", "-f", "query=" + PRS_QUERY,
-                          "-F", "owner=" + owner, "-F", "name=" + name], capture_output=True, text=True)
+
+def gh_graphql(query, variables, paginate=False):
+    """The JSON `gh api graphql` returns: a list of pages when `paginate`."""
+    cmd = ["gh", "api", "graphql"] + (["--paginate", "--slurp"] if paginate else []) + ["-f", "query=" + query]
+    for k, v in variables.items():
+        cmd += ["-F" if isinstance(v, int) else "-f", "%s=%s" % (k, v)]
+    run = subprocess.run(cmd, capture_output=True, text=True)
     if run.returncode:
-        raise SetupFault("gh could not read %s's merged PRs: %s" % (repo, run.stderr.strip() or run.stdout.strip()))
+        raise SetupFault("gh could not read the merged PRs: %s" % (run.stderr.strip() or run.stdout.strip()))
+    return json.loads(run.stdout or "[]")
+
+
+def fetch_prs(repo, graphql=gh_graphql):
+    """Every merged PR of `repo` as {number, title, body, closes, commits}, from `gh`.
+    `closes` holds the numbers of the issues of `repo` itself that the PR closes."""
+    owner, name = repo.split("/", 1)
     out = []
-    for page in json.loads(run.stdout or "[]"):
+    for page in graphql(PRS_QUERY, {"owner": owner, "name": name}, paginate=True):
         for n in page["data"]["repository"]["pullRequests"]["nodes"]:
             refs, commits = n["closingIssuesReferences"], n["commits"]
+            ref_nodes, commit_nodes = list(refs["nodes"]), list(commits["nodes"])
+            while refs["pageInfo"]["hasNextPage"] or commits["pageInfo"]["hasNextPage"]:
+                more = graphql(PR_MORE, {"owner": owner, "name": name, "number": n["number"],
+                                         "refs": refs["pageInfo"]["endCursor"], "commits": commits["pageInfo"]["endCursor"]}
+                               )["data"]["repository"]["pullRequest"]
+                if refs["pageInfo"]["hasNextPage"]:
+                    refs = more["closingIssuesReferences"]
+                    ref_nodes += refs["nodes"]
+                if commits["pageInfo"]["hasNextPage"]:
+                    commits = more["commits"]
+                    commit_nodes += commits["nodes"]
             out.append({"number": n["number"], "title": n["title"] or "", "body": n["body"] or "",
-                        "closes": [r["number"] for r in refs["nodes"]],
-                        "commits": [c["commit"]["message"] for c in commits["nodes"]]})
+                        "closes": [r["number"] for r in ref_nodes if r["repository"]["nameWithOwner"].lower() == repo.lower()],
+                        "commits": [c["commit"]["message"] for c in commit_nodes]})
     return out
 
 
@@ -108,9 +141,10 @@ def merged_prs(repo, path, fetch=fetch_prs, refetch=False):
             return cached["prs"]
     prs = fetch(repo)
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
-    with open(path + ".tmp", "w") as f:
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(os.path.abspath(path)), suffix=".tmp")
+    with os.fdopen(fd, "w") as f:
         json.dump({"repo": repo, "prs": prs}, f)
-    os.replace(path + ".tmp", path)
+    os.replace(tmp, path)
     return prs
 
 
@@ -123,7 +157,7 @@ def named_by_pr(prs, ticket, pr):
         if ticket["github_issue"] and ticket["github_issue"] in o.get("closes", ()):
             return o["number"]
         texts = [o.get("title") or "", o.get("body") or ""] + list(o.get("commits") or ())
-        if any(names_ticket(x, ticket["id"], None, ticket["github_issue"]) for x in texts):
+        if any(names_ticket(x, ticket["id"], pr, ticket["github_issue"]) for x in texts):
             return o["number"]
     return None
 
@@ -297,9 +331,9 @@ def touches_models(repo_dir, commit, paths):
 def names_ticket(text, tid, pr, issue=None):
     rx = r"(?<![\w-])t-%d\b" % tid
     if pr is not None:
-        rx += r"|(?:#|/pull/|\bPR\s*#?)%d\b" % pr
+        rx += r"|(?:(?<![\w/.-])#|/pull/|\bPR\s*#?)%d\b" % pr
     if issue:
-        rx += r"|#%d\b" % issue
+        rx += r"|(?<![\w/.-])#%d\b" % issue
     return bool(re.search(rx, text or "", re.I))
 
 
