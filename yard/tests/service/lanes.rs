@@ -652,6 +652,7 @@ fn settle_closes_findings_held_for_surveyor_with_a_ruling() {
             causes: Vec::new(),
             elsewhere: Vec::new(),
             titles: Default::default(),
+            failed: Vec::new(),
         };
         jobs.script(JobKind::Verify, JobState::Succeeded, verify);
     }

@@ -299,6 +299,7 @@ fn under_on_settle_is_any_roles_and_carries_its_name() {
             causes: Vec::new(),
             elsewhere: Vec::new(),
             titles: Default::default(),
+            failed: Vec::new(),
         };
         jobs.script(JobKind::Verify, JobState::Succeeded, verify);
     }
@@ -399,6 +400,7 @@ fn a_role_named_only_in_the_config_holds_every_role_command() {
             causes: Vec::new(),
             elsewhere: Vec::new(),
             titles: Default::default(),
+            failed: Vec::new(),
         };
         jobs.script(JobKind::Verify, JobState::Succeeded, verify);
     }
