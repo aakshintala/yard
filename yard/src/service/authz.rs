@@ -959,6 +959,11 @@ pub fn always_applied(command: &Command) -> bool {
     {
         return true;
     }
+    // `ticket new --host` is `ticket mark` at filing: its row holds under
+    // every `enforce` value, for every caller the table refuses.
+    if sets_host_mark(command) {
+        return true;
+    }
     matches!(
         command,
         Command::Token { .. }
