@@ -107,6 +107,13 @@ fn a_closed_tickets_first_publish_closes_its_issue_as_the_key_says() {
         let state = github.issue_state(REPO, number).unwrap();
         let open = closed.is_empty();
         assert_eq!(state == IssueState::Open, open, "{key}, merged {merged}");
+        let note = match merged {
+            true => "Resolved by #1, merged as merge-c1.",
+            false => "Closed without a merge.",
+        };
+        let comments = github.comments();
+        assert_eq!(comments.len(), 1, "{key}, merged {merged}");
+        assert!(comments[0].1.ends_with(note), "{key}: {}", comments[0].1);
     }
 }
 

@@ -499,6 +499,25 @@ fn merged(store: &Store, id: TicketId) -> Result<bool, SyncError> {
         .any(|event| event.name == "merge.done"))
 }
 
+/// The resolution note of a closed ticket, as the close steps word it.
+fn resolution_note(store: &Store, id: TicketId, merged: bool) -> Result<String, SyncError> {
+    let done = store
+        .events(id)?
+        .into_iter()
+        .rev()
+        .find(|event| event.name == "merge.done");
+    let pr = done.as_ref().and_then(|event| event.payload["pr"].as_u64());
+    let commit = done
+        .as_ref()
+        .and_then(|event| event.payload["commit"].as_str().map(str::to_string));
+    Ok(match (merged, pr, commit) {
+        (false, _, _) => "Closed without a merge.".to_string(),
+        (_, Some(pr), Some(commit)) => format!("Resolved by #{pr}, merged as {commit}."),
+        (_, Some(pr), None) => format!("Resolved by #{pr}."),
+        (_, None, _) => "Resolved.".to_string(),
+    })
+}
+
 /// An issue just filed for `ticket`: closed at once when the ticket closed
 /// before its issue was filed, unless the repo's `close_issue` leaves it
 /// open. Then nothing is recorded, so later polls leave it open too.
@@ -510,8 +529,16 @@ fn close_filed(
     ticket: &Ticket,
     issue: IssueNumber,
 ) -> Result<(), SyncError> {
-    if ticket.state == TicketState::Closed && settings.close_issue.closes(merged(store, ticket.id)?)
-    {
+    if ticket.state != TicketState::Closed {
+        return Ok(());
+    }
+    let merged = merged(store, ticket.id)?;
+    // The conductor finished closing the ticket while it had no issue, so
+    // the note is posted here whichever way the key goes (D-654-1).
+    let marker = format!("<!-- yard:resolution {} -->", ticket.id);
+    let note = resolution_note(store, ticket.id, merged)?;
+    github.post_resolution(repo, issue, &marker, &note)?;
+    if settings.close_issue.closes(merged) {
         github.close_issue(repo, issue, close_how(store, ticket.id)?)?;
         // Recorded as the close steps record it, so the poll keeps the issue
         // closed if someone reopens it.
