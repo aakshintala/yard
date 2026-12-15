@@ -246,10 +246,23 @@ impl Git for LiveGit {
         Ok(commit)
     }
 
-    fn push(&self, worktree: &Worktree) -> Result<CommitSha, PortError> {
+    fn push(
+        &self,
+        worktree: &Worktree,
+        own_last_push: Option<&CommitSha>,
+    ) -> Result<CommitSha, PortError> {
         let head = self.head(&worktree.path)?;
-        self.push_commit(worktree, &head)?;
-        Ok(head)
+        self.push_commit(worktree, &head, own_last_push)
+    }
+
+    fn move_branch(
+        &self,
+        worktree: &Worktree,
+        from: &CommitSha,
+        to: &CommitSha,
+    ) -> Result<(), PortError> {
+        let _clone = self.lock_clone_of(worktree)?;
+        self.update_branch(worktree, from, to)
     }
 
     fn merge_main(&self, worktree: &Worktree) -> Result<MergeMain, PortError> {
