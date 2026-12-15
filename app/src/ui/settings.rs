@@ -932,6 +932,10 @@ pub(super) mod tests {
     #[test]
     fn not_what_i_said_asks_before_it_takes_an_answer_back() {
         let fake = Arc::new(Fake::console());
+        // After the write the console reports the answer taken back.
+        let mut after: Value = serde_json::from_str(crate::fixtures::system::SYSTEM).unwrap();
+        after["recorded_answers"][0]["state"] = json!("retracted");
+        fake.after_write("/api/system", after.to_string());
         let mut rt = settings(&fake);
         reach(&mut rt, "settings-answers");
         click(&mut rt, "settings-answers");
@@ -947,8 +951,11 @@ pub(super) mod tests {
         click(&mut rt, "confirm-send-D-131-1");
         settled(&mut rt);
         assert_eq!(sent(&fake), [(format!("{KEPT}/api/decisions/D-131-1/retract"), json!({}))]);
-        // The card is asking no more and has no error: the read that follows says the rest.
+        // The outcome: the read after the write draws the card with its "Not what I said" tag
+        // and no button, no second press and no error.
         assert!(!has(&rt, "confirm-send-D-131-1") && !has(&rt, "confirm-error"));
+        assert!(!has(&rt, "confirm-D-131-1-no"), "a retracted answer has no button");
+        assert!(texts(&rt).contains(&"Not what I said".to_owned()), "{:?}", texts(&rt));
     }
 
     #[test]

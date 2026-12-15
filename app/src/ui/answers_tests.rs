@@ -433,6 +433,27 @@ fn a_retraction_of_a_held_answer_that_never_arrived_says_not_sent_while_it_still
 }
 
 #[test]
+fn a_confirm_whose_reply_was_lost_loses_its_error_when_the_read_shows_the_answer_holds() {
+    let fake = Arc::new(Fake::console());
+    fake.lose_writes(false);
+    let mut rt = opened(&fake);
+    click(&mut rt, "confirm-D-131-1-yes");
+    click(&mut rt, "confirm-send-D-131-1");
+    until(&mut rt, |st| {
+        settled(st)
+            && section(st).is_some_and(|s| s.cards.checking.is_none() && s.cards.error.is_some())
+    });
+    // It was confirmed elsewhere meanwhile: the next read says it holds.
+    fake.serve("/api/system", system_with("holds"));
+    rt.update(|st, _| st.due = Some(0.0));
+    until(&mut rt, |st| {
+        state_of(st, "D-131-1").as_deref() == Some("holds") && settled(st)
+    });
+    assert!(error_under(&rt).is_none(), "{:?}", texts(&rt));
+    assert!(shows(&rt, "Holds") && !has(&rt, "confirm-D-131-1-yes"));
+}
+
+#[test]
 fn a_confirm_with_no_reply_stays_uncertain_while_the_read_that_checks_it_fails() {
     let fake = Arc::new(Fake::console());
     let mut rt = opened(&fake);

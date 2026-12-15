@@ -26,6 +26,8 @@ pub struct Cards {
     error: Option<(String, String)>,
     /// A write that got no reply: the console may have it, and the next read says.
     checking: Option<(String, bool)>,
+    /// Whether the write last sent confirms: which action `error` belongs to.
+    confirms: bool,
     /// Opened from Needs you: scroll to the card that waits once the read is drawn.
     to_pending: bool,
 }
@@ -53,8 +55,12 @@ impl Cards {
         if self.asking.as_ref().is_some_and(|(d, c)| !waits(d, *c)) {
             self.asking = None;
         }
-        // An error stays while the card can still be acted on.
-        if self.error.as_ref().is_some_and(|(d, _)| !waits(d, false)) {
+        // An error stays while the card can still take the action it was for.
+        if self
+            .error
+            .as_ref()
+            .is_some_and(|(d, _)| !waits(d, self.confirms))
+        {
             self.error = None;
         }
         if let Some((d, _)) = checking.filter(|(d, c)| waits(d, *c)) {
@@ -150,6 +156,7 @@ fn submit(st: &mut State, decision: String, confirm: bool, again: bool) {
         return;
     }
     s.cards.sending = true;
+    s.cards.confirms = confirm;
     s.cards.error = None;
     let passkey = Arc::clone(&st.passkey);
     let on = decision.clone();
