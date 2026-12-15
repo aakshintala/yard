@@ -1331,7 +1331,7 @@ fn a_local_edit_of_an_imported_ticket_is_written_not_taken_for_an_outside_edit()
     let (store, _clock) = store();
     let github = FakeGitHub::new();
     let issue = issue(1, "stranger", &["yard"]);
-    let imported = crate::import::polled_ticket(&config().repos[REPO], REPO, &issue);
+    let imported = crate::import::polled_ticket(&config().repos[REPO], REPO, "surveyor", &issue);
     let id = store
         .import_ticket(&imported, "surveyor")
         .unwrap()

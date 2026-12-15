@@ -67,7 +67,7 @@ The `parked` event gains `for`: who takes it, a role in every case but the one t
 | `questions` | The role that filed the ticket; surveyor when no role did | The filer knows what was meant |
 | `question` (pipeline.md (A job ends through a tool)) | By the question's `kind`: `design` surveyor, `process` flywheel, `tools` switchyard | The role that owns the kind of answer. `yard park move` hands it on when it is another's |
 | `pipeline_changed` (pipeline.md, P7) | flywheel | The ticket's last node is gone from its pipeline: a role places it at a node with `yard ticket place`, under a decision |
-| `spec_gap` (review-rounds.md) | The role that filed the ticket; when no role did, the repo's `import.triage` role, and surveyor when that is unset | The same |
+| `spec_gap` (review-rounds.md) | The role that filed the ticket; when no role did, the repo's triage role (`import.triage`, else `[console] triage`; D-741-1), and surveyor when that is not a configured role | The same |
 | `surveyor` (records from before review-rounds.md) | surveyor | |
 | `no_ci_job` (review-rounds.md) | surveyor | Waiving a proof is a judgement about the ticket |
 | `cause_not_found` (review-rounds.md) | surveyor | Whether to rule on the cause, diagnose again or close is a judgement about the ticket |
@@ -92,7 +92,7 @@ The `parked` event gains `for`: who takes it, a role in every case but the one t
 | `ready_failed` (move.md (Draft pull requests)) | switchyard | GitHub would not mark a draft PR ready at the merge step: it refused (403, 404, 422), or an error that may clear failed again after one retry. `seen` holds GitHub's status and message. Usually the App's installation lacks `pull_requests: write`, which `yard doctor` reports; widening it is the owner's |
 | `workflow_edit` (identities.md) | The first role in config order that holds the `workflows` grant; `owner` when none does | Only a holder can push the change; with no holder, only the owner can |
 
-Two routes stay fixed, and only their fallbacks are config: `spec_gap` falls back last to the repo's `[repos.<name>.import] triage` role, and `host_fit` (models.md (A host that cannot run a ticket's steps)) goes to the role `[alerts] host` names, whatever a role's `parks` lists. A `question` park goes first to the role `[questions]` names for its kind (pipeline.md section 2).
+Two routes stay fixed, and only their fallbacks are config: `spec_gap` falls back last to the repo's `[repos.<name>.import] triage` role, else `[console] triage`, and `host_fit` (models.md (A host that cannot run a ticket's steps)) goes to the role `[alerts] host` names, whatever a role's `parks` lists. A `question` park goes first to the role `[questions]` names for its kind (pipeline.md section 2).
 
 Three reasons get more than a taker:
 
