@@ -62,6 +62,7 @@ mod parks;
 mod pause;
 mod permissions;
 pub use permissions::{Asked, ExpiredWhy, PermissionAsk, PermissionRequest};
+mod fuel;
 mod pickups;
 mod pictures;
 mod posts;
@@ -163,6 +164,7 @@ pub use files::{
     clean_name, files_report, kind_of, sync_files,
 };
 pub use flakes::{CAPTURE_FILED, ISSUE_REOPENED, QUIET, SightingHeld, TICKET_REOPENED};
+pub use fuel::{Fuel, reset_words};
 pub use github_calls::GithubCall;
 pub use handoffs::{
     AUTHOR_NODES, CONFIGURED_FORM, Handoff, JOB_ENDED, SESSION_NODES, earlier_handoffs_section,

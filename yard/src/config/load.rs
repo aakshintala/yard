@@ -463,13 +463,6 @@ impl Config {
         }
     }
 
-    /// `[console] quota_warn_pct`, or its default with no console.
-    pub fn quota_warn_pct(&self) -> u32 {
-        self.console
-            .as_ref()
-            .map_or(DEFAULT_QUOTA_WARN_PCT, |console| console.quota_warn_pct)
-    }
-
     /// `[console] silent_minutes`, or its default with no console.
     pub fn silent_minutes(&self) -> u32 {
         self.console
@@ -1005,12 +998,6 @@ impl Config {
                 return Err(serde::de::Error::custom(format!(
                     "[console] workflow_diff_max_lines is {}: it is at least 20",
                     console.workflow_diff_max_lines
-                )));
-            }
-            if !(1..=100).contains(&console.quota_warn_pct) {
-                return Err(serde::de::Error::custom(format!(
-                    "[console] quota_warn_pct is {}: it is 1 to 100",
-                    console.quota_warn_pct
                 )));
             }
             if !SILENT_MINUTES.contains(&console.silent_minutes) {
