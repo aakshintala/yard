@@ -16,7 +16,8 @@
 2068 app/src/ui/channel.rs
 # t-308: the Fit import for labels that wrap at large text
 # t-786: grew 2004 -> 2008 lines
-2008 app/src/ui/search.rs
+# t-786: grew 2008 -> 2015 lines
+2015 app/src/ui/search.rs
 # t-604: the regression tests for the fake console's write wait must stay beside the restart helper
 # t-605: a failed settings write shows a line by the reply box; its tests use the thread tests' private helpers; one test per write path (send record, unsure answer, removal, attached files)
 # t-307: Command-R quotes the last post (the quote line, quote_last and its test stay with the thread's private helpers)
