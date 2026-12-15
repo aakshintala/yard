@@ -1,0 +1,12 @@
+{
+ "repo": "example/fiber",
+ "title": "Fiber's health",
+ "by": "surveyor",
+ "at": 1795942800000,
+ "verdict": {"state": "good", "line": "The parser milestone is on its dates."},
+ "path": [],
+ "findings": [
+  {"state": "good", "claim": "The parser passes the conformance suite.", "doing": null, "figure": null, "body": "All 412 cases pass."}
+ ],
+ "detail": []
+}

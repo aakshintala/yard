@@ -1807,7 +1807,7 @@ Yard can count; it cannot say which count matters this week or what is being don
 | Folded detail | Named sections, each a row with its name and a one-line summary, that open to Markdown: tables of every number the findings rest on |
 | An old report | A standing report written more than 24 hours ago carries the watch mark in the list and "written <n> days ago" in its byline |
 | The write | `yard report write --repo <owner>/<name> --file <json> --from <role>`, from that repo's report owner or admin; anyone else is refused, "only <role> writes <title>'s report". The file is `{verdict: {state, line}, path: [{name, note, here}], findings: [{state, claim, doing, figure: {value, unit, series}, body}], detail: [{name, summary, body}]}` with `state` one of `good`, `watch`, `bad`; `path`, `figure` and `detail` are optional, and a file that breaks the shape is refused naming the field. Each write is kept in `reports` (`repo`, `by`, `at`, `body`), and the page shows the latest |
-| The reads | `GET /api/reports/standing` gives `[{repo, title, by, at, state, line}]`, and with `?repo=` the latest report whole |
+| The reads | `GET /api/reports/standing` gives `[{repo, title, by, at, state, line}]`, and with `?repo=` the latest report whole, `{repo, title, by, at, verdict, path, findings, detail}`, in the write's shape |
 | Not here | What a report measures and when its owner writes it. Those are the owning role's, by its charter |
 
 ## Sessions

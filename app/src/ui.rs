@@ -53,6 +53,8 @@ screens! {
     Notifications: notifications,
     Passkey: passkey,
     Picture: picture,
+    Report: report,
+    Reports: reports,
     Search: search,
     Section: section,
     Setting: setting,
@@ -382,12 +384,18 @@ pub fn reset(st: &mut State, screen: Screen) {
 /// Whether a thread on top of the stack is drawn over the main column, as on a window too
 /// narrow for it beside ([`split::Widths::beside`]), or alone, as under [`WIDE`].
 fn rail_covers(st: &State) -> bool {
-    thread(st.top()) && !st.widths.beside(st.width.get())
+    rail(st.top()) && !st.widths.beside(st.width.get())
 }
 
 /// Whether `screen` is a thread: on a wide window it opens in the rail.
 fn thread(screen: &Screen) -> bool {
     matches!(screen, Screen::Thread(_))
+}
+
+/// Whether `screen` opens in the rail on a wide window: a thread, or a report beside Reports'
+/// list (app.md, "Reports").
+fn rail(screen: &Screen) -> bool {
+    matches!(screen, Screen::Thread(_) | Screen::Report(_))
 }
 
 /// Opens a place picked on Home: a channel, a role's page, Needs you or System. On a narrow
@@ -410,9 +418,9 @@ pub fn open_place(st: &mut State, screen: Screen) {
     st.prune();
 }
 
-/// Opens a thread: in place of one already open, else over what is drawn.
+/// Opens a thread or a report: in place of one already open, else over what is drawn.
 pub fn open_thread(st: &mut State, screen: Screen) {
-    if thread(st.top()) {
+    if rail(st.top()) {
         let id = st.next;
         st.next += 1;
         st.screens.push((id, screen));
@@ -776,8 +784,8 @@ fn wide(
     device: &Device,
 ) -> (El, Option<attach::Target>) {
     let above: Vec<&Screen> = st.open().skip(1).collect();
-    let rail = above.last().copied().filter(|s| thread(s));
-    let at = above.iter().rposition(|s| !thread(s));
+    let rail = above.last().copied().filter(|s| self::rail(s));
+    let at = above.iter().rposition(|s| !self::rail(s));
     let place = at.map(|i| above[i]);
     // A place opened over another, as Your picture over Settings, goes back to it.
     let main = match (place, at) {

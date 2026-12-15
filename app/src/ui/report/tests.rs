@@ -1,0 +1,360 @@
+//! Reports' list and the reports it opens, against the console's fixtures
+//! (`yard/console/fixtures/reports/`).
+
+use std::sync::Arc;
+
+use rune::Runtime;
+
+use super::week;
+use super::*;
+use crate::fixtures::Fake;
+use crate::ui_tests::{
+    KEPT, MAC, PHONE, WIDE, compare, has, home_settled, kept, read, rect, runtime, texts, until,
+};
+
+/// Reports' list at `size`, read.
+fn list(fake: &Arc<Fake>, size: (f32, f32)) -> Runtime<State> {
+    let mut rt = runtime(fake, kept(KEPT), size);
+    rt.update(|st, _| super::super::home::refresh(st));
+    until(&mut rt, home_settled);
+    rt.update(|st, _| super::super::reports::open(st));
+    until(&mut rt, |st| matches!(st.top(), Screen::Reports(_)));
+    for _ in 0..30 {
+        rt.frame(1.0 / 60.0);
+    }
+    rt
+}
+
+/// Whether the open report has been read.
+fn report_read(st: &State) -> bool {
+    st.screens.iter().any(|(_, s)| match s {
+        Screen::Report(Report {
+            kind: Kind::Week(w),
+        }) => !matches!(w.read, Read::Loading),
+        Screen::Report(Report {
+            kind: Kind::Standing(s),
+        }) => !matches!(s.read, Read::Loading),
+        _ => false,
+    })
+}
+
+/// Presses the row `key` and waits for the report it opens to be read.
+fn open(rt: &mut Runtime<State>, key: &str) {
+    assert!(has(rt, key), "no {key} in {:?}", texts(rt));
+    rt.click(key);
+    until(rt, report_read);
+    for _ in 0..30 {
+        rt.frame(1.0 / 60.0);
+    }
+}
+
+fn shows(rt: &Runtime<State>, words: &str) -> bool {
+    texts(rt).iter().any(|t| t == words)
+}
+
+/// The text of the element keyed `key`.
+fn said(rt: &Runtime<State>, key: &str) -> String {
+    rt.elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some(key))
+        .and_then(|e| e.text)
+        .unwrap_or_else(|| panic!("no text at {key}"))
+}
+
+fn label(rt: &Runtime<State>, key: &str) -> Option<String> {
+    rt.elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some(key))
+        .and_then(|e| e.label)
+}
+
+#[test]
+fn the_list_shows_each_standing_report_with_its_age_and_the_week() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = list(&fake, PHONE);
+    for words in [
+        "Standing",
+        "Where yard stands",
+        "Merges keep pace with filing, but parks per merge rose for a second week.",
+        "20 minutes ago",
+        "Fiber's health",
+        "3 days ago",
+        "Weekly",
+        "The week",
+    ] {
+        assert!(shows(&rt, words), "{words} in {:?}", texts(&rt));
+    }
+    assert_eq!(
+        label(&rt, "reports-example-yard").as_deref(),
+        Some("Where yard stands, 20 minutes ago")
+    );
+    // Fiber's report is good but three days old: its row carries the watch mark.
+    let marks: Vec<String> = rt
+        .elements()
+        .into_iter()
+        .filter(|e| e.role == "img")
+        .filter_map(|e| e.label)
+        .collect();
+    assert_eq!(marks, ["Watch", "Watch"], "yard's is at risk, Fiber's is old");
+    compare(&mut rt, "reports-phone");
+}
+
+#[test]
+fn a_list_that_cannot_be_read_says_so() {
+    let fake = Arc::new(Fake::console());
+    fake.serve("/api/reports/standing", "not json");
+    let rt = list(&fake, PHONE);
+    assert!(shows(&rt, "Could not read it"), "{:?}", texts(&rt));
+    assert!(has(&rt, "reports-week"), "the week still opens");
+}
+
+#[test]
+fn a_standing_report_opens_pushed_on_iphone_whole() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = list(&fake, PHONE);
+    open(&mut rt, "reports-example-yard");
+    assert!(read(&mut rt, |st| matches!(st.top(), Screen::Report(_))));
+    assert!(!has(&rt, "reports"), "pushed over the list");
+    assert_eq!(said(&rt, "report-byline"), "Written by Flywheel, 2 Dec 11:40");
+    for words in [
+        "Where yard stands",
+        "At risk",
+        "Merges keep pace with filing, but parks per merge rose for a second week.",
+        "Path",
+        "Runs its own tickets: done in November",
+        "Runs Fiber's tickets: two repos, one queue",
+        "Now",
+        "Findings",
+        "One flaky test sends done tickets back for another round.",
+        "26 checks",
+        "1.9 parks a merge",
+        "80%",
+        "Nothing to change.",
+        "Detail",
+        "Parks by cause",
+        "Builder questions lead, then failed jobs.",
+        "Tickets in flight",
+    ] {
+        assert!(shows(&rt, words), "{words} in {:?}", texts(&rt));
+    }
+    // "Doing" is Markdown, its ticket a link.
+    assert!(has(&rt, "finding-0-doing"));
+    assert!(texts(&rt).iter().any(|t| t.contains("Quarantining it in")));
+    compare(&mut rt, "report-standing-phone");
+    rt.click("back");
+    until(&mut rt, |st| matches!(st.top(), Screen::Reports(_)));
+}
+
+#[test]
+fn a_finding_and_a_detail_row_open_and_fold() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = list(&fake, PHONE);
+    open(&mut rt, "reports-example-yard");
+    assert!(!has(&rt, "finding-0-body"));
+    rt.click("finding-0");
+    rt.frame(1.0 / 60.0);
+    assert!(has(&rt, "finding-0-body"));
+    rt.click("finding-0");
+    rt.frame(1.0 / 60.0);
+    assert!(!has(&rt, "finding-0-body"));
+    rt.click("report-detail-0");
+    rt.frame(1.0 / 60.0);
+    assert!(has(&rt, "report-detail-0-body"));
+    assert!(!has(&rt, "report-detail-1-body"));
+}
+
+#[test]
+fn an_old_report_says_how_old_in_its_byline() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = list(&fake, PHONE);
+    open(&mut rt, "reports-example-fiber");
+    assert_eq!(
+        said(&rt, "report-byline"),
+        "Written by Surveyor, 29 Nov 09:00, written 3 days ago"
+    );
+    assert!(shows(&rt, "On track"));
+    assert!(!shows(&rt, "Path"), "no path, none drawn");
+    assert!(!shows(&rt, "Detail"));
+}
+
+#[test]
+fn a_report_that_cannot_be_read_says_so() {
+    let fake = Arc::new(Fake::console());
+    fake.serve("/api/reports/standing?repo=example%2Fyard", "not json");
+    let mut rt = list(&fake, PHONE);
+    open(&mut rt, "reports-example-yard");
+    assert!(shows(&rt, "Could not read it"), "{:?}", texts(&rt));
+    assert!(shows(&rt, "Where yard stands"), "the list's title stands");
+}
+
+const WEEK: [&str; 4] = [
+    "211 merged and 403 filed this week; the open list grew by 192.",
+    "From filed to merged took 6 h 30 min at the median, and 2 days for one in ten.",
+    "496 parks, 2.4 a merge; most from builder questions and failed jobs.",
+    "$1254.61 spent; 3 jobs have no cost recorded.",
+];
+
+#[test]
+fn the_week_shows_four_sentences_its_charts_and_findings() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = list(&fake, PHONE);
+    open(&mut rt, "reports-week");
+    for s in WEEK {
+        assert!(shows(&rt, s), "{s} in {:?}", texts(&rt));
+    }
+    for (chart, legend) in [
+        ("flow", &["Merged", "Filed"][..]),
+        (
+            "parks",
+            &[
+                "Builder questions",
+                "Failed jobs",
+                "Conflicts with main",
+                "Stuck findings",
+                "Other",
+            ][..],
+        ),
+        ("spend", &[][..]),
+    ] {
+        assert!(has(&rt, &format!("chart-{chart}")));
+        for words in legend {
+            assert!(shows(&rt, words), "{words} in {chart}'s legend");
+        }
+        for day in 0..7 {
+            assert!(has(&rt, &format!("{chart}-day-{day}")));
+        }
+    }
+    assert!(!shows(&rt, "Spend, Spend"), "one series, no legend");
+    assert_eq!(
+        said(&rt, "chart-flow-box"),
+        "This week: 211 merged, 403 filed"
+    );
+    assert_eq!(said(&rt, "chart-spend-box"), "This week: $1254.61 spent");
+    // A value on each bar: the busiest day's.
+    assert!(shows(&rt, "126") && shows(&rt, "$278"));
+    assert_eq!(
+        said(&rt, "week-findings"),
+        "Implementation 141, test gap 12, disputed 6, spec gap 2"
+    );
+    // Each day is one element, read as its date and numbers.
+    assert_eq!(
+        label(&rt, "flow-day-0").as_deref(),
+        Some("Thu 26 Nov: 2 merged, 7 filed")
+    );
+    assert_eq!(
+        label(&rt, "parks-day-0").as_deref(),
+        Some("Thu 26 Nov: 5 parks: builder questions 2, failed jobs 2, other 1")
+    );
+    assert_eq!(
+        label(&rt, "spend-day-6").as_deref(),
+        Some("Wed 2 Dec: $181.76 spent")
+    );
+    compare(&mut rt, "report-week-phone");
+}
+
+#[test]
+fn each_range_reads_its_own_days_and_the_choice_is_not_kept() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = list(&fake, PHONE);
+    open(&mut rt, "reports-week");
+    rt.click("range-30d");
+    until(&mut rt, report_read);
+    assert!(
+        texts(&rt).iter().any(|t| t.contains(" in 30 days; ")),
+        "{:?}",
+        texts(&rt)
+    );
+    assert!(has(&rt, "flow-day-29") && !has(&rt, "flow-day-30"));
+    assert!(said(&rt, "chart-flow-box").starts_with("30 days: "));
+    rt.click("range-90d");
+    until(&mut rt, report_read);
+    assert!(texts(&rt).iter().any(|t| t.contains(" in 90 days; ")));
+    assert!(has(&rt, "flow-day-89"));
+    // Back and in again: the week opens on this week.
+    rt.click("back");
+    until(&mut rt, |st| matches!(st.top(), Screen::Reports(_)));
+    open(&mut rt, "reports-week");
+    assert!(shows(&rt, WEEK[0]));
+}
+
+/// The centre of the element keyed `key`.
+fn centre(rt: &Runtime<State>, key: &str) -> (f32, f32) {
+    let [x, y, w, h] = rect(rt, key);
+    (x + w / 2.0, y + h / 2.0)
+}
+
+#[test]
+fn on_the_mac_a_day_hovered_shows_its_numbers() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = list(&fake, MAC);
+    open(&mut rt, "reports-week");
+    let (x, y) = centre(&rt, "flow-day-0");
+    rt.pointer_move(x, y);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(said(&rt, "chart-flow-box"), "Thu 26 Nov: 2 merged, 7 filed");
+    assert_eq!(said(&rt, "chart-parks-box"), "This week: 496 parks: builder questions 159, failed jobs 124, conflicts with main 89, stuck findings 87, other 37");
+    let (x, y) = centre(&rt, "flow-day-2");
+    rt.pointer_move(x, y);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(said(&rt, "chart-flow-box"), "Sat 28 Nov: 63 merged, 126 filed");
+    rt.pointer_move(2.0, 2.0);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(said(&rt, "chart-flow-box"), "This week: 211 merged, 403 filed");
+}
+
+#[test]
+fn on_iphone_a_day_held_shows_its_numbers_until_lifted() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = list(&fake, PHONE);
+    open(&mut rt, "reports-week");
+    let (x, y) = centre(&rt, "flow-day-2");
+    assert!(y < PHONE.1, "the flow chart is on the first screen");
+    rt.pointer_down(x, y);
+    rt.frame(0.6);
+    assert_eq!(said(&rt, "chart-flow-box"), "Sat 28 Nov: 63 merged, 126 filed");
+    rt.pointer_up(x, y);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(said(&rt, "chart-flow-box"), "This week: 211 merged, 403 filed");
+}
+
+#[test]
+fn on_a_wide_mac_the_report_opens_beside_the_list() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = list(&fake, WIDE);
+    open(&mut rt, "reports-example-yard");
+    assert!(has(&rt, "reports") && has(&rt, "rail"));
+    let [lx, _, lw, _] = rect(&rt, "reports");
+    let [rx, ..] = rect(&rt, "report");
+    assert!(rx >= lx + lw - 1.0, "the report is beside the list");
+    compare(&mut rt, "reports-wide");
+    // Another report takes the open one's place.
+    rt.click("reports-week");
+    until(&mut rt, report_read);
+    let reports = read(&mut rt, |st| {
+        st.open()
+            .filter(|s| matches!(s, Screen::Report(_)))
+            .count()
+    });
+    assert_eq!(reports, 1);
+    assert!(has(&rt, "week-sentences"));
+}
+
+#[test]
+fn on_a_mac_too_narrow_for_both_the_report_covers_the_list() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = list(&fake, (900.0, 700.0));
+    open(&mut rt, "reports-example-yard");
+    let main = rect(&rt, "main");
+    let report = rect(&rt, "report");
+    assert!((report[0] - main[0]).abs() < 1.0, "{report:?} over {main:?}");
+}
+
+#[test]
+fn the_sentences_and_names_read_as_the_page_does() {
+    assert_eq!(week::date("2026-11-26"), "Thu 26 Nov");
+    assert_eq!(week::date("2024-02-29"), "Thu 29 Feb");
+    assert_eq!(week::date("2026-01-01"), "Thu 1 Jan");
+    assert_eq!(week::date("soon"), "soon");
+    assert_eq!(week::cause("head_moved"), "Head moved");
+    assert_eq!(week::cause(""), "No cause");
+}

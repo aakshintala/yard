@@ -36,6 +36,7 @@ reads! {
     nav,
     needs_you,
     push,
+    reports,
     roles,
     search,
     settings,

@@ -303,3 +303,12 @@ The reply box and the new-thread box on iPhone take the whole width, so the text
 - The search field takes at most 200 bytes of UTF-8, as console-api.md limits `q`: typing past the limit adds nothing, and a paste is cut at the last whole character within 200 bytes. No length message shows. If the console still refuses `q` for its length (400), the results area reads "Search is limited to 200 bytes", with no Try again.
 - On iPhone, Search opens over the place it was opened from, so Back and the edge swipe return to that channel or role's page; from 900 points it takes the main column. A thread's row and a ticket's row are separated by a one-point rule.
 - A page that fails to load after the first shows "Could not load more" and "Try again" in place of the loading row; it is not asked for again until Try again is pressed.
+
+## Reports in the app
+
+Reports draws console-api.md's Reports: the "Standing" list and "The week" (t-796, D-796-1).
+
+- On the Mac it reuses the channel and thread split (On the Mac): the Reports list sits where a channel's list does, and the open report sits where a thread does, under the same 320 and 460 point rules, and covers the list when the window is too narrow for both. Opening another report takes the open one's place. On iPhone, a row opens its report as a pushed screen, and Back returns to the list.
+- The week has the three ranges, This week, 30 days and 90 days, and opens on this week each time: the choice is not remembered. Each range is its own `GET /api/reports?range=`. A value is drawn on each bar for this week only; 30 and 90 bars are too narrow for one, and the day's box gives it. On iPhone at a text size above the default a week's day is too narrow for its value too, so its bars drop theirs, the foot names the first and last dates as the longer ranges do, and a hold reads the rest.
+- Each chart has a box over its bars that reads the range's totals. On the Mac, hovering a day shows that day's date and numbers in the box. On iPhone, a press and hold on a day shows them, and lifting closes it. Each day is one VoiceOver element, read as its date and numbers.
+- A standing report is drawn whole from `GET /api/reports/standing?repo=`: byline, verdict, path, findings and the folded detail. A finding opens and folds by its row, and a detail row by its name.
