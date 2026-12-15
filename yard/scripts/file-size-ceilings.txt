@@ -1050,8 +1050,8 @@
 9427 yard/src/worker/tests.rs
 # t-265: the limits leave the code (settings 2) and the merge of main
 19394 yard/tests/end_to_end.rs
-# t-265: the limits leave the code (settings 2) and the merge of main
-2832 yard/tests/job_end.rs
+# t-703: tests for `yard session reset t-<n>` on a lane, and a closed ticket's refusal
+2892 yard/tests/job_end.rs
 # t-265: the limits leave the code (settings 2) and the merge of main; a test that a set limits.spend_factor is the admission brake's factor
 12693 yard/tests/service.rs
 # t-554: after merging main, the notes field and module sit on top of main's growth
@@ -1214,3 +1214,9 @@
 1811 app/src/ui_tests.rs
 # t-802: the fake git names the commits after a merge, makes a merge read clean and undoes a renumber commit
 1536 yard/src/ports/git/fake.rs
+# t-350: readiness work (store.github_call_days is an operating setting: its bound, listing and tests) grew this file
+2168 yard/src/settings.rs
+# t-350: readiness work (github_calls delete, job-directory eligibility) grew this file
+1715 yard/src/store/mod.rs
+# t-350: readiness work (the build commit in the worker protocol's VERSION, with its test) grew this file
+1527 yard/src/worker/protocol.rs
