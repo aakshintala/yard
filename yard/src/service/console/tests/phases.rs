@@ -133,6 +133,8 @@ fn a_stage_entered_twice_is_two_phases_and_its_steps_stand_out() {
                 unquoted: Vec::new(),
                 node: None,
                 warning: None,
+                failed: Vec::new(),
+                refused: Vec::new(),
             },
             fixed(2),
             Event::TicketPlaced {
