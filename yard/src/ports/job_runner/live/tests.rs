@@ -6858,7 +6858,7 @@ fn end_session_returns_when_only_the_leader_is_left() {
     if pid == 0 {
         unsafe { libc::setsid() };
         let me = std::process::id() as i32;
-        let mut sleeper = Command::new("sleep").arg("30").spawn().unwrap();
+        let mut sleeper = crate::testing::command("sleep").arg("30").spawn().unwrap();
         let start = Instant::now();
         let _ = end_session(me, SIGTERM, false, STOP_WAIT);
         let _ = sleeper.wait();
