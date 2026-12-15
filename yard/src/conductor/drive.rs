@@ -113,6 +113,8 @@ pub struct Config {
     /// The repo's `merge_check`: a command the merge step runs on the
     /// pushed head merged with main before it merges. `None`: none runs.
     pub merge_check: Option<String>,
+    /// The repo's `merge_method`: how the merge step merges the PR.
+    pub merge_method: crate::ports::github::MergeMethod,
     /// The repo's `migrations`: set, a merge of main renumbers the
     /// branch's migrations that collide with main's. `None`: none is.
     pub migrations: Option<crate::ports::git::Migrations>,
