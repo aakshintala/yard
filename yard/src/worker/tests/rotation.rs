@@ -309,7 +309,9 @@ fn settled_on_old_holds_before_the_rotate_thread_has_run() {
         Ok("yard_worker_lane-host-never-issued-token".to_string())
     }));
     rig.serve();
-    wait_until("the rotate to be in flight", || entered.load(Ordering::SeqCst));
+    wait_until("the rotate to be in flight", || {
+        entered.load(Ordering::SeqCst)
+    });
     // Token and files already hold OLD, yet the rotate has not answered.
     wait_until("the first register", || {
         rig.worker.live.load(Ordering::SeqCst) != 0
