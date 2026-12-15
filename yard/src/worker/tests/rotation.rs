@@ -290,19 +290,38 @@ fn a_refused_next_then_a_register_with_the_old_file_backs_off() {
 }
 
 /// After the first register, token and files already hold `OLD` before the
-/// rotate thread `consider_rotate` spawned has asked yardd: `settled_on`
-/// waits that thread out, however slow (here 300 ms), and the register
-/// after it.
+/// rotate thread `consider_rotate` spawned has asked yardd. The rotate is held
+/// at a gate, so the in-flight state is certain, not timed: then `settled_on`
+/// must not hold until the gate opens.
 #[test]
 fn settled_on_old_holds_before_the_rotate_thread_has_run() {
     let rig = Rig::new("rotate-slow-thread", 3);
     let counted = rig.calls.clone();
+    let entered = Arc::new(AtomicBool::new(false));
+    let open = Arc::new(AtomicBool::new(false));
+    let (entered_in, open_in) = (entered.clone(), open.clone());
     *rig.worker.rotate_with.lock().unwrap() = Some(Box::new(move |_| {
-        std::thread::sleep(Duration::from_millis(300));
+        entered_in.store(true, Ordering::SeqCst);
+        while !open_in.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
         counted.fetch_add(1, Ordering::SeqCst);
         Ok("yard_worker_lane-host-never-issued-token".to_string())
     }));
     rig.serve();
+    wait_until("the rotate to be in flight", || entered.load(Ordering::SeqCst));
+    // Token and files already hold OLD, yet the rotate has not answered.
+    wait_until("the first register", || {
+        rig.worker.live.load(Ordering::SeqCst) != 0
+            && rig.worker.token() == OLD
+            && rig.file().as_deref() == Some(OLD)
+    });
+    {
+        let rotation = rig.worker.rotation.lock().unwrap();
+        assert!(rotation.busy, "the rotate is in flight, so busy");
+    }
+    assert_eq!(rig.calls.load(Ordering::SeqCst), 0);
+    open.store(true, Ordering::SeqCst);
     rig.settled_on(OLD);
     assert_eq!(rig.calls.load(Ordering::SeqCst), 1);
 }
