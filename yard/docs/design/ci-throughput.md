@@ -228,16 +228,23 @@ From the store, weekly, against the four weeks before:
 
 - pipeline.md section 1: the default pipeline above; the two load rules on `merge` and `review` edges replaced; node `fix_ci` and brief `fix-ci`; `wait_ci` `fail` is an edge.
 - pipeline.md section 5: "Narrow locally, full in CI" says what section 4 lists; the job paragraph and "A red main files its fix" lose "the whole suite runs on main after merge".
-- order.md section 3: the eviction exception. Section 4: CI cancellation; `ci_verdict` and `red_main_holds_merges = false` for yard's repo.
-- repos.md section 3: `check_build`, `check_test`, `{archive}`, `{source}`, test slots, slot preference. Section 4: `ci_verdict`, `fix_cancel_after_secs`, `fix_cancel_max_fraction`, `test_mem_gb`, `test_free_gb`; "When is a pushed head's CI green" reads `yard/ci` for a repo with `ci_verdict`.
+- order.md section 3: the eviction exception. Section 4: CI cancellation.
+- repos.md section 3: `check_build`, `check_test`, `{archive}`, `{source}`, test slots, slot preference. Section 4: `fix_cancel_after_secs`, `fix_cancel_max_fraction`, `test_mem_gb`, `test_free_gb`. 
 - review-rounds.md, Posting: notes from reviews before the PR are posted at `publish`.
 - conductor-holes.md section 4: unchanged, cited by the new load rule.
-- identities.md section 5: the reviewer App posts `yard/ci` as well as `yard/review`.
 - worker.md section 6: test slots, `test_slot_threads` and their guards; 6a's rejection gains the eviction exception; 6d loses the stale line.
-- contracts.md Service: the `main_red` wait does not apply to a repo with `ci_verdict`; held paths gain `.config/nextest.toml` and `yard/scripts/quarantine.txt`. Events: `ticket.evicted`, `ci.cancelled_for_fix`, `ci.requeued`, `verdict.posted` {`head`, `state`, `forgiven`, `new`, `main_commit`}, `verdict.masked`, `test_slot.*` as `build_slot.*`.
+- contracts.md Events: `ticket.evicted`, `ci.cancelled_for_fix`, `ci.requeued`, `test_slot.*` as `build_slot.*`.
 - settings.md: the keys above, and `[hosts.<h>] test_slots`, `test_slot_threads`.
 - Briefs: `fix-ci.md` new; `fix.md`, `build.md` and the yard deploy briefs lose the stale line.
-- `.github/workflows`: nextest, a JUnit report and the binary list from every test job; the ruleset requires `yard/ci` and `yard/review`.
+- `.github/workflows`: nextest, a JUnit report and the binary list from every test job (a prerequisite of section 1, useful without it).
+
+For section 1, waiting on the owner:
+
+- order.md section 4: `ci_verdict` and `red_main_holds_merges = false` for yard's repo.
+- repos.md section 4: `ci_verdict`; "When is a pushed head's CI green" reads `yard/ci` for a repo with `ci_verdict`.
+- identities.md section 5: the reviewer App posts `yard/ci` as well as `yard/review`.
+- contracts.md Service: the `main_red` wait does not apply to a repo with `ci_verdict`; held paths gain `.config/nextest.toml` and `yard/scripts/quarantine.txt`. Events: `verdict.posted` {`head`, `state`, `forgiven`, `new`, `main_commit`}, `verdict.masked`.
+- The ruleset requires `yard/ci` and `yard/review` in place of the workflow jobs.
 
 ## Open
 
