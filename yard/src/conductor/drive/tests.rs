@@ -838,7 +838,11 @@ fn a_failed_stop_of_a_remote_job_names_the_host_not_a_local_jobs_path() {
     use crate::ports::job_runner::{JobHandle, JobRunner};
     use crate::worker::tests::temp_dir;
     let dir = temp_dir("t849");
-    let runner = t849_runner(&dir, t849_ended(Vec::new()), "worker lane-host: no such job");
+    let runner = t849_runner(
+        &dir,
+        t849_ended(Vec::new()),
+        "worker lane-host: no such job",
+    );
     let key = "t-1-build-1000-1";
     let stop = runner.stop(key).unwrap_err().to_string();
     assert!(stop.contains("lane-host"), "{stop}");
