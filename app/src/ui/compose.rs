@@ -215,6 +215,19 @@ impl Draft {
         self.last = self.edit.text.clone();
     }
 
+    /// Puts `quote` (a `> ` line and a blank one) before the text, unless the text starts with it.
+    pub fn quote(&mut self, quote: &str) {
+        if !self.edit.text.starts_with(quote) {
+            self.edit.text.insert_str(0, quote);
+            for p in &mut self.picks {
+                p.at += quote.len();
+            }
+        }
+        self.edit.anchor = self.edit.text.len();
+        self.edit.focus = self.edit.text.len();
+        self.last = self.edit.text.clone();
+    }
+
     /// Makes the text lead with `reference` (such as `t-38:`), keeping the rest: right after a
     /// leading `@role` mention, else at the start. Left alone when it already leads with it.
     pub fn lead_with(&mut self, reference: &str) {
