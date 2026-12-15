@@ -62,10 +62,10 @@ settings-picture "" 300 340 800 40 bg=#e0e0e0 ink=#202020 label="Your picture"
 - "›" 1079 350 5 20 bg=#e0e0e0 ink=#808080
 - "How Yard runs" 300 380 800 32 bg=#e0e0e0 ink=#808080
 - "Models" 316 422 696 20 bg=#e0e0e0 ink=#202020
-- "2 settings" 1020 426 51 12 bg=#e0e0e0 ink=#606060
+- "5 settings" 1020 426 51 12 bg=#e0e0e0 ink=#606060
 - "›" 1079 422 5 20 bg=#e0e0e0 ink=#808080
-- "Limits and timeouts" 316 462 697 20 bg=#e0e0e0 ink=#202020
-- "7 settings" 1021 466 50 12 bg=#e0e0e0 ink=#606060
+- "Limits and timeouts" 316 462 692 20 bg=#e0e0e0 ink=#202020
+- "17 settings" 1016 466 55 12 bg=#e0e0e0 ink=#606060
 - "›" 1079 462 5 20 bg=#e0e0e0 ink=#808080
 - "Files" 316 502 626 20 bg=#e0e0e0 ink=#202020
 - "240 MB of 4.7 GB used" 950 506 121 12 bg=#e0e0e0 ink=#606060
