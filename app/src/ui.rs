@@ -438,6 +438,7 @@ fn poll(st: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed |= thread::reveal(st, tx);
     changed |= system::reveal(st, tx);
     changed |= search::tick(st, now, tx);
+    changed |= channel::dwell(st, now, tx);
     mac::sync(st);
     let on_screen = narrow_target(st);
     attach::sync_paste(st, on_screen);

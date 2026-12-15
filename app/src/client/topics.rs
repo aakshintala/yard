@@ -103,6 +103,13 @@ impl Row {
     }
 }
 
+/// `POST <origin>/api/seen?in=<within>`: marks every thread in a channel or role's page read.
+/// `within` is a work's slug, `general`, or `role:<name>`.
+pub fn seen(fetch: &dyn Fetch, origin: &str, within: &str) -> Result<(), WriteError> {
+    let url = format!("{origin}/api/seen?in={}", escape(within));
+    picture::write(fetch, Method::Post, &url, &[]).map(|_| ())
+}
+
 /// `to` of a new thread: one role, or several.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum To {
