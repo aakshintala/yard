@@ -145,16 +145,6 @@ pub fn remove(fetch: &dyn Fetch, origin: &str, id: i64) -> Result<String, WriteE
     )
 }
 
-/// `POST /api/decisions/{id}/retract`: "Not what I said".
-pub fn retract(fetch: &dyn Fetch, origin: &str, decision: &str) -> Result<String, WriteError> {
-    post(
-        fetch,
-        origin,
-        &format!("/api/decisions/{decision}/retract"),
-        json!({}),
-    )
-}
-
 /// One of the stopping controls, with what it is pressed for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Stop {
@@ -319,11 +309,6 @@ mod tests {
         );
         remove(&fake, ORIGIN, 2).unwrap();
         assert_eq!(sent(&fake).1, json!({"remove": true}));
-        retract(&fake, ORIGIN, "D-131-1").unwrap();
-        assert_eq!(
-            sent(&fake),
-            (format!("{ORIGIN}/api/decisions/D-131-1/retract"), json!({}))
-        );
         stop(
             &fake,
             &Passkeys::signing(),

@@ -1,11 +1,12 @@
 //! A row of Settings opened (console-api.md Amendment (13)): Models and Limits and timeouts
 //! (each operating setting, opening its editor), Files, Roles, the answers recorded for the
-//! owner with "Not what I said", and Backups. Each is drawn from the reads Settings made, and
+//! owner as confirm cards (`answers.rs`), and Backups. Each is drawn from the reads Settings made, and
 //! drawn again when Settings reads again.
 
-use rune::{El, ScrollSpec, col, row, text};
-use rune_kit::{Button, ButtonVariant, Kit};
+use rune::{El, ScrollSpec, col, text};
+use rune_kit::Kit;
 
+use super::answers::{self, Cards};
 use super::setting::Setting;
 use super::settings::{self, line, note, size};
 use super::{Device, Screen, State, home};
@@ -52,67 +53,38 @@ pub struct Section {
     system: Option<System>,
     /// The roles, as the nav last gave them.
     roles: Vec<String>,
-    /// The answer whose "Not what I said" was pressed, asking to be confirmed.
-    pub confirming: Option<String>,
-    /// A write is out.
-    pub busy: bool,
-    /// What the last write came to.
-    pub line: Option<String>,
+    /// A read of Settings has landed: until then it says "Loading".
+    loaded: bool,
+    /// The confirm cards Answers draws.
+    pub cards: Cards,
 }
 
 impl Section {
+    /// What a read of Settings gave. Answers keeps the last system when a read fails, as System
+    /// did: its cards stay drawn while a write that got no reply is still being checked.
     pub(super) fn refresh(&mut self, read: Option<Read>, system: Option<System>) {
+        self.loaded = true;
         self.read = read;
+        if self.kind == Kind::Answers {
+            self.cards.landed(system.as_ref());
+            if system.is_none() && self.system.is_some() {
+                return;
+            }
+        }
         self.system = system;
+    }
+
+    pub(super) fn system(&self) -> Option<&System> {
+        self.system.as_ref()
     }
 }
 
 pub fn open(st: &mut State, kind: Kind) {
     let (read, system) = settings::last(st);
+    let loaded = st.screens.iter().any(|(_, s)| matches!(s, Screen::Settings(p) if p.read.is_some()));
     let roles = home::role_names(st);
-    let section = Section { kind, read, system, roles, confirming: None, busy: false, line: None };
+    let section = Section { kind, read, system, roles, loaded, cards: Cards::default() };
     super::push(st, Screen::Section(section));
-}
-
-fn find(st: &mut State) -> Option<&mut Section> {
-    match st.top_mut() {
-        Screen::Section(s) if s.kind == Kind::Answers => Some(s),
-        _ => None,
-    }
-}
-
-/// "Not what I said" pressed: asks first, since taking an answer back can park a ticket again.
-fn ask(st: &mut State, decision: String) {
-    if let Some(s) = find(st).filter(|s| !s.busy) {
-        s.confirming = Some(decision);
-    }
-}
-
-fn keep(st: &mut State) {
-    if let Some(s) = find(st) {
-        s.confirming = None;
-    }
-}
-
-/// "Not what I said", confirmed: the answer stops counting.
-fn retract(st: &mut State, decision: String) {
-    let Some(s) = find(st) else {
-        return;
-    };
-    if s.busy {
-        return;
-    }
-    s.busy = true;
-    s.confirming = None;
-    s.line = Some("Sending".into());
-    settings::send(st, move |f, o| client::retract(f, o, &decision), retracted);
-}
-
-fn retracted(screen: &mut Screen, answer: Result<String, crate::client::picture::WriteError>) {
-    if let Screen::Section(s) = screen {
-        s.busy = false;
-        s.line = Some(settings::said(answer, "It no longer counts"));
-    }
 }
 
 /// The longest a value is drawn on its row: a long list would leave the key no room. The editor
@@ -188,77 +160,6 @@ fn roles(s: &Section, k: &Kit) -> El {
     out
 }
 
-fn answers(s: &Section, system: &System, k: &Kit) -> El {
-    let mut out = col().w_full();
-    if system.recorded_answers.is_empty() {
-        out = out.child(note("None in 30 days", k));
-    }
-    for a in &system.recorded_answers {
-        let mut entry = col()
-            .key(format!("answer-{}", a.decision))
-            .w_full()
-            .px(16.0)
-            .py(8.0)
-            .gap(4.0)
-            .child(text(format!("“{}”", a.text)).font(k.ty.ui).color(k.c.text_base).wrap())
-            .child(
-                text(format!("Recorded by {} {}", home::name(&a.role), super::when(a.recorded_at)))
-                    .font(k.ty.small)
-                    .color(k.c.text_muted)
-                    .wrap(),
-            );
-        entry = entry.child(if a.retracted {
-            text("Taken back").font(k.ty.small).color(k.c.text_muted)
-        } else if s.confirming.as_deref() == Some(a.decision.as_str()) {
-            let d = a.decision.clone();
-            col()
-                .gap(8.0)
-                .child(
-                    text(format!(
-                        "The answer stops counting. A ticket it let go on that has not merged waits on you again, and {} is told.",
-                        home::name(&a.role)
-                    ))
-                    .font(k.ty.small)
-                    .color(k.c.text_muted)
-                    .wrap()
-                    .key(format!("retract-ask-{}", a.decision)),
-                )
-                .child(
-                    row()
-                        .w_full()
-                        .flex_wrap()
-                        .gap(8.0)
-                        .child(
-                            Button::new("Not what I said")
-                                .variant(ButtonVariant::Danger)
-                                .disabled(s.busy)
-                                .on_press(move |st: &mut State| retract(st, d.clone()))
-                                .build(k)
-                                .key(format!("retract-confirm-{}", a.decision)),
-                        )
-                        .child(
-                            Button::new("Cancel")
-                                .on_press(keep)
-                                .build(k)
-                                .key(format!("retract-cancel-{}", a.decision)),
-                        ),
-                )
-        } else {
-            let d = a.decision.clone();
-            row().child(
-                Button::new("Not what I said")
-                    .variant(ButtonVariant::Ghost)
-                    .disabled(s.busy)
-                    .on_press(move |st: &mut State| ask(st, d.clone()))
-                    .build(k)
-                    .key(format!("retract-{}", a.decision)),
-            )
-        });
-        out = out.child(entry);
-    }
-    out
-}
-
 fn backups(system: &System, k: &Kit) -> El {
     let Some(b) = &system.backup else {
         return note("None yet", k);
@@ -281,14 +182,12 @@ pub fn view(s: &Section, k: &Kit, back: bool, _device: &Device) -> El {
         (Kind::Models | Kind::Limits, Some(read), _) => operating(s, read, k),
         (Kind::Files, Some(read), _) => files(read, k),
         (Kind::Roles, _, _) => roles(s, k),
-        (Kind::Answers, _, Some(system)) => answers(s, system, k),
+        (Kind::Answers, _, Some(system)) => answers::list(&s.cards, system, k),
         (Kind::Backups, _, Some(system)) => backups(system, k),
+        _ if !s.loaded => note("Loading", k),
         _ => note("Could not read it", k),
     };
-    let mut list = col().w_full().pt(8.0).pb(16.0).child(body);
-    if let Some(l) = &s.line {
-        list = list.child(note(l.clone(), k).key("section-line"));
-    }
+    let list = col().w_full().pt(8.0).pb(16.0).child(body);
     col()
         .key("section")
         .w_full()
@@ -297,6 +196,7 @@ pub fn view(s: &Section, k: &Kit, back: bool, _device: &Device) -> El {
         .child(
             col()
                 .w_full()
+                .key("section-list")
                 .grow(1.0)
                 .min_h(0.0)
                 .scroll(ScrollSpec::default())
