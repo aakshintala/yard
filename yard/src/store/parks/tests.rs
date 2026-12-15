@@ -340,8 +340,8 @@ fn a_spec_gap_park_goes_to_the_filer_whatever_a_parks_list_holds() {
 }
 
 /// parks.md section 2 (yard#1244): a `spec_gap` park on a ticket no
-/// role filed goes to its repo's `import.triage` role, surveyor when the
-/// repo sets none; a role's filing still takes it first.
+/// role filed goes to its repo's triage role, surveyor when that is not a
+/// configured role; a role's filing still takes it first.
 #[test]
 fn a_spec_gap_park_on_an_unfiled_ticket_goes_to_the_repos_triage_role() {
     let roles = ["surveyor", "flywheel", "switchyard", "design"];
@@ -388,6 +388,22 @@ fn a_spec_gap_park_on_an_unfiled_ticket_goes_to_the_repos_triage_role() {
     // A `questions` park keeps its own row: the filer, else surveyor.
     let admin = store.new_ticket_by(Some("admin"), &yard).unwrap().id;
     assert_eq!(store.park_taker("questions", admin).unwrap(), "surveyor");
+}
+
+/// D-741-1: a repo the routing does not list falls back to `[console]
+/// triage`, not to surveyor.
+#[test]
+fn a_spec_gap_park_in_an_unlisted_repo_goes_to_the_console_triage_role() {
+    let roles = ["surveyor", "flywheel", "switchyard"];
+    let mut routed = routing(&roles, &[], &[]);
+    routed.triage = "switchyard".to_string();
+    let (store, _) = store();
+    let store = store.with_routing(routed);
+    let mut other = crate::store::testing::new_ticket("unlisted gap", &[]);
+    other.repo = "example/other".to_string();
+    let admin = store.new_ticket_by(Some("admin"), &other).unwrap().id;
+    let row = park(&store, admin, "spec_gap", "spec gap");
+    assert_eq!(taker(&store, admin, &row), "switchyard");
 }
 
 #[test]
