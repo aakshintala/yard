@@ -214,7 +214,8 @@ pub struct Repo {
     pub briefs: Option<PathBuf>,
     /// Where a build a job runs through `yard slot run` keeps its output
     /// (repos.md section 3): `slot`, the slot's directory through
-    /// `check_env`; `worktree`, the lane's worktree, taking only the slot.
+    /// `check_env`; `worktree`, the lane's worktree, taking only the slot;
+    /// `slot_copy`, the slot's own copy of the job's files.
     #[serde(default)]
     pub job_build_dir: JobBuildDir,
     /// The most a slot directory (`{slot_dir}`) may hold, in GB: one over it
@@ -238,6 +239,8 @@ pub enum JobBuildDir {
     #[default]
     Slot,
     Worktree,
+    /// The command runs in `{slot_dir}/src`, a copy of the job's worktree.
+    SlotCopy,
 }
 
 fn default_red_main_holds_merges() -> bool {

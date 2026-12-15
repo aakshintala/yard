@@ -6,6 +6,7 @@ mod error_counts;
 mod harness_waits;
 mod host_fit;
 mod limits;
+mod main_fix;
 mod main_read;
 mod main_red;
 mod outside_main;
