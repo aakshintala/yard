@@ -58,6 +58,7 @@ mod waits;
 pub use waits::{HeldFor, LaneKey, Refusal, Unplaced, placed_word, wait_waiting};
 
 mod admits;
+mod backup;
 mod fit;
 mod hosts;
 mod launch;
@@ -133,6 +134,9 @@ pub struct Dispatcher {
     lanes: Arc<dyn Lanes>,
     shared: Arc<Shared>,
     passes: Vec<JoinHandle<()>>,
+    /// The nightly push off the host, while one runs (contracts.md, the
+    /// store, "Off-host push").
+    push: Option<JoinHandle<()>>,
     /// When the next backup is due, on the clock's monotonic reading: now
     /// when none was tried, `backup_secs` after one written,
     /// `backup_retry_secs` after one that failed.
@@ -183,6 +187,7 @@ impl Dispatcher {
             lanes,
             shared,
             passes: Vec::new(),
+            push: None,
             next_backup: None,
             last_span_delete: None,
             last_poll: HashMap::new(),
@@ -262,10 +267,14 @@ impl Dispatcher {
         Ok(())
     }
 
-    /// Wait for every pass this dispatcher launched to end.
+    /// Wait for every pass this dispatcher launched, and the backup push,
+    /// to end.
     pub fn settle(&mut self) {
         for pass in self.passes.drain(..) {
             let _ = pass.join();
+        }
+        if let Some(push) = self.push.take() {
+            let _ = push.join();
         }
     }
 
@@ -365,119 +374,6 @@ impl Dispatcher {
         self.read_guards();
         backup?;
         Ok(launched?)
-    }
-
-    /// Write a backup when none was tried in this run of the service or the
-    /// next is due, then delete the oldest beyond `backup_keep`. The
-    /// schedule runs on the monotonic clock, read after the attempt ends:
-    /// `backup_secs` after a backup written, `backup_retry_secs` after one
-    /// that failed, however long the failing one took. A failure alerts the
-    /// owner, once a UTC day. The name carries the wall clock, so after the
-    /// wall clock steps back the new backup sorts first, and the prune never
-    /// deletes it.
-    fn backup(&mut self, now: Timestamp) -> Result<(), DispatchError> {
-        self.backup_by(now, Self::write_backup)
-    }
-
-    /// [`Dispatcher::backup`] with the attempt `write` makes.
-    fn backup_by(
-        &mut self,
-        now: Timestamp,
-        write: impl FnOnce(&Self, Timestamp) -> Result<(), DispatchError>,
-    ) -> Result<(), DispatchError> {
-        if self
-            .next_backup
-            .is_some_and(|next| self.clock.monotonic() < next)
-        {
-            return Ok(());
-        }
-        let written = write(self, now);
-        let service = &self.config.service;
-        let wait = match written {
-            Ok(()) => service.backup_secs,
-            Err(_) => service.backup_retry_secs,
-        };
-        self.next_backup = Some(self.clock.monotonic() + Duration::from_secs(wait));
-        if let Err(error) = &written {
-            let day = crate::store::format_at(Timestamp(now.0 - now.0.rem_euclid(DAY_MS)));
-            let key = format!("the store's backup on {}", &day[..10]);
-            let body = format!(
-                "{key} (UTC) failed: {error}. yardd tries again every {} s and alerts once a day.",
-                service.backup_retry_secs
-            );
-            if let Err(error) = self.store.alert_owner_once(None, &key, &body) {
-                eprintln!("yardd: alerting {key}: {error}");
-            }
-        }
-        written
-    }
-
-    /// Write one backup, check it opens and reads whole, and prune.
-    fn write_backup(&self, now: Timestamp) -> Result<(), DispatchError> {
-        let service = &self.config.service;
-        let dir = &service.backup_dir;
-        let error = |source| DispatchError::Backup {
-            path: dir.clone(),
-            source,
-        };
-        std::fs::create_dir_all(dir).map_err(error)?;
-        // After the wall clock steps back, `now` can name a backup kept from
-        // before the step, and `VACUUM INTO` refuses a file that exists.
-        let mut at = now.0;
-        while dir.join(format!("yard-{at}.db")).exists() {
-            at += 1;
-        }
-        let written = dir.join(format!("yard-{at}.db"));
-        self.store.backup_into(&written)?;
-        // A copy that does not read whole is no backup: it goes, so the
-        // prune never keeps it in place of a good one.
-        if let Err(source) = crate::store::check_backup(&written) {
-            let _ = std::fs::remove_file(&written);
-            return Err(DispatchError::Backup {
-                path: written,
-                source: std::io::Error::other(source),
-            });
-        }
-        // One `files/` beside the copies, synced after each (D-318-1 part 2).
-        crate::store::sync_files(&self.store.files_dir()?, &dir.join("files"))?;
-        let mut kept: Vec<(i64, PathBuf)> = std::fs::read_dir(dir)
-            .map_err(error)?
-            .filter_map(|entry| {
-                let path = entry.ok()?.path();
-                let name = path.file_name()?.to_str()?;
-                let at = name
-                    .strip_prefix("yard-")?
-                    .strip_suffix(".db")?
-                    .parse()
-                    .ok()?;
-                Some((at, path))
-            })
-            .filter(|(_, path)| *path != written)
-            .collect();
-        kept.sort();
-        // The one just written is kept whatever its name.
-        let extra = kept
-            .len()
-            .saturating_sub(service.backup_keep.saturating_sub(1));
-        for (_, path) in kept.into_iter().take(extra) {
-            std::fs::remove_file(&path).map_err(error)?;
-        }
-        // The copies taken before migrating, `yard-before-<migration>-<UTC
-        // time>.db`, are kept to the newest `backup_keep` of their own.
-        let mut before: Vec<(Timestamp, PathBuf)> = std::fs::read_dir(dir)
-            .map_err(error)?
-            .filter_map(|entry| {
-                let path = entry.ok()?.path();
-                let at = crate::store::pre_migration_copy_time(path.file_name()?.to_str()?)?;
-                Some((at, path))
-            })
-            .collect();
-        before.sort();
-        let extra = before.len().saturating_sub(service.backup_keep);
-        for (_, path) in before.into_iter().take(extra) {
-            std::fs::remove_file(&path).map_err(error)?;
-        }
-        Ok(())
     }
 }
 

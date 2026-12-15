@@ -1471,6 +1471,19 @@ test("System states each role with no daily budget whose posts started nothing, 
   assert.doesNotMatch(none.el("#thread").innerHTML, /no daily budget/);
 });
 
+test("System states a nightly backup push that failed, and one that has not worked in 25 hours, at the top", async () => {
+  const page = await systemAt(j => { j.trouble = [
+    { kind: "backup_push", role: null, count: 2, since: 1796205000000, topic: null },
+    { kind: "backup_push_stale", role: null, count: 1, since: 1796200000000, topic: null },
+  ]; });
+  const html = page.el("#thread").innerHTML;
+  assert.match(html, /The nightly backup push has failed at 2 destinations since \d\d:\d\d\./);
+  assert.match(html, /No nightly backup push has worked since \d\d:\d\d\./);
+  assert.ok(html.indexOf("nightly backup push") < html.indexOf("<h2>System</h2>"), "the lines are at the top");
+  const one = await systemAt(j => { j.trouble = [{ kind: "backup_push", role: null, count: 1, since: 1796205000000, topic: null }]; });
+  assert.match(one.el("#thread").innerHTML, /failed at 1 destination since/);
+});
+
 test("a paused yard is stated at the top with who paused and why, and the time once launching.since is served", async () => {
   const page = await systemAt(j => { j.launching = { on: false, paused_by: "owner", reason: "Upgrading the box tonight." }; });
   let html = page.el("#thread").innerHTML;

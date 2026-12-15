@@ -1352,6 +1352,32 @@ impl Console {
                 "topic": null,
             }));
         }
+        // The nightly push: a destination whose last push failed, from that
+        // failure, and no push that worked anywhere in 25 hours (contracts.md,
+        // the store, "Off-host push").
+        let destinations = &config.service.backup_push;
+        let pushes = store.backup_pushes(destinations)?;
+        let now = self.clock.now();
+        let pushed = super::backup_push::trouble(&pushes, destinations, now);
+        if let Some((count, since)) = pushed.failing {
+            trouble.push(json!({
+                "kind": "backup_push",
+                "role": null,
+                "count": count,
+                "since": since.0,
+                "topic": null,
+            }));
+        }
+        if let Some(since) = pushed.stale {
+            trouble.push(json!({
+                "kind": "backup_push_stale",
+                "role": null,
+                "count": 1,
+                "since": since.0,
+                "topic": null,
+            }));
+        }
+        let nightly = super::backup_push::nightly(&pushes, destinations);
         Ok(json!({
             "hosts": hosts,
             "repo_hosts": builds::repo_hosts(&store, &host_builds, &host_dirs)?,
@@ -1371,8 +1397,8 @@ impl Console {
             "backup": {
                 "last_at": newest_backup(&config.service.backup_dir).map(|at| at.0),
                 "target": "a directory on the yardd host",
-                "nightly_at": null,
-                "nightly_ok": null,
+                "nightly_at": nightly.at.map(|at| at.0),
+                "nightly_ok": nightly.ok,
             },
             "passkeys": passkeys,
             "recorded_answers": recorded_answers,
@@ -1451,18 +1477,12 @@ fn query_of(target: &str) -> &str {
     target.split_once('?').map_or("", |(_, query)| query)
 }
 
-/// The time of the newest `yard-<ms>.db` in `dir`.
+/// The time of the newest hourly copy in `dir`, `yard-<ms>.db.gz` or one
+/// from before gzip, `yard-<ms>.db`.
 fn newest_backup(dir: &Path) -> Option<Timestamp> {
     std::fs::read_dir(dir)
         .ok()?
-        .filter_map(|entry| {
-            let name = entry.ok()?.file_name();
-            let name = name.to_str()?;
-            name.strip_prefix("yard-")?
-                .strip_suffix(".db")?
-                .parse()
-                .ok()
-        })
+        .filter_map(|entry| crate::store::hourly_copy_time(entry.ok()?.file_name().to_str()?))
         .max()
         .map(Timestamp)
 }
