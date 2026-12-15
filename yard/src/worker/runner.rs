@@ -1377,6 +1377,9 @@ impl Runner {
                 GitCall::DiscardStrays { worktree, to } => {
                     json(serde_json::to_value(git.discard_strays(&worktree, &to)?))
                 }
+                GitCall::MoveBranch { worktree, from, to } => json(serde_json::to_value(
+                    git.move_branch(&worktree, &from, &to)?,
+                )),
                 GitCall::Tree { worktree, commit } => {
                     json(serde_json::to_value(git.tree(&worktree, &commit)?))
                 }
