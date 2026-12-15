@@ -178,6 +178,7 @@ pub fn authorize(
                 Owner | ReviewWorker => refuse("create a ticket"),
                 Lane(_) if new.priority.is_some() => refuse("set a ticket's priority"),
                 Lane(_) if new.fixes_main => refuse("mark a ticket as fixing main"),
+                Lane(_) if new.host.is_some() => refuse("mark a ticket for a host"),
                 Worker(_) => refuse(
                     "create a ticket: yardd files flake and host tickets itself, in the \
                      conductor's pass",
