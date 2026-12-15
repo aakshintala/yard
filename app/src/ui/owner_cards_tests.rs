@@ -207,7 +207,10 @@ fn ask_a_role_opens_its_page_with_the_cards_first_line_quoted() {
         t["posts"][0]["text"] = format!("{text}\n\nAsk flywheel: it is undoing the merge.").into();
     });
     let mut rt = opened(&fake, TALL);
-    assert!(shows(&rt, "Ask Flywheel"));
+    assert!(
+        shows(&rt, "Ask Flywheel") && shows(&rt, ASK),
+        "Ask has its line"
+    );
     click(&mut rt, "ask-60");
     let (place, draft) = read(&mut rt, |st| match st.top() {
         Screen::Channel(c) => Some((
@@ -308,4 +311,66 @@ fn an_alerts_own_dismiss_in_needs_you_sends_it_alone() {
         sent(&fake, "/api/needs-you/dismiss"),
         [json!({"topics": [215]})]
     );
+}
+
+#[test]
+fn a_held_push_offers_send_back_with_a_required_ruling() {
+    let fake = Arc::new(Fake::console());
+    serve(&fake, park("push"));
+    let mut rt = opened(&fake, TALL);
+    assert!(!has(&rt, "continue-60") && has(&rt, "hand-60") && has(&rt, "send-back-60"));
+    assert!(shows(&rt, SEND_BACK));
+    fake.answer_writes(200, r#"{"ok":true,"text":"Sent t-38 back"}"#);
+    click(&mut rt, "send-back-60");
+    click(&mut rt, "ticket-sheet-confirm");
+    assert!(sent(&fake, "/unpark").is_empty(), "a ruling is needed");
+    words(&mut rt, "edit it by hand");
+    click(&mut rt, "ticket-sheet-confirm");
+    assert_eq!(
+        sent(&fake, "/api/tickets/t-38/unpark"),
+        [json!({"note": "edit it by hand"})]
+    );
+    assert!(shows(&rt, "Sent t-38 back"));
+}
+
+#[test]
+fn a_dismiss_question_lapses_when_the_alerts_change() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = needs(&fake);
+    click(&mut rt, "dismiss-alerts");
+    rt.update(|st, _| {
+        if let Some(id) = dismissing_id(st) {
+            // The alerts went from the list while the question waited, then another came.
+            dismissing_at(st, id).unwrap().asking = Some(vec![999]);
+        }
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(
+        !has(&rt, "dismiss-alerts-ask"),
+        "a stale question is not asked"
+    );
+    assert!(has(&rt, "dismiss-alerts"));
+    click(&mut rt, "dismiss-alerts");
+    assert!(
+        has(&rt, "dismiss-alerts-ask"),
+        "a fresh question can be asked"
+    );
+}
+
+#[test]
+fn a_dismiss_lands_on_the_screen_that_sent_it() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = needs(&fake);
+    let id = read(&mut rt, dismissing_id).unwrap();
+    rt.update(move |st, _| {
+        dismissing_at(st, id).unwrap().sending = true;
+    });
+    // Leave Needs you before the answer; it lands on the screen that sent it, not on Home.
+    rt.update(|st, _| super::super::back(st));
+    rt.update(move |st, _| {
+        let home = dismissing_id(st).unwrap();
+        assert_ne!(home, id);
+        assert!(!dismissing_at(st, home).unwrap().sending);
+        assert!(dismissing_at(st, id).is_some_and(|d| d.sending));
+    });
 }
