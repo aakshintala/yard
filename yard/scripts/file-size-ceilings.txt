@@ -1225,6 +1225,8 @@
 1551 yard/src/ports/git/fake.rs
 # t-762: the wire carries a refused merge of main as its own error kind, with its case in the round-trip test of every kind
 1533 yard/src/worker/protocol.rs
+# t-765: service.lane_wait_move_secs joins FIXED, the key list and the shown values, with its 0-or-range bound and tests
+2189 yard/src/settings.rs
 # t-768: slot_copy: the guard runs the command in the slot's copy and copies back before it frees; the copy itself is in cli/slot_run/copy.rs; its guard-path tests are here too
 1756 yard/src/cli/slot_run.rs
 # t-768: a slot take answers whether the job's copy is copied back (none for a reviewer)
