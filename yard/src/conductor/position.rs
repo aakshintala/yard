@@ -134,6 +134,17 @@ pub fn place(shape: Shape, facts: &Facts, pr: Option<&PrRead>) -> Derived {
                 shape.limits.no_progress
             ),
         )
+    } else if let Some((head, count)) = &facts.same_head_checks
+        && *count >= shape.limits.no_progress
+    {
+        park(
+            next_step(shape, facts),
+            ParkReason::NoProgress,
+            format!(
+                "the last {} checks ran on {} and nothing else happened between them",
+                shape.limits.no_progress, head
+            ),
+        )
     } else if facts.merged || state == Some(PrState::Merged) || facts.close_reason.is_some() {
         Position::Run(Step::AfterMerge)
     } else if let Some(node) = shape.pipeline.gone(facts) {
