@@ -1236,4 +1236,94 @@ mod workflow_edit {
         world.run(ticket);
         assert!(held(&world, ticket)["question"].is_i64());
     }
+
+    /// D-816-1: a held push's head is kept in yardd's clone as
+    /// `refs/yard/parked/<branch>`; the park names that ref and the push a
+    /// role runs from yardd's host. The ref goes once the branch is pushed
+    /// with that head.
+    #[test]
+    fn a_held_push_keeps_its_head_in_yardds_clone_until_the_branch_has_it() {
+        let remote = Arc::new(Mutex::new(None));
+        let world = world(remote.clone());
+        let ticket = world.ticket(TicketKind::Task, &[]);
+        let edited = CI.replace("cargo test", "cargo test --all");
+        world.git.set_workflow_files(&[file(&edited, None)]);
+
+        let Outcome::Park(report) = world.run(ticket).outcome else {
+            panic!("expected a park");
+        };
+        let branch = format!("yard/{ticket}");
+        assert_eq!(world.git.parked(), [(branch.clone(), sha("c1"))]);
+        let parked = format!("refs/yard/parked/{branch}");
+        let push = format!("git -C clones/{REPO} push origin {parked}:refs/heads/{branch}");
+        for named in [format!("{parked} at c1"), push] {
+            assert!(report.seen.contains(&named), "{named}: {}", report.seen);
+        }
+        assert_eq!(
+            world.record(ticket)[3..],
+            ["check.done", "push.held", "parked"]
+        );
+
+        // The role pushed it from yardd's clone: the next pass drops the ref.
+        *remote.lock().unwrap() = Some(sha("c1"));
+        world.store.unpark(ticket, "switchyard", || Ok(())).unwrap();
+        world
+            .git
+            .set_workflow_files(&[file(&edited, Some(&edited))]);
+        assert_eq!(world.run(ticket), done());
+        assert_eq!(world.git.parked(), []);
+    }
+
+    /// D-816-1: a head that never reached yardd's clone is a
+    /// `parked_save.failed` event, and the park stands.
+    #[test]
+    fn a_head_that_does_not_reach_yardds_clone_is_recorded_and_the_park_stands() {
+        let world = world(Arc::new(Mutex::new(None)));
+        let ticket = world.ticket(TicketKind::Task, &[]);
+        let edited = CI.replace("cargo test", "cargo test --all");
+        world.git.set_workflow_files(&[file(&edited, None)]);
+        world.git.fail_next_save_parked();
+
+        let Outcome::Park(report) = world.run(ticket).outcome else {
+            panic!("expected a park");
+        };
+        assert_eq!(report.reason, ParkReason::WorkflowEdit);
+        assert!(report.seen.contains("never arrived"), "{}", report.seen);
+        assert!(report.seen.contains("yard park bundle"), "{}", report.seen);
+        assert_eq!(
+            world.record(ticket)[3..],
+            ["check.done", "push.held", "parked_save.failed", "parked"]
+        );
+        let events = world.store.events(ticket).unwrap();
+        let failed = events
+            .iter()
+            .find(|row| row.name == "parked_save.failed")
+            .unwrap();
+        assert_eq!(failed.payload["commit"], "c1");
+        assert_eq!(failed.payload["branch"], format!("yard/{ticket}"));
+        assert!(world.store.parked(ticket).unwrap());
+        assert_eq!(world.git.parked(), []);
+    }
+
+    /// D-816-1: closing the ticket deletes the head yardd's clone kept.
+    #[test]
+    fn a_closed_ticket_drops_the_head_yardds_clone_kept() {
+        let world = world(Arc::new(Mutex::new(None)));
+        let ticket = parked_edit(&world, None);
+        assert_eq!(world.git.parked().len(), 1);
+        world
+            .store
+            .request_close(
+                ticket,
+                "close.requested",
+                &serde_json::json!({"reason": "not wanted.", "by": "coordinator"}),
+            )
+            .unwrap();
+        world.run(ticket);
+        assert_eq!(
+            world.store.ticket(ticket).unwrap().state,
+            TicketState::Closed
+        );
+        assert_eq!(world.git.parked(), []);
+    }
 }

@@ -1475,8 +1475,9 @@ impl Runner {
                     repo,
                     outgoing,
                     whole,
+                    entire,
                 } => json(serde_json::to_value(
-                    git.bundle_with(&repo, ticket, outgoing, whole)?,
+                    git.bundle_with(&repo, ticket, outgoing, whole, entire)?,
                 )),
                 GitCall::ClosedWorkflows { repo } => {
                     json(serde_json::to_value(git.closed_workflows(&repo, ticket)?))

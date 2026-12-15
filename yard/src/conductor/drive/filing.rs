@@ -190,21 +190,39 @@ pub(super) fn close_workflow_seen(
 
 /// The park of a push held because it edits a workflow: what the taker
 /// pushes and how it releases it.
+///
+/// `kept` is where yardd's clone keeps the head (parks.md section 3b,
+/// D-816-1), or why it does not.
 pub(super) fn workflow_edit(
     step: Step,
     head: &CommitSha,
     edits: &super::super::WorkflowEdits,
     question: Option<i64>,
+    branch: &str,
+    kept: Result<PathBuf, String>,
 ) -> ParkReport {
     let paths = match edits.paths.is_empty() {
         true => "a workflow".to_string(),
         false => edits.paths.join(", "),
     };
-    let mut seen = format!(
-        "The push of {} edits {paths}. Push {} to the branch with `yard gh-token --workflows`, \
-         then `yard unpark`; yardd checks the remote branch is at it.",
-        head.0, head.0
-    );
+    let sha = &head.0;
+    let mut seen = match kept {
+        Ok(clone) => {
+            let parked = crate::ports::git::parked_ref(branch);
+            format!(
+                "The push of {sha} edits {paths}. yardd's clone holds it as {parked} at {sha}. \
+                 On yardd's host, a role whose credential has `workflows` (`yard gh-token \
+                 --workflows`) runs `git -C {} push origin {parked}:refs/heads/{branch}`, then \
+                 `yard unpark`; yardd checks the remote branch is at it.",
+                clone.display()
+            )
+        }
+        Err(error) => format!(
+            "The push of {sha} edits {paths}. yardd's clone could not keep it ({error}): get it \
+             with `yard park bundle`, push it to {branch} with `yard gh-token --workflows`, \
+             then `yard unpark`; yardd checks the remote branch is at it."
+        ),
+    };
     if let Some(question) = question {
         seen.push_str(&format!(
             "\nIt changes the `permissions:` of {}: push only after the owner approves \

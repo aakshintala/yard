@@ -162,6 +162,7 @@ impl Lanes for LiveLanes {
                 host: host.to_string(),
                 main: live.git.main.clone(),
                 lane_token: crate::ports::job_runner::remote::no_lane_token(),
+                home: live.git.clone(),
             }),
             false => Box::new(live.git),
         };
@@ -472,6 +473,7 @@ impl LiveLanes {
                 host: host.to_string(),
                 main: live.main.clone(),
                 lane_token: self.lane_token(),
+                home: live,
             }),
             false => Box::new(live),
         })
@@ -665,8 +667,9 @@ impl LiveLanes {
             true => Box::new(RemoteGit {
                 workers: self.workers.clone(),
                 host: host.to_string(),
-                main: live.main,
+                main: live.main.clone(),
                 lane_token: self.lane_token(),
+                home: live,
             }),
             false => Box::new(live),
         })

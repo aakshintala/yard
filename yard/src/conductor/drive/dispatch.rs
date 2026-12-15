@@ -217,7 +217,7 @@ impl Conductor<'_> {
                         remote,
                         &edits,
                     )?;
-                    return Err(Halt::Park(workflow_edit(step, head, &edits, question)));
+                    return Err(self.park_held(step, ticket, head, &edits, question, &branch));
                 }
                 // An open PR's body is written again at every push: the
                 // latest fix's blocks and the role decisions recorded since
@@ -243,7 +243,7 @@ impl Conductor<'_> {
                     let branch = pr_branch(ticket, worktree);
                     self.store
                         .hold_push(self.held(ticket.id), head, &branch, remote, &edits)?;
-                    return Err(Halt::Park(workflow_edit(step, head, &edits, None)));
+                    return Err(self.park_held(step, ticket, head, &edits, None, &branch));
                 }
                 let commit = match (pushed, &ticket.branch) {
                     (Err(PortError::BranchMissing { .. }), Some(branch)) => {
@@ -255,6 +255,8 @@ impl Conductor<'_> {
                 // `permissions:`: a question a held push asked the owner is
                 // closed as withdrawn (parks.md section 3b).
                 self.store.withdraw_permissions(ticket.id)?;
+                // The branch is at the head a held push kept, if any.
+                self.drop_parked(ticket, worktree, &commit)?;
                 Event::Pushed { commit }
             }
             Step::OpenPr => {
@@ -563,5 +565,52 @@ impl Conductor<'_> {
             slot: None,
         };
         self.job(step, run, &spec, on)
+    }
+
+    /// The `workflow_edit` park of a held push, after keeping its `head` in
+    /// yardd's own clone as the parked ref of `branch` (parks.md section 3b,
+    /// D-816-1). A head the clone could not keep is recorded as
+    /// `parked_save.failed` and the park stands; only the store failing
+    /// halts the pass otherwise. Out of `step`, whose frame is at its limit.
+    fn park_held(
+        &self,
+        step: Step,
+        ticket: &Ticket,
+        head: &CommitSha,
+        edits: &super::super::WorkflowEdits,
+        question: Option<i64>,
+        branch: &str,
+    ) -> Halt {
+        let kept = match self.git.save_parked(&ticket.repo, ticket.id, head, branch) {
+            Ok(clone) => Ok(clone),
+            Err(error) => {
+                let error = error.to_string();
+                let payload =
+                    serde_json::json!({ "commit": head.0, "branch": branch, "error": error });
+                if let Err(halt) = self.store.append_held(
+                    self.held(ticket.id),
+                    crate::store::PARKED_SAVE_FAILED,
+                    &payload,
+                ) {
+                    return halt.into();
+                }
+                Err(error)
+            }
+        };
+        Halt::Park(workflow_edit(step, head, edits, question, branch, kept))
+    }
+
+    /// Drop the head a held push kept for the lane's branch once the branch
+    /// is at `commit` (D-816-1).
+    fn drop_parked(
+        &self,
+        ticket: &Ticket,
+        lane: &Worktree,
+        commit: &CommitSha,
+    ) -> Result<(), Halt> {
+        let branch = pr_branch(ticket, lane);
+        Ok(self
+            .git
+            .delete_parked(&ticket.repo, &branch, Some(commit))?)
     }
 }

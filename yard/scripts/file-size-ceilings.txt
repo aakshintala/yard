@@ -1193,8 +1193,8 @@
 1809 app/src/ui_tests.rs
 # t-802: the worker protocol's FollowUp and UndoRenumber calls and the merge commit a renumber reads
 1513 yard/src/worker/protocol.rs
-# t-802: the runner dispatches the FollowUp and UndoRenumber calls
-1803 yard/src/worker/runner.rs
+# t-816: the runner passes the self-contained bundle flag on
+1804 yard/src/worker/runner.rs
 # t-802: the folded resolutions carry merge_commit and the follow-up commits
 1968 yard/tests/position_fold.rs
 # t-659: the unset park_clean clear skips a target holding tracked files, and its test (F-3512)
@@ -1224,10 +1224,10 @@
 1715 yard/src/store/mod.rs
 # t-350: readiness work (the build commit in the worker protocol's VERSION, with its test) grew this file
 1527 yard/src/worker/protocol.rs
-# t-762: the fake's merge_main answers a refused merge (MergeBlocked), so the conductor's park on it is tested beside the other merge_main answers
-1551 yard/src/ports/git/fake.rs
-# t-762: the wire carries a refused merge of main as its own error kind, with its case in the round-trip test of every kind
-1533 yard/src/worker/protocol.rs
+# t-816: the fake keeps a held push's head as yardd's parked ref, and can fail that save
+1599 yard/src/ports/git/fake.rs
+# t-816: a bundle call can ask for a self-contained bundle, for yardd's clone
+1538 yard/src/worker/protocol.rs
 # t-765: service.lane_wait_move_secs joins FIXED, the key list and the shown values, with its 0-or-range bound and tests
 2189 yard/src/settings.rs
 # t-768: slot_copy: the guard runs the command in the slot's copy and copies back before it frees; the copy itself is in cli/slot_run/copy.rs; its guard-path tests are here too
@@ -1238,8 +1238,8 @@
 1717 yard/src/store/mod.rs
 # t-552: the fake reads main's state at a commit and a red run's attempt
 1515 yard/src/ports/github/fake.rs
-# t-757: declares the finding_causes module and re-exports CauseReason and CauseSet
-1719 yard/src/store/mod.rs
+# t-816: re-exports the parked_save.failed event name
+1727 yard/src/store/mod.rs
 # t-741: the import reads the repo triage role from Config::repo_triage, carried on its settings, and the poll's ticket takes it as an argument; a test that an omitted key parks for the console triage role
 2635 yard/src/import.rs
 # t-789: the break-glass /pause page's route; its page and script live in console/actions.rs

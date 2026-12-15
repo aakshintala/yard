@@ -79,6 +79,10 @@ pub struct FakeGit {
     closed_held: RefCell<Vec<String>>,
     /// Each bundle `bundle_commit` wrote: the ticket and the commit.
     bundles: RefCell<Vec<(TicketId, CommitSha)>>,
+    /// yardd's clone's parked refs: each branch and the head it keeps.
+    parked: RefCell<Vec<(String, CommitSha)>>,
+    /// The next `save_parked` fails, as a bundle that never arrived.
+    fail_save_parked: Cell<bool>,
     /// The next `save_closed` is refused for want of `workflows`, though
     /// no compare saw a workflow change.
     refuse_save_workflows: Cell<bool>,
@@ -233,6 +237,8 @@ impl FakeGit {
             closed_workflows: RefCell::new(Vec::new()),
             closed_held: RefCell::new(Vec::new()),
             bundles: RefCell::new(Vec::new()),
+            parked: RefCell::new(Vec::new()),
+            fail_save_parked: Cell::new(false),
             refuse_save_workflows: Cell::new(false),
             not_on_main: RefCell::new(Vec::new()),
             absent_lines: RefCell::new(Vec::new()),
@@ -474,6 +480,16 @@ impl FakeGit {
     /// the compare did not see.
     pub fn refuse_next_save_for_workflows(&self) {
         self.refuse_save_workflows.set(true);
+    }
+
+    /// Make the next `save_parked` fail.
+    pub fn fail_next_save_parked(&self) {
+        self.fail_save_parked.set(true);
+    }
+
+    /// The parked refs in yardd's clone: each branch and its head.
+    pub fn parked(&self) -> Vec<(String, CommitSha)> {
+        self.parked.borrow().clone()
     }
 
     /// Every bundle `bundle_commit` wrote, oldest first.
@@ -1516,6 +1532,38 @@ impl Git for FakeGit {
         }
         self.bundles.borrow_mut().push((ticket, commit.clone()));
         Ok(format!("bundle {ticket} {}", commit.0).into_bytes())
+    }
+
+    /// yardd's clone is `clones/<repo>`.
+    fn save_parked(
+        &self,
+        repo: &str,
+        ticket: TicketId,
+        commit: &CommitSha,
+        branch: &str,
+    ) -> Result<PathBuf, PortError> {
+        if self.fail_save_parked.replace(false) {
+            let message = format!("the bundle of {ticket}'s head never arrived");
+            return Err(PortError::Failed {
+                port: "git",
+                message,
+            });
+        }
+        let mut parked = self.parked.borrow_mut();
+        parked.retain(|(kept, _)| kept != branch);
+        parked.push((branch.to_string(), commit.clone()));
+        Ok(PathBuf::from(format!("clones/{repo}")))
+    }
+
+    fn delete_parked(
+        &self,
+        _repo: &str,
+        branch: &str,
+        commit: Option<&CommitSha>,
+    ) -> Result<(), PortError> {
+        let mut parked = self.parked.borrow_mut();
+        parked.retain(|(kept, head)| kept != branch || commit.is_some_and(|c| c != head));
+        Ok(())
     }
 }
 

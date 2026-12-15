@@ -130,6 +130,13 @@ impl Conductor<'_> {
             let branch = self.git.delete_branch(&ticket.repo, ticket.id, imported)?;
             self.append(ticket.id, &Event::BranchDeleted { branch })?;
         }
+        // A held push's head yardd's clone kept is dropped with the ticket.
+        let branch = match (&ticket.branch, &facts.worktree) {
+            (Some(branch), _) => branch.clone(),
+            (None, Some(lane)) => lane.branch.clone(),
+            (None, None) => format!("yard/{}", ticket.id),
+        };
+        self.git.delete_parked(&ticket.repo, &branch, None)?;
         // Closing, the event and the release are one transaction: a closed
         // ticket with no `after_merge.done` could never be claimed again to
         // finish.
