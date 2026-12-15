@@ -904,6 +904,14 @@ impl Git for LiveGit {
         let copy = PathBuf::from(copy);
         // No index yet: git starts the copy empty.
         let _ = fs::copy(&index, &copy);
+        // The copy is dated far in the past, so git takes every entry as
+        // racy and compares the file's content, not only its stat data: a
+        // rewrite of the same size in the same timestamp tick as the
+        // entry's add would otherwise look clean (t-841).
+        if let Ok(file) = fs::File::options().write(true).open(&copy) {
+            let past = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1);
+            let _ = file.set_modified(past);
+        }
         let env = [("GIT_INDEX_FILE", copy.as_os_str())];
         let result = (|| {
             self.git_env(&worktree.path, &["add", "--intent-to-add", "--", "."], &env)?;
