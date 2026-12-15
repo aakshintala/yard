@@ -251,8 +251,9 @@ fn run_with(
 /// The `check_env` entries for the slot yardd answered with: filled for
 /// it under `job_build_dir = "slot"`, after making `{cache}` and
 /// `{slot_dir}` in the lane's host; under `worktree`, the entries with no
-/// placeholder. Run by the guard once it holds the slot.
-fn slot_env(taken: &Value) -> Result<Vec<String>, CliError> {
+/// placeholder; under `slot_copy`, filled, with the slot's copy made ready.
+/// Run by the guard once it holds the slot.
+fn slot_env(taken: &Value, top: &Path) -> Result<(Vec<String>, Option<SlotCopy>), CliError> {
     let entries: Vec<String> = taken["check_env"]
         .as_array()
         .into_iter()
@@ -260,30 +261,47 @@ fn slot_env(taken: &Value) -> Result<Vec<String>, CliError> {
         .filter_map(|entry| entry.as_str().map(str::to_string))
         .collect();
     if taken["job_build_dir"].as_str() == Some("worktree") {
-        return Ok(fill_check_env(&entries, None));
+        return Ok((fill_check_env(&entries, None), None));
     }
     let repo = taken["repo"].as_str().unwrap_or_default();
     let slot = taken["slot"]
         .as_u64()
         .and_then(|slot| u32::try_from(slot).ok())
         .ok_or_else(|| CliError::Service("yardd's slot answer holds no slot".to_string()))?;
-    let worktrees = worktrees_root(repo)?;
+    let worktrees = worktrees_root_of(top, repo)?;
     let paths = SlotPaths::new(&worktrees, Path::new(repo), slot);
     paths
         .make(taken["cache_max_gb"].as_u64())
         .map_err(|error| CliError::Usage(format!("making the slot's directory: {error}")))?;
-    Ok(fill_check_env(&entries, Some(&paths)))
+    let mut env = fill_check_env(&entries, Some(&paths));
+    if taken["job_build_dir"].as_str() != Some("slot_copy") {
+        return Ok((env, None));
+    }
+    let copy_back = taken["copy_back"].as_bool().unwrap_or(true);
+    let copy = SlotCopy::prepare(top, &paths.slot_dir, copy_back)
+        .map_err(|error| CliError::Usage(format!("making the slot's copy: {error}")))?;
+    env.push(copy::NO_GIT_LOCKS.to_string());
+    Ok((env, Some(copy)))
 }
 
-/// The worktrees root of the lane this runs in: the lane's worktree is
-/// `<worktrees>/<owner>/<name>/<ticket>`, and `repo` is `<owner>/<name>`.
-fn worktrees_root(repo: &str) -> Result<PathBuf, CliError> {
+/// The top of the git worktree the caller runs in.
+fn worktree_top() -> Result<PathBuf, CliError> {
     let top = Process::new("git")
         .args(["rev-parse", "--show-toplevel"])
         .stderr(Stdio::null())
         .output()
         .map_err(|error| CliError::Usage(format!("running git: {error}")))?;
-    let top = PathBuf::from(String::from_utf8_lossy(&top.stdout).trim());
+    Ok(PathBuf::from(String::from_utf8_lossy(&top.stdout).trim()))
+}
+
+/// The worktrees root of the lane this runs in: the lane's worktree is
+/// `<worktrees>/<owner>/<name>/<ticket>`, and `repo` is `<owner>/<name>`.
+fn worktrees_root(repo: &str) -> Result<PathBuf, CliError> {
+    worktrees_root_of(&worktree_top()?, repo)
+}
+
+/// As [`worktrees_root`], for the worktree whose top is `top`.
+fn worktrees_root_of(top: &Path, repo: &str) -> Result<PathBuf, CliError> {
     let lane = top.parent().filter(|parent| parent.ends_with(repo));
     lane.and_then(|lane| lane.parent()?.parent())
         .map(Path::to_path_buf)
@@ -656,6 +674,8 @@ pub fn guard_main(args: &[std::ffi::OsString]) -> i32 {
     // The command's peak memory, sampled from its start until its slot is
     // freed (repos.md section 6).
     let sampler = std::cell::RefCell::new(None::<Sampler>);
+    // The slot's copy under `job_build_dir = "slot_copy"`, once made.
+    let slot_copy = copy::Hold::default();
     let unmark = || {
         if let Ok(worktrees) = &worktrees {
             unmark_guard(worktrees, &key);
@@ -701,9 +721,15 @@ pub fn guard_main(args: &[std::ffi::OsString]) -> i32 {
             },
             late: &|| out_of_time(taken, "the slot's directory was not ready in time"),
             env: &|| {
-                serde_json::from_str::<Value>(&taken.to_string_lossy())
+                let (env, made) = serde_json::from_str::<Value>(&taken.to_string_lossy())
                     .map_err(|error| CliError::Usage(format!("the slot's answer: {error}")))
-                    .and_then(|taken| slot_env(&taken))
+                    .and_then(|taken| slot_env(&taken, &worktree_top()?))?;
+                slot_copy.set(made);
+                Ok(env)
+            },
+            dir: &|| {
+                let cwd = std::env::current_dir().ok()?;
+                slot_copy.dir(&cwd)
             },
             // The guard's own pid was recorded before the claim; now the
             // command's group is, so a guard killed meanwhile does not let
@@ -727,6 +753,8 @@ pub fn guard_main(args: &[std::ffi::OsString]) -> i32 {
                 })
             },
             free: &|| {
+                // Before the slot is freed: another build may take its copy.
+                slot_copy.copy_back();
                 unmark();
                 let peak = sampler.take().and_then(Sampler::stop);
                 free_slot(&key, config, peak);
@@ -734,7 +762,7 @@ pub fn guard_main(args: &[std::ffi::OsString]) -> i32 {
         },
     );
     unmark();
-    code
+    slot_copy.code(code)
 }
 
 /// Write the guard file of `key` under the lane's worktrees root; whether it
@@ -775,6 +803,9 @@ struct Steps<'a> {
     record: &'a dyn Fn() -> bool,
     claim: &'a dyn Fn() -> Claimed,
     env: &'a dyn Fn() -> Result<Vec<String>, CliError>,
+    /// Where the command runs, asked once the environment is made; `None`:
+    /// the caller's directory.
+    dir: &'a dyn Fn() -> Option<PathBuf>,
     /// The command's process group is running: its id. Whether it was
     /// recorded.
     started: &'a dyn Fn(libc::pid_t) -> bool,
@@ -830,6 +861,9 @@ fn run_guarded(
         (steps.free)();
         return EXIT_CALLER_GONE;
     }
+    if let Some(dir) = (steps.dir)() {
+        command.current_dir(dir);
+    }
     for entry in &env {
         if let Some((name, value)) = entry.split_once('=') {
             command.env(name, value);
@@ -870,6 +904,8 @@ fn watch_caller(gone: mpsc::Sender<()>) {
 
 mod bound;
 pub(super) use bound::run as run_bounded;
+mod copy;
+use copy::SlotCopy;
 
 #[cfg(test)]
 mod tests {
@@ -1111,6 +1147,7 @@ mod tests {
                 },
                 free: &|| note("free"),
                 late: &|| true,
+                dir: &|| None,
             },
         );
         assert_eq!(code, EXIT_NO_SLOT);
@@ -1388,6 +1425,7 @@ mod tests {
                 },
                 free: &|| note("free"),
                 late: &|| false,
+                dir: &|| None,
             },
         );
         let events = events.into_inner();
@@ -1468,11 +1506,120 @@ mod tests {
                 },
                 free: &|| note("free"),
                 late: &|| false,
+                dir: &|| None,
             },
         );
         assert_eq!(code, 1);
         assert_eq!(*events.borrow(), ["free"]);
         assert!(!ran.exists());
+    }
+
+    /// A lane worktree at `<root>/worktrees/o/r/t-1` with one tracked file in
+    /// `sub`, the lane's place for `yard slot run`.
+    fn copy_lane(root: &Path) -> PathBuf {
+        let lane = root.join("worktrees/o/r/t-1");
+        std::fs::create_dir_all(lane.join("sub")).unwrap();
+        let git = |args: &[&str]| {
+            let out = crate::testing::command("git")
+                .arg("-C")
+                .arg(&lane)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{args:?}");
+        };
+        git(&["init", "--quiet", "-b", "main"]);
+        git(&["config", "user.name", "Yard"]);
+        git(&["config", "user.email", "yard@example.invalid"]);
+        std::fs::write(lane.join("sub/f.txt"), "plain\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "--quiet", "-m", "base"]);
+        lane
+    }
+
+    /// Run `script` through the guard's steps under `slot_copy`, for a caller
+    /// in `lane/sub`; the guard's code, and the events with what the
+    /// worktree's `sub/f.txt` held at each.
+    fn copy_run(lane: &Path, copy_back: bool, script: &str) -> (i32, Vec<String>) {
+        let taken = serde_json::json!({
+            "repo": "o/r", "slot": 1, "job_build_dir": "slot_copy",
+            "check_env": ["WARM={slot_dir}/warm"], "copy_back": copy_back,
+        });
+        let events = std::cell::RefCell::new(Vec::new());
+        let hold = copy::Hold::default();
+        let (_gone, rx) = mpsc::channel::<()>();
+        let mut command = Process::new("sh");
+        command.args(["-c", script]);
+        let code = run_guarded(
+            &mut command,
+            None,
+            &rx,
+            &Steps {
+                record: &|| true,
+                claim: &|| Claimed::Taken,
+                env: &|| {
+                    let (env, made) = slot_env(&taken, lane)?;
+                    hold.set(made);
+                    Ok(env)
+                },
+                dir: &|| hold.dir(&lane.join("sub")),
+                started: &|_| true,
+                free: &|| {
+                    hold.copy_back();
+                    let seen = std::fs::read_to_string(lane.join("sub/f.txt")).unwrap_or_default();
+                    events.borrow_mut().push(format!("free {}", seen.trim()));
+                },
+                late: &|| false,
+            },
+        );
+        (hold.code(code), events.into_inner())
+    }
+
+    #[test]
+    fn under_slot_copy_the_command_runs_in_the_copy_and_its_changes_come_back_before_the_free() {
+        let root = crate::testing::TempDir::new("slot", "copy-guard");
+        let lane = copy_lane(&root);
+        let slot_dir = root.join("worktrees/.cache/o/r/slot-1");
+        let script = "pwd > here.txt; echo \"$GIT_OPTIONAL_LOCKS $WARM\" > env.txt; \
+                      echo formatted > f.txt";
+        let (code, events) = copy_run(&lane, true, script);
+        assert_eq!(code, 0);
+        // The rewrite is in the worktree when the slot frees.
+        assert_eq!(events, ["free formatted"]);
+        let read = |path: &str| std::fs::read_to_string(lane.join(path)).unwrap();
+        let here = read("sub/here.txt");
+        let here = std::fs::canonicalize(here.trim()).unwrap();
+        assert_eq!(
+            here,
+            std::fs::canonicalize(slot_dir.join("src/sub")).unwrap()
+        );
+        assert_eq!(
+            read("sub/env.txt").trim(),
+            format!("0 {}/warm", slot_dir.display())
+        );
+        assert!(slot_dir.join("src/.git").is_file());
+    }
+
+    #[test]
+    fn under_slot_copy_a_reviewer_s_changes_stay_in_the_copy() {
+        let root = crate::testing::TempDir::new("slot", "copy-guard-reviewer");
+        let lane = copy_lane(&root);
+        let (code, events) = copy_run(&lane, false, "echo rewritten > f.txt");
+        assert_eq!(code, 0);
+        assert_eq!(events, ["free plain"]);
+    }
+
+    #[test]
+    fn a_command_whose_changes_cannot_be_copied_back_does_not_succeed_and_the_slot_frees() {
+        let root = crate::testing::TempDir::new("slot", "copy-guard-failing");
+        let lane = copy_lane(&root);
+        let script = format!(
+            "echo made > made.txt; rm -rf {0}; touch {0}",
+            lane.display()
+        );
+        let (code, events) = copy_run(&lane, true, &script);
+        assert_eq!(code, 1);
+        assert_eq!(events.len(), 1, "the slot is freed once");
     }
 
     #[test]
