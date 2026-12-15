@@ -296,6 +296,18 @@ A `check` or `command` that exits 75 did not run: the build slot's wait ran out 
 
 A job runs only the tests for the code it changed, through `yard slot run`, as evidence it works: a module filter, one test file, one named test, or the one browser test that covers the change in place of all of `console/check.sh`. Those are examples, not the rule. The whole suite runs on main after merge, not before, so the tests the job runs are the only tests the change gets before it merges; the job does not run the whole suite. The build and fix briefs say so, and the job names each test it ran, with its command and result, in its handoff's `check`, which becomes the PR body's How to check. New behaviour gets a new or changed test, named there; a test for the change that also fails on main is named as such and not fixed. The reviewer reads the named tests against the diff, and a claim with no test or a weak one is a finding. Those runs write no receipt: they are the job's own evidence, and the check yard runs is the record.
 
+### A red main files its fix
+
+Since the whole suite runs on main only after merge, a break it finds (in practice a macOS-only one, from `check-macos`) is fixed forward through a ticket: no revert, no merge hold beyond order.md section 4's. yardd files that ticket (t-552). It acts when main is red by its `main_checks` on a finished push run, the read of order.md section 4, "Which run decides main"; a run still going files nothing. It reads the head's failed jobs' logs, takes the failing test names with the repo's `failed_test_pattern` (the libtest line when it has none; the counted failed checks' names when the logs name no test), and reads back up to 30 of main's commits for the newest whose push runs passed. Each head is read once: a run already filed or noted is skipped.
+
+A run is matched against yardd's open fix tickets by those names (D-552-1):
+
+1. Overlap adds. A run that shares at least one failing name with an open `fixes_main` ticket's list adds to that ticket, the oldest when several overlap, and its new names join the list. A run that shares no name with any open one files its own ticket: a second, different break gets its own fix.
+2. Only an open ticket is added to. A closed ticket is never reopened. A red run after its fix landed files a new ticket whose body begins "Red again after t-<n>".
+3. "Adds to" is a `yard note` from yardd on the ticket: the run and its head commit, the range since the last green run, and the names new to the list. The ticket's body is not rewritten. The list the match reads is kept by yardd beside the ticket, never parsed from the body: `main_fix.filed` {`commit`, `tests`} and `main_fix.noted` {`commit`, `tests`, the new names} on the ticket's record, whose union is the list.
+
+A new ticket is a bug filed by yardd, `urgent` and marked `fixes_main` (order.md section 4), in one transaction with its `main_fix.filed`. Its body names the run and its failed checks, the range `<green>..<head>` with the commits in it (or says no green run was found in the 30), the failing tests, and the last 40 lines of each counted job's log. A green run closes nothing: the ticket closes when its fix merges, like any other.
+
 ## 6. Measures
 
 The trial of this design needs these numbers, each from the store:

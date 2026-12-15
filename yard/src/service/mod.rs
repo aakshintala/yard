@@ -38,7 +38,7 @@ use serde::Serialize;
 use crate::cli::{LivePorts, live_ports as direct_ports};
 use crate::conductor::{self, Conductor, ConductorError, Report};
 use crate::config::{Config, ConfigError};
-use crate::dispatcher::{self, Dispatcher};
+use crate::dispatcher::{self, Dispatcher, MainRun};
 use crate::ports::PortError;
 use crate::ports::clock::{Clock, SystemClock};
 use crate::ports::git::Git;
@@ -427,6 +427,16 @@ pub trait Lanes: Send + Sync {
     /// the alert of a red main. None where they cannot be read.
     fn main_failed(&self, _repo: &str) -> Result<Vec<Check>, ConductorError> {
         Ok(Vec::new())
+    }
+
+    /// Main's red run for its fix ticket (pipeline.md section 5), unless
+    /// `filed` says its head was. None where it cannot be read.
+    fn main_run(
+        &self,
+        _: &str,
+        _: &dispatcher::Filed<'_>,
+    ) -> Result<Option<MainRun>, ConductorError> {
+        Ok(None)
     }
 
     /// The newest runs of `workflow` on `branch`, for the release hold
@@ -1392,6 +1402,15 @@ impl Lanes for LiveLanes {
     fn main_failed(&self, repo: &str) -> Result<Vec<Check>, ConductorError> {
         let live = live_ports(&self.config.get(), &self.yard, Some(repo), &self.tokens)?;
         Ok(live.github.base_failed(repo)?)
+    }
+
+    fn main_run(
+        &self,
+        repo: &str,
+        filed: &dispatcher::Filed<'_>,
+    ) -> Result<Option<MainRun>, ConductorError> {
+        let live = live_ports(&self.config.get(), &self.yard, Some(repo), &self.tokens)?;
+        Ok(dispatcher::read_main_run(&live.github, repo, filed)?)
     }
 
     fn allows_auto_merge(&self, repo: &str) -> Result<bool, ConductorError> {

@@ -1213,3 +1213,7 @@
 1811 app/src/ui_tests.rs
 # t-802: the fake git names the commits after a merge, makes a merge read clean and undoes a renumber commit
 1536 yard/src/ports/git/fake.rs
+# t-552: the lanes read main's red run, for the fix ticket yardd files
+2823 yard/src/service/mod.rs
+# t-552: the store names the fix records of a red main
+1701 yard/src/store/mod.rs

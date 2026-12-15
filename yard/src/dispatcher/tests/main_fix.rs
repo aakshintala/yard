@@ -1,0 +1,255 @@
+//! A red main files its fix (pipeline.md section 5, "A red main files its
+//! fix"): one urgent `fixes_main` ticket per breakage, later red runs that
+//! share a failing test noted on it, a closed one never reopened.
+
+use super::*;
+use crate::ports::github::fake::FakeGitHub;
+use crate::ports::github::{Check, CommitCi, GitHub};
+use crate::types::{CommitSha, Priority};
+
+/// Main is red at `head`, its check `test` failing with `log`; the commits
+/// of `history` are main's, newest first. `Pending` reads a run not done.
+struct RedRun {
+    ci: Mutex<BaseCi>,
+    head: Mutex<String>,
+    log: Mutex<String>,
+    history: Mutex<Vec<(CommitSha, CommitCi)>>,
+}
+
+impl RedRun {
+    fn new() -> RedRun {
+        RedRun {
+            ci: Mutex::new(BaseCi::Red),
+            head: Mutex::new(String::new()),
+            log: Mutex::new(String::new()),
+            history: Mutex::new(Vec::new()),
+        }
+    }
+
+    /// Main red at `head`, which follows the red `reds` and the green
+    /// `green`, with the libtest lines failing `tests`.
+    fn red(&self, head: &str, reds: &[&str], green: &str, tests: &[&str]) {
+        *self.head.lock().unwrap() = head.to_string();
+        let lines: Vec<String> = tests
+            .iter()
+            .map(|test| format!("test {test} ... FAILED"))
+            .collect();
+        *self.log.lock().unwrap() =
+            format!("running {} tests\n{}\n", tests.len(), lines.join("\n"));
+        let sha = |s: &str| CommitSha(s.to_string());
+        let mut history = vec![(sha(head), CommitCi::Ended("failure".to_string()))];
+        history.extend(
+            reds.iter()
+                .map(|red| (sha(red), CommitCi::Ended("failure".to_string()))),
+        );
+        history.push((sha(green), CommitCi::Green));
+        *self.history.lock().unwrap() = history;
+    }
+
+    fn github(&self) -> FakeGitHub {
+        let github = FakeGitHub::new();
+        let head = self.head.lock().unwrap().clone();
+        github.set_main_red(&head, &["test"]);
+        github.add_failed_log(&CommitSha(head), "test", &self.log.lock().unwrap());
+        github.set_history(self.history.lock().unwrap().clone());
+        github
+    }
+}
+
+impl Lanes for RedRun {
+    fn pass(&self, _: TicketId, _: &Shared) -> Result<Report, ConductorError> {
+        unreachable!("no ticket to launch")
+    }
+
+    fn main_ci(&self, _: &str) -> Result<BaseCi, ConductorError> {
+        Ok(*self.ci.lock().unwrap())
+    }
+
+    fn main_failed(&self, repo: &str) -> Result<Vec<Check>, ConductorError> {
+        Ok(self.github().base_failed(repo)?)
+    }
+
+    fn main_run(
+        &self,
+        repo: &str,
+        filed: &crate::dispatcher::Filed<'_>,
+    ) -> Result<Option<MainRun>, ConductorError> {
+        Ok(read_main_run(&self.github(), repo, filed)?)
+    }
+
+    fn adopt(
+        &self,
+        _: TicketId,
+        _: &str,
+        _: &str,
+        _: bool,
+    ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
+        unreachable!("no adoption in this test")
+    }
+}
+
+/// A dispatcher over `lanes` and its store.
+fn red_main(name: &str, lanes: Arc<RedRun>) -> (Dispatcher, Store, TempDir) {
+    let (config, dir) = config(name);
+    let clock: Arc<dyn Clock> =
+        Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+    let store = Store::open(&config.database, clock.clone()).unwrap();
+    let dispatcher = Dispatcher::new(config, clock, lanes, Arc::new(Shared::new(1))).unwrap();
+    (dispatcher, store, dir)
+}
+
+/// The tickets yardd filed for main, oldest first.
+fn fixes(store: &Store) -> Vec<crate::store::Ticket> {
+    store
+        .list_tickets()
+        .unwrap()
+        .into_iter()
+        .filter(|ticket| ticket.title.starts_with("Main is red at"))
+        .collect()
+}
+
+/// The notes yardd wrote on `ticket`.
+fn notes(store: &Store, ticket: TicketId) -> Vec<String> {
+    store
+        .ticket_decision_posts(ticket)
+        .unwrap()
+        .into_iter()
+        .filter(|post| post.sender == "yardd")
+        .map(|post| post.body)
+        .collect()
+}
+
+/// A failed push run files one urgent ticket marked `fixes_main`, naming
+/// the run, the range since the last green run and the failing tests with
+/// their output; more ticks at that head file nothing more.
+#[test]
+fn a_red_run_files_one_urgent_ticket_with_its_range_and_tests() {
+    let lanes = Arc::new(RedRun::new());
+    lanes.red("ccc333", &["bbb222"], "aaa111", &["net::a", "net::b"]);
+    let (mut dispatcher, store, _dir) = red_main("fix-files", lanes.clone());
+    for _ in 0..3 {
+        dispatcher.tick().unwrap();
+    }
+    let filed = fixes(&store);
+    assert_eq!(filed.len(), 1, "one ticket for one run");
+    let fix = &filed[0];
+    assert!(fix.fixes_main);
+    assert_eq!(fix.priority, Priority::Urgent);
+    assert_eq!(fix.title, "Main is red at ccc333: net::a and 1 more");
+    for part in [
+        "ccc333",
+        "test (run 9)",
+        "aaa111..ccc333",
+        "the 2 commit(s) since main's last green run: ccc333, bbb222",
+        "- `net::a`",
+        "- `net::b`",
+        "test net::a ... FAILED",
+    ] {
+        assert!(fix.body.contains(part), "{part:?} in {}", fix.body);
+    }
+    assert!(!fix.body.contains("Red again"));
+    assert!(notes(&store, fix.id).is_empty());
+}
+
+/// A run still going files nothing: only a finished red run does.
+#[test]
+fn a_pending_run_files_nothing() {
+    let lanes = Arc::new(RedRun::new());
+    lanes.red("ccc333", &[], "aaa111", &["net::a"]);
+    *lanes.ci.lock().unwrap() = BaseCi::Pending;
+    let (mut dispatcher, store, _dir) = red_main("fix-pending", lanes.clone());
+    dispatcher.tick().unwrap();
+    assert!(fixes(&store).is_empty());
+}
+
+/// A later red run that fails the same tests, or some of them, files
+/// nothing new: it is noted on the open ticket, with its new names, and
+/// they join the list the next run is matched against.
+#[test]
+fn a_repeat_failure_notes_the_open_ticket_and_files_nothing() {
+    let lanes = Arc::new(RedRun::new());
+    lanes.red("ccc333", &[], "aaa111", &["net::a"]);
+    let (mut dispatcher, store, _dir) = red_main("fix-repeat", lanes.clone());
+    dispatcher.tick().unwrap();
+    let fix = fixes(&store)[0].id;
+
+    lanes.red("ddd444", &["ccc333"], "aaa111", &["net::a"]);
+    dispatcher.tick().unwrap();
+    dispatcher.tick().unwrap();
+    assert_eq!(fixes(&store).len(), 1, "the same test files nothing new");
+    let noted = notes(&store, fix);
+    assert_eq!(noted.len(), 1, "{noted:?}");
+    assert!(noted[0].contains("ddd444"));
+    assert!(noted[0].contains("aaa111..ddd444"));
+    assert!(!noted[0].contains("New to this ticket's list"));
+
+    lanes.red(
+        "eee555",
+        &["ddd444", "ccc333"],
+        "aaa111",
+        &["net::a", "net::c"],
+    );
+    dispatcher.tick().unwrap();
+    // Only `net::c` is failing now: it joined the list, so it matches.
+    lanes.red("fff666", &["eee555"], "aaa111", &["net::c"]);
+    dispatcher.tick().unwrap();
+    assert_eq!(fixes(&store).len(), 1);
+    let noted = notes(&store, fix);
+    assert_eq!(noted.len(), 3, "{noted:?}");
+    assert!(noted[1].contains("New to this ticket's list:\n\n- `net::c`"));
+    let body = &store.ticket(fix).unwrap().body;
+    assert!(!body.contains("eee555"), "the body is not rewritten");
+    let listed = store.main_fixes(&fixes(&store)[0].repo).unwrap();
+    assert_eq!(listed[0].tests, vec!["net::a", "net::c"]);
+}
+
+/// A run that shares no failing test with the open ticket files its own;
+/// one that overlaps both is noted on the oldest.
+#[test]
+fn a_different_breakage_files_its_own_ticket() {
+    let lanes = Arc::new(RedRun::new());
+    lanes.red("ccc333", &[], "aaa111", &["net::a"]);
+    let (mut dispatcher, store, _dir) = red_main("fix-other", lanes.clone());
+    dispatcher.tick().unwrap();
+    lanes.red("ddd444", &["ccc333"], "aaa111", &["disk::b"]);
+    dispatcher.tick().unwrap();
+    let filed = fixes(&store);
+    assert_eq!(filed.len(), 2);
+    assert!(filed[1].body.contains("- `disk::b`"));
+
+    lanes.red(
+        "eee555",
+        &["ddd444", "ccc333"],
+        "aaa111",
+        &["disk::b", "net::a"],
+    );
+    dispatcher.tick().unwrap();
+    assert_eq!(fixes(&store).len(), 2);
+    assert_eq!(notes(&store, filed[0].id).len(), 1, "the oldest takes it");
+    assert!(notes(&store, filed[1].id).is_empty());
+}
+
+/// A closed fix is never reopened: a red run after it files a new ticket
+/// that says it is red again after it. A green run closes nothing.
+#[test]
+fn a_red_run_after_the_fix_closed_files_a_new_ticket() {
+    let lanes = Arc::new(RedRun::new());
+    lanes.red("ccc333", &[], "aaa111", &["net::a"]);
+    let (mut dispatcher, store, _dir) = red_main("fix-again", lanes.clone());
+    dispatcher.tick().unwrap();
+    let first = fixes(&store)[0].id;
+    *lanes.ci.lock().unwrap() = BaseCi::Green;
+    dispatcher.tick().unwrap();
+    assert_eq!(store.ticket(first).unwrap().state, TicketState::Open);
+
+    store.close_ticket(first).unwrap();
+    lanes.red("ddd444", &[], "ccc333", &["net::a"]);
+    *lanes.ci.lock().unwrap() = BaseCi::Red;
+    dispatcher.tick().unwrap();
+    let filed = fixes(&store);
+    assert_eq!(filed.len(), 2);
+    assert_eq!(store.ticket(first).unwrap().state, TicketState::Closed);
+    let again = format!("Red again after {first}.");
+    assert!(filed[1].body.starts_with(&again), "{}", filed[1].body);
+    assert!(notes(&store, first).is_empty());
+}
