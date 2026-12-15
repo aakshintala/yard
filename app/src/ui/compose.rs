@@ -727,26 +727,10 @@ pub fn view<S: 'static>(
     hooks: Hooks<S>,
     k: &Kit,
 ) -> El {
-    let Hooks {
-        edit,
-        changed,
-        key,
-        send,
-        paste,
-    } = hooks;
+    let send = hooks.send;
     let empty = draft.blank();
-    let empty_text = draft.empty_text();
-    let field = TextArea::new(&draft.edit)
-        .placeholder(&empty_text)
-        .label("New thread")
-        .width(None)
+    let field = area(draft, sending, &draft.empty_text(), hooks)
         .auto_grow(1, 8)
-        .read_only(sending)
-        .on_edit(edit)
-        .on_change(move |st: &mut S, _| changed(st))
-        .on_key_preview(move |st: &mut S, ev: &KeyEvent, _| key(st, ev))
-        .on_submit(move |st: &mut S, _| send(st))
-        .on_input_paste(paste)
         .build(k)
         .key("compose-text");
     let send = Button::new(match (sending, checking) {
@@ -760,6 +744,32 @@ pub fn view<S: 'static>(
     .build(k)
     .key("compose-send");
     line(attach, field, send, k).center_y().key("compose")
+}
+
+/// The text box, named "New thread", with `placeholder` while empty; the caller sizes it.
+pub fn area<S: 'static>(
+    draft: &Draft,
+    sending: bool,
+    placeholder: &str,
+    hooks: Hooks<S>,
+) -> TextArea {
+    let Hooks {
+        edit,
+        changed,
+        key,
+        send,
+        paste,
+    } = hooks;
+    TextArea::new(&draft.edit)
+        .placeholder(placeholder)
+        .label("New thread")
+        .width(None)
+        .read_only(sending)
+        .on_edit(edit)
+        .on_change(move |st: &mut S, _| changed(st))
+        .on_key_preview(move |st: &mut S, ev: &KeyEvent, _| key(st, ev))
+        .on_submit(move |st: &mut S, _| send(st))
+        .on_input_paste(paste)
 }
 
 /// The buttons that attach, the text box and Send on one line. At the largest text sizes the box
