@@ -11,8 +11,10 @@ import re
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 import threading
+import time
 import types
 import unittest
 import unittest.mock
@@ -1049,7 +1051,7 @@ class StopJobs(unittest.TestCase):
             b.stop_jobs(self.World("instance yard job stop: unauthorized"), {"dir": "d", "config": "c"}, {"id": 7})
 
 
-REAL_STOP = b.World.stop  # the test patches `b.World` while the run is going
+REAL_START, REAL_STOP = b.World.start, b.World.stop  # the test patches `b.World` while the run is going
 
 
 class Scratch(FakeWorld):
@@ -1057,7 +1059,6 @@ class Scratch(FakeWorld):
     only GitHub, the quota feed and measure.py are fakes."""
     lists = b.World.lists
     inst = b.World.inst
-    start = b.World.start
     questions = b.World.questions
     step_of = b.World.step_of
 
@@ -1072,13 +1073,22 @@ class Scratch(FakeWorld):
         os.makedirs(os.path.join(d, "src", "yard"))
         os.symlink(os.path.abspath(os.path.join(HERE, "..", "briefs")), os.path.join(d, "src", "yard", "briefs"))
 
+    def start(self, d, config):
+        pid = REAL_START(self, d, config)
+        self.pids = getattr(self, "pids", []) + [pid]  # t-748: each must be gone when the run ends
+        if os.path.basename(d) in getattr(self, "fail_after_start", ()):
+            raise RuntimeError("the run fails partway, after %s is up" % os.path.basename(d))
+        return pid
+
     def stop(self, d):
         if not hasattr(self, "models"):
             self.models = {}
         config = os.path.join(d, "yard.toml")
-        rows = self.inst(d, config, "settings")["settings"]
-        self.models[os.path.basename(d)] = {r["key"]: r["value"] for r in rows if r["key"].startswith("models.build.")}
-        return REAL_STOP(self, d)
+        try:
+            rows = self.inst(d, config, "settings")["settings"]
+            self.models[os.path.basename(d)] = {r["key"]: r["value"] for r in rows if r["key"].startswith("models.build.")}
+        finally:  # a failed read still stops the instance
+            REAL_STOP(self, d)
 
 
 @unittest.skipUnless(os.access(os.path.join(DEBUG, "yardd"), os.X_OK) and os.access(os.path.join(DEBUG, "yard"), os.X_OK), "needs `cargo build` of yardd and yard")
@@ -1091,6 +1101,8 @@ class RealPair(unittest.TestCase):
         case = Run("test_a_full_run_starts_an_instance_per_configuration_with_its_mirrors_and_models")
         case.setUp()
         self.addCleanup(case.doCleanups)
+        for name in ("inc", "alt"):  # t-748: a run that fails partway still leaves no yardd (runs before the tmpdir goes)
+            self.addCleanup(sy.stop, os.path.join(case.tmp.name, "run", name))
         text = SUITE.replace('model = { model = "m-inc", family = "a", provider = "claude" }', 'model = { model = "model-a", family = "family-a", provider = "claude" }')
         text = text.replace('model = { model = "m-alt", family = "c", provider = "codex" }', 'model = { model = "claude-alt", family = "family-c", provider = "codex" }')
         case.put(os.path.join(case.suite, "suite.toml"), text)
@@ -1109,6 +1121,8 @@ class RealPair(unittest.TestCase):
         with contextlib.redirect_stderr(io.StringIO()) as err, unittest.mock.patch.object(b, "World", world):
             code = b.main(case.argv(run="real1"))
         w = holder["w"]
+        self.assertEqual(len(getattr(w, "pids", [])), 2, err.getvalue())
+        self.assertFalse([p for p in w.pids if sy.alive(p)], "a yardd the run started is still running")
         self.assertEqual(code, 1, err.getvalue())
         log = case.results(run="real1")
         self.assertEqual(log["cap_reached"], ["claude"])
@@ -1124,6 +1138,37 @@ class RealPair(unittest.TestCase):
         for name in ("inc", "alt"):
             self.assertFalse(os.path.exists(os.path.join(case.tmp.name, "run", name, sy.PIDFILE)))  # both yardds stopped
         self.assertEqual(w.caps, {"lanes": 4, "builds": 3, "jobs": 10})
+
+
+    def test_a_run_that_fails_partway_leaves_no_yardd_it_started(self):
+        """t-748: the second yardd is up when the run fails; every yardd the run started is gone after."""
+        case = Run("test_a_full_run_starts_an_instance_per_configuration_with_its_mirrors_and_models")
+        case.setUp()
+        self.addCleanup(case.doCleanups)
+        for name in ("inc", "alt"):  # should the run's own end steps fail too
+            self.addCleanup(sy.stop, os.path.join(case.tmp.name, "run", name))
+        text = SUITE.replace('model = { model = "m-inc", family = "a", provider = "claude" }', 'model = { model = "model-a", family = "family-a", provider = "claude" }')
+        text = text.replace('model = { model = "m-alt", family = "c", provider = "codex" }', 'model = { model = "claude-alt", family = "family-c", provider = "codex" }')
+        case.put(os.path.join(case.suite, "suite.toml"), text)
+        os.makedirs(os.path.join(case.tmp.name, "keys"))
+        for k in ("agents", "reviewer"):
+            case.put(os.path.join(case.tmp.name, "keys", k + ".pem"), "not a key\n")
+        case.put(case.base, example_base())
+        case.put(case.template, '[repos."{repo}"]\nbase_branch = "{branch}"\ncheck = "true"\n')
+        holder = {}
+
+        def world(args):
+            holder["w"] = Scratch(args, quota=[{"claude": 80.0, "codex": 90.0}], close_after=99)
+            holder["w"].fail_after_start = {"alt"}
+            return holder["w"]
+
+        with contextlib.redirect_stderr(io.StringIO()) as err, unittest.mock.patch.object(b, "World", world):
+            code = b.main(case.argv(run="real2"))
+        w = holder["w"]
+        self.assertEqual(len(getattr(w, "pids", [])), 2, err.getvalue())
+        self.assertEqual(case.results(run="real2")["error"], "RuntimeError")
+        self.assertNotEqual(code, 0)
+        self.assertFalse([p for p in w.pids if sy.alive(p)], "a yardd the run started is still running")
 
 
 class Procs:
@@ -1160,7 +1205,7 @@ class SecondYardd(unittest.TestCase):
                 return types.SimpleNamespace(pid=4242, poll=lambda: None)
 
             statuses = iter([1, 0])
-            sy.start(d, config, popen=popen, run=lambda *a, **k: types.SimpleNamespace(returncode=next(statuses)), sleep=lambda s: None)
+            sy.start(d, config, popen=popen, run=lambda *a, **k: types.SimpleNamespace(returncode=next(statuses)), sleep=lambda s: None, tie=False)
             self.assertEqual(started[0][0], [sy.bin_path(d, "yardd"), "--config", config])
             self.assertNotIn("YARD_URL", started[0][1]["env"])
             procs = Procs({4242: signal.SIGTERM})
@@ -1207,6 +1252,99 @@ class SecondYardd(unittest.TestCase):
     def test_the_instance_env_drops_the_real_yardds_address_and_config(self):
         env = sy.instance_env({"YARD_URL": "http://x", "YARD_CONFIG": "/c", "YARD_TOKEN": "t", "YARD_JOB": "j", "PATH": "/bin"})
         self.assertEqual(env, {"PATH": "/bin"})
+
+    def fake_instance(self):
+        """A directory whose yardd only waits (a Python script, so its command line holds the
+        directory) and whose `yard status` answers. Everything started in it is stopped, and the
+        directory removed, when the test ends, whatever happens in it."""
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, ignore_errors=True)
+        self.addCleanup(lambda: sy.stop(d, wait_secs=5))
+        os.makedirs(os.path.join(d, "bin"))
+        for name, body in (("yardd", "import time\ntime.sleep(300)"), ("yard", "")):
+            path = sy.bin_path(d, name)
+            with open(path, "w") as f:
+                f.write("#!%s\n%s\n" % (sys.executable, body))
+            os.chmod(path, 0o755)
+        config = os.path.join(d, "yard.toml")
+        open(config, "w").close()
+        return d, config
+
+    def starter(self, d, prelude):
+        """A process that runs `second_yardd.start` on `d` after `prelude`, prints `ready` when it
+        returns and then waits; killed when the test ends."""
+        code = "import builtins, sys, time\nsys.path.insert(0, %r)\nimport second_yardd as s\n%s\ns.start(%r, %r)\nprint('ready', flush=True)\ntime.sleep(300)" % (HERE, prelude, d, os.path.join(d, "yard.toml"))
+        p = subprocess.Popen([sys.executable, "-I", "-c", code], stdout=subprocess.PIPE, text=True)
+        self.addCleanup(p.stdout.close)
+        self.addCleanup(p.wait)
+        self.addCleanup(p.kill)
+        return p
+
+    def pids_of(self, d, but):
+        return [p for p in sy.leftovers(d) if p != but]
+
+    def assert_all_gone(self, pids, what):
+        for _ in range(100):
+            if not any(sy.alive(p) for p in pids):
+                return
+            time.sleep(0.1)
+        self.fail("%s outlived the run that started it: %s" % (what, [p for p in pids if sy.alive(p)]))
+
+    def test_a_yardd_does_not_outlive_a_starter_that_is_killed(self):
+        """t-748: `start` puts yardd in a session of its own, so a run killed with SIGKILL (a lane's
+        timeout, a crash) leaves it running under launchd: only the run's own end steps stop it."""
+        d, config = self.fake_instance()
+        starter = self.starter(d, "")
+        self.assertEqual(starter.stdout.readline().strip(), "ready")  # start() returned: yardd and its watcher are up
+        with open(os.path.join(d, sy.PIDFILE)) as f:
+            pid = int(f.read())
+        self.assertTrue(sy.alive(pid))
+        starter.kill()
+        starter.wait()
+        self.assert_all_gone([pid], "yardd %d" % pid)
+
+    def test_a_yardd_does_not_outlive_a_starter_killed_before_it_wrote_the_pidfile(self):
+        """The window between spawning yardd and writing its pidfile: the watcher is already
+        there, and ends the instance by its command line."""
+        d, config = self.fake_instance()
+        hang = ("real = builtins.open\n"
+                "def op(path, *a, **k):\n"
+                "    if str(path).endswith(s.PIDFILE):\n"
+                "        print('spawned', flush=True)\n"
+                "        time.sleep(300)\n"
+                "    return real(path, *a, **k)\n"
+                "builtins.open = op")
+        starter = self.starter(d, hang)
+        self.assertEqual(starter.stdout.readline().strip(), "spawned")  # yardd is spawned, the pidfile is not written
+        self.assertFalse(os.path.exists(os.path.join(d, sy.PIDFILE)))
+        pids = self.pids_of(d, starter.pid)
+        self.assertTrue(pids)
+        starter.kill()
+        starter.wait()
+        self.assert_all_gone(pids, "yardd %s" % pids)
+
+    def test_a_watcher_that_cannot_start_leaves_no_yardd(self):
+        d, config = self.fake_instance()
+        spawned = []
+
+        def popen(argv, **kw):
+            spawned.append(argv)
+            raise OSError("no watcher")
+
+        with self.assertRaises(OSError):
+            sy.start(d, config, popen=popen, run=None, sleep=None)
+        self.assertEqual(len(spawned), 1)  # the watcher came first and nothing else started
+        self.assertFalse(os.path.exists(os.path.join(d, sy.PIDFILE)))
+
+    def test_a_pidfile_that_cannot_be_written_kills_the_yardd_it_follows(self):
+        d, config = self.fake_instance()
+        killed = []
+        proc = types.SimpleNamespace(pid=4242, kill=lambda: killed.append(4242))
+        os.mkdir(os.path.join(d, sy.PIDFILE))  # a directory: opening it for writing fails
+        with self.assertRaises(OSError):
+            sy.start(d, config, popen=lambda *a, **k: proc, run=None, sleep=None, tie=False)
+        self.assertEqual(killed, [4242])
+        os.rmdir(os.path.join(d, sy.PIDFILE))
 
 
 HEAD = "c" * 40
