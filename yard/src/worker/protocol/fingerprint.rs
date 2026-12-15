@@ -330,7 +330,7 @@ fn regenerate(source: &str, now: u64) -> (String, String) {
 #[test]
 fn protocol_is_raised_when_the_messages_change() {
     let (now, _) = current();
-    if std::env::var("UPDATE_PROTOCOL").as_deref() == Ok("1") {
+    if crate::testing::opt_in("UPDATE_PROTOCOL").as_deref() == Some("1") {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/worker/protocol");
         let (this, version) = (dir.join("fingerprint.rs"), dir.join("version.rs"));
         let (text, number) = regenerate(&std::fs::read_to_string(&this).unwrap(), now);
