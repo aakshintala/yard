@@ -1167,6 +1167,8 @@ fn api_system_gives_each_repo_and_hosts_build_measures() {
             "build_peak_mem_gb": {"median": 3.0, "max": 3.0},
             "slot_dir_gb": [],
             "job_builds": {"count": 1, "slot_minutes": 5.0},
+            "cache_suspect": 0,
+            "worktree_build_gb": null,
         }])
     );
 }

@@ -24,7 +24,7 @@ pub const VERSION: &str = env!("YARD_VERSION");
 /// messages, which the crate version does not (t-719): the test in
 /// `protocol/fingerprint.rs` fails when this module's types change and it
 /// did not.
-pub const PROTOCOL: u32 = 4;
+pub const PROTOCOL: u32 = 5;
 
 /// The commit this binary was built from, its first 12 hex characters, or
 /// `unknown` (`build.rs`).
@@ -1157,6 +1157,7 @@ mod tests {
             ending: None,
             every_job: None,
             token_limit: None,
+            measure_build: false,
         };
         let key = "t-1-check-1-1".to_string();
         let token = Some("yard_lane_x".to_string());

@@ -268,6 +268,7 @@ impl Conductor<'_> {
         if let Some(PrRead::Ready(snapshot)) = pr
             && let (Some(seen), _, _) = failed_checks(facts, &snapshot.checks)
         {
+            self.note_cache_suspect(ticket, facts, pr)?;
             return Err(Halt::Park(ParkReport {
                 step: next_step(self.shape(ticket), facts),
                 reason: ParkReason::CiFailed,
@@ -300,6 +301,7 @@ impl Conductor<'_> {
                         .collect(),
                     _ => Vec::new(),
                 };
+                self.note_cache_suspect(ticket, facts, pr)?;
                 Err(Halt::Park(ParkReport {
                     step: next_step(self.shape(ticket), facts),
                     reason: ParkReason::CiFailed,

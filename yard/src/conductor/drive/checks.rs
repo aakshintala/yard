@@ -3,6 +3,34 @@
 use super::*;
 
 impl Conductor<'_> {
+    /// CI failed on the pushed head for good and the ticket parks
+    /// `ci_failed`: when a local check passed that head, and a failed test
+    /// has no flake record, the pass looked like a stale cache (repos.md
+    /// section 6, `cache_suspect`; D-728-1). The store records it once per
+    /// commit, against the host whose check passed it.
+    pub(super) fn note_cache_suspect(
+        &self,
+        ticket: &Ticket,
+        facts: &Facts,
+        pr: Option<&PrRead>,
+    ) -> Result<(), ConductorError> {
+        let Some(commit) = &facts.pushed else {
+            return Ok(());
+        };
+        let failed: Vec<String> = match pr {
+            Some(PrRead::Ready(snapshot)) => snapshot
+                .checks
+                .iter()
+                .filter(|check| check.state == CheckState::Failed)
+                .map(|check| check.name.clone())
+                .collect(),
+            _ => Vec::new(),
+        };
+        self.store
+            .note_ci_failed(ticket.id, &commit.0, &failed, &self.config().host)?;
+        Ok(())
+    }
+
     /// `tests` failed on `commit` and passed when rerun, in CI or in the
     /// local check (`seen`). Record each one's sighting, file a flake ticket
     /// for each one seen before, open again one closed quiet, and append

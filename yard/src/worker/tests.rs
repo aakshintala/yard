@@ -301,6 +301,7 @@ fn check_order(lane: &Path) -> Order {
         ending: None,
         every_job: None,
         token_limit: None,
+        measure_build: false,
         head: None,
     }
 }

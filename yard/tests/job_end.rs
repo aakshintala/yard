@@ -2183,6 +2183,7 @@ fn a_build_that_records_done_and_is_killed_by_the_real_idle_watchdog_is_not_fail
         running_test_pattern: None,
         test_report: None,
         cache_max_gb: None,
+        measure_build: false,
         job_timeout: Some(Duration::from_secs(600)),
         session_keep_days: 60,
         harness,

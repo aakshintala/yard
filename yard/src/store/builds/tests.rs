@@ -6,6 +6,7 @@ use serde_json::json;
 use super::*;
 use crate::ports::clock::fake::FakeClock;
 use crate::store::testing::{store, ticket};
+use crate::types::TicketId;
 
 const MIN: i64 = 60_000;
 const DAY: i64 = 86_400_000;
@@ -177,6 +178,8 @@ fn known_checks_and_slot_holds_give_the_expected_figures() {
                 }),
                 job_builds: 1,
                 job_slot_ms: 15 * MIN,
+                cache_suspect: 0,
+                worktree_build_mb: None,
             },
             RepoHostBuilds {
                 repo: "example/widgets".to_string(),
@@ -194,6 +197,8 @@ fn known_checks_and_slot_holds_give_the_expected_figures() {
                 peak_mem_mb: None,
                 job_builds: 0,
                 job_slot_ms: 0,
+                cache_suspect: 0,
+                worktree_build_mb: None,
             },
         ]
     );
@@ -496,4 +501,100 @@ fn a_hold_still_held_past_90_days_is_kept_and_counted() {
         .repo_host_builds(&BTreeMap::from([("h".to_string(), 2)]))
         .unwrap();
     assert_eq!(figures[0].held_ms, 7 * DAY);
+}
+
+/// A local pass of the whole check on `commit` of `ticket`, by a check job
+/// of a run on `host`, then CI failing `tests` there for good.
+fn passed_then_ci_failed(
+    store: &Store,
+    ticket: TicketId,
+    host: &str,
+    commit: &str,
+    tests: &[&str],
+) {
+    use crate::ports::job_runner::JobKind;
+    let run = store.start_run(ticket, host).unwrap();
+    let job = store.new_job(run, ticket, JobKind::Check).unwrap();
+    store
+        .append_event(
+            ticket,
+            "check.done",
+            &json!({"job": job.id.0, "commit": commit}),
+        )
+        .unwrap();
+    store
+        .append_event(
+            ticket,
+            "wait_ci.rerun",
+            &json!({"commit": commit, "tests": tests, "runs": []}),
+        )
+        .unwrap();
+}
+
+/// One cache-suspect sequence and one whose failed test has a flake record
+/// count 1, against the host whose check passed; the same commit failing
+/// again counts no second time, and a commit no local check passed counts
+/// nothing (t-728, D-728-1).
+#[test]
+fn a_local_pass_then_a_ci_failure_with_no_flake_record_counts_once() {
+    let (store, _) = store();
+    let a = ticket(&store, "a", &[]).id;
+    let b = ticket(&store, "b", &[]).id;
+    let c = ticket(&store, "c", &[]).id;
+    passed_then_ci_failed(&store, a, "h", "c1", &["cache::stale"]);
+    let noted = |ticket, commit| {
+        store
+            .note_ci_failed(ticket, commit, &[], "conductor")
+            .unwrap()
+    };
+    assert!(noted(a, "c1"));
+    assert!(!noted(a, "c1"), "once per commit");
+    // A flake record names the other ticket's failed test.
+    store
+        .append_event(
+            b,
+            "flake.seen",
+            &json!({"test": "flaky::one", "commit": "c0", "host": "ci", "source": "ci"}),
+        )
+        .unwrap();
+    passed_then_ci_failed(&store, b, "h", "c2", &["flaky::one"]);
+    assert!(!noted(b, "c2"));
+    // No local check passed this commit.
+    assert!(!noted(c, "c3"));
+
+    let figures = store.repo_host_builds(&BTreeMap::new()).unwrap();
+    let counted: Vec<(&str, &str, u32)> = figures
+        .iter()
+        .map(|row| (row.repo.as_str(), row.host.as_str(), row.cache_suspect))
+        .collect();
+    assert_eq!(counted, vec![("example/widgets", "h", 1)]);
+}
+
+/// A model job's measured worktree build output gives the median and most
+/// per repo and host; a job not measured is left out.
+#[test]
+fn worktree_build_output_gives_the_median_and_most() {
+    use crate::ports::job_runner::{JobKind, JobState, Usage};
+    let (store, _) = store();
+    let a = ticket(&store, "a", &[]).id;
+    let run = store.start_run(a, "h").unwrap();
+    for mb in [Some(100), Some(300), Some(2000), None] {
+        let job = store.new_job(run, a, JobKind::Build).unwrap();
+        let usage = Usage {
+            worktree_build_mb: mb,
+            ..Usage::default()
+        };
+        store
+            .finish_job_using(job.id, JobState::Succeeded, "log", None, &usage)
+            .unwrap();
+    }
+    let figures = store.repo_host_builds(&BTreeMap::new()).unwrap();
+    assert_eq!(figures.len(), 1);
+    assert_eq!(
+        figures[0].worktree_build_mb,
+        Some(Pair {
+            mid: 300,
+            high: 2000
+        })
+    );
 }
