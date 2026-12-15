@@ -310,9 +310,18 @@ pub(super) fn ticket_command(
                 by: named(by)?.to_string(),
             };
             let (name, payload) = event.to_row()?;
-            let row = store.request_close_checked(*ticket, &name, &payload, guard)?;
-            let text = format!("{ticket} close requested; the next `yard run {ticket}` closes it");
-            Output::new(row, text)
+            // With nothing on a host or GitHub to save or close, the close is
+            // done here; otherwise yardd's next pass does it, lane or no lane
+            // (D-830-1).
+            match store.close_or_request(*ticket, &name, &payload, guard)? {
+                crate::store::CloseDone::Closed { row, .. } => {
+                    Output::new(row, format!("{ticket} closed"))
+                }
+                crate::store::CloseDone::Requested(row) => {
+                    let text = format!("{ticket} close requested; yardd's next pass closes it");
+                    Output::new(row, text)
+                }
+            }
         }
         TicketCommand::Tier(TicketTierArgs { ticket, tier, by }) => {
             let by = named(by)?;

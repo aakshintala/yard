@@ -483,21 +483,106 @@ fn a_role_is_silent_once_a_post_it_owes_on_waits_longer_than_the_minutes() {
     );
     // The bound is the one given: at 10 minutes, already silent.
     assert_eq!(store.silent(&roles, 10).unwrap(), [silent]);
-    // Answering the oldest leaves the later one, 91 minutes old.
+    // Answering the oldest settles the later one too: a post by the role
+    // clears every owed post older than it, in any topic (t-832).
     store
         .new_post(&reply("surveyor", first.id, "looked"))
         .unwrap();
-    assert_eq!(store.silent(&roles, 120).unwrap(), []);
+    assert_eq!(store.silent(&roles, 10).unwrap(), []);
+    // A post after that is owed again, from its own time.
+    clock.advance(minute);
+    let again = store
+        .new_post(&post("owner", "surveyor", PostKind::Note, "and t-6"))
+        .unwrap();
+    clock.advance(minute * 11);
     assert_eq!(
-        store.silent(&roles, 90).unwrap(),
+        store.silent(&roles, 10).unwrap(),
         [Silent {
             role: "surveyor".to_string(),
-            since: later.at,
+            since: again.at,
         }]
     );
     // A closed thread owes nothing.
+    store.close_topic(again.id, "owner", None).unwrap();
     store.close_topic(later.id, "owner", None).unwrap();
     assert_eq!(store.silent(&roles, 10).unwrap(), []);
+}
+
+/// t-832: a role that posted a minute ago, anywhere, is not silent, and a
+/// post to it older than the limit with nothing after shows that post's age.
+#[test]
+fn a_role_that_posted_a_minute_ago_is_not_silent() {
+    let (store, clock) = store();
+    let minute = std::time::Duration::from_secs(60);
+    let asked = store
+        .new_post(&post("owner", "coordinator", PostKind::Note, "look at t-3"))
+        .unwrap();
+    clock.advance(minute * 200);
+    assert_eq!(
+        store.silent(&["coordinator"], 120).unwrap(),
+        [Silent {
+            role: "coordinator".to_string(),
+            since: asked.at,
+        }]
+    );
+    store
+        .new_post(&post(
+            "coordinator",
+            "surveyor",
+            PostKind::Note,
+            "elsewhere",
+        ))
+        .unwrap();
+    clock.advance(minute);
+    assert_eq!(store.silent(&["coordinator"], 120).unwrap(), []);
+}
+
+/// t-832: a command the role runs over the socket, which uses its token,
+/// clears an older owed post as a post would.
+#[test]
+fn a_socket_command_by_the_role_clears_an_older_owed_post() {
+    let (store, clock) = store();
+    let minute = std::time::Duration::from_secs(60);
+    let token = store
+        .issue_token(
+            &crate::store::NewToken {
+                identity: "role:coordinator".to_string(),
+                hash: "ab".repeat(32),
+                scope: serde_json::json!({}),
+                bind_uid: None,
+                ticket: None,
+                claim_gen: None,
+                expires_at: None,
+            },
+            "admin",
+        )
+        .unwrap();
+    let asked = store
+        .new_post(&post("owner", "coordinator", PostKind::Note, "look at t-3"))
+        .unwrap();
+    clock.advance(minute * 200);
+    assert_eq!(
+        store.silent(&["coordinator"], 120).unwrap(),
+        [Silent {
+            role: "coordinator".to_string(),
+            since: asked.at,
+        }]
+    );
+    assert!(store.token_used(token.id, "socket:1000").unwrap());
+    clock.advance(minute);
+    assert_eq!(store.silent(&["coordinator"], 120).unwrap(), []);
+}
+
+/// t-832: a role sent nothing is idle, not silent, however long it says
+/// nothing.
+#[test]
+fn a_role_sent_nothing_is_never_silent() {
+    let (store, clock) = store();
+    store
+        .new_post(&post("owner", "surveyor", PostKind::Note, "not to it"))
+        .unwrap();
+    clock.advance(std::time::Duration::from_secs(60 * 60 * 24 * 30));
+    assert_eq!(store.silent(&["coordinator"], 10).unwrap(), []);
 }
 
 #[test]
@@ -957,4 +1042,140 @@ fn a_question_body_is_an_object_not_a_positional_array() {
     assert!(QuestionBody::parse(array).is_err());
     let option_array = r#"{"topic": "yard", "keep_list": false, "title": "T", "context": [], "options": [["A", "L", true, [], []]], "recommendation": "A"}"#;
     assert!(QuestionBody::parse(option_array).is_err());
+}
+
+/// t-832: a later post from the role in another topic clears an older owed post.
+#[test]
+fn a_post_by_the_role_in_another_topic_clears_an_older_owed_post() {
+    let (store, clock) = store();
+    let minute = std::time::Duration::from_secs(60);
+    store
+        .new_post(&post("owner", "coordinator", PostKind::Note, "look at t-3"))
+        .unwrap();
+    clock.advance(minute * 200);
+    store
+        .new_post(&post(
+            "coordinator",
+            "owner",
+            PostKind::Note,
+            "unrelated topic",
+        ))
+        .unwrap();
+    clock.advance(minute);
+    assert_eq!(store.silent(&["coordinator"], 120).unwrap(), []);
+}
+
+/// t-832: a role's post sent in the same millisecond as the owed post that
+/// follows it does not clear that newer post.
+#[test]
+fn a_post_sent_after_the_roles_last_post_in_the_same_millisecond_stays_owed() {
+    let (store, clock) = store();
+    let minute = std::time::Duration::from_secs(60);
+    store
+        .new_post(&post("coordinator", "owner", PostKind::Note, "mine"))
+        .unwrap();
+    let asked = store
+        .new_post(&post("owner", "coordinator", PostKind::Note, "look at t-3"))
+        .unwrap();
+    clock.advance(minute * 200);
+    assert_eq!(
+        store.silent(&["coordinator"], 120).unwrap(),
+        [Silent {
+            role: "coordinator".to_string(),
+            since: asked.at,
+        }]
+    );
+}
+
+/// t-832: in an open park the owner took, a reply the owner sends after the
+/// role's last act is owed even though the root is cleared.
+#[test]
+fn a_reply_in_a_taken_park_after_the_roles_last_act_is_owed() {
+    let (store, clock) = store();
+    let minute = std::time::Duration::from_secs(60);
+    let id = ticket(&store, "one", &[]).id;
+    store
+        .append_event(
+            id,
+            "parked",
+            &serde_json::json!({"step": "build", "reason": "job_failed", "seen": "x", "logs": []}),
+        )
+        .unwrap();
+    let taker = store.open_topics("flywheel").unwrap();
+    let root = taker[0].root.clone();
+    store
+        .new_post(&post("flywheel", "owner", PostKind::Note, "elsewhere"))
+        .unwrap();
+    let more = store
+        .new_post(&reply("owner", root.id, "and another"))
+        .unwrap();
+    clock.advance(minute * 200);
+    assert_eq!(
+        store.silent(&["flywheel"], 120).unwrap(),
+        [Silent {
+            role: "flywheel".to_string(),
+            since: more.at,
+        }]
+    );
+}
+
+/// t-832, D-832-2: a command in the millisecond of an owed post does not
+/// clear it.
+#[test]
+fn a_command_in_the_millisecond_of_an_owed_post_does_not_clear_it() {
+    let (store, clock) = store();
+    let minute = std::time::Duration::from_secs(60);
+    let token = store
+        .issue_token(
+            &crate::store::NewToken {
+                identity: "role:coordinator".to_string(),
+                hash: "cd".repeat(32),
+                scope: serde_json::json!({}),
+                bind_uid: None,
+                ticket: None,
+                claim_gen: None,
+                expires_at: None,
+            },
+            "admin",
+        )
+        .unwrap();
+    let asked = store
+        .new_post(&post("owner", "coordinator", PostKind::Note, "look at t-3"))
+        .unwrap();
+    assert!(store.token_used(token.id, "socket:1000").unwrap());
+    clock.advance(minute * 200);
+    assert_eq!(
+        store.silent(&["coordinator"], 120).unwrap(),
+        [Silent {
+            role: "coordinator".to_string(),
+            since: asked.at,
+        }]
+    );
+}
+
+/// t-832, D-832-2: a post and the role's post in one millisecond are
+/// ordered by id, both orders.
+#[test]
+fn posts_in_one_millisecond_are_ordered_by_id() {
+    let minute = std::time::Duration::from_secs(60);
+    // The role's post comes first: the later owed post stays owed.
+    let (store, clock) = crate::store::testing::store();
+    store
+        .new_post(&post("coordinator", "owner", PostKind::Note, "mine"))
+        .unwrap();
+    store
+        .new_post(&post("owner", "coordinator", PostKind::Note, "look"))
+        .unwrap();
+    clock.advance(minute * 200);
+    assert_eq!(store.silent(&["coordinator"], 120).unwrap().len(), 1);
+    // The owed post comes first: the role's post clears it.
+    let (store2, clock2) = crate::store::testing::store();
+    store2
+        .new_post(&post("owner", "coordinator", PostKind::Note, "look"))
+        .unwrap();
+    store2
+        .new_post(&post("coordinator", "owner", PostKind::Note, "mine"))
+        .unwrap();
+    clock2.advance(minute * 200);
+    assert_eq!(store2.silent(&["coordinator"], 120).unwrap(), []);
 }
