@@ -280,6 +280,7 @@ impl Conductor<'_> {
         // ruling on the park is its fix round (repos.md section 2).
         if !self.config().rerun_failed_checks {
             let failed = failed_names(pr);
+            self.note_cache_suspect(ticket, facts, pr)?;
             return Err(Halt::Park(ParkReport {
                 step: next_step(self.shape(ticket), facts),
                 reason: ParkReason::CiFailed,
