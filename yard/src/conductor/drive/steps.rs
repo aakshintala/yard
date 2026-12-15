@@ -262,13 +262,28 @@ impl Conductor<'_> {
                     return Err(Halt::Wait(step, Wait::MainRed(red.what())));
                 }
                 // A newer main commit still running its push run lists no
-                // failed check yet. A head that already waits on the red
-                // holds `main:<repo>` until main reads green, so it keeps
-                // waiting: the red it was compared with is main's newest.
-                let waiting = format!("main:{}", ticket.repo);
-                if running && self.store.conditions_held(ticket.id)?.contains(&waiting) {
-                    let what = "the checks still running on main".to_string();
-                    return Err(Halt::Wait(step, Wait::MainRed(what)));
+                // failed check yet: the head is compared with main's newest
+                // red commit, as order.md section 4 says.
+                if running {
+                    match self.newest_red_main(ticket)? {
+                        Some(red) if red.covers(&failed) => {
+                            return Err(Halt::Wait(step, Wait::MainRed(red.what())));
+                        }
+                        // A red that does not cover what failed: the
+                        // head's own failure.
+                        Some(_) => {}
+                        // No red commit to compare with (the adapter cannot
+                        // list main's commits): a head that already waits on
+                        // the red holds `main:<repo>` until main reads
+                        // green, so it keeps waiting.
+                        None => {
+                            let waiting = format!("main:{}", ticket.repo);
+                            if self.store.conditions_held(ticket.id)?.contains(&waiting) {
+                                let what = "the checks still running on main".to_string();
+                                return Err(Halt::Wait(step, Wait::MainRed(what)));
+                            }
+                        }
+                    }
                 }
             }
         }

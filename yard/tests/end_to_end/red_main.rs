@@ -99,6 +99,76 @@ fn a_head_waiting_on_a_red_main_keeps_waiting_while_a_newer_main_commit_runs_its
         "{outcome:?}"
     );
     assert!(!world.record(ticket).contains(&"parked".to_string()));
+
+    // Main goes green with its fix: merged in, checked again, no rerun,
+    // fix job or park.
+    world.github.set_base(BaseCi::Green);
+    world.git.set_merge_main(MergeMain::Merged(sha("m1")));
+    assert_eq!(drive(&world, ticket), Outcome::Done);
+    assert_eq!(
+        from_ci_merge(&world.record(ticket), 3),
+        [
+            "wait_ci.merged_main_before_rerun",
+            "check.done",
+            "push.done"
+        ]
+    );
+    assert!(world.github.reruns().is_empty());
+    assert!(jobs_of(&world, JobKind::Fix).is_empty());
+    assert!(!world.record(ticket).contains(&"parked".to_string()));
+}
+
+#[test]
+fn a_head_first_failing_what_fails_on_main_waits_while_a_newer_main_commit_runs() {
+    use yard::ports::github::CommitCi;
+
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world.github.open_with(CheckState::Pending);
+    assert!(matches!(
+        world.run(ticket).outcome,
+        Outcome::Wait {
+            on: Wait::ChecksPending,
+            ..
+        }
+    ));
+    // Main's newest commit is still running its push run and lists no
+    // failed check; the commit before it is red on `ci`.
+    world.github.set_main_red("m-new", &[]);
+    world.github.set_base(BaseCi::Pending);
+    world.github.set_history(vec![
+        (sha("m-new"), CommitCi::Running("in_progress".to_string())),
+        (sha("m-red"), CommitCi::Ended("failure (ci)".to_string())),
+    ]);
+    world.github.set_commit_failed("m-red", &["ci"]);
+    world
+        .github
+        .set_pr(PrNumber(1), failing("c1", &["ci"]))
+        .unwrap();
+
+    // The ticket never waited on main before, and still waits now.
+    let outcome = world.run(ticket).outcome;
+    assert!(waits_main_red(&outcome, "ci"), "{outcome:?}");
+    assert!(world.github.reruns().is_empty());
+    assert!(jobs_of(&world, JobKind::Fix).is_empty());
+    assert!(!world.record(ticket).contains(&"parked".to_string()));
+
+    // A check that did not fail on main's newest red commit is the head's.
+    world
+        .github
+        .set_pr(PrNumber(1), failing("c1", &["ci", "lint"]))
+        .unwrap();
+    let outcome = world.run(ticket).outcome;
+    assert!(
+        !matches!(
+            outcome,
+            Outcome::Wait {
+                on: Wait::MainRed(_),
+                ..
+            }
+        ),
+        "{outcome:?}"
+    );
 }
 
 #[test]

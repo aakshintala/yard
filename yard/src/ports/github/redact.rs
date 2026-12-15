@@ -666,6 +666,23 @@ impl GitHub for Redacting<'_> {
         self.github.run_jobs(repo, run)
     }
 
+    fn base_commits(&self, repo: &str, n: usize) -> Result<Vec<CommitSha>, PortError> {
+        self.github.base_commits(repo, n)
+    }
+
+    fn commit_main_state(
+        &self,
+        repo: &str,
+        commit: &str,
+        counted: &[String],
+    ) -> Result<crate::ports::github::BaseCi, PortError> {
+        self.github.commit_main_state(repo, commit, counted)
+    }
+
+    fn commit_failed(&self, repo: &str, commit: &str) -> Result<Vec<Check>, PortError> {
+        self.github.commit_failed(repo, commit)
+    }
+
     fn set_ticket(&self, ticket: Option<TicketId>) {
         self.github.set_ticket(ticket);
     }

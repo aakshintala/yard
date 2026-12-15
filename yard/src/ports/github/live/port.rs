@@ -837,6 +837,10 @@ impl GitHub for LiveGitHub {
         self.read_commit_main_state(repo, commit, counted)
     }
 
+    fn commit_failed(&self, repo: &str, commit: &str) -> Result<Vec<Check>, PortError> {
+        self.read_commit_failed(repo, commit)
+    }
+
     /// The base branch's head, from its combined status, which names the
     /// commit it was read on.
     fn merged_pr(
