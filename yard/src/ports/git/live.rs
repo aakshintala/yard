@@ -1989,8 +1989,14 @@ impl Git for LiveGit {
                 .filter(|path| !path.is_empty())
                 .map(str::to_string)
                 .collect();
+            // No conflict: git refused before merging, as for local
+            // changes or untracked files the merge would overwrite. Its
+            // message names them.
             if paths.is_empty() {
-                return Err(merge.failure(&args));
+                return Err(PortError::MergeBlocked {
+                    port: "git",
+                    message: format!("git refused to merge main: {}", merge.stderr.trim()),
+                });
             }
             let main = CommitSha(self.git(path, &["rev-parse", "MERGE_HEAD"])?);
             return Ok(MergeMain::Conflict { main, paths });
@@ -4752,6 +4758,19 @@ mod tests {
         let main = sandbox.remote_head("main");
         assert_eq!(parents, format!("{} {} {main}", merged.0, mine.0));
         assert!(path.join("upstream").exists());
+    }
+
+    #[test]
+    fn a_merge_git_refuses_for_a_stray_file_is_not_reported_as_the_diff_failing() {
+        let sandbox = Sandbox::new();
+        let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+        sandbox.push_to_main("other", "shared", "from main\n");
+        // An untracked file main also adds: git refuses the merge before it
+        // reaches a conflict, so there is no unmerged path to list.
+        sandbox.write(&worktree.path, "shared", "stray\n");
+        let error = message(sandbox.git.merge_main(&worktree).unwrap_err());
+        assert!(error.contains("shared"), "{error}");
+        assert!(!error.contains("git diff"), "{error}");
     }
 
     #[test]

@@ -71,6 +71,13 @@ pub enum PortError {
     /// from the remote: it is never made again.
     #[error("{port}: {message}")]
     BranchMissing { port: &'static str, message: String },
+    /// A merge of main was refused by git before it reached a conflict:
+    /// local changes or untracked files in the worktree would be
+    /// overwritten. `message` is git's, with the files it lists. Trying
+    /// again changes nothing until someone cleans the worktree, so the
+    /// ticket parks `environment` (t-762, D-762-1).
+    #[error("{port}: {message}")]
+    MergeBlocked { port: &'static str, message: String },
     #[error("{port}: rate limited, try again in {}s: {message}", wait.as_secs())]
     RateLimited {
         port: &'static str,

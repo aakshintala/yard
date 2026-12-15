@@ -412,3 +412,44 @@ fn a_repair_that_died_after_the_renumber_commit_judges_the_jobs_head_and_renumbe
         "{resolved}"
     );
 }
+
+// t-762, D-762-1: git refuses a merge of main for the worktree's own files.
+
+#[test]
+fn a_merge_of_main_git_refuses_for_local_changes_parks_once_naming_the_files() {
+    let world = World::new();
+    let ticket = conflicting_at_ci_wait(&world);
+    world.git.set_merge_blocked(Some(
+        "error: Your local changes to the following files would be overwritten by merge:\n\tapp/Cargo.toml\nPlease commit your changes or stash them before you merge.\nAborting",
+    ));
+    let before = world.record(ticket);
+
+    let Outcome::Park(report) = world.run(ticket).outcome else {
+        panic!("expected a park");
+    };
+    assert_eq!(report.reason, ParkReason::Environment);
+    assert!(report.seen.contains("app/Cargo.toml"), "{}", report.seen);
+    assert!(
+        report.seen.contains("Your local changes"),
+        "{}",
+        report.seen
+    );
+
+    // One park, and no check or WIP save of the unchanged head after it.
+    let record = world.record(ticket);
+    assert_eq!(record[before.len()..], ["parked"], "{record:?}");
+    assert!(world.store.parked(ticket).unwrap());
+    let checks = jobs_of(&world, JobKind::Check).len();
+
+    // Someone cleans the worktree: a plain unpark merges main.
+    world.git.set_merge_blocked(None);
+    world.git.set_merge_main(MergeMain::Merged(sha("m1")));
+    unpark(&world, ticket);
+    world.run(ticket);
+    let record = world.record(ticket);
+    assert!(
+        record.contains(&"wait_ci.merged_main".to_string()),
+        "{record:?}"
+    );
+    assert_eq!(jobs_of(&world, JobKind::Check).len(), checks + 1);
+}

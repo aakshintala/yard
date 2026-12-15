@@ -52,6 +52,7 @@ pub struct FakeGit {
     /// The next `merge_main` fails, as a pass that dies after its worktree
     /// is made.
     fail_merge: Cell<bool>,
+    merge_blocked: RefCell<Option<String>>,
     fail_diff_stat: Cell<bool>,
     /// How many times `worktree` was called.
     worktrees: Cell<u32>,
@@ -214,6 +215,7 @@ impl FakeGit {
             cleared: RefCell::new(Vec::new()),
             fail_remove: Cell::new(false),
             fail_merge: Cell::new(false),
+            merge_blocked: RefCell::new(None),
             fail_diff_stat: Cell::new(false),
             worktree_diff: RefCell::new(String::new()),
             worktrees: Cell::new(0),
@@ -622,6 +624,13 @@ impl FakeGit {
 
     pub fn fail_next_merge_main(&self) {
         self.fail_merge.set(true);
+    }
+
+    /// Every `merge_main` fails with [`PortError::MergeBlocked`] carrying
+    /// `message`, as git refuses while the worktree holds files the merge
+    /// would overwrite; `None` clears it, as a cleaned worktree.
+    pub fn set_merge_blocked(&self, message: Option<&str>) {
+        *self.merge_blocked.borrow_mut() = message.map(str::to_string);
     }
 
     /// The next `diff_stat` fails, as when the worker is gone.
@@ -1132,6 +1141,12 @@ impl Git for FakeGit {
             return Err(PortError::Failed {
                 port: "git",
                 message: "merge_main failed".to_string(),
+            });
+        }
+        if let Some(message) = self.merge_blocked.borrow().clone() {
+            return Err(PortError::MergeBlocked {
+                port: "git",
+                message,
             });
         }
         if self.merge_main_after.get() > 0 {
