@@ -2758,7 +2758,7 @@ pub(crate) mod tests {
             assert!(full[2] > size.0 * 0.8 && full[2] <= size.0, "fitted to the width: {full:?}");
             assert!((full[2] / full[3] - 2.0).abs() < 0.01, "its shape kept: {full:?}");
             compare(&mut rt, name);
-            rt.click("back");
+            crate::ui_tests::tap(&mut rt, "back");
             until(&mut rt, |st| matches!(st.top(), Screen::Thread(_)));
             for _ in 0..30 {
                 rt.frame(1.0 / 60.0);
@@ -2828,7 +2828,7 @@ pub(crate) mod tests {
         rt.touch(2, rune::TouchPhase::Ended, cx + 110.0, cy + 20.0, 0.10);
         rt.touch(1, rune::TouchPhase::Ended, cx - 50.0, cy + 20.0, 0.11);
         rt.frame(0.4);
-        rt.click("back");
+        crate::ui_tests::tap(&mut rt, "back");
         until(&mut rt, |st| matches!(st.top(), Screen::Thread(_)));
     }
 
@@ -2841,7 +2841,7 @@ pub(crate) mod tests {
         let mut rt = opened(&fake, PHONE, 500);
         image_open(&mut rt);
         assert_eq!(image::full_size(KEPT, 7), Some((3000, 1500)));
-        rt.click("back");
+        crate::ui_tests::tap(&mut rt, "back");
         until(&mut rt, |st| matches!(st.top(), Screen::Thread(_)));
         for _ in 0..30 {
             rt.frame(1.0 / 60.0);

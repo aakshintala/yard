@@ -497,7 +497,7 @@ mod tests {
     }
 
     fn click(rt: &mut Runtime<State>, key: &str) {
-        rt.click(key);
+        crate::ui_tests::tap(rt, key);
         rt.frame(1.0 / 60.0);
     }
 

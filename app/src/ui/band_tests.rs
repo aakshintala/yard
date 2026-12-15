@@ -413,8 +413,13 @@ fn the_phone_has_no_band() {
 /// of a screen, one per line.
 fn layout_of(name: &str, rt: &Runtime<State>) -> String {
     let mut out = String::new();
-    for e in rt.elements() {
-        if e.exiting || !(e.text.is_some() || e.focusable || e.key.is_some()) {
+    let all = rt.elements();
+    let pages = crate::ui_tests::covered_pages(&all);
+    for e in all {
+        if e.exiting
+            || crate::ui_tests::covered(&e, &pages)
+            || !(e.text.is_some() || e.focusable || e.key.is_some())
+        {
             continue;
         }
         let [x, y, w, h] = e.rect;

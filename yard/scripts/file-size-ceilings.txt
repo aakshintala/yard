@@ -1213,7 +1213,8 @@
 2181 app/src/ui/channel.rs
 # t-785: the merge of main moved the base to 1810 lines, and the drawing lists channel-counts
 # t-761: grew 1811 -> 1822 lines (the drawing lists the owner cards' and Dismiss keys)
-1822 app/src/ui_tests.rs
+# t-769: the helpers that tell a covered stack page's hidden elements from the screen's own (covered_pages, covered, tap), grew 1822 -> 1888 lines
+1888 app/src/ui_tests.rs
 # t-802: the fake git names the commits after a merge, makes a merge read clean and undoes a renumber commit
 1536 yard/src/ports/git/fake.rs
 # t-797 (DECISION-797-1): a reviewer job's token takes, claims and frees a build slot for its own job, on the review worker when the job runs there, with its tests

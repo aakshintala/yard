@@ -162,10 +162,51 @@ pub(crate) fn type_address(rt: &mut Runtime<State>, typed: &str) {
     }
 }
 
-pub(crate) fn texts(rt: &Runtime<State>) -> Vec<String> {
-    rt.elements()
+/// The paths of the stack's covered pages. Rune keeps each mounted, hidden and inert, so its
+/// scroll offset survives a push; it shows nothing and is no control. A page a sheet makes inert
+/// keeps its size, so the zero size tells the two apart.
+pub(crate) fn covered_pages(all: &[rune::ElementInfo]) -> Vec<String> {
+    all.iter()
+        .filter(|e| {
+            e.inert
+                && e.rect[2] == 0.0
+                && e.rect[3] == 0.0
+                && e.key
+                    .as_deref()
+                    .is_some_and(|k| k.starts_with("stack-page-s"))
+        })
+        .map(|e| format!("{}/", e.path))
+        .collect()
+}
+
+/// Whether `e` is inside one of the `pages` from `covered_pages`. A page's own elements, which
+/// the kept drawings list, are not.
+pub(crate) fn covered(e: &rune::ElementInfo, pages: &[String]) -> bool {
+    !e.key
+        .as_deref()
+        .is_some_and(|k| k.starts_with("stack-page-s"))
+        && pages.iter().any(|p| e.path.starts_with(p))
+}
+
+/// Clicks the element keyed `key` that is on the screen. A covered page keeps its own copy of a
+/// key, a Back button for one, and `rt.click` takes the first, so this clicks by the path of the
+/// one that shows.
+#[track_caller]
+pub(crate) fn tap(rt: &mut Runtime<State>, key: &str) {
+    let all = rt.elements();
+    let pages = covered_pages(&all);
+    let path = all
         .into_iter()
-        .filter(|e| !e.exiting)
+        .find(|e| !e.exiting && !covered(e, &pages) && e.key.as_deref() == Some(key))
+        .map_or_else(|| key.to_owned(), |e| e.path);
+    rt.click(&path);
+}
+
+pub(crate) fn texts(rt: &Runtime<State>) -> Vec<String> {
+    let all = rt.elements();
+    let pages = covered_pages(&all);
+    all.into_iter()
+        .filter(|e| !e.exiting && !covered(e, &pages))
         .filter_map(|e| e.text)
         .filter(|t| !t.is_empty())
         .collect()
@@ -193,7 +234,18 @@ pub(crate) fn placeholder(rt: &Runtime<State>, key: &str) -> Option<String> {
 }
 
 pub(crate) fn has(rt: &Runtime<State>, key: &str) -> bool {
-    rt.find(key).is_some()
+    // A key found only on a covered page is not on the screen.
+    let keyed: Vec<_> = rt
+        .elements()
+        .into_iter()
+        .filter(|e| !e.exiting && e.key.as_deref() == Some(key))
+        .collect();
+    if keyed.is_empty() {
+        rt.find(key).is_some()
+    } else {
+        let pages = covered_pages(&rt.elements());
+        keyed.iter().any(|e| !covered(e, &pages))
+    }
 }
 
 /// The colour of the pixels in `rect` (points) that is most common, and the one furthest from
@@ -388,6 +440,7 @@ fn drawing(rt: &mut Runtime<State>) -> String {
     let scale = w as f32 / screen[2];
     let mut out = String::new();
     let all = rt.elements();
+    let pages = covered_pages(&all);
     // What a panel covers is hidden: under 1100 points the rail covers the main column, and a
     // dialog covers the screen behind it. What is drawn before the panel and inside it is not
     // seen, and the pixels at its places are the panel's, which differ with the host's text
@@ -415,7 +468,11 @@ fn drawing(rt: &mut Runtime<State>) -> String {
         .iter()
         .position(|e| e.key.as_deref() == Some("system-list"))
         .map(|at| (at, all[at].rect[1]));
-    for (i, e) in all.into_iter().enumerate().filter(|(_, e)| !e.exiting) {
+    for (i, e) in all
+        .into_iter()
+        .enumerate()
+        .filter(|(_, e)| !e.exiting && !covered(e, &pages))
+    {
         let key = e.key.as_deref().filter(|k| KEYS.contains(k));
         let text = e.text.as_deref().filter(|t| !t.is_empty());
         if key.is_none() && text.is_none() {
@@ -1015,7 +1072,7 @@ fn back_returns_to_the_screen_that_opened_the_stub() {
     assert!(has(&rt, "stub") && !has(&rt, "home"));
     assert!(texts(&rt).contains(&"Settings".to_owned()));
     assert!(texts(&rt).contains(&"Not built yet".to_owned()));
-    rt.click("back");
+    tap(&mut rt, "back");
     rt.frame(1.0 / 60.0);
     assert!(has(&rt, "home") && !has(&rt, "stub"));
     assert!(has(&rt, "needs-you"), "Home keeps its read");
@@ -1029,11 +1086,11 @@ fn two_stubs_deep_back_goes_one_step_at_a_time() {
     open_stub(&mut rt, "A thread");
     assert_eq!(shown_stub(&mut rt).as_deref(), Some("A thread"));
     assert_eq!(read(&mut rt, State::depth), 3);
-    rt.click("back");
+    tap(&mut rt, "back");
     rt.frame(1.0 / 60.0);
     assert_eq!(shown_stub(&mut rt).as_deref(), Some("A channel"));
     assert!(has(&rt, "back"), "Home is under it");
-    rt.click("back");
+    tap(&mut rt, "back");
     rt.frame(1.0 / 60.0);
     assert!(has(&rt, "home") && !has(&rt, "stub"));
     // At the bottom, back does nothing.
@@ -1199,7 +1256,7 @@ fn a_row_opens_its_channel_role_page_or_thread() {
         };
         assert!(shown.eq_ignore_ascii_case(name), "{key} opened {shown}");
         assert_eq!(read(&mut rt, State::depth), 2);
-        rt.click("back");
+        tap(&mut rt, "back");
         rt.frame(1.0 / 60.0);
         assert!(has(&rt, "home"));
     }
@@ -1248,9 +1305,10 @@ fn nothing_owed_reads_nothing_needs_you() {
 
 /// The rectangle of the element keyed `key`.
 pub(crate) fn rect(rt: &Runtime<State>, key: &str) -> [f32; 4] {
-    rt.elements()
-        .into_iter()
-        .find(|e| e.key.as_deref() == Some(key))
+    let all = rt.elements();
+    let pages = covered_pages(&all);
+    all.into_iter()
+        .find(|e| !covered(e, &pages) && e.key.as_deref() == Some(key))
         .unwrap_or_else(|| panic!("no {key}"))
         .rect
 }
@@ -1280,7 +1338,7 @@ fn the_mac_keeps_the_list_beside_the_thread() {
     let threads = read(&mut rt, |st| st.depth());
     assert_eq!(threads, 3, "Home, Needs you and one thread");
     // The rail's Back closes it, and the main column takes the width back.
-    rt.click("back");
+    tap(&mut rt, "back");
     rt.frame(1.0 / 60.0);
     assert!(!has(&rt, "rail") && has(&rt, "needs"));
 }

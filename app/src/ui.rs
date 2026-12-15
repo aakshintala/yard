@@ -746,27 +746,11 @@ fn narrow_target(st: &State) -> Option<attach::Target> {
 /// One screen at a time on Rune's stack, which slides and pops by the edge swipe.
 fn narrow(st: &State, k: &Kit, device: &Device) -> El {
     let below = |id: &u64| st.nav.entries().first() != Some(id) && st.nav.entries().contains(id);
-    // Rune mounts every screen on the stack, the covered ones hidden. The app draws only those
-    // Rune shows: the top, the one a push or a swipe slides over, and the one a pop slides off.
-    // A covered screen is drawn empty, so its keys and texts are not on the page twice.
-    let entries = st.nav.entries();
-    let under = entries.len().checked_sub(2).map(|i| entries[i]);
-    let shown = |id: &u64| {
-        use rune_kit::shell::NavigationPhase::*;
-        id == st.nav.top()
-            || match st.nav.phase() {
-                Popping { removed, .. } => removed == id,
-                Pushing { .. } | Swiping { .. } | CancellingSwipe { .. } => under == Some(*id),
-                Idle => false,
-            }
-    };
+    // Rune mounts every screen on the stack and hides the covered ones, so each keeps its scroll
+    // offset under a push and a pop. Every screen is drawn whole for that.
     let stack = NavigationStack::new("stack", &st.nav)
         .page(|id| {
-            let screen = if shown(id) {
-                draw(st.screen(*id), k, below(id), device)
-            } else {
-                el()
-            };
+            let screen = draw(st.screen(*id), k, below(id), device);
             NavigationPage::new(format!("s{id}"), "", screen)
                 .hide_bar(true)
                 .background(k.c.bg_base)

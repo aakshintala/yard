@@ -373,6 +373,35 @@ mod tests {
         check(&rt, "search");
     }
 
+    /// Rune keeps a covered page mounted so its scroll offset survives a push and a pop. The app
+    /// draws the covered page's real content, so Home is where it was left after a row opens and
+    /// Back returns.
+    #[test]
+    fn home_keeps_its_scroll_after_a_row_opens_and_back_returns() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = home(&fake);
+        let list = rect(&rt, "home-list");
+        rt.wheel(list[0] + list[2] / 2.0, list[1] + list[3] / 2.0, -120.0);
+        for _ in 0..40 {
+            rt.frame(1.0 / 60.0);
+        }
+        let idle = |st: &State| matches!(st.nav.phase(), rune_kit::shell::NavigationPhase::Idle);
+        let row = "channel-identities";
+        let before = rect(&rt, row);
+        assert!(
+            before[1] < rect(&rt, "home-list")[1] + rect(&rt, "home-list")[3],
+            "{row} is on the page"
+        );
+        click(&mut rt, row);
+        until(&mut rt, |st| st.nav.entries().len() == 2 && idle(st));
+        rt.update(super::super::back);
+        until(&mut rt, |st| st.nav.entries().len() == 1 && idle(st));
+        for _ in 0..40 {
+            rt.frame(1.0 / 60.0);
+        }
+        assert_eq!(rect(&rt, row), before, "Home scrolled back to the top");
+    }
+
     #[test]
     fn the_tabs_draw_icons_not_text_glyphs() {
         let fake = Arc::new(Fake::console());
