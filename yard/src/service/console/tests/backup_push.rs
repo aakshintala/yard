@@ -45,8 +45,10 @@ fn api_system_reads_the_nightly_push_and_its_trouble_from_the_events() {
     let world = world_from("backup-push", Duration::from_secs(5), None, None, &text);
     let start = world.clock.now().0;
     let value = system(&world);
-    assert_eq!(value["backup"]["nightly_at"], Value::Null);
-    assert_eq!(value["backup"]["nightly_ok"], Value::Null);
+    // Both keys are present and null, not left out.
+    let backup = value["backup"].as_object().unwrap();
+    assert_eq!(backup.get("nightly_at"), Some(&Value::Null));
+    assert_eq!(backup.get("nightly_ok"), Some(&Value::Null));
     assert!(pushes(&value).is_empty());
 
     // Both worked; one destination is not configured and is not read.
@@ -98,4 +100,50 @@ fn api_system_reads_a_gzipped_hourly_copy_as_the_last_backup() {
         std::fs::write(backups.join(name), "").unwrap();
     }
     assert_eq!(system(&world)["backup"]["last_at"], 900);
+}
+
+/// The nightly push is read from `backup_pushed` events, so a yardd that
+/// starts again with nothing in memory still gives it.
+#[test]
+fn api_system_keeps_the_nightly_push_across_a_restart() {
+    let text = crate::config::testing::text("yard.db").replacen(
+        "\n[service]\n",
+        "\n[service]\nbackup_push = [\"vault:yard\"]\n",
+        1,
+    );
+    let world = world_from(
+        "backup-push-restart",
+        Duration::from_secs(5),
+        None,
+        None,
+        &text,
+    );
+    let start = world.clock.now().0;
+    pushed(&world, "vault:yard", true, start);
+    pushed(&world, "vault:yard", false, start + HOUR);
+    // The restart: the original service's store connection and shared state
+    // are dropped (only the temp dir, which holds the database file, stays);
+    // a new console then opens the same file and holds nothing of the push.
+    let World {
+        dir,
+        config,
+        store,
+        shared,
+        lanes,
+        clock,
+        live,
+        ..
+    } = world;
+    drop((store, shared, live));
+    let console = Console {
+        config: config.into(),
+        clock,
+        shared: Arc::new(crate::service::Shared::new(1)),
+        lanes,
+        timeout: Duration::from_secs(5),
+    };
+    let value = console.system().unwrap();
+    assert_eq!(value["backup"]["nightly_at"], start);
+    assert_eq!(value["backup"]["nightly_ok"], false);
+    drop(dir);
 }
