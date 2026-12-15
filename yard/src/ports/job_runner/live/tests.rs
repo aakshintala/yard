@@ -21,6 +21,7 @@ use crate::store::{Cause, Finding, FindingState, TicketKind};
 use crate::testing::wait::{self, wait_until};
 use crate::types::{CommitSha, FindingId, ReviewId, TicketId, Tier};
 
+mod browser_to_ci;
 mod every_job;
 mod measure;
 mod pasted_text;

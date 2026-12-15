@@ -101,6 +101,12 @@ and they ask for one object per finding. A finding that is a bare string, or has
 
 > Each finding shows its cause after its id. When the evidence shows another cause, give it in `causes`: `implementation`, `test_gap`, `spec_gap`, or `environment` when the host or a tool failed and the change did not. Leave out a finding whose cause stands. A finding in `preexisting` takes the cause `older`; do not list it in `causes`.
 
+On a browser the host cannot start (t-662, D-662-1), it goes on:
+
+> A browser test this host cannot run, because the browser fails to start or is killed before it reports, is CI's to check only when you have established that the pull request's CI runs it: read the workflow in `.github/workflows` and any quarantine or skip list, and name the step. A browser test CI does not run, or skips, is not CI's: its claim stays unverified here. Leave the browser part of a claim to CI and judge the rest here, running every test of the claim that needs no browser; those must still pass. A browser that will not start is not the cause `environment`: do not give it for that. Say so in that finding's `quotes`. A finding you close takes one quote: `file` and `line` the browser test's file and its `fn` line, and `why` that its browser part is left to CI because the browser does not start on this host, with the CI step. A finding that stays open keeps the quote of the remaining defect from the rule above, and its `why` adds that the browser part is left to CI; never replace that quote with the browser test's.
+
+A verify on the Mac host could not start Chrome under the job sandbox and parked as `environment` for a test CI runs anyway (t-279, t-350). So CI must run it: yard's Linux `check` job runs the file viewer's browser test with `YARD_REQUIRE_BROWSERS=1`, so a browser missing there fails CI rather than skipping. While `scripts/quarantine.txt` skips that test as a flake (t-749), a step of its own runs it by name, up to three tries; t-749 removes that step with the quarantine line. The verify form keeps every quote it was given, a closed finding's too, so the note is on record though only an open finding's quote reaches the next fix.
+
 On new findings it says:
 
 > You may add a new finding only when it is a P1 (wrong results, a crash, lost data or a security hole) on a line the fix diff added or changed. Its cause is `regression`. A defect you see anywhere else is not a finding: put it in `elsewhere`, one string each, and it becomes a ticket.
@@ -125,7 +131,7 @@ A `spec_gap` finding parks the ticket at once. Fix rounds cannot repair a ticket
 | When | The position would start a fix or merge and an open finding has cause `spec_gap` (from the last `review.done` or `verify.done` cause for it) that no `unparked` since names in `findings` |
 | Step | `fix`, before the fix job starts: the park is not a round |
 | `seen` | `spec gap for <role>: [<id>] <first line of text>`, one per finding |
-| Who is asked | The role that filed the ticket, from the new column `tickets.filed_by` (migration `<stamp>_ticket_filed_by.sql`, NULL for tickets filed before it). `yard ticket new` sets it from the actor. When it is NULL, `owner`, `yardd` or not a configured role, surveyor is asked, as owner of triage (spec 4.2). Config sets the last fallback: the repo's `[repos.<name>.import] triage` role is asked before surveyor (parks.md section 2) |
+| Who is asked | The role that filed the ticket, from the new column `tickets.filed_by` (migration `<stamp>_ticket_filed_by.sql`, NULL for tickets filed before it). `yard ticket new` sets it from the actor. When it is NULL, `owner`, `yardd` or not a configured role, surveyor is asked, as owner of triage (spec 4.2). Config sets the last fallback: the repo's `[repos.<name>.import] triage` role, else `[console] triage`, is asked before surveyor (parks.md section 2) |
 | How it is asked | A `park` activation of that role (roles.md section 3), whatever its `parks` list holds: `spec_gap` ignores a `parks` override when the park's taker is chosen. Until activations exist, `yardd` posts an `alert` from `yardd` to that role with the ticket and the `seen` text |
 
 The role's moves:
