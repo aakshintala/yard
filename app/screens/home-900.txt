@@ -37,8 +37,10 @@ side-settings "" 0 764 300 36 bg=#e0e0e0 ink=#202020 label="Settings"
 - "Settings" 16 772 50 20 bg=#e0e0e0 ink=#202020
 main "" 300 28 600 772 bg=#e0e0e0 ink=#202020
 needs "" 300 28 600 772 bg=#e0e0e0 ink=#202020
-- "Inbox" 316 36 568 21 bg=#e0e0e0 ink=#202020
-- "5 need you, 4 unread" 316 57 568 12 bg=#e0e0e0 ink=#606060
+- "Inbox" 316 36 449 21 bg=#e0e0e0 ink=#202020
+- "5 need you, 4 unread" 316 57 449 12 bg=#e0e0e0 ink=#606060
+dismiss-alerts "" 773 40 111 24 bg=#e0e0e0 ink=#202020 label="Dismiss alerts"
+- "Dismiss alerts" 785 42 87 20 bg=#e0e0e0 ink=#202020
 - "Needs you" 300 76 600 32 bg=#e0e0e0 ink=#606060
 needs-recorded "" 300 108 600 36 bg=#e0e0e0 ink=#202020 label="An answer a role recorded in your name waits for you to confirm."
 - "An answer a role recorded in your name waits for you to confirm." 316 116 568 20 bg=#e0e0e0 ink=#202020
@@ -48,9 +50,11 @@ needs-recorded "" 300 108 600 36 bg=#e0e0e0 ink=#202020 label="An answer a role 
 - "When a pane is renamed, should its tab show the new name only, or the name plus the running command?" 350 222 463 40 bg=#e0e0e0 ink=#202020
 - "Surveyor in General" 350 264 463 12 bg=#e0e0e0 ink=#606060
 - "2 Dec 13:35" 823 243 61 12 bg=#e0e0e0 ink=#808080
-- "t-38 parked twice on the same step: merge conflict after updating from main." 350 292 463 40 bg=#e0e0e0 ink=#202020
-- "Flywheel in General" 350 334 463 12 bg=#e0e0e0 ink=#606060
-- "2 Dec 13:55" 823 313 61 12 bg=#e0e0e0 ink=#808080
+- "t-38 parked twice on the same step: merge conflict after updating from main." 350 292 374 40 bg=#e0e0e0 ink=#202020
+- "Flywheel in General" 350 334 374 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 13:55" 734 313 61 12 bg=#e0e0e0 ink=#808080
+dismiss-215 "" 812 307 72 24 bg=#e0e0e0 ink=#202020 label="Dismiss"
+- "Dismiss" 824 309 48 20 bg=#e0e0e0 ink=#202020
 - "Unread" 300 354 600 32 bg=#e0e0e0 ink=#606060
 - "#General" 316 394 554 20 bg=#e0e0e0 ink=#202020
 - "1" 880 398 4 12 bg=#e0e0e0 ink=#606060

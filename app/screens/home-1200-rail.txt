@@ -37,8 +37,10 @@ side-settings "" 0 764 300 36 bg=#e0e0e0 ink=#202020 label="Settings"
 - "Settings" 16 772 50 20 bg=#e0e0e0 ink=#202020
 main "" 300 28 460 772 bg=#e0e0e0 ink=#202020
 needs "" 300 28 460 772 bg=#e0e0e0 ink=#202020
-- "Inbox" 316 36 428 21 bg=#e0e0e0 ink=#202020
-- "5 need you, 4 unread" 316 57 428 12 bg=#e0e0e0 ink=#606060
+- "Inbox" 316 36 309 21 bg=#e0e0e0 ink=#202020
+- "5 need you, 4 unread" 316 57 309 12 bg=#e0e0e0 ink=#606060
+dismiss-alerts "" 633 40 111 24 bg=#e0e0e0 ink=#202020 label="Dismiss alerts"
+- "Dismiss alerts" 645 42 87 20 bg=#e0e0e0 ink=#202020
 - "Needs you" 300 76 460 32 bg=#e0e0e0 ink=#606060
 needs-recorded "" 300 108 460 36 bg=#e0e0e0 ink=#202020 label="An answer a role recorded in your name waits for you to confirm."
 - "An answer a role recorded in your name waits for you to confirm." 316 116 428 20 bg=#e0e0e0 ink=#202020
@@ -48,18 +50,20 @@ needs-recorded "" 300 108 460 36 bg=#e0e0e0 ink=#202020 label="An answer a role 
 - "When a pane is renamed, should its tab show the new name only, or the name plus the running command?" 350 222 323 60 bg=#e0e0e0 ink=#202020
 - "Surveyor in General" 350 284 323 12 bg=#e0e0e0 ink=#606060
 - "2 Dec 13:35" 683 253 61 12 bg=#e0e0e0 ink=#808080
-- "t-38 parked twice on the same step: merge conflict after updating from main." 350 312 323 40 bg=#e0e0e0 ink=#202020
-- "Flywheel in General" 350 354 323 12 bg=#e0e0e0 ink=#606060
-- "2 Dec 13:55" 683 333 61 12 bg=#e0e0e0 ink=#808080
-- "Unread" 300 374 460 32 bg=#e0e0e0 ink=#606060
-- "#General" 316 414 414 20 bg=#e0e0e0 ink=#202020
-- "1" 740 418 4 12 bg=#e0e0e0 ink=#606060
-- "#eval" 316 450 414 20 bg=#e0e0e0 ink=#202020
-- "1" 740 454 4 12 bg=#e0e0e0 ink=#606060
-- "#identities" 316 486 414 20 bg=#e0e0e0 ink=#202020
-- "1" 740 490 4 12 bg=#e0e0e0 ink=#606060
-- "Coordinator" 316 522 414 20 bg=#e0e0e0 ink=#202020
-- "1" 740 526 4 12 bg=#e0e0e0 ink=#606060
+- "t-38 parked twice on the same step: merge conflict after updating from main." 350 312 234 60 bg=#e0e0e0 ink=#202020
+- "Flywheel in General" 350 374 234 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 13:55" 594 343 61 12 bg=#e0e0e0 ink=#808080
+dismiss-215 "" 672 337 72 24 bg=#e0e0e0 ink=#202020 label="Dismiss"
+- "Dismiss" 684 339 48 20 bg=#e0e0e0 ink=#202020
+- "Unread" 300 394 460 32 bg=#e0e0e0 ink=#606060
+- "#General" 316 434 414 20 bg=#e0e0e0 ink=#202020
+- "1" 740 438 4 12 bg=#e0e0e0 ink=#606060
+- "#eval" 316 470 414 20 bg=#e0e0e0 ink=#202020
+- "1" 740 474 4 12 bg=#e0e0e0 ink=#606060
+- "#identities" 316 506 414 20 bg=#e0e0e0 ink=#202020
+- "1" 740 510 4 12 bg=#e0e0e0 ink=#606060
+- "Coordinator" 316 542 414 20 bg=#e0e0e0 ink=#202020
+- "1" 740 546 4 12 bg=#e0e0e0 ink=#606060
 rail "" 760 28 440 772 bg=#e0e0e0 ink=#202020
 thread "" 760 28 440 772 bg=#e0e0e0 ink=#202020
 thread-bar "" 760 28 440 48 bg=#e0e0e0 ink=#202020

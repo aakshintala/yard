@@ -1,0 +1,46 @@
+needs "" 0 0 390 778 bg=#e0e0e0 ink=#202020
+back "" 16 12 55 24 bg=#e0e0e0 ink=#202020 label="Back"
+- "Back" 28 14 31 20 bg=#e0e0e0 ink=#202020
+- "Inbox" 79 8 177 21 bg=#e0e0e0 ink=#202020
+- "5 need you, 4 unread" 79 29 177 12 bg=#e0e0e0 ink=#606060
+dismiss-alerts "" 263 12 111 24 bg=#e0e0e0 ink=#808080 label="Dismiss alerts"
+- "Dismiss alerts" 275 14 87 20 bg=#e0e0e0 ink=#808080
+dismiss-alerts-ask "" 0 48 390 58 bg=#e0e0e0 ink=#202020
+- "Take 1 alert out of Needs you? Questions and stops stay." 16 48 358 20 bg=#e0e0e0 ink=#202020
+dismiss-alerts-confirm "" 16 74 111 24 bg=#e0e0e0 ink=#202020 label="Dismiss alerts"
+- "Dismiss alerts" 28 76 87 20 bg=#e0e0e0 ink=#202020
+dismiss-alerts-cancel "" 135 74 67 24 bg=#e0e0e0 ink=#202020 label="Cancel"
+- "Cancel" 147 76 43 20 bg=#e0e0e0 ink=#202020
+- "Needs you" 0 106 390 32 bg=#e0e0e0 ink=#606060
+needs-recorded "" 0 138 390 56 bg=#e0e0e0 ink=#202020 label="An answer a role recorded in your name waits for you to confirm."
+- "An answer a role recorded in your name waits for you to confirm." 16 146 358 40 bg=#e0e0e0 ink=#202020
+- "May I install yardd as a systemd service on the box, so it starts at boot with no login?" 50 202 250 60 bg=#e0e0e0 ink=#202020
+- "Switchyard in General" 50 264 250 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 05:40" 310 233 64 12 bg=#e0e0e0 ink=#808080
+- "When a pane is renamed, should its tab show the new name only, or the name plus the running command?" 50 292 253 60 bg=#e0e0e0 ink=#202020
+- "Surveyor in General" 50 354 253 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 13:35" 313 323 61 12 bg=#e0e0e0 ink=#808080
+- "t-38 parked twice on the same step: merge conflict after updating from main." 50 382 164 60 bg=#e0e0e0 ink=#202020
+- "Flywheel in General" 50 444 164 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 13:55" 224 413 61 12 bg=#e0e0e0 ink=#808080
+dismiss-215 "" 302 407 72 24 bg=#e0e0e0 ink=#202020 label="Dismiss"
+- "Dismiss" 314 409 48 20 bg=#e0e0e0 ink=#202020
+- "Unread" 0 464 390 32 bg=#e0e0e0 ink=#606060
+- "#General" 16 504 344 20 bg=#e0e0e0 ink=#202020
+- "1" 370 508 4 12 bg=#e0e0e0 ink=#606060
+- "#eval" 16 540 344 20 bg=#e0e0e0 ink=#202020
+- "1" 370 544 4 12 bg=#e0e0e0 ink=#606060
+- "#identities" 16 576 344 20 bg=#e0e0e0 ink=#202020
+- "1" 370 580 4 12 bg=#e0e0e0 ink=#606060
+- "Coordinator" 16 612 344 20 bg=#e0e0e0 ink=#202020
+- "1" 370 616 4 12 bg=#e0e0e0 ink=#606060
+home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#806000
+bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#606060 label="Home"
+- "Home" 45 813 31 12 bg=#e0e0e0 ink=#606060
+bar-inbox "" 106 786 90 44 bg=#e0e0e0 ink=#806000 label="Inbox, 5 need you"
+- "5" 166 787 7 12 bg=#e0e0e0 ink=#806000
+- "Inbox" 136 813 29 12 bg=#e0e0e0 ink=#2080e0
+bar-tickets "" 195 786 90 44 bg=#e0e0e0 ink=#606060 label="Tickets"
+- "Tickets" 221 813 38 12 bg=#e0e0e0 ink=#606060
+bar-search "" 285 786 90 44 bg=#e0e0e0 ink=#606060 label="Search"
+- "Search" 311 813 37 12 bg=#e0e0e0 ink=#606060
