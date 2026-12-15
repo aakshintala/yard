@@ -181,6 +181,27 @@ fn sccache_wrapper(cwd: &Path, env: &impl Fn(&str) -> Option<OsString>) -> Optio
 /// How long a supervisor may take to lock its job dir once started.
 const LOCK_WAIT: Duration = Duration::from_secs(10);
 const POLL: Duration = Duration::from_millis(20);
+/// How often a wait on a job asks the host whether its supervisor still
+/// runs: each ask starts `ps`, so it is not done at every [`POLL`].
+const LIVENESS: Duration = Duration::from_secs(1);
+
+/// When a wait asks whether the supervisor lives: at once, then at most
+/// once a [`LIVENESS`]. It is told the time since the wait began, so a test
+/// gives it the times and never waits for them.
+#[derive(Default)]
+struct AskAlive {
+    next: Duration,
+}
+
+impl AskAlive {
+    fn due(&mut self, elapsed: Duration) -> bool {
+        let due = elapsed >= self.next;
+        if due {
+            self.next = elapsed + LIVENESS;
+        }
+        due
+    }
+}
 /// How long a stop waits for a `builtin` job's supervisor to stop its
 /// harness and record the end, before its session is killed.
 const CTL_STOP_WAIT: Duration = Duration::from_secs(15);
@@ -996,6 +1017,12 @@ fn harness_of(order: &Order) -> Result<&HarnessOrder, PortError> {
 /// The key of a failed check's base run.
 fn base_key(key: &str) -> String {
     format!("{key}{BASE_SUFFIX}")
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many times this thread called [`alive`].
+    pub(crate) static ALIVE_ASKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Whether `log` shows `test` passing: its own libtest line
