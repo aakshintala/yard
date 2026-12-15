@@ -139,6 +139,12 @@ pub struct FakeGit {
     locate: RefCell<Option<Located>>,
     /// The `start` each `locate` was called with, in order.
     located_starts: RefCell<Vec<Start>>,
+    /// The save a reroot kept aside, which `restore_saved` lays and clears.
+    kept_save: RefCell<Option<CommitSha>>,
+    /// Each save `restore_saved` laid, in order.
+    restored: RefCell<Vec<CommitSha>>,
+    /// What `unused_save` answers.
+    unused_save: RefCell<Option<CommitSha>>,
     /// Each remote branch `push_saved` wrote, with its head.
     branches: RefCell<HashMap<String, CommitSha>>,
     /// Called with the branch at the start of each `push_saved`. Unit tests
@@ -257,6 +263,9 @@ impl FakeGit {
             ),
             locate: RefCell::new(None),
             located_starts: RefCell::new(Vec::new()),
+            kept_save: RefCell::new(None),
+            restored: RefCell::new(Vec::new()),
+            unused_save: RefCell::new(None),
             branches: RefCell::new(HashMap::new()),
             #[cfg(test)]
             on_push_saved: RefCell::new(None),
@@ -646,6 +655,21 @@ impl FakeGit {
         self.located_starts.borrow().clone()
     }
 
+    /// A save kept aside, as a reroot at a step of yardd's leaves it.
+    pub fn keep_save(&self, save: CommitSha) {
+        *self.kept_save.borrow_mut() = Some(save);
+    }
+
+    /// Each save `restore_saved` laid over the worktree, in order.
+    pub fn restored(&self) -> Vec<CommitSha> {
+        self.restored.borrow().clone()
+    }
+
+    /// What `unused_save` answers from now on.
+    pub fn set_unused_save(&self, save: Option<CommitSha>) {
+        *self.unused_save.borrow_mut() = save;
+    }
+
     /// How many times `worktree` was called: each returns the ticket's one
     /// worktree, made or found.
     pub fn worktree_calls(&self) -> u32 {
@@ -825,6 +849,23 @@ impl Git for FakeGit {
             *self.head.borrow_mut() = Some(commit.clone());
         }
         Ok(located)
+    }
+
+    fn restore_saved(&self, _worktree: &Worktree) -> Result<Option<CommitSha>, PortError> {
+        let save = self.kept_save.borrow_mut().take();
+        if let Some(save) = &save {
+            self.restored.borrow_mut().push(save.clone());
+        }
+        Ok(save)
+    }
+
+    fn unused_save(
+        &self,
+        _repo: &str,
+        _ticket: TicketId,
+        _head: Option<&CommitSha>,
+    ) -> Result<Option<CommitSha>, PortError> {
+        Ok(self.unused_save.borrow().clone())
     }
 
     fn worktree(&self, _repo: &str, ticket: TicketId) -> Result<Worktree, PortError> {

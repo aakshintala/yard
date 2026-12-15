@@ -321,6 +321,11 @@ pub trait Git {
     /// branch this host kept from an earlier stay is reset to it, so the
     /// work given up does not come back. Never starts from main. A worktree
     /// a call before made is found again.
+    ///
+    /// A worktree it makes is clean: when the start is saved uncommitted
+    /// work, it checks out the save's parent and keeps the save aside for
+    /// [`Git::restore_saved`], so a step of yardd's (a merge of main at
+    /// `wait_ci`) never runs git over it (parks.md section 3, t-747).
     fn locate(
         &self,
         repo: &str,
@@ -329,6 +334,24 @@ pub trait Git {
         branch: Option<&str>,
         start: &Start,
     ) -> Result<Located, PortError>;
+
+    /// Lay the saved uncommitted work a [`Git::locate`] kept aside over the
+    /// worktree as uncommitted changes, at the start of a job. Its change
+    /// against its parent is merged onto the head as it is now, which a
+    /// merge of main may have moved; a file both changed keeps git's
+    /// conflict markers. Returns the save laid, `None` when none was kept.
+    fn restore_saved(&self, worktree: &Worktree) -> Result<Option<CommitSha>, PortError>;
+
+    /// The save of uncommitted work the ticket's [`wip_ref`] holds when it
+    /// is not in the history of `head`, the head being merged or closed:
+    /// work no later step used. `None` when the ref is gone, holds an
+    /// ordinary commit, or `head` holds it. Found by repo and ticket.
+    fn unused_save(
+        &self,
+        repo: &str,
+        ticket: TicketId,
+        head: Option<&CommitSha>,
+    ) -> Result<Option<CommitSha>, PortError>;
 
     /// Whether the worktree has any change to commit: a changed, new or
     /// deleted file.

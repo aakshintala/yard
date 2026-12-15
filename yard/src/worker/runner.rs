@@ -1471,6 +1471,14 @@ impl Runner {
                     git.clear_build(&repo, ticket, paths.as_deref())?,
                 )),
                 GitCall::State { repo } => json(serde_json::to_value(git.state(&repo, ticket)?)),
+                GitCall::UnusedSave { repo, head } => json(serde_json::to_value(git.unused_save(
+                    &repo,
+                    ticket,
+                    head.as_ref(),
+                )?)),
+                GitCall::RestoreSaved { worktree } => {
+                    json(serde_json::to_value(git.restore_saved(&worktree)?))
+                }
                 GitCall::Bundle {
                     repo,
                     outgoing,

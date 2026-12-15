@@ -1213,3 +1213,9 @@
 1811 app/src/ui_tests.rs
 # t-802: the fake git names the commits after a merge, makes a merge read clean and undoes a renumber commit
 1536 yard/src/ports/git/fake.rs
+# t-747: the fake keeps a reroot's save aside, records each restore and answers the unused-save look
+1577 yard/src/ports/git/fake.rs
+# t-747: the worker carries the restore of a kept save and the unused-save look
+1525 yard/src/worker/protocol.rs
+# t-747: the runner dispatches the restore of a kept save and the unused-save look
+1811 yard/src/worker/runner.rs

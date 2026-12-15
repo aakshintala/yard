@@ -20,6 +20,14 @@ impl Conductor<'_> {
                 step,
             })?;
         }
+        // Saved work a reroot kept aside is laid over the worktree now, at a
+        // job's start, and never before a step of yardd's (parks.md section
+        // 3, t-747).
+        if author_node(spec).is_some()
+            && let Some(worktree) = self.worktree_of(spec.ticket)?
+        {
+            self.git.restore_saved(&worktree)?;
+        }
         let mut filled = spec.clone();
         self.fill_pick(&mut filled, step, run)?;
         // The head the job judges: a review runner fetches it by itself.

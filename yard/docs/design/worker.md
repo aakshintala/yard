@@ -351,7 +351,7 @@ A ticket's record holds its worktree's path (`claim.done`), and the runner canno
 | Rule | Detail |
 |---|---|
 | Before a step that needs the worktree | Once a pass, the conductor's `git` call `locate` has the runner test that the recorded path is under its worktrees root and is a worktree of its clone |
-| When it is not | The runner makes a worktree for the ticket's branch under its own root, from the head saved under `refs/yard/wip/<branch>` when it descends from the branch's head on origin, and from the branch's head otherwise (parks.md section 3), and the conductor appends `worktree.rerooted` with the old path, the new path and the commit. Later steps read the newest of `claim.done` and `worktree.rerooted` |
+| When it is not | The runner makes a worktree for the ticket's branch under its own root, from the head saved under `refs/yard/wip/<branch>` when it descends from the branch's head on origin, and from the branch's head otherwise (parks.md section 3). From a save it checks out the save's parent, clean, and keeps the save aside for the next job that writes the worktree, so a step yardd runs itself never meets the saved files. The conductor appends `worktree.rerooted` with the old path, the new path and the commit. Later steps read the newest of `claim.done` and `worktree.rerooted` |
 | What that needs | One of the two on origin. A ticket with neither has nothing to start from, and parks `job_failed` with `seen` `no worktree at <path> and no pushed branch` |
 | At the move | Before the runner is switched on, every in-flight ticket's worktree head is pushed by the account that owns it, so nothing is on the old trees alone. With a push at every job's end (parks.md section 3) that is already true |
 

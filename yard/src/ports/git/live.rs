@@ -882,6 +882,13 @@ impl LiveGit {
         Ok(())
     }
 
+    /// Where the worktree at `path` keeps the save a reroot left out
+    /// ([`KEPT_SAVE`]).
+    fn kept_save(&self, path: &Path) -> Result<PathBuf, PortError> {
+        let dir = self.git(path, &["rev-parse", "--absolute-git-dir"])?;
+        Ok(PathBuf::from(dir).join(KEPT_SAVE))
+    }
+
     /// Lays the files saved in `files` over the worktree at `dir` as
     /// uncommitted changes, then moves it to `path`: the worktree takes the
     /// saved tree, and the index goes back to the head.
@@ -1096,6 +1103,11 @@ impl LiveGit {
             .success)
     }
 }
+
+/// The file in a worktree's own git dir that holds the save a reroot kept
+/// aside for the next job (`restore_saved`). Never in the tree, so no
+/// commit or save takes it, and it goes with the worktree.
+const KEPT_SAVE: &str = "yard-kept-save";
 
 /// Where a worktree is made while saved files are laid over it, beside its
 /// real path, which it takes by a move once they are.
@@ -1858,8 +1870,10 @@ impl Git for LiveGit {
             return Ok(Located::Missing);
         };
         let from = self.git(&clone, &["rev-parse", &format!("{from}^{{commit}}")])?;
-        // Saved uncommitted work starts from its parent, with its files laid
-        // over as changes, as `worktree` restores it (parks.md section 3).
+        // Saved uncommitted work starts from its parent, clean: its files
+        // are laid over only when a job starts (`restore_saved`). A step of
+        // yardd's runs git here first, and a merge of main refuses to run
+        // over changes (parks.md section 3, t-747).
         let (from, over) = match self.is_save(&clone, &from)? {
             true => (
                 self.git(&clone, &["rev-parse", &format!("{from}^")])?,
@@ -1890,25 +1904,21 @@ impl Git for LiveGit {
             fs::create_dir_all(parent)
                 .map_err(|error| failed(format!("{}: {error}", parent.display())))?;
         }
-        // Files go over a worktree that is moved into place only once they
-        // are. `--force`: the branch may still be checked out at the old
-        // root of this clone, which is not this one's to remove.
-        let dir = if over.is_some() {
-            &staging
-        } else {
-            &located.path
-        };
+        // `--force`: the branch may still be checked out at the old root of
+        // this clone, which is not this one's to remove.
         let add = [
             "worktree".as_ref(),
             "add".as_ref(),
             "--force".as_ref(),
             "--quiet".as_ref(),
-            dir.as_os_str(),
+            located.path.as_os_str(),
             located.branch.as_ref(),
         ];
         self.git::<&OsStr>(&clone, &add)?;
-        if let Some(files) = over {
-            self.lay_over(&clone, dir, &located.path, &files)?;
+        if let Some(save) = over {
+            let kept = self.kept_save(&located.path)?;
+            fs::write(&kept, format!("{save}\n"))
+                .map_err(|error| failed(format!("{}: {error}", kept.display())))?;
         }
         // The lock is held: set the clone's extension here, the rest in the worktree.
         self.git(&clone, &["config", "extensions.worktreeConfig", "true"])?;
@@ -1918,6 +1928,58 @@ impl Git for LiveGit {
             worktree: located,
             commit,
         })
+    }
+
+    fn restore_saved(&self, worktree: &Worktree) -> Result<Option<CommitSha>, PortError> {
+        let path = &worktree.path;
+        let kept = self.kept_save(path)?;
+        let Ok(save) = fs::read_to_string(&kept) else {
+            return Ok(None);
+        };
+        let save = save.trim().to_string();
+        // The save's change against its parent, merged onto the head as it is
+        // now. Exit 1 is a conflict: the tree is written with its markers.
+        let base = format!("--merge-base={save}^");
+        let args = ["merge-tree", "--write-tree", &base, "HEAD", &save];
+        let output = self.run(path, &args)?;
+        if !matches!(output.code, Some(0 | 1)) {
+            return Err(output.failure(&args));
+        }
+        let tree = output.stdout.lines().next().unwrap_or_default().trim();
+        self.git(path, &["read-tree", "-m", "-u", "HEAD", tree])?;
+        self.git(path, &["reset", "--quiet"])?;
+        fs::remove_file(&kept).map_err(|error| failed(format!("{}: {error}", kept.display())))?;
+        Ok(Some(CommitSha(save)))
+    }
+
+    fn unused_save(
+        &self,
+        repo: &str,
+        ticket: TicketId,
+        head: Option<&CommitSha>,
+    ) -> Result<Option<CommitSha>, PortError> {
+        let relative = repo_path(repo)?;
+        let clone = self.clones.join(&relative);
+        let _clone = self.lock_clone(&relative)?;
+        let wip = wip_ref(&self.located(&relative, ticket).branch);
+        if self.git(&clone, &["ls-remote", REMOTE, &wip])?.is_empty() {
+            return Ok(None);
+        }
+        let refspec = format!("+{wip}:{wip}");
+        self.git(&clone, &["fetch", "--quiet", REMOTE, &refspec])?;
+        let save = self.git(&clone, &["rev-parse", &format!("{wip}^{{commit}}")])?;
+        if !self.is_save(&clone, &save)? {
+            return Ok(None);
+        }
+        // A head this clone does not hold cannot hold the save either.
+        let held = match head {
+            Some(head) => {
+                let args = ["merge-base", "--is-ancestor", &save, &head.0];
+                self.run(&clone, &args)?.code == Some(0)
+            }
+            None => false,
+        };
+        Ok((!held).then_some(CommitSha(save)))
     }
 
     fn changed(&self, worktree: &Worktree) -> Result<bool, PortError> {
@@ -4439,8 +4501,13 @@ mod tests {
         else {
             panic!("{located:?}")
         };
-        // The real head, not the save commit, with the files as changes.
+        // The real head, not the save commit, clean until a job's start
+        // lays the save over it.
         assert_eq!(head, commit);
+        assert_eq!(sandbox.git.head(&worktree.path).unwrap(), commit);
+        assert!(!sandbox.git.changed(&worktree).unwrap());
+        let save = sandbox.git.restore_saved(&worktree).unwrap();
+        assert!(save.is_some());
         assert_eq!(sandbox.git.head(&worktree.path).unwrap(), commit);
         let mut paths = sandbox.git.uncommitted(&worktree.path).unwrap();
         paths.sort();
@@ -4450,6 +4517,103 @@ mod tests {
             "two\n"
         );
         assert!(!super::restoring(&worktree.path).exists());
+    }
+
+    #[test]
+    fn a_rerooted_worktree_with_saved_work_lets_the_merge_of_main_pass() {
+        let sandbox = Sandbox::new();
+        let (worktree, _) = dirty(&sandbox);
+        sandbox.git.push(&worktree).unwrap();
+        sandbox.git.save_wip(&worktree).unwrap();
+        let clone = sandbox.git.clones.join(REPO);
+        let path = worktree.path.to_str().unwrap().to_string();
+        sandbox.run(&clone, &["worktree", "remove", "--force", &path]);
+        sandbox.run(&clone, &["branch", "-D", "yard/t-7"]);
+        // Main moves a file the saved work also changed.
+        sandbox.push_to_main("other", "README", "from main\n");
+        // The reroot of a pass whose next step is yardd's, as at `wait_ci`.
+        let located = sandbox
+            .git
+            .locate(REPO, TICKET, &elsewhere(), None, &Start::Wip)
+            .unwrap();
+        let Located::Rerooted { worktree, .. } = located else {
+            panic!("{located:?}")
+        };
+        let merged = sandbox.git.merge_main(&worktree);
+        assert!(matches!(merged, Ok(MergeMain::Merged(_))), "{merged:?}");
+    }
+
+    #[test]
+    fn a_job_after_the_merge_of_main_gets_the_saved_work_back_on_the_merged_head() {
+        let sandbox = Sandbox::new();
+        let (worktree, _) = dirty(&sandbox);
+        sandbox.git.push(&worktree).unwrap();
+        sandbox.git.save_wip(&worktree).unwrap();
+        let clone = sandbox.git.clones.join(REPO);
+        let path = worktree.path.to_str().unwrap().to_string();
+        sandbox.run(&clone, &["worktree", "remove", "--force", &path]);
+        sandbox.run(&clone, &["branch", "-D", "yard/t-7"]);
+        sandbox.push_to_main("other", "upstream", "upstream\n");
+        let located = sandbox
+            .git
+            .locate(REPO, TICKET, &elsewhere(), None, &Start::Wip)
+            .unwrap();
+        let Located::Rerooted { worktree, .. } = located else {
+            panic!("{located:?}")
+        };
+        let MergeMain::Merged(merged) = sandbox.git.merge_main(&worktree).unwrap() else {
+            panic!("main did not merge")
+        };
+        // The job's start: the save goes over the merged head as changes,
+        // once.
+        assert!(sandbox.git.restore_saved(&worktree).unwrap().is_some());
+        assert_eq!(sandbox.git.head(&worktree.path).unwrap(), merged);
+        let mut paths = sandbox.git.uncommitted(&worktree.path).unwrap();
+        paths.sort();
+        assert_eq!(paths, ["README", "staged", "untracked"]);
+        assert_eq!(
+            fs::read_to_string(worktree.path.join("README")).unwrap(),
+            "changed\n"
+        );
+        assert_eq!(
+            fs::read_to_string(worktree.path.join("upstream")).unwrap(),
+            "upstream\n"
+        );
+        assert_eq!(sandbox.git.restore_saved(&worktree).unwrap(), None);
+    }
+
+    #[test]
+    fn a_worktree_with_no_kept_save_restores_nothing() {
+        let sandbox = Sandbox::new();
+        let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+        assert_eq!(sandbox.git.restore_saved(&worktree).unwrap(), None);
+        assert!(!sandbox.git.changed(&worktree).unwrap());
+    }
+
+    #[test]
+    fn a_save_the_pushed_head_does_not_hold_is_unused() {
+        let sandbox = Sandbox::new();
+        assert_eq!(sandbox.git.unused_save(REPO, TICKET, None).unwrap(), None);
+        let (worktree, commit) = dirty(&sandbox);
+        sandbox.git.push(&worktree).unwrap();
+        sandbox.git.save_wip(&worktree).unwrap();
+        let unused = sandbox
+            .git
+            .unused_save(REPO, TICKET, Some(&commit))
+            .unwrap();
+        let Some(save) = unused else {
+            panic!("no unused save")
+        };
+        assert_ne!(save, commit);
+        assert_eq!(
+            sandbox.git.unused_save(REPO, TICKET, None).unwrap(),
+            Some(save.clone())
+        );
+        // A head that holds the save used it.
+        assert_eq!(
+            sandbox.git.unused_save(REPO, TICKET, Some(&save)).unwrap(),
+            None
+        );
     }
 
     #[test]

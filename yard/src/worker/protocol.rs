@@ -22,7 +22,7 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// messages, which the crate version does not (t-719): the test in
 /// `protocol/fingerprint.rs` fails when this module's types change and it
 /// did not.
-pub const PROTOCOL: u32 = 3;
+pub const PROTOCOL: u32 = 4;
 
 /// The commit this binary was built from, its first 12 hex characters, or
 /// `unknown` (`build.rs`).
@@ -312,6 +312,16 @@ pub enum GitCall {
     Uncommitted {
         worktree: Worktree,
     },
+    /// [`crate::ports::git::Git::restore_saved`].
+    RestoreSaved {
+        worktree: Worktree,
+    },
+    /// [`crate::ports::git::Git::unused_save`].
+    UnusedSave {
+        repo: String,
+        #[serde(default)]
+        head: Option<CommitSha>,
+    },
     WorktreeDiff {
         worktree: Worktree,
     },
@@ -411,6 +421,7 @@ impl GitCall {
             | GitCall::WorkflowFiles { worktree }
             | GitCall::DiffStat { worktree }
             | GitCall::Uncommitted { worktree }
+            | GitCall::RestoreSaved { worktree }
             | GitCall::WorktreeDiff { worktree }
             | GitCall::OnMain { worktree, .. }
             | GitCall::HasLine { worktree, .. }
@@ -425,6 +436,7 @@ impl GitCall {
             | GitCall::ClearBuild { .. }
             | GitCall::DeleteBranch { .. }
             | GitCall::State { .. }
+            | GitCall::UnusedSave { .. }
             | GitCall::SaveClosed { .. }
             | GitCall::DeleteClosed { .. }
             | GitCall::ClosedWorkflows { .. }
