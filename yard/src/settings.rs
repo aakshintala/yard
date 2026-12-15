@@ -31,7 +31,7 @@ const STEPS: [&str; 7] = [
 ];
 
 /// The keys that are numbers or role names, with their bounds.
-const FIXED: [(&str, Bound); 19] = [
+const FIXED: [(&str, Bound); 20] = [
     ("jobs.job_timeout_secs", Bound::Range(60, 86_400)),
     ("jobs.check_timeout_secs", Bound::Range(60, 86_400)),
     ("waits.alert_after_minutes", Bound::AtLeast(1)),
@@ -46,6 +46,7 @@ const FIXED: [(&str, Bound); 19] = [
     ("alerts.owner_after_minutes", Bound::AtLeast(1)),
     ("alerts.present_minutes", Bound::AtLeast(1)),
     ("store.wait_days", Bound::Range(1, 90)),
+    ("store.github_call_days", Bound::AtLeast(1)),
     // `Limits::BOUNDS`, which a load holds; a test keeps the two alike.
     ("limits.pass_errors", Bound::Range(1, 20)),
     ("limits.no_progress", Bound::Range(2, 20)),
@@ -76,8 +77,8 @@ pub const LIST: &str = "models.<step> and models.<step>.<small|normal|deep> (ste
      waits.ci_minutes, parks.absent_minutes, service.host_alert_secs, \
      repos.<name>.ci_start_minutes, alerts.host, alerts.github_repo, alerts.ci_queued, \
      alerts.activation_failed, alerts.token_cap, alerts.owner_after_minutes, \
-     alerts.present_minutes, store.wait_days, limits.pass_errors, limits.no_progress, \
-     limits.merge_refusals, limits.spend_factor, \
+     alerts.present_minutes, store.wait_days, store.github_call_days, limits.pass_errors, \
+     limits.no_progress, limits.merge_refusals, limits.spend_factor, \
      console.stuck_minutes, console.file_max_bytes, console.files_max_total_bytes, console.file_kinds, \
      dispatch_stop_after";
 
@@ -879,6 +880,7 @@ fn shown(config: &Config, key: &Key) -> String {
             .and_then(|(_, list)| written(&list.value()))
             .unwrap_or_default(),
         ["store", "wait_days"] => config.store.wait_days.to_string(),
+        ["store", "github_call_days"] => config.store.github_call_days.to_string(),
         ["limits", name] => config
             .limits
             .get(name)
@@ -1187,6 +1189,7 @@ mod tests {
             ("alerts.owner_after_minutes", &["1"], &["0"]),
             ("alerts.present_minutes", &["1", "20"], &["0", "-1"]),
             ("store.wait_days", &["1", "90"], &["0", "91"]),
+            ("store.github_call_days", &["1", "365"], &["0", "-1"]),
             ("dispatch_stop_after", &["2", "50"], &["1", "51"]),
             (
                 "alerts.host",
@@ -1328,6 +1331,46 @@ mod tests {
             "flywheel",
             &long,
         ));
+    }
+
+    /// `store.github_call_days` is an operating setting (settings.md): set,
+    /// shown with the file's value, and cleared back to it (D21).
+    #[test]
+    fn store_github_call_days_is_set_shown_and_cleared() {
+        let (store, _) = store();
+        let file = file("");
+        let row = |store: &Store| {
+            view(&file, store)
+                .unwrap()
+                .into_iter()
+                .find(|row| row["key"] == "store.github_call_days")
+                .expect("the key is shown")
+        };
+        assert_eq!(row(&store)["value"], "30");
+        set(
+            &file,
+            &store,
+            "store.github_call_days",
+            Some("7"),
+            "flywheel",
+            "disk",
+        )
+        .unwrap();
+        assert_eq!(in_force(&file, &store).unwrap().store.github_call_days, 7);
+        let shown = row(&store);
+        assert_eq!(shown["value"], "7");
+        assert_eq!(shown["file"], "30");
+        set(
+            &file,
+            &store,
+            "store.github_call_days",
+            None,
+            "flywheel",
+            "done",
+        )
+        .unwrap();
+        assert_eq!(in_force(&file, &store).unwrap().store.github_call_days, 30);
+        assert_eq!(row(&store)["value"], "30");
     }
 
     /// The pass that started a job keeps the config it started with; the
