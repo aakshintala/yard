@@ -570,7 +570,7 @@ impl Store {
             ..super::NewReach::default()
         };
         let headline = format!("A note for the next job on {ticket}");
-        self.new_post_with(&new, &[], &[], Some(&headline), (None, None), Some(&reach))
+        self.new_post_with(&new, &[], Some(&headline), (None, None), Some(&reach))
     }
 
     /// Close the ticket's open park topic, if it has one, with `text`.
@@ -756,10 +756,8 @@ impl Store {
             body: body.to_string(),
             topic,
             tags: Vec::new(),
-            cc: Vec::new(),
             decision: None,
             headline: Some(super::posts::fit_headline(headline)),
-            quiet: false,
             detail,
             card: None,
             card_text: None,

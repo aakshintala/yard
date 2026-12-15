@@ -59,7 +59,6 @@ pub fn report_stop(
             ),
         },
         &[],
-        &[],
         headline.as_deref(),
     )?;
     Ok(())

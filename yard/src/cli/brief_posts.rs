@@ -249,8 +249,10 @@ fn the_activation_preamble_says_how_to_ratify_cite_a_commit_and_ask_the_owner() 
         .lines()
         .find(|line| line.starts_with("| `reply` |"))
         .unwrap();
-    assert!(reply_row.contains("`--quiet`") && reply_row.contains("\"no objection\""));
-    assert!(reply_row.contains("Never on a ratification"), "{reply_row}");
+    assert!(
+        reply_row.contains("reaches everyone subscribed to the thread"),
+        "{reply_row}"
+    );
     assert!(activation.contains("You keep no state of your own."));
     for said in [
         "the authority file above",

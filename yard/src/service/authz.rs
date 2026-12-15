@@ -930,17 +930,13 @@ pub fn marks_fixes_main(command: &Command) -> bool {
 /// Whether the design added `command`: its row holds under every `enforce`
 /// value. Every other command had a `warn` period.
 pub fn always_applied(command: &Command) -> bool {
-    // A note to the lane reaches a running job as a message from yard
-    // (`docs/design/harness.md` section 2): never a lane's, whatever
-    // `enforce`.
-    if let Command::Post(PostArgs { to: Some(to), .. }) = command
-        && to == crate::store::LANE
-    {
-        return true;
-    }
+    // A lane never posts (console-api.md, The board, "Who may post"): its
+    // text can come from a repository, so the refusal holds whatever
+    // `enforce`. A note to the lane is the same row.
     matches!(
         command,
-        Command::Token { .. }
+        Command::Post(_)
+            | Command::Token { .. }
             | Command::Owner { .. }
             | Command::Push { .. }
             | Command::Job { .. }

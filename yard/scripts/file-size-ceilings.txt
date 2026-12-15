@@ -1219,3 +1219,9 @@
 1715 yard/src/store/mod.rs
 # t-350: readiness work (the build commit in the worker protocol's VERSION, with its test) grew this file
 1527 yard/src/worker/protocol.rs
+# t-696: owes asserts became needs checks, and a titled record subscribes the owner
+1536 yard/src/store/owner_said.rs
+# t-696: subscribe and unsubscribe tests beside the other topic tests
+1973 yard/src/cli/tests/board.rs
+# t-696: the posts_to test helper follows a close, now addressed to all, through its thread
+1757 yard/src/store/conditions.rs

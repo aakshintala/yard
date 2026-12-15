@@ -1890,6 +1890,26 @@ pub fn execute_store_on(
             Output::new(event, text)
         }
         Command::Topic {
+            command: TopicCommand::Subscribe { topic, by },
+        } => {
+            let by = named(by)?;
+            let root = store.subscribe_topic(*topic, by)?;
+            Output::new(
+                json!({ "topic": root, "name": by, "subscribed": true }),
+                format!("{by} subscribed to topic {root}"),
+            )
+        }
+        Command::Topic {
+            command: TopicCommand::Unsubscribe { topic, by },
+        } => {
+            let by = named(by)?;
+            let root = store.unsubscribe_topic(*topic, by)?;
+            Output::new(
+                json!({ "topic": root, "name": by, "subscribed": false }),
+                format!("{by} unsubscribed from topic {root}"),
+            )
+        }
+        Command::Topic {
             command: TopicCommand::Detach { topic, by },
         } => {
             let by = named(by)?;

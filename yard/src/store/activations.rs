@@ -462,15 +462,13 @@ impl Store {
 
     /// Queue the activations `post` starts (section 3): a `post` subject
     /// for a `note` from `owner`, or an `alert` or `decision` outside a
-    /// topic, addressed to the role; a `topic` subject for each role the
-    /// post makes owe the next post in its topic, unless a live session is
+    /// topic, addressed to the role; a `topic` subject for each role
+    /// subscribed to its topic but its writer, unless a live session is
     /// attached to it; the park subject for a post in a parked ticket's
     /// park topic (D-169-1, 4); and a `due` subject for a `wake_on` match.
     /// For the caller's transaction.
     pub(super) fn activate_on_post(&self, post: &Post) -> Result<(), StoreError> {
-        // A quiet reply asks no one and starts no one (section 3).
         if self.routing.activating.is_empty()
-            || post.quiet
             || matches!(
                 post.kind,
                 PostKind::Event | PostKind::Action | PostKind::Due | PostKind::Park
@@ -534,9 +532,8 @@ impl Store {
         if topic.root.kind == PostKind::Park {
             return self.activate_in_park(&topic.root, post);
         }
-        let owes = topic.owes.clone().unwrap_or_default();
-        for role in owes.split(',').filter(|role| !role.is_empty()) {
-            if role != post.sender && started != Some(role) && startable(role) {
+        for role in &topic.subscribers {
+            if *role != post.sender && started != Some(role.as_str()) && startable(role) {
                 self.queue_activation(
                     role,
                     Subject::of(SubjectKind::Topic, Some(topic.root.id)),

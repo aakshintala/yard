@@ -521,7 +521,6 @@ fn a_repo_decision_reaches_the_amendments_only_once_ratified() {
             .new_post_headed(
                 &post("flywheel", PostKind::Reply, Some(decision), &body),
                 &[],
-                &[],
                 Some("Rule"),
             )
             .unwrap();
@@ -530,7 +529,6 @@ fn a_repo_decision_reaches_the_amendments_only_once_ratified() {
         store
             .new_post_with(
                 &post("surveyor", PostKind::Decision, None, body),
-                &[],
                 &[],
                 Some("Decide"),
                 (None, None),
@@ -561,7 +559,6 @@ fn a_repo_decision_reaches_the_amendments_only_once_ratified() {
         .new_post_headed(
             &post("switchyard", PostKind::Reply, Some(objected), &body),
             &[],
-            &[],
             Some("Rule"),
         )
         .unwrap();
@@ -569,7 +566,6 @@ fn a_repo_decision_reaches_the_amendments_only_once_ratified() {
     let minor = store
         .new_post_headed(
             &post("surveyor", PostKind::Decision, None, "One more round."),
-            &[],
             &[],
             Some("Rule"),
         )
@@ -579,7 +575,6 @@ fn a_repo_decision_reaches_the_amendments_only_once_ratified() {
     store
         .new_post_headed(
             &post("switchyard", PostKind::Reply, Some(minor.id), &body),
-            &[],
             &[],
             Some("Rule"),
         )

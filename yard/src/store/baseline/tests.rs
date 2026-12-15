@@ -108,6 +108,41 @@ fn baseline_rows(conn: &Connection) -> String {
     out
 }
 
+/// `rows`, a [`baseline_rows`] text, without the tables of the baseline that
+/// `conn` no longer has: a later migration dropped them (t-696 drops
+/// `topic_members`), so their rows cannot be compared.
+fn without_dropped(rows: &str, conn: &Connection) -> String {
+    let gone: Vec<String> = baseline_tables()
+        .into_iter()
+        .filter(|table| {
+            let found: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM sqlite_schema WHERE type = 'table' AND name = ?1",
+                    [table],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            found == 0
+        })
+        .map(|table| format!("{table}:\n"))
+        .collect();
+    let headers: Vec<String> = baseline_tables()
+        .into_iter()
+        .map(|table| format!("{table}:\n"))
+        .collect();
+    let mut out = String::new();
+    let mut keep = true;
+    for line in rows.split_inclusive('\n') {
+        if headers.iter().any(|header| header == line) {
+            keep = !gone.iter().any(|header| header == line);
+        }
+        if keep {
+            out += line;
+        }
+    }
+    out
+}
+
 #[test]
 fn the_baseline_builds_the_schema_the_replaced_migrations_built() {
     let (store, _) = store();
@@ -139,7 +174,10 @@ fn a_store_from_a_build_that_had_summary_stopping_folds_without_adding_it_again(
 #[test]
 fn the_baseline_seeds_the_rows_the_replaced_migrations_seeded() {
     let (store, _) = store();
-    assert_eq!(baseline_rows(&store.conn), PRE_SQUASH_ROWS);
+    assert_eq!(
+        baseline_rows(&store.conn),
+        without_dropped(PRE_SQUASH_ROWS, &store.conn)
+    );
 }
 
 /// A migration after the baseline that adds a table, and a row in it.
@@ -158,7 +196,10 @@ fn a_table_a_later_migration_adds_changes_neither_row_comparison() {
     fresh.migrate_with(&list).unwrap();
     assert!(dump(&fresh).contains("throwaway:\nInteger(7)|\n"));
     assert!(dump(&fresh).contains("z|later::\nInteger(8)|\n"));
-    assert_eq!(baseline_rows(&fresh.conn), PRE_SQUASH_ROWS);
+    assert_eq!(
+        baseline_rows(&fresh.conn),
+        without_dropped(PRE_SQUASH_ROWS, &fresh.conn)
+    );
     // A folded store: every row the replaced migrations left is kept.
     let dir = crate::testing::temp_path("fold-throwaway");
     let path = store_from_before(&dir);
@@ -169,7 +210,10 @@ fn a_table_a_later_migration_adds_changes_neither_row_comparison() {
     let spans_added = "condition_spans_cut:\nInteger(1)|Integer(1000)|\n";
     assert_eq!(
         baseline_rows(&opened.conn),
-        before.replace("condition_spans_cut:\n\n", spans_added)
+        without_dropped(
+            &before.replace("condition_spans_cut:\n\n", spans_added),
+            &opened.conn
+        )
     );
     drop(opened);
     let _ = std::fs::remove_dir_all(&dir);
@@ -206,7 +250,10 @@ fn a_store_at_the_last_replaced_migration_folds_to_the_baseline_and_keeps_every_
     let spans_added = "condition_spans_cut:\nInteger(1)|Integer(1000)|\n";
     let expected = before.replace("condition_spans_cut:\n\n", spans_added);
     assert_ne!(expected, before);
-    assert_eq!(baseline_rows(&store.conn), expected);
+    assert_eq!(
+        baseline_rows(&store.conn),
+        without_dropped(&expected, &store.conn)
+    );
     assert_eq!(store.list_tickets().unwrap().len(), 1);
     let applied: i64 = store
         .conn

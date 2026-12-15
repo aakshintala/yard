@@ -182,10 +182,10 @@ fn helper_jobs_are_a_roles_and_refused_to_a_lane_under_every_enforce() {
 }
 
 /// harness.md section 2 (H6): a note to the lane is a role's or the
-/// owner's, never a lane's, under every `enforce` value; any other post
-/// keeps its warn period.
+/// owner's, never a lane's, under every `enforce` value; and so is every
+/// other post (console-api.md, The board, "Who may post").
 #[test]
-fn a_note_to_the_lane_is_refused_to_a_lane_under_every_enforce() {
+fn every_post_is_refused_to_a_lane_under_every_enforce() {
     let facts = holding();
     let note = [
         "post",
@@ -206,7 +206,8 @@ fn a_note_to_the_lane_is_refused_to_a_lane_under_every_enforce() {
     let other = [
         "post", "--from", "surveyor", "--to", "flywheel", "--kind", "note", "--text", "x",
     ];
-    assert!(!always_applied(&command(&other)));
+    row(&other, &facts, "yyyyy----");
+    assert!(always_applied(&command(&other)));
 }
 
 /// The import is admin or a role, under every `enforce` value.
@@ -644,6 +645,22 @@ fn the_rows_the_later_designs_added() {
         ];
         row(&post, &facts, "yyyyy----");
     }
+    // Nor a reply in any thread, which any role and the owner may post.
+    let reply = [
+        "post",
+        "--from",
+        "x",
+        "--reply-to",
+        "1",
+        "--kind",
+        "reply",
+        "--text",
+        "T",
+    ];
+    row(&reply, &facts, "yyyyy----");
+    // Subscribing and unsubscribing: a role's or the owner's, never a lane's.
+    row(&["topic", "subscribe", "1"], &facts, "yyyyy----");
+    row(&["topic", "unsubscribe", "1"], &facts, "yyyyy----");
     row(&["read", "--for", "x"], &facts, "yyyyyy---");
     row(&["close", "1", "--by", "x"], &facts, "yyyyy----");
     // Lists are open to everyone.

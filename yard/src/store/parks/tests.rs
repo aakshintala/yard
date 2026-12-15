@@ -622,7 +622,7 @@ fn a_park_move_closes_the_topic_and_opens_one_to_the_new_taker() {
 }
 
 #[test]
-fn only_yardd_closes_a_park_topic_and_it_owes_the_taker_after_a_reply() {
+fn only_yardd_closes_a_park_topic() {
     let (store, _) = store();
     let id = ticket(&store, "one", &[]).id;
     park(&store, id, "ci_failed", "ci red");
@@ -632,7 +632,7 @@ fn only_yardd_closes_a_park_topic_and_it_owes_the_taker_after_a_reply() {
         assert!(matches!(error, StoreError::ParkClosedByHand(_)), "{error}");
     }
     assert!(store.open_park(id).unwrap().is_some());
-    // The taker's reply leaves the debt with the taker.
+    // The taker's reply subscribes the taker.
     let reply = NewPost {
         sender: "flywheel".to_string(),
         addressee: None,
@@ -642,19 +642,16 @@ fn only_yardd_closes_a_park_topic_and_it_owes_the_taker_after_a_reply() {
         body: "looking".to_string(),
     };
     store.new_post(&reply).unwrap();
-    assert_eq!(
-        store.topic(root.id).unwrap().owes.as_deref(),
-        Some("flywheel")
-    );
+    assert!(store.topic(root.id).unwrap().is_subscribed("flywheel"));
     // The park ends the topic.
     store
         .append_event(id, "unparked", &json!({"by": "flywheel"}))
         .unwrap();
-    assert!(store.topic(root.id).unwrap().owes.is_none());
+    assert!(!store.topic(root.id).unwrap().open);
 }
 
 #[test]
-fn the_owner_reopens_a_closed_park_topic_and_it_owes_no_one() {
+fn the_owner_reopens_a_closed_park_topic_and_it_needs_no_one() {
     let (store, _) = store();
     let id = ticket(&store, "one", &[]).id;
     park(&store, id, "ci_failed", "ci red");
@@ -666,11 +663,12 @@ fn the_owner_reopens_a_closed_park_topic_and_it_owes_no_one() {
     store.reopen_topic(root.id, "owner", None).unwrap();
     let topic = store.topic(root.id).unwrap();
     assert!(topic.open);
-    assert_eq!(topic.owes, None);
+    assert!(topic.needs("owner").is_none());
+    assert!(topic.waiting_on("owner").is_none());
 }
 
 #[test]
-fn a_reopened_park_is_owed_to_the_owner_from_the_post_that_tags_it_not_the_root() {
+fn a_reopened_park_waits_on_the_owner_from_the_post_that_tags_it_not_the_root() {
     let (store, _) = store();
     let id = ticket(&store, "one", &[]).id;
     park(&store, id, "ci_failed", "ci red");
@@ -690,12 +688,10 @@ fn a_reopened_park_is_owed_to_the_owner_from_the_post_that_tags_it_not_the_root(
                 body: "Your call.".to_string(),
             },
             &["owner".to_string()],
-            &[],
         )
         .unwrap();
     let topic = store.topic(root.id).unwrap();
-    assert!(topic.owed_by("owner"));
-    assert_eq!(topic.owed_since("owner").map(|post| post.id), Some(tag.id));
+    assert_eq!(topic.waiting_on("owner").map(|post| post.id), Some(tag.id));
 }
 
 #[test]

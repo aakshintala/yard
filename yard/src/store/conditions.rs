@@ -1102,7 +1102,6 @@ impl Store {
                     body: body.to_string(),
                 },
                 &[],
-                &[],
                 headline.as_deref(),
             )?;
             match to == role {
@@ -1193,20 +1192,24 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::store::posts::{Post, PostFilter};
+    use crate::store::posts::Post;
     use crate::store::testing::{store, ticket};
 
+    /// The posts sent to `addressee`, and each later post in a thread one of
+    /// them started: a close is addressed to `all`, its thread's subscribers.
     fn posts_to(store: &Store, addressee: &str) -> Vec<Post> {
-        store
-            .read_posts(&PostFilter {
-                addressee,
-                after: 0,
-                kind: None,
-                open_questions: false,
-            })
-            .unwrap()
-            .into_iter()
+        let posts = store.posts_since(crate::types::Timestamp(0)).unwrap();
+        let roots: Vec<i64> = posts
+            .iter()
             .filter(|post| post.addressee == addressee)
+            .map(|post| post.id)
+            .collect();
+        posts
+            .into_iter()
+            .filter(|post| {
+                post.addressee == addressee
+                    || post.topic.is_some_and(|topic| roots.contains(&topic))
+            })
             .collect()
     }
 
