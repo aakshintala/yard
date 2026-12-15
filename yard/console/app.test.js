@@ -1459,6 +1459,12 @@ test("System's Workers card gives a host's worker token one line and a refused w
   assert.match((await systemAt(j => { j.hosts[1].worker_token = { state: "expired" }; })).el("#thread").innerHTML, /<dd class="bad">Worker token expired<\/dd>/);
 });
 
+test("System's Workers card names a host that serves none of the ready repos, in the warning colour (D-820-1)", async () => {
+  assert.doesNotMatch((await systemAt(() => {})).el("#thread").innerHTML, /takes nothing/, "a host serving a ready repo says nothing");
+  const none = await systemAt(j => { j.hosts[1].serves_none = "Serves none of yard (no clone)"; });
+  assert.match(none.el("#thread").innerHTML, /<dt>Mac, takes nothing<\/dt><dd class="bad">Serves none of yard \(no clone\)<\/dd>/);
+});
+
 test("System states each role with no daily budget whose posts started nothing, at the top", async () => {
   const page = await liveAt("#system", []);
   const html = page.el("#thread").innerHTML;
