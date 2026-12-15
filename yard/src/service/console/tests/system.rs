@@ -289,7 +289,7 @@ fn api_system_waiting_park_carries_the_reason_and_the_cause() {
         &world,
         "Edits a workflow",
         ParkReason::WorkflowEdit,
-        "The push of abc edits .github/workflows/ci.yml. Push abc to the branch with `yard gh-token --workflows`, then `yard unpark`.",
+        "The push of abc edits .github/workflows/ci.yml. Get it with `yard park bundle <ticket> --out <file>`, push abc to the branch with `yard gh-token --workflows`, then `yard unpark`.",
     );
     let failed = stopped(&world, "CI red", ParkReason::CiFailed, "red");
 
