@@ -21,7 +21,8 @@
 # t-307: Command-R quotes the last post (the quote line, quote_last and its test stay with the thread's private helpers)
 # t-736: the reply box's empty text is tested on the rendered field
 # t-810: grew 2944 -> 2959 lines: a thread opened at a post (goto, its mark) and the post's menu; the rest is in thread/post_link.rs
-2959 app/src/ui/thread.rs
+# t-810: and 2959 -> 2966: the thread's ticket repo reaches a post's links
+2966 app/src/ui/thread.rs
 # t-605: every test Device names the new unsaved field
 1656 app/src/ui_tests.rs
 # t-304: the drawing helper leaves out the words a dialog covers (the Pause sheet)
@@ -1203,7 +1204,8 @@
 # t-646 (D-646-1): take_wait bounds a slot take by what is left of slot run's cap
 1525 yard/src/service/slot.rs
 # t-208 (roles.md R17): as merged with main again, the standing topic's share of this file
-1905 yard/src/service/console/topics.rs
+# t-810: the thread read carries its ticket's repo, and the test for it
+1914 yard/src/service/console/topics.rs
 # t-208 (roles.md R17): as merged with main again, the standing topic's share of this file
 2788 yard/src/service/mod.rs
 # t-208 (roles.md R17): as merged with main again, the standing topic's share of this file

@@ -152,6 +152,9 @@ pub struct Thread {
     /// The ticket it is about.
     #[serde(default)]
     pub ticket: Option<String>,
+    /// The repo of the ticket it is about, `<owner>/<name>`: where a bare `PR #<n>` goes.
+    #[serde(default)]
+    pub ticket_repo: Option<String>,
     /// Sent with no role named, so it went to the triage role.
     #[serde(default)]
     pub triage_note: bool,

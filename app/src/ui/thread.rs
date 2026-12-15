@@ -1042,7 +1042,14 @@ fn body(t: &Thread, p: &Post, k: &Kit) -> El {
         Some(head) if !open => head,
         _ => p.text.as_str(),
     };
-    let shown = links::link(shown, &links::Known::of(t.nav.as_ref(), p.repo.as_deref()));
+    let ticket_repo = match &t.read {
+        Read::Ready(r) => r.ticket_repo.as_deref(),
+        _ => None,
+    };
+    let shown = links::link(
+        shown,
+        &links::Known::of(t.nav.as_ref(), ticket_repo, p.repo.as_deref()),
+    );
     let markdown = Markdown::new(&shown)
         .highlights(marks(t, p, &shown))
         .scroll_wide(true)

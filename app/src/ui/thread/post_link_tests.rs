@@ -18,14 +18,15 @@ fn post(id: u64, sender: &str, text: &str) -> serde_json::Value {
     json!({"id": id, "at": AT + id as i64 * 60_000, "sender": sender, "kind": "reply", "text": text, "files": []})
 }
 
-/// Thread 700 in coordinator's place, whose one post says `text`, on GitHub repo `acme/widgets`.
+/// Thread 700 in coordinator's place, whose one post says `text`, about a ticket in GitHub repo `acme/widgets`.
 fn with_post(text: &str) -> Arc<Fake> {
     let fake = Arc::new(Fake::console());
-    let mut p = post(1, "design", text);
-    p["repo"] = json!("acme/widgets");
+    let p = post(1, "design", text);
     fake.serve(
         "/api/topics/700",
-        json!({"id": 700, "title": "Links", "state": "open", "members": ["design"], "posts": [p]}).to_string(),
+        json!({"id": 700, "title": "Links", "state": "open", "members": ["design"], "ticket": "t-38",
+            "ticket_repo": "acme/widgets", "posts": [p]})
+        .to_string(),
     );
     fake
 }
@@ -161,15 +162,47 @@ fn a_pull_request_number_opens_github_and_never_the_post() {
     assert_eq!(read(&mut rt, |st| top_thread(st).map(|t| t.id)), Some(700));
 }
 
-#[test]
-fn a_decision_opens_its_ticket() {
-    let fake = with_post("As D-38-1 says.");
+/// Opens ticket t-38 from a link to `decision` in a post and gives the decision's rectangle and
+/// the ticket page's window, once it has settled.
+fn decision_at(decision: &str) -> ([f32; 4], [f32; 4]) {
+    let fake = with_post(&format!("As {decision} says."));
     let mut rt = opened(&fake, PHONE);
-    press(&mut rt, "D-38-1");
+    press(&mut rt, decision);
     wait(&mut rt, |st| {
         matches!(st.top(), Screen::Ticket(t) if t.id == "t-38" && !matches!(t.read, crate::ui::ticket::Read::Loading))
     });
-    assert!(has(&rt, "decision-D-38-1"), "the page goes to the decision: {:?}", texts(&rt));
+    for _ in 0..30 {
+        rt.frame(1.0 / 60.0);
+    }
+    (rect(&rt, "decision-D-38-1"), rect(&rt, "ticket-main"))
+}
+
+#[test]
+fn a_decision_opens_its_ticket_scrolled_to_it() {
+    let (d, main) = decision_at("D-38-1");
+    assert!(
+        d[1] >= main[1] && d[1] + d[3] <= main[1] + main[3],
+        "the decision {d:?} is in the window {main:?}"
+    );
+}
+
+#[test]
+fn a_decision_the_ticket_lacks_opens_it_at_the_top() {
+    // D-38-9 is no decision of t-38: the page stays at its top, where D-38-1 is below the fold.
+    let fake = with_post("As D-38-9 says.");
+    let mut rt = opened(&fake, PHONE);
+    press(&mut rt, "D-38-9");
+    wait(&mut rt, |st| {
+        matches!(st.top(), Screen::Ticket(t) if t.id == "t-38" && !matches!(t.read, crate::ui::ticket::Read::Loading))
+    });
+    for _ in 0..30 {
+        rt.frame(1.0 / 60.0);
+    }
+    let main = rect(&rt, "ticket-main");
+    let title = rect(&rt, "ticket-title");
+    assert!(title[1] >= main[1], "the title {title:?} is at the top of {main:?}");
+    let d = rect(&rt, "decision-D-38-1");
+    assert!(d[1] + d[3] > main[1] + main[3], "the decision {d:?} is below the window {main:?}");
 }
 
 #[test]
@@ -191,11 +224,15 @@ fn a_known_channel_and_role_open_and_unknown_ones_are_text() {
 
 #[test]
 fn a_web_link_opens_in_the_browser_and_code_stays_text() {
-    let fake = with_post("Read <https://example.com/a> but not `#4469` or `PR #2`.");
+    let fake = with_post("Read <https://example.com/a> or http://example.org/p#123 but not `#4469` or `PR #2`.");
     let mut rt = opened(&fake, PHONE);
     rt.take_url_requests();
     press(&mut rt, "https://example.com/a");
     assert_eq!(rt.take_url_requests(), ["https://example.com/a"]);
+    // A bare http:// address is one link, and its fragment is no post.
+    press(&mut rt, "http://example.org/p#123");
+    assert_eq!(rt.take_url_requests(), ["http://example.org/p#123"]);
+    assert!(!is_link(&mut rt, "#123"));
     assert!(!is_link(&mut rt, "#4469") && !is_link(&mut rt, "PR #2"));
 }
 

@@ -31,10 +31,15 @@ pub struct Known {
 }
 
 impl Known {
-    /// The channels and roles in `nav`, and `repo` when it is written `<owner>/<name>`.
-    pub fn of(nav: Option<&Nav>, repo: Option<&str>) -> Known {
+    /// The channels and roles in `nav`, and the repo a bare `PR #<n>` goes to: the thread's ticket's,
+    /// else the post's, the first written `<owner>/<name>`.
+    pub fn of(nav: Option<&Nav>, ticket_repo: Option<&str>, post_repo: Option<&str>) -> Known {
         let mut known = Known {
-            repo: repo.filter(|r| is_repo(r)).map(str::to_owned),
+            repo: ticket_repo
+                .into_iter()
+                .chain(post_repo)
+                .find(|r| is_repo(r))
+                .map(str::to_owned),
             ..Known::default()
         };
         if let Some(nav) = nav {
@@ -124,26 +129,19 @@ pub fn link(body: &str, known: &Known) -> String {
     // The paragraph being gathered: consecutive lines of prose.
     let mut para = String::new();
     for line in body.split_inclusive('\n') {
-        let lead = line.trim_start_matches(' ');
-        let indented = line.len() - lead.len() >= 4 || lead.starts_with('\t');
-        let mark: String = lead
-            .chars()
-            .take_while(|c| *c == '`' || *c == '~')
-            .collect();
-        let fenced = mark.len() >= 3
-            && mark.chars().all(|c| c == mark.as_bytes()[0] as char)
-            && !(mark.starts_with('`') && lead[mark.len()..].contains('`'));
+        let (lead, indented) = lead(line);
+        let mark = fence_mark(lead);
         match &fence {
             Some(f) => {
-                if !indented && lead.starts_with(f.as_str()) && mark.len() >= f.len() {
+                if !indented && lead.starts_with(f.as_str()) && lead_run(lead) >= f.len() {
                     fence = None;
                 }
                 out.push_str(line);
             }
-            None if !indented && fenced => {
+            None if !indented && mark.is_some() => {
                 out.push_str(&inline(&std::mem::take(&mut para), &refs, known));
                 out.push_str(line);
-                fence = Some(mark);
+                fence = mark;
             }
             // Indented code cannot interrupt a paragraph.
             None if indented && para.is_empty() => out.push_str(line),
@@ -158,6 +156,53 @@ pub fn link(body: &str, known: &Known) -> String {
     out
 }
 
+/// What a line says after its container marks (`>` of a quote, a list item's bullet or
+/// number) and the spaces after them, and whether that is indented code.
+fn lead(line: &str) -> (&str, bool) {
+    let mut rest = line;
+    loop {
+        let t = rest.trim_start_matches(' ');
+        let next = if let Some(r) = t.strip_prefix('>') {
+            Some(r)
+        } else if let Some(r) = t
+            .strip_prefix(['-', '*', '+'])
+            .filter(|r| r.starts_with([' ', '\t']))
+        {
+            Some(r)
+        } else {
+            let digits = t.bytes().take_while(u8::is_ascii_digit).count();
+            t[digits..]
+                .strip_prefix(['.', ')'])
+                .filter(|r| digits > 0 && digits <= 9 && r.starts_with([' ', '\t']))
+        };
+        match next {
+            Some(r) => rest = r,
+            None => break,
+        }
+    }
+    let lead = rest.trim_start_matches(' ');
+    let indented = rest.len() - lead.len() >= 4 || lead.starts_with('\t');
+    (lead, indented)
+}
+
+/// The run of backticks or tildes a line opens a fenced code block with.
+fn fence_mark(lead: &str) -> Option<String> {
+    let mark: String = lead
+        .chars()
+        .take_while(|c| *c == '`' || *c == '~')
+        .collect();
+    let first = *mark.as_bytes().first()?;
+    (mark.len() >= 3
+        && mark.bytes().all(|c| c == first)
+        && !(first == b'`' && lead[mark.len()..].contains('`')))
+    .then_some(mark)
+}
+
+/// The length of the run of backticks or tildes a line starts with.
+fn lead_run(lead: &str) -> usize {
+    lead.chars().take_while(|c| *c == '`' || *c == '~').count()
+}
+
 /// A label as a reference compares it: spaces collapsed, lower case.
 fn norm(label: &str) -> String {
     label
@@ -169,13 +214,31 @@ fn norm(label: &str) -> String {
 
 /// The labels of the reference definitions (`[label]: target`) in `body`.
 fn labels(body: &str) -> HashSet<String> {
-    body.lines()
-        .filter_map(|l| {
-            let l = l.trim_start_matches(' ').strip_prefix('[')?;
-            let (label, _) = l.split_once("]:")?;
-            Some(norm(label)).filter(|n| !n.is_empty())
-        })
-        .collect()
+    let mut fence: Option<String> = None;
+    let mut out = HashSet::new();
+    for line in body.lines() {
+        let (lead, indented) = lead(line);
+        if let Some(f) = &fence {
+            if !indented && lead.starts_with(f.as_str()) && lead_run(lead) >= f.len() {
+                fence = None;
+            }
+            continue;
+        }
+        if !indented && let Some(mark) = fence_mark(lead) {
+            fence = Some(mark);
+            continue;
+        }
+        let Some(l) = line.trim_start_matches(' ').strip_prefix('[') else {
+            continue;
+        };
+        if let Some((label, _)) = l.split_once("]:") {
+            let n = norm(label);
+            if !n.is_empty() {
+                out.insert(n);
+            }
+        }
+    }
+    out
 }
 
 /// The end of the code span opening at `i`, or of its backticks when nothing closes it.
@@ -602,6 +665,35 @@ mod tests {
     }
 
     #[test]
+    fn a_fence_in_a_quote_or_a_list_is_code_too() {
+        for s in [
+            "> ```\n> #4469 t-38\n> ```",
+            "- ```\n  #4469\n  ```",
+            "1. ~~~\n   t-38\n   ~~~",
+            "> - ```\n>   #4469\n>   ```",
+        ] {
+            assert_eq!(l(s), s, "{s}");
+        }
+        assert_eq!(
+            l("> ```\n> t-1\n> ```\n> t-2"),
+            "> ```\n> t-1\n> ```\n> [t-2](yard-ticket:t-2)"
+        );
+    }
+
+    #[test]
+    fn a_definition_inside_a_fence_defines_nothing() {
+        assert_eq!(
+            l("see [#4469]\n\n```\n[#4469]: https://example.com\n```"),
+            "see [[#4469](yard-post:4469)]\n\n```\n[#4469]: https://example.com\n```"
+        );
+        // One outside a fence still does.
+        assert_eq!(
+            l("see [#4469]\n\n[#4469]: https://example.com"),
+            "see [#4469]\n\n[#4469]: https://example.com"
+        );
+    }
+
+    #[test]
     fn a_written_link_names_where_it_goes() {
         assert_eq!(Target::of("yard-ticket:t-38"), Some(Target::Ticket("t-38")));
         assert_eq!(Target::of("yard-post:4469"), Some(Target::Post(4469)));
@@ -688,9 +780,9 @@ mod tests {
 
     #[test]
     fn only_an_owner_and_name_repo_is_known() {
-        assert_eq!(Known::of(None, Some("yard")).repo, None);
+        assert_eq!(Known::of(None, None, Some("yard")).repo, None);
         assert_eq!(
-            Known::of(None, Some("acme/yard")).repo.as_deref(),
+            Known::of(None, None, Some("acme/yard")).repo.as_deref(),
             Some("acme/yard")
         );
     }
@@ -735,9 +827,9 @@ mod tests {
     fn the_lists_the_app_loaded_are_what_is_known() {
         let nav: Nav =
             serde_json::from_str(crate::fixtures::nav::serve("/api/nav").unwrap()).unwrap();
-        let k = Known::of(Some(&nav), None);
+        let k = Known::of(Some(&nav), None, None);
         assert!(k.channels.contains("eval") && k.roles.contains("design"));
-        assert!(Known::of(None, None).channels.is_empty());
+        assert!(Known::of(None, None, None).channels.is_empty());
     }
 
     #[test]

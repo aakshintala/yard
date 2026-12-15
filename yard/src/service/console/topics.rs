@@ -1073,6 +1073,10 @@ pub fn one(store: &Store, roles: &[&str], id: i64) -> Result<Option<Value>, Stor
         // Until activations and live sessions are recorded, nobody reads.
         "reading": [],
         "ci_failed": ci_failed(store, &topic)?,
+        "ticket_repo": match topic.root.ticket {
+            Some(ticket) => json!(store.ticket(ticket)?.repo),
+            None => Value::Null,
+        },
         // What the owner's park bar offers (t-618): null off a park thread.
         "park_offer": match topic.root.ticket.filter(|_| topic.root.kind == PostKind::Park) {
             Some(ticket) => json!(store.park_offer(ticket)?.word()),
@@ -1627,6 +1631,11 @@ mod tests {
         assert_eq!(
             one(&store, &ROLES, root).unwrap().unwrap()["ci_failed"],
             json!({"pr": 42, "pr_url": url})
+        );
+        // The ticket's repo rides along for the app's `PR #<n>` links.
+        assert_eq!(
+            one(&store, &ROLES, root).unwrap().unwrap()["ticket_repo"],
+            json!(ticket.repo)
         );
         // An annotation after the park leaves it the last record.
         store
