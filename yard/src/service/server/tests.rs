@@ -496,3 +496,169 @@ fn a_post_names_its_sender_so_warn_logs_a_mismatch() {
     .unwrap();
     assert_eq!(claimed_name(&cli.command), Some("surveyor"));
 }
+
+/// A server on the test config that runs no pass and has no store to read.
+fn quiet_server() -> Server {
+    use crate::conductor::ConductorError;
+    struct NoLanes;
+    impl Lanes for NoLanes {
+        fn pass(
+            &self,
+            _: crate::types::TicketId,
+            _: &Shared,
+        ) -> Result<crate::conductor::Report, ConductorError> {
+            unreachable!("no pass")
+        }
+        fn main_ci(&self, _: &str) -> Result<crate::ports::github::BaseCi, ConductorError> {
+            unreachable!("no main")
+        }
+        fn adopt(
+            &self,
+            _: crate::types::TicketId,
+            _: &str,
+            _: &str,
+            _: bool,
+        ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
+            unreachable!("no adoption")
+        }
+    }
+    let text = crate::config::testing::text("yard.db");
+    let config = Config::parse(&text, std::path::Path::new("")).unwrap();
+    Server {
+        config: config.into(),
+        clock: Arc::new(crate::ports::clock::fake::FakeClock::new(
+            crate::types::Timestamp(0),
+        )),
+        lanes: Arc::new(NoLanes),
+        shared: Arc::new(Shared::new(1)),
+        request_timeout: Duration::from_secs(1),
+        response_timeout: Duration::from_secs(1),
+    }
+}
+
+/// t-825: a request that is not JSON is answered with the error and logged
+/// as from `unix`, the peer's name before any token is read.
+#[test]
+fn a_bad_request_on_the_socket_is_answered_and_logged() {
+    use std::io::Write;
+    let server = quiet_server();
+    let (mut client, ours) = UnixStream::pair().unwrap();
+    client.write_all(b"not json\n").unwrap();
+    server.connection(ours);
+    let mut answer = String::new();
+    std::io::BufReader::new(client)
+        .read_line(&mut answer)
+        .unwrap();
+    assert!(answer.contains("bad request: "), "{answer}");
+    let lines = server.shared.drops.lines();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(
+        lines[0].starts_with("yardd: dropped unix: bad request: "),
+        "{lines:?}"
+    );
+}
+
+/// t-825: a command admission refuses is logged with the caller's name,
+/// after `unix` on the socket and after the address on the network.
+#[test]
+fn an_admission_refusal_names_the_caller_and_where_from() {
+    let server = quiet_server();
+    let command = crate::cli::Cli::try_parse_from([
+        "yard",
+        "--config",
+        "c",
+        "import",
+        "github",
+        "example/widgets",
+        "--dry-run",
+    ])
+    .unwrap()
+    .command;
+    let request = Request {
+        command,
+        stdin: String::new(),
+        token: None,
+    };
+    let lane = || {
+        Ok(actor::Caller {
+            actor: actor::Actor::Identity("lane:t-1".to_string()),
+            token: actor::Presented::None,
+        })
+    };
+    let socket = server.respond_as(&request, lane(), None, &mut || false);
+    assert!(matches!(socket, Response::Error(_)), "{socket:?}");
+    let network = server.respond_as(&request, lane(), Some("10.0.0.5:4242"), &mut || false);
+    assert!(matches!(network, Response::Error(_)), "{network:?}");
+    let lines = server.shared.drops.lines();
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert!(lines[0].starts_with("yardd: dropped unix (lane:t-1): refused import: "));
+    assert!(lines[1].starts_with("yardd: dropped 10.0.0.5 (lane:t-1): refused import: "));
+}
+
+/// t-825: a request whose caller cannot be resolved (here a store that
+/// cannot be read) is refused and logged as from `unix`, with the reason.
+#[test]
+fn an_unresolved_caller_is_logged() {
+    let server = quiet_server();
+    let command = crate::cli::Cli::try_parse_from(["yard", "--config", "c", "status"])
+        .unwrap()
+        .command;
+    let request = Request {
+        command,
+        stdin: String::new(),
+        token: None,
+    };
+    let error = crate::cli::CliError::UnknownHost("down".to_string());
+    let response = server.respond_as(&request, Err(error), None, &mut || false);
+    assert!(matches!(response, Response::Error(_)), "{response:?}");
+    let lines = server.shared.drops.lines();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(
+        lines[0].starts_with("yardd: dropped unix: refused "),
+        "{lines:?}"
+    );
+}
+
+/// t-825: a connection past the cap on the socket is answered busy and
+/// logged, once a window.
+#[test]
+fn a_connection_past_the_cap_on_the_socket_is_answered_busy_and_logged() {
+    use std::io::Read;
+    let mut server = quiet_server();
+    server.request_timeout = Duration::from_secs(30);
+    let shared = server.shared.clone();
+    let dir = crate::testing::temp_path("socket-cap");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("yardd.sock");
+    let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+    std::thread::spawn(move || server.serve(listener));
+    let held: Vec<UnixStream> = (0..MAX_CONNECTIONS)
+        .map(|_| UnixStream::connect(&path).unwrap())
+        .collect();
+    // The accept loop counts a connection before it takes the next, so by
+    // the time one past the cap is answered, the others are open.
+    for _ in 0..2 {
+        let mut over = UnixStream::connect(&path).unwrap();
+        over.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let mut answer = String::new();
+        over.read_to_string(&mut answer).unwrap();
+        assert!(answer.contains("connections open; try again"), "{answer}");
+    }
+    let lines = shared.drops.lines();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(
+        lines[0].starts_with("yardd: dropped unix: 128 connections are open; answered busy"),
+        "{lines:?}"
+    );
+    shared.drops.skip(crate::service::drops::WINDOW);
+    let mut over = UnixStream::connect(&path).unwrap();
+    over.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let mut answer = String::new();
+    over.read_to_string(&mut answer).unwrap();
+    let lines = shared.drops.lines();
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert!(lines[1].contains(" (1 more since "), "{lines:?}");
+    drop(held);
+    let _ = std::fs::remove_dir_all(&dir);
+}

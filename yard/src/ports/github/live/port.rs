@@ -268,7 +268,7 @@ impl GitHub for LiveGitHub {
         Ok(())
     }
 
-    /// Squash-merge only if the head is still `head`. GitHub answers 409 when
+    /// Merge by `squash.method` only if the head is still `head`. GitHub answers 409 when
     /// the head moved and 405 when the PR cannot be merged.
     fn merge(
         &self,
@@ -289,7 +289,7 @@ impl GitHub for LiveGitHub {
                 "/repos/{owner}/{repo}/pulls/{pull_number}/merge",
                 &format!("/repos/{repo}/pulls/{pr}/merge"),
                 Some(&json!({
-                    "merge_method": "squash",
+                    "merge_method": squash.method.as_str(),
                     "sha": head.0,
                     "commit_title": squash.title,
                     "commit_message": squash.message,

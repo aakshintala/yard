@@ -219,8 +219,9 @@ pub(super) fn workflow_edit(
         }
         Err(error) => format!(
             "The push of {sha} edits {paths}. yardd's clone could not keep it ({error}): get it \
-             with `yard park bundle`, push it to {branch} with `yard gh-token --workflows`, \
-             then `yard unpark`; yardd checks the remote branch is at it."
+             into your own clone with `yard park bundle <ticket> --out <file>`, which works for \
+             a lane on any host. Push {sha} from there to {branch} with `yard gh-token \
+             --workflows`, then `yard unpark`; yardd checks the remote branch is at it."
         ),
     };
     if let Some(question) = question {
@@ -578,4 +579,62 @@ pub(super) fn unusable(step: Step, kind: JobKind, result: JobResult) -> Halt {
         seen: format!("the {kind} job ended without {kind} output"),
         logs: vec![result.log],
     })
+}
+
+#[cfg(test)]
+mod workflow_edit_text_tests {
+    use super::*;
+
+    #[test]
+    fn a_held_push_park_names_the_bundle_route() {
+        let edits = super::super::super::WorkflowEdits {
+            paths: vec![".github/workflows/yard.yml".to_string()],
+            permissions: Vec::new(),
+            changes: Vec::new(),
+        };
+        let report = workflow_edit(
+            Step::Push,
+            &CommitSha("abc".to_string()),
+            &edits,
+            None,
+            "yard/t-1",
+            Err("no clone".to_string()),
+        );
+        let seen = &report.seen;
+        assert!(
+            seen.contains("`yard park bundle <ticket> --out <file>`"),
+            "{seen}"
+        );
+        assert!(seen.contains("`yard gh-token --workflows`"), "{seen}");
+        assert!(seen.contains("your own clone"), "{seen}");
+        for banned in ["git -C", "in the lane", "lane's worktree", "cd "] {
+            assert!(!seen.contains(banned), "{banned}: {seen}");
+        }
+    }
+
+    #[test]
+    fn a_kept_head_park_names_yardds_clone_and_the_push() {
+        let edits = super::super::super::WorkflowEdits {
+            paths: vec![".github/workflows/yard.yml".to_string()],
+            permissions: Vec::new(),
+            changes: Vec::new(),
+        };
+        let report = workflow_edit(
+            Step::Push,
+            &CommitSha("abc".to_string()),
+            &edits,
+            None,
+            "yard/t-1",
+            Ok(PathBuf::from("clones/repo")),
+        );
+        let seen = &report.seen;
+        assert!(seen.contains("refs/yard/parked/yard/t-1"), "{seen}");
+        assert!(
+            seen.contains(
+                "git -C clones/repo push origin refs/yard/parked/yard/t-1:refs/heads/yard/t-1"
+            ),
+            "{seen}"
+        );
+        assert!(!seen.contains("yard park bundle"), "{seen}");
+    }
 }
