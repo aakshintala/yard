@@ -119,10 +119,15 @@ impl Rig {
         rotate::read_token(&self.token_file())
     }
 
-    /// The worker registered with `token`, which `token_file` alone holds.
+    /// The worker registered with `token`, which `token_file` alone holds,
+    /// and no rotate is under way: one the register began on its own thread
+    /// has ended, and the register after it was answered.
     fn settled_on(&self, token: &str) {
         wait_until("the worker to register with one token file", || {
+            let rotation = self.worker.rotation.lock().unwrap();
             self.worker.live.load(Ordering::SeqCst) != 0
+                && !rotation.busy
+                && !rotation.registering
                 && self.worker.token() == token
                 && self.file().as_deref() == Some(token)
                 && !self.next_file().exists()
@@ -250,7 +255,10 @@ fn a_failed_rotate_is_tried_again() {
 /// try is honoured.
 #[test]
 fn a_refused_next_then_a_register_with_the_old_file_backs_off() {
-    let rig = Rig::new("rotate-refused", 3);
+    let mut rig = Rig::new("rotate-refused", 3);
+    // Heartbeats consider a rotate every 50 ms: a pause that cannot lapse
+    // during the test, however slow the host, so one rotate begins.
+    Arc::get_mut(&mut rig.worker).unwrap().rotate_pause = Duration::from_secs(3600);
     let counted = rig.calls.clone();
     // A token yardd never issued: its register is refused.
     *rig.worker.rotate_with.lock().unwrap() = Some(Box::new(move |_| {
@@ -259,6 +267,10 @@ fn a_refused_next_then_a_register_with_the_old_file_backs_off() {
     }));
     rig.serve();
     rig.settled_on(OLD);
+    wait_until("the failed rotate to be recorded", || {
+        let rotation = rig.worker.rotation.lock().unwrap();
+        rotation.failed.is_some() && !rotation.registering && !rotation.busy
+    });
     assert_eq!(rig.calls.load(Ordering::SeqCst), 1);
     {
         let rotation = rig.worker.rotation.lock().unwrap();
@@ -275,6 +287,24 @@ fn a_refused_next_then_a_register_with_the_old_file_backs_off() {
     let soon = i64::try_from(epoch_ms(SystemTime::now())).unwrap() + DAY;
     rig.worker.consider_rotate(0, soon);
     assert_eq!(rig.worker.rotates_begun.load(Ordering::SeqCst), 1);
+}
+
+/// After the first register, token and files already hold `OLD` before the
+/// rotate thread `consider_rotate` spawned has asked yardd: `settled_on`
+/// waits that thread out, however slow (here 300 ms), and the register
+/// after it.
+#[test]
+fn settled_on_old_holds_before_the_rotate_thread_has_run() {
+    let rig = Rig::new("rotate-slow-thread", 3);
+    let counted = rig.calls.clone();
+    *rig.worker.rotate_with.lock().unwrap() = Some(Box::new(move |_| {
+        std::thread::sleep(Duration::from_millis(300));
+        counted.fetch_add(1, Ordering::SeqCst);
+        Ok("yard_worker_lane-host-never-issued-token".to_string())
+    }));
+    rig.serve();
+    rig.settled_on(OLD);
+    assert_eq!(rig.calls.load(Ordering::SeqCst), 1);
 }
 
 /// Files a rotate left, as if the worker died at that step: `token_file`
