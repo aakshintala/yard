@@ -4,7 +4,7 @@ home-status "Design has no daily budget: 3 posts to it since 09:50 started nothi
 side-search "" 16 95 268 32 bg=#e0e0e0 ink=#606060 label="Search"
 - "Search" 28 101 209 20 bg=#e0e0e0 ink=#606060
 - "⌘K" 247 105 25 12 bg=#e0e0e0 ink=#808080
-home-list "" 0 135 300 512 bg=#e0e0e0 ink=#202020
+home-list "" 0 135 300 476 bg=#e0e0e0 ink=#202020
 needs-you "" 0 135 300 36 bg=#e0e0e0 ink=#806000 label="Needs you"
 - "Needs you" 16 143 251 20 bg=#e0e0e0 ink=#806000
 - "3" 277 147 7 12 bg=#e0e0e0 ink=#806000
@@ -29,8 +29,10 @@ needs-you "" 0 135 300 36 bg=#e0e0e0 ink=#806000 label="Needs you"
 - "Fiber cutover" 48 541 236 20 bg=#e0e0e0 ink=#202020
 - "◇" 16 577 22 20 bg=#e0e0e0 ink=#808080
 - "Release notes" 48 577 236 20 bg=#e0e0e0 ink=#202020
-- "≈" 16 613 22 20 bg=#e0e0e0 ink=#808080
+- "≈" 16 613 22 20 bg=#e0e0e0 ink=#202020
 - "Flaky tests" 48 613 236 20 bg=#e0e0e0 ink=#202020
+side-tickets "" 0 612 300 36 bg=#e0e0e0 ink=#202020 label="Tickets"
+- "Tickets" 16 620 44 20 bg=#e0e0e0 ink=#202020
 side-system "" 0 648 300 36 bg=#e0e0e0 ink=#202020 label="System"
 - "System" 16 656 46 20 bg=#e0e0e0 ink=#202020
 side-settings "" 0 684 300 36 bg=#e0e0e0 ink=#202020 label="Settings"
@@ -52,9 +54,9 @@ settings-picture "" 300 340 800 40 bg=#e0e0e0 ink=#202020 label="Your picture"
 - "Your picture" 316 350 740 20 bg=#e0e0e0 ink=#202020
 - "How Yard runs" 300 380 800 32 bg=#e0e0e0 ink=#808080
 - "Models" 316 422 681 20 bg=#e0e0e0 ink=#202020
-- "2 settings" 1005 426 51 12 bg=#e0e0e0 ink=#606060
-- "Limits and timeouts" 316 462 682 20 bg=#e0e0e0 ink=#202020
-- "7 settings" 1006 466 50 12 bg=#e0e0e0 ink=#606060
+- "5 settings" 1005 426 51 12 bg=#e0e0e0 ink=#606060
+- "Limits and timeouts" 316 462 677 20 bg=#e0e0e0 ink=#202020
+- "17 settings" 1001 466 55 12 bg=#e0e0e0 ink=#606060
 - "Files" 316 502 611 20 bg=#e0e0e0 ink=#202020
 - "240 MB of 4.7 GB used" 935 506 121 12 bg=#e0e0e0 ink=#606060
 - "Roles" 316 542 740 20 bg=#e0e0e0 ink=#202020

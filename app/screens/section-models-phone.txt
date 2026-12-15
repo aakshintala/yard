@@ -4,9 +4,19 @@ back "" 16 2 44 44 bg=#e0e0e0 ink=#202020 label="Back"
 - "models.fix" 16 66 196 20 bg=#e0e0e0 ink=#202020
 - "[\"fiber/codex/gpt-6.1-t…" 220 70 126 12 bg=#e0e0e0 ink=#606060
 - "Default [\"claude-sonnet-5-5\"]. Set by flywheel: claude weekly at 9%, resets Thursday" 0 96 390 32 bg=#e0e0e0 ink=#606060
-- "roles.surveyor.model" 16 138 215 20 bg=#e0e0e0 ink=#202020
-- "[\"claude-opus-5-5\"]" 239 142 107 12 bg=#e0e0e0 ink=#606060
-- "Default [\"claude-opus-5-5\"]. The file's value" 0 168 390 20 bg=#e0e0e0 ink=#606060
+- "models.review" 0 128 390 28 bg=#e0e0e0 ink=#202020
+- "small" 16 166 235 20 bg=#e0e0e0 ink=#202020
+- "[\"gemini-4-pro\"]" 259 170 87 12 bg=#e0e0e0 ink=#606060
+- "Default [\"gemini-4-pro\"]. The file's value" 0 196 390 20 bg=#e0e0e0 ink=#606060
+- "normal" 16 226 235 20 bg=#e0e0e0 ink=#202020
+- "[\"gemini-4-pro\"]" 259 230 87 12 bg=#e0e0e0 ink=#606060
+- "Default [\"gemini-4-pro\"]. The file's value" 0 256 390 20 bg=#e0e0e0 ink=#606060
+- "deep" 16 286 196 20 bg=#e0e0e0 ink=#202020
+- "[\"fiber/codex/gpt-6.1-t…" 220 290 126 12 bg=#e0e0e0 ink=#606060
+- "Default [\"fiber/codex/gpt-6.1-terra\",\"gemini-4-pro\"]. The file's value" 0 316 390 20 bg=#e0e0e0 ink=#606060
+- "roles.surveyor.model" 16 346 215 20 bg=#e0e0e0 ink=#202020
+- "[\"claude-opus-5-5\"]" 239 350 107 12 bg=#e0e0e0 ink=#606060
+- "Default [\"claude-opus-5-5\"]. The file's value" 0 376 390 20 bg=#e0e0e0 ink=#606060
 home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#606060
 bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#2080e0 label="Home"
 - "Home" 45 813 31 12 bg=#e0e0e0 ink=#2080e0

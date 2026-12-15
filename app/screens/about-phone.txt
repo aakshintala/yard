@@ -15,7 +15,7 @@ settings-picture "" 0 312 390 40 bg=#c0c0c0 ink=#202020 label="Your picture"
 - "Your picture" 16 322 330 20 bg=#c0c0c0 ink=#202020
 - "How Yard runs" 0 352 390 32 bg=#e0e0e0 ink=#202020
 - "Models" 16 394 271 20 bg=#e0e0e0 ink=#202020
-- "Limits and timeouts" 16 434 272 20 bg=#e0e0e0 ink=#202020
+- "Limits and timeouts" 16 434 267 20 bg=#e0e0e0 ink=#202020
 - "Files" 16 474 201 20 bg=#e0e0e0 ink=#202020
 - "Roles" 16 514 330 20 bg=#c0c0c0 ink=#202020
 - "The record" 0 544 390 32 bg=#c0c0c0 ink=#606060

@@ -72,7 +72,15 @@ pub fn mark(svg: &'static Icon, size: f32, ink: rune::Color) -> El {
 /// A glyph button: `svg` at `GLYPH` points in a `TARGET` point square, named `name` for a screen
 /// reader and shown as the tooltip while the pointer rests on it on the Mac.
 pub fn glyph(svg: &'static Icon, name: impl Into<String>) -> IconButton {
-    IconButton::from_el_with(move |ink| icon(svg, GLYPH).color(ink))
+    glyph_sized(svg, name, GLYPH)
+}
+
+/// The Settings gear's icon is this many points square, in the same `TARGET` point square.
+pub const GEAR_SIZE: f32 = 22.0;
+
+/// `glyph` with the icon drawn `size` points square.
+pub fn glyph_sized(svg: &'static Icon, name: impl Into<String>, size: f32) -> IconButton {
+    IconButton::from_el_with(move |ink| icon(svg, size).color(ink))
         .variant(IconButtonVariant::Ghost)
         .side(TARGET)
         .help(name)

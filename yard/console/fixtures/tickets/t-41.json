@@ -2,6 +2,7 @@
   "after": "The notice fades.",
   "blocked_by": [],
   "blocks": [],
+  "closed_at": null,
   "decisions": [
     {
       "at": 1796216280000,
@@ -18,6 +19,9 @@
     "docs/tui.md states it"
   ],
   "findings": [],
+  "fixes_main": false,
+  "fixes_main_by": null,
+  "fixes_main_why": null,
   "group": "flight",
   "host": "box",
   "id": "t-41",
@@ -31,19 +35,124 @@
     "why": "wait for a measured week"
   },
   "milestone": null,
-  "priority": "normal",
-  "priority_effective": "normal",
-  "priority_by": null,
-  "priority_why": null,
-  "priority_from": null,
-  "fixes_main": false,
-  "fixes_main_by": null,
-  "fixes_main_why": null,
   "note": null,
   "park": null,
+  "phases": [
+    {
+      "from": 1796190000000,
+      "name": "Filed",
+      "outcome": "Filed",
+      "state": "done",
+      "steps": [
+        {
+          "at": 1796190000000,
+          "finding": null,
+          "kind": "filed",
+          "post": null,
+          "reason": null,
+          "run": null,
+          "source": "yardd",
+          "stands_out": null,
+          "text": "Filed"
+        }
+      ],
+      "to": 1796216280000
+    },
+    {
+      "from": 1796216280000,
+      "name": "Build",
+      "outcome": "Waiting on CI",
+      "state": "now",
+      "steps": [
+        {
+          "at": 1796216280000,
+          "finding": null,
+          "kind": "claim.done",
+          "post": null,
+          "reason": null,
+          "run": null,
+          "source": "yardd",
+          "stands_out": null,
+          "text": "Claimed on box"
+        },
+        {
+          "at": 1796216280000,
+          "finding": null,
+          "kind": "questions.done",
+          "post": null,
+          "reason": null,
+          "run": null,
+          "source": "yardd",
+          "stands_out": null,
+          "text": "Questions: none"
+        },
+        {
+          "at": 1796216280000,
+          "finding": null,
+          "kind": "build.done",
+          "post": null,
+          "reason": null,
+          "run": null,
+          "source": "yardd",
+          "stands_out": null,
+          "text": "Built"
+        },
+        {
+          "at": 1796216280000,
+          "finding": null,
+          "kind": "check.done",
+          "post": null,
+          "reason": null,
+          "run": null,
+          "source": "yardd",
+          "stands_out": null,
+          "text": "Checked locally"
+        },
+        {
+          "at": 1796216280000,
+          "finding": null,
+          "kind": "push.done",
+          "post": null,
+          "reason": null,
+          "run": null,
+          "source": "yardd",
+          "stands_out": null,
+          "text": "Pushed"
+        },
+        {
+          "at": 1796216280000,
+          "finding": null,
+          "kind": "open_pr.done",
+          "post": null,
+          "reason": null,
+          "run": null,
+          "source": "yardd",
+          "stands_out": null,
+          "text": "PR #5302 opened"
+        },
+        {
+          "at": 1796216280000,
+          "finding": null,
+          "kind": "running",
+          "post": null,
+          "reason": null,
+          "run": null,
+          "source": "yardd",
+          "stands_out": null,
+          "text": "Waiting on CI"
+        }
+      ],
+      "to": null
+    }
+  ],
   "position": "waiting on CI",
   "pr": 5302,
   "pr_url": "https://github.com/example/fiber/pull/5302",
+  "priority": "normal",
+  "priority_by": null,
+  "priority_effective": "normal",
+  "priority_from": null,
+  "priority_why": null,
   "problem": "The notice stays up.",
   "question": null,
   "repo": "fiber",
@@ -79,53 +188,6 @@
       }
     ]
   },
-  "steps": [
-    {
-      "at": 1796216280000,
-      "state": "done",
-      "text": "Claimed on box"
-    },
-    {
-      "at": 1796216280000,
-      "state": "done",
-      "text": "Questions: none"
-    },
-    {
-      "at": 1796216280000,
-      "state": "done",
-      "text": "Built"
-    },
-    {
-      "at": 1796216280000,
-      "state": "done",
-      "text": "Checked locally"
-    },
-    {
-      "at": 1796216280000,
-      "state": "done",
-      "text": "Pushed"
-    },
-    {
-      "at": 1796216280000,
-      "state": "done",
-      "text": "PR #5302 opened"
-    },
-    {
-      "at": 1796216280000,
-      "state": "now",
-      "text": "Waiting on CI"
-    },
-    {
-      "at": null,
-      "state": "todo",
-      "text": "Code review"
-    },
-    {
-      "at": null,
-      "state": "todo",
-      "text": "Merge"
-    }
-  ],
   "threads": [],
   "title": "Fade the notice",
   "tone": "normal",

@@ -196,6 +196,19 @@ impl Conductor<'_> {
     ) -> Result<(), Halt> {
         let head = need(&facts.head, "a commit")?;
         let main = &pending.main;
+        // The conflicted files a `generated` glob matches were taken from
+        // main's copy when the merge started: they are regenerated, not
+        // merged, so a merge with no other conflict needs no fix job.
+        let regenerates = self.regenerates(&pending.files);
+        let generated: Vec<&String> = regenerates.iter().flat_map(|entry| &entry.paths).collect();
+        let generated_paths: Vec<String> = generated.iter().map(|path| (*path).clone()).collect();
+        let text: Vec<String> = pending
+            .files
+            .iter()
+            .filter(|file| !generated.contains(file))
+            .cloned()
+            .collect();
+        let mut why_failed = None;
         // The newest fix job started on `main`: running, it is waited on;
         // finished, it is judged, unless its failure was a refusal whose retry
         // is recorded and has not started yet: that retry is still to run.
@@ -208,7 +221,9 @@ impl Conductor<'_> {
             .rev()
             .take_while(|job| pending.after_job.is_none_or(|after| job.id > after))
             .find(|job| job.kind == JobKind::Fix && job.commit.as_ref() == Some(main));
+        let has_job = newest.is_some();
         let finished = match newest {
+            _ if text.is_empty() && !regenerates.is_empty() => None,
             Some(job)
                 if job.state.is_some() && !job.never_started() && !self.asked_question(job.id) =>
             {
@@ -222,7 +237,19 @@ impl Conductor<'_> {
         };
         let (job, state, log) = match finished {
             Some(done) => (done.id, done.state, done.log.unwrap_or_default()),
+            None if text.is_empty() && !regenerates.is_empty() => {
+                let (job, state, log, why) =
+                    self.regenerate_merge(ticket, run, worktree, head, main, &regenerates)?;
+                why_failed = why;
+                (job, Some(state), log)
+            }
             None => {
+                // No job has started on this merge: a pass that stopped
+                // before taking main's copy of the generated files left them
+                // as conflicts, so take them again (idempotent).
+                if !regenerates.is_empty() && !has_job {
+                    self.git.take_main(worktree, &generated_paths)?;
+                }
                 let brief = self.with_answered_park(ticket.id, facts, brief)?;
                 let spec = JobSpec {
                     models: None,
@@ -245,7 +272,8 @@ impl Conductor<'_> {
                     repair: None,
                     conflict: Some(MergeConflict {
                         main: main.clone(),
-                        files: pending.files.clone(),
+                        files: text.clone(),
+                        generated: regenerates.clone(),
                     }),
                     merge_review: None,
                     activation: None,
@@ -280,7 +308,9 @@ impl Conductor<'_> {
                 (job, Some(state), result.log)
             }
         };
-        let failed = if state != Some(JobState::Succeeded) {
+        let failed = if let Some(why) = why_failed {
+            Some(why)
+        } else if state != Some(JobState::Succeeded) {
             Some("the repair job failed".to_string())
         } else if self.git.changed(worktree)? {
             Some("the repair left uncommitted changes".to_string())
@@ -295,7 +325,9 @@ impl Conductor<'_> {
             {
                 commit = job;
             }
-            let markers = self.git.conflict_markers(worktree, &pending.files)?;
+            // Generated files are main's copy or written again: a drawing's
+            // own lines are not read as markers.
+            let markers = self.git.conflict_markers(worktree, &text)?;
             // The job may merge a newer main than the one asked for: a second
             // parent whose history holds `main` is accepted, whether or not
             // it is still in main's history (main may have been force-pushed

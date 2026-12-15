@@ -135,6 +135,7 @@ impl World {
                 merge_check: None,
                 merge_method: Default::default(),
                 migrations: None,
+                generated: Vec::new(),
                 quota: Default::default(),
                 models: Default::default(),
                 holder: "lane-a".to_string(),
