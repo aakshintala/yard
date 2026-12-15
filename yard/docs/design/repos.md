@@ -60,6 +60,7 @@ UNVERIFIED: the mean check time; only the median and the 90th percentile were me
 | `file_flake_tickets` | `true` | Whether a test's second sighting files a `Flaky test: <test>` ticket (and a sighting opens a quietly closed one again). With `false`, sightings are still recorded and listed by `yard flake list`, and no ticket is filed. Independent of `flake` (D-657-1). The key changes with `yard config reload` |
 | `required_checks` | `[]` | Names of the checks a pushed head must have before CI counts as green (section 4) |
 | `main_checks` | `required_checks` | Names of the checks that decide whether main is red (section 4). When both lists are empty, any failed check makes main red |
+| `rerun_failed_checks` | `true` | Whether a failed check of a pushed head is rerun once before its ticket parks. `true`: the rerun step merges main when it moved, then asks GitHub to rerun the failed Actions jobs, once per pushed commit; a check that is not an Actions job, or fails again, parks `ci_failed`. `false`: the rerun step still merges main when it moved, then parks `ci_failed` on the failed checks with no rerun, and the ruling on that park is the fix round (t-656). Changed with `yard config reload` |
 | `mac_checks`, `mac_host` | none | Checks that run only on macOS, and the Mac host that can meet them. When every failed check of a pushed head is in `mac_checks` and a check outside them passed, `yardd` marks the ticket `host:<mac_host>` before its fix job, with `why` "fails only in <checks>", and the job's brief names those checks and says the Linux checks pass. The mark stays until the ticket merges or a role clears it. Unset, nothing changes. A Linux lane cannot reproduce a macOS-only failure, so a fix job there changes nothing (t-777 failed one macOS-only screen test on six pushes; DECISION-814-1) |
 | `lanes`, `builds` | none | This repo's ceiling on each host, under the host's own cap (section 5) |
 | `job_build_dir` | `slot` | Where a job's own builds put their output (section 3) |
@@ -261,6 +262,7 @@ Choosing a model by quota. Lanes on the large repo are paced by quota across sev
 |---|---|
 | contracts.md Config | The `[repos.<name>]` keys of section 2; `worker.toml` `[[disks]]`, `min_avail_mem_pct`, `max_mem_pressure`, `max_cpu_pressure`, `build_threads`, `check_env`; the same guard keys in `[hosts.<name>]` for a host that runs in process |
 | contracts.md Conductor | CI is green by section 4's rule; the merge step judges the checks again |
+| contracts.md Conductor (t-656) | With `rerun_failed_checks = false`, a failed check parks `ci_failed` once main is in the branch, with no rerun |
 | contracts.md Service | Main is red by `main_checks`; the host guards as wait conditions, `host:<name>:cpu` included; `yard caps`; `yard cache clear` |
 | contracts.md Events, `check.started` | Adds `slot` |
 | worker.md section 2, `heartbeat` | Adds `gauges`: `disks[]` (`path`, `free_gb`, `min_free_gb`, `lanes`, `unreadable`), `memory` (`total_mb`, `avail_mb`), `mem_pressure`, `cpu_pressure`, and the floors `min_avail_mem_pct` and `max_mem_pressure` |

@@ -543,6 +543,23 @@ fn flake_keys_load_and_default_to_pass_on_rerun_and_filing() {
     assert!(Config::parse(&unknown, Path::new("")).is_err());
 }
 
+/// `rerun_failed_checks` loads, default `true` (repos.md section 2).
+#[test]
+fn rerun_failed_checks_loads_and_defaults_to_true() {
+    let text = testing::text("yard.db");
+    let config = Config::parse(&text, Path::new("")).unwrap();
+    assert!(config.repos["example/widgets"].rerun_failed_checks);
+
+    let off = text.replacen(
+        "main_checks = [\"ci\"]\n",
+        "main_checks = [\"ci\"]\nrerun_failed_checks = false\n",
+        1,
+    );
+    assert_ne!(off, text);
+    let config = Config::parse(&off, Path::new("")).unwrap();
+    assert!(!config.repos["example/widgets"].rerun_failed_checks);
+}
+
 /// F9: `pull_requests` loads with its defaults, a full table loads, and
 /// `draft` with no `draft_checks` is refused naming the table (D-631-1).
 #[test]
@@ -1105,6 +1122,7 @@ fn a_deep_path_prefix_matches_whole_components_only() {
         red_main_holds_merges: true,
         flake: FlakePolicy::PassOnRerun,
         file_flake_tickets: true,
+        rerun_failed_checks: true,
         pull_requests: PullRequests::default(),
         second_review: None,
         lanes: None,

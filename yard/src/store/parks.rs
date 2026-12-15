@@ -113,6 +113,7 @@ pub fn is_annotation(name: &str) -> bool {
         super::REVIEW_RECEIPT_REFUSED,
         super::REVIEW_PASS_FENCED,
         super::REVIEW_ASKED_AGAIN,
+        "findings.cause_set",
     ]
     .contains(&name)
 }
@@ -661,6 +662,9 @@ impl Store {
             (None, Some(named)) => named,
             (None, None) => self.park_taker(&reason, ticket)?,
         };
+        if let Some(reason) = self.removed_role(&taker)? {
+            return Err(StoreError::Refused { ticket, reason });
+        }
         if let Value::Object(map) = payload {
             map.insert("for".to_string(), Value::String(taker.clone()));
         }
@@ -931,6 +935,9 @@ impl Store {
         }
         let tx = self.join()?;
         guard().map_err(|reason| StoreError::Refused { ticket, reason })?;
+        if let Some(reason) = self.removed_role(to)? {
+            return Err(StoreError::Refused { ticket, reason });
+        }
         let events = self.events(ticket)?;
         let parked = open_stop(&events);
         let (Some(stop), Some(root)) = (parked, self.open_park(ticket)?) else {

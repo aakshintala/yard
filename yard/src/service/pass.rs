@@ -213,6 +213,7 @@ pub(super) fn conductor_config(
         pipelines: config.repo_pipelines(repo),
         merge_check: settings.and_then(|repo| repo.merge_check.clone()),
         merge_lock_lease: config.merge_lock_lease(),
+        rerun_failed_checks: settings.is_none_or(|repo| repo.rerun_failed_checks),
         pull_requests: settings
             .map(|repo| repo.pull_requests.clone())
             .unwrap_or_default(),
