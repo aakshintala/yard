@@ -25,7 +25,7 @@ fn a_remote_branch_deleted_after_the_claim_fails_the_push_and_is_not_recreated()
     sandbox.write(&worktree.path, "new", "more\n");
     sandbox.git.commit(&worktree, "t-7: more").unwrap();
 
-    let error = sandbox.git.push(&worktree).unwrap_err();
+    let error = sandbox.git.push(&worktree, None).unwrap_err();
     assert!(
         matches!(&error, PortError::BranchMissing { message, .. } if message.contains("fix/thing")),
         "{error:?}"
@@ -282,7 +282,7 @@ fn pushed_and_lost(sandbox: &Sandbox) -> String {
     let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
     sandbox.write(&worktree.path, "work", "one\n");
     let commit = sandbox.git.commit(&worktree, "t-7: work").unwrap();
-    sandbox.git.push(&worktree).unwrap();
+    sandbox.git.push(&worktree, None).unwrap();
     let clone = sandbox.git.clones.join(REPO);
     let path = worktree.path.to_str().unwrap();
     sandbox.run(&clone, &["worktree", "remove", "--force", path]);
@@ -345,7 +345,7 @@ fn a_worktree_recorded_outside_the_roots_is_rerooted_from_its_pushed_branch() {
 fn a_move_from_the_branch_drops_the_local_commits_a_surviving_branch_holds() {
     let sandbox = Sandbox::new();
     let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
-    sandbox.git.push(&worktree).unwrap();
+    sandbox.git.push(&worktree, None).unwrap();
     let clone = sandbox.git.clones.join(REPO);
     let pushed = sandbox.run(&clone, &["rev-parse", "refs/heads/yard/t-7"]);
     // A commit never pushed: the local branch keeps it past the removal.
@@ -456,7 +456,7 @@ fn a_rerooted_worktree_starts_from_the_saved_head_only_when_it_descends_from_the
     let sandbox = Sandbox::new();
     // Saved work on top of the pushed branch: the saved head wins.
     let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
-    sandbox.git.push(&worktree).unwrap();
+    sandbox.git.push(&worktree, None).unwrap();
     sandbox.write(&worktree.path, "saved", "two\n");
     let saved = sandbox.git.commit(&worktree, "t-7: saved").unwrap();
     let wip = "HEAD:refs/yard/wip/yard/t-7";
@@ -498,7 +498,7 @@ fn a_rerooted_worktree_starts_from_the_saved_head_only_when_it_descends_from_the
     sandbox.run(&worktree.path, &["reset", "--quiet", "--hard", "HEAD^"]);
     sandbox.write(&worktree.path, "pushed", "three\n");
     let pushed = sandbox.git.commit(&worktree, "t-7: pushed").unwrap();
-    sandbox.git.push(&worktree).unwrap();
+    sandbox.git.push(&worktree, None).unwrap();
     let clone = sandbox.git.clones.join(REPO);
     let path = worktree.path.to_str().unwrap().to_string();
     sandbox.run(&clone, &["worktree", "remove", "--force", &path]);
@@ -538,7 +538,7 @@ fn the_branch_work_shows_its_commits_and_new_files() {
 fn a_rerooted_worktree_gets_saved_uncommitted_work_back_as_changes() {
     let sandbox = Sandbox::new();
     let (worktree, commit) = dirty(&sandbox);
-    sandbox.git.push(&worktree).unwrap();
+    sandbox.git.push(&worktree, None).unwrap();
     sandbox.git.save_wip(&worktree).unwrap();
     let clone = sandbox.git.clones.join(REPO);
     let path = worktree.path.to_str().unwrap().to_string();
@@ -574,7 +574,7 @@ fn a_worktree_still_at_an_old_root_of_the_same_clone_is_rerooted_not_refused() {
     let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
     sandbox.write(&worktree.path, "work", "one\n");
     let commit = sandbox.git.commit(&worktree, "t-7: work").unwrap();
-    sandbox.git.push(&worktree).unwrap();
+    sandbox.git.push(&worktree, None).unwrap();
     // The worktree stays registered and on disk, at a root this runner
     // no longer has.
     let clone = sandbox.git.clones.join(REPO);
@@ -804,7 +804,7 @@ fn push_sends_the_branch_and_returns_its_head() {
     let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
     sandbox.write(&worktree.path, "work", "one\n");
     let commit = sandbox.git.commit(&worktree, "t-7: work").unwrap();
-    assert_eq!(sandbox.git.push(&worktree).unwrap(), commit);
+    assert_eq!(sandbox.git.push(&worktree, None).unwrap(), commit);
     assert_eq!(sandbox.remote_head("yard/t-7"), commit.0);
 }
 
@@ -816,7 +816,7 @@ fn push_sends_the_named_commit_not_whatever_the_branch_has_become() {
     let first = sandbox.git.commit(&worktree, "t-7: one").unwrap();
     sandbox.write(&worktree.path, "work", "two\n");
     sandbox.git.commit(&worktree, "t-7: two").unwrap();
-    sandbox.git.push_commit(&worktree, &first).unwrap();
+    sandbox.git.push_commit(&worktree, &first, None).unwrap();
     assert_eq!(sandbox.remote_head("yard/t-7"), first.0);
 }
 
@@ -835,8 +835,161 @@ fn a_rejected_push_fails_with_stderr_and_never_forces() {
 
     sandbox.write(&worktree.path, "mine", "mine\n");
     sandbox.git.commit(&worktree, "t-7: mine").unwrap();
-    let error = message(sandbox.git.push(&worktree).unwrap_err());
+    let error = message(sandbox.git.push(&worktree, None).unwrap_err());
     assert!(error.contains("git push"), "{error}");
     assert!(error.contains("rejected"), "{error}");
     assert_eq!(sandbox.remote_head("yard/t-7"), theirs);
+}
+
+#[test]
+fn an_amended_pushed_head_is_pushed_as_a_fast_forward_with_the_same_tree() {
+    let sandbox = Sandbox::new();
+    let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+    sandbox.write(&worktree.path, "work", "one\n");
+    sandbox.git.commit(&worktree, "t-7: one").unwrap();
+    sandbox.git.push(&worktree, None).unwrap();
+    let pushed = sandbox.remote_head("yard/t-7");
+    let own = CommitSha(pushed.clone());
+
+    // A fix job amends the commit already on the remote.
+    sandbox.write(&worktree.path, "work", "two\n");
+    sandbox.run(&worktree.path, &["add", "work"]);
+    sandbox.run(
+        &worktree.path,
+        &["commit", "--quiet", "--amend", "-m", "t-7: one"],
+    );
+    let tree = sandbox.run(&worktree.path, &["rev-parse", "HEAD^{tree}"]);
+
+    sandbox.git.push(&worktree, Some(&own)).unwrap();
+    let remote = sandbox.remote_head("yard/t-7");
+    assert_ne!(remote, pushed);
+    assert_eq!(
+        sandbox.run(
+            &worktree.path,
+            &["rev-parse", &format!("{remote}^{{tree}}")]
+        ),
+        tree
+    );
+    assert_eq!(
+        sandbox.run(&worktree.path, &["rev-parse", &format!("{remote}^")]),
+        pushed
+    );
+}
+
+#[test]
+fn an_amended_head_on_a_tracked_branch_is_rebuilt_with_its_message_and_the_branch_moved() {
+    let sandbox = Sandbox::new();
+    let other = sandbox.checkout("other");
+    sandbox.run(&other, &["checkout", "--quiet", "-b", "fix/thing"]);
+    sandbox.write(&other, "old", "work\n");
+    sandbox.run(&other, &["add", "old"]);
+    sandbox.run(&other, &["commit", "--quiet", "-m", "old work"]);
+    sandbox.run(&other, &["push", "--quiet", "origin", "fix/thing"]);
+    let worktree = sandbox
+        .git
+        .worktree_on(REPO, TICKET, "fix/thing")
+        .unwrap()
+        .unwrap();
+    sandbox.write(&worktree.path, "work", "one\n");
+    sandbox.git.commit(&worktree, "t-7: one").unwrap();
+    let pushed = sandbox.git.push(&worktree, None).unwrap();
+
+    sandbox.write(&worktree.path, "work", "two\n");
+    sandbox.run(&worktree.path, &["add", "work"]);
+    sandbox.run(
+        &worktree.path,
+        &["commit", "--quiet", "--amend", "-m", "t-7: amended"],
+    );
+    let amended = sandbox.run(&worktree.path, &["rev-parse", "HEAD"]);
+
+    let rebuilt = sandbox.git.push(&worktree, Some(&pushed)).unwrap();
+    assert_ne!(rebuilt.0, amended);
+    assert_eq!(sandbox.remote_head("fix/thing"), rebuilt.0);
+    let parent = format!("{}^", rebuilt.0);
+    assert_eq!(
+        sandbox.run(&worktree.path, &["rev-parse", &parent]),
+        pushed.0
+    );
+    let trees = |commit: &str| {
+        sandbox.run(
+            &worktree.path,
+            &["rev-parse", &format!("{commit}^{{tree}}")],
+        )
+    };
+    assert_eq!(trees(&rebuilt.0), trees(&amended));
+    let message = sandbox.run(&worktree.path, &["show", "-s", "--format=%s", &rebuilt.0]);
+    assert_eq!(message, "t-7: amended");
+    // The push leaves the branch where the job left it; the conductor moves
+    // it once the rebuild is recorded, with nothing else changed.
+    assert_eq!(sandbox.run(&worktree.path, &["rev-parse", "HEAD"]), amended);
+    sandbox
+        .git
+        .move_branch(&worktree, &CommitSha(amended.clone()), &rebuilt)
+        .unwrap();
+    assert_eq!(
+        sandbox.run(&worktree.path, &["rev-parse", "HEAD"]),
+        rebuilt.0
+    );
+    assert_eq!(sandbox.run(&worktree.path, &["status", "--porcelain"]), "");
+}
+
+/// Amends the pushed head of a tracked branch; returns the ticket's own last
+/// push and the amended head.
+fn amended_tracked(sandbox: &Sandbox) -> (Worktree, CommitSha, String) {
+    let other = sandbox.checkout("other");
+    sandbox.run(&other, &["checkout", "--quiet", "-b", "fix/thing"]);
+    sandbox.write(&other, "old", "work\n");
+    sandbox.run(&other, &["add", "old"]);
+    sandbox.run(&other, &["commit", "--quiet", "-m", "old work"]);
+    sandbox.run(&other, &["push", "--quiet", "origin", "fix/thing"]);
+    let worktree = sandbox
+        .git
+        .worktree_on(REPO, TICKET, "fix/thing")
+        .unwrap()
+        .unwrap();
+    sandbox.write(&worktree.path, "work", "one\n");
+    sandbox.git.commit(&worktree, "t-7: one").unwrap();
+    let pushed = sandbox.git.push(&worktree, None).unwrap();
+    sandbox.write(&worktree.path, "work", "two\n");
+    sandbox.run(&worktree.path, &["add", "work"]);
+    sandbox.run(
+        &worktree.path,
+        &["commit", "--quiet", "--amend", "-m", "t-7: amended"],
+    );
+    let amended = sandbox.run(&worktree.path, &["rev-parse", "HEAD"]);
+    (worktree, pushed, amended)
+}
+
+#[test]
+fn a_rewritten_head_is_not_rebuilt_on_a_remote_head_another_pushed_and_this_clone_fetched() {
+    let sandbox = Sandbox::new();
+    let (worktree, pushed, amended) = amended_tracked(&sandbox);
+    // Someone pushes on top of the ticket's push, and another lane's fetch
+    // moves this clone's tracking ref to it before the push step runs.
+    let other = sandbox.checkout("second");
+    sandbox.run(&other, &["switch", "--quiet", "fix/thing"]);
+    sandbox.write(&other, "theirs", "theirs\n");
+    sandbox.run(&other, &["add", "theirs"]);
+    sandbox.run(&other, &["commit", "--quiet", "-m", "theirs"]);
+    sandbox.run(&other, &["push", "--quiet", "origin", "fix/thing"]);
+    let theirs = sandbox.remote_head("fix/thing");
+    sandbox.run(&worktree.path, &["fetch", "--quiet", "origin", "fix/thing"]);
+
+    let error = sandbox.git.push(&worktree, Some(&pushed));
+    assert!(error.is_err());
+    assert_eq!(sandbox.remote_head("fix/thing"), theirs);
+    assert_eq!(sandbox.run(&worktree.path, &["rev-parse", "HEAD"]), amended);
+}
+
+#[test]
+fn a_failed_push_of_a_rebuilt_head_leaves_the_branch_where_the_job_left_it() {
+    let sandbox = Sandbox::new();
+    let (worktree, pushed, amended) = amended_tracked(&sandbox);
+    // The remote refuses the push: its url is gone.
+    sandbox.run(
+        &worktree.path,
+        &["remote", "set-url", "--push", "origin", "/nonexistent"],
+    );
+    assert!(sandbox.git.push(&worktree, Some(&pushed)).is_err());
+    assert_eq!(sandbox.run(&worktree.path, &["rev-parse", "HEAD"]), amended);
 }

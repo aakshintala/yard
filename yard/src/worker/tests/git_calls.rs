@@ -59,7 +59,14 @@ fn a_push_after_remove_worktree_and_delete_branch_fails_and_the_branch_stays_gon
         },
     );
     let wt = worktree.clone();
-    let _: CommitSha = git_ok(&mut yardd, 3, GitCall::Push { worktree: wt });
+    let _: CommitSha = git_ok(
+        &mut yardd,
+        3,
+        GitCall::Push {
+            worktree: wt,
+            own_last_push: None,
+        },
+    );
     assert!(on_remote(&dir, branch));
 
     let removed: Worktree = git_ok(
@@ -81,7 +88,14 @@ fn a_push_after_remove_worktree_and_delete_branch_fails_and_the_branch_stays_gon
 
     // A late push or worktree from a dead pass brings nothing back.
     let wt = worktree.clone();
-    let error = git_err(&mut yardd, 6, GitCall::Push { worktree: wt });
+    let error = git_err(
+        &mut yardd,
+        6,
+        GitCall::Push {
+            worktree: wt,
+            own_last_push: None,
+        },
+    );
     assert!(error.contains("t-1 is closed"), "{error}");
     let error = git_err(&mut yardd, 7, GitCall::Worktree { repo: repo.clone() });
     assert!(error.contains("t-1 is closed"), "{error}");
@@ -221,7 +235,14 @@ fn a_git_call_for_a_worktree_on_another_tickets_branch_is_refused() {
         path: dir.join("worker/worktrees/example/widgets/t-2"),
         branch: "yard/t-2".to_string(),
     };
-    let error = git_err(&mut yardd, 1, GitCall::Push { worktree });
+    let error = git_err(
+        &mut yardd,
+        1,
+        GitCall::Push {
+            worktree,
+            own_last_push: None,
+        },
+    );
     assert!(error.contains("not t-1's branch"), "{error}");
     yardd.drop_connection();
     let _ = fs::remove_dir_all(&dir);
@@ -316,7 +337,14 @@ fn programs_planted_in_a_worktree_never_run_with_the_workers_token_and_the_push_
     let wt = worktree.clone();
     let saved: CommitSha = lane_git(&mut yardd, 3, GitCall::SaveWip { worktree: wt });
     let wt = worktree.clone();
-    let pushed: CommitSha = lane_git(&mut yardd, 4, GitCall::Push { worktree: wt });
+    let pushed: CommitSha = lane_git(
+        &mut yardd,
+        4,
+        GitCall::Push {
+            worktree: wt,
+            own_last_push: None,
+        },
+    );
 
     // The push and the save landed on the configured remote, not the one
     // the job's URL points at.
@@ -375,7 +403,14 @@ fn a_hook_planted_in_the_clone_does_not_run_when_the_branch_is_deleted() {
         },
     );
     let wt = worktree.clone();
-    let _: CommitSha = lane_git(&mut yardd, 3, GitCall::Push { worktree: wt });
+    let _: CommitSha = lane_git(
+        &mut yardd,
+        3,
+        GitCall::Push {
+            worktree: wt,
+            own_last_push: None,
+        },
+    );
     assert!(on_remote(&dir, "refs/heads/yard/t-1"));
 
     let marker = dir.join("marker");
@@ -542,7 +577,10 @@ fn a_push_that_waited_for_the_repository_lock_goes_nowhere_after_its_connection_
         id: 3,
         ticket: TicketId(1),
         base_branch: "main".to_string(),
-        call: GitCall::Push { worktree },
+        call: GitCall::Push {
+            worktree,
+            own_last_push: None,
+        },
         token: None,
     });
     wait_until("the push to wait on the lock", || {
@@ -597,7 +635,14 @@ fn a_push_goes_only_to_the_branch_yardd_named_whatever_the_worktrees_config_says
         &["config", "branch.yard/t-1.merge", "refs/heads/other"],
     );
     let wt = worktree.clone();
-    let error = git_err(&mut yardd, 3, GitCall::Push { worktree: wt });
+    let error = git_err(
+        &mut yardd,
+        3,
+        GitCall::Push {
+            worktree: wt,
+            own_last_push: None,
+        },
+    );
     assert!(error.contains("never imported"), "{error}");
     assert_eq!(git_out(&remote, &["rev-parse", "refs/heads/other"]), other);
     assert!(!on_remote(&dir, "refs/heads/yard/t-1"));
@@ -641,7 +686,14 @@ fn a_push_for_an_imported_ticket_goes_to_its_imported_branch_whatever_the_config
         &["config", "branch.yard/t-1.merge", "refs/heads/other"],
     );
     let wt = worktree.clone();
-    let pushed: CommitSha = git_ok(&mut yardd, 3, GitCall::Push { worktree: wt });
+    let pushed: CommitSha = git_ok(
+        &mut yardd,
+        3,
+        GitCall::Push {
+            worktree: wt,
+            own_last_push: None,
+        },
+    );
     assert_eq!(pushed, commit);
     assert_eq!(
         git_out(&remote, &["rev-parse", "refs/heads/feature"]),
