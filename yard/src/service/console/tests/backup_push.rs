@@ -45,8 +45,10 @@ fn api_system_reads_the_nightly_push_and_its_trouble_from_the_events() {
     let world = world_from("backup-push", Duration::from_secs(5), None, None, &text);
     let start = world.clock.now().0;
     let value = system(&world);
-    assert_eq!(value["backup"]["nightly_at"], Value::Null);
-    assert_eq!(value["backup"]["nightly_ok"], Value::Null);
+    // Both keys are present and null, not left out.
+    let backup = value["backup"].as_object().unwrap();
+    assert_eq!(backup.get("nightly_at"), Some(&Value::Null));
+    assert_eq!(backup.get("nightly_ok"), Some(&Value::Null));
     assert!(pushes(&value).is_empty());
 
     // Both worked; one destination is not configured and is not read.
@@ -119,16 +121,29 @@ fn api_system_keeps_the_nightly_push_across_a_restart() {
     let start = world.clock.now().0;
     pushed(&world, "vault:yard", true, start);
     pushed(&world, "vault:yard", false, start + HOUR);
-    // A new run: a fresh console and shared state, holding nothing of the
-    // push; the console opens the store's file again for each read.
+    // The restart: the original service's store connection and shared state
+    // are dropped (only the temp dir, which holds the database file, stays);
+    // a new console then opens the same file and holds nothing of the push.
+    let World {
+        dir,
+        config,
+        store,
+        shared,
+        lanes,
+        clock,
+        live,
+        ..
+    } = world;
+    drop((store, shared, live));
     let console = Console {
-        config: world.config.clone().into(),
-        clock: world.clock.clone(),
+        config: config.into(),
+        clock,
         shared: Arc::new(crate::service::Shared::new(1)),
-        lanes: world.lanes.clone(),
+        lanes,
         timeout: Duration::from_secs(5),
     };
     let value = console.system().unwrap();
     assert_eq!(value["backup"]["nightly_at"], start);
     assert_eq!(value["backup"]["nightly_ok"], false);
+    drop(dir);
 }
