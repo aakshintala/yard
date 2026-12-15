@@ -12,6 +12,7 @@ use super::Shared;
 use super::gate::{CLAIM_WITHIN, Need};
 use crate::cli::{CliError, Output};
 use crate::config::Config;
+use crate::ports::job_runner::JobKind;
 use crate::ports::job_runner::slots::{self, SlotDirSize};
 use crate::store::Store;
 use crate::types::TicketId;
@@ -42,17 +43,21 @@ fn output(value: serde_json::Value, text: String) -> Output {
 }
 
 /// The repo of `lane`'s running job `job`; refused when `job` is not one.
-fn running_job_repo(store: &Store, lane: TicketId, job: &str) -> Result<String, CliError> {
+fn running_job_repo(
+    store: &Store,
+    lane: TicketId,
+    job: &str,
+) -> Result<(String, JobKind), CliError> {
     let running = store
         .jobs(lane)?
         .into_iter()
-        .any(|row| row.key == job && row.state.is_none());
-    if !running {
+        .find(|row| row.key == job && row.state.is_none());
+    let Some(running) = running else {
         return Err(CliError::Service(format!(
             "{job} is not a running job of {lane}: a slot is taken for the lane's own job"
         )));
-    }
-    Ok(store.ticket(lane)?.repo)
+    };
+    Ok((store.ticket(lane)?.repo, running.kind))
 }
 
 /// `yard slot take`: take a slot on `lane`'s host for its job `job`,
@@ -74,7 +79,9 @@ pub fn take(
     gone: &mut dyn FnMut() -> bool,
 ) -> Result<Output, CliError> {
     static NEXT: AtomicU64 = AtomicU64::new(1);
-    let repo = running_job_repo(store, lane, job)?;
+    let (repo, kind) = running_job_repo(store, lane, job)?;
+    // A reviewer's worktree is not written (repos.md section 3, slot_copy).
+    let copy_back = !matches!(kind, JobKind::Review | JobKind::Behaviour | JobKind::Verify);
     let host = shared.host_of(lane, config);
     // Unique across restarts: a hold kept from before one keeps its key.
     let key = format!(
@@ -112,6 +119,7 @@ pub fn take(
                 "check_env": settings.map(|settings| config.repo_check_env(settings)),
                 "job_build_dir": settings.map(|settings| settings.job_build_dir),
                 "cache_max_gb": settings.and_then(|settings| settings.cache_max_gb),
+                "copy_back": copy_back,
                 "timeout_secs": timeout.as_secs(),
             });
             Ok(output(value, format!("slot {slot} of {host}")))

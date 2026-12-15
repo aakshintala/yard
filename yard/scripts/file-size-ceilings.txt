@@ -1219,3 +1219,7 @@
 1715 yard/src/store/mod.rs
 # t-350: readiness work (the build commit in the worker protocol's VERSION, with its test) grew this file
 1527 yard/src/worker/protocol.rs
+# t-768: slot_copy: the guard runs the command in the slot's copy and copies back before it frees; the copy itself is in cli/slot_run/copy.rs
+1649 yard/src/cli/slot_run.rs
+# t-768: a slot take answers whether the job's copy is copied back (none for a reviewer)
+1533 yard/src/service/slot.rs

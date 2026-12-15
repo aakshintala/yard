@@ -251,8 +251,9 @@ fn run_with(
 /// The `check_env` entries for the slot yardd answered with: filled for
 /// it under `job_build_dir = "slot"`, after making `{cache}` and
 /// `{slot_dir}` in the lane's host; under `worktree`, the entries with no
-/// placeholder. Run by the guard once it holds the slot.
-fn slot_env(taken: &Value) -> Result<Vec<String>, CliError> {
+/// placeholder; under `slot_copy`, filled, with the slot's copy made ready.
+/// Run by the guard once it holds the slot.
+fn slot_env(taken: &Value) -> Result<(Vec<String>, Option<SlotCopy>), CliError> {
     let entries: Vec<String> = taken["check_env"]
         .as_array()
         .into_iter()
@@ -260,7 +261,7 @@ fn slot_env(taken: &Value) -> Result<Vec<String>, CliError> {
         .filter_map(|entry| entry.as_str().map(str::to_string))
         .collect();
     if taken["job_build_dir"].as_str() == Some("worktree") {
-        return Ok(fill_check_env(&entries, None));
+        return Ok((fill_check_env(&entries, None), None));
     }
     let repo = taken["repo"].as_str().unwrap_or_default();
     let slot = taken["slot"]
@@ -272,18 +273,32 @@ fn slot_env(taken: &Value) -> Result<Vec<String>, CliError> {
     paths
         .make(taken["cache_max_gb"].as_u64())
         .map_err(|error| CliError::Usage(format!("making the slot's directory: {error}")))?;
-    Ok(fill_check_env(&entries, Some(&paths)))
+    let mut env = fill_check_env(&entries, Some(&paths));
+    if taken["job_build_dir"].as_str() != Some("slot_copy") {
+        return Ok((env, None));
+    }
+    let top = worktree_top()?;
+    let copy_back = taken["copy_back"].as_bool().unwrap_or(true);
+    let copy = SlotCopy::prepare(&top, &paths.slot_dir, copy_back)
+        .map_err(|error| CliError::Usage(format!("making the slot's copy: {error}")))?;
+    env.push(copy::NO_GIT_LOCKS.to_string());
+    Ok((env, Some(copy)))
 }
 
-/// The worktrees root of the lane this runs in: the lane's worktree is
-/// `<worktrees>/<owner>/<name>/<ticket>`, and `repo` is `<owner>/<name>`.
-fn worktrees_root(repo: &str) -> Result<PathBuf, CliError> {
+/// The top of the git worktree the caller runs in.
+fn worktree_top() -> Result<PathBuf, CliError> {
     let top = Process::new("git")
         .args(["rev-parse", "--show-toplevel"])
         .stderr(Stdio::null())
         .output()
         .map_err(|error| CliError::Usage(format!("running git: {error}")))?;
-    let top = PathBuf::from(String::from_utf8_lossy(&top.stdout).trim());
+    Ok(PathBuf::from(String::from_utf8_lossy(&top.stdout).trim()))
+}
+
+/// The worktrees root of the lane this runs in: the lane's worktree is
+/// `<worktrees>/<owner>/<name>/<ticket>`, and `repo` is `<owner>/<name>`.
+fn worktrees_root(repo: &str) -> Result<PathBuf, CliError> {
+    let top = worktree_top()?;
     let lane = top.parent().filter(|parent| parent.ends_with(repo));
     lane.and_then(|lane| lane.parent()?.parent())
         .map(Path::to_path_buf)
@@ -656,6 +671,8 @@ pub fn guard_main(args: &[std::ffi::OsString]) -> i32 {
     // The command's peak memory, sampled from its start until its slot is
     // freed (repos.md section 6).
     let sampler = std::cell::RefCell::new(None::<Sampler>);
+    // The slot's copy under `job_build_dir = "slot_copy"`, once made.
+    let slot_copy = std::cell::RefCell::new(None::<SlotCopy>);
     let unmark = || {
         if let Ok(worktrees) = &worktrees {
             unmark_guard(worktrees, &key);
@@ -701,9 +718,15 @@ pub fn guard_main(args: &[std::ffi::OsString]) -> i32 {
             },
             late: &|| out_of_time(taken, "the slot's directory was not ready in time"),
             env: &|| {
-                serde_json::from_str::<Value>(&taken.to_string_lossy())
+                let (env, made) = serde_json::from_str::<Value>(&taken.to_string_lossy())
                     .map_err(|error| CliError::Usage(format!("the slot's answer: {error}")))
-                    .and_then(|taken| slot_env(&taken))
+                    .and_then(|taken| slot_env(&taken))?;
+                slot_copy.replace(made);
+                Ok(env)
+            },
+            dir: &|| {
+                let cwd = std::env::current_dir().ok()?;
+                slot_copy.borrow().as_ref().map(|copy| copy.dir_for(&cwd))
             },
             // The guard's own pid was recorded before the claim; now the
             // command's group is, so a guard killed meanwhile does not let
@@ -727,6 +750,12 @@ pub fn guard_main(args: &[std::ffi::OsString]) -> i32 {
                 })
             },
             free: &|| {
+                // Before the slot is freed: another build may take its copy.
+                if let Some(copy) = slot_copy.take()
+                    && let Err(error) = copy.copy_back()
+                {
+                    eprintln!("yard slot-guard: copying the slot's copy back: {error}");
+                }
                 unmark();
                 let peak = sampler.take().and_then(Sampler::stop);
                 free_slot(&key, config, peak);
@@ -775,6 +804,9 @@ struct Steps<'a> {
     record: &'a dyn Fn() -> bool,
     claim: &'a dyn Fn() -> Claimed,
     env: &'a dyn Fn() -> Result<Vec<String>, CliError>,
+    /// Where the command runs, asked once the environment is made; `None`:
+    /// the caller's directory.
+    dir: &'a dyn Fn() -> Option<PathBuf>,
     /// The command's process group is running: its id. Whether it was
     /// recorded.
     started: &'a dyn Fn(libc::pid_t) -> bool,
@@ -830,6 +862,9 @@ fn run_guarded(
         (steps.free)();
         return EXIT_CALLER_GONE;
     }
+    if let Some(dir) = (steps.dir)() {
+        command.current_dir(dir);
+    }
     for entry in &env {
         if let Some((name, value)) = entry.split_once('=') {
             command.env(name, value);
@@ -870,6 +905,8 @@ fn watch_caller(gone: mpsc::Sender<()>) {
 
 mod bound;
 pub(super) use bound::run as run_bounded;
+mod copy;
+use copy::SlotCopy;
 
 #[cfg(test)]
 mod tests {
@@ -1111,6 +1148,7 @@ mod tests {
                 },
                 free: &|| note("free"),
                 late: &|| true,
+                dir: &|| None,
             },
         );
         assert_eq!(code, EXIT_NO_SLOT);
@@ -1388,6 +1426,7 @@ mod tests {
                 },
                 free: &|| note("free"),
                 late: &|| false,
+                dir: &|| None,
             },
         );
         let events = events.into_inner();
@@ -1468,6 +1507,7 @@ mod tests {
                 },
                 free: &|| note("free"),
                 late: &|| false,
+                dir: &|| None,
             },
         );
         assert_eq!(code, 1);
