@@ -70,7 +70,7 @@ fn the_read_gives_every_operating_setting_and_the_kept_ones_the_rows_name_and_no
     }
     for row in operating {
         for field in [
-            "key", "value", "default", "bound", "set_by", "why", "at", "ignored",
+            "key", "value", "default", "bound", "input", "set_by", "why", "at", "ignored",
         ] {
             assert!(row.get(field).is_some(), "{field} missing from {row}");
         }
@@ -80,6 +80,13 @@ fn the_read_gives_every_operating_setting_and_the_kept_ones_the_rows_name_and_no
     assert_eq!(timeout["default"], timeout["value"]);
     assert_eq!(timeout["bound"], "60 to 86400");
     assert_eq!(timeout["set_by"], Value::Null);
+    assert_eq!(
+        timeout["input"],
+        json!({"kind": "int", "min": 60, "max": 86400, "unit": "seconds"})
+    );
+    assert_eq!(row(&value, "alerts.host")["input"]["kind"], "role");
+    assert_eq!(row(&value, "models.fix")["input"]["kind"], "models");
+    assert_eq!(row(&value, "console.file_kinds")["input"]["kind"], "kinds");
     let kinds = row(&value, "console.file_kinds");
     assert_eq!(kinds["value"].as_array().unwrap().len(), 11);
     // A step whose tiers differ is also listed tier by tier, each a list.

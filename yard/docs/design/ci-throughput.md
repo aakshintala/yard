@@ -1,0 +1,252 @@
+# Design: more tickets through CI, with main allowed to be red
+
+This design changes how a ticket meets CI: who decides a PR's CI, when the PR is reviewed, what runs locally, who fixes a CI failure, how builds and tests share a host, and what a red main's fix may take from other tickets. It amends pipeline.md, order.md, repos.md, review-rounds.md, identities.md, worker.md, contracts.md and the fix brief; the list is at the end.
+
+## The problem
+
+From 12-13 15:12Z to 12-15 19:18Z, 150 tickets merged with a median of 2.84 h from placement to merge. Their time went to:
+
+| Phase | Ticket-hours |
+|---|---|
+| Waiting on PR CI | 131.5 (median 0.47 h a ticket) |
+| Parked `ci_failed` | 77.4 (35 tickets) |
+| Build jobs | 72.4 |
+| Fix jobs | 72.4 |
+| Review jobs | 35.6 |
+| Waiting for a build slot | 34.7 |
+| Verify jobs | 22.2 |
+| Local check | 16.4 |
+
+Runners are not short: the median wait for a runner was 3 s. The CI time is failures. Of 617 failed PR run attempts (101 runner-hours) on 76 branches:
+
+| Class | Runs | Share |
+|---|---|---|
+| main's own failures, inherited by the PR | 374 | 61% |
+| the PR's own failure | 210 | 34% |
+| unknown, flake, infrastructure | 33 | 5% |
+
+So three things cost the most: a red main fails every PR that runs while it is red; a PR's own failures cost a CI round each, and a review that asks for changes costs another; and a failed run is followed by a park, not a fix.
+
+The 61% is run attempts, not tests: nobody has checked how many of main's inherited failures were test failures, which the verdict below forgives, and how many were a build, clippy or fmt failure, which it does not. Measure 1 of section 7 reads it.
+
+## What this design sets
+
+1. yardd decides a PR's CI and posts it as the `yard/ci` status. Test failures main already has do not fail a PR.
+2. Review comes before the first push. CI runs on a reviewed head.
+3. A CI failure starts a fix-CI job at once, with its own brief.
+4. The local check catches what CI would: every cheap check, and the tests of the modules the change touches.
+5. Builds and tests take separate slots, so a host runs more of both without overloading.
+6. A red main's fix may take a waiting ticket's lane, and may cancel CI runs that keep it from a runner.
+
+Already on main (c42ffd00): `--no-fail-fast` in the app's tests, the file-size check blocking in CI as it does locally, the console check and the eval unit test run locally when their paths change, and two flaky tests quarantined. Test speedups are tickets t-851 to t-856. Nextest in CI with JUnit reports is in flight and is a prerequisite of section 1.
+
+## 1. yardd decides a PR's CI
+
+Waiting on the owner: this section lets a PR merge while a workflow test job on it is red, and replaces the workflow jobs in the ruleset with `yard/ci`. Both are keep-list items (merging past red CI, loosening a guard). Sections 2 to 6 do not depend on it: without it, yard reads CI as today and `main_red` waits as today.
+
+### The verdict
+
+When every Actions run that a PR's head started has finished, yardd reads each run's jobs and their conclusions, and downloads the JUnit report each test job uploads. It posts the result on the head as the commit status `yard/ci`, through the reviewer App, which already posts `yard/review` and holds the statuses permission (identities.md section 5). No permission widens.
+
+`yard/ci` is `success` only when all of these hold:
+
+1. Every run of every workflow on the head finished. A run cancelled, queued or in progress means no verdict yet; yardd posts `pending` and waits.
+2. Every job that is not a test job ended `success` or `skipped`: build, clippy, fmt, file size, the source-scan scripts, the console check, the app job. A skip is trusted because the workflow files that decide it are held paths (below).
+3. Every test job uploaded its report, with the list of test binaries it built, and the report has a result for every binary on the list. A binary that did not build, crashed or timed out leaves tests unrun, and unrun tests fail the verdict, naming the binary. A test job that failed with no failed test in its report fails the verdict.
+4. Every failed test is one main fails now, by its full identity: workflow, job, binary and test name. A test that passed on a nextest retry counts as the repo's `flake` setting says, and records `flake.seen` as today.
+5. On a ticket marked `fixes_main`, none of the tests it was filed for failed. Its target tests are never forgiven, so a fix that does not fix them cannot merge (D-552-1 names them).
+
+The status's description names what was forgiven: "passed; 2 tests known failing on main at <commit>", or the first new failure. The ticket's record and the PR body get the full list.
+
+### What "main fails now" means
+
+main's failing tests are read the way order.md section 4 reads main ("Which run decides main"), test by test from main's runs' JUnit reports, by the same identity. A test is on the list when it failed on main's newest decided head. When main's newest head is still running, the last decided head's list stands.
+
+The verdict is computed again at the merge, against main's list at that moment, from the reports yardd already stored. A PR whose failures were forgiven while main was red, and are not on main's list at the merge, does not merge: `wait_ci` merges main into the branch and waits on CI again, as it does when main moves. A forgiven failure that was main's goes away with the merge; one that was the PR's own then fails as new and goes to `fix_ci`.
+
+### What a lane cannot change
+
+The verdict's logic lives in yardd, out of a lane's reach. Its inputs are the workflow files, already held (a push that changes `.github/workflows/` parks `workflow_edit`), and two files that decide which tests run and how they are retried: `.config/nextest.toml` and `yard/scripts/quarantine.txt`. A push that changes either is held the same way.
+
+### What yard reads as green
+
+For a repo with `ci_verdict` set (below), a head's CI is green when `yard/ci` is `success` on it, and red when it is `failure`; the checks' own conclusions no longer decide. The `main_red` wait and its comparison of failed check names (contracts.md, Service, the line on a pushed head whose failed checks all fail on main) do not apply: the verdict already compares test by test, so a failure it does not forgive is the PR's own and goes to `fix_ci`. The repo sets `red_main_holds_merges = false`, since a red main no longer says anything about a PR whose verdict passed.
+
+main's own red state is read as today, by `main_checks`, which names the real jobs; `yard/ci` is never posted on main.
+
+The ruleset requires `yard/ci` and `yard/review`, in place of the workflow jobs.
+
+### Settings
+
+`[repos.<name>] ci_verdict`: unset, yard reads the checks as today. `"known_failing"`: the verdict above. `"strict"`: yardd still computes and posts `yard/ci`, and any failed test fails it, which is the fallback if forgiving turns out to cost too much (section 7) or the verdict itself is wrong. Changed with `yard config reload`.
+
+### What it costs
+
+- A PR that breaks a test main already fails, in a new way, merges while main is red. The full identity keeps it to that one test. Section 7 counts these, and the coordinator moves the repo to `"strict"` when they pass its bar.
+- The tests are no longer enforced by GitHub on its own: the required status is yardd's judgment of them. A bug in the verdict could pass a broken PR. The rules above fail closed on everything they cannot read; the verdict's code gets tests for each rule. A verdict bug that fails every PR also fails the PR that fixes it: the coordinator then sets `"strict"`, or, if the verdict cannot post at all, points the ruleset back at the workflow jobs, as a break-glass change.
+- yardd down, or an artifact download failing, means no status and no merge. The ticket waits `ci` with "no verdict: <why>".
+- One artifact download per test job per run: at about 100 runs a day, a few hundred API calls.
+
+### Prerequisites
+
+The verdict is not turned on until both workflows run their tests with nextest, upload a JUnit report and the binary list from every test job whether it passed or failed, and the file-size step blocks in both.
+
+## 2. Review before the first push
+
+The default pipeline becomes:
+
+```
+questions → diagnose (bugs) → build → check → review → publish → wait_ci → merge
+                                        ↑          │ findings       │ fail
+                                        ├── fix ←──┘                │
+                                        └──────── fix_ci ←──────────┘
+```
+
+`review` is still two nodes in a row, `code` then `behaviour`. A fix leads to `check` and then to `review`, whose scoped verify reads the fix. A fix-CI job (section 3) does the same. After the verify approves, `publish` pushes and `wait_ci` waits.
+
+Most reviews ask for changes. Today each costs a CI run on a head that will change; after this, CI runs once on a head the reviewers approved, and again only for a CI failure.
+
+The merge rule does not change: the merge node merges only a head whose CI is green and on which every review node is approved. What changes is how config load proves the order. pipeline.md section 1's two rules on edges into `merge` and into `review` are replaced by:
+
+- An edge into a `merge` node comes from the `pass` outcome of a `wait_ci` node, or from the `approved` outcome of a `review` node.
+- On every path into a `merge` node, after the last job node, there is an `approved` outcome of each `review` node the pipeline has and a `pass` outcome of a `wait_ci` node, in either order. In a pipeline that sets `unreviewed = true`, the `wait_ci` alone.
+
+`wait_ci` changes the tree only by merging main into the branch, and that keeps its rule from conductor-holes.md section 4: a clean merge keeps the reviews, a repaired one gets a `merge` review. The load rule counts job nodes because they are the nodes a model writes in.
+
+The PR opens later, at `publish`, after review. Review notes from passes before it are posted on the PR when `publish` opens it, with the existing marker so a retry edits rather than adds (review-rounds.md, Posting).
+
+## 3. A CI failure starts a fix-CI job
+
+`wait_ci` `fail` becomes an edge to a new job node, `fix_ci`, with brief `fix-ci`. Inside `wait_ci` the engine keeps what it does now first: one rerun of failed jobs per commit, the flake record, a merge of main and its repair. Only a failure that stands after those leads to `fix_ci`. Failures only in `mac_checks` send `fix_ci` to the Mac host, as they send a fix today. The `ci_failed` park stays for the limit below, not for every failure.
+
+The fix-CI brief differs from the review-findings fix brief in what it is given and in its steps:
+
+- Given: the failed jobs, each failing test by full identity, the failing lines of each log, and the verdict's list of new failures. main's failures are not its business: the verdict already left them out.
+- Steps, in order: reproduce each failing test locally, through `yard slot run`; name the cause in the handoff before changing code; change the code; run each failing test again, by exact name, and name the result.
+- A test it cannot make fail locally, and whose log shows no cause in the change, it may report as a suspected flake: the job ends `blocked` with kind `flake`. yard then reruns that test's job once more, outside `wait_ci`'s one rerun. A pass records `flake.seen` and the ticket goes on; a second failure counts the round and starts the next `fix_ci`, told the rerun failed. A claim is never a flake record on its own.
+
+From the second round on the same failing test, the brief adds the earlier rounds' handoffs: what was tried, the `rejected` and `traps` fields. From the third, the job must show the cause before any change: a local run that fails the same way, and the line that makes it fail. It is the same job and the same node, so the graph has no hidden step.
+
+`fix_ci` carries `limit = { alert = 3, park = 5, reason = "ci_failed" }`. Every round counts, a `blocked` one included.
+
+The review-findings fix brief drops "The whole suite runs on main after merge, not before", which stopped being true when PR CI came back. The same line goes from build.md, the deploy briefs for yard, worker.md section 6d and pipeline.md section 5.
+
+## 4. The local check catches what CI would
+
+The local check runs, on the slot's checkout of the head:
+
+- every check CI runs that takes seconds: the repo-checks scripts (leak scan, deploy, briefs, fixtures, hermetic), fmt, the file-size check (blocking; the ceiling raise of pipeline.md section 5 still applies);
+- the source-scan tests moved out of `cargo test` into scripts (below);
+- clippy;
+- the build of every test target;
+- the tests of the modules the change touches, chosen from the diff by a script in the repo;
+- every build-script test binary when `build.rs` or `build_version.rs` changes;
+- the app's live tests when the change touches yard's service or wire types (`yard/src/service`, `yard/src/types`);
+- the console check when `console/`, `console-api.md` or `app.md` change, and the eval unit test when `eval/` changes.
+
+A changed path the script cannot map selects the whole crate's tests. The choice is a script in the repo, not yard config, so yard stays ignorant of cargo, as repos.md section 3 holds.
+
+How well the changed modules' tests catch, two ways. Against the 26 PRs from 12-13 to 12-15 with a CI test failure of their own (one PR each, two flakes left out), they caught 25, at a median of 46 s of test time on CI. The miss was a change to yard that broke the app's live tests, which the live-tests rule covers; one more, a `build.rs` change, needs the build-script rule. Against the 30 local-check failures before 12-11 whose failing test belonged to the PR, they caught 18. The truth for a scoped check lies between the two. The 46 s is test time only; the whole check, with clippy and the build of every test target, is not yet measured (section 7).
+
+The full suite stays in CI: it takes 7 to 14 minutes on a lane host, which the hosts' slots cannot carry for every check. Module-plus-dependents selection was measured and rejected: yard's modules form one cycle, so it selects the whole suite.
+
+Source scans written as tests (the hermetic lint, `this_tree_passes`, the migration-version check) read the source tree, not the code's behaviour. As scripts they run in seconds without a build, before the build starts, locally and in CI and in `merge_check`; their test bodies move to the scripts unchanged in what they refuse.
+
+The check's receipt is keyed by the head and the base it was diffed against, since the tests chosen depend on both.
+
+## 5. Builds and tests take separate slots
+
+A build slot today is held from the start of the build to the end of the tests. The tests use the slot's directory but not the compiler's memory and CPU in the same way, and on the slowest host most of a check is tests.
+
+### The two pools
+
+| Pool | Runs | Cap | Directory |
+|---|---|---|---|
+| Build slot | The repo's `check_build`: the build, ending in an archive of the test binaries (`cargo nextest archive`) | Today's `build_slots`, with today's memory, disk and CPU guards | The slot's directory, as today |
+| Test slot | The repo's `check_test`, on that archive | New `[hosts.<h>] test_slots`, default 0 | The test slot's own directory |
+
+A repo that splits its check sets `check_build` and `check_test` in place of `check`; one that does not keeps `check` and holds a build slot throughout, as today. A host with `test_slots = 0` runs both commands in the build slot, so nothing changes until a host turns it on.
+
+A check takes a build slot and runs `check_build`, which writes the archive to `{archive}`. yard copies the archive out of the slot's directory, frees the build slot, takes a test slot and runs `check_test`. Running test binaries from a freed build slot would let the next build rewrite them under a running test.
+
+Tests read source files at run time (fixtures, scripts), by the path they were built at. The test slot therefore gets its own checkout of the same commit, `{source}`, and `check_test` unpacks the archive against it (`--workspace-remap`), so a test reads the tree its binary was built from.
+
+Tests that build things themselves stay in the build phase: a test that calls `cargo` (`yard_binary()` today, until t-851 makes that a no-op; the sccache probe) runs in `check_build`, which the repo's script decides.
+
+### Guards
+
+A test slot is given only when the host is under its CPU ceiling, has `test_mem_gb` of memory available and `test_free_gb` of disk free (repo keys, measured peaks, as `build_mem_gb` and `build_free_gb` are). Its CPU promise is `test_slot_threads` cores, passed as `NEXTEST_TEST_THREADS`. The name is new because `test_threads` already means the threads a lane's own `cargo test` gets (worker.md section 6). The archive and the checkout are removed when the test slot is freed.
+
+### Timeouts, reruns and the receipt
+
+Each command has `check_timeout_secs` on its own. A flaky test's rerun runs in the test slot. The receipt is written when `check_test` passes, for the head and base of section 4. A `check_build` that fails is the check's failure and takes no test slot.
+
+### Which slot a ticket gets
+
+A ticket prefers the build slot its last build used, if that slot is free when it asks, because the slot's directory already holds most of its build. It never waits for that slot: when it is taken, the ticket takes any free one and pays the larger rebuild. Test slots have no preference.
+
+### Jobs
+
+A build or fix job's `yard slot run` keeps one build slot for its command: a job's tests are the narrow ones, a minute or less, and yard cannot split a command it does not understand. A split for jobs waits until section 7 shows jobs waiting on build slots behind each other's tests.
+
+### Order of tests
+
+A check after a failed round runs the tests that failed last round first, then the rest, so a fix that did not work fails in seconds.
+
+## 6. A red main's fix goes first, for a lane and for a runner
+
+order.md section 4 already makes a `fixes_main` ticket urgent, first in order, first for a build slot, and able to start over a host's lane cap up to the worker's `capacity`. This adds two things.
+
+### It may take a waiting ticket's lane
+
+When no host that can run the fix (it serves the repo and can run the fix's steps) has a free lane and none is under its `capacity`, yardd parks one ticket on such a host to free a lane. The victim is a ticket in `wait_ci` with no job running, the one last in the order of order.md section 3. A ticket running a job is never a victim, nor is another `fixes_main` ticket. With no such ticket, the fix waits for a lane as today.
+
+The victim is parked with reason `evicted`. A parked ticket keeps its claim and takes no lane (contracts.md, Service), so nothing about claims changes: its pass ends at the wait, its worktree, branch and PR stay, and CI goes on running on GitHub. yardd unparks it when a lane frees on that host or when the fix merges or closes, whichever comes first; an unparked ticket that holds a placement goes ahead of unplaced work, as today. The park records `ticket.evicted` {`by`, `for`}.
+
+order.md section 3's "A running ticket is never stopped or held for another" stays true of running tickets. A ticket waiting on CI is held for a red main's fix, under the rule above. worker.md section 6a rejected letting a waiting ticket give up its lane in general, because a ticket one fix from done would wait behind new work. Here it waits only behind the fix, and goes before new work when it comes back.
+
+### It may cancel CI runs ahead of it
+
+When a `fixes_main` ticket's CI job has waited for a runner for more than `[repos.<name>] fix_cancel_after_secs` (default 60), yard cancels other PRs' runs to free runners, least finished first, as many as the fix's waiting jobs need. It never cancels one that has run past `fix_cancel_max_fraction` (default 0.5) of its workflow's median duration, nor one of another `fixes_main` ticket. Today runners free within seconds, so this rarely fires.
+
+A cancelled run gives no verdict, so it is no failure: no fix round, no rerun count, no `ci_failed`. yard reruns it once the fix's jobs have all started, and records `ci.cancelled_for_fix` {`run`, `for`} and `ci.requeued`.
+
+## 7. Measures
+
+From the store, weekly, against the four weeks before:
+
+1. Of PR runs that failed while main was red, how many failed only on tests main failed (forgiven by the verdict) and how many on a build, clippy, fmt or other job (not forgiven).
+2. CI runs per merged ticket, and runner-hours per merged ticket.
+3. Ticket-hours parked `ci_failed`, and `fix_ci` rounds per merged ticket.
+4. Forgiven failures, and masked ones: a test forgiven on a PR that merged, which still fails on main after the fix of main's break merged. Each masked one records `verdict.masked` {`test`, `pr`} and alerts the coordinator, who decides whether the repo goes `"strict"`.
+5. Local checks passed whose head then failed CI on a test the check chose, and on one it did not (the scoped tests' miss rate), per unique head.
+6. The whole local check's time, per host, and its parts.
+7. Wait for a build slot and for a test slot, per host; peak memory and disk of a test slot.
+8. Evictions and CI cancellations for a fix, with the time each saved the fix.
+
+## Contract changes
+
+- pipeline.md section 1: the default pipeline above; the two load rules on `merge` and `review` edges replaced; node `fix_ci` and brief `fix-ci`; `wait_ci` `fail` is an edge.
+- pipeline.md section 5: "Narrow locally, full in CI" says what section 4 lists; the job paragraph and "A red main files its fix" lose "the whole suite runs on main after merge".
+- order.md section 3: the eviction exception. Section 4: CI cancellation.
+- repos.md section 3: `check_build`, `check_test`, `{archive}`, `{source}`, test slots, slot preference. Section 4: `fix_cancel_after_secs`, `fix_cancel_max_fraction`, `test_mem_gb`, `test_free_gb`. 
+- review-rounds.md, Posting: notes from reviews before the PR are posted at `publish`.
+- conductor-holes.md section 4: unchanged, cited by the new load rule.
+- worker.md section 6: test slots, `test_slot_threads` and their guards; 6a's rejection gains the eviction exception; 6d loses the stale line.
+- contracts.md Events: `ticket.evicted`, `ci.cancelled_for_fix`, `ci.requeued`, `test_slot.*` as `build_slot.*`.
+- settings.md: the keys above, and `[hosts.<h>] test_slots`, `test_slot_threads`.
+- Briefs: `fix-ci.md` new; `fix.md`, `build.md` and the yard deploy briefs lose the stale line.
+- `.github/workflows`: nextest, a JUnit report and the binary list from every test job (a prerequisite of section 1, useful without it).
+
+For section 1, waiting on the owner:
+
+- order.md section 4: `ci_verdict` and `red_main_holds_merges = false` for yard's repo.
+- repos.md section 4: `ci_verdict`; "When is a pushed head's CI green" reads `yard/ci` for a repo with `ci_verdict`.
+- identities.md section 5: the reviewer App posts `yard/ci` as well as `yard/review`.
+- contracts.md Service: the `main_red` wait does not apply to a repo with `ci_verdict`; held paths gain `.config/nextest.toml` and `yard/scripts/quarantine.txt`. Events: `verdict.posted` {`head`, `state`, `forgiven`, `new`, `main_commit`}, `verdict.masked`.
+- The ruleset requires `yard/ci` and `yard/review` in place of the workflow jobs.
+
+## Open
+
+- Whether nextest's JUnit report names every binary it was asked to run, including one that failed to start, or the binary list must be checked separately. The verdict's rule 3 needs one of the two.
+- The size of a nextest archive for yard with 26 integration binaries, and how long copying it takes; t-856's merge into one binary shrinks it.
