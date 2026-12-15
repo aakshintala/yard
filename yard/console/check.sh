@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Checks the console without a browser or a dependency:
-#   - app.js parses, and app.test.js runs it against a stub page (when node is installed);
+#   - app.js parses, and app.test.js runs it against a stub page (when node is installed); pause.test.js does the same
+#     for pause.js, the break-glass pause page;
 #   - browser.test.js runs the page in headless Chrome: no request leaves the origin, and a wide table and long code
 #     scroll inside the post at 390px, and a thread opens at and follows its newest post at 390px and 1280px
 #     and the box of a reply, a new thread and Direct holds the text and Send, with no role control or chip, and @ opens
@@ -19,6 +20,8 @@ here="$(cd "$(dirname "$0")" && pwd)"
 if command -v node >/dev/null 2>&1; then
   node --check "$here/app.js"
   node "$here/app.test.js"
+  node --check "$here/pause.js"
+  node "$here/pause.test.js"
   node "$here/chrome_dump.test.js"
   node "$here/browser.test.js"
 else
