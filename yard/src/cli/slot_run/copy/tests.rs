@@ -3,14 +3,13 @@
 
 use std::fs;
 use std::path::Path;
-use std::process::Command;
 
 use super::*;
 use crate::ports::job_runner::slots::SlotPaths;
 use crate::testing::TempDir;
 
 fn git_out(dir: &Path, args: &[&str]) -> String {
-    let out = Command::new("git")
+    let out = crate::testing::command("git")
         .arg("-C")
         .arg(dir)
         .args(args)
@@ -159,7 +158,7 @@ fn what_the_command_changed_in_the_copy_is_copied_back() {
     let script = "{ cat src/lib.rs; echo '// formatted'; } > src/lib.rs.tmp \
                   && mv src/lib.rs.tmp src/lib.rs && echo made > made.rs \
                   && rm notes.txt && mkdir -p target && echo built > target/bin";
-    let status = Command::new("sh")
+    let status = crate::testing::command("sh")
         .args(["-c", script])
         .current_dir(&src)
         .status()
