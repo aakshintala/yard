@@ -1240,5 +1240,7 @@
 2190 app/src/ui/channel.rs
 # t-303: a post draws its reaction chips and Quote, is wrapped for its actions, and Reply in thread and Quote write the box; the actions live in post_actions.rs, the thread's ⋯ in thread/menu.rs
 2999 app/src/ui/thread.rs
+# t-757: declares the finding_causes module and re-exports CauseReason and CauseSet
+1719 yard/src/store/mod.rs
 # t-741: the import reads the repo triage role from Config::repo_triage, carried on its settings, and the poll's ticket takes it as an argument; a test that an omitted key parks for the console triage role
 2635 yard/src/import.rs

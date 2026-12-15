@@ -245,6 +245,24 @@ fn a_failed_start_is_followed_by_a_detached_probe_that_starts_the_server() {
     let _ = runner.wait(&job);
 }
 
+/// A probe slower than the old 3 s test limit still starts the job: the
+/// runner's default limit is the product's, not a test-only cut.
+#[test]
+fn a_probe_slower_than_three_seconds_still_starts_the_job() {
+    let setup = Setup::new("sccache-slow-probe");
+    stub_with(
+        &setup,
+        "[ \"$1\" = --start-server ] && exit 1\n[ \"$1\" = --show-stats ] || exit 0\nsleep 4\n",
+    );
+    let server = Server(setup.root.join("server.pid"));
+    let runner = LiveJobRunner::new(setup.config());
+    let job = runner
+        .start("t-3-check-1-1", &setup.spec(JobKind::Check))
+        .unwrap();
+    assert!(server.answers(), "no server after a slow probe");
+    let _ = runner.wait(&job);
+}
+
 /// A probe that never answers: the job does not start, with an error naming
 /// the wrapper, rather than race its own cargo to the server.
 #[test]
@@ -254,7 +272,7 @@ fn a_probe_that_hangs_fails_the_jobs_start() {
         &setup,
         "[ \"$1\" = --show-stats ] && exec sleep 600\n[ \"$1\" = --start-server ] && exit 1\nexit 0\n",
     );
-    let runner = LiveJobRunner::new(setup.config());
+    let runner = LiveJobRunner::new(setup.config()).with_sccache_wait(Duration::from_secs(3));
     let error = runner
         .start("t-3-check-1-1", &setup.spec(JobKind::Check))
         .unwrap_err()
