@@ -273,6 +273,12 @@ impl LiveJobRunner {
         }
         command.env("PATH", &self.config.path);
         self.git_env(&mut command)?;
+        // As `model_job_env` does for the sccache start: a test's job takes
+        // its wrapper from its cargo config or its order, not its caller.
+        #[cfg(test)]
+        for name in super::sccache::CALLER_WRAPPER_NAMES {
+            command.env_remove(name);
+        }
         for (name, value) in &order.env {
             command.env(name, value);
         }
