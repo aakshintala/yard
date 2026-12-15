@@ -68,11 +68,22 @@ jobs:
           echo "build: $(( $(date +%s) - start )) s; target: $(du -sh target | cut -f1)"
       - if: steps.scope.outputs.skip != 'true'
         run: cargo clippy --locked --all-targets -- -D warnings
-      # Tests in yard/scripts/quarantine.txt are skipped, as in yard.yml.
+      # cargo-nextest, a pinned release whose checksum install-action checks.
       - if: steps.scope.outputs.skip != 'true'
-        run: |
-          skips=(); while IFS= read -r arg; do skips+=("$arg"); done < <(bash ../yard/scripts/quarantine-skips.sh)
-          cargo test --locked -- "${skips[@]}"
+        uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
+        with:
+          tool: cargo-nextest@0.9.152
+      # The suite runs under cargo-nextest, one process per test, with the `ci` profile in
+      # .config/nextest.toml: no fail-fast, and a JUnit report with each test's time, uploaded
+      # below. nextest runs no doc tests, and the app has none to run. Tests in
+      # yard/scripts/quarantine.txt are skipped, as in yard.yml.
+      - if: steps.scope.outputs.skip != 'true'
+        run: cargo nextest run --locked --profile ci -E "$(bash ../yard/scripts/quarantine-skips.sh --nextest)"
+      - if: ${{ !cancelled() && steps.scope.outputs.skip != 'true' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: app-junit-linux
+          path: app/target/nextest/ci/junit.xml
 
   # Decides on Linux whether platform runs, so a PR that changes nothing under app/ never
   # waits for a macOS runner: the account's macOS runners are shared with other repos and
@@ -125,9 +136,16 @@ jobs:
           workspaces: app
           save-if: ${{ github.event_name == 'push' }}
       - run: cargo check --locked --target aarch64-apple-ios
+      - uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
+        with:
+          tool: cargo-nextest@0.9.152
       # The whole suite on macOS, so the Apple-only code paths are tested before merge. It
       # includes ios_selectors: every selector the iPhone code sends is in the iPhone SDK's
       # headers, by its receiver's class, which the Linux job skips for want of the SDK (t-727).
-      - run: |
-          skips=(); while IFS= read -r arg; do skips+=("$arg"); done < <(bash ../yard/scripts/quarantine-skips.sh)
-          cargo test --locked -- "${skips[@]}"
+      # Under cargo-nextest, as in `app`.
+      - run: cargo nextest run --locked --profile ci -E "$(bash ../yard/scripts/quarantine-skips.sh --nextest)"
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: app-junit-macos
+          path: app/target/nextest/ci/junit.xml
