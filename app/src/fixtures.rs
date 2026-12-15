@@ -758,22 +758,31 @@ impl Passkeys {
         *self.refuse.lock().unwrap() = refuse;
     }
 
-    /// The challenges asked, in turn.
+    /// The challenges asked, in turn, a new passkey's as `create:<challenge>`.
     pub fn asked(&self) -> Vec<String> {
         self.asked.lock().unwrap().clone()
+    }
+
+    /// Records `challenge` and waits for the owner's answer: `Ok` to go on, or the refusal.
+    fn prompt(&self, challenge: String) -> Result<(), PasskeyError> {
+        self.asked.lock().unwrap().push(challenge);
+        if let Some(hold) = &self.hold {
+            let _ = hold.lock().unwrap().recv();
+        }
+        self.refuse.lock().unwrap().clone().map_or(Ok(()), Err)
     }
 }
 
 impl Passkey for Passkeys {
     fn get(&self, options: &Value) -> Result<Value, PasskeyError> {
         let challenge = options["challenge"].as_str().unwrap_or_default().to_owned();
-        self.asked.lock().unwrap().push(challenge.clone());
-        if let Some(hold) = &self.hold {
-            let _ = hold.lock().unwrap().recv();
-        }
-        match self.refuse.lock().unwrap().clone() {
-            Some(refused) => Err(refused),
-            None => Ok(json!({ "id": "cred", "for": challenge })),
-        }
+        self.prompt(challenge.clone())?;
+        Ok(json!({ "id": "cred", "for": challenge }))
+    }
+
+    fn create(&self, options: &Value) -> Result<Value, PasskeyError> {
+        let challenge = options["challenge"].as_str().unwrap_or_default().to_owned();
+        self.prompt(format!("create:{challenge}"))?;
+        Ok(json!({ "id": "new-cred", "made_for": challenge }))
     }
 }

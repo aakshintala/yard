@@ -330,7 +330,8 @@
 1705 yard/src/service/console.rs
 # t-301: the Console literal in a passkey test names the four apns_* fields
 # t-301: merge of main; set to the size after the merge (the Console literal in a passkey test names the apns_* fields)
-1699 yard/src/service/console/tests/passkey.rs
+# t-790: enrolment from the app's origin is taken with app_ids set and refused with it empty (D-790-1)
+1714 yard/src/service/console/tests/passkey.rs
 # t-667 (repos.md S7): GET /api/system gives each host's cpu_pressure beside its other host fields
 1715 yard/src/service/console.rs
 # t-184: GET /api/system gains `models`, section 5's measures (models.md), one line beside `quota`
@@ -506,7 +507,8 @@
 # t-327: the ticket read's blocked_by/blocks edges (D-327-4) are read beside the store's other dependency reads
 2750 yard/src/store/tickets.rs
 # t-741: tests that an omitted import triage key sends topics to the console triage role
-1896 yard/src/sync/tests.rs
+# t-830: grew 1896 -> 1923 lines
+1923 yard/src/sync/tests.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # t-667 (repos.md S7): worker.toml max_cpu_pressure and build_threads, reread on SIGHUP with the ceilings
 2704 yard/src/worker/mod.rs
@@ -1258,6 +1260,8 @@
 2896 yard/tests/job_end.rs
 # t-789: the break-glass /pause page's route; its page and script live in console/actions.rs
 1786 yard/src/service/console.rs
+# t-830: declares the close_now module and re-exports CloseDone
+1728 yard/src/store/mod.rs
 # t-728: the measure_build field in a test config put job_end.rs one line over
 2894 yard/tests/job_end.rs
 # t-798: the fake's push fails on demand and move_branch moves its head
