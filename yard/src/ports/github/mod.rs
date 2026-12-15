@@ -29,13 +29,52 @@ pub struct OpenPr {
     pub labels: Vec<String>,
 }
 
-/// The squash commit's title and message (descriptions.md, section 4a):
+/// The merge commit's title and message (descriptions.md, section 4a):
 /// `<PR title> (#N)`, and the link line with what changed and how to check
-/// it, so a branch commit's "fixes #N" never reaches main's log.
+/// it, and how GitHub merges the PR. Under `squash` a branch commit's
+/// "fixes #N" never reaches main's log.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Squash {
     pub title: String,
     pub message: String,
+    pub method: MergeMethod,
+}
+
+/// A repo's `merge_method` (repos.md section 2): how GitHub merges its PRs.
+/// `rebase` and `queue` are refused at config load (t-653, D-653-1).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum MergeMethod {
+    /// One squash commit on main: the default.
+    #[default]
+    Squash,
+    /// A merge commit; the branch's own commits reach main too.
+    Merge,
+}
+
+impl MergeMethod {
+    /// The name GitHub's merge call and the config use.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Squash => "squash",
+            Self::Merge => "merge",
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for MergeMethod {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use serde::de::Error;
+        match String::deserialize(deserializer)?.as_str() {
+            "squash" => Ok(Self::Squash),
+            "merge" => Ok(Self::Merge),
+            other @ ("rebase" | "queue") => Err(D::Error::custom(format!(
+                "merge_method \"{other}\" is not supported; see t-653"
+            ))),
+            other => Err(D::Error::custom(format!(
+                "merge_method \"{other}\" is not one of \"squash\" or \"merge\""
+            ))),
+        }
+    }
 }
 
 /// CI on the head of a repo's base branch. `Pending` while a check is
@@ -512,7 +551,8 @@ pub trait GitHub {
     /// [`PortError::Failed`] naming GitHub's status and message.
     fn mark_ready(&self, repo: &str, pr: PrNumber) -> Result<(), PortError>;
 
-    /// Squash-merge the PR, as `squash` says, if its head is still `head`.
+    /// Merge the PR with the method, title and message `squash` names, if its
+    /// head is still `head`.
     /// Returns the merge commit.
     fn merge(
         &self,
@@ -803,6 +843,17 @@ pub trait GitHub {
         })
     }
 
+    /// The checks that failed on `commit` of the base branch, each once: how
+    /// a head is compared with main's newest red commit once a newer commit
+    /// is still running (order.md section 4). An adapter that cannot read
+    /// them fails.
+    fn commit_failed(&self, _repo: &str, _commit: &str) -> Result<Vec<Check>, PortError> {
+        Err(PortError::NotImplemented {
+            port: "github",
+            operation: "commit_failed",
+        })
+    }
+
     /// The jobs of one attempt of a run, with their conclusions. An adapter
     /// that cannot read them fails.
     fn run_jobs(&self, _repo: &str, _run: RunAttempt) -> Result<Vec<RunJob>, PortError> {
@@ -1065,6 +1116,23 @@ impl GitHub for ForTicket<'_> {
 
     fn run_jobs(&self, repo: &str, run: RunAttempt) -> Result<Vec<RunJob>, PortError> {
         self.scoped(|github| github.run_jobs(repo, run))
+    }
+
+    fn base_commits(&self, repo: &str, n: usize) -> Result<Vec<CommitSha>, PortError> {
+        self.scoped(|github| github.base_commits(repo, n))
+    }
+
+    fn commit_main_state(
+        &self,
+        repo: &str,
+        commit: &str,
+        counted: &[String],
+    ) -> Result<BaseCi, PortError> {
+        self.scoped(|github| github.commit_main_state(repo, commit, counted))
+    }
+
+    fn commit_failed(&self, repo: &str, commit: &str) -> Result<Vec<Check>, PortError> {
+        self.scoped(|github| github.commit_failed(repo, commit))
     }
 }
 

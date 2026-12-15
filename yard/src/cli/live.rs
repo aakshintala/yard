@@ -38,6 +38,7 @@ pub fn live_ports(
     let repo = repo.and_then(|repo| config.repos.get(repo).cloned());
     let repo = repo.unwrap_or_else(|| crate::config::Repo {
         merge_check: None,
+        merge_method: Default::default(),
         migrations: None,
         base_branch: "main".to_string(),
         check: "false".to_string(),
@@ -73,6 +74,8 @@ pub fn live_ports(
         rerun_failed_checks: true,
         pull_requests: Default::default(),
         second_review: None,
+        flake: Default::default(),
+        file_flake_tickets: true,
         lanes: None,
         builds: None,
         build_mem_gb: 0,
