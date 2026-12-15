@@ -133,8 +133,17 @@ impl Server {
             Command::Ticket {
                 command: TicketCommand::New(new),
             } => {
-                let made =
-                    execute_store_on(command, &store, &self.config.get(), stdin, &guard, &on_base)?;
+                let made = match &new.host {
+                    None => execute_store_on(
+                        command,
+                        &store,
+                        &self.config.get(),
+                        stdin,
+                        &guard,
+                        &on_base,
+                    )?,
+                    Some(host) => self.file_marked(&store, new, host, stdin, &guard, &on_base)?,
+                };
                 crate::cli::with_issue(&store, new, made, || {
                     self.lanes
                         .sync_issues(&new.repo, false)
@@ -698,33 +707,11 @@ impl Server {
         let ticket = store.ticket(id)?;
         let mut moving = None;
         if let Some(host) = host {
-            let refuse = |why: String| Err(CliError::Service(format!("{id} not marked: {why}")));
-            if !self.config.get().hosts.contains_key(host) {
-                return refuse(format!("host {host} is not in yardd's [hosts]"));
+            if let Some(why) = self.host_mark_refusal(host, &ticket) {
+                return Err(CliError::Service(format!("{id} not marked: {why}")));
             }
             moving = dispatcher::pinned(&store.events(id)?, &self.config.get())
                 .filter(|placed| placed != host);
-            // A worker's repos and `only_marked` are known once it has sent
-            // its `capacity`; a host in this process lists every repo.
-            let heard = !self.config.get().remote(host)
-                || self
-                    .shared
-                    .workers
-                    .get(host)
-                    .and_then(|connection| connection.capacity())
-                    .is_some();
-            if heard {
-                if !dispatcher::serves(&self.config.get(), &self.shared, host, &ticket.repo) {
-                    return refuse(format!("{host} does not list {}", ticket.repo));
-                }
-                if ticket.outside && dispatcher::only_marked(&self.config.get(), &self.shared, host)
-                {
-                    return refuse(format!(
-                        "{host} takes only marked tickets, and {id}'s text came from outside \
-                         the team"
-                    ));
-                }
-            }
         }
         let (row, text) = match (host, moving) {
             (Some(host), Some(from)) => {
@@ -743,6 +730,81 @@ impl Server {
         };
         Ok(Output {
             value: serde_json::to_value(row).map_err(StoreError::from)?,
+            text,
+            code: 0,
+            raw: false,
+            notes: Vec::new(),
+        })
+    }
+
+    /// Why `ticket` may not be marked `host:<host>`, or `None` when it may
+    /// (identities.md section 3): a host not in `[hosts]`, and, for a host
+    /// whose worker has said what it takes, a repo it does not list or an
+    /// `outside` ticket for a host that takes only marked tickets.
+    fn host_mark_refusal(&self, host: &str, ticket: &crate::store::Ticket) -> Option<String> {
+        let config = self.config.get();
+        if !config.hosts.contains_key(host) {
+            return Some(format!("host {host} is not in yardd's [hosts]"));
+        }
+        // A worker's repos and `only_marked` are known once it has sent
+        // its `capacity`; a host in this process lists every repo.
+        let heard = !config.remote(host)
+            || self
+                .shared
+                .workers
+                .get(host)
+                .and_then(|connection| connection.capacity())
+                .is_some();
+        if !heard {
+            return None;
+        }
+        if !dispatcher::serves(&config, &self.shared, host, &ticket.repo) {
+            return Some(format!("{host} does not list {}", ticket.repo));
+        }
+        if ticket.outside && dispatcher::only_marked(&config, &self.shared, host) {
+            return Some(format!(
+                "{host} takes only marked tickets, and {}'s text came from outside the team",
+                ticket.id
+            ));
+        }
+        None
+    }
+
+    /// `yard ticket new --host <name>`: the ticket filed and marked in one
+    /// transaction, or, when the mark is refused as `yard ticket mark`
+    /// refuses it, nothing filed (contracts.md, host marks).
+    fn file_marked(
+        &self,
+        store: &Store,
+        new: &crate::cli::NewArgs,
+        host: &str,
+        stdin: &mut dyn std::io::Read,
+        guard: crate::cli::Guard<'_>,
+        on_base: crate::cli::OnBase<'_>,
+    ) -> Result<Output, CliError> {
+        let unmarked = Command::Ticket {
+            command: TicketCommand::New(crate::cli::NewArgs {
+                host: None,
+                ..new.clone()
+            }),
+        };
+        let config = self.config.get();
+        let ticket = store.atomically(|| {
+            let made = execute_store_on(&unmarked, store, &config, stdin, guard, on_base)?;
+            let id: TicketId = serde_json::from_value(made.value["id"].clone())?;
+            let ticket = store.ticket(id)?;
+            if let Some(why) = self.host_mark_refusal(host, &ticket) {
+                return Err(CliError::Service(format!(
+                    "not filed: the mark host:{host} is refused: {why}"
+                )));
+            }
+            let by = new.by.as_deref().unwrap_or(crate::store::UNKNOWN_FILER);
+            store.set_host_mark(id, Some(host), by)?;
+            Ok::<_, CliError>(store.ticket(id)?)
+        })?;
+        let text = crate::cli::ticket_line(&ticket);
+        Ok(Output {
+            value: serde_json::to_value(&ticket).map_err(StoreError::from)?,
             text,
             code: 0,
             raw: false,

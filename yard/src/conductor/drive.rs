@@ -119,6 +119,9 @@ pub struct Config {
     /// How long the repo's merge lock lasts without renewal; renewed at a
     /// third of it. Taken only when `merge_check` is set (t-473).
     pub merge_lock_lease: Duration,
+    /// The repo's `rerun_failed_checks`: `false`, a failed check parks
+    /// `ci_failed` once main is in the branch, with no rerun asked for.
+    pub rerun_failed_checks: bool,
     /// The repo's `[pull_requests]`: whether PRs open as drafts, with which
     /// labels, and the checks a draft's head is judged against (move.md,
     /// Amendment 2026-12-12, F9).
@@ -808,6 +811,19 @@ impl Conductor<'_> {
                             on: Wait::NoTools(host),
                         }
                     }
+                    // Git refused a merge of main for the worktree's own
+                    // files: no pass gets past it until someone cleans the
+                    // worktree, so it parks once with git's message
+                    // (D-762-1). A plain unpark tries the merge again.
+                    Err(Halt::Error(ConductorError::Port(PortError::MergeBlocked {
+                        message,
+                        ..
+                    }))) => Outcome::Park(ParkReport {
+                        step,
+                        reason: ParkReason::Environment,
+                        seen: message,
+                        logs: Vec::new(),
+                    }),
                     Err(Halt::Error(error)) => return Err(error),
                 },
             };

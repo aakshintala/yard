@@ -58,11 +58,11 @@ Yard has too few tickets for shares to mean much. What yard lacks is the record 
 | `regression` | A fix round broke it | Verify, on each new finding it adds |
 | `spec_gap` | The ticket or a design document does not settle it | Reviewer proposes; verify confirms or changes |
 | `test_gap` | The code is right; a test is missing or would pass on broken code | Reviewer proposes; verify confirms or changes |
-| `environment` | The host or a tool failed, not the change: a loaded host, a missing setup step, a refused command | Verify. A fix or build job reports the same through its result (parks.md section 2) |
+| `environment` | The host or a tool failed, not the change: a loaded host, a missing setup step, a refused command. It needs a failed command, a host reading or a tool's error; a file and line of the change with a case that fails there is the change's | Verify. A fix or build job reports the same through its result (parks.md section 2) |
 | `older` | The defect predates the change | Verify, on each finding it lists in `preexisting` (the `finding.filed` path) |
 | `disputed` | The reviewer is wrong; a role settled it | `yard settle` |
 
-A reviewer proposes only `implementation`, `spec_gap` or `test_gap`: the review brief already tells it to report only defects this change introduced, and it cannot know a fix round's effects. A verify may change a cause to any of `implementation`, `spec_gap`, `test_gap`, `environment`, or to `older` by listing the finding in `preexisting`. Only a settle sets `disputed`, and nothing changes a cause after it. A ruling with `--not-a-gap` sets `implementation` (section 1f).
+A reviewer proposes only `implementation`, `spec_gap` or `test_gap`: the review brief already tells it to report only defects this change introduced, and it cannot know a fix round's effects. A verify may change a cause to any of `implementation`, `spec_gap`, `test_gap`, `environment`, or to `older` by listing the finding in `preexisting`. Only a settle sets `disputed`, and nothing changes a cause after it. A ruling with `--not-a-gap` sets `implementation` (section 1f). A role corrects a verify's cause on open findings with `yard finding cause` (section 1d).
 
 ### 1b. Identity and storage
 
@@ -99,7 +99,13 @@ and they ask for one object per finding. A finding that is a bare string, or has
 
 `briefs/verify.md`, after the bullet list:
 
-> Each finding shows its cause after its id. When the evidence shows another cause, give it in `causes`: `implementation`, `test_gap`, `spec_gap`, or `environment` when the host or a tool failed and the change did not. Leave out a finding whose cause stands. A finding in `preexisting` takes the cause `older`; do not list it in `causes`.
+> Each finding shows its cause after its id. When the evidence shows another cause, give it in `causes`: `implementation`, `test_gap`, `spec_gap`, or `environment` when the host or a tool failed and the change did not. `environment` needs a command that failed, a host reading or a tool's error, named in the finding's quote or your reasons; a finding that names a file and line of the change and a case that fails there is the change's, so its cause is `implementation`, `test_gap` or `spec_gap`, never `environment`. Leave out a finding whose cause stands. A finding in `preexisting` takes the cause `older`; do not list it in `causes`.
+
+On a browser the host cannot start (t-662, D-662-1), it goes on:
+
+> A browser test this host cannot run, because the browser fails to start or is killed before it reports, is CI's to check only when you have established that the pull request's CI runs it: read the workflow in `.github/workflows` and any quarantine or skip list, and name the step. A browser test CI does not run, or skips, is not CI's: its claim stays unverified here. Leave the browser part of a claim to CI and judge the rest here, running every test of the claim that needs no browser; those must still pass. A browser that will not start is not the cause `environment`: do not give it for that. Say so in that finding's `quotes`. A finding you close takes one quote: `file` and `line` the browser test's file and its `fn` line, and `why` that its browser part is left to CI because the browser does not start on this host, with the CI step. A finding that stays open keeps the quote of the remaining defect from the rule above, and its `why` adds that the browser part is left to CI; never replace that quote with the browser test's.
+
+A verify on the Mac host could not start Chrome under the job sandbox and parked as `environment` for a test CI runs anyway (t-279, t-350). So CI must run it: yard's Linux `check` job runs the file viewer's browser test with `YARD_REQUIRE_BROWSERS=1`, so a browser missing there fails CI rather than skipping. While `scripts/quarantine.txt` skips that test as a flake (t-749), a step of its own runs it by name, up to three tries; t-749 removes that step with the quarantine line. The verify form keeps every quote it was given, a closed finding's too, so the note is on record though only an open finding's quote reaches the next fix.
 
 On new findings it says:
 
@@ -125,7 +131,7 @@ A `spec_gap` finding parks the ticket at once. Fix rounds cannot repair a ticket
 | When | The position would start a fix or merge and an open finding has cause `spec_gap` (from the last `review.done` or `verify.done` cause for it) that no `unparked` since names in `findings` |
 | Step | `fix`, before the fix job starts: the park is not a round |
 | `seen` | `spec gap for <role>: [<id>] <first line of text>`, one per finding |
-| Who is asked | The role that filed the ticket, from the new column `tickets.filed_by` (migration `<stamp>_ticket_filed_by.sql`, NULL for tickets filed before it). `yard ticket new` sets it from the actor. When it is NULL, `owner`, `yardd` or not a configured role, surveyor is asked, as owner of triage (spec 4.2). Config sets the last fallback: the repo's `[repos.<name>.import] triage` role is asked before surveyor (parks.md section 2) |
+| Who is asked | The role that filed the ticket, from the new column `tickets.filed_by` (migration `<stamp>_ticket_filed_by.sql`, NULL for tickets filed before it). `yard ticket new` sets it from the actor. When it is NULL, `owner`, `yardd` or not a configured role, surveyor is asked, as owner of triage (spec 4.2). Config sets the last fallback: the repo's `[repos.<name>.import] triage` role, else `[console] triage`, is asked before surveyor (parks.md section 2) |
 | How it is asked | A `park` activation of that role (roles.md section 3), whatever its `parks` list holds: `spec_gap` ignores a `parks` override when the park's taker is chosen. Until activations exist, `yardd` posts an `alert` from `yardd` to that role with the ticket and the `seen` text |
 
 The role's moves:
@@ -139,6 +145,8 @@ The role's moves:
 `UNDECIDED:` findings. Every finding the review would have started with `UNDECIDED:` is a `spec_gap` finding, so the doc-line path of spec 4.5 and contracts.md Reviews is not reached by new findings. A lane's proposed doc line would be a ruling no role made; the `spec_gap` park asks for a ruling a role records. The `surveyor` field of `verify.done`, `ParkReason::Surveyor` and the `UNDECIDED:` prefix stay readable for records from before this design, and are removed in a later ticket once no open ticket holds one. Internal `spec_gap` findings park too, so there is one path.
 
 An `environment` finding parks at once too, with reason `environment`, for the tooling role (parks.md section 2). Its `seen` is one line per finding in `spec_gap`'s form, then what parks.md section 2 gives every `environment` park. No fix job is sent a finding the change did not cause. When one verify leaves both a `spec_gap` finding and an `environment` finding open, the ticket parks `environment` first; the verify that the plain `yard unpark` runs after the repair decides whether a `spec_gap` finding still stands, and only then does the ticket park `spec_gap` for its taker: a verify that ran on a broken host is no ground to ask the filer, and a park has one taker. After the repair a plain `yard unpark` runs the verify again, which closes the finding or gives it another cause. That verify may leave the finding open as `environment` and omit it from `causes`, so the runner takes the host reading for any verify that leaves a finding open, and the repeated park shows it. A ruling given on an `environment` park (`yard unpark --ruling`) answers the repair and names no `spec_gap` finding in `findings`: the verify that runs next decides whether a gap still stands. The verify the unpark runs again takes the place of the one that ran on the broken host, and its verdict is undone once: an unpark of a replacement verify that ended blocked undoes nothing more.
+
+A verify can tag a code defect `environment` when nothing on the host failed (t-569). Unparking it would park it again, since the open findings keep the cause, so the role corrects the cause instead: `yard finding cause <id>... <cause> --decision D-<ticket>-<n>` (or `--text <why>`, recorded as a `role` decision) gives the open findings of one ticket another cause a verify may give, and appends `findings.cause_set` {`findings`, `cause`, `by`, `ruling`}. When the ticket's open park is `environment` and no open finding has that cause after it, `unparked` with that decision as its `ruling` follows in the same transaction. The verify's verdict stands, so the fix runs on the corrected findings, not the verify again (t-757).
 
 The round alert at 4 and `round_limit` at 6 apply as usual, and so does #141's `finding_stuck`.
 
@@ -446,6 +454,7 @@ Each line of `contracts.md` or `spec.md` this design changes:
 | contracts.md Events | `review.done` | Adds `causes` |
 | contracts.md Events | `verify.done` | Adds `causes` |
 | contracts.md Events | `findings.settled` | Adds `cause` (`disputed`) |
+| contracts.md Events | new | `findings.cause_set` {`findings`, `cause`, `by`, `ruling`} (t-757) |
 | contracts.md Events | new | `sighting.filed` {`text`, `ticket`} |
 | contracts.md Events | `unparked` | Adds `ruling` (decision name) and `findings` (ids), each absent when none; `not_a_gap` and `causes`, absent when none; `ci_job` and `waive_proof`, absent when none |
 | contracts.md Module map, `src/ports/git/mod.rs` | new | `Git::exists_on_base(repo, path)` |
