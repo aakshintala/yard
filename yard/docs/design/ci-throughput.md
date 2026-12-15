@@ -42,9 +42,11 @@ The CI and local-check changes that need no yard code are already made or in fli
 
 ### Main's known failures, published
 
-yardd already reads main's failing tests from main's newest red run (order.md section 4, "Main's known failing tests"). It publishes that list where a workflow can read it with no credential: a file `known-failing.txt` on a branch `yard-known-failing` of the repo, one exact test name per line, with the commit of main it was read from on the first line. yardd rewrites the branch (one commit, force-free: each write is a new commit on that branch) whenever the list changes, and writes an empty list when main turns green.
+yardd already reads main's failing tests from main's newest red run (order.md section 4, "Main's known failing tests"). It publishes that list as a repository variable, `YARD_KNOWN_FAILING`: the commit of main it was read from on the first line, then one exact test name per line. yardd writes it with its App token whenever the list changes, and writes only the commit line when main turns green. A workflow reads it as `${{ vars.YARD_KNOWN_FAILING }}` with no checkout and no credential, and a run, or a rerun of one job, reads the value current when its job starts. A variable holds up to 48 KB, room for some thousands of test names; a list past that is cut and the verdict fails closed on any test not in what was written.
 
-Rejected: a repository variable. Writing one needs a permission yard's App does not have, and widening it is not a design call. Rejected: committing the list on main. A commit to main moves every PR's base.
+Writing a variable needs the App's Variables write permission, which the owner grants. A lane's token cannot write it, and no push to the repo can, so a lane cannot add its own failure to the list.
+
+Rejected: a file on a branch of the repo. It is readable without a credential too, but anything that can push a branch could rewrite it, and it adds a fetch and a history of commits nobody reads. Rejected: committing the list on main. A commit to main moves every PR's base.
 
 ### The job
 
@@ -52,7 +54,7 @@ Every PR workflow ends with one job, `verdict`, that needs every other job and r
 
 - each test job's JUnit report, uploaded as an artifact by that job whether it passed or failed;
 - each job's result;
-- `known-failing.txt` from the branch, at the time the verdict runs.
+- `YARD_KNOWN_FAILING`, as it is when the verdict job starts.
 
 It passes only when all of these hold:
 
@@ -202,7 +204,7 @@ From the store, weekly, against the four weeks before:
 - contracts.md Events: `ticket.evicted`, `ci.cancelled_for_fix`, `ci.requeued`, `verdict.passed_known` {`tests`, `main_commit`}, `test_slot.*` as `build_slot.*`.
 - settings.md: `test_slots`, `test_threads`, `build_slot_tests`.
 - briefs: `fix-ci.md` new; `fix.md` loses its stale line.
-- `.github/workflows`: the `verdict` job; JUnit artifacts from every test job; the required check becomes `verdict`.
+- The App: Variables write on the repo. `.github/workflows`: the `verdict` job; JUnit artifacts from every test job; the required check becomes `verdict`.
 
 ## Open
 
