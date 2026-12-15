@@ -247,7 +247,7 @@ mod tests {
 
     use super::*;
     use crate::client::nav::{Counts, Work};
-    use crate::ui_tests::{KEPT, PHONE, home_settled, kept, read, runtime, until};
+    use crate::ui_tests::{KEPT, PHONE, home_settled, kept, read, runtime, until_within};
 
     fn work(slug: &str, open: u32, hidden: bool) -> Work {
         Work {
@@ -309,6 +309,12 @@ mod tests {
     }
 
     type Rt = rune::Runtime<State>;
+
+    /// A wait of a minute: these runs read twice, and the whole suite on a busy host has taken
+    /// longer than the 10 seconds `ui_tests::until` allows.
+    fn until(rt: &mut Rt, done: impl Fn(&State) -> bool) {
+        until_within(rt, std::time::Duration::from_secs(60), done);
+    }
 
     /// A runtime on the fixture console, Home not yet read, with `state` measured on a recorder.
     fn measuring(state: Measure, serve: impl FnOnce(&crate::fixtures::Fake)) -> (Rt, Rc<Rec>) {

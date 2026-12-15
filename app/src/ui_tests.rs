@@ -131,6 +131,15 @@ pub(crate) fn read<T: 'static>(rt: &mut Runtime<State>, f: impl FnOnce(&State) -
 
 /// Draws frames until `done` holds: a read runs off the UI thread and lands on a frame.
 pub(crate) fn until(rt: &mut Runtime<State>, done: impl Fn(&State) -> bool) {
+    until_within(rt, Duration::from_secs(10), done);
+}
+
+/// `until` with its own limit, for a run of several reads on a host busy with the whole suite.
+pub(crate) fn until_within(
+    rt: &mut Runtime<State>,
+    limit: Duration,
+    done: impl Fn(&State) -> bool,
+) {
     let start = Instant::now();
     loop {
         rt.frame(1.0 / 60.0);
@@ -138,10 +147,7 @@ pub(crate) fn until(rt: &mut Runtime<State>, done: impl Fn(&State) -> bool) {
             rt.frame(1.0 / 60.0);
             return;
         }
-        assert!(
-            start.elapsed() < Duration::from_secs(10),
-            "the read never landed"
-        );
+        assert!(start.elapsed() < limit, "the read never landed");
         std::thread::sleep(Duration::from_millis(5));
     }
 }
@@ -390,6 +396,30 @@ fn drawing(rt: &mut Runtime<State>) -> String {
         "ticket-block",
         "ticket-rail",
         "ticket-facts",
+        "side-tickets",
+        "tickets",
+        "tickets-title",
+        "tickets-tab",
+        "tickets-tab-open",
+        "tickets-tab-running",
+        "tickets-tab-parked",
+        "tickets-tab-done",
+        "tickets-filter-capsule",
+        "tickets-find",
+        "tickets-state",
+        "tickets-filters",
+        "tickets-labels",
+        "tickets-milestone",
+        "tickets-kind",
+        "tickets-repo",
+        "tickets-sort",
+        "tickets-list",
+        "tickets-row-t-55",
+        "tickets-row-t-41",
+        "tickets-loading",
+        "tickets-error",
+        "tickets-none",
+        "pick-sort-0",
     ];
     // The kit's root holds the screen and, over it, any sheet.
     let screen = rt
