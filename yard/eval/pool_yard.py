@@ -15,7 +15,12 @@ ticket left out is written with every rule that left it out: eval.md section 4's
 list) and bench.md's (touched `[models]`, a brief or the review rubric, or the gate's
 scripts; an open blocker or a park for an owner answer at its first `claim.done`; a
 tier at start that cannot be told; a merge commit that closes another issue, or
-another commit on the base branch, or another merged ticket's text, that names the ticket or its PR).
+another commit on the base branch, or another merged ticket's text, that names the ticket or its PR;
+a merged PR other than its own, or one of that PR's commits, that names the ticket).
+
+Merged PRs and their commits come from the hosting service through `gh`, read-only,
+and are cached per repo in one file (`--prs-cache`), so a later build reads the file
+and does not fetch the history again; `--refetch` fetches it anew.
 
 The hand list is tab-separated `ticket` (the number), `rule`, `why`. Standard
 library only.
@@ -47,7 +52,80 @@ bench_review = _load("bench_review")
 
 
 class SetupFault(Exception):
-    """The store or the clone cannot be read."""
+    """The store, the clone or the hosting service cannot be read."""
+
+
+# --- the hosting service ----------------------------------------------------
+
+# Every merged PR of the repo, 50 a page: its title, body, the issues GitHub records it
+# closing, and its commits' messages: the first 100 commits and 50 closing references,
+# far past what one ticket's PR holds.
+PRS_QUERY = """
+query($owner: String!, $name: String!, $endCursor: String) {
+  repository(owner: $owner, name: $name) {
+    pullRequests(states: MERGED, first: 50, after: $endCursor, orderBy: {field: CREATED_AT, direction: ASC}) {
+      pageInfo { hasNextPage endCursor }
+      nodes {
+        number title body
+        closingIssuesReferences(first: 50) { nodes { number } }
+        commits(first: 100) { nodes { commit { message } } }
+      }
+    }
+  }
+}
+"""
+
+
+def fetch_prs(repo):
+    """Every merged PR of `repo` as {number, title, body, closes, commits}, from `gh`."""
+    owner, name = repo.split("/", 1)
+    run = subprocess.run(["gh", "api", "graphql", "--paginate", "--slurp", "-f", "query=" + PRS_QUERY,
+                          "-F", "owner=" + owner, "-F", "name=" + name], capture_output=True, text=True)
+    if run.returncode:
+        raise SetupFault("gh could not read %s's merged PRs: %s" % (repo, run.stderr.strip() or run.stdout.strip()))
+    out = []
+    for page in json.loads(run.stdout or "[]"):
+        for n in page["data"]["repository"]["pullRequests"]["nodes"]:
+            refs, commits = n["closingIssuesReferences"], n["commits"]
+            out.append({"number": n["number"], "title": n["title"] or "", "body": n["body"] or "",
+                        "closes": [r["number"] for r in refs["nodes"]],
+                        "commits": [c["commit"]["message"] for c in commits["nodes"]]})
+    return out
+
+
+def default_cache(repo):
+    base = os.environ.get("XDG_CACHE_HOME") or os.path.join(os.path.expanduser("~"), ".cache")
+    return os.path.join(base, "yard-bench", "prs-%s.json" % repo.replace("/", "--"))
+
+
+def merged_prs(repo, path, fetch=fetch_prs, refetch=False):
+    """The repo's merged PRs, read from the cache file at `path` when it holds this
+    repo's, else fetched and written there."""
+    if not refetch and os.path.exists(path):
+        with open(path) as f:
+            cached = json.load(f)
+        if cached.get("repo") == repo:
+            return cached["prs"]
+    prs = fetch(repo)
+    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+    with open(path + ".tmp", "w") as f:
+        json.dump({"repo": repo, "prs": prs}, f)
+    os.replace(path + ".tmp", path)
+    return prs
+
+
+def named_by_pr(prs, ticket, pr):
+    """The first merged PR other than `pr` that names the ticket: it closes the ticket's
+    issue, or its title, body or a commit's message names the ticket or its issue."""
+    for o in prs:
+        if o["number"] == pr:
+            continue
+        if ticket["github_issue"] and ticket["github_issue"] in o.get("closes", ()):
+            return o["number"]
+        texts = [o.get("title") or "", o.get("body") or ""] + list(o.get("commits") or ())
+        if any(names_ticket(x, ticket["id"], None, ticket["github_issue"]) for x in texts):
+            return o["number"]
+    return None
 
 
 # --- the store ------------------------------------------------------------
@@ -217,7 +295,9 @@ def touches_models(repo_dir, commit, paths):
 
 
 def names_ticket(text, tid, pr, issue=None):
-    rx = r"(?<![\w-])t-%d\b|(?:#|/pull/|\bPR\s*#?)%d\b" % (tid, pr)
+    rx = r"(?<![\w-])t-%d\b" % tid
+    if pr is not None:
+        rx += r"|(?:#|/pull/|\bPR\s*#?)%d\b" % pr
     if issue:
         rx += r"|#%d\b" % issue
     return bool(re.search(rx, text or "", re.I))
@@ -254,7 +334,8 @@ def first_review(events, findings):
     return {"head": rv.get("commit"), "findings": [{"id": f, "label": label[f], "body": findings.get(f, "")} for f in rv.get("findings", [])]}
 
 
-def build(query, repo, repo_dir, branch, cfg, hand=()):
+def build(query, repo, repo_dir, branch, cfg, hand=(), merged_by_host=()):
+    """The pool. `merged_by_host` is the repo's merged PRs as merged_prs gives them."""
     if git(repo_dir, "rev-parse", "--git-dir")[0]:
         raise SetupFault("--repo-dir %s is not a git clone" % repo_dir)
     if git(repo_dir, "rev-parse", "--verify", "-q", branch + "^{commit}")[0]:
@@ -300,6 +381,9 @@ def build(query, repo, repo_dir, branch, cfg, hand=()):
             # names this one stands for a PR's description that does (descriptions.md, 4).
             if any(o["id"] != t["id"] and o["id"] in merged and names_ticket("%s\n%s" % (o["title"], o["body"]), t["id"], pr, t["github_issue"]) for o in tickets):
                 out("shared", "another merged ticket's text names it or its PR")
+        other = named_by_pr(merged_by_host, t, pr)
+        if other is not None:
+            out("named_by_pr", "%s: PR #%d" % (bench["named_by_pr"]["why"], other))
         if t["kind"] not in KINDS:
             out("kind", "its kind %r is not one of %s" % (t["kind"], ", ".join(KINDS)))
         parents = git(repo_dir, "rev-list", "--parents", "-n", "1", commit)
@@ -367,12 +451,17 @@ def main(argv=None):
     b.add_argument("--branch", default="main", help="the base branch, as the clone names it")
     b.add_argument("--yard", default="yard", help="the yard binary")
     b.add_argument("--left-out", help="the hand list: tab-separated ticket, rule, why")
+    b.add_argument("--prs-cache", help="the file that caches the repo's merged PRs (default under ~/.cache/yard-bench)")
+    b.add_argument("--refetch", action="store_true", help="fetch the merged PRs again, not from the cache")
     args = p.parse_args(argv)
     with open(args.config) as f:
         cfg = json.load(f)
     hand = pool_py.read_tsv(args.left_out, ("issue", "rule", "why")) if args.left_out else ()
     try:
-        out = build(yard_query(args.yard), args.repo, args.repo_dir, args.branch, cfg, hand)
+        if not re.fullmatch(r"[\w.-]+/[\w.-]+", args.repo):
+            raise SystemExit("--repo %r is not owner/name" % args.repo)
+        prs = merged_prs(args.repo, args.prs_cache or default_cache(args.repo), refetch=args.refetch)
+        out = build(yard_query(args.yard), args.repo, args.repo_dir, args.branch, cfg, hand, prs)
     except SetupFault as e:
         print("setup fault: %s" % e, file=sys.stderr)
         return 3

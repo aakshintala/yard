@@ -115,8 +115,8 @@ class Fixture:
         rows = [list(r) for r in cur.fetchmany(501)]
         return [c[0] for c in cur.description], rows[:500], len(rows) > 500
 
-    def build(self, hand=()):
-        return py.build(self.query, REPO, self.repo, "main", CFG, hand)
+    def build(self, hand=(), prs=()):
+        return py.build(self.query, REPO, self.repo, "main", CFG, hand, prs)
 
 
 class Base(unittest.TestCase):
@@ -266,6 +266,46 @@ class PoolFromStore(Base):
         self.assertIn("shared", rules(pool, other_t))
         self.assertIn("shared", rules(pool, named))
         self.assertIn("shared", rules(pool, pr_named))
+
+    def test_ticket_named_by_a_second_merged_pr_is_left_out(self):
+        fx = self.fx
+        twice = fx.ticket()
+        twice_pr = fx.pr
+        once = fx.ticket()
+        once_pr = fx.pr
+        closed = fx.ticket(issue=55)
+        closed_pr = fx.pr
+        # The fixture history: each ticket's own PR, a role's doc PR that names `twice`
+        # in a commit, and a fix-forward that closes `closed`'s issue.
+        prs = [
+            {"number": twice_pr, "title": "Do it", "body": "Closes t-%d" % twice, "closes": [], "commits": ["t-%d" % twice]},
+            {"number": once_pr, "title": "Do it", "body": "Closes t-%d" % once, "closes": [], "commits": ["t-%d" % once]},
+            {"number": closed_pr, "title": "Do it", "body": "Closes #55", "closes": [55], "commits": ["wip"]},
+            {"number": 900, "title": "Design doc", "body": "The doc.", "closes": [], "commits": ["doc", "Settle what t-%d asks" % twice]},
+            {"number": 901, "title": "Fix forward", "body": "Red main.", "closes": [55], "commits": ["fix"]},
+        ]
+        pool = fx.build(prs=prs)
+        self.assertEqual([i["number"] for i in pool["issues"]], [once])
+        self.assertEqual(rules(pool, twice), ["named_by_pr"])
+        self.assertEqual(rules(pool, closed), ["named_by_pr"])
+        [entry] = [e for e in pool["left_out"] if e["issue"] == twice]
+        self.assertIn("PR #900", entry["rules"][0]["why"])
+
+    def test_merged_prs_are_cached_per_repo(self):
+        path = os.path.join(self.tmp.name, "cache", "prs.json")
+        calls = []
+
+        def fetch(repo):
+            calls.append(repo)
+            return [{"number": len(calls), "title": "", "body": "", "closes": [], "commits": []}]
+
+        first = py.merged_prs(REPO, path, fetch)
+        self.assertEqual(py.merged_prs(REPO, path, fetch), first)
+        self.assertEqual(calls, [REPO])
+        # Another repo's cache, or a refetch, fetches again.
+        py.merged_prs("acme/other", path, fetch)
+        self.assertEqual(py.merged_prs("acme/other", path, fetch, refetch=True)[0]["number"], 3)
+        self.assertEqual(calls, [REPO, "acme/other", "acme/other"])
 
     def test_unmerged_and_other_repos_are_not_listed(self):
         fx = self.fx
