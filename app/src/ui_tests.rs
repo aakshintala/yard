@@ -15,6 +15,7 @@ use rune::{App, Env, Key, KeyEvent, Mods, Runtime};
 use crate::bundle::Info;
 use crate::client::{Answer, Fetch, NoAnswer};
 use crate::fixtures::Fake;
+use crate::flags::Flags;
 use crate::profile::Profile;
 use crate::ui::home::Read;
 use crate::ui::stub::Stub;
@@ -70,6 +71,10 @@ pub(crate) fn headless(app: App<State>, size: (f32, f32)) -> Runtime<State> {
     rt
 }
 
+pub(crate) fn device_for(size: (f32, f32)) -> Device {
+    device(size, Profile::None)
+}
+
 pub(crate) fn runtime(fake: &Arc<Fake>, prefs: Prefs, size: (f32, f32)) -> Runtime<State> {
     runtime_with(fake, prefs, device(size, Profile::None), size)
 }
@@ -92,7 +97,20 @@ fn runtime_with(
     device: Device,
     size: (f32, f32),
 ) -> Runtime<State> {
-    let mut rt = headless(ui::app(Arc::clone(fake) as _, prefs, device), size);
+    runtime_flags(fake, prefs, device, size, Flags::default())
+}
+
+/// The app started as `main` starts it: `prefs` is the one `flags` names, and the flags reach
+/// the state.
+pub(crate) fn runtime_flags(
+    fake: &Arc<Fake>,
+    prefs: Prefs,
+    device: Device,
+    size: (f32, f32),
+    flags: Flags,
+) -> Runtime<State> {
+    let app = ui::app_with(Arc::clone(fake) as _, prefs, device, flags);
+    let mut rt = headless(app, size);
     rt.frame(0.0);
     rt
 }

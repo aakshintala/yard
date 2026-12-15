@@ -734,4 +734,78 @@ mod tests {
         assert_eq!((files[1].id, files[1].at), (Some(8), now - 1000));
         assert_eq!((files[0].id, files[0].at), (Some(101), now));
     }
+
+    /// `--data-dir`, through the path `main` takes it (the flags give the prefs, the app starts
+    /// on them): a settings write, a picture and an attached file land under the directory, no
+    /// path the state holds is in the default directory, and no credential is kept.
+    #[test]
+    fn a_data_dir_copy_writes_only_under_its_directory() {
+        use crate::flags::Flags;
+        use crate::ui::{APP_ID, home};
+        use crate::ui_tests::{KEPT, PHONE, device_for, home_settled, runtime_flags, until};
+        use rune::prefs::Prefs;
+
+        let dir = std::env::temp_dir().join(format!("yard-app-data-dir-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // The seed step 4 copies in: the console's address.
+        Prefs::at(dir.join("prefs.json"))
+            .set("origin", KEPT)
+            .unwrap();
+        let default = Prefs::open(APP_ID)
+            .path()
+            .and_then(|p| p.parent().map(Path::to_path_buf));
+
+        let flags = Flags {
+            data_dir: Some(dir.clone()),
+            measure: None,
+        };
+        let prefs = flags.prefs(APP_ID);
+        let fake = Arc::new(crate::fixtures::Fake::console());
+        let mut rt = runtime_flags(&fake, prefs, device_for(PHONE), PHONE, flags);
+        rt.update(|st, _| home::refresh(st));
+        until(&mut rt, home_settled);
+        rt.update(|st, tx| {
+            channel::open(
+                st,
+                channel::Place::Channel(crate::client::topics::Channel::General, "General".into()),
+            );
+            add(
+                st,
+                Target::NewThread,
+                vec![("a.txt".into(), b"hi".to_vec())],
+                tx,
+            );
+            let hash = crate::pictures::sha256_hex(b"png");
+            crate::pictures::keep(st.pictures.as_ref().unwrap(), &hash, b"png");
+        });
+        let (held, kept) = {
+            let mut out = None;
+            rt.update(|st, _| {
+                out = Some((
+                    [
+                        st.prefs.path().map(Path::to_path_buf),
+                        st.pictures.clone(),
+                        st.attached.clone(),
+                    ],
+                    st.keep_session,
+                ))
+            });
+            out.unwrap()
+        };
+        assert!(!kept, "a --data-dir copy keeps no session");
+        for path in held {
+            let path = path.expect("every file the app writes has a place");
+            assert!(path.starts_with(&dir), "{path:?} is outside {dir:?}");
+            assert!(default.as_ref().is_none_or(|d| !path.starts_with(d)));
+        }
+        let files = |sub: &str| std::fs::read_dir(dir.join(sub)).unwrap().count();
+        assert_eq!((files("attached"), files("pictures")), (1, 1));
+        let prefs = std::fs::read_to_string(dir.join("prefs.json")).unwrap();
+        assert!(
+            prefs.contains("a.txt"),
+            "the draft's file is in the prefs: {prefs}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

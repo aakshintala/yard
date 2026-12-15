@@ -24,3 +24,11 @@ fn a_flag_with_no_value_exits_2() {
     assert_eq!(run(&["--data-dir"]).status.code(), Some(2));
     assert_eq!(run(&["--measure-state"]).status.code(), Some(2));
 }
+
+#[test]
+fn a_flag_followed_by_a_flag_exits_2() {
+    // `--measure-state` is not the directory, and `scrolling` is not silently dropped.
+    let out = run(&["--data-dir", "--measure-state", "scrolling"]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("--data-dir needs a directory"));
+}

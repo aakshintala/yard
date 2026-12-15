@@ -21,6 +21,9 @@ const FOOT: f32 = 1.0e9;
 pub struct Run {
     state: Measure,
     step: Step,
+    /// Tests only: the window asks made and the line said, in order.
+    #[cfg(test)]
+    log: Vec<&'static str>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -38,6 +41,8 @@ impl Run {
         Run {
             state,
             step: Step::Waiting,
+            #[cfg(test)]
+            log: Vec::new(),
         }
     }
 }
@@ -58,6 +63,7 @@ pub(super) fn step(st: &mut State, now: f64, tx: &mut Tx) -> bool {
                     if let Some(handle) = &st.handle {
                         handle.hide();
                     }
+                    note(st, "hide");
                     enter(
                         st,
                         Step::In {
@@ -69,6 +75,7 @@ pub(super) fn step(st: &mut State, now: f64, tx: &mut Tx) -> bool {
                 }
                 Measure::Minimised => {
                     tx.minimize();
+                    note(st, "minimise");
                     enter(
                         st,
                         Step::In {
@@ -128,10 +135,21 @@ fn set(st: &mut State, step: Step) {
 
 /// Enters the state, and says so once on stderr.
 fn enter(st: &mut State, step: Step) {
-    if let Some(run) = &st.measure {
-        eprintln!("yard-app: measuring {}", run.state.name());
+    if let Some(name) = st.measure.as_ref().map(|r| r.state.name()) {
+        note(st, "say");
+        eprintln!("yard-app: measuring {name}");
     }
     set(st, step);
+}
+
+/// Tests only: records what the run did, in order.
+fn note(st: &mut State, what: &'static str) {
+    #[cfg(test)]
+    if let Some(run) = st.measure.as_mut() {
+        run.log.push(what);
+    }
+    #[cfg(not(test))]
+    let _ = (st, what);
 }
 
 /// The listed channel with the most open threads: General, or a piece of work or stream.
@@ -216,6 +234,110 @@ mod tests {
             matches!(step(st), Some(Step::In { up: true, .. }))
         });
         until(&mut rt, |st| matches!(st.top(), Screen::Channel(_)));
+    }
+
+    /// A runtime on the fixture console, Home not yet read, with `state` measured.
+    fn measuring(state: Measure) -> rune::Runtime<State> {
+        measuring_with(state, |_| ())
+    }
+
+    fn measuring_with(
+        state: Measure,
+        serve: impl FnOnce(&crate::fixtures::Fake),
+    ) -> rune::Runtime<State> {
+        use std::sync::Arc;
+
+        use crate::fixtures::Fake;
+        use crate::ui_tests::{KEPT, PHONE, kept, runtime};
+
+        let fake = Arc::new(Fake::console());
+        serve(&fake);
+        let mut rt = runtime(&fake, kept(KEPT), PHONE);
+        rt.update(|st, _| st.measure = Some(Run::new(state)));
+        rt
+    }
+
+    fn log(rt: &mut rune::Runtime<State>) -> Vec<&'static str> {
+        crate::ui_tests::read(rt, |st| st.measure.as_ref().unwrap().log.clone())
+    }
+
+    /// `hidden` and `minimised` each ask the window once, only after Home's first read, and say
+    /// the line after the ask, so a script that waits for the line measures the state.
+    #[test]
+    fn hidden_and_minimised_ask_their_window_op_once_after_the_first_read() {
+        use crate::ui_tests::{home_settled, until};
+
+        for (state, op) in [(Measure::Hidden, "hide"), (Measure::Minimised, "minimise")] {
+            let mut rt = measuring(state);
+            // Before Home has read, nothing is asked or said.
+            for _ in 0..5 {
+                rt.frame(1.0 / 60.0);
+            }
+            assert_eq!(
+                log(&mut rt),
+                Vec::<&str>::new(),
+                "{state:?} before the read"
+            );
+            rt.update(|st, _| home::refresh(st));
+            until(&mut rt, home_settled);
+            until(&mut rt, |st| !st.measure.as_ref().unwrap().log.is_empty());
+            for _ in 0..30 {
+                rt.frame(1.0 / 60.0);
+            }
+            assert_eq!(log(&mut rt), [op, "say"], "{state:?}");
+        }
+    }
+
+    /// `scrolling` moves the viewport of the open channel's list from its foot to its top and
+    /// back, over and over: the offset follows the trips, not just the run's own bookkeeping.
+    #[test]
+    fn scrolling_moves_the_channel_list_from_foot_to_top_and_back() {
+        use crate::ui_tests::until;
+
+        // The longest listed channel (flaky-tests) holds 30 threads: more than a phone shows.
+        let mut all: serde_json::Value =
+            serde_json::from_str(crate::fixtures::topics::THREADS).unwrap();
+        let first = all["topics"][0].clone();
+        let rows: Vec<_> = (1000..1030)
+            .map(|id| {
+                let mut t = first.clone();
+                t["id"] = id.into();
+                t["work"] = "flaky-tests".into();
+                t
+            })
+            .collect();
+        all["topics"] = rows.into();
+        let page = crate::fixtures::topics::page(&all.to_string(), "work=flaky-tests");
+        let mut rt = measuring_with(Measure::Scrolling, |fake| {
+            fake.serve("/api/topics?work=flaky-tests&state=any&order=started", page)
+        });
+        rt.update(|st, _| home::refresh(st));
+        until(&mut rt, |st| {
+            matches!(st.measure.as_ref().map(|r| r.step), Some(Step::In { .. }))
+        });
+        let offset =
+            |rt: &mut rune::Runtime<State>| rt.scroll_offset_f64("channel-list").map(|o| o.1);
+        let foot = rt.scroll_max_f64("channel-list").map_or(0.0, |m| m.1);
+        assert!(foot > 100.0, "the channel is long enough to scroll: {foot}");
+        // Where the list rests over three trips' time: each end it reaches, in order.
+        let mut ends: Vec<&str> = Vec::new();
+        for _ in 0..(3.0 * EVERY * 60.0) as usize + 60 {
+            rt.frame(1.0 / 60.0);
+            let end = match offset(&mut rt) {
+                Some(y) if y < 1.0 => "top",
+                Some(y) if y > foot - 1.0 => "foot",
+                _ => continue,
+            };
+            if ends.last() != Some(&end) {
+                ends.push(end);
+            }
+        }
+        // The list reaches the foot, the top and the foot again (or the reverse), not once.
+        assert!(
+            ends.len() >= 3 && ends.windows(2).all(|w| w[0] != w[1]),
+            "{ends:?}"
+        );
+        assert!(ends.contains(&"top") && ends.contains(&"foot"), "{ends:?}");
     }
 
     #[test]

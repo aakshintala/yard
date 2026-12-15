@@ -35,22 +35,33 @@ pub struct Flags {
     pub measure: Option<Measure>,
 }
 
+/// A flag's value: the next argument, unless that is another flag. `--data-dir --measure-state
+/// scrolling` is a missing directory, not a directory called `--measure-state`.
+fn value<I: Iterator<Item = String>>(
+    args: &mut std::iter::Peekable<I>,
+    need: &str,
+) -> Result<String, String> {
+    args.next_if(|a| !a.starts_with("--"))
+        .ok_or_else(|| need.to_string())
+}
+
 impl Flags {
     /// Reads the app's flags out of `args` (without the program name), leaving the rest to Rune.
     /// A flag with no value, or a state that is not one of the three, is an error.
     pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Flags, String> {
         let mut flags = Flags::default();
-        let mut args = args.into_iter();
+        let mut args = args.into_iter().peekable();
         while let Some(arg) = args.next() {
             match arg.as_str() {
                 "--data-dir" => {
-                    let dir = args.next().ok_or("--data-dir needs a directory")?;
+                    let dir = value(&mut args, "--data-dir needs a directory")?;
                     flags.data_dir = Some(PathBuf::from(dir));
                 }
                 "--measure-state" => {
-                    let state = args
-                        .next()
-                        .ok_or("--measure-state needs hidden, minimised or scrolling")?;
+                    let state = value(
+                        &mut args,
+                        "--measure-state needs hidden, minimised or scrolling",
+                    )?;
                     flags.measure = Some(match state.as_str() {
                         "hidden" => Measure::Hidden,
                         "minimised" => Measure::Minimised,
@@ -124,6 +135,16 @@ mod tests {
         assert!(parse(&["--measure-state", "minimized"]).is_err());
         assert!(parse(&["--measure-state"]).is_err());
         assert!(parse(&["--data-dir"]).is_err());
+    }
+
+    /// A flag's value is never the next flag: it would be taken as the directory or the state and
+    /// the other flag lost.
+    #[test]
+    fn a_flag_followed_by_a_flag_has_no_value() {
+        let err = parse(&["--data-dir", "--measure-state", "scrolling"]).unwrap_err();
+        assert_eq!(err, "--data-dir needs a directory");
+        let err = parse(&["--measure-state", "--data-dir", "/tmp/x"]).unwrap_err();
+        assert!(err.starts_with("--measure-state needs"), "{err}");
     }
 
     #[test]

@@ -8,7 +8,7 @@ Every step runs from a terminal on the Mac with no extra permission, against the
 
 1. Quit the app, then start it: `open -a /Applications/Yard.app`. Wait 60 seconds for the first reads to land.
 2. Note the window's size: `window.size` in `~/Library/Application Support/dev.yard.app/prefs.json`, in pixels. The largest part of the footprint scales with it.
-3. Take a snapshot, with `P=$(pgrep -x yard-app)`:
+3. Take a snapshot. `P` is the pid of the copy you measure: with the installed app running alone, `P=$(pgrep -x yard-app)`; with a second copy beside it (step 4), the pid captured when you launched that copy, since `pgrep` would return both:
    - `footprint -p $P`: the physical footprint by category. This is the number Activity Monitor's Memory column shows.
    - `vmmap --summary $P`: the same by region, with resident and swapped sizes.
    - `heap -s $P`: the live malloc heap, its node count and fragmentation.
@@ -20,7 +20,7 @@ Every step runs from a terminal on the Mac with no extra permission, against the
    /Applications/Yard.app/Contents/MacOS/yard-app --data-dir "$D" --measure-state hidden 2> "$TMPDIR/state.log" &
    P=$!
    ```
-   Wait for `yard-app: measuring hidden` in `$TMPDIR/state.log`, then run step 3 against `$P`, and `kill $P` when done. Do the same with `minimised` and `scrolling`. Energy is `top`'s power column, which needs no sudo. The hour of normal use still needs a person.
+   Wait for `yard-app: measuring hidden` in `$TMPDIR/state.log`, then run step 3 with the `$P` you captured at launch (skip its `pgrep`), and `kill $P` when done. Do the same with `minimised` and `scrolling`. Energy is `top`'s power column, which needs no sudo. The hour of normal use still needs a person.
 
 For where malloc memory goes by caller, quit the app and start it with stack logging on, so every allocation from launch carries its stack: `MallocStackLogging=full /Applications/Yard.app/Contents/MacOS/yard-app &`. Then, with `P=$(pgrep -x yard-app)`:
 

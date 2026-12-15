@@ -338,8 +338,21 @@ mod tests {
     fn a_data_dir_copy_signs_in_without_writing_a_credential() {
         let fake = console();
         let passkey = Arc::new(Passkeys::signing());
-        let mut rt = app(&fake, &passkey);
-        rt.update(|st, _| st.keep_session = false);
+        // Started as `main` starts it: the flag alone turns the credential off.
+        let dir = std::env::temp_dir().join(format!("yard-app-signin-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        rune::prefs::Prefs::at(dir.join("prefs.json"))
+            .set("origin", KEPT)
+            .unwrap();
+        let flags = crate::flags::Flags {
+            data_dir: Some(dir.clone()),
+            measure: None,
+        };
+        let prefs = flags.prefs(crate::ui::APP_ID);
+        let device = crate::ui_tests::device_for(PHONE);
+        let mut rt = crate::ui_tests::runtime_flags(&fake, prefs, device, PHONE, flags);
+        let passkey = Arc::clone(&passkey);
+        rt.update(move |st, _| st.passkey = passkey);
         send(&mut rt);
         until(&mut rt, open);
         rt.click("signin-go");
@@ -347,6 +360,7 @@ mod tests {
         assert_eq!(fake.token(KEPT).as_deref(), Some("tok-1"));
         let kept = read(&mut rt, |st| st.keychain.read(&service(KEPT)).unwrap());
         assert!(kept.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn draft_empty(st: &State) -> bool {
