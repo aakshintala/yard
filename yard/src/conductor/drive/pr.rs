@@ -354,6 +354,7 @@ impl Conductor<'_> {
         Ok(Squash {
             title: format!("{} (#{pr})", describe::unlink_closing(&title)),
             message,
+            method: self.config.merge_method,
         })
     }
 
