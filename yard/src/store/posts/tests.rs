@@ -1064,3 +1064,57 @@ fn a_post_by_the_role_in_another_topic_clears_an_older_owed_post() {
     clock.advance(minute);
     assert_eq!(store.silent(&["coordinator"], 120).unwrap(), []);
 }
+
+/// t-832: a role's post sent in the same millisecond as the owed post that
+/// follows it does not clear that newer post.
+#[test]
+fn a_post_sent_after_the_roles_last_post_in_the_same_millisecond_stays_owed() {
+    let (store, clock) = store();
+    let minute = std::time::Duration::from_secs(60);
+    store
+        .new_post(&post("coordinator", "owner", PostKind::Note, "mine"))
+        .unwrap();
+    let asked = store
+        .new_post(&post("owner", "coordinator", PostKind::Note, "look at t-3"))
+        .unwrap();
+    clock.advance(minute * 200);
+    assert_eq!(
+        store.silent(&["coordinator"], 120).unwrap(),
+        [Silent {
+            role: "coordinator".to_string(),
+            since: asked.at,
+        }]
+    );
+}
+
+/// t-832: in an open park the owner took, a reply the owner sends after the
+/// role's last act is owed even though the root is cleared.
+#[test]
+fn a_reply_in_a_taken_park_after_the_roles_last_act_is_owed() {
+    let (store, clock) = store();
+    let minute = std::time::Duration::from_secs(60);
+    let id = ticket(&store, "one", &[]).id;
+    store
+        .append_event(
+            id,
+            "parked",
+            &serde_json::json!({"step": "build", "reason": "job_failed", "seen": "x", "logs": []}),
+        )
+        .unwrap();
+    let taker = store.open_topics("flywheel").unwrap();
+    let root = taker[0].root.clone();
+    store
+        .new_post(&post("flywheel", "owner", PostKind::Note, "elsewhere"))
+        .unwrap();
+    let more = store
+        .new_post(&reply("owner", root.id, "and another"))
+        .unwrap();
+    clock.advance(minute * 200);
+    assert_eq!(
+        store.silent(&["flywheel"], 120).unwrap(),
+        [Silent {
+            role: "flywheel".to_string(),
+            since: more.at,
+        }]
+    );
+}
