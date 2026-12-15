@@ -184,6 +184,8 @@ fn to_fix(world: &World, id: TicketId, fixes: u32) {
             open: vec![FindingId(i64::from(round) + 1)],
             surveyor: Vec::new(),
             causes: Default::default(),
+            failed: Vec::new(),
+            refused: Vec::new(),
         });
     }
     append(world, id, &events);
