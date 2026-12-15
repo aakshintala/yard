@@ -12,14 +12,26 @@
 //! finds the supervisor dead stops everything it started by that session id
 //! alone, so nothing written after the spawn matters to it.
 //!
-//! A check's command carries [`CHECK_ID`] set to the job dir in its
-//! environment. However the check ends (its own exit, its timeout, the lease,
-//! or the runner that started this supervisor going away), the supervisor
-//! kills the command's group, the rest of its session, and every process of
-//! its user whose environment carries that mark, which reaches one that
-//! called `setsid` (t-755). A runner that recovers a dead supervisor's check
-//! kills by the mark too. Best effort: macOS hides a platform binary's
-//! environment, and what outlives the kill is named in the log.
+//! A check is held to its runner: with `--runner <pid>` the check ends, `lost`
+//! and so run again, as soon as this supervisor's parent is any other process,
+//! which includes a runner that ended before this one began (t-755).
+//!
+//! However a check ends (its own exit, its timeout, the lease, or the runner
+//! going away) the supervisor kills the command's group, the rest of its
+//! session, and what the check started that left both:
+//! - On Linux the supervisor adopts orphans (`PR_SET_CHILD_SUBREAPER`), so
+//!   everything the check leaves behind stays a descendant of the supervisor,
+//!   and it kills every descendant, whatever it did to its group, session or
+//!   environment. No cgroup is made: that needs the runner's unit to delegate
+//!   one, a wider permission than this needs.
+//! - On every host the command carries [`CHECK_ID`] set to the job dir in its
+//!   environment, and every process of its user whose environment carries
+//!   that mark is killed too. A runner that recovers a dead supervisor's check
+//!   kills by the mark alone: the tree died with the supervisor.
+//! Best effort: macOS hides a platform binary's environment, and a process
+//! that began while the check ran, was orphaned to init and shows none is
+//! named in the log as one it could not tell from the check's, as is what
+//! outlives the kills.
 //!
 //! In the job dir it writes:
 //! - `lock`: `<pid> <start time>`, made atomically before anything else but
@@ -61,7 +73,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use super::live::{CHECK_ID, kill_group, kill_marked, process_start};
+use super::live::{
+    CHECK_ID, adopt_orphans, kill_descendants, kill_group, kill_marked, process_start,
+};
 
 /// Test builds only: when set, the supervisor kills itself with SIGKILL right
 /// after it spawns the command.
@@ -137,6 +151,10 @@ struct Args {
     /// `--lease-check-ms` says otherwise.
     lease_check: Duration,
     merge_stderr: bool,
+    /// A check's: the pid of the runner that started this supervisor. The
+    /// check ends, `lost`, once the supervisor's parent is any other
+    /// process, which includes a runner that ended before this one began.
+    runner: Option<i32>,
     builtin: bool,
     /// A builtin job's `ctl` takes a `send` from the supervisor's own user
     /// too: the worker and the jobs are one user on this host.
@@ -158,6 +176,7 @@ fn parse(args: &[OsString]) -> Result<Args, String> {
         lease: None,
         lease_check: LEASE_CHECK,
         merge_stderr: false,
+        runner: None,
         builtin: false,
         own_uid_sends: false,
         send_socket: None,
@@ -192,6 +211,11 @@ fn parse(args: &[OsString]) -> Result<Args, String> {
                 parsed.lease_check = Duration::from_millis(ms);
             }
             Some("--merge-stderr") => parsed.merge_stderr = true,
+            Some("--runner") => {
+                let pid = value()?;
+                let pid = pid.to_str().and_then(|pid| pid.parse().ok());
+                parsed.runner = Some(pid.filter(|pid| *pid > 1).ok_or("bad --runner")?);
+            }
             Some("--builtin") => parsed.builtin = true,
             Some("--own-uid-sends") => parsed.own_uid_sends = true,
             Some("--send-socket") => parsed.send_socket = Some(value()?.into()),
@@ -203,7 +227,7 @@ fn parse(args: &[OsString]) -> Result<Args, String> {
         }
     }
     if parsed.dir.as_os_str().is_empty() || parsed.command.is_empty() != parsed.builtin {
-        return Err("usage: yard supervise --dir <job dir> [--cwd <dir>] [--tmp <dir>] [--test-report <path>] [--timeout-ms <ms>] [--job-timeout-ms <ms>] [--lease <file> [--lease-check-ms <ms>]] [--merge-stderr] (-- <command...> | --builtin [--own-uid-sends] [--send-socket <path>])".into());
+        return Err("usage: yard supervise --dir <job dir> [--cwd <dir>] [--tmp <dir>] [--test-report <path>] [--timeout-ms <ms>] [--job-timeout-ms <ms>] [--lease <file> [--lease-check-ms <ms>]] [--merge-stderr] [--runner <pid>] (-- <command...> | --builtin [--own-uid-sends] [--send-socket <path>])".into());
     }
     Ok(parsed)
 }
@@ -387,6 +411,13 @@ fn run(args: &Args) -> io::Result<String> {
     if let Some(cwd) = &args.cwd {
         command.current_dir(cwd);
     }
+    // A runner that ended before this point has already lost the check.
+    if runner_gone(args) {
+        return Ok(runner_gone_note(args));
+    }
+    // Whatever the check starts and leaves behind stays in this process's
+    // tree, so its end finds it without the environment (t-755).
+    adopt_orphans();
     let mut child = command.spawn()?;
     #[cfg(debug_assertions)]
     if std::env::var_os(DIE_AFTER_SPAWN).is_some() {
@@ -398,10 +429,11 @@ fn run(args: &Args) -> io::Result<String> {
     let sampler = super::peak_mem::Sampler::watch(child.id());
     let began = Instant::now();
     let result = wait_child(args, &mut child);
-    end_all(args, child.id());
+    let (peak_mem_mb, run) = (sampler.stop(), began.elapsed());
+    end_all(args, child.id(), run);
     let measure = super::BuildMeasure {
-        peak_mem_mb: sampler.stop(),
-        run_ms: u32::try_from(began.elapsed().as_millis()).ok(),
+        peak_mem_mb,
+        run_ms: u32::try_from(run.as_millis()).ok(),
         ..Default::default()
     };
     if let Ok(text) = serde_json::to_string(&measure) {
@@ -411,22 +443,51 @@ fn run(args: &Args) -> io::Result<String> {
 }
 
 /// Kill everything the command whose group `pgid` leads started, however it
-/// ended: its group, the rest of this session, and every process of this
-/// user marked with the check's [`CHECK_ID`]. What outlives that is named in
-/// the log.
-fn end_all(args: &Args, pgid: u32) {
+/// ended: its group, the rest of this session, every descendant of this
+/// process (Linux: [`adopt_orphans`] put them there, whatever they did to
+/// their group, session or environment), and every process of this user
+/// marked with the check's [`CHECK_ID`] (the other hosts). What outlives that
+/// is named in the log, as are orphans of this user that began meanwhile and
+/// whose environment the host hides.
+fn end_all(args: &Args, pgid: u32, ran: Duration) {
     kill_group(pgid, None);
-    let left = kill_marked(args.dir.as_os_str(), END_WAIT);
-    let note = match left {
-        Ok(left) if left.is_empty() => return,
-        Ok(left) => format!("processes {left:?} the check started still run"),
-        Err(error) => format!("could not look for processes the check started: {error}"),
+    let marked = kill_marked(args.dir.as_os_str(), END_WAIT, Some(ran));
+    let tree = kill_descendants(END_WAIT);
+    let note = match (marked, tree) {
+        (Ok(mut left), Ok(running)) => {
+            left.running.extend(running);
+            left.note()
+        }
+        (Err(error), _) | (_, Err(error)) => Some(format!(
+            "could not look for processes the check started: {error}"
+        )),
     };
-    let log = match args.merge_stderr {
+    if let Some(note) = note {
+        let _ = append(&args.dir.join(log_name(args)), &format!("\nyard: {note}\n"));
+    }
+}
+
+/// The file in the job dir the command's own output goes to last.
+fn log_name(args: &Args) -> &'static str {
+    match args.merge_stderr {
         true => "stdout",
         false => "stderr",
-    };
-    let _ = append(&args.dir.join(log), &format!("\nyard: {note}\n"));
+    }
+}
+
+/// Whether the runner this supervisor was started for has ended: its parent
+/// is another process, init or a subreaper when the runner ended first.
+fn runner_gone(args: &Args) -> bool {
+    // SAFETY: getppid takes nothing and touches no memory.
+    args.runner
+        .is_some_and(|runner| unsafe { libc::getppid() } != runner)
+}
+
+/// Record a check stopped for its runner's end, and say how it ended.
+fn runner_gone_note(args: &Args) -> String {
+    let note = "\nyard: the runner stopped, so the check was stopped\n";
+    let _ = append(&args.dir.join(log_name(args)), note);
+    LOST.to_string()
 }
 
 /// How long [`end_all`] keeps killing marked processes.
@@ -438,22 +499,13 @@ const END_WAIT: Duration = Duration::from_secs(2);
 fn wait_child(args: &Args, child: &mut std::process::Child) -> io::Result<String> {
     let deadline = args.timeout.map(|timeout| Instant::now() + timeout);
     let mut lease_read = Instant::now();
-    // SAFETY: getppid takes nothing and touches no memory.
-    let parent = unsafe { libc::getppid() };
     loop {
+        if runner_gone(args) {
+            kill_group(child.id(), Some(&mut *child));
+            return Ok(runner_gone_note(args));
+        }
         if let Some(status) = child.try_wait()? {
             return Ok(ended(status));
-        }
-        // SAFETY: as above.
-        if parent != 1 && unsafe { libc::getppid() } != parent {
-            kill_group(child.id(), Some(&mut *child));
-            let log = match args.merge_stderr {
-                true => "stdout",
-                false => "stderr",
-            };
-            let note = "\nyard: the runner stopped, so the check was stopped\n";
-            let _ = append(&args.dir.join(log), note);
-            return Ok(LOST.to_string());
         }
         if let Some(lease) = &args.lease
             && lease_read.elapsed() >= args.lease_check

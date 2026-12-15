@@ -2186,31 +2186,26 @@ fn a_check_whose_supervisor_died_is_killed_before_it_is_reported_failed() {
 }
 
 /// t-755: a check that ends on its own leaves nothing it started running. The
-/// check starts one sleeper in its own process group and one that called
-/// `setsid`, then exits 0. Both are gone when the job has ended.
+/// check starts one sleeper in its own process group and one that has left its
+/// session, then exits 0. Both are gone when the job has ended.
 #[test]
 fn a_check_that_ends_leaves_no_process_it_started_running() {
     let setup = Setup::new("check-leaves-children");
     let mut config = setup.config();
-    let pids = setup.root.join("pids");
+    let (same, escaped) = (setup.root.join("same"), setup.root.join("escaped"));
     config.check = format!(
-        "sleep 300 & a=$!; \
-         perl -MPOSIX -e 'POSIX::setsid(); exec \"sleep\", \"300\"' & b=$!; \
-         echo \"$a $b\" > {pids}.tmp && mv {pids}.tmp {pids}",
-        pids = pids.display()
+        "sleep 300 & echo $! > '{same}.tmp' && mv '{same}.tmp' '{same}'; {escaped}",
+        same = same.display(),
+        escaped = check_end::escaped_sleeper(&escaped, false),
     );
-    let key = "t-3-check-1-1";
     let runner = LiveJobRunner::new(config);
-    let job = runner.start(key, &setup.spec(JobKind::Check)).unwrap();
+    let job = runner
+        .start("t-3-check-1-1", &setup.spec(JobKind::Check))
+        .unwrap();
     assert_eq!(runner.wait(&job).unwrap(), JobState::Succeeded);
-    let pids = fs::read_to_string(&pids).unwrap();
-    let left: Vec<&str> = pids.split_whitespace().filter(|pid| running(pid)).collect();
-    for pid in &left {
-        let _ = crate::testing::command("kill")
-            .args(["-KILL", pid])
-            .status();
-    }
-    assert!(left.is_empty(), "the check ended but {left:?} still run");
+    let (same, escaped) = (check_end::reap(&same), check_end::reap(&escaped));
+    assert!(!same, "the check ended but its background child still runs");
+    assert!(!escaped, "the check ended but its setsid child still runs");
 }
 
 /// Round 4: the supervisor is killed right after it spawns the check, before

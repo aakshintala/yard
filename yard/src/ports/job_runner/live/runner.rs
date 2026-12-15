@@ -327,6 +327,8 @@ impl LiveJobRunner {
     ) -> Result<Command, PortError> {
         let tmp = self.config.check_tmp.join(key);
         let mut command = self.supervisor(dir);
+        // The supervisor ends the check once this process is not its parent.
+        command.arg("--runner").arg(std::process::id().to_string());
         command
             .arg("--cwd")
             .arg(cwd)
@@ -548,10 +550,11 @@ impl LiveJobRunner {
         }
         // A check's process that left the session carries its mark (t-755).
         if !model && !session_stopped {
-            match kill_marked(dir.as_os_str(), STOP_WAIT) {
-                Ok(left) if left.is_empty() => {}
+            match kill_marked(dir.as_os_str(), STOP_WAIT, None) {
                 Ok(left) => {
-                    eprintln!("yard: {key}: processes {left:?} the check started still run")
+                    if let Some(note) = left.note() {
+                        eprintln!("yard: {key}: {note}");
+                    }
                 }
                 Err(error) => {
                     eprintln!("yard: {key}: could not look for what the check started: {error}")
