@@ -1250,3 +1250,5 @@
 2635 yard/src/import.rs
 # t-789: the break-glass /pause page's route; its page and script live in console/actions.rs
 1786 yard/src/service/console.rs
+# t-728: the measure_build field in a test config put job_end.rs one line over
+2894 yard/tests/job_end.rs
