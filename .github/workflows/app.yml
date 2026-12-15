@@ -107,7 +107,8 @@ jobs:
   # skipped check counts as passing.
   platform:
     needs: platform-scope
-    if: ${{ !cancelled() && needs.platform-scope.outputs.skip != 'true' }}
+    # Owner 12-15: macOS runs after merge only; PRs get it from the Mac lane's check, and main fixes forward.
+    if: ${{ !cancelled() && github.event_name == 'push' && needs.platform-scope.outputs.skip != 'true' }}
     runs-on: macos-latest
     timeout-minutes: 30
     defaults:
