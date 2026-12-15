@@ -13,7 +13,9 @@ pub struct Limits {
     /// Passes in a row that end in an error before the ticket parks with
     /// `pass_failed`.
     pub pass_errors: u32,
-    /// Equal events in a row before the ticket parks with `no_progress`.
+    /// Equal events in a row, or check results in a row on one head with
+    /// nothing between but wip saves, before the ticket parks with
+    /// `no_progress`.
     pub no_progress: u32,
     /// Merges GitHub refuses before the ticket parks with `merge_refused`.
     pub merge_refusals: u32,
