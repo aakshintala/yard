@@ -4,7 +4,7 @@ home-status "Design has no daily budget: 3 posts to it since 09:50 started nothi
 side-search "" 16 95 268 32 bg=#202020 ink=#a0a0a0 label="Search"
 - "Search" 28 101 209 20 bg=#202020 ink=#a0a0a0
 - "⌘K" 247 105 25 12 bg=#202020 ink=#808080
-home-list "" 0 135 300 592 bg=#202020 ink=#e0e0e0
+home-list "" 0 135 300 556 bg=#202020 ink=#e0e0e0
 needs-you "" 0 135 300 36 bg=#202020 ink=#e0a020 label="Needs you"
 - "Needs you" 16 143 251 20 bg=#202020 ink=#e0a020
 - "3" 277 147 7 12 bg=#202020 ink=#e0a020
@@ -31,8 +31,10 @@ needs-you "" 0 135 300 36 bg=#202020 ink=#e0a020 label="Needs you"
 - "Release notes" 48 577 236 20 bg=#202020 ink=#e0e0e0
 - "≈" 16 613 22 20 bg=#202020 ink=#808080
 - "Flaky tests" 48 613 236 20 bg=#202020 ink=#e0e0e0
-side-system "" 0 728 300 36 bg=#202020 ink=#e0e0e0 label="System"
-- "System" 16 736 46 20 bg=#202020 ink=#e0e0e0
+side-system "" 0 692 300 36 bg=#202020 ink=#e0e0e0 label="System"
+- "System" 16 700 46 20 bg=#202020 ink=#e0e0e0
+side-reports "" 0 728 300 36 bg=#202020 ink=#e0e0e0 label="Reports"
+- "Reports" 16 736 48 20 bg=#202020 ink=#e0e0e0
 side-settings "" 0 764 300 36 bg=#202020 ink=#e0e0e0 label="Settings"
 - "Settings" 16 772 50 20 bg=#202020 ink=#e0e0e0
 main "" 300 28 900 772 bg=#202020 ink=#e0e0e0
