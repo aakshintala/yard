@@ -314,3 +314,26 @@ fn the_worktree_diff_holds_an_untracked_new_file() {
             .contains("fn drops()")
     );
 }
+
+/// t-841: a same-size rewrite in the stat tick of the commit's add is
+/// invisible to the diff, because the index copy is newer than the entry.
+#[test]
+fn the_worktree_diff_sees_a_same_size_rewrite_in_the_same_tick_t841() {
+    let sandbox = Sandbox::new();
+    let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+    sandbox.write(&worktree.path, "a.bin", "\0one");
+    sandbox.git.commit(&worktree, "t-7: bin").unwrap();
+    let path = worktree.path.join("a.bin");
+    let stamp = std::fs::metadata(&path).unwrap().modified().unwrap();
+    for _ in 0..200 {
+        sandbox.write(&worktree.path, "a.bin", "\0two");
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(stamp)
+            .unwrap();
+        let diff = sandbox.git.worktree_diff(&worktree).unwrap();
+        assert!(diff.contains("Binary files"), "{diff:?}");
+    }
+}
