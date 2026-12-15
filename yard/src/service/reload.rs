@@ -77,7 +77,7 @@ pub(super) fn reload_held(
         .open_standing_topics(&new.role_names())
         .map_err(|error| error.to_string())?;
     store
-        .record_config_reloaded(by, &changed)
+        .record_config_reloaded(by, &changed, &new.role_names())
         .map_err(|error| error.to_string())?;
     // Worker pinning follows `[tools]` in the file now in force.
     shared.workers.set_pinning(new.tools.is_some());
@@ -278,11 +278,12 @@ pub(crate) mod tests {
         assert_eq!(config.waits.alert_after_minutes, 7);
         assert_eq!(config.repos["example/widgets"].check, "make verify");
         let reloads = reloads(&live);
+        let roles = json!(["surveyor", "flywheel", "switchyard"]);
         assert_eq!(
             reloads,
             [
-                json!({"by": "admin", "changed": []}),
-                json!({"by": "admin", "changed": keys})
+                json!({"by": "admin", "changed": [], "roles": roles}),
+                json!({"by": "admin", "changed": keys, "roles": roles})
             ]
         );
         assert!(!format!("{reloads:?}").contains("make verify"));
@@ -311,6 +312,41 @@ pub(crate) mod tests {
             Response::Error(error) => panic!("{error}"),
         }
         assert!(!live.get().repos["example/widgets"].red_main_holds_merges);
+    }
+
+    /// `rerun_failed_checks` changes on a reload, no restart, and the next
+    /// pass's conductor config carries it.
+    #[test]
+    fn a_reload_turns_failed_check_reruns_off_for_the_next_pass() {
+        let dir = TempDir::new("reload", "rerun-failed-checks");
+        let path = write(&dir, |text| text);
+        let live = live(&path);
+        let server = server(&live);
+        let pass = |live: &Live| {
+            super::super::pass::conductor_config(
+                &live.get(),
+                "example/widgets",
+                "test-host",
+                "lane-a",
+            )
+            .rerun_failed_checks
+        };
+        assert!(pass(&live));
+        write(&dir, |text| {
+            text.replacen(
+                "main_checks = [\"ci\"]\n",
+                "main_checks = [\"ci\"]\nrerun_failed_checks = false\n",
+                1,
+            )
+        });
+        match reload(&server) {
+            Response::Ok(output) => assert_eq!(
+                output.value,
+                json!({"changed": ["repos.\"example/widgets\".rerun_failed_checks"]})
+            ),
+            Response::Error(error) => panic!("{error}"),
+        }
+        assert!(!pass(&live));
     }
 
     #[test]

@@ -117,6 +117,11 @@ pub(super) fn ticket_command(
                 let names: Vec<&str> = config.repos.keys().map(String::as_str).collect();
                 return Err(CliError::NewTicketRepo(new.repo.clone(), names.join(", ")));
             }
+            // The host mark's refusals read the workers yardd hears
+            // (identities.md section 3): yardd files it and sets the mark.
+            if new.host.is_some() {
+                return Err(CliError::NeedsService("ticket new --host"));
+            }
             no_blank_label(&new.labels)?;
             title_fits(&new.title, config)?;
             let body = read_body(new.body_file.as_deref(), stdin)?.unwrap_or_default();
@@ -134,7 +139,7 @@ pub(super) fn ticket_command(
                 diagnose_first: new.diagnose_first,
                 ..Moved::default()
             };
-            let ticket = store.atomically(|| {
+            let ticket = store.joined(|| {
                 let ticket = store.new_ticket_moved_by(new.by.as_deref(), &fields, &moved)?;
                 let by = new.by.as_deref().unwrap_or(UNKNOWN_FILER);
                 if let Some(level) = new.priority {
@@ -553,6 +558,11 @@ pub(super) fn run_pass(
                 .get(&repo)
                 .and_then(|repo| repo.migrations.clone()),
             merge_lock_lease: env.config.merge_lock_lease(),
+            rerun_failed_checks: env
+                .config
+                .repos
+                .get(&repo)
+                .is_none_or(|repo| repo.rerun_failed_checks),
             pull_requests: env
                 .config
                 .repos
@@ -1087,7 +1097,7 @@ pub(super) fn tickets(tickets: Vec<Ticket>) -> Result<Output, CliError> {
     Output::new(tickets, text)
 }
 
-pub(super) fn ticket_line(ticket: &Ticket) -> String {
+pub(crate) fn ticket_line(ticket: &Ticket) -> String {
     let state = word(&ticket.state).unwrap_or_default();
     let kind = word(&ticket.kind).unwrap_or_default();
     let (id, repo, title) = (ticket.id, &ticket.repo, &ticket.title);

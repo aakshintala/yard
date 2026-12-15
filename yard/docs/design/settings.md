@@ -48,7 +48,7 @@ Operating settings, the whole list:
 | `waits.alert_after_minutes`, `waits.ci_minutes`, `parks.absent_minutes`, `service.host_alert_secs`, `repos.<name>.ci_start_minutes` | The file's | At least 1 |
 | `service.lane_wait_move_secs` | 1800 | 0, which turns the move off, or 300 to 86400. How long a placed ticket waits for a lane on its host before `yardd` moves it to a host with a free one (parks.md section 3, Moved after a lane wait) |
 | `limits.pass_errors` | 3 | 1 to 20. Errors in a row before `pass_failed`. A role may only lower it |
-| `limits.no_progress` | 3 | 2 to 20. Equal events in a row before `no_progress`. A `fix.done` with the same head and claims as the one before is equal, whatever its job and round, and the verify and review events between two fixes do not break the run (t-803). A role may only lower it |
+| `limits.no_progress` | 3 | 2 to 20. Equal events in a row before `no_progress`. A `fix.done` with the same head and claims as the one before is equal, whatever its job and round, and the verify and review events between two fixes do not break the run (t-803). That many check results in a row on one head with only wip saves and job bookkeeping between them park too (t-762). A role may only lower it |
 | `limits.merge_refusals` | 5 | 1 to 50. A role may only lower it |
 | `limits.spend_factor` | 3 | 1 to 20. The spend brake's multiple. A role may only lower it: a higher value lets spend run longer before the stop |
 | `limits.saved_work_days` | 30 | At least 1. A role may only raise it: a lower value deletes saved work sooner |
@@ -117,7 +117,7 @@ Both names are in the file's pool, so each takes its entry from there. The next 
 - The new config replaces the old in one step: every component reads the config in force at each use, not a copy taken at start.
 - Keys that cannot change while running: `database`, `[service] socket`, `worker_listen`, `[console] listen`, `[console] time_zone` (the process's zone is set once, at start). A reload whose file changes one is refused, naming the key and saying a restart is needed.
 - Stored values are the `settings` table's rows (key, TOML value, who, why, when, and the reason the value is ignored). A reload reads them after the file passes: a model list that names a model the new file's `[models]` and roles' lists no longer hold is marked ignored, and `setting.ignored` (an `audit` row of `key` and `reason`) is appended once.
-- `config.reloaded` {`by`, `changed`: the key names that differ, never their values} is appended.
+- `config.reloaded` {`by`, `changed`: the key names that differ, never their values, `roles`: the names of the roles the file now holds} is appended. A park or commitment written for a role is refused unless the latest `config.reloaded` or `role.removed` leaves it a role, so a role removed by editing `roles.d` and reloading is refused as one `yard role remove` took, and one put back by hand and reloaded is a role again.
 - A running job keeps what it started with.
 
 Rejected: rereading on a signal. The caller gets no error back when the file is wrong. Rejected: watching the file. A half-written edit would be loaded.
