@@ -7,5 +7,4 @@ service::console::tests::files::an_html_file_runs_in_the_viewer_and_reaches_noth
 # Fails on macOS every run since 12-13 (t-750).
 a_form_ending_job_gets_no_status_instruction_and_its_status_line_is_not_read t-750
 service::workers::tests::dead_holds::a_later_register_frees_a_hold_kept_while_the_guards_were_unknown t-840
-ports::git::live::tests::files::the_worktree_diff_differs_when_a_dirty_binary_file_changes_again t-841
 ui::enrol::tests::enrolled_from_sign_in_it_returns_to_sign_in_and_signs_in_only_when_pressed t-842
