@@ -77,6 +77,31 @@ fn a_head_failing_only_what_fails_on_a_red_main_waits_and_is_checked_again_once_
 }
 
 #[test]
+fn a_head_waiting_on_a_red_main_keeps_waiting_while_a_newer_main_commit_runs_its_checks() {
+    let world = World::new();
+    let ticket = failing_on_red_main(&world, &["ci"], &["ci"]);
+    let outcome = world.run(ticket).outcome;
+    assert!(waits_main_red(&outcome, "ci"), "{outcome:?}");
+
+    // A push to main starts its run: the live read of the new head lists
+    // no failed check while that run is unfinished, and main reads pending.
+    world.github.set_main_red("m-new", &[]);
+    world.github.set_base(BaseCi::Pending);
+    let outcome = world.run(ticket).outcome;
+    assert!(
+        matches!(
+            outcome,
+            Outcome::Wait {
+                on: Wait::MainRed(_),
+                ..
+            }
+        ),
+        "{outcome:?}"
+    );
+    assert!(!world.record(ticket).contains(&"parked".to_string()));
+}
+
+#[test]
 fn a_second_check_failing_on_main_later_joins_what_the_head_waits_on() {
     let world = World::new();
     let ticket = failing_on_red_main(&world, &["ci"], &["ci"]);
