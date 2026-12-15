@@ -1471,6 +1471,19 @@ test("System states each role with no daily budget whose posts started nothing, 
   assert.doesNotMatch(none.el("#thread").innerHTML, /no daily budget/);
 });
 
+test("System states a nightly backup push that failed, and one that has not worked in 25 hours, at the top", async () => {
+  const page = await systemAt(j => { j.trouble = [
+    { kind: "backup_push", role: null, count: 2, since: 1796205000000, topic: null },
+    { kind: "backup_push_stale", role: null, count: 1, since: 1796200000000, topic: null },
+  ]; });
+  const html = page.el("#thread").innerHTML;
+  assert.match(html, /The nightly backup push has failed at 2 destinations since \d\d:\d\d\./);
+  assert.match(html, /No nightly backup push has worked since \d\d:\d\d\./);
+  assert.ok(html.indexOf("nightly backup push") < html.indexOf("<h2>System</h2>"), "the lines are at the top");
+  const one = await systemAt(j => { j.trouble = [{ kind: "backup_push", role: null, count: 1, since: 1796205000000, topic: null }]; });
+  assert.match(one.el("#thread").innerHTML, /failed at 1 destination since/);
+});
+
 test("a paused yard is stated at the top with who paused and why, and the time once launching.since is served", async () => {
   const page = await systemAt(j => { j.launching = { on: false, paused_by: "owner", reason: "Upgrading the box tonight." }; });
   let html = page.el("#thread").innerHTML;
@@ -3171,8 +3184,8 @@ test("System shows a builds row per repo and host, a dash for no data, and one l
   const page = await liveAt("#system", []);
   const html = page.el("#thread").innerHTML;
   assert.match(html, /<h3>Builds, last 7 days<\/h3><table><thead><tr><th>Repo<\/th><th>Host<\/th><th>Checks per ticket, mean \/ p90<\/th><th>Check, min<\/th>/);
-  assert.match(html, /<td>example\/fiber<\/td><td>Box<\/td><td>2\.4 \/ 4<\/td><td>11\.5 \/ 19<\/td><td>3 \/ 6\.5<\/td><td>62\.3<\/td><td>1\.5 \/ 8<\/td><td>6\.2 \/ 9\.8<\/td><td>slot-0 14\.2, slot-1 12\.9<\/td><td>17 \/ 140\.5<\/td>/);
-  assert.match(html, /<td>example\/yard<\/td><td>Mac<\/td><td>–<\/td><td>4 \/ 7\.5<\/td><td>–<\/td><td>8\.1<\/td><td>0 \/ 0\.5<\/td><td>–<\/td><td>–<\/td><td>0 \/ 0<\/td>/);
+  assert.match(html, /<td>example\/fiber<\/td><td>Box<\/td><td>2\.4 \/ 4<\/td><td>11\.5 \/ 19<\/td><td>3 \/ 6\.5<\/td><td>62\.3<\/td><td>1\.5 \/ 8<\/td><td>6\.2 \/ 9\.8<\/td><td>slot-0 14\.2, slot-1 12\.9<\/td><td>17 \/ 140\.5<\/td><td>2<\/td><td>1\.4 \/ 3\.1<\/td><\/tr>/);
+  assert.match(html, /<td>example\/yard<\/td><td>Mac<\/td><td>–<\/td><td>4 \/ 7\.5<\/td><td>–<\/td><td>8\.1<\/td><td>0 \/ 0\.5<\/td><td>–<\/td><td>–<\/td><td>0 \/ 0<\/td><td>0<\/td><td>–<\/td><\/tr>/);
   page.run("data.system.repo_hosts = []");
   assert.match(page.run("systemHtml(data.system)"), /<h3>Builds, last 7 days<\/h3><p>No checks in the last 7 days<\/p>/);
 });

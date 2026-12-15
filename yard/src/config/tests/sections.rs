@@ -763,8 +763,8 @@ fn a_worker_token_is_read_against_the_file_and_needs_worker_listen() {
         "{error}"
     );
     let listen = token.replacen(
-        "backup_keep = 24\n",
-        "backup_keep = 24\nworker_listen = \"127.0.0.1:7879\"\n",
+        "backup_keep = 6\n",
+        "backup_keep = 6\nworker_listen = \"127.0.0.1:7879\"\n",
         1,
     );
     let config = Config::parse(&listen, Path::new("etc")).unwrap();

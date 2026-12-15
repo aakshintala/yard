@@ -69,6 +69,10 @@ fn entry(measured: &RepoHostBuilds, dirs: &BTreeMap<String, Vec<SlotDirSize>>) -
             "count": measured.job_builds,
             "slot_minutes": minutes(measured.job_slot_ms),
         },
+        "cache_suspect": measured.cache_suspect,
+        "worktree_build_gb": measured.worktree_build_mb.map(|pair| {
+            json!({"median": gb(pair.mid), "max": gb(pair.high)})
+        }),
     })
 }
 
@@ -97,6 +101,8 @@ mod tests {
             peak_mem_mb: None,
             job_builds: 0,
             job_slot_ms: 0,
+            cache_suspect: 0,
+            worktree_build_mb: None,
         }
     }
 
