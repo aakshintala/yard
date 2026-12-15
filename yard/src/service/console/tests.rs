@@ -1348,6 +1348,7 @@ fn api_system_applies_the_workers_ceiling_to_the_caps() {
         refuse_harness: Vec::new(),
         check_env: Vec::new(),
         test_threads: None,
+        os: None,
     });
     assert_eq!(caps(), (json!(1), json!(0)));
 }

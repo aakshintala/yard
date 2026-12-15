@@ -205,6 +205,12 @@ pub struct Repo {
     /// own cap (repos.md section 5). Unset, it may use the whole host.
     #[serde(default)]
     pub lanes: Option<u32>,
+    /// `host_for_label = { "area:app" = "mac" }` (worker.md section 6): a
+    /// ticket carrying a named label is placed only on a host of that kind,
+    /// and a ticket carrying none prefers the other kinds. A kind other
+    /// than `mac` or `linux` fails load. Empty: placement ignores labels.
+    #[serde(default)]
+    pub host_for_label: BTreeMap<String, HostKind>,
     /// Optional: this repo's most builds at once on any one host.
     #[serde(default)]
     pub builds: Option<u32>,
@@ -298,6 +304,50 @@ fn default_red_main_holds_merges() -> bool {
 
 fn default_file_flake_tickets() -> bool {
     true
+}
+
+/// A host's kind, as its worker reports its OS (`capacity.os`), and as
+/// `[repos.<name>] host_for_label` names one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HostKind {
+    /// macOS.
+    Mac,
+    Linux,
+}
+
+impl HostKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            HostKind::Mac => "mac",
+            HostKind::Linux => "linux",
+        }
+    }
+
+    /// The kind `os`, as a worker reports it, names; `None` for any other.
+    pub fn of(os: &str) -> Option<HostKind> {
+        match os {
+            "mac" => Some(HostKind::Mac),
+            "linux" => Some(HostKind::Linux),
+            _ => None,
+        }
+    }
+}
+
+impl std::fmt::Display for HostKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// The OS this binary was built for, as a worker reports it in `capacity`
+/// and an in-process host is taken to run: `mac` for macOS, else the build
+/// target's own name (`linux`).
+pub fn own_os() -> &'static str {
+    match std::env::consts::OS {
+        "macos" => "mac",
+        other => other,
+    }
 }
 
 /// `[repos.<name>] flake`: what a pass on rerun counts as.

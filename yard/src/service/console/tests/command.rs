@@ -63,6 +63,7 @@ fn host_reports(world: &World) {
         refuse_harness: Vec::new(),
         check_env: Vec::new(),
         test_threads: None,
+        os: None,
     });
     // The worker's end stays open for the test.
     std::mem::forget(peer);

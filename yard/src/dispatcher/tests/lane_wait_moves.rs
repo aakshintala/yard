@@ -378,6 +378,7 @@ fn an_only_marked_host_is_never_a_target() {
         refuse_harness: Vec::new(),
         check_env: Vec::new(),
         test_threads: None,
+        os: None,
     };
     connection.receive(capacity(true));
     assert!(rig.shared.workers.insert(connection.clone()));
@@ -581,6 +582,7 @@ fn a_ticket_is_not_moved_from_a_host_that_is_down() {
         refuse_harness: Vec::new(),
         check_env: Vec::new(),
         test_threads: None,
+        os: None,
     });
     assert!(rig.shared.workers.insert(connection.clone()));
     rig.shared

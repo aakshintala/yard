@@ -2898,6 +2898,7 @@ mod tests {
             refuse_harness: Vec::new(),
             check_env: Vec::new(),
             test_threads: None,
+            os: None,
         };
         stream.write_all(capacity.line().as_bytes()).unwrap();
         wait_until(

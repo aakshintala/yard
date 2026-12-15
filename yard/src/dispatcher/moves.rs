@@ -198,7 +198,7 @@ impl Dispatcher {
 
     /// The host the "Where it goes" row sends `ticket` to from `from`: a
     /// connected host that lists its repo, takes it under the host marks,
-    /// fits its pipeline, is not refusing on a gauge or on tools, and where
+    /// fits its pipeline, is of the kind `host_for_label` keeps it on, is not refusing on a gauge or on tools, and where
     /// admission would give it a lane once the tickets placed there that can
     /// start have theirs: under the host's lanes, the repo's ceiling and a
     /// sweep's exclusion. The one with the most lanes free then, ties in
@@ -212,9 +212,13 @@ impl Dispatcher {
         let (config, shared, store) = (&self.config, &self.shared, &self.store);
         let awaiting = shared.lock().awaiting.clone();
         let tiers = self.tiers(ticket)?;
+        // A labelled ticket moves only to a host of its kind (worker.md
+        // section 6).
+        let rule = kind_rule(config, ticket);
         let mut best: Option<(i64, String)> = None;
         for host in config.host_order() {
             if host == from
+                || !rule.admits(host_kind(config, shared, host))
                 || !connected(config, shared, host)
                 || awaiting.contains(host)
                 || !serves(config, shared, host, &ticket.repo)

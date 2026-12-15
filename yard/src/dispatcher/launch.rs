@@ -272,6 +272,10 @@ impl Dispatcher {
                 {
                     // Its own pass, running, records its own waits.
                     let row = self.refusal_row(why, id, &keys, &lane_given, taking.contains(&id));
+                    // A lane wait the repo's `host_for_label` kept on one
+                    // kind of host says so (worker.md section 6).
+                    let rule = kind_rule(&self.config, &ticket);
+                    let row = row.map(|row| kinds::with_lane_note(&rule, row));
                     rows.push((id, row));
                 }
                 if let Ok(on) = &admitted
