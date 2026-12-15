@@ -19,6 +19,7 @@ pub const DETAILS: &[(&str, &str, &str)] = &[
     ("t-52", fixture!("tickets/t-52.json"), fixture!("tickets/t-52/sessions.json")),
     ("t-55", fixture!("tickets/t-55.json"), fixture!("tickets/t-55/sessions.json")),
     ("t-56", fixture!("tickets/t-56.json"), fixture!("tickets/t-56/sessions.json")),
+    ("t-57", fixture!("tickets/t-57.json"), fixture!("tickets/t-57/sessions.json")),
     ("t-58", fixture!("tickets/t-58.json"), fixture!("tickets/t-58/sessions.json")),
 ];
 

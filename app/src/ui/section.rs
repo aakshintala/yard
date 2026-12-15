@@ -10,7 +10,7 @@ use super::setting::Setting;
 use super::settings::{self, line, note, size};
 use super::{Device, Screen, State, home};
 use crate::client::settings::{self as client, Settings as Read};
-use crate::client::system::System;
+use crate::client::system::{Backup, System};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -259,20 +259,31 @@ fn answers(s: &Section, system: &System, k: &Kit) -> El {
     out
 }
 
+/// The nightly push's line on the Backups screen, and whether it is drawn as bad
+/// (console-api.md, Settings, The record).
+pub(super) fn nightly(b: &Backup) -> (String, bool) {
+    match (b.nightly_ok, b.nightly_at) {
+        (Some(false), Some(at)) => (format!("Nightly push failed, last worked {}", super::when(at)), true),
+        (Some(false), None) => ("Nightly push failed, none has worked".to_owned(), true),
+        (Some(true), Some(at)) => (format!("Nightly push {}", super::when(at)), false),
+        _ => ("No nightly push yet".to_owned(), false),
+    }
+}
+
 fn backups(system: &System, k: &Kit) -> El {
     let Some(b) = &system.backup else {
         return note("None yet", k);
     };
     let last = b.last_at.map_or("No copy yet".to_owned(), |at| format!("Last copy {}", super::when(at)));
-    let nightly = match (b.nightly_at, b.nightly_ok) {
-        (Some(at), Some(false)) => format!("Nightly push failed {}", super::when(at)),
-        (Some(at), _) => format!("Nightly push {}", super::when(at)),
-        (None, _) => "No nightly push yet".to_owned(),
-    };
+    let (words, bad) = nightly(b);
+    let mut push = note(words, k).key("backups-nightly");
+    if bad {
+        push = push.color(k.c.danger.fg);
+    }
     col()
         .w_full()
         .child(note(last, k))
-        .child(note(nightly, k))
+        .child(push)
         .child(note(format!("Copies go to {}", b.target), k))
 }
 
@@ -315,5 +326,40 @@ mod short_tests {
         let shown = short(kinds);
         assert_eq!(shown.chars().count(), ROW_VALUE_MAX);
         assert!(shown.ends_with('…'));
+    }
+}
+
+#[cfg(test)]
+mod nightly_tests {
+    use super::*;
+    use crate::ui::when;
+
+    fn backup(nightly_at: Option<i64>, nightly_ok: Option<bool>) -> Backup {
+        Backup { last_at: Some(1_796_220_000_000), target: "second disk".into(), nightly_at, nightly_ok }
+    }
+
+    const AT: i64 = 1_796_180_400_000;
+
+    #[test]
+    fn a_push_that_worked_reads_its_time() {
+        assert_eq!(nightly(&backup(Some(AT), Some(true))), (format!("Nightly push {}", when(AT)), false));
+    }
+
+    #[test]
+    fn a_failed_push_after_one_worked_is_bad_and_reads_when_one_last_worked() {
+        assert_eq!(
+            nightly(&backup(Some(AT), Some(false))),
+            (format!("Nightly push failed, last worked {}", when(AT)), true)
+        );
+    }
+
+    #[test]
+    fn a_failed_push_with_none_ever_worked_is_bad() {
+        assert_eq!(nightly(&backup(None, Some(false))), ("Nightly push failed, none has worked".into(), true));
+    }
+
+    #[test]
+    fn no_push_yet_reads_so() {
+        assert_eq!(nightly(&backup(None, None)), ("No nightly push yet".into(), false));
     }
 }

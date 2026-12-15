@@ -6,7 +6,7 @@ side-search "" 16 95 268 32 bg=#e0e0e0 ink=#606060 label="Search"
 - "⌘K" 247 105 25 12 bg=#e0e0e0 ink=#808080
 profile-warning "" 16 143 157 24 bg=#e0e0e0 ink=#806000 label="Profile ends in 3 days"
 - "Profile ends in 3 days" 28 145 133 20 bg=#e0e0e0 ink=#806000
-home-list "" 0 167 300 480 bg=#e0e0e0 ink=#202020
+home-list "" 0 167 300 444 bg=#e0e0e0 ink=#202020
 needs-you "" 0 167 300 36 bg=#e0e0e0 ink=#806000 label="Needs you"
 - "Needs you" 16 175 251 20 bg=#e0e0e0 ink=#806000
 - "3" 277 179 7 12 bg=#e0e0e0 ink=#806000
@@ -29,10 +29,12 @@ needs-you "" 0 167 300 36 bg=#e0e0e0 ink=#806000 label="Needs you"
 - "1" 279 541 5 12 bg=#e0e0e0 ink=#202020
 - "◇" 16 573 22 20 bg=#e0e0e0 ink=#808080
 - "Fiber cutover" 48 573 236 20 bg=#e0e0e0 ink=#202020
-- "◇" 16 609 22 20 bg=#e0e0e0 ink=#808080
+- "◇" 16 609 22 20 bg=#e0e0e0 ink=#202020
 - "Release notes" 48 609 236 20 bg=#e0e0e0 ink=#202020
 - "≈" 16 645 22 20 bg=#e0e0e0 ink=#202020
 - "Flaky tests" 48 645 236 20 bg=#e0e0e0 ink=#202020
+side-tickets "" 0 612 300 36 bg=#e0e0e0 ink=#202020 label="Tickets"
+- "Tickets" 16 620 44 20 bg=#e0e0e0 ink=#202020
 side-system "" 0 648 300 36 bg=#e0e0e0 ink=#202020 label="System"
 - "System" 16 656 46 20 bg=#e0e0e0 ink=#202020
 side-settings "" 0 684 300 36 bg=#e0e0e0 ink=#202020 label="Settings"
