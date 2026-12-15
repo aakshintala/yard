@@ -1,0 +1,209 @@
+//! `POST /api/needs-you/dismiss` (console-api.md, Needs you, Dismiss): the
+//! owner takes alerts out of Needs you, and nothing else.
+
+use super::passkey::{Authenticator, enrolled_with, request};
+use super::tickets::{json_of, ticket};
+use super::*;
+use crate::store::cards::Card;
+use crate::store::{Asked, NewPost, PermissionAsk, PostFilter, PostKind};
+
+fn dismiss(world: &World, phone: &Authenticator, body: &str) -> (String, Value) {
+    let answer = request(
+        world.addr,
+        Some(&phone.session),
+        "POST",
+        "/api/needs-you/dismiss",
+        body,
+        None,
+    );
+    let value = serde_json::from_str(self::body(&answer)).unwrap_or(Value::Null);
+    (status(&answer).to_string(), value)
+}
+
+/// An open alert card from `yardd` to the owner, keyed by `key`.
+fn alert(world: &World, key: &str, first: &str) -> i64 {
+    let card = Card {
+        first: first.to_string(),
+        ..Card::default()
+    };
+    world
+        .store
+        .card_once(PostKind::Alert, "owner", None, key, card)
+        .unwrap()
+        .unwrap()
+        .id
+}
+
+/// The topic ids in `GET /api/needs-you`.
+fn needs_you(world: &World) -> Vec<i64> {
+    json_of(world, "/api/needs-you")["topics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|topic| topic["id"].as_i64())
+        .collect()
+}
+
+fn count(world: &World) -> (usize, Value) {
+    (
+        crate::service::console::topics::needs_you_count(&world.store).unwrap(),
+        json_of(world, "/api/nav")["needs_you"].clone(),
+    )
+}
+
+/// Every post the board holds, to see that a refusal wrote nothing.
+fn all_posts(world: &World) -> usize {
+    world
+        .store
+        .read_posts(&PostFilter {
+            addressee: "all",
+            after: 0,
+            kind: None,
+            open_questions: false,
+        })
+        .unwrap()
+        .len()
+        + world
+            .store
+            .all_topics()
+            .unwrap()
+            .iter()
+            .map(|topic| 1 + topic.replies.len())
+            .sum::<usize>()
+}
+
+#[test]
+fn a_dismissed_alert_leaves_needs_you_and_a_later_resolution_still_clears_it() {
+    let (world, phone) = enrolled_with("dismiss-alert", false);
+    let one = alert(&world, "stale:1", "A park has waited 4 hours");
+    let two = alert(&world, "stale:2", "Another park has waited 4 hours");
+    let kept = alert(&world, "stale:3", "A third park has waited 4 hours");
+    assert_eq!(needs_you(&world), vec![one, two, kept]);
+    assert_eq!(count(&world), (3, json!(3)));
+
+    // The owner has read the alert; the dismissal makes it unread again
+    // nowhere.
+    world.store.mark_read(one, one).unwrap();
+    let body = format!(r#"{{"topics": [{one}, {two}]}}"#);
+    let (code, value) = dismiss(&world, &phone, &body);
+    assert_eq!(code, "200", "{value}");
+    assert_eq!(
+        value,
+        json!({"ok": true, "text": "Dismissed 2 alerts", "dismissed": 2})
+    );
+    assert_eq!(needs_you(&world), vec![kept], "the dismissed alerts left");
+    assert_eq!(count(&world), (1, json!(1)), "and the count and the badge");
+
+    // The thread stays, open, with its members and the owner's event.
+    let thread = world.store.topic(one).unwrap();
+    assert!(thread.open, "dismissing closes nothing");
+    assert!(thread.members.iter().any(|member| member == "owner"));
+    let event = thread.replies.last().unwrap();
+    assert_eq!(
+        (event.kind, event.sender.as_str(), event.body.as_str()),
+        (PostKind::Event, "owner", "You dismissed this alert")
+    );
+    let read = json_of(&world, &format!("/api/topics/{one}"));
+    assert_eq!(read["unread"], json!(false), "{read}");
+
+    // Dismissing resolves nothing: the card is still open, and its
+    // resolution writes the clearing line.
+    assert_eq!(world.store.open_card("stale:1").unwrap(), Some(one));
+    let cleared = world
+        .store
+        .resolve_card("stale:1", "The park ended.")
+        .unwrap()
+        .expect("the dismissed alert is still open to resolve");
+    let thread = world.store.topic(one).unwrap();
+    assert_eq!(thread.replies.last().unwrap().id, cleared.id);
+    assert_eq!(cleared.body, "The park ended.");
+    assert_eq!(world.store.open_card("stale:1").unwrap(), None);
+
+    // Dismissed or resolved again: accepted, and nothing changes.
+    let posts = all_posts(&world);
+    let (code, value) = dismiss(&world, &phone, &body);
+    assert_eq!(code, "200", "{value}");
+    assert_eq!(value["dismissed"], 0, "{value}");
+    assert_eq!(value["text"], "Dismissed 0 alerts", "{value}");
+    assert_eq!(all_posts(&world), posts, "nothing written");
+    assert_eq!(needs_you(&world), vec![kept]);
+}
+
+#[test]
+fn a_question_a_park_or_a_permission_is_refused_and_nothing_is_written() {
+    let (world, phone) = enrolled_with("dismiss-refused", false);
+    let alert = alert(&world, "stale:1", "A park has waited 4 hours");
+    let question = world
+        .store
+        .new_post(&NewPost {
+            sender: "flywheel".to_string(),
+            addressee: Some("owner".to_string()),
+            kind: PostKind::Question,
+            ticket: None,
+            reply_to: None,
+            body: "Ship it?".to_string(),
+        })
+        .unwrap()
+        .id;
+    // A park the owner takes.
+    let parked = ticket(&world, "o/r", "Fix it", "", None);
+    let payload = json!({"step": "build", "reason": "ci_failed", "seen": "red", "logs": []});
+    world
+        .store
+        .append_event(parked, "parked", &payload)
+        .unwrap();
+    world
+        .store
+        .move_park(parked, "owner", "flywheel", "yours", || Ok(()))
+        .unwrap();
+    let park = world
+        .store
+        .all_topics()
+        .unwrap()
+        .into_iter()
+        .find(|topic| topic.root.kind == PostKind::Park)
+        .expect("the park's thread")
+        .root
+        .id;
+    // A permission request's thread.
+    let activation =
+        crate::store::journal_tests::running(&world.store, "flywheel", "topic:1", None);
+    let ask = PermissionAsk {
+        activation,
+        tool: "Bash".to_string(),
+        input: "git push origin v1.2".to_string(),
+        removed: 1,
+        reason: "The release needs the tag pushed.".to_string(),
+        session: None,
+        input_hash: "h".to_string(),
+    };
+    let Asked::Waiting(request) = world.store.ask_permission(&ask, 600_000, 5).unwrap() else {
+        panic!("over the limit");
+    };
+    let permission = request.post.unwrap();
+    let before = needs_you(&world);
+    for id in [alert, question, permission] {
+        assert!(before.contains(&id), "{id} in {before:?}");
+    }
+    let posts = all_posts(&world);
+
+    for (what, body) in [
+        ("empty", r#"{"topics": []}"#.to_string()),
+        (
+            "question",
+            format!(r#"{{"topics": [{alert}, {question}]}}"#),
+        ),
+        ("park", format!(r#"{{"topics": [{alert}, {park}]}}"#)),
+        (
+            "permission",
+            format!(r#"{{"topics": [{alert}, {permission}]}}"#),
+        ),
+        ("no post", format!(r#"{{"topics": [{alert}, 9999]}}"#)),
+    ] {
+        let (code, value) = dismiss(&world, &phone, &body);
+        assert_eq!(code, "400", "{what}: {value}");
+        assert_eq!(value["ok"], false, "{what}: {value}");
+        assert_eq!(all_posts(&world), posts, "{what}: nothing written");
+        assert_eq!(needs_you(&world), before, "{what}: Needs you unchanged");
+    }
+}
