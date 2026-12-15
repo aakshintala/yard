@@ -844,7 +844,10 @@ pub fn run_in(cli: &Cli, env: &dyn Fn(&str) -> Option<String>) -> Result<Output,
             return permission::ask(stdin, &mut ask);
         }
         Command::Post(PostArgs {
-            files, file_ids, ..
+            files,
+            file_ids,
+            from,
+            ..
         }) if !files.is_empty() => {
             if files.len() + file_ids.len() > crate::store::FILES_PER_POST {
                 return Err(CliError::Usage(format!(
@@ -855,7 +858,9 @@ pub fn run_in(cli: &Cli, env: &dyn Fn(&str) -> Option<String>) -> Result<Output,
             let mut command = cli.command.clone();
             let mut ids = file_ids.clone();
             for path in files {
-                ids.push(file::upload(path, None, &mut ask)?);
+                // Uploaded as the post's sender, so the post can take it
+                // whoever's token carries it (t-837).
+                ids.push(file::upload(path, Some(from), &mut ask)?);
             }
             if let Command::Post(PostArgs {
                 files, file_ids, ..
