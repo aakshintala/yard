@@ -1244,3 +1244,7 @@
 1719 yard/src/store/mod.rs
 # t-741: the import reads the repo triage role from Config::repo_triage, carried on its settings, and the poll's ticket takes it as an argument; a test that an omitted key parks for the console triage role
 2635 yard/src/import.rs
+# t-798: the push takes the last push of the ticket as the only remote head a rewritten head may be rebuilt on (fake)
+1572 yard/src/ports/git/fake.rs
+# t-798: the push takes the last push of the ticket as the only remote head a rewritten head may be rebuilt on (the Push call carries it)
+1537 yard/src/worker/protocol.rs

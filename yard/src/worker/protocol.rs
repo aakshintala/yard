@@ -24,7 +24,7 @@ pub const VERSION: &str = env!("YARD_VERSION");
 /// messages, which the crate version does not (t-719): the test in
 /// `protocol/fingerprint.rs` fails when this module's types change and it
 /// did not.
-pub const PROTOCOL: u32 = 5;
+pub const PROTOCOL: u32 = 6;
 
 /// The commit this binary was built from, its first 12 hex characters, or
 /// `unknown` (`build.rs`).
@@ -226,6 +226,10 @@ pub enum GitCall {
     },
     Push {
         worktree: Worktree,
+        /// The commit this ticket last pushed, the only remote head a head
+        /// that rewrote it may be rebuilt on.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        own_last_push: Option<CommitSha>,
     },
     SaveWip {
         worktree: Worktree,
@@ -392,7 +396,7 @@ impl GitCall {
             GitCall::Changed { worktree }
             | GitCall::Commit { worktree, .. }
             | GitCall::CurrentHead { worktree }
-            | GitCall::Push { worktree }
+            | GitCall::Push { worktree, .. }
             | GitCall::SaveWip { worktree }
             | GitCall::MergeMain { worktree }
             | GitCall::AbortMerge { worktree }

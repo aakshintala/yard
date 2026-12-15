@@ -485,15 +485,18 @@ impl LiveGit {
     /// again: the push fails with [`PortError::BranchMissing`].
     ///
     /// A head that rewrote the remote head (a job amended or rebased a
-    /// pushed commit) is rebuilt on it when the remote head is the one this
-    /// clone last saw there ([`LiveGit::rebuild_on`]): the commit pushed is
-    /// then not `commit` but one with its tree on top of the remote head
-    /// (parks.md, "A rewritten pushed head"). A remote head the clone never
-    /// saw, someone else's push, is never built on: that push is rejected.
+    /// pushed commit) is rebuilt on it only when the remote head is
+    /// `own_last_push`, the commit the conductor knows this ticket pushed
+    /// last ([`LiveGit::rebuild_on`]): the commit pushed is then not `commit`
+    /// but one with its tree on top of that commit (parks.md, "A rewritten
+    /// pushed head"). Any other remote head, however this clone came to see
+    /// it, is never built on: that push is rejected. The worktree's branch
+    /// moves to the rebuilt commit only after the push succeeds.
     pub(super) fn push_commit(
         &self,
         worktree: &Worktree,
         commit: &CommitSha,
+        own_last_push: Option<&CommitSha>,
     ) -> Result<CommitSha, PortError> {
         let _clone = self.lock_clone_of(worktree)?;
         let path = &worktree.path;
@@ -505,13 +508,14 @@ impl LiveGit {
             if push.success {
                 return Ok(commit.clone());
             }
-            // Rebuilt only over the remote head this clone last saw there.
+            // Rebuilt only over the remote head the ticket itself pushed last.
             let remote = self.git(path, &["ls-remote", "--heads", REMOTE, &heads])?;
             let seen = format!("refs/remotes/{REMOTE}/{}", worktree.branch);
             let remote = remote.split_whitespace().next().unwrap_or_default();
             if remote.is_empty()
                 || !self.exists(path, &seen)?
                 || self.git(path, &["rev-parse", &seen])? != remote
+                || own_last_push.map(|own| own.0.as_str()) != Some(remote)
                 || self.contains(path, remote, &commit.0)?
             {
                 return Err(push.failure(&args));
@@ -520,6 +524,7 @@ impl LiveGit {
             let lease = format!("--force-with-lease={heads}:{remote}");
             let refspec = format!("{}:{heads}", rebuilt.0);
             self.git(path, &["push", "--quiet", &lease, REMOTE, &refspec])?;
+            self.move_branch(worktree, commit, &rebuilt)?;
             return Ok(rebuilt);
         };
         let gone = || PortError::BranchMissing {
@@ -535,7 +540,16 @@ impl LiveGit {
         // head that is not one is rebuilt on what the lease holds.
         let pushed = match self.contains(path, &seen, &commit.0)? {
             true => commit.clone(),
-            false => self.rebuild_on(worktree, commit, &seen)?,
+            false if own_last_push.map(|own| own.0.as_str()) == Some(seen.as_str()) => {
+                self.rebuild_on(worktree, commit, &seen)?
+            }
+            false => {
+                return Err(failed(format!(
+                    "the remote branch is at {seen}, which this ticket did not push last \
+                     and the head {} does not hold",
+                    commit.0
+                )));
+            }
         };
         let heads = format!("refs/heads/{target}");
         let lease = format!("--force-with-lease={heads}:{seen}");
@@ -543,6 +557,9 @@ impl LiveGit {
         let args = ["push", "--quiet", &lease, REMOTE, &refspec];
         let push = self.run(path, &args)?;
         if push.success {
+            if &pushed != commit {
+                self.move_branch(worktree, commit, &pushed)?;
+            }
             return Ok(pushed);
         }
         // The lease failed or the push did: say which, for a branch gone
@@ -558,9 +575,9 @@ impl LiveGit {
 
     /// One commit with the tree, message and author of `commit` and `remote`
     /// as its only parent, written with `git commit-tree`, which runs no
-    /// hook. The worktree's branch moves to it from `commit` with
-    /// `git update-ref`; its files and index do not change, as the tree is
-    /// the same (parks.md, "A rewritten pushed head").
+    /// hook. The branch is not moved here: [`LiveGit::move_branch`] does
+    /// that once the push has succeeded, so a push that fails leaves the
+    /// worktree as the job left it (parks.md, "A rewritten pushed head").
     fn rebuild_on(
         &self,
         worktree: &Worktree,
@@ -580,9 +597,21 @@ impl LiveGit {
         let tree = format!("{}^{{tree}}", commit.0);
         let args = ["commit-tree", &tree, "-p", remote, "-m", &message];
         let rebuilt = self.git_env(path, &args, &env)?;
-        let branch = format!("refs/heads/{}", worktree.branch);
-        self.git(path, &["update-ref", &branch, &rebuilt, &commit.0])?;
         Ok(CommitSha(rebuilt))
+    }
+
+    /// Move the worktree's branch from `from` to `to`, a rebuilt commit with
+    /// the same tree, with `git update-ref`: the files and index do not
+    /// change.
+    fn move_branch(
+        &self,
+        worktree: &Worktree,
+        from: &CommitSha,
+        to: &CommitSha,
+    ) -> Result<(), PortError> {
+        let branch = format!("refs/heads/{}", worktree.branch);
+        self.git(&worktree.path, &["update-ref", &branch, &to.0, &from.0])?;
+        Ok(())
     }
 
     /// The commit [`Git::save_wip`] saves: the head when the worktree holds

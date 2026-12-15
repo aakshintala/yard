@@ -246,9 +246,13 @@ impl Git for LiveGit {
         Ok(commit)
     }
 
-    fn push(&self, worktree: &Worktree) -> Result<CommitSha, PortError> {
+    fn push(
+        &self,
+        worktree: &Worktree,
+        own_last_push: Option<&CommitSha>,
+    ) -> Result<CommitSha, PortError> {
         let head = self.head(&worktree.path)?;
-        self.push_commit(worktree, &head)
+        self.push_commit(worktree, &head, own_last_push)
     }
 
     fn merge_main(&self, worktree: &Worktree) -> Result<MergeMain, PortError> {

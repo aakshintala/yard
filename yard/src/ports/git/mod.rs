@@ -347,7 +347,16 @@ pub trait Git {
     /// A branch made by [`Git::worktree_on`] is pushed only while its remote
     /// branch is there: one deleted since fails with
     /// [`PortError::BranchMissing`], and is not made again.
-    fn push(&self, worktree: &Worktree) -> Result<CommitSha, PortError>;
+    ///
+    /// A head that rewrote a pushed commit is rebuilt on the remote head,
+    /// with its tree, only when the remote head is `own_last_push`: the
+    /// commit the conductor has recorded as this ticket's last push. Any other
+    /// remote head is rejected, whatever this clone has fetched since.
+    fn push(
+        &self,
+        worktree: &Worktree,
+        own_last_push: Option<&CommitSha>,
+    ) -> Result<CommitSha, PortError>;
 
     /// Save the worktree's work to [`wip_ref`] of its branch on the remote,
     /// and return the commit pushed: the head when nothing is uncommitted,

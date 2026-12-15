@@ -1123,7 +1123,11 @@ impl Git for FakeGit {
         Ok(head)
     }
 
-    fn push(&self, worktree: &Worktree) -> Result<CommitSha, PortError> {
+    fn push(
+        &self,
+        worktree: &Worktree,
+        _own_last_push: Option<&CommitSha>,
+    ) -> Result<CommitSha, PortError> {
         if let Some(branch) = self.tracking.borrow().get(&worktree.branch)
             && self.missing.borrow().contains(branch)
         {

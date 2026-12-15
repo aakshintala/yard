@@ -137,8 +137,16 @@ impl Git for RemoteGit {
         self.in_worktree(worktree, |worktree| GitCall::CurrentHead { worktree })
     }
 
-    fn push(&self, worktree: &Worktree) -> Result<CommitSha, PortError> {
-        self.in_worktree(worktree, |worktree| GitCall::Push { worktree })
+    fn push(
+        &self,
+        worktree: &Worktree,
+        own_last_push: Option<&CommitSha>,
+    ) -> Result<CommitSha, PortError> {
+        let own_last_push = own_last_push.cloned();
+        self.in_worktree(worktree, |worktree| GitCall::Push {
+            worktree,
+            own_last_push,
+        })
     }
 
     fn save_wip(&self, worktree: &Worktree) -> Result<CommitSha, PortError> {

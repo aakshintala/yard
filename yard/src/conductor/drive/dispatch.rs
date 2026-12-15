@@ -246,7 +246,7 @@ impl Conductor<'_> {
                 self.set_pr_body(ticket, facts)?;
                 // The branch was on the remote when the worktree was made. The
                 // push itself refuses to make it again if it was deleted since.
-                let pushed = self.git.push(worktree);
+                let pushed = self.git.push(worktree, facts.pushed.as_ref());
                 // A branch that put a workflow back to the base branch's
                 // content passes the blob compare and may still be refused
                 // for want of `workflows`: it parks all the same, with no
