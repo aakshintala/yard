@@ -50,6 +50,10 @@ It reads `~/.config/yard/app/signing.toml`, or the file `--settings` or `YARD_AP
 
 Signing may stop on a Keychain prompt for the certificate's key, which the owner answers. The build writes the commit it was made from into the bundle's `Info.plist`; the About sheet shows it and the version, read from there, with the day the profile ends, which the app reads from the profile in its own bundle. From 14 days before that day Home shows a line saying so. A build with no profile (`run-mac.sh`, the simulator) shows neither.
 
+If Yard is running, the Mac install first asks it to quit, as the Quit menu item would, and opens the new copy once it is installed: a running app whose bundle is replaced under it can no longer show the open panel. If it has not quit after 10 seconds, the install stops with status 1 and leaves the installed app as it was; quit it, then run the script again. The script never kills it.
+
+The open panel is shown with `beginWithCompletionHandler:`, never run modally, so when AppKit's panel service fails (it did on a replaced bundle) the event loop keeps running and the app stays responsive (t-827). It needs AppKit's panel service, so it has no unit test; to check it by hand, open the installed Yard, then replace its bundle under it without the script's quit (`ditto target/install/mac/Yard.app /Applications/Yard.app` after an install built elsewhere, or `codesign --force --sign - /Applications/Yard.app`), wait a minute and press attach in a draft. If the panel opens, the bundle still matched: change the bundle again and retry. When AppKit logs `Unable to display open panel` (Console, `com.apple.AppKit`) and shows its alert, the app must still answer clicks, scroll, and quit with Cmd-Q.
+
 A profile lasts a year. To renew it, make it again on the developer site, replace the file the settings name, and run the script again.
 
 ### First install
