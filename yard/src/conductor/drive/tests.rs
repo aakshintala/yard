@@ -753,3 +753,70 @@ fn a_repair_brief_leaves_out_a_ruling_that_stopped_holding() {
     assert!(!brief.contains("act on the ruling"), "{brief}");
     assert!(brief.contains("no longer holds"), "{brief}");
 }
+
+/// t-849: a stop of a job on a remote host whose result cannot be copied
+/// names the host and no path of yardd's own `jobs/` dir.
+#[test]
+fn a_failed_result_of_a_remote_job_names_the_host_not_a_local_jobs_path() {
+    use crate::ports::job_runner::live::LiveJobRunner;
+    use crate::ports::job_runner::remote::{Connection, RemoteJobRunner, Workers, no_lane_token};
+    use crate::ports::job_runner::{JobHandle, JobOutput, JobRunner, JobState, Usage};
+    use crate::worker::protocol::{Ended, Message};
+    use crate::worker::tests::{RIGHT, temp_dir, worker_config};
+    use std::io::{BufReader, Write};
+    use std::net::{TcpListener, TcpStream};
+    use std::sync::Arc;
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let (server, _) = listener.accept().unwrap();
+    let connection = Arc::new(Connection::new("lane-host", client.try_clone().unwrap()));
+    let receiving = connection.clone();
+    std::thread::spawn(move || {
+        let mut reader = BufReader::new(client);
+        while let Ok(Some(message)) = crate::worker::read(&mut reader) {
+            receiving.receive(message);
+        }
+    });
+    // A worker that answers `result` with a stopped job that has no files.
+    let mut replies = server.try_clone().unwrap();
+    std::thread::spawn(move || {
+        let mut reader = BufReader::new(server);
+        while let Ok(Some(message)) = crate::worker::read(&mut reader) {
+            if let Message::Result { id, .. } = message {
+                let ended = Ended {
+                    state: JobState::Failed,
+                    exit: "stopped".to_string(),
+                    log: "text".to_string(),
+                    tokens: None,
+                    usage: Usage::default(),
+                    cut: true,
+                    output: JobOutput::None,
+                    files: Vec::new(),
+                };
+                let ok = serde_json::to_value(ended).unwrap();
+                replies
+                    .write_all(Message::Reply { id, ok }.line().as_bytes())
+                    .unwrap();
+            }
+        }
+    });
+    let workers = Arc::new(Workers::default());
+    assert!(workers.insert(connection));
+    let dir = temp_dir("t849");
+    let runner = RemoteJobRunner {
+        workers,
+        host: "lane-host".to_string(),
+        lane_token: no_lane_token(),
+        policy: LiveJobRunner::new(worker_config(&dir, "127.0.0.1:1", RIGHT).live()),
+        review: None,
+        order_review: None,
+        send_mid_run: true,
+    };
+    let error = runner
+        .result(&JobHandle("t-1-build-1000-1".to_string()))
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("lane-host"), "{error}");
+    assert!(!error.contains("jobs/"), "{error}");
+}
