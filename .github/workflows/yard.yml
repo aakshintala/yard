@@ -55,10 +55,8 @@ jobs:
           printf 'changed:\n%s\ndocs only: %s\n' "$files" "$docs_only"
       # The file-size ratchet over yard/ and app/ (its rule is in the script's
       # header). Markdown counts too, so it runs on a docs-only PR as well.
-      # Not blocking until the file splits land (owner, 12-13); remove
-      # continue-on-error then.
+      # Blocking again now that the file splits have landed (owner, 12-13).
       - run: bash scripts/file-size.sh
-        continue-on-error: true
       # The console's fixture contract (its rule is in console/contract.sh's
       # header), python3 alone: on every PR that changes console-api.md,
       # app.md or console/fixtures/, docs-only ones included (t-709). HEAD^1
