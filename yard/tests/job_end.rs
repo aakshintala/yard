@@ -23,7 +23,7 @@ use yard::ports::job_runner::fake::FakeJobRunner;
 use yard::ports::job_runner::{
     Diagnosis, JobHandle, JobKind, JobOutput, JobResult, JobRunner, JobSpec, JobState, Pick,
 };
-use yard::store::{NewTicket, Store, StoreError, TicketKind};
+use yard::store::{LanePlace, NewTicket, Store, StoreError, TicketKind};
 use yard::types::{PrNumber, TicketId, Tier, Timestamp};
 
 const REPO: &str = "example/widgets";
@@ -2676,6 +2676,30 @@ fn a_reset_of_a_ticket_with_no_session_is_refused() {
         format!("{ticket} has no session to reset; its first job starts a new one")
     );
     assert_eq!(world.store.lane_session(ticket).unwrap(), None);
+}
+
+/// D-703-1: a closed ticket is refused with its own line, and its lane
+/// session keeps no reset.
+#[test]
+fn a_reset_of_a_closed_ticket_is_refused() {
+    let world = World::new("lane-reset-closed");
+    let ticket = world.ticket();
+    let place = LanePlace {
+        model: Some("example/a-1"),
+        host: "box",
+        worktree: "/w/closed",
+    };
+    world
+        .store
+        .lane_session_prompted(ticket, "t-build-1", &place, 1, true)
+        .unwrap();
+    world.store.close_ticket(ticket).unwrap();
+    let before = world.store.lane_session(ticket).unwrap().unwrap();
+    let id = ticket.to_string();
+    let args = ["session", "reset", &id, "--by", "flywheel", "--why", "x"];
+    let error = try_yard_command(&world.dir, &world.store, &args).unwrap_err();
+    assert_eq!(error.to_string(), format!("{ticket} is closed"));
+    assert_eq!(world.store.lane_session(ticket).unwrap(), Some(before));
 }
 
 /// Build, a review during which a role resets the lane's session as `target`

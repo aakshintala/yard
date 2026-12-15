@@ -567,11 +567,16 @@ pub(super) fn session_command(command: &SessionCommand, store: &Store) -> Result
             | SessionCommand::Show { .. }
             | SessionCommand::Search { .. } => return session_log_command(command, store),
             SessionCommand::Reset { id, by, why } => {
-                let id = match *id {
-                    ResetTarget::Session(id) => id,
-                    ResetTarget::Ticket(ticket) => lane_session_to_reset(store, ticket)?,
-                };
-                let session = store.reset_session(id, super::named(by)?, why)?;
+                let by = super::named(by)?;
+                // One transaction: a close cannot land between the check
+                // for a closed ticket and the reset.
+                let session = store.atomically(|| {
+                    let id = match *id {
+                        ResetTarget::Session(id) => id,
+                        ResetTarget::Ticket(ticket) => lane_session_to_reset(store, ticket)?,
+                    };
+                    Ok::<_, CliError>(store.reset_session(id, by, why)?)
+                })?;
                 let text = format!(
                     "S-{} starts its next activation from a full brief",
                     session.id
