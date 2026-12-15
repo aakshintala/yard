@@ -520,6 +520,7 @@ fn default_output(kind: JobKind) -> JobOutput {
             causes: Vec::new(),
             elsewhere: Vec::new(),
             titles: Default::default(),
+            failed: Vec::new(),
         },
         JobKind::Questions => JobOutput::Questions {
             questions: Vec::new(),

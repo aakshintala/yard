@@ -71,6 +71,16 @@ fn a_mis_tagged_environment_finding_is_corrected_and_the_fix_runs() {
             (FindingId(1), Cause::Environment),
             (FindingId(2), Cause::Environment),
         ],
+        failed: vec![
+            (
+                FindingId(1),
+                "`cargo test`: no space left on device".to_string(),
+            ),
+            (
+                FindingId(2),
+                "`cargo test`: no space left on device".to_string(),
+            ),
+        ],
         elsewhere: Vec::new(),
         titles: Default::default(),
     };
@@ -117,6 +127,7 @@ fn a_mis_tagged_environment_finding_is_corrected_and_the_fix_runs() {
         surveyor: Vec::new(),
         preexisting: Vec::new(),
         causes: Vec::new(),
+        failed: Vec::new(),
         elsewhere: Vec::new(),
         titles: Default::default(),
     };

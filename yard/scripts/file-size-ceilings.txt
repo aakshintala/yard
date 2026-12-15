@@ -1244,6 +1244,10 @@
 1816 app/src/ui_tests.rs
 # t-795: the thread knows its rail's panel is open, and its bar is told the width for the rail's control
 2948 app/src/ui/thread.rs
+# t-819: the verify.done initializers name the new failed and refused fields
+1974 yard/tests/position_fold.rs
+# t-819: the environment-park tests give the failed command, and the no-command and malformed-command backstop tests sit beside them, after merging main's growth on top
+2548 yard/src/cli/tests/parks.rs
 # t-798: the fake rebuilds the next push on the remote head, so the push.rebuilt step and its head_moved park are tested
 1568 yard/src/ports/git/fake.rs
 # t-728: the job order gains measure_build, so the order literal in the launch round trip names it
