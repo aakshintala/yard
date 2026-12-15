@@ -1240,8 +1240,8 @@
 1515 yard/src/ports/github/fake.rs
 # t-819: the verify.done initializers name the new failed and refused fields
 1974 yard/tests/position_fold.rs
-# t-819: the environment-park tests give the failed command, and the no-command and malformed-command backstop tests sit beside them
-2533 yard/src/cli/tests/parks.rs
+# t-819: the environment-park tests give the failed command, and the no-command and malformed-command backstop tests sit beside them, after merging main's growth on top
+2548 yard/src/cli/tests/parks.rs
 # t-757: declares the finding_causes module and re-exports CauseReason and CauseSet
 1719 yard/src/store/mod.rs
 # t-741: the import reads the repo triage role from Config::repo_triage, carried on its settings, and the poll's ticket takes it as an argument; a test that an omitted key parks for the console triage role
