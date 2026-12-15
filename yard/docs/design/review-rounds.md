@@ -131,7 +131,7 @@ A `spec_gap` finding parks the ticket at once. Fix rounds cannot repair a ticket
 | When | The position would start a fix or merge and an open finding has cause `spec_gap` (from the last `review.done` or `verify.done` cause for it) that no `unparked` since names in `findings` |
 | Step | `fix`, before the fix job starts: the park is not a round |
 | `seen` | `spec gap for <role>: [<id>] <first line of text>`, one per finding |
-| Who is asked | The role that filed the ticket, from the new column `tickets.filed_by` (migration `<stamp>_ticket_filed_by.sql`, NULL for tickets filed before it). `yard ticket new` sets it from the actor. When it is NULL, `owner`, `yardd` or not a configured role, surveyor is asked, as owner of triage (spec 4.2). Config sets the last fallback: the repo's `[repos.<name>.import] triage` role is asked before surveyor (parks.md section 2) |
+| Who is asked | The role that filed the ticket, from the new column `tickets.filed_by` (migration `<stamp>_ticket_filed_by.sql`, NULL for tickets filed before it). `yard ticket new` sets it from the actor. When it is NULL, `owner`, `yardd` or not a configured role, surveyor is asked, as owner of triage (spec 4.2). Config sets the last fallback: the repo's `[repos.<name>.import] triage` role, else `[console] triage`, is asked before surveyor (parks.md section 2) |
 | How it is asked | A `park` activation of that role (roles.md section 3), whatever its `parks` list holds: `spec_gap` ignores a `parks` override when the park's taker is chosen. Until activations exist, `yardd` posts an `alert` from `yardd` to that role with the ticket and the `seen` text |
 
 The role's moves:
