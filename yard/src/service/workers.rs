@@ -24,8 +24,8 @@ use crate::config::Config;
 use crate::dispatcher;
 use crate::ports::clock::SystemClock;
 use crate::ports::github::live::TokenCache;
+use crate::ports::job_runner::JobKind;
 use crate::ports::job_runner::remote::{Connection, RemoteJobRunner, TokenLive, WorkerSent};
-use crate::ports::job_runner::{JobHandle, JobKind};
 
 use crate::store::{REVIEW_WORKER, ReceiptAnswer, ReviewAnswer, Store, StoreError, TicketState};
 use crate::types::TicketId;
@@ -462,7 +462,7 @@ impl Listener {
         };
         // Before the connection is anyone's to call through: the job slots of
         // what the worker holds, so no job is admitted beside one it runs.
-        if let Err(error) = self.hold_jobs(&host, &jobs) {
+        if let Err(error) = self.hold_jobs(&host, &jobs, guards.as_deref()) {
             eprintln!("yardd: holding {host}'s job slots: {error}");
             return refuse(format!("yardd could not read its store: {error}"));
         }
@@ -1175,7 +1175,12 @@ impl Listener {
     /// `reserve_unfinished` does for a lane host's own. Nothing is admitted
     /// on the review worker before this, since no call goes through the
     /// connection until it is inserted (worker.md section 6a).
-    fn hold_jobs(&self, host: &str, listed: &[JobEntry]) -> Result<(), ServiceError> {
+    fn hold_jobs(
+        &self,
+        host: &str,
+        listed: &[JobEntry],
+        guards: Option<&[String]>,
+    ) -> Result<(), ServiceError> {
         let slots = self.shared.slots(host);
         let pending = |entry: &JobEntry| entry.state == JobDirState::Pending;
         // A lost job holds no slot: its supervisor died, and nothing runs.
@@ -1189,21 +1194,7 @@ impl Listener {
             return Ok(());
         }
         let store = Store::open_configured(&self.config.get(), Arc::new(SystemClock))?;
-        for job in store.unfinished_review_jobs()? {
-            let Some(entry) = listed.iter().find(|entry| entry.key == job.key) else {
-                continue;
-            };
-            if !super::gate::takes_a_job(job.kind) || entry.state == JobDirState::Lost {
-                continue;
-            }
-            let handle = (!pending(entry)).then(|| JobHandle(job.key.clone()));
-            slots.reserve_job(
-                &job.key,
-                handle.as_ref(),
-                super::gate::job_ask_of(&store, job.ticket)?,
-            );
-        }
-        Ok(())
+        super::pass::hold_review_jobs(&store, &self.config.get(), &slots, listed, guards)
     }
 
     /// On a host's first registration, hold its unfinished jobs' build slots
@@ -1433,6 +1424,7 @@ mod tests {
     use crate::testing::wait::{self, wait_until};
 
     mod dead_holds;
+    mod review_run_hold;
     use std::cell::Cell;
     use std::io::{Read, Write};
 

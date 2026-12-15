@@ -828,6 +828,15 @@ impl GitHub for LiveGitHub {
         self.read_commit_ci(repo, commit)
     }
 
+    fn commit_main_state(
+        &self,
+        repo: &str,
+        commit: &str,
+        counted: &[String],
+    ) -> Result<BaseCi, PortError> {
+        self.read_commit_main_state(repo, commit, counted)
+    }
+
     /// The base branch's head, from its combined status, which names the
     /// commit it was read on.
     fn merged_pr(

@@ -78,7 +78,8 @@ pub fn open_stop(events: &[EventRow]) -> Option<usize> {
 /// who takes a park, a bundle (`park.bundled`) hands its commit to the
 /// taker, a retraction (`decision.retracted`) withdraws an owner
 /// answer, an edit (`ticket.edited`) changes the ticket's text, a mark
-/// (`ticket.fixes_main`) says it fixes a red main, a host mark
+/// (`ticket.fixes_main`) says it fixes a red main, a red run filed or
+/// noted on it (`main_fix.filed`, `main_fix.noted`) names its tests, a host mark
 /// (`ticket.marked`) names where it runs, a placement move
 /// (`placement.moved`) moves it there, a harness mark
 /// (`ticket.not_harness`) names where it does not, a run mark
@@ -97,6 +98,8 @@ pub fn is_annotation(name: &str) -> bool {
         super::TICKET_EDITED,
         super::TICKET_BODY_CHANGED,
         super::TICKET_FIXES_MAIN,
+        super::MAIN_FIX_FILED,
+        super::MAIN_FIX_NOTED,
         super::TICKET_MERGE_HOLD,
         super::TICKET_MARKED,
         SECOND_REVIEW_APPROVED,

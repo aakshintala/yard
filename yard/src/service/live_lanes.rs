@@ -6,7 +6,7 @@ use std::sync::Arc;
 use crate::cli::{LivePorts, live_ports as direct_ports};
 use crate::conductor::{ConductorError, Report};
 use crate::config::Config;
-use crate::dispatcher::{self};
+use crate::dispatcher::{self, MainRun};
 use crate::ports::PortError;
 use crate::ports::clock::SystemClock;
 use crate::ports::git::Git;
@@ -104,6 +104,21 @@ impl Lanes for LiveLanes {
     fn main_failed(&self, repo: &str) -> Result<Vec<Check>, ConductorError> {
         let live = live_ports(&self.config.get(), &self.yard, Some(repo), &self.tokens)?;
         Ok(live.github.base_failed(repo)?)
+    }
+
+    fn main_run(
+        &self,
+        repo: &str,
+        counted: &[String],
+        filed: &dispatcher::Filed<'_>,
+    ) -> Result<Option<MainRun>, ConductorError> {
+        let live = live_ports(&self.config.get(), &self.yard, Some(repo), &self.tokens)?;
+        Ok(dispatcher::read_main_run(
+            &live.github,
+            repo,
+            counted,
+            filed,
+        )?)
     }
 
     fn allows_auto_merge(&self, repo: &str) -> Result<bool, ConductorError> {

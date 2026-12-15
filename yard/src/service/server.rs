@@ -296,7 +296,7 @@ impl Server {
     /// request, which goes the usual way.
     fn release(&self, request: &Request, token: Option<&str>) -> Option<Response> {
         let Command::Build(BuildCommand::Slot {
-            command: SlotCommand::Free { key, peak_mem_mb },
+            command: free @ SlotCommand::Free { key, peak_mem_mb },
         }) = &request.command
         else {
             return None;
@@ -304,10 +304,12 @@ impl Server {
         let store = Store::open_configured(&self.config.get(), self.clock.clone()).ok()?;
         let row = store.token_by_hash(&actor::hash(token?)).ok()??;
         let lane = match (actor::Kind::of(&row.identity), row.claim_gen) {
-            (Some(actor::Kind::Lane), Some(_)) => row.ticket?,
+            (Some(actor::Kind::Lane | actor::Kind::Reviewer), Some(_)) => {
+                super::slot::caller(&row.identity, Some(&row.scope), free).ok()?
+            }
             _ => return None,
         };
-        eprintln!("yardd: slot free from lane:{lane}");
+        eprintln!("yardd: slot free from {}", row.identity);
         Some(
             match super::slot::free(
                 &self.config.get(),
@@ -426,13 +428,11 @@ impl Server {
                 return Err(CliError::Service(refusal));
             }
         }
-        // A reviewer job's token ends its own job and does nothing else,
-        // under every `enforce` value (`docs/design/pipeline.md`, section 2).
-        if name.starts_with("reviewer:") && !authz::ends_a_job(command) {
-            return Err(CliError::Service(format!(
-                "{name} may not run anything but `yard job end`: a reviewer job's token \
-                 ends its own job only"
-            )));
+        // A reviewer job's token ends its own job and runs its builds, and
+        // nothing else, under every `enforce` value (pipeline.md, section 2).
+        if name.starts_with("reviewer:") && !authz::reviewer_may(command) {
+            let only = authz::REVIEWER_ONLY;
+            return Err(CliError::Service(format!("{name} may not {only}")));
         }
         // A lane sets no priority, whatever `--by` it types, under every
         // `enforce` value.

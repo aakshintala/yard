@@ -457,7 +457,7 @@ impl Store {
     /// (`docs/design/pipeline.md`, section 2): identity `reviewer:<ticket>`,
     /// bound to the claim as a lane token is, its scope naming the job
     /// started under `job`. It permits `yard job end` on that one job and
-    /// nothing else, and dies when the job ends.
+    /// `yard slot run` for it, and nothing else, and dies when the job ends.
     pub fn issue_reviewer_token(
         &self,
         ticket: TicketId,
