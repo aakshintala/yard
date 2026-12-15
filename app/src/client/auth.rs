@@ -35,9 +35,7 @@ impl Failed {
     pub fn line(&self) -> String {
         match self {
             Failed::Cancelled => "Sign-in was cancelled.".into(),
-            Failed::NoPasskey => {
-                "No passkey is registered for Yard. Register one in the console first.".into()
-            }
+            Failed::NoPasskey => "No passkey is registered for Yard yet.".into(),
             Failed::Busy => "Yard cannot sign you in right now. Try again in a moment.".into(),
             Failed::Unreachable => {
                 "Cannot reach Yard. Check that this device is on the tailnet.".into()
@@ -115,6 +113,89 @@ pub fn sign_in(fetch: &dyn Fetch, passkey: &dyn Passkey, origin: &str) -> Result
         .filter(|t| !t.is_empty())
         .map(str::to_owned)
         .ok_or_else(|| Failed::Refused("Yard gave no session".into()))
+}
+
+/// Why enrolling did not add a passkey (app.md, Enrol with a code).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EnrolFailed {
+    /// 401: the code is unknown, used or expired; `yardd` does not say which.
+    WrongCode,
+    /// 400: the new passkey did not verify. The code is still good.
+    NotAccepted,
+    /// The owner closed the device's prompt.
+    Cancelled,
+    /// 503.
+    Busy,
+    /// Nothing answered.
+    Unreachable,
+    /// Refused otherwise, or the device failed: the words say why.
+    Refused(String),
+}
+
+impl EnrolFailed {
+    /// The line under the sheet's field; none for a cancelled prompt, which leaves the sheet
+    /// as it was.
+    pub fn line(&self) -> Option<String> {
+        Some(match self {
+            EnrolFailed::Cancelled => return None,
+            EnrolFailed::WrongCode => {
+                "That code is wrong, used or expired. Run yard owner enroll for a new one.".into()
+            }
+            EnrolFailed::NotAccepted => "This device's passkey wasn't accepted. Try again.".into(),
+            EnrolFailed::Busy => "Yard can't enrol right now. Try again in a minute.".into(),
+            EnrolFailed::Unreachable => {
+                "Can't reach yard. Check this device is on the tailnet.".into()
+            }
+            EnrolFailed::Refused(why) => format!("Not enrolled: {why}"),
+        })
+    }
+}
+
+fn enrol_refused(status: u16, answer: &Value) -> EnrolFailed {
+    match status {
+        401 => EnrolFailed::WrongCode,
+        400 => EnrolFailed::NotAccepted,
+        503 => EnrolFailed::Busy,
+        _ => EnrolFailed::Refused(why(status, answer)),
+    }
+}
+
+/// Trades the one-time `code` from `yard owner enroll` for a passkey made on this device, as
+/// the enrol page does: `POST /auth/enrol/options`, the device's create call, `POST /auth/enrol`
+/// (console-api.md, Enrol). Both requests carry the console's own origin in `Origin`. Enrolling
+/// does not sign in: the token `fetch` holds, if any, is left as it was.
+pub fn enrol(
+    fetch: &dyn Fetch,
+    passkey: &dyn Passkey,
+    origin: &str,
+    code: &str,
+) -> Result<(), EnrolFailed> {
+    let from = [("Origin", origin)];
+    let code = code.trim();
+    let (status, options) = post(
+        fetch,
+        &format!("{origin}/auth/enrol/options"),
+        &json!({ "code": code }),
+        &from,
+    )
+    .map_err(|NoAnswer| EnrolFailed::Unreachable)?;
+    if status != 200 {
+        return Err(enrol_refused(status, &options));
+    }
+    let Some(asked) = options.get("publicKey") else {
+        return Err(EnrolFailed::Refused("Yard sent no passkey options".into()));
+    };
+    let credential = passkey.create(asked).map_err(|e| match e {
+        PasskeyError::Cancelled => EnrolFailed::Cancelled,
+        PasskeyError::Failed(why) => EnrolFailed::Refused(why),
+    })?;
+    let body = json!({ "code": code, "credential": credential });
+    let (status, answer) = post(fetch, &format!("{origin}/auth/enrol"), &body, &from)
+        .map_err(|NoAnswer| EnrolFailed::Unreachable)?;
+    if status != 200 {
+        return Err(enrol_refused(status, &answer));
+    }
+    Ok(())
 }
 
 /// The header that makes the write of `body` to `path` one-use: a fresh challenge from
@@ -245,7 +326,7 @@ mod tests {
         assert_eq!(Failed::Cancelled.line(), "Sign-in was cancelled.");
         assert_eq!(
             Failed::NoPasskey.line(),
-            "No passkey is registered for Yard. Register one in the console first."
+            "No passkey is registered for Yard yet."
         );
         assert_eq!(
             Failed::Busy.line(),
@@ -255,6 +336,85 @@ mod tests {
             Failed::Unreachable.line(),
             "Cannot reach Yard. Check that this device is on the tailnet."
         );
+    }
+
+    const CREATE: &str =
+        r#"{"publicKey":{"challenge":"c-make","rp":{"id":"yard.example.ts.net"}}}"#;
+
+    fn enrolling() -> Fake {
+        let fake = Fake::console();
+        fake.answer_auth("/auth/enrol/options", 200, CREATE);
+        fake.answer_auth(
+            "/auth/enrol",
+            200,
+            r#"{"ok":true,"text":"Passkey registered: phone"}"#,
+        );
+        fake
+    }
+
+    #[test]
+    fn enrol_sends_the_code_has_the_device_make_a_passkey_and_posts_it() {
+        let fake = enrolling();
+        fake.set_token(ORIGIN, Some("tok-1".into()));
+        let passkey = Passkeys::signing();
+        assert_eq!(enrol(&fake, &passkey, ORIGIN, " abcde-12345 "), Ok(()));
+        let written = fake.written();
+        assert_eq!(written[0].1, format!("{ORIGIN}/auth/enrol/options"));
+        let asked: Value = serde_json::from_slice(&written[0].2).unwrap();
+        assert_eq!(asked, json!({ "code": "abcde-12345" }));
+        assert_eq!(passkey.asked(), ["create:c-make"]);
+        assert_eq!(written[1].1, format!("{ORIGIN}/auth/enrol"));
+        let sent: Value = serde_json::from_slice(&written[1].2).unwrap();
+        assert_eq!(sent["code"], "abcde-12345");
+        assert_eq!(sent["credential"]["made_for"], "c-make");
+        for head in &fake.heads()[..2] {
+            assert!(head.contains(&("Origin".into(), ORIGIN.into())), "{head:?}");
+        }
+        assert_eq!(written.len(), 2);
+        // Enrolling is not signing in: the session held is kept.
+        assert_eq!(fake.token(ORIGIN).as_deref(), Some("tok-1"));
+    }
+
+    #[test]
+    fn each_enrol_refusal_says_its_own_line() {
+        let wrong = "That code is wrong, used or expired. Run yard owner enroll for a new one.";
+        let busy = "Yard can't enrol right now. Try again in a minute.";
+        for (path, status, failed, line) in [
+            ("/auth/enrol/options", 401, EnrolFailed::WrongCode, wrong),
+            ("/auth/enrol", 401, EnrolFailed::WrongCode, wrong),
+            (
+                "/auth/enrol",
+                400,
+                EnrolFailed::NotAccepted,
+                "This device's passkey wasn't accepted. Try again.",
+            ),
+            ("/auth/enrol/options", 503, EnrolFailed::Busy, busy),
+        ] {
+            let fake = enrolling();
+            fake.answer_auth(path, status, r#"{"ok":false}"#);
+            let got = enrol(&fake, &Passkeys::signing(), ORIGIN, "abcde-12345");
+            assert_eq!(got, Err(failed.clone()), "{path} {status}");
+            assert_eq!(failed.line().as_deref(), Some(line));
+        }
+        assert_eq!(
+            enrol(&Fake::silent(), &Passkeys::signing(), ORIGIN, "x"),
+            Err(EnrolFailed::Unreachable)
+        );
+        assert_eq!(
+            EnrolFailed::Unreachable.line().as_deref(),
+            Some("Can't reach yard. Check this device is on the tailnet.")
+        );
+        let fake = enrolling();
+        assert_eq!(
+            enrol(&fake, &Passkeys::cancelling(), ORIGIN, "x"),
+            Err(EnrolFailed::Cancelled)
+        );
+        assert_eq!(
+            EnrolFailed::Cancelled.line(),
+            None,
+            "a cancel shows no line"
+        );
+        assert_eq!(fake.written().len(), 1, "nothing is posted after a cancel");
     }
 
     /// `[console] signed_writes` on: each challenge comes with fresh request options.

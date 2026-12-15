@@ -329,7 +329,8 @@
 1705 yard/src/service/console.rs
 # t-301: the Console literal in a passkey test names the four apns_* fields
 # t-301: merge of main; set to the size after the merge (the Console literal in a passkey test names the apns_* fields)
-1699 yard/src/service/console/tests/passkey.rs
+# t-790: enrolment from the app's origin is taken with app_ids set and refused with it empty (D-790-1)
+1714 yard/src/service/console/tests/passkey.rs
 # t-667 (repos.md S7): GET /api/system gives each host's cpu_pressure beside its other host fields
 1715 yard/src/service/console.rs
 # t-184: GET /api/system gains `models`, section 5's measures (models.md), one line beside `quota`

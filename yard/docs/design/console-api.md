@@ -695,6 +695,8 @@ The console's origin is then `https://<host>.<tailnet>.ts.net`, reachable only f
 
 A code that is unknown, used or expired gets 401. A credential that does not verify gets 400 and leaves the code good.
 
+The app enrols the same way, from its "Enrol with a code" sheet (`app.md`, Sign-in): the owner types the code, the app posts the same two requests with `Origin` set to `[console] origin`, and the device makes the passkey. The device writes `https://<rp_id>` with no port into the credential's client data, so while `[console] app_ids` is set `yardd` also takes that origin in an enrolment's client data, as it does for a sign-in that asks for a token (D-790-1). Both requests' `Origin` header stays the console's own, as the app sends it; `POST /auth/enrol/options` carries no client data. The one-time code still gates it, and only `yard owner enroll` on the host makes one. While `app_ids` is empty, an enrolment from `https://<rp_id>` is refused (400) and the code stays good.
+
 ### Sign in
 
 Reads need no sign-in. The app shows a sign-in sheet when a write answers 401 `sign_in`. It posts to `POST /auth/login/options`, calls `navigator.credentials.get`, and posts the credential to `POST /auth/login`, which sets the session cookie for `[console] session_days` (default 7). With `signed_writes` off, every write then goes out with no prompt. With it on, a post and an answer to a question without `keep_list` do. `POST /auth/logout` ends the session.
@@ -1739,7 +1741,7 @@ Each row opens a screen of its own.
 
 | Group | Rows |
 |---|---|
-| This device and your others | One row per passkey: its label and when it was last used. "Add a device", the "Add another passkey" flow. A passkey's screen renames it and removes it; the last one cannot be removed. A kind that is `unknown` is not drawn |
+| This device and your others | One row per passkey: its label and when it was last used. "Add a device", the "Add another passkey" flow in the app: it opens the "Enrol with a code" sheet (`app.md`, Sign-in), and the list is read again once the passkey is added. A passkey's screen renames it and removes it; the last one cannot be removed. A kind that is `unknown` is not drawn |
 | What you see | "Notifications": the notification sheet. "Hidden channels": the list of hidden channels by latest post, each opening its channel, or "No hidden channels" (a list still being read says "Loading", and one that cannot be read says "Could not read it", never "No hidden channels"); it also stays reachable at the foot of Channels. "Your picture": the picture sheet |
 | How Yard runs | "Models", "Limits and timeouts": the operating settings (settings.md), each with its value, its default, who set it and why. "Files": space used of `files_max_total_bytes`, read as "<used> of <limit> used", the kinds and the script hosts. "Roles": each role, opening its sheet ([A role's sheet](#a-roles-sheet)) |
 | The record | "Answers recorded for you": the list, with "Not what I said". "Backups": the last one, the nightly one, and where they go |
