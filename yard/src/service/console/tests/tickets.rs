@@ -623,12 +623,14 @@ fn ticket_reads_give_each_group_with_the_fixtures_fields() {
 
     let list = json_of(&world, "/api/tickets");
     same_fields(&list, &fixture("tickets.json"), "tickets");
+    // Every ticket is listed (D-713-1); the closed fillers are left out here.
     let rows: Vec<(String, String, String, String)> = list["tickets"]
         .as_array()
         .unwrap()
         .iter()
+        .filter(|row| row["repo"] != "filler")
         .map(|row| {
-            let field = |name: &str| row[name].as_str().unwrap().to_string();
+            let field = |name: &str| row[name].as_str().unwrap_or("null").to_string();
             (
                 field("id"),
                 field("group"),
@@ -656,10 +658,56 @@ fn ticket_reads_give_each_group_with_the_fixtures_fields() {
                 "warn"
             ),
             row(ready, "ready", "ready", "normal"),
+            row(held, "null", "held", "normal"),
+            row(blocked, "null", &format!("blocked by {ready}"), "normal"),
             row(done, "done", "merged, PR #48", "good"),
         ]
     );
     assert_eq!(list["tickets"][0]["repo"], "fiber");
+    // The fields the Tickets place filters and sorts by.
+    let listed = |id: TicketId| {
+        list["tickets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == id.to_string())
+            .unwrap()
+            .clone()
+    };
+    let states = [flight, parked, ready, blocked, done].map(|id| listed(id)["state"].clone());
+    assert_eq!(
+        states,
+        [
+            json!("running"),
+            json!("parked"),
+            json!("ready"),
+            json!("blocked"),
+            json!("done")
+        ]
+    );
+    // The open PR only: a merged ticket's is gone.
+    assert_eq!(listed(flight)["pr"], 5302);
+    assert_eq!(listed(done)["pr"], Value::Null);
+    // Its open blockers only: `done` is closed.
+    assert_eq!(listed(blocked)["blocked_by"], json!([ready.to_string()]));
+    assert_eq!(listed(ready)["blocked_by"], json!([]));
+    assert_eq!(listed(ready)["kind"], "task");
+    // Its filing time, apart from its latest event; a running ticket's host; a park's taker and
+    // age.
+    assert_eq!(
+        listed(flight)["created_at"],
+        world.store.ticket(flight).unwrap().created_at.0
+    );
+    assert_eq!(listed(flight)["host"], "box");
+    assert_eq!(listed(ready)["host"], Value::Null);
+    assert_eq!(listed(flight)["park"], Value::Null);
+    let park = &listed(parked)["park"];
+    assert_eq!(park["taker"], "surveyor");
+    assert!(park["since"].as_i64().unwrap() > 0, "{park}");
+    assert_eq!(
+        listed(flight)["updated_at"],
+        world.store.events(flight).unwrap().last().unwrap().at.0
+    );
 
     let one = json_of(&world, &format!("/api/tickets/{flight}"));
     rebuilt("tickets/t-41.json", &one);
@@ -997,7 +1045,7 @@ fn flight_parked_and_ready_come_newest_first() {
 }
 
 #[test]
-fn done_today_is_a_close_record_of_today_and_every_ticket_has_a_detail() {
+fn every_closed_ticket_is_listed_as_done_newest_close_first() {
     let world = world("tickets-old", Duration::from_secs(5));
     // Merged on day 1.
     let merged = ticket(&world, "example/yard", "Merged", "", None);
@@ -1032,11 +1080,59 @@ fn done_today_is_a_close_record_of_today_and_every_ticket_has_a_detail() {
         .iter()
         .map(|row| row["id"].as_str().unwrap())
         .collect();
-    assert_eq!(ids, [fresh.to_string()]);
+    // One with no close record comes last.
+    assert_eq!(ids, [fresh, merged, bare].map(|id| id.to_string()));
+    for row in list["tickets"].as_array().unwrap() {
+        assert_eq!(
+            (&row["group"], &row["state"]),
+            (&json!("done"), &json!("done"))
+        );
+    }
     for id in [merged, bare] {
         let one = json_of(&world, &format!("/api/tickets/{id}"));
         assert_eq!(one["group"], "done");
     }
+}
+
+/// D-713-1: a held ticket is listed with its date, a bug says so, and a
+/// milestone carries its rank.
+#[test]
+fn a_held_ticket_and_a_bug_are_listed_with_their_hold_kind_and_rank() {
+    use crate::store::Hold;
+    let world = world("tickets-held", Duration::from_secs(5));
+    let held = ticket(&world, "example/yard", "Held", "", None);
+    let until = Timestamp(world.store.now().0 + 3 * 24 * 60 * 60 * 1000);
+    world.store.hold(held, &Hold::Date { until }).unwrap();
+    let bug = NewTicket {
+        github_issue: None,
+        repo: "example/yard".to_string(),
+        title: "Broken".to_string(),
+        body: String::new(),
+        kind: TicketKind::Bug,
+        internal: false,
+        blocked_by: Vec::new(),
+        tier: Tier::Normal,
+    };
+    let bug = world.store.new_ticket(&bug).unwrap().id;
+    world.store.set_milestone(held, Some("v1")).unwrap();
+    world.store.set_milestone(bug, Some("v2")).unwrap();
+
+    let list = json_of(&world, "/api/tickets");
+    let rows = list["tickets"].as_array().unwrap();
+    let row = |id: TicketId| rows.iter().find(|row| row["id"] == id.to_string()).unwrap();
+    assert_eq!(row(held)["state"], "held");
+    assert_eq!(row(held)["group"], Value::Null);
+    assert_eq!(row(held)["position"], "held");
+    assert_eq!(row(held)["hold_until"], until.0);
+    assert_eq!(row(held)["kind"], "task");
+    assert_eq!(row(bug)["state"], "ready");
+    assert_eq!(row(bug)["hold_until"], Value::Null);
+    assert_eq!(row(bug)["kind"], "bug");
+    let (first, second) = (
+        row(held)["milestone_rank"].as_i64().unwrap(),
+        row(bug)["milestone_rank"].as_i64().unwrap(),
+    );
+    assert!(first < second, "{first} < {second}");
 }
 
 fn blocked_on(world: &World, title: &str, blocked_by: Vec<TicketId>) -> TicketId {

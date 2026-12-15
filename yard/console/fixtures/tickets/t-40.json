@@ -64,8 +64,10 @@
   "rounds": 0,
   "findings": [],
   "round_causes": [],
-  "labels": [],
-  "milestone": null,
+  "labels": [
+    "area:panes"
+  ],
+  "milestone": "v0.4",
   "priority": "normal",
   "priority_effective": "normal",
   "priority_by": null,
