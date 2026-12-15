@@ -28,6 +28,7 @@
 //!   environment, and every process of its user whose environment carries
 //!   that mark is killed too. A runner that recovers a dead supervisor's check
 //!   kills by the mark alone: the tree died with the supervisor.
+//!
 //! Best effort: macOS hides a platform binary's environment, and a process
 //! that began while the check ran, was orphaned to init and shows none is
 //! named in the log as one it could not tell from the check's, as is what
