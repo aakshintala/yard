@@ -1284,3 +1284,5 @@
 1809 yard/src/worker/runner.rs
 # t-838: its conductor Config literal names generated
 2899 yard/tests/job_end.rs
+# t-796: Reports's drawn names and the Tickets names merged into the one list of names every kept drawing is checked against; the list stays with the shared test helpers
+1890 app/src/ui_tests.rs
