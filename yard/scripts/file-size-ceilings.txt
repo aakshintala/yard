@@ -1244,5 +1244,7 @@
 2954 app/src/ui/thread.rs
 # t-788: the Inbox tab's diagnosis test and the Settings foot's origin key
 1823 app/src/ui_tests.rs
+# t-757: declares the finding_causes module and re-exports CauseReason and CauseSet
+1719 yard/src/store/mod.rs
 # t-741: the import reads the repo triage role from Config::repo_triage, carried on its settings, and the poll's ticket takes it as an argument; a test that an omitted key parks for the console triage role
 2635 yard/src/import.rs
