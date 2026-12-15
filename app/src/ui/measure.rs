@@ -1,9 +1,16 @@
 //! `--measure-state` (`app-footprint.md`, How to measure, step 4): once Home's first read lands,
 //! the app puts its own window in the state asked for and stays there, and says so in one line
-//! on stderr so a script knows when to start measuring. No key press and no Accessibility
-//! permission is needed: the app acts on its own window.
+//! on stderr so a script knows when to start measuring. The line comes only after the state is
+//! entered: a hide or a minimise is a request Rune carries out after the handler, so the app asks,
+//! then waits to see it done. No key press and no Accessibility permission is needed: the app
+//! acts on its own window.
+//!
+//! `hidden` hides the window (Rune's `AppHandle::hide`), not the app as Command-H does: Rune has
+//! no call for that (`app.md`, The toolkit), so the hidden footprint stays OPEN.
 
-use rune::{ScrollGlide, Spring, Tx};
+use std::rc::Rc;
+
+use rune::{AppHandle, ScrollGlide, Spring, Tx};
 
 use super::channel::{self, Place};
 use super::{Screen, State, home};
@@ -17,32 +24,82 @@ const TRIP: f32 = 4.0;
 const EVERY: f64 = 5.0;
 /// Past any channel's foot; a scroll offset is clamped to the content.
 const FOOT: f32 = 1.0e9;
+/// How often an ask that is not yet done, or a list not yet laid out, is looked at again.
+const CHECK: f64 = 0.1;
+/// A list that scrolls less than this (points) does not scroll.
+const SCROLLS: f32 = 1.0;
+
+/// What the run does to the world: the window, the line on stderr and the exit. A test stands in
+/// for it, since a headless runtime carries out no window request.
+pub trait Window {
+    fn hide(&self);
+    fn minimise(&self, tx: &mut Tx);
+    /// The window is minimised, as Rune reports it.
+    fn minimised(&self) -> bool;
+    /// One line to stderr, as `yard-app: <line>`.
+    fn say(&self, line: &str);
+    fn exit(&self, code: i32);
+}
+
+/// The app's own window.
+struct Own(Option<AppHandle<State>>);
+
+impl Window for Own {
+    fn hide(&self) {
+        if let Some(handle) = &self.0 {
+            handle.hide();
+        }
+    }
+
+    fn minimise(&self, tx: &mut Tx) {
+        tx.minimize();
+    }
+
+    fn minimised(&self) -> bool {
+        let minimised = self.0.as_ref().and_then(|h| h.is_minimized());
+        minimised == Some(true)
+    }
+
+    fn say(&self, line: &str) {
+        eprintln!("yard-app: {line}");
+    }
+
+    fn exit(&self, code: i32) {
+        std::process::exit(code);
+    }
+}
 
 pub struct Run {
     state: Measure,
     step: Step,
-    /// Tests only: the window asks made and the line said, in order.
-    #[cfg(test)]
-    log: Vec<&'static str>,
+    window: Rc<dyn Window>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Step {
     /// Home's first read has not landed.
     Waiting,
-    /// Scrolling only: the channel is open and its threads are being read.
+    /// Scrolling only: the channel is open and its threads are being read and laid out.
     Opened,
-    /// In the state. For scrolling, the next trip's start, and whether it goes up.
+    /// Hidden or minimised: the window was asked, and is not yet seen in the state.
+    Asked,
+    /// Scrolling: in the state. The next trip's start, and whether it goes up.
     In { next: f64, up: bool },
+    /// In the state and said so, or told that it cannot be entered: nothing more to do.
+    Done,
 }
 
 impl Run {
-    pub fn new(state: Measure) -> Run {
+    /// A run on the app's own window.
+    pub fn new(state: Measure, handle: Option<AppHandle<State>>) -> Run {
+        Run::on(state, Rc::new(Own(handle)))
+    }
+
+    pub fn on(state: Measure, window: Rc<dyn Window>) -> Run {
         Run {
             state,
             step: Step::Waiting,
-            #[cfg(test)]
-            log: Vec::new(),
+            window,
         }
     }
 }
@@ -52,7 +109,7 @@ pub(super) fn step(st: &mut State, now: f64, tx: &mut Tx) -> bool {
     let Some(run) = st.measure.as_ref() else {
         return false;
     };
-    let (state, at) = (run.state, run.step);
+    let (state, at, window) = (run.state, run.step, Rc::clone(&run.window));
     match at {
         Step::Waiting => {
             let Some(nav) = home::nav_now(st) else {
@@ -60,29 +117,14 @@ pub(super) fn step(st: &mut State, now: f64, tx: &mut Tx) -> bool {
             };
             match state {
                 Measure::Hidden => {
-                    if let Some(handle) = &st.handle {
-                        handle.hide();
-                    }
-                    note(st, "hide");
-                    enter(
-                        st,
-                        Step::In {
-                            next: 0.0,
-                            up: true,
-                        },
-                    );
+                    window.hide();
+                    set(st, Step::Asked);
                     false
                 }
                 Measure::Minimised => {
-                    tx.minimize();
-                    note(st, "minimise");
-                    enter(
-                        st,
-                        Step::In {
-                            next: 0.0,
-                            up: true,
-                        },
-                    );
+                    window.minimise(tx);
+                    set(st, Step::Asked);
+                    tx.wake_at(now + CHECK);
                     false
                 }
                 Measure::Scrolling => {
@@ -97,34 +139,65 @@ pub(super) fn step(st: &mut State, now: f64, tx: &mut Tx) -> bool {
             if !channel_read(st) {
                 return false;
             }
-            enter(
-                st,
-                Step::In {
-                    next: now,
-                    up: true,
-                },
-            );
-            step(st, now, tx)
-        }
-        Step::In { next, up } => {
-            if state != Measure::Scrolling {
+            let Some(reach) = channel::list_reach(st) else {
+                tx.wake_at(now + CHECK);
+                return false;
+            };
+            if reach < SCROLLS {
+                window.say("measuring scrolling: unavailable, no list scrolls");
+                set(st, Step::Done);
+                window.exit(3);
                 return false;
             }
+            trip(st, now, true, tx);
+            enter(st);
+            true
+        }
+        // Hidden is seen by `visible`, as Rune reports it; minimised is looked at again.
+        Step::Asked => {
+            if state == Measure::Minimised {
+                if window.minimised() {
+                    enter(st);
+                } else {
+                    tx.wake_at(now + CHECK);
+                }
+            }
+            false
+        }
+        Step::In { next, up } => {
             if now < next {
                 tx.wake_at(next);
                 return false;
             }
-            let y = if up { 0.0 } else { FOOT };
-            let glide = ScrollGlide::new()
-                .spring(Spring::new(TRIP, 0.0))
-                .pre_jump(false);
-            tx.scroll_to_glide("channel-list", 0.0, y, glide);
-            let next = now + EVERY;
-            tx.wake_at(next);
-            set(st, Step::In { next, up: !up });
+            trip(st, now, up, tx);
             true
         }
+        Step::Done => false,
     }
+}
+
+/// Rune reports the window shown or hidden: a hide that was asked is done.
+pub(super) fn visible(st: &mut State, visible: bool) {
+    let hidden_asked = st
+        .measure
+        .as_ref()
+        .is_some_and(|r| r.state == Measure::Hidden && r.step == Step::Asked);
+    if hidden_asked && !visible {
+        enter(st);
+    }
+}
+
+/// Starts a trip of the list to the top, or to the foot, and the next one a little after it has
+/// settled.
+fn trip(st: &mut State, now: f64, up: bool, tx: &mut Tx) {
+    let y = if up { 0.0 } else { FOOT };
+    let glide = ScrollGlide::new()
+        .spring(Spring::new(TRIP, 0.0))
+        .pre_jump(false);
+    tx.scroll_to_glide("channel-list", 0.0, y, glide);
+    let next = now + EVERY;
+    tx.wake_at(next);
+    set(st, Step::In { next, up: !up });
 }
 
 fn set(st: &mut State, step: Step) {
@@ -133,23 +206,15 @@ fn set(st: &mut State, step: Step) {
     }
 }
 
-/// Enters the state, and says so once on stderr.
-fn enter(st: &mut State, step: Step) {
-    if let Some(name) = st.measure.as_ref().map(|r| r.state.name()) {
-        note(st, "say");
-        eprintln!("yard-app: measuring {name}");
+/// The state is entered: says so once on stderr. Scrolling stays in its trips.
+fn enter(st: &mut State) {
+    let Some(run) = st.measure.as_mut() else {
+        return;
+    };
+    run.window.say(&format!("measuring {}", run.state.name()));
+    if !matches!(run.step, Step::In { .. }) {
+        run.step = Step::Done;
     }
-    set(st, step);
-}
-
-/// Tests only: records what the run did, in order.
-fn note(st: &mut State, what: &'static str) {
-    #[cfg(test)]
-    if let Some(run) = st.measure.as_mut() {
-        run.log.push(what);
-    }
-    #[cfg(not(test))]
-    let _ = (st, what);
 }
 
 /// The listed channel with the most open threads: General, or a piece of work or stream.
@@ -178,8 +243,11 @@ fn channel_read(st: &State) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::{Cell, RefCell};
+
     use super::*;
     use crate::client::nav::{Counts, Work};
+    use crate::ui_tests::{KEPT, PHONE, home_settled, kept, read, runtime, until};
 
     fn work(slug: &str, open: u32, hidden: bool) -> Work {
         Work {
@@ -213,88 +281,60 @@ mod tests {
         }
     }
 
-    /// With `scrolling`, the app waits for Home, opens the longest channel, and once its threads
-    /// are read starts its trips, turning round each time.
-    #[test]
-    fn scrolling_opens_the_longest_channel_and_turns_round() {
-        use std::sync::Arc;
-
-        use crate::fixtures::Fake;
-        use crate::ui_tests::{KEPT, PHONE, kept, runtime, until};
-
-        let fake = Arc::new(Fake::console());
-        let mut rt = runtime(&fake, kept(KEPT), PHONE);
-        rt.update(|st, _| st.measure = Some(Run::new(Measure::Scrolling)));
-        rt.update(|st, _| home::refresh(st));
-        let step = |st: &State| st.measure.as_ref().map(|r| r.step);
-        until(&mut rt, |st| {
-            matches!(step(st), Some(Step::In { up: false, .. }))
-        });
-        until(&mut rt, |st| {
-            matches!(step(st), Some(Step::In { up: true, .. }))
-        });
-        until(&mut rt, |st| matches!(st.top(), Screen::Channel(_)));
+    /// What the run asked of the world, in order, and what the world says back.
+    #[derive(Default)]
+    struct Rec {
+        said: RefCell<Vec<String>>,
+        asked: RefCell<Vec<&'static str>>,
+        minimised: Cell<bool>,
+        exit: Cell<Option<i32>>,
     }
 
-    /// A runtime on the fixture console, Home not yet read, with `state` measured.
-    fn measuring(state: Measure) -> rune::Runtime<State> {
-        measuring_with(state, |_| ())
-    }
-
-    fn measuring_with(
-        state: Measure,
-        serve: impl FnOnce(&crate::fixtures::Fake),
-    ) -> rune::Runtime<State> {
-        use std::sync::Arc;
-
-        use crate::fixtures::Fake;
-        use crate::ui_tests::{KEPT, PHONE, kept, runtime};
-
-        let fake = Arc::new(Fake::console());
-        serve(&fake);
-        let mut rt = runtime(&fake, kept(KEPT), PHONE);
-        rt.update(|st, _| st.measure = Some(Run::new(state)));
-        rt
-    }
-
-    fn log(rt: &mut rune::Runtime<State>) -> Vec<&'static str> {
-        crate::ui_tests::read(rt, |st| st.measure.as_ref().unwrap().log.clone())
-    }
-
-    /// `hidden` and `minimised` each ask the window once, only after Home's first read, and say
-    /// the line after the ask, so a script that waits for the line measures the state.
-    #[test]
-    fn hidden_and_minimised_ask_their_window_op_once_after_the_first_read() {
-        use crate::ui_tests::{home_settled, until};
-
-        for (state, op) in [(Measure::Hidden, "hide"), (Measure::Minimised, "minimise")] {
-            let mut rt = measuring(state);
-            // Before Home has read, nothing is asked or said.
-            for _ in 0..5 {
-                rt.frame(1.0 / 60.0);
-            }
-            assert_eq!(
-                log(&mut rt),
-                Vec::<&str>::new(),
-                "{state:?} before the read"
-            );
-            rt.update(|st, _| home::refresh(st));
-            until(&mut rt, home_settled);
-            until(&mut rt, |st| !st.measure.as_ref().unwrap().log.is_empty());
-            for _ in 0..30 {
-                rt.frame(1.0 / 60.0);
-            }
-            assert_eq!(log(&mut rt), [op, "say"], "{state:?}");
+    impl Window for Rec {
+        fn hide(&self) {
+            self.asked.borrow_mut().push("hide");
+        }
+        fn minimise(&self, _: &mut Tx) {
+            self.asked.borrow_mut().push("minimise");
+        }
+        fn minimised(&self) -> bool {
+            self.minimised.get()
+        }
+        fn say(&self, line: &str) {
+            self.said.borrow_mut().push(line.to_owned());
+        }
+        fn exit(&self, code: i32) {
+            self.exit.set(Some(code));
         }
     }
 
-    /// `scrolling` moves the viewport of the open channel's list from its foot to its top and
-    /// back, over and over: the offset follows the trips, not just the run's own bookkeeping.
-    #[test]
-    fn scrolling_moves_the_channel_list_from_foot_to_top_and_back() {
-        use crate::ui_tests::until;
+    type Rt = rune::Runtime<State>;
 
-        // The longest listed channel (flaky-tests) holds 30 threads: more than a phone shows.
+    /// A runtime on the fixture console, Home not yet read, with `state` measured on a recorder.
+    fn measuring(state: Measure, serve: impl FnOnce(&crate::fixtures::Fake)) -> (Rt, Rc<Rec>) {
+        use std::sync::Arc;
+
+        let fake = Arc::new(crate::fixtures::Fake::console());
+        serve(&fake);
+        let mut rt = runtime(&fake, kept(KEPT), PHONE);
+        let rec = Rc::new(Rec::default());
+        let window = Rc::clone(&rec);
+        rt.update(|st, _| st.measure = Some(Run::on(state, window)));
+        (rt, rec)
+    }
+
+    fn step_of(rt: &mut Rt) -> Step {
+        read(rt, |st| st.measure.as_ref().unwrap().step)
+    }
+
+    fn frames(rt: &mut Rt, n: usize) {
+        for _ in 0..n {
+            rt.frame(1.0 / 60.0);
+        }
+    }
+
+    /// 30 threads in `flaky-tests`, the longest listed channel: more than a phone shows.
+    fn long_channel(fake: &crate::fixtures::Fake) {
         let mut all: serde_json::Value =
             serde_json::from_str(crate::fixtures::topics::THREADS).unwrap();
         let first = all["topics"][0].clone();
@@ -308,15 +348,93 @@ mod tests {
             .collect();
         all["topics"] = rows.into();
         let page = crate::fixtures::topics::page(&all.to_string(), "work=flaky-tests");
-        let mut rt = measuring_with(Measure::Scrolling, |fake| {
-            fake.serve("/api/topics?work=flaky-tests&state=any&order=started", page)
+        fake.serve("/api/topics?work=flaky-tests&state=any&order=started", page);
+    }
+
+    /// With `scrolling`, the app waits for Home, opens the longest channel, and once its threads
+    /// are read and laid out starts its trips, turning round each time. The line comes with the
+    /// first trip, not before.
+    #[test]
+    fn scrolling_opens_the_longest_channel_and_turns_round() {
+        let (mut rt, rec) = measuring(Measure::Scrolling, long_channel);
+        rt.update(|st, _| home::refresh(st));
+        let start = std::time::Instant::now();
+        while !matches!(step_of(&mut rt), Step::In { .. }) {
+            assert!(
+                rec.said.borrow().is_empty(),
+                "said before the first trip: {:?}",
+                step_of(&mut rt)
+            );
+            rt.frame(1.0 / 60.0);
+            assert!(start.elapsed().as_secs() < 20, "never began");
+        }
+        assert_eq!(*rec.said.borrow(), ["measuring scrolling"]);
+        until(&mut rt, |st| {
+            matches!(
+                st.measure.as_ref().map(|r| r.step),
+                Some(Step::In { up: true, .. })
+            )
         });
+        assert!(read(&mut rt, |st| matches!(st.top(), Screen::Channel(_))));
+        assert_eq!(*rec.said.borrow(), ["measuring scrolling"], "said once");
+        assert_eq!(rec.exit.get(), None);
+    }
+
+    /// `hidden` and `minimised` each ask the window once, only after Home's first read, and say
+    /// the line only once Rune shows the window in the state, so a script that waits for the line
+    /// measures the state.
+    #[test]
+    fn hidden_and_minimised_ask_once_and_say_when_the_state_is_seen() {
+        for state in [Measure::Hidden, Measure::Minimised] {
+            let (mut rt, rec) = measuring(state, |_| ());
+            // Before Home has read, nothing is asked or said.
+            frames(&mut rt, 5);
+            assert!(rec.asked.borrow().is_empty(), "{state:?} before the read");
+            rt.update(|st, _| home::refresh(st));
+            until(&mut rt, home_settled);
+            until(&mut rt, |st| {
+                st.measure.as_ref().unwrap().step == Step::Asked
+            });
+            frames(&mut rt, 30);
+            let op = if state == Measure::Hidden {
+                "hide"
+            } else {
+                "minimise"
+            };
+            assert_eq!(*rec.asked.borrow(), [op], "{state:?} asked once");
+            assert!(rec.said.borrow().is_empty(), "{state:?} said before seen");
+            // The window shows the state.
+            match state {
+                Measure::Hidden => {
+                    rt.update(|st, _| visible(st, true));
+                    assert!(rec.said.borrow().is_empty(), "shown is not hidden");
+                    rt.update(|st, tx| crate::ui::mac::shown(st, false, tx));
+                }
+                _ => {
+                    rec.minimised.set(true);
+                    frames(&mut rt, 30);
+                }
+            }
+            assert_eq!(*rec.said.borrow(), [format!("measuring {}", state.name())]);
+            // Once said, nothing more is asked or said.
+            rt.update(|st, _| visible(st, false));
+            frames(&mut rt, 30);
+            assert_eq!(rec.said.borrow().len(), 1, "{state:?} said once");
+            assert_eq!(*rec.asked.borrow(), [op], "{state:?} asked once");
+            assert_eq!(step_of(&mut rt), Step::Done);
+        }
+    }
+
+    /// `scrolling` moves the viewport of the open channel's list from its foot to its top and
+    /// back, over and over: the offset follows the trips, not just the run's own bookkeeping.
+    #[test]
+    fn scrolling_moves_the_channel_list_from_foot_to_top_and_back() {
+        let (mut rt, _) = measuring(Measure::Scrolling, long_channel);
         rt.update(|st, _| home::refresh(st));
         until(&mut rt, |st| {
             matches!(st.measure.as_ref().map(|r| r.step), Some(Step::In { .. }))
         });
-        let offset =
-            |rt: &mut rune::Runtime<State>| rt.scroll_offset_f64("channel-list").map(|o| o.1);
+        let offset = |rt: &mut Rt| rt.scroll_offset_f64("channel-list").map(|o| o.1);
         let foot = rt.scroll_max_f64("channel-list").map_or(0.0, |m| m.1);
         assert!(foot > 100.0, "the channel is long enough to scroll: {foot}");
         // Where the list rests over three trips' time: each end it reaches, in order.
@@ -338,6 +456,80 @@ mod tests {
             "{ends:?}"
         );
         assert!(ends.contains(&"top") && ends.contains(&"foot"), "{ends:?}");
+    }
+
+    /// With no list taller than its view (an empty Home, or short lists) `scrolling` does not
+    /// wait and does not say it measures: it says it is unavailable and exits 3.
+    #[test]
+    fn scrolling_with_no_list_that_scrolls_is_unavailable() {
+        let empty = |fake: &crate::fixtures::Fake| {
+            let mut empty: serde_json::Value =
+                serde_json::from_str(crate::fixtures::nav::NAV).unwrap();
+            empty["works"] = serde_json::json!([]);
+            empty["general"]["open"] = 0.into();
+            fake.serve("/api/nav", empty.to_string());
+            let none = crate::fixtures::topics::page("{\"topics\":[]}", "general=1");
+            fake.serve("/api/topics?general=1&state=any&order=started", none);
+        };
+        // An empty Home, and the fixture's own short channels.
+        for (name, serve) in [
+            (
+                "empty",
+                Box::new(empty) as Box<dyn FnOnce(&crate::fixtures::Fake)>,
+            ),
+            ("short", Box::new(|_: &crate::fixtures::Fake| ())),
+        ] {
+            let (mut rt, rec) = measuring(Measure::Scrolling, serve);
+            rt.update(|st, _| home::refresh(st));
+            let start = std::time::Instant::now();
+            while rec.exit.get().is_none() {
+                rt.frame(1.0 / 60.0);
+                assert!(start.elapsed().as_secs() < 20, "{name}: no answer");
+            }
+            assert_eq!(rec.exit.get(), Some(3), "{name}");
+            assert_eq!(
+                *rec.said.borrow(),
+                ["measuring scrolling: unavailable, no list scrolls"],
+                "{name}"
+            );
+            frames(&mut rt, 600);
+            assert_eq!(rec.said.borrow().len(), 1, "{name}: nothing more said");
+            assert_eq!(step_of(&mut rt), Step::Done);
+        }
+    }
+
+    /// `--measure-state` reaches the run through the path `main` takes it: the flags parsed, the
+    /// app started on them. A copy with `scrolling` opens the longest channel with no test setting
+    /// the run by hand.
+    #[test]
+    fn the_flag_reaches_the_run_through_the_startup_path() {
+        use std::sync::Arc;
+
+        use crate::ui_tests::{device_for, runtime_args};
+
+        let dir = std::env::temp_dir().join(format!("yard-app-measure-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        rune::prefs::Prefs::at(dir.join("prefs.json"))
+            .set("origin", KEPT)
+            .unwrap();
+        let fake = Arc::new(crate::fixtures::Fake::console());
+        long_channel(&fake);
+        let arg = dir.to_str().unwrap();
+        let args = ["--data-dir", arg, "--measure-state", "scrolling"];
+        let mut rt = runtime_args(&fake, &args, device_for(PHONE), PHONE);
+        assert_eq!(
+            read(&mut rt, |st| st.measure.as_ref().map(|r| r.state)),
+            Some(Measure::Scrolling)
+        );
+        until(&mut rt, |st| {
+            matches!(st.measure.as_ref().map(|r| r.step), Some(Step::In { .. }))
+        });
+        assert!(read(&mut rt, |st| matches!(st.top(), Screen::Channel(_))));
+        // Without the flag, no run.
+        let mut rt = runtime_args(&fake, &["--data-dir", arg], device_for(PHONE), PHONE);
+        assert!(read(&mut rt, |st| st.measure.is_none()));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

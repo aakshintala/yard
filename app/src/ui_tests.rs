@@ -109,7 +109,7 @@ pub(crate) fn runtime_args(
     device: Device,
     size: (f32, f32),
 ) -> Runtime<State> {
-    let flags = Flags::parse(args.iter().map(|a| a.to_string())).unwrap();
+    let flags = Flags::parse(args.iter().map(std::ffi::OsString::from)).unwrap();
     let mut rt = headless(ui::start(Arc::clone(fake) as _, device, flags), size);
     rt.frame(0.0);
     rt

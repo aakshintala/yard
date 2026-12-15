@@ -1246,3 +1246,5 @@
 2635 yard/src/import.rs
 # t-763: the merge of main (base 1822 lines) and this branch's runtime_args, which starts the app from its arguments for the --data-dir tests
 1840 app/src/ui_tests.rs
+# t-763: the channel's list reports how far it scrolls (reach), so --measure-state scrolling can say no list scrolls instead of measuring nothing
+2200 app/src/ui/channel.rs

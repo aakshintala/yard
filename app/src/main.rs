@@ -6,7 +6,7 @@ use yard_app::ui::{self, APP_ID, Device};
 
 fn main() {
     // The app's own flags; the rest are Rune's (`app.md`, The toolkit).
-    let flags = match Flags::parse(std::env::args().skip(1)) {
+    let flags = match Flags::parse(std::env::args_os().skip(1)) {
         Ok(flags) => flags,
         Err(e) => {
             eprintln!("yard-app: {e}");

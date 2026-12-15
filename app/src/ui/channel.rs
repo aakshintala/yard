@@ -5,10 +5,12 @@
 //! threads and those that need the owner. The box at the foot starts a thread there.
 
 use crate::ui::Fit as _;
+use std::cell::Cell;
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::Arc;
 
-use rune::{El, KeyEvent, ScrollSpec, TextEdit, Tx, col, el, row, text};
+use rune::{El, KeyEvent, ScrollPos, ScrollSpec, TextEdit, Tx, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, Kit};
 use serde::{Deserialize, Serialize};
 
@@ -188,6 +190,8 @@ pub struct Channel {
     /// Layouts of the list since its rows last changed. The first places the list before it
     /// sticks to the bottom, so the top is not taken as reached until the second.
     laid: u8,
+    /// How far the list can scroll, as the last layout since its rows changed reported it.
+    reach: Rc<Cell<Option<f32>>>,
     /// The console its rows were read from: the root's images are read from there.
     origin: String,
 }
@@ -220,8 +224,15 @@ impl Channel {
             rects: HashMap::new(),
             stepped: None,
             laid: 0,
+            reach: Rc::default(),
             origin: String::new(),
         }
+    }
+
+    /// The rows changed: the list is laid out again before it is measured.
+    fn relaid(&mut self) {
+        self.laid = 0;
+        self.reach.set(None);
     }
 
     /// A box as a new one starts in this place.
@@ -275,6 +286,12 @@ fn find(st: &mut State) -> Option<&mut Channel> {
             Screen::Channel(c) => Some(c),
             _ => None,
         })
+}
+
+/// How far the open channel's list scrolls (`0` when no taller than its view), once it is laid
+/// out with its rows.
+pub(super) fn list_reach(st: &mut State) -> Option<f32> {
+    find(st).and_then(|c| c.reach.get())
 }
 
 /// Opens `place` from Home, and reads its threads.
@@ -455,12 +472,12 @@ fn landed(
             if rows != c.rows || next != c.next_before || !matches!(c.read, Read::Ready) {
                 c.rows = rows;
                 c.next_before = next;
-                c.laid = 0;
+                c.relaid();
             }
             c.read = Read::Ready;
         }
         (Ok(page), Some(_)) => {
-            c.laid = 0;
+            c.relaid();
             let mut rows = page.topics;
             rows.retain(|r| c.rows.iter().all(|o| o.id != r.id));
             rows.append(&mut c.rows);
@@ -470,7 +487,7 @@ fn landed(
         }
         // Older threads that fail to read stay unread; reaching the top again asks again.
         (Err(_), Some(_)) => {
-            c.laid = 0;
+            c.relaid();
             c.older = false
         }
         // A read again that fails keeps what is drawn.
@@ -924,12 +941,14 @@ fn list(c: &Channel, k: &Kit) -> El {
             }
         }
     }
+    let reach = Rc::clone(&c.reach);
     col()
         .key("channel-list")
         .w_full()
         .grow(1.0)
         .min_h(0.0)
         .scroll(ScrollSpec::stick_bottom())
+        .on_scroll_offset(move |at: ScrollPos| reach.set(Some(at.max[1])))
         .on_layout(|st: &mut State, rect: [f32; 4]| {
             if let Some(c) = find(st) {
                 c.view = Some(rect);

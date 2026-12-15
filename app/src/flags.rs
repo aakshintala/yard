@@ -2,6 +2,7 @@
 //! the app writes under `<dir>`, and `--measure-state <state>` puts the app's own window in a
 //! state to measure (`app-footprint.md`, How to measure). Every other argument is Rune's.
 
+use std::ffi::OsString;
 use std::path::PathBuf;
 
 use rune::prefs::Prefs;
@@ -37,38 +38,46 @@ pub struct Flags {
 
 /// A flag's value: the next argument, unless that is another flag. `--data-dir --measure-state
 /// scrolling` is a missing directory, not a directory called `--measure-state`.
-fn value<I: Iterator<Item = String>>(
+fn value<I: Iterator<Item = OsString>>(
     args: &mut std::iter::Peekable<I>,
     need: &str,
-) -> Result<String, String> {
-    args.next_if(|a| !a.starts_with("--"))
+) -> Result<OsString, String> {
+    args.next_if(|a| !a.as_encoded_bytes().starts_with(b"--"))
         .ok_or_else(|| need.to_string())
 }
 
 impl Flags {
     /// Reads the app's flags out of `args` (without the program name), leaving the rest to Rune.
-    /// A flag with no value, or a state that is not one of the three, is an error.
-    pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Flags, String> {
+    /// A flag with no value, an empty directory, or a state that is not one of the three, is an
+    /// error. A directory is taken as given, in any bytes the machine's paths hold; a relative
+    /// one is made absolute against the current directory here, once.
+    pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Flags, String> {
         let mut flags = Flags::default();
         let mut args = args.into_iter().peekable();
         while let Some(arg) = args.next() {
-            match arg.as_str() {
-                "--data-dir" => {
-                    let dir = value(&mut args, "--data-dir needs a directory")?;
-                    flags.data_dir = Some(PathBuf::from(dir));
+            match arg.to_str() {
+                Some("--data-dir") => {
+                    let need = "--data-dir needs a directory";
+                    let dir = value(&mut args, need)?;
+                    if dir.is_empty() {
+                        return Err(need.to_string());
+                    }
+                    let dir = std::path::absolute(&dir).map_err(|e| format!("--data-dir: {e}"))?;
+                    flags.data_dir = Some(dir);
                 }
-                "--measure-state" => {
+                Some("--measure-state") => {
                     let state = value(
                         &mut args,
                         "--measure-state needs hidden, minimised or scrolling",
                     )?;
-                    flags.measure = Some(match state.as_str() {
-                        "hidden" => Measure::Hidden,
-                        "minimised" => Measure::Minimised,
-                        "scrolling" => Measure::Scrolling,
+                    flags.measure = Some(match state.to_str() {
+                        Some("hidden") => Measure::Hidden,
+                        Some("minimised") => Measure::Minimised,
+                        Some("scrolling") => Measure::Scrolling,
                         _ => {
                             return Err(format!(
-                                "--measure-state {state}: not hidden, minimised or scrolling"
+                                "--measure-state {}: not hidden, minimised or scrolling",
+                                state.to_string_lossy()
                             ));
                         }
                     });
@@ -94,7 +103,7 @@ mod tests {
     use super::*;
 
     fn parse(args: &[&str]) -> Result<Flags, String> {
-        Flags::parse(args.iter().map(|a| a.to_string()))
+        Flags::parse(args.iter().map(OsString::from))
     }
 
     #[test]
@@ -145,6 +154,43 @@ mod tests {
         assert_eq!(err, "--data-dir needs a directory");
         let err = parse(&["--measure-state", "--data-dir", "/tmp/x"]).unwrap_err();
         assert!(err.starts_with("--measure-state needs"), "{err}");
+    }
+
+    /// An empty directory (an unset shell variable) is not the current directory: it is refused
+    /// before the app reads or writes anything.
+    #[test]
+    fn an_empty_data_dir_is_an_error() {
+        assert_eq!(
+            parse(&["--data-dir", ""]),
+            Err("--data-dir needs a directory".to_string())
+        );
+        assert!(parse(&["--measure-state", "hidden", "--data-dir", ""]).is_err());
+    }
+
+    /// A relative directory is read against the current directory when the app starts, so a later
+    /// change of directory does not move it.
+    #[test]
+    fn a_relative_data_dir_is_made_absolute_once() {
+        let flags = parse(&["--data-dir", "measure/copy"]).unwrap();
+        let dir = flags.data_dir.unwrap();
+        assert!(dir.is_absolute(), "{dir:?}");
+        assert!(dir.ends_with("measure/copy"), "{dir:?}");
+        assert_eq!(dir, std::env::current_dir().unwrap().join("measure/copy"));
+    }
+
+    /// A macOS path need not be UTF-8: the directory is kept byte for byte.
+    #[cfg(unix)]
+    #[test]
+    fn a_data_dir_that_is_not_utf8_is_kept() {
+        use std::os::unix::ffi::{OsStrExt, OsStringExt};
+
+        let bytes = b"/tmp/yard-\xff-copy".to_vec();
+        let args = [
+            OsString::from("--data-dir"),
+            OsString::from_vec(bytes.clone()),
+        ];
+        let flags = Flags::parse(args).unwrap();
+        assert_eq!(flags.data_dir.unwrap().as_os_str().as_bytes(), &bytes[..]);
     }
 
     #[test]

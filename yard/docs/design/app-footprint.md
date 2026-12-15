@@ -20,7 +20,7 @@ Every step runs from a terminal on the Mac with no extra permission, against the
    /Applications/Yard.app/Contents/MacOS/yard-app --data-dir "$D" --measure-state hidden 2> "$TMPDIR/state.log" &
    P=$!
    ```
-   Wait for `yard-app: measuring hidden` in `$TMPDIR/state.log`, then run step 3 with the `$P` you captured at launch (skip its `pgrep`), and `kill $P` when done. Do the same with `minimised` and `scrolling`. Energy is `top`'s power column, which needs no sudo. The hour of normal use still needs a person.
+   Wait for `yard-app: measuring hidden` in `$TMPDIR/state.log`, then run step 3 with the `$P` you captured at launch (skip its `pgrep`), and `kill $P` when done. Do the same with `minimised` and `scrolling`. `hidden` is a window hide, not Command-H, until Rune has a whole-app hide (`app.md`, The toolkit), so it does not measure the state a user's Command-H leaves. `scrolling` exits 3 with `measuring scrolling: unavailable, no list scrolls` when no channel's list scrolls: measure against a console with a long channel. Energy is `top`'s power column, which needs no sudo. The hour of normal use still needs a person.
 
 For where malloc memory goes by caller, quit the app and start it with stack logging on, so every allocation from launch carries its stack: `MallocStackLogging=full /Applications/Yard.app/Contents/MacOS/yard-app &`. Then, with `P=$(pgrep -x yard-app)`:
 
@@ -109,7 +109,7 @@ Idle with the window open, over 30 samples of 2 seconds: CPU averages 0.3%, neve
 
 ## Not yet measured
 
-- OPEN: hidden, minimised and scrolling: footprint, CPU and energy. Step 4 now measures them with `--data-dir` and `--measure-state` (t-763); no run has been recorded yet. Before these flags a job could not press Command-H or Command-M: AppleScript through System Events waits on an Accessibility prompt, and `NSRunningApplication.hide()` from another process returned false.
+- OPEN: hidden, minimised and scrolling: footprint, CPU and energy. Step 4 now measures them with `--data-dir` and `--measure-state` (t-763); no run has been recorded yet, and t-826 records it on the Mac. The hidden row stays OPEN after that run until Rune has a whole-app hide: `--measure-state hidden` measures a window hide, not Command-H. Before these flags a job could not press Command-H or Command-M: AppleScript through System Events waits on an Accessibility prompt, and `NSRunningApplication.hide()` from another process returned false.
 - OPEN, t-753: measured sizes by owner. The tables above give measured totals and bounds from the code: the GPU memory, the heap by node size, avatars. What an attach cannot show is which texture or which caller owns a block: the per-resource trace and the malloc-caller history need a fresh start of the app, which a job could not do while the owner's copy is running, as a second copy shared its settings file; `--data-dir` now gives a copy its own (t-763).
 - OPEN: after an hour of normal use (channels, threads, images open). This is the number that shows whether the store of posts, the image cache or the glyph atlas grows without bound.
 

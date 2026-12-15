@@ -920,9 +920,9 @@ pub fn app_with(fetch: Arc<dyn Fetch>, prefs: Prefs, device: Device, flags: Flag
     let clock = handle.clone();
     let count = handle.clone();
     app.init(move || {
-        let mut st = State::new(fetch, prefs, device, Some(handle));
+        let mut st = State::new(fetch, prefs, device, Some(handle.clone()));
         st.keep_session = flags.data_dir.is_none();
-        st.measure = flags.measure.map(measure::Run::new);
+        st.measure = flags.measure.map(|m| measure::Run::new(m, Some(handle)));
         st
     })
     // A kept origin goes straight to Home, which reads once the first frame is up.
