@@ -176,3 +176,41 @@ fn a_receipt_from_pass_on_rerun_does_not_answer_a_check_under_flake_fail() {
     assert_eq!(drive(other, fail), Outcome::Done);
     assert_eq!(jobs_of(&world, JobKind::Check).len(), 1, "fail: no receipt");
 }
+
+/// A pass that died after recording a check job's sighting and before its
+/// verdict reads the same completed check again: the sighting is not
+/// counted twice, so one fail-then-pass cannot file a flake ticket.
+#[test]
+fn with_flake_fail_a_replayed_check_does_not_sight_its_test_twice() {
+    let script = |world: &World| {
+        let (state, output) = rerun_check(&[], &[FLAKY]);
+        world.jobs.script(JobKind::Check, state, output);
+    };
+    // The first run, to learn the check job's id.
+    let first = World::new();
+    let ticket = first.ticket(TicketKind::Task, &[]);
+    script(&first);
+    first.run_with(ticket, fail);
+    let events = first.store.events(ticket).unwrap();
+    let failed = events.iter().find(|e| e.name == "check.failed").unwrap();
+    let job = failed.payload["job"].as_i64().unwrap();
+
+    // The same run, with the sighting already on the record.
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    script(&world);
+    let sighted = Event::FlakeSeen {
+        test: FLAKY.to_string(),
+        commit: sha("c1"),
+        host: "test-host".to_string(),
+        source: "local".to_string(),
+        job: Some(JobId(job)),
+    };
+    append(&world, ticket, &sighted);
+    world.run_with(ticket, fail);
+
+    let record = world.record(ticket);
+    assert!(record.contains(&"check.failed".to_string()), "{record:?}");
+    assert_eq!(sightings(&world, ticket).len(), 1, "{record:?}");
+    assert!(!record.contains(&"flake.filed".to_string()), "{record:?}");
+}
