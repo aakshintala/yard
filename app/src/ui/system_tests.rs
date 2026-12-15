@@ -832,7 +832,7 @@ fn a_fuel_shortage_row_and_a_full_host_row_scroll_to_their_sections() {
     ] {
         // A window too short to hold the page, so each section starts off screen, and tall
         // enough to hold Machines' two stacked host cards.
-        let (_, mut rt) = system(&body, (PHONE.0, 480.0));
+        let (_, mut rt) = system(&body, (PHONE.0, 520.0));
         let key = attention_row(&rt, says);
         assert!(!in_window(&rt, section), "{section} starts on screen");
         click(&mut rt, &key);
@@ -1100,6 +1100,69 @@ fn no_waits_moves_no_machine_row_and_changes_no_cards_height() {
             "{size:?}: a machine frame moved when the waits went to 0"
         );
     }
+}
+
+/// The frames of mac's Machines rows on a phone, each from the top of mac's block, and the
+/// block's height, with `waiting` tickets waiting on its lanes.
+fn mac_rows(fake: &Arc<Fake>, rt: &mut Runtime<State>, waiting: u32) -> (Vec<[f32; 4]>, f32) {
+    mac_rows_of(fake, rt, waiting, None)
+}
+
+/// `mac_rows` with `lanes` slots on mac, when given.
+fn mac_rows_of(
+    fake: &Arc<Fake>,
+    rt: &mut Runtime<State>,
+    waiting: u32,
+    lanes: Option<u32>,
+) -> (Vec<[f32; 4]>, f32) {
+    let body = edited(SYSTEM, |v| {
+        v["hosts"][1]["waiting"]["lanes"] = waiting.into();
+        if let Some(n) = lanes {
+            v["hosts"][1]["lanes"] = n.into();
+        }
+    });
+    fake.serve("/api/system", &body);
+    rt.update(|st, _| super::system::refresh(st));
+    until(rt, settled);
+    rt.update(|_, tx| tx.scroll_into_view_in("system-list", "machine-mac"));
+    rt.frame(1.0 / 60.0);
+    let [x, y, _, h] = rect(rt, "machine-mac");
+    let shown = texts(rt).contains(&format!("+{waiting} waiting"));
+    assert_eq!(shown, waiting > 0, "{:?}", texts(rt));
+    let rows = ["lanes", "builds", "jobs", "disk", "memory", "worker"]
+        .map(|r| {
+            let [rx, ry, w, rh] = rect(rt, &format!("machine-mac-row-{r}"));
+            [rx - x, ry - y, w, rh]
+        })
+        .to_vec();
+    (rows, h)
+}
+
+#[test]
+fn a_phones_machines_rows_stay_put_as_waits_come_and_go() {
+    let (fake, mut rt) = system(SYSTEM, PHONE);
+    let (before, height) = mac_rows(&fake, &mut rt, 0);
+    // Six rows, one under the other, with their values in one column.
+    for pair in before.windows(2) {
+        assert!(pair[1][1] >= pair[0][1] + pair[0][3], "{before:?}");
+    }
+    let value = |r: &str| rect(&rt, &format!("machine-mac-{r}"))[0];
+    assert_eq!(value("lanes"), value("builds"));
+    let (waits, waits_height) = mac_rows(&fake, &mut rt, 3);
+    assert_eq!(waits_height, height, "the host's block changes height");
+    assert_eq!(waits[0][3], before[0][3], "the Lanes row changes height");
+    assert_eq!(waits[1..], before[1..], "a row below Lanes moves");
+    let (after, after_height) = mac_rows(&fake, &mut rt, 0);
+    assert_eq!((after, after_height), (before, height));
+}
+
+#[test]
+fn a_phones_wait_text_does_not_wrap_even_with_many_dots() {
+    let (fake, mut rt) = system(SYSTEM, PHONE);
+    let (before, height) = mac_rows_of(&fake, &mut rt, 0, Some(22));
+    let (waits, waits_height) = mac_rows_of(&fake, &mut rt, 1, Some(22));
+    assert_eq!(waits_height, height, "the host's block changes height");
+    assert_eq!(waits, before, "a row changes with the wait");
 }
 
 /// The colour at the point `(x, y)`, in points, of what is drawn.

@@ -926,6 +926,7 @@ fn machines(sys: &client::System, width: f32, down: Option<i64>, at: i64, k: &Ki
         for (label, value, waiting) in rows {
             card = card.child(
                 row()
+                    .key(format!("{key}-row-{}", label.to_lowercase()))
                     .w_full()
                     .gap(8.0)
                     .child(
