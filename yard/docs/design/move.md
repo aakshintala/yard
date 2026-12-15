@@ -59,7 +59,7 @@ kind = { "bug" = "bug", "enhancement" = "task", "test-only" = "task" }
 diagnose_first = [{ title_prefix = "Flaky tests:" }]
 skip_labels = ["security"]
 default_kind = "task"
-triage = "surveyor"            # takes gates, unlabelled and unmapped parks
+triage = "design"              # takes gates, unlabelled and unmapped parks; unset, [console] triage
 scheduler = "flywheel"         # takes a park file with no for: line
 blocked_marker = '(?i)\bblock(s|ed|er|ing)?\b'
 ```
@@ -106,7 +106,7 @@ An issue with several mapped labels. Of its state labels the most cautious wins:
 
 Two open issues that block each other cannot both have an edge, since the store takes none that closes a cycle. The lower is written first with an `issue` hold on the other, and is parked `imported` for the triage role with `seen` naming both, so a person decides which waits.
 
-The roles the import names are config: `triage` (default `surveyor`) and `scheduler` (default `flywheel`); `unmapped_blocker` defaults to the triage role.
+The roles the import names are config: `triage` and `scheduler` (default `flywheel`); `unmapped_blocker` defaults to the triage role. `triage` is optional: unset, the repo's triage role is `[console] triage`, and with no console `surveyor` (D-741-1). The same role takes the repo's imported parks, its outside-comment topics, its bugs' milestone asks (order.md section 7) and its unclaimed `spec_gap` parks (parks.md section 2), all resolved by one function, `Config::repo_triage`. A repo's own key comes first because `[console] triage` places the owner's threads across every project, while a repo's triage belongs with that repo's design role.
 
 Blockers that are not tickets. Most of a large repo's blocked issues wait on something that happens by itself, and a topic each for a role would be fifty topics nobody needs. A blocker rule is a pattern over a blocking sentence and what to do:
 

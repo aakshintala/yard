@@ -70,6 +70,7 @@ pub fn poll(
     let Some(settings) = config.repos.get(repo) else {
         return Ok(polled);
     };
+    let triage = config.repo_triage(repo);
     let since = store.poll_since(repo, settings.only_label.as_deref())?;
     let issues = github.issues_since(repo, since.as_deref())?;
     let mut cursor = since;
@@ -101,9 +102,8 @@ pub fn poll(
                     continue;
                 }
                 None => {
-                    let imported = polled_ticket(settings, repo, issue);
-                    let Some(ticket) = store.import_ticket(&imported, &settings.import.triage)?
-                    else {
+                    let imported = polled_ticket(settings, repo, triage, issue);
+                    let Some(ticket) = store.import_ticket(&imported, triage)? else {
                         continue;
                     };
                     polled.made.push(ticket.id);
@@ -111,7 +111,7 @@ pub fn poll(
                 }
             },
         };
-        if let Some(topic) = ticketed(store, settings, github, repo, id, found, clean)? {
+        if let Some(topic) = ticketed(store, settings, triage, github, repo, id, found, clean)? {
             polled.topics.push(topic);
         }
     }
@@ -193,9 +193,11 @@ pub fn quiet_close(
 
 /// Bring one issue that has a ticket into the store, and put yard's side
 /// back on the issue. Returns the topic opened with outside comments.
+#[allow(clippy::too_many_arguments)]
 fn ticketed(
     store: &Store,
     settings: &Repo,
+    triage: &str,
     github: &dyn GitHub,
     repo: &str,
     id: TicketId,
@@ -243,7 +245,7 @@ fn ticketed(
         {
             store.reopen_quiet(id, YARDD)?;
         }
-        outside_topic(store, settings, &store.ticket(id)?, issue, &new)
+        outside_topic(store, settings, triage, &store.ticket(id)?, issue, &new)
     })?;
     let mut ticket = store.ticket(id)?;
     // An internal ticket is never published, whatever issue number it holds.
@@ -301,7 +303,7 @@ fn ticketed(
                 .0;
         }
     } else if edited {
-        keep_replaced(store, settings, repo, id, issue, &found.updated_at)?;
+        keep_replaced(store, triage, repo, id, issue, &found.updated_at)?;
     }
     write_back(github, settings, repo, issue, &ticket, clean)?;
     store.set_published(id, &published(&ticket))?;
@@ -602,6 +604,7 @@ const YARD_MARK: &str = "<!-- yard:";
 fn outside_topic(
     store: &Store,
     settings: &Repo,
+    triage: &str,
     ticket: &Ticket,
     issue: &Issue,
     new: &[&IssueComment],
@@ -629,7 +632,7 @@ fn outside_topic(
     }
     let headline = outside_comments_headline(issue.number);
     Ok(Some(triage_topic(
-        store, settings, ticket.id, body, &headline,
+        store, triage, ticket.id, body, &headline,
     )?))
 }
 
@@ -637,7 +640,7 @@ fn outside_topic(
 /// text in `body` and `headline` for a brief to show.
 fn triage_topic(
     store: &Store,
-    settings: &Repo,
+    triage: &str,
     ticket: TicketId,
     body: String,
     headline: &str,
@@ -645,7 +648,7 @@ fn triage_topic(
     let post = store.new_post_headed(
         &NewPost {
             sender: YARDD.to_string(),
-            addressee: Some(settings.import.triage.clone()),
+            addressee: Some(triage.to_string()),
             kind: PostKind::Note,
             ticket: Some(ticket),
             reply_to: None,
@@ -663,7 +666,7 @@ fn triage_topic(
 /// row and posts nothing more.
 fn keep_replaced(
     store: &Store,
-    settings: &Repo,
+    triage: &str,
     repo: &str,
     ticket: TicketId,
     issue: &Issue,
@@ -683,7 +686,7 @@ fn keep_replaced(
         );
         triage_topic(
             store,
-            settings,
+            triage,
             ticket,
             body,
             &replaced_text_headline(issue.number),
@@ -785,7 +788,14 @@ pub fn publish(
         }
         filed?;
     }
-    publish_changes(store, settings, github, repo, clean)
+    publish_changes(
+        store,
+        settings,
+        config.repo_triage(repo),
+        github,
+        repo,
+        clean,
+    )
 }
 
 /// How long one sync's claim on filing a ticket's issue holds, if the sync
@@ -869,6 +879,7 @@ fn file_issue(
 fn publish_changes(
     store: &Store,
     settings: &Repo,
+    triage: &str,
     github: &dyn GitHub,
     repo: &str,
     clean: Clean<'_>,
@@ -924,7 +935,7 @@ fn publish_changes(
             }
             keep_replaced(
                 store,
-                settings,
+                triage,
                 repo,
                 ticket.id,
                 &remote.issue,
