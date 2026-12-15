@@ -235,7 +235,9 @@ fn every_post_is_refused_to_a_lane_under_every_enforce() {
         "post", "--from", "surveyor", "--to", "flywheel", "--kind", "note", "--text", "x",
     ];
     row(&other, &facts, "yyyyy----");
-    assert!(always_applied(&command(&other)));
+    // A post to a role is a lane's refusal alone, which `Server::refuse`
+    // holds whatever `enforce`; for any other caller it follows `enforce`.
+    assert!(!always_applied(&command(&other)));
 }
 
 /// The import is admin or a role, under every `enforce` value.

@@ -122,7 +122,8 @@ pub struct Thread {
     pub id: u64,
     pub title: String,
     pub state: String,
-    #[serde(default)]
+    /// The thread's subscribers (the console's `subscribers`; `members` before subscriptions).
+    #[serde(default, alias = "subscribers")]
     pub members: Vec<String>,
     /// Who owes the next move: `owner` among them while a question waits for the owner.
     #[serde(default)]

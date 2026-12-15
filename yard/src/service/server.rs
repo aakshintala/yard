@@ -447,6 +447,13 @@ impl Server {
                 "{name} may not mark a ticket as fixing main"
             )));
         }
+        // A lane never posts: its text can come from a repository
+        // (console-api.md, The board, "Who may post").
+        if name.starts_with("lane:") && matches!(command, Command::Post(_)) {
+            return Err(CliError::Service(format!(
+                "{name} may not post to the board: a lane asks through its job's result"
+            )));
+        }
         // Nor files a ticket with a host mark, as it may not run `ticket mark`.
         if name.starts_with("lane:") && authz::sets_host_mark(command) {
             return Err(CliError::Service(format!(

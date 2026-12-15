@@ -961,13 +961,18 @@ pub fn always_applied(command: &Command) -> bool {
     if sets_host_mark(command) {
         return true;
     }
-    // A lane never posts (console-api.md, The board, "Who may post"): its
-    // text can come from a repository, so the refusal holds whatever
-    // `enforce`. A note to the lane is the same row.
+    // A note to the lane reaches a running job as a message from yard
+    // (`docs/design/harness.md` section 2): never a lane's, whatever
+    // `enforce`. A lane's own post is refused in `Server::refuse`
+    // (console-api.md, The board, "Who may post").
+    if let Command::Post(PostArgs { to: Some(to), .. }) = command
+        && to == crate::store::LANE
+    {
+        return true;
+    }
     matches!(
         command,
-        Command::Post(_)
-            | Command::Token { .. }
+        Command::Token { .. }
             | Command::Owner { .. }
             | Command::Push { .. }
             | Command::Job { .. }
