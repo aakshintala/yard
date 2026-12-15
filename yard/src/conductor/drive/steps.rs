@@ -275,6 +275,20 @@ impl Conductor<'_> {
                 logs: Vec::new(),
             }));
         }
+        // A repo that turned reruns off parks a failed check as it is: the
+        // ruling on the park is its fix round (repos.md section 2).
+        if !self.config().rerun_failed_checks {
+            let failed = failed_names(pr);
+            return Err(Halt::Park(ParkReport {
+                step: next_step(self.shape(ticket), facts),
+                reason: ParkReason::CiFailed,
+                seen: format!(
+                    "failed checks, not rerun (rerun_failed_checks is off): {}",
+                    failed.join(", ")
+                ),
+                logs: Vec::new(),
+            }));
+        }
         let commit = need(&facts.pushed, "a pushed commit")?.clone();
         let github = self.github.for_ticket(ticket.id);
         match github.rerun_failed(&ticket.repo, &commit)? {
@@ -291,15 +305,7 @@ impl Conductor<'_> {
             }
             Rerun::NotYet => Err(Halt::Wait(Step::WaitCi, Wait::FailedRunNotDone)),
             Rerun::Refused(reason) => {
-                let failed: Vec<&str> = match pr {
-                    Some(PrRead::Ready(snapshot)) => snapshot
-                        .checks
-                        .iter()
-                        .filter(|check| check.state == CheckState::Failed)
-                        .map(|check| check.name.as_str())
-                        .collect(),
-                    _ => Vec::new(),
-                };
+                let failed = failed_names(pr);
                 Err(Halt::Park(ParkReport {
                     step: next_step(self.shape(ticket), facts),
                     reason: ParkReason::CiFailed,
@@ -1148,4 +1154,17 @@ fn names_the_failure(text: &str) -> bool {
         .strip_prefix('`')
         .and_then(|rest| rest.split_once("`:"))
         .is_some_and(|(command, error)| !command.trim().is_empty() && !error.trim().is_empty())
+}
+
+/// The names of the failed checks on a ready read; none on any other.
+fn failed_names(pr: Option<&PrRead>) -> Vec<&str> {
+    match pr {
+        Some(PrRead::Ready(snapshot)) => snapshot
+            .checks
+            .iter()
+            .filter(|check| check.state == CheckState::Failed)
+            .map(|check| check.name.as_str())
+            .collect(),
+        _ => Vec::new(),
+    }
 }

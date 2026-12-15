@@ -155,6 +155,7 @@ impl Facts {
                 | Event::QuestionsAnswered { .. }
                 | Event::QuestionAnswered { .. }
                 | Event::FindingsSettled { .. }
+                | Event::FindingsCauseSet { .. }
                 | Event::CloseRequested { .. }
                 | Event::RoundsAcknowledged { .. }
                 | Event::SecondReviewApproved { .. }
@@ -843,6 +844,15 @@ impl Facts {
                     facts.open_findings.retain(|id| !findings.contains(id));
                     facts.surveyor.retain(|id| !findings.contains(id));
                     facts.left_open.retain(|(id, _)| !findings.contains(id));
+                }
+                // A role corrected the findings' cause: an `environment`
+                // one put right no longer parks the fix (t-757).
+                Event::FindingsCauseSet {
+                    findings, cause, ..
+                } => {
+                    for finding in findings {
+                        facts.set_cause(*finding, *cause);
+                    }
                 }
                 Event::MergeRefused {
                     commit, message, ..

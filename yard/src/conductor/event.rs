@@ -550,6 +550,16 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cause: Option<Cause>,
     },
+    /// A role corrected the cause of open findings (`yard finding cause`,
+    /// review-rounds.md section 1d): each takes `cause` from then on.
+    /// `ruling` names the decision that holds the reason.
+    #[serde(rename = "findings.cause_set")]
+    FindingsCauseSet {
+        findings: Vec<FindingId>,
+        cause: Cause,
+        by: String,
+        ruling: String,
+    },
     #[serde(rename = "merge.done")]
     Merged { pr: PrNumber, commit: CommitSha },
     /// GitHub refused to merge the PR at `commit` as it stands (405), saying
