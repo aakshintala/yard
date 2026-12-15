@@ -42,6 +42,7 @@
         "refused": null,
         "threads": 4
       },
+      "serves_none": null,
       "worker_token": null
     },
     {
@@ -70,6 +71,7 @@
         "refused": null,
         "threads": 2
       },
+      "serves_none": null,
       "worker_token": {
         "state": "not_issued"
       }
