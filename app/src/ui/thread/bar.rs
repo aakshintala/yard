@@ -32,6 +32,15 @@ fn place(t: &Thread, thread: &client::Thread) -> (String, Place) {
     )
 }
 
+/// The reply box's placeholder: "Message <place>" on iPhone (app.md, The box on iPhone), and
+/// "Reply" on the Mac or before the thread is read.
+pub(super) fn placeholder(t: &Thread, phone: bool) -> String {
+    match &t.read {
+        super::Read::Ready(thread) if phone => format!("Message {}", place(t, thread).0),
+        _ => "Reply".to_owned(),
+    }
+}
+
 /// The header: Back, "Thread" and the place, which opens it. No title (D-734-1).
 pub(super) fn bar(t: &Thread, thread: Option<&client::Thread>, back: bool, k: &Kit) -> El {
     let mut bar = row()
