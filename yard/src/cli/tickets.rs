@@ -553,6 +553,11 @@ pub(super) fn run_pass(
                 .get(&repo)
                 .and_then(|repo| repo.migrations.clone()),
             merge_lock_lease: env.config.merge_lock_lease(),
+            rerun_failed_checks: env
+                .config
+                .repos
+                .get(&repo)
+                .is_none_or(|repo| repo.rerun_failed_checks),
             pull_requests: env
                 .config
                 .repos

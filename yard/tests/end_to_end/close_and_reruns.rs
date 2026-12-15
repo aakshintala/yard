@@ -397,6 +397,29 @@ fn a_failed_check_is_rerun_once_and_a_second_failure_parks_with_its_name() {
     );
 }
 
+#[test]
+fn a_repo_with_reruns_off_parks_a_failed_check_with_no_rerun() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world.github.open_with(CheckState::Failed);
+    let mut conductor = world.conductor("lane-a");
+    conductor.config.rerun_failed_checks = false;
+    conductor.run(ticket).unwrap();
+    for _ in 0..2 {
+        let Outcome::Park(report) = conductor.run(ticket).unwrap().outcome else {
+            panic!("expected a park");
+        };
+        assert_eq!(report.step, Step::WaitCi);
+        assert_eq!(report.reason, ParkReason::CiFailed);
+        assert_eq!(
+            report.seen,
+            "failed checks, not rerun (rerun_failed_checks is off): ci"
+        );
+    }
+    assert_eq!(world.github.reruns(), Vec::<CommitSha>::new());
+    assert!(!world.record(ticket).contains(&"wait_ci.rerun".to_string()));
+}
+
 /// Every post addressed to the owner, of any kind and from anyone.
 fn owner_posts(world: &World) -> Vec<String> {
     world
