@@ -526,7 +526,12 @@ fn a_role_that_posted_a_minute_ago_is_not_silent() {
         }]
     );
     store
-        .new_post(&post("coordinator", "surveyor", PostKind::Note, "elsewhere"))
+        .new_post(&post(
+            "coordinator",
+            "surveyor",
+            PostKind::Note,
+            "elsewhere",
+        ))
         .unwrap();
     clock.advance(minute);
     assert_eq!(store.silent(&["coordinator"], 120).unwrap(), []);
@@ -1049,7 +1054,12 @@ fn a_post_by_the_role_in_another_topic_clears_an_older_owed_post() {
         .unwrap();
     clock.advance(minute * 200);
     store
-        .new_post(&post("coordinator", "owner", PostKind::Note, "unrelated topic"))
+        .new_post(&post(
+            "coordinator",
+            "owner",
+            PostKind::Note,
+            "unrelated topic",
+        ))
         .unwrap();
     clock.advance(minute);
     assert_eq!(store.silent(&["coordinator"], 120).unwrap(), []);
