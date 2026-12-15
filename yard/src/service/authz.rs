@@ -178,6 +178,7 @@ pub fn authorize(
                 Owner | ReviewWorker => refuse("create a ticket"),
                 Lane(_) if new.priority.is_some() => refuse("set a ticket's priority"),
                 Lane(_) if new.fixes_main => refuse("mark a ticket as fixing main"),
+                Lane(_) if new.host.is_some() => refuse("mark a ticket for a host"),
                 Worker(_) => refuse(
                     "create a ticket: yardd files flake and host tickets itself, in the \
                      conductor's pass",
@@ -937,9 +938,24 @@ pub fn marks_fixes_main(command: &Command) -> bool {
     }
 }
 
+/// Whether `command` files a ticket with a `host:` mark (`ticket new
+/// --host`). A lane is refused it under every `enforce` value, as it is
+/// `ticket mark` (`docs/design/identities.md`, section 3).
+pub fn sets_host_mark(command: &Command) -> bool {
+    matches!(
+        command,
+        Command::Ticket { command: TicketCommand::New(new) } if new.host.is_some()
+    )
+}
+
 /// Whether the design added `command`: its row holds under every `enforce`
 /// value. Every other command had a `warn` period.
 pub fn always_applied(command: &Command) -> bool {
+    // `ticket new --host` is `ticket mark` at filing: its row holds under
+    // every `enforce` value, for every caller the table refuses.
+    if sets_host_mark(command) {
+        return true;
+    }
     // A lane never posts (console-api.md, The board, "Who may post"): its
     // text can come from a repository, so the refusal holds whatever
     // `enforce`. A note to the lane is the same row.
