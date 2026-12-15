@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 
 use super::passkey::Admitted;
 use super::writes::Refusal;
-use super::{Answer, Console};
+use super::{Answer, Console, Request};
 use crate::store::{OWNER, Store, StoreError, TicketState};
 use crate::types::TicketId;
 
@@ -71,7 +71,51 @@ fn parse<T: serde::de::DeserializeOwned>(value: Value) -> Result<T, Refusal> {
         .map_err(|error| Refusal::new(400, format!("the body is not the JSON asked for: {error}")))
 }
 
+/// The break-glass pause page and its script (console-api.md, The page's end).
+const PAUSE: &str = include_str!("../../../console/pause.html");
+pub(super) const PAUSE_JS: &str = include_str!("../../../console/pause.js");
+
+/// The pause page's policy: its own script, reading and writing only its
+/// own origin, framed by nothing.
+const PAUSE_CSP: &str = "default-src 'none'; script-src 'self'; connect-src 'self'; \
+                         style-src 'unsafe-inline'; frame-ancestors 'none'; form-action 'none'; \
+                         base-uri 'none'";
+
+/// The pause page with no session: one button that signs in with the
+/// passkey; the script reloads the page once it has.
+const PAUSE_SIGN_IN: &str = "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\">\
+    <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\
+    <title>Yard: sign in to pause</title>\
+    <style>body{font:17px system-ui,sans-serif;margin:0 auto;padding:16px;max-width:560px}\
+    button{font:inherit;min-height:44px;padding:0 16px}</style>\
+    <h1>Sign in to pause or resume Yard.</h1>\
+    <p><button id=\"signin\" type=\"button\">Sign in with your passkey</button></p>\
+    <p id=\"status\" role=\"status\" aria-live=\"polite\"></p>\
+    <script src=\"/pause.js\"></script>";
+
 impl Console {
+    /// `GET /pause`: the break-glass pause page (console-api.md, The
+    /// page's end). A session gets the page; none gets the passkey sign-in,
+    /// as the file viewer does. `GET /pause.js` is its script, either way.
+    pub(super) fn pause_page(&self, request: &Request<'_>) -> Answer {
+        if request.path == "/pause.js" {
+            return Answer::asset("text/javascript; charset=utf-8", PAUSE_JS);
+        }
+        let signed_in = Store::open_configured(&self.config.get(), self.clock.clone())
+            .and_then(|store| self.signed_in(&store, request));
+        let mut answer = match signed_in {
+            Ok(true) => Answer::asset("text/html; charset=utf-8", PAUSE),
+            Ok(false) => Answer::new(401, "text/html; charset=utf-8", PAUSE_SIGN_IN),
+            Err(error) => {
+                eprintln!("yardd: console /pause: {error}");
+                return Answer::error(500, false);
+            }
+        };
+        answer.revalidate = true;
+        answer.csp = Some(PAUSE_CSP.to_string());
+        answer
+    }
+
     /// Answer a press of the button `action`, one of [`ACTIONS`], past
     /// [`Console::admit`].
     pub(super) fn action(
