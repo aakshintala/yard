@@ -50,7 +50,6 @@
       }
     ]
   },
-  "steps": [],
   "title": "Status bar shows the git branch of the focused pane",
   "tone": "normal",
   "rounds": 0,
@@ -66,5 +65,28 @@
   "fixes_main": false,
   "fixes_main_by": null,
   "fixes_main_why": null,
-  "waiting": null
+  "waiting": null,
+  "phases": [
+    {
+      "name": "Filed",
+      "state": "now",
+      "from": 1796190000000,
+      "to": null,
+      "outcome": "Ready, needs a plan first",
+      "steps": [
+        {
+          "at": 1796190000000,
+          "source": "yardd",
+          "kind": "filed",
+          "text": "Filed",
+          "post": null,
+          "stands_out": null,
+          "run": null,
+          "finding": null,
+          "reason": null
+        }
+      ]
+    }
+  ],
+  "closed_at": null
 }

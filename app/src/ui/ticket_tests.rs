@@ -104,13 +104,14 @@ fn facts_order(rt: &Runtime<State>) -> Vec<String> {
         .collect()
 }
 
-/// A fixture's flat steps as the one phase console ticket 73's read would give them.
+/// A fixture's steps, every phase's, folded into one phase named Work.
 fn phased(fake: &Fake, id: &str) -> usize {
     let mut d: Value = serde_json::from_str(DETAILS.iter().find(|(t, _, _)| *t == id).unwrap().1).unwrap();
-    let steps: Vec<Value> = d["steps"]
+    let steps: Vec<Value> = d["phases"]
         .as_array()
         .unwrap()
         .iter()
+        .flat_map(|p| p["steps"].as_array().unwrap().iter())
         .map(|s| json!({"at": s["at"], "source": "yard", "kind": "step", "text": s["text"], "stands_out": false}))
         .collect();
     let n = steps.len();

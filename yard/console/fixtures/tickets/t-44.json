@@ -82,63 +82,6 @@
       }
     ]
   },
-  "steps": [
-    {
-      "at": 1796198520000,
-      "text": "Claimed on the Mac",
-      "state": "done"
-    },
-    {
-      "at": 1796198700000,
-      "text": "Questions: 1, settled by flywheel",
-      "state": "done"
-    },
-    {
-      "at": 1796200860000,
-      "text": "Built",
-      "state": "done"
-    },
-    {
-      "at": 1796201400000,
-      "text": "Checked locally",
-      "state": "done"
-    },
-    {
-      "at": 1796201520000,
-      "text": "PR #49 opened",
-      "state": "done"
-    },
-    {
-      "at": 1796203680000,
-      "text": "CI green",
-      "state": "done"
-    },
-    {
-      "at": 1796204400000,
-      "text": "Code review: 3 findings",
-      "state": "done"
-    },
-    {
-      "at": 1796206920000,
-      "text": "Fixed; verify: 1 finding still open",
-      "state": "done"
-    },
-    {
-      "at": 1796218200000,
-      "text": "Code review round 2: 1 finding",
-      "state": "now"
-    },
-    {
-      "at": null,
-      "text": "Fix and verify",
-      "state": "todo"
-    },
-    {
-      "at": null,
-      "text": "Merge",
-      "state": "todo"
-    }
-  ],
   "title": "Replay a Mac lane's events after a network break",
   "tone": "normal",
   "rounds": 1,
@@ -195,5 +138,163 @@
   "fixes_main": false,
   "fixes_main_by": null,
   "fixes_main_why": null,
-  "waiting": null
+  "waiting": null,
+  "phases": [
+    {
+      "name": "Filed",
+      "state": "done",
+      "from": 1796190000000,
+      "to": 1796198520000,
+      "outcome": "Filed",
+      "steps": [
+        {
+          "at": 1796190000000,
+          "source": "yardd",
+          "kind": "filed",
+          "text": "Filed",
+          "post": null,
+          "stands_out": null,
+          "run": null,
+          "finding": null,
+          "reason": null
+        }
+      ]
+    },
+    {
+      "name": "Build",
+      "state": "done",
+      "from": 1796198520000,
+      "to": 1796204400000,
+      "outcome": "CI green",
+      "steps": [
+        {
+          "at": 1796198520000,
+          "source": "yardd",
+          "kind": "claim.done",
+          "text": "Claimed on the Mac",
+          "post": null,
+          "stands_out": null,
+          "run": null,
+          "finding": null,
+          "reason": null
+        },
+        {
+          "at": 1796198700000,
+          "source": "yardd",
+          "kind": "questions.done",
+          "text": "Questions: 1, settled by flywheel",
+          "post": null,
+          "stands_out": null,
+          "run": null,
+          "finding": null,
+          "reason": null
+        },
+        {
+          "at": 1796200860000,
+          "source": "yardd",
+          "kind": "build.done",
+          "text": "Built",
+          "post": null,
+          "stands_out": null,
+          "run": null,
+          "finding": null,
+          "reason": null
+        },
+        {
+          "at": 1796201400000,
+          "source": "yardd",
+          "kind": "check.done",
+          "text": "Checked locally",
+          "post": null,
+          "stands_out": null,
+          "run": null,
+          "finding": null,
+          "reason": null
+        },
+        {
+          "at": 1796201520000,
+          "source": "yardd",
+          "kind": "pr.opened",
+          "text": "PR #49 opened",
+          "post": null,
+          "stands_out": null,
+          "run": null,
+          "finding": null,
+          "reason": null
+        },
+        {
+          "at": 1796203680000,
+          "source": "yardd",
+          "kind": "ci.passed",
+          "text": "CI green",
+          "post": null,
+          "stands_out": null,
+          "run": null,
+          "finding": null,
+          "reason": null
+        }
+      ]
+    },
+    {
+      "name": "Review round 1",
+      "state": "done",
+      "from": 1796204400000,
+      "to": 1796206920000,
+      "outcome": "Code review: 3 findings",
+      "steps": [
+        {
+          "at": 1796204400000,
+          "source": "yardd",
+          "kind": "review.done",
+          "text": "Code review: 3 findings",
+          "post": null,
+          "stands_out": null,
+          "run": null,
+          "finding": null,
+          "reason": null
+        }
+      ]
+    },
+    {
+      "name": "Fix",
+      "state": "done",
+      "from": 1796206920000,
+      "to": 1796218200000,
+      "outcome": "Fixed; verify: 1 finding still open",
+      "steps": [
+        {
+          "at": 1796206920000,
+          "source": "yardd",
+          "kind": "fix.done",
+          "text": "Fixed; verify: 1 finding still open",
+          "post": null,
+          "stands_out": null,
+          "run": null,
+          "finding": null,
+          "reason": null
+        }
+      ]
+    },
+    {
+      "name": "Review round 2",
+      "state": "now",
+      "from": 1796218200000,
+      "to": null,
+      "outcome": "Review round 2",
+      "steps": [
+        {
+          "at": 1796218200000,
+          "source": "yardd",
+          "kind": "running",
+          "text": "Code review round 2: 1 finding",
+          "post": null,
+          "stands_out": null,
+          "run": null,
+          "finding": null,
+          "reason": null
+        }
+      ]
+    }
+  ],
+  "closed_at": null
 }

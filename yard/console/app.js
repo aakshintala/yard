@@ -2380,7 +2380,7 @@ function ticketChips(t) {
   return [urgent, ...(t.labels || []).map(l => `<span class="tag">${esc(l)}</span>`)].filter(Boolean).join(" ");
 }
 /* The ticket page, in the order the owner reads it: what it is and where it is, what it is for, what done means,
-   how review went, what its jobs spent, what was decided, the threads, then the steps (closed unless parked), then the links. */
+   how review went, what its jobs spent, what was decided, the threads, then the links. */
 function ticketView(t, [openTs, closedTs]) {
   let h = `<div class="l1"><span class="id">${esc(t.id)}</span> <span class="tag plain">${esc(t.repo)}</span>${(t.labels || []).map(l => ` <span class="tag">${esc(l)}</span>`).join("")}${t.host ? ` <span class="meta">on the ${esc(t.host)}</span>` : ""}</div>
     <div class="qtitle">${esc(t.title)}</div><div class="pos ${TONE[t.tone] || ""}">${esc(t.position)}</div>`;
@@ -2399,7 +2399,6 @@ function ticketView(t, [openTs, closedTs]) {
     ${replaced.length ? `<details class="replaced"><summary>Show replaced (${replaced.length})</summary><div class="list">${replaced.map(decisionRow).join("")}</div></details>` : ""}</div>`;
   h += runsCard(sess[runsSource(t.id)]);
   if (openTs && closedTs && (openTs.topics.length || closedTs.topics.length || older.length)) h += `<h3 class="sec" data-part="topics">Threads</h3>${topicList(openTs.topics.concat(closedTs.topics, older), "None.")}${olderButton(closedTs.next_before)}`;
-  if (t.steps.length) h += `<details class="card" data-part="steps"${t.park ? " open" : ""}><summary>Steps</summary><ol class="tl">${t.steps.map(s => `<li class="${s.state === "done" ? "" : esc(s.state)}"><span class="t">${hm(s.at)}</span><span class="dot" aria-hidden="true"></span><span class="what">${esc(s.text)}${s.state === "now" ? ' <span class="sr">(current)</span>' : ""}</span></li>`).join("")}</ol></details>`;
   const links = [];
   if (httpsOnly(t.pr_url)) links.push(`<a href="${esc(t.pr_url)}" target="_blank" rel="noopener noreferrer" data-ext="PR #${esc(t.pr)}">PR #${esc(t.pr)}</a>`);
   /* The pull request's files view (console-cards.md, Changes on a ticket's page); a diff drawn here waits for the app. */

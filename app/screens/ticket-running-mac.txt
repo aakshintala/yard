@@ -55,36 +55,44 @@ ticket-block "" 324 130 512 58 bg=#e0e0e0 ink=#202020
 - "☐" 324 430 9 21 bg=#e0e0e0 ink=#606060 label="Not done"
 - "No event is written twice" 341 430 495 21 bg=#e0e0e0 ink=#202020
 - "Activity" 324 479 51 21 bg=#e0e0e0 ink=#202020
-- "11 steps, 0 failures" 383 484 453 12 bg=#e0e0e0 ink=#606060
-- "2 Dec 08:02" 324 508 64 20 bg=#e0e0e0 ink=#808080
-- "Claimed on the Mac" 396 508 440 20 bg=#e0e0e0 ink=#606060
-- "2 Dec 08:05" 324 536 64 20 bg=#e0e0e0 ink=#808080
-- "Questions: 1, settled by flywheel" 396 536 440 20 bg=#e0e0e0 ink=#606060
-- "2 Dec 08:41" 324 564 62 20 bg=#e0e0e0 ink=#808080
-- "Built" 394 564 442 20 bg=#e0e0e0 ink=#606060
-- "2 Dec 08:50" 324 592 64 20 bg=#e0e0e0 ink=#808080
-- "Checked locally" 396 592 440 20 bg=#e0e0e0 ink=#606060
-- "2 Dec 08:52" 324 620 64 20 bg=#e0e0e0 ink=#808080
-- "PR #49 opened" 396 620 440 20 bg=#e0e0e0 ink=#606060
-- "2 Dec 09:28" 324 648 64 20 bg=#e0e0e0 ink=#808080
-- "CI green" 396 648 440 20 bg=#e0e0e0 ink=#606060
-- "2 Dec 09:40" 324 676 65 20 bg=#e0e0e0 ink=#808080
-- "Code review: 3 findings" 397 676 439 20 bg=#e0e0e0 ink=#606060
-- "2 Dec 10:22" 324 704 62 20 bg=#e0e0e0 ink=#808080
-- "Fixed; verify: 1 finding still open" 394 704 442 20 bg=#e0e0e0 ink=#606060
-- "2 Dec 13:30" 324 732 62 20 empty
-- "Code review round 2: 1 finding" 394 732 442 20 empty
-- "Fix and verify" 324 760 512 20 empty
-- "Merge" 324 788 512 20 empty
-- "Decisions" 324 836 65 21 empty
-- "2" 397 841 439 12 empty
-- "D-44-2: Replay sends events oldest first, one batch per 200 events." 324 865 512 20 empty
-- "Decided by Flywheel, ratified by Switchyard, replaced by D-44-3" 324 887 512 12 empty
-- "D-44-3: Replay sends events oldest first, one batch per 500 events." 324 907 512 20 empty
-- "Decided by Flywheel, ratified by Switchyard" 324 929 512 12 empty
-- "Sessions" 324 969 60 21 empty
-- "0" 392 974 444 12 empty
-- "No sessions yet." 324 998 512 20 empty
+- "10 steps, 0 failures" 383 484 453 12 bg=#e0e0e0 ink=#606060
+- "Expand all" 336 510 64 20 bg=#e0e0e0 ink=#202020
+- "✓" 324 544 12 20 bg=#e0e0e0 ink=#606060 label="done"
+- "Filed" 344 544 30 20 bg=#e0e0e0 ink=#202020
+- "Filed" 381 548 290 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 05:40 – 2 Dec 08:02" 679 548 140 12 bg=#e0e0e0 ink=#808080
+- "▸" 827 544 9 20 bg=#e0e0e0 ink=#808080
+- "✓" 324 580 12 20 bg=#e0e0e0 ink=#606060 label="done"
+- "Build" 344 580 31 20 bg=#e0e0e0 ink=#202020
+- "CI green" 382 584 289 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 08:02 – 2 Dec 09:40" 679 584 140 12 bg=#e0e0e0 ink=#808080
+- "▸" 827 580 9 20 bg=#e0e0e0 ink=#808080
+- "✓" 324 616 12 20 bg=#e0e0e0 ink=#606060 label="done"
+- "Review round 1" 344 616 93 20 bg=#e0e0e0 ink=#202020
+- "Code review: 3 findings" 445 620 229 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 09:40 – 2 Dec 10:22" 682 620 138 12 bg=#e0e0e0 ink=#808080
+- "▸" 827 616 9 20 bg=#e0e0e0 ink=#808080
+- "✓" 324 652 12 20 bg=#e0e0e0 ink=#606060 label="done"
+- "Fix" 344 652 18 20 bg=#e0e0e0 ink=#202020
+- "Fixed; verify: 1 finding still open" 370 656 307 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 10:22 – 2 Dec 13:30" 685 656 135 12 bg=#e0e0e0 ink=#808080
+- "▸" 827 652 9 20 bg=#e0e0e0 ink=#808080
+- "◉" 324 688 9 20 bg=#e0e0e0 ink=#202020 label="now"
+- "Review round 2" 341 688 96 20 bg=#e0e0e0 ink=#202020
+- "Review round 2" 444 692 305 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 13:30" 758 692 62 12 bg=#e0e0e0 ink=#808080
+- "▾" 827 688 9 20 bg=#e0e0e0 ink=#808080
+- "2 Dec 13:30" 348 720 62 20 empty
+- "Code review round 2: 1 finding" 418 720 418 20 empty
+- "Decisions" 324 768 65 21 empty
+- "2" 397 773 439 12 empty
+- "D-44-2: Replay sends events oldest first, one batch per 200 events." 324 797 512 20 empty
+- "Decided by Flywheel, ratified by Switchyard, replaced by D-44-3" 324 819 512 12 empty
+- "D-44-3: Replay sends events oldest first, one batch per 500 events." 324 839 512 20 empty
+- "Decided by Flywheel, ratified by Switchyard" 324 861 512 12 empty
+- "Sessions" 324 901 60 21 empty
+- "0" 392 906 444 12 empty
+- "No sessions yet." 324 930 512 20 empty
 ticket-rail "" 860 76 240 644 bg=#e0e0e0 ink=#202020
 - "State" 876 84 208 12 bg=#e0e0e0 ink=#606060
 - "◉" 876 98 9 20 bg=#e0e0e0 ink=#202020 label="Running"
@@ -96,5 +104,5 @@ ticket-rail "" 860 76 240 644 bg=#e0e0e0 ink=#202020
 - "Labels" 876 222 208 12 bg=#e0e0e0 ink=#606060
 - "improve" 876 236 208 20 bg=#e0e0e0 ink=#202020
 - "Filed" 876 268 208 12 bg=#e0e0e0 ink=#606060
-- "2 Dec 08:02" 876 282 208 20 bg=#e0e0e0 ink=#202020
+- "2 Dec 05:40" 876 282 208 20 bg=#e0e0e0 ink=#202020
 - "Changes" 876 314 55 20 bg=#e0e0e0 ink=#202020 label="Changes"

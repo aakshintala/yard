@@ -53,33 +53,6 @@
       }
     ]
   },
-  "steps": [
-    {
-      "at": 1796219520000,
-      "text": "Claimed on the box",
-      "state": "done"
-    },
-    {
-      "at": 1796219640000,
-      "text": "Questions: none",
-      "state": "done"
-    },
-    {
-      "at": 1796219700000,
-      "text": "Building (25 min so far)",
-      "state": "now"
-    },
-    {
-      "at": null,
-      "text": "Local check",
-      "state": "todo"
-    },
-    {
-      "at": null,
-      "text": "PR",
-      "state": "todo"
-    }
-  ],
   "title": "Scrollback search keeps the current match in view",
   "tone": "normal",
   "rounds": 0,
@@ -95,5 +68,70 @@
   "fixes_main": false,
   "fixes_main_by": null,
   "fixes_main_why": null,
-  "waiting": null
+  "waiting": null,
+  "phases": [
+    {
+      "name": "Filed",
+      "state": "done",
+      "from": 1796190000000,
+      "to": 1796219520000,
+      "outcome": "Filed",
+      "steps": [
+        {
+          "at": 1796190000000,
+          "source": "yardd",
+          "kind": "filed",
+          "text": "Filed",
+          "post": null,
+          "stands_out": null,
+          "run": null,
+          "finding": null,
+          "reason": null
+        }
+      ]
+    },
+    {
+      "name": "Build",
+      "state": "now",
+      "from": 1796219520000,
+      "to": null,
+      "outcome": "Building",
+      "steps": [
+        {
+          "at": 1796219520000,
+          "source": "yardd",
+          "kind": "claim.done",
+          "text": "Claimed on the box",
+          "post": null,
+          "stands_out": null,
+          "run": null,
+          "finding": null,
+          "reason": null
+        },
+        {
+          "at": 1796219640000,
+          "source": "yardd",
+          "kind": "questions.done",
+          "text": "Questions: none",
+          "post": null,
+          "stands_out": null,
+          "run": null,
+          "finding": null,
+          "reason": null
+        },
+        {
+          "at": 1796219700000,
+          "source": "yardd",
+          "kind": "running",
+          "text": "Building (25 min so far)",
+          "post": null,
+          "stands_out": null,
+          "run": null,
+          "finding": null,
+          "reason": null
+        }
+      ]
+    }
+  ],
+  "closed_at": null
 }

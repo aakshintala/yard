@@ -126,7 +126,7 @@ test("a ticket page with more than one page of closed topics can show the rest",
   const page = boot({ fixtures: true, fetch: async url => /topics\.json/.test(url) ? { ok: true, status: 200, text: async () => JSON.stringify({ topics: closed }) } : down() });
   await tick();
   page.run(`state.open = { kind: "t", id: "t-49" }`);
-  const t = { id: "t-49", repo: "fiber", title: "x", position: "p", group: "ready", done_when: [], steps: [], decisions: [] };
+  const t = { id: "t-49", repo: "fiber", title: "x", position: "p", group: "ready", done_when: [], decisions: [] };
   const first = JSON.parse(page.run(`fixtureTopics("topics?state=closed&ticket=t-49", ${JSON.stringify(JSON.stringify({ topics: closed }))})`));
   assert.equal(first.topics.length, 20);
   const html = page.run(`ticketView(${JSON.stringify(t)}, [{ topics: [] }, ${JSON.stringify(first)}])`);
@@ -2067,7 +2067,7 @@ test("the switch and other controls with no border keep the focus outline", () =
 const sectionsOf = html => { const r = parseHtml(html), s = r.kids.find(n => n.attrs.class === "screen"); return (s || r).kids.filter(n => n.attrs["data-part"]); };
 const parts = html => sectionsOf(html).map(n => n.attrs["data-part"]);
 
-test("a ticket page leads with its problem and outcome and ends with its steps, closed unless parked", async () => {
+test("a ticket page leads with its problem and outcome and ends with its threads", async () => {
   const page = boot({ fixtures: true, fetch: down, wide: true });
   await tick();
   /* Through renderOpen, the path the app takes: what the test reads is what was mounted in the thread column. */
@@ -2084,15 +2084,13 @@ test("a ticket page leads with its problem and outcome and ends with its steps, 
   const before = (html, ...marks) => marks.slice(1).forEach((m, i) => assert.ok(html.indexOf(marks[i]) >= 0 && html.indexOf(marks[i]) < html.indexOf(m), `${marks[i]} before ${m}`));
   const t44 = fixture("tickets/t-44.json");
   const html = view(t44, { topics: [] }, { topics: closedTopics(1, { ticket: "t-44" }), next_before: null });
-  assert.deepEqual(parts(html), ["problem", "after", "done-when", "review", "decisions", "sessions", "topics", "steps"]);
-  assert.match(html, /<details class="card" data-part="steps"><summary>/);   // in flight: closed
+  assert.deepEqual(parts(html), ["problem", "after", "done-when", "review", "decisions", "sessions", "topics"]);
   const spent = view({ ...t44, spend: fixture("tickets/t-33.json").spend }, { topics: [] }, { topics: [], next_before: null });
-  assert.deepEqual(parts(spent), ["problem", "after", "done-when", "review", "spend", "decisions", "sessions", "steps"]);   // Spend, when a job gave any, after Review
+  assert.deepEqual(parts(spent), ["problem", "after", "done-when", "review", "spend", "decisions", "sessions"]);   // Spend, when a job gave any, after Review
   before(html, `class="qtitle">${page.run(`esc(${JSON.stringify(t44.title)})`)}<`, `class="pos`, 'data-part="problem"');   // title, then position, then Problem
   const t49 = fixture("tickets/t-49.json");
   const parked = view(t49, { topics: [] }, { topics: [], next_before: null });
-  assert.deepEqual(parts(parked), ["intro", "review", "decisions", "sessions", "steps"]);
-  assert.match(parked, /data-part="steps" open>/);
+  assert.deepEqual(parts(parked), ["intro", "review", "decisions", "sessions"]);
   before(parked, `class="qtitle">${page.run(`esc(${JSON.stringify(t49.title)})`)}<`, `class="pos`, "Parked</h3>", 'data-part="intro"');   // the park before what it is for
 });
 
@@ -2112,20 +2110,13 @@ function parseHtml(html) {
   return root;
 }
 
-test("the ticket page drawn into the thread column has its sections in order, and Steps open only while parked", async () => {
+test("the ticket page drawn into the thread column has its sections in order, with no steps", async () => {
   const sections = async id => {
     const page = await at(`#needs/t/${id}`);
-    const parts = sectionsOf(page.el("#thread").innerHTML);
-    return { order: parts.map(n => n.attrs["data-part"]), steps: parts.find(n => n.attrs["data-part"] === "steps") };
+    return sectionsOf(page.el("#thread").innerHTML).map(n => n.attrs["data-part"]);
   };
-  const flight = await sections("t-44");
-  assert.deepEqual(flight.order, ["problem", "after", "done-when", "review", "decisions", "sessions", "steps"]);
-  assert.equal(flight.steps.tag, "details");
-  assert.equal("open" in flight.steps.attrs, false);
-  const parked = await sections("t-49");
-  assert.deepEqual(parked.order, ["intro", "review", "decisions", "sessions", "topics", "steps"]);
-  assert.equal(parked.steps.tag, "details");
-  assert.equal("open" in parked.steps.attrs, true);
+  assert.deepEqual(await sections("t-44"), ["problem", "after", "done-when", "review", "decisions", "sessions"]);
+  assert.deepEqual(await sections("t-49"), ["intro", "review", "decisions", "sessions", "topics"]);
 });
 
 test("a ticket with no topic shows no Threads section", async () => {
