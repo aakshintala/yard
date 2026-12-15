@@ -816,7 +816,10 @@ mod tests {
         );
         let (passed, stdout) = lint(&root);
         assert!(!passed, "{stdout}");
-        assert!(!breaks(&stdout, "src/tests/helper.rs").is_empty(), "{stdout}");
+        assert!(
+            !breaks(&stdout, "src/tests/helper.rs").is_empty(),
+            "{stdout}"
+        );
         assert!(!breaks(&stdout, "src/raw.rs").is_empty(), "{stdout}");
         let lib: Vec<usize> = breaks(&stdout, "src/lib.rs").iter().map(|b| b.0).collect();
         assert_eq!(lib, vec![9, 12], "{stdout}");
