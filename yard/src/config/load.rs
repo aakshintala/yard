@@ -288,8 +288,8 @@ impl Config {
             triage: self.triage().to_string(),
             repo_triage: self
                 .repos
-                .iter()
-                .map(|(name, repo)| (name.clone(), repo.import.triage.clone()))
+                .keys()
+                .map(|name| (name.clone(), self.repo_triage(name).to_string()))
                 .collect(),
             roles,
             parks,
@@ -446,6 +446,19 @@ impl Config {
         self.console
             .as_ref()
             .map_or(DEFAULT_TRIAGE, |console| console.triage.as_str())
+    }
+
+    /// The role that triages `repo`: its `[repos.<repo>.import] triage`
+    /// when set, else `[console] triage`, else `surveyor` (D-741-1). Every
+    /// reader of a repo's triage role goes through here: the milestone ask
+    /// (order.md section 7), the import's and the poll's parks and topics,
+    /// and the `spec_gap` taker (parks.md section 2), through
+    /// `ParkRouting::repo_triage`, which holds this for each repo.
+    pub fn repo_triage(&self, repo: &str) -> &str {
+        self.repos
+            .get(repo)
+            .and_then(|settings| settings.import.triage.as_deref())
+            .unwrap_or_else(|| self.triage())
     }
 
     /// `[console] summary_reserve_tokens` and `max_summary_tokens_per_day`,

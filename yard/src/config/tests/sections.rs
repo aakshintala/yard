@@ -314,22 +314,35 @@ fn the_triage_role_needs_room_for_its_instructions() {
     Config::parse(&other, Path::new("")).unwrap();
 }
 
-/// parks.md section 2: each repo's `import.triage` reaches the park
-/// routing, surveyor when the repo sets none.
+/// parks.md section 2, D-741-1: each repo's triage role reaches the park
+/// routing: its `import.triage` when set, else `[console] triage`, else
+/// surveyor.
 #[test]
 fn park_routing_carries_each_repos_import_triage() {
     let text = testing::text("yard.db");
     let config = Config::parse(&text, Path::new("")).unwrap();
+    assert_eq!(config.repo_triage("example/widgets"), "surveyor");
     assert_eq!(
         config.park_routing().repo_triage["example/widgets"],
         "surveyor"
     );
-    let named = format!("{text}\n[repos.\"example/widgets\".import]\ntriage = \"flywheel\"\n");
+    let console =
+        format!("{text}\n[console]\nlisten = \"127.0.0.1:7878\"\ntriage = \"switchyard\"\n");
+    let config = Config::parse(&console, Path::new("")).unwrap();
+    assert_eq!(config.repo_triage("example/widgets"), "switchyard");
+    assert_eq!(
+        config.park_routing().repo_triage["example/widgets"],
+        "switchyard"
+    );
+    assert_eq!(config.repo_triage("example/unlisted"), "switchyard");
+    let named = format!("{console}\n[repos.\"example/widgets\".import]\ntriage = \"flywheel\"\n");
     let config = Config::parse(&named, Path::new("")).unwrap();
+    assert_eq!(config.repo_triage("example/widgets"), "flywheel");
     assert_eq!(
         config.park_routing().repo_triage["example/widgets"],
         "flywheel"
     );
+    assert_eq!(config.triage(), "switchyard");
 }
 
 #[test]
