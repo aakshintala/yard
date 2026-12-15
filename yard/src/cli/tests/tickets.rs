@@ -2083,6 +2083,24 @@ fn ticket_new_refuses_a_repo_the_config_does_not_name_and_names_those_it_does() 
     assert_eq!(world.value(&["ticket", "list"]), json!([]));
 }
 
+/// `ticket new --host` reads the workers yardd hears, so `--direct` refuses
+/// it and files nothing; `--help` lists the flag.
+#[test]
+fn ticket_new_with_a_host_needs_yardd_and_its_help_lists_the_flag() {
+    let world = World::new("new-host-direct");
+    let new = ["ticket", "new", "--repo", "example/widgets", "--title", "X"];
+    let error = world.yard(&[&new[..], &["--host", "lane-host"]].concat());
+    assert!(
+        matches!(error, Err(CliError::NeedsService("ticket new --host"))),
+        "{error:?}"
+    );
+    assert_eq!(world.value(&["ticket", "list"]), json!([]));
+    let help = Cli::try_parse_from(["yard", "ticket", "new", "--help"])
+        .unwrap_err()
+        .to_string();
+    assert!(help.contains("--host <HOST>"), "{help}");
+}
+
 #[test]
 fn run_refuses_a_host_or_repo_the_config_does_not_name() {
     let world = World::new("run-refused");

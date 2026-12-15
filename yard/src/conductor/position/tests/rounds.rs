@@ -301,6 +301,37 @@ fn an_environment_finding_parks_before_any_fix_and_its_unpark_runs_the_verify_ag
 }
 
 #[test]
+fn a_corrected_environment_cause_runs_the_fix_and_does_not_park_again() {
+    // t-569: the verify tagged code defects `environment`.
+    let mut events = up_to_review(&[1, 2]);
+    let mut round = round_open(1, &[1, 2], &[]);
+    if let Some(Event::Verified { causes, .. }) = round.last_mut() {
+        causes.insert(FindingId(1), Cause::Environment);
+        causes.insert(FindingId(2), Cause::Environment);
+    }
+    events.extend(round);
+    events.push(parked(Step::Fix, ParkReason::Environment));
+    let corrected = |ids: &[i64]| Event::FindingsCauseSet {
+        findings: ids.iter().copied().map(FindingId).collect(),
+        cause: Cause::Implementation,
+        by: "coordinator".to_string(),
+        ruling: "D-1-1".to_string(),
+    };
+    // One corrected, one still the host's: the park stands.
+    events.push(corrected(&[1]));
+    assert_eq!(
+        Facts::fold(&events).environment_findings(),
+        vec![FindingId(2)]
+    );
+    events.push(corrected(&[2]));
+    assert!(Facts::fold(&events).environment_findings().is_empty());
+    // The unpark that follows runs the fix on the verify's verdict, not the
+    // verify again, and nothing parks it.
+    events.push(unparked(Some("D-1-1")));
+    assert_eq!(at(&events, None), Position::Run(Step::Fix));
+}
+
+#[test]
 fn an_environment_finding_parks_ahead_of_a_spec_gap_which_the_verify_run_again_decides() {
     let mut events = up_to_review(&[1, 2]);
     let mut round = round_open(1, &[1, 2], &[]);

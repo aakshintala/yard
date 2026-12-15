@@ -53,6 +53,7 @@ mod activation;
 mod args;
 mod board;
 mod credentials;
+mod finding;
 mod live;
 mod park;
 mod roles;
@@ -65,6 +66,7 @@ pub use activation::*;
 pub use args::*;
 pub use board::*;
 pub use credentials::*;
+pub use finding::FindingCommand;
 pub use live::*;
 pub use park::*;
 pub use roles::*;
@@ -262,6 +264,13 @@ pub enum Command {
     /// open finding lifts a `round_limit` or `surveyor` park, and settling
     /// the last stuck finding a `finding_stuck` park: `unparked` follows.
     Settle(SettleArgs),
+    /// Correct what a verify said about findings: `yard finding cause <id>...
+    /// <cause> --decision D-<ticket>-<n>` gives open findings another cause,
+    /// and lifts an `environment` park once no environment finding is left.
+    Finding {
+        #[command(subcommand)]
+        command: FindingCommand,
+    },
     /// Write a post to a name, or to `all`. Prints the post's id.
     Post(PostArgs),
     /// Print the posts for a name, or for `all`, oldest first: one tab-separated
@@ -2050,6 +2059,7 @@ pub fn execute_store_on(
         }
         Command::Answer(AnswerArgs { .. }) => answer_command(command, store, config, stdin),
         Command::Settle(_) => settle_command(command, store),
+        Command::Finding { .. } => finding::finding_command(command, store),
     }
 }
 

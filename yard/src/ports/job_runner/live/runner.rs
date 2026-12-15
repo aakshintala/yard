@@ -19,7 +19,17 @@ impl LiveJobRunner {
             through_tool: false,
             send_mid_run: true,
             build_threads: None,
+            sccache_wait: super::sccache::START_WAIT,
         }
+    }
+
+    /// This runner with `wait` as the limit on each detached sccache
+    /// command before a job: a test's hung probe ends sooner, and a test on a
+    /// loaded machine gives its probe longer.
+    #[cfg(test)]
+    pub(crate) fn with_sccache_wait(mut self, wait: Duration) -> LiveJobRunner {
+        self.sccache_wait = wait;
+        self
     }
 
     /// This runner with `[hosts.<name>] build_threads` as given, for a host
