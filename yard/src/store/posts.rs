@@ -376,13 +376,43 @@ impl Topic {
     /// topic must hold its `event` posts: the last reopen is one, and it
     /// settles what came before.
     pub fn owed_since(&self, name: &str) -> Option<&Post> {
+        self.owed_after(name, |_| false)
+    }
+
+    /// [`Topic::owed_since`], leaving out each post `cleared` accepts: the
+    /// oldest post `name` still owes for that is not cleared. A silent
+    /// role's check clears every post older than the role's last act
+    /// anywhere (t-832).
+    pub fn owed_after(&self, name: &str, cleared: impl Fn(&Post) -> bool) -> Option<&Post> {
         if !self.owed_by(name) {
             return None;
         }
+        let newer = |post: &Post| !cleared(post);
         // An open park the owner took is owed from its root; a reopened one
         // owes only what a post since the reopen adds.
         if self.root.kind == PostKind::Park && last_reopen(&self.replies).is_none() {
-            return Some(&self.root);
+            if newer(&self.root) {
+                return Some(&self.root);
+            }
+            // The root is cleared: a later post of the owner in the park
+            // is owed on its own.
+            return self
+                .replies
+                .iter()
+                .filter(|post| post.kind != PostKind::Event && !post.quiet)
+                .enumerate()
+                .find_map(|(i, post)| {
+                    let rest: Vec<&Post> = self
+                        .replies
+                        .iter()
+                        .filter(|post| post.kind != PostKind::Event && !post.quiet)
+                        .skip(i + 1)
+                        .collect();
+                    owes_for(post, &rest, &self.root, &self.replies, &self.members, 0)
+                        .contains(&name)
+                        .then_some(post)
+                        .filter(|post| newer(post))
+                });
         }
         let posts: Vec<&Post> = std::iter::once(&self.root)
             .chain(&self.replies)
@@ -401,6 +431,7 @@ impl Topic {
             )
             .contains(&name)
             .then_some(*post)
+            .filter(|post| newer(post))
         })
     }
 

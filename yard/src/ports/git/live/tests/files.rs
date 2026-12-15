@@ -1,0 +1,316 @@
+//! Files and paths at a commit, and the worktree diff.
+
+use super::*;
+
+#[test]
+fn has_line_finds_a_trimmed_line_of_a_file_at_the_commit_only() {
+    let sandbox = Sandbox::new();
+    let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+    sandbox.write(
+        &worktree.path,
+        "src/a.rs",
+        "fn f() {\n    let n = s.split(',');\n}\n",
+    );
+    let first = sandbox.git.commit(&worktree, "t-7: split").unwrap();
+    sandbox.write(
+        &worktree.path,
+        "src/a.rs",
+        "fn f() {\n    let n = parse(s);\n}\n",
+    );
+    let second = sandbox.git.commit(&worktree, "t-7: parse").unwrap();
+    let has = |commit: &CommitSha, path: &str, line: &str| {
+        sandbox.git.has_line(&worktree, commit, path, line).unwrap()
+    };
+    // Compared after trimming whitespace at both ends.
+    assert!(has(&first, "src/a.rs", "let n = s.split(',');  "));
+    assert!(has(&first, "./src//a.rs", "\tlet n = s.split(',');"));
+    // The fix replaced the line: the commit it verified no longer holds it.
+    assert!(!has(&second, "src/a.rs", "let n = s.split(',');"));
+    assert!(has(&second, "src/a.rs", "let n = parse(s);"));
+    // Part of a line, an empty quote, a missing file and a directory hold none.
+    assert!(!has(&second, "src/a.rs", "parse(s)"));
+    assert!(!has(&second, "src/a.rs", "  "));
+    assert!(!has(&second, "src/gone.rs", "let n = parse(s);"));
+    assert!(!has(&second, "src", "let n = parse(s);"));
+    // A path with `..` is not the file it normalizes to.
+    assert!(!has(&second, "src/../src/a.rs", "let n = parse(s);"));
+    assert!(!has(&second, "src/b/../a.rs", "let n = parse(s);"));
+    // A commit the worktree cannot read is an error, not a missing line.
+    let unknown = CommitSha("0".repeat(40));
+    assert!(
+        sandbox
+            .git
+            .has_line(&worktree, &unknown, "src/a.rs", "x")
+            .is_err()
+    );
+}
+
+/// D-506-1: main holds a citation when the file is at `origin/<main>`
+/// and holds every quote anywhere in its text; the branch's own copy
+/// does not count.
+#[test]
+fn main_holds_reads_the_file_at_main_not_the_branch() {
+    let sandbox = Sandbox::new();
+    sandbox.push_to_main("other", "src/a.rs", "fn f() {\n    let n = parse(s);\n}\n");
+    let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+    sandbox.write(
+        &worktree.path,
+        "src/a.rs",
+        "fn f() {\n    let n = s.split(',');\n}\n",
+    );
+    sandbox.write(&worktree.path, "src/b.rs", "branch only\n");
+    sandbox.git.commit(&worktree, "t-7: split").unwrap();
+    let holds = |path: &str, quotes: &[&str]| {
+        let quotes: Vec<String> = quotes.iter().map(|q| q.to_string()).collect();
+        sandbox.git.main_holds(&worktree, path, &quotes).unwrap()
+    };
+    assert!(holds("src/a.rs", &[]));
+    assert!(holds("src/a.rs", &[" parse(s) ", "fn f()"]));
+    assert!(!holds("src/a.rs", &["s.split(',')"]));
+    assert!(!holds("src/a.rs", &["parse(s)", "s.split(',')"]));
+    assert!(!holds("src/b.rs", &[]));
+    assert!(!holds("src", &[]));
+}
+
+/// D-506-1: main is read as it is when asked, not as the lane last
+/// fetched it: code main removed since, or a file it added since, is
+/// judged on what main has now.
+#[test]
+fn main_holds_reads_main_as_it_is_now() {
+    let sandbox = Sandbox::new();
+    sandbox.push_to_main("first", "src/a.rs", "fn f() {\n    let n = parse(s);\n}\n");
+    let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+    // Main moves after the lane was made: a line goes, a file arrives.
+    sandbox.push_to_main("second", "src/a.rs", "fn f() {\n    let n = read(s);\n}\n");
+    sandbox.push_to_main("third", "src/new.rs", "fn g() {}\n");
+    let holds = |path: &str, quotes: &[&str]| {
+        let quotes: Vec<String> = quotes.iter().map(|q| q.to_string()).collect();
+        sandbox.git.main_holds(&worktree, path, &quotes).unwrap()
+    };
+    assert!(!holds("src/a.rs", &["parse(s)"]));
+    assert!(holds("src/a.rs", &["read(s)"]));
+    assert!(holds("src/new.rs", &["fn g()"]));
+}
+
+#[test]
+fn on_main_keeps_only_the_paths_main_has_whatever_the_branch_holds() {
+    let sandbox = Sandbox::new();
+    sandbox.push_to_main("other", "docs/workflow.md", "rules\n");
+    let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+    // A file only the branch has is not at the base head.
+    sandbox.write(&worktree.path, "AGENTS.md", "branch only\n");
+    sandbox.git.commit(&worktree, "t-7: add a doc").unwrap();
+
+    let paths = ["AGENTS.md", "docs/workflow.md", "docs/gone.md"].map(str::to_string);
+    assert_eq!(
+        sandbox.git.on_main(&worktree, &paths).unwrap(),
+        ["docs/workflow.md"]
+    );
+    assert!(sandbox.git.on_main(&worktree, &[]).unwrap().is_empty());
+}
+
+/// A file pushed to main after the clone last fetched is found: the
+/// read fetches first. A file only on a lane's branch, a directory and
+/// a missing path are not.
+#[test]
+fn exists_on_base_fetches_and_finds_only_files_on_main() {
+    let sandbox = Sandbox::new();
+    let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+    sandbox.write(&worktree.path, "docs/branch.md", "branch only\n");
+    sandbox.git.commit(&worktree, "t-7: add a doc").unwrap();
+    sandbox.git.push(&worktree, None).unwrap();
+    sandbox.push_to_main("other", "docs/units.md", "seconds\n");
+
+    let on_base = |path: &str| sandbox.git.exists_on_base(REPO, path).unwrap();
+    assert!(on_base("docs/units.md"));
+    assert!(!on_base("docs/branch.md"));
+    assert!(!on_base("docs"));
+    assert!(!on_base("docs/gone.md"));
+}
+
+/// Git names `docs/units.md` however the caller spells it, and a symlink
+/// is no document even though git lists it as a blob.
+#[test]
+fn exists_on_base_takes_any_spelling_of_a_path_and_refuses_a_symlink() {
+    let sandbox = Sandbox::new();
+    sandbox.push_to_main("other", "docs/units.md", "seconds\n");
+    let other = sandbox.checkout("linker");
+    std::os::unix::fs::symlink("gone.md", other.join("docs-link.md")).unwrap();
+    sandbox.run(&other, &["add", "docs-link.md"]);
+    sandbox.run(&other, &["commit", "--quiet", "-m", "dangling link"]);
+    sandbox.run(&other, &["push", "--quiet", "origin", "main"]);
+
+    let on_base = |path: &str| sandbox.git.exists_on_base(REPO, path).unwrap();
+    assert!(on_base("./docs/units.md"));
+    assert!(on_base("docs//units.md"));
+    assert!(!on_base("docs-link.md"));
+    assert!(!on_base("./"));
+}
+
+#[test]
+fn on_main_fails_when_the_base_ref_cannot_be_read() {
+    let sandbox = Sandbox::new();
+    let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+    let clone = worktree.path.clone();
+    sandbox.run(&clone, &["update-ref", "-d", "refs/remotes/origin/main"]);
+
+    let paths = ["docs/workflow.md".to_string()];
+    let error = sandbox.git.on_main(&worktree, &paths).unwrap_err();
+    // Git's own error, not an empty list that calls every doc absent.
+    let shown = error.to_string();
+    assert!(
+        shown.contains("ls-tree") && shown.contains("origin/main"),
+        "{shown}"
+    );
+}
+
+#[test]
+fn changed_paths_names_both_sides_of_a_rename_and_paths_git_would_quote() {
+    let sandbox = Sandbox::new();
+    sandbox.push_to_main("other", "yard/src/store/old.rs", "old\n");
+    let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+    let path = worktree.path.clone();
+    fs::create_dir_all(path.join("docs")).unwrap();
+    fs::create_dir_all(path.join("yard/src/store")).unwrap();
+    sandbox.write(&path, "yard/src/store/caf\u{e9}.rs", "x\n");
+    sandbox.write(&path, "yard/src/store/tab\tname.rs", "x\n");
+    // Last: git mv prunes the directory it empties.
+    sandbox.run(&path, &["mv", "yard/src/store/old.rs", "docs/old.rs"]);
+    sandbox.run(&path, &["add", "-A"]);
+    sandbox.run(&path, &["commit", "--quiet", "-m", "move and add"]);
+
+    let paths = sandbox.git.changed_paths(&worktree).unwrap();
+    for expected in [
+        "yard/src/store/old.rs",
+        "docs/old.rs",
+        "yard/src/store/caf\u{e9}.rs",
+        "yard/src/store/tab\tname.rs",
+    ] {
+        assert!(
+            paths.contains(&expected.to_string()),
+            "{expected} not in {paths:?}"
+        );
+    }
+}
+
+/// `pushed_paths` reads the commits of the source it is given, one by
+/// one: an edit a later commit reverts is still in the push, a commit
+/// that is not the worktree's head is read as itself, and a source git
+/// cannot read is an error, not an empty list.
+#[test]
+fn pushed_paths_reads_the_commits_of_the_source() {
+    let sandbox = Sandbox::new();
+    let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+    let path = worktree.path.clone();
+    sandbox.write(&path, "src/lib.rs", "one\n");
+    sandbox.git.commit(&worktree, "t-7: code").unwrap();
+    let code = sandbox.git.current_head(&worktree).unwrap();
+    sandbox.write(&path, ".github/workflows/ci.yml", "on: push\n");
+    sandbox.git.commit(&worktree, "t-7: ci").unwrap();
+    let workflow = sandbox.git.current_head(&worktree).unwrap();
+    sandbox.run(&path, &["rm", "--quiet", ".github/workflows/ci.yml"]);
+    sandbox.git.commit(&worktree, "t-7: revert ci").unwrap();
+
+    // At the head the net diff holds no workflow; the commits do.
+    let net = sandbox.git.changed_paths(&worktree).unwrap();
+    assert!(
+        !net.iter().any(|path| path.starts_with(".github")),
+        "{net:?}"
+    );
+    let head = sandbox.git.pushed_paths(&worktree, "HEAD").unwrap();
+    assert!(
+        head.contains(&".github/workflows/ci.yml".to_string()),
+        "{head:?}"
+    );
+    // A source that is not the head is read as itself.
+    let earlier = sandbox.git.pushed_paths(&worktree, &code.0).unwrap();
+    assert_eq!(earlier, vec!["src/lib.rs".to_string()]);
+    let named = sandbox.git.pushed_paths(&worktree, &workflow.0).unwrap();
+    assert!(
+        named.contains(&".github/workflows/ci.yml".to_string()),
+        "{named:?}"
+    );
+    // One git cannot read is an error.
+    for bad in [
+        "0123456789abcdef0123456789abcdef01234567",
+        "no-such-ref",
+        "--all",
+        "",
+    ] {
+        assert!(sandbox.git.pushed_paths(&worktree, bad).is_err(), "{bad}");
+    }
+}
+
+/// A binary file already dirty that changes again shows in the diff: the
+/// patch's `index` line carries the file's new hash, so a command that
+/// rewrites it is seen (F-2734).
+#[test]
+fn the_worktree_diff_differs_when_a_dirty_binary_file_changes_again() {
+    let sandbox = Sandbox::new();
+    let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+    sandbox.write(&worktree.path, "a.bin", "\0one");
+    sandbox.git.commit(&worktree, "t-7: bin").unwrap();
+    sandbox.write(&worktree.path, "a.bin", "\0two");
+    let before = sandbox.git.worktree_diff(&worktree).unwrap();
+    assert!(before.contains("Binary files"), "{before}");
+    sandbox.write(&worktree.path, "a.bin", "\0three");
+    let after = sandbox.git.worktree_diff(&worktree).unwrap();
+    assert!(after.contains("Binary files"), "{after}");
+    assert_ne!(before, after);
+}
+
+/// Two reads of one worktree at once each get the whole diff.
+#[test]
+fn concurrent_worktree_diffs_of_one_worktree_each_see_the_new_file() {
+    let sandbox = Sandbox::new();
+    let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+    sandbox.write(&worktree.path, "lib.rs", "fn one() {}\n");
+    sandbox.git.commit(&worktree, "t-7: lib").unwrap();
+    sandbox.write(&worktree.path, "new.rs", "fn new() {}\n");
+    std::thread::scope(|scope| {
+        let reads: Vec<_> = (0..8)
+            .map(|_| scope.spawn(|| sandbox.git.worktree_diff(&worktree)))
+            .collect();
+        for read in reads {
+            let diff = read.join().unwrap().unwrap();
+            assert!(diff.contains("+++ b/new.rs"), "{diff}");
+        }
+    });
+}
+
+/// review-rounds.md section 2e: the worktree's diff against its head
+/// holds a change to a tracked file and a new untracked file whole, and
+/// is empty with nothing changed. Reading it leaves the head and the
+/// files where they were.
+#[test]
+fn the_worktree_diff_holds_an_untracked_new_file() {
+    let sandbox = Sandbox::new();
+    let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+    sandbox.write(&worktree.path, "lib.rs", "fn one() {}\n");
+    let head = sandbox.git.commit(&worktree, "t-7: lib").unwrap();
+    assert_eq!(sandbox.git.worktree_diff(&worktree).unwrap(), "");
+
+    sandbox.write(&worktree.path, "tests/drops.rs", "#[test]\nfn drops() {}\n");
+    let diff = sandbox.git.worktree_diff(&worktree).unwrap();
+    assert!(diff.contains("new file mode"), "{diff}");
+    assert!(diff.contains("+++ b/tests/drops.rs"), "{diff}");
+    assert!(diff.contains("+fn drops() {}"), "{diff}");
+    assert!(diff.ends_with('\n'), "{diff:?}");
+
+    sandbox.write(&worktree.path, "lib.rs", "fn one() {}\nfn two() {}\n");
+    let diff = sandbox.git.worktree_diff(&worktree).unwrap();
+    assert!(diff.contains("+fn two() {}"), "{diff}");
+    assert!(diff.contains("+++ b/tests/drops.rs"), "{diff}");
+    assert_eq!(sandbox.git.current_head(&worktree).unwrap(), head);
+    // The read leaves the real index as it was: no intent-to-add entry.
+    let staged = sandbox.run(&worktree.path, &["ls-files", "--", "tests/drops.rs"]);
+    assert_eq!(staged, "", "the real index was changed");
+    // A save after the read holds the new file.
+    let saved = sandbox.git.save_wip(&worktree).unwrap();
+    let file = format!("{}:tests/drops.rs", saved.0);
+    assert!(
+        sandbox
+            .run(&worktree.path, &["show", &file])
+            .contains("fn drops()")
+    );
+}

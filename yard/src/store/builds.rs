@@ -25,6 +25,8 @@ const BUILD_KEEP_ALL_DAYS: i64 = 90;
 
 const DAY_MS: i64 = 86_400_000;
 
+mod cache;
+
 /// A median, or mean, and a 90th percentile or most.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Pair<T> {
@@ -61,6 +63,35 @@ pub struct RepoHostBuilds {
     /// within the window, ms.
     pub job_builds: u32,
     pub job_slot_ms: i64,
+    /// Local passes that looked like a stale cache in the window
+    /// ([`cache::CACHE_SUSPECT`]), counted against the host that passed.
+    pub cache_suspect: u32,
+    /// The build output model jobs left in the repo's lane worktrees on the
+    /// host, as each job's end measured it: median and most, MB. `None`
+    /// with no job measured.
+    pub worktree_build_mb: Option<Pair<i64>>,
+}
+
+impl RepoHostBuilds {
+    /// A repo and host with no build in the window.
+    fn empty(repo: String, host: String) -> Self {
+        Self {
+            repo,
+            host,
+            checks_per_ticket: None,
+            check_ms: None,
+            base_ms: None,
+            held_ms: 0,
+            busy_ms: 0,
+            open_ms: 0,
+            wait_ms: None,
+            peak_mem_mb: None,
+            job_builds: 0,
+            job_slot_ms: 0,
+            cache_suspect: 0,
+            worktree_build_mb: None,
+        }
+    }
 }
 
 impl Store {
@@ -363,7 +394,55 @@ impl Store {
                 ),
                 job_builds: u32::try_from(jobs.len()).unwrap_or(u32::MAX),
                 job_slot_ms: jobs.iter().map(|row| held(row).max(0)).sum(),
+                cache_suspect: 0,
+                worktree_build_mb: None,
             });
+        }
+        // The two measures of a model job's end (t-728) join the repo and
+        // host they name, which may have held no slot in the window.
+        let mut suspects = self.cache_suspects()?;
+        let mut worktrees = self.worktree_builds(since)?;
+        for entry in &mut out {
+            let key = (entry.repo.clone(), entry.host.clone());
+            entry.cache_suspect = suspects.remove(&key).unwrap_or(0);
+            entry.worktree_build_mb = worktrees.remove(&key).and_then(median_most);
+        }
+        let rest: std::collections::BTreeSet<(String, String)> =
+            suspects.keys().chain(worktrees.keys()).cloned().collect();
+        for (repo, host) in rest {
+            let key = (repo, host);
+            out.push(RepoHostBuilds {
+                cache_suspect: suspects.remove(&key).unwrap_or(0),
+                worktree_build_mb: worktrees.remove(&key).and_then(median_most),
+                ..RepoHostBuilds::empty(key.0, key.1)
+            });
+        }
+        out.sort_by(|a, b| (&a.repo, &a.host).cmp(&(&b.repo, &b.host)));
+        Ok(out)
+    }
+
+    /// The worktree build output each model job measured at its end, in MB,
+    /// for jobs that ended since `since`, per repo and host.
+    fn worktree_builds(
+        &self,
+        since: i64,
+    ) -> Result<BTreeMap<(String, String), Vec<i64>>, StoreError> {
+        let mut statement = self.conn.prepare(
+            "SELECT t.repo, r.host, j.worktree_build_mb
+             FROM jobs j JOIN runs r ON r.id = j.run_id JOIN tickets t ON t.id = r.ticket_id
+             WHERE j.worktree_build_mb IS NOT NULL AND j.ended_at >= ?1",
+        )?;
+        let rows = statement.query_map([since], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, i64>(2)?,
+            ))
+        })?;
+        let mut out: BTreeMap<(String, String), Vec<i64>> = BTreeMap::new();
+        for row in rows {
+            let (repo, host, mb) = row?;
+            out.entry((repo, host)).or_default().push(mb);
         }
         Ok(out)
     }

@@ -21,6 +21,7 @@ use crate::store::{Cause, Finding, FindingState, TicketKind};
 use crate::testing::wait::{self, wait_until};
 use crate::types::{CommitSha, FindingId, ReviewId, TicketId, Tier};
 
+mod browser_to_ci;
 mod every_job;
 mod measure;
 mod pasted_text;
@@ -28,6 +29,7 @@ mod sccache;
 mod test_report;
 mod threads;
 mod witness;
+mod worktree_build;
 use witness::{Witness, wait_for_session};
 
 /// A stand-in `claude`. Run `<n>` counts itself in `claude.count` and
@@ -161,6 +163,7 @@ impl Setup {
             own_uid_sends: false,
             send_dir: None,
             cache_max_gb: None,
+            measure_build: false,
             test_threads: 4,
         }
     }

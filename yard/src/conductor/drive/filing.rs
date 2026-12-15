@@ -201,9 +201,11 @@ pub(super) fn workflow_edit(
         false => edits.paths.join(", "),
     };
     let mut seen = format!(
-        "The push of {} edits {paths}. Push {} to the branch with `yard gh-token --workflows`, \
-         then `yard unpark`; yardd checks the remote branch is at it.",
-        head.0, head.0
+        "The push of {head} edits {paths}. The commit may be on the lane's host only: get it \
+         into your own clone with `yard park bundle <ticket> --out <file>`, which works for a \
+         lane on any host. Push {head} from there to the branch with `yard gh-token \
+         --workflows`, then `yard unpark`; yardd checks the remote branch is at it.",
+        head = head.0
     );
     if let Some(question) = question {
         seen.push_str(&format!(
@@ -560,4 +562,29 @@ pub(super) fn unusable(step: Step, kind: JobKind, result: JobResult) -> Halt {
         seen: format!("the {kind} job ended without {kind} output"),
         logs: vec![result.log],
     })
+}
+
+#[cfg(test)]
+mod workflow_edit_text_tests {
+    use super::*;
+
+    #[test]
+    fn a_held_push_park_names_the_bundle_route() {
+        let edits = super::super::super::WorkflowEdits {
+            paths: vec![".github/workflows/yard.yml".to_string()],
+            permissions: Vec::new(),
+            changes: Vec::new(),
+        };
+        let report = workflow_edit(Step::Push, &CommitSha("abc".to_string()), &edits, None);
+        let seen = &report.seen;
+        assert!(
+            seen.contains("`yard park bundle <ticket> --out <file>`"),
+            "{seen}"
+        );
+        assert!(seen.contains("`yard gh-token --workflows`"), "{seen}");
+        assert!(seen.contains("your own clone"), "{seen}");
+        for banned in ["git -C", "in the lane", "lane's worktree", "cd "] {
+            assert!(!seen.contains(banned), "{banned}: {seen}");
+        }
+    }
 }

@@ -529,6 +529,9 @@ pub fn spec_gap_seen(
             if let Some(text) = first_line(id) {
                 line.push_str(&format!(" {text}"));
             }
+            if let Some((_, failed)) = facts.verify_failed.iter().find(|(known, _)| *known == id) {
+                line.push_str(&format!("\n  failed: {failed}"));
+            }
             line
         })
         .collect();
@@ -554,6 +557,9 @@ pub fn environment_seen(
             };
             if let Some(text) = first_line(id) {
                 line.push_str(&format!(" {text}"));
+            }
+            if let Some((_, failed)) = facts.verify_failed.iter().find(|(known, _)| *known == id) {
+                line.push_str(&format!("\n  failed: {failed}"));
             }
             line
         })
