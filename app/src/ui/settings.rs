@@ -263,6 +263,11 @@ pub(super) fn note(words: impl Into<String>, k: &Kit) -> El {
 
 /// A row that opens its screen: its label, what it holds now, and "›".
 pub(super) fn line(key: String, label: &str, detail: Option<String>, red: bool, k: &Kit) -> El {
+    line_inked(key, label, detail, red, false, k)
+}
+
+/// A row as `line` draws it, its detail drawn as bad when `bad`.
+fn line_inked(key: String, label: &str, detail: Option<String>, red: bool, bad: bool, k: &Kit) -> El {
     let mut out = row()
         .key(key)
         .w_full()
@@ -281,7 +286,7 @@ pub(super) fn line(key: String, label: &str, detail: Option<String>, red: bool, 
                 .fit(k),
         );
     if let Some(d) = detail {
-        out = out.child(text(d).font(k.ty.small).color(k.c.text_muted));
+        out = out.child(text(d).font(k.ty.small).color(if bad { k.c.danger.fg } else { k.c.text_muted }));
     }
     out.child(text("›").font(k.ty.ui).color(k.c.text_faint).a11y_hidden())
 }
@@ -317,7 +322,7 @@ fn running(read: Option<&Read>, k: &Kit) -> El {
         return out.child(note("Could not read the settings", k));
     };
     let count = |kind: Kind| {
-        let n = s.operating.iter().filter(|o| section::holds(kind, &o.key)).count();
+        let n = section::rows(s, kind).count();
         format!("{n} settings")
     };
     let files = s
@@ -353,16 +358,19 @@ fn record(system: Option<&System>, k: &Kit) -> El {
         0 => "None in 30 days".to_owned(),
         n => n.to_string(),
     };
-    let backup = match s.backup.as_ref().and_then(|b| b.last_at) {
+    let last = match s.backup.as_ref().and_then(|b| b.last_at) {
         Some(at) => format!("Last {}", super::when(at)),
         None => "None yet".to_owned(),
     };
+    // A failed nightly push shows on the row, drawn as bad, without opening it.
+    let failed = s.backup.as_ref().is_some_and(|b| b.nightly_ok == Some(false));
+    let backup = if failed { format!("{last} · nightly push failed") } else { last };
     out.child(
         line("settings-answers".into(), "Answers recorded for you", Some(answers), false, k)
             .on_press(open_section(Kind::Answers)),
     )
     .child(
-        line("settings-backups".into(), "Backups", Some(backup), false, k)
+        line_inked("settings-backups".into(), "Backups", Some(backup), false, failed, k)
             .on_press(open_section(Kind::Backups)),
     )
 }
@@ -473,7 +481,7 @@ pub fn view(p: &Settings, k: &Kit, back: bool, device: &Device) -> El {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::sync::Arc;
 
     use rune::prefs::Prefs;
@@ -495,13 +503,13 @@ mod tests {
         rt
     }
 
-    fn click(rt: &mut Runtime<State>, key: &str) {
+    pub(crate) fn click(rt: &mut Runtime<State>, key: &str) {
         rt.click(key);
         rt.frame(1.0 / 60.0);
     }
 
     /// Scrolls the list of Settings until the row `key` is in view.
-    fn reach(rt: &mut Runtime<State>, key: &str) {
+    pub(crate) fn reach(rt: &mut Runtime<State>, key: &str) {
         for _ in 0..8 {
             let rect = |k: &str| rt.elements().into_iter().find(|e| e.key.as_deref() == Some(k)).map(|e| e.rect);
             let (Some(list), Some(at)) = (rect("settings-list"), rect(key)) else {
@@ -519,14 +527,14 @@ mod tests {
     }
 
     /// Settings on the iPhone, read.
-    fn settings(fake: &Arc<Fake>) -> Runtime<State> {
+    pub(crate) fn settings(fake: &Arc<Fake>) -> Runtime<State> {
         let mut rt = home(fake, PHONE);
         settings_open(&mut rt);
         rt
     }
 
     /// Types `words` into the field `key` in place of what it holds.
-    fn fill(rt: &mut Runtime<State>, key: &str, words: &str) {
+    pub(crate) fn fill(rt: &mut Runtime<State>, key: &str, words: &str) {
         click(rt, key);
         press(rt, Key::End);
         for _ in 0..80 {
@@ -538,7 +546,7 @@ mod tests {
     }
 
     /// The writes sent, as `(url, body)`.
-    fn sent(fake: &Fake) -> Vec<(String, Value)> {
+    pub(crate) fn sent(fake: &Fake) -> Vec<(String, Value)> {
         fake.written()
             .into_iter()
             .map(|(m, url, body)| {
@@ -549,7 +557,7 @@ mod tests {
     }
 
     /// Every write is done and the read after it has landed.
-    fn settled(rt: &mut Runtime<State>) {
+    pub(crate) fn settled(rt: &mut Runtime<State>) {
         until(rt, |st| {
             st.settings_landed == st.settings_read
                 && st.screens.iter().all(|(_, s)| match s {
@@ -724,7 +732,7 @@ mod tests {
         let shown = texts(&rt);
         assert!(shown.contains(&"60 to 86400".to_owned()), "the bound beside a number: {shown:?}");
         compare(&mut rt, "setting-phone");
-        fill(&mut rt, "setting-value", "4");
+        fill(&mut rt, "setting-value", "90");
         fill(&mut rt, "setting-why", "calmer");
         click(&mut rt, "setting-set");
         settled(&mut rt);
@@ -735,7 +743,7 @@ mod tests {
         assert_eq!(
             sent(&fake),
             [
-                (url.clone(), json!({"key": "jobs.job_timeout_secs", "value": 4, "why": "calmer"})),
+                (url.clone(), json!({"key": "jobs.job_timeout_secs", "value": 90, "why": "calmer"})),
                 (url, json!({"key": "jobs.job_timeout_secs", "clear": true, "why": "back to normal"})),
             ]
         );
@@ -765,20 +773,6 @@ mod tests {
         assert!(has(&rt, "setting-refused"));
         assert!(texts(&rt).contains(&"jobs.job_timeout_secs must be 60 to 86400".to_owned()));
         compare(&mut rt, "setting-refused-phone");
-    }
-
-    #[test]
-    fn a_setting_that_is_not_a_number_shows_no_bound() {
-        let fake = Arc::new(Fake::console());
-        let mut rt = settings(&fake);
-        click(&mut rt, "settings-models");
-        click(&mut rt, "setting-models.fix");
-        assert!(!has(&rt, "setting-bound"));
-        let held = read(&mut rt, |st| match st.top() {
-            Screen::Setting(s) => s.value.text.clone(),
-            _ => String::new(),
-        });
-        assert_eq!(held, r#"["fiber/codex/gpt-6.1-terra","claude-sonnet-5-5"]"#);
     }
 
     /// Opens Stop a lane and waits for the tickets it offers.
@@ -996,6 +990,47 @@ mod tests {
         }
     }
 
+    /// The ink of the first text showing `words`.
+    fn ink_of(rt: &Runtime<State>, words: &str) -> rune::Color {
+        rt.elements()
+            .into_iter()
+            .find(|e| e.text.as_deref() == Some(words))
+            .unwrap_or_else(|| panic!("no {words:?} in {:?}", texts(rt)))
+            .text_color
+            .expect("text has an ink")
+    }
+
+    #[test]
+    fn a_failed_nightly_push_is_drawn_as_bad_on_the_row_and_its_screen() {
+        let fake = Arc::new(Fake::console());
+        fake.serve("/api/system", crate::fixtures::system::TROUBLE);
+        let read: Value = serde_json::from_str(crate::fixtures::system::TROUBLE).unwrap();
+        let (last, at) = (read["backup"]["last_at"].as_i64().unwrap(), read["backup"]["nightly_at"].as_i64().unwrap());
+        let mut rt = settings(&fake);
+        // "Stop a lane" is drawn in the bad colour.
+        reach(&mut rt, "settings-stop-lane");
+        let bad = ink_of(&rt, "Stop a lane");
+        reach(&mut rt, "settings-backups");
+        let row = format!("Last {} · nightly push failed", super::super::when(last));
+        assert_eq!(ink_of(&rt, &row), bad, "the row's failed push is bad");
+        click(&mut rt, "settings-backups");
+        let push = format!("Nightly push failed, last worked {}", super::super::when(at));
+        assert_eq!(ink_of(&rt, &push), bad, "the screen's push line is bad");
+        assert_ne!(ink_of(&rt, "Copies go to second disk"), bad);
+    }
+
+    #[test]
+    fn a_nightly_push_that_worked_is_not_drawn_as_bad() {
+        let fake = Arc::new(Fake::console());
+        let read: Value = serde_json::from_str(crate::fixtures::system::SYSTEM).unwrap();
+        let at = read["backup"]["nightly_at"].as_i64().unwrap();
+        let mut rt = settings(&fake);
+        reach(&mut rt, "settings-backups");
+        click(&mut rt, "settings-backups");
+        let push = format!("Nightly push {}", super::super::when(at));
+        assert_eq!(ink_of(&rt, &push), ink_of(&rt, "Copies go to second disk"));
+    }
+
     #[test]
     fn a_passkey_screen_draws_its_name_rename_and_remove() {
         let fake = Arc::new(Fake::console());
@@ -1008,7 +1043,7 @@ mod tests {
     }
 
     /// The settings read with `key` given `set_by` and `value`.
-    fn with(key: &str, value: Value, set_by: Value) -> String {
+    pub(crate) fn with(key: &str, value: Value, set_by: Value) -> String {
         let mut read: Value = serde_json::from_str(crate::fixtures::settings::SETTINGS).unwrap();
         let op = read["operating"]
             .as_array_mut()
@@ -1066,11 +1101,11 @@ mod tests {
     fn the_editor_keeps_what_the_owner_typed_after_the_write() {
         let fake = Arc::new(Fake::console());
         let mut rt = pass_errors(&fake);
-        fill(&mut rt, "setting-value", "4");
+        fill(&mut rt, "setting-value", "90");
         fill(&mut rt, "setting-why", "calmer");
-        // The console reads 4 once the write is stored; that read is held until the owner has
+        // The console reads 90 once the write is stored; that read is held until the owner has
         // typed again.
-        fake.after_write("/api/settings", with("jobs.job_timeout_secs", json!(4), json!("owner")));
+        fake.after_write("/api/settings", with("jobs.job_timeout_secs", json!(90), json!("owner")));
         fake.hold_reads("/api/settings");
         click(&mut rt, "setting-set");
         until(&mut rt, |st| matches!(st.top(), Screen::Setting(s) if !s.busy));
@@ -1085,7 +1120,7 @@ mod tests {
             Screen::Setting(s) => (s.value.text.clone(), s.op.value.clone()),
             _ => unreachable!("still on the setting"),
         });
-        assert_eq!(held, ("9".to_owned(), json!(4)), "the read landed and left the typed value");
+        assert_eq!(held, ("9".to_owned(), json!(90)), "the read landed and left the typed value");
     }
 
     #[test]
@@ -1111,7 +1146,7 @@ mod tests {
     fn a_write_that_ends_after_back_does_not_land_on_the_screen_opened_next() {
         let fake = Arc::new(Fake::console());
         let mut rt = pass_errors(&fake);
-        fill(&mut rt, "setting-value", "4");
+        fill(&mut rt, "setting-value", "90");
         fill(&mut rt, "setting-why", "calmer");
         fake.hold_writes();
         click(&mut rt, "setting-set");
@@ -1269,7 +1304,7 @@ mod tests {
         let (fake, passkey) = signed_out();
         let mut rt = pass_errors(&fake);
         with_passkey(&mut rt, &passkey);
-        fill(&mut rt, "setting-value", "4");
+        fill(&mut rt, "setting-value", "90");
         fill(&mut rt, "setting-why", "calmer");
         click(&mut rt, "setting-set");
         sheet_open(&mut rt);
@@ -1279,7 +1314,7 @@ mod tests {
         settled(&mut rt);
         let write = (
             format!("{KEPT}/api/settings"),
-            json!({"key": "jobs.job_timeout_secs", "value": 4, "why": "calmer"}),
+            json!({"key": "jobs.job_timeout_secs", "value": 90, "why": "calmer"}),
         );
         assert_eq!(
             api_writes(&fake),
@@ -1335,7 +1370,7 @@ mod tests {
         let (fake, passkey) = signed_out();
         let mut rt = pass_errors(&fake);
         with_passkey(&mut rt, &passkey);
-        fill(&mut rt, "setting-value", "4");
+        fill(&mut rt, "setting-value", "90");
         fill(&mut rt, "setting-why", "calmer");
         click(&mut rt, "setting-set");
         sheet_open(&mut rt);
