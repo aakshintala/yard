@@ -1009,7 +1009,7 @@ fn a_fix_step_with_every_finding_settled_and_a_green_head_starts_no_job() {
         decision: "D-1-1".to_string(),
     });
     let green = pr_read("c1", PrState::Open, &[CheckState::Passed]);
-    assert_ne!(at(&events, Some(&green)), Position::Run(Step::Fix));
+    assert_eq!(at(&events, Some(&green)), Position::Run(Step::Merge));
 }
 
 #[test]
@@ -1027,4 +1027,35 @@ fn a_fix_step_with_one_open_finding_and_a_green_head_still_runs() {
     });
     let green = pr_read("c1", PrState::Open, &[CheckState::Passed]);
     assert_eq!(at(&events, Some(&green)), Position::Run(Step::Fix));
+}
+
+/// t-813: a ticket parked at fix with every finding settled and a green
+/// head goes on to merge when it is unparked; it neither runs a fix nor
+/// stays parked.
+#[test]
+fn an_unpark_with_every_finding_settled_and_a_green_head_goes_on_to_merge() {
+    let mut events = up_to_review(&[1]);
+    events.push(Event::FindingsSettled {
+        findings: vec![FindingId(1)],
+        by: "flywheel".to_string(),
+        cause: Some(Cause::Disputed),
+    });
+    events.push(Event::Parked(ParkReport {
+        step: Step::Fix,
+        reason: ParkReason::NoProgress,
+        seen: "no commit".to_string(),
+        logs: Vec::new(),
+    }));
+    events.push(Event::Unparked {
+        by: "flywheel".to_string(),
+        ruling: None,
+        findings: Vec::new(),
+        not_a_gap: false,
+        causes: Default::default(),
+        ci_job: None,
+        waive_proof: false,
+        recheck: false,
+    });
+    let green = pr_read("c1", PrState::Open, &[CheckState::Passed]);
+    assert_eq!(at(&events, Some(&green)), Position::Run(Step::Merge));
 }
