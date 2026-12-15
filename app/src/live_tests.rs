@@ -68,6 +68,8 @@ struct Live {
     http: Arc<Http>,
     /// Flywheel's token, which `yard post` sends.
     role: String,
+    /// The token of a running activation of flywheel, which asks permissions.
+    activation: String,
     daemon: Child,
 }
 
@@ -105,6 +107,7 @@ impl Live {
         let mut lines = out.lines();
         let session = lines.next().unwrap();
         let role = lines.next().unwrap();
+        let activation = lines.next().unwrap();
         let daemon = Command::new(&built.yardd)
             .arg("--config")
             .arg(dir.join("yard.toml"))
@@ -125,6 +128,7 @@ impl Live {
             origin,
             http,
             role: role.into(),
+            activation: activation.into(),
             daemon,
         };
         let start = Instant::now();
@@ -200,6 +204,61 @@ impl Live {
         self.post(&[
             "--to", "owner", "--kind", "question", "--card", &file, "--text", &body,
         ])
+    }
+
+    /// A tool call flywheel's activation puts to the owner, as `yard supervise` does: the
+    /// process waits for the answer. `yardd` has the request once it has run a moment.
+    fn ask_permission(&self) -> Child {
+        use std::io::Write;
+        let input = json!({
+            "tool": "Bash", "input": "git push origin v1.2", "removed": 0,
+            "reason": "The release needs the tag pushed.", "input_hash": "live",
+        });
+        let mut child = Command::new(&built().yard)
+            .arg("--config")
+            .arg(self.dir.join("yard.toml"))
+            .args(["activation", "permission", "ask"])
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("YARD_URL", &self.origin)
+            .env("YARD_TOKEN", &self.activation)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        stdin.write_all(input.to_string().as_bytes()).unwrap();
+        child
+    }
+
+    /// The thread and request id of the permission waiting on the owner, once `yardd` has it.
+    fn waiting_permission(&self, asker: &mut Child) -> (u64, String) {
+        let start = Instant::now();
+        loop {
+            let owed = needs_you::get(&*self.http, &self.origin).unwrap();
+            for topic in &owed.topics {
+                let read = thread::get(&*self.http, &self.origin, topic.id).unwrap();
+                let card = read.posts.iter().find_map(|p| p.permission.as_ref());
+                if let Some(card) = card.filter(|c| c.state == "waiting") {
+                    return (topic.id, card.key());
+                }
+            }
+            if start.elapsed() > Duration::from_secs(30) || asker.try_wait().unwrap().is_some() {
+                let mut said = String::new();
+                for pipe in [
+                    asker.stdout.as_mut().map(|p| p as &mut dyn std::io::Read),
+                    asker.stderr.as_mut().map(|p| p as &mut dyn std::io::Read),
+                ]
+                .into_iter()
+                .flatten()
+                {
+                    let _ = std::io::Read::read_to_string(pipe, &mut said);
+                }
+                panic!("no permission waits: {owed:?}; the asker said: {said}");
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
     }
 
     /// A reply from flywheel in thread `id`, to its last post: the reply's id.
@@ -364,8 +423,35 @@ fn each_write_of_home_a_channel_a_thread_and_a_card_reads_back_from_yardd() {
     let answer = answer.unwrap_or_else(|| panic!("no card answer: {read:?}"));
     assert_eq!(answer.source, "go");
     assert_eq!(answer.values["day"], "2026-12-11");
-    // A permission answer needs a running activation, which `yardd` ends at start when it holds
-    // none: it is covered by the client's own tests (thread.rs), not sent here.
+    // App 7: a permission request from a running activation, allowed, and the process that
+    // asked it hears the answer.
+    let mut asker = live.ask_permission();
+    let (topic, request) = live.waiting_permission(&mut asker);
+    let read = thread::get(fetch, origin, topic).unwrap();
+    let card = read
+        .posts
+        .iter()
+        .find_map(|p| p.permission.as_ref())
+        .unwrap();
+    assert_eq!(
+        (card.tool.as_str(), card.input.as_str()),
+        ("Bash", "git push origin v1.2")
+    );
+    thread::permission(fetch, origin, &request, true, "").unwrap();
+    let read = thread::get(fetch, origin, topic).unwrap();
+    let card = read
+        .posts
+        .iter()
+        .find_map(|p| p.permission.as_ref())
+        .unwrap();
+    assert_eq!(card.state, "allowed");
+    let out = asker.wait_with_output().unwrap();
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success() && said.contains("allowed"),
+        "{said} {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
 }
 
 #[test]
@@ -405,8 +491,13 @@ fn the_phone_s_home_a_channel_a_thread_and_a_card_draw_what_yardd_holds() {
     });
     let other = live.thread(&slug, "And the Mac?");
     redrawn(&mut rt, "a new thread in the channel", |rt| {
-        has(rt, &format!("entry-{other}"))
+        has(rt, &format!("entry-{other}")) && shows(rt, "And the Mac?")
     });
+    assert!(
+        shows(&rt, "Where does the phone stand?"),
+        "the first thread's text: {:?}",
+        texts(&rt)
+    );
 
     // A thread: its post, then a role's reply written while it is open.
     rt.click(&format!("entry-{id}"));
