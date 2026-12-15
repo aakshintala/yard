@@ -97,8 +97,10 @@ pub fn pick_picture<S: 'static>(
     }
     #[cfg(all(target_os = "macos", not(test)))]
     if let Some(handle) = handle {
-        let picked = mac::pick("Your picture", &KINDS);
-        return handle.update(move |s, _| done(s, picked));
+        let handle = handle.clone();
+        return mac::pick("Your picture", &KINDS, move |picked| {
+            handle.update(move |s, _| done(s, picked));
+        });
     }
     let _ = handle;
     let options = FileDialogOptions {
@@ -150,8 +152,11 @@ pub fn pick_files<S: 'static>(
     }
     #[cfg(all(target_os = "macos", not(test)))]
     if let Some(handle) = handle {
-        let picked = mac::pick_files("Attach files").and_then(|paths| read_all(&paths, most));
-        return handle.update(move |s, tx| done(s, picked, tx));
+        let handle = handle.clone();
+        return mac::pick_files("Attach files", move |paths| {
+            let picked = paths.and_then(|paths| read_all(&paths, most));
+            handle.update(move |s, tx| done(s, picked, tx));
+        });
     }
     let _ = handle;
     #[cfg(test)]

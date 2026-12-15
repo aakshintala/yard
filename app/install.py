@@ -47,6 +47,9 @@ SIM_TARGET = "aarch64-apple-ios-sim"
 MAC_DEST = Path("/Applications/Yard.app")
 # How long install_mac waits for a running copy of the app to quit (D-827-1).
 QUIT_WAIT = 10.0
+# The clock and the pause quit_app waits by; a test replaces them to run its wait without time.
+CLOCK = time.monotonic
+SLEEP = time.sleep
 
 KEYS = {
     "": {"team", "bundle_id", "console_host", "identity"},
@@ -505,12 +508,17 @@ def quit_app(bundle_id: str) -> bool:
     if not app_running():
         return False
     print("Yard is running; asking it to quit.")
-    run("osascript", "-e", f'tell application id "{bundle_id}" to quit')
-    ends = time.monotonic() + QUIT_WAIT
+    # One deadline bounds the quit request and the wait for the exit together: a hung app may
+    # never answer the Apple event, and the install must still stop when the wait is over.
+    ends = CLOCK() + QUIT_WAIT
+    try:
+        run("osascript", "-e", f'tell application id "{bundle_id}" to quit', timeout=QUIT_WAIT)
+    except subprocess.TimeoutExpired:
+        pass
     while app_running():
-        if time.monotonic() >= ends:
+        if CLOCK() >= ends:
             raise Refused(["Yard is still running and did not quit; quit it, then run install.py mac again"])
-        time.sleep(0.25)
+        SLEEP(0.25)
     return True
 
 
@@ -552,7 +560,9 @@ def install_mac(app: Path, settings: dict[str, str]) -> None:
     print(f"Installed {MAC_DEST}.")
     if relaunch:
         opened = run("open", str(MAC_DEST))
-        print("Opened the new copy." if opened.returncode == 0 else f"Open {MAC_DEST} again: open failed.")
+        if opened.returncode != 0:
+            raise Refused([f"{MAC_DEST} is installed but did not open ({opened.stderr.strip() or opened.returncode}): open it"])
+        print("Opened the new copy.")
 
 
 def choose_device(settings: dict[str, str], profile: dict) -> str:
