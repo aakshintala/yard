@@ -52,7 +52,9 @@ pub struct FakeGit {
     /// The next `merge_main` fails, as a pass that dies after its worktree
     /// is made.
     fail_merge: Cell<bool>,
-    merge_blocked: RefCell<Option<String>>,
+    /// A real checkout `merge_main` also merges main into, so git's own
+    /// refusal reaches the caller; see [`FakeGit::merge_main_in`].
+    real_merge: RefCell<Option<(super::live::LiveGit, Worktree)>>,
     fail_diff_stat: Cell<bool>,
     /// How many times `worktree` was called.
     worktrees: Cell<u32>,
@@ -215,7 +217,7 @@ impl FakeGit {
             cleared: RefCell::new(Vec::new()),
             fail_remove: Cell::new(false),
             fail_merge: Cell::new(false),
-            merge_blocked: RefCell::new(None),
+            real_merge: RefCell::new(None),
             fail_diff_stat: Cell::new(false),
             worktree_diff: RefCell::new(String::new()),
             worktrees: Cell::new(0),
@@ -626,11 +628,12 @@ impl FakeGit {
         self.fail_merge.set(true);
     }
 
-    /// Every `merge_main` fails with [`PortError::MergeBlocked`] carrying
-    /// `message`, as git refuses while the worktree holds files the merge
-    /// would overwrite; `None` clears it, as a cleaned worktree.
-    pub fn set_merge_blocked(&self, message: Option<&str>) {
-        *self.merge_blocked.borrow_mut() = message.map(str::to_string);
+    /// Have every `merge_main` also run live git's `merge_main` in `worktree`,
+    /// a real checkout: an error it returns (git refusing for the checkout's
+    /// own files, [`PortError::MergeBlocked`]) is this one's, and what it
+    /// returns otherwise is dropped, the scripted result standing in for it.
+    pub fn merge_main_in(&self, git: super::live::LiveGit, worktree: Worktree) {
+        *self.real_merge.borrow_mut() = Some((git, worktree));
     }
 
     /// The next `diff_stat` fails, as when the worker is gone.
@@ -1143,11 +1146,8 @@ impl Git for FakeGit {
                 message: "merge_main failed".to_string(),
             });
         }
-        if let Some(message) = self.merge_blocked.borrow().clone() {
-            return Err(PortError::MergeBlocked {
-                port: "git",
-                message,
-            });
+        if let Some((git, real)) = self.real_merge.borrow().as_ref() {
+            git.merge_main(real)?;
         }
         if self.merge_main_after.get() > 0 {
             self.merge_main_after.set(self.merge_main_after.get() - 1);
