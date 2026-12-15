@@ -26,7 +26,10 @@
 # in turn, and every file under a test-code module's own dir; and, in any
 # other file, the item under a `#[cfg(test)]`, `#[cfg(all(test, ..))]`,
 # `#[test]` or `#[tokio::test]` attribute. Comments and the inside of string
-# and char literals are not code.
+# and char literals are not code. A module is test code however deep under a
+# test-only module it sits, so a helper never has to move to be checked
+# (D-536-1). A `#[path]` in test code that loads a file outside the dirs
+# checked below is itself a break: the lint could not see that file.
 #
 # Allowed: src/testing/hermetic.rs and src/testing/build_env_allow.rs, the one
 # place test code reads the host; and a line that says `hermetic:` and why, or
@@ -389,10 +392,13 @@ sub module_decls {
     my @decls;
     while ($code =~ /$attrs;/g) {
         my ($at, $a, $name) = ($-[0], $1, $2);
-        my $written = substr($text, $-[1], $+[1] - $-[1]);
+        my $attrs_at = $-[1];
+        my $written = substr($text, $attrs_at, $+[1] - $attrs_at);
         my ($path) = $written =~ /#\s*\[\s*path\s*=\s*"([^"]*)"\s*\]/a;
+        my $path_at = defined $path ? $attrs_at + $-[0] : $at;
         my @around = grep { $at > $_->[1] && $at < $_->[2] } @inline;
         push @decls, {
+            at => $path_at,
             name => $name,
             path => $path,
             test => scalar(cfg_test_attributes($a)) > 0 || scalar(grep { $_->[3] } @around) > 0,
@@ -427,7 +433,7 @@ sub test_files {
                 my $nested = "$dir/$d->{name}/mod.rs";
                 $child = ($is_file{$nested} && !$is_file{$flat}) ? $nested : $flat;
             }
-            push @edges, [$file, $child, $d->{test}];
+            push @edges, [$file, $child, $d->{test}, $d->{path}, $d->{at}];
         }
         my $rel = substr($file, length($root) + 1);
         $whole{$file} = 1 if $file =~ m{/tests\.rs$} || "/$rel" =~ m{/tests/};
@@ -442,27 +448,49 @@ sub test_files {
             next if $whole{$file};
             $whole{$file} = 1 if grep { index($file, $_) == 0 } @dirs;
         }
-        return %whole if keys(%whole) == $before;
+        return (\%whole, \@edges) if keys(%whole) == $before;
     }
 }
 
+# Each `#[path]` in test code that loads a file outside every checked dir, as
+# [file, line from 0, what].
+sub escapes {
+    my ($codes, $whole, $edges, @dirs) = @_;
+    my @found;
+    for my $e (@$edges) {
+        my ($file, $child, $test, $path, $at) = @$e;
+        next unless defined $path && ($test || $whole->{$file});
+        next if grep { index($child, "$_/") == 0 } @dirs;
+        push @found, [$file, line_of($codes->{$file}, $at),
+            "`#[path = \"$path\"]` loads a test module from outside src/ and tests/, where this lint cannot check it: keep it under src/"];
+    }
+    return @found;
+}
+
+my @roots = roots();
 my @files;
-rust_files($_, \@files) for roots();
+rust_files($_, \@files) for @roots;
 my (%texts, %codes);
 for my $file (@files) {
     $texts{$file} = slurp($file);
     $codes{$file} = code_only($texts{$file});
 }
-my %whole = test_files(\%texts, \%codes, @files);
+my ($whole_ref, $edges) = test_files(\%texts, \%codes, @files);
+my %whole = %$whole_ref;
 my %allowed = map { $_ => 1 } @ALLOWED;
 my (%seen, @found);
+my @breaks;
 for my $file (@files) {
     my $rel = substr($file, length($root) + 1);
     next if $allowed{$rel};
-    for my $v (scan($texts{$file}, $codes{$file}, $whole{$file})) {
-        my $out = sprintf("%s:%d: %s", $rel, $v->[0] + 1, $v->[1]);
-        push @found, [$rel, $v->[0], $out] unless $seen{$out}++;
-    }
+    push @breaks, map { [$rel, @$_] } scan($texts{$file}, $codes{$file}, $whole{$file});
+}
+for my $v (escapes(\%codes, \%whole, $edges, @roots)) {
+    push @breaks, [substr($v->[0], length($root) + 1), $v->[1], $v->[2]];
+}
+for my $v (@breaks) {
+    my $out = sprintf("%s:%d: %s", $v->[0], $v->[1] + 1, $v->[2]);
+    push @found, [$v->[0], $v->[1], $out] unless $seen{$out}++;
 }
 for my $f (sort { $a->[0] cmp $b->[0] || $a->[1] <=> $b->[1] || $a->[2] cmp $b->[2] } @found) {
     print "$f->[2]\n";

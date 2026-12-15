@@ -746,6 +746,53 @@ mod tests {
         assert!(!layout(&bare).is_empty());
     }
 
+    /// Test-only membership passes down every module a test-only module
+    /// reaches (D-536-1): a `#[path]` child of a `#[path]` child of a test
+    /// module is test code, and a `#[path]` in test code that loads a file
+    /// outside `src/` and `tests/` is a break of its own, since the lint
+    /// cannot check that file. A production `#[path]` there is no break.
+    #[test]
+    fn path_children_of_test_modules_are_followed_and_kept_in_src() {
+        let read = "fn r() { std::env::var(\"X\"); }\n";
+        let root = workspace(
+            "path-chain",
+            &[
+                (
+                    "src/lib.rs",
+                    "#[cfg(test)]\nmod testing;\n#[path = \"../shared/prod.rs\"]\nmod prod;\n",
+                ),
+                (
+                    "src/testing.rs",
+                    "#[path = \"test_wait.rs\"]\nmod wait;\n\n#[path = \"../shared/outside.rs\"]\nmod outside;\n",
+                ),
+                (
+                    "src/test_wait.rs",
+                    "#[path = \"helpers/deep.rs\"]\nmod deep;\n",
+                ),
+                ("src/helpers/deep.rs", read),
+                ("shared/outside.rs", read),
+                ("shared/prod.rs", read),
+            ],
+        );
+        let (passed, stdout) = lint(&root);
+        assert!(!passed, "{stdout}");
+        assert!(
+            !breaks(&stdout, "src/helpers/deep.rs").is_empty(),
+            "a #[path] grandchild of a test module is test code: {stdout}"
+        );
+        assert_eq!(
+            breaks(&stdout, "src/testing.rs"),
+            vec![(
+                3,
+                "`#[path = \"../shared/outside.rs\"]` loads a test module from outside src/ \
+                 and tests/, where this lint cannot check it: keep it under src/"
+                    .to_string()
+            )],
+            "{stdout}"
+        );
+        assert!(breaks(&stdout, "src/lib.rs").is_empty(), "{stdout}");
+    }
+
     /// Reading the host is caught however it is spelled: an import of the
     /// function, spaces in the path, a renamed module, a glob.
     #[test]
