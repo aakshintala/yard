@@ -77,3 +77,28 @@ fn a_wrong_host_and_a_foreign_origin_are_logged() {
         1
     );
 }
+
+/// A command with no bearer token (401) and a body cut short by the client
+/// (400) are answered and logged.
+#[test]
+fn a_missing_bearer_and_a_cut_body_are_logged() {
+    let world = world("drops-bearer", Duration::from_secs(5));
+    let post = b"POST /v1/command HTTP/1.1\r\nContent-Type: application/json\r\n\
+        Content-Length: 2\r\n\r\n{}";
+    assert_eq!(status(&send(world.addr, post)), "401");
+    assert_eq!(status(&send(world.addr, post)), "401");
+    let bearer = lines_of(&world, "refused: 401: no Authorization: Bearer token");
+    assert_eq!(bearer.len(), 1, "{:?}", world.shared.drops.lines());
+    let cut = format!(
+        "POST /v1/command HTTP/1.1\r\nHost: {}\r\nContent-Length: 50\r\n\r\n{{}}",
+        world.addr
+    );
+    let mut stream = TcpStream::connect(world.addr).unwrap();
+    stream.write_all(cut.as_bytes()).unwrap();
+    stream.shutdown(std::net::Shutdown::Write).unwrap();
+    let mut answer = String::new();
+    stream.read_to_string(&mut answer).unwrap();
+    assert_eq!(status(&answer), "400");
+    let reason = "400: its body ended before its Content-Length";
+    assert_eq!(lines_of(&world, reason).len(), 1);
+}

@@ -594,3 +594,27 @@ fn an_admission_refusal_names_the_caller_and_where_from() {
     assert!(lines[0].starts_with("yardd: dropped unix (lane:t-1): refused import: "));
     assert!(lines[1].starts_with("yardd: dropped 10.0.0.5 (lane:t-1): refused import: "));
 }
+
+/// t-825: a request whose caller cannot be resolved (here a store that
+/// cannot be read) is refused and logged as from `unix`, with the reason.
+#[test]
+fn an_unresolved_caller_is_logged() {
+    let server = quiet_server();
+    let command = crate::cli::Cli::try_parse_from(["yard", "--config", "c", "status"])
+        .unwrap()
+        .command;
+    let request = Request {
+        command,
+        stdin: String::new(),
+        token: None,
+    };
+    let error = crate::cli::CliError::UnknownHost("down".to_string());
+    let response = server.respond_as(&request, Err(error), None, &mut || false);
+    assert!(matches!(response, Response::Error(_)), "{response:?}");
+    let lines = server.shared.drops.lines();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(
+        lines[0].starts_with("yardd: dropped unix: refused "),
+        "{lines:?}"
+    );
+}

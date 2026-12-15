@@ -1003,10 +1003,11 @@ impl Listener {
             .take(MAX_REGISTER)
             .read_until(b'\n', &mut line)
             .map_err(quiet)?;
-        if line.is_empty() {
+        // End of stream mid-line is no register: closed unanswered.
+        if line.is_empty() || (!line.ends_with(b"\n") && (line.len() as u64) < MAX_REGISTER) {
             return Ok(None);
         }
-        if !line.ends_with(b"\n") && line.len() as u64 >= MAX_REGISTER {
+        if !line.ends_with(b"\n") {
             let too_long = |reader: &mut dyn BufRead, why: &str| {
                 let size = match drain_line(reader) {
                     Ok(more) => format!("{} bytes", MAX_REGISTER + more),

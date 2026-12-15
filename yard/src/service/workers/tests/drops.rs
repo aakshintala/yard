@@ -150,3 +150,20 @@ fn a_refused_register_names_its_host() {
     assert_eq!(lines[1], already);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A partial register line followed by end of stream closes unanswered, and
+/// is logged as a close before a register.
+#[test]
+fn a_partial_register_then_eof_closes_unanswered() {
+    let (dir, addr, shared, _) = watched("partial", Drops::default());
+    let mut stream = connect(&addr);
+    stream.write_all(b"{\"type\":\"regi").unwrap();
+    stream.shutdown(std::net::Shutdown::Write).unwrap();
+    let mut rest = String::new();
+    assert_eq!(stream.read_to_string(&mut rest).unwrap(), 0, "{rest}");
+    assert_eq!(
+        lines_of(&shared, "closed before sending a register").len(),
+        1
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

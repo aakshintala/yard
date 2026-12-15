@@ -17,8 +17,8 @@ use crate::types::Timestamp;
 /// How long one line stands for every drop of its peer and reason.
 pub const WINDOW: Duration = Duration::from_secs(60);
 
-/// Past this many peer and reason pairs, those whose window has ended are
-/// forgotten, so a scan from many addresses does not grow the table forever.
+/// Past this many peer and reason pairs, those whose window has ended and
+/// that have no count to report are forgotten, so a scan from many addresses does not grow the table forever.
 const KEPT: usize = 1024;
 
 /// The open windows, by peer and reason, and where the lines go.
@@ -82,7 +82,9 @@ impl Drops {
         );
         let mut windows = self.windows.lock().unwrap_or_else(|e| e.into_inner());
         if windows.len() > KEPT {
-            windows.retain(|_, open| now.0 - open.start.0 < window);
+            // A window with drops not yet reported stays, so its count is
+            // not lost.
+            windows.retain(|_, open| open.more > 0 || now.0 - open.start.0 < window);
         }
         let suffix = match windows.get_mut(&key) {
             Some(open) if now.0 - open.start.0 < window => {
@@ -178,5 +180,22 @@ mod tests {
         at.fetch_add(WINDOW.as_millis() as i64, Ordering::SeqCst);
         drops.note("last", "reason");
         assert_eq!(drops.windows.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_count_not_yet_reported_survives_the_table_being_pruned() {
+        let (drops, at) = clocked();
+        drops.note("busy", "reason");
+        drops.note("busy", "reason");
+        for peer in 0..=KEPT {
+            drops.note(&peer.to_string(), "reason");
+        }
+        at.fetch_add(WINDOW.as_millis() as i64, Ordering::SeqCst);
+        drops.note("busy", "reason");
+        let last = drops.lines().pop().unwrap();
+        assert_eq!(
+            last,
+            "yardd: dropped busy: reason (1 more since 2026-12-15T10:00:00Z)"
+        );
     }
 }

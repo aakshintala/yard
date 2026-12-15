@@ -50,7 +50,7 @@ use status::record_gh_token;
 pub const UNIX: &str = "unix";
 
 /// The address part of a network peer's `ip:port`.
-fn from_ip(from: &str) -> &str {
+pub(super) fn from_ip(from: &str) -> &str {
     from.rsplit_once(':').map_or(from, |(ip, _)| ip)
 }
 
@@ -262,6 +262,13 @@ impl Server {
         from: Option<&str>,
         gone: &mut dyn FnMut() -> bool,
     ) -> Response {
+        if let Err(error) = &caller {
+            let peer = from.map_or(UNIX, from_ip);
+            let word = command_word(&request.command);
+            self.shared
+                .drops
+                .note(peer, &format!("refused {word}: {error}"));
+        }
         // The activation whose token sent the command: a refusal is
         // recorded against it (roles.md section 4).
         let activation = match &caller {

@@ -850,6 +850,10 @@ impl Console {
         }
         let bearer = bearer(authorization).filter(|token| !token.is_empty());
         let Some(bearer) = bearer else {
+            self.shared.drops.note(
+                super::server::from_ip(from),
+                "refused: 401: no Authorization: Bearer token",
+            );
             return error(401, "unauthorized");
         };
         let json = content_type
