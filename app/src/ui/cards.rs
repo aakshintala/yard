@@ -34,16 +34,13 @@ const SHOWN: usize = 4;
 /// command that might wrap past them always offers "Show all".
 const NARROWEST: f32 = 280.0;
 
-/// Whether `input` takes more than [`SHOWN`] lines at [`NARROWEST`] in `k`'s monospace face.
+/// Whether `input` takes more than [`SHOWN`] lines at [`NARROWEST`] in `k`'s monospace face,
+/// as the text system lays it out: its own glyph widths, so full-width and fallback glyphs count
+/// as wide as they are drawn.
 fn over_shown(input: &str, k: &Kit) -> bool {
-    // A monospace glyph is about 0.6 of its size wide; under-counting the line's room only
-    // offers "Show all" on a command that would have fitted.
-    let per_line = ((NARROWEST / (k.ty.mono.size * 0.6)).floor() as usize).max(1);
-    let lines: usize = input
-        .split('\n')
-        .map(|l| l.chars().count().div_ceil(per_line).max(1))
-        .sum();
-    lines > SHOWN
+    let (_, one) = rune::text::measure("x", &[], k.ty.mono, None);
+    let (_, all) = rune::text::measure(input, &[], k.ty.mono, Some(NARROWEST));
+    one > 0.0 && (all / one).round() as usize > SHOWN
 }
 
 /// What the owner has done to a thread's cards and not sent.
@@ -1757,6 +1754,24 @@ mod tests {
         );
         let rt = opened(&fake, TALL, 10);
         assert!(has(&rt, "input-19") && !has(&rt, "show-all-19"));
+    }
+
+    #[test]
+    fn show_all_follows_how_the_command_wraps_not_its_character_count() {
+        let shows_all = |input: &str| {
+            let fake = Arc::new(Fake::console());
+            permission_with(&fake, "waiting", input);
+            let rt = opened(&fake, TALL, 10);
+            has(&rt, "show-all-19")
+        };
+        // One short line fits; one long line of words wraps past four lines.
+        assert!(!shows_all("cargo test --lib"));
+        assert!(shows_all(&"word ".repeat(120)));
+        // 100 full-width characters are 300 bytes and 100 chars, yet each is a whole em wide
+        // and wraps past four lines at the narrowest column.
+        assert!(shows_all(&"漢".repeat(100)));
+        // The same 100 characters in narrow glyphs fit on a few lines.
+        assert!(!shows_all(&"i".repeat(100)));
     }
 
     #[test]

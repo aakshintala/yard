@@ -44,6 +44,8 @@ pub struct Home {
     /// The last read got no answer from `yardd`: set by a failed read, cleared by one that lands.
     /// It outlives a read that kept the last lists, and the Loading of a retry.
     down: bool,
+    /// Inbox was asked for before Needs you was read: it opens when that read lands.
+    want_inbox: bool,
     /// Needs you's Dismiss, while the Mac's main column draws it from this read.
     pub(super) dismiss: super::owner_cards::Dismissing,
 }
@@ -74,6 +76,7 @@ impl Home {
             armed: true,
             height: 0.0,
             down: false,
+            want_inbox: false,
             dismiss: Default::default(),
         }
     }
@@ -240,14 +243,23 @@ fn reread(st: &mut State) {
                     let (owed, nav) = (n.topics.clone(), lists.nav.clone());
                     home.read = Read::Ready(lists);
                     needs::land(st, &owed, &nav);
+                    if find(st).is_some_and(|h| std::mem::take(&mut h.want_inbox)) {
+                        open_needs(st);
+                    }
                 } else {
                     home.read = Read::Ready(lists);
+                    home.want_inbox = false;
                 }
                 super::mac::badge(st, count);
             }
             // A read that fails after one that landed keeps what is drawn.
             Err(_) if matches!(home.read, Read::Ready(_)) => {}
             Err(_) => home.read = Read::Failed,
+        }
+        if let Some(home) = find(st) {
+            if home.down {
+                home.want_inbox = false;
+            }
         }
     });
 }
@@ -459,17 +471,18 @@ fn owed(t: &Owed, nav: &Nav, full: bool, k: &Kit) -> El {
         )
 }
 
-/// Opens Inbox from Home's read; with no read of Needs you, reads it again.
+/// Opens Inbox from Home's read. While Home is still reading, or has no read of Needs you, it
+/// reads again and opens Inbox when the read lands; a read that fails opens nothing.
 pub(super) fn open_needs(st: &mut State) {
-    let Some(Home {
-        read: Read::Ready(lists),
-        ..
-    }) = find(st)
-    else {
+    let Some(home) = find(st) else {
         return;
     };
-    // With no read of it, there is no list to open: read it again.
+    let Read::Ready(lists) = &home.read else {
+        home.want_inbox = true;
+        return refresh(st);
+    };
     let Some(n) = &lists.needs else {
+        home.want_inbox = true;
         return refresh(st);
     };
     let (owed, nav) = (n.topics.clone(), lists.nav.clone());

@@ -84,6 +84,8 @@ pub mod ticket_link;
 #[cfg(test)]
 mod foot_tests;
 #[cfg(test)]
+mod inbox_tests;
+#[cfg(test)]
 mod system_tests;
 
 /// The app's identifier: where its settings are kept.
