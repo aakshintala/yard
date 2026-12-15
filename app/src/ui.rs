@@ -1010,8 +1010,11 @@ pub(crate) mod posted {
         BUMPED.notify_all();
     }
 
-    /// Blocks until the count is not `seen`.
-    pub(crate) fn wait_past(seen: u64) {
-        drop(BUMPED.wait_while(COUNT.lock().unwrap(), |n| *n == seen));
+    /// Blocks until the count is not `seen`, or for `timeout` at most. True when it moved.
+    pub(crate) fn wait_past(seen: u64, timeout: std::time::Duration) -> bool {
+        let (count, _) = BUMPED
+            .wait_timeout_while(COUNT.lock().unwrap(), timeout, |n| *n == seen)
+            .unwrap();
+        *count != seen
     }
 }
