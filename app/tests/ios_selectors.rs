@@ -1,7 +1,7 @@
 //! Every selector `src/platform/ios.rs` sends with `msg_send!` is declared in the iPhone SDK's
 //! headers (UIKit, Foundation, PhotosUI), as a method or as a property's getter or setter. A
-//! selector no class answers aborts the app on the phone (t-727: `setTargetOverride:` on
-//! `UIPasteControlConfiguration` crashed every thread).
+//! selector no class answers aborts the app on the phone (t-727: a setter sent to a class that
+//! has none crashed every thread).
 //!
 //! A send whose receiver's class the source names (`AnyClass::get(c"X")`, or a local made from
 //! one with `alloc`, `new` and `init…`) must be answered by that class or a class or protocol
@@ -395,9 +395,9 @@ fn every_selector_sent_is_in_the_sdk_headers() {
     }
     declared(&sdk.join("usr/include/objc"), &mut known);
     assert!(
-        known.answers("UIPasteControl", "setTarget:")
-            && !known.answers("UIPasteControlConfiguration", "setTarget:"),
-        "the header scan found UIPasteControl's target, and not the configuration's"
+        known.answers("PHPickerViewController", "setDelegate:")
+            && !known.answers("PHPickerConfiguration", "setDelegate:"),
+        "the header scan found PHPickerViewController's delegate, and not the configuration's"
     );
     let sends = sends(&ios_source());
     assert!(sends.len() > 40, "found the msg_send! calls: {sends:?}");
@@ -449,18 +449,18 @@ fn a_selector_no_header_declares_is_caught() {
     assert_eq!(sels, ["b:c:"]);
     let mut known = HashSet::new();
     property_selectors(
-        "(nonatomic, nullable, weak) id<UIPasteConfigurationSupporting> target",
+        "(nonatomic, nullable, weak) id<PHPickerViewControllerDelegate> delegate",
         &mut known,
     );
     property_selectors("(nonatomic, readonly) NSString *name", &mut known);
     property_selectors("(nonatomic, getter=isOn) BOOL on", &mut known);
     method_selector(
-        "(instancetype)initWithConfiguration:(UIPasteControlConfiguration *)configuration",
+        "(instancetype)initWithConfiguration:(PHPickerConfiguration *)configuration",
         &mut known,
     );
     let want = [
-        "target",
-        "setTarget:",
+        "delegate",
+        "setDelegate:",
         "name",
         "isOn",
         "setOn:",
