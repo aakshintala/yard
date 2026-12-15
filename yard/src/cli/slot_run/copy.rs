@@ -12,9 +12,12 @@
 //! changed in the copy is copied back to the worktree, unless the job is a
 //! reviewer's.
 
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, HashMap};
+use std::ffi::OsStr;
 use std::fs;
 use std::io;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -64,6 +67,14 @@ impl SlotCopy {
         let git_dir = git(worktree, &["rev-parse", "--absolute-git-dir"])?;
         let git_dir = String::from_utf8_lossy(&git_dir).trim().to_string();
         let dot_git = copy.join(".git");
+        // What the copy held for the ticket before: listed through the old
+        // pointer, which the switch below would hide (a file the old ticket
+        // tracked and this one ignores).
+        let mut held = if dot_git.exists() {
+            seen(&copy).unwrap_or_default()
+        } else {
+            BTreeSet::new()
+        };
         let pointer = format!("gitdir: {git_dir}\n");
         if fs::read_to_string(&dot_git).ok().as_deref() != Some(pointer.as_str()) {
             remove(&dot_git)?;
@@ -72,7 +83,10 @@ impl SlotCopy {
         let wanted = seen(worktree)?;
         // Removals first, so a file that became a directory, or the reverse,
         // finds its place free.
-        for path in seen(&copy)? {
+        if dot_git.exists() {
+            held.extend(seen(&copy)?);
+        }
+        for path in held {
             if !wanted.contains(&path) {
                 remove_file(&copy, &path)?;
             }
@@ -112,18 +126,58 @@ impl SlotCopy {
         if !self.copy_back {
             return Ok(());
         }
-        let now = seen(&self.copy)?;
-        for path in &now {
-            if self.before.get(path) != stamp(&self.copy.join(path)).as_ref() {
-                place(&self.copy.join(path), &self.worktree, path)?;
-            }
-        }
+        // Removals first, so a file that became a directory, or the reverse,
+        // finds its place free and what is placed is not removed after.
         for path in self.before.keys() {
             if stamp(&self.copy.join(path)).is_none() {
                 remove_file(&self.worktree, path)?;
             }
         }
+        for path in seen(&self.copy)? {
+            if self.before.get(&path) != stamp(&self.copy.join(&path)).as_ref() {
+                place(&self.copy.join(&path), &self.worktree, &path)?;
+            }
+        }
         Ok(())
+    }
+}
+
+/// The slot's copy as the guard holds it: made in the environment step, run
+/// in, and copied back when the slot is freed.
+#[derive(Default)]
+pub struct Hold {
+    copy: RefCell<Option<SlotCopy>>,
+    failed: Cell<bool>,
+}
+
+impl Hold {
+    pub fn set(&self, copy: Option<SlotCopy>) {
+        self.copy.replace(copy);
+    }
+
+    /// Where the command runs for a caller in `cwd`; `None` with no copy.
+    pub fn dir(&self, cwd: &Path) -> Option<PathBuf> {
+        self.copy.borrow().as_ref().map(|copy| copy.dir_for(cwd))
+    }
+
+    /// Copy back, once, before the slot is freed; a failure is told and kept.
+    pub fn copy_back(&self) {
+        if let Some(copy) = self.copy.take()
+            && let Err(error) = copy.copy_back()
+        {
+            eprintln!("yard slot-guard: copying the slot's copy back: {error}");
+            self.failed.set(true);
+        }
+    }
+
+    /// The command's exit code, or 1 when its changes were not all copied
+    /// back: the caller must not take a formatter's success as saved.
+    pub fn code(&self, code: i32) -> i32 {
+        if self.failed.get() && code == 0 {
+            1
+        } else {
+            code
+        }
     }
 }
 
@@ -162,7 +216,7 @@ fn seen(dir: &Path) -> io::Result<BTreeSet<PathBuf>> {
     Ok(listed
         .split(|byte| *byte == 0)
         .filter(|name| !name.is_empty())
-        .map(|name| PathBuf::from(String::from_utf8_lossy(name).into_owned()))
+        .map(|name| PathBuf::from(OsStr::from_bytes(name)))
         .filter(|path| stamp(&dir.join(path)).is_some())
         .collect())
 }

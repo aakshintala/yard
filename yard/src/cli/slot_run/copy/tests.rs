@@ -233,3 +233,108 @@ fn each_slot_has_its_own_copy_and_the_cap_counts_it() {
     SlotCopy::prepare(&lane, &one.slot_dir, true).unwrap();
     assert!(one.slot_dir.join("src/src/new.rs").exists());
 }
+
+/// Run `script` in the copy, as a command would.
+fn run_in(dir: &Path, script: &str) {
+    let status = crate::testing::command("sh")
+        .args(["-c", script])
+        .current_dir(dir)
+        .status()
+        .unwrap();
+    assert!(status.success());
+}
+
+#[test]
+fn a_file_that_became_a_directory_or_the_reverse_is_copied_back_whole() {
+    let root = TempDir::new("slot-copy", "shapes");
+    let lane = lane(&root);
+    let slot_dir = root.join("cache/slot-1");
+    let copy = SlotCopy::prepare(&lane, &slot_dir, true).unwrap();
+    let src = slot_dir.join("src");
+    run_in(
+        &src,
+        "rm notes.txt && mkdir notes.txt && echo child > notes.txt/child \
+         && rm README.md && mkdir README.md && echo in > README.md/inner",
+    );
+    copy.copy_back().unwrap();
+    let read = |path: &str| fs::read_to_string(lane.join(path)).unwrap();
+    assert_eq!(read("notes.txt/child"), "child\n");
+    assert_eq!(read("README.md/inner"), "in\n");
+
+    // And back: a directory the command made a file again.
+    let copy = SlotCopy::prepare(&lane, &slot_dir, true).unwrap();
+    run_in(&src, "rm -r notes.txt && echo plain > notes.txt");
+    copy.copy_back().unwrap();
+    assert_eq!(read("notes.txt"), "plain\n");
+}
+
+#[test]
+fn a_copy_back_that_fails_says_so() {
+    let root = TempDir::new("slot-copy", "failing");
+    let lane = lane(&root);
+    let slot_dir = root.join("cache/slot-1");
+    let copy = SlotCopy::prepare(&lane, &slot_dir, true).unwrap();
+    let src = slot_dir.join("src");
+    run_in(&src, "echo made > made.rs");
+    // The worktree's place is taken by a file: nothing can be written there.
+    fs::remove_dir_all(&lane).unwrap();
+    fs::write(&lane, "").unwrap();
+    assert!(copy.copy_back().is_err());
+
+    let hold = Hold::default();
+    hold.set(Some(copy));
+    hold.copy_back();
+    assert_eq!(
+        hold.code(0),
+        1,
+        "a success whose changes were lost is not one"
+    );
+    assert_eq!(hold.code(7), 7);
+}
+
+#[test]
+fn a_file_the_last_ticket_tracked_and_this_one_ignores_does_not_stay() {
+    let root = TempDir::new("slot-copy", "newly-ignored");
+    let lane = lane(&root);
+    let slot_dir = root.join("cache/slot-1");
+    // The last ticket's worktree tracks `extra.txt`.
+    let earlier = root.join("lanes/t-0");
+    let clone = root.join("clone");
+    git_out(
+        &clone,
+        &[
+            "worktree",
+            "add",
+            "--quiet",
+            "-b",
+            "yard/t-0",
+            earlier.to_str().unwrap(),
+        ],
+    );
+    fs::write(earlier.join("extra.txt"), "extra\n").unwrap();
+    git_out(&earlier, &["add", "extra.txt"]);
+    git_out(&earlier, &["commit", "--quiet", "-m", "extra"]);
+    SlotCopy::prepare(&earlier, &slot_dir, true).unwrap();
+    assert!(slot_dir.join("src/extra.txt").exists());
+    // This one does not have it, and ignores the name.
+    fs::write(lane.join(".gitignore"), "target/\nextra.txt\n").unwrap();
+    SlotCopy::prepare(&lane, &slot_dir, true).unwrap();
+    assert!(!slot_dir.join("src/extra.txt").exists());
+}
+
+#[test]
+fn a_file_whose_name_is_not_utf8_is_copied() {
+    use std::os::unix::ffi::OsStrExt;
+    let root = TempDir::new("slot-copy", "bytes");
+    let lane = lane(&root);
+    let name = std::ffi::OsStr::from_bytes(b"odd-\xff.txt");
+    if fs::write(lane.join(name), "odd\n").is_err() {
+        return; // a file system that refuses such names
+    }
+    let slot_dir = root.join("cache/slot-1");
+    SlotCopy::prepare(&lane, &slot_dir, true).unwrap();
+    assert_eq!(
+        fs::read_to_string(slot_dir.join("src").join(name)).unwrap(),
+        "odd\n"
+    );
+}
