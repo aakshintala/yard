@@ -383,11 +383,15 @@ impl Store {
     fn topics_of(&self, name: &str, open: bool) -> Result<Vec<Topic>, StoreError> {
         check_name(name)?;
         // One snapshot for the roots and their replies, so a close that lands
-        // between the two reads cannot leave a closed topic in the list.
-        let _snapshot = rusqlite::Transaction::new_unchecked(
-            &self.conn,
-            rusqlite::TransactionBehavior::Deferred,
-        )?;
+        // between the two reads cannot leave a closed topic in the list; the
+        // caller's own transaction when one is open.
+        let _snapshot = match self.conn.is_autocommit() {
+            true => Some(rusqlite::Transaction::new_unchecked(
+                &self.conn,
+                rusqlite::TransactionBehavior::Deferred,
+            )?),
+            false => None,
+        };
         let columns = COLUMNS
             .split(", ")
             .map(|column| format!("r.{column}"))

@@ -88,6 +88,18 @@ impl Store {
         Ok(last.is_some_and(|(action, _)| action == ROLE_REMOVED))
     }
 
+    /// Why a write that names `role` as a park's taker or a commitment's
+    /// owner is refused: `yard role remove` took it away. A writer calls it
+    /// inside the write's transaction. The removal appends `role.removed` in
+    /// the transaction that last checks the role's work, after the config
+    /// without it is in force, so a write that checked the config from before
+    /// cannot land after that transaction and name the role.
+    pub(super) fn removed_role(&self, role: &str) -> Result<Option<String>, StoreError> {
+        Ok(self.role_was_removed(role)?.then(|| {
+            format!("{role} was removed as a role (yard role remove): it is not a configured role")
+        }))
+    }
+
     pub(super) fn record(
         &self,
         by: &str,

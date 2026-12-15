@@ -209,6 +209,8 @@ Admin only.
 | Open topics | Each open topic addressed to the role is closed by `yardd`, with a `closed` post saying the role was removed |
 | The reload | As `yard config reload` |
 | The record | `role.removed` {`name`, `by`, `tokens_revoked`, `topics_closed`} |
+| One transaction | After the reload, the last check of the role's work, the revoking, the closing and the record are one write transaction: a failure in any takes the role back |
+| After it | A park or commitment written for the role is refused, naming it: the write reads `role.removed` inside its own transaction, so a request that checked the config from before the removal cannot leave work nobody takes (t-731) |
 
 The role's posts, decisions, lessons and journal stay in the store under its name. A post to the name is refused as one to any name that is not a role. The console drops its Direct row; its threads stay in search.
 
