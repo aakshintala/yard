@@ -376,13 +376,22 @@ impl Topic {
     /// topic must hold its `event` posts: the last reopen is one, and it
     /// settles what came before.
     pub fn owed_since(&self, name: &str) -> Option<&Post> {
+        self.owed_after(name, None)
+    }
+
+    /// [`Topic::owed_since`], counting only posts written after `after`:
+    /// the oldest post `name` still owes for that is newer than `after`.
+    /// A silent role's check passes the role's last act anywhere, which
+    /// settles every owed post older than it (t-832).
+    pub fn owed_after(&self, name: &str, after: Option<Timestamp>) -> Option<&Post> {
         if !self.owed_by(name) {
             return None;
         }
+        let newer = |post: &Post| after.is_none_or(|after| post.at > after);
         // An open park the owner took is owed from its root; a reopened one
         // owes only what a post since the reopen adds.
         if self.root.kind == PostKind::Park && last_reopen(&self.replies).is_none() {
-            return Some(&self.root);
+            return newer(&self.root).then_some(&self.root);
         }
         let posts: Vec<&Post> = std::iter::once(&self.root)
             .chain(&self.replies)
@@ -401,6 +410,7 @@ impl Topic {
             )
             .contains(&name)
             .then_some(*post)
+            .filter(|post| newer(post))
         })
     }
 

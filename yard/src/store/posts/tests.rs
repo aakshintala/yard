@@ -483,21 +483,101 @@ fn a_role_is_silent_once_a_post_it_owes_on_waits_longer_than_the_minutes() {
     );
     // The bound is the one given: at 10 minutes, already silent.
     assert_eq!(store.silent(&roles, 10).unwrap(), [silent]);
-    // Answering the oldest leaves the later one, 91 minutes old.
+    // Answering the oldest settles the later one too: a post by the role
+    // clears every owed post older than it, in any topic (t-832).
     store
         .new_post(&reply("surveyor", first.id, "looked"))
         .unwrap();
-    assert_eq!(store.silent(&roles, 120).unwrap(), []);
+    assert_eq!(store.silent(&roles, 10).unwrap(), []);
+    // A post after that is owed again, from its own time.
+    clock.advance(minute);
+    let again = store
+        .new_post(&post("owner", "surveyor", PostKind::Note, "and t-6"))
+        .unwrap();
+    clock.advance(minute * 11);
     assert_eq!(
-        store.silent(&roles, 90).unwrap(),
+        store.silent(&roles, 10).unwrap(),
         [Silent {
             role: "surveyor".to_string(),
-            since: later.at,
+            since: again.at,
         }]
     );
     // A closed thread owes nothing.
+    store.close_topic(again.id, "owner", None).unwrap();
     store.close_topic(later.id, "owner", None).unwrap();
     assert_eq!(store.silent(&roles, 10).unwrap(), []);
+}
+
+/// t-832: a role that posted a minute ago, anywhere, is not silent, and a
+/// post to it older than the limit with nothing after shows that post's age.
+#[test]
+fn a_role_that_posted_a_minute_ago_is_not_silent() {
+    let (store, clock) = store();
+    let minute = std::time::Duration::from_secs(60);
+    let asked = store
+        .new_post(&post("owner", "coordinator", PostKind::Note, "look at t-3"))
+        .unwrap();
+    clock.advance(minute * 200);
+    assert_eq!(
+        store.silent(&["coordinator"], 120).unwrap(),
+        [Silent {
+            role: "coordinator".to_string(),
+            since: asked.at,
+        }]
+    );
+    store
+        .new_post(&post("coordinator", "surveyor", PostKind::Note, "elsewhere"))
+        .unwrap();
+    clock.advance(minute);
+    assert_eq!(store.silent(&["coordinator"], 120).unwrap(), []);
+}
+
+/// t-832: a command the role runs over the socket, which uses its token,
+/// clears an older owed post as a post would.
+#[test]
+fn a_socket_command_by_the_role_clears_an_older_owed_post() {
+    let (store, clock) = store();
+    let minute = std::time::Duration::from_secs(60);
+    let token = store
+        .issue_token(
+            &crate::store::NewToken {
+                identity: "role:coordinator".to_string(),
+                hash: "ab".repeat(32),
+                scope: serde_json::json!({}),
+                bind_uid: None,
+                ticket: None,
+                claim_gen: None,
+                expires_at: None,
+            },
+            "admin",
+        )
+        .unwrap();
+    let asked = store
+        .new_post(&post("owner", "coordinator", PostKind::Note, "look at t-3"))
+        .unwrap();
+    clock.advance(minute * 200);
+    assert_eq!(
+        store.silent(&["coordinator"], 120).unwrap(),
+        [Silent {
+            role: "coordinator".to_string(),
+            since: asked.at,
+        }]
+    );
+    assert!(store.token_used(token.id, "socket:1000").unwrap());
+    clock.advance(minute);
+    assert_eq!(store.silent(&["coordinator"], 120).unwrap(), []);
+}
+
+/// t-832: a role sent nothing is idle, not silent, however long it says
+/// nothing.
+#[test]
+fn a_role_sent_nothing_is_never_silent() {
+    let (store, clock) = store();
+    store
+        .new_post(&post("owner", "surveyor", PostKind::Note, "not to it"))
+        .unwrap();
+    clock.advance(std::time::Duration::from_secs(60 * 60 * 24 * 30));
+    assert_eq!(store.silent(&["coordinator"], 10).unwrap(), []);
 }
 
 #[test]
@@ -957,4 +1037,20 @@ fn a_question_body_is_an_object_not_a_positional_array() {
     assert!(QuestionBody::parse(array).is_err());
     let option_array = r#"{"topic": "yard", "keep_list": false, "title": "T", "context": [], "options": [["A", "L", true, [], []]], "recommendation": "A"}"#;
     assert!(QuestionBody::parse(option_array).is_err());
+}
+
+/// t-832: a later post from the role in another topic clears an older owed post.
+#[test]
+fn a_post_by_the_role_in_another_topic_clears_an_older_owed_post() {
+    let (store, clock) = store();
+    let minute = std::time::Duration::from_secs(60);
+    store
+        .new_post(&post("owner", "coordinator", PostKind::Note, "look at t-3"))
+        .unwrap();
+    clock.advance(minute * 200);
+    store
+        .new_post(&post("coordinator", "owner", PostKind::Note, "unrelated topic"))
+        .unwrap();
+    clock.advance(minute);
+    assert_eq!(store.silent(&["coordinator"], 120).unwrap(), []);
 }
