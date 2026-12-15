@@ -318,9 +318,16 @@ One ticket. Fixture: `fixtures/tickets/*.json`. Unknown id: 404. Every ticket th
 | `round_causes[].causes[]` | `{cause, share}` | Each cause of the findings the round's fix was sent, with the fraction of the round it takes: 1/`n` per finding of `n`, by the cause the store holds now. The shares of a round sum to 1; a round sent no findings (a CI fix) has none | `fix.done`.findings, findings.cause |
 | `note` | string or null | Why a ready ticket waits, such as a hold | not stored yet (a hold is a flywheel post today); `null` until it is |
 | `done_when` | string[] | The ticket's done-when list | the `## Done when` list in tickets.body |
-| `steps[].at` | ms or null | When the step happened; `null` for a step still to come | events.at |
-| `steps[].text` | string | The step in a few words | events.name and payload, written by yardd |
-| `steps[].state` | `done`, `now`, `bad`, `todo` | `bad` for a park; `now` for where the ticket is; `todo` for the steps after it | events and `position()` |
+| `phases[].name` | string | `Filed`, then one per entry of a stage: `Build`, `Review round <n>`, `Fix`, `Merged`, or `Closed` for a close with no merge. A stage entered twice is two phases | events, in record order: `claim.done` enters Build, a code or behaviour `review.done` or a `verify.done` enters the round after the fixes so far, each `fix.done` a Fix, `merge.done` Merged; a ticket in flight enters the phase of the step it is at |
+| `phases[].state` | `done`, `now`, `parked`, `merged` | `now` for an open ticket's last phase, `parked` for a parked one's | events and `position()` |
+| `phases[].from`, `phases[].to` | ms; `to` ms or null | Its span: from its first step to the next phase's start, or to its last step; `to` is null while it is `now` or `parked` | events.at, tickets.created_at for Filed |
+| `phases[].outcome` | string or null | In a few words: what it is doing or waits on while `now` ("Held until 2027-01-01 UTC"), the park while `parked`, "PR #<n>" for Merged, else its last step that stands out, or its last step | events, holds and `position()` |
+| `phases[].steps[]` | activity entries | Each `{at, source, kind, text, post, stands_out, run, finding, reason}`, oldest first: `source` `yardd` or the role, `kind` the event's name, or `filed`, `finding`, or `running` for the step a ticket in flight is at | events.name and payload, written by yardd |
+| `phases[].steps[].stands_out` | null, `failure`, `park`, `finding`, `action` | Null for a routine step. `failure`: a failed local check, command, CI run, merge check or merge. `park`: a park or a spend-brake stop. `finding`: one per finding a review or verify raised. `action`: a role's act with a `by`, such as an unpark, a settle, a place, a stop or a close | events, findings |
+| `phases[].steps[].run` | integer or null | Null but on a `failure`: the session run of the job that failed, whose log it links; null for a check job or CI | jobs.key, session_runs.job |
+| `phases[].steps[].finding` | `{severity, file, text, resolution}` or null | Null but on a `finding`: `severity` `blocks` (every recorded finding blocks the merge), `file` the path its first line starts with or null, `text` its first line, `resolution` `Open`, `Closed` or `Deferred to t-<n>` | findings |
+| `phases[].steps[].reason` | string or null | Null but on an `action`: the ruling, why, reason, decision, note or cause it gave | the event's payload |
+| `closed_at` | ms or null | When it closed: its last `after_merge.done` or `close.requested`; null while open, and once a quiet close is reopened | events.at |
 | `park` | object or null | The last park, while parked | the last `parked` event |
 | `park.step` | string | Step it parked on | `parked`.step |
 | `park.reason` | string | Why | `parked`.reason, in words |
