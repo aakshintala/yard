@@ -1243,9 +1243,9 @@
 # t-788: search results' matched words draw bold, tested by the ink of a matched word
 2037 app/src/ui/search.rs
 # t-788: Send centred on the reply box's line, and its test; the merge of main adds its own lines
-2960 app/src/ui/thread.rs
+2930 app/src/ui/thread.rs
 # t-788: the Inbox tab's diagnosis test and the Settings foot's origin key; the merge of main adds its own lines
-1834 app/src/ui_tests.rs
+1842 app/src/ui_tests.rs
 # t-798: the fake rebuilds the next push on the remote head, so the push.rebuilt step and its head_moved park are tested
 1568 yard/src/ports/git/fake.rs
 # t-728: the job order gains measure_build, so the order literal in the launch round trip names it

@@ -2431,9 +2431,10 @@ pub(crate) mod tests {
     }
 
     #[test]
+    /// The phone's box (phone_box.rs) draws Send only once there is something to send.
     fn send_sits_on_the_middle_of_the_reply_boxs_line() {
         let fake = Arc::new(Fake::console());
-        let rt = opened(&fake, PHONE, 10);
+        let rt = opened(&fake, WIDE, 10);
         let (field, send) = (rect(&rt, "reply"), rect(&rt, "send"));
         let mid = |r: [f32; 4]| r[1] + r[3] / 2.0;
         assert!((mid(field) - mid(send)).abs() < 1.0, "{field:?} {send:?}");
@@ -2531,37 +2532,6 @@ pub(crate) mod tests {
         assert_eq!(files_sent(&fake), [serde_json::json!([101, 102])], "one post, once");
         assert!(!has(&rt, "chip-0"), "the files leave the draft once sent");
         assert_eq!(read(&mut rt, |st| st.prefs.get::<serde_json::Value>(&attach::key(&draft_key(KEPT, 10)))), None);
-    }
-
-    #[test]
-    fn the_phone_mounts_the_system_paste_control_over_the_reply_box_and_it_attaches_images() {
-        let fake = Arc::new(Fake::console());
-        let mut rt = opened(&fake, PHONE, 10);
-        rt.frame(1.0 / 60.0);
-        let at = crate::platform::placed().expect("the control is over the box");
-        assert_eq!([at[2], at[3]], [44.0, 44.0], "it takes the place the box keeps for it");
-        // A press hands over two images: named in turn, after any already pasted.
-        crate::platform::press_paste(Ok(vec![png(4, 4), png(5, 5)]));
-        rt.frame(1.0 / 60.0);
-        assert_eq!(text_of(&rt, "chip-name-0").as_deref(), Some("pasted-1.png"));
-        assert_eq!(text_of(&rt, "chip-name-1").as_deref(), Some("pasted-2.png"));
-        rt.click("reply");
-        rt.frame(1.0 / 60.0);
-        crate::platform::press_paste(Err("That image could not be read".into()));
-        rt.frame(1.0 / 60.0);
-        assert!(texts(&rt).contains(&"That image could not be read".to_owned()));
-        // With the thread closed no box is on screen, and the control is taken off.
-        rt.update(|st, _| crate::ui::back(st));
-        rt.frame(1.0 / 60.0);
-        assert_eq!(crate::platform::placed(), None);
-    }
-
-    #[test]
-    fn the_mac_has_no_system_paste_control() {
-        let fake = Arc::new(Fake::console());
-        let mut rt = opened(&fake, crate::ui_tests::MAC, 10);
-        rt.frame(1.0 / 60.0);
-        assert_eq!(crate::platform::placed(), None);
     }
 
     #[test]

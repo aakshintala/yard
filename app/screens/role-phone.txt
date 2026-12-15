@@ -12,12 +12,10 @@ mark-owner "" 16 261 28 28 bg=#e0e0e0 ink=#202020
 - "How long until the Touch ID prompt is gone?" 54 285 320 20 bg=#e0e0e0 ink=#202020
 - "1 reply" 66 681 34 12 bg=#e0e0e0 ink=#202020
 - "Last reply 12:23" 128 681 83 12 bg=#e0e0e0 ink=#808080
-compose "" 12 715 366 51 bg=#e0e0e0 ink=#202020
-- "Photo" 24 731 36 20 bg=#e0e0e0 ink=#202020
-- "File" 88 731 22 20 bg=#e0e0e0 ink=#202020
-compose-text "" 168 715 146 51 bg=#e0e0e0 ink=#808080
-compose-send "" 322 729 56 24 bg=#e0e0e0 ink=#a0a0a0 label="Send"
-- "Send" 334 731 32 20 bg=#e0e0e0 ink=#a0a0a0
+phone-shell "" 12 715 366 51 bg=#e0e0e0 ink=#202020
+attach-plus "" 16 719 44 44 bg=#e0e0e0 ink=#202020 label="Attach"
+- "+" 31 730 15 22 bg=#e0e0e0 ink=#202020
+compose-text "" 64 724 310 34 bg=#e0e0e0 ink=#808080
 home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#806000
 bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#2080e0 label="Home"
 - "Home" 45 813 31 12 bg=#e0e0e0 ink=#2080e0
