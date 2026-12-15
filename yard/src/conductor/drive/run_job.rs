@@ -595,6 +595,7 @@ impl Conductor<'_> {
                     elsewhere,
                     quotes,
                     titles,
+                    failed,
                     ..
                 }) => JobOutput::Verify {
                     reading: reading.filter(|_| !open.is_empty()),
@@ -607,6 +608,7 @@ impl Conductor<'_> {
                     elsewhere,
                     quotes,
                     titles,
+                    failed,
                 },
                 Ok(output) => output,
                 // Checked when the job ended: a form that no longer reads,
