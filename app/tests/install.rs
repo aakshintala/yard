@@ -312,6 +312,149 @@ fn a_failed_copy_leaves_the_installed_mac_app() {
     std::fs::remove_dir_all(dir).ok();
 }
 
+/// Installing over a running app asks it to quit first (t-827). `pgrep` reports the app once,
+/// then gone; `osascript` and `open` record that they were called; `ditto` copies.
+#[test]
+fn an_install_over_a_running_app_asks_it_to_quit() {
+    let dir = scratch("running");
+    let dest = dir.join("Yard.app");
+    write_app(&dest);
+    let new = dir.join("new");
+    write_app(&new);
+    let bin = dir.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let log = dir.join("calls.log");
+    let stub = |name: &str, body: &str| {
+        use std::os::unix::fs::PermissionsExt;
+        let f = bin.join(name);
+        std::fs::write(&f, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    let seen = dir.join("seen");
+    stub(
+        "pgrep",
+        &format!(
+            "if [ -e '{s}' ]; then exit 1; fi; touch '{s}'; echo 4242; exit 0",
+            s = seen.display()
+        ),
+    );
+    stub("osascript", &format!("echo quit >> '{}'", log.display()));
+    stub("open", &format!("echo open >> '{}'", log.display()));
+    stub("ditto", "cp -R \"$1\" \"$2\"");
+    let code = format!(
+        "import sys, pathlib\nsys.path.insert(0, {app:?})\nimport install\n\
+         install.MAC_DEST = pathlib.Path({dest:?})\n\
+         install.install_mac(pathlib.Path({new:?}), {{'bundle_id': 'org.test.yard'}})\n",
+        app = app_dir().to_str().unwrap(),
+        dest = dest.to_str().unwrap(),
+        new = new.to_str().unwrap(),
+    );
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let out = Command::new("python3")
+        .args(["-c", &code])
+        .env("PATH", path)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let calls = std::fs::read_to_string(&log).unwrap_or_default();
+    assert!(
+        calls.contains("quit"),
+        "the running app was replaced without a quit request; calls: {calls:?}"
+    );
+    assert!(
+        calls.contains("open"),
+        "the new copy was not opened; calls: {calls:?}"
+    );
+    std::fs::remove_dir_all(dir).ok();
+}
+
+/// Runs `install_mac` over an installed app with `pgrep` stubbed by `pgrep_body` and a wait of
+/// `wait` seconds; a refusal exits 1 with its problems on stderr, as `main` does. The script's
+/// output and the calls to `osascript` and `open`, one per line.
+fn install_over_app(dir: &Path, pgrep_body: &str, wait: f64) -> (std::process::Output, String) {
+    use std::os::unix::fs::PermissionsExt;
+    let dest = dir.join("Yard.app");
+    write_app(&dest);
+    std::fs::write(dest.join("Contents/old-marker"), "").unwrap();
+    let new = dir.join("new");
+    write_app(&new);
+    let bin = dir.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let log = dir.join("calls.log");
+    for (name, body) in [
+        ("pgrep", pgrep_body.to_string()),
+        ("osascript", format!("echo quit >> '{}'", log.display())),
+        ("open", format!("echo open >> '{}'", log.display())),
+        ("ditto", "cp -R \"$1\" \"$2\"".to_string()),
+    ] {
+        let f = bin.join(name);
+        std::fs::write(&f, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let code = format!(
+        "import sys, pathlib\nsys.path.insert(0, {app:?})\nimport install\n\
+         install.MAC_DEST = pathlib.Path({dest:?})\ninstall.QUIT_WAIT = {wait}\n\
+         try:\n    install.install_mac(pathlib.Path({new:?}), {{'bundle_id': 'org.test.yard'}})\n\
+         except install.Refused as e:\n    print(*e.problems, file=sys.stderr)\n    sys.exit(1)\n",
+        app = app_dir().to_str().unwrap(),
+        dest = dest.to_str().unwrap(),
+        new = new.to_str().unwrap(),
+    );
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let out = Command::new("python3")
+        .args(["-c", &code])
+        .env("PATH", path)
+        .output()
+        .unwrap();
+    (out, std::fs::read_to_string(&log).unwrap_or_default())
+}
+
+/// With the app not running the install goes straight on: no quit request, and nothing opened.
+#[test]
+fn an_install_with_the_app_not_running_goes_straight_on() {
+    let dir = scratch("not-running");
+    let (out, calls) = install_over_app(&dir, "exit 1", 10.0);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(calls, "", "a quit or open with the app not running");
+    assert!(
+        !dir.join("Yard.app/Contents/old-marker").exists(),
+        "the new copy was not installed"
+    );
+    std::fs::remove_dir_all(dir).ok();
+}
+
+/// An app still running after the wait stops the install with status 1 and says so, and the
+/// installed bundle is left as it was (D-827-1). The install never kills it.
+#[test]
+fn an_app_that_does_not_quit_stops_the_install_and_keeps_its_bundle() {
+    let dir = scratch("still-running");
+    let (out, calls) = install_over_app(&dir, "echo 4242; exit 0", 0.5);
+    assert_eq!(out.status.code(), Some(1));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains(
+            "Yard is still running and did not quit; quit it, then run install.py mac again"
+        ),
+        "{err}"
+    );
+    assert_eq!(calls, "quit\n", "one quit request and nothing opened");
+    assert!(
+        dir.join("Yard.app/Contents/old-marker").exists(),
+        "the installed bundle was replaced"
+    );
+    assert!(!dir.join("Yard.app.installing").exists());
+    assert!(!dir.join("Yard.app.old").exists());
+    std::fs::remove_dir_all(dir).ok();
+}
+
 /// An install that stopped between its two renames left the working app as `Yard.app.old` and
 /// nothing in place; the next install, even when its copy fails, puts the working app back.
 #[test]
