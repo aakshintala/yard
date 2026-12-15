@@ -360,17 +360,32 @@ fn a_dismiss_question_lapses_when_the_alerts_change() {
 #[test]
 fn a_dismiss_lands_on_the_screen_that_sent_it() {
     let fake = Arc::new(Fake::console());
+    fake.answer_writes(
+        200,
+        r#"{"ok":true,"text":"Dismissed 1 alerts","dismissed":1}"#,
+    );
     let mut rt = needs(&fake);
     let id = read(&mut rt, dismissing_id).unwrap();
-    rt.update(move |st, _| {
-        dismissing_at(st, id).unwrap().sending = true;
-    });
-    // Leave Needs you before the answer; it lands on the screen that sent it, not on Home.
+    // Press Dismiss, and leave Needs you before the answer comes.
+    rt.click("dismiss-215");
     rt.update(|st, _| super::super::back(st));
-    rt.update(move |st, _| {
-        let home = dismissing_id(st).unwrap();
-        assert_ne!(home, id);
-        assert!(!dismissing_at(st, home).unwrap().sending);
-        assert!(dismissing_at(st, id).is_some_and(|d| d.sending));
+    until(&mut rt, home_settled);
+    until(&mut rt, |st| {
+        !fake.written().is_empty()
+            && !st
+                .screens
+                .iter()
+                .any(|(_, s)| matches!(s, Screen::Needs(_)))
     });
+    assert_eq!(
+        sent(&fake, "/api/needs-you/dismiss"),
+        [json!({"topics": [215]})]
+    );
+    let line = read(&mut rt, |st| {
+        st.screens.iter().find_map(|(_, s)| match s {
+            Screen::Home(h) => Some(h.dismiss.line.clone()),
+            _ => None,
+        })
+    });
+    assert_eq!(line, Some(None), "the answer is not Home's: {id} sent it");
 }
