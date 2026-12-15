@@ -151,9 +151,24 @@ impl Dispatcher {
                         unplaced.insert(id, (ticket.repo.clone(), why));
                         continue;
                     }
-                    // A close of a placed ticket runs where it is placed, whether
-                    // or not any host could place it anew.
+                    // A close runs whether or not any host could place the
+                    // ticket anew: a placed ticket's where it is placed, an
+                    // unplaced one's (no worktree to save) on the service
+                    // host, or on any connected host listing its repo while
+                    // that one is down. A close needs no lane, no fit and no
+                    // free host, so a ticket waiting for a lane still closes
+                    // (t-830).
                     Some(_) if closing.contains(&id) => {}
+                    None if closing.contains(&id) => {
+                        let service = self.config.service.host.as_str();
+                        let up = |on: &str| {
+                            connected(&self.config, &self.shared, on)
+                                && serves(&self.config, &self.shared, on, &ticket.repo)
+                        };
+                        if host.is_none() && !up(service) {
+                            host = self.config.hosts.keys().find(|on| up(on)).cloned();
+                        }
+                    }
                     // A ready ticket that is already placed runs where it is
                     // placed; one no connected host lists is unplaced all the
                     // same.
