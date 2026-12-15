@@ -46,6 +46,10 @@ pub struct Repo {
     /// (contracts.md). Unset, the merge step runs none.
     #[serde(default)]
     pub merge_check: Option<String>,
+    /// How GitHub merges this repo's PRs: `squash` (default) or `merge`
+    /// (repos.md section 2). `rebase` and `queue` fail config load.
+    #[serde(default)]
+    pub merge_method: crate::ports::github::MergeMethod,
     /// Optional: the repo's migrations, `{ dir = "<path>", version =
     /// "YYYYMMDDHHMM" | "YYYYMMDDHHMMSS" | "number" }`. Set, a merge of main
     /// renumbers a migration the branch adds that takes a version main's
@@ -165,6 +169,16 @@ pub struct Repo {
     /// `main_red`. Default `true`.
     #[serde(default = "default_red_main_holds_merges")]
     pub red_main_holds_merges: bool,
+    /// What a check that failed and passed its rerun counts as (repos.md
+    /// section 2): `pass_on_rerun`, a pass, or `fail`, a failure as a real
+    /// one is. Either way its flaky tests are recorded as sightings.
+    #[serde(default)]
+    pub flake: FlakePolicy,
+    /// Whether a test's second sighting files a "Flaky test: X" ticket (or
+    /// opens one closed quiet). `false` still records every sighting.
+    /// Default `true`.
+    #[serde(default = "default_file_flake_tickets")]
+    pub file_flake_tickets: bool,
     /// Whether a failed Actions check is rerun once, after main is merged
     /// in, before its ticket parks `ci_failed` (repos.md section 2).
     /// `false`: the failed check parks with no rerun. Default `true`.
@@ -280,6 +294,21 @@ impl CloseIssue {
 
 fn default_red_main_holds_merges() -> bool {
     true
+}
+
+fn default_file_flake_tickets() -> bool {
+    true
+}
+
+/// `[repos.<name>] flake`: what a pass on rerun counts as.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FlakePolicy {
+    /// A check or CI that failed and passed its rerun passes.
+    #[default]
+    PassOnRerun,
+    /// It fails, as a check whose rerun failed too would.
+    Fail,
 }
 
 fn default_rerun_failed_checks() -> bool {

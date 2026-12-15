@@ -2103,7 +2103,7 @@ function pushCard(p) {
    "median / p90" (peak memory "median / most"), units in the heading; a figure with no data shows "–". */
 function buildsCard(rows) {
   const n = v => v == null ? "–" : String(Number(v)), pair = (a, b) => a == null && b == null ? "–" : `${n(a)} / ${n(b)}`;
-  const head = ["Repo", "Host", "Checks per ticket, mean / p90", "Check, min", "Base run, min", "Slots busy, %", "Slot wait, min", "Peak memory, GB, median / most", "Slot directories, GB", "Job builds, count / slot min"];
+  const head = ["Repo", "Host", "Checks per ticket, mean / p90", "Check, min", "Base run, min", "Slots busy, %", "Slot wait, min", "Peak memory, GB, median / most", "Slot directories, GB", "Job builds, count / slot min", "Stale-cache passes", "Worktree builds, GB, median / most"];
   const row = r => [esc(r.repo), esc(cap(r.host)),
     r.checks_per_ticket ? pair(r.checks_per_ticket.mean, r.checks_per_ticket.p90) : "–",
     r.check_minutes ? pair(r.check_minutes.median, r.check_minutes.p90) : "–",
@@ -2112,7 +2112,7 @@ function buildsCard(rows) {
     r.slot_wait_minutes ? pair(r.slot_wait_minutes.median, r.slot_wait_minutes.p90) : "–",
     r.build_peak_mem_gb ? pair(r.build_peak_mem_gb.median, r.build_peak_mem_gb.max) : "–",
     (r.slot_dir_gb || []).length ? r.slot_dir_gb.map(s => `${esc(s.dir)} ${n(s.gb)}`).join(", ") : "–",
-    r.job_builds ? pair(r.job_builds.count, r.job_builds.slot_minutes) : "–"];
+    r.job_builds ? pair(r.job_builds.count, r.job_builds.slot_minutes) : "–", n(r.cache_suspect), r.worktree_build_gb ? pair(r.worktree_build_gb.median, r.worktree_build_gb.max) : "–"];
   return `<div class="wide"><h3>Builds, last 7 days</h3>${rows.length ? `<table><thead><tr>${head.map(h => `<th>${h}</th>`).join("")}</tr></thead><tbody>${rows.map(r => `<tr>${row(r).map(c => `<td>${c}</td>`).join("")}</tr>`).join("")}</tbody></table>` : "<p>No checks in the last 7 days</p>"}</div>`;
 }
 function systemHtml(d) {

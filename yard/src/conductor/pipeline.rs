@@ -607,6 +607,17 @@ impl Pipeline {
             // runs the repair.
             NodeType::Job(Brief::Repair) => State::Run(Step::Check),
             NodeType::Job(Brief::Fix) if facts.fix_unverified && runs("fix") => State::Done("done"),
+            // A fix answers open findings or a failing check (D-803-1): with
+            // neither, on a head whose CI passed, it has nothing to answer
+            // and the walk goes on.
+            NodeType::Job(Brief::Fix)
+                if facts.open_findings.is_empty()
+                    && facts.fix_owed.is_none()
+                    && head.is_some()
+                    && facts.ci_passed.as_ref() == head =>
+            {
+                State::Done("done")
+            }
             NodeType::Job(Brief::Fix) => State::Run(Step::Fix),
             // A visit in a cycle is done by its own record: the k-th visit
             // needs the k-th check that ended on the head.

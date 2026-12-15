@@ -211,6 +211,10 @@ impl Conductor<'_> {
         // that died between the two would find the receipt, and
         // pass the check with its sightings lost.
         let flakes = Self::local_flakes(ticket, state, &result);
+        // The repo's `flake = fail`: the pass on rerun fails the check.
+        if !flakes.is_empty() && self.config().flake == FlakePolicy::Fail {
+            return self.rerun_pass_failed(ticket, facts, job, commit, result);
+        }
         let event = Event::Checked {
             job,
             commit: commit.clone(),
@@ -253,12 +257,38 @@ impl Conductor<'_> {
                 .filter(|check| check.state == CheckState::Failed)
                 .map(|check| check.name.as_str())
                 .collect();
-            if !failed.is_empty()
-                && let Some(red) = self.red_main(ticket)?
-                && red.covers(&failed)
-            {
+            if !failed.is_empty() {
                 let step = next_step(self.shape(ticket), facts);
-                return Err(Halt::Wait(step, Wait::MainRed(red.what())));
+                let (red, running) = self.main_read(ticket)?;
+                if let Some(red) = red
+                    && red.covers(&failed)
+                {
+                    return Err(Halt::Wait(step, Wait::MainRed(red.what())));
+                }
+                // A newer main commit still running its push run lists no
+                // failed check yet: the head is compared with main's newest
+                // red commit, as order.md section 4 says.
+                if running {
+                    match self.newest_red_main(ticket)? {
+                        Some(red) if red.covers(&failed) => {
+                            return Err(Halt::Wait(step, Wait::MainRed(red.what())));
+                        }
+                        // A red that does not cover what failed: the
+                        // head's own failure.
+                        Some(_) => {}
+                        // No red commit to compare with (the adapter cannot
+                        // list main's commits): a head that already waits on
+                        // the red holds `main:<repo>` until main reads
+                        // green, so it keeps waiting.
+                        None => {
+                            let waiting = format!("main:{}", ticket.repo);
+                            if self.store.conditions_held(ticket.id)?.contains(&waiting) {
+                                let what = "the checks still running on main".to_string();
+                                return Err(Halt::Wait(step, Wait::MainRed(what)));
+                            }
+                        }
+                    }
+                }
             }
         }
         if self.merge_main_before_rerun(ticket.id, worktree)? {
@@ -268,6 +298,7 @@ impl Conductor<'_> {
         if let Some(PrRead::Ready(snapshot)) = pr
             && let (Some(seen), _, _) = failed_checks(facts, &snapshot.checks)
         {
+            self.note_cache_suspect(ticket, facts, pr)?;
             return Err(Halt::Park(ParkReport {
                 step: next_step(self.shape(ticket), facts),
                 reason: ParkReason::CiFailed,
@@ -279,6 +310,7 @@ impl Conductor<'_> {
         // ruling on the park is its fix round (repos.md section 2).
         if !self.config().rerun_failed_checks {
             let failed = failed_names(pr);
+            self.note_cache_suspect(ticket, facts, pr)?;
             return Err(Halt::Park(ParkReport {
                 step: next_step(self.shape(ticket), facts),
                 reason: ParkReason::CiFailed,
@@ -306,6 +338,7 @@ impl Conductor<'_> {
             Rerun::NotYet => Err(Halt::Wait(Step::WaitCi, Wait::FailedRunNotDone)),
             Rerun::Refused(reason) => {
                 let failed = failed_names(pr);
+                self.note_cache_suspect(ticket, facts, pr)?;
                 Err(Halt::Park(ParkReport {
                     step: next_step(self.shape(ticket), facts),
                     reason: ParkReason::CiFailed,

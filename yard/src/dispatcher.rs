@@ -85,7 +85,7 @@ pub use hosts::{
     serves,
 };
 use hosts::{PIPELINE, Tiers, pipeline_rank, repo_lanes, resume_harness_wait};
-pub use main_fix::{Filed, MainRun, read_main_run};
+pub use main_fix::{Filed, GREEN_LOOKBACK, MainRun, read_main_run};
 pub use passes::{Medians, brake, note_stop, park_here, park_stopped, pass};
 pub(crate) use passes::{admitted_row, write_wait};
 use passes::{cut_name, stands_down, stop_jobs, sweep_conflict};

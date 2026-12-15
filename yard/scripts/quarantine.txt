@@ -6,6 +6,3 @@ ports::job_runner::live::tests::sccache::a_failed_start_is_followed_by_a_detache
 service::console::tests::files::an_html_file_runs_in_the_viewer_and_reaches_nothing t-749
 # Fails on macOS every run since 12-13 (t-750).
 a_form_ending_job_gets_no_status_instruction_and_its_status_line_is_not_read t-750
-ui_tests::an_answer_to_an_older_read_does_not_replace_a_newer_one t-800
-# Failed on Linux main CI 12-15: reads the connection before the re-register lands (t-821).
-worker::tests::rotation::a_worker_with_under_seven_days_rotates_and_registers_with_the_new_token t-821
