@@ -107,6 +107,28 @@ impl LiveGitHub {
         })
     }
 
+    /// Main's colour at one commit by the checks that count (`counted`; all
+    /// when empty): pending while no push run is listed or one has not
+    /// finished, else read from its counted checks only. A failed workflow
+    /// or check outside them does not make the commit red.
+    pub(super) fn read_commit_main_state(
+        &self,
+        repo: &str,
+        commit: &str,
+        counted: &[String],
+    ) -> Result<BaseCi, PortError> {
+        let runs = self.push_runs(repo, commit)?;
+        if runs.is_empty() || unfinished(&runs) {
+            return Ok(BaseCi::Pending);
+        }
+        let checks: Vec<Check> = self
+            .checks(repo, commit)?
+            .into_iter()
+            .filter(|check| counted.is_empty() || counted.contains(&check.name))
+            .collect();
+        Ok(base_state(&checks))
+    }
+
     /// The newest `n` commits of the base branch, newest first.
     pub(super) fn read_base_commits(
         &self,

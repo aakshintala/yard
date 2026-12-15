@@ -37,6 +37,7 @@ use serde::Serialize;
 
 use crate::conductor::{ConductorError, Report};
 use crate::config::Config;
+use crate::dispatcher::{self, MainRun};
 use crate::ports::PortError;
 use crate::ports::git::Git;
 use crate::ports::github::live::TokenCache;
@@ -414,6 +415,17 @@ pub trait Lanes: Send + Sync {
     /// Whether the repo allows GitHub's auto-merge, as `yard review
     /// trust-on` reads it (identities.md, the amendment of 2026-12-06). An
     /// implementation that cannot read it answers an error, never "off".
+    /// Main's red run for its fix ticket (pipeline.md section 5), unless
+    /// `filed` says its head was. None where it cannot be read.
+    fn main_run(
+        &self,
+        _: &str,
+        _: &[String],
+        _: &dispatcher::Filed<'_>,
+    ) -> Result<Option<MainRun>, ConductorError> {
+        Ok(None)
+    }
+
     fn allows_auto_merge(&self, repo: &str) -> Result<bool, ConductorError> {
         Err(ConductorError::Port(PortError::Failed {
             port: "github",
@@ -470,6 +482,19 @@ pub trait Lanes: Send + Sync {
         _keys: Option<&[String]>,
         _shared: &Shared,
     ) -> Result<(), ServiceError> {
+        Ok(())
+    }
+
+    /// Remove `ticket`'s worktree of `repo` on `host`, which the ticket was
+    /// moved off (parks.md section 3, Moved after a lane wait): through the
+    /// host's worker when it has one. Lanes with no worktrees have none to
+    /// remove.
+    fn remove_worktree(
+        &self,
+        _host: &str,
+        _repo: &str,
+        _ticket: TicketId,
+    ) -> Result<(), PortError> {
         Ok(())
     }
 

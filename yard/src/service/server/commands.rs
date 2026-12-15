@@ -369,12 +369,11 @@ impl Server {
         caller: &Caller,
         gone: &mut dyn FnMut() -> bool,
     ) -> Result<Output, CliError> {
-        let name = caller.actor.name();
-        let Some(lane) = name.strip_prefix("lane:").and_then(|t| t.parse().ok()) else {
-            return Err(CliError::Service(format!(
-                "{name} may not take a build slot: only a lane does"
-            )));
+        let scope = match &caller.token {
+            super::super::actor::Presented::Valid(row) => Some(&row.scope),
+            _ => None,
         };
+        let lane = super::super::slot::caller(&caller.actor.name(), scope, command)?;
         let store = Store::open_configured(&self.config.get(), self.clock.clone())?;
         match command {
             SlotCommand::Take { job, wait_ms } => super::super::slot::take(

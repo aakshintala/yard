@@ -1,0 +1,334 @@
+//! A red main files its fix (pipeline.md section 5, "A red main files its
+//! fix"; t-552, D-552-1): when the push run of main's head leaves main red by
+//! its `main_checks`, yardd files one urgent `fixes_main` ticket naming the
+//! run, the commits since the last green run and the failing tests with
+//! their output, or notes the run on the oldest open fix that already lists
+//! one of those tests.
+
+use super::*;
+use crate::ports::PortError;
+use crate::ports::github::{Check, FailedLog, GitHub, log_failed_tests};
+use crate::store::{MainFix, NewTicket};
+use crate::types::{CommitSha, Tier};
+
+/// How many of main's newest commits are read back for the last green run.
+pub const GREEN_LOOKBACK: usize = 30;
+
+/// The lines of a failed job's log a fix ticket quotes, from its end.
+const OUTPUT_LINES: usize = 40;
+
+/// The bytes of one failed job's log a fix ticket quotes, at most.
+const OUTPUT_BYTES: usize = 4_000;
+
+/// Whether a red run of main, named by its key, was filed or noted already.
+pub type Filed<'a> = dyn Fn(&str) -> bool + 'a;
+
+/// What a red run of main's head shows, read once for each run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MainRun {
+    pub head: CommitSha,
+    /// The run's identity: the head and the Actions run and attempt of each
+    /// failed check, so a rerun of the head is a new run.
+    pub key: String,
+    /// The failed checks on the head.
+    pub failed: Vec<Check>,
+    /// The failed jobs' logs on the head.
+    pub logs: Vec<FailedLog>,
+    /// The commits since the last green run, newest first, the head first,
+    /// and that green commit; `None` when no green commit was found in
+    /// [`GREEN_LOOKBACK`] commits or they could not be read.
+    pub range: Option<(Vec<CommitSha>, CommitSha)>,
+}
+
+/// The key of a red run: `head#run.attempt,...` over its failed checks'
+/// runs, sorted; the bare head when none names a run.
+fn run_key(head: &CommitSha, failed: &[Check]) -> String {
+    let mut runs: Vec<String> = failed
+        .iter()
+        .filter_map(|check| check.run)
+        .map(|run| format!("{}.{}", run.run, run.attempt))
+        .collect();
+    runs.sort();
+    runs.dedup();
+    match runs.is_empty() {
+        true => head.0.clone(),
+        false => format!("{}#{}", head.0, runs.join(",")),
+    }
+}
+
+/// Read main's red run from `github` as one snapshot: the head, CI red on
+/// it, its failed checks and the head again must agree, else main moved
+/// during the read and `None` leaves it to the next tick. `None` too when
+/// the head cannot be named or `filed` says this run was filed already, so a
+/// tick while main stays red at one run costs a few calls. `counted` are the
+/// checks that decide main's colour, which also decide the last green run.
+pub fn read_main_run(
+    github: &dyn GitHub,
+    repo: &str,
+    counted: &[String],
+    filed: &Filed<'_>,
+) -> Result<Option<MainRun>, PortError> {
+    let Some(head) = github.base_head(repo)? else {
+        return Ok(None);
+    };
+    if github.base_ci(repo)? != crate::ports::github::BaseCi::Red {
+        return Ok(None);
+    }
+    let failed = github.base_failed(repo)?;
+    if github.base_head(repo)? != Some(head.clone()) {
+        return Ok(None);
+    }
+    let key = run_key(&head, &failed);
+    if filed(&key) {
+        return Ok(None);
+    }
+    let logs = github.failed_logs(repo, &head)?;
+    // The range is the ticket's help, not its trigger: a read that fails
+    // leaves it unknown.
+    let range = match last_green(github, repo, &head, counted) {
+        Ok(range) => range,
+        Err(error) => {
+            eprintln!("yardd: reading main's last green commit of {repo}: {error}");
+            None
+        }
+    };
+    Ok(Some(MainRun {
+        head,
+        key,
+        failed,
+        logs,
+        range,
+    }))
+}
+
+/// The commits of main from `head` back to, not including, its newest
+/// commit that was green by `counted`, and that commit.
+fn last_green(
+    github: &dyn GitHub,
+    repo: &str,
+    head: &CommitSha,
+    counted: &[String],
+) -> Result<Option<(Vec<CommitSha>, CommitSha)>, PortError> {
+    let commits = github.base_commits(repo, GREEN_LOOKBACK)?;
+    // A list read after main moved on starts from the head read before.
+    let Some(start) = commits.iter().position(|commit| commit == head) else {
+        return Ok(None);
+    };
+    let mut since = Vec::new();
+    for commit in &commits[start..] {
+        if commit != head
+            && github.commit_main_state(repo, &commit.0, counted)?
+                == crate::ports::github::BaseCi::Green
+        {
+            return Ok(Some((since, commit.clone())));
+        }
+        since.push(commit.clone());
+    }
+    Ok(None)
+}
+
+impl Dispatcher {
+    /// Main of `repo` is red by its `main_checks` and its push run has
+    /// finished: file its fix, or note the run on the open fix that lists
+    /// one of its failing names, once for each head.
+    pub(super) fn file_main_fix(&self, repo: &str) -> Result<(), Box<dyn std::error::Error>> {
+        let filed = |key: &str| {
+            // A store that cannot say reads as filed: the next tick asks
+            // again, and nothing is filed twice.
+            self.store.main_run_filed(repo, key).unwrap_or(true)
+        };
+        let settings = self.config.repos.get(repo);
+        let named: &[String] = settings.map_or(&[], |settings| {
+            main_counted(&settings.main_checks, &settings.required_checks)
+        });
+        let Some(run) = self.lanes.main_run(repo, named, &filed)? else {
+            return Ok(());
+        };
+        let counted = |name: &str| named.is_empty() || named.iter().any(|check| check == name);
+        let checks: Vec<&Check> = run
+            .failed
+            .iter()
+            .filter(|check| counted(&check.name))
+            .collect();
+        // The logs of the jobs that make main red; all of them when none is
+        // named as a counted check.
+        let mut logs: Vec<&FailedLog> = run.logs.iter().filter(|log| counted(&log.job)).collect();
+        if logs.is_empty() {
+            logs = run.logs.iter().collect();
+        }
+        let pattern = settings
+            .and_then(|settings| settings.failed_test_pattern.as_ref())
+            .and_then(|patterns| patterns.compile().ok());
+        let mut names: Vec<String> = Vec::new();
+        for log in &logs {
+            for test in log_failed_tests(pattern.as_ref(), &log.log) {
+                if !names.contains(&test) {
+                    names.push(test);
+                }
+            }
+        }
+        // A run whose logs name no test is matched by its failed checks.
+        if names.is_empty() {
+            for check in &checks {
+                if !names.contains(&check.name) {
+                    names.push(check.name.clone());
+                }
+            }
+        }
+        let fixes = self.store.main_fixes(repo)?;
+        let overlaps = |fix: &&MainFix| fix.tests.iter().any(|test| names.contains(test));
+        if let Some(fix) = fixes.iter().filter(|fix| fix.open).find(overlaps) {
+            let added: Vec<String> = names
+                .iter()
+                .filter(|name| !fix.tests.contains(name))
+                .cloned()
+                .collect();
+            let text = noted(&run, &checks, &names, &added);
+            self.store
+                .note_main_fix(fix.ticket, &run.head.0, &run.key, &added, &text)?;
+            return Ok(());
+        }
+        let again = fixes
+            .iter()
+            .rev()
+            .find(|fix| !fix.open && overlaps(fix))
+            .map(|fix| fix.ticket);
+        let head = short(&run.head);
+        let first = names.first().map_or_else(
+            || "no failed check listed".to_string(),
+            |name| cut_name(name, 60),
+        );
+        let more = match names.len() {
+            0 | 1 => String::new(),
+            n => format!(" and {} more", n - 1),
+        };
+        let new = NewTicket {
+            github_issue: None,
+            repo: repo.to_string(),
+            title: format!("Main is red at {head}: {first}{more}"),
+            body: body(repo, &run, &checks, &logs, &names, again),
+            kind: TicketKind::Bug,
+            internal: false,
+            blocked_by: Vec::new(),
+            tier: Tier::Normal,
+        };
+        let why = format!("main of {} is red at {head}", cut_name(repo, 60));
+        self.store
+            .file_main_fix(&new, &run.head.0, &run.key, &names, &why)?;
+        Ok(())
+    }
+}
+
+/// A commit as a ticket names it: its first 12 characters.
+fn short(commit: &CommitSha) -> &str {
+    commit.0.get(..12).unwrap_or(&commit.0)
+}
+
+/// The line naming the run's failed checks.
+fn run_line(run: &MainRun, checks: &[&Check]) -> String {
+    let failed = match checks.is_empty() {
+        true => "no failed check is listed".to_string(),
+        false => checks
+            .iter()
+            .map(|check| check.named())
+            .collect::<Vec<_>>()
+            .join(", "),
+    };
+    format!("The push run of main at {} failed: {failed}.", run.head)
+}
+
+/// The paragraph naming the commits since the last green run.
+fn range_line(run: &MainRun) -> String {
+    match &run.range {
+        Some((since, green)) => {
+            let commits: Vec<&str> = since.iter().map(short).collect();
+            format!(
+                "Range: {}..{}, the {} commit(s) since main's last green run: {}.",
+                short(green),
+                short(&run.head),
+                since.len(),
+                commits.join(", ")
+            )
+        }
+        None => format!(
+            "Range: no green run of main was found in its newest {GREEN_LOOKBACK} commits \
+             before {}.",
+            short(&run.head)
+        ),
+    }
+}
+
+/// A list of names, each in backticks on its own line.
+fn listed(names: &[String]) -> String {
+    names.iter().map(|name| format!("- `{name}`\n")).collect()
+}
+
+/// The fix ticket's body.
+fn body(
+    repo: &str,
+    run: &MainRun,
+    checks: &[&Check],
+    logs: &[&FailedLog],
+    names: &[String],
+    again: Option<TicketId>,
+) -> String {
+    let mut text = String::new();
+    if let Some(fixed) = again {
+        text.push_str(&format!("Red again after {fixed}.\n\n"));
+    }
+    text.push_str(&format!(
+        "Main of {repo} is red by its main_checks. {}\n\n{}\n\n",
+        run_line(run, checks),
+        range_line(run)
+    ));
+    match names.is_empty() {
+        true => text.push_str("The failed logs name no test.\n\n"),
+        false => text.push_str(&format!("Failing:\n\n{}\n", listed(names))),
+    }
+    for log in logs {
+        text.push_str(&format!(
+            "Output of `{}`, its last lines:\n\n```\n{}\n```\n\n",
+            log.job,
+            tail(&log.log)
+        ));
+    }
+    text.push_str(
+        "Fix main forward: no revert. Filed by yardd for the red main; a later red run \
+         that fails any name listed here is noted on this ticket while it is open.",
+    );
+    text
+}
+
+/// The note a later red run adds to an open fix.
+fn noted(run: &MainRun, checks: &[&Check], names: &[String], added: &[String]) -> String {
+    let mut text = format!(
+        "Main is red again. {}\n\n{}\n\nFailing:\n\n{}",
+        run_line(run, checks),
+        range_line(run),
+        listed(names)
+    );
+    if !added.is_empty() {
+        text.push_str(&format!(
+            "\nNew to this ticket's list:\n\n{}",
+            listed(added)
+        ));
+    }
+    text
+}
+
+/// The end of a job's log: its last [`OUTPUT_LINES`] lines, cut to
+/// [`OUTPUT_BYTES`] from the end.
+fn tail(log: &str) -> &str {
+    let lines: Vec<&str> = log.trim_end().lines().collect();
+    let from = lines.len().saturating_sub(OUTPUT_LINES);
+    let skipped: usize = lines[..from].iter().map(|line| line.len() + 1).sum();
+    let mut text = log.trim_end().get(skipped..).unwrap_or_default();
+    if text.len() > OUTPUT_BYTES {
+        let mut start = text.len() - OUTPUT_BYTES;
+        while !text.is_char_boundary(start) {
+            start += 1;
+        }
+        text = &text[start..];
+    }
+    text
+}
