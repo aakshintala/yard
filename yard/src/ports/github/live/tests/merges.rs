@@ -70,6 +70,7 @@ fn one_ticket_from_open_pr_to_merge_logs_twenty_seven_calls() {
         git: &git,
         config: Config {
             merge_check: None,
+            merge_method: Default::default(),
             migrations: None,
             quota: Default::default(),
             models: Default::default(),
@@ -99,7 +100,10 @@ fn one_ticket_from_open_pr_to_merge_logs_twenty_seven_calls() {
             dispatch_stop_after: 5,
             failed_test_pattern: None,
             second_review: None,
+            close_issue: Default::default(),
             limits: Default::default(),
+            flake: Default::default(),
+            file_flake_tickets: true,
         },
     };
 

@@ -29,8 +29,9 @@ jobs:
           # The PR's merge commit and its first parent, the base it merges into.
           fetch-depth: 2
       # A PR that changes nothing under app/ ends here: the job still runs and reports, so the
-      # required check is never missing. The app's tests also read yard/console/fixtures/, and
-      # this file decides the job, so a change to either runs it too.
+      # required check is never missing. The app's tests read yard/console/fixtures/ and build and
+      # start yardd from yard/ (live_tests.rs), and this file decides the job, so a change to any
+      # of them runs it too.
       - id: scope
         working-directory: .
         env:
@@ -38,7 +39,7 @@ jobs:
         run: |
           skip=false
           if [ "$EVENT" = pull_request ] && files=$(git diff --name-only HEAD^1 HEAD) \
-            && ! printf '%s\n' "$files" | grep -qE '^(app/|yard/console/fixtures/|\.github/workflows/app\.yml$)'; then
+            && ! printf '%s\n' "$files" | grep -qE '^(app/|yard/|\.github/workflows/app\.yml$)'; then
             skip=true
           fi
           echo "skip=$skip" >> "$GITHUB_OUTPUT"

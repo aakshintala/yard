@@ -116,6 +116,7 @@ impl World {
             git: &self.git,
             config: Config {
                 merge_check: None,
+                merge_method: Default::default(),
                 migrations: None,
                 quota: Default::default(),
                 models: Default::default(),
@@ -145,6 +146,9 @@ impl World {
                 dispatch_stop_after: 5,
                 failed_test_pattern: None,
                 second_review: None,
+                flake: Default::default(),
+                file_flake_tickets: true,
+                close_issue: Default::default(),
                 limits: Default::default(),
             },
         }
@@ -152,6 +156,13 @@ impl World {
 
     fn run(&self, ticket: TicketId) -> Report {
         self.conductor("lane-a").run(ticket).unwrap()
+    }
+
+    /// Run `ticket` with the conductor's config changed by `change`.
+    fn run_with(&self, ticket: TicketId, change: impl FnOnce(&mut Config)) -> Report {
+        let mut conductor = self.conductor("lane-a");
+        change(&mut conductor.config);
+        conductor.run(ticket).unwrap()
     }
 
     fn ticket(&self, kind: TicketKind, blocked_by: &[TicketId]) -> TicketId {
@@ -289,9 +300,17 @@ use verify_and_close::{
     died, one_finding, outlasted,
 };
 
+#[path = "end_to_end/close_issue.rs"]
+mod close_issue;
+
 #[path = "end_to_end/close_and_reruns.rs"]
 mod close_and_reruns;
 use close_and_reruns::{ci_failed_after_main_moved, from_ci_merge, rerun_then};
+
+#[path = "end_to_end/cache_suspect.rs"]
+mod cache_suspect;
+#[path = "end_to_end/flake_policy.rs"]
+mod flake_policy;
 
 #[path = "end_to_end/check_failures.rs"]
 mod check_failures;
@@ -1232,4 +1251,56 @@ mod workflow_edit {
         world.run(ticket);
         assert!(held(&world, ticket)["question"].is_i64());
     }
+}
+
+/// D-830-1: a close asked for while a pass over the ticket runs waits for
+/// that pass (its pass lock) and leaves its job alone; once the pass has
+/// ended, the next one stops what is left and closes.
+#[test]
+fn a_close_waits_for_a_running_pass_and_closes_once_it_has_ended() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let run = world.store.start_run(ticket, "lane-a").unwrap();
+    let job = world
+        .store
+        .new_job(run, ticket, yard::ports::job_runner::JobKind::Build)
+        .unwrap();
+    world
+        .store
+        .request_close(
+            ticket,
+            "close.requested",
+            &serde_json::json!({"reason": "dup", "by": "surveyor"}),
+        )
+        .unwrap();
+
+    // The running pass: its lock file is held.
+    std::fs::create_dir_all(&world.passes).unwrap();
+    let lock = std::fs::File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(world.passes.join(format!("{ticket}.lock")))
+        .unwrap();
+    lock.try_lock().unwrap();
+
+    let waited = world.run(ticket);
+    assert!(matches!(
+        waited.outcome,
+        Outcome::Wait {
+            on: Wait::PassRunning,
+            ..
+        }
+    ));
+    assert_eq!(world.store.unfinished_jobs(ticket).unwrap().len(), 1);
+    assert_eq!(world.store.unfinished_jobs(ticket).unwrap()[0].id, job.id);
+    assert_eq!(world.store.ticket(ticket).unwrap().state, TicketState::Open);
+
+    lock.unlock().unwrap();
+    world.run(ticket);
+    assert!(world.store.unfinished_jobs(ticket).unwrap().is_empty());
+    assert_eq!(
+        world.store.ticket(ticket).unwrap().state,
+        TicketState::Closed
+    );
 }

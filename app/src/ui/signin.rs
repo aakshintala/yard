@@ -1,7 +1,7 @@
 //! The sign-in sheet (app.md, Sign-in). A write that answers 401 `sign_in` opens it; "Sign in"
 //! signs in with the passkey, keeps the session's token in the Keychain and sends the refused
 //! write once more, by itself, once. "Cancel" closes it and the write shows "Not sent: sign in to
-//! Yard first".
+//! Yard first". "Enrol with a code" opens that sheet (`enrol.rs`) over this one.
 
 use std::sync::Arc;
 
@@ -32,6 +32,8 @@ pub struct SignIn {
     pub busy: bool,
     /// Why the last sign-in did not give a session.
     pub failed: Option<Failed>,
+    /// A passkey was just enrolled from the sheet: it says so until "Sign in" is pressed.
+    pub added: bool,
     /// The writes refused for want of a session, each sent once more after sign-in.
     waiting: Vec<Again>,
     /// Counts the sheets' sign-ins: Cancel ends the one in flight, and its answer, when it
@@ -53,7 +55,15 @@ pub fn refused(st: &mut State, again: Again) {
         st.signin.open = true;
         st.signin.busy = false;
         st.signin.failed = None;
+        st.signin.added = false;
     }
+}
+
+/// A passkey was enrolled from this sheet: it says so and offers "Sign in" again. Enrolling did
+/// not sign in, so no device prompt comes until the owner presses it (app.md, Sign-in).
+pub fn added(st: &mut State) {
+    st.signin.failed = None;
+    st.signin.added = true;
 }
 
 /// Reads the token kept for the kept origin and gives it to the client for that origin alone.
@@ -112,6 +122,7 @@ fn sign_in(st: &mut State, tx: &mut Tx) {
     };
     st.signin.busy = true;
     st.signin.failed = None;
+    st.signin.added = false;
     let epoch = st.signin.epoch;
     let passkey = Arc::clone(&st.passkey);
     let keychain = st.keychain.clone();
@@ -157,6 +168,7 @@ fn cancel(st: &mut State) {
     st.signin.busy = false;
     st.signin.open = false;
     st.signin.failed = None;
+    st.signin.added = false;
     for again in std::mem::take(&mut st.signin.waiting) {
         again(st, false);
     }
@@ -172,9 +184,14 @@ pub fn sheet(st: &State, k: &Kit, width: f32, layer: &mut Vec<El>) {
             .wrap()
             .key("signin-ask"),
     );
-    if let Some(failed) = &s.failed {
+    let line = match (&s.failed, s.added) {
+        (Some(failed), _) => Some(failed.line()),
+        (None, true) => Some("Passkey added. Sign in with it.".to_owned()),
+        (None, false) => None,
+    };
+    if let Some(line) = line {
         body = body.child(
-            text(failed.line())
+            text(line)
                 .font(k.ty.ui)
                 .color(k.c.text_base)
                 .wrap()
@@ -199,13 +216,20 @@ pub fn sheet(st: &State, k: &Kit, width: f32, layer: &mut Vec<El>) {
             .build(k)
             .key("signin-cancel"),
     );
+    // Offered always: a device cannot know whether another device's passkey syncs to it.
+    let enrol = Button::new("Enrol with a code")
+        .disabled(s.busy)
+        .on_press(super::enrol::from_sign_in)
+        .build(k)
+        .key("signin-enrol");
     Dialog::new("signin", "Sign in to Yard")
-        .open(s.open)
+        // Hidden, not closed, while the enrol sheet it opened is up: that sheet returns to it.
+        .open(s.open && !(st.enrol.open && st.enrol.from == super::enrol::From::SignIn))
         .width(width.min(400.0) - 32.0)
         .fit()
         .close_button(false)
         .click_outside(false)
-        .child(body.child(buttons))
+        .child(body.child(buttons).child(enrol))
         .on_close(cancel)
         .build(k, layer);
 }
@@ -512,10 +536,7 @@ mod tests {
             r#"{"ok":false,"error":"no passkey"}"#,
         );
         let (rt, line) = failed_with(&fake, Passkeys::signing());
-        assert_eq!(
-            line,
-            "No passkey is registered for Yard. Register one in the console first."
-        );
+        assert_eq!(line, "No passkey is registered for Yard yet.");
         assert!(!has(&rt, "signin-go"));
         assert!(has(&rt, "signin-cancel"));
     }

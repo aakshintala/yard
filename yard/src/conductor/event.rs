@@ -247,6 +247,16 @@ pub enum Event {
     },
     #[serde(rename = "push.done")]
     Pushed { commit: CommitSha },
+    /// The push step rebuilt `replaced`, a head that rewrote `remote`, the
+    /// head this ticket last pushed, as `commit`: `replaced`'s tree, message
+    /// and author on top of `remote` (parks.md, "A rewritten pushed head").
+    /// `push.done` for `commit` follows.
+    #[serde(rename = "push.rebuilt")]
+    PushRebuilt {
+        replaced: CommitSha,
+        remote: CommitSha,
+        commit: CommitSha,
+    },
     /// `by` adopted `commit`, a head pushed by hand after a `head_moved`
     /// park, with `note` saying why. `commit` is the PR's head on GitHub and
     /// descends from `from`, the last commit the record pushed, unless
@@ -515,6 +525,17 @@ pub enum Event {
         /// verify runs again. Absent when none.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         unquoted: Vec<FindingId>,
+        /// Of `open`, each finding the verify gave the cause `environment`,
+        /// with the command that failed and its last error line; the
+        /// `environment` park shows it (t-819). Absent when none.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        failed: Vec<(FindingId, String)>,
+        /// Of `open`, the findings the verify gave the cause `environment`
+        /// with no failed command: the cause was dropped, so each keeps its
+        /// earlier cause and goes to a fix, and this verify does not count
+        /// it toward `finding_stuck` (D-819-1). Absent when none.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        refused: Vec<FindingId>,
         /// The `review` node whose findings this verify judged. Absent in
         /// records from before pipelines, and read as the default
         /// pipeline's first review node.
@@ -1058,6 +1079,8 @@ mod tests {
             unquoted: Vec::new(),
             node: Some("behaviour_review".to_string()),
             warning: None,
+            failed: Vec::new(),
+            refused: Vec::new(),
         };
         let (name, payload) = verify.to_record().unwrap();
         assert_eq!(payload["node"], "behaviour_review");

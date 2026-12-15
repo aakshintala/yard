@@ -70,12 +70,14 @@ pub mod attach;
 pub mod bar;
 pub mod cards;
 pub mod compose;
+pub mod enrol;
 mod hide;
 pub mod links;
 pub mod mac;
 pub mod mark;
 mod owner_cards;
 mod pause;
+mod phone_box;
 pub mod signin;
 pub mod split;
 mod system_page;
@@ -118,6 +120,8 @@ pub struct Device {
     /// The last write to the app's settings failed: what they keep lasts only until the app
     /// quits (D-605-1). Set from the state when drawn.
     pub unsaved: bool,
+    /// iPhone's box: which is focused and whose + menu is open (`phone_box`). Set when drawn.
+    pub boxed: phone_box::Focus,
 }
 
 impl Device {
@@ -133,6 +137,7 @@ impl Device {
             controls: 0.0,
             band: 0.0,
             unsaved: false,
+            boxed: phone_box::Focus::default(),
         }
     }
 }
@@ -195,16 +200,17 @@ pub struct State {
     pub(crate) keychain: Credentials,
     /// The sign-in sheet.
     pub(crate) signin: signin::SignIn,
+    pub(crate) enrol: enrol::Enrol,
     /// What a gesture lands in when its image has closed under it.
     spare_zoom: StageZoom,
     /// Where files attached to drafts are copied between launches.
     attached: Option<PathBuf>,
     /// A line over the window, and the clock when it goes.
     notice: Option<(String, f64)>,
-    /// Where the last box mounted put its place for the system's paste control, and which box.
-    paste: Option<(attach::Target, [f32; 4])>,
-    /// Where the platform has the paste control now.
-    pasting: Option<(attach::Target, [f32; 4])>,
+    /// iPhone's box that is focused, drawn as a card with the tab bar hidden (`phone_box`).
+    boxed: Option<attach::Target>,
+    /// iPhone's box whose + menu is open.
+    plus: Option<attach::Target>,
     /// The width the screens were last drawn in, inside the safe area: whether a thread in the
     /// rail covers the main column ([`split::Widths::beside`]) is a question of it.
     width: Cell<f32>,
@@ -256,11 +262,12 @@ impl State {
             passkey: platform::passkey(handle.as_ref()),
             keychain,
             signin: signin::SignIn::default(),
+            enrol: enrol::Enrol::default(),
             pictures: crate::pictures::dir(prefs.path()),
             attached: attach::dir(prefs.path()),
             notice: None,
-            paste: None,
-            pasting: None,
+            boxed: None,
+            plus: None,
             width: Cell::new(0.0),
             menu: None,
             closed: false,
@@ -444,8 +451,6 @@ fn poll(st: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed |= system::reveal(st, tx);
     changed |= search::tick(st, now, tx);
     mac::sync(st);
-    let on_screen = narrow_target(st);
-    attach::sync_paste(st, on_screen);
     if home::pulled(st) {
         home::refresh(st);
         changed = true;
@@ -683,6 +688,11 @@ pub fn view(st: &State, cx: &mut Cx<State>) -> El {
         },
         band,
         unsaved: st.unsaved,
+        boxed: phone_box::Focus {
+            on: st.boxed,
+            menu: st.plus,
+            tall: cx.window_size().1,
+        },
         ..st.device.clone()
     };
     let (inner, to) = match st.screen(*st.nav.root()) {
@@ -719,10 +729,12 @@ pub fn view(st: &State, cx: &mut Cx<State>) -> El {
     }
     about_sheet(st, &k, cx.window_size().0, &mut layer);
     search::picker(st, &k, width, &mut layer);
+    phone_box::menu(st, &k, &mut layer);
     pause::layer(st, &k, width, &mut layer);
     hide::layer(st, &k, &mut layer);
     thread::menu(st, &k, &mut layer);
     signin::sheet(st, &k, cx.window_size().0, &mut layer);
+    enrol::sheet(st, &k, cx.window_size().0, &mut layer);
     rune_kit::root(body, layer)
 }
 
@@ -753,7 +765,11 @@ fn narrow(st: &State, k: &Kit, device: &Device) -> El {
         .build(k);
     // The bottom bar is on every screen under 900 points but the address field (Amendment
     // 2026-12-08 (21)); it stays while the screens slide.
-    match bar::view(st, k) {
+    // While iPhone's box is focused, the bar is hidden and the stack takes its room; the tree
+    // keeps its shape so the box keeps its focus (app.md, The box on iPhone).
+    let bar = bar::view(st, k);
+    let hidden = bar.is_some() && phone_box::hides_bar(st);
+    match bar {
         // The bar floats: out of flow, pinned to the foot over the stack. The stack keeps the
         // bar's height clear below it, so a thread's reply box and a list's last line are not
         // under the panel.
@@ -765,10 +781,10 @@ fn narrow(st: &State, k: &Kit, device: &Device) -> El {
                     .key("screen-area")
                     .w_full()
                     .h_full()
-                    .pb(bar::CLEAR)
+                    .pb(if hidden { 0.0 } else { bar::CLEAR })
                     .child(stack),
             )
-            .child(bar.pin(Some(0.0), None, Some(0.0), Some(0.0))),
+            .children((!hidden).then(|| bar.pin(Some(0.0), None, Some(0.0), Some(0.0)))),
         None => stack,
     }
 }

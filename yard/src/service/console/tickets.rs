@@ -992,6 +992,9 @@ fn step_text(event: &Event) -> Option<String> {
             "Worktree made again on this host from the pushed branch".to_string()
         }
         Event::Pushed { .. } => "Pushed".to_string(),
+        Event::PushRebuilt { .. } => {
+            "A rewritten head rebuilt on the pushed one, same tree".to_string()
+        }
         Event::HeadAdopted {
             commit,
             abandoned: Some(old),
@@ -1219,6 +1222,8 @@ mod tests {
             unquoted: Vec::new(),
             node: None,
             warning: warning.map(str::to_string),
+            failed: Vec::new(),
+            refused: Vec::new(),
         };
         assert_eq!(step_text(&verified(None)).unwrap(), "Verified");
         assert_eq!(

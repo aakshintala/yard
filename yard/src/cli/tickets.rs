@@ -310,9 +310,18 @@ pub(super) fn ticket_command(
                 by: named(by)?.to_string(),
             };
             let (name, payload) = event.to_row()?;
-            let row = store.request_close_checked(*ticket, &name, &payload, guard)?;
-            let text = format!("{ticket} close requested; the next `yard run {ticket}` closes it");
-            Output::new(row, text)
+            // With nothing on a host or GitHub to save or close, the close is
+            // done here; otherwise yardd's next pass does it, lane or no lane
+            // (D-830-1).
+            match store.close_or_request(*ticket, &name, &payload, guard)? {
+                crate::store::CloseDone::Closed { row, .. } => {
+                    Output::new(row, format!("{ticket} closed"))
+                }
+                crate::store::CloseDone::Requested(row) => {
+                    let text = format!("{ticket} close requested; yardd's next pass closes it");
+                    Output::new(row, text)
+                }
+            }
         }
         TicketCommand::Tier(TicketTierArgs { ticket, tier, by }) => {
             let by = named(by)?;
@@ -552,6 +561,12 @@ pub(super) fn run_pass(
                 .repos
                 .get(&repo)
                 .and_then(|repo| repo.merge_check.clone()),
+            merge_method: env
+                .config
+                .repos
+                .get(&repo)
+                .map(|repo| repo.merge_method)
+                .unwrap_or_default(),
             migrations: env
                 .config
                 .repos
@@ -587,8 +602,25 @@ pub(super) fn run_pass(
                 .repos
                 .get(&repo)
                 .and_then(|repo| repo.second_review_gate()),
+            close_issue: env
+                .config
+                .repos
+                .get(&repo)
+                .map(|repo| repo.close_issue)
+                .unwrap_or_default(),
             limits: crate::settings::in_force(env.config, env.store)
                 .map_or(env.config.limits, |now| now.limits),
+            flake: env
+                .config
+                .repos
+                .get(&repo)
+                .map(|repo| repo.flake)
+                .unwrap_or_default(),
+            file_flake_tickets: env
+                .config
+                .repos
+                .get(&repo)
+                .is_none_or(|repo| repo.file_flake_tickets),
         },
     };
     outcome(&conductor.run(ticket)?)
