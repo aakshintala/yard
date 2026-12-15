@@ -77,7 +77,7 @@ pub(super) fn reload_held(
         .open_standing_topics(&new.role_names())
         .map_err(|error| error.to_string())?;
     store
-        .record_config_reloaded(by, &changed)
+        .record_config_reloaded(by, &changed, &new.role_names())
         .map_err(|error| error.to_string())?;
     // Worker pinning follows `[tools]` in the file now in force.
     shared.workers.set_pinning(new.tools.is_some());
@@ -278,11 +278,12 @@ pub(crate) mod tests {
         assert_eq!(config.waits.alert_after_minutes, 7);
         assert_eq!(config.repos["example/widgets"].check, "make verify");
         let reloads = reloads(&live);
+        let roles = json!(["surveyor", "flywheel", "switchyard"]);
         assert_eq!(
             reloads,
             [
-                json!({"by": "admin", "changed": []}),
-                json!({"by": "admin", "changed": keys})
+                json!({"by": "admin", "changed": [], "roles": roles}),
+                json!({"by": "admin", "changed": keys, "roles": roles})
             ]
         );
         assert!(!format!("{reloads:?}").contains("make verify"));
