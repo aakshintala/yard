@@ -212,6 +212,8 @@ mod tests {
             open: open.to_vec(),
             surveyor: surveyor.to_vec(),
             causes: causes.clone(),
+            failed: Vec::new(),
+            refused: Vec::new(),
             reading: None,
             unquoted: Vec::new(),
             node: None,
