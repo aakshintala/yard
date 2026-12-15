@@ -15,7 +15,8 @@
 # t-775: a thread's entry draws its root's files, read from the console its rows came from (the origin kept on the channel); its tests are in channel_files_tests.rs
 2068 app/src/ui/channel.rs
 # t-308: the Fit import for labels that wrap at large text
-2004 app/src/ui/search.rs
+# t-786: grew 2004 -> 2008 lines
+2008 app/src/ui/search.rs
 # t-604: the regression tests for the fake console's write wait must stay beside the restart helper
 # t-605: a failed settings write shows a line by the reply box; its tests use the thread tests' private helpers; one test per write path (send record, unsure answer, removal, attached files)
 # t-307: Command-R quotes the last post (the quote line, quote_last and its test stay with the thread's private helpers)
@@ -1241,7 +1242,8 @@
 # t-552: the fake reads main's state at a commit and a red run's attempt
 1515 yard/src/ports/github/fake.rs
 # t-713: the Tickets list's keys join the drawings
-1835 app/src/ui_tests.rs
+# t-786: grew 1860 -> 1942 lines
+1942 app/src/ui_tests.rs
 # t-819: the verify.done initializers name the new failed and refused fields
 1974 yard/tests/position_fold.rs
 # t-819: the environment-park tests give the failed command, and the no-command and malformed-command backstop tests sit beside them, after merging main's growth on top
