@@ -3,6 +3,7 @@ use std::sync::Arc;
 use rune::{Key, Runtime};
 
 use super::*;
+use crate::client::Method;
 use crate::fixtures::{Fake, Passkeys};
 use crate::platform::PasskeyError;
 use crate::ui::{Screen, thread};
@@ -73,9 +74,12 @@ fn replies(fake: &Fake) -> usize {
 
 /// The body of the one enrol post, found by its path.
 fn enrol_sent(fake: &Fake) -> serde_json::Value {
-    let enrols: Vec<_> = fake
-        .written()
-        .into_iter()
+    enrol_body(&fake.written())
+}
+
+fn enrol_body(written: &[(Method, String, Vec<u8>)]) -> serde_json::Value {
+    let enrols: Vec<_> = written
+        .iter()
         .filter(|w| w.1.ends_with("/auth/enrol"))
         .collect();
     assert_eq!(enrols.len(), 1, "one enrol post");
@@ -381,4 +385,30 @@ fn path_of(url: &str) -> String {
     url.find("/api/")
         .or_else(|| url.find("/auth/"))
         .map_or_else(|| url.to_owned(), |i| url[i..].to_owned())
+}
+
+#[test]
+fn the_enrol_post_is_found_wherever_the_seen_writes_land() {
+    let w = |url: &str, body: &str| {
+        (
+            Method::Post,
+            format!("http://h{url}"),
+            body.as_bytes().to_vec(),
+        )
+    };
+    let seen = || w("/api/topics/10/seen", r#"{"post":4}"#);
+    let reply = || w("/api/topics/10/reply", r#"{"text":"hello"}"#);
+    let options = || w("/auth/enrol/options", r#"{"code":"abcde-12345"}"#);
+    let enrol = || w("/auth/enrol", r#"{"code":"abcde-12345","credential":{}}"#);
+    // Early, late (the order that put the seen body at index 2), repeated, and absent.
+    let orders = [
+        vec![seen(), reply(), options(), enrol()],
+        vec![reply(), options(), seen(), enrol()],
+        vec![reply(), seen(), options(), enrol(), seen()],
+        vec![seen(), reply(), seen(), options(), enrol(), seen()],
+        vec![reply(), options(), enrol()],
+    ];
+    for order in orders {
+        assert_eq!(enrol_body(&order)["code"], "abcde-12345");
+    }
 }
