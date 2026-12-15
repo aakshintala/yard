@@ -579,6 +579,17 @@ pub(super) fn run_pass(
                 .and_then(|repo| repo.second_review_gate()),
             limits: crate::settings::in_force(env.config, env.store)
                 .map_or(env.config.limits, |now| now.limits),
+            flake: env
+                .config
+                .repos
+                .get(&repo)
+                .map(|repo| repo.flake)
+                .unwrap_or_default(),
+            file_flake_tickets: env
+                .config
+                .repos
+                .get(&repo)
+                .is_none_or(|repo| repo.file_flake_tickets),
         },
     };
     outcome(&conductor.run(ticket)?)

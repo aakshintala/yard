@@ -5,7 +5,8 @@ use super::*;
 impl Conductor<'_> {
     /// `tests` failed on `commit` and passed when rerun, in CI or in the
     /// local check (`seen`). Record each one's sighting, file a flake ticket
-    /// for each one seen before, open again one closed quiet, and append
+    /// for each one seen before, open again one closed quiet (neither when
+    /// the repo sets `file_flake_tickets = false`), and append
     /// `then`: one transaction, so a pass that dies writes none of it and
     /// the next pass counts no sighting twice. The earlier sightings are read
     /// in that transaction too, so of two tickets' first sightings the later
@@ -35,10 +36,12 @@ impl Conductor<'_> {
                  It had done the same before, so it is flaky.",
                 ticket.id
             );
-            file.push((
-                test.clone(),
-                filed(ticket, format!("{FLAKY_TITLE}{test}"), body),
-            ));
+            if self.config().file_flake_tickets {
+                file.push((
+                    test.clone(),
+                    filed(ticket, format!("{FLAKY_TITLE}{test}"), body),
+                ));
+            }
             then.push(row(&Event::FlakeSeen {
                 test: test.clone(),
                 commit: commit.clone(),
@@ -59,18 +62,90 @@ impl Conductor<'_> {
     /// What the repair brief says of each failed test with an open flake
     /// ticket: the ticket and how often the test was seen flaky. It failed
     /// its rerun too, so it is this change's to fix all the same.
+    /// With the repo's `flake = fail`, it may have passed its rerun: the
+    /// repo counts that as a failure all the same.
     pub(super) fn known_flakes_note(&self, tests: &[String]) -> Result<String, ConductorError> {
         let mut note = String::new();
+        let why = match self.config().flake {
+            FlakePolicy::PassOnRerun => "It failed its rerun on this head too",
+            FlakePolicy::Fail => "This repo counts a pass on rerun as a failure",
+        };
         for test in tests {
             if let Some(open) = self.store.open_flake_ticket(test)? {
                 let seen = self.store.flake_sightings(test)?;
                 note.push_str(&format!(
                     "\n`{test}` has an open flake ticket, {open}, seen flaky {seen} times. \
-                     It failed its rerun on this head too, so treat the failure as real.\n"
+                     {why}, so treat the failure as real.\n"
                 ));
             }
         }
         Ok(note)
+    }
+
+    /// A check whose first run failed and whose rerun passed, as the repo's
+    /// `flake = fail` counts it: failed, naming as failed the tests that
+    /// passed only on the rerun. Its sightings are recorded first, so the
+    /// failure goes on as a failed check whose rerun failed too would
+    /// (repos.md section 2).
+    pub(super) fn rerun_pass_failed(
+        &self,
+        ticket: &Ticket,
+        facts: &Facts,
+        job: JobId,
+        commit: CommitSha,
+        flakes: &[String],
+        mut result: JobResult,
+    ) -> Result<(), Halt> {
+        self.flakes_seen(ticket, &commit, flakes, Seen::Local(job), None)?;
+        if let JobOutput::Check { failed, flaky, .. } = &mut result.output {
+            for test in flaky.iter() {
+                if !failed.contains(test) {
+                    failed.push(test.clone());
+                }
+            }
+        }
+        self.check_ended(ticket, facts, job, commit, result)
+    }
+
+    /// CI went green on `commit` only after its rerun, and the repo's `flake
+    /// = fail` counts that as a failure: the rerun's tests not yet sighted
+    /// on `commit` are recorded, and the ticket parks `ci_failed` as one
+    /// whose checks failed after a rerun does.
+    pub(super) fn rerun_pass_parks(
+        &self,
+        ticket: &Ticket,
+        facts: &Facts,
+        commit: CommitSha,
+    ) -> Result<(), Halt> {
+        let recorded = self.events(ticket.id)?;
+        let tests: Vec<String> = facts
+            .rerun_tests
+            .iter()
+            .filter(|test| {
+                !recorded.iter().any(|event| {
+                    matches!(event, Event::FlakeSeen { test: seen, commit: on, source, .. }
+                        if seen == *test && *on == commit && source == "ci")
+                })
+            })
+            .cloned()
+            .collect();
+        if !tests.is_empty() {
+            self.flakes_seen(ticket, &commit, &tests, Seen::Ci, None)?;
+        }
+        let short = &commit.0[..commit.0.len().min(7)];
+        let named = match facts.rerun_tests.is_empty() {
+            true => String::new(),
+            false => format!(" (failed first: {})", facts.rerun_tests.join(", ")),
+        };
+        Err(Halt::Park(ParkReport {
+            step: next_step(self.shape(ticket), facts),
+            reason: ParkReason::CiFailed,
+            seen: format!(
+                "CI failed on {short} and passed only on its rerun{named}; this repo's \
+                 `flake = \"fail\"` counts a pass on rerun as a failure"
+            ),
+            logs: Vec::new(),
+        }))
     }
 
     /// The flakes a local check's rerun showed: the tests that failed the

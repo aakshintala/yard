@@ -144,6 +144,8 @@ impl World {
                 dispatch_stop_after: 5,
                 failed_test_pattern: None,
                 second_review: None,
+                flake: Default::default(),
+                file_flake_tickets: true,
                 limits: Default::default(),
             },
         }
@@ -151,6 +153,13 @@ impl World {
 
     fn run(&self, ticket: TicketId) -> Report {
         self.conductor("lane-a").run(ticket).unwrap()
+    }
+
+    /// Run `ticket` with the conductor's config changed by `change`.
+    fn run_with(&self, ticket: TicketId, change: impl FnOnce(&mut Config)) -> Report {
+        let mut conductor = self.conductor("lane-a");
+        change(&mut conductor.config);
+        conductor.run(ticket).unwrap()
     }
 
     fn ticket(&self, kind: TicketKind, blocked_by: &[TicketId]) -> TicketId {
@@ -291,6 +300,9 @@ use verify_and_close::{
 #[path = "end_to_end/close_and_reruns.rs"]
 mod close_and_reruns;
 use close_and_reruns::{ci_failed_after_main_moved, from_ci_merge, rerun_then};
+
+#[path = "end_to_end/flake_policy.rs"]
+mod flake_policy;
 
 #[path = "end_to_end/check_failures.rs"]
 mod check_failures;

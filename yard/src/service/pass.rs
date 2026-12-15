@@ -228,6 +228,8 @@ pub(super) fn conductor_config(
         failed_test_pattern: settings.and_then(|repo| repo.failed_test_pattern.clone()),
         second_review: settings.and_then(|repo| repo.second_review_gate()),
         limits: config.limits,
+        flake: settings.map(|repo| repo.flake).unwrap_or_default(),
+        file_flake_tickets: settings.is_none_or(|repo| repo.file_flake_tickets),
     }
 }
 

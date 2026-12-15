@@ -1237,6 +1237,8 @@ fn try_run_with_deep_paths(
             dispatch_stop_after: 5,
             failed_test_pattern: None,
             second_review: None,
+            flake: Default::default(),
+            file_flake_tickets: true,
             limits: Default::default(),
         },
     };

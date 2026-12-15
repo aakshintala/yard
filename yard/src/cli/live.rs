@@ -71,6 +71,8 @@ pub fn live_ports(
         red_main_holds_merges: true,
         pull_requests: Default::default(),
         second_review: None,
+        flake: Default::default(),
+        file_flake_tickets: true,
         lanes: None,
         builds: None,
         build_mem_gb: 0,

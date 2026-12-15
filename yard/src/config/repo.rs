@@ -165,6 +165,16 @@ pub struct Repo {
     /// `main_red`. Default `true`.
     #[serde(default = "default_red_main_holds_merges")]
     pub red_main_holds_merges: bool,
+    /// What a check that failed and passed its rerun counts as (repos.md
+    /// section 2): `pass_on_rerun`, a pass, or `fail`, a failure as a real
+    /// one is. Either way its flaky tests are recorded as sightings.
+    #[serde(default)]
+    pub flake: FlakePolicy,
+    /// Whether a test's second sighting files a "Flaky test: X" ticket (or
+    /// opens one closed quiet). `false` still records every sighting.
+    /// Default `true`.
+    #[serde(default = "default_file_flake_tickets")]
+    pub file_flake_tickets: bool,
     /// `[repos.<repo>.pull_requests]` (move.md, Amendment 2026-12-12, F9):
     /// whether yard opens the repo's PRs as drafts, with which labels, and
     /// the checks a draft's head is judged against. Absent: PRs open ready.
@@ -245,6 +255,21 @@ pub enum JobBuildDir {
 
 fn default_red_main_holds_merges() -> bool {
     true
+}
+
+fn default_file_flake_tickets() -> bool {
+    true
+}
+
+/// `[repos.<name>] flake`: what a pass on rerun counts as.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FlakePolicy {
+    /// A check or CI that failed and passed its rerun passes.
+    #[default]
+    PassOnRerun,
+    /// It fails, as a check whose rerun failed too would.
+    Fail,
 }
 
 fn default_receipt_days() -> u32 {
