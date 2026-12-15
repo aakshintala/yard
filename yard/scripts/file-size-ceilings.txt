@@ -1246,3 +1246,5 @@
 1721 yard/src/store/mod.rs
 # t-658: the ready list puts a red main's fix first with [order] main_fix_first, and its test for both values
 2784 yard/src/store/tickets.rs
+# t-789: the break-glass /pause page's route; its page and script live in console/actions.rs
+1786 yard/src/service/console.rs
