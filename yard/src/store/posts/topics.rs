@@ -133,7 +133,11 @@ impl Store {
                     card_text: None,
                     card_answer: None,
                 })?;
-                dismissed += 1;
+                // Count only a thread that left: one still owed through
+                // another obligation (an open question) stays in Needs you.
+                if !self.topic(topic.root.id)?.owed_by(OWNER) {
+                    dismissed += 1;
+                }
             }
             Ok(dismissed)
         })
