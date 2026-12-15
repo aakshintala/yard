@@ -114,57 +114,62 @@ system-list "" 300 76 900 724 bg=#202020 ink=#e0e0e0
 - "0 min" 1135 734 29 12 bg=#202020 ink=#a0a0a0
 - "Fuel" 336 770 28 21 bg=#202020 ink=#e0e0e0
 - "0 of 4 run out before their reset" 372 775 792 12 bg=#202020 ink=#a0a0a0
-- "Codex" 336 799 90 20 bg=#202020 ink=#202020
-- "31% left" 436 803 64 12 empty
-- "resets Fri 00:00" 510 803 82 12 empty
-- "Claude" 336 827 90 20 empty
-- "58% left" 436 831 64 12 empty
-- "resets Mon 09:00" 510 831 92 12 empty
-- "OpenCode" 336 855 90 20 empty
-- "74% left" 436 859 64 12 empty
-- "resets in 3 h" 510 859 64 12 empty
-- "Muse" 336 883 90 20 empty
-- "88% left" 436 887 64 12 empty
-- "resets Dec 14" 510 887 70 12 empty
-- "Answers recorded for you" 336 919 828 21 empty
-- "What roles recorded in your name: each that still holds or waits for you, whatever its age, and the rest from the last 30 days. One waits for you to confirm what was recorded. Press \"Not what I said\" if one is wrong." 336 956 828 24 empty
-confirm-D-131-1 "" 336 996 828 190 empty
-- "May I rotate the deploy key for the docs repo?" 348 1008 804 20 empty
-- "Yes, rotate the deploy key." 348 1036 804 22 empty
-- "Covers" 348 1066 96 20 empty
-- "rotating the docs repo's deploy key, once. Keep list: credentials." 456 1066 696 20 empty
-- "Lasts" 348 1094 96 20 empty
-- "Once" 456 1094 696 20 empty
-- "Recorded by" 348 1122 96 20 empty
-- "Coordinator, said 2 Dec 11:30" 456 1122 696 20 empty
-confirm-D-131-1-yes "" 348 1150 74 24 empty label="Confirm: Yes, rotate the deploy key."
-- "Confirm" 360 1152 50 20 empty
-confirm-D-131-1-no "" 430 1150 116 24 empty label="Not what I said: Yes, rotate the deploy key."
-- "Not what I said" 442 1152 92 20 empty
-- "Ship t-118 with the flag, or without it?" 348 1214 804 20 empty
-- "Yes, ship it without the flag." 348 1242 804 22 empty
-- "Covers" 348 1273 96 20 empty
-- "merging t-118 without the feature flag, for t-118 only." 456 1273 696 20 empty
-- "Lasts" 348 1301 96 20 empty
-- "Once" 456 1301 696 20 empty
-- "Recorded by" 348 1329 96 20 empty
-- "Surveyor, said 2 Dec 11:13" 456 1329 696 20 empty
-confirm-state-D-118-2 "Holds" 348 1357 804 20 empty
-- "Which disk should nightly backups go to?" 348 1417 804 20 empty
-- "Use the second disk for backups." 348 1445 804 22 empty
-- "Covers" 348 1475 96 20 empty
-- "pointing nightly backups at the second disk." 456 1475 696 20 empty
-- "Lasts" 348 1503 96 20 empty
-- "Once" 456 1503 696 20 empty
-- "Recorded by" 348 1531 96 20 empty
-- "Flywheel, said 28 Nov 21:06" 456 1531 696 20 empty
-- "Not what I said" 348 1559 804 20 empty
-- "Do docs-only tickets need your look before merging?" 348 1619 804 20 empty
-- "From now on, \u{2066}docs-only\u{2069} tickets merge on green without asking me." 348 1647 804 22 empty
-- "Covers" 348 1678 96 20 empty
-- "merging docs-only tickets once their checks are green." 456 1678 696 20 empty
-- "Lasts" 348 1706 96 20 empty
-- "Standing, until the docs move to their own repo" 456 1706 696 20 empty
-- "Recorded by" 348 1734 96 20 empty
-- "Surveyor, said 10 Sep 00:26" 456 1734 696 20 empty
-- "Holds" 348 1762 804 20 empty
+- "Claude" 336 800 90 20 empty
+- "58% left" 436 804 64 12 empty
+- "now" 510 809 134 12 empty
+- "reset" 644 809 26 12 empty
+- "lasts, 17% to spare" 680 804 97 12 empty
+- "resets Mon 09:00" 787 804 92 12 empty
+- "Codex" 336 829 90 20 empty
+- "31% left" 436 833 64 12 empty
+- "lasts, 19% to spare" 680 833 98 12 empty
+- "resets Fri 00:00" 788 833 82 12 empty
+- "OpenCode" 336 857 90 20 empty
+- "74% left" 436 861 64 12 empty
+- "lasts, 70% to spare" 680 861 99 12 empty
+- "resets in 3 h" 789 861 64 12 empty
+- "Muse" 336 885 90 20 empty
+- "88% left" 436 889 64 12 empty
+- "resets Dec 14" 510 889 70 12 empty
+- "Answers recorded for you" 336 921 828 21 empty
+- "What roles recorded in your name: each that still holds or waits for you, whatever its age, and the rest from the last 30 days. One waits for you to confirm what was recorded. Press \"Not what I said\" if one is wrong." 336 958 828 24 empty
+confirm-D-131-1 "" 336 998 828 190 empty
+- "May I rotate the deploy key for the docs repo?" 348 1010 804 20 empty
+- "Yes, rotate the deploy key." 348 1038 804 22 empty
+- "Covers" 348 1068 96 20 empty
+- "rotating the docs repo's deploy key, once. Keep list: credentials." 456 1068 696 20 empty
+- "Lasts" 348 1096 96 20 empty
+- "Once" 456 1096 696 20 empty
+- "Recorded by" 348 1124 96 20 empty
+- "Coordinator, said 2 Dec 11:30" 456 1124 696 20 empty
+confirm-D-131-1-yes "" 348 1152 74 24 empty label="Confirm: Yes, rotate the deploy key."
+- "Confirm" 360 1154 50 20 empty
+confirm-D-131-1-no "" 430 1152 116 24 empty label="Not what I said: Yes, rotate the deploy key."
+- "Not what I said" 442 1154 92 20 empty
+- "Ship t-118 with the flag, or without it?" 348 1216 804 20 empty
+- "Yes, ship it without the flag." 348 1244 804 22 empty
+- "Covers" 348 1275 96 20 empty
+- "merging t-118 without the feature flag, for t-118 only." 456 1275 696 20 empty
+- "Lasts" 348 1303 96 20 empty
+- "Once" 456 1303 696 20 empty
+- "Recorded by" 348 1331 96 20 empty
+- "Surveyor, said 2 Dec 11:13" 456 1331 696 20 empty
+confirm-state-D-118-2 "Holds" 348 1359 804 20 empty
+- "Which disk should nightly backups go to?" 348 1419 804 20 empty
+- "Use the second disk for backups." 348 1447 804 22 empty
+- "Covers" 348 1477 96 20 empty
+- "pointing nightly backups at the second disk." 456 1477 696 20 empty
+- "Lasts" 348 1505 96 20 empty
+- "Once" 456 1505 696 20 empty
+- "Recorded by" 348 1533 96 20 empty
+- "Flywheel, said 28 Nov 21:06" 456 1533 696 20 empty
+- "Not what I said" 348 1561 804 20 empty
+- "Do docs-only tickets need your look before merging?" 348 1621 804 20 empty
+- "From now on, \u{2066}docs-only\u{2069} tickets merge on green without asking me." 348 1649 804 22 empty
+- "Covers" 348 1680 96 20 empty
+- "merging docs-only tickets once their checks are green." 456 1680 696 20 empty
+- "Lasts" 348 1708 96 20 empty
+- "Standing, until the docs move to their own repo" 456 1708 696 20 empty
+- "Recorded by" 348 1736 96 20 empty
+- "Surveyor, said 10 Sep 00:26" 456 1736 696 20 empty
+- "Holds" 348 1764 804 20 empty

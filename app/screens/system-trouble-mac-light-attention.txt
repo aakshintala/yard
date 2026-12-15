@@ -112,29 +112,33 @@ system-list "" 300 76 900 724 bg=#e0e0e0 ink=#202020
 - "0 min" 1135 746 29 12 bg=#e0e0e0 ink=#606060
 - "Fuel" 336 782 28 21 bg=#e0e0e0 ink=#202020
 - "0 of 2 run out before their reset" 372 787 792 12 bg=#e0e0e0 ink=#606060
-- "Codex" 336 811 90 20 empty
-- "44% left" 436 815 64 12 empty
-- "resets Fri 00:00" 510 815 82 12 empty
-- "Claude" 336 839 90 20 empty
-- "58% left" 436 843 64 12 empty
-- "resets Mon 09:00" 510 843 92 12 empty
-- "Answers recorded for you" 336 875 828 21 empty
-- "What roles recorded in your name: each that still holds or waits for you, whatever its age, and the rest from the last 30 days. Nothing here needs you. Press \"Not what I said\" if one is wrong." 336 912 828 24 empty
-- "Ship t-118 with the flag, or without it?" 348 964 804 20 empty
-- "Yes, ship it without the flag." 348 992 804 22 empty
-- "Covers" 348 1022 96 20 empty
-- "merging t-118 without the feature flag, for t-118 only." 456 1022 696 20 empty
-- "Lasts" 348 1050 96 20 empty
-- "Once" 456 1050 696 20 empty
-- "Recorded by" 348 1078 96 20 empty
-- "Surveyor, said 2 Dec 11:13" 456 1078 696 20 empty
-confirm-state-D-118-2 "Holds" 348 1106 804 20 empty
-- "Which disk should nightly backups go to?" 348 1166 804 20 empty
-- "Use the second disk for backups." 348 1194 804 22 empty
-- "Covers" 348 1225 96 20 empty
-- "pointing nightly backups at the second disk." 456 1225 696 20 empty
-- "Lasts" 348 1253 96 20 empty
-- "Once" 456 1253 696 20 empty
-- "Recorded by" 348 1281 96 20 empty
-- "Flywheel, said 28 Nov 21:06" 456 1281 696 20 empty
-- "Not what I said" 348 1309 804 20 empty
+- "Claude" 336 812 90 20 empty
+- "58% left" 436 816 64 12 empty
+- "now" 510 821 134 12 empty
+- "reset" 644 821 26 12 empty
+- "lasts, 17% to spare" 680 816 97 12 empty
+- "resets Mon 09:00" 787 816 92 12 empty
+- "Codex" 336 841 90 20 empty
+- "44% left" 436 845 64 12 empty
+- "lasts, 32% to spare" 680 845 100 12 empty
+- "resets Fri 00:00" 790 845 82 12 empty
+- "Answers recorded for you" 336 877 828 21 empty
+- "What roles recorded in your name: each that still holds or waits for you, whatever its age, and the rest from the last 30 days. Nothing here needs you. Press \"Not what I said\" if one is wrong." 336 914 828 24 empty
+- "Ship t-118 with the flag, or without it?" 348 966 804 20 empty
+- "Yes, ship it without the flag." 348 994 804 22 empty
+- "Covers" 348 1024 96 20 empty
+- "merging t-118 without the feature flag, for t-118 only." 456 1024 696 20 empty
+- "Lasts" 348 1052 96 20 empty
+- "Once" 456 1052 696 20 empty
+- "Recorded by" 348 1080 96 20 empty
+- "Surveyor, said 2 Dec 11:13" 456 1080 696 20 empty
+confirm-state-D-118-2 "Holds" 348 1108 804 20 empty
+- "Which disk should nightly backups go to?" 348 1168 804 20 empty
+- "Use the second disk for backups." 348 1196 804 22 empty
+- "Covers" 348 1227 96 20 empty
+- "pointing nightly backups at the second disk." 456 1227 696 20 empty
+- "Lasts" 348 1255 96 20 empty
+- "Once" 456 1255 696 20 empty
+- "Recorded by" 348 1283 96 20 empty
+- "Flywheel, said 28 Nov 21:06" 456 1283 696 20 empty
+- "Not what I said" 348 1311 804 20 empty
