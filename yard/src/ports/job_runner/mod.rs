@@ -529,6 +529,12 @@ pub struct Usage {
     /// What a check's build measured as it ran (repos.md section 6).
     #[serde(default)]
     pub build: BuildMeasure,
+    /// The build output a model job left in its lane's worktree when it
+    /// ended, in MB (repos.md section 6, `worktree_build_gb`): measured for
+    /// a repo whose `job_build_dir` is not `worktree`. `None` when not
+    /// measured.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree_build_mb: Option<u32>,
 }
 
 /// What a build measured as it ran (repos.md section 6); a field it did not

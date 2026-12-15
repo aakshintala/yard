@@ -238,6 +238,8 @@ pub(super) fn usage(record: &Value) -> Usage {
             .and_then(Value::as_u64)
             .and_then(|n| u32::try_from(n).ok()),
         last_context: count("/yard/lastContext"),
+        // The runner measures it beside the record, not in it.
+        worktree_build_mb: None,
         build: super::super::BuildMeasure::default(),
     }
 }
