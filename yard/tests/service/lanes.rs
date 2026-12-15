@@ -128,9 +128,9 @@ fn status_counts_every_park() {
     assert_eq!(status.value["parks"].as_array().unwrap().len(), 3);
     assert_eq!(status.value["parked"], json!([held.to_string()]));
     assert!(
-        status.text.contains(&format!(
-            "\nparked: 3\nparked, claim kept here: {held}\n"
-        )),
+        status
+            .text
+            .contains(&format!("\nparked: 3\nparked, claim kept here: {held}\n")),
         "{}",
         status.text
     );
@@ -874,7 +874,9 @@ fn status_names_a_parked_claim_kept_not_a_lane() {
     park(&world, a, "job_failed");
     let status = world.ask(&["status"]);
     assert!(
-        status.text.contains("\nparked: 1\nparked, claim kept here: t-1\n"),
+        status
+            .text
+            .contains("\nparked: 1\nparked, claim kept here: t-1\n"),
         "{}",
         status.text
     );
