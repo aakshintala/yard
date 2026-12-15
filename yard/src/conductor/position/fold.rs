@@ -774,6 +774,22 @@ impl Facts {
                     for (id, cause) in causes {
                         facts.set_cause(*id, *cause);
                     }
+                    // A finding this verify refused an `environment` cause
+                    // for keeps its earlier cause, except an `environment`
+                    // one no verify gave a command for (one from before the
+                    // evidence was asked for): that is no ground to park, so
+                    // the finding goes to a fix as an `implementation` one
+                    // (t-819, D-819-1).
+                    for id in refused {
+                        let evidenced = facts.verify_failed.iter().any(|(known, _)| known == id);
+                        let environment = facts
+                            .causes
+                            .iter()
+                            .any(|(known, cause)| known == id && *cause == Cause::Environment);
+                        if environment && !evidenced {
+                            facts.set_cause(*id, Cause::Implementation);
+                        }
+                    }
                     // A verify that keeps a finding `environment` may omit
                     // the cause and its evidence, as its cause stands
                     // (review-rounds.md, section 1d): the command an
@@ -815,6 +831,12 @@ impl Facts {
                         .into_iter()
                         .filter(|id| facts.open_findings.contains(id) && !retried.contains(id))
                         .collect();
+                    let counted: Vec<FindingId> = facts
+                        .open_findings
+                        .iter()
+                        .copied()
+                        .filter(|id| !unquoted.contains(id) && !refused.contains(id))
+                        .collect();
                     facts.left_open = facts
                         .open_findings
                         .iter()
@@ -824,10 +846,10 @@ impl Facts {
                                 .iter()
                                 .find(|(known, _)| known == id)
                                 .map_or(0, |(_, count)| *count);
-                            let counted = !unquoted.contains(id) && !refused.contains(id);
-                            (*id, before + u32::from(counted))
+                            (*id, before + u32::from(counted.contains(id)))
                         })
                         .collect();
+                    facts.verify_counted = counted;
                     facts.fix_unverified = !unquoted.is_empty();
                     facts.unquoted = unquoted;
                 }
@@ -952,10 +974,15 @@ impl Facts {
                         && !facts.fix_unverified
                     {
                         facts.fix_unverified = true;
-                        // A finding this verify did not count (its cause
-                        // was refused) is at 0: it stays uncounted.
-                        facts.left_open.retain_mut(|(_, count)| {
-                            *count = count.saturating_sub(1);
+                        // Only the findings that verify counted lose the
+                        // count: one it did not (its cause was refused, or
+                        // its quote missing) keeps what an earlier verify
+                        // gave it.
+                        let counted = std::mem::take(&mut facts.verify_counted);
+                        facts.left_open.retain_mut(|(id, count)| {
+                            if counted.contains(id) {
+                                *count = count.saturating_sub(1);
+                            }
                             *count > 0
                         });
                     }

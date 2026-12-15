@@ -350,9 +350,12 @@ pub fn verify_verdict(form: &Value, sent: &[FindingId]) -> Result<JobOutput, Vec
                 "`failed`: finding {id} needs both the command and its last error line"
             ));
         } else {
+            // One line each: the park's notice and `seen` read the evidence
+            // a line at a time, so a command that spans lines is joined.
+            let one_line = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
             failed.push((
                 id,
-                format!("`{}`: {}", given.command.trim(), given.error.trim()),
+                format!("`{}`: {}", one_line(&given.command), one_line(&given.error)),
             ));
         }
     }
@@ -809,6 +812,25 @@ mod tests {
             vec![(
                 FindingId(7),
                 "`cargo test store`: No space left on device".to_string()
+            )]
+        );
+    }
+
+    /// t-819: a failed command that spans lines is kept whole, on one line,
+    /// so the park's notice names all of it.
+    #[test]
+    fn a_verify_failed_command_over_several_lines_is_joined_on_one() {
+        let form = json!({"findings": {"7": "open", "8": "open"},
+            "causes": {"7": "environment"},
+            "failed": {"7": {"command": "cargo build &&\n  cargo test", "error": "no space\nleft on device"}}});
+        let JobOutput::Verify { failed, .. } = verify_verdict(&form, &sent()).unwrap() else {
+            panic!("not a verify");
+        };
+        assert_eq!(
+            failed,
+            vec![(
+                FindingId(7),
+                "`cargo build && cargo test`: no space left on device".to_string()
             )]
         );
     }
