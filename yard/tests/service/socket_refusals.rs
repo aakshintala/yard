@@ -844,6 +844,27 @@ fn a_role_sharing_the_uid_may_post_a_lane_note_under_every_enforce() {
         assert_eq!(stored[0].addressee, "lane", "{enforce}");
         assert_eq!(stored[0].body, "go", "{enforce}");
         assert_eq!(stored[0].ticket, Some(TicketId(1)), "{enforce}");
+        // With no job running it waits for the next author-side brief, which
+        // carries it once and no brief after that.
+        let waiting = world.store.lane_notes_waiting(TicketId(1)).unwrap();
+        assert_eq!(
+            waiting.iter().map(|n| n.id).collect::<Vec<_>>(),
+            [stored[0].id],
+            "{enforce}"
+        );
+        let brief = format!("- P-{} by surveyor: go\n", stored[0].id);
+        let carried = world
+            .store
+            .brief_lane_notes(TicketId(1), "t-1-fix-1-1", &brief)
+            .unwrap();
+        assert_eq!(carried.len(), 1, "{enforce}");
+        assert!(
+            world
+                .store
+                .lane_notes_waiting(TicketId(1))
+                .unwrap()
+                .is_empty()
+        );
         for from in ["admin", "stranger"] {
             let refused = ask(from, "lane", &["--ticket", "t-1"]);
             assert!(
