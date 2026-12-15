@@ -853,15 +853,13 @@ fn a_close_needs_neither_a_job_slot_nor_a_build_slot() {
     let slots = world.shared.slots("lane-host");
     assert_eq!((slots.jobs_in_use(), slots.in_use()), (1, 1));
 
-    world.ask(&[
-        "ticket",
-        "close",
-        &closing.to_string(),
-        "--note",
-        "dup",
-        "--by",
-        "surveyor",
-    ]);
+    // A request already pending, as one written before D-830-1: a close
+    // asked for now of a ticket never placed is done in the command.
+    let request = json!({"reason": "dup", "by": "surveyor"});
+    world
+        .store
+        .request_close(closing, "close.requested", &request)
+        .unwrap();
     assert_eq!(world.tick(), [closing]);
     assert_eq!(world.last_event(closing), "after_merge.done");
     assert!(!world.started_a_job(closing));

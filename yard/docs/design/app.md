@@ -201,21 +201,39 @@ Written from Apple's documentation, then rewritten from the owner's sign-in on e
 - Mac: developer mode works the same way, and is switched on with `sudo swcutil developer-mode -e true`. That needs an administrator, so it is the owner's own act. Seen on a Mac: with developer mode switched on, the app installed with `install.py mac` signed in with its passkey, and `yardd` accepted the assertion.
 - Port: the entry names a host and no port, so the console is served on port 443 of its host (`tailscale serve`); the install script refuses a `console_host` with a port. Seen on an iPhone and a Mac: both signed in against that entry.
 - Origin in the assertion: the device writes `https://<rp_id>`, the console's origin on port 443, into the assertion's client data, which is what `yardd` checks. Seen on an iPhone and a Mac: `yardd` logged `(its origin: "https://<rp_id>")` for each, the bare `rp_id` with no port (the next bullet).
-- The origin in the app's assertion is `https://<rp_id>`, with no port: Apple's platform ties the app to the domain, not to a page, so it never writes `[console] origin`'s port. Seen on a device on 2026-12-11: the app's sign-in on an iPhone was accepted, and `yardd` logged `console passkey: assertion accepted (its origin: "https://<rp_id>")`, the bare `rp_id`. (An earlier run on an iPhone was refused as not `[console] origin`; the log line did not then name the origin.) `yardd` logs the origin of every assertion it checks, accepted or refused, as `(its origin: ...)`. `yardd` allows `https://<rp_id>` only when finishing a sign-in that asks for a token (`"token": true`), and only while `[console] app_ids` is set. A cookie sign-in, registration and the step-up check stay held to `[console] origin` alone, and the sign-in's begin request stays under the `Origin` rule, so a page at `https://<rp_id>` gets no challenge to sign.
+- The origin in the app's assertion is `https://<rp_id>`, with no port: Apple's platform ties the app to the domain, not to a page, so it never writes `[console] origin`'s port. Seen on a device on 2026-12-11: the app's sign-in on an iPhone was accepted, and `yardd` logged `console passkey: assertion accepted (its origin: "https://<rp_id>")`, the bare `rp_id`. (An earlier run on an iPhone was refused as not `[console] origin`; the log line did not then name the origin.) `yardd` logs the origin of every assertion it checks, accepted or refused, as `(its origin: ...)`. `yardd` allows `https://<rp_id>` only when finishing a sign-in that asks for a token (`"token": true`) or an enrolment (`POST /auth/enrol`, whose client data holds the origin; its options request carries none), and only while `[console] app_ids` is set (D-790-1). Enrolment from that origin widens nothing that matters: it still needs a one-time code that only `yard owner enroll` on the host makes, and the app's link to `rp_id` is already checked through its associated domain. While `app_ids` is empty an enrolment from `https://<rp_id>` is refused as before. A cookie sign-in, registration from the console's page and the step-up check stay held to `[console] origin` alone, and the sign-in's begin request stays under the `Origin` rule, so a page at `https://<rp_id>` gets no challenge to sign.
 
 The owner signed in once on each device; on the Mac, the owner first ran `sudo swcutil developer-mode -e true`. Had the Mac not signed in, the iPhone's part would have merged alone and the Mac's sheet would read "Sign-in on this Mac is not ready yet. Use the console in a browser to write.", with one button, "Close". The Mac signed in, so its sheet is the same as the iPhone's.
 
 ### The sign-in sheet
 
-- It opens when a write is answered 401 `sign_in`. Title "Sign in to Yard", the line "Use your passkey to continue.", and the buttons "Sign in" and "Cancel".
+- It opens when a write is answered 401 `sign_in`. Title "Sign in to Yard", the line "Use your passkey to continue.", and the buttons "Sign in" and "Cancel", with "Enrol with a code" under them. That button is always offered: a device cannot know whether another device's passkey syncs to it, so one rule covers a device with no passkey and a device whose passkey is not among the others.
 - "Sign in" asks `POST /auth/login/options` and then the device: the sign-in route above, which `console-api.md` (Sign in) gives. `POST /auth/challenge` is not used here: it is the signed write's route (Each signed write) and answers 401 `sign_in` to a request with no live session (`console-api.md`), so it cannot start one.
 - The owner cancels the device's prompt: the sheet stays, with "Sign-in was cancelled."
-- 409: "No passkey is registered for Yard. Register one in the console first.", and "Sign in" is not offered.
+- 409: "No passkey is registered for Yard yet.", and "Sign in" is not offered; "Enrol with a code" is.
 - 503: "Yard cannot sign you in right now. Try again in a moment."
 - No answer: "Cannot reach Yard. Check that this device is on the tailnet."
 - Success: the sheet closes and the write that was refused is sent once more, by itself, once. If that is also refused, nothing is sent again and "Not sent: sign in to Yard first" shows.
 - "Cancel": the sheet closes, the draft is kept, and "Not sent: sign in to Yard first" shows. That line shows in no other case. A sign-in still waiting on the device's prompt when the owner cancels is ended with the sheet: its answer, when it comes, changes nothing, and a sheet opened since is not closed by it.
 - Each failure line is announced to VoiceOver when it appears. The sheet's buttons are reached by the keyboard on the Mac.
+
+### Enrol with a code
+
+The app makes passkeys itself, so the console's enrol page is not needed to add one (D-790-1). The sheet opens from the sign-in sheet's "Enrol with a code" and from Settings' "Add a device"; the owner runs `yard owner enroll` on the host first, and the sheet says so.
+
+- Title "Enrol with a code", the line "On the yard host, run `yard owner enroll --label <name>`, then type the code it prints.", one field, "Code", and the buttons "Enrol" and "Cancel". There is no label field: the label comes from `--label` on the host.
+- "Enrol" does what the enrol page (`yard/console/enrol.js`) does: `POST /auth/enrol/options` with the code, the device's create call with the answer's `publicKey`, then `POST /auth/enrol` with the code and the new credential (`console-api.md`, Enrol). Both carry `Origin` set to the console's origin; the device writes `https://<rp_id>` into the credential's client data, which `yardd` takes while `[console] app_ids` is set (above). "Enrol" does nothing while the field is empty.
+- A failure shows on one line under the field, is announced to VoiceOver, and the field keeps its text:
+  - 401, the code is unknown, used or expired (`yardd` does not say which): "That code is wrong, used or expired. Run yard owner enroll for a new one."
+  - 400, the credential did not verify: "This device's passkey wasn't accepted. Try again." The code stays good.
+  - The owner cancels the device's prompt: no line; the sheet stays as it was.
+  - 503: "Yard can't enrol right now. Try again in a minute."
+  - No answer: "Can't reach yard. Check this device is on the tailnet."
+  - Any other refusal: "Not enrolled: <the console's words>".
+- The lines name `yard owner enroll` without code marks: the sheet draws plain text.
+- After a passkey is added, from the sign-in sheet: the enrol sheet closes and the sign-in sheet, hidden under it meanwhile, shows again with the line "Passkey added. Sign in with it." and "Sign in" offered. Enrolling does not sign in, so no second device prompt comes unasked: the owner presses "Sign in", and the refused write is then sent once, as after any sign-in.
+- After a passkey is added, from Settings: the sheet closes and the passkey list is read again, so the new row shows at once.
+- "Cancel" closes the sheet and returns to where it was opened, as it was. An enrolment still waiting on the device when the owner cancels changes nothing when it lands.
 
 Rejected: opening the console's sign-in page inside the app. A passkey prompt in an embedded page is the same check, with a web view added.
 
