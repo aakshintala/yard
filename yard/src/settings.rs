@@ -38,7 +38,10 @@ const FIXED: [(&str, Bound); 25] = [
     ("waits.ci_minutes", Bound::AtLeast(1)),
     ("parks.absent_minutes", Bound::AtLeast(1)),
     ("service.host_alert_secs", Bound::AtLeast(1)),
-    ("service.lane_wait_move_secs", Bound::ZeroOr(300, 86_400)),
+    (
+        "service.lane_wait_move_secs",
+        Bound::OffOrRange(300, 86_400),
+    ),
     ("alerts.host", Bound::Role),
     ("alerts.github_repo", Bound::Role),
     ("alerts.ci_queued", Bound::Role),
@@ -84,8 +87,8 @@ pub const LIST: &str = "models.<step> and models.<step>.<small|normal|deep> (ste
      build, review, behaviour, questions, fix, verify), roles.<name>.model, \
      jobs.job_timeout_secs, jobs.check_timeout_secs, waits.alert_after_minutes, \
      waits.ci_minutes, parks.absent_minutes, service.host_alert_secs, \
-     service.lane_wait_move_secs, repos.<name>.ci_start_minutes, alerts.host, alerts.github_repo, alerts.ci_queued, \
-     alerts.activation_failed, alerts.token_cap, alerts.owner_after_minutes, \
+     service.lane_wait_move_secs, repos.<name>.ci_start_minutes, alerts.host, alerts.github_repo, \
+     alerts.ci_queued, alerts.activation_failed, alerts.token_cap, alerts.owner_after_minutes, \
      alerts.present_minutes, store.wait_days, store.github_call_days, limits.pass_errors, \
      limits.no_progress, limits.merge_refusals, limits.spend_factor, limits.saved_work_days, \
      limits.git_timeout_secs, limits.github_timeout_secs, merge_lock_lease_secs, \
@@ -102,13 +105,13 @@ enum Bound {
     Range(i64, i64),
     /// A whole number, at least this.
     AtLeast(i64),
+    /// 0, which turns the thing off, or a whole number from the first to
+    /// the second.
+    OffOrRange(i64, i64),
     /// A configured role's name, or a non-empty list of them.
     Role,
     /// One configured role's name.
     OneRole,
-    /// A whole number, or 0, which turns the setting off, else from the
-    /// first to the second.
-    ZeroOr(i64, i64),
     /// A non-empty list of the kinds of file the console knows.
     Kinds,
 }
@@ -120,11 +123,9 @@ impl Bound {
             Bound::Models => "model names from the file's pool".to_string(),
             Bound::Range(low, high) => format!("{low} to {high}"),
             Bound::AtLeast(low) => format!("at least {low}"),
+            Bound::OffOrRange(low, high) => format!("0 (off), or {low} to {high}"),
             Bound::Role => "a configured role's name, or a list of them".to_string(),
             Bound::OneRole => "a configured role's name".to_string(),
-            Bound::ZeroOr(low, high) => {
-                format!("0, which turns it off, or {low} to {high}")
-            }
             Bound::Kinds => format!("one or more of {}", kind_words()),
         }
     }
@@ -305,7 +306,7 @@ impl Key {
                     "{name} is a whole number, at least {low}; {text} is not"
                 )),
             },
-            Bound::ZeroOr(low, high) => match value.as_integer() {
+            Bound::OffOrRange(low, high) => match value.as_integer() {
                 Some(n) if n == 0 || (low..=high).contains(&n) => Ok(value),
                 _ => Err(format!(
                     "{name} is 0, which turns it off, or a whole number from {low} to {high}; \
@@ -408,7 +409,7 @@ impl Key {
                 let kinds = crate::store::FileKind::ALL.map(|kind| kind.word());
                 return json!({"kind": "kinds", "choices": kinds});
             }
-            Bound::Range(low, high) | Bound::ZeroOr(low, high) => (low, Some(high)),
+            Bound::Range(low, high) | Bound::OffOrRange(low, high) => (low, Some(high)),
             Bound::AtLeast(low) => (low, None),
         };
         if self.name.ends_with("_bytes") {
@@ -437,7 +438,7 @@ impl Key {
         .find(|(end, _)| self.name.ends_with(end))
         .map_or("count", |(_, unit)| unit);
         let mut input = json!({"kind": "int", "min": min, "max": max, "unit": unit});
-        if matches!(self.bound, Bound::ZeroOr(..)) {
+        if matches!(self.bound, Bound::OffOrRange(..)) {
             // 0 turns the setting off; it lies outside min..max.
             input["off"] = json!(true);
         }
@@ -1398,6 +1399,11 @@ mod tests {
             ("waits.ci_minutes", &["1"], &["0"]),
             ("parks.absent_minutes", &["1"], &["0"]),
             ("service.host_alert_secs", &["1"], &["0"]),
+            (
+                "service.lane_wait_move_secs",
+                &["0", "300", "86400"],
+                &["1", "299", "86401", "-1"],
+            ),
             ("repos.example/widgets.ci_start_minutes", &["1"], &["0"]),
             ("alerts.owner_after_minutes", &["1"], &["0"]),
             ("alerts.present_minutes", &["1", "20"], &["0", "-1"]),

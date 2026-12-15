@@ -8,6 +8,9 @@ impl Dispatcher {
             apply_caps(&self.store, &self.config, &self.shared, host)?;
         }
         apply_review_job_cap(&self.shared);
+        // Before placement: a moved ticket is placed on its new host and
+        // starts there this tick.
+        self.move_waited()?;
         let state = self.shared.lock().clone();
         // Held tickets run on the host that holds them; ready ones are
         // placed below; a requested close drops the claim and may have open
@@ -382,7 +385,7 @@ impl Dispatcher {
     /// order, which is order.md section 3's. Each with its key, which names
     /// why one went before another (section 6b); `ready` gives the ready
     /// list's keys.
-    fn lane_order(
+    pub(super) fn lane_order(
         &self,
         waiting: Vec<(TicketId, Option<String>)>,
         ready: &[(Ticket, crate::store::Effective)],

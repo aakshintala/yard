@@ -466,6 +466,16 @@ impl Store {
         })
     }
 
+    /// Set the `detail` of `ticket`'s open row in place: the stretch goes
+    /// on, and only what it says changes. Returns whether it had a row.
+    pub fn wait_detail(&self, ticket: TicketId, detail: &str) -> Result<bool, StoreError> {
+        let set = self.conn.execute(
+            "UPDATE ticket_waits SET detail = ?2 WHERE ticket = ?1 AND ended_at IS NULL",
+            params![ticket.0, detail],
+        )?;
+        Ok(set > 0)
+    }
+
     /// End `ticket`'s open row now, if it has one. Returns whether it had.
     pub fn wait_end(&self, ticket: TicketId) -> Result<bool, StoreError> {
         self.joined(|| self.end_open_wait(ticket))

@@ -487,9 +487,13 @@ pub struct Service {
     #[serde(default = "default_host_alert_secs")]
     pub host_alert_secs: u64,
     /// How long a placed ticket waits for a lane on its host before `yardd`
-    /// moves it to a host with a free one, in seconds; 0 turns the move off
-    /// (parks.md section 3). 0, or 300 to 86400.
-    #[serde(default = "default_lane_wait_move_secs")]
+    /// moves it to a host with a free one, in seconds (parks.md section 3,
+    /// Moved after a lane wait). 0 turns the move off; otherwise 300 to
+    /// 86400.
+    #[serde(
+        default = "default_lane_wait_move_secs",
+        deserialize_with = "off_or_lane_wait"
+    )]
     pub lane_wait_move_secs: u64,
     /// Optional: the group the socket is given, mode 0660, so its members
     /// reach it (identities.md section 3). Absent, the socket keeps
@@ -512,6 +516,16 @@ fn default_lane_wait_move_secs() -> u64 {
 
 /// The bound on `[service] lane_wait_move_secs`, besides 0.
 pub const LANE_WAIT_MOVE_SECS: std::ops::RangeInclusive<u64> = 300..=86_400;
+
+fn off_or_lane_wait<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<u64, D::Error> {
+    use serde::de::Error;
+    match u64::deserialize(deserializer)? {
+        secs if secs == 0 || LANE_WAIT_MOVE_SECS.contains(&secs) => Ok(secs),
+        secs => Err(D::Error::custom(format!(
+            "lane_wait_move_secs is 0 (off) or 300 to 86400; it is {secs}"
+        ))),
+    }
+}
 
 fn at_least_two_minutes<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
