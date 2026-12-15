@@ -7,6 +7,7 @@ use std::time::Duration;
 use super::tickets::{LEASE, append, json_of, sha, ticket, to_ci};
 use super::*;
 use crate::conductor::Event;
+use crate::ports::git::Worktree;
 use crate::ports::job_runner::JobKind;
 use crate::store::{Cause, ReviewKind};
 
@@ -219,4 +220,132 @@ fn a_stage_entered_twice_is_two_phases_and_its_steps_stand_out() {
     assert_eq!(now["steps"][0]["kind"], "running");
     assert_eq!(now["outcome"], now["steps"][0]["text"]);
     assert_eq!(one["closed_at"], Value::Null);
+}
+
+/// Every step text of every phase, in order.
+fn texts(one: &Value) -> Vec<String> {
+    one["phases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|phase| phase["steps"].as_array().unwrap().iter())
+        .map(|step| step["text"].as_str().unwrap().to_string())
+        .collect()
+}
+
+#[test]
+fn a_job_start_is_a_step_for_a_model_job_and_a_check_job() {
+    let world = world("phases-starts", Duration::from_secs(5));
+    let id = ticket(&world, "example/yard", "Starts", "", None);
+    to_ci(&world, id, 7);
+    let run = world.store.start_run(id, "box").unwrap();
+    let build = world.store.new_job(run, id, JobKind::Build).unwrap();
+    let check = world.store.new_job(run, id, JobKind::Check).unwrap();
+    append(
+        &world,
+        id,
+        &[
+            Event::JobModelPicked {
+                job: build.id,
+                model: "model-a".to_string(),
+                provider: "p".to_string(),
+                skipped: Vec::new(),
+                revision: None,
+                list: Vec::new(),
+                session: None,
+                why: None,
+                chosen_by: None,
+            },
+            Event::JobStarted {
+                job: check.id,
+                revision: 1,
+            },
+        ],
+    );
+    let all = texts(&json_of(&world, &format!("/api/tickets/{id}")));
+    assert!(
+        all.contains(&"Build job started on model-a".to_string()),
+        "{all:?}"
+    );
+    assert!(all.contains(&"Check job started".to_string()), "{all:?}");
+}
+
+#[test]
+fn closed_at_is_null_once_a_quiet_close_is_reopened() {
+    let world = world("phases-reopen", Duration::from_secs(5));
+    let id = ticket(&world, "example/yard", "Reopen", "", None);
+    let path = format!("/api/tickets/{id}");
+    let close = json!({"reason": crate::store::QUIET, "by": "yardd"});
+    world
+        .store
+        .append_event(id, "close.requested", &close)
+        .unwrap();
+    assert_eq!(
+        json_of(&world, &path)["closed_at"],
+        Value::Null,
+        "in flight"
+    );
+    world.store.close_ticket(id).unwrap();
+    assert_ne!(json_of(&world, &path)["closed_at"], Value::Null);
+    assert!(world.store.reopen_quiet(id, "yardd").unwrap());
+    assert_eq!(json_of(&world, &path)["closed_at"], Value::Null, "reopened");
+}
+
+#[test]
+fn a_reopened_and_reclaimed_ticket_enters_build_again() {
+    let world = world("phases-reclaim", Duration::from_secs(5));
+    let id = ticket(&world, "example/yard", "Reclaim", "", None);
+    let close = json!({"reason": crate::store::QUIET, "by": "yardd"});
+    world
+        .store
+        .append_event(id, "close.requested", &close)
+        .unwrap();
+    world.store.close_ticket(id).unwrap();
+    assert!(world.store.reopen_quiet(id, "yardd").unwrap());
+    world.store.claim(id, &holder("box"), LEASE).unwrap();
+    append(
+        &world,
+        id,
+        &[Event::Claimed {
+            holder: holder("box"),
+            worktree: Worktree {
+                path: "wt".into(),
+                branch: "lane".to_string(),
+            },
+        }],
+    );
+    let one = json_of(&world, &format!("/api/tickets/{id}"));
+    let all: Vec<String> = names(&one).into_iter().map(|(name, _)| name).collect();
+    assert_eq!(all.last().map(String::as_str), Some("Build"), "{all:?}");
+    assert_eq!(
+        all.iter().filter(|name| *name == "Closed").count(),
+        1,
+        "{all:?}"
+    );
+}
+
+#[test]
+fn a_local_check_that_fails_on_file_size_alone_stands_out_as_a_failure() {
+    let world = world("phases-size", Duration::from_secs(5));
+    let id = ticket(&world, "example/yard", "Size", "", None);
+    to_ci(&world, id, 7);
+    let run = world.store.start_run(id, "box").unwrap();
+    let check = world.store.new_job(run, id, JobKind::Check).unwrap();
+    append(
+        &world,
+        id,
+        &[Event::CheckFileSizeOnly {
+            job: check.id,
+            commit: sha("a"),
+        }],
+    );
+    let one = json_of(&world, &format!("/api/tickets/{id}"));
+    let failures: Vec<&Value> = one["phases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|phase| phase["steps"].as_array().unwrap().iter())
+        .filter(|step| step["stands_out"] == "failure")
+        .collect();
+    assert_eq!(failures.len(), 1, "{one}");
 }

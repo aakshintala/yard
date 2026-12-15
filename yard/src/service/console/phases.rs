@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 use super::tickets::step_text;
 use crate::conductor::{Event, Step};
 use crate::dispatcher::SPEND_STOPPED;
+use crate::ports::job_runner::JobKind;
 use crate::store::{EventRow, Finding, FindingState, ReviewKind, Store, StoreError};
 use crate::types::{FindingId, JobId, TicketId, Timestamp};
 
@@ -53,10 +54,10 @@ pub(super) fn phases(
     events: &[Event],
     tail: Tail,
 ) -> Result<Vec<Value>, StoreError> {
-    let jobs: BTreeMap<JobId, String> = store
+    let jobs: BTreeMap<JobId, (String, JobKind)> = store
         .jobs(ticket)?
         .into_iter()
-        .map(|job| (job.id, job.key))
+        .map(|job| (job.id, (job.key, job.kind)))
         .collect();
     let findings: BTreeMap<FindingId, Finding> = store
         .findings(ticket)?
@@ -84,7 +85,7 @@ pub(super) fn phases(
             Event::Merged { .. } => merged = true,
             _ => {}
         }
-        let Some(text) = step_text(event) else {
+        let Some(text) = start_text(&jobs, event).or_else(|| step_text(event)) else {
             continue;
         };
         let mut step = entry(row.at, &row.name, text);
@@ -147,12 +148,33 @@ pub(super) fn phases(
         .collect())
 }
 
+/// A job's start, which `step_text` leaves out for it names no job: the kind
+/// of job, and for a model job the model it was picked on.
+fn start_text(jobs: &BTreeMap<JobId, (String, JobKind)>, event: &Event) -> Option<String> {
+    let (job, model) = match event {
+        Event::JobStarted { job, .. } => (job, None),
+        Event::JobModelPicked { job, model, .. } => (job, Some(model)),
+        _ => return None,
+    };
+    let kind = jobs.get(job).map_or("Job".to_string(), |(_, kind)| {
+        let name = kind.to_string().replace('-', " ");
+        let mut chars = name.chars();
+        chars.next().map_or(name.clone(), |first| {
+            first.to_uppercase().chain(chars).collect()
+        })
+    });
+    Some(match model {
+        Some(model) => format!("{kind} job started on {model}"),
+        None => format!("{kind} job started"),
+    })
+}
+
 /// The phase `event` enters, when it starts one: a claim ends Filed, a
 /// review or verify of a new round starts that round, every fix is a phase
 /// of its own, and a merge, or a close with no merge, is the last.
 fn entered(event: &Event, last: &str, fixes: u32, merged: bool) -> Option<String> {
     let name = match event {
-        Event::Claimed { .. } if last == "Filed" => "Build".to_string(),
+        Event::Claimed { .. } if last == "Filed" || last == "Closed" => "Build".to_string(),
         Event::Reviewed { kind, .. } if *kind != ReviewKind::Merge => review(fixes),
         Event::Verified { .. } => review(fixes),
         Event::Fixed { .. } => return Some("Fix".to_string()),
@@ -170,7 +192,7 @@ fn running_phase(step: Step, last: &str, fixes: u32) -> Option<String> {
         Step::Review | Step::Verify => review(fixes),
         Step::Fix => "Fix".to_string(),
         Step::Merge | Step::AfterMerge => return None,
-        _ if last == "Filed" => "Build".to_string(),
+        _ if last == "Filed" || last == "Closed" => "Build".to_string(),
         _ => return None,
     };
     (name != last).then_some(name)
@@ -212,7 +234,7 @@ fn entry(at: Timestamp, kind: &str, text: String) -> Value {
 /// role's action.
 fn stands_out(
     store: &Store,
-    jobs: &BTreeMap<JobId, String>,
+    jobs: &BTreeMap<JobId, (String, JobKind)>,
     event: &Event,
     step: &mut Value,
 ) -> Result<(), StoreError> {
@@ -220,7 +242,7 @@ fn stands_out(
         // The session run whose log the failure links; a check job, or a
         // failure no job made, has none.
         let run = match job.and_then(|job| jobs.get(&job)) {
-            Some(key) => store.session_run(key)?.map(|run| run.id),
+            Some((key, _)) => store.session_run(key)?.map(|run| run.id),
             None => None,
         };
         step["stands_out"] = json!("failure");
@@ -240,7 +262,9 @@ fn stands_out(
 /// For a failure, the job that failed, if a job did.
 fn failed(event: &Event) -> Option<Option<JobId>> {
     match event {
-        Event::CheckFailed { job, .. } | Event::CommandFailed { job, .. } => Some(Some(*job)),
+        Event::CheckFailed { job, .. }
+        | Event::CommandFailed { job, .. }
+        | Event::CheckFileSizeOnly { job, .. } => Some(Some(*job)),
         Event::RerunRequested { .. }
         | Event::MergeCheckFailed { .. }
         | Event::MergeRefused { .. } => Some(None),

@@ -87,11 +87,13 @@ fn read(store: &Store, ticket: Ticket, ready: &[TicketId]) -> Result<Read, Store
         })
         .collect();
     let facts = Facts::fold(&events);
+    // The history keeps a close a reopen undid: only a closed ticket has one.
     let closed_at = rows
         .iter()
         .rev()
         .find(|row| CLOSES.contains(&row.name.as_str()))
-        .map(|row| row.at);
+        .map(|row| row.at)
+        .filter(|_| ticket.state == TicketState::Closed);
     let blockers = if ticket.state == TicketState::Closed {
         Vec::new()
     } else {
