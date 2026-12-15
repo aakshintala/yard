@@ -1106,3 +1106,244 @@ fn a_park_bundle_is_for_the_taker_of_an_open_workflow_edit_park_only() {
     assert_eq!(got.reference, format!("refs/yard/closed/{closing}"));
     assert!(store.park_commit(closing, "flywheel", false).is_err());
 }
+
+/// A role may mark, park or block a ticket after the dispatcher chose it
+/// for a lane wait move and before the move's transaction: the move then
+/// leaves it where it is and writes nothing.
+#[test]
+fn a_lane_wait_move_leaves_a_ticket_stopped_since_it_was_chosen() {
+    for stop in ["marked", "parked", "blocked"] {
+        let (store, _) = store();
+        let blocker = ticket(&store, "Blocker", &[]).id;
+        let blocked_by = if stop == "blocked" {
+            vec![blocker]
+        } else {
+            vec![]
+        };
+        let id = ticket(&store, "Waits", &blocked_by).id;
+        let placed = json!({ "host": "box" });
+        store
+            .append_event(id, crate::dispatcher::PLACED, &placed)
+            .unwrap();
+        match stop {
+            "marked" => {
+                store.set_host_mark(id, Some("box"), "surveyor").unwrap();
+            }
+            "parked" => {
+                park(&store, id, "ci_failed", "ci red");
+            }
+            _ => {}
+        }
+        let before = store.events(id).unwrap().len();
+        let err = store
+            .move_after_lane_wait(id, "box", "other", 30)
+            .unwrap_err();
+        assert!(matches!(err, StoreError::Refused { .. }), "{stop}: {err:?}");
+        assert_eq!(store.events(id).unwrap().len(), before, "{stop}");
+        assert!(
+            !store
+                .events(id)
+                .unwrap()
+                .iter()
+                .any(|event| event.name == crate::dispatcher::PLACEMENT_MOVED),
+            "{stop}"
+        );
+    }
+}
+
+/// The dry run says whether a move would give work up, and writes nothing.
+#[test]
+fn the_lane_wait_dry_run_reports_a_missing_save_and_writes_nothing() {
+    let (store, _) = store();
+    let id = ticket(&store, "Waits", &[]).id;
+    let placed = json!({ "host": "box" });
+    store
+        .append_event(id, crate::dispatcher::PLACED, &placed)
+        .unwrap();
+    let run = store.start_run(id, "box").unwrap();
+    let job = store
+        .new_job(run, id, crate::ports::job_runner::JobKind::Build)
+        .unwrap();
+    store
+        .finish_job(
+            job.id,
+            crate::ports::job_runner::JobState::Succeeded,
+            "log",
+            None,
+        )
+        .unwrap();
+    store.end_run(run, "done").unwrap();
+    let before = store.events(id).unwrap().len();
+    assert!(matches!(
+        store.lane_move_saved(id, "box").unwrap(),
+        LaneMove::NoSave
+    ));
+    assert_eq!(store.events(id).unwrap().len(), before);
+
+    let saved = json!({"commit": "abc123", "after_job": job.id.0});
+    store.append_event(id, "wip.saved", &saved).unwrap();
+    let before = store.events(id).unwrap().len();
+    assert!(matches!(
+        store.lane_move_saved(id, "box").unwrap(),
+        LaneMove::Ready
+    ));
+    assert_eq!(
+        store.events(id).unwrap().len(),
+        before,
+        "a dry run writes nothing"
+    );
+    assert!(
+        !store
+            .events(id)
+            .unwrap()
+            .iter()
+            .any(|e| e.name == crate::dispatcher::PLACEMENT_MOVED)
+    );
+}
+
+/// A ticket placed on `from`, whose last job ended with a save, ready for a
+/// lane wait move.
+fn placed_and_saved(store: &Store, id: TicketId, from: &str) {
+    let placed = json!({ "host": from });
+    store
+        .append_event(id, crate::dispatcher::PLACED, &placed)
+        .unwrap();
+    let run = store.start_run(id, from).unwrap();
+    let job = store
+        .new_job(run, id, crate::ports::job_runner::JobKind::Build)
+        .unwrap();
+    store
+        .finish_job(
+            job.id,
+            crate::ports::job_runner::JobState::Succeeded,
+            "log",
+            None,
+        )
+        .unwrap();
+    store.end_run(run, "done").unwrap();
+    let saved = json!({"commit": "abc123", "after_job": job.id.0});
+    store.append_event(id, "wip.saved", &saved).unwrap();
+}
+
+const MOVE_LINE: &str = "Moved from box to mac by yardd after 30 minutes waiting for a lane";
+
+/// A ticket with a topic gets the move line as a quiet reply in it.
+#[test]
+fn a_lane_wait_move_replies_in_the_tickets_newest_topic() {
+    let (store, _) = store();
+    let id = ticket(&store, "Waits", &[]).id;
+    let older = store
+        .new_post(&NewPost {
+            sender: "flywheel".to_string(),
+            addressee: Some("surveyor".to_string()),
+            kind: PostKind::Note,
+            ticket: Some(id),
+            reply_to: None,
+            body: "older".to_string(),
+        })
+        .unwrap();
+    let root = store
+        .new_post(&NewPost {
+            sender: "flywheel".to_string(),
+            addressee: Some("surveyor".to_string()),
+            kind: PostKind::Note,
+            ticket: Some(id),
+            reply_to: None,
+            body: "newer".to_string(),
+        })
+        .unwrap();
+    placed_and_saved(&store, id, "box");
+    store.move_after_lane_wait(id, "box", "mac", 30).unwrap();
+    let line = store
+        .posts_since(Timestamp(0))
+        .unwrap()
+        .into_iter()
+        .find(|post| post.body == MOVE_LINE)
+        .expect("the move line");
+    assert_eq!(line.kind, PostKind::Reply);
+    assert_eq!(line.reply_to, Some(root.id));
+    assert_eq!(line.topic, Some(root.id));
+    assert_eq!(line.ticket, Some(id));
+    assert_eq!(line.sender, "yardd");
+    assert!(line.quiet);
+    assert_ne!(line.topic, Some(older.id));
+    assert_eq!(store.topic_root(line.id).unwrap().id, root.id);
+}
+
+/// A ticket with no topic gets a note tagged with it, which opens one.
+#[test]
+fn a_lane_wait_move_opens_a_topic_when_the_ticket_has_none() {
+    let (store, _) = store();
+    let id = ticket(&store, "Waits", &[]).id;
+    let other = ticket(&store, "Other", &[]).id;
+    // A topic on another ticket is not this ticket's.
+    store
+        .new_post(&NewPost {
+            sender: "flywheel".to_string(),
+            addressee: Some("surveyor".to_string()),
+            kind: PostKind::Note,
+            ticket: Some(other),
+            reply_to: None,
+            body: "elsewhere".to_string(),
+        })
+        .unwrap();
+    placed_and_saved(&store, id, "box");
+    store.move_after_lane_wait(id, "box", "mac", 30).unwrap();
+    let line = store
+        .posts_since(Timestamp(0))
+        .unwrap()
+        .into_iter()
+        .find(|post| post.body == MOVE_LINE)
+        .expect("the move line");
+    assert_eq!(line.kind, PostKind::Note);
+    assert_eq!(line.ticket, Some(id));
+    assert_eq!(line.reply_to, None);
+    assert_eq!(line.topic, None);
+    assert!(line.quiet);
+    assert_eq!(store.topic_root(line.id).unwrap().id, line.id, "a root");
+}
+
+/// A configured host name of 4 or more characters is masked, as in every
+/// post; yard's own `box` and `mac` are shorter and show.
+#[test]
+fn a_lane_wait_move_line_shows_short_host_names_and_masks_long_ones() {
+    use crate::ports::github::redact::Known;
+    let (store, _) = store();
+    let store = store.with_redactor(Known::new(
+        vec![],
+        None,
+        vec![
+            "box".to_string(),
+            "mac".to_string(),
+            "long-host".to_string(),
+        ],
+    ));
+    let short = ticket(&store, "Short", &[]).id;
+    let long = ticket(&store, "Long", &[]).id;
+    placed_and_saved(&store, short, "box");
+    placed_and_saved(&store, long, "long-host");
+    store.move_after_lane_wait(short, "box", "mac", 30).unwrap();
+    store
+        .move_after_lane_wait(long, "long-host", "mac", 30)
+        .unwrap();
+    let posts = store.posts_since(Timestamp(0)).unwrap();
+    let body_of = |id| {
+        posts
+            .iter()
+            .find(|post| post.ticket == Some(id))
+            .map(|post| post.body.clone())
+    };
+    assert_eq!(body_of(short).as_deref(), Some(MOVE_LINE));
+    assert_eq!(
+        body_of(long).as_deref(),
+        Some("Moved from [host] to mac by yardd after 30 minutes waiting for a lane")
+    );
+    // The event keeps both names for the ticket page.
+    let moved = store
+        .events(long)
+        .unwrap()
+        .into_iter()
+        .find(|event| event.name == crate::dispatcher::PLACEMENT_MOVED)
+        .expect("placement.moved");
+    assert_eq!(moved.payload["from"], "long-host");
+}
