@@ -808,6 +808,19 @@ impl Conductor<'_> {
                             on: Wait::NoTools(host),
                         }
                     }
+                    // Git refused a merge of main for the worktree's own
+                    // files: no pass gets past it until someone cleans the
+                    // worktree, so it parks once with git's message
+                    // (D-762-1). A plain unpark tries the merge again.
+                    Err(Halt::Error(ConductorError::Port(PortError::MergeBlocked {
+                        message,
+                        ..
+                    }))) => Outcome::Park(ParkReport {
+                        step,
+                        reason: ParkReason::Environment,
+                        seen: message,
+                        logs: Vec::new(),
+                    }),
                     Err(Halt::Error(error)) => return Err(error),
                 },
             };
