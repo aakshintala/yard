@@ -979,3 +979,69 @@ fn the_spend_brake_stops_a_ticket_between_its_jobs() {
     world.clock.advance(WAIT);
     assert_eq!(world.tick(), []);
 }
+
+/// t-797, pipeline.md section 2: a reviewer job's token takes, claims and
+/// frees a build slot for its own job over the socket, under every `enforce`
+/// value; another job's slot is refused it, and its free still lands once
+/// the token is revoked.
+#[test]
+fn a_reviewer_token_takes_claims_and_frees_a_slot_for_its_own_job_only() {
+    for enforce in ["off", "warn", "on"] {
+        let world = enforcing(&format!("reviewer-slot-{enforce}"), enforce);
+        let a = world.ticket("a", TicketKind::Task);
+        let holder = "run@lane-host";
+        world
+            .store
+            .claim(a, holder, Duration::from_secs(3600))
+            .unwrap();
+        let run = world.store.start_run(a, "lane-host").unwrap();
+        let review = world.store.new_job(run, a, JobKind::Review).unwrap();
+        let other = world.store.new_job(run, a, JobKind::Behaviour).unwrap();
+        let hash = yard::service::actor::hash("yard_reviewer_slot");
+        world
+            .store
+            .issue_reviewer_token(a, holder, &hash, &review.key)
+            .unwrap();
+        let token = "yard_reviewer_slot";
+        let host = world.config().service.host.clone();
+        world.shared.slots(&host).set_cap(3);
+        let ask = |args: &[&str]| ask_as(&world, args, own() + 3, Some(token));
+
+        let other_take = ask(&["slot", "take", "--job", &other.key]);
+        let error = refusal(other_take);
+        assert!(error.contains("another job"), "{enforce}: {error}");
+
+        let Response::Ok(taken) = ask(&["slot", "take", "--job", &review.key]) else {
+            panic!("{enforce}: own take refused");
+        };
+        let key = taken.value["key"].as_str().unwrap().to_string();
+        let claimed = ask(&["slot", "claim", &key, "--pid", "1"]);
+        assert!(matches!(claimed, Response::Ok(_)), "{enforce}: {claimed:?}");
+        // A key of another job is refused its claim and free.
+        let foreign = format!("{}.slot.1-1", other.key);
+        for verb in ["claim", "free"] {
+            let error = refusal(ask(&["slot", verb, &foreign]));
+            assert!(error.contains("another job"), "{enforce} {verb}: {error}");
+        }
+        let freed = ask(&["slot", "free", &key]);
+        assert!(matches!(freed, Response::Ok(_)), "{enforce}: {freed:?}");
+        assert!(world.shared.slots(&host).number(&key).is_none());
+
+        // Revoked, its free of its own slot still lands.
+        let Response::Ok(taken) = ask(&["slot", "take", "--job", &review.key]) else {
+            panic!("{enforce}: second take refused");
+        };
+        let key = taken.value["key"].as_str().unwrap().to_string();
+        world
+            .store
+            .revoke_tokens(
+                &yard::store::Revoke::Identity(&format!("reviewer:{a}")),
+                "admin",
+            )
+            .unwrap();
+        assert_eq!(refusal(ask(&["ticket", "list"])), "unauthorized");
+        let freed = ask(&["slot", "free", &key]);
+        assert!(matches!(freed, Response::Ok(_)), "{enforce}: {freed:?}");
+        assert!(world.shared.slots(&host).number(&key).is_none());
+    }
+}

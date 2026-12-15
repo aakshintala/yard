@@ -1219,6 +1219,8 @@
 1541 yard/src/worker/protocol.rs
 # t-747: the runner dispatches the restore of a kept save and the unused-save look
 1811 yard/src/worker/runner.rs
+# t-797 (DECISION-797-1): a reviewer job's token takes, claims and frees a build slot for its own job, on the review worker when the job runs there, with its tests
+1648 yard/src/service/slot.rs
 # t-350: readiness work (store.github_call_days is an operating setting: its bound, listing and tests) grew this file
 2168 yard/src/settings.rs
 # t-350: readiness work (github_calls delete, job-directory eligibility) grew this file

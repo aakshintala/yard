@@ -108,7 +108,7 @@ impl Gated<'_> {
     ///
     /// A review, behaviour review or verify job gets a reviewer job's token
     /// instead (`docs/design/pipeline.md`, section 2): good for `yard job
-    /// end` on that job and nothing else.
+    /// end` on that job and `yard slot run` for it, and nothing else.
     fn lane_token(
         &self,
         ticket: TicketId,
