@@ -1,6 +1,7 @@
 //! Opening, reading, merging and closing PRs, and the notes posted on them.
 
 use super::*;
+use crate::ports::github::MergeMethod;
 
 #[test]
 fn open_pr_returns_the_branch_s_open_pr_and_sets_its_body() {
@@ -241,6 +242,7 @@ fn merge_squashes_at_the_head_and_tells_a_moved_head_from_an_unmergeable_pr() {
     let squash = Squash {
         title: "Widgets fit (#7)".to_string(),
         message: "Closes #3".to_string(),
+        method: MergeMethod::Squash,
     };
 
     let moved = h
@@ -265,6 +267,36 @@ fn merge_squashes_at_the_head_and_tells_a_moved_head_from_an_unmergeable_pr() {
     assert_eq!(sent["merge_method"], "squash");
     assert_eq!(sent["commit_title"], "Widgets fit (#7)");
     assert_eq!(sent["commit_message"], "Closes #3");
+}
+
+#[test]
+fn merge_sends_the_repos_merge_method() {
+    let merge = "PUT /repos/example/widgets/pulls/7/merge";
+    let merged = r#"{"sha": "m1", "merged": true, "message": "Pull Request successfully merged"}"#;
+    let stub = Stub::start(vec![
+        installation(),
+        token(1),
+        reply(merge, 200, merged),
+        reply(merge, 200, merged),
+    ]);
+    let h = harness(&stub, "merge-method");
+    let head = CommitSha("c1".to_string());
+    for method in [MergeMethod::Squash, MergeMethod::Merge] {
+        let squash = Squash {
+            title: "Widgets fit (#7)".to_string(),
+            message: "Closes #3".to_string(),
+            method,
+        };
+        h.github.merge(REPO, PrNumber(7), &head, &squash).unwrap();
+    }
+    let sent: Vec<String> = stub.sent()[2..]
+        .iter()
+        .map(|request| {
+            let body: Value = serde_json::from_str(&request.body).unwrap();
+            body["merge_method"].as_str().unwrap().to_string()
+        })
+        .collect();
+    assert_eq!(sent, ["squash", "merge"]);
 }
 
 #[test]
