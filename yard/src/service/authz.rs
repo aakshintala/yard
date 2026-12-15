@@ -953,15 +953,19 @@ pub fn sets_host_mark(command: &Command) -> bool {
     )
 }
 
+/// Whether `command` is a post to the lane: a note to the job doing a
+/// ticket's work (`docs/design/harness.md` section 2).
+pub fn notes_the_lane(command: &Command) -> bool {
+    matches!(command, Command::Post(PostArgs { to: Some(to), .. }) if to == crate::store::LANE)
+}
+
 /// Whether the design added `command`: its row holds under every `enforce`
 /// value. Every other command had a `warn` period.
 pub fn always_applied(command: &Command) -> bool {
     // A note to the lane reaches a running job as a message from yard
     // (`docs/design/harness.md` section 2): never a lane's, whatever
     // `enforce`.
-    if let Command::Post(PostArgs { to: Some(to), .. }) = command
-        && to == crate::store::LANE
-    {
+    if notes_the_lane(command) {
         return true;
     }
     // `ticket new --host` is `ticket mark` at filing: its row holds under
