@@ -892,3 +892,38 @@ fn a_remote_exit_mark_that_cannot_be_written_names_the_job_and_host() {
     assert!(error.contains("lane-host"), "{error}");
     assert!(error.contains(key), "{error}");
 }
+
+/// t-849: `stop_jobs` on a remote host whose worker fails the stop keeps the
+/// job unstopped, and the line it logs names the worker's own error and no
+/// path of yardd's own `jobs/` dir.
+#[test]
+fn stop_jobs_of_a_failed_remote_stop_logs_the_workers_error_and_no_local_path() {
+    use crate::ports::job_runner::JobKind;
+    use crate::service::Shared;
+    use crate::service::pass::{stop_failure_line, stop_jobs};
+    use crate::store::Store;
+    use crate::worker::tests::temp_dir;
+    let dir = temp_dir("t849-stop-jobs");
+    let config =
+        crate::config::Config::parse(&crate::config::testing::text("yard.db"), &dir).unwrap();
+    let store = Store::open_configured(
+        &config,
+        std::sync::Arc::new(crate::ports::clock::SystemClock),
+    )
+    .unwrap();
+    let ticket = crate::store::testing::ticket(&store, "t", &[]).id;
+    let run = store.start_run(ticket, "lane-host").unwrap();
+    let job = store.new_job(run, ticket, JobKind::Build).unwrap();
+    let runner = t849_runner(
+        &dir,
+        t849_ended(Vec::new()),
+        "worker lane-host: no such job",
+    );
+    let shared = Shared::new(1);
+    stop_jobs(&store, "lane-host", &shared, &runner, ticket, None).unwrap();
+    assert_eq!(shared.lock().unstopped.get(&job.key), Some(&ticket));
+    let error = runner.stop(&job.key).unwrap_err();
+    let line = stop_failure_line(ticket, &job.key, &error);
+    assert!(line.contains("lane-host: no such job"), "{line}");
+    assert!(!line.contains("jobs/"), "{line}");
+}

@@ -558,6 +558,11 @@ pub(super) const STOPPED: &str = "stopped: yardd stopped the ticket; yard unpark
 /// that job's key alone, so a job of an active ticket that stopped is not
 /// stopped twice. A key whose job is no longer unfinished is dropped from
 /// `unstopped` and its slot freed.
+/// The line logged when a job's stop fails.
+pub(crate) fn stop_failure_line(ticket: TicketId, key: &str, error: &PortError) -> String {
+    format!("yardd: stopping {ticket}'s job {key}: {error}")
+}
+
 pub fn stop_jobs(
     store: &Store,
     host: &str,
@@ -586,7 +591,7 @@ pub fn stop_jobs(
                 shared.lock().unstopped.remove(&job.key);
             }
             Err(error) => {
-                eprintln!("yardd: stopping {ticket}'s job {}: {error}", job.key);
+                eprintln!("{}", stop_failure_line(ticket, &job.key, &error));
                 shared.lock().unstopped.insert(job.key, ticket);
             }
         }
