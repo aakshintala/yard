@@ -213,7 +213,7 @@ impl Conductor<'_> {
         let flakes = Self::local_flakes(ticket, state, &result);
         // The repo's `flake = fail`: the pass on rerun fails the check.
         if !flakes.is_empty() && self.config().flake == FlakePolicy::Fail {
-            return self.rerun_pass_failed(ticket, facts, job, commit, &flakes, result);
+            return self.rerun_pass_failed(ticket, facts, job, commit, result);
         }
         let event = Event::Checked {
             job,

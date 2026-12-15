@@ -115,3 +115,64 @@ fn with_flake_fail_the_second_sighting_still_files_a_flake_ticket() {
     }
     assert_eq!(flake_tickets(&world), [format!("Flaky test: {FLAKY}")]);
 }
+
+/// With `flake = "fail"`, a test that passed its rerun is a failed test
+/// beside one that failed it too.
+#[test]
+fn with_flake_fail_a_mixed_rerun_repairs_the_flaky_test_with_the_failed_one() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let (state, output) = rerun_check(&["widgets::broken"], &[FLAKY]);
+    world.jobs.script(JobKind::Check, state, output);
+
+    world.run_with(ticket, fail);
+
+    let builds = jobs_of(&world, JobKind::Build);
+    let repair = builds.iter().find(|job| job.repair.is_some()).unwrap();
+    let mut tests = repair.repair.as_ref().unwrap().tests.clone();
+    tests.sort();
+    assert_eq!(tests, ["widgets::broken", FLAKY]);
+    assert_eq!(sightings(&world, ticket).len(), 1);
+}
+
+/// A receipt a check wrote under `pass_on_rerun` does not answer the same
+/// tree's check once the repo sets `flake = "fail"`.
+#[test]
+fn a_receipt_from_pass_on_rerun_does_not_answer_a_check_under_flake_fail() {
+    let world = World::new();
+    world.git.track_changes();
+    world.jobs.use_check_command(Some(&CHECK));
+    let drive = |ticket: TicketId, change: fn(&mut Config)| {
+        let started = |kind| {
+            if matches!(kind, JobKind::Build | JobKind::Fix) {
+                world.git.touch();
+            }
+            Ok(())
+        };
+        let jobs = Hooked {
+            inner: &world.jobs,
+            started: &started,
+            wait: &|| Ok(()),
+        };
+        let mut conductor = Conductor {
+            fresh: None,
+            jobs: &jobs,
+            ..world.conductor("lane-a")
+        };
+        change(&mut conductor.config);
+        conductor.run(ticket).unwrap().outcome
+    };
+    let _ = earlier_receipt(&world, "test-host");
+
+    let same = world.ticket(TicketKind::Task, &[]);
+    assert_eq!(drive(same, |_| {}), Outcome::Done);
+    assert_eq!(
+        jobs_of(&world, JobKind::Check).len(),
+        0,
+        "same policy: receipt"
+    );
+
+    let other = world.ticket(TicketKind::Task, &[]);
+    assert_eq!(drive(other, fail), Outcome::Done);
+    assert_eq!(jobs_of(&world, JobKind::Check).len(), 1, "fail: no receipt");
+}
