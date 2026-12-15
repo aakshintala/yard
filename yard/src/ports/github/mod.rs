@@ -787,6 +787,22 @@ pub trait GitHub {
         })
     }
 
+    /// Main's colour at `commit` by the checks that count (`counted`, all
+    /// when empty): pending while no push run is listed or one has not
+    /// finished, else red when a counted check failed. An adapter that
+    /// cannot read it fails.
+    fn commit_main_state(
+        &self,
+        _repo: &str,
+        _commit: &str,
+        _counted: &[String],
+    ) -> Result<BaseCi, PortError> {
+        Err(PortError::NotImplemented {
+            port: "github",
+            operation: "commit_main_state",
+        })
+    }
+
     /// The jobs of one attempt of a run, with their conclusions. An adapter
     /// that cannot read them fails.
     fn run_jobs(&self, _repo: &str, _run: RunAttempt) -> Result<Vec<RunJob>, PortError> {

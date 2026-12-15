@@ -7,6 +7,8 @@ use super::*;
 /// a pid that is gone, or that something else has since taken, does not.
 /// A pid with no process at all is known gone without running `ps`.
 pub(crate) fn alive(lock: &str) -> bool {
+    #[cfg(test)]
+    ALIVE_ASKS.with(|asks| asks.set(asks.get() + 1));
     let (pid, start) = lock.split_once(' ').unwrap_or((lock, ""));
     let Ok(pid) = pid.parse::<u32>() else {
         return false;

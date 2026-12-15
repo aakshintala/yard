@@ -664,11 +664,16 @@ impl FakeGitHub {
     /// Make main red at `head`, with the checks named failed on it, each on
     /// Actions run 9. [`FakeGitHub::set_base`] turns it green again.
     pub fn set_main_red(&self, head: &str, failed: &[&str]) {
+        self.set_main_red_attempt(head, failed, 1);
+    }
+
+    /// [`FakeGitHub::set_main_red`] on attempt `attempt` of run 9.
+    pub fn set_main_red_attempt(&self, head: &str, failed: &[&str], attempt: u32) {
         self.base.set(BaseCi::Red);
         let failed = failed.iter().map(|name| Check {
             name: name.to_string(),
             state: CheckState::Failed,
-            run: Some(RunAttempt { run: 9, attempt: 1 }),
+            run: Some(RunAttempt { run: 9, attempt }),
             queued: false,
             platform: None,
             conclusion: CheckState::Failed.conclusion(),
@@ -1155,6 +1160,21 @@ impl GitHub for FakeGitHub {
         let history = self.history.borrow();
         let found = history.iter().find(|(sha, _)| sha.0 == commit);
         Ok(found.map_or(super::CommitCi::Missing, |(_, ci)| ci.clone()))
+    }
+
+    /// The history's CI at `commit`: green, red when it ended, else pending.
+    fn commit_main_state(
+        &self,
+        _repo: &str,
+        commit: &str,
+        _counted: &[String],
+    ) -> Result<BaseCi, PortError> {
+        let history = self.history.borrow();
+        Ok(match history.iter().find(|(sha, _)| sha.0 == commit) {
+            Some((_, super::CommitCi::Green)) => BaseCi::Green,
+            Some((_, super::CommitCi::Ended(_))) => BaseCi::Red,
+            _ => BaseCi::Pending,
+        })
     }
 
     /// The failed checks [`FakeGitHub::set_main_red`] gave.

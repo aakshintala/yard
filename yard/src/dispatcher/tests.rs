@@ -6,6 +6,7 @@ mod error_counts;
 mod harness_waits;
 mod host_fit;
 mod limits;
+mod main_fix;
 mod main_read;
 mod main_red;
 mod outside_main;
@@ -79,6 +80,59 @@ fn config(name: &str) -> (Config, TempDir) {
     (config, dir)
 }
 
+/// A failed backup that took longer than `backup_retry_secs` still waits
+/// that long after it ends (D22): the deadline is read after the
+/// attempt, not before it. A failure alerts the owner, once a day.
+#[test]
+fn a_slow_failed_backup_waits_the_retry_delay_after_it_ends() {
+    let (config, _dir) = config("backup-slow");
+    let retry = config.service.backup_retry_secs;
+    let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+    let clock: Arc<dyn Clock> = fake.clone();
+    let mut dispatcher =
+        Dispatcher::new(config, clock, Arc::new(Failing), Arc::new(Shared::new(1))).unwrap();
+    let tries = std::cell::Cell::new(0);
+    let fail = |took: u64| {
+        let fake = fake.clone();
+        let tries = &tries;
+        move |_: &Dispatcher, _: Timestamp| {
+            tries.set(tries.get() + 1);
+            fake.advance(Duration::from_secs(took));
+            Err(DispatchError::Backup {
+                path: PathBuf::from("backups"),
+                source: std::io::Error::other("no space left"),
+            })
+        }
+    };
+    let now = Timestamp(1_000);
+    // An attempt that ran twice the retry delay before it failed.
+    assert!(dispatcher.backup_by(now, fail(2 * retry)).is_err());
+    assert_eq!(tries.get(), 1);
+    // Half the delay after it ended, the next tick does not try again.
+    fake.advance(Duration::from_secs(retry / 2));
+    assert!(dispatcher.backup_by(now, fail(0)).is_ok());
+    assert_eq!(tries.get(), 1);
+    // The whole delay after it ended, it does.
+    fake.advance(Duration::from_secs(retry / 2));
+    assert!(dispatcher.backup_by(now, fail(0)).is_err());
+    assert_eq!(tries.get(), 2);
+
+    let alerts = dispatcher
+        .store
+        .posts_since(Timestamp(0))
+        .unwrap()
+        .into_iter()
+        .filter(|post| post.kind == crate::store::PostKind::Alert)
+        .collect::<Vec<_>>();
+    assert_eq!(alerts.len(), 1, "one alert a day, however many attempts");
+    assert_eq!(alerts[0].addressee, "owner");
+    assert!(
+        alerts[0].body.contains("no space left"),
+        "{}",
+        alerts[0].body
+    );
+}
+
 /// The tick stores the session log of a job this host ran itself, and
 /// past `keep_days` a run of a closed ticket loses its events and keeps
 /// its row while one of an open ticket keeps both.
@@ -122,6 +176,134 @@ fn the_tick_stores_local_session_logs_and_deletes_old_ones() {
     assert_eq!(gone.events, 2);
     let kept = store.session_run(&key(open)).unwrap().unwrap();
     assert_eq!(store.session_events(kept.id).unwrap().len(), 2);
+}
+
+/// A job directory of a closed ticket goes once its job has ended and
+/// its log is stored; one still running, one of an open ticket and one
+/// whose job has not ended stay (D21).
+#[test]
+fn the_tick_removes_the_job_directories_of_a_closed_ticket_once_stored() {
+    let (config, _dir) = config("job-dirs");
+    let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+    let clock: Arc<dyn Clock> = fake.clone();
+    let store = Store::open(&config.database, clock.clone()).unwrap();
+    let open = ticket(&store, "open", &[]).id;
+    let closed = ticket(&store, "closed", &[]).id;
+    store.close_ticket(closed).unwrap();
+    let make = |key: String, events: bool, exit: bool| {
+        let dir = config.jobs.state.join(&key);
+        std::fs::create_dir_all(&dir).unwrap();
+        if events {
+            let lines = [
+                serde_json::json!({"kind": "said", "at": 1_000, "text": "kept"}),
+                serde_json::json!({"kind": "end", "at": 1_001, "status": "DONE", "text": ""}),
+            ];
+            let text: String = lines.iter().map(|l| format!("{l}\n")).collect();
+            std::fs::write(dir.join("events.jsonl"), text).unwrap();
+        }
+        if exit {
+            std::fs::write(dir.join("exit"), "ended").unwrap();
+        }
+        dir
+    };
+    let model = |ticket: TicketId| format!("t-{}-build-1000-1", ticket.0);
+    let ended_model = make(model(closed), true, true);
+    let ended_check = make(format!("t-{}-check-1000-2", closed.0), false, true);
+    let ended_base = make(format!("t-{}-check-1000-2-base", closed.0), false, true);
+    let running = make(format!("t-{}-build-1000-3", closed.0), true, false);
+    let of_open = make(model(open), true, true);
+    let dispatcher = Dispatcher::new(
+        config.clone(),
+        clock,
+        Arc::new(Failing),
+        Arc::new(Shared::new(1)),
+    )
+    .unwrap();
+    dispatcher.keep_session_log();
+    for gone in [&ended_model, &ended_check, &ended_base] {
+        assert!(!gone.exists(), "{gone:?} stays");
+    }
+    for kept in [&running, &of_open] {
+        assert!(kept.exists(), "{kept:?} goes");
+    }
+    // Its log was stored before the directory went.
+    let run = store.session_run(&model(closed)).unwrap().unwrap();
+    assert_eq!(store.session_events(run.id).unwrap().len(), 2);
+}
+
+/// A job that ended with an unterminated last event keeps it: the tick
+/// stores it as an `unreadable` event before it removes the directory,
+/// so the removal never discards an event not yet stored (D21).
+#[test]
+fn the_tick_stores_a_torn_last_event_before_it_removes_the_directory() {
+    let (config, _dir) = config("job-dirs-torn");
+    let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+    let clock: Arc<dyn Clock> = fake.clone();
+    let store = Store::open(&config.database, clock.clone()).unwrap();
+    let closed = ticket(&store, "closed", &[]).id;
+    store.close_ticket(closed).unwrap();
+    let key = format!("t-{}-build-1000-1", closed.0);
+    let dir = config.jobs.state.join(&key);
+    std::fs::create_dir_all(&dir).unwrap();
+    let said = serde_json::json!({"kind": "said", "at": 1_000, "text": "kept"});
+    std::fs::write(dir.join("events.jsonl"), format!("{said}\n{{\"kind\":\"sa")).unwrap();
+    std::fs::write(dir.join("exit"), "lost").unwrap();
+    let dispatcher = Dispatcher::new(
+        config.clone(),
+        clock,
+        Arc::new(Failing),
+        Arc::new(Shared::new(1)),
+    )
+    .unwrap();
+    dispatcher.keep_session_log();
+    assert!(!dir.exists());
+    let run = store.session_run(&key).unwrap().unwrap();
+    let kinds: Vec<String> = store
+        .session_events(run.id)
+        .unwrap()
+        .into_iter()
+        .map(|event| event.kind)
+        .collect();
+    assert_eq!(kinds, ["said", "unreadable"]);
+}
+
+/// Once a day the dispatcher deletes the GitHub calls older than
+/// `[store] github_call_days` (D21).
+#[test]
+fn the_daily_delete_removes_github_calls_past_their_days() {
+    let (config, _dir) = config("github-calls");
+    let days = u64::from(config.store.github_call_days);
+    let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+    let clock: Arc<dyn Clock> = fake.clone();
+    let mut dispatcher = Dispatcher::new(
+        config,
+        clock.clone(),
+        Arc::new(Failing),
+        Arc::new(Shared::new(1)),
+    )
+    .unwrap();
+    let call = |route: &str| crate::store::GithubCall {
+        app: "agents".to_string(),
+        method: "GET".to_string(),
+        route: route.to_string(),
+        status: Some(200),
+        remaining: None,
+        ticket: None,
+        actor: None,
+        outcome: None,
+    };
+    let routes = |store: &Store| -> Vec<String> {
+        let all = store.github_calls(Timestamp(0)).unwrap();
+        all.into_iter().map(|(_, call)| call.route).collect()
+    };
+    dispatcher.store.record_github_call(&call("/old")).unwrap();
+    fake.advance(Duration::from_secs((days - 1) * 86_400));
+    dispatcher.store.record_github_call(&call("/new")).unwrap();
+    dispatcher.delete_old_spans(clock.now());
+    assert_eq!(routes(&dispatcher.store), ["/old", "/new"]);
+    fake.advance(Duration::from_secs(2 * 86_400));
+    dispatcher.delete_old_spans(clock.now());
+    assert_eq!(routes(&dispatcher.store), ["/new"]);
 }
 
 /// Order O8 (D-531-1): the post goes to `[console] triage`, not to the
