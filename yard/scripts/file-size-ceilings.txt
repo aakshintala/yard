@@ -1213,6 +1213,8 @@
 1811 app/src/ui_tests.rs
 # t-802: the fake git names the commits after a merge, makes a merge read clean and undoes a renumber commit
 1536 yard/src/ports/git/fake.rs
+# t-797 (DECISION-797-1): a reviewer job's token takes, claims and frees a build slot for its own job, on the review worker when the job runs there, with its tests
+1648 yard/src/service/slot.rs
 # t-350: readiness work (store.github_call_days is an operating setting: its bound, listing and tests) grew this file
 2168 yard/src/settings.rs
 # t-350: readiness work (github_calls delete, job-directory eligibility) grew this file
@@ -1223,3 +1225,11 @@
 1551 yard/src/ports/git/fake.rs
 # t-762: the wire carries a refused merge of main as its own error kind, with its case in the round-trip test of every kind
 1533 yard/src/worker/protocol.rs
+# t-768: slot_copy: the guard runs the command in the slot's copy and copies back before it frees; the copy itself is in cli/slot_run/copy.rs; its guard-path tests are here too
+1756 yard/src/cli/slot_run.rs
+# t-768: a slot take answers whether the job's copy is copied back (none for a reviewer)
+1533 yard/src/service/slot.rs
+# t-552: the store names the fix records of a red main
+1717 yard/src/store/mod.rs
+# t-552: the fake reads main's state at a commit and a red run's attempt
+1515 yard/src/ports/github/fake.rs
