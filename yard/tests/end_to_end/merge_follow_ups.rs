@@ -418,7 +418,7 @@ fn a_repair_that_died_after_the_renumber_commit_judges_the_jobs_head_and_renumbe
 
 /// Runs `git` in `dir` and gives its output; a failure fails the test.
 fn git_in(dir: &std::path::Path, args: &[&str]) -> String {
-    let output = std::process::Command::new("git")
+    let output = hermetic::command("git")
         .args(args)
         .current_dir(dir)
         .output()
