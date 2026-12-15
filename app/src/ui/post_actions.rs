@@ -409,7 +409,7 @@ pub(super) fn reply(st: &mut State, at: At, tx: &mut Tx) {
     } else {
         super::thread::answer(st, at.thread, at.post);
     }
-    tx.focus("reply", true);
+    super::thread::focus_reply(st, tx);
 }
 
 /// Quote: the selected text goes into the box as a Markdown quote, and the reply answers its
@@ -421,7 +421,7 @@ pub(super) fn quote_selected(st: &mut State, tx: &mut Tx) {
     };
     super::thread::add_quote(st, at.thread, at.post, &quote(&words));
     tx.clear_text_selection();
-    tx.focus("reply", true);
+    super::thread::focus_reply(st, tx);
 }
 
 /// The words an action takes from a post: the selection in it, else all of it.
