@@ -938,6 +938,16 @@ pub fn marks_fixes_main(command: &Command) -> bool {
     }
 }
 
+/// Whether `command` files a ticket with a `host:` mark (`ticket new
+/// --host`). A lane is refused it under every `enforce` value, as it is
+/// `ticket mark` (`docs/design/identities.md`, section 3).
+pub fn sets_host_mark(command: &Command) -> bool {
+    matches!(
+        command,
+        Command::Ticket { command: TicketCommand::New(new) } if new.host.is_some()
+    )
+}
+
 /// Whether the design added `command`: its row holds under every `enforce`
 /// value. Every other command had a `warn` period.
 pub fn always_applied(command: &Command) -> bool {

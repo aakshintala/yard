@@ -705,3 +705,33 @@ fn ticket_new_with_a_host_files_it_marked_or_files_nothing() {
     assert_eq!(made.value["host_mark"], "lane-host", "{}", made.value);
     assert_eq!(filed(), 2);
 }
+
+/// The mark is committed with the filing, not after it: when setting the
+/// mark fails, the ticket is not left filed and unmarked for another host
+/// to claim.
+#[test]
+fn ticket_new_with_a_host_leaves_no_unmarked_ticket_when_the_mark_fails() {
+    let world = two_hosts("new-host-atomic", |text| text);
+    let db = rusqlite::Connection::open(&world.config().database).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER mark_fails BEFORE UPDATE OF host_mark ON tickets
+         WHEN NEW.host_mark IS NOT NULL
+         BEGIN SELECT RAISE(ABORT, 'mark refused'); END;",
+    )
+    .unwrap();
+    let args = [
+        "ticket",
+        "new",
+        "--repo",
+        "example/widgets",
+        "--title",
+        "T",
+        "--internal",
+        "--host",
+        "lane-host",
+    ];
+    let before = world.store.list_tickets().unwrap().len();
+    let error = refused(&world, &args);
+    assert!(error.contains("mark refused"), "{error}");
+    assert_eq!(world.store.list_tickets().unwrap().len(), before);
+}
