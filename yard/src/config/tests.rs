@@ -1000,6 +1000,29 @@ fn a_repos_check_settings_fall_back_to_the_global_ones() {
     let bad = with("migrations = { dir = \"m\", version = \"YYYY\" }");
     assert!(Config::parse(&bad, Path::new("")).is_err());
 
+    // `merge_method` is `squash` unless a repo names `merge`; `rebase` and
+    // `queue` are refused (t-653, D-653-1).
+    use crate::ports::github::MergeMethod;
+    let config = Config::parse(&text, Path::new("")).unwrap();
+    assert_eq!(
+        config.repos["example/widgets"].merge_method,
+        MergeMethod::Squash
+    );
+    let config = Config::parse(&with("merge_method = \"merge\""), Path::new("")).unwrap();
+    assert_eq!(
+        config.repos["example/widgets"].merge_method,
+        MergeMethod::Merge
+    );
+    for refused in ["rebase", "queue"] {
+        let bad = with(&format!("merge_method = \"{refused}\""));
+        let error = Config::parse(&bad, Path::new("")).unwrap_err().to_string();
+        assert!(error.contains("not supported; see t-653"), "{error}");
+    }
+    let error = Config::parse(&with("merge_method = \"fast\""), Path::new(""))
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("merge_method"), "{error}");
+
     // `format` is unset unless a repo names one (t-540).
     let config = Config::parse(&text, Path::new("")).unwrap();
     assert_eq!(config.repos["example/widgets"].format, None);
@@ -1055,6 +1078,7 @@ fn a_repos_check_settings_fall_back_to_the_global_ones() {
 fn a_deep_path_prefix_matches_whole_components_only() {
     let repo = Repo {
         merge_check: None,
+        merge_method: Default::default(),
         migrations: None,
         base_branch: "main".to_string(),
         check: "true".to_string(),

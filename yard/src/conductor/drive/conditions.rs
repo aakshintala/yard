@@ -828,7 +828,14 @@ impl Conductor<'_> {
         worktree: &Worktree,
         message: &str,
     ) -> Result<CommitSha, Halt> {
-        match self.git.commit(worktree, message) {
+        // Under `merge` the branch's commits reach main's log, so a ticket
+        // title saying "Fixes #12" must not close #12 there (descriptions.md
+        // section 4a). A squash keeps every branch commit off main.
+        let message = match self.config.merge_method {
+            crate::ports::github::MergeMethod::Merge => describe::unlink_closing(message),
+            crate::ports::github::MergeMethod::Squash => message.to_string(),
+        };
+        match self.git.commit(worktree, &message) {
             Ok(commit) => Ok(commit),
             Err(error) => {
                 self.save_wip_now(ticket, job)?;
