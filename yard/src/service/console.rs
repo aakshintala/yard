@@ -637,6 +637,7 @@ impl Console {
             "/enrol.js" => Answer::asset("text/javascript; charset=utf-8", ENROL_JS),
             "/origin.js" => Answer::asset("text/javascript; charset=utf-8", ORIGIN_JS),
             "/viewer.js" => Answer::asset("text/javascript; charset=utf-8", VIEWER_JS),
+            "/pause" | "/pause.js" => self.pause_page(request),
             "/sw.js" => Answer::asset("text/javascript; charset=utf-8", SW_JS),
             "/manifest.webmanifest" => Answer::asset("application/manifest+json", MANIFEST),
             "/icon.png" => Answer::asset("image/png", ICON),
