@@ -2,7 +2,6 @@
 //! repo's builds belong in a slot (repos.md section 6, `worktree_build_gb`).
 
 use super::*;
-use std::process::Command;
 
 /// A worktree holding a `target` build directory of 3 MiB plus a source
 /// file outside it.
@@ -65,7 +64,7 @@ fn ignored_build_output_of_any_tool_counts_once() {
     fs::write(worktree.join("build/bundle"), vec![0u8; 2 << 20]).unwrap();
     fs::write(worktree.join(".gitignore"), "build/\ntarget/\n").unwrap();
     assert!(
-        Command::new("git")
+        crate::testing::command("git")
             .arg("-C")
             .arg(&worktree)
             .arg("init")
