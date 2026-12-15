@@ -1302,6 +1302,7 @@ mod activity;
 mod backup_push;
 mod command;
 mod dismiss;
+mod drops;
 mod fiber_end;
 mod files;
 mod hidden;
