@@ -69,6 +69,7 @@ pub mod attach;
 pub mod bar;
 pub mod cards;
 pub mod compose;
+pub mod enrol;
 mod hide;
 pub mod mac;
 pub mod mark;
@@ -196,6 +197,7 @@ pub struct State {
     pub(crate) keychain: Credentials,
     /// The sign-in sheet.
     pub(crate) signin: signin::SignIn,
+    pub(crate) enrol: enrol::Enrol,
     /// What a gesture lands in when its image has closed under it.
     spare_zoom: StageZoom,
     /// Where files attached to drafts are copied between launches.
@@ -257,6 +259,7 @@ impl State {
             passkey: platform::passkey(handle.as_ref()),
             keychain,
             signin: signin::SignIn::default(),
+            enrol: enrol::Enrol::default(),
             pictures: crate::pictures::dir(prefs.path()),
             attached: attach::dir(prefs.path()),
             notice: None,
@@ -728,6 +731,7 @@ pub fn view(st: &State, cx: &mut Cx<State>) -> El {
     pause::layer(st, &k, width, &mut layer);
     hide::layer(st, &k, &mut layer);
     signin::sheet(st, &k, cx.window_size().0, &mut layer);
+    enrol::sheet(st, &k, cx.window_size().0, &mut layer);
     rune_kit::root(body, layer)
 }
 

@@ -226,6 +226,8 @@ fn round_open(number: u32, open: &[i64], surveyor: &[i64]) -> Vec<Event> {
         open: ids(open),
         surveyor: ids(surveyor),
         causes: Default::default(),
+        failed: Vec::new(),
+        refused: Vec::new(),
     });
     events
 }
