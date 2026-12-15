@@ -12,6 +12,15 @@
 //! finds the supervisor dead stops everything it started by that session id
 //! alone, so nothing written after the spawn matters to it.
 //!
+//! A check's command carries [`CHECK_ID`] set to the job dir in its
+//! environment. However the check ends (its own exit, its timeout, the lease,
+//! or the runner that started this supervisor going away), the supervisor
+//! kills the command's group, the rest of its session, and every process of
+//! its user whose environment carries that mark, which reaches one that
+//! called `setsid` (t-755). A runner that recovers a dead supervisor's check
+//! kills by the mark too. Best effort: macOS hides a platform binary's
+//! environment, and what outlives the kill is named in the log.
+//!
 //! In the job dir it writes:
 //! - `lock`: `<pid> <start time>`, made atomically before anything else but
 //!   taking the session, so the pid in it is the session id. When it exists
@@ -52,7 +61,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use super::live::{kill_group, process_start};
+use super::live::{CHECK_ID, kill_group, kill_marked, process_start};
 
 /// Test builds only: when set, the supervisor kills itself with SIGKILL right
 /// after it spawns the command.
@@ -371,7 +380,10 @@ fn run(args: &Args) -> io::Result<String> {
         .stdout(stdout)
         .stderr(stderr)
         // Its own process group, so a timeout kills everything it started.
-        .process_group(0);
+        .process_group(0)
+        // The mark the end of the check finds what it started by, one that
+        // left the group and the session included (t-755).
+        .env(CHECK_ID, &args.dir);
     if let Some(cwd) = &args.cwd {
         command.current_dir(cwd);
     }
@@ -386,6 +398,7 @@ fn run(args: &Args) -> io::Result<String> {
     let sampler = super::peak_mem::Sampler::watch(child.id());
     let began = Instant::now();
     let result = wait_child(args, &mut child);
+    end_all(args, child.id());
     let measure = super::BuildMeasure {
         peak_mem_mb: sampler.stop(),
         run_ms: u32::try_from(began.elapsed().as_millis()).ok(),
@@ -397,16 +410,50 @@ fn run(args: &Args) -> io::Result<String> {
     result
 }
 
+/// Kill everything the command whose group `pgid` leads started, however it
+/// ended: its group, the rest of this session, and every process of this
+/// user marked with the check's [`CHECK_ID`]. What outlives that is named in
+/// the log.
+fn end_all(args: &Args, pgid: u32) {
+    kill_group(pgid, None);
+    let left = kill_marked(args.dir.as_os_str(), END_WAIT);
+    let note = match left {
+        Ok(left) if left.is_empty() => return,
+        Ok(left) => format!("processes {left:?} the check started still run"),
+        Err(error) => format!("could not look for processes the check started: {error}"),
+    };
+    let log = match args.merge_stderr {
+        true => "stdout",
+        false => "stderr",
+    };
+    let _ = append(&args.dir.join(log), &format!("\nyard: {note}\n"));
+}
+
+/// How long [`end_all`] keeps killing marked processes.
+const END_WAIT: Duration = Duration::from_secs(2);
+
 /// Wait for the command `child` to end, applying the timeout and the lease.
+/// A check also ends when the runner that started this supervisor does:
+/// its result could not be collected (t-755).
 fn wait_child(args: &Args, child: &mut std::process::Child) -> io::Result<String> {
-    if args.timeout.is_none() && args.lease.is_none() {
-        return child.wait().map(ended);
-    }
     let deadline = args.timeout.map(|timeout| Instant::now() + timeout);
     let mut lease_read = Instant::now();
+    // SAFETY: getppid takes nothing and touches no memory.
+    let parent = unsafe { libc::getppid() };
     loop {
         if let Some(status) = child.try_wait()? {
             return Ok(ended(status));
+        }
+        // SAFETY: as above.
+        if parent != 1 && unsafe { libc::getppid() } != parent {
+            kill_group(child.id(), Some(&mut *child));
+            let log = match args.merge_stderr {
+                true => "stdout",
+                false => "stderr",
+            };
+            let note = "\nyard: the runner stopped, so the check was stopped\n";
+            let _ = append(&args.dir.join(log), note);
+            return Ok(LOST.to_string());
         }
         if let Some(lease) = &args.lease
             && lease_read.elapsed() >= args.lease_check

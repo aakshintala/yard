@@ -546,6 +546,18 @@ impl LiveJobRunner {
         if !session_stopped && read(&exit)?.is_none() && !lock.trim().is_empty() {
             stop_session(lock)?;
         }
+        // A check's process that left the session carries its mark (t-755).
+        if !model && !session_stopped {
+            match kill_marked(dir.as_os_str(), STOP_WAIT) {
+                Ok(left) if left.is_empty() => {}
+                Ok(left) => {
+                    eprintln!("yard: {key}: processes {left:?} the check started still run")
+                }
+                Err(error) => {
+                    eprintln!("yard: {key}: could not look for what the check started: {error}")
+                }
+            }
+        }
         // A model job's harness ran in the supervisor's session: nothing
         // else to stop. A token file it left, killed before it removed it,
         // goes with it.

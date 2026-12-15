@@ -36,7 +36,8 @@ LimitNOFILE=65536:524288
 ExecStart=/usr/local/bin/yard runner --confined
 Restart=always
 RestartSec=5
-# Jobs outlive a runner restart; only the runner process is stopped.
+# Model jobs outlive a runner restart; only the runner process is stopped.
+# A check's supervisor sees its runner go and ends the check (t-755).
 KillMode=process
 # A cargo or model job killed for memory does not stop the runner.
 OOMPolicy=continue

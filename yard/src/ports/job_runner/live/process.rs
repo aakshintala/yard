@@ -303,7 +303,9 @@ pub(super) fn end_session(
     let deadline = Instant::now() + wait;
     let mut sent = false;
     loop {
-        let members = session_members(sid)?;
+        // A supervisor ending its own session is a member that stays.
+        let mut members = session_members(sid)?;
+        members.retain(|pid| *pid != std::process::id() as i32);
         if members.is_empty() {
             return Ok(true);
         }
@@ -311,10 +313,7 @@ pub(super) fn end_session(
             return Ok(false);
         }
         if repeat || !sent {
-            for pid in members
-                .into_iter()
-                .filter(|pid| *pid != std::process::id() as i32)
-            {
+            for pid in members {
                 // SAFETY: kill takes plain integers and touches no memory.
                 unsafe { kill(pid, signal) };
             }
@@ -350,4 +349,115 @@ pub(super) fn stop_session(lock: &str) -> Result<(), PortError> {
         return Ok(());
     }
     Err(failed(format!("session {sid} outlived SIGKILL")))
+}
+
+/// The variable that marks every process a check started (t-755): the
+/// supervisor sets it on the check's command to the check's job dir, and
+/// every process the check starts inherits it, one that left the check's
+/// group and session by `setsid` included.
+pub(crate) const CHECK_ID: &str = "YARD_CHECK_ID";
+
+/// Kill every process of this user, this one aside, whose environment holds
+/// [`CHECK_ID`]`=<id>`, again until none is left or `wait` has passed. Best
+/// effort: it returns the pids still running then, or why it could not look.
+pub(in crate::ports::job_runner) fn kill_marked(
+    id: &std::ffi::OsStr,
+    wait: Duration,
+) -> Result<Vec<i32>, PortError> {
+    use std::os::unix::ffi::OsStrExt;
+    let mut mark = format!("{CHECK_ID}=").into_bytes();
+    mark.extend_from_slice(id.as_bytes());
+    let deadline = Instant::now() + wait;
+    loop {
+        let marked = marked(&mark)?;
+        if marked.is_empty() || Instant::now() >= deadline {
+            return Ok(marked);
+        }
+        for pid in marked {
+            // SAFETY: kill takes plain integers and touches no memory.
+            unsafe { kill(pid, SIGKILL) };
+        }
+        thread::sleep(POLL / 4);
+    }
+}
+
+/// The live processes of this user, zombies and this one left out, whose
+/// environment holds the entry `mark`.
+fn marked(mark: &[u8]) -> Result<Vec<i32>, PortError> {
+    let out = Command::new("ps")
+        .args(["-A", "-o", "pid=,uid=,stat="])
+        .env("LC_ALL", "C")
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .map_err(|error| failed(format!("ps: {error}")))?;
+    if !out.status.success() {
+        return Err(failed(format!("ps: {}", out.status)));
+    }
+    // SAFETY: getuid takes nothing and touches no memory.
+    let me = (unsafe { libc::getuid() }).to_string();
+    let own = std::process::id() as i32;
+    let text = String::from_utf8_lossy(&out.stdout);
+    let pids = text.lines().filter_map(|line| {
+        let mut fields = line.split_whitespace();
+        let pid: i32 = fields.next()?.parse().ok()?;
+        let live = fields.next()? == me && !fields.next()?.starts_with('Z');
+        (live && pid != own).then_some(pid)
+    });
+    Ok(pids
+        .filter(|pid| environ(*pid).is_some_and(|env| env.split(|b| *b == 0).any(|e| e == mark)))
+        .collect())
+}
+
+/// The environment `pid` started with, entries split by NULs, or `None`
+/// when it cannot be read (gone, or another user's).
+#[cfg(target_os = "linux")]
+fn environ(pid: i32) -> Option<Vec<u8>> {
+    fs::read(format!("/proc/{pid}/environ")).ok()
+}
+
+/// macOS: `KERN_PROCARGS2` gives the arguments and the environment, NUL
+/// separated; an argument equal to the mark counts too.
+#[cfg(target_os = "macos")]
+fn environ(pid: i32) -> Option<Vec<u8>> {
+    let mut max: libc::c_int = 0;
+    let mut size = std::mem::size_of::<libc::c_int>();
+    let mut mib = [libc::CTL_KERN, libc::KERN_ARGMAX];
+    // SAFETY: `mib` names two levels and `max` has room for the answer.
+    let read = unsafe {
+        libc::sysctl(
+            mib.as_mut_ptr(),
+            2,
+            (&raw mut max).cast(),
+            &mut size,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if read != 0 || max <= 0 {
+        return None;
+    }
+    let mut buffer = vec![0u8; max as usize];
+    let mut size = buffer.len();
+    let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid];
+    // SAFETY: `mib` names three levels and `buffer` holds `size` bytes.
+    let read = unsafe {
+        libc::sysctl(
+            mib.as_mut_ptr(),
+            3,
+            buffer.as_mut_ptr().cast(),
+            &mut size,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    (read == 0).then(|| {
+        buffer.truncate(size);
+        buffer
+    })
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn environ(_pid: i32) -> Option<Vec<u8>> {
+    None
 }
