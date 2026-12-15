@@ -47,6 +47,8 @@ pub struct Home {
     /// A frame has passed with the lists landed: the place opens on the frame after the one
     /// they land on, so Home is drawn with its own reads first.
     waited: bool,
+    /// Needs you's Dismiss, while the Mac's main column draws it from this read.
+    pub(super) dismiss: super::owner_cards::Dismissing,
 }
 
 // Home holds one; its size does not matter.
@@ -78,6 +80,7 @@ impl Home {
             down: false,
             opened: false,
             waited: false,
+            dismiss: Default::default(),
         }
     }
 
