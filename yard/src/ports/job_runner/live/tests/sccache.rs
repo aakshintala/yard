@@ -60,14 +60,22 @@ impl Server {
             .map(|pid| pid.trim().to_string())
     }
 
-    /// Whether the server answers a connection on its socket.
+    /// Whether the server answers a connection on its socket, once it has
+    /// written its port. yard waits for the stub's `--start-server` only
+    /// `START_WAIT`, and on a loaded Mac `python3`
+    /// can take longer than that to come up: the server it left still
+    /// writes its port, after yard has returned.
     fn answers(&self) -> bool {
         use std::io::Read;
         use std::net::{Ipv4Addr, TcpStream};
-        let Some(port) = fs::read_to_string(self.0.with_file_name("server.port"))
-            .ok()
-            .and_then(|port| port.trim().parse::<u16>().ok())
-        else {
+        let port_file = self.0.with_file_name("server.port");
+        let port = || {
+            fs::read_to_string(&port_file)
+                .ok()
+                .and_then(|port| port.trim().parse::<u16>().ok())
+        };
+        wait::wait_until("the stub's server writes its port", || port().is_some());
+        let Some(port) = port() else {
             return false;
         };
         let Ok(mut stream) = TcpStream::connect((Ipv4Addr::LOCALHOST, port)) else {
@@ -104,8 +112,8 @@ fn a_stopped_check_leaves_the_shared_sccache_server_running() {
     let runner = LiveJobRunner::new(config);
     let key = "t-3-check-1-1";
     let job = runner.start(key, &setup.spec(JobKind::Check)).unwrap();
-    assert!(server.answers(), "yard started the server before the run");
     let before = server.pid();
+    assert!(server.answers(), "yard started the server before the run");
     wait_for_file(&started);
 
     runner.stop(key).unwrap();
@@ -138,8 +146,8 @@ fn a_stopped_model_job_leaves_the_shared_sccache_server_running() {
     let runner = setup.runner();
     let key = "t-3-build-1-1";
     let job = runner.start(key, &setup.spec(JobKind::Build)).unwrap();
-    assert!(server.answers(), "yard started the server before the job");
     let before = server.pid();
+    assert!(server.answers(), "yard started the server before the job");
     wait_for_file(&setup.bin("pre.done"));
 
     runner.stop(key).unwrap();
