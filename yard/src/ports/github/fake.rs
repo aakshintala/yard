@@ -95,6 +95,8 @@ pub struct FakeGitHub {
     /// Main's commits, newest first, with the CI each reads, as
     /// [`GitHub::base_commits`] and [`GitHub::commit_ci`] answer.
     history: RefCell<Vec<(CommitSha, super::CommitCi)>>,
+    /// The checks [`GitHub::commit_failed`] answers, by commit.
+    commit_failed: RefCell<Vec<(CommitSha, Vec<Check>)>>,
     /// The runs [`GitHub::workflow_runs`] lists, each with its workflow.
     workflow_runs: RefCell<Vec<(String, WorkflowRun)>>,
     /// The jobs [`GitHub::run_jobs`] answers, by run and attempt.
@@ -179,6 +181,7 @@ impl FakeGitHub {
             base_runs: Cell::new(Some(0)),
             base_runs_asked: RefCell::new(Vec::new()),
             history: RefCell::new(Vec::new()),
+            commit_failed: RefCell::new(Vec::new()),
             workflow_runs: RefCell::new(Vec::new()),
             run_jobs: RefCell::new(Vec::new()),
             fail_workflow_reads: Cell::new(false),
@@ -713,6 +716,25 @@ impl FakeGitHub {
     pub fn set_history(&self, history: Vec<(CommitSha, super::CommitCi)>) {
         *self.history.borrow_mut() = history;
     }
+
+    /// The checks [`GitHub::commit_failed`] answers for `commit`, each
+    /// failed on Actions run 9.
+    pub fn set_commit_failed(&self, commit: &str, failed: &[&str]) {
+        let failed = failed
+            .iter()
+            .map(|name| Check {
+                name: name.to_string(),
+                state: CheckState::Failed,
+                run: Some(RunAttempt { run: 9, attempt: 1 }),
+                queued: false,
+                platform: None,
+                conclusion: CheckState::Failed.conclusion(),
+            })
+            .collect();
+        self.commit_failed
+            .borrow_mut()
+            .push((CommitSha(commit.to_string()), failed));
+    }
 }
 
 impl Default for FakeGitHub {
@@ -1175,6 +1197,16 @@ impl GitHub for FakeGitHub {
             Some((_, super::CommitCi::Ended(_))) => BaseCi::Red,
             _ => BaseCi::Pending,
         })
+    }
+
+    fn commit_failed(&self, _repo: &str, commit: &str) -> Result<Vec<Check>, PortError> {
+        Ok(self
+            .commit_failed
+            .borrow()
+            .iter()
+            .find(|(sha, _)| sha.0 == commit)
+            .map(|(_, failed)| failed.clone())
+            .unwrap_or_default())
     }
 
     /// The failed checks [`FakeGitHub::set_main_red`] gave.
