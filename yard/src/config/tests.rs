@@ -1086,6 +1086,7 @@ fn a_deep_path_prefix_matches_whole_components_only() {
         export: Export::default(),
         release_hold: None,
         red_main_holds_merges: true,
+        close_issue: Default::default(),
         rerun_failed_checks: true,
         pull_requests: PullRequests::default(),
         second_review: None,
