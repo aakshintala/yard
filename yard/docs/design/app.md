@@ -303,3 +303,13 @@ The reply box and the new-thread box on iPhone take the whole width, so the text
 - The search field takes at most 200 bytes of UTF-8, as console-api.md limits `q`: typing past the limit adds nothing, and a paste is cut at the last whole character within 200 bytes. No length message shows. If the console still refuses `q` for its length (400), the results area reads "Search is limited to 200 bytes", with no Try again.
 - On iPhone, Search opens over the place it was opened from, so Back and the edge swipe return to that channel or role's page; from 900 points it takes the main column. A thread's row and a ticket's row are separated by a one-point rule.
 - A page that fails to load after the first shows "Could not load more" and "Try again" in place of the loading row; it is not asked for again until Try again is pressed.
+
+## Tickets in the app
+
+The Tickets place (console-api.md, Tickets) is built from `GET /api/tickets` (t-713). Where the app draws it differently, it is recorded here.
+
+- It opens from the phone bar's Tickets tab and from a Tickets row in the Mac's left column, above System. The ticket page's milestone and each label open it over the ticket with only that filter set, on the tab that holds the ticket ("A filtered arrival"); Back returns to the ticket at every width.
+- A row opens the ticket's page at every width. The page's second card beside the list is not built.
+- The folds go by the main column's width, not the window's: under 1080 points the text filter shortens, under 920 the Labels, Milestone, Kind and Repo menus fold into one Filters menu, and under 760 the tabs fold into one menu and the filter into a search button that shows it. From 900 points a menu opens under its pill; under 900 it is a sheet.
+- A row's meta reads what the list gives: a running ticket its position, without the lane's host; a parked one its position in the warning ink, without the role or how long; a held one "held until <day>"; a blocked one "waits on <first blocker>". Under 600 points the meta takes its own line under the title.
+- A row's age is the time since its latest event (`updated_at`). The urgent chip has no tooltip giving why.

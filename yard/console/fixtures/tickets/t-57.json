@@ -1,0 +1,70 @@
+{
+  "after": null,
+  "blocked_by": [],
+  "blocks": [],
+  "decisions": [],
+  "threads": [],
+  "done_when": [],
+  "group": null,
+  "host": null,
+  "id": "t-57",
+  "intro": "Pane titles drift after a rename; the tab bar should match the pane.",
+  "issue": null,
+  "issue_url": null,
+  "merge_hold": null,
+  "note": "Flywheel holds it until t-38 lands: both touch the dispatcher.",
+  "park": null,
+  "position": "held",
+  "pr": null,
+  "pr_url": null,
+  "problem": null,
+  "question": null,
+  "repo": "fiber",
+  "review": null,
+  "revision": 1,
+  "spend": {
+    "jobs": 0,
+    "cost_usd": 0.0,
+    "cost_jobs": 0,
+    "estimated_usd": 0.0,
+    "tokens": [
+      {
+        "kind": "input",
+        "total": 0,
+        "jobs": 0
+      },
+      {
+        "kind": "output",
+        "total": 0,
+        "jobs": 0
+      },
+      {
+        "kind": "cache_read",
+        "total": 0,
+        "jobs": 0
+      },
+      {
+        "kind": "cache_write",
+        "total": 0,
+        "jobs": 0
+      }
+    ]
+  },
+  "steps": [],
+  "title": "Tab titles follow the shell's working directory",
+  "tone": "normal",
+  "rounds": 0,
+  "findings": [],
+  "round_causes": [],
+  "labels": [],
+  "milestone": "v0.5",
+  "priority": "normal",
+  "priority_effective": "normal",
+  "priority_by": null,
+  "priority_why": null,
+  "priority_from": null,
+  "fixes_main": false,
+  "fixes_main_by": null,
+  "fixes_main_why": null,
+  "waiting": null
+}

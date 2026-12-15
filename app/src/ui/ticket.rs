@@ -11,7 +11,7 @@ use super::channel::{self, Place};
 use super::settings::note;
 use super::stub::Stub;
 use super::ticket_sheet::{self, Which};
-use super::{Device, Screen, State, home, thread};
+use super::{Device, Screen, State, home, thread, tickets};
 use crate::client::nav::Nav;
 use crate::client::ticket::{self as client, Detail, Edge, Entry, Phase, Run, Stand};
 
@@ -203,8 +203,8 @@ fn sheet(at: u64, which: Which) -> impl Fn(&mut State) + 'static {
 }
 
 /// A ticket's state, as its mark and word.
-#[derive(Clone, Copy, PartialEq)]
-enum Kind {
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(super) enum Kind {
     Parked,
     Running,
     Ready,
@@ -215,11 +215,13 @@ enum Kind {
 
 impl Kind {
     fn of(d: &Detail) -> Kind {
-        Kind::of_word(d.group.as_deref())
+        // An unclaimed ticket with no group is held while its position says so, else blocked.
+        let held = d.group.is_none() && d.position.as_deref().is_some_and(|p| p.starts_with("held"));
+        if held { Kind::Held } else { Kind::of_word(d.group.as_deref()) }
     }
 
     /// The kind a state word names. A null word is a blocked, unclaimed ticket.
-    fn of_word(word: Option<&str>) -> Kind {
+    pub(super) fn of_word(word: Option<&str>) -> Kind {
         match word {
             None | Some("blocked") => Kind::Blocked,
             Some("parked") => Kind::Parked,
@@ -230,7 +232,7 @@ impl Kind {
         }
     }
 
-    fn word(self) -> &'static str {
+    pub(super) fn word(self) -> &'static str {
         match self {
             Kind::Parked => "Parked",
             Kind::Running => "Running",
@@ -242,7 +244,7 @@ impl Kind {
     }
 
     /// The mark, its state its accessible name.
-    fn mark(self, k: &Kit) -> El {
+    pub(super) fn mark(self, k: &Kit) -> El {
         let (glyph, colour) = match self {
             Kind::Parked => ("●", k.c.warning.fg),
             Kind::Running => ("◉", k.c.text_base),
@@ -476,9 +478,25 @@ fn web(key: String, words: String, url: String, k: &Kit) -> El {
         .key(key)
 }
 
-/// A milestone or a label, as plain text: the app has no Tickets list to open it in yet (D-327-5).
-fn filter(value: String, key: String, k: &Kit) -> El {
-    text(value).font(k.ty.ui).color(k.c.text_base).wrap().key(key)
+/// A milestone or a label: a link that opens Tickets with only it set, on the tab that holds
+/// this ticket ("A filtered arrival", D-713-1).
+fn filter(value: String, key: String, kind: Kind, k: &Kit) -> El {
+    let milestone = key == "ticket-milestone";
+    text(value.clone())
+        .font(k.ty.ui)
+        .color(k.c.text_base)
+        .wrap()
+        .role("link")
+        .label(value.clone())
+        .on_press(move |st: &mut State| {
+            let filter = if milestone {
+                tickets::Filter::Milestone(value.clone())
+            } else {
+                tickets::Filter::Label(value.clone())
+            };
+            tickets::arrive(st, filter, tickets::Tab::of(kind));
+        })
+        .key(key)
 }
 
 /// The facts in their order (State, Milestone, PR, Review, Cost, Labels, Threads, Filed), a
@@ -492,7 +510,7 @@ fn facts(t: &Ticket, d: &Detail, panel: bool, k: &Kit) -> Vec<El> {
         row().gap(6.0).child(kind.mark(k)).child(quiet(kind.word().into())),
     )];
     if let Some(m) = d.milestone() {
-        list.push(("Milestone", filter(m, "ticket-milestone".into(), k)));
+        list.push(("Milestone", filter(m, "ticket-milestone".into(), kind, k)));
     }
     if let Some(pr) = d.pr {
         let fact = match &d.pr_url {
@@ -520,7 +538,7 @@ fn facts(t: &Ticket, d: &Detail, panel: bool, k: &Kit) -> Vec<El> {
         list.push(("Cost", quiet(words)));
     }
     if !d.labels.is_empty() {
-        let labels = d.labels.iter().map(|l| filter(l.clone(), format!("ticket-label-{l}"), k));
+        let labels = d.labels.iter().map(|l| filter(l.clone(), format!("ticket-label-{l}"), kind, k));
         list.push(("Labels", col().gap(4.0).children(labels)));
     }
     if !d.threads.is_empty() {

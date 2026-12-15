@@ -16,7 +16,14 @@
       "priority_from": null,
       "fixes_main": false,
       "fixes_main_by": null,
-      "fixes_main_why": null
+      "fixes_main_why": null,
+      "state": "running",
+      "kind": "task",
+      "pr": 5302,
+      "hold_until": null,
+      "blocked_by": [],
+      "updated_at": 1796216280000,
+      "milestone_rank": null
     },
     {
       "id": "t-44",
@@ -28,7 +35,7 @@
       "labels": [
         "improve"
       ],
-      "milestone": null,
+      "milestone": "Lanes",
       "priority": "normal",
       "priority_effective": "normal",
       "priority_by": null,
@@ -36,7 +43,14 @@
       "priority_from": null,
       "fixes_main": false,
       "fixes_main_by": null,
-      "fixes_main_why": null
+      "fixes_main_why": null,
+      "state": "running",
+      "kind": "task",
+      "pr": 49,
+      "hold_until": null,
+      "blocked_by": [],
+      "updated_at": 1796218200000,
+      "milestone_rank": 1
     },
     {
       "id": "t-47",
@@ -45,8 +59,10 @@
       "group": "flight",
       "position": "building",
       "tone": "normal",
-      "labels": [],
-      "milestone": null,
+      "labels": [
+        "area:search"
+      ],
+      "milestone": "v0.4",
       "priority": "normal",
       "priority_effective": "urgent",
       "priority_by": null,
@@ -54,7 +70,14 @@
       "priority_from": "t-52",
       "fixes_main": false,
       "fixes_main_by": null,
-      "fixes_main_why": null
+      "fixes_main_why": null,
+      "state": "running",
+      "kind": "task",
+      "pr": null,
+      "hold_until": null,
+      "blocked_by": [],
+      "updated_at": 1796219700000,
+      "milestone_rank": 1
     },
     {
       "id": "t-52",
@@ -72,7 +95,14 @@
       "priority_from": null,
       "fixes_main": false,
       "fixes_main_by": null,
-      "fixes_main_why": null
+      "fixes_main_why": null,
+      "state": "running",
+      "kind": "task",
+      "pr": 51,
+      "hold_until": null,
+      "blocked_by": [],
+      "updated_at": 1796216700000,
+      "milestone_rank": null
     },
     {
       "id": "t-49",
@@ -90,7 +120,14 @@
       "priority_from": null,
       "fixes_main": false,
       "fixes_main_by": null,
-      "fixes_main_why": null
+      "fixes_main_why": null,
+      "state": "parked",
+      "kind": "task",
+      "pr": null,
+      "hold_until": null,
+      "blocked_by": [],
+      "updated_at": 1796208000000,
+      "milestone_rank": null
     },
     {
       "id": "t-38",
@@ -100,7 +137,7 @@
       "position": "parked: merge conflict in 2 files",
       "tone": "bad",
       "labels": [],
-      "milestone": null,
+      "milestone": "Lanes",
       "priority": "normal",
       "priority_effective": "normal",
       "priority_by": null,
@@ -108,7 +145,14 @@
       "priority_from": null,
       "fixes_main": false,
       "fixes_main_by": null,
-      "fixes_main_why": null
+      "fixes_main_why": null,
+      "state": "parked",
+      "kind": "bug",
+      "pr": 45,
+      "hold_until": null,
+      "blocked_by": [],
+      "updated_at": 1796219700000,
+      "milestone_rank": 1
     },
     {
       "id": "t-55",
@@ -118,7 +162,7 @@
       "position": "ready, next on the box",
       "tone": "normal",
       "labels": [],
-      "milestone": null,
+      "milestone": "v0.5",
       "priority": "normal",
       "priority_effective": "normal",
       "priority_by": null,
@@ -126,7 +170,14 @@
       "priority_from": null,
       "fixes_main": false,
       "fixes_main_by": null,
-      "fixes_main_why": null
+      "fixes_main_why": null,
+      "state": "ready",
+      "kind": "task",
+      "pr": null,
+      "hold_until": null,
+      "blocked_by": [],
+      "updated_at": 1796190000000,
+      "milestone_rank": 2
     },
     {
       "id": "t-56",
@@ -144,7 +195,14 @@
       "priority_from": null,
       "fixes_main": false,
       "fixes_main_by": null,
-      "fixes_main_why": null
+      "fixes_main_why": null,
+      "state": "ready",
+      "kind": "task",
+      "pr": null,
+      "hold_until": null,
+      "blocked_by": [],
+      "updated_at": 1796188000000,
+      "milestone_rank": null
     },
     {
       "id": "t-58",
@@ -152,6 +210,58 @@
       "title": "Status bar shows the git branch of the focused pane",
       "group": "ready",
       "position": "ready, needs a plan first",
+      "tone": "normal",
+      "labels": [
+        "area:status"
+      ],
+      "milestone": null,
+      "priority": "normal",
+      "priority_effective": "normal",
+      "priority_by": null,
+      "priority_why": null,
+      "priority_from": null,
+      "fixes_main": false,
+      "fixes_main_by": null,
+      "fixes_main_why": null,
+      "state": "ready",
+      "kind": "task",
+      "pr": null,
+      "hold_until": null,
+      "blocked_by": [],
+      "updated_at": 1796186000000,
+      "milestone_rank": null
+    },
+    {
+      "id": "t-57",
+      "repo": "fiber",
+      "title": "Tab titles follow the shell's working directory",
+      "group": null,
+      "position": "held",
+      "tone": "normal",
+      "labels": [],
+      "milestone": "v0.5",
+      "priority": "normal",
+      "priority_effective": "normal",
+      "priority_by": null,
+      "priority_why": null,
+      "priority_from": null,
+      "fixes_main": false,
+      "fixes_main_by": null,
+      "fixes_main_why": null,
+      "state": "held",
+      "kind": "task",
+      "pr": null,
+      "hold_until": 1797465600000,
+      "blocked_by": [],
+      "updated_at": 1796180000000,
+      "milestone_rank": 2
+    },
+    {
+      "id": "t-51",
+      "repo": "fiber",
+      "title": "Blocked",
+      "group": null,
+      "position": "blocked by t-50",
       "tone": "normal",
       "labels": [],
       "milestone": null,
@@ -162,7 +272,16 @@
       "priority_from": null,
       "fixes_main": false,
       "fixes_main_by": null,
-      "fixes_main_why": null
+      "fixes_main_why": null,
+      "state": "blocked",
+      "kind": "task",
+      "pr": null,
+      "hold_until": null,
+      "blocked_by": [
+        "t-50"
+      ],
+      "updated_at": 1796170000000,
+      "milestone_rank": null
     },
     {
       "id": "t-42",
@@ -172,7 +291,7 @@
       "position": "merged, PR #50",
       "tone": "good",
       "labels": [],
-      "milestone": null,
+      "milestone": "Lanes",
       "priority": "normal",
       "priority_effective": "normal",
       "priority_by": null,
@@ -180,7 +299,14 @@
       "priority_from": null,
       "fixes_main": false,
       "fixes_main_by": null,
-      "fixes_main_why": null
+      "fixes_main_why": null,
+      "state": "done",
+      "kind": "task",
+      "pr": null,
+      "hold_until": null,
+      "blocked_by": [],
+      "updated_at": 1796219280000,
+      "milestone_rank": 1
     },
     {
       "id": "t-40",
@@ -189,8 +315,10 @@
       "group": "done",
       "position": "merged, PR #5296",
       "tone": "good",
-      "labels": [],
-      "milestone": null,
+      "labels": [
+        "area:panes"
+      ],
+      "milestone": "v0.4",
       "priority": "normal",
       "priority_effective": "normal",
       "priority_by": null,
@@ -198,7 +326,14 @@
       "priority_from": null,
       "fixes_main": false,
       "fixes_main_by": null,
-      "fixes_main_why": null
+      "fixes_main_why": null,
+      "state": "done",
+      "kind": "task",
+      "pr": null,
+      "hold_until": null,
+      "blocked_by": [],
+      "updated_at": 1796213700000,
+      "milestone_rank": 1
     },
     {
       "id": "t-39",
@@ -216,7 +351,14 @@
       "priority_from": null,
       "fixes_main": false,
       "fixes_main_by": null,
-      "fixes_main_why": null
+      "fixes_main_why": null,
+      "state": "done",
+      "kind": "task",
+      "pr": null,
+      "hold_until": null,
+      "blocked_by": [],
+      "updated_at": 1796205300000,
+      "milestone_rank": null
     },
     {
       "id": "t-36",
@@ -226,7 +368,7 @@
       "position": "merged, PR #5291",
       "tone": "good",
       "labels": [],
-      "milestone": null,
+      "milestone": "v0.4",
       "priority": "normal",
       "priority_effective": "normal",
       "priority_by": null,
@@ -234,7 +376,14 @@
       "priority_from": null,
       "fixes_main": false,
       "fixes_main_by": null,
-      "fixes_main_why": null
+      "fixes_main_why": null,
+      "state": "done",
+      "kind": "bug",
+      "pr": null,
+      "hold_until": null,
+      "blocked_by": [],
+      "updated_at": 1796205720000,
+      "milestone_rank": 1
     },
     {
       "id": "t-35",
@@ -252,7 +401,14 @@
       "priority_from": null,
       "fixes_main": false,
       "fixes_main_by": null,
-      "fixes_main_why": null
+      "fixes_main_why": null,
+      "state": "done",
+      "kind": "task",
+      "pr": null,
+      "hold_until": null,
+      "blocked_by": [],
+      "updated_at": 1796203200000,
+      "milestone_rank": null
     },
     {
       "id": "t-33",
@@ -270,7 +426,14 @@
       "priority_from": null,
       "fixes_main": false,
       "fixes_main_by": null,
-      "fixes_main_why": null
+      "fixes_main_why": null,
+      "state": "done",
+      "kind": "task",
+      "pr": null,
+      "hold_until": null,
+      "blocked_by": [],
+      "updated_at": 1796199240000,
+      "milestone_rank": null
     }
   ]
 }

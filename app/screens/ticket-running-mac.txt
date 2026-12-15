@@ -4,7 +4,7 @@ home-status "Design has no daily budget: 3 posts to it since 09:50 started nothi
 side-search "" 16 95 268 32 bg=#e0e0e0 ink=#606060 label="Search"
 - "Search" 28 101 209 20 bg=#e0e0e0 ink=#606060
 - "⌘K" 247 105 25 12 bg=#e0e0e0 ink=#808080
-home-list "" 0 135 300 512 bg=#e0e0e0 ink=#202020
+home-list "" 0 135 300 476 bg=#e0e0e0 ink=#202020
 needs-you "" 0 135 300 36 bg=#e0e0e0 ink=#806000 label="Needs you"
 - "Needs you" 16 143 251 20 bg=#e0e0e0 ink=#806000
 - "3" 277 147 7 12 bg=#e0e0e0 ink=#806000
@@ -29,8 +29,10 @@ needs-you "" 0 135 300 36 bg=#e0e0e0 ink=#806000 label="Needs you"
 - "Fiber cutover" 48 541 236 20 bg=#e0e0e0 ink=#202020
 - "◇" 16 577 22 20 bg=#e0e0e0 ink=#808080
 - "Release notes" 48 577 236 20 bg=#e0e0e0 ink=#202020
-- "≈" 16 613 22 20 bg=#e0e0e0 ink=#808080
+- "≈" 16 613 22 20 bg=#e0e0e0 ink=#202020
 - "Flaky tests" 48 613 236 20 bg=#e0e0e0 ink=#202020
+side-tickets "" 0 612 300 36 bg=#e0e0e0 ink=#202020 label="Tickets"
+- "Tickets" 16 620 44 20 bg=#e0e0e0 ink=#202020
 side-system "" 0 648 300 36 bg=#e0e0e0 ink=#202020 label="System"
 - "System" 16 656 46 20 bg=#e0e0e0 ink=#202020
 side-settings "" 0 684 300 36 bg=#e0e0e0 ink=#202020 label="Settings"
@@ -89,12 +91,14 @@ ticket-rail "" 860 76 240 644 bg=#e0e0e0 ink=#202020
 - "State" 876 84 208 12 bg=#e0e0e0 ink=#606060
 - "◉" 876 98 9 20 bg=#e0e0e0 ink=#202020 label="Running"
 - "Running" 891 98 50 20 bg=#e0e0e0 ink=#202020
-- "PR" 876 130 208 12 bg=#e0e0e0 ink=#606060
-- "#49" 876 144 208 20 bg=#e0e0e0 ink=#202020 label="#49"
-- "Review" 876 176 208 12 bg=#e0e0e0 ink=#606060
-- "Standard, round 2, 1 open" 876 190 208 20 bg=#e0e0e0 ink=#202020
-- "Labels" 876 222 208 12 bg=#e0e0e0 ink=#606060
-- "improve" 876 236 208 20 bg=#e0e0e0 ink=#202020
-- "Filed" 876 268 208 12 bg=#e0e0e0 ink=#606060
-- "2 Dec 08:02" 876 282 208 20 bg=#e0e0e0 ink=#202020
-- "Changes" 876 314 55 20 bg=#e0e0e0 ink=#202020 label="Changes"
+- "Milestone" 876 130 208 12 bg=#e0e0e0 ink=#606060
+- "Lanes" 876 144 208 20 bg=#e0e0e0 ink=#202020 label="Lanes"
+- "PR" 876 176 208 12 bg=#e0e0e0 ink=#606060
+- "#49" 876 190 208 20 bg=#e0e0e0 ink=#202020 label="#49"
+- "Review" 876 222 208 12 bg=#e0e0e0 ink=#606060
+- "Standard, round 2, 1 open" 876 236 208 20 bg=#e0e0e0 ink=#202020
+- "Labels" 876 268 208 12 bg=#e0e0e0 ink=#606060
+- "improve" 876 282 208 20 bg=#e0e0e0 ink=#202020 label="improve"
+- "Filed" 876 314 208 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 08:02" 876 328 208 20 bg=#e0e0e0 ink=#202020
+- "Changes" 876 360 55 20 bg=#e0e0e0 ink=#202020 label="Changes"
