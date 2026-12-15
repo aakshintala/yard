@@ -1242,8 +1242,8 @@
 1515 yard/src/ports/github/fake.rs
 # t-788: the permission card's 4-line clamp and its test, and the question card's Add a note; the Show all test measures the layout
 2364 app/src/ui/cards.rs
-# t-788: search results' matched words draw bold, tested by the ink of a matched word
-2037 app/src/ui/search.rs
+# t-788: search results' matched words draw bold, tested by the ink of a matched word; the merge of main adds its own lines
+2044 app/src/ui/search.rs
 # t-788: Send centred on the reply box's line, and its test; the merge of main adds its own lines
 2930 app/src/ui/thread.rs
 # t-788: the Inbox tab's diagnosis test and the Settings foot's origin key; the merge of main adds its own lines, and the Inbox-count tab bar adds keys to its drawings tests
