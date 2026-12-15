@@ -330,3 +330,29 @@ fn a_ticket_placed_on_the_wrong_kind_waits_instead_of_running() {
     );
     assert!(rig.store.jobs(labelled.id).unwrap().is_empty());
 }
+
+#[test]
+fn a_ticket_placed_on_a_host_of_unknown_kind_waits_instead_of_running() {
+    // A worker that reports an OS that is neither kind, as one too old to
+    // say would: the rule cannot show it is a mac, and has no fallback.
+    let rig = rig("kind-unknown", &[("mac", "mac"), ("rh2", "plan9")]);
+    let labelled = rig.ticket(&[LABEL]);
+    rig.store
+        .append_event(labelled.id, PLACED, &serde_json::json!({ "host": "rh2" }))
+        .unwrap();
+    let mut dispatcher = Dispatcher::new(
+        rig.config.clone(),
+        rig.clock.clone(),
+        Arc::new(Idle),
+        rig.shared.clone(),
+    )
+    .unwrap();
+    dispatcher.tick().unwrap();
+    dispatcher.settle();
+    let open = rig.store.open_wait(labelled.id).unwrap().expect("a wait");
+    assert_eq!(open.reason, "host", "{open:?}");
+    assert_eq!(open.host.as_deref(), Some("rh2"), "{open:?}");
+    let detail = open.detail.unwrap_or_default();
+    assert!(detail.contains("whose kind is not known"), "{detail}");
+    assert!(rig.store.jobs(labelled.id).unwrap().is_empty());
+}

@@ -37,8 +37,10 @@ impl KindRule {
     }
 
     /// The words that hold a ticket already placed on a host of `kind` it
-    /// may not run on, when the rule bars it: a host whose kind is not
-    /// known yet bars nothing. The worktree is not moved from under it.
+    /// may not run on, when the rule bars it. A host whose kind is not known
+    /// (a worker not heard yet, or too old to report its OS) cannot be shown
+    /// to be the wanted kind, so it bars a `Needs` ticket too: the rule has
+    /// no fallback. The worktree is not moved from under it.
     pub fn bars_placed(&self, host: &str, kind: Option<HostKind>) -> Option<String> {
         match (self, kind) {
             (
@@ -50,6 +52,16 @@ impl KindRule {
             ) if on != *wanted => Some(format!(
                 "placed on {host}, a {on} host, but labelled {label} for a {wanted} host; \
                  remove the label or mark it for {host}"
+            )),
+            (
+                KindRule::Needs {
+                    kind: wanted,
+                    label,
+                },
+                None,
+            ) => Some(format!(
+                "placed on {host}, whose kind is not known, but labelled {label} for a \
+                 {wanted} host; waits until it reports {wanted}, or mark it for {host}"
             )),
             (KindRule::Both(kinds), _) => Some(held_line(kinds)),
             _ => None,
