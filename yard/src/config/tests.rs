@@ -509,6 +509,40 @@ fn red_main_holds_merges_loads_and_defaults_to_true() {
     assert!(!config.repos["example/widgets"].red_main_holds_merges);
 }
 
+/// A repo's flake keys default to today's behaviour, and each loads on its
+/// own; an unknown policy is refused.
+#[test]
+fn flake_keys_load_and_default_to_pass_on_rerun_and_filing() {
+    let text = testing::text("yard.db");
+    let config = Config::parse(&text, Path::new("")).unwrap();
+    let repo = &config.repos["example/widgets"];
+    assert_eq!(repo.flake, FlakePolicy::PassOnRerun);
+    assert!(repo.file_flake_tickets);
+
+    let set = |keys: &str| {
+        let with = text.replacen(
+            "main_checks = [\"ci\"]\n",
+            &format!("main_checks = [\"ci\"]\n{keys}"),
+            1,
+        );
+        assert_ne!(with, text);
+        with
+    };
+    let config = Config::parse(&set("flake = \"fail\"\n"), Path::new("")).unwrap();
+    let repo = &config.repos["example/widgets"];
+    assert_eq!(repo.flake, FlakePolicy::Fail);
+    assert!(repo.file_flake_tickets);
+
+    let off = set("file_flake_tickets = false\n");
+    let config = Config::parse(&off, Path::new("")).unwrap();
+    let repo = &config.repos["example/widgets"];
+    assert_eq!(repo.flake, FlakePolicy::PassOnRerun);
+    assert!(!repo.file_flake_tickets);
+
+    let unknown = set("flake = \"retry\"\n");
+    assert!(Config::parse(&unknown, Path::new("")).is_err());
+}
+
 /// `rerun_failed_checks` loads, default `true` (repos.md section 2).
 #[test]
 fn rerun_failed_checks_loads_and_defaults_to_true() {
@@ -1110,6 +1144,8 @@ fn a_deep_path_prefix_matches_whole_components_only() {
         export: Export::default(),
         release_hold: None,
         red_main_holds_merges: true,
+        flake: FlakePolicy::PassOnRerun,
+        file_flake_tickets: true,
         close_issue: Default::default(),
         rerun_failed_checks: true,
         pull_requests: PullRequests::default(),

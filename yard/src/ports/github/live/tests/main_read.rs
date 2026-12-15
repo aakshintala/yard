@@ -303,3 +303,30 @@ fn a_commit_is_green_by_its_counted_checks_only() {
         .collect();
     assert_eq!(states, [BaseCi::Green, BaseCi::Red, BaseCi::Pending]);
 }
+
+/// The failed checks of an older commit of main are read from that commit's
+/// own checks, each once, with no push run read (order.md section 4).
+#[test]
+fn the_failed_checks_of_one_commit_are_read_from_its_own_checks() {
+    let failed = r#""failure""#;
+    let ok = r#""success""#;
+    let mut script = vec![installation(), token(1)];
+    script.extend(base(
+        check_runs(&[
+            ("test", "completed", failed),
+            ("lint", "completed", ok),
+            ("test", "completed", failed),
+        ]),
+        statuses(&[]),
+    ));
+    let stub = Stub::start(script);
+    let h = harness(&stub, "commit-failed");
+    let names: Vec<String> = h
+        .github
+        .commit_failed(REPO, HEAD)
+        .unwrap()
+        .into_iter()
+        .map(|check| check.name)
+        .collect();
+    assert_eq!(names, ["test"]);
+}
