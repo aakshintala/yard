@@ -228,6 +228,7 @@ pub(super) fn conductor_config(
         dispatch_stop_after: config.dispatch_stop_after,
         failed_test_pattern: settings.and_then(|repo| repo.failed_test_pattern.clone()),
         second_review: settings.and_then(|repo| repo.second_review_gate()),
+        close_issue: settings.map(|repo| repo.close_issue).unwrap_or_default(),
         limits: config.limits,
     }
 }
