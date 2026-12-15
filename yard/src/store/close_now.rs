@@ -27,8 +27,9 @@ impl Store {
     /// A ticket with nothing to save or close elsewhere closes at once: no
     /// job of it has not ended and no pass holds its claim, it was never
     /// placed on a host (so no worktree was ever made), never opened a PR or
-    /// merged, and has no branch of its own (a moved ticket's PR) and no
-    /// issue yard would post the note on. Then the
+    /// merged, and has no branch of its own (a moved ticket's PR). Its
+    /// issue, if yard publishes one, is noted and closed by the next sync.
+    /// Then the
     /// `close.requested`, the close and an `after_merge.done` are one
     /// transaction, and any claim is dropped. Any other ticket gets the
     /// request, as [`Store::request_close_checked`] writes it, and yardd's
@@ -56,11 +57,10 @@ impl Store {
             params![id.0, self.now().0],
             |row| row.get::<_, bool>(0),
         )?;
-        let published = ticket.github_issue.is_some() && !ticket.internal;
-        let at_once = !started
-            && !published
-            && ticket.branch.is_none()
-            && self.unfinished_jobs(id)?.is_empty();
+        // An issue yard would note is noted by the sync after the close:
+        // `after_merge.done` says so with `note_owed`.
+        let note_owed = ticket.github_issue.is_some() && !ticket.internal;
+        let at_once = !started && ticket.branch.is_none() && self.unfinished_jobs(id)?.is_empty();
         let row = self.append_event(id, name, payload)?;
         tx.execute("DELETE FROM claims WHERE ticket_id = ?1", [id.0])?;
         if !at_once {
@@ -71,7 +71,11 @@ impl Store {
         // the `closed` commitments, which `after_merge.done` fires.
         let unblocked = self.close(id)?;
         self.fire_on_close(id, true)?;
-        self.append_event(id, "after_merge.done", &json!({ "unblocked": unblocked }))?;
+        self.append_event(
+            id,
+            "after_merge.done",
+            &json!({ "unblocked": unblocked, "note_owed": note_owed }),
+        )?;
         self.fire_on_close(id, false)?;
         self.reopen_if_sighted_in_close(id)?;
         tx.commit()?;

@@ -121,7 +121,8 @@ fn a_ticket_with_a_running_job_only_requests_the_close() {
         .claim(a, "run@lane-host", Duration::from_secs(3600))
         .unwrap();
     let run = world.store.start_run(a, "lane-host").unwrap();
-    world.store.new_job(run, a, JobKind::Build).unwrap();
+    let job = world.store.new_job(run, a, JobKind::Build).unwrap();
+    let mut world = world;
 
     let asked = world.ask(&[
         "ticket", "close", "t-1", "--note", "dup", "--by", "surveyor",
@@ -133,6 +134,54 @@ fn a_ticket_with_a_running_job_only_requests_the_close() {
     );
     assert_eq!(world.last_event(a), "close.requested");
     assert_eq!(world.store.ticket(a).unwrap().state, TicketState::Open);
+
+    // The command did not close it: the job is still unfinished and the
+    // request stands. The pass that carries it out stops that job first
+    // (`job.stopped`, "ticket closed") and then closes. The pass lock keeps
+    // that pass off while the ticket's own pass runs; the fakes run no
+    // such pass, so the next tick is the job's end here.
+    assert_eq!(world.store.unfinished_jobs(a).unwrap().len(), 1);
+    world.clock.advance(WAIT);
+    assert!(world.tick().contains(&a));
+    assert!(world.store.unfinished_jobs(a).unwrap().is_empty());
+    let events = world.store.events(a).unwrap();
+    let stopped = events.iter().position(|e| e.name == "job.stopped").unwrap();
+    assert_eq!(events[stopped].payload["why"], "ticket closed");
+    assert_eq!(world.last_event(a), "after_merge.done");
+    assert_eq!(world.store.ticket(a).unwrap().state, TicketState::Closed);
+    let _ = job;
+}
+
+/// With the service host down and no other host listing the repo, a close
+/// waits; once another connected host lists the repo it is carried out there.
+#[test]
+fn a_close_with_the_service_host_down_waits_for_a_connected_host_that_lists_the_repo() {
+    let mut world = hosts::two_hosts("close-fallback", |text| {
+        text.replacen(
+            "builds = 1\n",
+            "builds = 1\nworker_token = \"keys/lane.token\"\n",
+            1,
+        )
+    });
+    let a = world.ticket("a", TicketKind::Task);
+    world
+        .store
+        .request_close(
+            a,
+            "close.requested",
+            &json!({"reason": "dup", "by": "surveyor"}),
+        )
+        .unwrap();
+
+    world.tick();
+    assert_eq!(world.last_event(a), "close.requested");
+    assert_eq!(world.store.ticket(a).unwrap().state, TicketState::Open);
+
+    let _far = fake_worker_with(&world.shared, "far-host", &["example/widgets"], None, false);
+    world.clock.advance(WAIT);
+    world.tick();
+    assert_eq!(world.last_event(a), "after_merge.done");
+    assert_eq!(world.store.ticket(a).unwrap().state, TicketState::Closed);
 }
 
 /// Requests written before D-830-1, on tickets never placed and with every

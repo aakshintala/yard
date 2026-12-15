@@ -1218,7 +1218,7 @@ fn block_and_unblock_edit_edges_and_refuse_a_cycle() {
 }
 
 #[test]
-fn close_requests_the_close_and_the_next_pass_closes_the_ticket() {
+fn close_closes_a_ticket_nothing_of_which_is_on_a_host_in_the_command() {
     let world = World::new("close");
     world.new_ticket("A", &[]);
     world.new_ticket("B", &["--blocked-by", "t-1"]);
@@ -1238,14 +1238,7 @@ fn close_requests_the_close_and_the_next_pass_closes_the_ticket() {
         requested.value["payload"],
         json!({"reason": "Won't do: superseded by t-2.", "by": "surveyor"})
     );
-    assert_eq!(
-        requested.text,
-        "t-1 close requested; yardd's next pass closes it"
-    );
-    assert_eq!(world.value(&["ticket", "show", "t-1"])["state"], "open");
-
-    let done = world.yard(&["run", "t-1", "--host", "lane-host"]).unwrap();
-    assert_eq!(done.code, EXIT_DONE);
+    assert_eq!(requested.text, "t-1 closed");
     assert_eq!(world.value(&["ticket", "show", "t-1"])["state"], "closed");
     assert!(world.jobs.started().is_empty());
     let again = world.yard(&[&close[..], &["--by", "surveyor"]].concat());
