@@ -667,7 +667,7 @@ impl Store {
             }
             let row = self.file_rows("WHERE id = ?1", &[id])?.pop();
             let row = match row {
-                Some(row) if self.owns_upload(&row.by, by) => row,
+                Some(row) if row.by == by || (owns_all(by) && owns_all(&row.by)) => row,
                 _ => {
                     return Err(refused(
                         "files",
@@ -691,17 +691,6 @@ impl Store {
         Ok(())
     }
 
-    /// Whether a post written by `by` may take an upload made by
-    /// `uploader`: its own, one between the owner and admin, or one the
-    /// caller made when the caller owns all and writes the post `--from`
-    /// a role (t-837). A store with no caller is the CLI's own, admin's.
-    fn owns_upload(&self, uploader: &str, by: &str) -> bool {
-        let caller = self.caller.as_deref().unwrap_or("admin");
-        uploader == by
-            || (owns_all(by) && owns_all(uploader))
-            || (owns_all(caller) && uploader == caller)
-    }
-
     /// Drop the waiting uploads `ids` of `by`'s refused post (t-606): their
     /// rows, and the bytes of each no other row uses. An id that is on a
     /// post, removed, or another's upload is left as it is.
@@ -719,7 +708,7 @@ impl Store {
             let mut gone: Vec<String> = Vec::new();
             for id in ids {
                 let Some(row) = self.file(*id)? else { continue };
-                let own = self.owns_upload(&row.by, by);
+                let own = row.by == by || (owns_all(by) && owns_all(&row.by));
                 if !own || row.post.is_some() || row.removed {
                     continue;
                 }

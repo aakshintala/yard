@@ -42,6 +42,7 @@ pub use status::{gh_token, settings, status};
 
 use checks::{
     adds_for_a_role, claimed_name, command_word, command_words, names_a_path, refuse_reserved,
+    uploads_a_file,
 };
 use status::record_gh_token;
 
@@ -532,6 +533,8 @@ impl Server {
                 // Admin adds a commitment or lesson for any role: the
                 // `--role` names the owner of the row, not the caller.
                 .filter(|_| !(name == "admin" && adds_for_a_role(command)))
+                // Admin uploads a post's file as the role it posts `--from`.
+                .filter(|_| !(name == "admin" && uploads_a_file(command)))
                 .map(|claimed| {
                     authz::Refusal(format!(
                         "{word} names {claimed} but the caller is {name}: leave the name out"

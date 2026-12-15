@@ -607,37 +607,6 @@ fn direct_is_refused_while_yardd_owns_the_store_and_runs_when_nothing_does() {
     );
 }
 
-/// t-837: a role's `--file` upload, made under the token's name (admin),
-/// is refused when the post is written `--from` a role.
-#[test]
-fn a_role_posts_a_file_uploaded_under_the_admin_token() {
-    let world = World::new("role-file-admin");
-    let page = world.dir.join("shot.png.txt");
-    std::fs::write(&page, "hi").unwrap();
-    // What the service does for an admin token with no `by`: the upload is admin's.
-    let mut ask = |command: Command, stdin: String| {
-        let mut command = command;
-        set_by(&mut command, "admin", true);
-        world.yard_command(&command, &stdin)
-    };
-    let id = file::upload(&page, None, &mut ask).unwrap();
-    let id = id.to_string();
-    let posted = world.yard(&[
-        "post",
-        "--from",
-        "coordinator",
-        "--to",
-        "owner",
-        "--kind",
-        "note",
-        "--text",
-        "x",
-        "--file-id",
-        &id,
-    ]);
-    assert!(posted.is_ok(), "{:?}", posted.err().map(|e| e.to_string()));
-}
-
 /// t-837: a role's own token may not take admin's waiting upload onto its
 /// post: only an owner or admin caller writes `--from` a role with its own.
 #[test]
