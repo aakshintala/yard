@@ -1293,6 +1293,7 @@ fn a_behaviour_finding_blocks_and_the_scoped_verify_may_add_one_from_the_fix_dif
         causes: Vec::new(),
         elsewhere: Vec::new(),
         titles: Default::default(),
+        failed: Vec::new(),
     };
     world
         .jobs
@@ -1344,6 +1345,7 @@ fn an_undecided_user_visible_finding_holds_the_merge_until_surveyor_settles_it()
         causes: Vec::new(),
         elsewhere: Vec::new(),
         titles: Default::default(),
+        failed: Vec::new(),
     };
     world
         .jobs
@@ -1408,6 +1410,7 @@ fn a_finding_held_for_surveyor_is_not_sent_to_the_next_fix() {
         causes: Vec::new(),
         elsewhere: Vec::new(),
         titles: Default::default(),
+        failed: Vec::new(),
     };
     world
         .jobs
