@@ -31,3 +31,35 @@ fn files_are_not_synced_while_a_push_runs() {
     dispatcher.write_backup(Timestamp(2_000)).unwrap();
     assert_eq!(std::fs::read(&kept).unwrap(), b"kept");
 }
+
+/// A push that ends between the backup and the next push's start leaves the
+/// copy's files unsynced; the new push syncs them first.
+#[test]
+fn a_push_started_after_a_skipped_sync_takes_the_files_too() {
+    let (mut config, dir) = config("backup-files-restart");
+    let away = dir.path().join("away");
+    config.service.backup_push = vec![away.to_string_lossy().into_owned()];
+    let clock: Arc<dyn Clock> =
+        Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+    let mut dispatcher =
+        Dispatcher::new(config, clock, Arc::new(Failing), Arc::new(Shared::new(1))).unwrap();
+    let live = dispatcher.store.files_dir().unwrap();
+    std::fs::create_dir_all(&live).unwrap();
+    let name = "b".repeat(64);
+    std::fs::write(live.join(&name), b"kept").unwrap();
+    let (release, wait) = std::sync::mpsc::channel::<()>();
+    dispatcher.push = Some(std::thread::spawn(move || {
+        let _ = wait.recv();
+    }));
+    let copy = dispatcher.write_backup(Timestamp(1_000)).unwrap();
+    release.send(()).unwrap();
+    while !dispatcher.push.as_ref().unwrap().is_finished() {
+        std::thread::yield_now();
+    }
+    dispatcher.start_push(Timestamp(1_000), copy);
+    dispatcher.push.take().unwrap().join().unwrap();
+    assert_eq!(
+        std::fs::read(away.join("files").join(&name)).unwrap(),
+        b"kept"
+    );
+}
