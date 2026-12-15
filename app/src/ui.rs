@@ -185,6 +185,9 @@ pub struct State {
     /// The answer to a Needs you dismiss whose screen closed before it landed: the next Needs you
     /// opened shows it (`owner_cards::dismiss_needs`).
     needs_said: Option<String>,
+    /// A Needs you dismiss is out: a Needs you opened meanwhile begins as sending, and takes its
+    /// answer when it lands.
+    needs_out: bool,
     /// When an open thread reads again by itself: every [`thread::EVERY`] seconds.
     thread_due: Option<f64>,
     /// What an edit lands in when its thread has closed under it.
@@ -299,6 +302,7 @@ impl State {
             due: None,
             opened: 0,
             needs_said: None,
+            needs_out: false,
             thread_due: None,
             spare: TextEdit::default(),
             going: HashMap::new(),
@@ -408,6 +412,10 @@ fn thread(screen: &Screen) -> bool {
 pub fn open_place(st: &mut State, mut screen: Screen) {
     if let Screen::Needs(n) = &mut screen {
         n.dismiss.line = st.needs_said.take().or(n.dismiss.line.take());
+        if st.needs_out {
+            n.dismiss.sending = true;
+            n.dismiss.line = Some("Sending".into());
+        }
     }
     if st.depth() == 1 {
         return push(st, screen);
