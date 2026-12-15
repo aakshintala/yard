@@ -165,6 +165,7 @@ impl World {
                 second_review: None,
                 close_issue: Default::default(),
                 limits: Default::default(),
+                host_marks: Default::default(),
             },
         };
         conductor.run(ticket).map_err(|halt| format!("{halt:?}"))
@@ -1282,6 +1283,7 @@ fn a_diagnosis_ends_through_the_tool_and_the_build_reads_its_handoff() {
             command: None,
             local: true,
             ci_job: None,
+            host: None,
             written: false,
             test_patch: None,
         })

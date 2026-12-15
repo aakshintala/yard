@@ -331,11 +331,13 @@ Spec 4.4 says the conductor "does not go up a rung on failure (#2)". That stays:
 
 ### 2c. A bug that reproduces only where the local check does not run
 
-The diagnosis says so with `local: false`, and `ci_job` names the CI check that runs where it fails, by the name GitHub shows for its check run (for this repo, `check-macos`).
+The diagnosis says so with `local: false`, and names where the fix is proven: `host`, a host in yardd's `[hosts]` that serves the repo and runs where the bug shows (for this repo's macOS bugs, the Mac), or else `ci_job`, the CI check that runs where it fails, by the name GitHub shows for its check run (for this repo, `check-macos`). The diagnose brief lists the hosts a ticket may be marked for and asks for one of them over a CI job, since a job that runs only on main proves nothing on the pull request (t-823). It names at most one of the two; `yard job end` refuses `host` with `ci_job` or with `local: true`.
 
 | Case | What the conductor does |
 |---|---|
 | `local: false`, `ci_job` named | Builds as usual. At the CI wait, once every check has completed with none failed, the check run named `ci_job` must have completed with conclusion `success`; a commit status of that name proves nothing, and where several check runs bear the name, one `success` is enough. `skipped` and `neutral` count as not failed for the CI wait (contracts.md), but they prove nothing, so a read with no check named `ci_job`, or one whose conclusion is not `success`, parks with `no_ci_job` at `wait_ci`, `seen` `the fix's proof, CI job <ci_job>, did not succeed on <7-char sha> (<conclusion or "absent">)`. Otherwise `wait_ci.done`: the named job's `success` is the proof. A job that runs only after merge, or only on another branch, is absent from the PR's head, so it parks here: the proof must be a job that runs on the pull request |
+| `local: false`, `host` named | The conductor marks the ticket `host:<host>`, as `yard ticket mark` does and with its refusals, in the transaction that records `diagnose.done`, and moves its placement there when it is placed elsewhere. A host in `[hosts]` that is not connected counts: the ticket waits under the `host:<host>` hold until it connects, since an asleep Mac should delay the fix, not park it. The build then runs on that host, where the reproduction is local, and the local check there is the proof: no CI job is required |
+| `local: false`, `host` named, not marked | The mark is refused (the host is not in `[hosts]`, does not list the repo, or takes only marked tickets and the ticket's text came from outside the team), or a role's hand mark names another host, which a diagnosis does not replace. Parks with `no_ci_job` at `diagnose`, `seen` `reproduces only where the local check does not run; the diagnosis names host <host>, and <ticket> was not marked for it: <why>`; for a hand mark, `<why>` names the marked host. A role fixes the cause, marks the ticket by hand and unparks with `--waive-proof`, or names a job. A hand mark that already names `<host>` changes nothing: the ticket builds there |
 | `local: false`, `ci_job` null | The repo has no job that runs where the bug shows. Parks with `no_ci_job` at `diagnose`, `seen` `reproduces only <where>; no CI job runs there` |
 
 `no_ci_job` is a new `ParkReason`. Who: the roles whose `parks` list holds it; surveyor, owner of the ticket, when none does: one of the two moves, waiving the proof, is a judgement about the ticket. Moves, each an explicit flag, never parsed from ruling text:
@@ -459,6 +461,7 @@ Each line of `contracts.md` or `spec.md` this design changes:
 | contracts.md Events | `unparked` | Adds `ruling` (decision name) and `findings` (ids), each absent when none; `not_a_gap` and `causes`, absent when none; `ci_job` and `waive_proof`, absent when none |
 | contracts.md Module map, `src/ports/git/mod.rs` | new | `Git::exists_on_base(repo, path)` |
 | contracts.md Events | `diagnose.done` | Adds `verdict`, `file`, `line`, `test`, `command`, `local`, `ci_job`, `ruled_out` |
+| contracts.md Events | `diagnose.done` | Adds `host` and `host_refused` (t-823) |
 | contracts.md Events | new | `diagnose.again` {`by`} |
 | contracts.md Events, reasons | `reason` list | Adds `spec_gap`, `cause_not_found`, `no_ci_job` |
 | contracts.md Events | `ticket.body_changed` | New: `old`, `ruling`, `by` |

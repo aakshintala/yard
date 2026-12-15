@@ -148,6 +148,7 @@ impl World {
                 second_review: None,
                 close_issue: Default::default(),
                 limits: Default::default(),
+                host_marks: Default::default(),
             },
         }
     }
@@ -276,6 +277,9 @@ fn done() -> Report {
 
 #[path = "end_to_end/rewritten.rs"]
 mod rewritten;
+
+#[path = "end_to_end/diagnose_hosts.rs"]
+mod diagnose_hosts;
 
 #[path = "end_to_end/ceilings_raise.rs"]
 mod ceilings_raise;

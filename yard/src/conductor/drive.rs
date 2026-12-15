@@ -159,6 +159,11 @@ pub struct Config {
     /// `[limits]` as they were when the pass began: a `yard set` during the
     /// pass is taken by the next one (settings.md, D-265-1).
     pub limits: crate::config::Limits,
+    /// Each host in `[hosts]` and why the ticket may not be marked for it,
+    /// `None` when it may, as `yard ticket mark` refuses: what the
+    /// diagnose step reads when a diagnosis names a host (review-rounds.md,
+    /// section 2c). A host not here is not in `[hosts]`.
+    pub host_marks: std::collections::BTreeMap<String, Option<String>>,
 }
 
 pub struct Conductor<'a> {

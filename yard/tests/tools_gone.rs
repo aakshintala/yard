@@ -123,6 +123,7 @@ fn a_first_start_whose_tools_are_gone_parks_job_failed_naming_the_version() {
             second_review: None,
             close_issue: Default::default(),
             limits: Default::default(),
+            host_marks: Default::default(),
         },
     };
     let outcome = conductor.run(ticket).unwrap().outcome;

@@ -135,6 +135,7 @@ impl Conductor<'_> {
             Step::Diagnose => {
                 let worktree = need(&facts.worktree, "a worktree")?;
                 let brief = self.with_earlier(brief, facts)?;
+                let brief = self.with_hosts(brief);
                 let (job, result) = job(JobKind::Diagnose, worktree, brief, Vec::new())?;
                 let JobOutput::Diagnosis(mut verdict) = result.output else {
                     return Err(unusable(step, JobKind::Diagnose, result));
@@ -182,12 +183,25 @@ impl Conductor<'_> {
                     }
                     *test_patch = Some(diff);
                 }
-                Event::Diagnosed {
+                let host = match &verdict {
+                    Diagnosis::Confirmed {
+                        local: false,
+                        host: Some(host),
+                        ..
+                    } => Some(host.clone()),
+                    _ => None,
+                };
+                let diagnosed = |host_refused| Event::Diagnosed {
                     job,
-                    report: result.log,
-                    verdict: Some(verdict),
+                    report: result.log.clone(),
+                    verdict: Some(verdict.clone()),
+                    host_refused,
                     node: self.job_node(ticket, facts, step, Brief::Diagnose),
+                };
+                if let Some(host) = host {
+                    return self.mark_diagnosed(ticket, &host, diagnosed);
                 }
+                diagnosed(None)
             }
             Step::Build => return self.build_step(at, brief),
             Step::Check => return self.check_step(at, brief),
@@ -563,5 +577,115 @@ impl Conductor<'_> {
             slot: None,
         };
         self.job(step, run, &spec, on)
+    }
+}
+
+impl Conductor<'_> {
+    /// A diagnose brief's list of the hosts the ticket may be marked for,
+    /// which its `reproduce.host` names (review-rounds.md, section 2c).
+    fn with_hosts(&self, brief: String) -> String {
+        let config = self.config();
+        let hosts: Vec<&str> = config
+            .host_marks
+            .iter()
+            .filter(|(_, refused)| refused.is_none())
+            .map(|(host, _)| host.as_str())
+            .collect();
+        let list = if hosts.is_empty() {
+            "No host can take this ticket: leave `reproduce.host` out.".to_string()
+        } else {
+            format!(
+                "These hosts can take this ticket: {}. Name one in `reproduce.host` only when \
+                 you know it runs where the bug shows.",
+                hosts.join(", ")
+            )
+        };
+        format!("{brief}\n\n## Hosts\n\n{list}\n")
+    }
+
+    /// A diagnosis that found the bug only on `host`'s platform: the
+    /// ticket is marked `host:<host>` as `yard ticket mark` marks it, and
+    /// moved there when it is placed on another, with the diagnosis in the
+    /// same transaction. Its local check there is the proof. A refused
+    /// mark, or a hand mark naming another host, goes into the diagnosis
+    /// instead, and the ticket parks `no_ci_job` at `diagnose`
+    /// (review-rounds.md, section 2c).
+    fn mark_diagnosed(
+        &self,
+        ticket: &Ticket,
+        host: &str,
+        diagnosed: impl Fn(Option<String>) -> Event,
+    ) -> Result<(), Halt> {
+        let refused = |why: String| {
+            Some(format!(
+                "the diagnosis names host {host}, and {} was not marked for it: {why}",
+                ticket.id
+            ))
+        };
+        // A role may have marked it while the diagnosis ran.
+        let ticket = &self.store.ticket(ticket.id)?;
+        let config = self.config();
+        let refusal = match (&ticket.host_mark, config.host_marks.get(host)) {
+            (Some(marked), _) if marked == host => None,
+            (Some(marked), _) => refused(format!(
+                "a role marked it host:{marked}, and a diagnosis does not replace a hand mark"
+            )),
+            (None, None) => refused(format!("host {host} is not in yardd's [hosts]")),
+            (None, Some(Some(why))) => refused(why.clone()),
+            (None, Some(None)) => None,
+        };
+        if refusal.is_some() {
+            return Ok(self.append(ticket.id, &diagnosed(refusal))?);
+        }
+        let record = diagnosed(None).to_record().map_err(StoreError::Json)?;
+        let from = std::cell::RefCell::new(None::<String>);
+        // One transaction under the claim: the diagnosis, then the mark or
+        // the move, which releases the claim.
+        let marked = self.store.append_held_if_then(
+            self.held(ticket.id),
+            |events| {
+                *from.borrow_mut() = placed(events).map(str::to_string);
+                Ok(Some(record))
+            },
+            |_| {
+                // The diagnose job ends with this write: a move refuses
+                // while it runs.
+                self.store.write_job_end_now(ticket.id)?;
+                let from = from.borrow();
+                match from.as_deref().filter(|from| *from != host) {
+                    // The diagnose job's own work is its test, which the
+                    // record carries: a stale save gives up nothing.
+                    Some(from) => {
+                        let mover = |from_branch| {
+                            self.store.move_placement(
+                                ticket.id,
+                                from,
+                                host,
+                                crate::store::YARDD,
+                                from_branch,
+                            )
+                        };
+                        match mover(false) {
+                            Err(StoreError::Refused { .. }) => mover(true).map(drop),
+                            moved => moved.map(drop),
+                        }
+                    }
+                    None if ticket.host_mark.is_none() => self
+                        .store
+                        .set_host_mark(ticket.id, Some(host), crate::store::YARDD)
+                        .map(drop),
+                    None => Ok(()),
+                }
+            },
+        );
+        let from = from.into_inner();
+        match marked {
+            Err(StoreError::Refused { reason, .. }) => {
+                Ok(self.append(ticket.id, &diagnosed(refused(reason)))?)
+            }
+            Err(error) => Err(Halt::Error(error.into())),
+            Ok(()) if from.as_deref().is_none_or(|from| from == host) => Ok(()),
+            Ok(()) => Err(Halt::Wait(Step::Build, Wait::Marked(host.to_string()))),
+        }
     }
 }

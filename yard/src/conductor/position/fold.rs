@@ -286,7 +286,10 @@ impl Facts {
                     facts.approvals.push((role.clone(), head.clone()));
                 }
                 Event::Diagnosed {
-                    report, verdict, ..
+                    report,
+                    verdict,
+                    host_refused,
+                    ..
                 } => {
                     if let Some(Diagnosis::NotFound { ruled_out }) = verdict {
                         for cause in ruled_out {
@@ -298,7 +301,14 @@ impl Facts {
                     facts.diagnosis = Some(report.clone());
                     facts.verdict = verdict.clone();
                     facts.cause_ruled = false;
+                    // A host's local check proves the fix once the ticket is
+                    // marked for it; refused, it is no proof.
                     (facts.proof_needed, facts.ci_job) = match verdict {
+                        Some(Diagnosis::Confirmed {
+                            local: false,
+                            host: Some(_),
+                            ..
+                        }) => (host_refused.is_some(), None),
                         Some(Diagnosis::Confirmed {
                             local: false,
                             ci_job,
@@ -306,6 +316,7 @@ impl Facts {
                         }) => (true, ci_job.clone()),
                         _ => (false, None),
                     };
+                    facts.host_refused = host_refused.clone();
                 }
                 // The diagnosis runs again: the one before it stands no more.
                 Event::DiagnoseAgain { .. } => {
@@ -316,6 +327,7 @@ impl Facts {
                     facts.diagnose_deep = true;
                     facts.proof_needed = false;
                     facts.ci_job = None;
+                    facts.host_refused = None;
                 }
                 // A capture is a ruling that more evidence is needed: the
                 // diagnosis runs again, on the ordinary list, once the next
@@ -327,6 +339,7 @@ impl Facts {
                     facts.diagnose_deep = false;
                     facts.proof_needed = false;
                     facts.ci_job = None;
+                    facts.host_refused = None;
                     facts.captures.push(*capture);
                 }
                 // A quiet close undone: the ticket starts again at its claim

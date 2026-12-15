@@ -260,6 +260,7 @@ pub(super) fn diagnosis_of(form: &serde_json::Value) -> Option<Diagnosis> {
                 command: text(&reproduce["command"]),
                 local: reproduce["local"].as_bool()?,
                 ci_job: text(&reproduce["ci_job"]),
+                host: text(&reproduce["host"]),
                 written: reproduce["written"].as_bool().unwrap_or(false),
                 test_patch: None,
             })

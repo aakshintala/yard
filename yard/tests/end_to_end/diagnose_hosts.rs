@@ -1,0 +1,201 @@
+//! t-823, review-rounds.md section 2c: a bug that reproduces only on a
+//! host's platform is marked for that host and builds there, its local
+//! check the proof; a mark that cannot be made parks `no_ci_job`.
+
+use std::collections::BTreeMap;
+
+use yard::ports::job_runner::Diagnosis;
+
+use super::*;
+
+/// A diagnosis that finds the bug only on `host`'s platform, or, with
+/// none, only where no host or CI job runs.
+fn mac_only(world: &World, host: Option<&str>) {
+    world.jobs.script(
+        JobKind::Diagnose,
+        JobState::Succeeded,
+        JobOutput::Diagnosis(Diagnosis::Confirmed {
+            file: "src/window.rs".to_string(),
+            line: 88,
+            test: Some("window::lays_out_after_size".to_string()),
+            command: None,
+            local: false,
+            ci_job: None,
+            host: host.map(str::to_string),
+            written: false,
+            test_patch: None,
+        }),
+    );
+}
+
+/// The pass of a conductor on `on`, with `marks` as the hosts in
+/// `[hosts]` and why the ticket may not be marked for each.
+fn run_on(world: &World, ticket: TicketId, on: &str, marks: &[(&str, Option<&str>)]) -> Report {
+    let mut conductor = world.conductor(&format!("run@{on}"));
+    conductor.config.host = on.to_string();
+    conductor.config.host_marks = marks
+        .iter()
+        .map(|(host, why)| (host.to_string(), why.map(str::to_string)))
+        .collect::<BTreeMap<_, _>>();
+    conductor.run(ticket).unwrap()
+}
+
+fn parked_seen(report: Report) -> String {
+    let Outcome::Park(report) = report.outcome else {
+        panic!("expected a park, got {:?}", report.outcome);
+    };
+    assert_eq!(report.step, Step::Diagnose);
+    assert_eq!(report.reason, ParkReason::NoCiJob);
+    report.seen
+}
+
+#[test]
+fn a_mac_only_bug_on_the_mac_is_marked_and_built_there_with_no_park() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Bug, &[]);
+    mac_only(&world, Some("mac"));
+
+    assert_eq!(run_on(&world, ticket, "mac", &[("mac", None)]), done());
+
+    let record = world.record(ticket);
+    assert_eq!(
+        record[2..5],
+        ["diagnose.done", "ticket.marked", "build.done"]
+    );
+    assert!(!record.iter().any(|name| name == "parked"), "{record:?}");
+    let row = world.store.ticket(ticket).unwrap();
+    assert_eq!(row.host_mark.as_deref(), Some("mac"));
+}
+
+/// D-823-2 (2): a host in `[hosts]` that is not connected still counts:
+/// the ticket is marked and moved, and waits under its `host:` hold.
+#[test]
+fn a_mac_only_bug_elsewhere_moves_to_the_mac_even_when_it_is_away() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Bug, &[]);
+    mac_only(&world, Some("mac"));
+
+    let report = run_on(&world, ticket, "test-host", &[("mac", None)]);
+
+    assert_eq!(
+        report.outcome,
+        Outcome::Wait {
+            step: Step::Build,
+            on: Wait::Marked("mac".to_string()),
+        }
+    );
+    let events = world.store.events(ticket).unwrap();
+    let moved = events
+        .iter()
+        .find(|event| event.name == "placement.moved")
+        .expect("a move");
+    assert_eq!(moved.payload["from"], "test-host");
+    assert_eq!(moved.payload["to"], "mac");
+    assert_eq!(yard::dispatcher::placed(&events), Some("mac"));
+    let row = world.store.ticket(ticket).unwrap();
+    assert_eq!(row.host_mark.as_deref(), Some("mac"));
+    assert!(!world.record(ticket).iter().any(|name| name == "parked"));
+    assert_eq!(world.job_kinds(), [JobKind::Questions, JobKind::Diagnose]);
+}
+
+#[test]
+fn a_mac_only_bug_with_no_mac_host_parks_as_before() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Bug, &[]);
+    mac_only(&world, None);
+
+    let seen = parked_seen(run_on(&world, ticket, "test-host", &[]));
+
+    assert_eq!(
+        seen,
+        "reproduces only where the local check does not run; no CI job runs there"
+    );
+    assert_eq!(world.store.ticket(ticket).unwrap().host_mark, None);
+}
+
+/// D-823-2 (1): a refused mark parks, naming the host and the refusal.
+#[test]
+fn a_refused_mark_parks_naming_the_host_and_why() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Bug, &[]);
+    mac_only(&world, Some("mac"));
+
+    let report = run_on(
+        &world,
+        ticket,
+        "test-host",
+        &[("mac", Some("mac does not list example/widgets"))],
+    );
+
+    assert_eq!(
+        parked_seen(report),
+        format!(
+            "reproduces only where the local check does not run; the diagnosis names host \
+             mac, and {ticket} was not marked for it: mac does not list example/widgets"
+        )
+    );
+    assert_eq!(world.store.ticket(ticket).unwrap().host_mark, None);
+    let events = world.store.events(ticket).unwrap();
+    assert!(!events.iter().any(|event| event.name == "placement.moved"));
+}
+
+/// A host not in `[hosts]` is refused the same way.
+#[test]
+fn a_host_not_in_hosts_parks() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Bug, &[]);
+    mac_only(&world, Some("mac"));
+
+    let seen = parked_seen(run_on(&world, ticket, "test-host", &[]));
+
+    assert!(
+        seen.ends_with("host mac is not in yardd's [hosts]"),
+        "{seen}"
+    );
+}
+
+/// D-823-2 (3): a hand mark naming another host stays, and the ticket
+/// parks naming both hosts.
+#[test]
+fn a_hand_mark_for_another_host_stays_and_parks() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Bug, &[]);
+    world
+        .store
+        .set_host_mark(ticket, Some("test-host"), "switchyard")
+        .unwrap();
+    mac_only(&world, Some("mac"));
+
+    let seen = parked_seen(run_on(
+        &world,
+        ticket,
+        "test-host",
+        &[("mac", None), ("test-host", None)],
+    ));
+
+    assert!(seen.contains("the diagnosis names host mac"), "{seen}");
+    assert!(seen.contains("a role marked it host:test-host"), "{seen}");
+    let row = world.store.ticket(ticket).unwrap();
+    assert_eq!(row.host_mark.as_deref(), Some("test-host"));
+}
+
+/// D-823-2 (3): a hand mark that already names the diagnosed host changes
+/// nothing, and the ticket builds there.
+#[test]
+fn a_hand_mark_for_the_diagnosed_host_builds_there() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Bug, &[]);
+    world
+        .store
+        .set_host_mark(ticket, Some("mac"), "switchyard")
+        .unwrap();
+    mac_only(&world, Some("mac"));
+
+    assert_eq!(run_on(&world, ticket, "mac", &[("mac", None)]), done());
+
+    let row = world.store.ticket(ticket).unwrap();
+    assert_eq!(row.host_mark.as_deref(), Some("mac"));
+    let events = world.store.events(ticket).unwrap();
+    assert!(!events.iter().any(|event| event.name == "placement.moved"));
+    assert!(!world.record(ticket).iter().any(|name| name == "parked"));
+}

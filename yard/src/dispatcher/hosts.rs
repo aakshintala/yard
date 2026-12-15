@@ -188,6 +188,68 @@ pub fn only_marked(config: &Config, shared: &Shared, host: &str) -> bool {
             .is_none_or(|capacity| capacity.only_marked)
 }
 
+/// Why `ticket` may not be marked `host:<host>`, or `None` when it may
+/// (identities.md section 3): a host not in `[hosts]`, and, for a host
+/// whose worker has said what it takes, a repo it does not list or an
+/// `outside` ticket for a host that takes only marked tickets. `yard ticket
+/// mark` refuses on it, and so does the conductor's mark of a diagnosed
+/// host (review-rounds.md, section 2c). With no `shared`, no worker has
+/// been heard.
+pub fn mark_refusal(
+    config: &Config,
+    shared: Option<&Shared>,
+    host: &str,
+    ticket: &Ticket,
+) -> Option<String> {
+    if !config.hosts.contains_key(host) {
+        return Some(format!("host {host} is not in yardd's [hosts]"));
+    }
+    // A worker's repos and `only_marked` are known once it has sent its
+    // `capacity`; a host in this process lists every repo.
+    // An in-process host takes every ticket, marked or not.
+    let (serves, only_marked) = match (config.remote(host), shared) {
+        (false, _) => (config.repos.contains_key(&ticket.repo), false),
+        (true, None) => return None,
+        (true, Some(shared)) => {
+            let heard = shared
+                .workers
+                .get(host)
+                .and_then(|connection| connection.capacity())
+                .is_some();
+            if !heard {
+                return None;
+            }
+            let serves = serves(config, shared, host, &ticket.repo);
+            (serves, only_marked(config, shared, host))
+        }
+    };
+    if !serves {
+        return Some(format!("{host} does not list {}", ticket.repo));
+    }
+    if ticket.outside && only_marked {
+        return Some(format!(
+            "{host} takes only marked tickets, and {}'s text came from outside the team",
+            ticket.id
+        ));
+    }
+    None
+}
+
+/// Each host in `[hosts]` and why `ticket` may not be marked for it, `None`
+/// when it may ([`mark_refusal`]): what the conductor reads when a
+/// diagnosis names a host (review-rounds.md, section 2c).
+pub fn mark_refusals(
+    config: &Config,
+    shared: Option<&Shared>,
+    ticket: &Ticket,
+) -> std::collections::BTreeMap<String, Option<String>> {
+    config
+        .hosts
+        .keys()
+        .map(|host| (host.clone(), mark_refusal(config, shared, host, ticket)))
+        .collect()
+}
+
 /// Why `ticket` may not be claimed on `host` under the host marks
 /// (identities.md section 3), or `None` when it may: a ticket marked for a
 /// host runs on no other, and a host that takes only marked tickets takes

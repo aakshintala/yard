@@ -601,6 +601,11 @@ pub(super) fn run_pass(
                 .unwrap_or_default(),
             limits: crate::settings::in_force(env.config, env.store)
                 .map_or(env.config.limits, |now| now.limits),
+            host_marks: crate::dispatcher::mark_refusals(
+                env.config,
+                None,
+                &env.store.ticket(ticket)?,
+            ),
         },
     };
     outcome(&conductor.run(ticket)?)
@@ -673,6 +678,10 @@ pub(super) fn waiting_on(wait: &Wait) -> String {
             "GitHub still reports a conflict with main that is already merged".to_string()
         }
         Wait::MainRed(failed) => format!("main is red, and what fails is main's: {failed}"),
+        Wait::Marked(host) => format!(
+            "the diagnosis found the bug only on {host}'s platform: marked host:{host}, \
+             and it builds there"
+        ),
         Wait::Fenced => "review trust was turned on during the pass: the next pass reads \
                          the record again"
             .to_string(),

@@ -118,6 +118,12 @@ pub enum Wait {
     /// it posted `yard/review` or merged: it did neither, and the next pass
     /// reads afresh (identities.md, the amendment of 2026-12-06).
     Fenced,
+    /// The diagnosis found the bug shows only on the named host's
+    /// platform, and the ticket was marked for that host and moved there:
+    /// this pass ends, and its build runs there (review-rounds.md, section
+    /// 2c). Until that host's lane takes it, it waits under the
+    /// `host:<name>` hold, as any marked ticket does.
+    Marked(String),
 }
 
 /// Why the conductor left the common path.

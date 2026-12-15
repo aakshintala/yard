@@ -924,6 +924,7 @@ impl World {
                 job: self.job(),
                 report: "logs/diagnose.log".to_string(),
                 verdict: None,
+                host_refused: None,
                 node: None,
             },
             Step::Build => {
@@ -1239,6 +1240,7 @@ fn any_event(rng: &mut Rng) -> Event {
             job,
             report: "logs/d.log".to_string(),
             verdict: None,
+            host_refused: None,
             node: None,
         },
         4 => Event::Built {

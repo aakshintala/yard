@@ -172,6 +172,7 @@ impl World {
                 second_review: None,
                 close_issue: Default::default(),
                 limits: Default::default(),
+                host_marks: Default::default(),
             },
         };
         conductor.run(ticket).map(|report| report.outcome)

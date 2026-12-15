@@ -534,7 +534,7 @@ fn evidence_faults(value: &Value) -> Vec<String> {
 fn reproduce_faults(value: &Value) -> Vec<String> {
     let Some(map) = value.as_object() else {
         return vec![
-            "`reproduce`: must be an object with `test`, `command`, `local` and `ci_job`"
+            "`reproduce`: must be an object with `test`, `command`, `local`, `ci_job` and `host`"
                 .to_string(),
         ];
     };
@@ -544,7 +544,7 @@ fn reproduce_faults(value: &Value) -> Vec<String> {
             .and_then(Value::as_str)
             .is_some_and(|text| !text.trim().is_empty())
     };
-    for key in ["test", "command", "ci_job"] {
+    for key in ["test", "command", "ci_job", "host"] {
         if !matches!(
             map.get(key),
             None | Some(Value::Null) | Some(Value::String(_))
@@ -562,6 +562,11 @@ fn reproduce_faults(value: &Value) -> Vec<String> {
             "`reproduce.local`: required, true or false: whether it fails where the local check runs"
                 .to_string(),
         );
+    }
+    // A host's local check proves a fix in place of a CI job, for a cause
+    // that fails elsewhere only (review-rounds.md, section 2c).
+    if given("host") && (given("ci_job") || map.get("local") == Some(&Value::Bool(true))) {
+        faults.push("`reproduce.host`: only with `local: false` and no `ci_job`".to_string());
     }
     // A test the diagnosis wrote (review-rounds.md, section 2e): named in
     // `test`, and the only reproduction.
@@ -583,7 +588,7 @@ fn reproduce_faults(value: &Value) -> Vec<String> {
         Some(_) => faults.push("`reproduce.written`: true, or absent".to_string()),
     }
     for key in map.keys() {
-        if !["test", "command", "local", "ci_job", "written"].contains(&key.as_str()) {
+        if !["test", "command", "local", "ci_job", "host", "written"].contains(&key.as_str()) {
             faults.push(format!("`reproduce.{key}`: not a field of `reproduce`"));
         }
     }
@@ -1525,6 +1530,18 @@ mod tests {
         let mut written = confirmed.clone();
         written["reproduce"]["written"] = json!(true);
         assert!(validate("diagnose", "done", &written.to_string()).is_ok());
+        let mut on_host = confirmed.clone();
+        on_host["reproduce"]["local"] = json!(false);
+        on_host["reproduce"]["host"] = json!("mac");
+        assert!(validate("diagnose", "done", &on_host.to_string()).is_ok());
+        let host_fault = "`reproduce.host`: only with `local: false` and no `ci_job`";
+        let mut with_ci_job = on_host.clone();
+        with_ci_job["reproduce"]["ci_job"] = json!("check-macos");
+        let mut here = on_host.clone();
+        here["reproduce"]["local"] = json!(true);
+        for form in [with_ci_job, here] {
+            assert!(faults("diagnose", "done", &form).contains(&host_fault.to_string()));
+        }
         let without = |key: &str| {
             let mut form = confirmed.clone();
             form.as_object_mut().unwrap().remove(key);

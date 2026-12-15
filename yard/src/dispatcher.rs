@@ -80,8 +80,8 @@ use admits::{host_lanes_between, lanes_in_use};
 use hosts::resume_with;
 pub use hosts::{
     Fit, JobCaps, apply_caps, apply_review_job_cap, caps, connected, in_flight, job_caps,
-    mark_bars, only_marked, only_marked_hosts, pinned, place_ready, placement, running_jobs,
-    serves,
+    mark_bars, mark_refusal, mark_refusals, only_marked, only_marked_hosts, pinned, place_ready,
+    placement, running_jobs, serves,
 };
 use hosts::{PIPELINE, Tiers, pipeline_rank, repo_lanes, resume_harness_wait};
 pub use main_fix::{Filed, MainRun, read_main_run};

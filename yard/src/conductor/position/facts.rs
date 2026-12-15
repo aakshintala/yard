@@ -54,6 +54,10 @@ pub struct Facts {
     /// The CI job that proves the fix: the diagnosis's `ci_job`, or the one
     /// a role named with `yard unpark --ci-job` since.
     pub ci_job: Option<String>,
+    /// The last diagnosis named a host whose local check proves the fix,
+    /// and the ticket could not be marked for it: why, as the `no_ci_job`
+    /// park at `diagnose` says it (review-rounds.md, section 2c).
+    pub host_refused: Option<String>,
     /// The newest commit on the branch: the build's, then each fix's or
     /// main merge's.
     pub head: Option<CommitSha>,

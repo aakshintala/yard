@@ -81,6 +81,7 @@ fn a_bug_is_diagnosed_before_it_is_built() {
         job: JobId(1),
         report: "logs/job-1.log".to_string(),
         verdict: None,
+        host_refused: None,
         node: None,
     });
     assert_eq!(bug(&events), Position::Run(Step::Build));
@@ -91,6 +92,7 @@ fn diagnosed(job: i64, verdict: Diagnosis) -> Event {
         job: JobId(job),
         report: format!("logs/job-{job}.log"),
         verdict: Some(verdict),
+        host_refused: None,
         node: None,
     }
 }
@@ -132,6 +134,7 @@ fn a_diagnosis_record_without_a_verdict_reads_as_confirmed() {
             command: Some("cargo test a".to_string()),
             local: false,
             ci_job: Some("check-macos".to_string()),
+            host: None,
             written: false,
             test_patch: None,
         },
@@ -284,6 +287,7 @@ fn platform_only(ci_job: Option<&str>) -> Event {
             command: None,
             local: false,
             ci_job: ci_job.map(str::to_string),
+            host: None,
             written: false,
             test_patch: None,
         },
@@ -472,10 +476,73 @@ fn a_platform_only_fix_waits_on_its_ci_job_succeeding() {
             command: None,
             local: true,
             ci_job: None,
+            host: None,
             written: false,
             test_patch: None,
         },
     );
     events.truncate(7);
     assert_eq!(bug(&events, &read_with(&[])), Position::Run(Step::WaitCi));
+}
+
+/// A platform-only cause the diagnosis proves on `host`, which the
+/// conductor marked the ticket for, or `refused` it.
+fn on_host(refused: Option<&str>) -> Event {
+    let Event::Diagnosed {
+        job,
+        report,
+        verdict: Some(Diagnosis::Confirmed {
+            file, line, test, ..
+        }),
+        node,
+        ..
+    } = platform_only(None)
+    else {
+        unreachable!()
+    };
+    Event::Diagnosed {
+        job,
+        report,
+        verdict: Some(Diagnosis::Confirmed {
+            file,
+            line,
+            test,
+            command: None,
+            local: false,
+            ci_job: None,
+            host: Some("mac".to_string()),
+            written: false,
+            test_patch: None,
+        }),
+        host_refused: refused.map(str::to_string),
+        node,
+    }
+}
+
+/// t-823, review-rounds.md section 2c: a cause proven on a host the
+/// ticket was marked for builds with no CI job, and through the CI wait
+/// with no proof job; a refused mark parks `no_ci_job` at `diagnose`
+/// naming why, and an unpark that waives the proof builds.
+#[test]
+fn a_platform_only_cause_on_a_marked_host_builds_and_a_refused_one_parks() {
+    let bug = |events: &[Event]| position(TicketKind::Bug.into(), events, None).position;
+    let events = vec![claimed(), asked(&[]), on_host(None)];
+    assert_eq!(bug(&events), Position::Run(Step::Build));
+    let facts = Facts::fold(&events);
+    assert!(!facts.proof_needed);
+    assert_eq!(facts.proof_job(), None);
+
+    let why = "the diagnosis names host mac, and t-1 was not marked for it: mac does not list r";
+    let mut events = vec![claimed(), asked(&[]), on_host(Some(why))];
+    assert_eq!(
+        bug(&events),
+        park(
+            Step::Diagnose,
+            ParkReason::NoCiJob,
+            format!("reproduces only where the local check does not run; {why}"),
+        )
+    );
+    events.push(parked(Step::Diagnose, ParkReason::NoCiJob));
+    events.push(unparked_proof(None, true));
+    assert_eq!(bug(&events), Position::Run(Step::Build));
 }

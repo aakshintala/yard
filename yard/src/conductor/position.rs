@@ -255,8 +255,14 @@ pub fn place(shape: Shape, facts: &Facts, pr: Option<&PrRead>) -> Derived {
             Step::Diagnose if facts.no_ci_job() && !facts.rerunning("diagnose") => park(
                 Step::Diagnose,
                 ParkReason::NoCiJob,
-                "reproduces only where the local check does not run; no CI job runs there"
-                    .to_string(),
+                match &facts.host_refused {
+                    Some(refused) => {
+                        format!("reproduces only where the local check does not run; {refused}")
+                    }
+                    None => "reproduces only where the local check does not run; \
+                             no CI job runs there"
+                        .to_string(),
+                },
             ),
             // A finding the host or a tool caused is no fix either: it waits
             // on the tooling role's repair, then on the verify run again. It

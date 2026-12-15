@@ -84,7 +84,8 @@ pub fn run_pass_on(
         pass: Some((ports.store, ticket)),
         red_main_holds: &red_main_holds,
     };
-    let repo = ports.store.ticket(ticket)?.repo;
+    let row = ports.store.ticket(ticket)?;
+    let repo = row.repo.clone();
     let need = |id: TicketId| {
         let now = live.map(crate::config::Live::get);
         gate::Need::of_ticket(now.as_deref().unwrap_or(config), ports.store, &repo, id)
@@ -120,7 +121,12 @@ pub fn run_pass_on(
         retry: Duration::from_secs(config.service.wait_secs),
         spend_factor: config.limits.spend_factor,
     };
-    let of = |config: &Config| conductor_config(config, &repo, host, &held_by);
+    // The hosts this ticket may be marked for, as `yard ticket mark` reads
+    // them, for a diagnosis that names one (review-rounds.md, section 2c).
+    let of = |config: &Config| conductor::Config {
+        host_marks: dispatcher::mark_refusals(config, Some(shared), &row),
+        ..conductor_config(config, &repo, host, &held_by)
+    };
     let cache: std::cell::RefCell<Option<(Arc<Config>, Rc<conductor::Config>)>> =
         Default::default();
     let fresh = || {
@@ -231,6 +237,7 @@ pub(super) fn conductor_config(
         second_review: settings.and_then(|repo| repo.second_review_gate()),
         close_issue: settings.map(|repo| repo.close_issue).unwrap_or_default(),
         limits: config.limits,
+        host_marks: Default::default(),
     }
 }
 

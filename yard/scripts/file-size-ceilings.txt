@@ -725,7 +725,8 @@
 # t-682: the main-check alert leads with the news, and its test pins the first line
 7414 yard/src/dispatcher.rs
 # t-682: blocked and question forms take a required one-line summary; the rule itself lives in stop_notice.rs
-1771 yard/src/store/handoffs.rs
+# t-823: a diagnosis's `reproduce` takes `host`, and its check and test grew this file
+1788 yard/src/store/handoffs.rs
 # t-682: declares the stop_notice module
 1585 yard/src/store/mod.rs
 # t-682: the conflict-repair report test checks the news-first line and the whole title last
@@ -1252,3 +1253,9 @@
 1786 yard/src/service/console.rs
 # t-728: the measure_build field in a test config put job_end.rs one line over
 2894 yard/tests/job_end.rs
+# t-823: a diagnosis's `host` and its record's `host_refused` in these tests' literals, and the conductor Config's host_marks
+2898 yard/tests/job_end.rs
+# t-823: the Diagnosed literals carry host_refused
+1970 yard/tests/position_fold.rs
+# t-823: the Confirmed diagnosis literals carry host
+2381 yard/src/cli/tests/parks.rs

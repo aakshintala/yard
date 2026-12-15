@@ -1638,13 +1638,14 @@ fn the_merge_brief_runs_the_check_and_the_touched_files_tests() {
 }
 
 /// t-553: `reproduce.local` means reproduced on the job's own host, and
-/// `ci_job` names the CI job whose environment it fails in.
+/// `ci_job` names the CI job whose environment it fails in. t-823: a host
+/// where the bug shows is preferred over a CI job.
 #[test]
 fn the_diagnose_brief_reads_local_as_reproduced_here() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs/diagnose.md");
     let brief = fs::read_to_string(path).unwrap();
     assert!(brief.contains(
-        "`local` (`true` when the failure reproduces on the host you ran on) and `ci_job` (when `local` is `false`, the CI job in this repo's workflow files whose environment it fails in, or `null` when none does)"
+        "`local` (`true` when the failure reproduces on the host you ran on), and when `local` is `false`, where the fix can be proven: `host`, a host from the Hosts section below that runs where the bug shows, or else `ci_job`, the CI job in this repo's workflow files whose environment it fails in and that runs on pull requests, or `null` when none does. Prefer a host"
     ));
     assert!(!brief.contains("local check runs"));
 }
