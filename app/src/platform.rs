@@ -29,6 +29,10 @@ pub enum PasskeyError {
 /// thread.
 pub trait Passkey: Send + Sync {
     fn get(&self, options: &Value) -> Result<Value, PasskeyError>;
+    /// Makes a new passkey on this device from the WebAuthn creation options `yardd` sends (its
+    /// `publicKey` object) and gives it as the page's `PublicKeyCredential.toJSON()` does. It
+    /// blocks as [`Passkey::get`] does.
+    fn create(&self, options: &Value) -> Result<Value, PasskeyError>;
 }
 
 /// A device with no passkey: Linux, and a run with no window.
@@ -39,6 +43,10 @@ impl Passkey for NoPasskey {
         Err(PasskeyError::Failed(
             "this device cannot use a passkey".into(),
         ))
+    }
+
+    fn create(&self, options: &Value) -> Result<Value, PasskeyError> {
+        self.get(options)
     }
 }
 
