@@ -1306,6 +1306,7 @@ mod files;
 mod hidden;
 mod parks;
 mod passkey;
+mod pause;
 mod phases;
 mod pictures;
 mod push;
