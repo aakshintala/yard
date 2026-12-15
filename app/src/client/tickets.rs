@@ -56,6 +56,39 @@ pub struct Ticket {
     /// The time of its latest event, in ms.
     #[serde(default)]
     pub updated_at: Option<i64>,
+    /// When it was filed, in ms.
+    #[serde(default)]
+    pub created_at: Option<i64>,
+    /// The host of a running ticket's newest run.
+    #[serde(default)]
+    pub host: Option<String>,
+    #[serde(default)]
+    pub park: Option<Park>,
+    #[serde(default)]
+    pub priority: Option<String>,
+    #[serde(default)]
+    pub priority_by: Option<String>,
+    #[serde(default)]
+    pub priority_why: Option<String>,
+    #[serde(default)]
+    pub priority_from: Option<String>,
+    #[serde(default)]
+    pub fixes_main: bool,
+    #[serde(default)]
+    pub fixes_main_by: Option<String>,
+    #[serde(default)]
+    pub fixes_main_why: Option<String>,
+}
+
+/// A parked ticket's open park.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Park {
+    pub taker: String,
+    #[serde(default)]
+    pub reason: String,
+    #[serde(default)]
+    pub cause: String,
+    pub since: i64,
 }
 
 impl Ticket {
@@ -86,6 +119,40 @@ impl Ticket {
 
     pub fn urgent(&self) -> bool {
         self.priority_effective.as_deref() == Some("urgent")
+    }
+
+    /// Why it is urgent, first that applies: its own level, its fix-for-main mark, or the ticket
+    /// whose level it inherits (console-api.md, the priority rule).
+    pub fn urgent_why(&self) -> String {
+        let by = |who: &Option<String>, why: &Option<String>| match (who, why) {
+            (Some(b), Some(w)) => format!("{b}: {w}"),
+            (Some(b), None) => b.clone(),
+            (None, Some(w)) => w.clone(),
+            (None, None) => String::new(),
+        };
+        if self.priority.as_deref() == Some("urgent") {
+            let said = by(&self.priority_by, &self.priority_why);
+            return if said.is_empty() {
+                "urgent".into()
+            } else {
+                format!("urgent, set by {said}")
+            };
+        }
+        if self.fixes_main {
+            let said = by(&self.fixes_main_by, &self.fixes_main_why);
+            return format!(
+                "urgent, marked as the fix for main{}",
+                if said.is_empty() {
+                    String::new()
+                } else {
+                    format!(" by {said}")
+                }
+            );
+        }
+        match &self.priority_from {
+            Some(from) => format!("urgent, as {from} is"),
+            None => "urgent".into(),
+        }
     }
 
     pub fn bug(&self) -> bool {

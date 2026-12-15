@@ -161,6 +161,11 @@ pub fn list(store: &Store) -> Result<Value, StoreError> {
         .into_iter()
         .map(|m| ((m.repo, m.name), m.rank))
         .collect();
+    // Each parked ticket's open park, for the row's taker, cause and age.
+    let mut parks: BTreeMap<TicketId, crate::store::Park> = BTreeMap::new();
+    for park in store.parks()? {
+        parks.entry(park.ticket).or_insert(park);
+    }
     let mut tickets = Vec::new();
     for read in read_all(store)? {
         let mut row = summary(&read, &effective);
@@ -179,8 +184,24 @@ pub fn list(store: &Store) -> Result<Value, StoreError> {
             .milestone
             .as_ref()
             .and_then(|name| ranks.get(&(ticket.repo.clone(), name.clone())));
+        // A running ticket's host: the host of its newest run.
+        let host = match read.group {
+            Some(Group::Flight) => store.runs(ticket.id)?.pop().map(|run| run.host),
+            _ => None,
+        };
+        let park = parks
+            .get(&ticket.id)
+            .filter(|_| read.group == Some(Group::Parked));
         let fields = json!({
             "state": state(&read, !holds.is_empty()),
+            "created_at": ticket.created_at.0,
+            "host": host,
+            "park": park.map(|park| json!({
+                "taker": park.taker,
+                "reason": park_words(&park.reason),
+                "cause": park.cause,
+                "since": park.since.0,
+            })),
             // A sweep is a task to the list: it filters by task or bug.
             "kind": if ticket.kind == TicketKind::Bug { "bug" } else { "task" },
             "pr": read.facts.pr.filter(|_| open).map(|pr| pr.0),

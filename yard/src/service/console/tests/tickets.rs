@@ -678,6 +678,18 @@ fn ticket_reads_give_each_group_with_the_fixtures_fields() {
     assert_eq!(listed(blocked)["blocked_by"], json!([ready.to_string()]));
     assert_eq!(listed(ready)["blocked_by"], json!([]));
     assert_eq!(listed(ready)["kind"], "task");
+    // Its filing time, apart from its latest event; a running ticket's host; a park's taker and
+    // age.
+    assert_eq!(
+        listed(flight)["created_at"],
+        world.store.ticket(flight).unwrap().created_at.0
+    );
+    assert_eq!(listed(flight)["host"], "box");
+    assert_eq!(listed(ready)["host"], Value::Null);
+    assert_eq!(listed(flight)["park"], Value::Null);
+    let park = &listed(parked)["park"];
+    assert_eq!(park["taker"], "surveyor");
+    assert!(park["since"].as_i64().unwrap() > 0, "{park}");
     assert_eq!(
         listed(flight)["updated_at"],
         world.store.events(flight).unwrap().last().unwrap().at.0

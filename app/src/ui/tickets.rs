@@ -1,19 +1,21 @@
 //! Tickets (console-api.md, Tickets, "The Tickets place"; ticket 29, D-713-1): every ticket, open
 //! or done, read from `GET /api/tickets`. Above the list, the tabs Open, Running, Parked and Done
 //! with counts, the text filter, the State, Labels, Milestone, Kind and Repo menus and the sort
-//! menu. They fold by the main column's width: under 1080 points the filter shortens, under 920
+//! menu. They fold by the width the list is drawn in: under 1080 points the filter shortens, under 920
 //! the four menus fold into one Filters menu, and under 760 the tabs fold into one menu and the
 //! filter into a search button. A menu is a menu under its pill from 900 points, else a sheet.
 //!
 //! It opens from the phone bar's Tickets tab and the Mac's left column, and from the ticket
 //! page's milestone and labels with only that filter set (`arrive`). A row opens the ticket's
-//! page at every width; the web console's second card is not built (app.md, Tickets in the app).
+//! page under 900 points; from 900 it opens a second card beside the list (`ticket::open_card`)
+//! with Open as a page and Close. The folds go by the width the list is drawn in (app.md,
+//! Tickets in the app).
 
 use rune::{El, ScrollSpec, TextEdit, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, Dialog, Kit, Menu, MenuItem, TextField};
 
 use super::ticket::{self, Kind};
-use super::{Device, Fit as _, Screen, State, WIDE, split};
+use super::{Device, Fit as _, Screen, State, WIDE};
 use crate::client::tickets::{self as client, Ticket};
 
 /// The widest the list is drawn, as the mock's column.
@@ -339,10 +341,10 @@ fn set_picker(uid: u64, pick: Option<Pick>) -> impl Fn(&mut State) + 'static {
     }
 }
 
-/// The main column's width: the window's under 900 points, else what the left column leaves.
+/// The width the list is drawn in: the column it is given (`ui::wide` passes what the left
+/// column and the second card leave), at most the list's own column.
 fn card(device: &Device) -> f32 {
-    let pane = device.pane[0];
-    if pane >= WIDE { pane - split::LEFT } else { pane }
+    device.pane[0].min(COLUMN)
 }
 
 /// The open ticket count before the done ones, by priority: urgent, then normal, then low.
@@ -667,10 +669,26 @@ fn day(at: i64) -> String {
 }
 
 /// What it is doing or waits on, and whether it is a park, drawn in the warning ink.
-fn doing(x: &Ticket) -> Option<(String, bool)> {
+fn doing(x: &Ticket, now: i64) -> Option<(String, bool)> {
     match state(x) {
-        Kind::Running => Some((x.position.clone(), false)),
-        Kind::Parked => Some((x.position.clone(), true)),
+        Kind::Running => Some((
+            match &x.host {
+                Some(h) if !x.position.is_empty() => format!("{} on {h}", x.position),
+                Some(h) => format!("on {h}"),
+                None => x.position.clone(),
+            },
+            false,
+        )),
+        Kind::Parked => Some((
+            match &x.park {
+                Some(p) => {
+                    let why = if p.cause.is_empty() { &x.position } else { &p.cause };
+                    format!("for {}: {why}, {}", p.taker, crate::time::ago(p.since, now))
+                }
+                None => x.position.clone(),
+            },
+            true,
+        )),
         Kind::Held => x.hold_until.map(|h| (format!("held until {}", day(h)), false)),
         Kind::Blocked => x
             .blocked_by
@@ -685,7 +703,7 @@ fn doing(x: &Ticket) -> Option<(String, bool)> {
 fn line(x: &Ticket, now: i64, k: &Kit) -> El {
     let quiet = |s: String| text(s).font(k.ty.small).color(k.c.text_muted);
     let mut second = row().w_full().gap(6.0).center_y().flex_wrap().child(quiet(x.id.clone()));
-    if let Some(at) = x.updated_at {
+    if let Some(at) = x.created_at.or(x.updated_at) {
         second = second.child(quiet(crate::time::ago(at, now)));
     }
     if let Some(pr) = x.pr {
@@ -693,7 +711,8 @@ fn line(x: &Ticket, now: i64, k: &Kit) -> El {
     }
     second = second.child(quiet(x.milestone.clone().unwrap_or_else(|| "no milestone".into())));
     if x.urgent() {
-        second = second.child(chip("urgent", k.c.warning.fg, k).label("urgent"));
+        let why = x.urgent_why();
+        second = second.child(chip("urgent", k.c.warning.fg, k).label(why.clone()).help(why));
     }
     for l in &x.labels {
         second = second.child(chip(l, k.c.success.fg, k));
@@ -706,6 +725,16 @@ fn line(x: &Ticket, now: i64, k: &Kit) -> El {
 
 /// A row: the mark, the title wrapping in full over the quiet line, and at the right what it is
 /// doing or waits on. Under 600 points that goes on a line of its own.
+/// A press on a row: from 900 points the ticket opens as the second card beside the list, else
+/// as a page over it.
+fn open_row(st: &mut State, id: String) {
+    if st.width.get() >= WIDE {
+        ticket::open_card(st, id);
+    } else {
+        ticket::open(st, id);
+    }
+}
+
 fn ticket_row(x: &Ticket, now: i64, narrow: bool, k: &Kit) -> El {
     let id = x.id.clone();
     let mut words = col()
@@ -714,7 +743,7 @@ fn ticket_row(x: &Ticket, now: i64, narrow: bool, k: &Kit) -> El {
         .gap(3.0)
         .child(text(x.title.clone()).font(k.ty.ui_medium).color(k.c.text_base).wrap())
         .child(line(x, now, k));
-    let meta = doing(x).map(|(w, park)| {
+    let meta = doing(x, now).map(|(w, park)| {
         let ink = if park { k.c.warning.fg } else { k.c.text_muted };
         text(w).font(k.ty.small).color(ink).wrap().key(format!("tickets-doing-{}", x.id))
     });
@@ -726,7 +755,7 @@ fn ticket_row(x: &Ticket, now: i64, narrow: bool, k: &Kit) -> El {
         .gap(10.0)
         .role("button")
         .label(format!("{} {}", x.id, x.title))
-        .on_press(move |st: &mut State| ticket::open(st, id.clone()))
+        .on_press(move |st: &mut State| open_row(st, id.clone()))
         .child(el().w(18.0).child(state(x).mark(k)));
     if narrow {
         words = words.children(meta);

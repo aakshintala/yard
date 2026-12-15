@@ -5,7 +5,7 @@ use rune::Runtime;
 use super::*;
 use crate::client::Fetch;
 use crate::fixtures::Fake;
-use crate::ui_tests::{KEPT, MAC, PHONE, WIDE, compare, has, home_settled, kept, read, runtime, texts, until};
+use crate::ui_tests::{KEPT, MAC, PHONE, WIDE, NOW, compare, has, home_settled, kept, read, runtime, texts, until};
 
 /// The width the ticket's rendered tests name for the Mac.
 const WIDEST: (f32, f32) = (1280.0, 800.0);
@@ -210,16 +210,126 @@ fn a_menu_is_a_sheet_on_the_phone() {
     assert!(shows(&rt, "Recently updated ▾"), "{:?}", texts(&rt));
 }
 
+fn ticket_ready(st: &State, id: &str) -> bool {
+    matches!(st.top(), Screen::Ticket(t) if t.id == id && !matches!(t.read, super::super::ticket::Read::Loading))
+}
+
 #[test]
-fn a_row_opens_the_ticket_page_and_back_returns_to_the_list() {
-    for size in [PHONE, WIDE] {
-        let mut rt = listed(size);
-        click(&mut rt, "tickets-row-t-55");
-        until(&mut rt, |st| matches!(st.top(), Screen::Ticket(t) if !matches!(t.read, super::super::ticket::Read::Loading)));
-        assert!(read(&mut rt, |st| matches!(st.top(), Screen::Ticket(t) if t.id == "t-55")));
-        click(&mut rt, "back");
-        assert!(read(&mut rt, |st| matches!(st.top(), Screen::Tickets(_))));
-    }
+fn a_row_opens_the_ticket_page_below_900_and_back_returns_to_the_list() {
+    let mut rt = listed(PHONE);
+    click(&mut rt, "tickets-row-t-55");
+    until(&mut rt, |st| ticket_ready(st, "t-55"));
+    assert!(!has(&rt, "ticket-close"));
+    click(&mut rt, "back");
+    assert!(read(&mut rt, |st| matches!(st.top(), Screen::Tickets(_))));
+}
+
+#[test]
+fn from_900_a_row_opens_a_card_beside_the_list_that_closes_or_opens_as_a_page() {
+    let mut rt = listed(WIDE);
+    click(&mut rt, "tickets-row-t-55");
+    until(&mut rt, |st| ticket_ready(st, "t-55"));
+    // The list stays drawn beside the card.
+    assert!(has(&rt, "card") && has(&rt, "ticket-close") && has(&rt, "ticket-page"));
+    assert!(has(&rt, "tickets-row-t-55"), "{:?}", texts(&rt));
+    assert!(!has(&rt, "back"));
+    // Another row replaces the card.
+    let other = rows(&rt).into_iter().find(|r| r != "t-55").unwrap();
+    click(&mut rt, &format!("tickets-row-{other}"));
+    until(&mut rt, |st| matches!(st.top(), Screen::Ticket(t) if t.id == other && !matches!(t.read, super::super::ticket::Read::Loading)));
+    assert!(has(&rt, "card"));
+        click(&mut rt, "ticket-close");
+    assert!(read(&mut rt, |st| matches!(st.top(), Screen::Tickets(_))));
+    assert!(!has(&rt, "card"));
+    // Open as a page: the same ticket fills the window with a Back.
+    click(&mut rt, "tickets-row-t-55");
+    until(&mut rt, |st| ticket_ready(st, "t-55"));
+    click(&mut rt, "ticket-page");
+    assert!(!has(&rt, "card") && !has(&rt, "ticket-close") && has(&rt, "back"));
+    assert!(read(&mut rt, |st| ticket_ready(st, "t-55")));
+    click(&mut rt, "back");
+    assert!(read(&mut rt, |st| matches!(st.top(), Screen::Tickets(_))));
+}
+
+#[test]
+fn the_folds_follow_the_width_the_list_is_drawn_in() {
+    // A window of 1100 with the left column at 300 draws the list 800 wide: the menus fold.
+    let mut rt = listed(MAC);
+    assert!(has(&rt, "tickets-filters") && !has(&rt, "tickets-labels"));
+    // Narrowed to 180 the list is 920 wide: the four menus show.
+    rt.update(|st, _| st.widths.left = 180.0);
+    rt.frame(1.0 / 60.0);
+    rt.frame(1.0 / 60.0);
+    assert!(has(&rt, "tickets-labels") && has(&rt, "tickets-kind") && !has(&rt, "tickets-filters"));
+    // Widened to 340 it is 760 wide: folded again, the tabs still showing.
+    rt.update(|st, _| st.widths.left = 340.0);
+    rt.frame(1.0 / 60.0);
+    rt.frame(1.0 / 60.0);
+    assert!(has(&rt, "tickets-filters") && has(&rt, "tickets-tab-open"));
+    // A card beside the list takes its share: at 1280 the list is 1280-300-560 = 420 wide, so
+    // the tabs fold into one menu, while with no card it is 980 wide and nothing folds.
+    let mut rt = listed(WIDEST);
+    assert!(has(&rt, "tickets-labels") && has(&rt, "tickets-tab-open"));
+    click(&mut rt, "tickets-row-t-55");
+    until(&mut rt, |st| ticket_ready(st, "t-55"));
+    assert!(has(&rt, "tickets-filters") && !has(&rt, "tickets-labels"), "{:?}", texts(&rt));
+    // The list's own width is capped at 1000 however wide the window.
+    let mut rt = listed((1800.0, 900.0));
+    rt.update(|st, _| st.widths.left = 180.0);
+    rt.frame(1.0 / 60.0);
+    assert!(has(&rt, "tickets-labels"));
+}
+
+#[test]
+fn a_running_row_shows_its_host_and_a_parked_row_its_taker_and_park_age() {
+    let mut rt = listed(WIDEST);
+    let rows_of = |rt: &mut Runtime<State>| read(rt, |st| match &top(st).unwrap().read {
+        Read::Ready(v) => v.clone(),
+        _ => vec![],
+    });
+    let all = rows_of(&mut rt);
+    let running = all.iter().find(|x| x.id == "t-44").unwrap();
+    assert_eq!(doing(running, NOW).unwrap().0.rsplit(" on ").next(), Some("mac"));
+    let parked = all.iter().find(|x| x.id == "t-49").unwrap();
+    let (words, warn) = doing(parked, NOW).unwrap();
+    assert!(warn && words.starts_with("for surveyor: questions, "), "{words}");
+    assert!(words.ends_with(&crate::time::ago(parked.park.as_ref().unwrap().since, NOW)), "{words}");
+    // The same words are drawn on the rows.
+    let drawn = texts(&rt);
+    assert!(drawn.iter().any(|t| t.contains("on mac")), "{drawn:?}");
+    assert!(drawn.iter().any(|t| t.contains("for surveyor: questions, ") && t.ends_with("ago")), "{drawn:?}");
+    click(&mut rt, "tickets-tab-parked");
+    assert!(texts(&rt).iter().any(|t| t.contains("for flywheel: merge conflict, ")));
+}
+
+#[test]
+fn a_row_ages_from_when_it_was_filed_not_its_latest_event() {
+    let mut rt = listed(WIDEST);
+    let x = read(&mut rt, |st| match &top(st).unwrap().read {
+        Read::Ready(v) => v.iter().find(|x| x.id == "t-47").cloned(),
+        _ => None,
+    })
+    .unwrap();
+    let made = crate::time::ago(x.created_at.unwrap(), NOW);
+    let touched = crate::time::ago(x.updated_at.unwrap(), NOW);
+    assert_ne!(made, touched);
+    let drawn = texts(&rt);
+    assert!(drawn.contains(&made), "{made}: {drawn:?}");
+}
+
+#[test]
+fn the_urgent_chip_says_why_to_a_screen_reader_and_in_a_tooltip() {
+    let mut rt = listed(WIDEST);
+    let rows: Vec<Ticket> = read(&mut rt, |st| match &top(st).unwrap().read {
+        Read::Ready(v) => v.clone(),
+        _ => vec![],
+    });
+    let own = rows.iter().find(|x| x.id == "t-52").unwrap().urgent_why();
+    assert_eq!(own, "urgent, set by surveyor: the backup test fails every ticket's check");
+    let inherited = rows.iter().find(|x| x.id == "t-47").unwrap().urgent_why();
+    assert_eq!(inherited, "urgent, as t-52 is");
+    let labels: Vec<String> = rt.elements().into_iter().filter_map(|e| e.label).collect();
+    assert!(labels.contains(&own) && labels.contains(&inherited), "{labels:?}");
 }
 
 #[test]

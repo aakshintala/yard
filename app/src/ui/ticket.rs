@@ -32,6 +32,8 @@ pub struct Ticket {
     pub line: Option<String>,
     /// The roles' marks and pictures, from Home's nav when the page opened and each read since.
     nav: Option<Nav>,
+    /// Opened from the Tickets list as the second card beside it, not as a page.
+    card: bool,
 }
 
 pub enum Read {
@@ -45,6 +47,26 @@ pub enum Read {
 
 /// Opens ticket `id`'s page over what is drawn, and reads it.
 pub fn open(st: &mut State, id: String) {
+    open_as(st, id, false);
+}
+
+/// Opens ticket `id` as the second card beside the Tickets list, in place of one already open
+/// there (console-api.md, "The Tickets place", A press).
+pub(super) fn open_card(st: &mut State, id: String) {
+    if matches!(st.top(), Screen::Ticket(t) if t.card) {
+        super::back(st);
+    }
+    open_as(st, id, true);
+}
+
+impl Ticket {
+    /// Whether it is the second card beside the Tickets list.
+    pub(super) fn card(&self) -> bool {
+        self.card
+    }
+}
+
+fn open_as(st: &mut State, id: String, card: bool) {
     let Some(origin) = st.kept() else { return };
     let nav = home::nav(st).cloned();
     let page = Ticket {
@@ -58,6 +80,7 @@ pub fn open(st: &mut State, id: String) {
         more: false,
         line: None,
         nav,
+        card,
     };
     super::push(st, Screen::Ticket(page));
     let at = *st.nav.top();
@@ -328,6 +351,28 @@ pub fn view(t: &Ticket, k: &Kit, back: bool, device: &Device) -> El {
             .min_w(0.0)
             .key("ticket-id"),
     );
+    if t.card && !back {
+        let at = t.at;
+        bar = bar
+            .child(
+                Button::new("Open as a page")
+                    .variant(ButtonVariant::Ghost)
+                    .on_press(move |st: &mut State| {
+                        if let Some(t) = find(st, at) {
+                            t.card = false;
+                        }
+                    })
+                    .build(k)
+                    .key("ticket-page"),
+            )
+            .child(
+                Button::new("Close")
+                    .variant(ButtonVariant::Ghost)
+                    .on_press(super::back)
+                    .build(k)
+                    .key("ticket-close"),
+            );
+    }
     let page = col().key("ticket").w_full().h_full().child(bar);
     let d = match &t.read {
         Read::Ready(d) => d,

@@ -16,48 +16,48 @@ tickets-list "" 0 87 390 691 bg=#e0e0e0 ink=#202020
 - "○" 16 99 12 41 bg=#c0c0c0 ink=#606060 label="Ready"
 - "Status bar shows the git branch of the focused pane" 44 99 330 20 bg=#c0c0c0 ink=#202020
 - "t-58" 44 125 22 12 bg=#c0c0c0 ink=#404040
-- "7 hours ago" 72 125 61 12 bg=#c0c0c0 ink=#404040
-- "no milestone" 139 125 66 12 bg=#c0c0c0 ink=#404040
-- "area:status" 212 122 72 18 bg=#c0c0c0 ink=#006020
+- "5 days ago" 72 125 57 12 bg=#c0c0c0 ink=#404040
+- "no milestone" 135 125 66 12 bg=#c0c0c0 ink=#404040
+- "area:status" 207 122 72 18 bg=#c0c0c0 ink=#006020
 - "◌" 16 165 9 50 bg=#c0c0c0 ink=#404040 label="Held"
 - "Tab titles follow the shell's working directory" 44 165 330 20 bg=#c0c0c0 ink=#202020
 - "t-57" 44 188 21 12 bg=#c0c0c0 ink=#404040
-- "9 hours ago" 71 188 62 12 bg=#c0c0c0 ink=#404040
-- "v0.5" 139 188 22 12 bg=#c0c0c0 ink=#404040
+- "4 days ago" 71 188 58 12 bg=#c0c0c0 ink=#404040
+- "v0.5" 135 188 22 12 bg=#c0c0c0 ink=#404040
 - "held until 17 Dec" 44 203 330 12 bg=#c0c0c0 ink=#404040
 tickets-row-t-55 "" 0 308 390 59 bg=#e0e0e0 ink=#202020 label="t-55 Copy mode: select a whole word on double press"
 - "◉" 16 611 9 56 bg=#c0c0c0 ink=#202020 label="Running"
 - "Scrollback search keeps the current match in view" 44 611 330 20 bg=#c0c0c0 ink=#202020
 - "t-47" 44 637 22 12 bg=#c0c0c0 ink=#404040
-- "just now" 72 637 44 12 bg=#c0c0c0 ink=#404040
-- "v0.4" 121 637 23 12 bg=#c0c0c0 ink=#404040
-- "urgent" 150 634 48 18 bg=#c0c0c0 ink=#604000 label="urgent"
-- "area:search" 204 634 75 18 bg=#c0c0c0 ink=#006020
-- "building" 44 655 330 12 bg=#c0c0c0 ink=#404040
+- "7 days ago" 72 637 57 12 bg=#c0c0c0 ink=#404040
+- "v0.4" 134 637 23 12 bg=#c0c0c0 ink=#404040
+- "urgent" 164 634 48 18 bg=#c0c0c0 ink=#604000 label="urgent, as t-52 is"
+- "area:search" 217 634 75 18 bg=#c0c0c0 ink=#006020
+- "building on box" 44 655 330 12 bg=#c0c0c0 ink=#404040
 - "◉" 16 692 9 56 bg=#c0c0c0 ink=#202020 label="Running"
 - "Replay a Mac lane's events after a network break" 44 692 330 20 bg=#c0c0c0 ink=#202020
 - "t-44" 44 718 23 12 bg=#c0c0c0 ink=#404040
-- "just now" 73 718 44 12 bg=#c0c0c0 ink=#404040
-- "#49" 122 718 21 12 bg=#c0c0c0 ink=#404040
-- "Lanes" 149 718 31 12 bg=#c0c0c0 ink=#404040
-- "improve" 186 715 56 18 bg=#c0c0c0 ink=#006020
-- "review round 2" 44 736 330 12 bg=#c0c0c0 ink=#404040
+- "4 days ago" 73 718 58 12 bg=#c0c0c0 ink=#404040
+- "#49" 136 718 21 12 bg=#c0c0c0 ink=#404040
+- "Lanes" 163 718 31 12 bg=#c0c0c0 ink=#404040
+- "improve" 200 715 56 18 bg=#c0c0c0 ink=#006020
+- "review round 2 on mac" 44 736 330 12 bg=#c0c0c0 ink=#404040
 tickets-row-t-41 "" 0 761 390 74 under the bar label="t-41 Fade the abandoned-extension notice after 10 s"
 - "◉" 16 773 9 50 under the bar label="Running"
 - "Fade the abandoned-extension notice after 10 s" 44 773 330 20 under the bar
 - "t-41" 44 796 20 12 under the bar
-- "just now" 70 796 44 12 under the bar
-- "#5302" 119 796 34 12 under the bar
-- "no milestone" 159 796 66 12 under the bar
-- "waiting on CI" 44 811 330 12 under the bar
+- "8 days ago" 70 796 57 12 under the bar
+- "#5302" 133 796 34 12 under the bar
+- "no milestone" 173 796 66 12 under the bar
+- "waiting on CI on box" 44 811 330 12 under the bar
 - "●" 16 848 12 56 empty label="Parked"
 - "Ready list skips tickets whose claim lease expired" 44 848 330 20 empty
 - "t-38" 44 874 22 12 empty
-- "just now" 72 874 44 12 empty
-- "#45" 121 874 21 12 empty
-- "Lanes" 148 874 31 12 empty
-- "bug" 185 871 34 18 empty
-- "parked: merge conflict in 2 files" 44 892 330 12 empty
+- "5 days ago" 72 874 57 12 empty
+- "#45" 135 874 21 12 empty
+- "Lanes" 162 874 31 12 empty
+- "bug" 199 871 34 18 empty
+- "for flywheel: merge conflict, just now" 44 892 330 12 empty
 home-bar "" 0 778 390 66 bg=#c0c0c0 ink=#404040
 bar-home "" 16 786 90 44 bg=#c0c0c0 ink=#404040 label="Home"
 - "Home" 45 813 31 12 bg=#c0c0c0 ink=#404040
