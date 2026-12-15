@@ -6867,7 +6867,10 @@ fn end_session_returns_when_only_the_leader_is_left() {
     }
     let mut status = 0;
     unsafe { libc::waitpid(pid, &mut status, 0) };
-    assert_eq!(status, 0, "end_session took about STOP_WAIT: it counted the leader");
+    assert_eq!(
+        status, 0,
+        "end_session took about STOP_WAIT: it counted the leader"
+    );
 }
 
 /// A stand-in formatter for the format tests: every run of spaces in
