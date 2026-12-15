@@ -540,6 +540,24 @@ impl Store {
             .optional()?)
     }
 
+    /// The root of the newest topic whose `ticket` is `ticket`. None when
+    /// it has none.
+    fn newest_ticket_topic(&self, ticket: TicketId) -> Result<Option<Post>, StoreError> {
+        let mut statement = self.conn.prepare(&format!(
+            "SELECT {COLUMNS} FROM posts r
+             WHERE r.ticket = ?1 AND r.topic IS NULL
+               AND r.kind IN ('question', 'note', 'park', 'permission', 'decision', 'alert')
+             ORDER BY r.id DESC"
+        ))?;
+        for post in statement.query_map([ticket.0], row_post)? {
+            let post = post?;
+            if self.is_root(&post)? {
+                return Ok(Some(post));
+            }
+        }
+        Ok(None)
+    }
+
     /// `yard note`: guidance for the ticket's next job, as a `ticket`
     /// decision post by `by`, so every later brief on the ticket carries it.
     /// It goes to the park's taker while the ticket is parked, and
@@ -1204,17 +1222,26 @@ impl Store {
             let body = format!(
                 "Moved from {from} to {to} by {by} after {minutes} minutes waiting for a lane"
             );
+            // A reply in the ticket's newest topic when it has one; with
+            // none, a note tagged with the ticket, which opens it.
+            let root = self.newest_ticket_topic(ticket)?;
             self.insert_post(Post {
                 id: 0,
                 at: self.now(),
                 sender: YARDD.to_string(),
-                addressee: "all".to_string(),
-                kind: PostKind::Note,
+                addressee: root
+                    .as_ref()
+                    .map_or_else(|| "all".to_string(), |root| root.addressee.clone()),
+                kind: if root.is_some() {
+                    PostKind::Reply
+                } else {
+                    PostKind::Note
+                },
                 ticket: Some(ticket),
-                reply_to: None,
+                reply_to: root.as_ref().map(|root| root.id),
                 headline: Some(super::posts::fit_headline(&body)),
                 body,
-                topic: None,
+                topic: root.as_ref().map(|root| root.id),
                 tags: Vec::new(),
                 cc: Vec::new(),
                 decision: None,
