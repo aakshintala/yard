@@ -975,10 +975,26 @@ impl Conductor<'_> {
             reading,
             quotes,
             titles,
+            failed,
         } = result.output
         else {
             return Err(unusable(step, JobKind::Verify, result));
         };
+        // A cause `environment` with no failed command is no evidence the
+        // host failed (t-819): the form refuses it, and one that arrives
+        // anyway (an old brief, a form bypassed) is dropped. The finding
+        // keeps its earlier cause, needs no quote, and goes to a fix; this
+        // verify does not count it toward `finding_stuck` (D-819-1).
+        let refused: Vec<FindingId> = causes
+            .iter()
+            .filter(|(id, cause)| {
+                *cause == crate::store::Cause::Environment
+                    && !failed.iter().any(|(known, _)| known == id)
+            })
+            .map(|(id, _)| *id)
+            .collect();
+        causes.retain(|(id, _)| !refused.contains(id));
+        let refused: Vec<FindingId> = refused.into_iter().filter(|id| open.contains(id)).collect();
         // An open finding needs a line, quoted from the verified
         // commit, that still shows it, and why the fix's test does
         // not cover it; without both it is unverified (D-203-1). A
@@ -991,7 +1007,7 @@ impl Conductor<'_> {
                 .chain(&facts.causes)
                 .find(|(known, _)| known == id)
                 .is_some_and(|(_, cause)| *cause == crate::store::Cause::Environment);
-            if surveyor.contains(id) || environment {
+            if surveyor.contains(id) || environment || refused.contains(id) {
                 continue;
             }
             let quoted = match quotes.iter().find(|(known, _)| known == id) {
@@ -1077,6 +1093,16 @@ impl Conductor<'_> {
                 job,
                 commit,
                 unquoted: unquoted
+                    .iter()
+                    .copied()
+                    .filter(|id| open.contains(id))
+                    .collect(),
+                failed: failed
+                    .iter()
+                    .filter(|(id, _)| open.contains(id))
+                    .cloned()
+                    .collect(),
+                refused: refused
                     .iter()
                     .copied()
                     .filter(|id| open.contains(id))

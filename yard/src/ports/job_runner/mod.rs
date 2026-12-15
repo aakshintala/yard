@@ -639,6 +639,13 @@ pub enum JobOutput {
         /// A title missing, empty or too long falls back when filed.
         #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
         titles: std::collections::BTreeMap<String, String>,
+        /// For each finding the verify gave the cause `environment`, the
+        /// command that failed and its last error line, as
+        /// "`<command>`: <error>" (t-819). A cause `environment` with none is
+        /// refused by the form; one that arrives without it anyway is
+        /// dropped by the conductor.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        failed: Vec<(FindingId, String)>,
     },
     /// A question pass: one entry per question no doc answers, and its
     /// `DESCRIPTION:` line: which of the ticket's two opening parts it found

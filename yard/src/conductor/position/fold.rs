@@ -741,12 +741,15 @@ impl Facts {
                     causes,
                     reading,
                     unquoted,
+                    failed,
+                    refused,
                     node,
                     ..
                 } => {
                     facts.raise(node.as_deref().unwrap_or("code_review"), open);
                     facts.verify_job = Some(*job);
                     facts.verify_reading = reading.clone();
+                    facts.verify_failed = failed.clone();
                     for (id, cause) in causes {
                         facts.set_cause(*id, *cause);
                     }
@@ -784,7 +787,8 @@ impl Facts {
                                 .iter()
                                 .find(|(known, _)| known == id)
                                 .map_or(0, |(_, count)| *count);
-                            (*id, before + u32::from(!unquoted.contains(id)))
+                            let counted = !unquoted.contains(id) && !refused.contains(id);
+                            (*id, before + u32::from(counted))
                         })
                         .collect();
                     facts.fix_unverified = !unquoted.is_empty();

@@ -32,6 +32,8 @@ fn a_finding_is_fixed_shipped_again_and_verified_before_merge() {
         open: Vec::new(),
         surveyor: Vec::new(),
         causes: Default::default(),
+        failed: Vec::new(),
+        refused: Vec::new(),
     });
     let green = pr_read("c2", PrState::Open, &[CheckState::Passed]);
     assert_eq!(at(&events, Some(&green)), Position::Run(Step::Merge));
@@ -267,6 +269,8 @@ fn verified_again(round: u32, open: &[i64], causes: &[(i64, Cause)]) -> Event {
         open: open.iter().copied().map(FindingId).collect(),
         surveyor: Vec::new(),
         causes: causes.iter().map(|(id, c)| (FindingId(*id), *c)).collect(),
+        failed: Vec::new(),
+        refused: Vec::new(),
     }
 }
 
@@ -411,6 +415,8 @@ fn verified_unquoted(round: u32, open: &[i64], unquoted: &[i64]) -> Event {
         open: ids(open),
         surveyor: Vec::new(),
         causes: Default::default(),
+        failed: Vec::new(),
+        refused: Vec::new(),
     }
 }
 
@@ -806,6 +812,8 @@ fn verified_at_c1(job: i64, open: &[i64]) -> Event {
         open: open.iter().copied().map(FindingId).collect(),
         surveyor: Vec::new(),
         causes: Default::default(),
+        failed: Vec::new(),
+        refused: Vec::new(),
     }
 }
 

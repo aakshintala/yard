@@ -1262,6 +1262,8 @@ mod tests {
             open: findings.clone(),
             surveyor: findings.clone(),
             causes: [(findings[1], Cause::Implementation)].into_iter().collect(),
+            failed: Vec::new(),
+            refused: Vec::new(),
         };
         let (name, payload) = verified.to_row().unwrap();
         store.append_event(id, &name, &payload).unwrap();
@@ -1327,6 +1329,8 @@ mod tests {
                 .iter()
                 .map(|id| (*id, Cause::Implementation))
                 .collect(),
+            failed: Vec::new(),
+            refused: Vec::new(),
         };
         let (name, payload) = verified.to_row().unwrap();
         store.append_event(id, &name, &payload).unwrap();
@@ -1372,6 +1376,8 @@ mod tests {
                 .iter()
                 .map(|id| (*id, crate::store::Cause::Implementation))
                 .collect(),
+            failed: Vec::new(),
+            refused: Vec::new(),
         };
         let (name, payload) = causes.to_row().unwrap();
         store.append_event(id, &name, &payload).unwrap();

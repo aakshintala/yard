@@ -17,7 +17,9 @@
 //! finding), `elsewhere` (defects in code the fix did not touch) and
 //! `quotes` (for each finding kept open, `{"file", "line", "why"}`) and
 //! `titles` (the title of each ticket filed, by finding id or
-//! `elsewhere:<index>`). Its
+//! `elsewhere:<index>`), and `failed` (for each finding given the cause
+//! `environment`, `{"command", "error"}`: the command that failed and its
+//! last error line, without which that cause is refused, t-819). Its
 //! outcome is `approved` when nothing is open and nothing new, and
 //! `findings` otherwise.
 
@@ -98,6 +100,18 @@ struct VerifyForm {
     quotes: BTreeMap<String, Quote>,
     #[serde(default)]
     titles: BTreeMap<String, String>,
+    #[serde(default)]
+    failed: BTreeMap<String, Failed>,
+}
+
+/// The evidence for a verify's cause `environment`: the command that failed
+/// and its last error line, as a fix job's `environment` stop gives in
+/// `details` (t-819).
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Failed {
+    command: String,
+    error: String,
 }
 
 /// The fault of a field that does not decode.
@@ -125,6 +139,13 @@ fn decode_fields(form: &Value, fields: &[&str]) -> Vec<String> {
             "causes" => serde_json::from_value::<BTreeMap<String, Cause>>(value.clone()).map(drop),
             "quotes" => serde_json::from_value::<BTreeMap<String, Quote>>(value.clone()).map(drop),
             "titles" => serde_json::from_value::<BTreeMap<String, String>>(value.clone()).map(drop),
+            "failed" => serde_json::from_value::<BTreeMap<String, Failed>>(value.clone())
+                .map(drop)
+                .map_err(|error| {
+                    serde::de::Error::custom(format!(
+                        "must map each finding id to {{\"command\", \"error\"}}: {error}"
+                    ))
+                }),
             _ => Ok(()),
         }
     };
@@ -221,6 +242,7 @@ pub fn verify_verdict(form: &Value, sent: &[FindingId]) -> Result<JobOutput, Vec
             "elsewhere",
             "quotes",
             "titles",
+            "failed",
         ],
     );
     if !faults.is_empty() {
@@ -311,6 +333,41 @@ pub fn verify_verdict(form: &Value, sent: &[FindingId]) -> Result<JobOutput, Vec
             None => faults.push(format!("`causes`: {key:?} is not a finding id")),
         }
     }
+    // A cause `environment` says the host or a tool failed: it names the
+    // command and its last error line, or it is refused (t-819).
+    let mut failed = Vec::new();
+    for (key, given) in &parsed.failed {
+        let Some(id) = id_of(key) else {
+            faults.push(format!("`failed`: {key:?} is not a finding id"));
+            continue;
+        };
+        if !causes.contains(&(id, Cause::Environment)) {
+            faults.push(format!(
+                "`failed`: finding {id} is not given the cause `environment` in `causes`"
+            ));
+        } else if given.command.trim().is_empty() || given.error.trim().is_empty() {
+            faults.push(format!(
+                "`failed`: finding {id} needs both the command and its last error line"
+            ));
+        } else {
+            failed.push((
+                id,
+                format!("`{}`: {}", given.command.trim(), given.error.trim()),
+            ));
+        }
+    }
+    for (id, _) in causes
+        .iter()
+        .filter(|(_, cause)| *cause == Cause::Environment)
+    {
+        if !parsed.failed.keys().any(|key| id_of(key) == Some(*id)) {
+            faults.push(format!(
+                "`causes`: finding {id} is given `environment` with no failed command: give \
+                 `failed`: {{\"{id}\": {{\"command\": <the command that failed>, \"error\": \
+                 <its last error line>}}}}, or the cause the evidence shows"
+            ));
+        }
+    }
     let mut quotes = Vec::new();
     for (key, quote) in parsed.quotes {
         match id_of(&key) {
@@ -342,6 +399,7 @@ pub fn verify_verdict(form: &Value, sent: &[FindingId]) -> Result<JobOutput, Vec
             reading: None,
             quotes,
             titles: parsed.titles,
+            failed,
         }),
         false => Err(faults),
     }
@@ -612,6 +670,7 @@ mod tests {
             preexisting,
             reading,
             titles,
+            failed,
         } = verify_verdict(&form, &sent()).unwrap()
         else {
             panic!("not a verify");
@@ -626,6 +685,7 @@ mod tests {
         assert_eq!(titles["elsewhere:0"], "An old bug in b stops");
         assert!(preexisting.is_empty());
         assert_eq!(reading, None);
+        assert!(failed.is_empty());
         assert!(faults("verify", "findings", &form, &sent()).is_empty());
         let closed = json!({"findings": {"7": "closed", "8": "closed"}});
         assert!(faults("verify", "approved", &closed, &sent()).is_empty());
@@ -706,6 +766,81 @@ mod tests {
             assert!(
                 faults.iter().any(|line| line.starts_with(fault)),
                 "{form}: {faults:?}"
+            );
+        }
+    }
+
+    /// t-819: a verify that gives a finding the cause `environment` with
+    /// no failed command and last error line is refused, as a fix job's
+    /// `environment` stop is refused without `details`.
+    #[test]
+    fn a_verify_environment_cause_without_a_command_is_refused() {
+        let form = json!({
+            "findings": {"7": "open", "8": "closed"},
+            "causes": {"7": "environment"}
+        });
+        let faults = verify_verdict(&form, &sent());
+        assert!(faults.is_err(), "accepted: {faults:?}");
+        let faults = faults.err().unwrap();
+        assert!(
+            faults
+                .iter()
+                .any(|f| f.starts_with("`causes`: finding 7") && f.contains("no failed command")),
+            "{faults:?}"
+        );
+    }
+
+    /// t-819: with the failed command and its last error line, the cause
+    /// `environment` stands, and the verdict carries them.
+    #[test]
+    fn a_verify_environment_cause_with_a_command_is_kept() {
+        let form = json!({
+            "findings": {"7": "open", "8": "closed"},
+            "causes": {"7": "environment"},
+            "failed": {"7": {"command": "cargo test store", "error": "No space left on device"}}
+        });
+        let JobOutput::Verify { causes, failed, .. } = verify_verdict(&form, &sent()).unwrap()
+        else {
+            panic!("not a verify");
+        };
+        assert_eq!(causes, vec![(FindingId(7), Cause::Environment)]);
+        assert_eq!(
+            failed,
+            vec![(
+                FindingId(7),
+                "`cargo test store`: No space left on device".to_string()
+            )]
+        );
+    }
+
+    /// t-819: `failed` names only a finding given `environment`, with both
+    /// parts filled.
+    #[test]
+    fn a_verify_failed_entry_needs_an_environment_cause_and_both_parts() {
+        let cases = [
+            (
+                json!({"findings": {"7": "open", "8": "open"},
+                       "failed": {"7": {"command": "cargo test", "error": "killed"}}}),
+                "`failed`: finding 7 is not given the cause `environment`",
+            ),
+            (
+                json!({"findings": {"7": "open", "8": "open"},
+                       "causes": {"7": "environment"},
+                       "failed": {"7": {"command": "cargo test", "error": " "}}}),
+                "`failed`: finding 7 needs both",
+            ),
+            (
+                json!({"findings": {"7": "open", "8": "open"},
+                       "causes": {"7": "environment"},
+                       "failed": {"7": "cargo test"}}),
+                "`failed`: must map",
+            ),
+        ];
+        for (form, fault) in cases {
+            let faults = verify_verdict(&form, &sent()).err().unwrap();
+            assert!(
+                faults.iter().any(|f| f.starts_with(fault)),
+                "{fault}: {faults:?}"
             );
         }
     }

@@ -56,6 +56,8 @@ fn an_undecided_finding_held_for_surveyor_parks_until_settled() {
         open: vec![FindingId(2)],
         surveyor: vec![FindingId(2)],
         causes: Default::default(),
+        failed: Vec::new(),
+        refused: Vec::new(),
     });
     let Position::Park(report) = at(&events, None) else {
         panic!("expected a park");
@@ -98,6 +100,8 @@ fn scratch_ruling_on_a_surveyor_park_buys_a_fix() {
         open: vec![FindingId(2)],
         surveyor: vec![FindingId(2)],
         causes: Default::default(),
+        failed: Vec::new(),
+        refused: Vec::new(),
     });
     events.push(parked(Step::Fix, ParkReason::Surveyor));
     let mut bare = events.clone();
@@ -185,6 +189,8 @@ fn a_settlement_is_final_whatever_a_verify_says_after_it() {
         open: vec![FindingId(1)],
         surveyor: vec![FindingId(1)],
         causes: Default::default(),
+        failed: Vec::new(),
+        refused: Vec::new(),
     });
     let facts = Facts::fold(&events);
     assert_eq!(facts.open_findings, Vec::new());
