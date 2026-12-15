@@ -293,3 +293,50 @@ fn add_a_device_opens_the_sheet_and_reads_the_passkeys_again_once_added() {
     );
     assert_eq!(passkey.asked(), ["create:c-make"]);
 }
+
+#[test]
+fn a_cancelled_prompt_keeps_the_line_an_earlier_attempt_left() {
+    let fake = console();
+    let passkey = Passkeys::signing();
+    passkey.answer(Some(PasskeyError::Failed("no".into())));
+    let mut rt = enrolling(&fake, passkey);
+    fake.answer_auth("/auth/enrol/options", 503, r#"{"ok":false}"#);
+    click(&mut rt, "enrol-go");
+    until(&mut rt, |st| st.enrol.failed.is_some());
+    let line = "Yard can't enrol right now. Try again in a minute.";
+    assert!(texts(&rt).contains(&line.to_owned()));
+    // The next attempt reaches the prompt and the owner closes it.
+    fake.answer_auth("/auth/enrol/options", 200, CREATE);
+    rt.update(|st, _| st.passkey = Arc::new(Passkeys::cancelling()));
+    click(&mut rt, "enrol-go");
+    until(&mut rt, |st| {
+        idle(st)
+            && fake
+                .written()
+                .iter()
+                .filter(|w| w.1.ends_with("/options"))
+                .count()
+                == 2
+    });
+    assert!(texts(&rt).contains(&line.to_owned()));
+    assert!(read(&mut rt, |st| st.enrol.failed.is_some()));
+}
+
+#[test]
+fn cancel_while_the_prompt_is_up_does_not_spend_the_code() {
+    let fake = console();
+    let (passkey, answer) = Passkeys::held();
+    let mut rt = enrolling(&fake, passkey);
+    click(&mut rt, "enrol-go");
+    until(&mut rt, |st| st.enrol.busy);
+    until(&mut rt, |_| {
+        fake.written().iter().any(|w| w.1.ends_with("/options"))
+    });
+    click(&mut rt, "enrol-cancel");
+    answer.send(()).unwrap();
+    for _ in 0..50 {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        rt.frame(1.0 / 60.0);
+    }
+    assert!(fake.written().iter().all(|w| !w.1.ends_with("/auth/enrol")));
+}

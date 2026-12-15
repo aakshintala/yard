@@ -170,6 +170,18 @@ pub fn enrol(
     origin: &str,
     code: &str,
 ) -> Result<(), EnrolFailed> {
+    enrol_while(fetch, passkey, origin, code, &|| true)
+}
+
+/// [`enrol`] that stops, as a cancelled prompt does, once `live` says the owner has cancelled:
+/// before the device prompt, and before the write that spends the code.
+pub fn enrol_while(
+    fetch: &dyn Fetch,
+    passkey: &dyn Passkey,
+    origin: &str,
+    code: &str,
+    live: &dyn Fn() -> bool,
+) -> Result<(), EnrolFailed> {
     let from = [("Origin", origin)];
     let code = code.trim();
     let (status, options) = post(
@@ -185,10 +197,16 @@ pub fn enrol(
     let Some(asked) = options.get("publicKey") else {
         return Err(EnrolFailed::Refused("Yard sent no passkey options".into()));
     };
+    if !live() {
+        return Err(EnrolFailed::Cancelled);
+    }
     let credential = passkey.create(asked).map_err(|e| match e {
         PasskeyError::Cancelled => EnrolFailed::Cancelled,
         PasskeyError::Failed(why) => EnrolFailed::Refused(why),
     })?;
+    if !live() {
+        return Err(EnrolFailed::Cancelled);
+    }
     let body = json!({ "code": code, "credential": credential });
     let (status, answer) = post(fetch, &format!("{origin}/auth/enrol"), &body, &from)
         .map_err(|NoAnswer| EnrolFailed::Unreachable)?;
@@ -266,6 +284,40 @@ mod tests {
             r#"{"ok":true,"text":"Signed in with phone","token":"tok-1","expires_at":1}"#,
         );
         fake
+    }
+
+    #[test]
+    fn enrol_cancelled_while_the_prompt_is_up_does_not_spend_the_code() {
+        use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+        struct Cancels<'a>(&'a AtomicBool);
+        impl Passkey for Cancels<'_> {
+            fn get(&self, _: &Value) -> Result<Value, crate::platform::PasskeyError> {
+                unreachable!()
+            }
+            fn create(&self, _: &Value) -> Result<Value, crate::platform::PasskeyError> {
+                self.0.store(false, SeqCst);
+                Ok(json!({"id": "x"}))
+            }
+        }
+        let fake = console();
+        fake.answer_auth(
+            "/auth/enrol/options",
+            200,
+            r#"{"publicKey":{"challenge":"c"}}"#,
+        );
+        fake.answer_auth(
+            "/auth/enrol",
+            200,
+            r#"{"ok":true,"text":"Passkey registered"}"#,
+        );
+        let live = AtomicBool::new(true);
+        let r = enrol_while(&fake, &Cancels(&live), ORIGIN, "abc", &|| live.load(SeqCst));
+        assert_eq!(r, Err(EnrolFailed::Cancelled));
+        assert!(
+            fake.written()
+                .iter()
+                .all(|w| w.1 != format!("{ORIGIN}/auth/enrol"))
+        );
     }
 
     #[test]

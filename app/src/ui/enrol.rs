@@ -4,6 +4,7 @@
 //! a device", whose passkey list it reads again once the passkey is added.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use rune::{El, LiveRegion, TextEdit, Tx, col, row, text};
 use rune_kit::{Button, ButtonVariant, Dialog, Field, Kit, TextInput};
@@ -32,6 +33,8 @@ pub struct Enrol {
     /// Counts the sheet's enrolments: Cancel ends the one in flight, and its answer, when it
     /// comes, belongs to a sheet that is gone.
     epoch: u64,
+    /// Cleared by Cancel, so the enrolment in flight stops short of spending the code.
+    live: Arc<AtomicBool>,
 }
 
 const ASK: &str =
@@ -41,6 +44,7 @@ const ASK: &str =
 pub fn open(st: &mut State, from: From) {
     let e = &mut st.enrol;
     e.epoch += 1;
+    e.live = Arc::new(AtomicBool::new(true));
     e.open = true;
     e.from = from;
     e.code = TextEdit::default();
@@ -62,11 +66,14 @@ fn go(st: &mut State, tx: &mut Tx) {
         return;
     };
     st.enrol.busy = true;
-    st.enrol.failed = None;
+    let live = Arc::clone(&st.enrol.live);
     let epoch = st.enrol.epoch;
     let passkey = Arc::clone(&st.passkey);
-    let work =
-        move |fetch: &dyn crate::client::Fetch| auth::enrol(fetch, &*passkey, &origin, &code);
+    let work = move |fetch: &dyn crate::client::Fetch| {
+        auth::enrol_while(fetch, &*passkey, &origin, &code, &|| {
+            live.load(Ordering::SeqCst)
+        })
+    };
     if !super::run(st, work, move |st, answer, tx| {
         landed(st, epoch, answer, tx)
     }) {
@@ -82,6 +89,7 @@ fn landed(st: &mut State, epoch: u64, answer: Result<(), EnrolFailed>, tx: &mut 
     st.enrol.busy = false;
     match answer {
         Ok(()) => {
+            st.enrol.failed = None;
             st.enrol.open = false;
             st.enrol.code = TextEdit::default();
             match st.enrol.from {
@@ -95,7 +103,9 @@ fn landed(st: &mut State, epoch: u64, answer: Result<(), EnrolFailed>, tx: &mut 
                 tx.announce(line, LiveRegion::Assertive);
             }
             // A cancelled prompt leaves the sheet as it was, with no line.
-            st.enrol.failed = (failed != EnrolFailed::Cancelled).then_some(failed);
+            if failed != EnrolFailed::Cancelled {
+                st.enrol.failed = Some(failed);
+            }
         }
     }
 }
@@ -103,6 +113,7 @@ fn landed(st: &mut State, epoch: u64, answer: Result<(), EnrolFailed>, tx: &mut 
 fn cancel(st: &mut State) {
     let e = &mut st.enrol;
     e.epoch += 1;
+    e.live.store(false, Ordering::SeqCst);
     e.open = false;
     e.busy = false;
     e.failed = None;
