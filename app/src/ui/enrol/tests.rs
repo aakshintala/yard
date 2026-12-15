@@ -71,6 +71,17 @@ fn replies(fake: &Fake) -> usize {
         .count()
 }
 
+/// The body of the one enrol post, found by its path.
+fn enrol_sent(fake: &Fake) -> serde_json::Value {
+    let enrols: Vec<_> = fake
+        .written()
+        .into_iter()
+        .filter(|w| w.1.ends_with("/auth/enrol"))
+        .collect();
+    assert_eq!(enrols.len(), 1, "one enrol post");
+    serde_json::from_slice(&enrols[0].2).unwrap()
+}
+
 fn typed(rt: &mut Runtime<State>, code: &str) {
     click(rt, "enrol-code");
     for c in code.chars() {
@@ -138,8 +149,7 @@ fn enrolled_from_sign_in_it_returns_to_sign_in_and_signs_in_only_when_pressed() 
     // Enrolling did not sign in: no second prompt, and the write waits for the owner.
     assert_eq!(passkey.asked(), ["create:c-make"]);
     assert_eq!(replies(&fake), 1);
-    let sent: serde_json::Value = serde_json::from_slice(&fake.written()[2].2).unwrap();
-    assert_eq!(sent["code"], "abcde-12345");
+    assert_eq!(enrol_sent(&fake)["code"], "abcde-12345");
     click(&mut rt, "signin-go");
     until(&mut rt, |st| !st.signin.open);
     until(&mut rt, |_| replies(&fake) == 2);
@@ -339,4 +349,36 @@ fn cancel_while_the_prompt_is_up_does_not_spend_the_code() {
         rt.frame(1.0 / 60.0);
     }
     assert!(fake.written().iter().all(|w| !w.1.ends_with("/auth/enrol")));
+}
+
+#[test]
+fn the_write_the_sign_in_test_reads_by_index_is_the_enrol_post() {
+    let fake = console();
+    let passkey = Arc::new(Passkeys::signing());
+    let mut rt = app(&fake, &passkey);
+    refused(&mut rt);
+    click(&mut rt, "signin-enrol");
+    typed(&mut rt, "abcde-12345");
+    click(&mut rt, "enrol-go");
+    until(&mut rt, |st| !st.enrol.open);
+    // The thread's tell of what was seen is a write too, made off the UI thread and made again
+    // when the view moves: how many land, and where among these, is not fixed. The sign-in test
+    // so reads the enrol post by its path, not by its place.
+    let paths: Vec<String> = fake
+        .written()
+        .iter()
+        .map(|w| path_of(&w.1))
+        .filter(|p| p != "/api/topics/10/seen")
+        .collect();
+    assert_eq!(
+        paths,
+        ["/api/topics/10/reply", "/auth/enrol/options", "/auth/enrol"],
+    );
+    assert_eq!(enrol_sent(&fake)["code"], "abcde-12345");
+}
+
+fn path_of(url: &str) -> String {
+    url.find("/api/")
+        .or_else(|| url.find("/auth/"))
+        .map_or_else(|| url.to_owned(), |i| url[i..].to_owned())
 }
