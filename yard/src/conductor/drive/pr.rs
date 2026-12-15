@@ -473,6 +473,39 @@ impl Conductor<'_> {
         Ok(true)
     }
 
+    /// Whether the worktree's head is a rebuild of `head` this ticket made
+    /// and did not record: a commit on `pushed`, the ticket's last push,
+    /// with the tree of `head`. A push that rebuilt a rewritten head moves
+    /// the branch to the rebuilt commit before `push.rebuilt` is appended,
+    /// so a stop between the two leaves exactly this. It appends
+    /// `push.rebuilt`, not `worktree.moved`: the tree is the one checked and
+    /// reviewed, so neither runs again (parks.md, "A rewritten pushed head").
+    pub(super) fn unrecorded_rebuild(
+        &self,
+        ticket: TicketId,
+        worktree: &Worktree,
+        head: &CommitSha,
+        pushed: Option<&CommitSha>,
+    ) -> Result<bool, ConductorError> {
+        let Some(pushed) = pushed else {
+            return Ok(false);
+        };
+        let commit = self.git.current_head(worktree)?;
+        if &commit == head
+            || self.git.parents(worktree, &commit)? != [pushed.clone()]
+            || self.git.tree(worktree, &commit)? != self.git.tree(worktree, head)?
+        {
+            return Ok(false);
+        }
+        let rebuilt = Event::PushRebuilt {
+            replaced: head.clone(),
+            remote: pushed.clone(),
+            commit,
+        };
+        self.append(ticket, &rebuilt)?;
+        Ok(true)
+    }
+
     /// [`Git::locate`] for the ticket: from its saved work unless its newest
     /// move gave work up ([`crate::dispatcher::saved_given_up`]).
     ///

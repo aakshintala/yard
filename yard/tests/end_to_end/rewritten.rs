@@ -192,3 +192,37 @@ fn a_remote_head_this_ticket_did_not_push_last_parks_head_moved_and_pushes_nothi
     assert!(report.seen.contains("x1"), "{}", report.seen);
     assert_eq!(world.git.pushed(), [sha("c1")]);
 }
+
+#[test]
+fn a_rebuild_whose_event_was_lost_is_recorded_not_taken_for_new_work() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    rerun_then(&world, ticket, 1, "c1", CheckState::Pending);
+    let failed = FakeGitHub::snapshot_at(&sha("c1"), CheckState::Failed, 2);
+    world.github.set_pr(PrNumber(1), failed).unwrap();
+    let Outcome::Park(_) = world.run(ticket).outcome else {
+        panic!("expected a park");
+    };
+    // A job amended c1 as a1. The push then rebuilt it as b1 on c1 and
+    // moved the branch, and the process stopped before `push.rebuilt`.
+    // The record gets as far as the checked a1 at the push, which parks on a
+    // remote head that is not c1 (that is the stop, here).
+    world.git.set_remote_head(Some("x1"));
+    world.git.set_head(sha("a1"));
+    world.git.leave_unchanged();
+    unpark(&world, ticket);
+    let Outcome::Park(_) = world.run(ticket).outcome else {
+        panic!("expected a park");
+    };
+    world.git.set_parents("b1", &["c1"]);
+    world.git.set_tree("b1", "tree-a1");
+    world.git.set_remote_head(Some("b1"));
+    world.git.set_head(sha("b1"));
+    unpark(&world, ticket);
+    let before = world.record(ticket).len();
+    world.run(ticket);
+    let rows = world.record(ticket)[before..].to_vec();
+    assert!(rows.contains(&"push.rebuilt".to_string()), "{rows:?}");
+    assert!(!rows.contains(&"worktree.moved".to_string()), "{rows:?}");
+    assert!(!rows.contains(&"check.done".to_string()), "{rows:?}");
+}

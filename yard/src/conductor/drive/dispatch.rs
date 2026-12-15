@@ -199,6 +199,9 @@ impl Conductor<'_> {
             Step::Push => {
                 let worktree = need(&facts.worktree, "a worktree")?;
                 let head = need(&facts.head, "a commit")?;
+                if self.unrecorded_rebuild(ticket.id, worktree, head, facts.pushed.as_ref())? {
+                    return Ok(());
+                }
                 if self.worktree_moved(ticket.id, worktree, head)? {
                     return Ok(());
                 }
