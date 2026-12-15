@@ -802,6 +802,8 @@ const COLS: [(&str, f32); 7] = [
     ("Memory", 100.0),
     ("Worker", 150.0),
 ];
+/// The width of a label's column under 900 points, before the device's text size.
+const LABEL_W: f32 = 64.0;
 /// The gap between the table's columns.
 const COL_GAP: f32 = 8.0;
 
@@ -823,7 +825,7 @@ pub(super) fn content(pane: f32) -> f32 {
 }
 
 /// Machines: one row per host. A table when the page is wide enough for all its columns; under
-/// that each host's cells wrap under its name.
+/// that each host is its name, then a row per column with the label on its left.
 fn machines(sys: &client::System, wide: bool, down: Option<i64>, at: i64, k: &Kit) -> El {
     let mut body = col().w_full().gap(6.0);
     if wide {
@@ -911,17 +913,27 @@ fn machines(sys: &client::System, wide: bool, down: Option<i64>, at: i64, k: &Ki
             }
             body = body.child(r);
         } else {
-            let mut wrap = row().w_full().flex_wrap().gap(12.0);
+            // A row per column, its label in a fixed-width column: "+<n> waiting" ends its own
+            // row, so its coming and going moves no other row (console-api.md, Machines under
+            // 900 points).
+            let mut host = col().key(key.clone()).w_full().gap(4.0).child(name);
             for (cell, (label, _)) in cells.into_iter().zip(COLS.iter().skip(1)) {
-                wrap = wrap.child(
+                host = host.child(
                     row()
-                        .gap(6.0)
+                        .key(format!("{key}-row-{}", label.to_lowercase()))
+                        .w_full()
+                        .gap(8.0)
                         .center_y()
-                        .child(text(*label).font(k.ty.small).color(k.c.text_faint))
-                        .child(cell),
+                        .child(
+                            text(*label)
+                                .font(k.ty.small)
+                                .color(k.c.text_faint)
+                                .w(k.text_size(LABEL_W)),
+                        )
+                        .child(el().grow(1.0).shrink().min_w(0.0).child(cell)),
                 );
             }
-            body = body.child(col().key(key).w_full().gap(4.0).child(name).child(wrap));
+            body = body.child(host);
         }
     }
     let n = sys.hosts.len();
