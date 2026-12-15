@@ -73,6 +73,7 @@ target/debug/yard-app --tree tree.json
 | `src/client/auth.rs` | Sign-in with the passkey, and the fresh assertion each signed write asks for |
 | `src/ui/signin.rs` | The sign-in sheet, and the session token kept in the Keychain |
 | `src/ui/attach.rs` | Files attached to a draft: kept in `attached/` beside the settings with the draft, uploaded on Send with progress on each chip, and where a drop goes |
+| `src/ui/phone_box.rs` | The reply box and the new-thread box on iPhone: one capsule while not focused, a card the width of the screen while focused, the tab bar hidden meanwhile, and the + menu that holds Photo and File |
 | `src/ui/image.rs` | Files on a post: images in a wrapping row and at full size on a screen of their own, and a row for any other kind |
 | `src/ui/mark.rs` | A role's mark, drawn from the console's `marks.json`, or its picture in a circle once loaded |
 | `src/ui/mac.rs` | The Mac's own: the menu bar and its keys, the commands they run (next and previous thread, next that needs you, new thread, reply), the Needs you count on the Dock icon, read while the window is closed, and the window's kept size and place |

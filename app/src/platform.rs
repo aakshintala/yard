@@ -128,6 +128,12 @@ pub enum From {
 /// one could not be read.
 pub type PickedFiles = Result<Vec<(String, Vec<u8>)>, String>;
 
+#[cfg(test)]
+thread_local! {
+    /// The source the last picker of this test thread was asked for.
+    pub static LAST_PICK: std::cell::Cell<Option<From>> = const { std::cell::Cell::new(None) };
+}
+
 /// Asks the owner for up to `most` files to attach: from the photo library or the Files picker
 /// on iPhone, from the open panel on the Mac and, in a test or a run with no window, from Rune's
 /// scripted dialog. `done` runs with the answer on a later frame.
@@ -147,7 +153,10 @@ pub fn pick_files<S: 'static>(
         let picked = mac::pick_files("Attach files").and_then(|paths| read_all(&paths, most));
         return handle.update(move |s, tx| done(s, picked, tx));
     }
-    let _ = (handle, from);
+    let _ = handle;
+    #[cfg(test)]
+    LAST_PICK.with(|l| l.set(Some(from)));
+    let _ = from;
     let options = FileDialogOptions {
         title: "Attach files".into(),
         ..FileDialogOptions::new()
