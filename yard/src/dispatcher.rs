@@ -66,6 +66,7 @@ mod main_fix;
 mod main_read;
 mod moves;
 mod passes;
+mod serving;
 mod upkeep;
 pub use admits::{
     HOST_LOST, LaneUse, admission, admit, forgotten, host_lanes, parked, placed, saved_given_up,
@@ -152,6 +153,9 @@ pub struct Dispatcher {
     unplaced_log: Box<dyn Fn(&str) + Send>,
     /// The `[quota] feed`'s background reader.
     quota_feed: quota_feed::Reader,
+    /// Since when each worker's host, connected with a free lane, has
+    /// served none of the repos with ready tickets (D-820-1).
+    serves_none_since: BTreeMap<String, Timestamp>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -194,6 +198,7 @@ impl Dispatcher {
             releases: release::Reads::default(),
             unplaced_log: Box::new(|line| eprintln!("{line}")),
             quota_feed: quota_feed::Reader::live(),
+            serves_none_since: BTreeMap::new(),
         };
         dispatcher.start_releases();
         Ok(dispatcher)
@@ -330,13 +335,16 @@ impl Dispatcher {
         self.sync_issues();
         self.ask_triage();
         self.read_hosts();
+        self.read_serving();
         // A harness wait on a host whose worker is not connected cannot be
-        // told from a gap: that host's own wait alerts (D-164-2).
+        // told from a gap: that host's own wait alerts (D-164-2). A
+        // `serves_none` sent its one alert when it opened (D-820-1).
         let unread = |name: &str| {
-            crate::store::harness_host(name).is_some_and(|host| {
-                !connected(&self.config, &self.shared, host)
-                    || self.shared.lock().awaiting.contains(host)
-            })
+            crate::store::serves_none_host(name).is_some()
+                || crate::store::harness_host(name).is_some_and(|host| {
+                    !connected(&self.config, &self.shared, host)
+                        || self.shared.lock().awaiting.contains(host)
+                })
         };
         if let Err(error) = self
             .store

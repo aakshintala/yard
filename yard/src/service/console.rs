@@ -1085,6 +1085,7 @@ impl Console {
                 .unwrap_or(0)
         };
         let workers = &self.shared.workers;
+        let open = store.open_conditions()?;
         let mut hosts = Vec::new();
         let mut running = Vec::new();
         // Each host's build slots and slot directories, for `repo_hosts`.
@@ -1190,6 +1191,10 @@ impl Console {
                     true => super::workers::TokenState::json(super::workers::token_state(&store, name)?),
                     false => Value::Null,
                 },
+                // What its open `host:<name>:serves_none` names (D-820-1).
+                "serves_none": open.iter()
+                    .find(|o| o.name == crate::store::serves_none_condition(name))
+                    .map(|o| o.detail.clone()),
             }));
         }
         // A review worker yardd refused is not connected, and System says why
