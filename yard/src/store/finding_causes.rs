@@ -302,6 +302,11 @@ mod tests {
         let rows = store.events(id).unwrap();
         let last = rows.last().unwrap();
         assert_eq!(last.name, "findings.cause_set");
+        // A partial correction leaves the park the last record that counts.
+        assert_eq!(
+            crate::store::last_record(&rows).map(|r| r.name.as_str()),
+            Some("parked")
+        );
         assert_eq!(
             last.payload,
             json!({
