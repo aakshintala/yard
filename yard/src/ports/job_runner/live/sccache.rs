@@ -28,6 +28,12 @@ use super::{CHECK_ENV, LiveJobRunner, POLL, check_env_values, failed, sccache_wr
 /// ([`LiveJobRunner::with_sccache_wait`], tests only).
 pub(super) const START_WAIT: Duration = Duration::from_secs(30);
 
+/// The wrapper variables a test build's model job does not inherit from its
+/// caller, both for the sccache start and for the job itself: the two must
+/// agree on the wrapper.
+#[cfg(test)]
+pub(super) const CALLER_WRAPPER_NAMES: [&str; 2] = ["RUSTC_WRAPPER", "CARGO_BUILD_RUSTC_WRAPPER"];
+
 /// The environment a job's cargo runs with, by name.
 pub(super) type JobEnv = HashMap<OsString, OsString>;
 
@@ -50,6 +56,15 @@ impl LiveJobRunner {
             // The server outlives the job: it gets none of yard's own.
             .filter(|(name, _)| !name.to_string_lossy().starts_with("YARD_"))
             .collect();
+        // A test's worker is the test process, whose environment is its
+        // caller's: `yard slot run` sets the wrapper names empty, and a Mac
+        // shell may name the machine's sccache. Either would decide over the
+        // test's own cargo config, so a test's model job takes its wrapper
+        // from that config or its order alone.
+        #[cfg(test)]
+        for name in CALLER_WRAPPER_NAMES {
+            env.remove(OsStr::new(name));
+        }
         env.insert("PATH".into(), self.config.path.clone());
         for (name, value) in order_env {
             env.insert(name.into(), value.into());

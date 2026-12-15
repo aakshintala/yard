@@ -175,8 +175,8 @@ fn yard_text(dir: &Path, listen: &str) -> String {
             1,
         )
         .replacen(
-            "backup_keep = 24\n",
-            &format!("backup_keep = 24\nworker_listen = \"{listen}\"\n"),
+            "backup_keep = 6\n",
+            &format!("backup_keep = 6\nworker_listen = \"{listen}\"\n"),
             1,
         )
 }
@@ -301,6 +301,7 @@ fn check_order(lane: &Path) -> Order {
         ending: None,
         every_job: None,
         token_limit: None,
+        measure_build: false,
         head: None,
     }
 }

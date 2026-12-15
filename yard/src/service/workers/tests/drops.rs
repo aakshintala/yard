@@ -1,0 +1,169 @@
+//! Every connection the worker listener drops or refuses leaves one line in
+//! yardd's log naming the peer and the reason (t-825; contracts.md,
+//! "Dropped connections").
+
+use super::*;
+use crate::service::drops::{Drops, WINDOW};
+use crate::types::Timestamp;
+use std::sync::atomic::AtomicI64;
+
+/// 2026-12-15T10:00:00Z, where a test's clock starts.
+const START: i64 = 1_797_328_800_000;
+
+/// A listener on a fresh loopback port whose drops are written by `drops`:
+/// its dir, its address, its shared state and its count of unregistered
+/// places.
+fn watched(name: &str, drops: Drops) -> (PathBuf, String, Arc<Shared>, Arc<AtomicUsize>) {
+    let dir = crate::testing::temp_path(&format!("listen-drops-{name}"));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    crate::testing::remove_at_exit(&dir);
+    let tcp = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = tcp.local_addr().unwrap().to_string();
+    let mut shared = Shared::new(1);
+    shared.drops = drops;
+    let shared = Arc::new(shared);
+    let listener = Listener {
+        config: config(&dir, &addr, TOKEN).into(),
+        yard: PathBuf::from("yard"),
+        shared: shared.clone(),
+        silence: SILENCE,
+    };
+    let open = Arc::new(AtomicUsize::new(0));
+    let counting = open.clone();
+    std::thread::spawn(move || listener.serve_counting(tcp, counting));
+    (dir, addr, shared, open)
+}
+
+/// The lines whose reason starts with `reason`.
+fn lines_of(shared: &Shared, reason: &str) -> Vec<String> {
+    let head = format!("yardd: dropped 127.0.0.1: {reason}");
+    let lines = shared.drops.lines();
+    lines.into_iter().filter(|l| l.starts_with(&head)).collect()
+}
+
+/// A peer that connects and closes without a word, once yardd has closed
+/// its side: by then the drop is noted.
+fn connect_and_close(addr: &str) {
+    let mut stream = connect(addr);
+    stream.shutdown(std::net::Shutdown::Write).unwrap();
+    let mut byte = [0_u8; 1];
+    assert_eq!(stream.read(&mut byte).unwrap(), 0);
+}
+
+/// One past the cap of unregistered connections is closed unanswered at
+/// once; the idle ones are closed once the register time is up. Each drop is
+/// logged, and the sixteen timeouts of one peer make one line.
+#[test]
+fn idle_peers_are_capped_and_closed_once_the_register_time_is_up() {
+    let (dir, addr, shared, open) = watched("idle", Drops::default());
+    let idle: Vec<TcpStream> = (0..MAX_UNREGISTERED)
+        .map(|_| TcpStream::connect(&addr).unwrap())
+        .collect();
+    // Let the listener take every idle one before the next arrives.
+    wait_until("the listener to take a place for every idle peer", || {
+        open.load(Ordering::SeqCst) == MAX_UNREGISTERED
+    });
+    let started = Instant::now();
+    let mut over = TcpStream::connect(&addr).unwrap();
+    over.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+    let mut byte = [0_u8; 1];
+    assert!(matches!(over.read(&mut byte), Ok(0) | Err(_)));
+    assert!(started.elapsed() < Duration::from_secs(2));
+    let capped = format!("{MAX_UNREGISTERED} connections are open unregistered");
+    assert_eq!(
+        lines_of(&shared, &capped).len(),
+        1,
+        "{:?}",
+        shared.drops.lines()
+    );
+    for mut stream in idle {
+        stream.set_read_timeout(Some(REGISTER_TIMEOUT * 2)).unwrap();
+        assert_eq!(stream.read(&mut byte).unwrap(), 0);
+    }
+    assert!(started.elapsed() < REGISTER_TIMEOUT + Duration::from_secs(2));
+    let quiet = lines_of(&shared, "sent no whole register within 5 s");
+    assert_eq!(
+        quiet,
+        ["yardd: dropped 127.0.0.1: sent no whole register within 5 s"]
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A first line that is not JSON is refused with the parse error, which the
+/// log names too.
+#[test]
+fn a_malformed_register_is_refused_with_its_reason() {
+    let (dir, addr, shared, _) = watched("malformed", Drops::default());
+    let mut stream = connect(&addr);
+    stream.write_all(b"{not json\n").unwrap();
+    let mut reader = BufReader::new(stream);
+    let line = reply(&mut reader, "refusal of the malformed line");
+    assert!(line.contains("\"type\":\"refused\""), "{line}");
+    assert!(line.contains("malformed register: "), "{line}");
+    let mut rest = String::new();
+    assert_eq!(reader.read_line(&mut rest).unwrap(), 0, "{rest}");
+    assert_eq!(lines_of(&shared, "malformed register: ").len(), 1);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A peer that closes before its register is logged at once; a second time
+/// within the window is only counted, and the line after the window says
+/// how many were.
+#[test]
+fn a_peer_that_closes_unregistered_is_logged_once_a_window_then_counted() {
+    let at = Arc::new(AtomicI64::new(START));
+    let read = at.clone();
+    let drops = Drops::with_clock(move || Timestamp(read.load(Ordering::SeqCst)));
+    let (dir, addr, shared, _) = watched("closed", drops);
+    let closed = "yardd: dropped 127.0.0.1: closed before sending a register";
+    connect_and_close(&addr);
+    assert_eq!(shared.drops.lines(), [closed]);
+    at.fetch_add(1_000, Ordering::SeqCst);
+    connect_and_close(&addr);
+    assert_eq!(shared.drops.lines(), [closed]);
+    at.fetch_add(WINDOW.as_millis() as i64, Ordering::SeqCst);
+    connect_and_close(&addr);
+    let counted = format!("{closed} (1 more since 2026-12-15T10:00:00Z)");
+    assert_eq!(shared.drops.lines(), [closed.to_string(), counted]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A register refused, before or after its token is proven, names the host
+/// it gave after the address.
+#[test]
+fn a_refused_register_names_its_host() {
+    let (dir, addr, shared, _) = watched("refused", Drops::default());
+    let answer = register(&addr, "lane-host", "not-the-token-of-the-lane-host-xx");
+    assert!(answer.contains("\"type\":\"refused\""), "{answer}");
+    let (_held, _reader, first) = link(&addr, TOKEN);
+    assert!(first.contains("\"type\":\"registered\""), "{first}");
+    let (_, mut again, second) = link(&addr, TOKEN);
+    assert!(second.contains("already connected"), "{second}");
+    let mut rest = String::new();
+    assert_eq!(again.read_line(&mut rest).unwrap(), 0, "{rest}");
+    let lines = shared.drops.lines();
+    let named = "yardd: dropped 127.0.0.1 (lane-host): ";
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert!(lines.iter().all(|l| l.starts_with(named)), "{lines:?}");
+    let already = format!("{named}a worker for lane-host is already connected");
+    assert_eq!(lines[1], already);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A partial register line followed by end of stream closes unanswered, and
+/// is logged as a close before a register.
+#[test]
+fn a_partial_register_then_eof_closes_unanswered() {
+    let (dir, addr, shared, _) = watched("partial", Drops::default());
+    let mut stream = connect(&addr);
+    stream.write_all(b"{\"type\":\"regi").unwrap();
+    stream.shutdown(std::net::Shutdown::Write).unwrap();
+    let mut rest = String::new();
+    assert_eq!(stream.read_to_string(&mut rest).unwrap(), 0, "{rest}");
+    assert_eq!(
+        lines_of(&shared, "closed before sending a register").len(),
+        1
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
