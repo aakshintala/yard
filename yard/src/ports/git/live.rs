@@ -4768,9 +4768,42 @@ mod tests {
         // An untracked file main also adds: git refuses the merge before it
         // reaches a conflict, so there is no unmerged path to list.
         sandbox.write(&worktree.path, "shared", "stray\n");
-        let error = message(sandbox.git.merge_main(&worktree).unwrap_err());
-        assert!(error.contains("shared"), "{error}");
-        assert!(!error.contains("git diff"), "{error}");
+        let PortError::MergeBlocked { message, .. } =
+            sandbox.git.merge_main(&worktree).unwrap_err()
+        else {
+            panic!("expected MergeBlocked");
+        };
+        assert!(message.contains("shared"), "{message}");
+        assert!(!message.contains("git diff"), "{message}");
+    }
+
+    /// t-762: the ticket's case, an uncommitted change to a tracked file main
+    /// also changed. The refusal is the typed error the conductor parks on,
+    /// and carries the files git lists.
+    #[test]
+    fn a_merge_git_refuses_for_a_tracked_local_change_is_merge_blocked_naming_the_file() {
+        let sandbox = Sandbox::new();
+        sandbox.push_to_main("first", "app/Cargo.toml", "one\n");
+        let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+        sandbox.push_to_main("second", "app/Cargo.toml", "two\n");
+        sandbox.write(&worktree.path, "app/Cargo.toml", "local edit\n");
+        let PortError::MergeBlocked { port, message } =
+            sandbox.git.merge_main(&worktree).unwrap_err()
+        else {
+            panic!("expected MergeBlocked");
+        };
+        assert_eq!(port, "git");
+        assert!(
+            message.starts_with("git refused to merge main: "),
+            "{message}"
+        );
+        assert!(message.contains("Your local changes"), "{message}");
+        assert!(message.contains("app/Cargo.toml"), "{message}");
+        // Nothing was cleaned or reset: the edit is still there.
+        assert_eq!(
+            fs::read_to_string(worktree.path.join("app/Cargo.toml")).unwrap(),
+            "local edit\n"
+        );
     }
 
     #[test]
