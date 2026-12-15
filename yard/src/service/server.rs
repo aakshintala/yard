@@ -447,6 +447,12 @@ impl Server {
                 "{name} may not mark a ticket as fixing main"
             )));
         }
+        // Nor files a ticket with a host mark, as it may not run `ticket mark`.
+        if name.starts_with("lane:") && authz::sets_host_mark(command) {
+            return Err(CliError::Service(format!(
+                "{name} may not mark a ticket for a host"
+            )));
+        }
         let refusals = [
             authz::authorize(
                 &caller.actor,

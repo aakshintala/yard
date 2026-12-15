@@ -69,6 +69,7 @@ pub fn live_ports(
         export: crate::config::Export::default(),
         release_hold: None,
         red_main_holds_merges: true,
+        rerun_failed_checks: true,
         pull_requests: Default::default(),
         second_review: None,
         lanes: None,

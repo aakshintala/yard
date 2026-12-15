@@ -841,6 +841,10 @@ pub struct LiveJobRunner {
     /// `[hosts.<name>] build_threads`, for a host that runs in `yardd`: what
     /// each check it orders records as [`CheckOrder::build_threads`].
     build_threads: Option<u32>,
+    /// How long the detached `sccache --start-server` and `--show-stats`
+    /// before a job may each run: [`sccache::START_WAIT`], but in tests that
+    /// give their own.
+    sccache_wait: Duration,
 }
 
 /// Lane tokens in memory, by job key.
