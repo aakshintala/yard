@@ -3,6 +3,7 @@ Run: python3 -m unittest discover -s eval (from yard/)."""
 import importlib.util
 import json
 import os
+import sqlite3
 import subprocess
 import tempfile
 import unittest
@@ -221,8 +222,9 @@ class Results(unittest.TestCase):
 
 
 class Push(unittest.TestCase):
-    """The frozen head's push, against real git (F-3352): a mirror serves one diff, so a
-    ticket branch of an earlier run holds the same commit, and nothing is force-pushed."""
+    """The frozen head's push, against real git (F-3352): nothing is force-pushed. A later
+    draw can freeze the mirror's diff at another head, so the run reads the ticket branches
+    the mirror holds and starts the instance's ids past them (start_ids)."""
 
     def git(self, cwd, *a):
         return subprocess.run(["git", "-C", cwd, *a], capture_output=True, text=True, check=True).stdout.strip()
@@ -271,6 +273,49 @@ class Push(unittest.TestCase):
         with self.assertRaises(subprocess.CalledProcessError):  # not a fast-forward of what the branch holds
             self.push(other, "yard/t-1")
         self.assertEqual(self.branches(), {"refs/heads/yard/t-1": self.commits[1]})
+
+    def test_the_ticket_branches_a_mirror_holds_are_read_from_its_refs(self):
+        self.push(self.commits[0], "yard/t-3")
+        self.push(self.commits[1], "yard/t-12")
+        self.push(self.commits[1], "bench/r1")
+        refs = mirror.remote_refs(self.bare)
+        self.assertEqual(br.ticket_branch_ids(refs), {3, 12})
+
+
+class Ids(unittest.TestCase):
+    """start_ids on a store shaped as yardd's: an AUTOINCREMENT tickets table."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.db = os.path.join(self.tmp.name, "yard.db")
+        con = sqlite3.connect(self.db)
+        con.execute("CREATE TABLE tickets (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT)")
+        con.execute("CREATE TABLE jobs (id INTEGER PRIMARY KEY AUTOINCREMENT)")
+        con.commit()
+        con.close()
+
+    def file(self):
+        con = sqlite3.connect(self.db)
+        try:
+            with con:
+                return con.execute("INSERT INTO tickets (title) VALUES ('x')").lastrowid
+        finally:
+            con.close()
+
+    def test_a_fresh_store_gives_one_and_start_ids_moves_the_next_id_past_a_branch(self):
+        self.assertEqual(br.next_ticket(self.db), 1)
+        br.start_ids(self.db, 12)
+        self.assertEqual(br.next_ticket(self.db), 13)
+        self.assertEqual(self.file(), 13)  # the store gives the id next_ticket said
+        self.assertEqual(br.next_ticket(self.db), 14)
+
+    def test_start_ids_never_moves_the_ids_back(self):
+        for _ in range(3):
+            self.file()
+        br.start_ids(self.db, 1)
+        self.assertEqual(br.next_ticket(self.db), 4)
+        self.assertEqual(self.file(), 4)
 
 
 if __name__ == "__main__":
