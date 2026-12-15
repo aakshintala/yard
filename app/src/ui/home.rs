@@ -3,7 +3,7 @@
 //! Settings gear at its top right and the floating "+" for a new thread (console-api.md, "The
 //! phone, under 900px"); from 900 the same parts, with the search capsule and Inbox, are the left
 //! column, and the Mac opens on the place last open, or General (console-api.md, "The Mac's
-//! shell, from 900px"). Tickets and Reports open stubs until their screens are built. A new thread
+//! shell, from 900px"). Reports opens a stub until its screen is built. A new thread
 //! opens as a stub until its ticket merges; System, a channel and a thread open as themselves.
 
 use crate::ui::Fit as _;
@@ -221,7 +221,7 @@ pub(super) fn tick_nav(st: &mut State) -> bool {
 fn open_tickets(fetch: &dyn crate::client::Fetch, origin: &str) -> Option<u32> {
     let all = crate::client::tickets::get(fetch, origin).ok()?;
     let system = crate::client::system::get(fetch, origin).ok()?;
-    let open = all.iter().filter(|t| t.group != "done").count();
+    let open = all.iter().filter(|t| t.group.as_deref() != Some("done")).count();
     let blocked = system
         .waiting
         .iter()
@@ -553,7 +553,7 @@ pub(super) fn keep_place(st: &mut State, screen: &Screen) {
         },
         Screen::System(_) => "system".to_owned(),
         Screen::Needs(_) => "inbox".to_owned(),
-        Screen::Stub(s) if s.name == "Tickets" => "tickets".to_owned(),
+        Screen::Tickets(_) => "tickets".to_owned(),
         Screen::Stub(s) if s.name == "Reports" => "reports".to_owned(),
         _ => return,
     };
@@ -602,7 +602,7 @@ pub(super) fn open_kept(st: &mut State) -> bool {
     match kept.as_str() {
         "system" => super::system::open(st),
         "inbox" if lists.needs.is_some() => open_needs(st),
-        "tickets" => open_stub("Tickets".into())(st),
+        "tickets" => super::tickets::open(st),
         "reports" => open_stub("Reports".into())(st),
         _ => channel::open(st, place.unwrap_or(general)),
     }
@@ -880,10 +880,10 @@ fn health_of(home: &Home) -> Option<Health> {
 
 /// "Yard" and yard's own places (console-api.md, "The left column" and Home): Tickets with the
 /// open count in plain quiet figures, System with the health dot and its word while yard is
-/// paused or down, and Reports. Tickets and Reports open their stubs until their screens are
+/// paused or down, and Reports. Reports opens its stub until its screen is
 /// built.
 fn yard(lists: Option<&Lists>, health: Option<Health>, k: &Kit) -> El {
-    let mut tickets = press_row("home-tickets".into(), "Tickets".into(), open_stub("Tickets".into()))
+    let mut tickets = press_row("home-tickets".into(), "Tickets".into(), super::tickets::open)
         .child(text("Tickets").font(k.ty.ui).color(k.c.text_base).grow(1.0));
     if let Some(n) = lists.and_then(|l| l.tickets) {
         tickets = tickets.child(text(n.to_string()).font(k.ty.small).color(k.c.text_muted));
@@ -1129,6 +1129,7 @@ mod tests {
             Screen::Channel(c) => c.place.title(),
             Screen::System(_) => "System".into(),
             Screen::Stub(_) => "stub".into(),
+            Screen::Tickets(_) => "tickets".into(),
             Screen::Home(_) => "Home".into(),
             _ => "other".into(),
         })
@@ -1178,8 +1179,12 @@ mod tests {
             rt.frame(1.0 / 60.0);
             rt.click(key);
             rt.frame(1.0 / 60.0);
-            assert_eq!(place(&mut rt), "stub", "{name} is not built: it opens the stub");
-            assert!(crate::ui_tests::texts(&rt).contains(&name.to_owned()));
+            if name == "Tickets" {
+                assert_eq!(place(&mut rt), "tickets");
+            } else {
+                assert_eq!(place(&mut rt), "stub", "{name} is not built: it opens the stub");
+                assert!(crate::ui_tests::texts(&rt).contains(&name.to_owned()));
+            }
             assert_eq!(kept_place(&mut rt).as_deref(), Some(name.to_lowercase().as_str()));
         }
     }
@@ -1190,8 +1195,12 @@ mod tests {
             let mut prefs = kept(KEPT);
             prefs.set(PLACE, kept_as).unwrap();
             let mut rt = opened(prefs, MAC);
-            assert_eq!(place(&mut rt), "stub", "{kept_as}");
-            assert!(crate::ui_tests::texts(&rt).contains(&name.to_owned()), "{kept_as}");
+            if name == "Tickets" {
+                assert_eq!(place(&mut rt), "tickets", "{kept_as}");
+            } else {
+                assert_eq!(place(&mut rt), "stub", "{kept_as}");
+                assert!(crate::ui_tests::texts(&rt).contains(&name.to_owned()), "{kept_as}");
+            }
         }
     }
 
@@ -1221,7 +1230,7 @@ mod tests {
         let open = crate::client::tickets::get(&*fake, KEPT)
             .unwrap()
             .iter()
-            .filter(|t| t.group != "done")
+            .filter(|t| t.group.as_deref() != Some("done"))
             .count() as u32;
         fake.serve("/api/system", sys.to_string());
         let mut rt = runtime(&fake, kept(KEPT), PHONE);

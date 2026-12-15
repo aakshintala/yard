@@ -29,8 +29,8 @@ home-settings "" 341 17 33 24 bg=#e0e0e0 ink=#202020 label="Settings"
 - "Design" 48 495 326 20 bg=#e0e0e0 ink=#202020
 - "Yard" 0 524 390 32 bg=#e0e0e0 ink=#808080
 home-tickets "" 0 556 390 36 bg=#e0e0e0 ink=#202020 label="Tickets"
-- "Tickets" 16 564 341 20 bg=#e0e0e0 ink=#202020
-- "9" 367 568 7 12 bg=#e0e0e0 ink=#606060
+- "Tickets" 16 564 339 20 bg=#e0e0e0 ink=#202020
+- "11" 365 568 9 12 bg=#e0e0e0 ink=#606060
 home-system "" 0 592 390 36 bg=#e0e0e0 ink=#202020 label="System"
 - "System" 16 600 358 20 bg=#e0e0e0 ink=#202020
 home-reports "" 0 628 390 36 bg=#e0e0e0 ink=#202020 label="Reports"

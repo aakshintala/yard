@@ -150,6 +150,13 @@ impl LiveJobRunner {
         let template = briefs.read(&name).map_err(failed)?;
         order.ending = Some(briefs.read(ENDING_BRIEF).map_err(failed)?);
         let mut spec = spec.clone();
+        let generated = match spec.conflict.as_ref().map(|conflict| &conflict.generated) {
+            Some(generated) if !generated.is_empty() => {
+                let section = briefs.read(MERGE_GENERATED_BRIEF).map_err(failed)?;
+                generated_section(&section, generated)
+            }
+            _ => String::new(),
+        };
         if spec.kind == JobKind::Questions && spec.ticket_kind == TicketKind::Task {
             let section = briefs.read(TASK_QUESTIONS_BRIEF).map_err(failed)?;
             spec.brief = format!("{}\n\n{}", spec.brief, section.trim_end());
@@ -170,7 +177,7 @@ impl LiveJobRunner {
             // ticket and its own work already.
             if let Some(news) = &spec.lane.news {
                 let end = template.find(HOW_TO_END).map_or("", |at| &template[at..]);
-                let end = fill(end, &spec, &self.config.base_branch);
+                let end = fill(end, &spec, &self.config.base_branch, &generated);
                 order.prompt = Some(format!(
                     "{section}\n\n{}\n\n{end}",
                     resumed_brief(briefs, news)?.trim_end()
@@ -186,7 +193,7 @@ impl LiveJobRunner {
             spec.brief = resumed_brief(briefs, news)?;
             spec.docs = String::new();
         }
-        order.prompt = Some(fill(&template, &spec, &self.config.base_branch));
+        order.prompt = Some(fill(&template, &spec, &self.config.base_branch, &generated));
         Ok(order)
     }
 

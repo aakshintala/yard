@@ -35,8 +35,8 @@ needs-you "" 0 141 300 36 bg=#e0e0e0 ink=#202020 label="Inbox, 3"
 - "Design" 48 618 236 20 bg=#e0e0e0 ink=#202020
 - "Yard" 0 647 300 32 bg=#e0e0e0 ink=#808080
 home-tickets "" 0 679 300 36 bg=#e0e0e0 ink=#202020 label="Tickets"
-- "Tickets" 16 687 251 20 bg=#e0e0e0 ink=#202020
-- "9" 277 691 7 12 bg=#e0e0e0 ink=#e0e0e0
+- "Tickets" 16 687 249 20 bg=#e0e0e0 ink=#202020
+- "11" 275 691 9 12 bg=#e0e0e0 ink=#e0e0e0
 home-system "" 0 715 300 36 bg=#e0e0e0 ink=#e0e0e0 label="System"
 - "System" 16 723 268 20 empty
 home-reports "" 0 751 300 36 empty label="Reports"

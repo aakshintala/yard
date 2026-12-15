@@ -374,6 +374,30 @@ fn drawing(rt: &mut Runtime<State>) -> String {
         "ticket-block",
         "ticket-rail",
         "ticket-facts",
+        "side-tickets",
+        "tickets",
+        "tickets-title",
+        "tickets-tab",
+        "tickets-tab-open",
+        "tickets-tab-running",
+        "tickets-tab-parked",
+        "tickets-tab-done",
+        "tickets-filter-capsule",
+        "tickets-find",
+        "tickets-state",
+        "tickets-filters",
+        "tickets-labels",
+        "tickets-milestone",
+        "tickets-kind",
+        "tickets-repo",
+        "tickets-sort",
+        "tickets-list",
+        "tickets-row-t-55",
+        "tickets-row-t-41",
+        "tickets-loading",
+        "tickets-error",
+        "tickets-none",
+        "pick-sort-0",
     ];
     // The kit's root holds the screen and, over it, any sheet.
     let screen = rt
@@ -1612,7 +1636,7 @@ fn the_tickets_row_counts_open_tickets_and_keeps_the_last_count() {
     let open = crate::client::tickets::get(&*Arc::new(Fake::console()), KEPT)
         .unwrap()
         .iter()
-        .filter(|t| t.group != "done")
+        .filter(|t| t.group.as_deref() != Some("done"))
         .count() as u32;
     assert!(open > 0);
     let console = Console::new(unedited);
