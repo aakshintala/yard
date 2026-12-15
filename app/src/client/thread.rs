@@ -39,6 +39,20 @@ pub fn reply(
     write(fetch, Method::Json, &url, body.to_string().as_bytes()).map(|_| ())
 }
 
+/// A write from the thread's ⋯ (console-api.md, Screens, "The thread's bar"): `POST
+/// <origin>/api/topics/<id>/<what>` with `body`, for `title`, `place`, `summary` and
+/// `unsubscribe`. The console's line for it, when it gives one.
+pub fn act(
+    fetch: &dyn Fetch,
+    origin: &str,
+    id: u64,
+    what: &str,
+    body: &serde_json::Value,
+) -> Result<String, WriteError> {
+    let url = format!("{origin}/api/topics/{id}/{what}");
+    write(fetch, Method::Json, &url, body.to_string().as_bytes()).map(|w| w.text)
+}
+
 /// `POST <origin>/api/topics/<id>/seen` with the newest post the owner has seen: the thread is
 /// then read, and `yardd` stops marking it unread.
 pub fn seen(fetch: &dyn Fetch, origin: &str, id: u64, post: u64) -> Result<(), WriteError> {
@@ -179,6 +193,9 @@ impl Thread {
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Post {
     pub id: u64,
+    /// Its reactions, each emoji with who used it, in the order first used.
+    #[serde(default)]
+    pub reactions: Vec<super::reactions::Reaction>,
     /// Milliseconds since 1970 UTC.
     pub at: i64,
     pub sender: String,

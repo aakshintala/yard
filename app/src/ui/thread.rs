@@ -25,12 +25,13 @@ use rune_kit::{Button, ButtonVariant, Kit, Markdown, TextArea};
 
 mod bar;
 mod finder;
+pub(super) mod menu;
 
 pub use finder::Find;
 pub(super) use finder::open as find_in;
 
 use super::attach::{self, Attached, Target};
-use super::{Device, Screen, State, cards, home, image, mark};
+use super::{Device, Screen, State, cards, home, image, mark, post_actions};
 use crate::client::nav::Nav;
 use crate::client::picture::WriteError;
 use crate::client::thread::{self as client, Post};
@@ -53,7 +54,7 @@ pub struct Thread {
     /// to a request of another one changes nothing.
     uid: u64,
     /// The title the row that opened it gave, until the read lands.
-    title: String,
+    pub(super) title: String,
     pub read: Read,
     /// The marks and pictures, from Home's nav when the thread opened.
     nav: Option<Nav>,
@@ -94,7 +95,7 @@ pub struct Thread {
     /// The find bar's words, while it is open.
     find: Option<Find>,
     /// The post the reply in the box quotes (Command-R): the reply carries it as `reply_to`.
-    quoting: Option<u64>,
+    pub(super) quoting: Option<u64>,
     /// What the owner has done to the thread's question, form and permission cards.
     pub(super) cards: super::cards::Cards,
 }
@@ -343,6 +344,37 @@ pub(super) fn quote_last(st: &mut State, tx: &mut Tx) {
             .filter(|id| Some(*id) != root);
     }
     tx.focus("reply", true);
+}
+
+/// Where thread `t` is, as its bar names it.
+pub(super) fn place_of(t: &Thread, thread: &client::Thread) -> String {
+    bar::place(t, thread).0
+}
+
+/// Reply in thread on post `post` of thread `id` (console-api.md, A post's actions): the reply
+/// answers it, and the box keeps what it holds. The root is no post to answer.
+pub(super) fn answer(st: &mut State, id: u64, post: u64) {
+    if let Some(t) = find(st, id)
+        && let Read::Ready(thread) = &t.read
+    {
+        let root = thread.posts.first().map(|p| p.id);
+        t.quoting = Some(post).filter(|p| Some(*p) != root);
+    }
+}
+
+/// Quote (console-api.md, Quoting a part of a post): `quote` goes after what the box holds,
+/// with an empty line between, the caret after it, and the reply answers `post`.
+pub(super) fn add_quote(st: &mut State, id: u64, post: u64, quote: &str) {
+    answer(st, id, post);
+    let edit = draft(st, id);
+    if !edit.text.is_empty() {
+        let tail = edit.text.len() - edit.text.trim_end_matches('\n').len();
+        edit.text.push_str(&"\n".repeat(2usize.saturating_sub(tail)));
+    }
+    edit.text.push_str(quote);
+    edit.anchor = edit.text.len();
+    edit.focus = edit.text.len();
+    keep_draft(st, id);
 }
 
 /// The line above the reply box that says whom the reply answers, with Clear.
@@ -1041,7 +1073,13 @@ fn body(t: &Thread, p: &Post, k: &Kit) -> El {
         .w_full()
         .min_w(0.0)
         .gap(4.0)
-        .child(el().key(format!("body-{}", p.id)).w_full().min_w(0.0).child(markdown));
+        .child(
+            el().key(format!("body-{}", p.id))
+                .w_full()
+                .min_w(0.0)
+                .on_selection_change(post_actions::selected(at(t, p)))
+                .child(markdown),
+        );
     if cut(&p.text).is_some() {
         out = out.child(
             row().child(
@@ -1160,11 +1198,28 @@ fn post(t: &Thread, p: &Post, grouped: bool, k: &Kit) -> El {
     if let Some(files) = image::on_post(&t.origin, &p.files, k) {
         said = said.child(files);
     }
+    let at = at(t, p);
+    if let Some(chips) = post_actions::chips(at, &p.reactions, k) {
+        said = said.child(chips);
+    }
+    if post_actions::selecting(at) {
+        said = post_actions::quote_button(said, at, k);
+    }
     let mut text_row = row().w_full().gap(6.0).child(said.grow(1.0));
     if grouped && owner {
         text_row = text_row.child(tick_mark(p, k));
     }
-    out.child(main.child(text_row))
+    let label = format!("{}: {}", home::name(&p.sender), p.text.lines().next().unwrap_or_default());
+    post_actions::wrap(at, label, out.child(main.child(text_row)), k)
+}
+
+/// Post `p` of thread `t`, for its actions.
+fn at(t: &Thread, p: &Post) -> post_actions::At {
+    post_actions::At {
+        thread: t.id,
+        post: p.id,
+        entry: false,
+    }
 }
 
 /// The posts in the window, with a line for each day and runs of one writer grouped.

@@ -75,7 +75,11 @@ target/debug/yard-app --tree tree.json
 | `src/ui/mark.rs` | A role's mark, drawn from the console's `marks.json`, or its picture in a circle once loaded |
 | `src/ui/mac.rs` | The Mac's own: the menu bar and its keys, the commands they run (next and previous thread, next that needs you, new thread, reply), the Needs you count on the Dock icon, read while the window is closed, and the window's kept size and place |
 | `src/ui/split.rs` | The Mac's column widths: the left column and the thread, the boundaries that drag them, the widths kept on the device, and whether the thread fits beside the channel |
-| `src/ui/thread/bar.rs` | The thread's bar: Back, "Thread" and its place, which opens it; no title |
+| `src/ui/thread/bar.rs` | The thread's bar: Back, "Thread" and its place, which opens it, and ⋯; no title |
+| `src/ui/thread/menu.rs` | The thread's ⋯: Rename, Move, Summarise and Unsubscribe, each with its write; a long press on a list row opens it too |
+| `src/client/reactions.rs` | A post's reactions: the owner's reaction added (`POST`) or taken away (`DELETE`) |
+| `src/ui/post_actions.rs`, `post_actions/tests.rs` | A post's and a channel entry's actions: the Mac's hover bar, the swipe to reply and long press on iPhone (Rune's `SwipeRow`), the menu, reaction chips, Quote, Share and the Forward picker |
+| `src/ui/emoji.rs` | The emoji the Add reaction picker offers, and its search |
 | `src/ui/thread/finder.rs` | Find in thread: the find bar, its field, the count and its Previous, Next and Close |
 | `src/main.rs` | Starts the app |
 | `src/fixtures.rs` | Tests only: a fake console serving the console's fixtures (`yard/console/fixtures/`), and the list of reads it serves |

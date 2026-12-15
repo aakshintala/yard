@@ -402,7 +402,12 @@ pub fn owed_row(t: &Owed, nav: &Nav, k: &Kit) -> El {
         };
         super::thread::open(st, origin, id, title.clone())
     };
+    let named = t.title.clone();
     press_row(format!("owed-{id}"), t.title.clone(), open)
+        // A long press opens the thread's ⋯; rows in lists have no swipe (console-api.md).
+        .on_long_press(move |st: &mut State, e: rune::PointerEvent, _tx: &mut rune::Tx| {
+            super::thread::menu::open_at(st, id, named.clone(), [e.window_x, e.window_y])
+        })
         .center_y()
         .child(mark::view(
             nav.mark(&t.asked_by),

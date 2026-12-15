@@ -45,9 +45,11 @@ back "" 316 40 55 24 bg=#e0e0e0 ink=#202020 label="Back"
 - "Back" 328 42 31 20 bg=#e0e0e0 ink=#202020
 thread-heading "Thread" 379 42 48 21 bg=#e0e0e0 ink=#202020
 thread-place "#eval" 434 42 33 20 bg=#e0e0e0 ink=#606060 label="#eval"
+- "⋯" 963 42 9 20 bg=#e0e0e0 ink=#202020
 thread-posts "" 300 76 700 652 bg=#e0e0e0 ink=#202020
 thread-top "" 316 -144 668 16 empty
 - "Wed 2 Dec 2026" 606 -116 88 12 empty
+- "Reply" 339 303 29 12 bg=#e0e0e0 ink=#806000
 - "Coordinator" 354 -88 74 20 empty
 - "12:10" 434 -84 26 12 empty
 - "Asks you" 366 -54 606 12 empty
@@ -76,6 +78,13 @@ thread-top "" 316 -144 668 16 empty
 - "A, Create them now" 378 592 582 20 bg=#e0e0e0 ink=#202020
 - "B, Create each repo when its task first runs" 378 634 582 20 bg=#e0e0e0 ink=#202020
 - "C, Create the first 5 now and the rest later" 378 676 582 20 bg=#e0e0e0 ink=#202020
+- "+1" 719 -108 14 20 empty
+- "👍" 759 -108 9 20 empty
+- "👀" 794 -108 9 20 empty
+- "☺+" 828 -108 17 20 empty
+- "↩" 872 -108 15 20 empty
+- "↪" 913 -108 15 20 empty
+- "⋮" 953 -108 9 20 empty
 - "Attach" 328 757 41 20 bg=#e0e0e0 ink=#202020
 reply "" 389 741 532 51 bg=#e0e0e0 ink=#808080
 send "" 928 741 56 24 bg=#e0e0e0 ink=#808080 label="Send"

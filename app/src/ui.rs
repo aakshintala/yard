@@ -69,10 +69,12 @@ pub mod attach;
 pub mod bar;
 pub mod cards;
 pub mod compose;
+mod emoji;
 mod hide;
 pub mod mac;
 pub mod mark;
 mod pause;
+mod post_actions;
 pub mod signin;
 pub mod split;
 mod system_page;
@@ -216,6 +218,8 @@ pub struct State {
     placed: Option<WindowPlacement>,
     /// The last write to the app's settings failed; the value stays in memory for this run.
     unsaved: bool,
+    /// A post's actions and a thread's ⋯ (`post_actions.rs`, `thread/menu.rs`).
+    acts: post_actions::Acts,
 }
 
 /// A stack holding `root` alone. Under test a push and a pop finish at once, so a test sees
@@ -291,6 +295,7 @@ impl State {
             spare: TextEdit::default(),
             going: HashMap::new(),
             sends: 0,
+            acts: post_actions::Acts::new(),
         }
     }
 
@@ -656,6 +661,7 @@ fn controls_band(st: &State, cx: &Cx<State>) -> f32 {
 }
 
 pub fn view(st: &State, cx: &mut Cx<State>) -> El {
+    post_actions::show(st);
     // Text follows the device's text size (app.md, Accessibility).
     let k = Kit::neutral(cx.system_dark()).with_text_scale(cx.system_text_scale());
     let [safe_top, right, bottom, left] = cx.safe_area();
@@ -715,6 +721,8 @@ pub fn view(st: &State, cx: &mut Cx<State>) -> El {
     search::picker(st, &k, width, &mut layer);
     pause::layer(st, &k, width, &mut layer);
     hide::layer(st, &k, &mut layer);
+    post_actions::layer(st, &k, &mut layer);
+    thread::menu::layer(st, &k, &mut layer);
     signin::sheet(st, &k, cx.window_size().0, &mut layer);
     rune_kit::root(body, layer)
 }

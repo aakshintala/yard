@@ -1229,3 +1229,7 @@
 1717 yard/src/store/mod.rs
 # t-552: the fake reads main's state at a commit and a red run's attempt
 1515 yard/src/ports/github/fake.rs
+# t-303: an entry draws its reaction chips and is wrapped for its actions (hover bar, swipe to reply, menu); the actions live in post_actions.rs
+2190 app/src/ui/channel.rs
+# t-303: a post draws its reaction chips and Quote, is wrapped for its actions, and Reply in thread and Quote write the box; the actions live in post_actions.rs, the thread's ⋯ in thread/menu.rs
+2999 app/src/ui/thread.rs

@@ -817,11 +817,19 @@ fn entry(r: &Row, origin: &str, nav: Option<&Nav>, k: &Kit) -> El {
     if let Some(files) = super::image::on_post(origin, &r.root_files, k) {
         body = body.child(files);
     }
+    let at = super::post_actions::At {
+        thread: r.id,
+        post: r.id,
+        entry: true,
+    };
+    if let Some(chips) = super::post_actions::chips(at, &r.reactions, k) {
+        body = body.child(chips);
+    }
     if let Some(line) = replies(r, nav, k) {
         body = body.child(line);
     }
     let (id, title) = (r.id, r.title.clone());
-    row()
+    let entry = row()
         .key(format!("entry-{id}"))
         .w_full()
         .px(16.0)
@@ -840,7 +848,8 @@ fn entry(r: &Row, origin: &str, nav: Option<&Nav>, k: &Kit) -> El {
             }
         })
         .child(mark_of(nav, &from, 28.0, k))
-        .child(body)
+        .child(body);
+    super::post_actions::wrap(at, r.title.clone(), entry, k)
 }
 
 fn day_line(words: String, k: &Kit) -> El {

@@ -56,9 +56,11 @@ back "" 776 40 55 24 bg=#e0e0e0 ink=#202020 label="Back"
 - "Back" 788 42 31 20 bg=#e0e0e0 ink=#202020
 thread-heading "Thread" 839 42 48 21 bg=#e0e0e0 ink=#202020
 thread-place "#identities" 894 42 64 20 bg=#e0e0e0 ink=#606060 label="#identities"
+- "⋯" 1163 42 9 20 bg=#e0e0e0 ink=#202020
 thread-posts "" 760 76 440 652 bg=#e0e0e0 ink=#202020
 thread-top "" 776 -1644 408 16 empty
 - "Wed 2 Dec 2026" 936 -1616 88 12 empty
+- "Reply" 799 -1566 29 12 empty
 mark-owner "" 776 -1588 28 28 empty
 - "Y" 786 -1580 8 12 empty
 - "You" 814 -1588 24 20 empty
@@ -66,6 +68,7 @@ mark-owner "" 776 -1588 28 28 empty
 - "✓" 875 -1587 11 18 empty
 - "Touch ID needed for every decision I send is ridiculous. \u{2066}What's\u{2069} the threat model?" 814 -1566 370 45 empty
 - "Surveyor put this in Identities and added design." 776 -1515 408 12 empty
+- "Reply" 799 -1040 29 12 empty
 - "Design" 814 -1487 43 20 empty
 - "11:14" 863 -1483 24 12 empty
 - "The prompt proves your device made one approval. The roles' sessions run as the same user that owns \u{2066}yard's\u{2069} records, so a session that set out to forge an answer would not go through the console at all." 814 -1465 370 90 empty
@@ -75,6 +78,7 @@ mark-owner "" 776 -1588 28 28 empty
 - "PDF" 824 -600 35 22 empty
 - "rollout-plan.pdf" 869 -599 95 20 empty
 - "182.0 KB" 974 -595 46 12 empty
+- "Reply" 799 -526 29 12 empty
 mark-owner "" 776 -558 28 28 empty
 - "Y" 786 -550 8 12 empty
 - "You" 814 -558 24 20 empty
@@ -84,6 +88,7 @@ mark-owner "" 776 -558 28 28 empty
 - "HTML" 824 -501 46 22 empty
 - "timeline.html" 880 -500 78 20 empty
 - "6.1 KB" 968 -496 31 12 empty
+- "Reply" 799 -251 29 12 empty
 - "Design" 814 -459 43 20 empty
 - "11:40" 863 -455 26 12 empty
 - "Written up as a design change. \u{2066}I've\u{2069} asked switchyard, flywheel and coordinator one question each." 814 -437 370 45 empty
@@ -109,13 +114,16 @@ mark-owner "" 776 -558 28 28 empty
 - "Unchanged: \u{2066}sign-in\u{2069} by passkey" 846 -145 338 22 empty
 - "yard decision record --owner-said D-118-2 --text \"Keep the touch off for answers; keep it for sign-in and for every keep-list action\"" 827 -98 1037 20 empty
 - "The change: \u{2066}https://example.com/pull/118\u{2069}" 814 -42 370 22 empty
+- "Reply" 799 15 29 12 bg=#e0e0e0 ink=#e0e0e0
 - "Flywheel" 814 -8 56 20 cut by the top
 - "11:52" 876 -4 25 12 cut by the top
 - "Fine by me. Resume should ask \"are you sure\" when the pause had a reason or main is red." 814 14 370 45 bg=#e0e0e0 ink=#202020
+- "Reply" 799 105 29 12 bg=#e0e0e0 ink=#202020
 - "Switchyard" 814 71 69 20 bg=#e0e0e0 ink=#202020
 - "11:58" 889 75 25 12 bg=#e0e0e0 ink=#808080
 - "A direct write to the record would be refused by the permission rules. A click on a web page looks harmless to them. See \u{2066}https://example.com/notes\u{2069} and \u{2066}#12\u{2069}." 814 93 370 67 bg=#e0e0e0 ink=#202020
 - "Coordinator reviewed the change and is holding the merge for your answer." 776 166 408 12 bg=#e0e0e0 ink=#808080
+- "Reply" 799 444 29 12 bg=#e0e0e0 ink=#806000
 - "Design" 814 194 43 20 bg=#e0e0e0 ink=#202020
 - "12:06" 863 198 28 12 bg=#e0e0e0 ink=#808080
 question-18 "" 814 216 370 500 bg=#e0e0e0 ink=#202020

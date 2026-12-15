@@ -56,9 +56,11 @@ back "" 776 40 55 24 bg=#e0e0e0 ink=#202020 label="Back"
 - "Back" 788 42 31 20 bg=#e0e0e0 ink=#202020
 thread-heading "Thread" 839 42 48 21 bg=#e0e0e0 ink=#202020
 thread-place "#eval" 894 42 33 20 bg=#e0e0e0 ink=#606060 label="#eval"
+- "⋯" 1163 42 9 20 bg=#e0e0e0 ink=#202020
 thread-posts "" 760 76 440 652 bg=#e0e0e0 ink=#202020
 thread-top "" 776 -368 408 16 empty
 - "Wed 2 Dec 2026" 936 -340 88 12 empty
+- "Reply" 799 191 29 12 bg=#e0e0e0 ink=#806000
 - "Coordinator" 814 -312 74 20 empty
 - "12:10" 894 -308 26 12 empty
 - "Asks you" 826 -278 346 12 empty
