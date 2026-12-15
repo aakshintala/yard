@@ -436,6 +436,7 @@ class FakeWorld:
         self.calls, self.posts, self.said = [], [], []
         self.tickets, self.files, self.answers = {}, [], []
         self.polls = 0
+        self.after = 0  # the instance's ids start past this (start_ids)
         self.clock = 1000.0
         self.sleeps = 0
         self.on_sleep = None
@@ -474,7 +475,7 @@ class FakeWorld:
         if argv[0] == "set":
             return None
         if argv[:2] == ("ticket", "new"):
-            n = len(self.tickets) + 1
+            n = max([self.after, *self.tickets]) + 1
             self.tickets[n] = {"shows": 0, "repo": argv[3], "config": name, "issue": int(argv[argv.index("--github-issue") + 1])}
             return {"id": "t-%d" % n, "state": "open"}
         if argv[:2] == ("ticket", "show"):
@@ -1355,17 +1356,28 @@ class ReviewWorld(FakeWorld):
     records a first review once the ticket is placed at code_review. Its scheduler runs
     after every command, as yardd's passes run between them: a ticket that is unparked, not
     marked run and not yet placed starts a build job (t["built"]), which a review run must
-    never allow (D-569-2: the ticket ends at the frozen head's review)."""
+    never allow (D-569-2: the ticket ends at the frozen head's review). The mirrors'
+    branches, `remote`, outlast one run, as a reused mirror's do; each test starts it empty."""
+
+    remote = {}
 
     def __init__(self, args, seen=None, **kw):
         super().__init__(args, close_after=10 ** 6, **kw)
         self.seen = seen or (lambda n: HEAD)
 
     def next_ticket(self, db):
-        return len(self.tickets) + 1
+        return max([self.after, *self.tickets]) + 1
+
+    def ticket_branches(self, repo):
+        return {int(b[len("yard/t-"):]) for (r, b) in self.remote if r == repo and b.startswith("yard/t-")}
+
+    def start_ids(self, db, after):
+        self.calls.append(("start_ids", after))
+        self.after = max(self.after, after)
 
     def push(self, repo, commit, branch):
         self.calls.append(("push", repo, commit, branch))
+        self.remote[(repo, branch)] = commit
 
     def schedule(self):
         for t in self.tickets.values():
@@ -1418,6 +1430,7 @@ class ReviewRun(unittest.TestCase):
 
     def setUp(self):
         Run.setUp(self)
+        ReviewWorld.remote = {}
         self.put(os.path.join(self.suite, "suite.toml"), REVIEW_SUITE)
         picks = []
         for n in (5, 6):
@@ -1471,6 +1484,41 @@ class ReviewRun(unittest.TestCase):
         self.assertEqual((m["head_moved"], m["filed"], m["reviewed"]), (True, 2, "d" * 40))
         key = json.loads(read(os.path.join(out, "key", moved["ticket"] + ".json")))
         self.assertEqual([k["configuration"] for k in key.values()], [c for c in ("inc", "alt") if c != moved["configuration"]] * 2)
+
+    def test_a_second_run_on_a_reused_mirror_does_not_collide_with_the_first_runs_ticket_branch(self):
+        remote = {}
+
+        class Remote(ReviewWorld):
+            def push(self, repo, commit, branch):
+                # A non-force push: a branch that exists at another commit is refused.
+                if remote.setdefault((repo, branch), commit) != commit:
+                    raise RuntimeError("non-fast-forward: %s %s" % (repo, branch))
+                super().push(repo, commit, branch)
+
+        code, w, err = self.go(world=Remote)
+        self.assertEqual(code, 0, err)
+        picks = json.loads(read(os.path.join(self.suite, "draw.json")))
+        for p in picks["picks"]:
+            p["head"] = "e" * 40  # the next draw froze these diffs at other heads
+        self.put(os.path.join(self.suite, "draw.json"), json.dumps(picks))
+        code, w, err = self.go(world=lambda a, **kw: Remote(a, seen=lambda n: "e" * 40, **kw), argv=self.argv(run="r2"))
+        self.assertEqual(code, 0, err + json.dumps(self.results(run="r2"))[:400])
+
+    def test_a_second_run_files_its_tickets_past_every_ticket_branch_the_mirrors_hold(self):
+        code, w, err = self.go(world=ReviewWorld)
+        self.assertEqual(code, 0, err)
+        first = dict(ReviewWorld.remote)
+        self.assertEqual(w.kinds("start_ids"), [])  # empty mirrors: the ids start at 1
+        code, w, err = self.go(world=ReviewWorld, argv=self.argv(run="r2"))
+        self.assertEqual(code, 0, err)
+        for (repo, branch), head in first.items():
+            self.assertEqual(ReviewWorld.remote[(repo, branch)], head)  # an earlier run's branch stays
+        pushed = [(c[1], c[3]) for c in w.kinds("push")]
+        self.assertEqual(len(pushed), len(first))
+        self.assertFalse(set(pushed) & set(first))  # and no ticket of this run lands on one
+        for repo, branch in pushed:
+            n = int(branch[len("yard/t-"):])
+            self.assertGreater(n, max(int(b[len("yard/t-"):]) for (r, b) in first if r == repo))
 
     def test_a_review_pick_with_no_frozen_head_is_refused_before_anything_starts(self):
         picks = json.loads(read(os.path.join(self.suite, "draw.json")))
