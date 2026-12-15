@@ -162,24 +162,76 @@ impl LiveGit {
         self.set_worktree_credentials(path)
     }
 
+    /// Write the worktree's helper settings in one step: a lane job's git
+    /// may read the file at any moment, and between the separate writes a
+    /// helper-less state shows, or the empty reset with no helper after it.
+    /// The edits are made to a copy under git's own lock name and moved over
+    /// the file, so a reader sees the old settings or the new, and a git
+    /// that writes the file meanwhile is waited for.
     pub(super) fn set_worktree_credentials(&self, path: &Path) -> Result<(), PortError> {
         let helper = self.credential_helper();
+        let args = [
+            "rev-parse",
+            "--path-format=absolute",
+            "--git-path",
+            "config.worktree",
+        ];
+        let file = PathBuf::from(self.git(path, &args)?);
+        let lock = file.with_file_name("config.worktree.lock");
+        let mut tries = 0;
+        loop {
+            match fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&lock)
+            {
+                Ok(_) => break,
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists && tries < 100 => {
+                    tries += 1;
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                Err(error) => return Err(failed(format!("{}: {error}", lock.display()))),
+            }
+        }
+        let written = self.edit_credentials(path, &file, &lock, &helper);
+        if written.is_err() {
+            let _ = fs::remove_file(&lock);
+        }
+        written
+    }
+
+    /// Copy `file` to `lock`, set the helper settings in the copy and move
+    /// it over `file`.
+    fn edit_credentials(
+        &self,
+        path: &Path,
+        file: &Path,
+        lock: &Path,
+        helper: &str,
+    ) -> Result<(), PortError> {
+        if file.exists() {
+            fs::copy(file, lock).map_err(|error| failed(format!("{}: {error}", lock.display())))?;
+        }
         // The empty value drops any helper set before this one.
         for (key, values) in [
-            (CREDENTIAL_HELPER, vec!["", helper.as_str()]),
+            (CREDENTIAL_HELPER, vec!["", helper]),
             (USE_HTTP_PATH, vec!["true"]),
         ] {
+            let lock = lock.to_string_lossy();
             // Exit 5: nothing to unset.
-            let unset = ["config", "--worktree", "--unset-all", key];
+            let unset = ["config", "--file", lock.as_ref(), "--unset-all", key];
             let unset = self.run(path, &unset)?;
             if !unset.success && unset.code != Some(5) {
                 return Err(unset.failure(&["config", "--unset-all", key]));
             }
             for value in values {
-                self.git(path, &["config", "--worktree", "--add", key, value])?;
+                self.git(
+                    path,
+                    &["config", "--file", lock.as_ref(), "--add", key, value],
+                )?;
             }
         }
-        Ok(())
+        fs::rename(lock, file).map_err(|error| failed(format!("{}: {error}", file.display())))
     }
 
     /// Where the ticket's worktree is and the branch it is on: a function of
