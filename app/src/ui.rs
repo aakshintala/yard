@@ -145,6 +145,8 @@ pub struct State {
     pub about: bool,
     /// A channel's More menu is open (`hide.rs`).
     channel_more: bool,
+    /// A thread's rail, open as a panel or in its ⋯ sheet (`thread/rail.rs`).
+    rail: thread::rail::Open,
     /// The works whose Hide or Show is out or being checked: one write at a time for each, so a
     /// late answer can not undo the owner's last press (`hide.rs`).
     hiding: Vec<String>,
@@ -274,6 +276,7 @@ impl State {
             device,
             about: false,
             channel_more: false,
+            rail: thread::rail::Open::default(),
             hiding: Vec::new(),
             attempt: 0,
             settings_read: 0,
@@ -716,6 +719,7 @@ pub fn view(st: &State, cx: &mut Cx<State>) -> El {
     pause::layer(st, &k, width, &mut layer);
     hide::layer(st, &k, &mut layer);
     signin::sheet(st, &k, cx.window_size().0, &mut layer);
+    thread::rail::layer(st, &k, cx, &mut layer);
     rune_kit::root(body, layer)
 }
 
@@ -860,7 +864,7 @@ fn keys(st: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
             search::open(st);
             true
         }
-        Key::Escape => search::escape(st),
+        Key::Escape => thread::rail::escape(st) || search::escape(st),
         Key::Up | Key::Down | Key::Enter if !ev.mods.cmd && !ev.mods.alt && !ev.mods.shift => {
             search::key(st, &ev.key, tx)
         }

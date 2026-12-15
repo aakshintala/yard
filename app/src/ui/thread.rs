@@ -25,6 +25,7 @@ use rune_kit::{Button, ButtonVariant, Kit, Markdown, TextArea};
 
 mod bar;
 mod finder;
+pub(crate) mod rail;
 
 pub use finder::Find;
 pub(super) use finder::open as find_in;
@@ -91,6 +92,8 @@ pub struct Thread {
     more: HashSet<u64>,
     /// Cards whose detail is open.
     detail: HashSet<u64>,
+    /// Its rail's panel is dropped under the bar (`rail.rs`).
+    rail_open: bool,
     /// The find bar's words, while it is open.
     find: Option<Find>,
     /// The post the reply in the box quotes (Command-R): the reply carries it as `reply_to`.
@@ -317,6 +320,7 @@ fn open_with(st: &mut State, origin: String, id: u64, title: String, find: Optio
         seen: 0,
         more: HashSet::new(),
         detail: HashSet::new(),
+        rail_open: false,
         find,
         quoting: None,
         cards,
@@ -1410,7 +1414,7 @@ pub fn view(t: &Thread, k: &Kit, back: bool, device: &Device) -> El {
         .key("thread")
         .w_full()
         .h_full()
-        .child(bar::bar(t, ready, back, k))
+        .child(bar::bar(t, ready, back, device.pane[0] >= crate::ui::WIDE, k))
         .child(middle)
         .children(finder::bar(t, k))
         .child(reply(t, k, device))

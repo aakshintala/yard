@@ -45,6 +45,8 @@ back "" 316 40 55 24 bg=#e0e0e0 ink=#202020 label="Back"
 - "Back" 328 42 31 20 bg=#e0e0e0 ink=#202020
 thread-heading "Thread" 379 42 48 21 bg=#e0e0e0 ink=#202020
 thread-place "#eval" 434 42 33 20 bg=#e0e0e0 ink=#606060 label="#eval"
+thread-rail "" 933 30 44 44 bg=#e0e0e0 ink=#202020 label="Thread details, 1 waiting on you"
+- "1" 979 46 5 12 bg=#e0e0e0 ink=#806000
 thread-posts "" 300 76 700 652 bg=#e0e0e0 ink=#202020
 thread-top "" 316 -144 668 16 empty
 - "Wed 2 Dec 2026" 606 -116 88 12 empty

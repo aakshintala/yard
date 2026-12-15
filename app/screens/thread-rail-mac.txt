@@ -1,0 +1,135 @@
+home "" 0 28 300 772 bg=#e0e0e0 ink=#202020
+home-title "Yard" 16 40 268 21 bg=#e0e0e0 ink=#202020
+home-status "Design has no daily budget: 3 posts to it since 09:50 started nothing." 16 63 268 24 bg=#e0e0e0 ink=#806000
+side-search "" 16 95 268 32 bg=#e0e0e0 ink=#606060 label="Search"
+- "Search" 28 101 209 20 bg=#e0e0e0 ink=#606060
+- "⌘K" 247 105 25 12 bg=#e0e0e0 ink=#808080
+home-list "" 0 135 300 592 bg=#e0e0e0 ink=#202020
+needs-you "" 0 135 300 36 bg=#e0e0e0 ink=#806000 label="Needs you"
+- "Needs you" 16 143 251 20 bg=#e0e0e0 ink=#806000
+- "3" 277 147 7 12 bg=#e0e0e0 ink=#806000
+- "Roles" 0 171 300 32 bg=#e0e0e0 ink=#808080
+- "Coordinator" 48 212 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 216 5 12 bg=#e0e0e0 ink=#202020
+- "Surveyor" 48 250 236 20 bg=#e0e0e0 ink=#202020
+- "Flywheel" 48 288 236 20 bg=#e0e0e0 ink=#202020
+- "Switchyard" 48 326 236 20 bg=#e0e0e0 ink=#202020
+- "Design" 48 364 236 20 bg=#e0e0e0 ink=#202020
+- "Channels" 0 393 300 32 bg=#e0e0e0 ink=#808080
+- "#" 16 433 22 20 bg=#e0e0e0 ink=#808080
+- "General" 48 433 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 437 5 12 bg=#e0e0e0 ink=#202020
+- "◇" 16 469 22 20 bg=#e0e0e0 ink=#808080
+- "Identities" 48 469 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 473 5 12 bg=#e0e0e0 ink=#202020
+- "◇" 16 505 22 20 bg=#e0e0e0 ink=#808080
+- "Eval" 48 505 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 509 5 12 bg=#e0e0e0 ink=#202020
+- "◇" 16 541 22 20 bg=#e0e0e0 ink=#808080
+- "Fiber cutover" 48 541 236 20 bg=#e0e0e0 ink=#202020
+- "◇" 16 577 22 20 bg=#e0e0e0 ink=#808080
+- "Release notes" 48 577 236 20 bg=#e0e0e0 ink=#202020
+- "≈" 16 613 22 20 bg=#e0e0e0 ink=#808080
+- "Flaky tests" 48 613 236 20 bg=#e0e0e0 ink=#202020
+side-system "" 0 728 300 36 bg=#e0e0e0 ink=#202020 label="System"
+- "System" 16 736 46 20 bg=#e0e0e0 ink=#202020
+side-settings "" 0 764 300 36 bg=#e0e0e0 ink=#202020 label="Settings"
+- "Settings" 16 772 50 20 bg=#e0e0e0 ink=#202020
+main "" 300 28 460 772 bg=#e0e0e0 ink=#202020
+needs "" 300 28 460 772 bg=#e0e0e0 ink=#202020
+- "Needs you" 316 42 428 21 bg=#e0e0e0 ink=#202020
+needs-recorded "" 300 76 460 36 bg=#e0e0e0 ink=#202020 label="An answer a role recorded in your name waits for you to confirm."
+- "An answer a role recorded in your name waits for you to confirm." 316 84 428 20 bg=#e0e0e0 ink=#202020
+- "May I install yardd as a systemd service on the box, so it starts at boot with no login?" 350 120 320 20 bg=#e0e0e0 ink=#202020
+- "Switchyard in General" 350 142 320 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 05:40" 680 131 64 12 bg=#e0e0e0 ink=#808080
+- "When a pane is renamed, should its tab show the new name only, or the name plus the running command?" 350 170 323 20 bg=#e0e0e0 ink=#202020
+- "Surveyor in General" 350 192 323 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 13:35" 683 181 61 12 bg=#e0e0e0 ink=#808080
+- "t-38 parked twice on the same step: merge conflict after updating from main." 350 220 323 20 bg=#e0e0e0 ink=#202020
+- "Flywheel in General" 350 242 323 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 13:55" 683 231 61 12 bg=#e0e0e0 ink=#808080
+rail "" 760 28 440 772 bg=#e0e0e0 ink=#202020
+thread "" 760 28 440 772 bg=#e0e0e0 ink=#202020
+thread-bar "" 760 28 440 48 bg=#e0e0e0 ink=#202020
+back "" 776 40 55 24 bg=#e0e0e0 ink=#202020 label="Back"
+- "Back" 788 42 31 20 bg=#e0e0e0 ink=#202020
+thread-heading "Thread" 839 42 48 21 bg=#e0e0e0 ink=#202020
+thread-place "#fiber-cutover" 894 42 88 20 bg=#e0e0e0 ink=#606060 label="#fiber-cutover"
+thread-rail "" 1131 30 44 44 bg=#e0e0e0 ink=#202020 label="Thread details, 2 waiting on you"
+- "2" 1177 46 7 12 bg=#e0e0e0 ink=#806000
+thread-posts "" 760 76 440 652 bg=#e0e0e0 ink=#202020
+thread-top "" 776 -290 408 44 empty
+thread-continues "Continues The box's first week." 776 -278 408 12 empty
+thread-continued-in "Continued in The third worker." 776 -262 408 12 empty
+- "Wed 2 Dec 2026" 936 -234 88 12 empty
+mark-owner "" 776 -206 28 28 empty
+- "Y" 786 -198 8 12 empty
+- "You" 814 -206 24 20 empty
+- "10:00" 844 -202 28 12 empty
+- "✓" 880 -205 11 18 empty
+- "Can the merge queue run on the box now, or is the box still too small?" 814 -184 370 45 empty
+- "Surveyor put this in Fiber cutover and added flywheel." 776 -133 408 12 empty
+- "Flywheel" 814 -105 56 20 empty
+- "10:09" 876 -101 28 12 empty
+- "Most of a merge is waiting on tests, and the box runs those as fast as the Mac." 814 -83 370 45 empty
+- "Flywheel recorded your answer: \"Install it on the box.\nThen restart the queue, and tell me when the first lane has picked up a ticket from the new queue. If it does not pick one up within the hour, stop it.\"" 776 -32 408 36 cut by the top
+- "Flywheel" 814 20 56 20 bg=#e0e0e0 ink=#e0e0e0
+- "10:15" 876 24 26 12 bg=#e0e0e0 ink=#e0e0e0
+question-34 "" 814 42 370 157 bg=#e0e0e0 ink=#202020
+- "✓" 826 84 11 20 bg=#e0e0e0 ink=#008020 label="Answered"
+- "Move the queue now, or after the third box worker?" 845 54 89 80 bg=#e0e0e0 ink=#202020
+- "A. Move now with 2 workers" 950 88 147 12 bg=#e0e0e0 ink=#e0e0e0
+- "Show" 1125 84 35 20 bg=#e0e0e0 ink=#e0e0e0
+- "The \u{2066}box's\u{2069} disk is fast enough that 2 workers keep up with a normal day." 826 142 346 45 bg=#e0e0e0 ink=#202020
+- "Switchyard copied in design." 776 204 408 12 bg=#e0e0e0 ink=#202020
+- "Coordinator" 814 232 74 20 bg=#e0e0e0 ink=#202020
+- "10:40" 894 236 29 12 bg=#e0e0e0 ink=#e0e0e0
+- "Same cause as \u{2066}#50\u{2069}: the run \u{2066}folder's\u{2069} path was too long. The config fix is in." 814 254 370 45 bg=#e0e0e0 ink=#202020
+mark-owner "" 776 311 28 28 bg=#e0e0e0 ink=#202020
+- "Y" 786 319 8 12 bg=#e0e0e0 ink=#202020
+- "You" 814 311 24 20 bg=#e0e0e0 ink=#202020
+- "10:52" 844 315 28 12 bg=#e0e0e0 ink=#202020
+- "✓" 879 312 11 18 bg=#e0e0e0 ink=#202020
+- "A third slower is fine for a week. Go ahead, \u{2066}@flywheel\u{2069}." 814 333 370 22 bg=#e0e0e0 ink=#202020
+- "Flywheel" 814 368 56 20 bg=#e0e0e0 ink=#202020
+- "10:15" 876 372 26 12 bg=#e0e0e0 ink=#606060
+- "Asks you" 826 402 346 12 bg=#e0e0e0 ink=#202020
+- "Keep the Mac's queue as a spare?\nIt costs one lane." 826 422 346 40 bg=#e0e0e0 ink=#202020
+- "•" 826 470 10 22 bg=#e0e0e0 ink=#606060
+- "The box has 2 workers to the \u{2066}Mac's\u{2069} 6." 842 470 330 22 bg=#e0e0e0 ink=#202020
+- "A" 832 504 8 12 bg=#e0e0e0 ink=#808080
+- "Move now with 2 workers" 854 500 318 20 bg=#e0e0e0 ink=#202020
+- "The Mac is free for lanes from today." 854 524 318 22 bg=#e0e0e0 ink=#202020
+- "Merges are slower for about a week." 854 550 318 22 bg=#e0e0e0 ink=#202020
+- "B" 832 585 7 12 bg=#202020 ink=#e0e0e0
+- "Wait for the third worker next week" 854 581 318 20 bg=#e0e0e0 ink=#202020
+- "Flywheel recommends this." 854 605 318 20 bg=#e0e0e0 ink=#202020
+- "B: no slowdown, and a week is short." 854 629 318 22 bg=#e0e0e0 ink=#202020
+- "No slowdown." 854 655 318 22 bg=#e0e0e0 ink=#202020
+- "The Mac stays busy with merges another week." 854 682 318 22 bg=#e0e0e0 ink=#202020
+- "Attach" 788 757 41 20 bg=#e0e0e0 ink=#202020
+reply "" 849 741 272 51 bg=#e0e0e0 ink=#808080
+send "" 1128 741 56 24 bg=#e0e0e0 ink=#808080 label="Send"
+- "Send" 1140 743 32 20 bg=#e0e0e0 ink=#808080
+rail-panel "" 844 90 336 426 bg=#e0e0e0 ink=#202020
+rail-body "" 844 90 336 426 bg=#e0e0e0 ink=#202020
+- "Waiting on you" 844 90 336 14 bg=#e0e0e0 ink=#606060
+- "Keep the Mac's queue as a spare?" 862 110 318 20 bg=#e0e0e0 ink=#202020
+- "Pick the box's disk" 862 142 295 20 bg=#e0e0e0 ink=#202020
+- "t-9" 1165 146 15 12 bg=#e0e0e0 ink=#606060
+- "Decisions" 844 180 336 14 bg=#e0e0e0 ink=#606060
+- "Move the queue now, or after the third box worker?" 862 200 318 20 bg=#e0e0e0 ink=#202020
+- "Move now with 2 workers" 862 220 318 20 bg=#e0e0e0 ink=#202020
+- "Tickets this thread made" 844 258 336 14 bg=#e0e0e0 ink=#606060
+- "Pick the box's disk" 862 278 295 20 bg=#e0e0e0 ink=#202020
+- "t-9" 1165 282 15 12 bg=#e0e0e0 ink=#606060
+- "Add a box worker" 862 310 290 20 bg=#e0e0e0 ink=#202020
+- "t-10" 1160 314 20 12 bg=#e0e0e0 ink=#606060
+- "3 done" 862 342 318 20 bg=#e0e0e0 ink=#202020
+- "Also mentioned" 844 380 336 14 bg=#e0e0e0 ink=#606060
+- "The socket test" 862 400 289 20 bg=#e0e0e0 ink=#202020
+- "#40" 1159 404 21 12 bg=#e0e0e0 ink=#606060
+- "Continues, Continued in" 844 438 336 14 bg=#e0e0e0 ink=#606060
+- "The box's first week" 862 458 318 20 bg=#e0e0e0 ink=#202020
+- "The third worker" 862 490 318 20 bg=#e0e0e0 ink=#202020

@@ -149,6 +149,9 @@ pub struct Thread {
     /// The threads that continue it.
     #[serde(default)]
     pub continued_in: Vec<Linked>,
+    /// Each ticket the thread names or filed (console-api.md, `refs[]`), for its rail.
+    #[serde(default)]
+    pub refs: Vec<Ref>,
 }
 
 /// Another thread named by this one.
@@ -156,6 +159,29 @@ pub struct Thread {
 pub struct Linked {
     pub id: u64,
     pub title: String,
+}
+
+/// A ticket named in the thread or filed from it.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Ref {
+    pub id: String,
+    pub title: String,
+    pub state: String,
+    /// Filed from this thread: its `topic` is this thread.
+    #[serde(default)]
+    pub made_here: bool,
+    /// Parked on the owner (parks.md).
+    #[serde(default)]
+    pub waits_on_owner: bool,
+    /// The text to show: `t-<n>`, or `#<issue>`.
+    #[serde(rename = "ref")]
+    pub shown: String,
+}
+
+impl Ref {
+    pub fn done(&self) -> bool {
+        self.state == "done"
+    }
 }
 
 impl Thread {
@@ -423,6 +449,25 @@ mod tests {
             assert_eq!(t.id, *id);
             assert!(!t.posts.is_empty(), "thread {id} has posts");
         }
+    }
+
+    #[test]
+    fn a_thread_reads_its_refs_and_a_fixture_without_them_reads_none() {
+        let fake = Fake::console();
+        assert!(get(&fake, ORIGIN, 1).unwrap().refs.is_empty());
+        let body = serde_json::json!({"id": 500, "title": "T", "state": "open", "posts": [], "refs": [
+            {"id": "t-9", "title": "Nine", "state": "parked", "made_here": true,
+             "waits_on_owner": true, "ref": "t-9"},
+            {"id": "t-12", "title": "Twelve", "state": "done", "ref": "#40"},
+        ]});
+        fake.serve("/api/topics/500", body.to_string());
+        let refs = get(&fake, ORIGIN, 500).unwrap().refs;
+        assert_eq!(refs.len(), 2);
+        assert!(refs[0].made_here && refs[0].waits_on_owner && !refs[0].done());
+        assert_eq!(
+            (refs[1].shown.as_str(), refs[1].made_here, refs[1].done()),
+            ("#40", false, true)
+        );
     }
 
     #[test]
