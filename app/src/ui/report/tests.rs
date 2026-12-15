@@ -480,3 +480,73 @@ fn choosing_another_place_keeps_the_open_report_in_the_rail() {
     assert!(read(&mut rt, |st| matches!(st.top(), Screen::Report(_))));
     assert!(has(&rt, "rail"));
 }
+
+/// The texts keyed as a value of `chart`'s days, as (day, series, text).
+fn values_of(rt: &Runtime<State>, chart: &str) -> Vec<(usize, usize, String)> {
+    let mut out: Vec<_> = rt
+        .elements()
+        .into_iter()
+        .filter_map(|e| {
+            let rest = e.key.as_deref()?.strip_prefix(chart)?.strip_prefix("-value-")?.to_owned();
+            let (d, j) = rest.split_once('-')?;
+            Some((d.parse().ok()?, j.parse().ok()?, e.text?))
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+#[test]
+fn thirty_and_ninety_days_label_the_highest_bar_and_the_latest_day_only() {
+    let fake = Arc::new(Fake::console());
+    for (range, flow, parks, spend) in [
+        (
+            "range-30d",
+            vec![(12, 0, "11"), (12, 1, "57"), (29, 0, "13"), (29, 1, "35")],
+            vec![(9, 0, "56"), (29, 0, "26")],
+            vec![(6, 0, "$264"), (29, 0, "$154")],
+        ),
+        (
+            "range-90d",
+            vec![(22, 0, "32"), (22, 1, "58"), (89, 0, "37"), (89, 1, "32")],
+            vec![(10, 0, "64"), (89, 0, "43")],
+            vec![(33, 0, "$279"), (89, 0, "$74")],
+        ),
+    ] {
+        let mut rt = list(&fake, PHONE);
+        open(&mut rt, "reports-week");
+        rt.click(range);
+        until(&mut rt, report_read);
+        for _ in 0..30 {
+            rt.frame(1.0 / 60.0);
+        }
+        for (chart, want) in [("flow", flow), ("parks", parks), ("spend", spend)] {
+            let want: Vec<_> = want.into_iter().map(|(d, j, t)| (d, j, t.to_owned())).collect();
+            assert_eq!(values_of(&rt, chart), want, "{chart} at {range}");
+        }
+    }
+}
+
+#[test]
+fn this_week_at_the_largest_iphone_text_size_keeps_all_seven_values() {
+    let fake = Arc::new(Fake::console());
+    for scale in [1.0, 23.0 / 17.0, 3.0] {
+        let mut rt = list(&fake, PHONE);
+        open(&mut rt, "reports-week");
+        rt.set_system_text_scale(scale);
+        for _ in 0..30 {
+            rt.frame(1.0 / 60.0);
+        }
+        for chart in ["parks", "spend"] {
+            let v = values_of(&rt, chart);
+            assert_eq!(
+                v.iter().map(|(d, _, _)| *d).collect::<Vec<_>>(),
+                (0..7).collect::<Vec<_>>(),
+                "{chart} at {scale}: {v:?}"
+            );
+            assert!(v.iter().all(|(_, _, t)| !t.is_empty()));
+        }
+        assert_eq!(values_of(&rt, "flow").len(), 14, "flow at {scale}");
+        assert!(values_of(&rt, "spend").iter().any(|(_, _, t)| t == "$278"));
+    }
+}
