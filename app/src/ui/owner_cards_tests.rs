@@ -391,3 +391,98 @@ fn a_dismiss_lands_on_the_screen_that_sent_it() {
     });
     assert_eq!(line, Some(None), "the answer is not Home's: {id} sent it");
 }
+
+/// Opens Needs you again from Home's read.
+fn reopen(rt: &mut Runtime<State>) {
+    rt.update(|st, _| {
+        let Some(Screen::Home(h)) = st.screens.iter().map(|(_, s)| s).next() else {
+            return;
+        };
+        let home::Read::Ready(lists) = &h.read else {
+            return;
+        };
+        let (owed, nav) = (lists.needs.clone().unwrap().topics, lists.nav.clone());
+        super::super::open_place(st, Screen::Needs(Needs::new(owed, nav)));
+    });
+}
+
+/// Presses Dismiss with the write held, and leaves Needs you once the write is out: the dismiss
+/// is pending and no Needs you is open.
+fn dismiss_and_leave(fake: &Arc<Fake>, rt: &mut Runtime<State>) {
+    fake.hold_writes();
+    rt.click("dismiss-215");
+    until(rt, |_| !fake.written().is_empty());
+    rt.update(|st, _| super::super::back(st));
+    until(rt, |st| {
+        !st.nav.entries().iter().any(|i| {
+            st.screens
+                .iter()
+                .any(|(j, s)| i == j && matches!(s, Screen::Needs(_)))
+        })
+    });
+    assert!(read(rt, |st| st.needs_out), "the dismiss is still pending");
+}
+
+fn needs_shows(rt: &mut Runtime<State>) -> Option<(bool, Option<String>)> {
+    read(rt, |st| match st.top() {
+        Screen::Needs(n) => Some((n.dismiss.sending, n.dismiss.line.clone())),
+        _ => None,
+    })
+}
+
+#[test]
+fn a_dismiss_finished_after_leaving_shows_its_result_on_return() {
+    let fake = Arc::new(Fake::console());
+    fake.answer_writes(
+        200,
+        r#"{"ok":true,"text":"Dismissed 1 alerts","dismissed":1}"#,
+    );
+    let mut rt = needs(&fake);
+    dismiss_and_leave(&fake, &mut rt);
+    // The answer lands while no Needs you is open.
+    fake.release_writes();
+    until(&mut rt, |st| !st.needs_out);
+    until(&mut rt, home_settled);
+    reopen(&mut rt);
+    until(&mut rt, settled);
+    assert_eq!(
+        needs_shows(&mut rt),
+        Some((false, Some("Dismissed 1 alerts".into())))
+    );
+    assert!(has(&rt, "dismiss-215"));
+    assert!(
+        shows(&rt, "Dismissed 1 alerts"),
+        "the result is shown: {:?}",
+        texts(&rt)
+    );
+}
+
+#[test]
+fn a_dismiss_finished_after_returning_lands_on_the_screen_open_by_then() {
+    let fake = Arc::new(Fake::console());
+    fake.answer_writes(
+        200,
+        r#"{"ok":true,"text":"Dismissed 1 alerts","dismissed":1}"#,
+    );
+    let mut rt = needs(&fake);
+    dismiss_and_leave(&fake, &mut rt);
+    // Back in Needs you before the answer: it is sending, and sends no second dismiss.
+    reopen(&mut rt);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(
+        needs_shows(&mut rt),
+        Some((true, Some("Sending".into()))),
+        "the dismiss still out is in the new screen"
+    );
+    rt.click("dismiss-215");
+    assert_eq!(sent(&fake, "/api/needs-you/dismiss").len(), 1);
+    fake.release_writes();
+    until(&mut rt, |st| !st.needs_out);
+    until(&mut rt, settled);
+    assert_eq!(
+        needs_shows(&mut rt),
+        Some((false, Some("Dismissed 1 alerts".into())))
+    );
+    assert!(read(&mut rt, |st| st.needs_said.is_none()));
+    assert!(shows(&rt, "Dismissed 1 alerts"), "{:?}", texts(&rt));
+}
