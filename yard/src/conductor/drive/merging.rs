@@ -342,10 +342,10 @@ impl Conductor<'_> {
         files: Vec<String>,
     ) -> Result<(), ConductorError> {
         let generated = self.generated_files(&files);
-        if !generated.is_empty() {
-            self.git.take_main(worktree, &generated)?;
-        }
         let after_job = self.store.jobs(ticket)?.last().map(|job| job.id);
+        // Recorded before the index changes: a pass that stops after this
+        // row finds the generated paths and takes main's copy again
+        // (`take_main` is idempotent while the merge is in progress).
         self.append(
             ticket,
             &Event::MergeRepairStarted {
@@ -354,6 +354,9 @@ impl Conductor<'_> {
                 after_job,
             },
         )?;
+        if !generated.is_empty() {
+            self.git.take_main(worktree, &generated)?;
+        }
         Ok(())
     }
 

@@ -30,6 +30,7 @@ pub struct FakeGit {
     /// of answering from the fake.
     real: RefCell<Option<(super::live::LiveGit, Worktree)>>,
     fail_commit: Cell<bool>,
+    fail_take_main: Cell<bool>,
     /// The next `push` fails as GitHub refuses a workflow push.
     refuse_workflow_push: Cell<bool>,
     /// The next `push` fails as a network error would, pushing nothing.
@@ -214,6 +215,7 @@ impl FakeGit {
             refuse_workflow_push: Cell::new(false),
             fail_push: Cell::new(false),
             fail_commit: Cell::new(false),
+            fail_take_main: Cell::new(false),
             merge_main: RefCell::new(MergeMain::UpToDate),
             merge_main_after: Cell::new(0),
             main_merges: RefCell::new(HashMap::new()),
@@ -351,6 +353,11 @@ impl FakeGit {
     /// Make the next `commit` fail, as a hook that refuses it.
     pub fn fail_next_commit(&self) {
         self.fail_commit.set(true);
+    }
+
+    /// Make the next `take_main` fail, as a pass that stops there.
+    pub fn fail_next_take_main(&self) {
+        self.fail_take_main.set(true);
     }
 
     /// What `state` names as uncommitted from now on.
@@ -1302,7 +1309,18 @@ impl Git for FakeGit {
     }
 
     fn take_main(&self, _worktree: &Worktree, paths: &[String]) -> Result<(), PortError> {
-        self.taken.borrow_mut().extend(paths.iter().cloned());
+        if self.fail_take_main.replace(false) {
+            return Err(PortError::Failed {
+                port: "git",
+                message: "stopped taking main's copy".to_string(),
+            });
+        }
+        let mut taken = self.taken.borrow_mut();
+        for path in paths {
+            if !taken.contains(path) {
+                taken.push(path.clone());
+            }
+        }
         Ok(())
     }
 

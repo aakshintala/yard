@@ -201,6 +201,7 @@ impl Conductor<'_> {
         // merged, so a merge with no other conflict needs no fix job.
         let regenerates = self.regenerates(&pending.files);
         let generated: Vec<&String> = regenerates.iter().flat_map(|entry| &entry.paths).collect();
+        let generated_paths: Vec<String> = generated.iter().map(|path| (*path).clone()).collect();
         let text: Vec<String> = pending
             .files
             .iter()
@@ -220,6 +221,7 @@ impl Conductor<'_> {
             .rev()
             .take_while(|job| pending.after_job.is_none_or(|after| job.id > after))
             .find(|job| job.kind == JobKind::Fix && job.commit.as_ref() == Some(main));
+        let has_job = newest.is_some();
         let finished = match newest {
             _ if text.is_empty() && !regenerates.is_empty() => None,
             Some(job)
@@ -242,6 +244,12 @@ impl Conductor<'_> {
                 (job, Some(state), log)
             }
             None => {
+                // No job has started on this merge: a pass that stopped
+                // before taking main's copy of the generated files left them
+                // as conflicts, so take them again (idempotent).
+                if !regenerates.is_empty() && !has_job {
+                    self.git.take_main(worktree, &generated_paths)?;
+                }
                 let brief = self.with_answered_park(ticket.id, facts, brief)?;
                 let spec = JobSpec {
                     models: None,

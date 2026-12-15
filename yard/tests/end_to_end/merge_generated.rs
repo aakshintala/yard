@@ -220,3 +220,141 @@ fn with_the_key_unset_generated_files_merge_as_text() {
         "{messages:?}"
     );
 }
+
+#[test]
+fn the_conflict_is_recorded_before_main_s_copy_is_taken() {
+    let world = World::new();
+    let ticket = conflicting_at_ci_wait(&world);
+    conflict_in(&world, &["src/widget.rs", "app/screens/home.txt"]);
+    world.git.fail_next_take_main();
+
+    let mut conductor = world.conductor("lane-a");
+    conductor.config.generated = screens();
+    assert!(conductor.run(ticket).is_err());
+
+    // The pass stopped at take_main, yet the row naming the generated path is
+    // in the store, so the next pass knows what to regenerate.
+    let events = world.store.events(ticket).unwrap();
+    let started = events
+        .iter()
+        .find(|e| e.name == "merge.repair_started")
+        .expect("merge.repair_started recorded before the index changed");
+    assert!(
+        started.payload["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|file| file == "app/screens/home.txt")
+    );
+}
+
+#[test]
+fn two_entries_run_as_one_job_in_order_and_commit_once() {
+    let world = World::new();
+    let ticket = conflicting_at_ci_wait(&world);
+    conflict_in(&world, &["app/screens/home.txt", "docs/api.md"]);
+    world.git.track_changes();
+    let started = |kind| {
+        if kind == JobKind::Check {
+            world.git.touch();
+        }
+        Ok(())
+    };
+    let jobs = Hooked {
+        inner: &world.jobs,
+        started: &started,
+        wait: &|| Ok(()),
+    };
+    let mut conductor = Conductor {
+        jobs: &jobs,
+        ..world.conductor("lane-a")
+    };
+    conductor.config.generated = vec![
+        Generated {
+            paths: Glob::parse("app/screens/*.txt").unwrap(),
+            regenerate: "first".to_string(),
+        },
+        Generated {
+            paths: Glob::parse("docs/*.md").unwrap(),
+            regenerate: "second".to_string(),
+        },
+    ];
+    conductor.run(ticket).unwrap();
+
+    let commands: Vec<String> = jobs_of(&world, JobKind::Check)
+        .iter()
+        .filter_map(|spec| spec.command.as_ref().map(|run| run.run.clone()))
+        .filter(|run| run.contains("first") || run.contains("second"))
+        .collect();
+    assert_eq!(commands, ["first && second"]);
+    assert!(
+        world
+            .git
+            .commit_messages()
+            .iter()
+            .any(|m| m == "regenerate app/screens/*.txt, docs/*.md after merging main"),
+        "{:?}",
+        world.git.commit_messages()
+    );
+}
+
+/// The regenerate command really runs, and the file it writes is what the
+/// branch keeps: the hook runs the command a check job was given in a real
+/// directory, where the stale copy main left is rewritten.
+#[test]
+fn the_regenerate_command_runs_and_rewrites_the_taken_file() {
+    let world = World::new();
+    let ticket = conflicting_at_ci_wait(&world);
+    conflict_in(&world, &["app/screens/home.txt"]);
+    let dir = std::env::temp_dir().join(format!("yard-t838-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("app/screens")).unwrap();
+    std::fs::write(dir.join("app/screens/home.txt"), "main's stale copy").unwrap();
+    world.git.track_changes();
+    let command = "printf 'drawn from the merged code' > app/screens/home.txt";
+    let started = |kind| {
+        if kind == JobKind::Check {
+            let spec = jobs_of(&world, JobKind::Check)
+                .into_iter()
+                .rev()
+                .find(|spec| spec.command.as_ref().is_some_and(|run| run.run == command));
+            if let Some(spec) = spec {
+                let status = std::process::Command::new("sh")
+                    .args(["-c", &spec.command.unwrap().run])
+                    .current_dir(&dir)
+                    .status()
+                    .unwrap();
+                assert!(status.success());
+                world.git.touch();
+            }
+        }
+        Ok(())
+    };
+    let jobs = Hooked {
+        inner: &world.jobs,
+        started: &started,
+        wait: &|| Ok(()),
+    };
+    let mut conductor = Conductor {
+        jobs: &jobs,
+        ..world.conductor("lane-a")
+    };
+    conductor.config.generated = vec![Generated {
+        paths: Glob::parse(SCREENS).unwrap(),
+        regenerate: command.to_string(),
+    }];
+    conductor.run(ticket).unwrap();
+
+    assert_eq!(
+        std::fs::read_to_string(dir.join("app/screens/home.txt")).unwrap(),
+        "drawn from the merged code"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(
+        world
+            .git
+            .commit_messages()
+            .iter()
+            .any(|m| m == "regenerate app/screens/*.txt after merging main")
+    );
+}
