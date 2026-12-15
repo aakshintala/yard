@@ -1240,6 +1240,7 @@ fn try_run_with_deep_paths(
             second_review: None,
             flake: Default::default(),
             file_flake_tickets: true,
+            close_issue: Default::default(),
             limits: Default::default(),
         },
     };

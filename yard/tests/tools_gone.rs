@@ -122,6 +122,7 @@ fn a_first_start_whose_tools_are_gone_parks_job_failed_naming_the_version() {
             second_review: None,
             flake: Default::default(),
             file_flake_tickets: true,
+            close_issue: Default::default(),
             limits: Default::default(),
         },
     };

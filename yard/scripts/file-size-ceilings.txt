@@ -1244,3 +1244,5 @@
 2635 yard/src/import.rs
 # t-657: its conductor Config literal names flake and file_flake_tickets
 2895 yard/tests/job_end.rs
+# t-789: the break-glass /pause page's route; its page and script live in console/actions.rs
+1786 yard/src/service/console.rs

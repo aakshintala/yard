@@ -132,6 +132,7 @@ impl World {
                 second_review: None,
                 flake: Default::default(),
                 file_flake_tickets: true,
+                close_issue: Default::default(),
                 limits: Default::default(),
             },
         };

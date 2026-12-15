@@ -147,6 +147,7 @@ impl World {
                 second_review: None,
                 flake: Default::default(),
                 file_flake_tickets: true,
+                close_issue: Default::default(),
                 limits: Default::default(),
             },
         }
@@ -297,6 +298,9 @@ use verify_and_close::{
     ALL_SUB_STEPS, Hooked, ISSUE, Limited, after_merge, asked_to_close_with_an_open_pr, claim_lost,
     died, one_finding, outlasted,
 };
+
+#[path = "end_to_end/close_issue.rs"]
+mod close_issue;
 
 #[path = "end_to_end/close_and_reruns.rs"]
 mod close_and_reruns;

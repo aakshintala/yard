@@ -466,7 +466,7 @@ fn a_full_config_parses_and_relative_paths_follow_the_file() {
     assert_eq!(service.host, "lane-host");
     assert_eq!((service.tick_secs, service.wait_secs), (30, 60));
     assert_eq!(service.backup_dir, PathBuf::from("etc/backups"));
-    assert_eq!((service.backup_secs, service.backup_keep), (3_600, 24));
+    assert_eq!((service.backup_secs, service.backup_keep), (3_600, 6));
     assert_eq!(
         (service.worker_lease_secs, service.host_alert_secs),
         (7_200, 3_600)
@@ -1122,6 +1122,7 @@ fn a_deep_path_prefix_matches_whole_components_only() {
         red_main_holds_merges: true,
         flake: FlakePolicy::PassOnRerun,
         file_flake_tickets: true,
+        close_issue: Default::default(),
         rerun_failed_checks: true,
         pull_requests: PullRequests::default(),
         second_review: None,

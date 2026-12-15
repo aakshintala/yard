@@ -151,6 +151,9 @@ pub struct Config {
     /// The repo's `second_review`, as the merge step reads it: `None` when
     /// it sets none (move.md, "A second review for named paths").
     pub second_review: Option<crate::config::SecondReviewGate>,
+    /// The repo's `close_issue`: which closes of a ticket close its issue
+    /// (repos.md section 2).
+    pub close_issue: crate::config::CloseIssue,
     /// `[limits]` as they were when the pass began: a `yard set` during the
     /// pass is taken by the next one (settings.md, D-265-1).
     pub limits: crate::config::Limits,
