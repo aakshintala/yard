@@ -6,6 +6,8 @@
 mod activations;
 pub mod alerts;
 mod archive;
+mod backup_copy;
+mod backup_events;
 mod baseline;
 mod blocks;
 mod brief_facts;
@@ -136,6 +138,9 @@ pub use activations::{
     WAKE_ON_FORMS, WakeOn,
 };
 pub use archive::{ARCHIVE_HITS, ArchiveHit, ArchiveRow};
+pub(crate) use backup_copy::pre_migration_copy_time;
+pub use backup_copy::{PRE_MIGRATION_KEEP, copy_stem, gunzip_copy, gzip_copy, hourly_copy_time};
+pub use backup_events::BackupPushed;
 pub use blocks::{BlockedReport, BlockedStat};
 pub use brief_facts::EarlierActivation;
 pub use builds::{BUILD_DAYS, Pair, RepoHostBuilds};
@@ -1014,21 +1019,14 @@ pub fn check_backup(path: &std::path::Path) -> Result<(), String> {
     }
 }
 
-/// The time in the name of a copy taken before migrating,
-/// `yard-before-<migration>-<UTC time>.db`; `None` for any other name, a
-/// `.partial` file included.
-pub(crate) fn pre_migration_copy_time(name: &str) -> Option<Timestamp> {
-    let rest = name.strip_prefix("yard-before-")?.strip_suffix(".db")?;
-    commitments::parse_file_stamp(rest.rsplit_once('-')?.1)
-}
-
-/// Write `dir/yard-before-<name from [`copy_name`]>-<UTC time>.db`
+/// Write `dir/yard-before-<name from [`copy_name`]>-<UTC time>.db.gz`
 /// when there is one. A name is never reused, and a later copy never sorts
 /// before an earlier one: the time is `now` or, when a copy already in `dir`
 /// is as new as that (two attempts in one second, or a wall clock stepped
 /// back), the second after the newest copy. The copy is written under a
-/// `.partial` name and renamed once whole, so one a crash cut short is never
-/// taken for a backup; leftovers of that kind are removed first.
+/// `.partial` name, gzipped and renamed once whole (`backup_copy`), so one a
+/// crash cut short is never taken for a backup; leftovers of that kind are
+/// removed first.
 fn back_up_before_migrating(
     conn: &Connection,
     migrations: &[(&str, &str)],
@@ -1059,7 +1057,7 @@ fn back_up_before_folding(
         let entry = entry.map_err(error)?;
         let name = entry.file_name();
         let name = name.to_string_lossy();
-        if name.starts_with("yard-before-") && name.ends_with(".db.partial") {
+        if name.starts_with("yard-before-") && name.ends_with(".partial") {
             std::fs::remove_file(entry.path()).map_err(error)?;
         }
         newest = newest.max(pre_migration_copy_time(&name));
@@ -1068,19 +1066,18 @@ fn back_up_before_folding(
         Some(newest) if newest.0 / 1_000 >= now.0.div_euclid(1_000) => Timestamp(newest.0 + 1_000),
         _ => now,
     };
-    let target = dir.join(format!(
-        "yard-before-{last}-{}.db",
+    let partial = dir.join(format!(
+        "yard-before-{last}-{}.db.partial",
         commitments::file_stamp(at)
     ));
-    let partial = target.with_extension("db.partial");
     let copied = conn
         .execute("VACUUM INTO ?1", [partial.to_string_lossy()])
         .map_err(StoreError::from);
-    let renamed = copied.and_then(|_| std::fs::rename(&partial, &target).map_err(error));
-    if renamed.is_err() {
+    let zipped = copied.and_then(|_| gzip_copy(&partial).map_err(error));
+    if zipped.is_err() {
         let _ = std::fs::remove_file(&partial);
     }
-    renamed
+    zipped.map(drop)
 }
 
 /// Err naming a recorded migration that `migrations` does not list.
@@ -1442,12 +1439,20 @@ mod tests {
             .map(|entries| {
                 entries
                     .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-                    .filter(|name| name.ends_with(".db"))
+                    .filter(|name| name.ends_with(".db.gz"))
                     .collect()
             })
             .unwrap_or_default();
         found.sort();
         found
+    }
+
+    /// The gzipped copy at `path`, gunzipped beside it: the file to open.
+    pub(super) fn unzipped(path: &Path) -> std::path::PathBuf {
+        let to = path.with_extension("restored");
+        let _ = std::fs::remove_file(&to);
+        crate::store::gunzip_copy(path, &to).unwrap();
+        to
     }
 
     /// 2026-12-03T12:00:00Z.
@@ -1472,9 +1477,9 @@ mod tests {
         let store = Store::prepare(conn, Arc::new(SystemClock)).unwrap();
         store.migrate_with(&list).unwrap();
         drop(store);
-        let copy = format!("yard-before-{last}-20261203T120000Z.db");
+        let copy = format!("yard-before-{last}-20261203T120000Z.db.gz");
         assert_eq!(backups(&backup_dir), std::slice::from_ref(&copy));
-        let old = Store::open(&backup_dir.join(copy), Arc::new(SystemClock)).unwrap();
+        let old = Store::open(&unzipped(&backup_dir.join(copy)), Arc::new(SystemClock)).unwrap();
         assert_eq!(names(&old), known());
         assert_eq!(old.list_tickets().unwrap().len(), 1);
         drop(old);
@@ -1514,15 +1519,15 @@ mod tests {
         let conn = Store::connect(&path).unwrap();
         back_up_before_migrating(&conn, &upgrade, &backup_dir, NOON).unwrap();
         drop(conn);
-        let before = format!("yard-before-{last}-20261203T120000Z.db");
+        let before = format!("yard-before-{last}-20261203T120000Z.db.gz");
         assert_eq!(
             backups(&backup_dir),
             [
                 before.clone(),
-                format!("yard-before-{last}-20261203T120001Z.db")
+                format!("yard-before-{last}-20261203T120001Z.db.gz")
             ]
         );
-        let old = Store::open(&backup_dir.join(before), Arc::new(SystemClock)).unwrap();
+        let old = Store::open(&unzipped(&backup_dir.join(before)), Arc::new(SystemClock)).unwrap();
         assert_eq!(names(&old), known());
         drop(old);
         let _ = std::fs::remove_dir_all(&dir);
@@ -1564,18 +1569,20 @@ mod tests {
         let last = known().pop().unwrap();
         let cut = backup_dir.join(format!("yard-before-{last}-20261203T115959Z.db.partial"));
         std::fs::write(&cut, "half").unwrap();
+        let zipped = backup_dir.join(format!("yard-before-{last}-20261203T115959Z.db.gz.partial"));
+        std::fs::write(&zipped, "half").unwrap();
         let mut upgrade = MIGRATIONS.to_vec();
         upgrade.push(("299912312359_next", "CREATE TABLE next (x INTEGER) STRICT;"));
         let conn = Store::connect(&path).unwrap();
         back_up_before_migrating(&conn, &upgrade, &backup_dir, NOON).unwrap();
         drop(conn);
-        assert!(!cut.exists());
+        assert!(!cut.exists() && !zipped.exists());
         let mut left: Vec<String> = std::fs::read_dir(&backup_dir)
             .unwrap()
             .map(|entry| entry.unwrap().file_name().into_string().unwrap())
             .collect();
         left.sort();
-        assert_eq!(left, [format!("yard-before-{last}-20261203T120000Z.db")]);
+        assert_eq!(left, [format!("yard-before-{last}-20261203T120000Z.db.gz")]);
         assert_eq!(
             pre_migration_copy_time("yard-before-x-20261203T120000Z.db.partial"),
             None
@@ -1624,7 +1631,7 @@ mod tests {
             }
             let found = backups(&backup_dir);
             assert_eq!(found.len(), 1, "round {round}: {found:?}");
-            let copy = Connection::open(backup_dir.join(&found[0])).unwrap();
+            let copy = Connection::open(unzipped(&backup_dir.join(&found[0]))).unwrap();
             assert!(
                 !recorded(&copy).contains(&baseline::BASELINE.to_string()),
                 "round {round}: the copy was taken after the upgrade"
