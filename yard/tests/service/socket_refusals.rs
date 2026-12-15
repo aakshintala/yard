@@ -819,21 +819,49 @@ fn the_socket_refuses_a_ticket_filed_by_yardd_and_yardd_still_files_its_own() {
 }
 
 /// A role whose session shares `yardd`'s uid reaches the socket as admin
-/// (identities.md): its post `--from <role>` is only warned about under
-/// `warn`, and a note to the lane must be accepted the same way.
+/// (identities.md): its lane note naming the role it is is accepted and
+/// stored under every enforce value; any other mismatched `--from` on a lane
+/// post stays refused.
 #[test]
-fn a_role_sharing_the_uid_may_post_a_lane_note_under_warn() {
-    let world = enforcing("lane-note-shared-uid", "warn");
-    world.ticket("a", TicketKind::Task);
-    let ask = |to: &str, kind: &str, extra: &[&str]| {
-        let mut args = vec![
-            "post", "--from", "surveyor", "--to", to, "--kind", kind, "--text", "x",
+fn a_role_sharing_the_uid_may_post_a_lane_note_under_every_enforce() {
+    for enforce in ["off", "warn", "on"] {
+        let world = enforcing(&format!("lane-note-shared-uid-{enforce}"), enforce);
+        world.ticket("a", TicketKind::Task);
+        let ask = |from: &str, to: &str, extra: &[&str]| {
+            let mut args = vec![
+                "post", "--from", from, "--to", to, "--kind", "note", "--text", "go",
+            ];
+            args.extend(extra);
+            ask_as(&world, &args, own(), None)
+        };
+        let lane = ask("surveyor", "lane", &["--ticket", "t-1"]);
+        assert!(matches!(lane, Response::Ok(_)), "{enforce}: {lane:?}");
+        let stored = world
+            .store
+            .posts_from("surveyor", Timestamp(0), &[yard::store::PostKind::Note])
+            .unwrap();
+        assert_eq!(stored.len(), 1, "{enforce}");
+        assert_eq!(stored[0].addressee, "lane", "{enforce}");
+        assert_eq!(stored[0].body, "go", "{enforce}");
+        assert_eq!(stored[0].ticket, Some(TicketId(1)), "{enforce}");
+        for from in ["admin", "stranger"] {
+            let refused = ask(from, "lane", &["--ticket", "t-1"]);
+            assert!(
+                matches!(refused, Response::Error(_)),
+                "{enforce} {from}: {refused:?}"
+            );
+        }
+        // A role naming another role is refused for a role's own caller.
+        let surveyor = role_token(&world, "surveyor");
+        let args = [
+            "post", "--from", "flywheel", "--to", "lane", "--kind", "note", "--text", "go",
+            "--ticket", "t-1",
         ];
-        args.extend(extra);
-        ask_as(&world, &args, own(), None)
-    };
-    let owner = ask("owner", "note", &[]);
-    assert!(matches!(owner, Response::Ok(_)), "{owner:?}");
-    let lane = ask("lane", "note", &["--ticket", "t-1"]);
-    assert!(matches!(lane, Response::Ok(_)), "{lane:?}");
+        let other = ask_as(&world, &args, role_uid(), Some(&surveyor));
+        assert!(matches!(other, Response::Error(_)), "{enforce}: {other:?}");
+        if enforce != "on" {
+            let owner = ask("surveyor", "owner", &[]);
+            assert!(matches!(owner, Response::Ok(_)), "{enforce}: {owner:?}");
+        }
+    }
 }
