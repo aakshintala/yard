@@ -174,30 +174,61 @@ fn the_credential_helper_is_given_its_config_and_is_set_again_on_a_reused_worktr
     assert_eq!(get(helper), expected);
 }
 
+/// A deploy moves yardd to a new binary and deletes the old deploy
+/// directory. A worktree made under the old binary, pushed after, must ask the
+/// new binary's helper: git runs the helper itself, so the old path would
+/// fail to execute.
 #[test]
-fn a_push_after_a_deploy_asks_the_new_binarys_helper() {
+fn a_push_after_a_deploy_authenticates_through_the_new_binary_with_the_old_one_gone() {
     let mut sandbox = Sandbox::new();
-    sandbox.git.yard = Some(PathBuf::from("/old/yard"));
+    let stub = |dir: &str, password: &str| {
+        let dir = sandbox.root.join(dir);
+        fs::create_dir_all(&dir).unwrap();
+        let script = dir.join("yard");
+        fs::write(
+            &script,
+            format!("#!/bin/sh\ncat >/dev/null\nprintf 'username=x-access-token\\npassword={password}\\n'\n"),
+        )
+        .unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        (dir, script)
+    };
+    let (old_dir, old) = stub("deploy-old", "old-token");
+    let (_new_dir, new) = stub("deploy-new", "new-token");
+    sandbox.git.yard = Some(old);
     let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
     sandbox.write(&worktree.path, "work", "one\n");
     sandbox.git.commit(&worktree, "t-7: work").unwrap();
 
-    // A deploy: yardd restarts on another binary and pushes the recorded
-    // worktree without making it again.
-    sandbox.git.yard = Some(PathBuf::from("/new/yard"));
+    // A deploy: yardd restarts on another binary, the old deploy directory
+    // is deleted, and the recorded worktree is pushed without being made
+    // again.
+    sandbox.git.yard = Some(new);
+    fs::remove_dir_all(&old_dir).unwrap();
     sandbox.git.push(&worktree).unwrap();
 
-    let helper = sandbox.run(
-        &worktree.path,
-        &[
-            "config",
-            "--worktree",
-            "--get-all",
-            "credential.https://github.com.helper",
-        ],
-    );
-    assert!(helper.contains("/new/yard"), "helpers: {helper:?}");
-    assert!(!helper.contains("/old/yard"), "helpers: {helper:?}");
+    // What git gets when it asks for GitHub credentials in that worktree.
+    let mut fill = crate::testing::command("git");
+    fill.args(["credential", "fill"])
+        .current_dir(&worktree.path)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped());
+    for (name, value) in sandbox.git.env().unwrap() {
+        match value {
+            Some(value) => fill.env(name, value),
+            None => fill.env_remove(name),
+        };
+    }
+    let mut fill = fill.spawn().unwrap();
+    std::io::Write::write_all(
+        &mut fill.stdin.take().unwrap(),
+        b"protocol=https\nhost=github.com\npath=example/widgets.git\n\n",
+    )
+    .unwrap();
+    let out = fill.wait_with_output().unwrap();
+    let out = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert!(out.contains("password=new-token"), "{out}");
 }
 
 #[test]
