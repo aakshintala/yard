@@ -314,6 +314,41 @@ pub(crate) mod tests {
         assert!(!live.get().repos["example/widgets"].red_main_holds_merges);
     }
 
+    /// `rerun_failed_checks` changes on a reload, no restart, and the next
+    /// pass's conductor config carries it.
+    #[test]
+    fn a_reload_turns_failed_check_reruns_off_for_the_next_pass() {
+        let dir = TempDir::new("reload", "rerun-failed-checks");
+        let path = write(&dir, |text| text);
+        let live = live(&path);
+        let server = server(&live);
+        let pass = |live: &Live| {
+            super::super::pass::conductor_config(
+                &live.get(),
+                "example/widgets",
+                "test-host",
+                "lane-a",
+            )
+            .rerun_failed_checks
+        };
+        assert!(pass(&live));
+        write(&dir, |text| {
+            text.replacen(
+                "main_checks = [\"ci\"]\n",
+                "main_checks = [\"ci\"]\nrerun_failed_checks = false\n",
+                1,
+            )
+        });
+        match reload(&server) {
+            Response::Ok(output) => assert_eq!(
+                output.value,
+                json!({"changed": ["repos.\"example/widgets\".rerun_failed_checks"]})
+            ),
+            Response::Error(error) => panic!("{error}"),
+        }
+        assert!(!pass(&live));
+    }
+
     #[test]
     fn a_file_that_fails_to_load_changes_nothing_and_says_why() {
         let dir = TempDir::new("reload", "fails");
