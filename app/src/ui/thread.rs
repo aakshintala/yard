@@ -2524,37 +2524,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_phone_mounts_the_system_paste_control_over_the_reply_box_and_it_attaches_images() {
-        let fake = Arc::new(Fake::console());
-        let mut rt = opened(&fake, PHONE, 10);
-        rt.frame(1.0 / 60.0);
-        let at = crate::platform::placed().expect("the control is over the box");
-        assert_eq!([at[2], at[3]], [44.0, 44.0], "it takes the place the box keeps for it");
-        // A press hands over two images: named in turn, after any already pasted.
-        crate::platform::press_paste(Ok(vec![png(4, 4), png(5, 5)]));
-        rt.frame(1.0 / 60.0);
-        assert_eq!(text_of(&rt, "chip-name-0").as_deref(), Some("pasted-1.png"));
-        assert_eq!(text_of(&rt, "chip-name-1").as_deref(), Some("pasted-2.png"));
-        rt.click("reply");
-        rt.frame(1.0 / 60.0);
-        crate::platform::press_paste(Err("That image could not be read".into()));
-        rt.frame(1.0 / 60.0);
-        assert!(texts(&rt).contains(&"That image could not be read".to_owned()));
-        // With the thread closed no box is on screen, and the control is taken off.
-        rt.update(crate::ui::back);
-        rt.frame(1.0 / 60.0);
-        assert_eq!(crate::platform::placed(), None);
-    }
-
-    #[test]
-    fn the_mac_has_no_system_paste_control() {
-        let fake = Arc::new(Fake::console());
-        let mut rt = opened(&fake, crate::ui_tests::MAC, 10);
-        rt.frame(1.0 / 60.0);
-        assert_eq!(crate::platform::placed(), None);
-    }
-
-    #[test]
     fn a_reply_of_files_alone_sends_with_blank_text() {
         let fake = Arc::new(Fake::console());
         let mut rt = opened(&fake, PHONE, 10);

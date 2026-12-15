@@ -44,7 +44,7 @@ fn is_ancestor_fetches_a_commit_someone_else_pushed_and_answers_both_ways() {
     let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
     sandbox.write(&worktree.path, "work", "one\n");
     let pushed = sandbox.git.commit(&worktree, "t-7: work").unwrap();
-    sandbox.git.push(&worktree).unwrap();
+    sandbox.git.push(&worktree, None).unwrap();
 
     // Someone else adds a commit to the branch. This worktree does not
     // have it until the ancestry check fetches the branch.
@@ -89,7 +89,7 @@ fn is_ancestor_waits_for_the_clone_lock_while_another_lane_holds_it() {
     let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
     sandbox.write(&worktree.path, "work", "one\n");
     let pushed = sandbox.git.commit(&worktree, "t-7: work").unwrap();
-    sandbox.git.push(&worktree).unwrap();
+    sandbox.git.push(&worktree, None).unwrap();
 
     let held = sandbox.git.lock_clone(Path::new(REPO)).unwrap();
     std::thread::scope(|scope| {
@@ -315,7 +315,7 @@ fn deleting_the_remote_branch_removes_it_and_one_already_gone_is_success() {
     let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
     sandbox.write(&worktree.path, "work", "done\n");
     sandbox.git.commit(&worktree, "t-7: work").unwrap();
-    sandbox.git.push(&worktree).unwrap();
+    sandbox.git.push(&worktree, None).unwrap();
     let remote = sandbox.root.join("remote.git");
     assert_eq!(
         sandbox.run(&remote, &["branch", "--list", "yard/t-7"]),
@@ -365,7 +365,7 @@ fn a_branch_another_actor_deletes_between_the_look_and_the_push_is_still_deleted
     let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
     sandbox.write(&worktree.path, "work", "done\n");
     sandbox.git.commit(&worktree, "t-7: work").unwrap();
-    sandbox.git.push(&worktree).unwrap();
+    sandbox.git.push(&worktree, None).unwrap();
     // The remote deletes the branch as the push arrives, then refuses it.
     let remote = sandbox.root.join("remote.git");
     let hook = remote.join("hooks").join("pre-receive");
@@ -448,7 +448,7 @@ fn two_lanes_write_one_clone_at_once() {
                     }
                     barrier.wait();
                     if let Ok(worktree) = &worktree {
-                        failed.extend(git.push(worktree).err());
+                        failed.extend(git.push(worktree, None).err());
                     }
                     barrier.wait();
                     failed.extend(worktree.err());
