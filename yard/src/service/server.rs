@@ -535,6 +535,14 @@ impl Server {
                 .filter(|_| !(name == "admin" && adds_for_a_role(command)))
                 // Admin uploads a post's file as the role it posts `--from`.
                 .filter(|_| !(name == "admin" && uploads_a_file(command)))
+                // A role whose session shares yardd's uid reaches the socket
+                // as admin (identities.md): its note to the lane names the
+                // role it is, as the post to the owner it may send does.
+                .filter(|claimed| {
+                    !(name == "admin"
+                        && authz::notes_the_lane(command)
+                        && self.config.get().grants(claimed).is_some())
+                })
                 .map(|claimed| {
                     authz::Refusal(format!(
                         "{word} names {claimed} but the caller is {name}: leave the name out"

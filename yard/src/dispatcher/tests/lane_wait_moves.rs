@@ -594,3 +594,240 @@ fn a_ticket_is_not_moved_from_a_host_that_is_down() {
     assert_eq!(rig.moves(id), Vec::<serde_json::Value>::new());
     assert!(rig.lanes.removed.lock().unwrap().is_empty());
 }
+
+/// t-820 (D-820-1): a connected host with a free lane that serves none of
+/// the repos with ready tickets opens `host:<name>:serves_none` after 10
+/// minutes.
+#[test]
+fn a_connected_host_serving_no_ready_repo_opens_serves_none() {
+    // A host serves by its worker's `capacity` only when it is a worker's
+    // host: one with a `worker_token`. The in-process host is full, as it
+    // was when tickets waited: with a free lane it takes the ticket, which
+    // is then not ready.
+    let mut rig = rig("serves-none", |config| {
+        let host = config.hosts.get_mut("fit-host").unwrap();
+        host.worker_token = Some(PathBuf::from("token"));
+    });
+    rig.filler(&rig.from.clone());
+    let to = rig.to.clone();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let stream = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let _peer = listener.accept().unwrap();
+    let connection = Arc::new(Connection::new(&to, stream));
+    connection.receive(Message::Capacity {
+        lanes: Some(1),
+        builds: Some(1),
+        jobs: None,
+        repos: Vec::new(),
+        only_marked: false,
+        refuse_harness: Vec::new(),
+        check_env: Vec::new(),
+        test_threads: None,
+    });
+    assert!(rig.shared.workers.insert(connection));
+    rig.shared
+        .slots(&to)
+        .set_gauges(Some(crate::gauges::Gauges::default()));
+    ticket(&rig.store, "ready", &[]);
+    rig.tick();
+    rig.advance(601);
+    rig.tick();
+    let name = format!("host:{to}:serves_none");
+    let open = rig.store.open_conditions().unwrap();
+    assert!(open.iter().any(|c| c.name == name), "no {name} in {open:?}");
+}
+
+/// A worker's host connected to the rig, its first host full, and a ready
+/// ticket waiting: what `capacity` lists is what the host serves.
+struct Serving {
+    rig: Rig,
+    connection: Arc<Connection>,
+    repo: String,
+    _peer: (TcpStream, std::net::SocketAddr),
+}
+
+fn serving(name: &str, only_marked: bool) -> Serving {
+    let rig = rig(name, |config| {
+        let host = config.hosts.get_mut("fit-host").unwrap();
+        host.worker_token = Some(PathBuf::from("token"));
+    });
+    rig.filler(&rig.from.clone());
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let stream = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let peer = listener.accept().unwrap();
+    let connection = Arc::new(Connection::new(&rig.to, stream));
+    let repo = ticket(&rig.store, "ready", &[]).repo;
+    let serving = Serving {
+        rig,
+        connection,
+        repo,
+        _peer: peer,
+    };
+    serving.capacity(Vec::new(), only_marked);
+    assert!(
+        serving
+            .rig
+            .shared
+            .workers
+            .insert(serving.connection.clone())
+    );
+    serving
+        .rig
+        .shared
+        .slots(&serving.rig.to)
+        .set_gauges(Some(crate::gauges::Gauges::default()));
+    serving
+}
+
+impl Serving {
+    fn capacity(&self, repos: Vec<String>, only_marked: bool) {
+        self.connection.receive(Message::Capacity {
+            lanes: Some(1),
+            builds: Some(1),
+            jobs: None,
+            repos,
+            only_marked,
+            refuse_harness: Vec::new(),
+            check_env: Vec::new(),
+            test_threads: None,
+        });
+    }
+
+    fn condition(&self) -> Option<crate::store::OpenCondition> {
+        let name = format!("host:{}:serves_none", self.rig.to);
+        let open = self.rig.store.open_conditions().unwrap();
+        open.into_iter().find(|c| c.name == name)
+    }
+
+    /// yardd's posts to the coordinator.
+    fn alerts(&self) -> Vec<crate::store::Post> {
+        let posts = self.rig.store.posts_since(Timestamp(0)).unwrap();
+        posts
+            .into_iter()
+            .filter(|p| p.sender == "yardd" && p.addressee == "coordinator")
+            .collect()
+    }
+}
+
+/// D-820-1: 10 minutes after the host connects with a free lane and no
+/// clone, the condition opens with one alert naming the host, the repo and
+/// the reason; a second pass while it is open sends nothing; at 9 minutes
+/// nothing had opened.
+#[test]
+fn serves_none_opens_at_ten_minutes_with_one_alert() {
+    let mut s = serving("serves-none-alert", false);
+    s.rig.tick();
+    s.rig.advance(9 * 60);
+    s.rig.tick();
+    assert!(s.condition().is_none(), "open at 9 minutes");
+    assert!(s.alerts().is_empty(), "{:?}", s.alerts());
+
+    s.rig.advance(60);
+    s.rig.tick();
+    let open = s.condition().expect("open at 10 minutes");
+    let detail = format!("Serves none of {} (no clone)", s.repo);
+    assert_eq!(open.detail.as_deref(), Some(detail.as_str()));
+    let alerts = s.alerts();
+    assert_eq!(alerts.len(), 1, "{alerts:?}");
+    assert_eq!(alerts[0].kind, crate::store::PostKind::Alert);
+    assert!(alerts[0].body.contains(&s.rig.to), "{}", alerts[0].body);
+    assert!(alerts[0].body.contains(&detail), "{}", alerts[0].body);
+    // `yard status` names it on the host's line, with what the host serves.
+    let clock: Arc<dyn crate::ports::clock::Clock> = s.rig.clock.clone();
+    let (value, text) =
+        crate::service::server::status(&s.rig.dispatcher.config, &clock, &s.rig.shared).unwrap();
+    let line = format!("; serves none; only_marked false; {detail}");
+    assert!(text.contains(&line), "{text}");
+    let host = value["hosts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|h| h["name"] == s.rig.to.as_str());
+    let host = host.expect("the host in yard status");
+    assert_eq!(host["serves"], json!({"repos": [], "only_marked": false}));
+    assert_eq!(host["serves_none"], json!(detail));
+
+    s.rig.advance(WAIT);
+    s.rig.tick();
+    assert!(s.condition().is_some());
+    assert_eq!(s.alerts().len(), 1, "a second pass sends nothing");
+}
+
+/// D-820-1: cloning the repo closes the condition on the next scan, with
+/// nothing posted, and the host takes the ticket.
+#[test]
+fn a_clone_closes_serves_none_with_nothing_posted() {
+    let mut s = serving("serves-none-clone", false);
+    s.rig.tick();
+    s.rig.advance(600);
+    s.rig.tick();
+    assert!(s.condition().is_some());
+    let posts = s.rig.store.posts_since(Timestamp(0)).unwrap().len();
+
+    s.capacity(vec![s.repo.clone()], false);
+    s.rig.tick();
+    assert!(s.condition().is_none(), "closed once it serves the repo");
+    let ran = s.rig.lanes.ran_on.lock().unwrap().clone();
+    assert!(ran.iter().any(|(_, host)| *host == s.rig.to), "{ran:?}");
+    let after = s.rig.store.posts_since(Timestamp(0)).unwrap();
+    assert_eq!(after.len(), posts, "nothing posted on close: {after:?}");
+}
+
+/// D-820-1: an `only_marked` host with the clone serves no unmarked
+/// ticket, and says so; with no free lane it closes, and opens again with
+/// one more alert 10 minutes after a lane is free; disconnected, it closes.
+#[test]
+fn serves_none_names_only_marked_and_reopens_with_one_more_alert() {
+    let mut s = serving("serves-none-marked", true);
+    s.capacity(vec![s.repo.clone()], true);
+    s.rig.tick();
+    s.rig.advance(600);
+    s.rig.tick();
+    let open = s.condition().expect("open");
+    let detail = format!("Serves none of {} (only_marked)", s.repo);
+    assert_eq!(open.detail.as_deref(), Some(detail.as_str()));
+    assert_eq!(s.alerts().len(), 1);
+
+    let to = s.rig.to.clone();
+    let filler = s.rig.filler(&to);
+    s.rig.tick();
+    assert!(s.condition().is_none(), "closed with no free lane");
+
+    s.rig.store.release_claim(filler, &holder(&to)).unwrap();
+    s.rig.tick();
+    s.rig.advance(9 * 60);
+    s.rig.tick();
+    assert!(s.condition().is_none(), "a new 10 minutes");
+    s.rig.advance(60);
+    s.rig.tick();
+    assert!(s.condition().is_some(), "open again");
+    assert_eq!(s.alerts().len(), 2, "one more alert: {:?}", s.alerts());
+
+    assert!(s.rig.shared.workers.remove(&s.connection));
+    s.rig.tick();
+    assert!(s.condition().is_none(), "closed once disconnected");
+    assert_eq!(s.alerts().len(), 2, "nothing posted on close");
+}
+
+/// A ready ticket marked for another host still names its repo: a host with
+/// a free lane and no clone of it serves none of the repos with ready
+/// tickets, so the condition opens and the alert names the repo.
+#[test]
+fn serves_none_counts_a_repo_whose_only_ticket_is_marked_for_another_host() {
+    let mut s = serving("serves-none-other-mark", false);
+    let from = s.rig.from.clone();
+    let ready = s.rig.store.ready_ordered().unwrap();
+    let id = ready[0].0.id;
+    s.rig.store.set_host_mark(id, Some(&from), "admin").unwrap();
+    s.rig.tick();
+    s.rig.advance(600);
+    s.rig.tick();
+    let open = s.condition().expect("open");
+    let detail = format!("Serves none of {} (no clone)", s.repo);
+    assert_eq!(open.detail.as_deref(), Some(detail.as_str()));
+    assert_eq!(s.alerts().len(), 1);
+    // A clone of it closes the condition, whoever the ticket is marked for.
+    s.capacity(vec![s.repo.clone()], false);
+    s.rig.tick();
+    assert!(s.condition().is_none());
+}
