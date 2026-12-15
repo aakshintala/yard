@@ -344,13 +344,9 @@ mod tests {
         rune::prefs::Prefs::at(dir.join("prefs.json"))
             .set("origin", KEPT)
             .unwrap();
-        let flags = crate::flags::Flags {
-            data_dir: Some(dir.clone()),
-            measure: None,
-        };
-        let prefs = flags.prefs(crate::ui::APP_ID);
         let device = crate::ui_tests::device_for(PHONE);
-        let mut rt = crate::ui_tests::runtime_flags(&fake, prefs, device, PHONE, flags);
+        let arg = dir.to_str().unwrap();
+        let mut rt = crate::ui_tests::runtime_args(&fake, &["--data-dir", arg], device, PHONE);
         let passkey = Arc::clone(&passkey);
         rt.update(move |st, _| st.passkey = passkey);
         send(&mut rt);

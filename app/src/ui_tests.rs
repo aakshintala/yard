@@ -97,20 +97,20 @@ fn runtime_with(
     device: Device,
     size: (f32, f32),
 ) -> Runtime<State> {
-    runtime_flags(fake, prefs, device, size, Flags::default())
+    let mut rt = headless(ui::app(Arc::clone(fake) as _, prefs, device), size);
+    rt.frame(0.0);
+    rt
 }
 
-/// The app started as `main` starts it: `prefs` is the one `flags` names, and the flags reach
-/// the state.
-pub(crate) fn runtime_flags(
+/// The app started as `main` starts it: its arguments through `Flags::parse` and `ui::start`.
+pub(crate) fn runtime_args(
     fake: &Arc<Fake>,
-    prefs: Prefs,
+    args: &[&str],
     device: Device,
     size: (f32, f32),
-    flags: Flags,
 ) -> Runtime<State> {
-    let app = ui::app_with(Arc::clone(fake) as _, prefs, device, flags);
-    let mut rt = headless(app, size);
+    let flags = Flags::parse(args.iter().map(|a| a.to_string())).unwrap();
+    let mut rt = headless(ui::start(Arc::clone(fake) as _, device, flags), size);
     rt.frame(0.0);
     rt
 }

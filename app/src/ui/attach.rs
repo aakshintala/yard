@@ -740,9 +740,8 @@ mod tests {
     /// path the state holds is in the default directory, and no credential is kept.
     #[test]
     fn a_data_dir_copy_writes_only_under_its_directory() {
-        use crate::flags::Flags;
         use crate::ui::{APP_ID, home};
-        use crate::ui_tests::{KEPT, PHONE, device_for, home_settled, runtime_flags, until};
+        use crate::ui_tests::{KEPT, PHONE, device_for, home_settled, runtime_args, until};
         use rune::prefs::Prefs;
 
         let dir = std::env::temp_dir().join(format!("yard-app-data-dir-{}", std::process::id()));
@@ -756,13 +755,9 @@ mod tests {
             .path()
             .and_then(|p| p.parent().map(Path::to_path_buf));
 
-        let flags = Flags {
-            data_dir: Some(dir.clone()),
-            measure: None,
-        };
-        let prefs = flags.prefs(APP_ID);
         let fake = Arc::new(crate::fixtures::Fake::console());
-        let mut rt = runtime_flags(&fake, prefs, device_for(PHONE), PHONE, flags);
+        let arg = dir.to_str().unwrap();
+        let mut rt = runtime_args(&fake, &["--data-dir", arg], device_for(PHONE), PHONE);
         rt.update(|st, _| home::refresh(st));
         until(&mut rt, home_settled);
         rt.update(|st, tx| {

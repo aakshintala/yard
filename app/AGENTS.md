@@ -77,7 +77,7 @@ target/debug/yard-app --tree tree.json
 | `src/ui/split.rs` | The Mac's column widths: the left column and the thread, the boundaries that drag them, the widths kept on the device, and whether the thread fits beside the channel |
 | `src/ui/thread/bar.rs` | The thread's bar: Back, "Thread" and its place, which opens it; no title |
 | `src/ui/thread/finder.rs` | Find in thread: the find bar, its field, the count and its Previous, Next and Close |
-| `src/main.rs` | Starts the app, exiting 2 on a bad flag of its own |
+| `src/main.rs` | Parses the app's own flags, exiting 2 on a bad one, and starts the app with `ui::start`, which opens the prefs the flags name |
 | `src/flags.rs` | The app's own flags, `--data-dir` and `--measure-state`; every other argument is Rune's |
 | `src/ui/measure.rs` | `--measure-state`: once Home has read, the window hidden, minimised, or the longest channel scrolled foot to top and back |
 | `src/fixtures.rs` | Tests only: a fake console serving the console's fixtures (`yard/console/fixtures/`), and the list of reads it serves |

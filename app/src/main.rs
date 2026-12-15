@@ -15,6 +15,5 @@ fn main() {
     };
     rune::prewarm_gpu();
     rune::set_app_id(APP_ID);
-    let prefs = flags.prefs(APP_ID);
-    ui::app_with(Arc::new(Http::new()), prefs, Device::this(), flags).run();
+    ui::start(Arc::new(Http::new()), Device::this(), flags).run();
 }

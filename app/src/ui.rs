@@ -883,8 +883,14 @@ pub fn app(fetch: Arc<dyn Fetch>, prefs: Prefs, device: Device) -> App<State> {
     app_with(fetch, prefs, device, Flags::default())
 }
 
-/// The app as `main` starts it, with its own flags: `prefs` is already the one `--data-dir`
-/// names, and a `--data-dir` copy writes no credential.
+/// The app as `main` starts it: the prefs are the ones `flags` names (`--data-dir`, else the
+/// default), and the flags reach the state.
+pub fn start(fetch: Arc<dyn Fetch>, device: Device, flags: Flags) -> App<State> {
+    let prefs = flags.prefs(APP_ID);
+    app_with(fetch, prefs, device, flags)
+}
+
+/// The app with its own flags and the `prefs` given: a `--data-dir` copy writes no credential.
 pub fn app_with(fetch: Arc<dyn Fetch>, prefs: Prefs, device: Device, flags: Flags) -> App<State> {
     let spec = AppSpec::<State> {
         min_size: Some((320.0, 480.0)),
