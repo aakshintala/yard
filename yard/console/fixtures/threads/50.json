@@ -6,6 +6,7 @@
   "from": "switchyard",
   "to": "all",
   "ticket": null,
+  "ticket_repo": null,
   "label": "yard",
   "keep_list": false,
   "title": "Socket test fails on the box only",

@@ -168,6 +168,7 @@
     "error": null
   },
   "ticket": null,
+  "ticket_repo": null,
   "title": "Schedule the maintenance window this week?",
   "to": "owner",
   "unread": false,

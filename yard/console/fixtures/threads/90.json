@@ -6,6 +6,7 @@
   "from": "owner",
   "to": "coordinator",
   "ticket": null,
+  "ticket_repo": null,
   "label": "note",
   "keep_list": false,
   "title": "How long until the Touch ID prompt is gone?",

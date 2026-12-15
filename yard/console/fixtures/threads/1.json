@@ -6,6 +6,7 @@
   "from": "coordinator",
   "to": "owner",
   "ticket": null,
+  "ticket_repo": null,
   "label": "eval",
   "keep_list": false,
   "title": "Create the 22 eval repos now?",

@@ -80,8 +80,8 @@
     "flywheel"
   ],
   "replies": 1,
-  "root_more": false,
   "root_files": [],
+  "root_more": false,
   "root_tags": [],
   "root_text": "Can t-55 go before t-56? It is the smaller change.",
   "sightings_7d": null,
@@ -94,6 +94,7 @@
     "upto": null
   },
   "ticket": null,
+  "ticket_repo": null,
   "title": "Can t-55 go before t-56? It is the smaller change.",
   "to": "flywheel",
   "triage_note": false,

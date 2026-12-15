@@ -196,8 +196,8 @@
     "surveyor"
   ],
   "replies": 2,
-  "root_more": false,
   "root_files": [],
+  "root_more": false,
   "root_tags": [],
   "root_text": "When a pane is renamed, should its tab show the new name only, or the name plus the running command?",
   "sightings_7d": null,
@@ -210,6 +210,7 @@
     "upto": null
   },
   "ticket": "t-49",
+  "ticket_repo": "example/fiber",
   "title": "When a pane is renamed, should its tab show the new name only, or the name plus the running command?",
   "to": "owner",
   "triage_note": false,

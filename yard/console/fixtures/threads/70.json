@@ -6,6 +6,7 @@
   "from": "owner",
   "to": "surveyor",
   "ticket": null,
+  "ticket_repo": null,
   "label": "note",
   "keep_list": false,
   "title": "Nothing merged for three hours",

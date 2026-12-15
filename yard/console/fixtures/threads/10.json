@@ -6,6 +6,7 @@
   "from": "owner",
   "to": "surveyor",
   "ticket": null,
+  "ticket_repo": null,
   "label": "identities",
   "keep_list": false,
   "title": "Touch ID on every answer",

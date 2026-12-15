@@ -6,6 +6,7 @@
   "from": "owner",
   "to": "surveyor",
   "ticket": null,
+  "ticket_repo": null,
   "label": "fiber-cutover",
   "keep_list": false,
   "title": "Moving the merge queue to the box",

@@ -126,8 +126,8 @@
   "reading": [],
   "repliers": [],
   "replies": 0,
-  "root_more": false,
   "root_files": [],
+  "root_more": false,
   "root_tags": [],
   "root_text": "May I install yardd as a systemd service on the box, so it starts at boot with no login?",
   "sightings_7d": null,
@@ -140,6 +140,7 @@
     "upto": null
   },
   "ticket": null,
+  "ticket_repo": null,
   "title": "May I install yardd as a systemd service on the box, so it starts at boot with no login?",
   "to": "owner",
   "triage_note": false,
