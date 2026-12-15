@@ -853,14 +853,26 @@ fn an_amended_pushed_head_is_pushed_as_a_fast_forward_with_the_same_tree() {
     // A fix job amends the commit already on the remote.
     sandbox.write(&worktree.path, "work", "two\n");
     sandbox.run(&worktree.path, &["add", "work"]);
-    sandbox.run(&worktree.path, &["commit", "--quiet", "--amend", "-m", "t-7: one"]);
+    sandbox.run(
+        &worktree.path,
+        &["commit", "--quiet", "--amend", "-m", "t-7: one"],
+    );
     let tree = sandbox.run(&worktree.path, &["rev-parse", "HEAD^{tree}"]);
 
     sandbox.git.push(&worktree).unwrap();
     let remote = sandbox.remote_head("yard/t-7");
     assert_ne!(remote, pushed);
-    assert_eq!(sandbox.run(&worktree.path, &["rev-parse", &format!("{remote}^{{tree}}")]), tree);
-    assert_eq!(sandbox.run(&worktree.path, &["rev-parse", &format!("{remote}^")]), pushed);
+    assert_eq!(
+        sandbox.run(
+            &worktree.path,
+            &["rev-parse", &format!("{remote}^{{tree}}")]
+        ),
+        tree
+    );
+    assert_eq!(
+        sandbox.run(&worktree.path, &["rev-parse", &format!("{remote}^")]),
+        pushed
+    );
 }
 
 #[test]
@@ -883,19 +895,33 @@ fn an_amended_head_on_a_tracked_branch_is_rebuilt_with_its_message_and_the_branc
 
     sandbox.write(&worktree.path, "work", "two\n");
     sandbox.run(&worktree.path, &["add", "work"]);
-    sandbox.run(&worktree.path, &["commit", "--quiet", "--amend", "-m", "t-7: amended"]);
+    sandbox.run(
+        &worktree.path,
+        &["commit", "--quiet", "--amend", "-m", "t-7: amended"],
+    );
     let amended = sandbox.run(&worktree.path, &["rev-parse", "HEAD"]);
 
     let rebuilt = sandbox.git.push(&worktree).unwrap();
     assert_ne!(rebuilt.0, amended);
     assert_eq!(sandbox.remote_head("fix/thing"), rebuilt.0);
     let parent = format!("{}^", rebuilt.0);
-    assert_eq!(sandbox.run(&worktree.path, &["rev-parse", &parent]), pushed.0);
-    let trees = |commit: &str| sandbox.run(&worktree.path, &["rev-parse", &format!("{commit}^{{tree}}")]);
+    assert_eq!(
+        sandbox.run(&worktree.path, &["rev-parse", &parent]),
+        pushed.0
+    );
+    let trees = |commit: &str| {
+        sandbox.run(
+            &worktree.path,
+            &["rev-parse", &format!("{commit}^{{tree}}")],
+        )
+    };
     assert_eq!(trees(&rebuilt.0), trees(&amended));
     let message = sandbox.run(&worktree.path, &["show", "-s", "--format=%s", &rebuilt.0]);
     assert_eq!(message, "t-7: amended");
     // The worktree's branch is at the rebuilt commit, with nothing changed.
-    assert_eq!(sandbox.run(&worktree.path, &["rev-parse", "HEAD"]), rebuilt.0);
+    assert_eq!(
+        sandbox.run(&worktree.path, &["rev-parse", "HEAD"]),
+        rebuilt.0
+    );
     assert_eq!(sandbox.run(&worktree.path, &["status", "--porcelain"]), "");
 }
