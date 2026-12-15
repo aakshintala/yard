@@ -1313,6 +1313,7 @@ mod pictures;
 mod push;
 mod roles;
 mod rounds;
+mod serves_none;
 mod sessions;
 mod settings;
 mod standing;
