@@ -1240,7 +1240,7 @@ fn close_requests_the_close_and_the_next_pass_closes_the_ticket() {
     );
     assert_eq!(
         requested.text,
-        "t-1 close requested; the next `yard run t-1` closes it"
+        "t-1 close requested; yardd's next pass closes it"
     );
     assert_eq!(world.value(&["ticket", "show", "t-1"])["state"], "open");
 

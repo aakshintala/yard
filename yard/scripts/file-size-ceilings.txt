@@ -1244,3 +1244,5 @@
 2635 yard/src/import.rs
 # t-789: the break-glass /pause page's route; its page and script live in console/actions.rs
 1786 yard/src/service/console.rs
+# t-830: declares the close_now module and re-exports CloseDone
+1728 yard/src/store/mod.rs

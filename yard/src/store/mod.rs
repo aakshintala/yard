@@ -14,6 +14,8 @@ mod brief_facts;
 mod builds;
 pub mod cards;
 mod claims;
+mod close_now;
+pub use close_now::CloseDone;
 mod commitments;
 mod conditions;
 mod cpu_readings;
