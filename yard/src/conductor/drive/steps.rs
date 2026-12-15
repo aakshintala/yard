@@ -257,12 +257,38 @@ impl Conductor<'_> {
                 .filter(|check| check.state == CheckState::Failed)
                 .map(|check| check.name.as_str())
                 .collect();
-            if !failed.is_empty()
-                && let Some(red) = self.red_main(ticket)?
-                && red.covers(&failed)
-            {
+            if !failed.is_empty() {
                 let step = next_step(self.shape(ticket), facts);
-                return Err(Halt::Wait(step, Wait::MainRed(red.what())));
+                let (red, running) = self.main_read(ticket)?;
+                if let Some(red) = red
+                    && red.covers(&failed)
+                {
+                    return Err(Halt::Wait(step, Wait::MainRed(red.what())));
+                }
+                // A newer main commit still running its push run lists no
+                // failed check yet: the head is compared with main's newest
+                // red commit, as order.md section 4 says.
+                if running {
+                    match self.newest_red_main(ticket)? {
+                        Some(red) if red.covers(&failed) => {
+                            return Err(Halt::Wait(step, Wait::MainRed(red.what())));
+                        }
+                        // A red that does not cover what failed: the
+                        // head's own failure.
+                        Some(_) => {}
+                        // No red commit to compare with (the adapter cannot
+                        // list main's commits): a head that already waits on
+                        // the red holds `main:<repo>` until main reads
+                        // green, so it keeps waiting.
+                        None => {
+                            let waiting = format!("main:{}", ticket.repo);
+                            if self.store.conditions_held(ticket.id)?.contains(&waiting) {
+                                let what = "the checks still running on main".to_string();
+                                return Err(Halt::Wait(step, Wait::MainRed(what)));
+                            }
+                        }
+                    }
+                }
             }
         }
         if self.merge_main_before_rerun(ticket.id, worktree)? {
