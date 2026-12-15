@@ -20,13 +20,16 @@ const OUTPUT_LINES: usize = 40;
 /// The bytes of one failed job's log a fix ticket quotes, at most.
 const OUTPUT_BYTES: usize = 4_000;
 
-/// Whether a red run of main at this head was filed or noted already.
-pub type Filed<'a> = dyn Fn(&CommitSha) -> bool + 'a;
+/// Whether a red run of main, named by its key, was filed or noted already.
+pub type Filed<'a> = dyn Fn(&str) -> bool + 'a;
 
-/// What a red run of main's head shows, read once for each new head.
+/// What a red run of main's head shows, read once for each run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MainRun {
     pub head: CommitSha,
+    /// The run's identity: the head and the Actions run and attempt of each
+    /// failed check, so a rerun of the head is a new run.
+    pub key: String,
     /// The failed checks on the head.
     pub failed: Vec<Check>,
     /// The failed jobs' logs on the head.
@@ -37,25 +40,52 @@ pub struct MainRun {
     pub range: Option<(Vec<CommitSha>, CommitSha)>,
 }
 
-/// Read main's red run from `github`: `None` when its head cannot be named,
-/// or `filed` says that head was filed already, so a tick while main stays
-/// red at one head costs one call.
+/// The key of a red run: `head#run.attempt,...` over its failed checks'
+/// runs, sorted; the bare head when none names a run.
+fn run_key(head: &CommitSha, failed: &[Check]) -> String {
+    let mut runs: Vec<String> = failed
+        .iter()
+        .filter_map(|check| check.run)
+        .map(|run| format!("{}.{}", run.run, run.attempt))
+        .collect();
+    runs.sort();
+    runs.dedup();
+    match runs.is_empty() {
+        true => head.0.clone(),
+        false => format!("{}#{}", head.0, runs.join(",")),
+    }
+}
+
+/// Read main's red run from `github` as one snapshot: the head, CI red on
+/// it, its failed checks and the head again must agree, else main moved
+/// during the read and `None` leaves it to the next tick. `None` too when
+/// the head cannot be named or `filed` says this run was filed already, so a
+/// tick while main stays red at one run costs a few calls. `counted` are the
+/// checks that decide main's colour, which also decide the last green run.
 pub fn read_main_run(
     github: &dyn GitHub,
     repo: &str,
+    counted: &[String],
     filed: &Filed<'_>,
 ) -> Result<Option<MainRun>, PortError> {
     let Some(head) = github.base_head(repo)? else {
         return Ok(None);
     };
-    if filed(&head) {
+    if github.base_ci(repo)? != crate::ports::github::BaseCi::Red {
         return Ok(None);
     }
     let failed = github.base_failed(repo)?;
+    if github.base_head(repo)? != Some(head.clone()) {
+        return Ok(None);
+    }
+    let key = run_key(&head, &failed);
+    if filed(&key) {
+        return Ok(None);
+    }
     let logs = github.failed_logs(repo, &head)?;
     // The range is the ticket's help, not its trigger: a read that fails
     // leaves it unknown.
-    let range = match last_green(github, repo, &head) {
+    let range = match last_green(github, repo, &head, counted) {
         Ok(range) => range,
         Err(error) => {
             eprintln!("yardd: reading main's last green commit of {repo}: {error}");
@@ -64,6 +94,7 @@ pub fn read_main_run(
     };
     Ok(Some(MainRun {
         head,
+        key,
         failed,
         logs,
         range,
@@ -71,11 +102,12 @@ pub fn read_main_run(
 }
 
 /// The commits of main from `head` back to, not including, its newest
-/// commit whose push runs passed, and that commit.
+/// commit that was green by `counted`, and that commit.
 fn last_green(
     github: &dyn GitHub,
     repo: &str,
     head: &CommitSha,
+    counted: &[String],
 ) -> Result<Option<(Vec<CommitSha>, CommitSha)>, PortError> {
     let commits = github.base_commits(repo, GREEN_LOOKBACK)?;
     // A list read after main moved on starts from the head read before.
@@ -85,7 +117,8 @@ fn last_green(
     let mut since = Vec::new();
     for commit in &commits[start..] {
         if commit != head
-            && github.commit_ci(repo, &commit.0)? == crate::ports::github::CommitCi::Green
+            && github.commit_main_state(repo, &commit.0, counted)?
+                == crate::ports::github::BaseCi::Green
         {
             return Ok(Some((since, commit.clone())));
         }
@@ -99,18 +132,18 @@ impl Dispatcher {
     /// finished: file its fix, or note the run on the open fix that lists
     /// one of its failing names, once for each head.
     pub(super) fn file_main_fix(&self, repo: &str) -> Result<(), Box<dyn std::error::Error>> {
-        let filed = |head: &CommitSha| {
+        let filed = |key: &str| {
             // A store that cannot say reads as filed: the next tick asks
             // again, and nothing is filed twice.
-            self.store.main_run_filed(repo, &head.0).unwrap_or(true)
-        };
-        let Some(run) = self.lanes.main_run(repo, &filed)? else {
-            return Ok(());
+            self.store.main_run_filed(repo, key).unwrap_or(true)
         };
         let settings = self.config.repos.get(repo);
         let named: &[String] = settings.map_or(&[], |settings| {
             main_counted(&settings.main_checks, &settings.required_checks)
         });
+        let Some(run) = self.lanes.main_run(repo, named, &filed)? else {
+            return Ok(());
+        };
         let counted = |name: &str| named.is_empty() || named.iter().any(|check| check == name);
         let checks: Vec<&Check> = run
             .failed
@@ -152,7 +185,7 @@ impl Dispatcher {
                 .collect();
             let text = noted(&run, &checks, &names, &added);
             self.store
-                .note_main_fix(fix.ticket, &run.head.0, &added, &text)?;
+                .note_main_fix(fix.ticket, &run.head.0, &run.key, &added, &text)?;
             return Ok(());
         }
         let again = fixes
@@ -180,7 +213,8 @@ impl Dispatcher {
             tier: Tier::Normal,
         };
         let why = format!("main of {} is red at {head}", cut_name(repo, 60));
-        self.store.file_main_fix(&new, &run.head.0, &names, &why)?;
+        self.store
+            .file_main_fix(&new, &run.head.0, &run.key, &names, &why)?;
         Ok(())
     }
 }

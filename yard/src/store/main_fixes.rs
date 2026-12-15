@@ -10,10 +10,10 @@ use super::{NewTicket, Store, StoreError, TicketState, YARDD};
 use crate::types::{Priority, TicketId};
 
 /// On the fix ticket's record: yardd filed it for a red run of main.
-/// `{commit, tests}`.
+/// `{commit, run, tests}`.
 pub const MAIN_FIX_FILED: &str = "main_fix.filed";
 /// On the fix ticket's record: a later red run that failed some of the same
-/// names was noted on it. `{commit, tests}`, `tests` the names new to its
+/// names was noted on it. `{commit, run, tests}`, `tests` the names new to its
 /// list.
 pub const MAIN_FIX_NOTED: &str = "main_fix.noted";
 
@@ -29,14 +29,15 @@ pub struct MainFix {
 }
 
 impl Store {
-    /// Whether a red run of `repo`'s main at `commit` was filed or noted on
-    /// some ticket already.
-    pub fn main_run_filed(&self, repo: &str, commit: &str) -> Result<bool, StoreError> {
+    /// Whether the red run of `repo`'s main named `run` (its head and the
+    /// Actions runs and attempts that failed) was filed or noted on some
+    /// ticket already.
+    pub fn main_run_filed(&self, repo: &str, run: &str) -> Result<bool, StoreError> {
         let found: i64 = self.conn.query_row(
             "SELECT COUNT(*) FROM events e JOIN tickets t ON t.id = e.ticket_id
              WHERE e.name IN (?1, ?2) AND t.repo = ?3
-               AND json_extract(e.payload, '$.commit') = ?4",
-            params![MAIN_FIX_FILED, MAIN_FIX_NOTED, repo, commit],
+               AND json_extract(e.payload, '$.run') = ?4",
+            params![MAIN_FIX_FILED, MAIN_FIX_NOTED, repo, run],
             |row| row.get(0),
         )?;
         Ok(found > 0)
@@ -87,7 +88,7 @@ impl Store {
         Ok(fixes)
     }
 
-    /// File `new` for the red run at `commit`, in one transaction: the
+    /// File `new` for the red run at `commit` (`run`), in one transaction: the
     /// ticket filed by yardd, urgent and marked `fixes_main` with `why`, and
     /// [`MAIN_FIX_FILED`] naming the run and its failing `tests`. `None`,
     /// writing nothing, when the run was filed or noted already.
@@ -95,23 +96,24 @@ impl Store {
         &self,
         new: &NewTicket,
         commit: &str,
+        run: &str,
         tests: &[String],
         why: &str,
     ) -> Result<Option<TicketId>, StoreError> {
         self.joined(|| {
-            if self.main_run_filed(&new.repo, commit)? {
+            if self.main_run_filed(&new.repo, run)? {
                 return Ok(None);
             }
             let id = self.new_ticket_by(Some(YARDD), new)?.id;
             self.set_priority(id, Priority::Urgent, YARDD, Some(why))?;
             self.set_fixes_main(id, true, YARDD, Some(why))?;
-            let payload = json!({ "commit": commit, "tests": tests });
+            let payload = json!({ "commit": commit, "run": run, "tests": tests });
             self.append_event(id, MAIN_FIX_FILED, &payload)?;
             Ok(Some(id))
         })
     }
 
-    /// Add the red run at `commit` to open fix `ticket`, in one transaction:
+    /// Add the red run at `commit` (`run`) to open fix `ticket`, in one transaction:
     /// `text` as a `yard note` from yardd, and [`MAIN_FIX_NOTED`] naming the
     /// run and the names `added` to the ticket's list. False, writing
     /// nothing, when the run was filed or noted already.
@@ -119,16 +121,17 @@ impl Store {
         &self,
         ticket: TicketId,
         commit: &str,
+        run: &str,
         added: &[String],
         text: &str,
     ) -> Result<bool, StoreError> {
         self.joined(|| {
             let repo = self.ticket(ticket)?.repo;
-            if self.main_run_filed(&repo, commit)? {
+            if self.main_run_filed(&repo, run)? {
                 return Ok(false);
             }
             self.note(ticket, YARDD, text, None)?;
-            let payload = json!({ "commit": commit, "tests": added });
+            let payload = json!({ "commit": commit, "run": run, "tests": added });
             self.append_event(ticket, MAIN_FIX_NOTED, &payload)?;
             Ok(true)
         })

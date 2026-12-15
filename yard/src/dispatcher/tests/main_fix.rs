@@ -14,6 +14,9 @@ struct RedRun {
     head: Mutex<String>,
     log: Mutex<String>,
     history: Mutex<Vec<(CommitSha, CommitCi)>>,
+    attempt: Mutex<u32>,
+    /// Heads the next `base_head` reads answer, as main moving on.
+    heads: Mutex<Vec<String>>,
 }
 
 impl RedRun {
@@ -23,6 +26,8 @@ impl RedRun {
             head: Mutex::new(String::new()),
             log: Mutex::new(String::new()),
             history: Mutex::new(Vec::new()),
+            attempt: Mutex::new(1),
+            heads: Mutex::new(Vec::new()),
         }
     }
 
@@ -49,7 +54,9 @@ impl RedRun {
     fn github(&self) -> FakeGitHub {
         let github = FakeGitHub::new();
         let head = self.head.lock().unwrap().clone();
-        github.set_main_red(&head, &["test"]);
+        github.set_main_red_attempt(&head, &["test"], *self.attempt.lock().unwrap());
+        let heads = self.heads.lock().unwrap().clone();
+        github.queue_base_heads(&heads.iter().map(String::as_str).collect::<Vec<_>>());
         github.add_failed_log(&CommitSha(head), "test", &self.log.lock().unwrap());
         github.set_history(self.history.lock().unwrap().clone());
         github
@@ -72,9 +79,10 @@ impl Lanes for RedRun {
     fn main_run(
         &self,
         repo: &str,
+        counted: &[String],
         filed: &crate::dispatcher::Filed<'_>,
     ) -> Result<Option<MainRun>, ConductorError> {
-        Ok(read_main_run(&self.github(), repo, filed)?)
+        Ok(read_main_run(&self.github(), repo, counted, filed)?)
     }
 
     fn adopt(
@@ -252,4 +260,56 @@ fn a_red_run_after_the_fix_closed_files_a_new_ticket() {
     let again = format!("Red again after {first}.");
     assert!(filed[1].body.starts_with(&again), "{}", filed[1].body);
     assert!(notes(&store, first).is_empty());
+}
+
+/// A rerun of the head that fails more tests is a new run: it is noted on
+/// the open ticket with its new names, and one rerun is filed once however
+/// many ticks read it; after the fix closed, a red rerun files a successor.
+#[test]
+fn a_rerun_at_the_same_commit_is_a_new_run() {
+    let lanes = Arc::new(RedRun::new());
+    lanes.red("ccc333", &[], "aaa111", &["net::a"]);
+    let (mut dispatcher, store, _dir) = red_main("fix-rerun", lanes.clone());
+    dispatcher.tick().unwrap();
+    dispatcher.tick().unwrap();
+    let fix = fixes(&store)[0].id;
+    assert!(notes(&store, fix).is_empty(), "one run, polled twice");
+
+    *lanes.attempt.lock().unwrap() = 2;
+    lanes.red("ccc333", &[], "aaa111", &["net::a", "net::c"]);
+    dispatcher.tick().unwrap();
+    dispatcher.tick().unwrap();
+    assert_eq!(fixes(&store).len(), 1);
+    let noted = notes(&store, fix);
+    assert_eq!(noted.len(), 1, "{noted:?}");
+    assert!(noted[0].contains("New to this ticket's list:\n\n- `net::c`"));
+
+    store.close_ticket(fix).unwrap();
+    *lanes.attempt.lock().unwrap() = 3;
+    dispatcher.tick().unwrap();
+    let filed = fixes(&store);
+    assert_eq!(filed.len(), 2, "a red rerun after the close files again");
+    assert!(
+        filed[1]
+            .body
+            .starts_with(&format!("Red again after {fix}."))
+    );
+}
+
+/// Main moving on during the read files nothing from it: the head, the red
+/// read and the failed checks must be one snapshot.
+#[test]
+fn a_head_that_moves_during_the_read_is_not_filed() {
+    let github = FakeGitHub::new();
+    github.set_main_red("ccc333", &["test"]);
+    github.queue_base_heads(&["ccc333", "ddd444"]);
+    let none = |_: &str| false;
+    assert_eq!(read_main_run(&github, "r", &[], &none).unwrap(), None);
+    // Settled, the same read gives the run.
+    github.queue_base_heads(&["ccc333", "ccc333"]);
+    let run = read_main_run(&github, "r", &[], &none).unwrap().unwrap();
+    assert_eq!(run.key, "ccc333#9.1");
+    // Not red on the head: nothing.
+    github.set_base(BaseCi::Green);
+    assert_eq!(read_main_run(&github, "r", &[], &none).unwrap(), None);
 }

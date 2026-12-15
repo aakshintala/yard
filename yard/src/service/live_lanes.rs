@@ -109,10 +109,16 @@ impl Lanes for LiveLanes {
     fn main_run(
         &self,
         repo: &str,
+        counted: &[String],
         filed: &dispatcher::Filed<'_>,
     ) -> Result<Option<MainRun>, ConductorError> {
         let live = live_ports(&self.config.get(), &self.yard, Some(repo), &self.tokens)?;
-        Ok(dispatcher::read_main_run(&live.github, repo, filed)?)
+        Ok(dispatcher::read_main_run(
+            &live.github,
+            repo,
+            counted,
+            filed,
+        )?)
     }
 
     fn allows_auto_merge(&self, repo: &str) -> Result<bool, ConductorError> {

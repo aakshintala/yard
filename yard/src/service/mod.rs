@@ -420,6 +420,7 @@ pub trait Lanes: Send + Sync {
     fn main_run(
         &self,
         _: &str,
+        _: &[String],
         _: &dispatcher::Filed<'_>,
     ) -> Result<Option<MainRun>, ConductorError> {
         Ok(None)
