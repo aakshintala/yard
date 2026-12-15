@@ -42,6 +42,8 @@ Already on main (c42ffd00): `--no-fail-fast` in the app's tests, the file-size c
 
 ## 1. yardd decides a PR's CI
 
+Waiting on the owner: this section lets a PR merge while a workflow test job on it is red, and replaces the workflow jobs in the ruleset with `yard/ci`. Both are keep-list items (merging past red CI, loosening a guard). Sections 2 to 6 do not depend on it: without it, yard reads CI as today and `main_red` waits as today.
+
 ### The verdict
 
 When every Actions run that a PR's head started has finished, yardd reads each run's jobs and their conclusions, and downloads the JUnit report each test job uploads. It posts the result on the head as the commit status `yard/ci`, through the reviewer App, which already posts `yard/review` and holds the statuses permission (identities.md section 5). No permission widens.
