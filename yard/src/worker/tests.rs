@@ -452,8 +452,14 @@ fn git(dir: &Path, args: &[&str]) {
 }
 
 /// A bare `remote.git` in `dir` with one commit on main, and the worker's
-/// clone of it as `example/widgets`.
+/// clone of it as `example/widgets`: copied from one made per process
+/// ([`seed::from_template`]).
 fn seed_repo(dir: &Path) {
+    seed::from_template(dir, seed_repo_fresh);
+}
+
+/// [`seed_repo`] made with git in `dir`, as the template is.
+fn seed_repo_fresh(dir: &Path) {
     let dir = dir.to_path_buf();
     git(
         &dir,
@@ -1164,6 +1170,7 @@ mod restarts;
 mod results;
 mod review;
 mod rotation;
+mod seed;
 mod serving;
 mod start_notes;
 mod tool_versions;
