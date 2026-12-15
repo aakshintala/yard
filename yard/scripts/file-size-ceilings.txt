@@ -1281,3 +1281,7 @@
 1546 yard/src/worker/protocol.rs
 # t-798: the worker runs the MoveBranch call
 1806 yard/src/worker/runner.rs
+# t-823: the Confirmed diagnosis literals carry host, after main's merge
+2550 yard/src/cli/tests/parks.rs
+# t-823: the Confirmed diagnosis literals carry host, after main's merge
+1976 yard/tests/position_fold.rs
