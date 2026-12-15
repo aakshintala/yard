@@ -278,6 +278,7 @@ fn drawing(rt: &mut Runtime<State>) -> String {
         "settings-foot",
         "settings-version",
         "settings-yardd",
+        "settings-origin",
         "settings-address",
         "notifications",
         "notifications-off",
@@ -1361,7 +1362,7 @@ fn under_1100_the_rail_covers_the_main_column() {
             &[
                 ("General", left),
                 ("Coordinator recommends this.", rail),
-                ("Create them now", rail)
+                ("Create each repo when its task first runs", rail)
             ]
         ),
         [
@@ -1808,4 +1809,15 @@ fn a_text_under_the_header_is_checked_on_what_shows_of_it() {
     assert_eq!(seen(&paint(6..7)), "bg=#e0e0e0 ink=#000000");
     assert_eq!(seen(&paint(0..4)), "bg=#e0e0e0 ink=#e0e0e0");
     assert_ne!(seen(&paint(6..7)), seen(&paint(0..4)));
+}
+
+#[test]
+fn t788_inbox_tab_is_not_the_stub() {
+    let mut rt = home_ready(PHONE);
+    rt.click("bar-inbox");
+    rt.frame(1.0 / 60.0);
+    assert!(
+        shown_stub(&mut rt).is_none(),
+        "the Inbox tab opens the 'Not built yet' stub"
+    );
 }

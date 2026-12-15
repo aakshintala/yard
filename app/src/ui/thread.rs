@@ -1338,7 +1338,8 @@ fn reply(t: &Thread, k: &Kit, device: &Device) -> El {
             .build(k)
             .key("send"),
     };
-    out.child(super::compose::line(buttons, field, send, k))
+    // Send sits on the middle of the field's line, as in the channel's box.
+    out.child(super::compose::line(buttons, field, send, k).center_y())
 }
 
 pub fn view(t: &Thread, k: &Kit, back: bool, device: &Device) -> El {
@@ -2422,6 +2423,15 @@ pub(crate) mod tests {
         rt.frame(1.0 / 60.0);
         let tall = rect(&rt, "reply")[3];
         assert!(tall > one * 2.5 && tall < one * 6.0, "{one} then {tall}");
+    }
+
+    #[test]
+    fn send_sits_on_the_middle_of_the_reply_boxs_line() {
+        let fake = Arc::new(Fake::console());
+        let rt = opened(&fake, PHONE, 10);
+        let (field, send) = (rect(&rt, "reply"), rect(&rt, "send"));
+        let mid = |r: [f32; 4]| r[1] + r[3] / 2.0;
+        assert!((mid(field) - mid(send)).abs() < 1.0, "{field:?} {send:?}");
     }
 
     #[test]

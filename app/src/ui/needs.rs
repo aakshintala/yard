@@ -1,12 +1,16 @@
-//! Needs you (Amendment D-297-1, option A): every thread the owner owes, one row each as on
-//! Home's card, with no limit of five. "<n> more" opens it on iPhone, and on the Mac it is the
-//! main column until a place is picked. An inbox replaces it later.
+//! Inbox (console-api.md, Screens, Inbox): its head "Inbox" over "<n> need you, <m> unread",
+//! then Needs you, every thread the owner owes drawn in full with its place, and Unread. The
+//! Inbox tab and Home's "<n> more" open it on iPhone; on the Mac it is the main column until a
+//! place is picked. Until `GET /api/inbox` is built (t-485) Unread lists the places that hold an
+//! unread thread, from the nav, each opening its place.
 
 use rune::{El, ScrollSpec, col, row, text};
 use rune_kit::{Button, ButtonVariant, Kit};
 
+use super::channel::{self, Place};
 use super::home::{self, Home, Read};
-use super::{Device, Screen, State};
+use super::{Device, Fit, Screen, State};
+use crate::client::topics::Channel;
 use crate::client::nav::Nav;
 use crate::client::needs_you::Owed;
 
@@ -52,22 +56,81 @@ pub(super) fn recorded(nav: &Nav, k: &Kit) -> Option<El> {
     )
 }
 
+/// The threads the owner is subscribed to that hold an unread post: every place's count.
+pub(super) fn unread(nav: &Nav) -> u32 {
+    nav.general.unread
+        + nav.works.iter().map(|w| w.unread).sum::<u32>()
+        + nav.direct.iter().map(|d| d.unread).sum::<u32>()
+}
+
+/// The places holding an unread thread, General first, then pieces of work and Direct: the key,
+/// the name shown, the count and the place each opens.
+fn unread_places(nav: &Nav) -> Vec<(String, String, u32, Place)> {
+    let mut out = Vec::new();
+    if nav.general.unread > 0 {
+        let place = Place::Channel(Channel::General, "General".into());
+        out.push(("general".into(), "#General".into(), nav.general.unread, place));
+    }
+    for w in nav.works.iter().filter(|w| w.unread > 0) {
+        let place = Place::Channel(Channel::Work(w.slug.clone()), w.name.clone());
+        out.push((w.slug.clone(), format!("#{}", w.slug), w.unread, place));
+    }
+    for d in nav.direct.iter().filter(|d| d.unread > 0) {
+        let place = Place::Role(d.role.clone());
+        out.push((d.role.clone(), home::name(&d.role), d.unread, place));
+    }
+    out
+}
+
+fn heading(words: &str, k: &Kit) -> El {
+    text(words.to_owned())
+        .font(k.ty.small_medium)
+        .color(k.c.text_muted)
+        .px(16.0)
+        .pt(16.0)
+        .pb(4.0)
+}
+
+fn quiet(words: &str, k: &Kit) -> El {
+    text(words.to_owned())
+        .font(k.ty.ui)
+        .color(k.c.text_muted)
+        .px(16.0)
+        .py(8.0)
+}
+
 fn list(owed: &[Owed], nav: &Nav, k: &Kit) -> El {
-    let mut rows = col().w_full().pb(16.0);
+    let mut rows = col().w_full().pb(16.0).child(heading("Needs you", k));
     if let Some(line) = recorded(nav, k) {
         rows = rows.child(line);
     }
     if owed.is_empty() && nav.pending_answers == 0 {
-        rows = rows.child(
-            text("Nothing needs you")
-                .font(k.ty.ui)
-                .color(k.c.text_muted)
-                .px(16.0)
-                .py(8.0),
-        );
+        rows = rows.child(quiet("Nothing waits on you.", k));
     }
     for t in owed {
-        rows = rows.child(home::owed_row(t, nav, k));
+        rows = rows.child(home::owed_entry(t, nav, k));
+    }
+    rows = rows.child(heading("Unread", k));
+    let places = unread_places(nav);
+    if places.is_empty() {
+        rows = rows.child(quiet("All read.", k));
+    }
+    for (key, shown, n, place) in places {
+        let label = format!("{shown}, {n} unread");
+        let open = move |st: &mut State| channel::open(st, place.clone());
+        rows = rows.child(
+            home::press_row(format!("unread-{key}"), label, open)
+                .center_y()
+                .child(
+                    text(shown)
+                        .font(k.ty.ui_medium)
+                        .color(k.c.text_base)
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .fit(k),
+                )
+                .child(text(n.to_string()).font(k.ty.small).color(k.c.text_muted)),
+        );
     }
     col()
         .key("needs-list")
@@ -89,11 +152,26 @@ fn screen(owed: &[Owed], nav: &Nav, k: &Kit, back: bool) -> El {
                 .key("back"),
         );
     }
+    // The same count as the tab's: the nav's, which also counts what the list's read omits.
+    let n = nav.needs_you;
+    let need = if n == 1 { "needs" } else { "need" };
     bar = bar.child(
-        text("Needs you")
-            .font(k.ty.body_medium)
-            .color(k.c.text_base)
-            .grow(1.0),
+        col()
+            .grow(1.0)
+            .min_w(0.0)
+            .child(
+                text("Inbox")
+                    .font(k.ty.body_medium)
+                    .color(k.c.text_base)
+                    .key("inbox-title"),
+            )
+            .child(
+                text(format!("{n} {need} you, {} unread", unread(nav)))
+                    .font(k.ty.small)
+                    .color(k.c.text_muted)
+                    .key("inbox-counts")
+                    .fit(k),
+            ),
     );
     col()
         .key("needs")

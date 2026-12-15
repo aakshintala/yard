@@ -681,7 +681,10 @@ pub fn view(st: &State, cx: &mut Cx<State>) -> El {
     };
     let (inner, to) = match st.screen(*st.nav.root()) {
         Screen::Home(home) if width >= WIDE && !full => wide(st, home, width, &k, &device),
-        _ => (narrow(st, &k, &device), narrow_target(st)),
+        _ => (
+            narrow(st, &k, &device, cx.keyboard_inset() > 0.0),
+            narrow_target(st),
+        ),
     };
     // On the iPhone the keyboard covers the foot of the window: what is drawn sits above it.
     let body = col()
@@ -729,8 +732,9 @@ fn narrow_target(st: &State) -> Option<attach::Target> {
     }
 }
 
-/// One screen at a time on Rune's stack, which slides and pops by the edge swipe.
-fn narrow(st: &State, k: &Kit, device: &Device) -> El {
+/// One screen at a time on Rune's stack, which slides and pops by the edge swipe. While the
+/// keyboard is up, for any box or field, the bottom bar is hidden.
+fn narrow(st: &State, k: &Kit, device: &Device, keyboard: bool) -> El {
     let below = |id: &u64| st.nav.entries().first() != Some(id) && st.nav.entries().contains(id);
     let stack = NavigationStack::new("stack", &st.nav)
         .page(|id| {
@@ -745,8 +749,9 @@ fn narrow(st: &State, k: &Kit, device: &Device) -> El {
         .bind(|st: &mut State| &mut st.nav)
         .build(k);
     // The bottom bar is on every screen under 900 points but the address field (Amendment
-    // 2026-12-08 (21)); it stays while the screens slide.
-    match bar::view(st, k) {
+    // 2026-12-08 (21)); it stays while the screens slide, and goes while the keyboard is up
+    // (app.md, The reply box), so it does not float over the keyboard.
+    match bar::view(st, k).filter(|_| !keyboard) {
         // The bar floats: out of flow, pinned to the foot over the stack. The stack keeps the
         // bar's height clear below it, so a thread's reply box and a list's last line are not
         // under the panel.
@@ -784,7 +789,10 @@ fn wide(
         (Some(s), Some(i)) => draw(s, k, i > 0, device),
         _ => needs::view_home(home, k),
     };
-    let system = matches!(place, Some(Screen::System(_)));
+    // System, and Settings with the screens it opens, fill the main column; an open thread is
+    // kept but not drawn while they show (console-api.md, System and Moving about).
+    let system = matches!(place, Some(Screen::System(_)))
+        || above.iter().any(|s| matches!(s, Screen::Settings(_)));
     let to = match (rail, place) {
         (Some(Screen::Thread(t)), _) if !system => Some(attach::Target::Reply(t.id)),
         (_, Some(Screen::Channel(_))) => Some(attach::Target::NewThread),

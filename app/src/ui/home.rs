@@ -394,6 +394,17 @@ fn heading(words: &str, k: &Kit) -> El {
 /// One owed thread: the asker's mark, the title, "<Role> in <channel>" and the time. Opens the
 /// thread.
 pub fn owed_row(t: &Owed, nav: &Nav, k: &Kit) -> El {
+    owed(t, nav, false, k)
+}
+
+/// [`owed_row`] as Inbox draws it: the title in full, wrapped and never cut.
+pub(super) fn owed_entry(t: &Owed, nav: &Nav, k: &Kit) -> El {
+    owed(t, nav, true, k)
+}
+
+fn owed(t: &Owed, nav: &Nav, full: bool, k: &Kit) -> El {
+    let title_text = text(t.title.clone()).font(k.ty.ui).color(k.c.text_base);
+    let title_text = if full { title_text.wrap() } else { title_text.fit(k) };
     let id = t.id;
     let title = t.title.clone();
     let open = move |st: &mut State| {
@@ -417,12 +428,7 @@ pub fn owed_row(t: &Owed, nav: &Nav, k: &Kit) -> El {
                 .grow(1.0)
                 .min_w(0.0)
                 .gap(2.0)
-                .child(
-                    text(t.title.clone())
-                        .font(k.ty.ui)
-                        .color(k.c.text_base)
-                        .fit(k),
-                )
+                .child(title_text)
                 .child(
                     text(format!(
                         "{} in {}",
@@ -441,7 +447,8 @@ pub fn owed_row(t: &Owed, nav: &Nav, k: &Kit) -> El {
         )
 }
 
-fn open_needs(st: &mut State) {
+/// Opens Inbox from Home's read; with no read of Needs you, reads it again.
+pub(super) fn open_needs(st: &mut State) {
     let Some(Home {
         read: Read::Ready(lists),
         ..

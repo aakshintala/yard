@@ -25,6 +25,27 @@ use crate::client::thread::{
 /// A permission's input longer than this shows its first part and "Show all" (Amendment 8).
 const INPUT: usize = 2000;
 
+/// A permission's command shows this many lines, then "Show all" (D-788-1): a permission is
+/// answered at a glance, so Allow once and Deny stay close under it on a phone's first screen.
+const SHOWN: usize = 4;
+
+/// The narrowest a permission card's command is laid out in, in points: a phone's thread column
+/// inside the card. Whether a command passes [`SHOWN`] lines is judged at this width, so a
+/// command that might wrap past them always offers "Show all".
+const NARROWEST: f32 = 280.0;
+
+/// Whether `input` takes more than [`SHOWN`] lines at [`NARROWEST`] in `k`'s monospace face.
+fn over_shown(input: &str, k: &Kit) -> bool {
+    // A monospace glyph is about 0.6 of its size wide; under-counting the line's room only
+    // offers "Show all" on a command that would have fitted.
+    let per_line = ((NARROWEST / (k.ty.mono.size * 0.6)).floor() as usize).max(1);
+    let lines: usize = input
+        .split('\n')
+        .map(|l| l.chars().count().div_ceil(per_line).max(1))
+        .sum();
+    lines > SHOWN
+}
+
 /// What the owner has done to a thread's cards and not sent.
 #[derive(Default)]
 pub struct Cards {
@@ -919,7 +940,15 @@ pub fn question(t: &Thread, thread: &client::Thread, p: &Post, q: &Question, k: 
                     )),
             );
         }
-        out = out.child(picks);
+        // The note is the reply box's draft, sent with the option (`answer_of`): Add a note
+        // takes the owner there.
+        out = out.child(picks).child(
+            Button::new("Add a note")
+                .variant(ButtonVariant::Ghost)
+                .on_press(|_: &mut State, tx: &mut Tx| tx.focus("reply", true))
+                .build(k)
+                .key(format!("add-note-{}", p.id)),
+        );
     } else if let Some((a, o)) = a.as_ref().and_then(|a| Some((a, a.opt?))) {
         out = out.child(
             line(format!("{}: {}, {}", whose(a.post), o.key, o.label), k)
@@ -1173,18 +1202,23 @@ pub fn permission(t: &Thread, p: &Post, perm: &Permission, k: &Kit) -> El {
                     .font(k.ty.mono)
                     .color(k.c.text_muted),
             )
-            .child(
-                text(input.to_owned())
+            .child({
+                let shown = text(input.to_owned())
                     .font(k.ty.mono)
                     .color(k.c.text_base)
-                    .wrap()
                     .w_full()
-                    .key(format!("input-{post}")),
-            ),
+                    .key(format!("input-{post}"));
+                if open {
+                    shown.wrap()
+                } else {
+                    shown.max_lines(SHOWN)
+                }
+            }),
     );
-    // The thread read cuts a long input and says so (`input_more`): the rest is read when the
-    // owner asks, so Allow once is never pressed on a command the owner could not read.
-    if perm.input_more || cut.is_some() {
+    // Closed, the command shows its first lines (D-788-1). The thread read cuts a long input and
+    // says so (`input_more`): the rest is read when the owner asks, so Allow once is never
+    // pressed on a command the owner could not read.
+    if perm.input_more || cut.is_some() || over_shown(&perm.input, k) {
         let (perm_id, more) = (perm.key(), perm.input_more);
         out = out.child(row().child(ghost(
             if open { "Show less" } else { "Show all" },
@@ -1332,7 +1366,7 @@ mod tests {
     use crate::fixtures::Fake;
     use crate::fixtures::thread::THREADS;
     use crate::ui_tests::{
-        KEPT, PHONE, compare, has, home_settled, kept, press, read, runtime, texts, until,
+        KEPT, PHONE, compare, has, home_settled, kept, press, read, rect, runtime, texts, until,
     };
 
     /// Tall enough that a thread's last posts and the reply box are all in sight.
@@ -1382,6 +1416,15 @@ mod tests {
         until(rt, settled);
     }
 
+    /// Frames until the card's height stops moving: Show all and Show less animate it.
+    fn still(rt: &mut Runtime<State>) {
+        for _ in 0..120 {
+            if !rt.frame(1.0 / 60.0) && rt.wake_deadline().is_none() {
+                break;
+            }
+        }
+    }
+
     fn typed(rt: &mut Runtime<State>, key: &str, words: &str) {
         click(rt, key);
         for c in words.chars() {
@@ -1416,6 +1459,17 @@ mod tests {
             Some((18, "B".into()))
         );
         assert!(shows(&rt, "Send answer"));
+        // Add a note sits at the card's foot, under the choices, and takes the owner to the
+        // reply box, whose draft goes with the answer as its note.
+        let (picks, note) = (rect(&rt, "pick-18-B"), rect(&rt, "add-note-18"));
+        assert!(note[1] >= picks[1] + picks[3], "{picks:?} {note:?}");
+        click(&mut rt, "add-note-18");
+        let focused = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.focused)
+            .map(|e| e.path);
+        assert!(focused.is_some_and(|p| p.contains("reply")));
         typed(&mut rt, "reply", "Only for approvals");
         click(&mut rt, "send");
         assert_eq!(
@@ -1645,7 +1699,12 @@ mod tests {
 
     /// Thread 10 with post 19, a permission card from switchyard, in `state`.
     fn permission_thread(fake: &Fake, state: &str) {
-        let state = state.to_owned();
+        permission_with(fake, state, "systemctl --user restart yard-queue");
+    }
+
+    /// [`permission_thread`] asking to run `input`.
+    fn permission_with(fake: &Fake, state: &str, input: &str) {
+        let (state, input) = (state.to_owned(), input.to_owned());
         serve(fake, 10, move |t| {
             let mut p = post(t, 17).clone();
             p["id"] = json!(19);
@@ -1654,13 +1713,50 @@ mod tests {
             p["text"] = json!("Switchyard wants to run a command");
             p["permission"] = json!({
                 "id": 7, "tool": "Bash", "reason": "Restart the queue on the box.",
-                "input": "systemctl --user restart yard-queue", "hidden": 1,
+                "input": input, "hidden": 1,
                 "asked_at": 1796213200000_i64, "expires_at": 1796213800000_i64, "state": state,
                 "note": if state == "denied" { json!("Not during the merge.") } else { json!(null) },
                 "asked_before": 2, "answered_at": 1796213300000_i64
             });
             t["posts"].as_array_mut().unwrap().push(p);
         });
+    }
+
+    #[test]
+    fn a_long_command_shows_four_lines_then_show_all_with_its_buttons_close_under_it() {
+        let fake = Arc::new(Fake::console());
+        let long: Vec<String> = (1..=30).map(|i| format!("echo step {i}")).collect();
+        permission_with(&fake, "waiting", &long.join("\n"));
+        let mut rt = opened(&fake, TALL, 10);
+        let line = |rt: &Runtime<State>| rect(rt, "input-19")[3];
+        let closed = line(&rt);
+        // Four lines of the monospace face, not thirty.
+        assert!(closed > 3.0 * 13.0 && closed < 5.0 * 20.0, "{closed}");
+        assert!(has(&rt, "show-all-19") && shows(&rt, "Show all"));
+        // Allow once sits close under the command, not a long scroll below it.
+        let (input, allow) = (rect(&rt, "input-19"), rect(&rt, "allow-19"));
+        assert!(
+            allow[1] - (input[1] + input[3]) < 200.0,
+            "{input:?} {allow:?}"
+        );
+        // Show all opens it in place, and Show less clamps it again.
+        click(&mut rt, "show-all-19");
+        still(&mut rt);
+        assert!(line(&rt) > 20.0 * 13.0, "{}", line(&rt));
+        assert!(shows(&rt, "Show less"));
+        click(&mut rt, "show-all-19");
+        still(&mut rt);
+        assert!((line(&rt) - closed).abs() < 0.5, "{closed} {}", line(&rt));
+        assert!(shows(&rt, "Show all"));
+        // A command of four lines or fewer has no Show all.
+        let fake = Arc::new(Fake::console());
+        permission_with(
+            &fake,
+            "waiting",
+            "cd yard\ncargo build\ncargo test\ngit status",
+        );
+        let rt = opened(&fake, TALL, 10);
+        assert!(has(&rt, "input-19") && !has(&rt, "show-all-19"));
     }
 
     #[test]
