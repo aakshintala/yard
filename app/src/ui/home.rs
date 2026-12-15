@@ -295,6 +295,56 @@ pub fn name(role: &str) -> String {
     }
 }
 
+/// A time of day, "14:05", as the page's trouble lines give it.
+#[cfg(test)]
+fn hm(at: i64) -> String {
+    super::when(at)
+        .rsplit(' ')
+        .next()
+        .unwrap_or_default()
+        .to_owned()
+}
+
+#[cfg(test)]
+fn trouble(t: &crate::client::system::Trouble) -> String {
+    let who = name(t.role.as_deref().unwrap_or_default());
+    if t.kind == "backup_push" {
+        let n = t.count;
+        let places = if n == 1 { "destination" } else { "destinations" };
+        format!(
+            "The nightly backup push has failed at {n} {places} since {}.",
+            hm(t.since)
+        )
+    } else if t.kind == "backup_push_stale" {
+        format!("No nightly backup push has worked since {}.", hm(t.since))
+    } else if t.kind == "untriaged" {
+        format!(
+            "{who} has not placed a thread you started at {} or brought anyone in.",
+            hm(t.since)
+        )
+    } else {
+        let posts = if t.count == 1 { "post" } else { "posts" };
+        format!(
+            "{who} has no daily budget: {} {posts} to it since {} started nothing.",
+            t.count,
+            hm(t.since)
+        )
+    }
+}
+
+/// The header's status line: the first trouble line, else lanes busy and each repo's main.
+#[cfg(test)]
+pub fn status(s: &crate::client::system::System) -> String {
+    if let Some(t) = s.trouble.first() {
+        return trouble(t);
+    }
+    let lanes: u32 = s.hosts.iter().map(|h| h.lanes).sum();
+    let busy: u32 = s.hosts.iter().map(|h| h.lanes_busy).sum();
+    let mut parts = vec![format!("{busy} of {lanes} lanes busy")];
+    parts.extend(s.mains.iter().map(|m| format!("{} {}", m.repo, m.state)));
+    parts.join(" · ")
+}
+
 /// The channel a row's `work` names, as it writes it: General only for none.
 fn channel(nav: &Nav, work: Option<&str>) -> String {
     match work {
