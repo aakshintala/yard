@@ -80,7 +80,7 @@ fn a_glob_matching_no_tracked_file_is_a_warning_not_a_refusal() {
     std::fs::create_dir_all(clone.join("docs")).unwrap();
     std::fs::write(clone.join("docs/a.svg"), "<svg/>\n").unwrap();
     let git = |args: &[&str]| {
-        let status = std::process::Command::new("git")
+        let status = crate::testing::command("git")
             .arg("-C")
             .arg(&clone)
             .args(args)
