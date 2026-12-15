@@ -300,64 +300,7 @@ pub fn reserve_unfinished(
     // What it asks includes whether it is its repo's fix of a red main, so
     // the exemption a fix that ran over a role's cap used is still used.
     let ask = |job: &UnfinishedJob| gate::job_ask_of(store, job.ticket);
-    // The slots the store kept for this host (repos.md section 3). A `yard
-    // slot run`'s hold comes back as it was, for as long as its guard may
-    // still be running the command: yardd's restart does not free its slot.
-    // A check keeps the number it was given, so it keeps its checkout. A hold
-    // whose guard has not claimed it keeps its deadline. One past its
-    // deadline or its end is dropped unless its guard is still running: one
-    // found by its key in `guards`, or, on a host yardd runs, by the pid it
-    // claimed with. An unclaimed hold whose guard is found running stays
-    // unclaimed: the guard has not started its command, so the 30 seconds
-    // between build starts run from its real claim, which checks the CPU
-    // guard as any first claim does (repos.md section 5). One whose deadline
-    // passed while yardd was down gets a fresh one, as the guard is alive.
-    let kept = store.slot_holds(host)?;
-    let now_ms = crate::ports::job_runner::remote::now_ms();
-    for hold in kept.iter().filter(|hold| hold.key.contains(slot::MARK)) {
-        let mut unclaimed_for = hold.claim_by_ms.map(|by| by - now_ms);
-        let overdue = unclaimed_for.is_some_and(|left| left <= 0);
-        let ended = hold.until_ms.is_some_and(|until| until < now_ms);
-        let mut seen = false;
-        if overdue || ended || unclaimed_for.is_some() {
-            seen = guards.is_some_and(|guards| guards.contains(&hold.key))
-                || slot::guard_runs(config, host, hold);
-            let runs = seen || guards.is_none();
-            if !runs && (overdue || ended) {
-                store.drop_slot_hold(&hold.key)?;
-                continue;
-            }
-            if runs && overdue {
-                let within = i64::try_from(gate::CLAIM_WITHIN.as_millis()).unwrap_or(i64::MAX);
-                store.renew_slot_claim(&hold.key, now_ms.saturating_add(within))?;
-                unclaimed_for = Some(within);
-            }
-        }
-        // One kept only as the guards are not known keeps its end, so the
-        // pass at the worker's register drops it if its guard is gone.
-        if ended && seen {
-            let grace = i64::try_from(gate::HOLD_GRACE.as_millis()).unwrap_or(i64::MAX);
-            store.extend_slot_hold(&hold.key, now_ms.saturating_add(grace))?;
-        }
-        let need = gate::Need {
-            ticket: hold.ticket.map(TicketId),
-            repo: hold.repo.clone(),
-            builds: hold.builds,
-            mem_mb: hold.mem_mb,
-            disk_gb: hold.disk_gb,
-            hold_secs: None,
-            claim_within: None,
-            fix: false,
-            first: false,
-        };
-        slots.reserve_numbered(&hold.key, None, need, Some(hold.slot));
-        if let Some(left) = unclaimed_for {
-            slots.lend(
-                &hold.key,
-                Duration::from_millis(u64::try_from(left).unwrap_or(0)),
-            );
-        }
-    }
+    let kept = restore_run_holds(store, config, host, slots, guards)?;
     // The build that started last still holds its slot: the next start on
     // the host waits out what remains of its 30 seconds (repos.md,
     // Amendment 2026-12-12).
@@ -421,6 +364,113 @@ pub fn reserve_unfinished(
         if slots.number(&hold.key).is_none() {
             store.drop_slot_hold(&hold.key)?;
         }
+    }
+    Ok(())
+}
+
+/// Take up again the slot holds the store kept for `host`, as `slots`' pool
+/// holds them, and return them all (repos.md section 3). Shared by a lane
+/// host's restart and the review worker's registration.
+pub(super) fn restore_run_holds(
+    store: &Store,
+    config: &Config,
+    host: &str,
+    slots: &gate::BuildSlots,
+    guards: Option<&[String]>,
+) -> Result<Vec<crate::store::SlotHold>, StoreError> {
+    // The slots the store kept for this host (repos.md section 3). A `yard
+    // slot run`'s hold comes back as it was, for as long as its guard may
+    // still be running the command: yardd's restart does not free its slot.
+    // A check keeps the number it was given, so it keeps its checkout. A hold
+    // whose guard has not claimed it keeps its deadline. One past its
+    // deadline or its end is dropped unless its guard is still running: one
+    // found by its key in `guards`, or, on a host yardd runs, by the pid it
+    // claimed with. An unclaimed hold whose guard is found running stays
+    // unclaimed: the guard has not started its command, so the 30 seconds
+    // between build starts run from its real claim, which checks the CPU
+    // guard as any first claim does (repos.md section 5). One whose deadline
+    // passed while yardd was down gets a fresh one, as the guard is alive.
+    let kept = store.slot_holds(host)?;
+    let now_ms = crate::ports::job_runner::remote::now_ms();
+    for hold in kept.iter().filter(|hold| hold.key.contains(slot::MARK)) {
+        let mut unclaimed_for = hold.claim_by_ms.map(|by| by - now_ms);
+        let overdue = unclaimed_for.is_some_and(|left| left <= 0);
+        let ended = hold.until_ms.is_some_and(|until| until < now_ms);
+        let mut seen = false;
+        if overdue || ended || unclaimed_for.is_some() {
+            seen = guards.is_some_and(|guards| guards.contains(&hold.key))
+                || slot::guard_runs(config, host, hold);
+            let runs = seen || guards.is_none();
+            if !runs && (overdue || ended) {
+                store.drop_slot_hold(&hold.key)?;
+                continue;
+            }
+            if runs && overdue {
+                let within = i64::try_from(gate::CLAIM_WITHIN.as_millis()).unwrap_or(i64::MAX);
+                store.renew_slot_claim(&hold.key, now_ms.saturating_add(within))?;
+                unclaimed_for = Some(within);
+            }
+        }
+        // One kept only as the guards are not known keeps its end, so the
+        // pass at the worker's register drops it if its guard is gone.
+        if ended && seen {
+            let grace = i64::try_from(gate::HOLD_GRACE.as_millis()).unwrap_or(i64::MAX);
+            store.extend_slot_hold(&hold.key, now_ms.saturating_add(grace))?;
+        }
+        let need = gate::Need {
+            ticket: hold.ticket.map(TicketId),
+            repo: hold.repo.clone(),
+            builds: hold.builds,
+            mem_mb: hold.mem_mb,
+            disk_gb: hold.disk_gb,
+            hold_secs: None,
+            claim_within: None,
+            fix: false,
+            first: false,
+        };
+        slots.reserve_numbered(&hold.key, None, need, Some(hold.slot));
+        if let Some(left) = unclaimed_for {
+            slots.lend(
+                &hold.key,
+                Duration::from_millis(u64::try_from(left).unwrap_or(0)),
+            );
+        }
+    }
+    Ok(kept)
+}
+
+/// The review worker's slots as it registers, listing `listed`: a slot for
+/// each unfinished job sent to it that it lists, and each kept `yard slot
+/// run` hold whose guard may still run, under its number, so yardd's restart
+/// gives no other build that slot's directory. A hold nothing took up again
+/// is dropped.
+pub(super) fn hold_review_jobs(
+    store: &Store,
+    config: &Config,
+    slots: &gate::BuildSlots,
+    listed: &[JobEntry],
+    guards: Option<&[String]>,
+) -> Result<(), ServiceError> {
+    let kept = restore_run_holds(store, config, crate::store::REVIEW_WORKER, slots, guards)?;
+    for hold in kept.iter().filter(|hold| hold.key.contains(slot::MARK)) {
+        if slots.number(&hold.key).is_none() {
+            store.drop_slot_hold(&hold.key)?;
+        }
+    }
+    let pending = |entry: &JobEntry| entry.state == JobDirState::Pending;
+    for job in store.unfinished_review_jobs()? {
+        let Some(entry) = listed.iter().find(|entry| entry.key == job.key) else {
+            continue;
+        };
+        if !gate::takes_a_job(job.kind) || entry.state == JobDirState::Lost {
+            continue;
+        }
+        let handle = (!pending(entry)).then(|| JobHandle(job.key.clone()));
+        slots.reserve_job(
+            &job.key,
+            handle.as_ref(),
+            gate::job_ask_of(store, job.ticket)?,
+        );
     }
     Ok(())
 }
