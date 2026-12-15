@@ -432,7 +432,8 @@ pub fn open_place(st: &mut State, screen: Screen) {
     if st.depth() == 1 {
         return push(st, screen);
     }
-    let rail = rail(st.top()).then(|| *st.nav.top());
+    // Only a thread stays: a report belongs beside its list, so another place closes it.
+    let rail = thread(st.top()).then(|| *st.nav.top());
     drop(st.nav.pop_to_root());
     let id = st.next;
     st.next += 1;
@@ -892,7 +893,13 @@ fn wide(
             };
             draw(t, k, false, &own)
         } else {
-            draw(t, k, true, device)
+            // The rail draws in the width it gets, not the window's: a report's chart fits its
+            // labels to it. Covering the main column, it gets that column's.
+            let own = Device {
+                pane: [if w > 0.0 { w } else { width - left }, device.pane[1]],
+                ..device.clone()
+            };
+            draw(t, k, true, &own)
         };
         let drawn = el()
             .key(if is_card { "card" } else { "rail" })

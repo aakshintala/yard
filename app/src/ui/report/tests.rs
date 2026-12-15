@@ -469,16 +469,20 @@ fn the_list_and_an_open_report_are_read_again_on_the_schedule() {
 }
 
 #[test]
-fn choosing_another_place_keeps_the_open_report_in_the_rail() {
+fn choosing_another_place_closes_the_open_report() {
     let fake = Arc::new(Fake::console());
-    let mut rt = list(&fake, WIDE);
-    open(&mut rt, "reports-example-yard");
-    rt.click("channel-general");
-    for _ in 0..40 {
-        rt.frame(1.0 / 60.0);
+    for size in [WIDE, MAC] {
+        let mut rt = list(&fake, size);
+        open(&mut rt, "reports-example-yard");
+        rt.click("channel-general");
+        for _ in 0..40 {
+            rt.frame(1.0 / 60.0);
+        }
+        assert!(read(&mut rt, |st| matches!(st.top(), Screen::Channel(_))), "{size:?}");
+        assert!(read(&mut rt, |st| !st.screens.iter().any(|(_, s)| matches!(s, Screen::Report(_)))
+            || !matches!(st.top(), Screen::Report(_))));
+        assert!(!has(&rt, "rail"), "{size:?}");
     }
-    assert!(read(&mut rt, |st| matches!(st.top(), Screen::Report(_))));
-    assert!(has(&rt, "rail"));
 }
 
 /// The texts keyed as a value of `chart`'s days, as (day, series, text).
@@ -502,13 +506,13 @@ fn thirty_and_ninety_days_label_the_highest_bar_and_the_latest_day_only() {
     for (range, flow, parks, spend) in [
         (
             "range-30d",
-            vec![(12, 0, "11"), (12, 1, "57"), (29, 0, "13"), (29, 1, "35")],
+            vec![(12, 1, "57"), (29, 0, "13"), (29, 1, "35")],
             vec![(9, 0, "56"), (29, 0, "26")],
             vec![(6, 0, "$264"), (29, 0, "$154")],
         ),
         (
             "range-90d",
-            vec![(22, 0, "32"), (22, 1, "58"), (89, 0, "37"), (89, 1, "32")],
+            vec![(22, 1, "58"), (89, 0, "37"), (89, 1, "32")],
             vec![(10, 0, "64"), (89, 0, "43")],
             vec![(33, 0, "$279"), (89, 0, "$74")],
         ),
@@ -548,5 +552,71 @@ fn this_week_at_the_largest_iphone_text_size_keeps_all_seven_values() {
         }
         assert_eq!(values_of(&rt, "flow").len(), 14, "flow at {scale}");
         assert!(values_of(&rt, "spend").iter().any(|(_, _, t)| t == "$278"));
+    }
+}
+
+/// Every value of `chart` sits over its own bar and inside the chart: the label's span holds the
+/// centre of the bar it says, and lies within the row of days.
+fn assert_over_own_bars(rt: &Runtime<State>, chart: &str, days: usize, across: usize, at: &str) {
+    let first = rect(rt, &format!("{chart}-day-0"));
+    let last = rect(rt, &format!("{chart}-day-{}", days - 1));
+    let (left, right) = (first[0], last[0] + last[2]);
+    let values = values_of(rt, chart);
+    assert!(!values.is_empty(), "{chart} {at}");
+    for (d, j, _) in values {
+        let day = rect(rt, &format!("{chart}-day-{d}"));
+        let label = rect(rt, &format!("{chart}-value-{d}-{j}"));
+        let bar = day[0] + day[2] * (j as f32 + 0.5) / across as f32;
+        assert!(
+            label[0] - 2.0 <= bar && bar <= label[0] + label[2] + 2.0,
+            "{chart} day {d} series {j} {at}: label {label:?} not over its bar at {bar}"
+        );
+        assert!(
+            label[0] >= left - 1.0 && label[0] + label[2] <= right + 1.0,
+            "{chart} day {d} {at}: label {label:?} outside {left}..{right}"
+        );
+    }
+}
+
+#[test]
+fn this_weeks_values_sit_over_their_own_bars_at_text_sizes_1_and_1_5() {
+    let fake = Arc::new(Fake::console());
+    for size in [PHONE, WIDE] {
+        for scale in [1.0, 1.5] {
+            let mut rt = list(&fake, size);
+            open(&mut rt, "reports-week");
+            rt.set_system_text_scale(scale);
+            for _ in 0..30 {
+                rt.frame(1.0 / 60.0);
+            }
+            let at = format!("at {size:?}, text {scale}");
+            assert_over_own_bars(&rt, "flow", 7, 2, &at);
+            assert_over_own_bars(&rt, "parks", 7, 1, &at);
+            assert_over_own_bars(&rt, "spend", 7, 1, &at);
+        }
+    }
+}
+
+#[test]
+fn the_latest_days_value_sits_over_its_bar_at_text_sizes_1_and_1_5() {
+    let fake = Arc::new(Fake::console());
+    for size in [PHONE, WIDE] {
+        for scale in [1.0, 1.5] {
+            for (range, n) in [("range-30d", 30), ("range-90d", 90)] {
+                let mut rt = list(&fake, size);
+                open(&mut rt, "reports-week");
+                rt.click(range);
+                until(&mut rt, report_read);
+                rt.set_system_text_scale(scale);
+                for _ in 0..30 {
+                    rt.frame(1.0 / 60.0);
+                }
+                let at = format!("at {range}, {size:?}, text {scale}");
+                assert!(values_of(&rt, "flow").iter().any(|(d, _, _)| *d == n - 1), "{at}");
+                assert_over_own_bars(&rt, "flow", n, 2, &at);
+                assert_over_own_bars(&rt, "parks", n, 1, &at);
+                assert_over_own_bars(&rt, "spend", n, 1, &at);
+            }
+        }
     }
 }

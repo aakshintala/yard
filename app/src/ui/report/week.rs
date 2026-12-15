@@ -471,12 +471,27 @@ fn slot(p: &Plot, i: usize, day: &Day, scale: Scale, shown: bool, k: &Kit, devic
     }
 }
 
-/// A labelled day: its index, and each series' value as (series, text).
+/// A labelled day: its index, and each labelled series' value as (series, text).
 type Line = (usize, Vec<(usize, String)>);
+
+/// The width of the row of days a chart draws: the pane it is in, less the row's padding.
+fn row_width(device: &Device) -> f32 {
+    (device.pane[0] - 2.0 * SIDE).max(1.0)
+}
+
+/// A text's width, about, as drawn small at the current text size: `per` points a character.
+fn text_width(t: &str, per: f32, k: &Kit) -> f32 {
+    t.chars().count() as f32 * per * k.text_scale()
+}
+
+/// How many bars a day holds side by side: one, when they are stacked.
+fn across(p: &Plot) -> usize {
+    if p.stacked { 1 } else { p.series.len().max(1) }
+}
 
 /// How a chart says its values (D-796-3). This week: every bar's, inline above its bar when they fit
 /// their bars, else each on a line of its own above the bars. With 30 and 90 days: the highest
-/// day's and the latest day's alone, each on a line of its own. Returns whether they are inline,
+/// bar's and the latest day's alone, each on a line of its own. Returns whether they are inline,
 /// and the lines to draw above the bars otherwise.
 fn values(
     p: &Plot,
@@ -486,46 +501,51 @@ fn values(
     device: &Device,
 ) -> (bool, Vec<Line>) {
     let n = w.days.len();
+    let at = |s: &Series, i: usize| s.values.get(i).copied().unwrap_or(0.0);
     let each = |i: usize| -> Vec<(usize, String)> {
         if p.stacked {
-            let total: f64 = p.series.iter().map(|s| s.values.get(i).copied().unwrap_or(0.0)).sum();
+            let total: f64 = p.series.iter().map(|s| at(s, i)).sum();
             vec![(0, (p.value)(total))]
         } else {
-            p.series
-                .iter()
-                .enumerate()
-                .map(|(j, s)| (j, (p.value)(s.values.get(i).copied().unwrap_or(0.0))))
-                .collect()
+            p.series.iter().enumerate().map(|(j, s)| (j, (p.value)(at(s, i)))).collect()
         }
     };
-    let days: Vec<usize> = if range == Range::Week {
-        (0..n).collect()
+    let lines: Vec<Line> = if range == Range::Week {
+        (0..n).map(|i| (i, each(i))).collect()
     } else {
-        let top = |i: usize| {
-            let v = p.series.iter().map(|s| s.values.get(i).copied().unwrap_or(0.0));
-            if p.stacked { v.sum() } else { v.fold(0.0, f64::max) }
-        };
-        let mut high = 0;
+        // The highest bar: a day's total when stacked, else the one series' value on one day.
+        let mut high = (0, 0, f64::MIN);
         for i in 0..n {
-            if top(i) > top(high) {
-                high = i;
+            if p.stacked {
+                let total: f64 = p.series.iter().map(|s| at(s, i)).sum();
+                if total > high.2 {
+                    high = (i, 0, total);
+                }
+            } else {
+                for (j, s) in p.series.iter().enumerate() {
+                    if at(s, i) > high.2 {
+                        high = (i, j, at(s, i));
+                    }
+                }
             }
         }
-        let mut d = vec![high];
-        if n > 0 && high != n - 1 {
-            d.push(n - 1);
+        let mut out = Vec::new();
+        if n > 0 {
+            if high.0 == n - 1 {
+                out.push((n - 1, each(n - 1)));
+            } else {
+                out.push((high.0, vec![(high.1, (p.value)(high.2))]));
+                out.push((n - 1, each(n - 1)));
+            }
         }
-        d
+        out
     };
-    let lines: Vec<_> = days.iter().map(|&i| (i, each(i))).collect();
     if range == Range::Week {
-        // A text's width, about, against its bar's: the pane less the row's padding, over the days.
-        let pane = if device.phone { device.pane[0] } else { (device.pane[0] - 320.0).max(460.0) };
-        let bar = (pane - 2.0 * SIDE) / n.max(1) as f32 / if p.stacked { 1.0 } else { p.series.len() as f32 };
+        let bar = row_width(device) / n.max(1) as f32 / across(p) as f32;
         let widest = lines
             .iter()
             .flat_map(|(_, v)| v.iter())
-            .map(|(_, t)| t.chars().count() as f32 * 7.5 * k.text_scale())
+            .map(|(_, t)| text_width(t, 7.5, k))
             .fold(0.0, f32::max);
         if widest * 1.1 <= bar {
             return (true, Vec::new());
@@ -534,23 +554,52 @@ fn values(
     (false, lines)
 }
 
-/// One labelled day's values, each on a line of its own, centred over its day as near as the row
-/// allows: the text keeps its width, so it may run into the gap between bars.
-fn value_line(chart: Chart, day: usize, values: &[(usize, String)], n: usize, k: &Kit) -> El {
+/// Where the text of series `j` of day `day` starts in a row `w` wide holding `n` days of `m` bars
+/// each, `width` wide: its centre over its own bar's. `None` when it would pass the row's start
+/// or end, so it is flush with that edge instead; the second is whether that is the end.
+pub(super) fn value_left(w: f32, n: usize, day: usize, j: usize, m: usize, width: f32) -> (Option<f32>, bool) {
+    let centre = (day as f32 + (j as f32 + 0.5) / m as f32) / n.max(1) as f32 * w;
+    let left = centre - width / 2.0;
+    if left <= 0.0 {
+        (None, false)
+    } else if left >= w - width {
+        (None, true)
+    } else {
+        (Some(left), false)
+    }
+}
+
+/// One labelled day's values, each on a line of its own, each centred over its own bar as near as
+/// the row allows: the text keeps its width, so it may run into the gap between bars, and a
+/// label at an edge stays inside the chart.
+fn value_line(
+    p: &Plot,
+    day: usize,
+    values: &[(usize, String)],
+    n: usize,
+    k: &Kit,
+    device: &Device,
+) -> El {
+    let (w, m) = (row_width(device), across(p));
     let mut out = col().w_full();
     for (j, v) in values {
+        let (left, end) = value_left(w, n, day, *j, m, text_width(v, 6.5, k));
+        let spacer = match left {
+            Some(x) => el().w(x),
+            None if end => el().grow(1.0),
+            None => el().w(0.0),
+        };
         out = out.child(
             row()
                 .w_full()
                 .px(SIDE)
-                .child(el().grow((2 * day + 1) as f32))
+                .child(spacer)
                 .child(
                     text(v.clone())
-                        .key(format!("{}-value-{day}-{j}", chart.key()))
+                        .key(format!("{}-value-{day}-{j}", p.chart.key()))
                         .font(k.ty.small)
                         .color(k.c.text_muted),
                 )
-                .child(el().grow((2 * (n - 1 - day) + 1) as f32))
                 .a11y_hidden(),
         );
     }
@@ -608,7 +657,7 @@ fn plot(p: &Plot, w: &reports::Week, week: &Week, k: &Kit, device: &Device) -> E
     let tags = week.range == Range::Week && !(device.phone && k.text_scale() > 1.0);
     let (inline, lines) = values(p, w, week.range, k, device);
     for (day, v) in &lines {
-        out = out.child(value_line(p.chart, *day, v, w.days.len(), k));
+        out = out.child(value_line(p, *day, v, w.days.len(), k, device));
     }
     let mut bars = row().w_full().px(SIDE).gap(gap).items_end();
     for (i, d) in w.days.iter().enumerate() {
