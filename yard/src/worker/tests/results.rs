@@ -175,6 +175,16 @@ fn runner_with_files(
     files: Vec<(String, Vec<u8>)>,
     short: u64,
 ) -> (RemoteJobRunner, TempDir) {
+    runner_with_usage(name, files, short, Default::default())
+}
+
+/// [`runner_with_files`] whose worker reports `usage` at the job's end.
+fn runner_with_usage(
+    name: &str,
+    files: Vec<(String, Vec<u8>)>,
+    short: u64,
+    usage: crate::ports::job_runner::Usage,
+) -> (RemoteJobRunner, TempDir) {
     use crate::ports::job_runner::remote::Connection;
     use crate::ports::job_runner::{JobOutput, JobState};
     use base64::Engine;
@@ -203,7 +213,7 @@ fn runner_with_files(
                         exit: "exit 1".to_string(),
                         log: "stdout".to_string(),
                         tokens: None,
-                        usage: Default::default(),
+                        usage: usage.clone(),
                         cut: false,
                         output: JobOutput::Check {
                             failed: Vec::new(),
@@ -336,5 +346,23 @@ fn a_job_file_that_ends_before_its_advertised_size_fails_the_copy() {
     let error = runner.result(&JobHandle(key.to_string())).unwrap_err();
     assert!(error.to_string().contains("ended at 10 of 15"), "{error}");
     assert!(!dir.join("yardd-jobs").join(key).join("text").exists());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// The build output a worker measured at a job's end (repos.md section 6,
+/// `worktree_build_gb`, t-728) reaches yardd in the job's result.
+#[test]
+fn a_result_carries_the_worktree_build_size_the_worker_measured() {
+    use crate::ports::job_runner::Usage;
+    let usage = Usage {
+        worktree_build_mb: Some(1536),
+        ..Default::default()
+    };
+    let files = vec![("stdout".to_string(), b"ok\n".to_vec())];
+    let (runner, dir) = runner_with_usage("build-size", files, 0, usage);
+    let result = runner
+        .result(&JobHandle("t-1-check-1000-1".to_string()))
+        .unwrap();
+    assert_eq!(result.usage.worktree_build_mb, Some(1536));
     let _ = fs::remove_dir_all(&dir);
 }
