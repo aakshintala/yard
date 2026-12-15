@@ -140,6 +140,7 @@ impl World {
             git: &self.git,
             config: Config {
                 merge_check: None,
+                merge_method: Default::default(),
                 migrations: None,
                 quota: Default::default(),
                 models: Default::default(),
