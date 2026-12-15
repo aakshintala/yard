@@ -18,6 +18,7 @@ const SLEEPER: &str = "YARD_TEST_CHECK_END_SLEEPER";
 /// session, as t-266's test binary did, writes its pid and sleeps.
 #[test]
 fn a_sleeper_that_left_its_session() {
+    // hermetic: escaped_sleeper sets it for this child process.
     let Some(pid) = std::env::var_os(SLEEPER) else {
         return;
     };
