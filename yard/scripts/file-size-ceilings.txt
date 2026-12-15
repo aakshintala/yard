@@ -1284,3 +1284,5 @@
 1809 yard/src/worker/runner.rs
 # t-838: its conductor Config literal names generated
 2899 yard/tests/job_end.rs
+# t-487: the ticket read gives phases and closed_at in place of steps; its route code grew one line
+1842 yard/src/service/console.rs

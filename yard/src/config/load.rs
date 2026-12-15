@@ -134,7 +134,11 @@ fn put(table: &mut toml::Table, path: &[String], value: toml::Value) -> Result<(
             _ => return Err(format!("{} is not a table", path[..=n].join("."))),
         };
     }
-    at.insert(last.clone(), value);
+    // An empty list is a set role model of none (settings.md): the key goes.
+    match value.as_array().is_some_and(Vec::is_empty) {
+        true => at.remove(last),
+        false => at.insert(last.clone(), value),
+    };
     Ok(())
 }
 
@@ -899,6 +903,15 @@ impl Config {
             return Err(serde::de::Error::custom(format!(
                 "merge_lock_lease_secs is {}: it is from {MIN_MERGE_LOCK_LEASE_SECS} to 600",
                 config.merge_lock_lease_secs
+            )));
+        }
+        let move_secs = config.service.lane_wait_move_secs;
+        if move_secs != 0 && !LANE_WAIT_MOVE_SECS.contains(&move_secs) {
+            return Err(serde::de::Error::custom(format!(
+                "[service] lane_wait_move_secs is {move_secs}: it is 0, which turns the move off, \
+                 or {} to {}",
+                LANE_WAIT_MOVE_SECS.start(),
+                LANE_WAIT_MOVE_SECS.end()
             )));
         }
         if !(2..=50).contains(&config.dispatch_stop_after) {
