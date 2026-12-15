@@ -37,6 +37,8 @@ mod helpers;
 mod host_workers;
 mod import;
 mod improve;
+mod main_fixes;
+pub use main_fixes::{MAIN_FIX_FILED, MAIN_FIX_NOTED, MainFix};
 pub mod reviewer_forms;
 pub use improve::{IMPROVE_LABEL, ImprovePeriod, SHARED_WORDS, normal_words, shared_run};
 mod issue_sync;
