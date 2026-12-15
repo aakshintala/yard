@@ -10,8 +10,9 @@ permissions:
 
 # After the light-gate trial (owner, 12-14): a PR runs the full Linux suite;
 # macOS runs on main only, after merge. Every step after the toolchain runs even
-# when an earlier one failed, so one failure never hides another, and cargo test
-# runs with --no-fail-fast. Tests in yard/scripts/quarantine.txt are skipped.
+# when an earlier one failed, so one failure never hides another, and the
+# suite runs under cargo-nextest without fail-fast. Tests in
+# yard/scripts/quarantine.txt are skipped.
 # On a PR a new push cancels the old run. On main a run is never cancelled: one
 # runs and the newest push waits, so main is tested in batches, back to back.
 concurrency:
@@ -108,15 +109,31 @@ jobs:
           curl -fsSL -o "$RUNNER_TEMP/shell.zip" "$url"
           unzip -q "$RUNNER_TEMP/shell.zip" -d "$RUNNER_TEMP"
           echo "CHROME_HEADLESS_SHELL=$RUNNER_TEMP/chrome-headless-shell-$platform/chrome-headless-shell" >> "$GITHUB_ENV"
+      # cargo-nextest, a pinned release whose checksum install-action checks.
+      - if: ${{ !cancelled() && steps.scope.outputs.docs_only != 'true' }}
+        uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
+        with:
+          tool: cargo-nextest@0.9.152
+      # The suite runs under cargo-nextest, one process per test, with the
+      # `ci` profile in .config/nextest.toml: no fail-fast, and a JUnit report
+      # with each test's time, uploaded below. nextest runs no doc tests, and
+      # yard has none to run.
+      # The lib tests run the `yard` that nextest's build put beside the test
+      # binaries (YARD_TEST_BINARY_BUILT), rather than each test, one process
+      # here, starting a cargo build of its own.
       # A lane's local check always sets these; a test that reads them must pass with them set.
       - if: ${{ !cancelled() && steps.scope.outputs.docs_only != 'true' }}
         env:
           YARD_TOKEN: dummy
           YARD_URL: http://127.0.0.1:9
           YARD_REQUIRE_BROWSERS: "1"
-        run: |
-          skips=(); while IFS= read -r arg; do skips+=("$arg"); done < <(bash scripts/quarantine-skips.sh)
-          cargo test --no-fail-fast -- "${skips[@]}"
+          YARD_TEST_BINARY_BUILT: "1"
+        run: cargo nextest run --profile ci -E "$(bash scripts/quarantine-skips.sh --nextest)"
+      - if: ${{ !cancelled() && steps.scope.outputs.docs_only != 'true' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: yard-junit-linux
+          path: yard/target/nextest/ci/junit.xml
       # The file viewer's browser test, by name, though quarantine.txt skips
       # it above as a flake (t-749): a verify on a host whose browser will not
       # start leaves the browser part of a claim to CI (t-662), so CI must run
@@ -240,8 +257,17 @@ jobs:
           unzip -q "$RUNNER_TEMP/shell.zip" -d "$RUNNER_TEMP"
           echo "CHROME_HEADLESS_SHELL=$RUNNER_TEMP/chrome-headless-shell-$platform/chrome-headless-shell" >> "$GITHUB_ENV"
       - if: ${{ !cancelled() && steps.scope.outputs.docs_only != 'true' }}
+        uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
+        with:
+          tool: cargo-nextest@0.9.152
+      # As in `check`: cargo-nextest with the `ci` profile, and its JUnit report.
+      - if: ${{ !cancelled() && steps.scope.outputs.docs_only != 'true' }}
         env:
           YARD_REQUIRE_BROWSERS: "1"
-        run: |
-          skips=(); while IFS= read -r arg; do skips+=("$arg"); done < <(bash scripts/quarantine-skips.sh)
-          cargo test --no-fail-fast -- "${skips[@]}"
+          YARD_TEST_BINARY_BUILT: "1"
+        run: cargo nextest run --profile ci -E "$(bash scripts/quarantine-skips.sh --nextest)"
+      - if: ${{ !cancelled() && steps.scope.outputs.docs_only != 'true' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: yard-junit-macos
+          path: yard/target/nextest/ci/junit.xml
