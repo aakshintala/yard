@@ -254,7 +254,7 @@ fn a_probe_that_hangs_fails_the_jobs_start() {
         &setup,
         "[ \"$1\" = --show-stats ] && exec sleep 600\n[ \"$1\" = --start-server ] && exit 1\nexit 0\n",
     );
-    let runner = LiveJobRunner::new(setup.config());
+    let runner = LiveJobRunner::new(setup.config()).with_sccache_wait(Duration::from_secs(3));
     let error = runner
         .start("t-3-check-1-1", &setup.spec(JobKind::Check))
         .unwrap_err()
