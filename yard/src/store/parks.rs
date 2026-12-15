@@ -969,6 +969,38 @@ impl Store {
         by: &str,
         from_branch: bool,
     ) -> Result<EventRow, StoreError> {
+        match self.move_ticket(ticket, from, to, by, Mover::Mark { from_branch })? {
+            LaneMove::Moved(row) => Ok(row),
+            LaneMove::NoSave => unreachable!("only a lane wait move stops for a save"),
+        }
+    }
+
+    /// `yardd`'s move of `ticket` from `from` to `to` after it waited
+    /// `minutes` for a lane on `from` (parks.md section 3, Moved after a
+    /// lane wait): `placement.moved` with `by: "yardd"` and `why:
+    /// "lane_wait"`, no host mark, every claim released, and one line in
+    /// the ticket's topic, all in one transaction. Work the record does not
+    /// show saved is never given up: [`LaneMove::NoSave`], and nothing is
+    /// written.
+    pub fn move_after_lane_wait(
+        &self,
+        ticket: TicketId,
+        from: &str,
+        to: &str,
+        minutes: i64,
+    ) -> Result<LaneMove, StoreError> {
+        self.move_ticket(ticket, from, to, YARDD, Mover::LaneWait { minutes })
+    }
+
+    fn move_ticket(
+        &self,
+        ticket: TicketId,
+        from: &str,
+        to: &str,
+        by: &str,
+        mover: Mover,
+    ) -> Result<LaneMove, StoreError> {
+        let from_branch = matches!(mover, Mover::Mark { from_branch: true });
         let refuse = |why: String| StoreError::Refused {
             ticket,
             reason: format!("{ticket} not moved from {from} to {to}: {why}"),
@@ -1065,6 +1097,9 @@ impl Store {
                         .and_then(|event| event.payload["commit"].as_str())
                         .unwrap_or("none")
                         .to_string(),
+                    (None, false) if matches!(mover, Mover::LaneWait { .. }) => {
+                        return Ok(LaneMove::NoSave);
+                    }
                     (None, false) => {
                         let why = match last_wip {
                             Some(event) if event.name == WIP_FAILED => format!(
@@ -1083,10 +1118,15 @@ impl Store {
                 }
             }
         };
-        self.set_host_mark(ticket, Some(to), by)?;
+        if let Mover::Mark { .. } = mover {
+            self.set_host_mark(ticket, Some(to), by)?;
+        }
         self.conn
             .execute("DELETE FROM claims WHERE ticket_id = ?1", [ticket.0])?;
         let mut payload = serde_json::json!({ "from": from, "to": to, "by": by, "saved": saved });
+        if let Mover::LaneWait { .. } = mover {
+            payload["why"] = serde_json::json!("lane_wait");
+        }
         let saved_after_last = events
             .iter()
             .rev()
@@ -1113,10 +1153,36 @@ impl Store {
                 PARK_SEEN_HEADLINE,
             )?;
         }
+        if let Mover::LaneWait { minutes } = mover {
+            let body = format!(
+                "Moved from {from} to {to} by {by} after {minutes} minutes waiting for a lane"
+            );
+            self.insert_post(Post {
+                id: 0,
+                at: self.now(),
+                sender: YARDD.to_string(),
+                addressee: "all".to_string(),
+                kind: PostKind::Note,
+                ticket: Some(ticket),
+                reply_to: None,
+                headline: Some(super::posts::fit_headline(&body)),
+                body,
+                topic: None,
+                tags: Vec::new(),
+                cc: Vec::new(),
+                decision: None,
+                // A fact for the record: it starts no role and no one owes.
+                quiet: true,
+                detail: None,
+                card: None,
+                card_text: None,
+                card_answer: None,
+            })?;
+        }
         if let Some(tx) = tx {
             tx.commit()?;
         }
-        Ok(row)
+        Ok(LaneMove::Moved(row))
     }
 
     /// Whether `ticket` is parked: its last stop has no release after it, and
@@ -1221,6 +1287,22 @@ pub fn park_headline(reason: &str) -> &'static str {
         "pipeline_changed" => "Its pipeline changed under it: place it at a node",
         _ => "Work stopped and needs a decision",
     }
+}
+
+/// Who moves a placed ticket: a role's mark, or `yardd` after a lane wait.
+#[derive(Debug, Clone, Copy)]
+enum Mover {
+    Mark { from_branch: bool },
+    LaneWait { minutes: i64 },
+}
+
+/// What [`Store::move_after_lane_wait`] did.
+#[derive(Debug)]
+pub enum LaneMove {
+    /// Moved: the `placement.moved` row.
+    Moved(EventRow),
+    /// Not moved: no `wip.saved` follows the last job's end.
+    NoSave,
 }
 
 #[cfg(test)]

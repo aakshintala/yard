@@ -130,6 +130,29 @@ impl Lanes for LiveLanes {
         Ok(live.github.run_jobs(repo, run)?)
     }
 
+    fn remove_worktree(&self, host: &str, repo: &str, ticket: TicketId) -> Result<(), PortError> {
+        let config = self.config.get();
+        known(&config, host)?;
+        let live = live_ports(&config, &self.yard, Some(repo), &self.tokens).map_err(|error| {
+            PortError::Failed {
+                port: "git",
+                message: error.to_string(),
+            }
+        })?;
+        // The ticket is no longer this host's, so its call carries no lane
+        // token, as the removals at a worker's registration do.
+        let git: Box<dyn Git> = match config.remote(host) {
+            true => Box::new(RemoteGit {
+                workers: self.workers.clone(),
+                host: host.to_string(),
+                main: live.git.main.clone(),
+                lane_token: crate::ports::job_runner::remote::no_lane_token(),
+            }),
+            false => Box::new(live.git),
+        };
+        git.remove_worktree(repo, ticket).map(|_| ())
+    }
+
     fn sync_issues(&self, repo: &str, poll: bool) -> Result<(), ConductorError> {
         let store = Store::open_configured(&self.config.get(), Arc::new(SystemClock))?
             .with_held_tokens(self.tokens.clone());

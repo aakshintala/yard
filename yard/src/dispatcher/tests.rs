@@ -5,6 +5,7 @@ mod cpu;
 mod error_counts;
 mod harness_waits;
 mod host_fit;
+mod lane_wait_moves;
 mod limits;
 mod main_read;
 mod main_red;

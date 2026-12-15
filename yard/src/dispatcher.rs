@@ -62,6 +62,7 @@ mod fit;
 mod hosts;
 mod launch;
 mod main_read;
+mod moves;
 mod passes;
 mod upkeep;
 pub use admits::{

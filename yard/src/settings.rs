@@ -31,13 +31,17 @@ const STEPS: [&str; 7] = [
 ];
 
 /// The keys that are numbers or role names, with their bounds.
-const FIXED: [(&str, Bound); 20] = [
+const FIXED: [(&str, Bound); 21] = [
     ("jobs.job_timeout_secs", Bound::Range(60, 86_400)),
     ("jobs.check_timeout_secs", Bound::Range(60, 86_400)),
     ("waits.alert_after_minutes", Bound::AtLeast(1)),
     ("waits.ci_minutes", Bound::AtLeast(1)),
     ("parks.absent_minutes", Bound::AtLeast(1)),
     ("service.host_alert_secs", Bound::AtLeast(1)),
+    (
+        "service.lane_wait_move_secs",
+        Bound::OffOrRange(300, 86_400),
+    ),
     ("alerts.host", Bound::Role),
     ("alerts.github_repo", Bound::Role),
     ("alerts.ci_queued", Bound::Role),
@@ -75,8 +79,8 @@ pub const LIST: &str = "models.<step> and models.<step>.<small|normal|deep> (ste
      build, review, behaviour, questions, fix, verify), roles.<name>.model, \
      jobs.job_timeout_secs, jobs.check_timeout_secs, waits.alert_after_minutes, \
      waits.ci_minutes, parks.absent_minutes, service.host_alert_secs, \
-     repos.<name>.ci_start_minutes, alerts.host, alerts.github_repo, alerts.ci_queued, \
-     alerts.activation_failed, alerts.token_cap, alerts.owner_after_minutes, \
+     service.lane_wait_move_secs, repos.<name>.ci_start_minutes, alerts.host, alerts.github_repo, \
+     alerts.ci_queued, alerts.activation_failed, alerts.token_cap, alerts.owner_after_minutes, \
      alerts.present_minutes, store.wait_days, store.github_call_days, limits.pass_errors, \
      limits.no_progress, limits.merge_refusals, limits.spend_factor, \
      console.stuck_minutes, console.file_max_bytes, console.files_max_total_bytes, console.file_kinds, \
@@ -91,6 +95,9 @@ enum Bound {
     Range(i64, i64),
     /// A whole number, at least this.
     AtLeast(i64),
+    /// 0, which turns the thing off, or a whole number from the first to
+    /// the second.
+    OffOrRange(i64, i64),
     /// A configured role's name, or a non-empty list of them.
     Role,
     /// A non-empty list of the kinds of file the console knows.
@@ -104,6 +111,7 @@ impl Bound {
             Bound::Models => "model names from the file's pool".to_string(),
             Bound::Range(low, high) => format!("{low} to {high}"),
             Bound::AtLeast(low) => format!("at least {low}"),
+            Bound::OffOrRange(low, high) => format!("0 (off), or {low} to {high}"),
             Bound::Role => "a configured role's name, or a list of them".to_string(),
             Bound::Kinds => format!("one or more of {}", kind_words()),
         }
@@ -280,6 +288,13 @@ impl Key {
                 Some(n) if n >= low => Ok(value),
                 _ => Err(format!(
                     "{name} is a whole number, at least {low}; {text} is not"
+                )),
+            },
+            Bound::OffOrRange(low, high) => match value.as_integer() {
+                Some(n) if n == 0 || (low..=high).contains(&n) => Ok(value),
+                _ => Err(format!(
+                    "{name} is 0, which turns it off, or a whole number from {low} to {high}; \
+                     {text} is not"
                 )),
             },
             Bound::Role => {
@@ -870,6 +885,7 @@ fn shown(config: &Config, key: &Key) -> String {
         ["waits", "ci_minutes"] => config.waits.ci_minutes.to_string(),
         ["parks", "absent_minutes"] => config.parks.absent_minutes.to_string(),
         ["service", "host_alert_secs"] => config.service.host_alert_secs.to_string(),
+        ["service", "lane_wait_move_secs"] => config.service.lane_wait_move_secs.to_string(),
         ["alerts", "owner_after_minutes"] => config.alerts.owner_after_minutes.to_string(),
         ["alerts", "present_minutes"] => config.alerts.present_minutes.to_string(),
         ["alerts", role] => config
@@ -1185,6 +1201,11 @@ mod tests {
             ("waits.ci_minutes", &["1"], &["0"]),
             ("parks.absent_minutes", &["1"], &["0"]),
             ("service.host_alert_secs", &["1"], &["0"]),
+            (
+                "service.lane_wait_move_secs",
+                &["0", "300", "86400"],
+                &["1", "299", "86401", "-1"],
+            ),
             ("repos.example/widgets.ci_start_minutes", &["1"], &["0"]),
             ("alerts.owner_after_minutes", &["1"], &["0"]),
             ("alerts.present_minutes", &["1", "20"], &["0", "-1"]),
