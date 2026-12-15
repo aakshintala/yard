@@ -12,7 +12,7 @@ fn a_wait_through_the_socket_returns_a_post_written_after_it_began() {
     let waiter = {
         let path = path.clone();
         std::thread::spawn(move || {
-            cli::run(&cli(
+            run_cli(&cli(
                 &path,
                 &["wait", "--for", "owner", "--after", "0", "--timeout", "30"],
             ))
@@ -24,7 +24,7 @@ fn a_wait_through_the_socket_returns_a_post_written_after_it_began() {
 
     let body = world.dir.join("question.md");
     std::fs::write(&body, question("Which tier?")).unwrap();
-    let posted = cli::run(&cli(
+    let posted = run_cli(&cli(
         &path,
         &[
             "post",
@@ -71,7 +71,7 @@ fn a_card_posted_through_the_socket_goes_as_its_text_and_is_stored() {
             "values": {"ok": true}}"#,
     )
     .unwrap();
-    let posted = cli::run(&cli(
+    let posted = run_cli(&cli(
         &path,
         &[
             "post",
@@ -104,7 +104,7 @@ fn a_wait_with_a_timeout_too_long_to_count_gets_an_error_response_through_the_so
     let server = world.server();
     std::thread::spawn(move || server.serve(listener));
 
-    let refused = cli::run(&cli(
+    let refused = run_cli(&cli(
         &world.config_path,
         &[
             "wait",
@@ -162,7 +162,7 @@ fn the_board_commands_work_direct_and_refuse_what_the_contract_refuses() {
     let ticket = world.ticket("one", TicketKind::Task);
     let t = ticket.to_string();
 
-    let made = cli::run(&cli(
+    let made = run_cli(&cli(
         path,
         &[
             "--direct",
@@ -181,7 +181,7 @@ fn the_board_commands_work_direct_and_refuse_what_the_contract_refuses() {
     ))
     .unwrap();
     assert_eq!(made.text, "1");
-    let answer = cli::run(&cli(
+    let answer = run_cli(&cli(
         path,
         &[
             "--direct",
@@ -201,7 +201,7 @@ fn the_board_commands_work_direct_and_refuse_what_the_contract_refuses() {
     .unwrap();
     assert_eq!(answer.value["reply_to"], 1);
 
-    let flywheel = cli::run(&cli(path, &["--direct", "read", "--for", "flywheel"])).unwrap();
+    let flywheel = run_cli(&cli(path, &["--direct", "read", "--for", "flywheel"])).unwrap();
     // `--direct` reads the system clock, so the time is not checked here.
     assert!(
         flywheel
@@ -215,13 +215,13 @@ fn the_board_commands_work_direct_and_refuse_what_the_contract_refuses() {
         "{}",
         flywheel.text
     );
-    let open = cli::run(&cli(
+    let open = run_cli(&cli(
         path,
         &["--direct", "read", "--for", "all", "--open-questions"],
     ))
     .unwrap();
     assert_eq!(open.text, "", "the answer closed question 1");
-    let body = cli::run(&cli(path, &["--direct", "read", "--id", "2"])).unwrap();
+    let body = run_cli(&cli(path, &["--direct", "read", "--id", "2"])).unwrap();
     assert_eq!(body.text, "normal");
 
     // clap refuses these before anything is sent.
@@ -282,12 +282,9 @@ fn the_board_commands_work_direct_and_refuse_what_the_contract_refuses() {
         ],
         vec!["--direct", "read", "--id", "77"],
     ] {
-        assert!(
-            cli::run(&cli(path, &args)).is_err(),
-            "{args:?} was accepted"
-        );
+        assert!(run_cli(&cli(path, &args)).is_err(), "{args:?} was accepted");
     }
-    let everyone = cli::run(&cli(path, &["--direct", "read", "--for", "all"])).unwrap();
+    let everyone = run_cli(&cli(path, &["--direct", "read", "--for", "all"])).unwrap();
     // The question and its answer: the refused posts wrote nothing.
     assert_eq!(everyone.text.lines().count(), 2);
 }
@@ -300,7 +297,7 @@ fn a_topic_is_replied_to_read_listed_and_closed_through_the_cli() {
     let yard = |args: &[&str]| {
         let mut all = vec!["--direct"];
         all.extend(args);
-        cli::run(&cli(path, &all))
+        run_cli(&cli(path, &all))
     };
     let root = yard(&[
         "post",
