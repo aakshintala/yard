@@ -25,7 +25,7 @@ pub struct Cards {
     /// Why a write was not taken, with the decision it was for.
     error: Option<(String, String)>,
     /// A write that got no reply: the console may have it, and the next read says.
-    checking: Option<String>,
+    checking: Option<(String, bool)>,
     /// Opened from Needs you: scroll to the card that waits once the read is drawn.
     to_pending: bool,
 }
@@ -44,18 +44,20 @@ impl Cards {
     pub(super) fn landed(&mut self, sys: Option<&System>) {
         let Some(sys) = sys else { return };
         let checking = self.checking.take();
-        let pending = |d: &str| {
-            sys.recorded_answers
-                .iter()
-                .any(|a| a.decision == d && a.state == "pending")
+        // A card still waits for the action when it is pending, or, for a retraction, holds.
+        let waits = |d: &str, confirm: bool| {
+            sys.recorded_answers.iter().any(|a| {
+                a.decision == d && (a.state == "pending" || (!confirm && a.state == "holds"))
+            })
         };
-        if self.asking.as_ref().is_some_and(|(d, _)| !pending(d)) {
+        if self.asking.as_ref().is_some_and(|(d, c)| !waits(d, *c)) {
             self.asking = None;
         }
-        if self.error.as_ref().is_some_and(|(d, _)| !pending(d)) {
+        // An error stays while the card can still be acted on.
+        if self.error.as_ref().is_some_and(|(d, _)| !waits(d, false)) {
             self.error = None;
         }
-        if let Some(d) = checking.filter(|d| pending(d)) {
+        if let Some((d, _)) = checking.filter(|(d, c)| waits(d, *c)) {
             self.error = Some((d, WriteError::NoAnswer.line()));
         }
     }
@@ -185,7 +187,7 @@ fn sent(
                 decision.clone(),
                 "Yard did not answer. Checking whether it took this".into(),
             ));
-            s.cards.checking = Some(decision);
+            s.cards.checking = Some((decision, confirm));
             settings::load(st);
         }
         Err(WriteError::SignIn) if !again => {

@@ -410,6 +410,29 @@ fn a_confirm_that_never_arrived_says_not_sent_once_the_read_shows_it_still_pendi
 }
 
 #[test]
+fn a_retraction_of_a_held_answer_that_never_arrived_says_not_sent_while_it_still_holds() {
+    let fake = Arc::new(Fake::console());
+    fake.serve("/api/system", system_with("holds"));
+    fake.lose_writes(false);
+    let mut rt = opened(&fake);
+    click(&mut rt, "confirm-D-131-1-no");
+    click(&mut rt, "confirm-send-D-131-1");
+    until(&mut rt, |st| {
+        settled(st)
+            && section(st).is_some_and(|s| s.cards.checking.is_none() && s.cards.error.is_some())
+    });
+    assert_eq!(
+        error_under(&rt).as_deref(),
+        Some("Not sent: Yard did not answer")
+    );
+    // A read that still shows it holding keeps the error and its button.
+    rt.update(|st, _| st.due = Some(0.0));
+    until(&mut rt, settled);
+    assert!(error_under(&rt).is_some());
+    assert!(has(&rt, "confirm-D-131-1-no") || has(&rt, "confirm-send-D-131-1"));
+}
+
+#[test]
 fn a_confirm_with_no_reply_stays_uncertain_while_the_read_that_checks_it_fails() {
     let fake = Arc::new(Fake::console());
     let mut rt = opened(&fake);

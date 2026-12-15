@@ -953,6 +953,8 @@ mod tests {
         click(&mut rt, "confirm-send-D-131-1");
         settled(&mut rt);
         assert_eq!(sent(&fake), [(format!("{KEPT}/api/decisions/D-131-1/retract"), json!({}))]);
+        // The card is asking no more and has no error: the read that follows says the rest.
+        assert!(!has(&rt, "confirm-send-D-131-1") && !has(&rt, "confirm-error"));
     }
 
     #[test]
