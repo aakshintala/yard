@@ -564,6 +564,7 @@ impl Facts {
                 Event::PrReadyRetry { .. } => facts.ready_retried = true,
                 Event::CiPassed { commit } => {
                     facts.ci_passed = Some(commit.clone());
+                    facts.ci_fix_sent = false;
                     if facts.fix_owed == Some(ParkReason::CiFailed) {
                         facts.fix_owed = None;
                     }
@@ -705,6 +706,24 @@ impl Facts {
                         facts.rerun_runs.push(*run);
                     }
                 }
+                // Yardd's own CI fix round: the fix runs next, with the
+                // failed logs, as after a ruling on a `ci_failed` park.
+                Event::CiFixSent {
+                    commit,
+                    checks,
+                    tests,
+                    no_log,
+                    ..
+                } => {
+                    facts.fix_owed = Some(ParkReason::CiFailed);
+                    facts.ci_fix_sent = true;
+                    facts.ci_fix = Some(CiFix {
+                        commit: commit.clone(),
+                        checks: checks.clone(),
+                        tests: tests.clone(),
+                        no_log: no_log.clone(),
+                    });
+                }
                 Event::Reviewed {
                     findings,
                     kind,
@@ -758,6 +777,7 @@ impl Facts {
                         facts.fixes += 1;
                     }
                     facts.fix_owed = None;
+                    facts.ci_fix = None;
                     facts.repaired_merge = None;
                     facts.merge_grant = false;
                     facts.head_job = Some(JobKind::Fix);
@@ -956,6 +976,7 @@ impl Facts {
                 } => {
                     facts.lost.clear();
                     facts.token_lost.clear();
+                    facts.ci_fix = None;
                     // A role named the CI job that proves the fix, or
                     // waived the proof (review-rounds.md, section 2c).
                     if let Some(job) = ci_job {

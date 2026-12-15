@@ -294,32 +294,21 @@ impl Conductor<'_> {
         if self.merge_main_before_rerun(ticket.id, worktree)? {
             return Ok(());
         }
-        // Main is in the branch: a check no rerun can help parks now.
+        // Main is in the branch: a check no rerun can help goes to yardd's
+        // own CI fix round, or parks (repos.md section 2).
         if let Some(PrRead::Ready(snapshot)) = pr
             && let (Some(seen), _, _) = failed_checks(facts, &snapshot.checks)
         {
-            self.note_cache_suspect(ticket, facts, pr)?;
-            return Err(Halt::Park(ParkReport {
-                step: next_step(self.shape(ticket), facts),
-                reason: ParkReason::CiFailed,
-                seen,
-                logs: Vec::new(),
-            }));
+            return self.ci_fix_or_park(ticket, facts, pr, seen, None);
         }
-        // A repo that turned reruns off parks a failed check as it is: the
-        // ruling on the park is its fix round (repos.md section 2).
+        // A repo that turned reruns off sends a failed check to the fix
+        // round with no rerun (repos.md section 2).
         if !self.config().rerun_failed_checks {
-            let failed = failed_names(pr);
-            self.note_cache_suspect(ticket, facts, pr)?;
-            return Err(Halt::Park(ParkReport {
-                step: next_step(self.shape(ticket), facts),
-                reason: ParkReason::CiFailed,
-                seen: format!(
-                    "failed checks, not rerun (rerun_failed_checks is off): {}",
-                    failed.join(", ")
-                ),
-                logs: Vec::new(),
-            }));
+            let seen = format!(
+                "failed checks, not rerun (rerun_failed_checks is off): {}",
+                failed_names(pr).join(", ")
+            );
+            return self.ci_fix_or_park(ticket, facts, pr, seen, None);
         }
         let commit = need(&facts.pushed, "a pushed commit")?.clone();
         let github = self.github.for_ticket(ticket.id);
@@ -336,18 +325,15 @@ impl Conductor<'_> {
                 Err(Halt::Wait(Step::WaitCi, Wait::Rerun))
             }
             Rerun::NotYet => Err(Halt::Wait(Step::WaitCi, Wait::FailedRunNotDone)),
+            // The rerun is only a flake filter: its refusal says nothing
+            // of the change, so the fix round goes on as after a failed
+            // rerun (D-847-1).
             Rerun::Refused(reason) => {
-                let failed = failed_names(pr);
-                self.note_cache_suspect(ticket, facts, pr)?;
-                Err(Halt::Park(ParkReport {
-                    step: next_step(self.shape(ticket), facts),
-                    reason: ParkReason::CiFailed,
-                    seen: format!(
-                        "CI failed on {}; {RERUN_REFUSED}: {reason}",
-                        failed.join(", ")
-                    ),
-                    logs: Vec::new(),
-                }))
+                let seen = format!(
+                    "CI failed on {}; {RERUN_REFUSED}: {reason}",
+                    failed_names(pr).join(", ")
+                );
+                self.ci_fix_or_park(ticket, facts, pr, seen, Some(reason))
             }
         }
     }
@@ -835,7 +821,13 @@ impl Conductor<'_> {
                 let commit = need(&facts.pushed, "a pushed commit")?;
                 let github = self.github.for_ticket(ticket.id);
                 let logs = github.failed_logs(&ticket.repo, commit)?;
-                format!("{brief}\n\n{}", ci_failure(commit, &logs))
+                // Yardd's own round on that head, or a role's ruling.
+                match &facts.ci_fix {
+                    Some(fix) if &fix.commit == commit => {
+                        format!("{brief}\n\n{}", ci_fix_round(fix, &logs))
+                    }
+                    _ => format!("{brief}\n\n{}", ci_failure(commit, &logs)),
+                }
             }
             // A ruling sent a held workflow change back: the fix
             // acts on the ruling, on the paths the park named, and
@@ -937,6 +929,29 @@ impl Conductor<'_> {
             .collect::<Result<Vec<_>, _>>()
             .map_err(StoreError::Json)?;
         self.store.append_held_all(self.held(ticket.id), &rows)?;
+        // Yardd's own CI fix round whose job says the failure is not the
+        // change's parks as a fix that failed CI does (D-847-1).
+        if let Some(fix) = &facts.ci_fix
+            && let Some(reason) = form["not_this_change"].as_str().map(str::trim)
+            && !reason.is_empty()
+        {
+            let reason: String = reason.chars().take(NOT_THIS_CHANGE_CHARS).collect();
+            let checks: Vec<&str> = fix
+                .checks
+                .iter()
+                .chain(&fix.no_log)
+                .map(String::as_str)
+                .collect();
+            return Err(Halt::Park(ParkReport {
+                step: Step::Fix,
+                reason: ParkReason::CiFailed,
+                seen: format!(
+                    "CI failed on {}; fix job: not this change's: {reason}",
+                    checks.join(", ")
+                ),
+                logs: Vec::new(),
+            }));
+        }
         Ok(())
     }
 

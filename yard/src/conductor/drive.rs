@@ -52,6 +52,7 @@ pub(crate) use model_pin::{ParkedJob, parked_job};
 use model_pin::{chosen_by, pin_gone_why, pinned_why};
 mod amend;
 mod checks;
+mod ci_fix;
 mod close;
 mod conditions;
 mod dispatch;

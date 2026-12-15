@@ -1,0 +1,299 @@
+//! Yardd's own CI fix round after a failed rerun (repos.md,
+//! `rerun_failed_checks`; t-847, D-847-1).
+
+use super::*;
+
+const TEST: &str = "widget::holds_three";
+
+/// A log of `lines` numbered lines that ends with the libtest failure of
+/// [`TEST`].
+fn long_log(lines: usize) -> String {
+    let mut log: String = (1..=lines).map(|n| format!("line {n}\n")).collect();
+    log.push_str(&format!("test {TEST} ... FAILED\n"));
+    log
+}
+
+/// A ticket whose `ci` failed on `c1` and again on the attempt its rerun
+/// asked for, with `log` as the failed job's log. The pass after it is the
+/// caller's.
+fn failed_after_rerun(world: &World, log: &str) -> TicketId {
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    rerun_then(world, ticket, 1, "c1", CheckState::Pending);
+    world.github.add_failed_log(&sha("c1"), "ci", log);
+    let failed = FakeGitHub::snapshot_at(&sha("c1"), CheckState::Failed, 2);
+    world.github.set_pr(PrNumber(1), failed).unwrap();
+    ticket
+}
+
+fn fixes(world: &World) -> Vec<yard::ports::job_runner::JobSpec> {
+    world
+        .jobs
+        .started()
+        .into_iter()
+        .filter(|spec| spec.kind == JobKind::Fix)
+        .collect()
+}
+
+fn ci_park(report: Report) -> yard::conductor::ParkReport {
+    let Outcome::Park(report) = report.outcome else {
+        panic!("expected a park: {report:?}");
+    };
+    assert_eq!(report.reason, ParkReason::CiFailed);
+    report
+}
+
+/// Another ticket whose CI asked a rerun of `commit` for [`TEST`].
+fn failed_elsewhere(world: &World, commit: &str) -> TicketId {
+    let other = world.ticket(TicketKind::Task, &[]);
+    world.append(
+        other,
+        &Event::RerunRequested {
+            commit: sha(commit),
+            tests: vec![TEST.to_string()],
+            runs: Vec::new(),
+        },
+    );
+    other
+}
+
+#[test]
+fn a_failed_rerun_whose_tests_fail_nowhere_else_sends_one_fix_with_the_tests_and_log_tail() {
+    let world = World::new();
+    let ticket = failed_after_rerun(&world, &long_log(250));
+    let report = world.run(ticket);
+    assert!(!matches!(report.outcome, Outcome::Park(_)), "{report:?}");
+    let record = world.record(ticket);
+    assert!(!record.contains(&"parked".to_string()), "{record:?}");
+    let sent = world
+        .store
+        .events(ticket)
+        .unwrap()
+        .into_iter()
+        .find(|event| event.name == "ci_fix.sent")
+        .expect("ci_fix.sent");
+    assert_eq!(sent.payload["tests"], serde_json::json!([TEST]));
+    assert_eq!(sent.payload["checks"], serde_json::json!(["ci"]));
+    assert_eq!(sent.payload["commit"], "c1");
+
+    let fixes = fixes(&world);
+    assert_eq!(fixes.len(), 1);
+    let brief = &fixes[0].brief;
+    assert!(brief.contains("## CI failed"), "{brief}");
+    assert!(brief.contains("Failed checks: ci."), "{brief}");
+    assert!(brief.contains(&format!("Failed tests: {TEST}.")), "{brief}");
+    assert!(
+        brief.contains(
+            "Merge main first if it moved. Find the cause and fix the change or the test. \
+             If the failure is not this change's, say so and change nothing."
+        ),
+        "{brief}"
+    );
+    // The last 200 lines of the log: its failure line and 199 before it.
+    assert!(brief.contains("line 52\n"), "{brief}");
+    assert!(!brief.contains("line 51\n"), "{brief}");
+    assert!(
+        brief.contains(&format!("test {TEST} ... FAILED")),
+        "{brief}"
+    );
+    assert!(fixes[0].findings.is_empty());
+    // After the fix the head goes on as any fix round's: checked, pushed.
+    let after = record.iter().position(|name| name == "fix.done").unwrap();
+    assert!(
+        record[after..].contains(&"push.done".to_string()),
+        "{record:?}"
+    );
+    assert_eq!(world.git.pushed(), [sha("c1"), sha("c2")]);
+}
+
+#[test]
+fn the_rounds_head_failing_ci_again_parks_ci_failed_with_no_second_round() {
+    let world = World::new();
+    let ticket = failed_after_rerun(&world, &long_log(3));
+    world.run(ticket);
+    assert_eq!(fixes(&world).len(), 1);
+    assert_eq!(world.git.pushed().last(), Some(&sha("c2")));
+
+    // The round's head fails, and fails its rerun too.
+    world.github.add_failed_log(&sha("c2"), "ci", &long_log(3));
+    let failed = FakeGitHub::snapshot_at(&sha("c2"), CheckState::Failed, 1);
+    world.github.set_pr(PrNumber(1), failed).unwrap();
+    world.run(ticket);
+    let failed = FakeGitHub::snapshot_at(&sha("c2"), CheckState::Failed, 2);
+    world.github.set_pr(PrNumber(1), failed).unwrap();
+    let report = ci_park(world.run(ticket));
+    assert_eq!(report.seen, "failed checks after a rerun: ci");
+    assert_eq!(fixes(&world).len(), 1);
+    let record = world.record(ticket);
+    let sent = record.iter().filter(|name| *name == "ci_fix.sent").count();
+    assert_eq!(sent, 1, "{record:?}");
+}
+
+#[test]
+fn a_test_that_failed_on_an_unrelated_head_within_six_hours_parks_with_the_shared_list() {
+    let world = World::new();
+    let a = failed_elsewhere(&world, "z1");
+    let b = failed_elsewhere(&world, "z2");
+    world.clock.advance(Duration::from_secs(5 * 60 * 60));
+    let ticket = failed_after_rerun(&world, &long_log(3));
+    let report = ci_park(world.run(ticket));
+    assert_eq!(
+        report.seen,
+        format!("shared failure: {TEST} also on {a}, {b}")
+    );
+    assert!(fixes(&world).is_empty());
+    assert!(!world.record(ticket).contains(&"ci_fix.sent".to_string()));
+}
+
+/// A failure older than six hours, or on a head that holds this branch's
+/// commits, is not shared.
+#[test]
+fn an_old_failure_or_one_on_a_related_head_is_not_shared() {
+    let world = World::new();
+    failed_elsewhere(&world, "z1");
+    world.clock.advance(Duration::from_secs(7 * 60 * 60));
+    // A ticket built on this branch failed it on `c1`, a commit of ours.
+    failed_elsewhere(&world, "c1");
+    let ticket = failed_after_rerun(&world, &long_log(3));
+    world.run(ticket);
+    assert!(world.record(ticket).contains(&"ci_fix.sent".to_string()));
+    assert_eq!(fixes(&world).len(), 1);
+}
+
+#[test]
+fn a_check_that_is_not_an_actions_job_parks_as_today() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world.github.open_with(CheckState::Pending);
+    world.run(ticket);
+    world
+        .github
+        .set_pr(PrNumber(1), failed_not_actions("c1"))
+        .unwrap();
+    let report = ci_park(world.run(ticket));
+    assert_eq!(
+        report.seen,
+        "failed checks that are not GitHub Actions jobs and cannot be rerun: ci"
+    );
+    assert!(fixes(&world).is_empty());
+    assert!(world.github.reruns().is_empty());
+    assert!(!world.record(ticket).contains(&"ci_fix.sent".to_string()));
+}
+
+/// D-847-1 (1): a failed Actions job beside a check with no log sends the
+/// round with the logs there are, naming the other as having none.
+#[test]
+fn mixed_checks_send_the_round_and_name_the_one_with_no_log() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world.github.open_with(CheckState::Pending);
+    world.run(ticket);
+    world
+        .github
+        .add_failed_log(&sha("c1"), "ci", "error: could not compile\n");
+    let mut snapshot = FakeGitHub::snapshot(&sha("c1"), CheckState::Failed);
+    let mut other = failed_not_actions("c1").checks.remove(0);
+    other.name = "buildkite".to_string();
+    snapshot.checks.push(other);
+    world.github.set_pr(PrNumber(1), snapshot).unwrap();
+    world.run_with(ticket, |config| config.rerun_failed_checks = false);
+    let fixes = fixes(&world);
+    assert_eq!(fixes.len(), 1);
+    let brief = &fixes[0].brief;
+    assert!(
+        brief.contains("buildkite: failed, no log available."),
+        "{brief}"
+    );
+    assert!(
+        brief.contains("Failed tests: no test names could be read; read the log."),
+        "{brief}"
+    );
+    assert!(brief.contains("error: could not compile"), "{brief}");
+    assert!(world.github.reruns().is_empty());
+}
+
+#[test]
+fn a_fix_job_that_says_the_failure_is_not_the_changes_parks() {
+    // A record in a file, so the fix job can end through a second
+    // connection, as `yard job end` does.
+    let dir = passes_dir("ci-fix");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("yard.db");
+    let clock = Arc::new(FakeClock::new(Timestamp(1_000)));
+    let world = World {
+        passes: dir,
+        clock: clock.clone(),
+        store: Store::open(&path, clock.clone()).unwrap(),
+        github: FakeGitHub::new(),
+        jobs: FakeJobRunner::new(),
+        git: FakeGit::new(),
+    };
+    let ticket = failed_after_rerun(&world, &long_log(3));
+    let reason = "x".repeat(400);
+    let form = serde_json::json!({
+        "changed": "nothing",
+        "check": "none run",
+        "left_out": "none",
+        "weakened": "none",
+        "not_this_change": reason,
+    })
+    .to_string();
+    world.jobs.through_tool_for(&[JobKind::Fix]);
+    world.jobs.on_start(JobKind::Fix, move |key| {
+        Store::open(&path, clock)
+            .unwrap()
+            .end_job_with_form(ticket, Some(key), key, "done", &form)
+            .unwrap();
+    });
+    world.git.leave_unchanged();
+    let report = ci_park(world.run(ticket));
+    assert_eq!(report.step, Step::Fix);
+    assert_eq!(
+        report.seen,
+        format!(
+            "CI failed on ci; fix job: not this change's: {}",
+            "x".repeat(300)
+        )
+    );
+    assert_eq!(fixes(&world).len(), 1);
+    assert_eq!(world.git.pushed(), [sha("c1")]);
+}
+
+#[test]
+fn a_rerun_not_yet_possible_waits_and_one_refused_sends_the_ci_fix_round_naming_the_refusal() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world.github.open_with(CheckState::Failed);
+    world.github.answer_next_rerun(Rerun::NotYet);
+    assert_eq!(
+        world.run(ticket).outcome,
+        Outcome::Wait {
+            step: Step::WaitCi,
+            on: Wait::FailedRunNotDone,
+        }
+    );
+
+    // A refused rerun goes on as if it had failed: yardd sends its own CI
+    // fix round, whose event names the refusal (D-847-1).
+    world.github.answer_next_rerun(Rerun::Refused(
+        "403: Must have admin rights to Repository.".to_string(),
+    ));
+    world.run(ticket);
+    let events = world.store.events(ticket).unwrap();
+    let sent = events
+        .iter()
+        .find(|event| event.name == "ci_fix.sent")
+        .expect("the CI fix round");
+    assert_eq!(
+        sent.payload["refused"],
+        "403: Must have admin rights to Repository."
+    );
+    // Not retried: only one rerun was asked, and neither is recorded.
+    assert!(world.github.reruns().is_empty());
+    assert_eq!(owner_alerts(&world), Vec::<String>::new());
+    assert!(
+        !world
+            .record(ticket)
+            .iter()
+            .any(|name| name == "wait_ci.rerun")
+    );
+}

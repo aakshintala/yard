@@ -1,0 +1,201 @@
+//! Yardd's own CI fix round (repos.md, `rerun_failed_checks`; t-847): a
+//! check that failed after its rerun, with no rerun, or with a rerun GitHub
+//! refused, and whose failure is not main's, goes to one fix job with the
+//! failed logs instead of a `ci_failed` park.
+
+use super::*;
+use crate::ports::github::log_failed_tests;
+
+/// How far back a failed test on another ticket's head makes the failure
+/// shared: six hours, in milliseconds.
+pub(super) const SHARED_WINDOW_MS: i64 = 6 * 60 * 60 * 1000;
+
+impl Conductor<'_> {
+    /// The rerun step's end when no rerun of the failed checks is to come:
+    /// send yardd's one CI fix round, or park `ci_failed` with `seen` as
+    /// before it. It parks when the round was sent already since CI last
+    /// passed (the round's head failed again), or when no failed check is
+    /// an Actions job, so there is no log to send. A test that also failed
+    /// within six hours on another ticket's head that shares none of this
+    /// branch's commits parks with the shared list. `refused` is GitHub's
+    /// reason when it refused the rerun; it goes into `ci_fix.sent`.
+    pub(super) fn ci_fix_or_park(
+        &self,
+        ticket: &Ticket,
+        facts: &Facts,
+        pr: Option<&PrRead>,
+        seen: String,
+        refused: Option<String>,
+    ) -> Result<(), Halt> {
+        let step = next_step(self.shape(ticket), facts);
+        let park = |reason, seen| {
+            Err(Halt::Park(ParkReport {
+                step,
+                reason,
+                seen,
+                logs: Vec::new(),
+            }))
+        };
+        let failed: Vec<&Check> = match pr {
+            Some(PrRead::Ready(snapshot)) => snapshot
+                .checks
+                .iter()
+                .filter(|check| check.state == CheckState::Failed)
+                .collect(),
+            _ => Vec::new(),
+        };
+        let (with_log, no_log): (Vec<&Check>, Vec<&Check>) =
+            failed.iter().partition(|check| check.run.is_some());
+        // A suspect is a fact about the failure, park or round alike.
+        self.note_cache_suspect(ticket, facts, pr)?;
+        if facts.ci_fix_sent || with_log.is_empty() {
+            return park(ParkReason::CiFailed, seen);
+        }
+        let names = |checks: &[&Check]| -> Vec<String> {
+            let mut names: Vec<String> = Vec::new();
+            for check in checks {
+                if !names.contains(&check.name) {
+                    names.push(check.name.clone());
+                }
+            }
+            names
+        };
+        let (checks, no_log) = (names(&with_log), names(&no_log));
+        let commit = need(&facts.pushed, "a pushed commit")?.clone();
+        let pattern = self
+            .config()
+            .failed_test_pattern
+            .as_ref()
+            .and_then(|patterns| patterns.compile().ok());
+        let github = self.github.for_ticket(ticket.id);
+        let mut tests: Vec<String> = Vec::new();
+        for FailedLog { log, .. } in github.failed_logs(&ticket.repo, &commit)? {
+            for test in log_failed_tests(pattern.as_ref(), &log) {
+                if !tests.contains(&test) {
+                    tests.push(test);
+                }
+            }
+        }
+        // With no test name there is nothing to compare (D-847-1).
+        let (shared, elsewhere) = self.shared_failures(ticket, facts, &tests)?;
+        if !elsewhere.is_empty() {
+            let elsewhere: Vec<String> = elsewhere.iter().map(TicketId::to_string).collect();
+            return park(
+                ParkReason::CiFailed,
+                format!(
+                    "shared failure: {} also on {}",
+                    shared.join(", "),
+                    elsewhere.join(", ")
+                ),
+            );
+        }
+        // The brakes count this round as any other: the user sees the
+        // brake's park, and nothing records the round (D-847-1).
+        let all: Vec<&str> = checks.iter().chain(&no_log).map(String::as_str).collect();
+        let about = format!("(was about to send a CI fix round for {})", all.join(", "));
+        let shape = self.shape(ticket);
+        let mut rounds = shape.starting(facts);
+        rounds.stop &= facts.fix_owed.is_none();
+        if rounds.stop {
+            return Err(Halt::Park(ParkReport {
+                step: Step::RerunCi,
+                reason: shape.pipeline.rounds_limit().reason,
+                seen: format!(
+                    "round {} would start and no role has acknowledged {about}",
+                    rounds.round
+                ),
+                logs: Vec::new(),
+            }));
+        }
+        let stopped = crate::dispatcher::brake_noting(
+            self.store,
+            ticket.id,
+            &mut crate::dispatcher::Medians::new(),
+            self.config().limits.spend_factor,
+            Some(&about),
+        )?;
+        if stopped {
+            // The stop is the ticket's park; the pass ends as one that
+            // found the ticket stopped, with no error count.
+            return Err(Halt::Error(ConductorError::Port(PortError::ClaimLost {
+                port: "spend",
+                message: format!("the spend brake stopped {} {about}", ticket.id),
+            })));
+        }
+        let event = Event::CiFixSent {
+            commit,
+            checks,
+            tests,
+            no_log,
+            refused,
+        };
+        self.append(ticket.id, &event)?;
+        Ok(())
+    }
+
+    /// The `tests` that also failed, within [`SHARED_WINDOW_MS`], on the
+    /// CI of another ticket's head that shares none of this branch's
+    /// commits, as its `wait_ci.rerun` or `ci_fix.sent` named them, and the
+    /// tickets they failed on. A head shares the branch's commits when it is
+    /// in the branch's history, or holds the branch's first pushed commit.
+    /// A git read that fails counts as not shared.
+    fn shared_failures(
+        &self,
+        ticket: &Ticket,
+        facts: &Facts,
+        tests: &[String],
+    ) -> Result<(Vec<String>, Vec<TicketId>), ConductorError> {
+        let mut shared: Vec<String> = Vec::new();
+        let mut elsewhere: Vec<TicketId> = Vec::new();
+        if tests.is_empty() {
+            return Ok((shared, elsewhere));
+        }
+        let since = Timestamp(self.store.now().0 - SHARED_WINDOW_MS);
+        let worktree = facts.worktree.as_ref();
+        let first = facts.pushed_all.first();
+        let head = facts.pushed.as_ref();
+        for row in self.store.events_since(since)? {
+            if row.ticket == ticket.id {
+                continue;
+            }
+            let (commit, theirs) = match Event::from_row(&row) {
+                Ok(Event::RerunRequested { commit, tests, .. })
+                | Ok(Event::CiFixSent { commit, tests, .. }) => (commit, tests),
+                _ => continue,
+            };
+            let both: Vec<&String> = tests.iter().filter(|test| theirs.contains(test)).collect();
+            if both.is_empty() {
+                continue;
+            }
+            let related = match worktree {
+                Some(worktree) => {
+                    facts.pushed_all.contains(&commit)
+                        || head.is_some_and(|head| {
+                            self.git
+                                .is_ancestor(worktree, &commit, head)
+                                .unwrap_or(false)
+                        })
+                        || first.is_some_and(|first| {
+                            self.git
+                                .is_ancestor(worktree, first, &commit)
+                                .unwrap_or(false)
+                        })
+                }
+                None => facts.pushed_all.contains(&commit),
+            };
+            if related {
+                continue;
+            }
+            for test in both {
+                if !shared.contains(test) {
+                    shared.push(test.clone());
+                }
+            }
+            if !elsewhere.contains(&row.ticket) {
+                elsewhere.push(row.ticket);
+            }
+        }
+        elsewhere.sort();
+        Ok((shared, elsewhere))
+    }
+}

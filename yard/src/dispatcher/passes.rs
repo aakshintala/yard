@@ -534,6 +534,19 @@ pub fn brake(
     medians: &mut Medians,
     factor: u32,
 ) -> Result<bool, StoreError> {
+    brake_noting(store, ticket, medians, factor, None)
+}
+
+/// [`brake`], with `note` in the stop's payload when it stops: what yardd
+/// was about to do, as `(was about to send a CI fix round for <checks>)`
+/// (repos.md, `rerun_failed_checks`).
+pub fn brake_noting(
+    store: &Store,
+    ticket: TicketId,
+    medians: &mut Medians,
+    factor: u32,
+    note: Option<&str>,
+) -> Result<bool, StoreError> {
     let events = store.events(ticket)?;
     let last_stop = events.iter().rposition(|event| event.name == SPEND_STOPPED);
     if last_stop.is_some_and(|at| !events[at..].iter().any(|event| event.name == UNPARKED)) {
@@ -592,6 +605,10 @@ pub fn brake(
         "jobs_at_zero": spend.zero_jobs,
         "factor": factor,
     });
+    let mut payload = payload;
+    if let Some(note) = note {
+        payload["note"] = json!(note);
+    }
     store.append_event(ticket, SPEND_STOPPED, &payload)?;
     Ok(true)
 }

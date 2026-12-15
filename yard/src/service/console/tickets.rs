@@ -1012,6 +1012,12 @@ fn step_text(event: &Event) -> Option<String> {
         }
         Event::CiPassed { .. } => "CI green".to_string(),
         Event::RerunRequested { .. } => "CI failed: rerun asked".to_string(),
+        Event::CiFixSent { tests, .. } if tests.is_empty() => {
+            "CI failed again: fix round sent".to_string()
+        }
+        Event::CiFixSent { tests, .. } => {
+            format!("CI failed again: fix round sent for {}", tests.join(", "))
+        }
         Event::JobRetried { kind, .. } => format!("Job retried once: {kind}"),
         Event::JobStopped { by, .. } => format!("Job stopped by {by}"),
         Event::JobEnded { outcome, .. } => format!("Job ended: {outcome}"),
@@ -1143,7 +1149,12 @@ fn steps(read: &Read) -> Vec<Value> {
 /// recorded before `measure` counted tokens.
 fn spend_seen(payload: &Value) -> String {
     let cost = |field: &str| payload[field].as_f64().unwrap_or_default();
-    match payload["measure"].as_str() {
+    // What yardd was about to do when the brake stopped it.
+    let note = match payload["note"].as_str() {
+        Some(note) => format!(" {note}"),
+        None => String::new(),
+    };
+    let seen = match payload["measure"].as_str() {
         Some("cost") => format!(
             "${:.2} spent, {:.0}% of it estimated; the median of merged tickets is ${:.2}",
             cost("cost_usd"),
@@ -1154,7 +1165,8 @@ fn spend_seen(payload: &Value) -> String {
             "{} tokens spent; the median of merged tickets is {}",
             payload["tokens"], payload["median_tokens"]
         ),
-    }
+    };
+    seen + &note
 }
 
 fn park(store: &Store, read: &Read) -> Result<Value, StoreError> {

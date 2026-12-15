@@ -1274,3 +1274,5 @@
 1546 yard/src/worker/protocol.rs
 # t-798: the worker runs the MoveBranch call
 1806 yard/src/worker/runner.rs
+# t-847: the fix form takes not_this_change, which parks yardd's own CI fix round ci_failed
+1774 yard/src/store/handoffs.rs

@@ -299,6 +299,21 @@ pub enum Event {
         #[serde(default)]
         runs: Vec<RunAttempt>,
     },
+    /// Checks on `commit` failed after their rerun, or with no rerun, and
+    /// the failure is not main's: yardd sends one CI fix round itself
+    /// (repos.md, `rerun_failed_checks`). `checks` failed with an Actions
+    /// log, `no_log` failed with none, `tests` are the failed tests the logs
+    /// named, and `refused` is GitHub's reason when it refused the rerun.
+    #[serde(rename = "ci_fix.sent")]
+    CiFixSent {
+        commit: CommitSha,
+        checks: Vec<String>,
+        tests: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        no_log: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        refused: Option<String>,
+    },
     /// The PR conflicted with main at the CI wait or the merge step, and
     /// merging main into the branch made `commit`, the new head.
     #[serde(rename = "wait_ci.merged_main")]
