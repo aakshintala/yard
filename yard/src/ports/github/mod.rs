@@ -843,6 +843,17 @@ pub trait GitHub {
         })
     }
 
+    /// The checks that failed on `commit` of the base branch, each once: how
+    /// a head is compared with main's newest red commit once a newer commit
+    /// is still running (order.md section 4). An adapter that cannot read
+    /// them fails.
+    fn commit_failed(&self, _repo: &str, _commit: &str) -> Result<Vec<Check>, PortError> {
+        Err(PortError::NotImplemented {
+            port: "github",
+            operation: "commit_failed",
+        })
+    }
+
     /// The jobs of one attempt of a run, with their conclusions. An adapter
     /// that cannot read them fails.
     fn run_jobs(&self, _repo: &str, _run: RunAttempt) -> Result<Vec<RunJob>, PortError> {
@@ -1105,6 +1116,23 @@ impl GitHub for ForTicket<'_> {
 
     fn run_jobs(&self, repo: &str, run: RunAttempt) -> Result<Vec<RunJob>, PortError> {
         self.scoped(|github| github.run_jobs(repo, run))
+    }
+
+    fn base_commits(&self, repo: &str, n: usize) -> Result<Vec<CommitSha>, PortError> {
+        self.scoped(|github| github.base_commits(repo, n))
+    }
+
+    fn commit_main_state(
+        &self,
+        repo: &str,
+        commit: &str,
+        counted: &[String],
+    ) -> Result<BaseCi, PortError> {
+        self.scoped(|github| github.commit_main_state(repo, commit, counted))
+    }
+
+    fn commit_failed(&self, repo: &str, commit: &str) -> Result<Vec<Check>, PortError> {
+        self.scoped(|github| github.commit_failed(repo, commit))
     }
 }
 
