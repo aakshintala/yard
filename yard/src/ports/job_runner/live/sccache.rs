@@ -30,6 +30,12 @@ const START_WAIT: Duration = Duration::from_secs(30);
 #[cfg(test)]
 const START_WAIT: Duration = Duration::from_secs(3);
 
+/// The wrapper variables a test build's model job does not inherit from its
+/// caller, both for the sccache start and for the job itself: the two must
+/// agree on the wrapper.
+#[cfg(test)]
+pub(super) const CALLER_WRAPPER_NAMES: [&str; 2] = ["RUSTC_WRAPPER", "CARGO_BUILD_RUSTC_WRAPPER"];
+
 /// The environment a job's cargo runs with, by name.
 pub(super) type JobEnv = HashMap<OsString, OsString>;
 
@@ -58,7 +64,7 @@ impl LiveJobRunner {
         // test's own cargo config, so a test's model job takes its wrapper
         // from that config or its order alone.
         #[cfg(test)]
-        for name in ["RUSTC_WRAPPER", "CARGO_BUILD_RUSTC_WRAPPER"] {
+        for name in CALLER_WRAPPER_NAMES {
             env.remove(OsStr::new(name));
         }
         env.insert("PATH".into(), self.config.path.clone());
