@@ -30,7 +30,7 @@ Three break-glass pages stay, served by `yardd` from plain HTML with no framewor
 | Page | What it does |
 |---|---|
 | `/enrol` | Trades a one-time code from `yard owner enroll` for a passkey on this device, as today |
-| `/pause` (not built, t-789) | Passkey sign-in, then launching's state in one line ("Running", or "Paused by <who> since <time>: <reason>"), Pause with an optional reason (`POST /api/actions/pause`) and Resume (`POST /api/actions/resume`, with its confirm step) |
+| `/pause` | Passkey sign-in (the page itself, without a session), then launching's state in one line ("Running", or "Paused by <who> since <time>: <reason>"), Pause with an optional reason (`POST /api/actions/pause`) and Resume (`POST /api/actions/resume`, with its confirm step) |
 | `/files/{id}` | The file viewer (Files on a post), which the app opens in the browser |
 
 The API, the fixtures and `contract.sh` stay: the app's tests read the fixtures.
