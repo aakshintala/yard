@@ -1254,6 +1254,8 @@
 1572 yard/src/ports/git/fake.rs
 # t-798: the push takes the last push of the ticket as the only remote head a rewritten head may be rebuilt on (the Push call carries it)
 1537 yard/src/worker/protocol.rs
+# t-657: its conductor Config literal names flake and file_flake_tickets
+2896 yard/tests/job_end.rs
 # t-789: the break-glass /pause page's route; its page and script live in console/actions.rs
 1786 yard/src/service/console.rs
 # t-728: the measure_build field in a test config put job_end.rs one line over

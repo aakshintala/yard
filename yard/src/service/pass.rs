@@ -212,6 +212,7 @@ pub(super) fn conductor_config(
         receipt_days: settings.map_or(0, |repo| repo.receipt_days),
         pipelines: config.repo_pipelines(repo),
         merge_check: settings.and_then(|repo| repo.merge_check.clone()),
+        merge_method: settings.map(|repo| repo.merge_method).unwrap_or_default(),
         merge_lock_lease: config.merge_lock_lease(),
         rerun_failed_checks: settings.is_none_or(|repo| repo.rerun_failed_checks),
         pull_requests: settings
@@ -230,6 +231,8 @@ pub(super) fn conductor_config(
         second_review: settings.and_then(|repo| repo.second_review_gate()),
         close_issue: settings.map(|repo| repo.close_issue).unwrap_or_default(),
         limits: config.limits,
+        flake: settings.map(|repo| repo.flake).unwrap_or_default(),
+        file_flake_tickets: settings.is_none_or(|repo| repo.file_flake_tickets),
     }
 }
 
