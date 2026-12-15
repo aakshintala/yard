@@ -158,6 +158,8 @@ fn landed(st: &mut State, id: u64, answer: Result<Sent, WriteError>) {
     if *st.nav.top() == id {
         super::back(st);
     }
+    // The sheet opened from a park card in a thread says so there.
+    super::owner_cards::sheet_landed(st, page, &said);
     if let Some((_, Screen::Ticket(t))) = st.screens.iter_mut().find(|(i, _)| *i == page) {
         t.line = Some(said);
     }
