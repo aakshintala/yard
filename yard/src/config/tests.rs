@@ -466,7 +466,7 @@ fn a_full_config_parses_and_relative_paths_follow_the_file() {
     assert_eq!(service.host, "lane-host");
     assert_eq!((service.tick_secs, service.wait_secs), (30, 60));
     assert_eq!(service.backup_dir, PathBuf::from("etc/backups"));
-    assert_eq!((service.backup_secs, service.backup_keep), (3_600, 24));
+    assert_eq!((service.backup_secs, service.backup_keep), (3_600, 6));
     assert_eq!(
         (service.worker_lease_secs, service.host_alert_secs),
         (7_200, 3_600)
@@ -507,6 +507,23 @@ fn red_main_holds_merges_loads_and_defaults_to_true() {
     assert_ne!(off, text);
     let config = Config::parse(&off, Path::new("")).unwrap();
     assert!(!config.repos["example/widgets"].red_main_holds_merges);
+}
+
+/// `rerun_failed_checks` loads, default `true` (repos.md section 2).
+#[test]
+fn rerun_failed_checks_loads_and_defaults_to_true() {
+    let text = testing::text("yard.db");
+    let config = Config::parse(&text, Path::new("")).unwrap();
+    assert!(config.repos["example/widgets"].rerun_failed_checks);
+
+    let off = text.replacen(
+        "main_checks = [\"ci\"]\n",
+        "main_checks = [\"ci\"]\nrerun_failed_checks = false\n",
+        1,
+    );
+    assert_ne!(off, text);
+    let config = Config::parse(&off, Path::new("")).unwrap();
+    assert!(!config.repos["example/widgets"].rerun_failed_checks);
 }
 
 /// F9: `pull_requests` loads with its defaults, a full table loads, and
@@ -1069,6 +1086,8 @@ fn a_deep_path_prefix_matches_whole_components_only() {
         export: Export::default(),
         release_hold: None,
         red_main_holds_merges: true,
+        close_issue: Default::default(),
+        rerun_failed_checks: true,
         pull_requests: PullRequests::default(),
         second_review: None,
         lanes: None,

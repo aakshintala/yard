@@ -87,6 +87,7 @@ fn one_ticket_from_open_pr_to_merge_logs_twenty_seven_calls() {
             merge: Default::default(),
             receipt_days: 0,
             merge_lock_lease: std::time::Duration::from_secs(60),
+            rerun_failed_checks: true,
             pull_requests: Default::default(),
             check_timeout: std::time::Duration::from_secs(1800),
             pipelines: Default::default(),
@@ -98,6 +99,7 @@ fn one_ticket_from_open_pr_to_merge_logs_twenty_seven_calls() {
             dispatch_stop_after: 5,
             failed_test_pattern: None,
             second_review: None,
+            close_issue: Default::default(),
             limits: Default::default(),
         },
     };

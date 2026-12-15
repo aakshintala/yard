@@ -70,6 +70,7 @@ pub fn poll(
     let Some(settings) = config.repos.get(repo) else {
         return Ok(polled);
     };
+    let triage = config.repo_triage(repo);
     let since = store.poll_since(repo, settings.only_label.as_deref())?;
     let issues = github.issues_since(repo, since.as_deref())?;
     let mut cursor = since;
@@ -93,7 +94,7 @@ pub fn poll(
         }
         let id = match store.ticket_for_issue(repo, issue.number)? {
             Some(id) => id,
-            None => match filed_here(store, github, repo, issue, filing.as_deref())? {
+            None => match filed_here(store, settings, github, repo, issue, filing.as_deref())? {
                 Some(id) => id,
                 None if found.state == IssueState::Closed => {
                     let comments = github.issue_comments(repo, issue.number)?;
@@ -101,9 +102,8 @@ pub fn poll(
                     continue;
                 }
                 None => {
-                    let imported = polled_ticket(settings, repo, issue);
-                    let Some(ticket) = store.import_ticket(&imported, &settings.import.triage)?
-                    else {
+                    let imported = polled_ticket(settings, repo, triage, issue);
+                    let Some(ticket) = store.import_ticket(&imported, triage)? else {
                         continue;
                     };
                     polled.made.push(ticket.id);
@@ -111,7 +111,7 @@ pub fn poll(
                 }
             },
         };
-        if let Some(topic) = ticketed(store, settings, github, repo, id, found, clean)? {
+        if let Some(topic) = ticketed(store, settings, triage, github, repo, id, found, clean)? {
             polled.topics.push(topic);
         }
     }
@@ -193,9 +193,11 @@ pub fn quiet_close(
 
 /// Bring one issue that has a ticket into the store, and put yard's side
 /// back on the issue. Returns the topic opened with outside comments.
+#[allow(clippy::too_many_arguments)]
 fn ticketed(
     store: &Store,
     settings: &Repo,
+    triage: &str,
     github: &dyn GitHub,
     repo: &str,
     id: TicketId,
@@ -243,7 +245,7 @@ fn ticketed(
         {
             store.reopen_quiet(id, YARDD)?;
         }
-        outside_topic(store, settings, &store.ticket(id)?, issue, &new)
+        outside_topic(store, settings, triage, &store.ticket(id)?, issue, &new)
     })?;
     let mut ticket = store.ticket(id)?;
     // An internal ticket is never published, whatever issue number it holds.
@@ -301,7 +303,7 @@ fn ticketed(
                 .0;
         }
     } else if edited {
-        keep_replaced(store, settings, repo, id, issue, &found.updated_at)?;
+        keep_replaced(store, triage, repo, id, issue, &found.updated_at)?;
     }
     write_back(github, settings, repo, issue, &ticket, clean)?;
     store.set_published(id, &published(&ticket))?;
@@ -339,6 +341,7 @@ fn fenced(settings: &Repo, labels: &[String]) -> bool {
 /// only yard's own login filed the real one.
 fn filed_here(
     store: &Store,
+    settings: &Repo,
     github: &dyn GitHub,
     repo: &str,
     issue: &Issue,
@@ -351,7 +354,15 @@ fn filed_here(
     else {
         return Ok(None);
     };
-    link_filed(store, github, repo, id, issue.number, &held(issue))?;
+    link_filed(
+        store,
+        settings,
+        github,
+        repo,
+        id,
+        issue.number,
+        &held(issue),
+    )?;
     Ok(Some(id))
 }
 
@@ -361,13 +372,14 @@ fn filed_here(
 /// linked, and the next sync finds the issue by its word and closes it.
 fn link_filed(
     store: &Store,
+    settings: &Repo,
     github: &dyn GitHub,
     repo: &str,
     id: TicketId,
     issue: IssueNumber,
     written: &Published,
 ) -> Result<(), SyncError> {
-    close_filed(store, github, repo, &store.ticket(id)?, issue)?;
+    close_filed(store, settings, github, repo, &store.ticket(id)?, issue)?;
     store.set_issue(id, issue, written)?;
     Ok(())
 }
@@ -475,28 +487,60 @@ fn close_from_github(store: &Store, id: TicketId, found: &PolledIssue) -> Result
 
 /// How the issue of a closed ticket closes: done if the ticket merged.
 fn close_how(store: &Store, id: TicketId) -> Result<IssueClose, SyncError> {
-    Ok(
-        match store
-            .events(id)?
-            .iter()
-            .any(|event| event.name == "merge.done")
-        {
-            true => IssueClose::Completed,
-            false => IssueClose::NotPlanned,
-        },
-    )
+    Ok(match merged(store, id)? {
+        true => IssueClose::Completed,
+        false => IssueClose::NotPlanned,
+    })
+}
+
+/// The ticket merged.
+fn merged(store: &Store, id: TicketId) -> Result<bool, SyncError> {
+    Ok(store
+        .events(id)?
+        .iter()
+        .any(|event| event.name == "merge.done"))
+}
+
+/// The resolution note of a closed ticket, as the close steps word it.
+fn resolution_note(store: &Store, id: TicketId, merged: bool) -> Result<String, SyncError> {
+    let done = store
+        .events(id)?
+        .into_iter()
+        .rev()
+        .find(|event| event.name == "merge.done");
+    let pr = done.as_ref().and_then(|event| event.payload["pr"].as_u64());
+    let commit = done
+        .as_ref()
+        .and_then(|event| event.payload["commit"].as_str().map(str::to_string));
+    Ok(match (merged, pr, commit) {
+        (false, _, _) => "Closed without a merge.".to_string(),
+        (_, Some(pr), Some(commit)) => format!("Resolved by #{pr}, merged as {commit}."),
+        (_, Some(pr), None) => format!("Resolved by #{pr}."),
+        (_, None, _) => "Resolved.".to_string(),
+    })
 }
 
 /// An issue just filed for `ticket`: closed at once when the ticket closed
-/// before its issue was filed.
+/// before its issue was filed, unless the repo's `close_issue` leaves it
+/// open. Then nothing is recorded, so later polls leave it open too.
 fn close_filed(
     store: &Store,
+    settings: &Repo,
     github: &dyn GitHub,
     repo: &str,
     ticket: &Ticket,
     issue: IssueNumber,
 ) -> Result<(), SyncError> {
-    if ticket.state == TicketState::Closed {
+    if ticket.state != TicketState::Closed {
+        return Ok(());
+    }
+    let merged = merged(store, ticket.id)?;
+    // The conductor finished closing the ticket while it had no issue, so
+    // the note is posted here whichever way the key goes (D-654-1).
+    let marker = format!("<!-- yard:resolution {} -->", ticket.id);
+    let note = resolution_note(store, ticket.id, merged)?;
+    github.post_resolution(repo, issue, &marker, &note)?;
+    if settings.close_issue.closes(merged) {
         github.close_issue(repo, issue, close_how(store, ticket.id)?)?;
         // Recorded as the close steps record it, so the poll keeps the issue
         // closed if someone reopens it.
@@ -560,6 +604,7 @@ const YARD_MARK: &str = "<!-- yard:";
 fn outside_topic(
     store: &Store,
     settings: &Repo,
+    triage: &str,
     ticket: &Ticket,
     issue: &Issue,
     new: &[&IssueComment],
@@ -587,7 +632,7 @@ fn outside_topic(
     }
     let headline = outside_comments_headline(issue.number);
     Ok(Some(triage_topic(
-        store, settings, ticket.id, body, &headline,
+        store, triage, ticket.id, body, &headline,
     )?))
 }
 
@@ -595,7 +640,7 @@ fn outside_topic(
 /// text in `body` and `headline` for a brief to show.
 fn triage_topic(
     store: &Store,
-    settings: &Repo,
+    triage: &str,
     ticket: TicketId,
     body: String,
     headline: &str,
@@ -603,7 +648,7 @@ fn triage_topic(
     let post = store.new_post_headed(
         &NewPost {
             sender: YARDD.to_string(),
-            addressee: Some(settings.import.triage.clone()),
+            addressee: Some(triage.to_string()),
             kind: PostKind::Note,
             ticket: Some(ticket),
             reply_to: None,
@@ -621,7 +666,7 @@ fn triage_topic(
 /// row and posts nothing more.
 fn keep_replaced(
     store: &Store,
-    settings: &Repo,
+    triage: &str,
     repo: &str,
     ticket: TicketId,
     issue: &Issue,
@@ -641,7 +686,7 @@ fn keep_replaced(
         );
         triage_topic(
             store,
-            settings,
+            triage,
             ticket,
             body,
             &replaced_text_headline(issue.number),
@@ -743,7 +788,14 @@ pub fn publish(
         }
         filed?;
     }
-    publish_changes(store, settings, github, repo, clean)
+    publish_changes(
+        store,
+        settings,
+        config.repo_triage(repo),
+        github,
+        repo,
+        clean,
+    )
 }
 
 /// How long one sync's claim on filing a ticket's issue holds, if the sync
@@ -779,7 +831,15 @@ fn file_issue(
                 }
                 let mut issue = earlier.issue;
                 issue.body = split_mark(&issue.body).0.to_string();
-                link_filed(store, github, repo, id, issue.number, &held(&issue))?;
+                link_filed(
+                    store,
+                    settings,
+                    github,
+                    repo,
+                    id,
+                    issue.number,
+                    &held(&issue),
+                )?;
                 return Ok(());
             }
             word
@@ -803,7 +863,15 @@ fn file_issue(
         labels,
         milestone: ticket.milestone.clone(),
     })?;
-    link_filed(store, github, repo, id, issue, &published(&ticket))?;
+    link_filed(
+        store,
+        settings,
+        github,
+        repo,
+        id,
+        issue,
+        &published(&ticket),
+    )?;
     Ok(())
 }
 
@@ -811,6 +879,7 @@ fn file_issue(
 fn publish_changes(
     store: &Store,
     settings: &Repo,
+    triage: &str,
     github: &dyn GitHub,
     repo: &str,
     clean: Clean<'_>,
@@ -866,7 +935,7 @@ fn publish_changes(
             }
             keep_replaced(
                 store,
-                settings,
+                triage,
                 repo,
                 ticket.id,
                 &remote.issue,
@@ -902,3 +971,6 @@ fn publish_changes(
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod close_issue_tests;

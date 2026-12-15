@@ -97,6 +97,8 @@ pub struct Thread {
     quoting: Option<u64>,
     /// What the owner has done to the thread's question, form and permission cards.
     pub(super) cards: super::cards::Cards,
+    /// The controls on `yardd`'s cards to the owner: a write out, and what the last came to.
+    pub(super) owner: super::owner_cards::Owner,
 }
 
 pub enum Read {
@@ -320,6 +322,7 @@ fn open_with(st: &mut State, origin: String, id: u64, title: String, find: Optio
         find,
         quoting: None,
         cards,
+        owner: Default::default(),
     };
     super::open_thread(st, Screen::Thread(thread), tx);
     refresh(st, id);
@@ -1157,6 +1160,9 @@ fn post(t: &Thread, p: &Post, grouped: bool, k: &Kit) -> El {
         (_, None, Some(perm)) => cards::permission(t, p, perm, k),
         _ => body(t, p, k),
     };
+    if let Some(c) = super::owner_cards::controls(t, p, k) {
+        said = said.child(c);
+    }
     if let Some(files) = image::on_post(&t.origin, &p.files, k) {
         said = said.child(files);
     }

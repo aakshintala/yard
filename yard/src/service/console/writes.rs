@@ -78,6 +78,9 @@ pub enum Target {
     /// `POST /api/passkeys/{id}`: rename or remove a passkey. `Console`
     /// answers it, not [`run`].
     Passkey(String),
+    /// `POST /api/needs-you/dismiss`: the owner takes alerts out of Needs
+    /// you (console-api.md, Needs you, Dismiss). A session write.
+    Dismiss,
 }
 
 impl Target {
@@ -97,6 +100,7 @@ impl Target {
             ["files", id] => return Some(Target::File(id.to_string())),
             ["permissions", id] => return Some(Target::Permission(id.to_string())),
             ["passkeys", id] => return Some(Target::Passkey(id.to_string())),
+            ["needs-you", "dismiss"] => return Some(Target::Dismiss),
             _ => {}
         }
         let [base, id, action] = parts[..] else {
@@ -342,6 +346,13 @@ struct Mute {
 #[serde(deny_unknown_fields)]
 struct Hidden {
     hidden: bool,
+}
+
+/// `POST /api/needs-you/dismiss`: the alert roots to dismiss.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Dismiss {
+    topics: Vec<i64>,
 }
 
 /// `POST /api/works/{slug}/hidden`: `yard work hide` or `show` by `owner`
@@ -665,6 +676,15 @@ pub fn run(
             Ok((json!({ "ok": true, "text": "Renamed" }), Some(event.id)))
         }
         Target::Hidden(slug) => hidden_write(store, slug, body),
+        Target::Dismiss => {
+            let Dismiss { topics } = parse(body)?;
+            let dismissed = store.dismiss_alerts(&topics)?;
+            let text = format!("Dismissed {dismissed} alerts");
+            Ok((
+                json!({ "ok": true, "text": text, "dismissed": dismissed }),
+                None,
+            ))
+        }
         Target::Mute(id) => {
             let Mute { muted } = parse(body)?;
             store.set_muted(post_id(id)?, OWNER, muted)?;
