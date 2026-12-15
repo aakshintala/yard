@@ -48,7 +48,7 @@ Operating settings, the whole list:
 | `waits.alert_after_minutes`, `waits.ci_minutes`, `parks.absent_minutes`, `service.host_alert_secs`, `repos.<name>.ci_start_minutes` | The file's | At least 1 |
 | `service.lane_wait_move_secs` | 1800 | 0, which turns the move off, or 300 to 86400. How long a placed ticket waits for a lane on its host before `yardd` moves it to a host with a free one (parks.md section 3, Moved after a lane wait) |
 | `limits.pass_errors` | 3 | 1 to 20. Errors in a row before `pass_failed`. A role may only lower it |
-| `limits.no_progress` | 3 | 2 to 20. Equal events in a row before `no_progress`. A `fix.done` with the same head and claims as the one before is equal, whatever its job and round, and the verify and review events between two fixes do not break the run (t-803). A role may only lower it |
+| `limits.no_progress` | 3 | 2 to 20. Equal events in a row before `no_progress`. A `fix.done` with the same head and claims as the one before is equal, whatever its job and round, and the verify and review events between two fixes do not break the run (t-803). That many check results in a row on one head with only wip saves and job bookkeeping between them park too (t-762). A role may only lower it |
 | `limits.merge_refusals` | 5 | 1 to 50. A role may only lower it |
 | `limits.spend_factor` | 3 | 1 to 20. The spend brake's multiple. A role may only lower it: a higher value lets spend run longer before the stop |
 | `limits.saved_work_days` | 30 | At least 1. A role may only raise it: a lower value deletes saved work sooner |

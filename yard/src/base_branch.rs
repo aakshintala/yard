@@ -127,7 +127,11 @@ mod tests {
     /// it with its reason.
     const ALLOWED: &[(&str, &str, &str)] = &[
         // The adapter's default; every caller with a repo sets `main`.
-        ("ports/git/live.rs", "main: \"main\".to_string()", "default"),
+        (
+            "ports/git/live/plumbing.rs",
+            "main: \"main\".to_string()",
+            "default",
+        ),
         // `live_ports` with no ticket, or one in a repo the config does not
         // name: nothing runs that reads the base branch.
         (
