@@ -312,6 +312,272 @@ fn a_failed_copy_leaves_the_installed_mac_app() {
     std::fs::remove_dir_all(dir).ok();
 }
 
+/// What `install_over_app` ran: the script's output, and the calls the stubs logged, in order.
+struct Ran {
+    out: std::process::Output,
+    calls: Vec<String>,
+}
+
+/// Runs `install_mac` over an installed app (marked by `Contents/old-marker`; the new copy has no
+/// marker). `stubs` are the programs on `PATH`, as shell bodies, over `ditto`'s copy; each logs
+/// its calls with `log` to `$LOG`. `before` is Python run before the install, with `install`
+/// imported, to replace its clock or `run`. A refusal exits 1 with its problems on stderr, as
+/// `main` does.
+fn install_over_app(dir: &Path, stubs: &[(&str, String)], before: &str) -> Ran {
+    use std::os::unix::fs::PermissionsExt;
+    let dest = dir.join("Yard.app");
+    write_app(&dest);
+    std::fs::write(dest.join("Contents/old-marker"), "").unwrap();
+    let new = dir.join("new");
+    write_app(&new);
+    let bin = dir.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let log = dir.join("calls.log");
+    // `ditto` logs whether the app was still running when it copied.
+    let mut all = vec![(
+        "ditto",
+        "log ditto $([ -e '$RUN' ] && echo while-running); cp -R \"$1\" \"$2\"".to_string(),
+    )];
+    all.extend(stubs.iter().map(|(n, b)| (*n, b.clone())));
+    for (name, body) in all {
+        let f = bin.join(name);
+        let body = body.replace("$RUN", &dir.join("running").display().to_string());
+        std::fs::write(
+            &f,
+            format!(
+                "#!/bin/sh\nlog() {{ echo \"$*\" >> '{}'; }}\n{body}\n",
+                log.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let code = format!(
+        "import sys, pathlib, subprocess\nsys.path.insert(0, {app:?})\nimport install\n\
+         install.MAC_DEST = pathlib.Path({dest:?})\n{before}\n\
+         try:\n    install.install_mac(pathlib.Path({new:?}), {{'bundle_id': 'org.test.yard'}})\n\
+         except install.Refused as e:\n    print(*e.problems, file=sys.stderr)\n    sys.exit(1)\n",
+        app = app_dir().to_str().unwrap(),
+        dest = dest.to_str().unwrap(),
+        new = new.to_str().unwrap(),
+    );
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let out = Command::new("python3")
+        .args(["-c", &code])
+        .env("PATH", path)
+        .output()
+        .unwrap();
+    let calls = std::fs::read_to_string(&log)
+        .unwrap_or_default()
+        .lines()
+        .map(String::from)
+        .collect();
+    Ran { out, calls }
+}
+
+/// A `pgrep` that reports the app while `$RUN` exists, and logs the pattern it was given.
+const PGREP: &str = "log pgrep \"$@\"; [ -e '$RUN' ]";
+
+/// Python that replaces the clock and the pause with a fake one that the pause advances, so the
+/// wait runs with no time passing, and prints the fake time at the end.
+const FAKE_CLOCK: &str = "t = [0.0]\ninstall.CLOCK = lambda: t[0]\n\
+     def nap(s):\n    t[0] += s\ninstall.SLEEP = nap\n\
+     import atexit\natexit.register(lambda: print('elapsed', t[0]))\n";
+
+/// Installing over a running app asks it to quit first, replaces the bundle only once it is
+/// gone, and opens the new copy last (t-827). The stubs keep state: `pgrep` finds the app while
+/// `$RUN` exists and only `osascript`'s quit request removes it, and each call logs what it saw.
+#[test]
+fn an_install_over_a_running_app_quits_replaces_and_opens_in_that_order() {
+    let dir = scratch("running");
+    std::fs::write(dir.join("running"), "").unwrap();
+    let stubs = [
+        ("pgrep", PGREP.to_string()),
+        (
+            "osascript",
+            "log osascript \"$@\"; rm -f '$RUN'".to_string(),
+        ),
+        (
+            "open",
+            "log open \"$@\" marker=$([ -e \"$1/Contents/old-marker\" ] && echo old || echo new)"
+                .to_string(),
+        ),
+    ];
+    let ran = install_over_app(&dir, &stubs, "");
+    assert!(
+        ran.out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&ran.out.stderr)
+    );
+    let dest = dir.join("Yard.app");
+    let exe = dest.join("Contents/MacOS/yard-app");
+    // The calls that are not lookups, in order: quit while running, copy with it gone, open the
+    // new bundle in place.
+    let acts: Vec<&str> = ran
+        .calls
+        .iter()
+        .filter(|c| !c.starts_with("pgrep"))
+        .map(String::as_str)
+        .collect();
+    assert_eq!(
+        acts,
+        [
+            "osascript -e tell application id \"org.test.yard\" to quit",
+            "ditto",
+            &format!("open {} marker=new", dest.display()),
+        ],
+        "calls: {:?}",
+        ran.calls
+    );
+    // The lookup is by the installed executable's path, not the process name.
+    assert!(
+        ran.calls
+            .iter()
+            .any(|c| c.starts_with("pgrep") && c.ends_with(&exe.display().to_string())),
+        "calls: {:?}",
+        ran.calls
+    );
+    assert!(!dest.join("Contents/old-marker").exists());
+    std::fs::remove_dir_all(dir).ok();
+}
+
+/// With the app not running the install goes straight on: no quit request, and nothing opened.
+#[test]
+fn an_install_with_the_app_not_running_goes_straight_on() {
+    let dir = scratch("not-running");
+    let stubs = [
+        ("pgrep", PGREP.to_string()),
+        ("osascript", "log osascript".to_string()),
+        ("open", "log open".to_string()),
+    ];
+    let ran = install_over_app(&dir, &stubs, "");
+    assert!(
+        ran.out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&ran.out.stderr)
+    );
+    assert!(
+        ran.calls
+            .iter()
+            .all(|c| !c.starts_with("osascript") && !c.starts_with("open")),
+        "a quit or open with the app not running: {:?}",
+        ran.calls
+    );
+    assert!(
+        !dir.join("Yard.app/Contents/old-marker").exists(),
+        "the new copy was not installed"
+    );
+    std::fs::remove_dir_all(dir).ok();
+}
+
+/// An app still running after the wait stops the install with status 1 and says so, and the
+/// installed bundle is left as it was (D-827-1). The install never kills it. The clock is a fake
+/// one that the polling pause advances, so the 10 seconds pass at once and are read off it.
+#[test]
+fn an_app_that_does_not_quit_stops_the_install_and_keeps_its_bundle() {
+    let dir = scratch("still-running");
+    std::fs::write(dir.join("running"), "").unwrap();
+    let stubs = [
+        ("pgrep", PGREP.to_string()),
+        // A quit request the app ignores: it stays running.
+        ("osascript", "log osascript \"$@\"".to_string()),
+        ("open", "log open".to_string()),
+    ];
+    let ran = install_over_app(&dir, &stubs, FAKE_CLOCK);
+    assert_eq!(ran.out.status.code(), Some(1));
+    let err = String::from_utf8_lossy(&ran.out.stderr);
+    assert!(
+        err.contains(
+            "Yard is still running and did not quit; quit it, then run install.py mac again"
+        ),
+        "{err}"
+    );
+    let said = String::from_utf8_lossy(&ran.out.stdout);
+    assert!(
+        said.contains("elapsed 10.0"),
+        "the wait was not the 10 seconds: {said}"
+    );
+    let acts: Vec<&String> = ran
+        .calls
+        .iter()
+        .filter(|c| !c.starts_with("pgrep"))
+        .collect();
+    assert_eq!(
+        acts,
+        ["osascript -e tell application id \"org.test.yard\" to quit"],
+        "one quit request and nothing copied or opened"
+    );
+    assert!(
+        dir.join("Yard.app/Contents/old-marker").exists(),
+        "the installed bundle was replaced"
+    );
+    assert!(!dir.join("Yard.app.installing").exists());
+    assert!(!dir.join("Yard.app.old").exists());
+    std::fs::remove_dir_all(dir).ok();
+}
+
+/// A quit request that never gets an answer (a hung app does not reply to the Apple event) is
+/// cut off by the same 10 seconds, so the install exits 1 instead of waiting on `osascript`.
+/// `run` is wrapped to record the time limit it gives `osascript`, and to time out as a hung
+/// request would.
+#[test]
+fn a_quit_request_that_gets_no_answer_is_cut_off_by_the_wait() {
+    let dir = scratch("hung-quit");
+    std::fs::write(dir.join("running"), "").unwrap();
+    let stubs = [
+        ("pgrep", PGREP.to_string()),
+        ("osascript", "log osascript".to_string()),
+        ("open", "log open".to_string()),
+    ];
+    let before = format!(
+        "{FAKE_CLOCK}real = install.run\n\
+         def hung(*cmd, **kw):\n    if cmd[0] == 'osascript':\n\
+         \x20       print('limit', kw.get('timeout'))\n\
+         \x20       t[0] += kw['timeout']\n\
+         \x20       raise subprocess.TimeoutExpired(cmd, kw['timeout'])\n\
+         \x20   return real(*cmd, **kw)\n\
+         install.run = hung\n"
+    );
+    let ran = install_over_app(&dir, &stubs, &before);
+    assert_eq!(ran.out.status.code(), Some(1));
+    let said = String::from_utf8_lossy(&ran.out.stdout);
+    assert!(said.contains("limit 10.0"), "no limit on the quit: {said}");
+    // The request used the whole wait, so there was nothing left to poll for.
+    assert!(said.contains("elapsed 10.0"), "{said}");
+    assert!(
+        String::from_utf8_lossy(&ran.out.stderr).contains("did not quit"),
+        "{}",
+        String::from_utf8_lossy(&ran.out.stderr)
+    );
+    assert!(dir.join("Yard.app/Contents/old-marker").exists());
+    std::fs::remove_dir_all(dir).ok();
+}
+
+/// When the new copy cannot be opened after it is installed, the install fails: it does not
+/// report success with no instance running.
+#[test]
+fn a_failed_relaunch_fails_the_install() {
+    let dir = scratch("open-fails");
+    std::fs::write(dir.join("running"), "").unwrap();
+    let stubs = [
+        ("pgrep", PGREP.to_string()),
+        ("osascript", "rm -f '$RUN'".to_string()),
+        ("open", "echo 'no such app' >&2; exit 1".to_string()),
+    ];
+    let ran = install_over_app(&dir, &stubs, "");
+    assert_eq!(ran.out.status.code(), Some(1));
+    let err = String::from_utf8_lossy(&ran.out.stderr);
+    assert!(
+        err.contains("did not open") && err.contains("no such app"),
+        "{err}"
+    );
+    assert!(
+        !dir.join("Yard.app/Contents/old-marker").exists(),
+        "the bundle was installed first"
+    );
+    std::fs::remove_dir_all(dir).ok();
+}
+
 /// An install that stopped between its two renames left the working app as `Yard.app.old` and
 /// nothing in place; the next install, even when its copy fails, puts the working app back.
 #[test]
