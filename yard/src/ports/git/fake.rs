@@ -32,6 +32,8 @@ pub struct FakeGit {
     fail_commit: Cell<bool>,
     /// The next `push` fails as GitHub refuses a workflow push.
     refuse_workflow_push: Cell<bool>,
+    /// The next `push` fails as a network error would, pushing nothing.
+    fail_push: Cell<bool>,
     merge_main: RefCell<MergeMain>,
     /// How many `merge_main` calls still find main in the branch before
     /// `merge_main` holds; see [`FakeGit::set_merge_main_after`].
@@ -72,6 +74,8 @@ pub struct FakeGit {
     workflow_files: RefCell<Vec<WorkflowFile>>,
     /// The remote branch's head `workflow_files` read: `None`, no branch.
     remote_head: RefCell<Option<CommitSha>>,
+    /// The commit the next push rebuilds the head as, on the remote head.
+    rebuild: RefCell<Option<CommitSha>>,
     /// The workflow paths a close's saved commit changes. GitHub refuses
     /// the save of each one the closed ref does not hold yet.
     closed_workflows: RefCell<Vec<String>>,
@@ -210,6 +214,7 @@ impl FakeGit {
             fail_wip: Cell::new(0),
             real: RefCell::new(None),
             refuse_workflow_push: Cell::new(false),
+            fail_push: Cell::new(false),
             fail_commit: Cell::new(false),
             merge_main: RefCell::new(MergeMain::UpToDate),
             merge_main_after: Cell::new(0),
@@ -234,6 +239,7 @@ impl FakeGit {
             workflows: RefCell::new(Vec::new()),
             workflow_files: RefCell::new(Vec::new()),
             remote_head: RefCell::new(None),
+            rebuild: RefCell::new(None),
             closed_workflows: RefCell::new(Vec::new()),
             closed_held: RefCell::new(Vec::new()),
             bundles: RefCell::new(Vec::new()),
@@ -337,6 +343,12 @@ impl FakeGit {
     /// workflow from a token without `workflows`.
     pub fn refuse_next_push_for_workflows(&self) {
         self.refuse_workflow_push.set(true);
+    }
+
+    /// Make the next `push` fail as a network error does: nothing is pushed
+    /// and the branch is not moved.
+    pub fn fail_next_push(&self) {
+        self.fail_push.set(true);
     }
 
     /// Make the next `commit` fail, as a hook that refuses it.
@@ -458,6 +470,13 @@ impl FakeGit {
     /// for a branch not on the remote.
     pub fn set_remote_head(&self, head: Option<&str>) {
         *self.remote_head.borrow_mut() = head.map(|head| CommitSha(head.to_string()));
+    }
+
+    /// The next push rebuilds the head as `commit` on the remote head, as
+    /// the live push does with a head that rewrote the pushed one: the
+    /// branch moves to `commit`, and `commit` is what is pushed.
+    pub fn rebuild_next_push(&self, commit: CommitSha) {
+        *self.rebuild.borrow_mut() = Some(commit);
     }
 
     /// The workflow paths a close's saved commit changes from now on.
@@ -1129,13 +1148,23 @@ impl Git for FakeGit {
         Ok(head)
     }
 
-    fn push(&self, worktree: &Worktree) -> Result<CommitSha, PortError> {
+    fn push(
+        &self,
+        worktree: &Worktree,
+        _own_last_push: Option<&CommitSha>,
+    ) -> Result<CommitSha, PortError> {
         if let Some(branch) = self.tracking.borrow().get(&worktree.branch)
             && self.missing.borrow().contains(branch)
         {
             return Err(PortError::BranchMissing {
                 port: "git",
                 message: format!("the branch `{branch}` is not on the remote"),
+            });
+        }
+        if self.fail_push.replace(false) {
+            return Err(PortError::Failed {
+                port: "git",
+                message: "git push failed: network error".to_string(),
             });
         }
         if self.refuse_workflow_push.replace(false) {
@@ -1146,12 +1175,28 @@ impl Git for FakeGit {
                     .to_string(),
             });
         }
-        let head = self.head.borrow().clone().ok_or(PortError::Failed {
+        let mut head = self.head.borrow().clone().ok_or(PortError::Failed {
             port: "git",
             message: "nothing to push: the branch has no commit".to_string(),
         })?;
+        if let Some(rebuilt) = self.rebuild.borrow_mut().take() {
+            if let Some(remote) = self.remote_head.borrow().clone() {
+                self.parents.borrow_mut().insert(rebuilt.clone(), remote);
+            }
+            head = rebuilt;
+        }
         self.pushed.borrow_mut().push(head.clone());
         Ok(head)
+    }
+
+    fn move_branch(
+        &self,
+        _worktree: &Worktree,
+        _from: &CommitSha,
+        to: &CommitSha,
+    ) -> Result<(), PortError> {
+        self.set_head(to.clone());
+        Ok(())
     }
 
     /// A `Merged` commit already at the head is `UpToDate`: main is in it.

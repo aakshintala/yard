@@ -38,6 +38,8 @@ mod github_calls;
 mod guard;
 mod handoffs;
 mod helpers;
+mod host_serving;
+pub use host_serving::{SERVES_NONE_AFTER_MS, serves_none_condition, serves_none_host};
 mod host_workers;
 mod import;
 mod improve;
