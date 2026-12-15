@@ -207,6 +207,7 @@ fn every_screen(size: (f32, f32)) -> Vec<(&'static str, Runtime<State>)> {
     });
     settled(&mut rt);
     out.push(("ticket-sheet", rt));
+    out.push(("text-size", settings(&["settings-text-size"])));
     out
 }
 
@@ -316,7 +317,7 @@ fn no_screen_draws_anything_in_the_band() {
         for size in [(600.0, 800.0), WIDE] {
             let screens = every_screen(size);
             let shown: Vec<&str> = screens.iter().map(|(n, _)| *n).collect();
-            assert_eq!(shown.len(), 20, "every Screen variant: {shown:?}");
+            assert_eq!(shown.len(), 21, "every Screen variant: {shown:?}");
             for (name, mut rt) in screens {
                 mac_window(&mut rt, top);
                 let opened = crate::ui_tests::read(&mut rt, |st| match st.top() {
@@ -340,6 +341,7 @@ fn no_screen_draws_anything_in_the_band() {
                     Screen::Sheet(_) => "sheet",
                     Screen::Ticket(_) => "ticket",
                     Screen::TicketSheet(_) => "ticket-sheet",
+                    Screen::TextSize(_) => "text-size",
                 });
                 assert_eq!(opened, name, "the screen opened at {size:?}");
                 let image = name == "image";

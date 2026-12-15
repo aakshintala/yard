@@ -1274,3 +1274,7 @@
 1546 yard/src/worker/protocol.rs
 # t-798: the worker runs the MoveBranch call
 1806 yard/src/worker/runner.rs
+# t-834: System's machines table decides by whether its measured columns fit, not by the text size (the column widths beside the table they size)
+1529 app/src/ui/system_page.rs
+# t-834: the test device draws at its own text size, 100%, and the drawing lists the text size screen's keys
+1837 app/src/ui_tests.rs

@@ -772,31 +772,21 @@ pub fn area<S: 'static>(
         .on_input_paste(paste)
 }
 
-/// The buttons that attach, the text box and Send on one line. At the largest text sizes the box
-/// takes a line of its own above the buttons, which would leave it no width beside them, and Send
-/// goes under the buttons when they leave it no room.
+/// The buttons that attach, the text box and Send on one line. Where the box would have less than
+/// a short line's width beside the buttons, the line wraps: Send, then the box, go under.
 pub(crate) fn line(attach: El, field: El, send: El, k: &Kit) -> El {
-    if k.text_scale() > 1.5 {
-        return col()
-            .w_full()
-            .gap(8.0)
-            .child(rune::el().w_full().child(field))
-            .child(
-                row()
-                    .w_full()
-                    .flex_wrap()
-                    .gap(8.0)
-                    .center_y()
-                    .child(attach)
-                    .child(rune::el().grow(1.0))
-                    .child(send),
-            );
-    }
     row()
         .w_full()
+        .flex_wrap()
         .gap(8.0)
         .child(attach)
-        .child(rune::el().grow(1.0).min_w(0.0).child(field))
+        .child(
+            rune::el()
+                .grow(1.0)
+                .min_w(0.0)
+                .flex_basis(k.text_size(120.0))
+                .child(field),
+        )
         .child(send)
 }
 

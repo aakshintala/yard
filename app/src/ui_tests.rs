@@ -50,6 +50,9 @@ pub(crate) fn device(size: (f32, f32), profile: Profile) -> Device {
         band: 0.0,
         unsaved: false,
         boxed: Default::default(),
+        // Drawn at the device's own size: the Mac's 115% is drawn by `text_size`'s tests and by
+        // the access check (`access_tests::check`).
+        text_size: 100,
     }
 }
 
@@ -280,6 +283,10 @@ fn drawing(rt: &mut Runtime<State>) -> String {
         "settings-version",
         "settings-yardd",
         "settings-address",
+        "text-size",
+        "text-size-sample",
+        "text-size-steps",
+        "text-size-actual",
         "notifications",
         "notifications-off",
         "section",

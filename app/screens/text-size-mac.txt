@@ -1,0 +1,56 @@
+home "" 0 28 300 692 bg=#e0e0e0 ink=#202020
+home-title "Yard" 16 40 268 24 bg=#e0e0e0 ink=#202020
+home-status "Design has no daily budget: 3 posts to it since 09:50 started nothing." 16 66 268 28 bg=#e0e0e0 ink=#806000
+side-search "" 16 102 268 32 bg=#e0e0e0 ink=#606060 label="Search"
+- "Search" 28 106 205 23 bg=#e0e0e0 ink=#606060
+- "⌘K" 243 111 29 14 bg=#e0e0e0 ink=#808080
+home-list "" 0 142 300 499 bg=#e0e0e0 ink=#202020
+needs-you "" 0 142 300 39 bg=#e0e0e0 ink=#806000 label="Needs you"
+- "Needs you" 16 150 250 23 bg=#e0e0e0 ink=#806000
+- "3" 276 154 8 14 bg=#e0e0e0 ink=#806000
+- "Roles" 0 181 300 34 bg=#e0e0e0 ink=#808080
+- "Coordinator" 48 223 221 23 bg=#e0e0e0 ink=#202020
+- "1" 279 227 5 14 bg=#e0e0e0 ink=#202020
+- "Surveyor" 48 262 236 23 bg=#e0e0e0 ink=#202020
+- "Flywheel" 48 301 236 23 bg=#e0e0e0 ink=#202020
+- "Switchyard" 48 340 236 23 bg=#e0e0e0 ink=#202020
+- "Design" 48 379 236 23 bg=#e0e0e0 ink=#202020
+- "Channels" 0 410 300 34 bg=#e0e0e0 ink=#808080
+- "#" 16 451 25 23 bg=#e0e0e0 ink=#808080
+- "General" 51 451 217 23 bg=#e0e0e0 ink=#202020
+- "1" 279 456 5 14 bg=#e0e0e0 ink=#202020
+- "◇" 16 490 25 23 bg=#e0e0e0 ink=#808080
+- "Identities" 51 490 217 23 bg=#e0e0e0 ink=#202020
+- "1" 279 495 5 14 bg=#e0e0e0 ink=#202020
+- "◇" 16 529 25 23 bg=#e0e0e0 ink=#808080
+- "Eval" 51 529 217 23 bg=#e0e0e0 ink=#202020
+- "1" 279 534 5 14 bg=#e0e0e0 ink=#202020
+- "◇" 16 568 25 23 bg=#e0e0e0 ink=#808080
+- "Fiber cutover" 51 568 233 23 bg=#e0e0e0 ink=#202020
+- "◇" 16 607 25 23 bg=#e0e0e0 ink=#808080
+- "Release notes" 51 607 233 23 bg=#e0e0e0 ink=#202020
+- "≈" 16 646 25 23 bg=#e0e0e0 ink=#202020
+- "Flaky tests" 51 646 233 23 bg=#e0e0e0 ink=#202020
+side-system "" 0 642 300 39 bg=#e0e0e0 ink=#202020 label="System"
+- "System" 16 650 52 23 bg=#e0e0e0 ink=#202020
+side-settings "" 0 681 300 39 bg=#e0e0e0 ink=#202020 label="Settings"
+- "Settings" 16 689 58 23 bg=#e0e0e0 ink=#202020
+main "" 300 28 800 692 bg=#e0e0e0 ink=#202020
+text-size "" 300 28 800 692 bg=#e0e0e0 ink=#202020
+back "" 316 38 59 28 bg=#e0e0e0 ink=#202020 label="Back"
+- "Back" 328 41 35 23 bg=#e0e0e0 ink=#202020
+- "Text size" 383 40 701 24 bg=#e0e0e0 ink=#202020
+- "Sample at 115%" 300 76 800 34 bg=#e0e0e0 ink=#808080
+text-size-sample "Yard keeps the threads, tickets and roles of the factory." 300 110 800 48 bg=#e0e0e0 ink=#202020
+- "Steps" 300 158 800 34 bg=#e0e0e0 ink=#808080
+text-size-steps "" 300 192 800 301 bg=#e0e0e0 ink=#202020
+- "85%" 316 202 756 23 bg=#e0e0e0 ink=#202020
+- "100%" 316 245 756 23 bg=#e0e0e0 ink=#202020
+- "115%" 316 288 747 23 bg=#e0e0e0 ink=#202020
+- "✓" 1071 288 13 23 bg=#e0e0e0 ink=#202020
+- "130%" 316 331 756 23 bg=#e0e0e0 ink=#202020
+- "150%" 316 374 756 23 bg=#e0e0e0 ink=#202020
+- "175%" 316 417 756 23 bg=#e0e0e0 ink=#202020
+- "200%" 316 460 756 23 bg=#e0e0e0 ink=#202020
+text-size-actual "" 316 501 102 28 bg=#e0e0e0 ink=#202020 label="Actual size"
+- "Actual size" 328 503 78 23 bg=#e0e0e0 ink=#202020

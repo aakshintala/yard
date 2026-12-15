@@ -358,15 +358,13 @@ fn state_line(a: &Recorded) -> String {
 fn fact(name: &str, value: String, k: &Kit) -> El {
     let name = text(name.to_owned()).font(k.ty.small).color(k.c.text_muted);
     let value = text(value).font(k.ty.ui).color(k.c.text_base).wrap();
-    // At the largest text sizes the name goes above its value, which keeps the width to read.
-    if k.text_scale() > 1.5 {
-        return col().w_full().child(name.wrap()).child(value);
-    }
+    // The value goes under its name when beside it would leave it less than a short line's width.
     row()
         .w_full()
+        .flex_wrap()
         .gap(12.0)
-        .child(name.w(k.text_size(96.0)))
-        .child(value.grow(1.0).min_w(0.0))
+        .child(name.w(k.text_size(96.0)).wrap())
+        .child(value.grow(1.0).min_w(0.0).flex_basis(k.text_size(120.0)))
 }
 
 /// The confirm card: what was asked leads; then the owner's words as recorded, what it covers,
@@ -462,10 +460,10 @@ fn card(s: &System, a: &Recorded, k: &Kit) -> El {
                 );
         }
         _ => {
-            // Stacked at large text: two buttons side by side run past a phone's width.
-            let pair = if k.text_scale() > 1.0 { col().items_start() } else { row() };
+            // The second button goes under the first when the two do not fit side by side.
             out = out.child(
-                pair
+                row()
+                    .flex_wrap()
                     .gap(8.0)
                     .child(
                         Button::new("Confirm")
