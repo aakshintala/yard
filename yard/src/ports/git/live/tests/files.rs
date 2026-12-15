@@ -323,6 +323,9 @@ fn the_worktree_diff_sees_a_same_size_rewrite_in_the_same_tick_t841() {
     let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
     sandbox.write(&worktree.path, "a.bin", "\0one");
     sandbox.git.commit(&worktree, "t-7: bin").unwrap();
+    // The rewrite below changes the file's ctime; with it trusted, git would
+    // hash the file whatever the index says. Only a content check can pass.
+    sandbox.run(&worktree.path, &["config", "core.trustctime", "false"]);
     let path = worktree.path.join("a.bin");
     let stamp = std::fs::metadata(&path).unwrap().modified().unwrap();
     for _ in 0..200 {
