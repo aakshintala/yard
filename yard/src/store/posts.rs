@@ -586,6 +586,20 @@ fn resolved(replies: &[Post]) -> bool {
     })
 }
 
+/// The detail of the owner's `event` that dismisses an alert root to the
+/// owner (console-api.md, Needs you, Dismiss): the alert leaves Needs you
+/// and stays unresolved.
+pub(super) const DISMISSED_DETAIL: &str = "alert dismissed";
+
+/// Whether `replies` hold the owner's dismissal of an alert root.
+fn dismissed(replies: &[Post]) -> bool {
+    replies.iter().any(|post| {
+        post.kind == PostKind::Event
+            && post.sender == OWNER
+            && post.detail.as_deref() == Some(DISMISSED_DETAIL)
+    })
+}
+
 /// Whether being the addressee of `post` makes its addressee owe. The owner
 /// owes only for what asks it something: a question or a tag (counted
 /// elsewhere), a park it takes, and an alert or a permission request that is the topic's root
@@ -681,8 +695,11 @@ fn owes_for<'a>(
         }
     } else if !settled {
         let written = later.iter().any(|next| next.sender == post.addressee);
-        // A resolved alert is owed by no one, though its thread stays open.
-        let cleared = post.id == root.id && post.kind == PostKind::Alert && resolved(replies);
+        // A resolved alert is owed by no one, though its thread stays open;
+        // a dismissed one is not owed by the owner (console-api.md, Dismiss).
+        let cleared = post.id == root.id
+            && post.kind == PostKind::Alert
+            && (resolved(replies) || (post.addressee == OWNER && dismissed(replies)));
         if post.addressee != post.sender && !written && !cleared && owed_by_address(post, root) {
             owes.push(&post.addressee);
         }
