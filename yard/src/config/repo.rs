@@ -165,6 +165,11 @@ pub struct Repo {
     /// `main_red`. Default `true`.
     #[serde(default = "default_red_main_holds_merges")]
     pub red_main_holds_merges: bool,
+    /// Whether a failed Actions check is rerun once, after main is merged
+    /// in, before its ticket parks `ci_failed` (repos.md section 2).
+    /// `false`: the failed check parks with no rerun. Default `true`.
+    #[serde(default = "default_rerun_failed_checks")]
+    pub rerun_failed_checks: bool,
     /// `[repos.<repo>.pull_requests]` (move.md, Amendment 2026-12-12, F9):
     /// whether yard opens the repo's PRs as drafts, with which labels, and
     /// the checks a draft's head is judged against. Absent: PRs open ready.
@@ -244,6 +249,10 @@ pub enum JobBuildDir {
 }
 
 fn default_red_main_holds_merges() -> bool {
+    true
+}
+
+fn default_rerun_failed_checks() -> bool {
     true
 }
 

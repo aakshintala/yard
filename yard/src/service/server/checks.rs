@@ -150,6 +150,7 @@ pub(super) fn names_a_path(command: &Command) -> Option<&'static str> {
         | Command::Decision { .. }
         | Command::Milestone { .. }
         | Command::Settle(_)
+        | Command::Finding { .. }
         | Command::Run(_)
         | Command::Events(_)
         | Command::Ack(_)
@@ -301,6 +302,9 @@ pub(super) fn claimed_name(command: &Command) -> Option<&str> {
         })
         | Command::Answer(crate::cli::AnswerArgs { by, .. })
         | Command::Settle(crate::cli::SettleArgs { by, .. })
+        | Command::Finding {
+            command: crate::cli::FindingCommand::Cause { by, .. },
+        }
         | Command::Decision {
             command:
                 DecisionCommand::Record { by, .. }

@@ -27,6 +27,8 @@ pub use dispatch_stops::{DispatchStop, STOPPED as DISPATCH_STOPPED, error_key, s
 mod events;
 mod experiment;
 mod files;
+mod finding_causes;
+pub use finding_causes::{CauseReason, CauseSet};
 mod filings;
 pub use filings::{FLAKY_TITLE, FlakeLine, TRIAGE_ASKED};
 mod flakes;

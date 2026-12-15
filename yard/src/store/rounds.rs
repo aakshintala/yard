@@ -54,6 +54,7 @@ pub const ASSISTED: &[&str] = &[
     crate::dispatcher::UNPARKED,
     "questions.answered",
     "findings.settled",
+    "findings.cause_set",
     super::parks::PARK_MOVED,
     super::TICKET_EDITED,
     super::TICKET_BODY_CHANGED,
