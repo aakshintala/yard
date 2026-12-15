@@ -735,3 +735,23 @@ fn ticket_new_with_a_host_leaves_no_unmarked_ticket_when_the_mark_fails() {
     assert!(error.contains("mark refused"), "{error}");
     assert_eq!(world.store.list_tickets().unwrap().len(), before);
 }
+
+/// A close requested on an unplaced ticket runs even where no host would be
+/// offered the ticket's work.
+#[test]
+fn a_close_requested_on_an_unmarked_ticket_closes_when_every_host_takes_only_marked() {
+    let mut world = two_hosts("only-marked-close", |text| {
+        text.replacen(
+            "builds = 1\n",
+            "builds = 1\nworker_token = \"keys/lane.token\"\n",
+            1,
+        )
+    });
+    let _far = fake_worker_with(&world.shared, "far-host", &["example/widgets"], None, true);
+    let unmarked = world.ticket("unmarked", TicketKind::Task);
+    world.ask(&[
+        "ticket", "close", "t-1", "--note", "dup", "--by", "surveyor",
+    ]);
+    world.tick();
+    assert_eq!(world.last_event(unmarked), "after_merge.done");
+}

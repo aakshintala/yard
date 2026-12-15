@@ -236,11 +236,10 @@ fn open_stopping(which: Stopping) -> impl Fn(&mut State) + 'static {
     move |st: &mut State| act::open(st, which)
 }
 
-/// "Add a device": the console's enrol page in the system browser (D-326-1).
-fn add_device(st: &mut State, tx: &mut Tx) {
-    if let Some(origin) = st.kept() {
-        let _ = tx.open_url(&format!("{origin}/enrol"));
-    }
+/// "Add a device": the "Enrol with a code" sheet, which reads the passkey list again once the
+/// passkey is added (D-790-1).
+fn add_device(st: &mut State) {
+    super::enrol::open(st, super::enrol::From::Settings);
 }
 
 pub(super) fn heading(words: &str, k: &Kit) -> El {
@@ -695,15 +694,6 @@ mod tests {
         until(&mut rt, |st| matches!(st.top(), Screen::Settings(s) if s.read.is_some()));
         assert!(has(&rt, "settings") && has(&rt, "home"));
         compare(&mut rt, "settings-mac");
-    }
-
-    #[test]
-    fn add_a_device_opens_the_enrol_page_in_the_browser() {
-        let fake = Arc::new(Fake::console());
-        let mut rt = settings(&fake);
-        click(&mut rt, "settings-add-device");
-        rt.frame(1.0 / 60.0);
-        assert_eq!(rt.take_url_requests(), [format!("{KEPT}/enrol")]);
     }
 
     #[test]

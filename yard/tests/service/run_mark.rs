@@ -172,17 +172,18 @@ fn marking_a_waiting_ticket_run_ends_its_wait() {
 }
 
 /// parks.md, "Tickets no lane works": `yard ticket close` closes a ticket
-/// marked `run` as any other.
+/// marked `run` as any other: one never placed closes at once (D-830-1).
 #[test]
 fn a_ticket_marked_run_closes_by_hand() {
     let mut world = World::new("run-mark-close");
     let a = world.ticket("a", TicketKind::Task);
     world.ask(&["ticket", "mark", "t-1", "run"]);
-    world.ask(&[
+    let closed = world.ask(&[
         "ticket", "close", "t-1", "--note", "done", "--by", "surveyor",
     ]);
-    assert_eq!(world.tick(), [a]);
+    assert_eq!(closed.text, "t-1 closed");
     assert_eq!(world.last_event(a), "after_merge.done");
+    assert_eq!(world.tick(), []);
     assert_eq!(
         world.store.ticket(a).unwrap().state,
         yard::store::TicketState::Closed

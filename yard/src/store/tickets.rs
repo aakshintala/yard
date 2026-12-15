@@ -1769,7 +1769,7 @@ impl Store {
     }
 
     /// The writes of [`Store::close_ticket`], for a caller's transaction.
-    fn close(&self, id: TicketId) -> Result<Vec<TicketId>, StoreError> {
+    pub(super) fn close(&self, id: TicketId) -> Result<Vec<TicketId>, StoreError> {
         let open = text(&TicketState::Open)?;
         let tx = &self.conn;
         let changed = tx.execute(

@@ -520,6 +520,48 @@ fn resolution_note(store: &Store, id: TicketId, merged: bool) -> Result<String, 
     })
 }
 
+/// Whether a ticket closed in the command's transaction (D-830-1) and its
+/// issue has not been noted yet.
+fn note_owed(store: &Store, id: TicketId) -> Result<bool, SyncError> {
+    let events = store.events(id)?;
+    let owed = events
+        .iter()
+        .rev()
+        .find(|event| event.name == "after_merge.done")
+        .is_some_and(|event| event.payload["note_owed"] == true);
+    Ok(owed && !events.iter().any(|event| event.name == "after_merge.noted"))
+}
+
+/// Note and close the issue of a ticket the command closed at once, as the
+/// close steps do, and record the note so it is owed no more.
+fn settle_close(
+    store: &Store,
+    settings: &Repo,
+    github: &dyn GitHub,
+    repo: &str,
+    ticket: &Ticket,
+    issue: IssueNumber,
+) -> Result<(), SyncError> {
+    let merged = merged(store, ticket.id)?;
+    let marker = format!("<!-- yard:resolution {} -->", ticket.id);
+    let note = resolution_note(store, ticket.id, merged)?;
+    github.post_resolution(repo, issue, &marker, &note)?;
+    let port = |error: serde_json::Error| {
+        SyncError::Port(PortError::Failed {
+            port: "github",
+            message: error.to_string(),
+        })
+    };
+    if settings.close_issue.closes(merged) {
+        github.close_issue(repo, issue, close_how(store, ticket.id)?)?;
+        let (name, payload) = Event::IssueClosed { issue }.to_row().map_err(port)?;
+        store.append_event(ticket.id, &name, &payload)?;
+    }
+    let (name, payload) = Event::ResolutionNoted { issue }.to_row().map_err(port)?;
+    store.append_event(ticket.id, &name, &payload)?;
+    Ok(())
+}
+
 /// An issue just filed for `ticket`: closed at once when the ticket closed
 /// before its issue was filed, unless the repo's `close_issue` leaves it
 /// open. Then nothing is recorded, so later polls leave it open too.
@@ -896,6 +938,9 @@ fn publish_changes(
         // A ticket sent back to the old tools has left yard's hands.
         if ticket.state == TicketState::Closed && returned(store, ticket.id)? {
             continue;
+        }
+        if ticket.state == TicketState::Closed && note_owed(store, ticket.id)? {
+            settle_close(store, settings, github, repo, &ticket, issue)?;
         }
         let now = published(&ticket);
         let Some(before) = store.published(ticket.id)? else {
