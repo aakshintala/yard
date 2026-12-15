@@ -529,6 +529,12 @@ pub struct Usage {
     /// What a check's build measured as it ran (repos.md section 6).
     #[serde(default)]
     pub build: BuildMeasure,
+    /// The build output a model job left in its lane's worktree when it
+    /// ended, in MB (repos.md section 6, `worktree_build_gb`): measured for
+    /// a repo whose `job_build_dir` is not `worktree`. `None` when not
+    /// measured.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree_build_mb: Option<u32>,
 }
 
 /// What a build measured as it ran (repos.md section 6); a field it did not
@@ -639,6 +645,13 @@ pub enum JobOutput {
         /// A title missing, empty or too long falls back when filed.
         #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
         titles: std::collections::BTreeMap<String, String>,
+        /// For each finding the verify gave the cause `environment`, the
+        /// command that failed and its last error line, as
+        /// "`<command>`: <error>" (t-819). A cause `environment` with none is
+        /// refused by the form; one that arrives without it anyway is
+        /// dropped by the conductor.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        failed: Vec<(FindingId, String)>,
     },
     /// A question pass: one entry per question no doc answers, and its
     /// `DESCRIPTION:` line: which of the ticket's two opening parts it found

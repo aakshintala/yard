@@ -140,6 +140,7 @@ impl World {
             git: &self.git,
             config: Config {
                 merge_check: None,
+                merge_method: Default::default(),
                 migrations: None,
                 quota: Default::default(),
                 models: Default::default(),
@@ -158,6 +159,7 @@ impl World {
                 receipt_days: 0,
                 pipelines: Default::default(),
                 merge_lock_lease: std::time::Duration::from_secs(60),
+                rerun_failed_checks: true,
                 pull_requests: Default::default(),
                 check_timeout: std::time::Duration::from_secs(1800),
                 pr_template: Default::default(),
@@ -168,6 +170,9 @@ impl World {
                 dispatch_stop_after: 5,
                 failed_test_pattern: None,
                 second_review: None,
+                flake: Default::default(),
+                file_flake_tickets: true,
+                close_issue: Default::default(),
                 limits: Default::default(),
             },
         };

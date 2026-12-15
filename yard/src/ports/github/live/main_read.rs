@@ -129,6 +129,21 @@ impl LiveGitHub {
         Ok(base_state(&checks))
     }
 
+    /// The checks that failed on `commit`, each once.
+    pub(super) fn read_commit_failed(
+        &self,
+        repo: &str,
+        commit: &str,
+    ) -> Result<Vec<Check>, PortError> {
+        let mut failed: Vec<Check> = Vec::new();
+        for check in self.checks(repo, commit)? {
+            if check.state == CheckState::Failed && !failed.iter().any(|c| c.name == check.name) {
+                failed.push(check);
+            }
+        }
+        Ok(failed)
+    }
+
     /// The newest `n` commits of the base branch, newest first.
     pub(super) fn read_base_commits(
         &self,

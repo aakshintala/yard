@@ -992,6 +992,9 @@ fn step_text(event: &Event) -> Option<String> {
             "Worktree made again on this host from the pushed branch".to_string()
         }
         Event::Pushed { .. } => "Pushed".to_string(),
+        Event::PushRebuilt { .. } => {
+            "A rewritten head rebuilt on the pushed one, same tree".to_string()
+        }
         Event::HeadAdopted {
             commit,
             abandoned: Some(old),
@@ -1067,6 +1070,9 @@ fn step_text(event: &Event) -> Option<String> {
             }
         }
         Event::FindingsSettled { by, .. } => format!("Findings settled by {by}"),
+        Event::FindingsCauseSet { cause, by, .. } => {
+            format!("Findings' cause set to {cause} by {by}")
+        }
         Event::Merged { .. } => "Merged".to_string(),
         Event::MergeRefused { count, .. } => format!("GitHub refused the merge ({count})"),
         Event::MergeCheckFailed { .. } => "Merge check failed".to_string(),
@@ -1216,6 +1222,8 @@ mod tests {
             unquoted: Vec::new(),
             node: None,
             warning: warning.map(str::to_string),
+            failed: Vec::new(),
+            refused: Vec::new(),
         };
         assert_eq!(step_text(&verified(None)).unwrap(), "Verified");
         assert_eq!(

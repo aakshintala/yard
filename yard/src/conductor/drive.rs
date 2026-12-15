@@ -18,7 +18,7 @@ use super::position::{
 };
 use super::review_gate::{self, Act, ReviewGate};
 use super::step::{Outcome, ParkReason, ParkReport, Step, Wait};
-use crate::config::{Docs, EnvironmentHint, MergeMeasure, touches_deep};
+use crate::config::{Docs, EnvironmentHint, FlakePolicy, MergeMeasure, touches_deep};
 use crate::dispatcher::{PLACED, UNPARKED, placed};
 use crate::ports::PortError;
 use crate::ports::git::{FollowUp, Git, Located, MergeMain, Resolution, Start, Worktree};
@@ -113,12 +113,17 @@ pub struct Config {
     /// The repo's `merge_check`: a command the merge step runs on the
     /// pushed head merged with main before it merges. `None`: none runs.
     pub merge_check: Option<String>,
+    /// The repo's `merge_method`: how the merge step merges the PR.
+    pub merge_method: crate::ports::github::MergeMethod,
     /// The repo's `migrations`: set, a merge of main renumbers the
     /// branch's migrations that collide with main's. `None`: none is.
     pub migrations: Option<crate::ports::git::Migrations>,
     /// How long the repo's merge lock lasts without renewal; renewed at a
     /// third of it. Taken only when `merge_check` is set (t-473).
     pub merge_lock_lease: Duration,
+    /// The repo's `rerun_failed_checks`: `false`, a failed check parks
+    /// `ci_failed` once main is in the branch, with no rerun asked for.
+    pub rerun_failed_checks: bool,
     /// The repo's `[pull_requests]`: whether PRs open as drafts, with which
     /// labels, and the checks a draft's head is judged against (move.md,
     /// Amendment 2026-12-12, F9).
@@ -148,9 +153,18 @@ pub struct Config {
     /// The repo's `second_review`, as the merge step reads it: `None` when
     /// it sets none (move.md, "A second review for named paths").
     pub second_review: Option<crate::config::SecondReviewGate>,
+    /// The repo's `close_issue`: which closes of a ticket close its issue
+    /// (repos.md section 2).
+    pub close_issue: crate::config::CloseIssue,
     /// `[limits]` as they were when the pass began: a `yard set` during the
     /// pass is taken by the next one (settings.md, D-265-1).
     pub limits: crate::config::Limits,
+    /// The repo's `flake`: whether a check or CI that failed and passed its
+    /// rerun passes or fails (repos.md section 2).
+    pub flake: crate::config::FlakePolicy,
+    /// The repo's `file_flake_tickets`: whether a test's second sighting
+    /// files a flake ticket. Sightings are recorded either way.
+    pub file_flake_tickets: bool,
 }
 
 pub struct Conductor<'a> {

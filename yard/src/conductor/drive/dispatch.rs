@@ -118,12 +118,12 @@ impl Conductor<'_> {
                 let mut events = self.events(ticket.id)?;
                 events.push(asked.clone());
                 let mut rows = vec![asked.to_record().map_err(StoreError::Json)?];
-                let parked = match place(self.shape(ticket), &Facts::fold(&events), None).position {
-                    Position::Park(mut report) => {
+                let parked = match self.placed_park(ticket, &events) {
+                    Some(mut report) => {
                         rows.push(self.parked_row(&mut report)?);
                         Some(report)
                     }
-                    _ => None,
+                    None => None,
                 };
                 self.store
                     .append_held_noting(self.held(ticket.id), &rows, note.as_deref())?;
@@ -132,63 +132,7 @@ impl Conductor<'_> {
                     None => Ok(()),
                 };
             }
-            Step::Diagnose => {
-                let worktree = need(&facts.worktree, "a worktree")?;
-                let brief = self.with_earlier(brief, facts)?;
-                let (job, result) = job(JobKind::Diagnose, worktree, brief, Vec::new())?;
-                let JobOutput::Diagnosis(mut verdict) = result.output else {
-                    return Err(unusable(step, JobKind::Diagnose, result));
-                };
-                // A test the diagnosis wrote is read from the worktree, so a
-                // build on another host has it (review-rounds.md, 2e).
-                if let Diagnosis::Confirmed {
-                    written: true,
-                    test_patch,
-                    ..
-                } = &mut verdict
-                {
-                    let diff = self.git.worktree_diff(worktree)?;
-                    let lines = diff.lines().count();
-                    let fault = match lines {
-                        0 => Some(
-                            "said it wrote a test, and the worktree's diff is empty".to_string(),
-                        ),
-                        n if n > TEST_PATCH_LINES => Some(format!(
-                            "said it wrote one test, and the worktree's diff is {n} lines, \
-                             more than {TEST_PATCH_LINES}"
-                        )),
-                        _ => None,
-                    };
-                    if let Some(fault) = fault {
-                        return Err(Halt::Park(ParkReport {
-                            step,
-                            reason: ParkReason::JobFailed,
-                            seen: format!("the diagnose job {fault}"),
-                            logs: vec![result.log],
-                        }));
-                    }
-                    // The test must reach the wip ref, or a build on another
-                    // host starts without it.
-                    if let Some(failed) = self.store.held_event(ticket.id, WIP_FAILED) {
-                        let error = failed["error"].as_str().unwrap_or_default();
-                        return Err(Halt::Park(ParkReport {
-                            step,
-                            reason: ParkReason::JobFailed,
-                            seen: format!(
-                                "the diagnose job wrote a test, and saving the worktree failed: {error}"
-                            ),
-                            logs: vec![result.log],
-                        }));
-                    }
-                    *test_patch = Some(diff);
-                }
-                Event::Diagnosed {
-                    job,
-                    report: result.log,
-                    verdict: Some(verdict),
-                    node: self.job_node(ticket, facts, step, Brief::Diagnose),
-                }
-            }
+            Step::Diagnose => return self.diagnose_step(at, brief),
             Step::Build => return self.build_step(at, brief),
             Step::Check => return self.check_step(at, brief),
             Step::Command => return self.command(ticket, run, facts, brief),
@@ -199,14 +143,23 @@ impl Conductor<'_> {
             Step::Push => {
                 let worktree = need(&facts.worktree, "a worktree")?;
                 let head = need(&facts.head, "a commit")?;
+                let read = self.git.workflow_files(worktree)?;
+                let remote = read.remote.as_ref();
+                if self.unrecorded_rebuild(
+                    ticket.id,
+                    worktree,
+                    head,
+                    facts.pushed.as_ref(),
+                    remote,
+                )? {
+                    return Ok(());
+                }
                 if self.worktree_moved(ticket.id, worktree, head)? {
                     return Ok(());
                 }
                 // No lane or conductor token may push a workflow edit: the
                 // push is held for a role with the `workflows` grant, and a
                 // `permissions:` change asks the owner too.
-                let read = self.git.workflow_files(worktree)?;
-                let remote = read.remote.as_ref();
                 let edits = super::super::workflow_edits(&read.files);
                 if !edits.paths.is_empty() {
                     let branch = pr_branch(ticket, worktree);
@@ -225,10 +178,28 @@ impl Conductor<'_> {
                 // fails to set then leaves nothing pushed, so the PR read
                 // does not find a head the record lacks. Idempotent, so a
                 // pass that dies before the event sets it again.
+                // A remote head the head does not hold is rebuilt on by the
+                // push only when it is this ticket's own last push; anyone
+                // else's parks (parks.md, "A rewritten pushed head").
+                if let Some(remote) = remote
+                    && facts.pushed.as_ref() != Some(remote)
+                    && !self.git.is_ancestor(worktree, remote, head)?
+                {
+                    return Err(Halt::Park(ParkReport {
+                        step,
+                        reason: ParkReason::HeadMoved,
+                        seen: format!(
+                            "the remote branch is at {}, which this ticket did not push last \
+                             and the head {} does not hold: someone pushed to the branch",
+                            remote.0, head.0
+                        ),
+                        logs: Vec::new(),
+                    }));
+                }
                 self.set_pr_body(ticket, facts)?;
                 // The branch was on the remote when the worktree was made. The
                 // push itself refuses to make it again if it was deleted since.
-                let pushed = self.git.push(worktree);
+                let pushed = self.git.push(worktree, facts.pushed.as_ref());
                 // A branch that put a workflow back to the base branch's
                 // content passes the blob compare and may still be refused
                 // for want of `workflows`: it parks all the same, with no
@@ -255,6 +226,21 @@ impl Conductor<'_> {
                 // `permissions:`: a question a held push asked the owner is
                 // closed as withdrawn (parks.md section 3b).
                 self.store.withdraw_permissions(ticket.id)?;
+                // A head that rewrote the pushed one went as a rebuilt commit
+                // with its tree. It is recorded first, then the branch moves
+                // to it: a stop between leaves a state the next pass finishes
+                // (`unrecorded_rebuild`).
+                if &commit != head
+                    && let Some(remote) = remote
+                {
+                    let rebuilt = Event::PushRebuilt {
+                        replaced: head.clone(),
+                        remote: remote.clone(),
+                        commit: commit.clone(),
+                    };
+                    self.append(ticket.id, &rebuilt)?;
+                    self.git.move_branch(worktree, head, &commit)?;
+                }
                 Event::Pushed { commit }
             }
             Step::OpenPr => {
@@ -316,6 +302,13 @@ impl Conductor<'_> {
                         self.append(ticket.id, &event)?;
                         return Ok(());
                     }
+                }
+                // The repo's `flake = fail`: CI green only after its rerun
+                // is a failed CI, which parks as a failure after a rerun
+                // does. Its tests are still sighted, once per commit.
+                if facts.rerun.as_ref() == Some(&commit) && self.config().flake == FlakePolicy::Fail
+                {
+                    return self.rerun_pass_parks(ticket, facts, commit);
                 }
                 if facts.rerun.as_ref() == Some(&commit) && !facts.rerun_tests.is_empty() {
                     let passed = Event::CiPassed {
@@ -483,6 +476,81 @@ impl Conductor<'_> {
             Step::AfterMerge => return self.after_merge(ticket, facts),
         };
         Ok(self.append(ticket.id, &event)?)
+    }
+
+    /// [`Self::step`]'s `Diagnose` arm, in its own frame (t-470).
+    fn diagnose_step(&self, at: StepRun<'_>, brief: String) -> Result<(), Halt> {
+        let StepRun {
+            step,
+            ticket,
+            facts,
+            ..
+        } = at;
+        let worktree = need(&facts.worktree, "a worktree")?;
+        let brief = self.with_earlier(brief, facts)?;
+        let (job, result) =
+            self.step_job(at, JobKind::Diagnose, worktree, brief, Vec::new(), None)?;
+        let JobOutput::Diagnosis(mut verdict) = result.output else {
+            return Err(unusable(step, JobKind::Diagnose, result));
+        };
+        // A test the diagnosis wrote is read from the worktree, so a
+        // build on another host has it (review-rounds.md, 2e).
+        if let Diagnosis::Confirmed {
+            written: true,
+            test_patch,
+            ..
+        } = &mut verdict
+        {
+            let diff = self.git.worktree_diff(worktree)?;
+            let lines = diff.lines().count();
+            let fault = match lines {
+                0 => Some("said it wrote a test, and the worktree's diff is empty".to_string()),
+                n if n > TEST_PATCH_LINES => Some(format!(
+                    "said it wrote one test, and the worktree's diff is {n} lines, \
+                     more than {TEST_PATCH_LINES}"
+                )),
+                _ => None,
+            };
+            if let Some(fault) = fault {
+                return Err(Halt::Park(ParkReport {
+                    step,
+                    reason: ParkReason::JobFailed,
+                    seen: format!("the diagnose job {fault}"),
+                    logs: vec![result.log],
+                }));
+            }
+            // The test must reach the wip ref, or a build on another
+            // host starts without it.
+            if let Some(failed) = self.store.held_event(ticket.id, WIP_FAILED) {
+                let error = failed["error"].as_str().unwrap_or_default();
+                return Err(Halt::Park(ParkReport {
+                    step,
+                    reason: ParkReason::JobFailed,
+                    seen: format!(
+                        "the diagnose job wrote a test, and saving the worktree failed: {error}"
+                    ),
+                    logs: vec![result.log],
+                }));
+            }
+            *test_patch = Some(diff);
+        }
+        let event = Event::Diagnosed {
+            job,
+            report: result.log,
+            verdict: Some(verdict),
+            node: self.job_node(ticket, facts, step, Brief::Diagnose),
+        };
+        Ok(self.append(ticket.id, &event)?)
+    }
+
+    /// The park `events` place the ticket at, if any. Its own frame, so the
+    /// folded `Facts` is not on [`Self::step`]'s stack.
+    #[inline(never)]
+    fn placed_park(&self, ticket: &Ticket, events: &[Event]) -> Option<ParkReport> {
+        match place(self.shape(ticket), &Facts::fold(events), None).position {
+            Position::Park(report) => Some(report),
+            _ => None,
+        }
     }
 
     /// Launch a job of `kind` for [`Self::step`] and wait for it: each job

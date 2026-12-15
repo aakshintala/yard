@@ -631,3 +631,127 @@ fn ticket_mark_refuses_a_mark_no_host_would_take_and_replaces_or_clears() {
     );
     assert_eq!(world.store.ticket(a).unwrap().host_mark, None);
 }
+
+/// contracts.md, host marks: `yard ticket new --host <name>` files the
+/// ticket with its `host:` mark in the same transaction, and refuses, filing
+/// nothing, what `yard ticket mark` refuses: a host not in `[hosts]`, a host
+/// that does not list the repo, and an `outside` ticket for a host that
+/// takes only marked tickets.
+#[test]
+fn ticket_new_with_a_host_files_it_marked_or_files_nothing() {
+    let world = two_hosts("new-host", |text| text);
+    fn new(host: &str) -> Vec<&str> {
+        let args = ["ticket", "new", "--repo", "example/widgets", "--title", "T"];
+        [&args[..], &["--internal", "--host", host]].concat()
+    }
+    let filed = || world.store.list_tickets().unwrap().len();
+
+    // A host not in [hosts].
+    let error = refused(&world, &new("no-such-host"));
+    assert!(
+        error.contains("host no-such-host is not in yardd's [hosts]"),
+        "{error}"
+    );
+    assert_eq!(filed(), 0);
+
+    // A host whose worker does not list the repo.
+    let far = fake_worker_with(&world.shared, "far-host", &["example/other"], None, false);
+    let error = refused(&world, &new("far-host"));
+    assert!(
+        error.contains("far-host does not list example/widgets"),
+        "{error}"
+    );
+    assert_eq!(filed(), 0);
+    let connection = world.shared.workers.get("far-host").unwrap();
+    world.shared.workers.remove(&connection);
+    drop(far);
+
+    // A host that takes only marked tickets is marked for an inside ticket.
+    let _far = fake_worker_with(&world.shared, "far-host", &["example/widgets"], None, true);
+    let made = world.ask(&new("far-host"));
+    assert_eq!(made.value["host_mark"], "far-host", "{}", made.value);
+    let id: TicketId = serde_json::from_value(made.value["id"].clone()).unwrap();
+    assert_eq!(
+        world.store.ticket(id).unwrap().host_mark.as_deref(),
+        Some("far-host")
+    );
+    let events = world.store.events(id).unwrap();
+    assert!(
+        events
+            .iter()
+            .any(|event| event.name == "ticket.marked" && event.payload["host"] == "far-host"),
+        "{events:?}"
+    );
+
+    // A filed ticket is outside only by an import or an issue edit; a
+    // trigger stands in for one, so the ticket is outside as it is filed.
+    let db = rusqlite::Connection::open(&world.config().database).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER outside_at_filing AFTER UPDATE OF outside ON tickets
+         WHEN NEW.outside = 0
+         BEGIN UPDATE tickets SET outside = 1 WHERE id = NEW.id; END;",
+    )
+    .unwrap();
+    let error = refused(&world, &new("far-host"));
+    assert!(
+        error.contains("far-host takes only marked tickets")
+            && error.contains("text came from outside the team"),
+        "{error}"
+    );
+    assert_eq!(filed(), 1);
+    // In-process hosts never take only marked tickets: the outside ticket is
+    // filed and marked for lane-host.
+    let made = world.ask(&new("lane-host"));
+    assert_eq!(made.value["host_mark"], "lane-host", "{}", made.value);
+    assert_eq!(filed(), 2);
+}
+
+/// The mark is committed with the filing, not after it: when setting the
+/// mark fails, the ticket is not left filed and unmarked for another host
+/// to claim.
+#[test]
+fn ticket_new_with_a_host_leaves_no_unmarked_ticket_when_the_mark_fails() {
+    let world = two_hosts("new-host-atomic", |text| text);
+    let db = rusqlite::Connection::open(&world.config().database).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER mark_fails BEFORE UPDATE OF host_mark ON tickets
+         WHEN NEW.host_mark IS NOT NULL
+         BEGIN SELECT RAISE(ABORT, 'mark refused'); END;",
+    )
+    .unwrap();
+    let args = [
+        "ticket",
+        "new",
+        "--repo",
+        "example/widgets",
+        "--title",
+        "T",
+        "--internal",
+        "--host",
+        "lane-host",
+    ];
+    let before = world.store.list_tickets().unwrap().len();
+    let error = refused(&world, &args);
+    assert!(error.contains("mark refused"), "{error}");
+    assert_eq!(world.store.list_tickets().unwrap().len(), before);
+}
+
+/// A close requested on an unplaced ticket runs even where no host would be
+/// offered the ticket's work.
+#[test]
+fn a_close_requested_on_an_unmarked_ticket_closes_when_every_host_takes_only_marked() {
+    let mut world = two_hosts("only-marked-close", |text| {
+        text.replacen(
+            "builds = 1\n",
+            "builds = 1\nworker_token = \"keys/lane.token\"\n",
+            1,
+        )
+    });
+    let _far = fake_worker_with(&world.shared, "far-host", &["example/widgets"], None, true);
+    let unmarked = world.ticket("unmarked", TicketKind::Task);
+    world.ask(&[
+        "ticket", "close", "t-1", "--note", "dup", "--by", "surveyor",
+    ]);
+    world.tick();
+    assert_eq!(world.last_event(unmarked), "after_merge.done");
+}
