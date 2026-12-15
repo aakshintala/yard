@@ -127,3 +127,68 @@ fn rewritten_on_a_head_that_descends_adopts_as_without_it() {
     assert_eq!(payload["rewritten"], false);
     assert_eq!(payload["abandoned"], serde_json::Value::Null);
 }
+
+/// t-798: CI failed on the pushed `c1`, and a job amended it as `a1`, a head
+/// that does not descend from it, with the remote branch then at `remote`.
+/// The names of the rows the pass after the unpark appends, and its outcome.
+fn amended(world: &World, ticket: TicketId, remote: &str) -> (Vec<String>, Outcome) {
+    rerun_then(world, ticket, 1, "c1", CheckState::Pending);
+    let failed = FakeGitHub::snapshot_at(&sha("c1"), CheckState::Failed, 2);
+    world.github.set_pr(PrNumber(1), failed).unwrap();
+    let Outcome::Park(report) = world.run(ticket).outcome else {
+        panic!("expected a park");
+    };
+    assert_eq!(report.reason, ParkReason::CiFailed);
+    assert_eq!(world.git.pushed(), [sha("c1")]);
+    world.git.set_remote_head(Some(remote));
+    world.git.rebuild_next_push(sha("b1"));
+    world.git.set_head(sha("a1"));
+    world.git.leave_unchanged();
+    unpark(world, ticket);
+    let before = world.record(ticket).len();
+    let outcome = world.run(ticket).outcome;
+    (world.record(ticket)[before..].to_vec(), outcome)
+}
+
+#[test]
+fn an_amended_pushed_head_is_pushed_rebuilt_on_it_without_a_second_check() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let (rows, outcome) = amended(&world, ticket, "c1");
+
+    assert!(matches!(outcome, Outcome::Wait { .. }), "{outcome:?}");
+    assert_eq!(
+        rows,
+        ["worktree.moved", "check.done", "push.rebuilt", "push.done"]
+    );
+    assert_eq!(world.git.pushed(), [sha("c1"), sha("b1")]);
+    let events = world.store.events(ticket).unwrap();
+    let rebuilt = events.iter().find(|e| e.name == "push.rebuilt").unwrap();
+    assert_eq!(rebuilt.payload["replaced"], "a1");
+    assert_eq!(rebuilt.payload["remote"], "c1");
+    assert_eq!(rebuilt.payload["commit"], "b1");
+    let pushed = events.iter().rev().find(|e| e.name == "push.done").unwrap();
+    assert_eq!(pushed.payload["commit"], "b1");
+
+    // The rebuilt head holds the checked tree: the next pass checks nothing.
+    let pending = FakeGitHub::snapshot(&sha("b1"), CheckState::Pending);
+    world.github.set_pr(PrNumber(1), pending).unwrap();
+    let before = world.record(ticket).len();
+    assert!(matches!(world.run(ticket).outcome, Outcome::Wait { .. }));
+    assert!(!world.record(ticket)[before..].contains(&"check.done".to_string()));
+}
+
+#[test]
+fn a_remote_head_this_ticket_did_not_push_last_parks_head_moved_and_pushes_nothing() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    // Someone else pushed x1 over c1.
+    let (_, outcome) = amended(&world, ticket, "x1");
+
+    let Outcome::Park(report) = outcome else {
+        panic!("expected a park: {outcome:?}");
+    };
+    assert_eq!(report.reason, ParkReason::HeadMoved);
+    assert!(report.seen.contains("x1"), "{}", report.seen);
+    assert_eq!(world.git.pushed(), [sha("c1")]);
+}

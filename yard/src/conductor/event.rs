@@ -247,6 +247,16 @@ pub enum Event {
     },
     #[serde(rename = "push.done")]
     Pushed { commit: CommitSha },
+    /// The push step rebuilt `replaced`, a head that rewrote `remote`, the
+    /// head this ticket last pushed, as `commit`: `replaced`'s tree, message
+    /// and author on top of `remote` (parks.md, "A rewritten pushed head").
+    /// `push.done` for `commit` follows.
+    #[serde(rename = "push.rebuilt")]
+    PushRebuilt {
+        replaced: CommitSha,
+        remote: CommitSha,
+        commit: CommitSha,
+    },
     /// `by` adopted `commit`, a head pushed by hand after a `head_moved`
     /// park, with `note` saying why. `commit` is the PR's head on GitHub and
     /// descends from `from`, the last commit the record pushed, unless

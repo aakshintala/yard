@@ -522,6 +522,23 @@ impl Facts {
                     facts.pushed = Some(commit.clone());
                     facts.pushed_all.push(commit.clone());
                 }
+                // The same tree as the head it replaced: the check and a
+                // command's pass on that head hold for it (a receipt is for
+                // a tree), so neither runs again.
+                Event::PushRebuilt {
+                    replaced, commit, ..
+                } => {
+                    for held in [&mut facts.head, &mut facts.checked] {
+                        if held.as_ref() == Some(replaced) {
+                            *held = Some(commit.clone());
+                        }
+                    }
+                    for (_, passed) in &mut facts.commands {
+                        if passed == replaced {
+                            *passed = commit.clone();
+                        }
+                    }
+                }
                 // A head pushed by hand: pushed, not checked, made by no job,
                 // and not reviewed, so the first review runs on it again. A
                 // fix that waited on its verify waits no more: the reviews of

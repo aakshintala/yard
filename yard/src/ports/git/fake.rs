@@ -72,6 +72,8 @@ pub struct FakeGit {
     workflow_files: RefCell<Vec<WorkflowFile>>,
     /// The remote branch's head `workflow_files` read: `None`, no branch.
     remote_head: RefCell<Option<CommitSha>>,
+    /// The commit the next push rebuilds the head as, on the remote head.
+    rebuild: RefCell<Option<CommitSha>>,
     /// The workflow paths a close's saved commit changes. GitHub refuses
     /// the save of each one the closed ref does not hold yet.
     closed_workflows: RefCell<Vec<String>>,
@@ -230,6 +232,7 @@ impl FakeGit {
             workflows: RefCell::new(Vec::new()),
             workflow_files: RefCell::new(Vec::new()),
             remote_head: RefCell::new(None),
+            rebuild: RefCell::new(None),
             closed_workflows: RefCell::new(Vec::new()),
             closed_held: RefCell::new(Vec::new()),
             bundles: RefCell::new(Vec::new()),
@@ -452,6 +455,13 @@ impl FakeGit {
     /// for a branch not on the remote.
     pub fn set_remote_head(&self, head: Option<&str>) {
         *self.remote_head.borrow_mut() = head.map(|head| CommitSha(head.to_string()));
+    }
+
+    /// The next push rebuilds the head as `commit` on the remote head, as
+    /// the live push does with a head that rewrote the pushed one: the
+    /// branch moves to `commit`, and `commit` is what is pushed.
+    pub fn rebuild_next_push(&self, commit: CommitSha) {
+        *self.rebuild.borrow_mut() = Some(commit);
     }
 
     /// The workflow paths a close's saved commit changes from now on.
@@ -1130,10 +1140,17 @@ impl Git for FakeGit {
                     .to_string(),
             });
         }
-        let head = self.head.borrow().clone().ok_or(PortError::Failed {
+        let mut head = self.head.borrow().clone().ok_or(PortError::Failed {
             port: "git",
             message: "nothing to push: the branch has no commit".to_string(),
         })?;
+        if let Some(rebuilt) = self.rebuild.borrow_mut().take() {
+            if let Some(remote) = self.remote_head.borrow().clone() {
+                self.parents.borrow_mut().insert(rebuilt.clone(), remote);
+            }
+            self.set_head(rebuilt.clone());
+            head = rebuilt;
+        }
         self.pushed.borrow_mut().push(head.clone());
         Ok(head)
     }

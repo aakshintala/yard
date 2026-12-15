@@ -225,6 +225,24 @@ impl Conductor<'_> {
                 // fails to set then leaves nothing pushed, so the PR read
                 // does not find a head the record lacks. Idempotent, so a
                 // pass that dies before the event sets it again.
+                // A remote head the head does not hold is rebuilt on by the
+                // push only when it is this ticket's own last push; anyone
+                // else's parks (parks.md, "A rewritten pushed head").
+                if let Some(remote) = remote
+                    && facts.pushed.as_ref() != Some(remote)
+                    && !self.git.is_ancestor(worktree, remote, head)?
+                {
+                    return Err(Halt::Park(ParkReport {
+                        step,
+                        reason: ParkReason::HeadMoved,
+                        seen: format!(
+                            "the remote branch is at {}, which this ticket did not push last \
+                             and the head {} does not hold: someone pushed to the branch",
+                            remote.0, head.0
+                        ),
+                        logs: Vec::new(),
+                    }));
+                }
                 self.set_pr_body(ticket, facts)?;
                 // The branch was on the remote when the worktree was made. The
                 // push itself refuses to make it again if it was deleted since.
@@ -255,6 +273,18 @@ impl Conductor<'_> {
                 // `permissions:`: a question a held push asked the owner is
                 // closed as withdrawn (parks.md section 3b).
                 self.store.withdraw_permissions(ticket.id)?;
+                // A head that rewrote the pushed one went as a rebuilt commit
+                // with its tree; the worktree's branch is at it now.
+                if &commit != head
+                    && let Some(remote) = remote
+                {
+                    let rebuilt = Event::PushRebuilt {
+                        replaced: head.clone(),
+                        remote: remote.clone(),
+                        commit: commit.clone(),
+                    };
+                    self.append(ticket.id, &rebuilt)?;
+                }
                 Event::Pushed { commit }
             }
             Step::OpenPr => {
