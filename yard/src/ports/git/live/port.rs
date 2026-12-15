@@ -336,6 +336,40 @@ impl Git for LiveGit {
         })
     }
 
+    fn take_main(&self, worktree: &Worktree, paths: &[String]) -> Result<(), PortError> {
+        if paths.is_empty() {
+            return Ok(());
+        }
+        let path = &worktree.path;
+        // Pathspecs as written: a generated file named `[a].txt` is that
+        // file, not a class.
+        let with = |args: &[&str], paths: &[&String]| -> Vec<String> {
+            let mut all = vec!["--literal-pathspecs".to_string()];
+            all.extend(args.iter().map(|arg| arg.to_string()));
+            all.extend(paths.iter().map(|path| path.to_string()));
+            all
+        };
+        let every: Vec<&String> = paths.iter().collect();
+        let listed = self.git(
+            path,
+            &with(
+                &["ls-tree", "-r", "-z", "--name-only", "MERGE_HEAD", "--"],
+                &every,
+            ),
+        )?;
+        let on_main: Vec<&str> = listed.split('\0').filter(|path| !path.is_empty()).collect();
+        let (present, gone): (Vec<&String>, Vec<&String>) = paths
+            .iter()
+            .partition(|path| on_main.contains(&path.as_str()));
+        if !present.is_empty() {
+            self.git(path, &with(&["checkout", "MERGE_HEAD", "--"], &present))?;
+        }
+        if !gone.is_empty() {
+            self.git(path, &with(&["rm", "--quiet", "--force", "--"], &gone))?;
+        }
+        Ok(())
+    }
+
     fn renumber_migrations(
         &self,
         worktree: &Worktree,

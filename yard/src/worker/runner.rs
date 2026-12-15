@@ -1356,6 +1356,9 @@ impl Runner {
                 GitCall::AbortMerge { worktree } => {
                     json(serde_json::to_value(git.abort_merge(&worktree)?))
                 }
+                GitCall::TakeMain { worktree, paths } => {
+                    json(serde_json::to_value(git.take_main(&worktree, &paths)?))
+                }
                 GitCall::RenumberMigrations {
                     worktree,
                     migrations,

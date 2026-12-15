@@ -132,7 +132,7 @@ impl Conductor<'_> {
                 Ok(true)
             }
             MergeMain::Conflict { main, paths } => {
-                self.start_merge_repair(ticket, main, paths)?;
+                self.start_merge_repair(ticket, worktree, main, paths)?;
                 Ok(true)
             }
             MergeMain::UpToDate => Ok(false),
@@ -190,7 +190,7 @@ impl Conductor<'_> {
                 (commit, Some(base))
             }
             MergeMain::Conflict { main, paths } => {
-                self.start_merge_repair(ticket.id, main, paths)?;
+                self.start_merge_repair(ticket.id, worktree, main, paths)?;
                 return Ok(false);
             }
         };
@@ -330,14 +330,22 @@ impl Conductor<'_> {
     }
 
     /// Record that merging `main` conflicted in `files`, with the ticket's
-    /// newest job, so the repair adopts only a job started after it.
+    /// newest job, so the repair adopts only a job started after it. A
+    /// conflicted file the repo's `generated` matches is first resolved to
+    /// main's copy, never merged as text: the repair regenerates it
+    /// (repos.md section 2).
     pub(super) fn start_merge_repair(
         &self,
         ticket: TicketId,
+        worktree: &Worktree,
         main: CommitSha,
         files: Vec<String>,
     ) -> Result<(), ConductorError> {
+        let generated = self.generated_files(&files);
         let after_job = self.store.jobs(ticket)?.last().map(|job| job.id);
+        // Recorded before the index changes: a pass that stops after this
+        // row finds the generated paths and takes main's copy again
+        // (`take_main` is idempotent while the merge is in progress).
         self.append(
             ticket,
             &Event::MergeRepairStarted {
@@ -346,6 +354,9 @@ impl Conductor<'_> {
                 after_job,
             },
         )?;
+        if !generated.is_empty() {
+            self.git.take_main(worktree, &generated)?;
+        }
         Ok(())
     }
 

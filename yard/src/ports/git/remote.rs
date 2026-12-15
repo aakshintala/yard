@@ -194,6 +194,11 @@ impl Git for RemoteGit {
         self.in_worktree(worktree, |worktree| GitCall::AbortMerge { worktree })
     }
 
+    fn take_main(&self, worktree: &Worktree, paths: &[String]) -> Result<(), PortError> {
+        let paths = paths.to_vec();
+        self.in_worktree(worktree, |worktree| GitCall::TakeMain { worktree, paths })
+    }
+
     fn undo_renumber(
         &self,
         worktree: &Worktree,
