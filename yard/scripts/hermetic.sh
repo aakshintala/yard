@@ -394,8 +394,13 @@ sub module_decls {
         my ($at, $a, $name) = ($-[0], $1, $2);
         my $attrs_at = $-[1];
         my $written = substr($text, $attrs_at, $+[1] - $attrs_at);
-        my ($path) = $written =~ /#\s*\[\s*path\s*=\s*"([^"]*)"\s*\]/a;
-        my $path_at = defined $path ? $attrs_at + $-[0] : $at;
+        my ($path, $path_at);
+        if ($written =~ /#\s*\[\s*path\s*=\s*(?:"([^"]*)"|r(#*)"(.*?)"\2)\s*\]/as) {
+            $path = defined $1 ? $1 : $3;
+            $path_at = $attrs_at + $-[0];
+        } else {
+            $path_at = $at;
+        }
         my @around = grep { $at > $_->[1] && $at < $_->[2] } @inline;
         push @decls, {
             at => $path_at,
@@ -426,7 +431,8 @@ sub test_files {
         for my $d (module_decls($texts->{$file}, $codes->{$file})) {
             my $child;
             if (defined $d->{path}) {
-                $child = normalize("$parent/$d->{path}");
+                my $base = @{$d->{inline}} ? join('/', own_dir($file), @{$d->{inline}}) : $parent;
+                $child = $d->{path} =~ m{^/} ? normalize($d->{path}) : normalize("$base/$d->{path}");
             } else {
                 my $dir = join('/', own_dir($file), @{$d->{inline}});
                 my $flat = "$dir/$d->{name}.rs";
@@ -460,9 +466,13 @@ sub escapes {
     for my $e (@$edges) {
         my ($file, $child, $test, $path, $at) = @$e;
         next unless defined $path && ($test || $whole->{$file});
-        next if grep { index($child, "$_/") == 0 } @dirs;
+        # From src/, the declaring member's own src/; from tests/, any checked dir.
+        my ($mine) = grep { index($file, "$_/") == 0 } @dirs;
+        my @ok = ($mine // '') =~ m{/tests$} ? @dirs : ($mine // ());
+        next if grep { index($child, "$_/") == 0 } @ok;
+        next if grep { $child eq "$root/$_" } @ALLOWED;   # the helper itself, shared by crates
         push @found, [$file, line_of($codes->{$file}, $at),
-            "`#[path = \"$path\"]` loads a test module from outside src/ and tests/, where this lint cannot check it: keep it under src/"];
+            "`#[path = \"$path\"]` loads a test module from outside the crate's src/, where this lint cannot check it: keep it under src/"];
     }
     return @found;
 }

@@ -784,13 +784,42 @@ mod tests {
             breaks(&stdout, "src/testing.rs"),
             vec![(
                 3,
-                "`#[path = \"../shared/outside.rs\"]` loads a test module from outside src/ \
-                 and tests/, where this lint cannot check it: keep it under src/"
+                "`#[path = \"../shared/outside.rs\"]` loads a test module from outside the \
+                 crate's src/, where this lint cannot check it: keep it under src/"
                     .to_string()
             )],
             "{stdout}"
         );
         assert!(breaks(&stdout, "src/lib.rs").is_empty(), "{stdout}");
+    }
+
+    /// A `#[path]` in an inline test module is relative to that module's
+    /// directory, a raw-string path is read, an absolute path or one into
+    /// another dir than the declaring crate's `src/` is a break.
+    #[test]
+    fn path_attributes_resolve_like_rustc_and_stay_in_the_crates_src() {
+        let read = "fn r() { std::env::var(\"X\"); }\n";
+        let root = workspace(
+            "path-forms",
+            &[
+                (
+                    "src/lib.rs",
+                    "#[cfg(test)]\nmod tests {\n    #[path = \"helper.rs\"]\n    mod helper;\n}\n\
+                     #[cfg(test)]\n#[path = r#\"raw.rs\"#]\nmod raw;\n\
+                     #[cfg(test)]\n#[path = \"/outside/abs.rs\"]\nmod abs;\n\
+                     #[cfg(test)]\n#[path = \"../tests/own.rs\"]\nmod own;\n",
+                ),
+                ("src/tests/helper.rs", read),
+                ("src/raw.rs", read),
+                ("tests/own.rs", "fn ok() {}\n"),
+            ],
+        );
+        let (passed, stdout) = lint(&root);
+        assert!(!passed, "{stdout}");
+        assert!(!breaks(&stdout, "src/tests/helper.rs").is_empty(), "{stdout}");
+        assert!(!breaks(&stdout, "src/raw.rs").is_empty(), "{stdout}");
+        let lib: Vec<usize> = breaks(&stdout, "src/lib.rs").iter().map(|b| b.0).collect();
+        assert_eq!(lib, vec![9, 12], "{stdout}");
     }
 
     /// Reading the host is caught however it is spelled: an import of the
