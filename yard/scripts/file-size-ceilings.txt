@@ -1242,3 +1242,5 @@
 1719 yard/src/store/mod.rs
 # t-741: the import reads the repo triage role from Config::repo_triage, carried on its settings, and the poll's ticket takes it as an argument; a test that an omitted key parks for the console triage role
 2635 yard/src/import.rs
+# t-789: the break-glass /pause page's route; its page and script live in console/actions.rs
+1786 yard/src/service/console.rs

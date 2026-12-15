@@ -120,6 +120,7 @@ fn a_first_start_whose_tools_are_gone_parks_job_failed_naming_the_version() {
             dispatch_stop_after: 5,
             failed_test_pattern: None,
             second_review: None,
+            close_issue: Default::default(),
             limits: Default::default(),
         },
     };
