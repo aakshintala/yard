@@ -587,6 +587,12 @@ pub(super) fn run_pass(
                 .repos
                 .get(&repo)
                 .and_then(|repo| repo.second_review_gate()),
+            close_issue: env
+                .config
+                .repos
+                .get(&repo)
+                .map(|repo| repo.close_issue)
+                .unwrap_or_default(),
             limits: crate::settings::in_force(env.config, env.store)
                 .map_or(env.config.limits, |now| now.limits),
         },

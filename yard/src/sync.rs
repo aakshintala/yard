@@ -94,7 +94,7 @@ pub fn poll(
         }
         let id = match store.ticket_for_issue(repo, issue.number)? {
             Some(id) => id,
-            None => match filed_here(store, github, repo, issue, filing.as_deref())? {
+            None => match filed_here(store, settings, github, repo, issue, filing.as_deref())? {
                 Some(id) => id,
                 None if found.state == IssueState::Closed => {
                     let comments = github.issue_comments(repo, issue.number)?;
@@ -341,6 +341,7 @@ fn fenced(settings: &Repo, labels: &[String]) -> bool {
 /// only yard's own login filed the real one.
 fn filed_here(
     store: &Store,
+    settings: &Repo,
     github: &dyn GitHub,
     repo: &str,
     issue: &Issue,
@@ -353,7 +354,15 @@ fn filed_here(
     else {
         return Ok(None);
     };
-    link_filed(store, github, repo, id, issue.number, &held(issue))?;
+    link_filed(
+        store,
+        settings,
+        github,
+        repo,
+        id,
+        issue.number,
+        &held(issue),
+    )?;
     Ok(Some(id))
 }
 
@@ -363,13 +372,14 @@ fn filed_here(
 /// linked, and the next sync finds the issue by its word and closes it.
 fn link_filed(
     store: &Store,
+    settings: &Repo,
     github: &dyn GitHub,
     repo: &str,
     id: TicketId,
     issue: IssueNumber,
     written: &Published,
 ) -> Result<(), SyncError> {
-    close_filed(store, github, repo, &store.ticket(id)?, issue)?;
+    close_filed(store, settings, github, repo, &store.ticket(id)?, issue)?;
     store.set_issue(id, issue, written)?;
     Ok(())
 }
@@ -477,28 +487,60 @@ fn close_from_github(store: &Store, id: TicketId, found: &PolledIssue) -> Result
 
 /// How the issue of a closed ticket closes: done if the ticket merged.
 fn close_how(store: &Store, id: TicketId) -> Result<IssueClose, SyncError> {
-    Ok(
-        match store
-            .events(id)?
-            .iter()
-            .any(|event| event.name == "merge.done")
-        {
-            true => IssueClose::Completed,
-            false => IssueClose::NotPlanned,
-        },
-    )
+    Ok(match merged(store, id)? {
+        true => IssueClose::Completed,
+        false => IssueClose::NotPlanned,
+    })
+}
+
+/// The ticket merged.
+fn merged(store: &Store, id: TicketId) -> Result<bool, SyncError> {
+    Ok(store
+        .events(id)?
+        .iter()
+        .any(|event| event.name == "merge.done"))
+}
+
+/// The resolution note of a closed ticket, as the close steps word it.
+fn resolution_note(store: &Store, id: TicketId, merged: bool) -> Result<String, SyncError> {
+    let done = store
+        .events(id)?
+        .into_iter()
+        .rev()
+        .find(|event| event.name == "merge.done");
+    let pr = done.as_ref().and_then(|event| event.payload["pr"].as_u64());
+    let commit = done
+        .as_ref()
+        .and_then(|event| event.payload["commit"].as_str().map(str::to_string));
+    Ok(match (merged, pr, commit) {
+        (false, _, _) => "Closed without a merge.".to_string(),
+        (_, Some(pr), Some(commit)) => format!("Resolved by #{pr}, merged as {commit}."),
+        (_, Some(pr), None) => format!("Resolved by #{pr}."),
+        (_, None, _) => "Resolved.".to_string(),
+    })
 }
 
 /// An issue just filed for `ticket`: closed at once when the ticket closed
-/// before its issue was filed.
+/// before its issue was filed, unless the repo's `close_issue` leaves it
+/// open. Then nothing is recorded, so later polls leave it open too.
 fn close_filed(
     store: &Store,
+    settings: &Repo,
     github: &dyn GitHub,
     repo: &str,
     ticket: &Ticket,
     issue: IssueNumber,
 ) -> Result<(), SyncError> {
-    if ticket.state == TicketState::Closed {
+    if ticket.state != TicketState::Closed {
+        return Ok(());
+    }
+    let merged = merged(store, ticket.id)?;
+    // The conductor finished closing the ticket while it had no issue, so
+    // the note is posted here whichever way the key goes (D-654-1).
+    let marker = format!("<!-- yard:resolution {} -->", ticket.id);
+    let note = resolution_note(store, ticket.id, merged)?;
+    github.post_resolution(repo, issue, &marker, &note)?;
+    if settings.close_issue.closes(merged) {
         github.close_issue(repo, issue, close_how(store, ticket.id)?)?;
         // Recorded as the close steps record it, so the poll keeps the issue
         // closed if someone reopens it.
@@ -789,7 +831,15 @@ fn file_issue(
                 }
                 let mut issue = earlier.issue;
                 issue.body = split_mark(&issue.body).0.to_string();
-                link_filed(store, github, repo, id, issue.number, &held(&issue))?;
+                link_filed(
+                    store,
+                    settings,
+                    github,
+                    repo,
+                    id,
+                    issue.number,
+                    &held(&issue),
+                )?;
                 return Ok(());
             }
             word
@@ -813,7 +863,15 @@ fn file_issue(
         labels,
         milestone: ticket.milestone.clone(),
     })?;
-    link_filed(store, github, repo, id, issue, &published(&ticket))?;
+    link_filed(
+        store,
+        settings,
+        github,
+        repo,
+        id,
+        issue,
+        &published(&ticket),
+    )?;
     Ok(())
 }
 
@@ -913,3 +971,6 @@ fn publish_changes(
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod close_issue_tests;
