@@ -826,7 +826,9 @@ fn a_role_sharing_the_uid_may_post_a_lane_note_under_warn() {
     let world = enforcing("lane-note-shared-uid", "warn");
     world.ticket("a", TicketKind::Task);
     let ask = |to: &str, kind: &str, extra: &[&str]| {
-        let mut args = vec!["post", "--from", "surveyor", "--to", to, "--kind", kind, "--text", "x"];
+        let mut args = vec![
+            "post", "--from", "surveyor", "--to", to, "--kind", kind, "--text", "x",
+        ];
         args.extend(extra);
         ask_as(&world, &args, own(), None)
     };
