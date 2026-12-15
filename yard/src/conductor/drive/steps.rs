@@ -1061,7 +1061,7 @@ impl Conductor<'_> {
                 .causes
                 .iter()
                 .any(|(known, cause)| known == id && *cause == crate::store::Cause::Environment);
-            if environment && !evidenced(id) {
+            if environment {
                 causes.push((*id, crate::store::Cause::Implementation));
             }
         }

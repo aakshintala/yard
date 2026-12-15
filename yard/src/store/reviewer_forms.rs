@@ -351,8 +351,13 @@ pub fn verify_verdict(form: &Value, sent: &[FindingId]) -> Result<JobOutput, Vec
             ));
         } else {
             // One line each: the park's notice and `seen` read the evidence
-            // a line at a time, so a command that spans lines is joined.
-            let one_line = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+            // a line at a time, so a command that spans lines is joined at
+            // its line breaks. Spaces inside a line stay: they may sit in a
+            // quoted argument.
+            let one_line = |text: &str| {
+                let lines = text.lines().map(str::trim).filter(|line| !line.is_empty());
+                lines.collect::<Vec<_>>().join(" ")
+            };
             failed.push((
                 id,
                 format!("`{}`: {}", one_line(&given.command), one_line(&given.error)),
@@ -831,6 +836,25 @@ mod tests {
             vec![(
                 FindingId(7),
                 "`cargo build && cargo test`: no space left on device".to_string()
+            )]
+        );
+    }
+
+    /// t-819: spaces inside a line stay, since they may sit in a quoted
+    /// argument: the notice names the command that failed, not another.
+    #[test]
+    fn a_verify_failed_command_keeps_the_spaces_inside_a_quoted_argument() {
+        let form = json!({"findings": {"7": "open", "8": "open"},
+            "causes": {"7": "environment"},
+            "failed": {"7": {"command": "grep 'a  b' file", "error": "no match for 'a  b'"}}});
+        let JobOutput::Verify { failed, .. } = verify_verdict(&form, &sent()).unwrap() else {
+            panic!("not a verify");
+        };
+        assert_eq!(
+            failed,
+            vec![(
+                FindingId(7),
+                "`grep 'a  b' file`: no match for 'a  b'".to_string()
             )]
         );
     }

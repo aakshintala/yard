@@ -144,11 +144,13 @@ fn an_old_environment_cause_with_no_command_goes_to_a_fix_and_a_later_command_pa
 }
 
 /// A finding with a command from an earlier verify, and a verify after the
-/// unpark that gives `environment` with an empty entry: the new cause and
-/// its entry are dropped together, so the earlier command stays and the
-/// park's notice still names it (t-819).
+/// unpark that gives `environment` with an empty entry: the cause is
+/// refused with its entry, the finding takes `implementation` in the store
+/// and the event, and the ticket goes to a fix job, not a second park. The
+/// command an earlier verify gave does not keep the refused cause standing
+/// (t-819, D-819-1).
 #[test]
-fn a_malformed_replacement_verify_keeps_the_command_an_earlier_one_gave() {
+fn a_malformed_replacement_verify_goes_to_a_fix_though_an_earlier_one_gave_a_command() {
     let world = World::new("environment-malformed-replacement");
     world.new_ticket("Work", &[]);
     let review = JobOutput::Review {
@@ -178,6 +180,16 @@ fn a_malformed_replacement_verify_keeps_the_command_an_earlier_one_gave() {
             vec![(FindingId(1), String::new())],
         ),
     );
+    // The refused verify ends in a fix job, and a later verify that gives
+    // `environment` with a command parks again.
+    world.jobs.script(
+        JobKind::Verify,
+        JobState::Succeeded,
+        verify(
+            vec![(FindingId(1), Cause::Environment)],
+            vec![(FindingId(1), FAILED.to_string())],
+        ),
+    );
     let again = drive(&world);
     assert_eq!(again.code, EXIT_PARK, "{}", again.text);
     assert_eq!(again.value["report"]["reason"], "environment");
@@ -189,12 +201,23 @@ fn a_malformed_replacement_verify_keeps_the_command_an_earlier_one_gave() {
         "{}",
         again.text
     );
+    assert_eq!(
+        (
+            started(&world, JobKind::Fix),
+            started(&world, JobKind::Verify)
+        ),
+        (2, 3)
+    );
     let record = world.store.events(TicketId(1)).unwrap();
     let verified: Vec<_> = record
         .iter()
         .filter(|event| event.name == "verify.done")
         .collect();
     assert_eq!(verified[1].payload["refused"], json!([1]));
+    assert_eq!(
+        verified[1].payload["causes"],
+        json!({"1": "implementation"})
+    );
     assert!(verified[1].payload.get("failed").is_none(), "{verified:?}");
 }
 
