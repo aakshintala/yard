@@ -127,9 +127,46 @@ fn short(value: &str) -> String {
     format!("{head}…")
 }
 
+/// A tier of a tiered step (`models.<step>.small`, `.normal`, `.deep`): the step and the tier.
+fn tier(key: &str) -> Option<(&str, &str)> {
+    let (step, tier) = key.rsplit_once('.')?;
+    let step_is_models = step.starts_with("models.") && !step["models.".len()..].contains('.');
+    (step_is_models && matches!(tier, "small" | "normal" | "deep")).then_some((step, tier))
+}
+
+/// The operating settings drawn as rows under `kind`. A tiered step has no row of its own: its
+/// tiers are rows under its name.
+pub fn rows(read: &Read, kind: Kind) -> impl Iterator<Item = &client::Operating> {
+    let tiered: Vec<&str> = read.operating.iter().filter_map(|o| tier(&o.key)).map(|(step, _)| step).collect();
+    read.operating
+        .iter()
+        .filter(move |o| holds(kind, &o.key) && !tiered.contains(&o.key.as_str()))
+}
+
 fn operating(s: &Section, read: &Read, k: &Kit) -> El {
     let mut out = col().w_full();
-    for o in read.operating.iter().filter(|o| holds(s.kind, &o.key)) {
+    let mut group = None;
+    for o in rows(read, s.kind) {
+        let label = match tier(&o.key) {
+            Some((step, tier)) => {
+                if group != Some(step) {
+                    group = Some(step);
+                    out = out.child(
+                        text(step)
+                            .font(k.ty.ui_medium)
+                            .color(k.c.text_base)
+                            .px(16.0)
+                            .pt(8.0)
+                            .key(format!("setting-group-{step}")),
+                    );
+                }
+                tier
+            }
+            None => {
+                group = None;
+                &o.key
+            }
+        };
         let who = match (&o.set_by, &o.why) {
             (Some(by), Some(why)) => format!("Set by {by}: {why}"),
             (Some(by), None) => format!("Set by {by}"),
@@ -138,7 +175,7 @@ fn operating(s: &Section, read: &Read, k: &Kit) -> El {
         let held = o.clone();
         out = out
             .child(
-                line(format!("setting-{}", o.key), &o.key, Some(short(&client::typed(&o.value))), false, k)
+                line(format!("setting-{}", o.key), label, Some(short(&client::typed(&o.value))), false, k)
                     .on_press(move |st: &mut State| {
                         super::push(st, Screen::Setting(Setting::new(&held)))
                     }),

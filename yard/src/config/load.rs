@@ -134,7 +134,11 @@ fn put(table: &mut toml::Table, path: &[String], value: toml::Value) -> Result<(
             _ => return Err(format!("{} is not a table", path[..=n].join("."))),
         };
     }
-    at.insert(last.clone(), value);
+    // An empty list is a set role model of none (settings.md): the key goes.
+    match value.as_array().is_some_and(Vec::is_empty) {
+        true => at.remove(last),
+        false => at.insert(last.clone(), value),
+    };
     Ok(())
 }
 

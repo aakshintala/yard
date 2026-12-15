@@ -31,12 +31,56 @@ pub struct Operating {
     /// Shown as it is given; never parsed (D-326-1).
     #[serde(default)]
     pub bound: Option<String>,
+    /// How the value is edited; none from a `yardd` older than the field.
+    #[serde(default)]
+    pub input: Option<Input>,
     #[serde(default)]
     pub set_by: Option<String>,
     #[serde(default)]
     pub why: Option<String>,
     #[serde(default)]
     pub at: Option<i64>,
+}
+
+/// How an operating setting's value is edited (console-api.md, `GET /api/settings`).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum Input {
+    /// A whole number of `unit` (`count`, `seconds`, `minutes`, `days` or `percent`).
+    Int {
+        min: i64,
+        max: Option<i64>,
+        unit: String,
+    },
+    Bytes {
+        min: u64,
+        max: u64,
+    },
+    /// An ordered list of models from the pool.
+    Models {
+        choices: Vec<Choice>,
+    },
+    /// One model from the pool, or none.
+    Model {
+        choices: Vec<Choice>,
+    },
+    /// One of the configured roles.
+    Role {
+        choices: Vec<String>,
+    },
+    /// One or more file kinds.
+    Kinds {
+        choices: Vec<String>,
+    },
+}
+
+/// A model of the pool: its name, as `yard set` takes it, and the name shown.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Choice {
+    pub name: String,
+    pub display: String,
+    #[serde(default)]
+    pub family: Option<String>,
 }
 
 impl Operating {
@@ -89,29 +133,19 @@ fn post(fetch: &dyn Fetch, origin: &str, path: &str, body: Value) -> Result<Stri
     .map(|w| w.text)
 }
 
-/// `value` as the typed JSON the console takes: a number or a list as it is, a name as a string.
-/// A name typed bare (`switchyard`) is not JSON, and goes as the string it is.
-fn typed_json(value: &str) -> Value {
-    let value = value.trim();
-    match serde_json::from_str::<Value>(value) {
-        Ok(v @ (Value::Number(_) | Value::String(_) | Value::Array(_))) => v,
-        _ => Value::String(value.to_owned()),
-    }
-}
-
-/// `POST /api/settings`: `value` as typed, sent as the typed JSON the console takes.
+/// `POST /api/settings`: `value` as the typed JSON the console takes, a number, a name or a list.
 pub fn set(
     fetch: &dyn Fetch,
     origin: &str,
     key: &str,
-    value: &str,
+    value: &Value,
     why: &str,
 ) -> Result<String, WriteError> {
     post(
         fetch,
         origin,
         "/api/settings",
-        json!({"key": key, "value": typed_json(value), "why": why}),
+        json!({"key": key, "value": value, "why": why}),
     )
 }
 
@@ -286,17 +320,55 @@ mod tests {
     }
 
     #[test]
-    fn a_typed_value_goes_as_json_a_number_a_list_or_a_name() {
-        assert_eq!(typed_json("7200"), json!(7200));
-        assert_eq!(typed_json(r#"["a", "b"]"#), json!(["a", "b"]));
-        assert_eq!(typed_json(r#""switchyard""#), json!("switchyard"));
-        assert_eq!(typed_json("switchyard"), json!("switchyard"));
+    fn each_setting_reads_its_input() {
+        let s = get(&Fake::console(), ORIGIN).unwrap();
+        let input = |key: &str| {
+            s.operating
+                .iter()
+                .find(|o| o.key == key)
+                .and_then(|o| o.input.clone())
+                .unwrap()
+        };
+        assert_eq!(
+            input("jobs.job_timeout_secs"),
+            Input::Int {
+                min: 60,
+                max: Some(86400),
+                unit: "seconds".into()
+            }
+        );
+        assert_eq!(
+            input("waits.ci_minutes"),
+            Input::Int {
+                min: 1,
+                max: None,
+                unit: "minutes".into()
+            }
+        );
+        assert_eq!(
+            input("console.file_max_bytes"),
+            Input::Bytes {
+                min: 1024,
+                max: 104_857_600
+            }
+        );
+        let Input::Models { choices } = input("models.fix") else {
+            panic!("models.fix is a list of models");
+        };
+        assert_eq!(choices[0].display, "Claude Opus 5.5");
+        assert!(matches!(input("roles.surveyor.model"), Input::Model { .. }));
+        assert!(
+            matches!(input("alerts.host"), Input::Role { choices } if choices.contains(&"switchyard".to_owned()))
+        );
+        assert!(
+            matches!(input("console.file_kinds"), Input::Kinds { choices } if choices.len() == 11)
+        );
     }
 
     #[test]
     fn each_write_sends_its_body() {
         let fake = Fake::console();
-        set(&fake, ORIGIN, "jobs.job_timeout_secs", "4", "calmer").unwrap();
+        set(&fake, ORIGIN, "jobs.job_timeout_secs", &json!(4), "calmer").unwrap();
         assert_eq!(
             sent(&fake),
             (

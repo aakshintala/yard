@@ -715,6 +715,7 @@ pub fn view(st: &State, cx: &mut Cx<State>) -> El {
     search::picker(st, &k, width, &mut layer);
     pause::layer(st, &k, width, &mut layer);
     hide::layer(st, &k, &mut layer);
+    setting::layer(st, &k, &mut layer);
     signin::sheet(st, &k, cx.window_size().0, &mut layer);
     rune_kit::root(body, layer)
 }

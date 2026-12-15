@@ -18,18 +18,22 @@ back "" 16 12 55 24 bg=#e0e0e0 ink=#202020 label="Back"
 - "90" 347 250 14 12 bg=#e0e0e0 ink=#606060
 - "›" 369 246 5 20 bg=#e0e0e0 ink=#808080
 - "Default 90. The file's value" 0 276 390 20 bg=#e0e0e0 ink=#606060
-- "console.file_max_bytes" 16 306 284 20 bg=#e0e0e0 ink=#202020
-- "10000000" 308 310 53 12 bg=#e0e0e0 ink=#606060
+- "limits.pass_errors" 16 306 330 20 bg=#e0e0e0 ink=#202020
+- "3" 354 310 7 12 bg=#e0e0e0 ink=#606060
 - "›" 369 306 5 20 bg=#e0e0e0 ink=#808080
-- "Default 10000000. The file's value" 0 336 390 20 bg=#e0e0e0 ink=#606060
-- "console.files_max_total_bytes" 16 366 268 20 bg=#e0e0e0 ink=#202020
-- "5000000000" 292 370 69 12 bg=#e0e0e0 ink=#606060
+- "Default 3. The file's value" 0 336 390 20 bg=#e0e0e0 ink=#606060
+- "console.file_max_bytes" 16 366 284 20 bg=#e0e0e0 ink=#202020
+- "10000000" 308 370 53 12 bg=#e0e0e0 ink=#606060
 - "›" 369 366 5 20 bg=#e0e0e0 ink=#808080
-- "Default 5000000000. The file's value" 0 396 390 20 bg=#e0e0e0 ink=#606060
-- "console.file_kinds" 16 426 206 20 bg=#e0e0e0 ink=#202020
-- "[\"png\",\"jpeg\",\"webp\",\"g…" 230 430 131 12 bg=#e0e0e0 ink=#606060
+- "Default 10000000. The file's value" 0 396 390 20 bg=#e0e0e0 ink=#606060
+- "console.files_max_total_bytes" 16 426 268 20 bg=#e0e0e0 ink=#202020
+- "5000000000" 292 430 69 12 bg=#e0e0e0 ink=#606060
 - "›" 369 426 5 20 bg=#e0e0e0 ink=#808080
-- "Default [\"png\",\"jpeg\",\"webp\",\"gif\",\"pdf\",\"html\",\"svg\",\"markdown\",\"csv\",\"json\",\"text\"]. The file's value" 0 456 390 44 bg=#e0e0e0 ink=#606060
+- "Default 5000000000. The file's value" 0 456 390 20 bg=#e0e0e0 ink=#606060
+- "console.file_kinds" 16 486 206 20 bg=#e0e0e0 ink=#202020
+- "[\"png\",\"jpeg\",\"webp\",\"g…" 230 490 131 12 bg=#e0e0e0 ink=#606060
+- "›" 369 486 5 20 bg=#e0e0e0 ink=#808080
+- "Default [\"png\",\"jpeg\",\"webp\",\"gif\",\"pdf\",\"html\",\"svg\",\"markdown\",\"csv\",\"json\",\"text\"]. The file's value" 0 516 390 44 bg=#e0e0e0 ink=#606060
 home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#606060
 bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#2080e0 label="Home"
 - "Home" 45 813 31 12 bg=#e0e0e0 ink=#2080e0

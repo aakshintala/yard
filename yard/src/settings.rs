@@ -245,9 +245,12 @@ impl Key {
         let value = parse_value(text).map_err(|error| format!("{name}: {error}"))?;
         match self.bound {
             Bound::Models => {
+                // A role may have no model: `[]` takes its list away
+                // (console-api.md, Settings, `model`'s "None").
+                let none = self.path[0] == "roles";
                 let names = value
                     .as_array()
-                    .filter(|list| !list.is_empty())
+                    .filter(|list| none || !list.is_empty())
                     .and_then(|list| {
                         list.iter()
                             .map(toml::Value::as_str)
@@ -332,6 +335,84 @@ impl Key {
     pub fn bound(&self) -> String {
         self.bound.words()
     }
+
+    /// How the console edits the value (console-api.md, `GET /api/settings`,
+    /// `input`): the control and the values it may reach, the same bound
+    /// [`Key::value`] holds. `config` is the config in force, for the bound
+    /// that follows another value (`console.files_max_total_bytes`).
+    pub fn input(&self, file: &Config, config: &Config) -> Value {
+        let models = || {
+            pool(file)
+                .iter()
+                .map(|entry| {
+                    json!({
+                        "name": entry.model,
+                        "display": entry.display.as_deref().unwrap_or(&entry.model),
+                        "family": entry.family,
+                    })
+                })
+                .collect::<Vec<_>>()
+        };
+        let roles = || file.role_names();
+        let (min, max) = match self.bound {
+            Bound::Models if self.path[0] == "roles" => {
+                return json!({"kind": "model", "choices": models()});
+            }
+            Bound::Models => return json!({"kind": "models", "choices": models()}),
+            Bound::Role => return json!({"kind": "role", "choices": roles()}),
+            Bound::Kinds => {
+                let kinds = crate::store::FileKind::ALL.map(|kind| kind.word());
+                return json!({"kind": "kinds", "choices": kinds});
+            }
+            Bound::Range(low, high) => (low, Some(high)),
+            Bound::AtLeast(low) => (low, None),
+        };
+        if self.name.ends_with("_bytes") {
+            // The most `files/` holds is at least the largest file in force.
+            let min = match self.name.as_str() {
+                "console.files_max_total_bytes" => {
+                    min.max(i64::try_from(config.file_limits().max_bytes).unwrap_or(min))
+                }
+                _ => min,
+            };
+            return json!({"kind": "bytes", "min": min, "max": max});
+        }
+        let unit = [
+            ("_secs", "seconds"),
+            ("_minutes", "minutes"),
+            ("_days", "days"),
+            ("_pct", "percent"),
+        ]
+        .iter()
+        .find(|(end, _)| self.name.ends_with(end))
+        .map_or("count", |(_, unit)| unit);
+        json!({"kind": "int", "min": min, "max": max, "unit": unit})
+    }
+}
+
+/// The models a set list may name, each with its whole entry: the file's
+/// `[[models.pool]]`, then each other name the file's model lists give one
+/// entry ([`entry_of`]), in the file's order.
+pub fn pool(file: &Config) -> Vec<Model> {
+    let steps = STEPS.iter().filter_map(|step| step_of(file, step));
+    let roles = file
+        .roles
+        .iter()
+        .flatten()
+        .filter_map(|(_, role)| role.model.as_ref());
+    let listed = steps
+        .chain(roles)
+        .flat_map(|step| Tier::ALL.map(|tier| step.get(tier).to_vec()))
+        .flatten();
+    let mut out: Vec<Model> = Vec::new();
+    for entry in file.models.pool.iter().cloned().chain(listed) {
+        if !out.iter().any(|had| had.model == entry.model)
+            && let Ok(entry) = entry_of(file, &entry.model)
+        {
+            out.push(entry);
+        }
+    }
+    out
 }
 
 /// One TOML value, as `yard set` takes it: `3`, `"x"`, `["a", "b"]`.
@@ -761,6 +842,7 @@ pub fn operating(file: &Config, store: &Store) -> Result<Vec<Value>, StoreError>
         Err(_) => json!(text),
     };
     let mut rows = view(file, store)?;
+    let config = in_force(file, store)?;
     // No [console] table: the file settings are not set, but the console
     // still shows them with their built-in defaults (D-583-1).
     if file.console.is_none() {
@@ -790,6 +872,10 @@ pub fn operating(file: &Config, store: &Store) -> Result<Vec<Value>, StoreError>
                     .ok()
                     .or_else(|| console_key(key))
                     .map(|key| key.bound()),
+                "input": Key::of(file, key)
+                    .ok()
+                    .or_else(|| console_key(key))
+                    .map(|key| key.input(file, &config)),
                 "set_by": set["by"],
                 "why": set["why"],
                 "at": set["at"],
@@ -2121,5 +2207,145 @@ mod tests {
             .map(|row| row.key)
             .collect();
         assert_eq!(ignored, ["models.build", "models.review"]);
+    }
+
+    /// Each operating key of settings.md's table that `yard set` takes
+    /// names its control, with `min` and `max` the bound the set holds.
+    #[test]
+    fn every_operating_key_names_its_input_with_its_bound() {
+        let file = file(&format!(
+            "{POOL}\n[roles.flywheel]\nmodel = {{ model = \"model-a\", family = \"family-a\", \
+             display = \"Model A\" }}\n\n[console]\nlisten = \"127.0.0.1:7878\"\n"
+        ));
+        let int = |min: i64, max: Option<i64>, unit: &str| json!({"kind": "int", "min": min, "max": max, "unit": unit});
+        let roles: Vec<&str> = file.role_names();
+        let role = json!({"kind": "role", "choices": roles});
+        let mut want: Vec<(&str, Value)> = vec![
+            ("jobs.job_timeout_secs", int(60, Some(86_400), "seconds")),
+            ("jobs.check_timeout_secs", int(60, Some(86_400), "seconds")),
+            ("waits.alert_after_minutes", int(1, None, "minutes")),
+            ("waits.ci_minutes", int(1, None, "minutes")),
+            ("parks.absent_minutes", int(1, None, "minutes")),
+            ("service.host_alert_secs", int(1, None, "seconds")),
+            ("limits.pass_errors", int(1, Some(20), "count")),
+            ("limits.no_progress", int(2, Some(20), "count")),
+            ("limits.merge_refusals", int(1, Some(50), "count")),
+            ("limits.spend_factor", int(1, Some(20), "count")),
+            ("console.stuck_minutes", int(5, None, "minutes")),
+            ("alerts.owner_after_minutes", int(1, None, "minutes")),
+            ("alerts.present_minutes", int(1, None, "minutes")),
+            ("store.wait_days", int(1, Some(90), "days")),
+            ("dispatch_stop_after", int(2, Some(50), "count")),
+            (
+                "console.file_max_bytes",
+                json!({"kind": "bytes", "min": KIB, "max": 100 * MIB}),
+            ),
+            (
+                "console.files_max_total_bytes",
+                json!({"kind": "bytes", "min": file.file_limits().max_bytes, "max": 10 * GIB}),
+            ),
+        ];
+        for alert in [
+            "alerts.host",
+            "alerts.github_repo",
+            "alerts.ci_queued",
+            "alerts.activation_failed",
+            "alerts.token_cap",
+        ] {
+            want.push((alert, role.clone()));
+        }
+        for repo in file.repos.keys() {
+            let name = format!("repos.{repo}.ci_start_minutes");
+            let key = Key::of(&file, &name).unwrap();
+            assert_eq!(key.input(&file, &file), int(1, None, "minutes"), "{name}");
+        }
+        for (name, input) in &want {
+            let key = Key::of(&file, name).unwrap();
+            assert_eq!(key.input(&file, &file), *input, "{name}");
+        }
+        let kinds = Key::of(&file, "console.file_kinds").unwrap();
+        let input = kinds.input(&file, &file);
+        assert_eq!(input["kind"], "kinds");
+        assert_eq!(input["choices"].as_array().unwrap().len(), 11);
+        // The pool first, then each other name the lists give, each once,
+        // with its display name or else its name.
+        let choices = Key::of(&file, "models.fix").unwrap().input(&file, &file);
+        assert_eq!(choices["kind"], "models");
+        let names: Vec<&str> = choices["choices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|choice| choice["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names[..3], ["model-b", "claude-x", "model-a"]);
+        assert!(names.contains(&"model-a-large"), "{names:?}");
+        let mut seen = BTreeSet::new();
+        assert!(names.iter().all(|name| seen.insert(*name)), "{names:?}");
+        assert_eq!(
+            choices["choices"][1],
+            json!({"name": "claude-x", "display": "claude-x", "family": "family-c"})
+        );
+        let model = Key::of(&file, "roles.flywheel.model")
+            .unwrap()
+            .input(&file, &file);
+        assert_eq!(model["kind"], "model");
+        assert_eq!(model["choices"], choices["choices"]);
+        // Every key the read lists has one.
+        for key in Key::all(&file) {
+            let input = key.input(&file, &file);
+            assert!(input["kind"].is_string(), "{}: {input}", key.name);
+        }
+    }
+
+    /// The total's least follows the largest file in force, so the control
+    /// never offers a total the set refuses.
+    #[test]
+    fn the_total_files_input_starts_at_the_largest_file_in_force() {
+        let (store, _) = store();
+        let file = file("\n[console]\nlisten = \"127.0.0.1:7878\"\n");
+        set(
+            &file,
+            &store,
+            "console.file_max_bytes",
+            Some("50000000"),
+            ADMIN,
+            "w",
+        )
+        .unwrap();
+        let rows = operating(&file, &store).unwrap();
+        let total = rows
+            .iter()
+            .find(|row| row["key"] == "console.files_max_total_bytes")
+            .unwrap();
+        assert_eq!(total["input"]["min"], 50_000_000);
+        assert!(rows.iter().all(|row| row["input"]["kind"].is_string()));
+    }
+
+    /// `model`'s "None": `[]` takes the role's model away, and a clear puts
+    /// the file's back.
+    #[test]
+    fn a_role_model_set_to_none_leaves_the_role_with_none() {
+        let (store, _) = store();
+        let file =
+            file("\n[roles.flywheel]\nmodel = { model = \"model-a\", family = \"family-a\" }\n");
+        set(
+            &file,
+            &store,
+            "roles.flywheel.model",
+            Some("[]"),
+            ADMIN,
+            "w",
+        )
+        .unwrap();
+        let now = in_force(&file, &store).unwrap();
+        assert_eq!(now.role("flywheel").model, None);
+        let key = Key::of(&file, "roles.flywheel.model").unwrap();
+        assert_eq!(shown(&now, &key), "none");
+        // A step's list may not be empty.
+        let why = refusal(set(&file, &store, "models.fix", Some("[]"), ADMIN, "w"));
+        assert!(why.contains("is a list of model names"), "{why}");
+        set(&file, &store, "roles.flywheel.model", None, ADMIN, "w").unwrap();
+        let now = in_force(&file, &store).unwrap();
+        assert_eq!(shown(&now, &key), "[\"model-a\"]");
     }
 }
