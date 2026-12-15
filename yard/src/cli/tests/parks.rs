@@ -2324,7 +2324,12 @@ fn unpark_refuses_a_questions_park_and_names_yard_answer() {
     let error = world
         .yard(&["unpark", "t-1", "--by", "surveyor", "--ruling", "fade"])
         .unwrap_err();
-    assert!(error.to_string().contains("yard answer"), "{error}");
+    assert!(
+        error
+            .to_string()
+            .contains("yard answer t-1 --text-file <file>"),
+        "{error}"
+    );
     assert_eq!(world.store.events(TicketId(1)).unwrap(), record);
     assert!(world.store.decisions(TicketId(1)).unwrap().is_empty());
 }
@@ -2338,7 +2343,12 @@ fn a_bare_unpark_refuses_a_questions_park_and_names_yard_answer() {
     let error = world
         .yard(&["unpark", "t-1", "--by", "surveyor"])
         .unwrap_err();
-    assert!(error.to_string().contains("yard answer t-1"), "{error}");
+    assert!(
+        error
+            .to_string()
+            .contains("yard answer t-1 --text-file <file>"),
+        "{error}"
+    );
     assert_eq!(world.store.events(TicketId(1)).unwrap(), record);
 }
 
@@ -2359,6 +2369,11 @@ fn unpark_recheck_refuses_a_questions_park_and_names_yard_answer() {
             "--recheck",
         ])
         .unwrap_err();
-    assert!(error.to_string().contains("yard answer t-1"), "{error}");
+    assert!(
+        error
+            .to_string()
+            .contains("yard answer t-1 --text-file <file>"),
+        "{error}"
+    );
     assert_eq!(world.store.events(TicketId(1)).unwrap(), record);
 }
