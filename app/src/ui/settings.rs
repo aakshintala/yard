@@ -502,7 +502,7 @@ pub(super) mod tests {
     }
 
     /// Scrolls the list of Settings until the row `key` is in view.
-    fn reach(rt: &mut Runtime<State>, key: &str) {
+    pub(crate) fn reach(rt: &mut Runtime<State>, key: &str) {
         for _ in 0..8 {
             let rect = |k: &str| rt.elements().into_iter().find(|e| e.key.as_deref() == Some(k)).map(|e| e.rect);
             let (Some(list), Some(at)) = (rect("settings-list"), rect(key)) else {

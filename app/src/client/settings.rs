@@ -51,6 +51,9 @@ pub enum Input {
         min: i64,
         max: Option<i64>,
         unit: String,
+        /// 0 is also held: the setting is turned off.
+        #[serde(default)]
+        off: bool,
     },
     Bytes {
         min: u64,
@@ -59,19 +62,55 @@ pub enum Input {
     /// An ordered list of models from the pool.
     Models {
         choices: Vec<Choice>,
+        /// The families the file's lists must keep apart, for the steps the rule names.
+        #[serde(default)]
+        family: Option<Family>,
     },
     /// One model from the pool, or none.
     Model {
         choices: Vec<Choice>,
     },
-    /// One of the configured roles.
+    /// One of the configured roles, or with `many` an ordered list of them: the first takes the
+    /// alert, the rest get copies.
     Role {
         choices: Vec<String>,
+        #[serde(default)]
+        many: bool,
     },
     /// One or more file kinds.
     Kinds {
         choices: Vec<String>,
     },
+}
+
+/// The family rule (models.md): each reviewer list needs a model whose family no author list
+/// holds. Each list is the families of its models, in order.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(tag = "as", rename_all = "lowercase")]
+pub enum Family {
+    /// The key is a build or fix list: `authors` are the families of the author lists it leaves
+    /// as they are, `reviews` the families of every review, behaviour and verify list.
+    Author {
+        authors: Vec<String>,
+        reviews: Vec<Vec<String>>,
+    },
+    /// The key is a review, behaviour or verify list: `authors` are the families of every author
+    /// list.
+    Reviewer { authors: Vec<String> },
+}
+
+impl Family {
+    /// Whether a list of `families` may stand under this rule.
+    pub fn allows(&self, families: &[String]) -> bool {
+        let outside = |list: &[String], held: &[String]| list.iter().any(|f| !held.contains(f));
+        match self {
+            Family::Author { authors, reviews } => {
+                let held: Vec<String> = authors.iter().chain(families).cloned().collect();
+                reviews.iter().all(|review| outside(review, &held))
+            }
+            Family::Reviewer { authors } => outside(families, authors),
+        }
+    }
 }
 
 /// A model of the pool: its name, as `yard set` takes it, and the name shown.
@@ -334,7 +373,8 @@ mod tests {
             Input::Int {
                 min: 60,
                 max: Some(86400),
-                unit: "seconds".into()
+                unit: "seconds".into(),
+                off: false
             }
         );
         assert_eq!(
@@ -342,7 +382,8 @@ mod tests {
             Input::Int {
                 min: 1,
                 max: None,
-                unit: "minutes".into()
+                unit: "minutes".into(),
+                off: false
             }
         );
         assert_eq!(
@@ -352,17 +393,57 @@ mod tests {
                 max: 104_857_600
             }
         );
-        let Input::Models { choices } = input("models.fix") else {
+        let Input::Models { choices, .. } = input("models.fix") else {
             panic!("models.fix is a list of models");
         };
         assert_eq!(choices[0].display, "Claude Opus 5.5");
         assert!(matches!(input("roles.surveyor.model"), Input::Model { .. }));
         assert!(
-            matches!(input("alerts.host"), Input::Role { choices } if choices.contains(&"switchyard".to_owned()))
+            matches!(input("alerts.host"), Input::Role { choices, many: true } if choices.contains(&"switchyard".to_owned()))
         );
         assert!(
             matches!(input("console.file_kinds"), Input::Kinds { choices } if choices.len() == 11)
         );
+
+        assert!(matches!(
+            input("service.lane_wait_move_secs"),
+            Input::Int {
+                min: 300,
+                max: Some(86400),
+                off: true,
+                ..
+            }
+        ));
+        assert!(matches!(
+            input("console.yardd_replies_to"),
+            Input::Role { many: false, .. }
+        ));
+    }
+
+    #[test]
+    fn the_family_rule_is_read_and_applied() {
+        let s = get(&Fake::console(), ORIGIN).unwrap();
+        let family = |key: &str| match s.operating.iter().find(|o| o.key == key).unwrap().input {
+            Some(Input::Models { ref family, .. }) => family.clone().unwrap(),
+            _ => panic!("{key} is a list of models"),
+        };
+        let f = |words: &[&str]| words.iter().map(|w| w.to_string()).collect::<Vec<_>>();
+        // An author list: the build's anthropic and the reviews' google stay apart from it.
+        let fix = family("models.fix");
+        assert!(fix.allows(&f(&["anthropic"])));
+        assert!(
+            fix.allows(&f(&["anthropic", "openai"])),
+            "the deep review keeps google"
+        );
+        assert!(
+            !fix.allows(&f(&["google"])),
+            "the small review would have no family outside"
+        );
+        // A reviewer list: it needs a family outside every author list.
+        let small = family("models.review.small");
+        assert!(small.allows(&f(&["google"])));
+        assert!(!small.allows(&f(&["openai", "anthropic"])));
+        assert!(!small.allows(&[]));
     }
 
     #[test]

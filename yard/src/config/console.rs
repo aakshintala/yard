@@ -483,6 +483,11 @@ pub struct Service {
     /// host as down and yardd logs an alert, in seconds.
     #[serde(default = "default_host_alert_secs")]
     pub host_alert_secs: u64,
+    /// How long a placed ticket waits for a lane on its host before `yardd`
+    /// moves it to a host with a free one, in seconds; 0 turns the move off
+    /// (parks.md section 3). 0, or 300 to 86400.
+    #[serde(default = "default_lane_wait_move_secs")]
+    pub lane_wait_move_secs: u64,
     /// Optional: the group the socket is given, mode 0660, so its members
     /// reach it (identities.md section 3). Absent, the socket keeps
     /// `yardd`'s own group.
@@ -497,6 +502,13 @@ fn default_worker_lease_secs() -> u64 {
 fn default_host_alert_secs() -> u64 {
     3600
 }
+
+fn default_lane_wait_move_secs() -> u64 {
+    1800
+}
+
+/// The bound on `[service] lane_wait_move_secs`, besides 0.
+pub const LANE_WAIT_MOVE_SECS: std::ops::RangeInclusive<u64> = 300..=86_400;
 
 fn at_least_two_minutes<'de, D: serde::Deserializer<'de>>(
     deserializer: D,

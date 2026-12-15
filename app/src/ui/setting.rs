@@ -26,10 +26,16 @@ pub struct Setting {
     pub value: TextEdit,
     /// The unit of `value` for `bytes`: an index into `UNITS`.
     pub unit: usize,
-    /// The models in order for `models`, the kinds switched on for `kinds`.
+    /// The models in order for `models`, the kinds switched on for `kinds`, the roles for `role`
+    /// (the first takes the alert, the rest get copies).
     pub list: Vec<String>,
-    /// The one picked for `model` (none is `None`) and `role`.
+    /// The one picked for `model` (none is `None`).
     pub one: Option<String>,
+    /// For `model`: the value read when the menu cannot show it, a fallback list of several or
+    /// tiers. It stays what is sent until the owner picks a model or None.
+    kept: Option<Value>,
+    /// The owner has picked from the `model` menu since the value was read.
+    picked: bool,
     sortable: SortableState,
     /// The menu of units, models to add, or choices is open.
     pub menu: bool,
@@ -54,6 +60,8 @@ impl Setting {
             unit: 0,
             list: Vec::new(),
             one: None,
+            kept: None,
+            picked: false,
             sortable: SortableState::new(),
             menu: false,
             why: TextEdit::default(),
@@ -81,8 +89,21 @@ impl Setting {
                 self.unit = unit;
             }
             Some(Input::Models { .. } | Input::Kinds { .. }) => self.list = names(value),
-            Some(Input::Model { .. }) => self.one = names(value).into_iter().next(),
-            Some(Input::Role { .. }) => self.one = value.as_str().map(str::to_owned),
+            Some(Input::Model { .. }) => {
+                self.picked = false;
+                self.kept = match value {
+                    // One model or none the menu shows; several, or tiers (a string), it cannot.
+                    Value::Array(v) if v.len() <= 1 => None,
+                    value => Some(value.clone()),
+                };
+                self.one = names(value).into_iter().next().filter(|_| self.kept.is_none());
+            }
+            Some(Input::Role { .. }) => {
+                self.list = match value {
+                    Value::String(role) => vec![role.clone()],
+                    value => names(value),
+                }
+            }
             None => {}
         }
     }
@@ -90,14 +111,15 @@ impl Setting {
     /// The value the control holds, held within its bound, as the console takes it.
     fn held(&self) -> Result<Value, String> {
         match &self.op.input {
-            Some(Input::Int { min, max, .. }) => {
+            Some(Input::Int { min, max, off, .. }) => {
                 let n: i64 = self.value.text.trim().parse().map_err(|_| "Type a whole number".to_owned())?;
-                Ok(json!(clamp(n, *min, *max)))
+                Ok(json!(held_int(n, *min, *max, *off)))
             }
             Some(Input::Bytes { min, max }) => {
                 let typed = self.value.text.trim();
-                // The value read, shown rounded, goes back as it was read.
-                if let Some(n) = self.op.value.as_u64()
+                // The value read, shown rounded, goes back as it was read, when it is in bound: a
+                // file may hold one that is not.
+                if let Some(n) = self.op.value.as_u64().filter(|n| (*min..=*max).contains(n))
                     && bytes_shown(n, *max) == (typed.to_owned(), self.unit)
                 {
                     return Ok(json!(n));
@@ -106,11 +128,36 @@ impl Setting {
                 let n = (x * UNITS[self.unit].1 as f64).round() as u64;
                 Ok(json!(n.clamp(*min, *max)))
             }
+            Some(Input::Models { .. }) if !self.family_holds(&self.list) => {
+                Err("Keep a model whose family no author model shares, in every review list".to_owned())
+            }
             Some(Input::Models { .. } | Input::Kinds { .. }) => Ok(json!(self.list)),
-            Some(Input::Model { .. }) => Ok(json!(self.one.iter().collect::<Vec<_>>())),
-            Some(Input::Role { .. }) => self.one.clone().map(Value::String).ok_or_else(|| "Pick a role".to_owned()),
+            Some(Input::Model { .. }) => match (&self.kept, self.picked) {
+                (Some(Value::Array(kept)), false) => Ok(json!(kept)),
+                (Some(_), false) => Err("Pick a model, or None, to replace its tiers".to_owned()),
+                _ => Ok(json!(self.one.iter().collect::<Vec<_>>())),
+            },
+            // One role goes as its name, more as the list.
+            Some(Input::Role { .. }) => match self.list.as_slice() {
+                [] => Err("Pick a role".to_owned()),
+                [one] => Ok(json!(one)),
+                many => Ok(json!(many)),
+            },
             None => Err("This yardd gives no way to edit it here".to_owned()),
         }
+    }
+
+    /// Whether `list` may stand as this setting's models under the family rule: the file keeps a
+    /// reviewer family outside the authors'. A model whose family is not given counts as its own.
+    fn family_holds(&self, list: &[String]) -> bool {
+        let Some(Input::Models { choices, family: Some(rule) }) = &self.op.input else {
+            return true;
+        };
+        let families: Vec<String> = list
+            .iter()
+            .map(|name| choices.iter().find(|c| c.name == *name).and_then(|c| c.family.clone()).unwrap_or_else(|| name.clone()))
+            .collect();
+        rule.allows(&families)
     }
 
     /// What Settings read again: the setting's row as it is now. Who holds it and its default
@@ -130,6 +177,15 @@ impl Setting {
 
 fn clamp(n: i64, min: i64, max: Option<i64>) -> i64 {
     max.map_or(n, |max| n.min(max)).max(min)
+}
+
+/// `n` held within the bound; with `off`, 0 or less is 0 (off) and anything else is at least
+/// `min`.
+fn held_int(n: i64, min: i64, max: Option<i64>, off: bool) -> i64 {
+    match off && n <= 0 {
+        true => 0,
+        false => clamp(n, min, max),
+    }
 }
 
 /// The units a value up to `max` can use: none larger than the value it may reach.
@@ -227,12 +283,19 @@ fn step(st: &mut State, by: i64) {
     let Some(s) = find(st) else {
         return;
     };
-    let Some(Input::Int { min, max, unit }) = &s.op.input else {
+    let Some(Input::Int { min, max, unit, off }) = &s.op.input else {
         return;
     };
     let size = if unit == "seconds" { 60 } else { 1 };
     let from = s.value.text.trim().parse().ok().or(s.op.value.as_i64()).unwrap_or(*min);
-    s.value = TextEdit::new(clamp(from.saturating_add(by * size), *min, *max).to_string());
+    let next = from.saturating_add(by * size);
+    // Off sits one step under `min`: down from `min` is off, up from off is `min`.
+    let next = match *off && next < *min {
+        true if by < 0 => 0,
+        true => *min,
+        false => clamp(next, *min, *max),
+    };
+    s.value = TextEdit::new(next.to_string());
 }
 
 /// A model's name as shown: its `display`, or the name when the pool does not hold it.
@@ -290,13 +353,15 @@ fn control(s: &Setting, k: &Kit) -> El {
         }
         Some(Input::Bytes { .. }) => held(number(InputMode::Decimal))
             .child(menu_trigger(UNITS[s.unit].0.to_owned(), "setting-unit", s.busy, k)),
-        Some(Input::Models { choices }) => {
+        Some(Input::Models { choices, .. }) => {
             let last = s.list.len() == 1;
             let items = s.list.iter().map(|name| {
                 let shown = display(choices, name).to_owned();
+                // A model whose removal would leave the family rule unmet stays.
+                let kept = s.list.iter().filter(|n| *n != name).cloned().collect::<Vec<_>>();
                 let remove = Button::new("Remove")
                     .variant(ButtonVariant::Ghost)
-                    .disabled(s.busy || last)
+                    .disabled(s.busy || last || !s.family_holds(&kept))
                     .on_press({
                         let name = name.clone();
                         move |st: &mut State| {
@@ -337,7 +402,7 @@ fn control(s: &Setting, k: &Kit) -> El {
                 })
                 .scrollable(false)
                 .build(k);
-            let left = choices.iter().any(|c| !s.list.contains(&c.name));
+            let left = choices.iter().any(|c| addable(s, &c.name));
             col().w_full().gap(8.0).child(list).child(menu_trigger(
                 "Add a model".into(),
                 "setting-add",
@@ -346,11 +411,24 @@ fn control(s: &Setting, k: &Kit) -> El {
             ))
         }
         Some(Input::Model { choices }) => {
-            let shown = s.one.as_deref().map_or("None", |n| display(choices, n));
-            held(menu_trigger(shown.to_owned(), "setting-choice", s.busy, k))
+            let shown = match (&s.kept, s.picked) {
+                (Some(Value::Array(kept)), false) => kept
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(|n| display(choices, n))
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                (Some(_), false) => "Tiered models".to_owned(),
+                _ => s.one.as_deref().map_or("None", |n| display(choices, n)).to_owned(),
+            };
+            held(menu_trigger(shown, "setting-choice", s.busy, k))
         }
         Some(Input::Role { .. }) => {
-            held(menu_trigger(s.one.clone().unwrap_or_else(|| "Pick a role".into()), "setting-choice", s.busy, k))
+            let shown = match s.list.is_empty() {
+                true => "Pick a role".to_owned(),
+                false => s.list.join(", "),
+            };
+            held(menu_trigger(shown, "setting-choice", s.busy, k))
         }
         Some(Input::Kinds { choices }) => {
             let mut out = col().w_full().gap(4.0);
@@ -377,6 +455,26 @@ fn control(s: &Setting, k: &Kit) -> El {
                         .color(k.c.text_muted)
                         .wrap(),
                 ),
+    }
+}
+
+/// Whether the model `name` may be added to the list: not in it, and the family rule holds with it.
+fn addable(s: &Setting, name: &str) -> bool {
+    !s.list.iter().any(|n| n == name) && s.family_holds(&[s.list.clone(), vec![name.to_owned()]].concat())
+}
+
+/// Turns the role `role` on or off in the list of roles, in the order picked; the last one on
+/// stays on. The menu stays open for the next.
+fn toggle_role(st: &mut State, role: &str) {
+    let Some(s) = find(st) else {
+        return;
+    };
+    match s.list.iter().position(|r| r == role) {
+        Some(_) if s.list.len() == 1 => {}
+        Some(at) => {
+            s.list.remove(at);
+        }
+        None => s.list.push(role.to_owned()),
     }
 }
 
@@ -438,29 +536,50 @@ pub(super) fn layer(st: &State, k: &Kit, layer: &mut Vec<El>) {
                 menu = menu.item(item(name, format!("setting-unit-{name}"), i == s.unit, f));
             }
         }
-        Some(Input::Models { choices }) => {
-            for c in choices.iter().filter(|c| !s.list.contains(&c.name)) {
+        Some(Input::Models { choices, .. }) => {
+            for c in choices.iter().filter(|c| addable(s, &c.name)) {
                 let name = c.name.clone();
                 let f = Box::new(move |s: &mut Setting| s.list.push(name.clone()));
                 menu = menu.item(item(&c.display, format!("setting-add-{}", c.name), false, f));
             }
         }
         Some(Input::Model { choices }) => {
-            let f = Box::new(|s: &mut Setting| s.one = None);
-            menu = menu.item(item("None", "setting-choice-none".into(), s.one.is_none(), f));
+            // What the menu shows is checked only once it holds a pick or a value it can show.
+            let shown = s.picked || s.kept.is_none();
+            let f = Box::new(|s: &mut Setting| {
+                s.one = None;
+                s.picked = true;
+            });
+            menu = menu.item(item("None", "setting-choice-none".into(), shown && s.one.is_none(), f));
             for c in choices {
                 let name = c.name.clone();
-                let f = Box::new(move |s: &mut Setting| s.one = Some(name.clone()));
-                let on = s.one.as_ref() == Some(&c.name);
+                let f = Box::new(move |s: &mut Setting| {
+                    s.one = Some(name.clone());
+                    s.picked = true;
+                });
+                let on = shown && s.one.as_ref() == Some(&c.name);
                 menu = menu.item(item(&c.display, format!("setting-choice-{}", c.name), on, f));
             }
         }
-        Some(Input::Role { choices }) => {
+        Some(Input::Role { choices, many }) => {
             for name in choices {
-                let held = name.clone();
-                let f = Box::new(move |s: &mut Setting| s.one = Some(held.clone()));
-                let on = s.one.as_ref() == Some(name);
-                menu = menu.item(item(name, format!("setting-choice-{name}"), on, f));
+                let on = s.list.contains(name);
+                menu = match many {
+                    true => {
+                        let held = name.clone();
+                        menu.item(
+                            MenuItem::new(name.as_str())
+                                .key(format!("setting-choice-{name}"))
+                                .checked(on)
+                                .on_select(move |st: &mut State| toggle_role(st, &held)),
+                        )
+                    }
+                    false => {
+                        let held = name.clone();
+                        let f = Box::new(move |s: &mut Setting| s.list = vec![held.clone()]);
+                        menu.item(item(name, format!("setting-choice-{name}"), on, f))
+                    }
+                };
             }
         }
         _ => return,
@@ -535,15 +654,16 @@ mod tests {
     use rune::{Key, KeyEvent, Mods};
     use serde_json::json;
 
-    use super::super::settings::tests::{click, fill, sent, settings, settled};
+    use super::super::settings::tests::{click, fill, reach, sent, settings, settled};
     use super::*;
     use crate::fixtures::Fake;
-    use crate::ui_tests::{KEPT, compare, has, read, texts};
+    use crate::ui_tests::{KEPT, compare, has, press, read, texts};
 
     /// Opens the section `row` of Settings, then the setting `key`.
     fn open(fake: &Arc<Fake>, row: &str, key: &str) -> rune::Runtime<State> {
         let mut rt = settings(fake);
         click(&mut rt, row);
+        reach(&mut rt, &format!("setting-{key}"));
         click(&mut rt, &format!("setting-{key}"));
         assert!(has(&rt, "setting"), "{key} opened");
         rt
@@ -654,8 +774,177 @@ mod tests {
         for role in ["surveyor", "flywheel", "switchyard", "design"] {
             assert!(has(&rt, &format!("setting-choice-{role}")), "{role} offered");
         }
+        // The setting holds "switchyard": a pick adds a copy, in the order picked.
         click(&mut rt, "setting-choice-flywheel");
+        assert!(has(&rt, "setting-choice-design"), "the menu stays open for the next pick");
+        press(&mut rt, Key::Escape);
+        assert_eq!(set(&mut rt, &fake), json!(["switchyard", "flywheel"]));
+        // Taking the first one off leaves the second, which goes as its name.
+        let mut rt = open(&fake, "settings-limits", "alerts.host");
+        click(&mut rt, "setting-choice");
+        click(&mut rt, "setting-choice-flywheel");
+        click(&mut rt, "setting-choice-switchyard");
+        press(&mut rt, Key::Escape);
+        assert_eq!(set(&mut rt, &fake), json!("flywheel"), "one role goes as its name");
+        // The last one cannot be taken off.
+        let mut rt = open(&fake, "settings-limits", "alerts.host");
+        click(&mut rt, "setting-choice");
+        click(&mut rt, "setting-choice-switchyard");
+        press(&mut rt, Key::Escape);
+        assert_eq!(set(&mut rt, &fake), json!("switchyard"), "the last one stays on");
+    }
+
+    #[test]
+    fn one_role_replaces_the_one_held() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = open(&fake, "settings-limits", "console.yardd_replies_to");
+        click(&mut rt, "setting-choice");
+        click(&mut rt, "setting-choice-flywheel");
+        assert!(!has(&rt, "setting-choice-design"), "the menu closes on a pick");
         assert_eq!(set(&mut rt, &fake), json!("flywheel"));
+    }
+
+    /// A setting as the console reads it, with `value` and `input`.
+    fn made(value: serde_json::Value, bound: &str, input: serde_json::Value) -> Setting {
+        let op = json!({"key": "k", "value": value, "default": value, "bound": bound, "input": input});
+        Setting::new(&serde_json::from_value(op).expect("a setting"))
+    }
+
+    fn pool() -> serde_json::Value {
+        json!([
+            {"name": "a", "display": "A", "family": "one"},
+            {"name": "b", "display": "B", "family": "two"},
+            {"name": "c", "display": "C", "family": "three"}
+        ])
+    }
+
+    #[test]
+    fn a_list_of_roles_is_kept_until_it_is_changed() {
+        let roles = json!({"kind": "role", "choices": ["surveyor", "flywheel", "switchyard"], "many": true});
+        let s = made(json!(["switchyard", "flywheel"]), "roles", roles.clone());
+        assert_eq!(s.held(), Ok(json!(["switchyard", "flywheel"])));
+        let s = made(json!("switchyard"), "roles", roles);
+        assert_eq!(s.held(), Ok(json!("switchyard")));
+    }
+
+    #[test]
+    fn a_roles_model_the_menu_cannot_show_is_kept_until_one_is_picked() {
+        let input = json!({"kind": "model", "choices": pool()});
+        // Several models as a fallback list go back as they were.
+        let mut s = made(json!(["a", "b"]), "models", input.clone());
+        assert_eq!(s.held(), Ok(json!(["a", "b"])));
+        s.picked = true;
+        s.one = Some("c".into());
+        assert_eq!(s.held(), Ok(json!(["c"])), "a pick replaces them");
+        // Tiers are a string in the read, and have no value to send back.
+        let tiers = r#"small = ["a"], normal = ["b"], deep = ["c"]"#;
+        let mut s = made(json!(tiers), "models", input.clone());
+        assert!(s.held().is_err(), "nothing is sent for the tiers unless the owner replaces them");
+        s.picked = true;
+        s.one = None;
+        assert_eq!(s.held(), Ok(json!([])), "None replaces them");
+        // One model, and none, are what the menu shows.
+        assert_eq!(made(json!(["b"]), "models", input.clone()).held(), Ok(json!(["b"])));
+        assert_eq!(made(json!([]), "models", input).held(), Ok(json!([])));
+    }
+
+    #[test]
+    fn the_menu_of_models_never_offers_what_a_role_s_value_would_lose() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = open(&fake, "settings-models", "roles.surveyor.model");
+        click(&mut rt, "setting-choice");
+        assert!(has(&rt, "setting-choice-none"));
+        // One model is shown checked and replaced by a pick.
+        click(&mut rt, "setting-choice-gemini-4-pro");
+        assert_eq!(set(&mut rt, &fake), json!(["gemini-4-pro"]));
+    }
+
+    #[test]
+    fn a_byte_value_out_of_bound_goes_as_the_bound() {
+        let input = json!({"kind": "bytes", "min": 1024, "max": 1_048_576});
+        // A file may hold one: config load takes file_max_bytes = 5.
+        let s = made(json!(5), "1024 to 1048576", input.clone());
+        assert_eq!(s.held(), Ok(json!(1024)));
+        let s = made(json!(2_000_000), "1024 to 1048576", input.clone());
+        assert_eq!(s.held(), Ok(json!(1_048_576)));
+        assert_eq!(made(json!(4096), "1024 to 1048576", input).held(), Ok(json!(4096)));
+    }
+
+    #[test]
+    fn off_is_held_and_stepped_to() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = open(&fake, "settings-limits", "service.lane_wait_move_secs");
+        fill(&mut rt, "setting-value", "300");
+        click(&mut rt, "setting-less");
+        assert_eq!(held(&mut rt), "0", "down from the least is off");
+        click(&mut rt, "setting-more");
+        assert_eq!(held(&mut rt), "300", "up from off is the least");
+        fill(&mut rt, "setting-value", "100");
+        assert_eq!(set(&mut rt, &fake), json!(300), "between off and the least goes as the least");
+        fill(&mut rt, "setting-value", "0");
+        assert_eq!(set(&mut rt, &fake), json!(0));
+        // A setting with no off stays at its least.
+        let mut rt = open(&fake, "settings-limits", "limits.git_timeout_secs");
+        fill(&mut rt, "setting-value", "0");
+        assert_eq!(set(&mut rt, &fake), json!(30));
+    }
+
+    /// Reads the list of models back from the control.
+    fn listed(rt: &mut rune::Runtime<State>) -> Vec<String> {
+        read(rt, |st| match st.top() {
+            Screen::Setting(s) => s.list.clone(),
+            _ => Vec::new(),
+        })
+    }
+
+    #[test]
+    fn an_author_list_keeps_a_family_each_review_list_lacks() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = open(&fake, "settings-models", "models.fix");
+        click(&mut rt, "setting-add");
+        // The reviews' google models are the ones that must stay outside the authors.
+        assert!(!has(&rt, "setting-add-gemini-4-pro"), "it would leave the small review no family outside");
+        assert!(has(&rt, "setting-add-claude-opus-5-5"));
+        click(&mut rt, "setting-add-claude-opus-5-5");
+        click(&mut rt, "setting-remove-fiber/codex/gpt-6.1-terra");
+        assert_eq!(listed(&mut rt), ["claude-sonnet-5-5", "claude-opus-5-5"]);
+        // The same list, forced past the control, is refused in words, not sent.
+        let sent_before = sent(&fake).len();
+        rt.update(|st, _| {
+            if let Screen::Setting(s) = st.top_mut() {
+                s.list.push("gemini-4-pro".into());
+            }
+        });
+        fill(&mut rt, "setting-why", "test");
+        click(&mut rt, "setting-set");
+        settled(&mut rt);
+        assert!(has(&rt, "setting-refused"));
+        assert_eq!(sent(&fake).len(), sent_before, "nothing was sent");
+    }
+
+    #[test]
+    fn a_review_list_keeps_a_family_no_author_list_has() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = open(&fake, "settings-models", "models.review.small");
+        // gemini is the only family outside the authors': an author's model may join it, not replace it.
+        click(&mut rt, "setting-add");
+        click(&mut rt, "setting-add-claude-opus-5-5");
+        click(&mut rt, "setting-remove-gemini-4-pro");
+        assert_eq!(listed(&mut rt), ["gemini-4-pro", "claude-opus-5-5"], "its removal is not offered");
+        click(&mut rt, "setting-remove-claude-opus-5-5");
+        assert_eq!(set(&mut rt, &fake), json!(["gemini-4-pro"]));
+    }
+
+    #[test]
+    fn the_family_rule_is_applied_to_a_list_as_held() {
+        let input = json!({"kind": "models", "choices": pool(),
+            "family": {"as": "reviewer", "authors": ["one"]}});
+        let mut s = made(json!(["b"]), "models", input);
+        assert_eq!(s.held(), Ok(json!(["b"])));
+        s.list = vec!["a".into()];
+        assert!(s.held().is_err());
+        s.list = vec!["a".into(), "c".into()];
+        assert!(s.held().is_ok());
     }
 
     #[test]

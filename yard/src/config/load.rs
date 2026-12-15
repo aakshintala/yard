@@ -853,6 +853,15 @@ impl Config {
                 config.merge_lock_lease_secs
             )));
         }
+        let move_secs = config.service.lane_wait_move_secs;
+        if move_secs != 0 && !LANE_WAIT_MOVE_SECS.contains(&move_secs) {
+            return Err(serde::de::Error::custom(format!(
+                "[service] lane_wait_move_secs is {move_secs}: it is 0, which turns the move off, \
+                 or {} to {}",
+                LANE_WAIT_MOVE_SECS.start(),
+                LANE_WAIT_MOVE_SECS.end()
+            )));
+        }
         if !(2..=50).contains(&config.dispatch_stop_after) {
             return Err(serde::de::Error::custom(format!(
                 "dispatch_stop_after is {}: it is from 2 to 50",
