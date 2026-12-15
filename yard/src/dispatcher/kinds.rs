@@ -36,6 +36,26 @@ impl KindRule {
         }
     }
 
+    /// The words that hold a ticket already placed on a host of `kind` it
+    /// may not run on, when the rule bars it: a host whose kind is not
+    /// known yet bars nothing. The worktree is not moved from under it.
+    pub fn bars_placed(&self, host: &str, kind: Option<HostKind>) -> Option<String> {
+        match (self, kind) {
+            (
+                KindRule::Needs {
+                    kind: wanted,
+                    label,
+                },
+                Some(on),
+            ) if on != *wanted => Some(format!(
+                "placed on {host}, a {on} host, but labelled {label} for a {wanted} host; \
+                 remove the label or mark it for {host}"
+            )),
+            (KindRule::Both(kinds), _) => Some(held_line(kinds)),
+            _ => None,
+        }
+    }
+
     /// Whether a host of `kind` is one the ticket takes only when no other
     /// has a lane free.
     pub fn spares(&self, kind: Option<HostKind>) -> bool {

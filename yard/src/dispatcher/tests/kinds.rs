@@ -267,3 +267,66 @@ fn a_labelled_ticket_with_no_mac_connected_waits() {
     assert_eq!(waits.reason(), Reason::Host);
     assert_eq!(rig.place(&rig.ticket(&[])), Ok("rh2".to_string()));
 }
+
+/// A lane-wait move keeps the preference: an unlabelled ticket waiting on a
+/// full Linux host moves to the other Linux host with a lane, not to the Mac
+/// that ties it on lanes and comes first in config order; a labelled one
+/// moves only to the Mac.
+#[test]
+fn a_lane_wait_move_spares_the_mac_for_an_unlabelled_ticket() {
+    let rig = rig(
+        "kind-move",
+        &[("mac", "mac"), ("rh2", "linux"), ("rh3", "linux")],
+    );
+    rig.fill("rh2");
+    let dispatcher = Dispatcher::new(
+        rig.config.clone(),
+        rig.clock.clone(),
+        Arc::new(Idle),
+        rig.shared.clone(),
+    )
+    .unwrap();
+    let plan = dispatcher.plan().unwrap();
+    let plain = rig.ticket(&[]);
+    let to = dispatcher.move_target(&plain, "rh2", &plan).unwrap();
+    assert_eq!(to.as_deref(), Some("rh3"));
+
+    let labelled = rig.ticket(&[LABEL]);
+    let to = dispatcher.move_target(&labelled, "rh2", &plan).unwrap();
+    assert_eq!(to.as_deref(), Some("mac"));
+
+    rig.fill("rh3");
+    let plan = dispatcher.plan().unwrap();
+    let to = dispatcher.move_target(&plain, "rh2", &plan).unwrap();
+    assert_eq!(to.as_deref(), Some("mac"), "the Mac when no other has one");
+}
+
+/// A ticket already placed on a Linux host, whose labels now need the Mac
+/// (the key set or a label added since), waits there with the rule's words:
+/// no pass runs on rh2, and its worktree is not moved.
+#[test]
+fn a_ticket_placed_on_the_wrong_kind_waits_instead_of_running() {
+    let rig = mac_and_rh2("kind-pinned");
+    let labelled = rig.ticket(&[LABEL]);
+    rig.store
+        .append_event(labelled.id, PLACED, &serde_json::json!({ "host": "rh2" }))
+        .unwrap();
+    let mut dispatcher = Dispatcher::new(
+        rig.config.clone(),
+        rig.clock.clone(),
+        Arc::new(Idle),
+        rig.shared.clone(),
+    )
+    .unwrap();
+    dispatcher.tick().unwrap();
+    dispatcher.settle();
+    let open = rig.store.open_wait(labelled.id).unwrap().expect("a wait");
+    assert_eq!(open.reason, "host", "{open:?}");
+    assert_eq!(open.host.as_deref(), Some("rh2"), "{open:?}");
+    let detail = open.detail.unwrap_or_default();
+    assert!(
+        detail.contains("labelled area:app for a mac host"),
+        "{detail}"
+    );
+    assert!(rig.store.jobs(labelled.id).unwrap().is_empty());
+}
