@@ -444,3 +444,45 @@ fn equal_events_with_different_payloads_are_progress() {
     }
     assert_eq!(reason(at(&events, None)), None);
 }
+
+/// t-762: passes that each end on the same head with a check and a wip save
+/// and nothing else are a loop, though no two events are equal.
+#[test]
+fn checks_of_one_head_with_only_wip_saves_between_park_no_progress() {
+    let checked = |job: i64| Event::Checked {
+        job: JobId(job),
+        commit: sha("c1"),
+        receipt: None,
+    };
+    let saved = || Event::Other {
+        name: "wip.saved".to_string(),
+        payload: serde_json::json!({"commit": "c1", "after_job": 1}),
+    };
+    let mut events = checked_c1();
+    events.extend([saved(), checked(3), saved()]);
+    assert_eq!(reason(at(&events, None)), None);
+    events.push(checked(4));
+    let Position::Park(report) = at(&events, None) else {
+        panic!("expected a park");
+    };
+    assert_eq!(report.reason, ParkReason::NoProgress);
+    assert!(report.seen.contains("c1"), "{}", report.seen);
+
+    // An unpark ends the run.
+    events.push(Event::Parked(report));
+    assert_eq!(reason(at(&events, None)), Some(ParkReason::NoProgress));
+    events.push(unparked(None));
+    assert_eq!(reason(at(&events, None)), None);
+}
+
+#[test]
+fn an_event_between_checks_of_one_head_is_progress() {
+    let checked = |job: i64| Event::Checked {
+        job: JobId(job),
+        commit: sha("c1"),
+        receipt: None,
+    };
+    let mut events = checked_c1();
+    events.extend([checked(3), other("tier.set"), checked(4), checked(5)]);
+    assert_eq!(reason(at(&events, None)), None);
+}

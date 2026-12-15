@@ -134,6 +134,9 @@ impl Facts {
         let mut facts = Facts::default();
         // The run is kept by reference and cloned once, at the end.
         let mut repeated: Option<(&Event, u32)> = None;
+        // The head the last check results ran on, and how many in a row, with
+        // nothing but wip saves and job bookkeeping between (t-762).
+        let mut same_head: Option<(&crate::types::CommitSha, u32)> = None;
         // The reason of the last park, until an unpark releases it.
         let mut last_park = None;
         // The step of that park.
@@ -212,6 +215,24 @@ impl Facts {
                     Some((last, count)) if no_progress(last, event) => *count += 1,
                     _ => repeated = Some((event, 1)),
                 },
+            }
+            match event {
+                Event::Checked { commit, .. } | Event::CheckFailed { commit, .. } => {
+                    match &mut same_head {
+                        Some((last, count)) if *last == commit => *count += 1,
+                        _ => same_head = Some((commit, 1)),
+                    }
+                }
+                Event::Other { name, .. }
+                    if crate::store::is_wip(name)
+                        || name == crate::store::BUILD_CLEARED
+                        || crate::store::is_review_note(name) => {}
+                Event::JobEnded { .. }
+                | Event::Parked(_)
+                | Event::JobModelPicked { .. }
+                | Event::JobStarted { .. }
+                | Event::CheckStarted { .. } => {}
+                _ => same_head = None,
             }
             // The node an answer sent the ticket back to is done again once
             // a job of it ends done.
@@ -1105,6 +1126,7 @@ impl Facts {
             }
         }
         facts.repeated = repeated.map(|(event, count)| (event.clone(), count));
+        facts.same_head_checks = same_head.map(|(commit, count)| (commit.clone(), count));
         facts
     }
 }
