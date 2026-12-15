@@ -102,6 +102,8 @@ fn one_ticket_from_open_pr_to_merge_logs_twenty_seven_calls() {
             second_review: None,
             close_issue: Default::default(),
             limits: Default::default(),
+            flake: Default::default(),
+            file_flake_tickets: true,
         },
     };
 
