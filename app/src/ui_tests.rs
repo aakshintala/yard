@@ -49,6 +49,7 @@ pub(crate) fn device(size: (f32, f32), profile: Profile) -> Device {
         controls: 0.0,
         band: 0.0,
         unsaved: false,
+        boxed: Default::default(),
     }
 }
 
@@ -331,6 +332,9 @@ fn drawing(rt: &mut Runtime<State>) -> String {
         "compose-send",
         "compose-panel",
         "compose-line",
+        "phone-shell",
+        "attach-plus",
+        "attach-paste",
         "new-replies",
         "bar-search",
         "side-search",
@@ -761,8 +765,19 @@ fn an_answer_to_an_older_read_does_not_replace_a_newer_one() {
         PHONE,
     );
     rt.frame(0.0);
-    // The first read is held at the gate; the second is answered at once.
+    // The first read is held at the gate; the second is answered at once. Each read runs on its
+    // own thread and the gate holds whichever reaches it first, so the second read starts only
+    // once the first is at the gate.
     rt.update(|st, _| ui::home::refresh(st));
+    let start = Instant::now();
+    while gate.reads() == 0 {
+        rt.frame(1.0 / 60.0);
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "the first read never reached the gate"
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    }
     rt.update(|st, _| ui::home::refresh(st));
     until(&mut rt, |st| st.landed == 1);
     assert!(has(&rt, "needs-you"), "the newer read is shown");
@@ -972,15 +987,9 @@ static CLOCK: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(N
 fn an_open_home_follows_the_clock_when_it_is_drawn_again() {
     let fake = Arc::new(Fake::console());
     let device = Device {
-        phone: true,
-        profile: Profile::Ends(NOW + 15 * DAY),
         info: Info::unbundled(),
         now: || CLOCK.load(std::sync::atomic::Ordering::SeqCst),
-        zone: utc,
-        pane: [PHONE.0, PHONE.1],
-        controls: 0.0,
-        band: 0.0,
-        unsaved: false,
+        ..device(PHONE, Profile::Ends(NOW + 15 * DAY))
     };
     let mut rt = runtime_with(&fake, kept(KEPT), device, PHONE);
     rt.update(|st, _| ui::home::refresh(st));

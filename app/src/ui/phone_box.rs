@@ -1,0 +1,711 @@
+//! The reply box and the new-thread box on iPhone (app.md, The box on iPhone): one capsule row
+//! while not focused, a card the width of the screen with its controls under the text while
+//! focused, and the + menu that holds Photo and File. The Mac keeps its own box.
+
+use rune::{El, Tx, col, el, row, text};
+use rune_kit::{Button, ButtonVariant, Kit, Menu, MenuItem, Placement, TextArea};
+
+use super::attach::{self, Target};
+use super::channel::Channel;
+use super::compose;
+use super::thread::Thread;
+use super::{Device, Screen, State};
+use crate::platform::From;
+
+/// An icon's size, in points.
+pub const ICON: f32 = 22.0;
+/// The least width and height of a control in the box, in points.
+pub const TARGET: f32 = 44.0;
+/// The height of the capsule at rest, in points.
+const RESTING: f32 = 51.0;
+/// The share of the screen's height the focused text field grows to.
+const TALLEST: f32 = 0.4;
+/// The key of the + menu, its trigger and its surface (`attach-menu-menu`).
+pub const MENU: &str = "attach-menu";
+
+/// The box's state as the screens draw it (`Device::boxed`).
+#[derive(Clone, Copy, Default)]
+pub struct Focus {
+    /// The box that is focused: drawn as the card.
+    pub on: Option<Target>,
+    /// The box whose + menu is open.
+    pub menu: Option<Target>,
+    /// The window's height, in points.
+    pub tall: f32,
+}
+
+/// What the screen hands the box.
+pub struct Parts {
+    pub to: Target,
+    /// The text field, sized by [`area`] and keyed `field_key`.
+    pub field: El,
+    pub field_key: &'static str,
+    /// The field's name, read for the line that stands for it while the box is not focused.
+    pub label: &'static str,
+    /// The draft's text.
+    pub text: String,
+    /// The draft holds text or a file.
+    pub full: bool,
+    /// Send would send now.
+    pub ready: bool,
+    /// Send's key, and its name: "Send", or "Send answer" with a picked option.
+    pub send_key: &'static str,
+    pub send_label: &'static str,
+    /// The draft is being sent: nothing is attached meanwhile.
+    pub sending: bool,
+    pub chips: Option<El>,
+}
+
+/// The text field as the box's state wants it: one line while not focused; while focused,
+/// growing with its text up to 40% of the screen's height. The box draws its own border.
+pub fn area(field: TextArea, to: Target, device: &Device) -> TextArea {
+    let field = field.plain().width(None);
+    if device.boxed.on == Some(to) {
+        field
+            .auto_grow(1, 64)
+            // The cap is on the text inside the field's padding of 8 points a side.
+            .max_height(device.boxed.tall * TALLEST - 16.0)
+    } else {
+        field.auto_grow(1, 1)
+    }
+}
+
+/// The box: the capsule row, or the card while focused.
+pub fn view(p: Parts, device: &Device, k: &Kit) -> El {
+    let to = p.to;
+    let focused = device.boxed.on == Some(to);
+    let plus = plus(to, device.boxed.menu == Some(to), p.sending, k);
+    let send = send(&p, focused, k);
+    let field = if focused || !p.full {
+        p.field
+    } else {
+        preview(&p, k)
+    };
+    // The field keeps one keyed path in both states, so its focus survives the change of shape.
+    let field = el()
+        .key("phone-field")
+        .grow(1.0)
+        .min_w(0.0)
+        .w_full()
+        .on_focus_within_change(move |st: &mut State, on: bool, _: &mut Tx| {
+            if on {
+                st.boxed = Some(to);
+            }
+        })
+        .child(field);
+    let out = col()
+        .key("phone-box")
+        .w_full()
+        .gap(6.0)
+        .on_focus_within_change(move |st: &mut State, on: bool, _: &mut Tx| within(st, to, on));
+    // Chips show above the box in both states: above the row, and in the card above the text.
+    let (out, chips) = if focused {
+        (out, p.chips)
+    } else {
+        match p.chips {
+            Some(chips) => (out.child(chips), None),
+            None => (out, None),
+        }
+    };
+    let shell = |b: El| {
+        b.key("phone-shell")
+            .w_full()
+            .fill(k.c.bg_base)
+            .border(1.0, k.c.border_muted)
+            .shadow(4.0, 16.0, k.c.text_base.alpha(0.15))
+    };
+    if focused {
+        let controls = row()
+            .key("phone-controls")
+            .w_full()
+            .center_y()
+            .gap(4.0)
+            .child(plus)
+            .child(attach::paste_slot(to))
+            .child(el().grow(1.0))
+            .child(send);
+        out.child(
+            shell(col())
+                .px(12.0)
+                .pt(10.0)
+                .pb(4.0)
+                .gap(4.0)
+                .radius(20.0)
+                .children(chips)
+                .child(field)
+                .child(controls),
+        )
+    } else {
+        let slot = if p.full { send } else { attach::paste_slot(to) };
+        out.child(
+            shell(row())
+                // 51 points, as the box was before the capsule: the screens above keep their size.
+                .min_h(RESTING)
+                .px(4.0)
+                .py((RESTING - TARGET) / 2.0)
+                .gap(4.0)
+                .center_y()
+                .radius(RESTING / 2.0)
+                .child(plus)
+                .child(field)
+                .child(slot),
+        )
+    }
+}
+
+/// A glyph drawn as an icon, 22 points.
+fn glyph(icon: &'static str, k: &Kit, ink: rune::Color) -> El {
+    let font = rune::TextStyle {
+        size: ICON,
+        line_height: ICON,
+        ..k.ty.body_medium
+    };
+    text(icon).font(font).color(ink).a11y_hidden()
+}
+
+/// A round icon button with a 44 point target.
+fn icon(button: Button, icon: &'static str, k: &Kit) -> El {
+    let k2 = k.clone();
+    button
+        .label_with(move |_, ink| glyph(icon, &k2, ink))
+        .build(k)
+        .w(TARGET)
+        .h(TARGET)
+        .min_w(TARGET)
+        .radius(TARGET / 2.0)
+}
+
+/// +, in a filled grey circle: it opens the menu of Photo and File.
+fn plus(to: Target, open: bool, sending: bool, k: &Kit) -> El {
+    let button = icon(
+        Button::new("Attach")
+            .variant(ButtonVariant::Neutral)
+            .disabled(sending)
+            .on_press(move |st: &mut State| st.plus = Some(to)),
+        "+",
+        k,
+    )
+    .key("attach-plus");
+    Menu::new(MENU).trigger(button).open(open).build_trigger(k)
+}
+
+/// Send as an arrow, dimmed while there is nothing to send.
+fn send(p: &Parts, focused: bool, k: &Kit) -> El {
+    let to = p.to;
+    let variant = if p.ready || !focused {
+        ButtonVariant::Contrast
+    } else {
+        ButtonVariant::Ghost
+    };
+    icon(
+        Button::new(p.send_label)
+            .variant(variant)
+            .disabled(!p.ready)
+            .on_press(move |st: &mut State| attach::send(st, to)),
+        "↑",
+        k,
+    )
+    .label(p.send_label)
+    .key(p.send_key)
+}
+
+/// The draft's first line, cut with "…", standing for the field while the box is not focused:
+/// a press focuses the field.
+fn preview(p: &Parts, k: &Kit) -> El {
+    let to = p.to;
+    let key = p.field_key;
+    let first = p.text.trim().lines().next().unwrap_or("").to_owned();
+    let shown = if first.is_empty() {
+        p.label.to_owned()
+    } else {
+        first
+    };
+    el().key(key)
+        .w_full()
+        .min_h(TARGET)
+        .px(8.0)
+        .center_y()
+        .role("button")
+        .label(format!("{}, {shown}", p.label))
+        .on_press(move |st: &mut State, tx: &mut Tx| {
+            st.boxed = Some(to);
+            tx.focus(key, false);
+        })
+        .child(
+            text(shown)
+                .font(k.ty.ui)
+                .color(k.c.text_base)
+                .truncate()
+                .min_w(0.0),
+        )
+}
+
+/// Focus leaving the box ends the card (a tap outside it, a scroll of the list, the keyboard's
+/// dismissal), unless it went to the + menu, which hands it back as it closes. Focus on + alone
+/// does not make the card: the text field's focus does.
+fn within(st: &mut State, to: Target, on: bool) {
+    if !on && st.plus != Some(to) && st.boxed == Some(to) {
+        st.boxed = None;
+    }
+}
+
+/// The + menu, over everything, while open: Photo and File reach the pickers.
+pub fn menu(st: &State, k: &Kit, layer: &mut Vec<El>) {
+    let Some(to) = st.plus else {
+        return;
+    };
+    Menu::new(MENU)
+        .open(true)
+        .placement(Placement::TopStart)
+        .on_close(|st: &mut State| st.plus = None)
+        .item(MenuItem::new("Photo").key("attach-photo").on_select_tx(
+            move |st: &mut State, tx: &mut Tx| {
+                st.plus = None;
+                attach::pick(st, to, From::Photos, tx)
+            },
+        ))
+        .item(MenuItem::new("File").key("attach-file").on_select_tx(
+            move |st: &mut State, tx: &mut Tx| {
+                st.plus = None;
+                attach::pick(st, to, From::Files, tx)
+            },
+        ))
+        .build_overlay(k, layer);
+}
+
+/// A thread's reply box. `send` is whether Send would send now, and its name.
+pub fn reply(
+    t: &Thread,
+    field: El,
+    chips: Option<El>,
+    send: (bool, &'static str),
+    device: &Device,
+    k: &Kit,
+) -> El {
+    let parts = Parts {
+        to: Target::Reply(t.id),
+        field,
+        field_key: "reply",
+        label: "Reply",
+        text: t.draft.text.clone(),
+        // A picked option makes Send answer ready with no note, so the row offers Send too.
+        full: !t.draft.text.trim().is_empty() || !t.files.is_empty() || t.cards.pick.is_some(),
+        ready: send.0,
+        send_key: "send",
+        send_label: send.1,
+        sending: t.sending,
+        chips,
+    };
+    view(parts, device, k)
+}
+
+/// The channel's new-thread box. A thread needs its first line, so files alone do not make
+/// Send ready, though they show it.
+pub fn channel(
+    c: &Channel,
+    chips: Option<El>,
+    hooks: compose::Hooks<State>,
+    device: &Device,
+    k: &Kit,
+) -> El {
+    let to = Target::NewThread;
+    // The new-thread box keeps its empty text, which names where the thread starts.
+    let field = compose::area(&c.draft, c.sending, &c.draft.empty_text(), hooks);
+    let field = area(field, to, device).build(k).key("compose-text");
+    let full = !c.draft.edit.text.trim().is_empty() || !c.files.is_empty();
+    let parts = Parts {
+        to,
+        field,
+        field_key: "compose-text",
+        label: "New thread",
+        text: c.draft.edit.text.clone(),
+        full,
+        ready: !c.sending && !c.checking() && !c.draft.blank(),
+        send_key: "compose-send",
+        send_label: "Send",
+        sending: c.sending,
+        chips,
+    };
+    view(parts, device, k)
+}
+
+/// Whether the box's right-end slot holds the paste control: while focused, or while empty.
+pub fn paste_shown(st: &State, to: Target) -> bool {
+    if st.boxed == Some(to) {
+        return true;
+    }
+    match (st.top(), to) {
+        (Screen::Thread(t), Target::Reply(id)) if t.id == id => {
+            t.draft.text.trim().is_empty() && t.files.is_empty() && t.cards.pick.is_none()
+        }
+        (Screen::Channel(c), Target::NewThread) => c.draft.blank() && c.files.is_empty(),
+        _ => false,
+    }
+}
+
+/// The box whose focus hides the tab bar: the focused one, while it is the one on screen.
+pub fn hides_bar(st: &State) -> bool {
+    st.device.phone && st.boxed.is_some() && st.boxed == super::narrow_target(st)
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use std::sync::Arc;
+
+    use rune::{ElementInfo, Key, Runtime};
+
+    use super::super::thread::tests::opened;
+    use super::*;
+    use crate::fixtures::Fake;
+    use crate::ui_tests::{KEPT, MAC, PHONE, has, home_settled, kept, press, rect, runtime, until};
+
+    fn frame(rt: &mut Runtime<State>) {
+        rt.frame(1.0 / 60.0);
+    }
+
+    fn info(rt: &Runtime<State>, key: &str) -> ElementInfo {
+        rt.elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+            .unwrap_or_else(|| panic!("no {key}"))
+    }
+
+    /// Whether the focused element is the one keyed `key` or inside it.
+    fn focused_in(rt: &Runtime<State>, key: &str) -> bool {
+        let Some(at) = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some(key))
+        else {
+            return false;
+        };
+        rt.elements()
+            .iter()
+            .any(|e| e.focused && e.path.starts_with(&at.path))
+    }
+
+    /// + opened, then File from its menu: the files picker.
+    pub(crate) fn pick_file(rt: &mut Runtime<State>) {
+        rt.click("attach-plus");
+        frame(rt);
+        rt.click("attach-file");
+        frame(rt);
+    }
+
+    fn focus(rt: &mut Runtime<State>) {
+        rt.click("reply");
+        frame(rt);
+        frame(rt);
+    }
+
+    fn paste(rt: &mut Runtime<State>, words: &str) {
+        rt.paste_content(rune::ClipboardContent::new(words));
+        frame(rt);
+    }
+
+    /// Ends focus as the keyboard's dismissal does. The headless runtime cannot simulate iOS's
+    /// keyboard dismissal, so this blurs directly: the tap-outside and scroll tests below drive
+    /// the real gestures, and `focus_leaving_the_box_runs_within` asserts the handler all three
+    /// paths reach.
+    fn blur(rt: &mut Runtime<State>) {
+        rt.update(|_, tx| tx.blur());
+        frame(rt);
+        frame(rt);
+    }
+
+    #[test]
+    fn unfocused_the_empty_box_is_a_capsule_of_plus_field_and_paste_with_no_send() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened(&fake, PHONE, 10);
+        frame(&mut rt);
+        assert!(has(&rt, "phone-shell") && !has(&rt, "phone-controls"));
+        assert!(!has(&rt, "send"), "no Send while empty");
+        let (capsule, plus, field, paste) = (
+            rect(&rt, "phone-shell"),
+            rect(&rt, "attach-plus"),
+            rect(&rt, "reply"),
+            rect(&rt, "attach-paste"),
+        );
+        assert!(
+            capsule[2] >= PHONE.0 - 32.0,
+            "the screen's width: {capsule:?}"
+        );
+        assert!(plus[0] < field[0] && field[0] + field[2] <= paste[0] + 0.5);
+        let bar = rect(&rt, "home-bar");
+        assert!(capsule[1] + capsule[3] <= bar[1] + 0.5, "above the bar");
+        assert_eq!(info(&rt, "attach-plus").label.as_deref(), Some("Attach"));
+        assert_eq!((plus[2], plus[3]), (TARGET, TARGET));
+        assert_eq!((paste[2], paste[3]), (TARGET, TARGET));
+        assert!(
+            !has(&rt, "attach-photo") && !has(&rt, "attach"),
+            "no text buttons"
+        );
+    }
+
+    #[test]
+    fn unfocused_a_draft_puts_send_in_the_slot_and_shows_its_first_line() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened(&fake, PHONE, 10);
+        focus(&mut rt);
+        paste(&mut rt, "First line\nsecond");
+        blur(&mut rt);
+        assert!(!has(&rt, "phone-controls"), "focus ended");
+        assert!(has(&rt, "send") && !has(&rt, "attach-paste"));
+        let send = info(&rt, "send");
+        assert_eq!(send.label.as_deref(), Some("Send"));
+        assert!(!send.disabled);
+        assert_eq!((send.rect[2], send.rect[3]), (TARGET, TARGET));
+        let line = info(&rt, "reply");
+        assert_eq!(line.label.as_deref(), Some("Reply, First line"));
+        let draft = crate::ui_tests::read(&mut rt, |st| match st.top() {
+            Screen::Thread(t) => t.draft.text.clone(),
+            _ => String::new(),
+        });
+        assert!(draft.contains("second"), "the draft stays: {draft:?}");
+    }
+
+    #[test]
+    fn focused_the_box_is_a_card_with_the_field_above_plus_paste_and_a_dim_send() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened(&fake, PHONE, 10);
+        focus(&mut rt);
+        assert!(has(&rt, "phone-controls"));
+        assert!(
+            focused_in(&rt, "reply"),
+            "the field keeps its focus in the card"
+        );
+        let (card, field, plus, paste, send) = (
+            rect(&rt, "phone-shell"),
+            rect(&rt, "reply"),
+            rect(&rt, "attach-plus"),
+            rect(&rt, "attach-paste"),
+            rect(&rt, "send"),
+        );
+        assert!(card[2] >= PHONE.0 - 32.0, "full width: {card:?}");
+        assert!(field[1] + field[3] <= plus[1] + 0.5, "the text is on top");
+        assert!(plus[0] < paste[0] && paste[0] < send[0]);
+        assert!(send[0] > PHONE.0 / 2.0, "Send at the right");
+        assert!(info(&rt, "send").disabled, "dimmed with nothing to send");
+        for c in "Hi".chars() {
+            press(&mut rt, Key::Text(c.to_string()));
+        }
+        assert!(!info(&rt, "send").disabled);
+    }
+
+    #[test]
+    fn the_focused_field_grows_to_no_more_than_40_percent_of_the_screen() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened(&fake, PHONE, 10);
+        focus(&mut rt);
+        paste(&mut rt, &"line\n".repeat(40));
+        // The height springs to its new size: wait until it stops changing.
+        let mut last = -1.0;
+        let mut settled = false;
+        for _ in 0..600 {
+            frame(&mut rt);
+            let now = rect(&rt, "reply")[3];
+            if (now - last).abs() < 0.01 {
+                settled = true;
+                break;
+            }
+            last = now;
+        }
+        assert!(settled, "the field's height never settled: {last}");
+        let field = rect(&rt, "reply");
+        assert!(field[3] > 100.0, "it grew: {field:?}");
+        assert!(
+            field[3] <= PHONE.1 * TALLEST + 0.5,
+            "no taller than 40%: {field:?}"
+        );
+    }
+
+    #[test]
+    fn plus_opens_a_menu_of_photo_and_file_and_file_reaches_the_picker() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened(&fake, PHONE, 10);
+        rt.click("attach-plus");
+        frame(&mut rt);
+        assert!(has(&rt, "attach-photo") && has(&rt, "attach-file"));
+        let names: Vec<String> = ["attach-photo", "attach-file"]
+            .map(|k| info(&rt, k).accessible_name.unwrap_or_default())
+            .to_vec();
+        assert_eq!(names, ["Photo", "File"]);
+        assert!(!has(&rt, "attach-menu-paste"), "paste is never in the menu");
+        rt.click("attach-file");
+        frame(&mut rt);
+        assert!(rt.file_dialog().is_some(), "the files picker");
+        assert_eq!(last_pick(), Some(From::Files));
+        rt.resolve_file_dialog_files(None).unwrap();
+        frame(&mut rt);
+        assert!(!has(&rt, "attach-file"), "the menu closed");
+    }
+
+    fn last_pick() -> Option<From> {
+        crate::platform::LAST_PICK.with(|l| l.get())
+    }
+
+    #[test]
+    fn photo_in_the_menu_reaches_the_photo_picker() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened(&fake, PHONE, 10);
+        assert_eq!(last_pick(), None);
+        rt.click("attach-plus");
+        frame(&mut rt);
+        rt.click("attach-photo");
+        frame(&mut rt);
+        assert_eq!(last_pick(), Some(From::Photos), "the photo library");
+        assert!(rt.file_dialog().is_some());
+        rt.resolve_file_dialog_files(None).unwrap();
+        frame(&mut rt);
+        assert!(!has(&rt, "attach-photo"), "the menu closed");
+    }
+
+    #[test]
+    fn focus_leaving_the_box_runs_within() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened(&fake, PHONE, 10);
+        let to = Target::Reply(10);
+        let ended = |rt: &mut Runtime<State>, plus: bool| {
+            rt.update(move |st, _| {
+                st.boxed = Some(to);
+                st.plus = plus.then_some(to);
+                within(st, to, false);
+            });
+            crate::ui_tests::read(rt, |st| st.boxed)
+        };
+        assert_eq!(ended(&mut rt, false), None, "focus left: the card ends");
+        assert_eq!(ended(&mut rt, true), Some(to), "to the + menu: it stays");
+    }
+
+    #[test]
+    fn a_tap_outside_the_card_ends_focus_and_brings_the_bar_back() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened(&fake, PHONE, 10);
+        focus(&mut rt);
+        assert!(!has(&rt, "home-bar"));
+        let [x, y, w, h] = rect(&rt, "thread-posts");
+        rt.pointer_down(x + w / 2.0, y + h / 4.0);
+        rt.pointer_up(x + w / 2.0, y + h / 4.0);
+        frame(&mut rt);
+        frame(&mut rt);
+        assert!(!has(&rt, "phone-controls"), "the card ended");
+        assert!(has(&rt, "home-bar"));
+    }
+
+    #[test]
+    fn a_scroll_of_the_posts_ends_focus_and_brings_the_bar_back() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened(&fake, PHONE, 10);
+        focus(&mut rt);
+        assert!(!has(&rt, "home-bar"));
+        let [x, y, w, h] = rect(&rt, "thread-posts");
+        let (cx, cy) = (x + w / 2.0, y + h / 2.0);
+        rt.pointer_down(cx, cy);
+        for step in 1..=6 {
+            rt.pointer_move(cx, cy - 12.0 * step as f32);
+            frame(&mut rt);
+        }
+        rt.pointer_up(cx, cy - 72.0);
+        frame(&mut rt);
+        frame(&mut rt);
+        assert!(!has(&rt, "phone-controls"), "the card ended");
+        assert!(has(&rt, "home-bar"));
+    }
+
+    #[test]
+    fn a_chip_sits_inside_the_focused_card_above_the_field() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened(&fake, PHONE, 10);
+        pick_file(&mut rt);
+        let path = std::env::temp_dir().join(format!("phone-chip-{}.txt", std::process::id()));
+        std::fs::write(&path, "x").unwrap();
+        rt.resolve_file_dialog_files(Some(vec![path.clone()]))
+            .unwrap();
+        frame(&mut rt);
+        focus(&mut rt);
+        assert!(has(&rt, "phone-controls"), "focused");
+        for _ in 0..60 {
+            frame(&mut rt);
+        }
+        let (card, chip, field) = (
+            rect(&rt, "phone-shell"),
+            rect(&rt, "chip-0"),
+            rect(&rt, "reply"),
+        );
+        let _ = std::fs::remove_file(path);
+        assert!(
+            chip[1] >= card[1] && chip[1] + chip[3] <= card[1] + card[3],
+            "{chip:?} in {card:?}"
+        );
+        assert!(
+            chip[1] + chip[3] <= field[1] + 0.5,
+            "above the text: {chip:?} {field:?}"
+        );
+    }
+
+    #[test]
+    fn a_picked_option_offers_send_answer_in_the_unfocused_row_with_no_note() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened(&fake, PHONE, 10);
+        rt.update(|st, _| {
+            if let Screen::Thread(t) = st.top_mut() {
+                t.cards.pick = Some((1, "Yes".into()));
+            }
+        });
+        frame(&mut rt);
+        assert!(!has(&rt, "phone-controls"));
+        assert!(has(&rt, "send") && !has(&rt, "attach-paste"));
+    }
+
+    #[test]
+    fn the_tab_bar_hides_only_while_the_box_is_focused() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened(&fake, PHONE, 10);
+        frame(&mut rt);
+        assert!(has(&rt, "home-bar"));
+        focus(&mut rt);
+        assert!(!has(&rt, "home-bar"), "hidden while focused");
+        blur(&mut rt);
+        assert!(has(&rt, "home-bar"), "back once focus ends");
+        rt.click("bar-search");
+        frame(&mut rt);
+        rt.click("search-field");
+        frame(&mut rt);
+        assert!(focused_in(&rt, "search-field"));
+        assert!(has(&rt, "home-bar"), "Search's keyboard leaves it shown");
+    }
+
+    #[test]
+    fn the_new_thread_box_is_the_same_capsule_and_card() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = runtime(&fake, kept(KEPT), PHONE);
+        rt.update(|st, _| super::super::home::refresh(st));
+        until(&mut rt, home_settled);
+        rt.click("channel-general");
+        frame(&mut rt);
+        until(
+            &mut rt,
+            |st| matches!(st.top(), Screen::Channel(c) if !c.checking()),
+        );
+        frame(&mut rt);
+        assert!(!has(&rt, "phone-controls") && has(&rt, "attach-plus"));
+        assert!(!has(&rt, "compose-send") && has(&rt, "attach-paste"));
+        rt.click("compose-text");
+        frame(&mut rt);
+        frame(&mut rt);
+        assert!(has(&rt, "phone-controls") && !has(&rt, "home-bar"));
+        assert!(info(&rt, "compose-send").disabled);
+    }
+
+    #[test]
+    fn the_mac_keeps_its_box() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened(&fake, MAC, 10);
+        frame(&mut rt);
+        assert!(has(&rt, "attach") && has(&rt, "send"));
+        assert!(!has(&rt, "attach-plus") && !has(&rt, "phone-shell"));
+        rt.click("reply");
+        frame(&mut rt);
+        assert!(!has(&rt, "phone-controls"));
+    }
+}
