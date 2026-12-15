@@ -88,6 +88,7 @@ target/debug/yard-app --tree tree.json
 | `src/ui_tests.rs` | Every screen rendered with no window and compared with its kept drawing |
 | `src/access_tests.rs` | Tests only: each screen's accessibility tree walked for unnamed controls, and the screen drawn at three text sizes, scrolled from top to foot at each, for clipped controls and texts |
 | `src/access_walk.rs` | Tests only: the walk of an accessibility tree for a control with no name or no role, shared with `tests/text_scale.rs` |
+| `src/live_tests.rs` | Tests only: `yardd` built from `../yard` into `target/yard-live` and started on a store `yard/examples/app_store.rs` sets up; the client's writes read back, and Home, the Mac's left column, a channel, a thread and a question card redrawn when the store changes under it |
 | `tests/text_scale.rs` | The binary run with Rune's `--text-scale` flag at the same three sizes: the flag reaches the drawing, and the tree has no unnamed control |
 | `tests/window/` | `run.sh`: the Mac's two boundaries dragged in a real window with Rune's `--window-script` against `serve.py`, a console on plain HTTP that serves the fixtures, then the app opened again on the kept widths. Run by hand on the Mac after `cargo build`; not part of `cargo test` |
 | `screens/` | The kept drawings, one file per screen |
