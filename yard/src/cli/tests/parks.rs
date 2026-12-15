@@ -1670,6 +1670,69 @@ fn an_environment_cause_with_no_command_keeps_the_cause_and_sends_a_fix() {
     assert_eq!(finding.cause, Cause::TestGap);
 }
 
+/// The same for a failed entry that names the finding but not both the
+/// command and its last error line: it is no evidence either (t-819).
+#[test]
+fn an_environment_cause_with_a_failed_entry_missing_a_part_is_no_evidence() {
+    for (at, entry) in [
+        "",
+        "`cargo test`:",
+        "`cargo test`:  ",
+        "cargo test: killed",
+        "``: killed",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let world = World::new(&format!("environment-bad-command-{at}"));
+        world.new_ticket("Work", &[]);
+        let review = JobOutput::Review {
+            blocks_main: Vec::new(),
+            findings: vec![("the widget test is missing".to_string(), Cause::TestGap)],
+            notes: Vec::new(),
+        };
+        world
+            .jobs
+            .script(JobKind::Review, JobState::Succeeded, review);
+        let verify = |open: Vec<FindingId>, causes, failed| JobOutput::Verify {
+            quotes: Vec::new(),
+            reading: None,
+            open,
+            blocks_main: Vec::new(),
+            new: Vec::new(),
+            surveyor: Vec::new(),
+            preexisting: Vec::new(),
+            causes,
+            elsewhere: Vec::new(),
+            titles: Default::default(),
+            failed,
+        };
+        world.jobs.script(
+            JobKind::Verify,
+            JobState::Succeeded,
+            verify(
+                vec![FindingId(1)],
+                vec![(FindingId(1), Cause::Environment)],
+                vec![(FindingId(1), entry.to_string())],
+            ),
+        );
+        world.jobs.script(
+            JobKind::Verify,
+            JobState::Succeeded,
+            verify(Vec::new(), Vec::new(), Vec::new()),
+        );
+        let done = drive(&world);
+        assert_eq!(done.code, EXIT_DONE, "{entry:?}: {}", done.text);
+        let record = world.store.events(TicketId(1)).unwrap();
+        assert!(
+            record.iter().all(|event| event.name != "parked"),
+            "{entry:?}: {record:?}"
+        );
+        let finding = &world.store.findings(TicketId(1)).unwrap()[0];
+        assert_eq!(finding.cause, Cause::TestGap, "{entry:?}");
+    }
+}
+
 /// A ruling on an `environment` park answers the host's repair, not a
 /// spec gap the same verify left open: the verify that runs after it
 /// decides whether the gap stands, and a gap that does parks for its

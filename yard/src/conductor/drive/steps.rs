@@ -989,7 +989,9 @@ impl Conductor<'_> {
             .iter()
             .filter(|(id, cause)| {
                 *cause == crate::store::Cause::Environment
-                    && !failed.iter().any(|(known, _)| known == id)
+                    && !failed
+                        .iter()
+                        .any(|(known, text)| known == id && names_the_failure(text))
             })
             .map(|(id, _)| *id)
             .collect();
@@ -1136,4 +1138,14 @@ impl Conductor<'_> {
         self.defer_for_red_main(ticket)?;
         Ok(())
     }
+}
+
+/// A verify's failed evidence, as the form writes it, "`<command>`: <last
+/// error line>", with both parts filled. One that arrives without them (a
+/// form bypassed) is no evidence the host failed (t-819).
+fn names_the_failure(text: &str) -> bool {
+    text.trim()
+        .strip_prefix('`')
+        .and_then(|rest| rest.split_once("`:"))
+        .is_some_and(|(command, error)| !command.trim().is_empty() && !error.trim().is_empty())
 }

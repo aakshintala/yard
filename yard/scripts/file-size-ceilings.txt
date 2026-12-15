@@ -1237,5 +1237,5 @@
 1515 yard/src/ports/github/fake.rs
 # t-819: the verify.done initializers name the new failed and refused fields
 1974 yard/tests/position_fold.rs
-# t-819: the environment-park tests give the failed command, and the no-command backstop test sits beside them
-2470 yard/src/cli/tests/parks.rs
+# t-819: the environment-park tests give the failed command, and the no-command and malformed-command backstop tests sit beside them
+2533 yard/src/cli/tests/parks.rs

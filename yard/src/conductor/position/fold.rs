@@ -770,10 +770,25 @@ impl Facts {
                     facts.raise(node.as_deref().unwrap_or("code_review"), open);
                     facts.verify_job = Some(*job);
                     facts.verify_reading = reading.clone();
-                    facts.verify_failed = failed.clone();
                     for (id, cause) in causes {
                         facts.set_cause(*id, *cause);
                     }
+                    // A verify that keeps a finding `environment` may omit
+                    // the cause and its evidence, as its cause stands
+                    // (review-rounds.md, section 1d): the command an
+                    // earlier verify named stays for it, and fresh evidence
+                    // replaces it. A finding no longer `environment` keeps
+                    // none.
+                    let mut kept = std::mem::take(&mut facts.verify_failed);
+                    kept.retain(|(id, _)| {
+                        !failed.iter().any(|(given, _)| given == id)
+                            && facts
+                                .causes
+                                .iter()
+                                .any(|(known, cause)| known == id && *cause == Cause::Environment)
+                    });
+                    kept.extend(failed.iter().cloned());
+                    facts.verify_failed = kept;
                     let live = |ids: &[FindingId]| -> Vec<FindingId> {
                         let settled = &facts.settled;
                         ids.iter()
@@ -927,8 +942,10 @@ impl Facts {
                         && !facts.fix_unverified
                     {
                         facts.fix_unverified = true;
+                        // A finding this verify did not count (its cause
+                        // was refused) is at 0: it stays uncounted.
                         facts.left_open.retain_mut(|(_, count)| {
-                            *count -= 1;
+                            *count = count.saturating_sub(1);
                             *count > 0
                         });
                     }

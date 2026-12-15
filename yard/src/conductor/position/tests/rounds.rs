@@ -304,6 +304,83 @@ fn an_environment_finding_parks_before_any_fix_and_its_unpark_runs_the_verify_ag
     assert!(Facts::fold(&events).stuck().is_empty());
 }
 
+/// The command a verify named for its cause `environment`, kept when the
+/// replacement verify keeps the finding open and omits the cause, which
+/// review-rounds.md section 1d permits (t-819).
+#[test]
+fn a_repeated_environment_park_names_the_command_the_first_verify_gave() {
+    let failed = "`cargo test widget`: signal: 9, SIGKILL: kill";
+    let mut events = up_to_review(&[1]);
+    let mut round = round_open(1, &[1], &[]);
+    if let Some(Event::Verified {
+        causes,
+        failed: given,
+        ..
+    }) = round.last_mut()
+    {
+        causes.insert(FindingId(1), Cause::Environment);
+        given.push((FindingId(1), failed.to_string()));
+    }
+    events.extend(round);
+    events.push(parked(Step::Fix, ParkReason::Environment));
+    events.push(unparked(None));
+    // The replacement verify leaves 1 open, its cause standing: it names
+    // neither the cause nor the command.
+    events.push(verified_again(1, &[1], &[]));
+    let Position::Park(park) = at(&events, None) else {
+        panic!("not parked: {:?}", at(&events, None));
+    };
+    assert_eq!(park.reason, ParkReason::Environment);
+    assert_eq!(park.seen, format!("environment: [1]\n  failed: {failed}"));
+    // Fresh evidence replaces it.
+    let mut again = verified_again(1, &[1], &[(1, Cause::Environment)]);
+    if let Event::Verified { failed: given, .. } = &mut again {
+        given.push((FindingId(1), "`df`: no space".to_string()));
+    }
+    events.push(again);
+    let Position::Park(park) = at(&events, None) else {
+        panic!("not parked");
+    };
+    assert_eq!(park.seen, "environment: [1]\n  failed: `df`: no space");
+    // A finding that is no longer `environment` keeps no evidence.
+    events.push(verified_again(1, &[1], &[(1, Cause::Implementation)]));
+    assert!(Facts::fold(&events).verify_failed.is_empty());
+}
+
+/// A verify that leaves one finding to an evidenced `environment` cause and
+/// one whose `environment` cause was refused counts the second at 0: the
+/// unpark that runs the verify again leaves it at 0, not below (t-819).
+#[test]
+fn an_unpark_of_an_environment_park_leaves_a_refused_finding_uncounted() {
+    let mut events = up_to_review(&[1, 2]);
+    let mut round = round_open(1, &[1, 2], &[]);
+    if let Some(Event::Verified {
+        causes,
+        failed,
+        refused,
+        ..
+    }) = round.last_mut()
+    {
+        causes.insert(FindingId(1), Cause::Environment);
+        failed.push((FindingId(1), "`cargo test`: killed".to_string()));
+        refused.push(FindingId(2));
+    }
+    events.extend(round);
+    events.push(parked(Step::Fix, ParkReason::Environment));
+    events.push(unparked(None));
+    assert_eq!(at(&events, None), Position::Run(Step::Verify));
+    // The replacement verify leaves both open as the change's: 1 was
+    // undone, 2 never counted, so each is at 1 and neither is stuck.
+    events.push(verified_again(
+        1,
+        &[1, 2],
+        &[(1, Cause::Implementation), (2, Cause::Implementation)],
+    ));
+    let facts = Facts::fold(&events);
+    assert_eq!(facts.left_open, vec![(FindingId(1), 1), (FindingId(2), 1)]);
+    assert!(facts.stuck().is_empty());
+}
+
 #[test]
 fn an_environment_finding_parks_ahead_of_a_spec_gap_which_the_verify_run_again_decides() {
     let mut events = up_to_review(&[1, 2]);
