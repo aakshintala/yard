@@ -107,6 +107,12 @@ merge_uncounted = ["Cargo.lock"]
 # Optional: globs of files in which any line a resolution adds or drops
 # resets the reviews, such as docs that state invariants. Default none.
 # merge_always_full = ["docs/contracts.md"]
+# Optional: generated files, each a glob and the command that writes them.
+# When main is merged into a branch, a conflicted file a glob matches takes
+# main's copy, and the command, run from the worktree's root, writes it
+# again from the merged code. A glob matching no tracked file is a warning.
+# Default none.
+# generated = [{ paths = "app/screens/*.txt", regenerate = "cd app && UPDATE_SCREENS=1 cargo test -q" }]
 # Optional: this repo's most lanes and builds on any one host, under the
 # host's own. Default none: the host's whole caps.
 # lanes = 1  # one lane of this repo at a time

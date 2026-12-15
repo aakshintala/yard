@@ -4,7 +4,7 @@ home-status "0 of 4 lanes busy · fiber green · yard green" 16 63 268 12 bg=#c0
 side-search "" 16 83 268 32 bg=#a0a0a0 ink=#404040 label="Search"
 - "Search" 28 89 209 20 bg=#a0a0a0 ink=#404040
 - "⌘K" 247 93 25 12 bg=#a0a0a0 ink=#606060
-home-list "" 0 123 300 568 bg=#c0c0c0 ink=#202020
+home-list "" 0 123 300 532 bg=#c0c0c0 ink=#202020
 needs-you "" 0 123 300 36 bg=#c0c0c0 ink=#604000 label="Needs you"
 - "Needs you" 16 131 251 20 bg=#c0c0c0 ink=#604000
 - "3" 277 135 7 12 bg=#c0c0c0 ink=#604000
@@ -31,6 +31,8 @@ needs-you "" 0 123 300 36 bg=#c0c0c0 ink=#604000 label="Needs you"
 - "Release notes" 48 565 236 20 bg=#c0c0c0 ink=#202020
 - "≈" 16 601 22 20 bg=#c0c0c0 ink=#606060
 - "Flaky tests" 48 601 236 20 bg=#c0c0c0 ink=#202020
+side-tickets "" 0 656 300 36 bg=#c0c0c0 ink=#202020 label="Tickets"
+- "Tickets" 16 664 44 20 bg=#c0c0c0 ink=#202020
 side-system "" 0 692 300 36 bg=#c0c0c0 ink=#202020 label="System"
 - "System" 16 700 46 20 bg=#c0c0c0 ink=#202020
 side-reports "" 0 728 300 36 bg=#c0c0c0 ink=#202020 label="Reports"

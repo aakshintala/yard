@@ -1,0 +1,145 @@
+home "" 0 28 300 772 bg=#e0e0e0 ink=#202020
+home-title "Yard" 16 40 268 21 bg=#e0e0e0 ink=#202020
+home-status "Design has no daily budget: 3 posts to it since 09:50 started nothing." 16 63 268 24 bg=#e0e0e0 ink=#806000
+side-search "" 16 95 268 32 bg=#e0e0e0 ink=#606060 label="Search"
+- "Search" 28 101 209 20 bg=#e0e0e0 ink=#606060
+- "⌘K" 247 105 25 12 bg=#e0e0e0 ink=#808080
+home-list "" 0 135 300 520 bg=#e0e0e0 ink=#202020
+needs-you "" 0 135 300 36 bg=#e0e0e0 ink=#806000 label="Needs you"
+- "Needs you" 16 143 251 20 bg=#e0e0e0 ink=#806000
+- "3" 277 147 7 12 bg=#e0e0e0 ink=#806000
+- "Roles" 0 171 300 32 bg=#e0e0e0 ink=#808080
+- "Coordinator" 48 212 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 216 5 12 bg=#e0e0e0 ink=#202020
+- "Surveyor" 48 250 236 20 bg=#e0e0e0 ink=#202020
+- "Flywheel" 48 288 236 20 bg=#e0e0e0 ink=#202020
+- "Switchyard" 48 326 236 20 bg=#e0e0e0 ink=#202020
+- "Design" 48 364 236 20 bg=#e0e0e0 ink=#202020
+- "Channels" 0 393 300 32 bg=#e0e0e0 ink=#808080
+- "#" 16 433 22 20 bg=#e0e0e0 ink=#808080
+- "General" 48 433 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 437 5 12 bg=#e0e0e0 ink=#202020
+- "◇" 16 469 22 20 bg=#e0e0e0 ink=#808080
+- "Identities" 48 469 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 473 5 12 bg=#e0e0e0 ink=#202020
+- "◇" 16 505 22 20 bg=#e0e0e0 ink=#808080
+- "Eval" 48 505 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 509 5 12 bg=#e0e0e0 ink=#202020
+- "◇" 16 541 22 20 bg=#e0e0e0 ink=#808080
+- "Fiber cutover" 48 541 236 20 bg=#e0e0e0 ink=#202020
+- "◇" 16 577 22 20 bg=#e0e0e0 ink=#808080
+- "Release notes" 48 577 236 20 bg=#e0e0e0 ink=#202020
+- "≈" 16 613 22 20 bg=#e0e0e0 ink=#808080
+- "Flaky tests" 48 613 236 20 bg=#e0e0e0 ink=#202020
+side-tickets "" 0 656 300 36 bg=#e0e0e0 ink=#202020 label="Tickets"
+- "Tickets" 16 664 44 20 bg=#e0e0e0 ink=#202020
+side-system "" 0 692 300 36 bg=#e0e0e0 ink=#202020 label="System"
+- "System" 16 700 46 20 bg=#e0e0e0 ink=#202020
+side-reports "" 0 728 300 36 bg=#e0e0e0 ink=#202020 label="Reports"
+- "Reports" 16 736 48 20 bg=#e0e0e0 ink=#202020
+side-settings "" 0 764 300 36 bg=#e0e0e0 ink=#202020 label="Settings"
+- "Settings" 16 772 50 20 bg=#e0e0e0 ink=#202020
+main "" 300 28 980 772 bg=#e0e0e0 ink=#202020
+tickets "" 300 28 980 772 bg=#e0e0e0 ink=#202020
+tickets-title "Tickets" 316 42 49 21 bg=#e0e0e0 ink=#202020
+tickets-tab-open "" 375 38 63 28 bg=#e0e0e0 ink=#202020 label="Open 11"
+- "Open" 385 46 28 12 bg=#e0e0e0 ink=#202020
+- "11" 419 46 9 12 bg=#e0e0e0 ink=#606060
+tickets-tab-running "" 442 38 76 28 bg=#e0e0e0 ink=#202020 label="Running 4"
+- "Running" 452 46 42 12 bg=#e0e0e0 ink=#202020
+- "4" 500 46 7 12 bg=#e0e0e0 ink=#606060
+tickets-tab-parked "" 522 38 69 28 bg=#e0e0e0 ink=#202020 label="Parked 2"
+- "Parked" 532 46 36 12 bg=#e0e0e0 ink=#202020
+- "2" 574 46 7 12 bg=#e0e0e0 ink=#606060
+tickets-tab-done "" 595 38 60 28 bg=#e0e0e0 ink=#202020 label="Done 6"
+- "Done" 605 46 27 12 bg=#e0e0e0 ink=#202020
+- "6" 638 46 7 12 bg=#e0e0e0 ink=#606060
+tickets-filter-capsule "" 1144 36 120 32 bg=#e0e0e0 ink=#606060
+tickets-state "" 316 76 57 28 bg=#e0e0e0 ink=#202020 label="State ▾"
+- "State ▾" 326 84 37 12 bg=#e0e0e0 ink=#202020
+tickets-labels "" 381 76 65 28 bg=#e0e0e0 ink=#202020 label="Labels ▾"
+- "Labels ▾" 391 84 45 12 bg=#e0e0e0 ink=#202020
+tickets-milestone "" 454 76 81 28 bg=#e0e0e0 ink=#202020 label="Milestone ▾"
+- "Milestone ▾" 464 84 61 12 bg=#e0e0e0 ink=#202020
+tickets-kind "" 543 76 54 28 bg=#e0e0e0 ink=#202020 label="Kind ▾"
+- "Kind ▾" 553 84 34 12 bg=#e0e0e0 ink=#202020
+tickets-repo "" 606 76 57 28 bg=#e0e0e0 ink=#202020 label="Repo ▾"
+- "Repo ▾" 616 84 37 12 bg=#e0e0e0 ink=#202020
+tickets-sort "" 1170 76 94 28 bg=#e0e0e0 ink=#202020 label="Newest first ▾"
+- "Newest first ▾" 1180 84 74 12 bg=#e0e0e0 ink=#202020
+tickets-list "" 300 115 980 685 bg=#e0e0e0 ink=#202020
+- "○" 316 127 12 41 bg=#e0e0e0 ink=#808080 label="Ready"
+- "Status bar shows the git branch of the focused pane" 344 127 920 20 bg=#e0e0e0 ink=#202020
+- "t-58" 344 153 22 12 bg=#e0e0e0 ink=#606060
+- "5 days ago" 372 153 57 12 bg=#e0e0e0 ink=#606060
+- "no milestone" 435 153 66 12 bg=#e0e0e0 ink=#606060
+- "area:status" 507 150 72 18 bg=#e0e0e0 ink=#008020
+- "◌" 316 193 9 35 bg=#e0e0e0 ink=#606060 label="Held"
+- "Tab titles follow the shell's working directory" 344 193 825 20 bg=#e0e0e0 ink=#202020
+- "t-57" 344 216 21 12 bg=#e0e0e0 ink=#606060
+- "4 days ago" 371 216 58 12 bg=#e0e0e0 ink=#606060
+- "v0.5" 435 216 22 12 bg=#e0e0e0 ink=#606060
+- "held until 17 Dec" 1179 193 85 35 bg=#e0e0e0 ink=#606060
+- "○" 316 253 12 35 bg=#e0e0e0 ink=#808080 label="Ready"
+- "Show a version skew between the box and a Mac lane host" 344 253 920 20 bg=#e0e0e0 ink=#202020
+- "t-56" 344 276 22 12 bg=#e0e0e0 ink=#606060
+- "3 days ago" 372 276 57 12 bg=#e0e0e0 ink=#606060
+- "no milestone" 435 276 66 12 bg=#e0e0e0 ink=#606060
+tickets-row-t-55 "" 300 301 980 59 bg=#e0e0e0 ink=#202020 label="t-55 Copy mode: select a whole word on double press"
+- "○" 316 313 12 35 bg=#e0e0e0 ink=#808080 label="Ready"
+- "Copy mode: select a whole word on double press" 344 313 920 20 bg=#e0e0e0 ink=#202020
+- "t-55" 344 336 22 12 bg=#e0e0e0 ink=#606060
+- "9 days ago" 372 336 57 12 bg=#e0e0e0 ink=#606060
+- "v0.5" 435 336 22 12 bg=#e0e0e0 ink=#606060
+- "◉" 316 373 9 41 bg=#e0e0e0 ink=#202020 label="Running"
+- "Back up the store with VACUUM INTO every hour" 344 373 751 20 bg=#e0e0e0 ink=#202020
+- "t-52" 344 399 22 12 bg=#e0e0e0 ink=#606060
+- "5 days ago" 372 399 57 12 bg=#e0e0e0 ink=#606060
+- "#51" 435 399 18 12 bg=#e0e0e0 ink=#606060
+- "no milestone" 459 399 66 12 bg=#e0e0e0 ink=#606060
+- "urgent" 531 396 48 18 bg=#e0e0e0 ink=#806000 label="urgent, set by surveyor: the backup test fails every ticket's check"
+- "fixing 2 review findings on box" 1105 373 159 41 bg=#e0e0e0 ink=#606060
+- "⊖" 316 439 18 35 bg=#e0e0e0 ink=#606060 label="Blocked"
+- "Blocked" 344 439 842 20 bg=#e0e0e0 ink=#202020
+- "t-51" 344 462 19 12 bg=#e0e0e0 ink=#606060
+- "5 days ago" 369 462 57 12 bg=#e0e0e0 ink=#606060
+- "no milestone" 432 462 66 12 bg=#e0e0e0 ink=#606060
+- "waits on t-50" 1196 439 68 35 bg=#e0e0e0 ink=#606060
+- "●" 316 499 12 35 bg=#e0e0e0 ink=#806000 label="Parked"
+- "Renamed panes show their new name in the tab" 344 499 722 20 bg=#e0e0e0 ink=#202020
+- "t-49" 344 522 22 12 bg=#e0e0e0 ink=#606060
+- "3 days ago" 372 522 57 12 bg=#e0e0e0 ink=#606060
+- "no milestone" 436 522 66 12 bg=#e0e0e0 ink=#606060
+- "for surveyor: questions, 2 hours ago" 1076 499 188 35 bg=#e0e0e0 ink=#806000
+- "◉" 316 559 9 41 bg=#e0e0e0 ink=#202020 label="Running"
+- "Scrollback search keeps the current match in view" 344 559 830 20 bg=#e0e0e0 ink=#202020
+- "t-47" 344 585 22 12 bg=#e0e0e0 ink=#606060
+- "7 days ago" 372 585 57 12 bg=#e0e0e0 ink=#606060
+- "v0.4" 434 585 23 12 bg=#e0e0e0 ink=#606060
+- "urgent" 464 582 48 18 bg=#e0e0e0 ink=#806000 label="urgent, as t-52 is"
+- "area:search" 517 582 75 18 bg=#e0e0e0 ink=#008020
+- "building on box" 1184 559 80 41 bg=#e0e0e0 ink=#606060
+- "◉" 316 625 9 41 bg=#e0e0e0 ink=#202020 label="Running"
+- "Replay a Mac lane's events after a network break" 344 625 791 20 bg=#e0e0e0 ink=#202020
+- "t-44" 344 651 23 12 bg=#e0e0e0 ink=#606060
+- "4 days ago" 373 651 58 12 bg=#e0e0e0 ink=#606060
+- "#49" 436 651 21 12 bg=#e0e0e0 ink=#606060
+- "Lanes" 463 651 31 12 bg=#e0e0e0 ink=#606060
+- "improve" 500 648 56 18 bg=#e0e0e0 ink=#008020
+- "review round 2 on mac" 1145 625 119 41 bg=#e0e0e0 ink=#606060
+tickets-row-t-41 "" 300 679 980 59 bg=#e0e0e0 ink=#202020 label="t-41 Fade the abandoned-extension notice after 10 s"
+- "◉" 316 691 9 35 bg=#e0e0e0 ink=#202020 label="Running"
+- "Fade the abandoned-extension notice after 10 s" 344 691 804 20 bg=#e0e0e0 ink=#202020
+- "t-41" 344 714 20 12 bg=#e0e0e0 ink=#606060
+- "8 days ago" 370 714 57 12 bg=#e0e0e0 ink=#606060
+- "#5302" 433 714 34 12 bg=#e0e0e0 ink=#606060
+- "no milestone" 473 714 66 12 bg=#e0e0e0 ink=#606060
+- "waiting on CI on box" 1158 691 106 35 bg=#e0e0e0 ink=#606060
+- "●" 316 751 12 41 bg=#e0e0e0 ink=#806000 label="Parked"
+- "Ready list skips tickets whose claim lease expired" 344 751 717 20 bg=#e0e0e0 ink=#202020
+- "t-38" 344 777 22 12 bg=#e0e0e0 ink=#606060
+- "5 days ago" 372 777 57 12 bg=#e0e0e0 ink=#606060
+- "#45" 435 777 21 12 bg=#e0e0e0 ink=#606060
+- "Lanes" 462 777 31 12 bg=#e0e0e0 ink=#606060
+- "bug" 499 774 34 18 bg=#e0e0e0 ink=#a04040
+- "for flywheel: merge conflict, just now" 1071 751 193 41 bg=#e0e0e0 ink=#806000
