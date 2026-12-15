@@ -756,6 +756,7 @@ pub fn view(st: &State, cx: &mut Cx<State>) -> El {
     hide::layer(st, &k, &mut layer);
     post_actions::layer(st, &k, &mut layer);
     thread::menu::layer(st, &k, &mut layer);
+    setting::layer(st, &k, &mut layer);
     signin::sheet(st, &k, cx.window_size().0, &mut layer);
     enrol::sheet(st, &k, cx.window_size().0, &mut layer);
     rune_kit::root(body, layer)
