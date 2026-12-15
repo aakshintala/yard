@@ -418,29 +418,6 @@ fn an_unpark_of_an_environment_park_keeps_the_count_a_refused_finding_had() {
     assert_eq!(facts.stuck(), vec![FindingId(1), FindingId(2)]);
 }
 
-/// A finding that already has the cause `environment` with no command (from
-/// before the evidence was asked for) and a verify that again gives it none:
-/// the cause is dropped, and the ticket goes to a fix, not another park
-/// (t-819, D-819-1).
-#[test]
-fn a_refused_environment_cause_over_an_unevidenced_environment_one_sends_a_fix() {
-    let mut events = up_to_review(&[1]);
-    let mut round = round_open(1, &[1], &[]);
-    if let Some(Event::Verified { causes, .. }) = round.last_mut() {
-        causes.insert(FindingId(1), Cause::Environment);
-    }
-    events.extend(round);
-    events.push(parked(Step::Fix, ParkReason::Environment));
-    events.push(unparked(None));
-    let mut again = verified_again(1, &[1], &[]);
-    if let Event::Verified { refused, .. } = &mut again {
-        refused.push(FindingId(1));
-    }
-    events.push(again);
-    assert!(Facts::fold(&events).environment_findings().is_empty());
-    assert_eq!(at(&events, None), Position::Run(Step::Fix));
-}
-
 #[test]
 fn a_corrected_environment_cause_runs_the_fix_and_does_not_park_again() {
     // t-569: the verify tagged code defects `environment`.

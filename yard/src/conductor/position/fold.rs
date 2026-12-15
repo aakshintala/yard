@@ -774,22 +774,6 @@ impl Facts {
                     for (id, cause) in causes {
                         facts.set_cause(*id, *cause);
                     }
-                    // A finding this verify refused an `environment` cause
-                    // for keeps its earlier cause, except an `environment`
-                    // one no verify gave a command for (one from before the
-                    // evidence was asked for): that is no ground to park, so
-                    // the finding goes to a fix as an `implementation` one
-                    // (t-819, D-819-1).
-                    for id in refused {
-                        let evidenced = facts.verify_failed.iter().any(|(known, _)| known == id);
-                        let environment = facts
-                            .causes
-                            .iter()
-                            .any(|(known, cause)| known == id && *cause == Cause::Environment);
-                        if environment && !evidenced {
-                            facts.set_cause(*id, Cause::Implementation);
-                        }
-                    }
                     // A verify that keeps a finding `environment` may omit
                     // the cause and its evidence, as its cause stands
                     // (review-rounds.md, section 1d): the command an
