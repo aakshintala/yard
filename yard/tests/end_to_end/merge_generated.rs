@@ -3,6 +3,7 @@
 //! command, instead of merging them as text (repos.md section 2).
 
 use super::*;
+use crate::hermetic;
 use yard::config::{Generated, Glob};
 use yard::ports::job_runner::Regenerate;
 
@@ -306,8 +307,7 @@ fn the_regenerate_command_runs_and_rewrites_the_taken_file() {
     let world = World::new();
     let ticket = conflicting_at_ci_wait(&world);
     conflict_in(&world, &["app/screens/home.txt"]);
-    let dir = std::env::temp_dir().join(format!("yard-t838-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = hermetic::TempDir::new("merge-generated", "regenerate");
     std::fs::create_dir_all(dir.join("app/screens")).unwrap();
     std::fs::write(dir.join("app/screens/home.txt"), "main's stale copy").unwrap();
     world.git.track_changes();
@@ -319,7 +319,7 @@ fn the_regenerate_command_runs_and_rewrites_the_taken_file() {
                 .rev()
                 .find(|spec| spec.command.as_ref().is_some_and(|run| run.run == command));
             if let Some(spec) = spec {
-                let status = std::process::Command::new("sh")
+                let status = hermetic::command("sh")
                     .args(["-c", &spec.command.unwrap().run])
                     .current_dir(&dir)
                     .status()
@@ -349,7 +349,6 @@ fn the_regenerate_command_runs_and_rewrites_the_taken_file() {
         std::fs::read_to_string(dir.join("app/screens/home.txt")).unwrap(),
         "drawn from the merged code"
     );
-    let _ = std::fs::remove_dir_all(&dir);
     assert!(
         world
             .git
