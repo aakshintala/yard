@@ -347,6 +347,9 @@ impl Console {
                 // Hiding a channel changes what the owner sees, like an
                 // unsubscribe.
                 | Target::Hidden(_)
+                // Dismissing alerts changes what Needs you counts, and
+                // resolves nothing (console-api.md, Needs you, Dismiss).
+                | Target::Dismiss
                 | Target::Summary(_)
                 | Target::Seen(_)
                 | Target::Title(_)

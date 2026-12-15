@@ -37,6 +37,8 @@ mod helpers;
 mod host_workers;
 mod import;
 mod improve;
+mod main_fixes;
+pub use main_fixes::{MAIN_FIX_FILED, MAIN_FIX_NOTED, MainFix};
 pub mod reviewer_forms;
 pub use improve::{IMPROVE_LABEL, ImprovePeriod, SHARED_WORDS, normal_words, shared_run};
 mod issue_sync;
@@ -188,8 +190,8 @@ pub use owner_said::{
     DECISION_RETRACTED, OwnerSaid, Retraction, SAID_AT_SLACK_MS, SessionAnswer, parse_said_at,
 };
 pub use parks::{
-    BUILD_CLEARED, PARK_BUNDLED, PARK_MOVED, Park, ParkMoves, ParkRouting, WIP_FAILED, WIP_SAVED,
-    is_annotation, is_stop_event, is_wip, last_record, open_stop,
+    BUILD_CLEARED, LaneMove, PARK_BUNDLED, PARK_MOVED, Park, ParkMoves, ParkRouting, WIP_FAILED,
+    WIP_SAVED, is_annotation, is_stop_event, is_wip, last_record, open_stop,
 };
 pub use pause::Pause;
 pub use pickups::Pickup;

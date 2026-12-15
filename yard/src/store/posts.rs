@@ -278,6 +278,10 @@ pub struct Topic {
     /// the thread's events still knows it.
     #[serde(skip)]
     pub resolved: bool,
+    /// Whether the owner dismissed the alert at its root: an `event` from
+    /// `owner` with detail [`DISMISSED_DETAIL`].
+    #[serde(skip)]
+    pub dismissed: bool,
 }
 
 impl Topic {
@@ -289,6 +293,11 @@ impl Topic {
                 && post.sender == super::commitments::YARDD
                 && post.detail.as_deref() == Some(RESOLVED_DETAIL)
         });
+        let dismissed = replies.iter().any(|post| {
+            post.kind == PostKind::Event
+                && post.sender == OWNER
+                && post.detail.as_deref() == Some(DISMISSED_DETAIL)
+        });
         Topic {
             root,
             replies,
@@ -297,6 +306,7 @@ impl Topic {
             subscribed_at,
             stored_title: None,
             resolved,
+            dismissed,
         }
     }
 
@@ -375,12 +385,13 @@ impl Topic {
             return None;
         }
         let resolved = self.resolved;
+        let dismissed = name == OWNER && self.dismissed;
         self.said().find(|post| {
             post.addressee == name
                 && match post.kind {
                     PostKind::Question => !self.is_answered(post),
                     PostKind::Park | PostKind::Permission => post.id == self.root.id,
-                    PostKind::Alert => post.id == self.root.id && !resolved,
+                    PostKind::Alert => post.id == self.root.id && !resolved && !dismissed,
                     _ => false,
                 }
         })
@@ -520,6 +531,11 @@ pub(super) const RESOLVED_DETAIL: &str = "card resolved";
 /// SQL: post `e`, in a topic, is the resolution of the alert root `r`.
 pub(super) const RESOLVES: &str = "(e.topic = r.id AND e.kind = 'event' AND e.sender = 'yardd'
      AND e.detail = 'card resolved')";
+
+/// The detail of the owner's `event` that dismisses an alert root to the
+/// owner (console-api.md, Needs you, Dismiss): the alert leaves Needs you
+/// and stays unresolved.
+pub(super) const DISMISSED_DETAIL: &str = "alert dismissed";
 
 /// A name is lowercase letters, digits, hyphens and underscores, starting
 /// with a letter: what a configured role name is, so every role can be
