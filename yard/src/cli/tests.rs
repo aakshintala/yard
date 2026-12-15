@@ -24,6 +24,7 @@ mod charter;
 mod commands;
 mod decisions;
 mod export;
+mod finding_cause;
 mod model_move;
 mod parks;
 mod red_main_verify;
