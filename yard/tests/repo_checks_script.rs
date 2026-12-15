@@ -532,3 +532,69 @@ fn a_dev_dependency_that_adds_a_feature_fails_the_features_check() {
     assert!(passed, "{text}");
     assert!(text.contains("repo-checks.sh: features: ok, "), "{text}");
 }
+
+/// The features check compares the normal graph and the build graph apart
+/// (a build-dependency's row cannot hide a dev-dependency's change to the
+/// normal one) and for every target (a dev-dependency only another platform
+/// takes still counts) (t-851).
+#[test]
+fn the_features_check_sees_a_masked_or_other_platform_change() {
+    let cargo = Path::new(env!("CARGO"));
+    let check = |name: &str, manifest: &str| {
+        let tree = Tree::new(name);
+        tree.write(
+            "shared/Cargo.toml",
+            "[package]\nname = \"shared\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n\
+             [features]\nbase = []\nextra = []\n",
+        );
+        tree.write("shared/src/lib.rs", "");
+        tree.write("src/lib.rs", "");
+        tree.write("build.rs", "fn main() {}\n");
+        tree.write("Cargo.toml", manifest);
+        let output = hermetic::command("sh")
+            .arg(Path::new(CRATE).join("scripts/repo-checks.sh"))
+            .arg("features")
+            .current_dir(&tree.0)
+            .env("CARGO", cargo)
+            .env("RUSTC", cargo.with_file_name("rustc"))
+            .output()
+            .unwrap();
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        (output.status.success(), text)
+    };
+    let head = "[package]\nname = \"top\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n\
+                [workspace]\nmembers = [\".\", \"shared\"]\n\n";
+    let shared =
+        |features: &str| format!("shared = {{ path = \"shared\", features = [{features}] }}\n");
+    // The build-dependency already has `base,extra`; the normal one has `base`.
+    let masked = format!(
+        "{head}[dependencies]\n{}\n[build-dependencies]\n{}\n[dev-dependencies]\n{}",
+        shared("\"base\""),
+        shared("\"base\", \"extra\""),
+        shared("\"extra\"")
+    );
+    let (passed, text) = check("features-masked", &masked);
+    assert!(!passed, "{text}");
+    assert!(
+        text.contains("shared v0.1.0 (") && text.contains("not as the normal build"),
+        "{text}"
+    );
+    // A dev-dependency only a platform other than this one takes.
+    let other = if cfg!(target_os = "linux") {
+        "macos"
+    } else {
+        "linux"
+    };
+    let platform = format!(
+        "{head}[dependencies]\n{}\n[target.'cfg(target_os = \"{other}\")'.dev-dependencies]\n{}",
+        shared("\"base\""),
+        shared("\"extra\"")
+    );
+    let (passed, text) = check("features-platform", &platform);
+    assert!(!passed, "{text}");
+    assert!(text.contains("shared v0.1.0 ("), "{text}");
+}

@@ -721,31 +721,37 @@ check_hermetic() {
   return "$hermetic_status"
 }
 
-# Each package of the workspace's normal and build graph, with its features,
-# as `cargo tree` resolves them without dev-dependencies and with them; a
-# package the two list with different features fails, named once per
-# difference as `yard/Cargo.toml:1: <package>: ...`. A package only
-# dev-dependencies bring is not compared.
+# Each package of the workspace's normal graph, and again of its build graph,
+# with its features, as `cargo tree` resolves them for every target without
+# dev-dependencies and with them; a package the two list with different
+# features fails, named once per difference as `yard/Cargo.toml:1: <package>:
+# ...`. The normal and the build graph are compared apart, so a row one has
+# cannot hide a change in the other. A package only dev-dependencies bring is
+# not compared.
 check_features() {
-  for edges in normal,build normal,build,dev; do
-    (cd yard && "${CARGO:-cargo}" tree --workspace --prefix none -e "$edges" \
-      -f '{p}|{f}') >"$scratch/tree-$edges" 2>"$scratch/tree-err" || {
-      cat "$scratch/tree-err"
-      echo "yard/Cargo.toml:1: cargo tree -e $edges failed"
-      return 1
-    }
+  features_status=0
+  for kind in normal build; do
+    for edges in "$kind" "$kind,dev"; do
+      (cd yard && "${CARGO:-cargo}" tree --workspace --prefix none --target all \
+        -e "$edges" -f '{p}|{f}') >"$scratch/tree-$edges" 2>"$scratch/tree-err" || {
+        cat "$scratch/tree-err"
+        echo "yard/Cargo.toml:1: cargo tree -e $edges failed"
+        return 1
+      }
+    done
+    awk -v kind="$kind" '
+      { sub(/ \(\*\)$/, "") ; sub(/ \(proc-macro\)/, "") }
+      FILENAME == ARGV[1] { normal[$0] = 1; split($0, p, "|"); innormal[p[1]] = 1; next }
+      {
+        split($0, p, "|")
+        if (!(p[1] in innormal) || ($0 in normal) || seen[$0]++) next
+        printf "yard/Cargo.toml:1: %s: features with dev-dependencies are [%s], not as the %s build has them; turn them on in [dependencies]\n", p[1], p[2], kind
+        failed = 1
+      }
+      END { exit failed }
+    ' "$scratch/tree-$kind" "$scratch/tree-$kind,dev" || features_status=1
   done
-  awk '
-    { sub(/ \(\*\)$/, "") ; sub(/ \(proc-macro\)/, "") }
-    FILENAME == ARGV[1] { normal[$0] = 1; split($0, p, "|"); innormal[p[1]] = 1; next }
-    {
-      split($0, p, "|")
-      if (!(p[1] in innormal) || ($0 in normal) || seen[$0]++) next
-      printf "yard/Cargo.toml:1: %s: features with dev-dependencies are [%s], not as the normal build has them; turn them on in [dependencies]\n", p[1], p[2]
-      failed = 1
-    }
-    END { exit failed }
-  ' "$scratch/tree-normal,build" "$scratch/tree-normal,build,dev"
+  return "$features_status"
 }
 
 failed=""
