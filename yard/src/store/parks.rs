@@ -167,8 +167,10 @@ pub struct ParkRouting {
     /// `[console] triage`: the role that places threads and opens streams
     /// beside the owner (console-api.md, "Pieces of work and streams").
     pub triage: String,
-    /// Each repo's `[repos.<name>.import] triage`: it takes a `spec_gap`
-    /// park on a ticket of that repo no role filed (parks.md section 2).
+    /// Each configured repo's triage role as `Config::repo_triage` resolves
+    /// it: it takes a `spec_gap` park on a ticket of that repo no role filed
+    /// (parks.md section 2) and the repo's milestone asks (order.md
+    /// section 7). Read it through [`ParkRouting::repo_triage`].
     pub repo_triage: BTreeMap<String, String>,
     /// The roles with `activations` on, a charter and a model, and what the
     /// store needs of each (`docs/design/roles.md`, sections 3 and 5).
@@ -224,9 +226,16 @@ impl ParkRouting {
         self.taker_in(reason, filed_by, None)
     }
 
+    /// The role that triages `repo`, as `Config::repo_triage` resolved it;
+    /// `triage` for a repo the config does not name (D-741-1).
+    pub fn repo_triage(&self, repo: &str) -> &str {
+        self.repo_triage.get(repo).unwrap_or(&self.triage)
+    }
+
     /// As `taker`, for a ticket of `repo`: a `spec_gap` park no role's
-    /// filing claims goes to the repo's `import.triage` role when that is a
-    /// configured role, else surveyor (parks.md section 2, yard#1244).
+    /// filing claims goes to the repo's triage role when that is a
+    /// configured role, else surveyor (parks.md section 2, yard#1244,
+    /// D-741-1).
     pub fn taker_in(&self, reason: &str, filed_by: Option<&str>, repo: Option<&str>) -> String {
         // A `spec_gap` park goes to the filer whatever a `parks` list holds
         // (review-rounds.md, section 1d): the filer is the role that can rule.
@@ -244,8 +253,7 @@ impl ParkRouting {
             "spec_gap" => filed_by
                 .filter(|filer| self.is_role(filer))
                 .or_else(|| {
-                    repo.and_then(|repo| self.repo_triage.get(repo))
-                        .map(String::as_str)
+                    Some(repo.map_or(self.triage.as_str(), |repo| self.repo_triage(repo)))
                         .filter(|triage| self.is_role(triage))
                 })
                 .unwrap_or("surveyor"),
@@ -654,6 +662,9 @@ impl Store {
             (None, Some(named)) => named,
             (None, None) => self.park_taker(&reason, ticket)?,
         };
+        if let Some(reason) = self.removed_role(&taker)? {
+            return Err(StoreError::Refused { ticket, reason });
+        }
         if let Value::Object(map) = payload {
             map.insert("for".to_string(), Value::String(taker.clone()));
         }
@@ -924,6 +935,9 @@ impl Store {
         }
         let tx = self.join()?;
         guard().map_err(|reason| StoreError::Refused { ticket, reason })?;
+        if let Some(reason) = self.removed_role(to)? {
+            return Err(StoreError::Refused { ticket, reason });
+        }
         let events = self.events(ticket)?;
         let parked = open_stop(&events);
         let (Some(stop), Some(root)) = (parked, self.open_park(ticket)?) else {

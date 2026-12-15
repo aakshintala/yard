@@ -4,10 +4,11 @@
 use super::*;
 
 impl Dispatcher {
-    /// Ask `[console] triage` about the bugs the conductor filed that have
-    /// no milestone after a day (`docs/design/order.md`, O8; D-531-1).
+    /// Ask each bug's repo triage role (`Config::repo_triage`, D-741-1)
+    /// about the bugs the conductor filed that have no milestone after a day
+    /// (`docs/design/order.md`, O8; D-531-1).
     pub(super) fn ask_triage(&self) {
-        if let Err(error) = self.store.ask_triage(self.config.triage()) {
+        if let Err(error) = self.store.ask_triage() {
             eprintln!("yardd: asking triage about bugs with no milestone: {error}");
         }
     }
