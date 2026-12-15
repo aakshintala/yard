@@ -544,6 +544,30 @@ mod tests {
         (0..3).map(|i| (c[i] - bg[i]).abs()).sum::<i32>() > 120
     }
 
+    /// Whether the icon `key` shows the pill's own colour at `at` (24 units), not the bar's base:
+    /// the icon's corner is on the pill, and a point of the bar clear of the pill is the base.
+    fn pill_coloured(rt: &mut Runtime<State>, key: &str, at: [f32; 2]) -> bool {
+        let screen = rect(rt, "kit-root");
+        let (w, _, rgba) = rt
+            .capture_subtree_pixels("kit-root")
+            .expect("renders with no window")
+            .to_rgba()
+            .expect("has pixels");
+        let scale = w as f32 / screen[2];
+        let px = |x: f32, y: f32| {
+            let (x, y) = ((x * scale).round() as u32, (y * scale).round() as u32);
+            let i = ((y * w + x) * 4) as usize;
+            [rgba[i] as i32, rgba[i + 1] as i32, rgba[i + 2] as i32]
+        };
+        let dist = |a: [i32; 3], b: [i32; 3]| (0..3).map(|i| (a[i] - b[i]).abs()).sum::<i32>();
+        let r = rect(rt, key);
+        let bar = rect(rt, "home-bar");
+        let pill = px(r[0], r[1]);
+        let base = px(bar[0] + 2.0, bar[1] + 2.0);
+        let c = px(r[0] + at[0] / 24.0 * r[2], r[1] + at[1] / 24.0 * r[3]);
+        dist(pill, base) > 6 && dist(c, pill) <= 6
+    }
+
     /// Clicks `key` and lets the screen it opens finish coming in.
     fn settle(rt: &mut Runtime<State>, key: &str) {
         click(rt, key);
@@ -596,6 +620,10 @@ mod tests {
         );
         assert!(!inked(&mut rt, "bar-inbox-icon", [12.0, 16.0]), "the tray");
         assert!(
+            pill_coloured(&mut rt, "bar-inbox-icon", [12.0, 16.0]),
+            "the tray is cut in the pill's colour"
+        );
+        assert!(
             inked(&mut rt, "bar-inbox-icon", [12.0, 18.5]),
             "under the tray"
         );
@@ -612,6 +640,10 @@ mod tests {
             assert!(
                 !inked(&mut rt, "bar-tickets-icon", [10.0, y]),
                 "the line at {y}"
+            );
+            assert!(
+                pill_coloured(&mut rt, "bar-tickets-icon", [10.0, y]),
+                "the line at {y} is cut in the pill's colour"
             );
         }
         settle(&mut rt, "bar-search");
