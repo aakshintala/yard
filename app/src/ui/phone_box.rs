@@ -9,7 +9,7 @@ use super::attach::{self, Target};
 use super::channel::Channel;
 use super::compose;
 use super::thread::Thread;
-use super::{Device, Screen, State};
+use super::{Device, State};
 use crate::platform::From;
 
 /// An icon's size, in points.
@@ -121,7 +121,6 @@ pub fn view(p: Parts, device: &Device, k: &Kit) -> El {
             .center_y()
             .gap(4.0)
             .child(plus)
-            .child(attach::paste_slot(to))
             .child(el().grow(1.0))
             .child(send);
         out.child(
@@ -136,7 +135,8 @@ pub fn view(p: Parts, device: &Device, k: &Kit) -> El {
                 .child(controls),
         )
     } else {
-        let slot = if p.full { send } else { attach::paste_slot(to) };
+        // Send at the right once the box holds text or a file; nothing there while it is empty.
+        let send = p.full.then_some(send);
         out.child(
             shell(row())
                 // 51 points, as the box was before the capsule: the screens above keep their size.
@@ -148,7 +148,7 @@ pub fn view(p: Parts, device: &Device, k: &Kit) -> El {
                 .radius(RESTING / 2.0)
                 .child(plus)
                 .child(field)
-                .child(slot),
+                .children(send),
         )
     }
 }
@@ -329,20 +329,6 @@ pub fn channel(
     view(parts, device, k)
 }
 
-/// Whether the box's right-end slot holds the paste control: while focused, or while empty.
-pub fn paste_shown(st: &State, to: Target) -> bool {
-    if st.boxed == Some(to) {
-        return true;
-    }
-    match (st.top(), to) {
-        (Screen::Thread(t), Target::Reply(id)) if t.id == id => {
-            t.draft.text.trim().is_empty() && t.files.is_empty() && t.cards.pick.is_none()
-        }
-        (Screen::Channel(c), Target::NewThread) => c.draft.blank() && c.files.is_empty(),
-        _ => false,
-    }
-}
-
 /// The box whose focus hides the tab bar: the focused one, while it is the one on screen.
 pub fn hides_bar(st: &State) -> bool {
     st.device.phone && st.boxed.is_some() && st.boxed == super::narrow_target(st)
@@ -354,6 +340,7 @@ pub(crate) mod tests {
 
     use rune::{ElementInfo, Key, Runtime};
 
+    use super::super::Screen;
     use super::super::thread::tests::opened;
     use super::*;
     use crate::fixtures::Fake;
@@ -414,28 +401,30 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn unfocused_the_empty_box_is_a_capsule_of_plus_field_and_paste_with_no_send() {
+    fn unfocused_the_empty_box_is_a_capsule_of_plus_and_field_with_nothing_at_the_right() {
         let fake = Arc::new(Fake::console());
         let mut rt = opened(&fake, PHONE, 10);
         frame(&mut rt);
         assert!(has(&rt, "phone-shell") && !has(&rt, "phone-controls"));
         assert!(!has(&rt, "send"), "no Send while empty");
-        let (capsule, plus, field, paste) = (
+        let (capsule, plus, field) = (
             rect(&rt, "phone-shell"),
             rect(&rt, "attach-plus"),
             rect(&rt, "reply"),
-            rect(&rt, "attach-paste"),
         );
         assert!(
             capsule[2] >= PHONE.0 - 32.0,
             "the screen's width: {capsule:?}"
         );
-        assert!(plus[0] < field[0] && field[0] + field[2] <= paste[0] + 0.5);
+        assert!(plus[0] < field[0]);
+        assert!(
+            field[0] + field[2] >= capsule[0] + capsule[2] - 8.0,
+            "the field runs to the capsule's right end: {field:?} {capsule:?}"
+        );
         let bar = rect(&rt, "home-bar");
         assert!(capsule[1] + capsule[3] <= bar[1] + 0.5, "above the bar");
         assert_eq!(info(&rt, "attach-plus").label.as_deref(), Some("Attach"));
         assert_eq!((plus[2], plus[3]), (TARGET, TARGET));
-        assert_eq!((paste[2], paste[3]), (TARGET, TARGET));
         assert!(
             !has(&rt, "attach-photo") && !has(&rt, "attach"),
             "no text buttons"
@@ -450,7 +439,7 @@ pub(crate) mod tests {
         paste(&mut rt, "First line\nsecond");
         blur(&mut rt);
         assert!(!has(&rt, "phone-controls"), "focus ended");
-        assert!(has(&rt, "send") && !has(&rt, "attach-paste"));
+        assert!(has(&rt, "send"));
         let send = info(&rt, "send");
         assert_eq!(send.label.as_deref(), Some("Send"));
         assert!(!send.disabled);
@@ -465,7 +454,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn focused_the_box_is_a_card_with_the_field_above_plus_paste_and_a_dim_send() {
+    fn focused_the_box_is_a_card_with_the_field_above_plus_and_a_dim_send() {
         let fake = Arc::new(Fake::console());
         let mut rt = opened(&fake, PHONE, 10);
         focus(&mut rt);
@@ -474,17 +463,18 @@ pub(crate) mod tests {
             focused_in(&rt, "reply"),
             "the field keeps its focus in the card"
         );
-        let (card, field, plus, paste, send) = (
+        let (card, field, plus, send) = (
             rect(&rt, "phone-shell"),
             rect(&rt, "reply"),
             rect(&rt, "attach-plus"),
-            rect(&rt, "attach-paste"),
             rect(&rt, "send"),
         );
         assert!(card[2] >= PHONE.0 - 32.0, "full width: {card:?}");
         assert!(field[1] + field[3] <= plus[1] + 0.5, "the text is on top");
-        assert!(plus[0] < paste[0] && paste[0] < send[0]);
+        assert!(plus[0] < card[0] + 20.0, "+ at the left: {plus:?}");
         assert!(send[0] > PHONE.0 / 2.0, "Send at the right");
+        assert_eq!(info(&rt, "attach-plus").label.as_deref(), Some("Attach"));
+        assert_eq!(info(&rt, "send").label.as_deref(), Some("Send"));
         assert!(info(&rt, "send").disabled, "dimmed with nothing to send");
         for c in "Hi".chars() {
             press(&mut rt, Key::Text(c.to_string()));
@@ -654,7 +644,7 @@ pub(crate) mod tests {
         });
         frame(&mut rt);
         assert!(!has(&rt, "phone-controls"));
-        assert!(has(&rt, "send") && !has(&rt, "attach-paste"));
+        assert!(has(&rt, "send"));
     }
 
     #[test]
@@ -689,7 +679,7 @@ pub(crate) mod tests {
         );
         frame(&mut rt);
         assert!(!has(&rt, "phone-controls") && has(&rt, "attach-plus"));
-        assert!(!has(&rt, "compose-send") && has(&rt, "attach-paste"));
+        assert!(!has(&rt, "compose-send"), "no Send while empty");
         rt.click("compose-text");
         frame(&mut rt);
         frame(&mut rt);
