@@ -303,6 +303,8 @@ fn an_alerts_own_dismiss_in_needs_you_sends_it_alone() {
     // On the Mac, the main column draws Needs you from Home's read, with the same controls.
     let fake = Arc::new(Fake::console());
     let mut rt = home(&fake, WIDE);
+    // The Mac opens the kept place or General: the Inbox row brings Needs you to the main column.
+    click(&mut rt, "needs-you");
     assert!(has(&rt, "needs") && has(&rt, "dismiss-alerts"));
     click(&mut rt, "dismiss-alerts");
     click(&mut rt, "dismiss-alerts-confirm");
