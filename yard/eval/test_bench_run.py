@@ -13,6 +13,7 @@ import signal
 import subprocess
 import tempfile
 import threading
+import time
 import types
 import unittest
 import unittest.mock
@@ -1076,9 +1077,11 @@ class Scratch(FakeWorld):
         if not hasattr(self, "models"):
             self.models = {}
         config = os.path.join(d, "yard.toml")
-        rows = self.inst(d, config, "settings")["settings"]
-        self.models[os.path.basename(d)] = {r["key"]: r["value"] for r in rows if r["key"].startswith("models.build.")}
-        return REAL_STOP(self, d)
+        try:
+            rows = self.inst(d, config, "settings")["settings"]
+            self.models[os.path.basename(d)] = {r["key"]: r["value"] for r in rows if r["key"].startswith("models.build.")}
+        finally:  # a failed read still stops the instance
+            REAL_STOP(self, d)
 
 
 @unittest.skipUnless(os.access(os.path.join(DEBUG, "yardd"), os.X_OK) and os.access(os.path.join(DEBUG, "yard"), os.X_OK), "needs `cargo build` of yardd and yard")
@@ -1091,6 +1094,8 @@ class RealPair(unittest.TestCase):
         case = Run("test_a_full_run_starts_an_instance_per_configuration_with_its_mirrors_and_models")
         case.setUp()
         self.addCleanup(case.doCleanups)
+        for name in ("inc", "alt"):  # t-748: a run that fails partway still leaves no yardd (runs before the tmpdir goes)
+            self.addCleanup(sy.stop, os.path.join(case.tmp.name, "run", name))
         text = SUITE.replace('model = { model = "m-inc", family = "a", provider = "claude" }', 'model = { model = "model-a", family = "family-a", provider = "claude" }')
         text = text.replace('model = { model = "m-alt", family = "c", provider = "codex" }', 'model = { model = "claude-alt", family = "family-c", provider = "codex" }')
         case.put(os.path.join(case.suite, "suite.toml"), text)
@@ -1160,7 +1165,7 @@ class SecondYardd(unittest.TestCase):
                 return types.SimpleNamespace(pid=4242, poll=lambda: None)
 
             statuses = iter([1, 0])
-            sy.start(d, config, popen=popen, run=lambda *a, **k: types.SimpleNamespace(returncode=next(statuses)), sleep=lambda s: None)
+            sy.start(d, config, popen=popen, run=lambda *a, **k: types.SimpleNamespace(returncode=next(statuses)), sleep=lambda s: None, tie=False)
             self.assertEqual(started[0][0], [sy.bin_path(d, "yardd"), "--config", config])
             self.assertNotIn("YARD_URL", started[0][1]["env"])
             procs = Procs({4242: signal.SIGTERM})
@@ -1207,6 +1212,35 @@ class SecondYardd(unittest.TestCase):
     def test_the_instance_env_drops_the_real_yardds_address_and_config(self):
         env = sy.instance_env({"YARD_URL": "http://x", "YARD_CONFIG": "/c", "YARD_TOKEN": "t", "YARD_JOB": "j", "PATH": "/bin"})
         self.assertEqual(env, {"PATH": "/bin"})
+
+    def test_a_yardd_does_not_outlive_a_starter_that_is_killed(self):
+        """t-748: `start` puts yardd in a session of its own, so a run killed with SIGKILL (a lane's
+        timeout, a crash) leaves it running under launchd: only the run's own end steps stop it."""
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(os.path.join(d, "bin"))
+            for name, body in (("yardd", "exec sleep 300"), ("yard", "exit 0")):  # a yardd that only waits; `yard status` answers
+                path = sy.bin_path(d, name)
+                with open(path, "w") as f:
+                    f.write("#!/bin/sh\n%s\n" % body)
+                os.chmod(path, 0o755)
+            config = os.path.join(d, "yard.toml")
+            open(config, "w").close()
+            starter = subprocess.Popen(["python3", "-I", "-c", "import sys, time; sys.path.insert(0, %r); import second_yardd as s; s.start(%r, %r); time.sleep(300)" % (HERE, d, config)])
+            pidfile = os.path.join(d, sy.PIDFILE)
+            for _ in range(100):
+                if os.path.exists(pidfile) and open(pidfile).read().strip():
+                    break
+                time.sleep(0.1)
+            pid = int(open(pidfile).read())
+            self.addCleanup(lambda: sy.stop(d) if os.path.exists(pidfile) else None)
+            time.sleep(1)  # the starter has seen `yard status` answer and is sleeping
+            starter.kill()
+            starter.wait()
+            for _ in range(30):
+                if not sy.alive(pid):
+                    break
+                time.sleep(0.1)
+            self.assertFalse(sy.alive(pid), "yardd %d outlived the run that started it" % pid)
 
 
 HEAD = "c" * 40
