@@ -238,7 +238,7 @@ pub(super) fn worker_line(worker: &Option<crate::ports::job_runner::remote::Work
 
 /// The `yard status` payload and its text: launching, red mains, running
 /// tickets, `parked` (the ids this host holds that are stopped; the text
-/// line `holding a lane while parked: <ids>`, left out when there are
+/// line `parked, claim kept here: <ids>`, left out when there are
 /// none), `parks` (every parked ticket with its reason, taker and since
 /// when; the text line `parked: <n>` counts them), builds and
 /// `conditions` (every open wait condition: name, role, since when, the
@@ -555,7 +555,7 @@ pub fn status(
     };
     if !parked.is_empty() {
         let held: Vec<String> = parked.iter().map(ToString::to_string).collect();
-        text += &format!("\nholding a lane while parked: {}", held.join(", "));
+        text += &format!("\nparked, claim kept here: {}", held.join(", "));
     }
     let ids = merge_held.iter().map(|(ticket, _)| ticket.to_string());
     text += &format!("\nmerge held: {}", list(ids.collect()));
