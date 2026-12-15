@@ -1213,3 +1213,9 @@
 1811 app/src/ui_tests.rs
 # t-802: the fake git names the commits after a merge, makes a merge read clean and undoes a renumber commit
 1536 yard/src/ports/git/fake.rs
+# t-350: readiness work (store.github_call_days is an operating setting: its bound, listing and tests) grew this file
+2168 yard/src/settings.rs
+# t-350: readiness work (github_calls delete, job-directory eligibility) grew this file
+1715 yard/src/store/mod.rs
+# t-350: readiness work (the build commit in the worker protocol's VERSION, with its test) grew this file
+1527 yard/src/worker/protocol.rs

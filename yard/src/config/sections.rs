@@ -137,12 +137,16 @@ pub struct StoreSettings {
     /// from 1 to 90, the longest window `GET /api/rounds` takes.
     #[serde(default = "default_wait_days")]
     pub wait_days: u32,
+    /// Days a row of `github_calls` is kept: at least 1.
+    #[serde(default = "default_github_call_days")]
+    pub github_call_days: u32,
 }
 
 impl Default for StoreSettings {
     fn default() -> StoreSettings {
         StoreSettings {
             wait_days: default_wait_days(),
+            github_call_days: default_github_call_days(),
         }
     }
 }
@@ -164,6 +168,10 @@ impl SessionLog {
 
 fn default_wait_days() -> u32 {
     90
+}
+
+fn default_github_call_days() -> u32 {
+    30
 }
 
 /// `[quota]` (`docs/design/models.md`, section 2): the limit messages a

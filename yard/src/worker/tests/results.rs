@@ -298,6 +298,20 @@ fn a_result_copies_the_job_files_to_yardd_keeping_the_last_64_mib_of_a_larger_on
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// The copy of a result in yardd's job dir carries `exit`, written after the
+/// files: the tick reads it to know the copy is of a job that ended, and so
+/// removes it with the rest of a closed ticket's job dirs (D21).
+#[test]
+fn a_result_copy_ends_with_the_exit_file() {
+    let files = vec![("stdout".to_string(), b"ok\n".to_vec())];
+    let (runner, dir) = runner_with_files("copy-exit", files, 0);
+    let key = "t-1-check-1000-1";
+    runner.result(&JobHandle(key.to_string())).unwrap();
+    let copy = dir.join("yardd-jobs").join(key);
+    assert_eq!(fs::read_to_string(copy.join("exit")).unwrap(), "exit 1");
+    let _ = fs::remove_dir_all(&dir);
+}
+
 /// A worker built before a check's output carried its `exit` still sends the
 /// supervisor's `exit` beside it: the result carries that one.
 #[test]
