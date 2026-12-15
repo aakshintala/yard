@@ -244,7 +244,10 @@ fn a_failed_destination_is_retried_and_one_that_worked_is_not() {
 
     // The next hourly backup pushes to the failed one only.
     let next = Timestamp(THURSDAY + HOUR_MS);
-    assert_eq!(due(&pushes, &destinations, next), std::slice::from_ref(&bad));
+    assert_eq!(
+        due(&pushes, &destinations, next),
+        std::slice::from_ref(&bad)
+    );
 
     // Once it works, neither is due until 24 hours after.
     std::fs::remove_file(dir.join("blocked")).unwrap();
@@ -344,7 +347,7 @@ fn no_destination_shows_no_nightly_and_no_trouble() {
 fn a_command_past_its_deadline_is_stopped_and_fails() {
     let started = Instant::now();
     let said = run_until(
-        Command::new("sleep").arg("5"),
+        crate::testing::command("sleep").arg("5"),
         Instant::now() + Duration::from_millis(100),
         0,
     )
