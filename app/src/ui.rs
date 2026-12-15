@@ -182,6 +182,9 @@ pub struct State {
     pub tried: u32,
     /// Bumped by each thread opened: tells one screen of a thread from the next of the same one.
     opened: u64,
+    /// The answer to a Needs you dismiss whose screen closed before it landed: the next Needs you
+    /// opened shows it (`owner_cards::dismiss_needs`).
+    needs_said: Option<String>,
     /// When an open thread reads again by itself: every [`thread::EVERY`] seconds.
     thread_due: Option<f64>,
     /// What an edit lands in when its thread has closed under it.
@@ -295,6 +298,7 @@ impl State {
             clock: 0.0,
             due: None,
             opened: 0,
+            needs_said: None,
             thread_due: None,
             spare: TextEdit::default(),
             going: HashMap::new(),
@@ -401,7 +405,10 @@ fn thread(screen: &Screen) -> bool {
 /// Opens a place picked on Home: a channel, a role's page, Needs you or System. On a narrow
 /// window Home is at the bottom, so this is a push. On a wide one the place replaces the one in
 /// the main column and an open thread stays in the rail.
-pub fn open_place(st: &mut State, screen: Screen) {
+pub fn open_place(st: &mut State, mut screen: Screen) {
+    if let Screen::Needs(n) = &mut screen {
+        n.dismiss.line = st.needs_said.take().or(n.dismiss.line.take());
+    }
     if st.depth() == 1 {
         return push(st, screen);
     }

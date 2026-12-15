@@ -389,3 +389,45 @@ fn a_dismiss_lands_on_the_screen_that_sent_it() {
     });
     assert_eq!(line, Some(None), "the answer is not Home's: {id} sent it");
 }
+
+#[test]
+fn a_dismiss_finished_after_leaving_shows_its_result_on_return() {
+    let fake = Arc::new(Fake::console());
+    fake.answer_writes(
+        200,
+        r#"{"ok":true,"text":"Dismissed 1 alerts","dismissed":1}"#,
+    );
+    let mut rt = needs(&fake);
+    rt.click("dismiss-215");
+    rt.update(|st, _| super::super::back(st));
+    until(&mut rt, |_| !fake.written().is_empty());
+    // Let the answer land and Home read again.
+    for _ in 0..60 {
+        rt.frame(1.0 / 60.0);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    until(&mut rt, home_settled);
+    // Return to Needs you.
+    rt.update(|st, _| {
+        let Some(Screen::Home(h)) = st.screens.iter().map(|(_, s)| s).next() else {
+            return;
+        };
+        let home::Read::Ready(lists) = &h.read else {
+            return;
+        };
+        let (owed, nav) = (lists.needs.clone().unwrap().topics, lists.nav.clone());
+        super::super::open_place(st, Screen::Needs(Needs::new(owed, nav)));
+    });
+    until(&mut rt, settled);
+    let sending = read(&mut rt, |st| match st.top() {
+        Screen::Needs(n) => Some(n.dismiss.sending),
+        _ => None,
+    });
+    assert_eq!(sending, Some(false), "Needs you is open and not sending");
+    assert!(has(&rt, "dismiss-215"));
+    assert!(
+        shows(&rt, "Dismissed 1 alerts"),
+        "the result is shown: {:?}",
+        texts(&rt)
+    );
+}

@@ -328,7 +328,8 @@ fn dismissing_at(st: &mut State, id: u64) -> Option<&mut Dismissing> {
 }
 
 /// Dismisses `topics` from Needs you, then reads Home (and so Needs you) again. The answer lands
-/// on the screen that sent it, whichever is open by then.
+/// on the screen that sent it, whichever is open by then, or on the next Needs you opened when
+/// that screen has closed.
 fn dismiss_needs(st: &mut State, topics: Vec<u64>) {
     let Some(screen) = dismissing_id(st) else {
         return;
@@ -340,9 +341,14 @@ fn dismiss_needs(st: &mut State, topics: Vec<u64>) {
     d.sending = true;
     d.line = Some("Sending".into());
     let land: Land = Arc::new(move |st, answer| {
+        let said = settings::said(answer, "Dismissed");
+        // The owner left Needs you, or is leaving it: the next one opened shows the answer.
+        if !st.nav.entries().contains(&screen) {
+            st.needs_said = Some(said.clone());
+        }
         if let Some(d) = dismissing_at(st, screen) {
             d.sending = false;
-            d.line = Some(settings::said(answer, "Dismissed"));
+            d.line = Some(said);
         }
         home::refresh(st);
     });
