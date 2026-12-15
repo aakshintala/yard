@@ -38,6 +38,7 @@ pub fn live_ports(
     let repo = repo.and_then(|repo| config.repos.get(repo).cloned());
     let repo = repo.unwrap_or_else(|| crate::config::Repo {
         merge_check: None,
+        merge_method: Default::default(),
         migrations: None,
         base_branch: "main".to_string(),
         check: "false".to_string(),
@@ -73,6 +74,8 @@ pub fn live_ports(
         rerun_failed_checks: true,
         pull_requests: Default::default(),
         second_review: None,
+        flake: Default::default(),
+        file_flake_tickets: true,
         lanes: None,
         builds: None,
         build_mem_gb: 0,
@@ -108,6 +111,7 @@ pub fn live_ports(
         base_timeout: config.repo_base_timeout(&repo),
         failed_test_pattern: repo.failed_test_pattern.clone(),
         cache_max_gb: repo.cache_max_gb,
+        measure_build: repo.job_build_dir != crate::config::JobBuildDir::Worktree,
         running_test_pattern: repo.running_test_pattern.clone(),
         test_report: repo.test_report.clone(),
         job_timeout: Some(config.job_timeout()),

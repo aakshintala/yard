@@ -211,6 +211,10 @@ impl Conductor<'_> {
         // that died between the two would find the receipt, and
         // pass the check with its sightings lost.
         let flakes = Self::local_flakes(ticket, state, &result);
+        // The repo's `flake = fail`: the pass on rerun fails the check.
+        if !flakes.is_empty() && self.config().flake == FlakePolicy::Fail {
+            return self.rerun_pass_failed(ticket, facts, job, commit, result);
+        }
         let event = Event::Checked {
             job,
             commit: commit.clone(),
@@ -268,6 +272,7 @@ impl Conductor<'_> {
         if let Some(PrRead::Ready(snapshot)) = pr
             && let (Some(seen), _, _) = failed_checks(facts, &snapshot.checks)
         {
+            self.note_cache_suspect(ticket, facts, pr)?;
             return Err(Halt::Park(ParkReport {
                 step: next_step(self.shape(ticket), facts),
                 reason: ParkReason::CiFailed,
@@ -279,6 +284,7 @@ impl Conductor<'_> {
         // ruling on the park is its fix round (repos.md section 2).
         if !self.config().rerun_failed_checks {
             let failed = failed_names(pr);
+            self.note_cache_suspect(ticket, facts, pr)?;
             return Err(Halt::Park(ParkReport {
                 step: next_step(self.shape(ticket), facts),
                 reason: ParkReason::CiFailed,
@@ -306,6 +312,7 @@ impl Conductor<'_> {
             Rerun::NotYet => Err(Halt::Wait(Step::WaitCi, Wait::FailedRunNotDone)),
             Rerun::Refused(reason) => {
                 let failed = failed_names(pr);
+                self.note_cache_suspect(ticket, facts, pr)?;
                 Err(Halt::Park(ParkReport {
                     step: next_step(self.shape(ticket), facts),
                     reason: ParkReason::CiFailed,
