@@ -504,7 +504,8 @@
 1864 yard/src/store/standup.rs
 # t-327: the ticket read's blocked_by/blocks edges (D-327-4) are read beside the store's other dependency reads
 2750 yard/src/store/tickets.rs
-1807 yard/src/sync/tests.rs
+# t-741: tests that an omitted import triage key sends topics to the console triage role
+1896 yard/src/sync/tests.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # t-667 (repos.md S7): worker.toml max_cpu_pressure and build_threads, reread on SIGHUP with the ceilings
 2704 yard/src/worker/mod.rs
@@ -1235,3 +1236,7 @@
 1717 yard/src/store/mod.rs
 # t-552: the fake reads main's state at a commit and a red run's attempt
 1515 yard/src/ports/github/fake.rs
+# t-757: declares the finding_causes module and re-exports CauseReason and CauseSet
+1719 yard/src/store/mod.rs
+# t-741: the import reads the repo triage role from Config::repo_triage, carried on its settings, and the poll's ticket takes it as an argument; a test that an omitted key parks for the console triage role
+2635 yard/src/import.rs
