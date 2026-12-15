@@ -284,8 +284,14 @@ impl Git for LiveGit {
                 .filter(|path| !path.is_empty())
                 .map(str::to_string)
                 .collect();
+            // No conflict: git refused before merging, as for local
+            // changes or untracked files the merge would overwrite. Its
+            // message names them.
             if paths.is_empty() {
-                return Err(merge.failure(&args));
+                return Err(PortError::MergeBlocked {
+                    port: "git",
+                    message: format!("git refused to merge main: {}", merge.stderr.trim()),
+                });
             }
             let main = CommitSha(self.git(path, &["rev-parse", "MERGE_HEAD"])?);
             return Ok(MergeMain::Conflict { main, paths });

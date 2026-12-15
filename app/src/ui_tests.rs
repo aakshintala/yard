@@ -320,6 +320,7 @@ fn drawing(rt: &mut Runtime<State>) -> String {
         "new-messages",
         "channel",
         "channel-list",
+        "channel-counts",
         "compose",
         "compose-text",
         "compose-send",

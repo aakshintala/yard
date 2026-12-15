@@ -272,3 +272,34 @@ fn the_base_branch_commits_are_listed_newest_first() {
     let listed = h.github.base_commits(REPO, 2).unwrap();
     assert_eq!(listed, [CommitSha("bbbb".into()), CommitSha("aaaa".into())]);
 }
+
+/// The last green commit is read by the counted checks (t-552): a failed
+/// check outside them does not make a commit red, a failed counted one does,
+/// and a run still going is pending. Any workflow name will do.
+#[test]
+fn a_commit_is_green_by_its_counted_checks_only() {
+    let ok = r#""success""#;
+    let failed = r#""failure""#;
+    let counted = ["test".to_string()];
+    let mut script = vec![installation(), token(1)];
+    // An outside failed check, a differently named workflow.
+    script.push(commit_runs(HEAD, &[("completed", ok)]));
+    script.extend(base(
+        check_runs(&[("test", "completed", ok), ("lint", "completed", failed)]),
+        statuses(&[]),
+    ));
+    // A counted failure.
+    script.push(commit_runs(HEAD, &[("completed", ok)]));
+    script.extend(base(
+        check_runs(&[("test", "completed", failed)]),
+        statuses(&[]),
+    ));
+    // A run going.
+    script.push(commit_runs(HEAD, &[("in_progress", "null")]));
+    let stub = Stub::start(script);
+    let h = harness(&stub, "commit-main-state");
+    let states: Vec<_> = (0..3)
+        .map(|_| h.github.commit_main_state(REPO, HEAD, &counted).unwrap())
+        .collect();
+    assert_eq!(states, [BaseCi::Green, BaseCi::Red, BaseCi::Pending]);
+}

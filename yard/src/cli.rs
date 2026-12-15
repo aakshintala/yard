@@ -730,6 +730,13 @@ fn reads_only(command: &Command) -> bool {
 /// Run the command: by asking the yardd the config names, or with
 /// `--direct` by opening the store and wiring the live adapters here.
 pub fn run(cli: &Cli) -> Result<Output, CliError> {
+    run_in(cli, &|name| std::env::var(name).ok())
+}
+
+/// [`run`], with `env` standing for the process environment where it decides
+/// how `yardd` is reached (`YARD_URL`, `YARD_TOKEN`), so a test passes its
+/// own and never the one a lane's check runs under.
+pub fn run_in(cli: &Cli, env: &dyn Fn(&str) -> Option<String>) -> Result<Output, CliError> {
     check_arguments(&cli.command)?;
     delegated_refuses_writes(&cli.command, std::env::var_os("YARD_DELEGATED").as_deref())?;
     // git runs the helper; it reads git's request and asks yardd itself.
@@ -795,7 +802,9 @@ pub fn run(cli: &Cli) -> Result<Output, CliError> {
         return written(&cli.command, output);
     }
     let config = cli.config.as_deref().map(Config::load).transpose()?;
-    let token = token(config.as_ref(), &env_token)?;
+    let token = token(config.as_ref(), &|| env("YARD_TOKEN"))?;
+    let url = env("YARD_URL");
+    let send = |config: Option<&Config>, request: &Request| send_to(config, request, url.clone());
     let mut ask = |command: Command, stdin: String| {
         let request = Request {
             command,
@@ -858,7 +867,7 @@ pub fn run(cli: &Cli) -> Result<Output, CliError> {
         return wait_retrying(
             &Pace::real(),
             &request,
-            &mut |request, within| send_within(config.as_ref(), request, within),
+            &mut |request, within| send_to_within(config.as_ref(), request, url.clone(), within),
             &mut |line| eprintln!("yard: {line}"),
         );
     }
@@ -924,8 +933,26 @@ fn send_within(
     request: &Request,
     within: Option<Duration>,
 ) -> Result<Output, CliError> {
-    let env = std::env::var("YARD_URL").ok();
-    match (api_url(config, &request.command, env), config) {
+    send_to_within(config, request, std::env::var("YARD_URL").ok(), within)
+}
+
+/// [`send`], with `env` standing for `YARD_URL`.
+fn send_to(
+    config: Option<&Config>,
+    request: &Request,
+    env: Option<String>,
+) -> Result<Output, CliError> {
+    send_to_within(config, request, env, None)
+}
+
+/// [`send_within`], with `env` standing for `YARD_URL`.
+fn send_to_within(
+    config: Option<&Config>,
+    request: &Request,
+    env: Option<String>,
+    within: Option<Duration>,
+) -> Result<Output, CliError> {
+    match (api_url(config, env), config) {
         (Some(url), _) => server::ask_url_within(&url, request, within),
         (None, Some(config)) => server::ask_within(&config.service.socket, request, within),
         (None, None) => Err(CliError::Usage(
@@ -935,15 +962,12 @@ fn send_within(
     }
 }
 
-/// The network API address a command is sent to, or `None` for the socket.
-/// `YARD_URL` (`env`) applies to the whole CLI when there is no config. With
-/// one, the config's `[client] url` decides, and `YARD_URL` still comes first
-/// for `gh-token`, which is what `yard credential` asks and which a host
-/// reached by URL runs under a config of its own (identities.md, ticket 7).
-fn api_url(config: Option<&Config>, command: &Command, env: Option<String>) -> Option<String> {
-    let env = env.filter(|url| !url.is_empty());
-    let env_first = config.is_none() || matches!(command, Command::GhToken(_));
-    env.filter(|_| env_first)
+/// The network API address a command is sent to, or `None` for the socket:
+/// `YARD_URL` (`env`) when set and not empty, else the config's `[client]
+/// url`, whether or not a config is named (t-350, D27). The URL needs a
+/// token: with none, [`server::ask_url`] fails naming `YARD_TOKEN`.
+fn api_url(config: Option<&Config>, env: Option<String>) -> Option<String> {
+    env.filter(|url| !url.is_empty())
         .or_else(|| config.and_then(|config| config.client.url.clone()))
 }
 

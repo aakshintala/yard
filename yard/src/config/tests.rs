@@ -1123,3 +1123,31 @@ const REVIEWS: &str = "review = { model = \"model-b\", family = \"family-b\" }\n
 
 /// The key the step test's second questions entry ends on.
 const WEEKLY: &str = "quota_key = \"weekly\"";
+
+/// `job_build_dir` takes `slot`, `worktree` and `slot_copy`; any other value
+/// fails the load, naming it (repos.md section 3).
+#[test]
+fn job_build_dir_takes_slot_copy_and_refuses_other_values() {
+    let text = testing::text("yard.db");
+    let with = |value: &str| {
+        let changed = text.replacen(
+            "main_checks = [\"ci\"]\n",
+            &format!("main_checks = [\"ci\"]\njob_build_dir = \"{value}\"\n"),
+            1,
+        );
+        assert_ne!(changed, text);
+        Config::parse(&changed, Path::new(""))
+    };
+    for (value, dir) in [
+        ("slot", JobBuildDir::Slot),
+        ("worktree", JobBuildDir::Worktree),
+        ("slot_copy", JobBuildDir::SlotCopy),
+    ] {
+        let config = with(value).unwrap();
+        assert_eq!(config.repos["example/widgets"].job_build_dir, dir);
+    }
+    for value in ["copy", "slot-copy", "Slot_copy"] {
+        let error = with(value).unwrap_err().to_string();
+        assert!(error.contains(value), "{value}: {error}");
+    }
+}

@@ -12,8 +12,10 @@ use crate::ports::job_runner::live::Order;
 use crate::ports::job_runner::{JobKind, JobOutput, JobState, Usage};
 use crate::types::{CommitSha, TicketId};
 
-/// The version both sides must run: a skewed worker is refused.
-pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+/// The version both sides must run: a skewed worker is refused. The package
+/// version and the commit built, or a hash of the sources when there is no
+/// git checkout (`build.rs`), so it differs between builds of different code.
+pub const VERSION: &str = env!("YARD_VERSION");
 
 /// The protocol both sides speak: a worker whose `register.protocol` differs
 /// from `yardd`'s is refused (`docs/design/worker.md`, section 2). Raise it
@@ -22,7 +24,7 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// messages, which the crate version does not (t-719): the test in
 /// `protocol/fingerprint.rs` fails when this module's types change and it
 /// did not.
-pub const PROTOCOL: u32 = 3;
+pub const PROTOCOL: u32 = 5;
 
 /// The commit this binary was built from, its first 12 hex characters, or
 /// `unknown` (`build.rs`).
@@ -128,6 +130,7 @@ impl CallError {
             PortError::Failed { message, .. } => ("failed", message.clone(), None),
             PortError::ClaimLost { message, .. } => ("claim_lost", message.clone(), None),
             PortError::BranchMissing { message, .. } => ("branch_missing", message.clone(), None),
+            PortError::MergeBlocked { message, .. } => ("merge_blocked", message.clone(), None),
             // The host's name alone, so the receiver says it as its own.
             PortError::NoTools { host } => ("no_tools", host.clone(), None),
             PortError::NotImplemented { .. }
@@ -148,6 +151,7 @@ impl CallError {
             "not_mergeable" => PortError::NotMergeable { port, message },
             "claim_lost" => PortError::ClaimLost { port, message },
             "branch_missing" => PortError::BranchMissing { port, message },
+            "merge_blocked" => PortError::MergeBlocked { port, message },
             "no_tools" => PortError::NoTools { host: message },
             "rate_limited" => PortError::RateLimited {
                 port,
@@ -944,6 +948,18 @@ mod tests {
     use crate::ports::job_runner::live::CheckOrder;
     use crate::types::TicketId;
 
+    /// The version names the commit built, or the sources when there is no git
+    /// checkout: 12 hex digits either way, so two builds of different code are
+    /// refused to each other (D24).
+    #[test]
+    fn the_version_names_the_commit_built() {
+        let commit = VERSION
+            .strip_prefix(concat!(env!("CARGO_PKG_VERSION"), "+"))
+            .unwrap_or_else(|| panic!("{VERSION} names no commit"));
+        assert_eq!(commit.len(), 12, "{VERSION}");
+        assert!(commit.bytes().all(|b| b.is_ascii_hexdigit()), "{VERSION}");
+    }
+
     fn round_trip(message: Message, kind: &str) {
         let line = message.line();
         assert!(line.ends_with('\n') && !line.trim_end().contains('\n'));
@@ -1497,6 +1513,10 @@ mod tests {
                 held_by: crate::ports::HeldBy::Port,
             },
             PortError::BranchMissing {
+                port,
+                message: message.clone(),
+            },
+            PortError::MergeBlocked {
                 port,
                 message: message.clone(),
             },
