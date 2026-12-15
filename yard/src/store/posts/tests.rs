@@ -1119,10 +1119,10 @@ fn a_reply_in_a_taken_park_after_the_roles_last_act_is_owed() {
     );
 }
 
-/// t-832: a command stamped in the same millisecond as an owed post cannot
-/// be ordered against it and counts as after it.
+/// t-832, D-832-2: a command in the millisecond of an owed post does not
+/// clear it.
 #[test]
-fn a_command_in_the_millisecond_of_an_owed_post_clears_it() {
+fn a_command_in_the_millisecond_of_an_owed_post_does_not_clear_it() {
     let (store, clock) = store();
     let minute = std::time::Duration::from_secs(60);
     let token = store
@@ -1139,10 +1139,43 @@ fn a_command_in_the_millisecond_of_an_owed_post_clears_it() {
             "admin",
         )
         .unwrap();
-    store
+    let asked = store
         .new_post(&post("owner", "coordinator", PostKind::Note, "look at t-3"))
         .unwrap();
     assert!(store.token_used(token.id, "socket:1000").unwrap());
     clock.advance(minute * 200);
-    assert_eq!(store.silent(&["coordinator"], 120).unwrap(), []);
+    assert_eq!(
+        store.silent(&["coordinator"], 120).unwrap(),
+        [Silent {
+            role: "coordinator".to_string(),
+            since: asked.at,
+        }]
+    );
+}
+
+/// t-832, D-832-2: a post and the role's post in one millisecond are
+/// ordered by id, both orders.
+#[test]
+fn posts_in_one_millisecond_are_ordered_by_id() {
+    let minute = std::time::Duration::from_secs(60);
+    // The role's post comes first: the later owed post stays owed.
+    let (store, clock) = crate::store::testing::store();
+    store
+        .new_post(&post("coordinator", "owner", PostKind::Note, "mine"))
+        .unwrap();
+    store
+        .new_post(&post("owner", "coordinator", PostKind::Note, "look"))
+        .unwrap();
+    clock.advance(minute * 200);
+    assert_eq!(store.silent(&["coordinator"], 120).unwrap().len(), 1);
+    // The owed post comes first: the role's post clears it.
+    let (store2, clock2) = crate::store::testing::store();
+    store2
+        .new_post(&post("owner", "coordinator", PostKind::Note, "look"))
+        .unwrap();
+    store2
+        .new_post(&post("coordinator", "owner", PostKind::Note, "mine"))
+        .unwrap();
+    clock2.advance(minute * 200);
+    assert_eq!(store2.silent(&["coordinator"], 120).unwrap(), []);
 }
