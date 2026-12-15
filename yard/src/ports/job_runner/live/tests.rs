@@ -25,6 +25,7 @@ mod browser_to_ci;
 mod check_end;
 mod every_job;
 mod measure;
+mod merge_generated;
 mod pasted_text;
 mod sccache;
 mod test_report;
@@ -4486,6 +4487,7 @@ fn a_fix_job_sent_a_conflicted_merge_gets_the_merge_brief_with_main_and_the_file
         conflict: Some(MergeConflict {
             main: CommitSha("abc123".to_string()),
             files: vec!["src/lib.rs".to_string(), "README.md".to_string()],
+            generated: Vec::new(),
         }),
         ..setup.spec(JobKind::Fix)
     };
@@ -7027,6 +7029,7 @@ fn only_build_and_fix_jobs_are_ordered_to_format() {
         conflict: Some(super::super::MergeConflict {
             main: CommitSha("abc".to_string()),
             files: vec!["lib.rs".to_string()],
+            generated: Vec::new(),
         }),
         ..setup.spec(JobKind::Fix)
     };

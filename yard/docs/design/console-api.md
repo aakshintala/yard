@@ -251,14 +251,25 @@ The owner's Direct threads with one role: a row for every thread with no channel
 
 ### GET /api/tickets
 
-Every open ticket plus the tickets closed today. Fixture: `fixtures/tickets.json`.
+Every ticket, open or closed, blocked and held ones included (D-713-1). No paging: about 800 tickets is a few hundred KB; paging (`?before=t-<n>`) comes when the count passes 5,000. Fixture: `fixtures/tickets.json`.
 
 | Field | Type | Meaning | Source |
 |---|---|---|---|
 | `tickets[].id` | string | `t-<n>` | tickets.id |
 | `tickets[].repo` | string | Repo name | tickets.repo |
 | `tickets[].title` | string | Title | tickets.title |
-| `tickets[].group` | `flight`, `parked`, `ready`, `done` | The tab's segment | `done`: tickets.state `closed` with `after_merge.done` or `close.requested` today. `parked`: live claim and last record `parked` or `spend.stopped`. `flight`: live claim otherwise. `ready`: `ready_list` |
+| `tickets[].group` | `flight`, `parked`, `ready`, `done` or null | The frozen page's segment; `null` for an open ticket that is blocked or held and unclaimed, which no segment shows | `done`: tickets.state `closed`, whenever it closed. `parked`: live claim and last record `parked` or `spend.stopped`. `flight`: live claim otherwise. `ready`: `ready_list` |
+| `tickets[].state` | `ready`, `running`, `parked`, `blocked`, `held`, `done` | The state "The Tickets place" draws and filters by | `done`: any closed ticket. `running`, `parked`, `ready`: as `group` `flight`, `parked`, `ready`. With no group: `blocked` while an open ticket blocks it, else `held` while a hold has not ended, else `ready` |
+| `tickets[].milestone` | string or null | Its milestone | tickets.milestone |
+| `tickets[].milestone_rank` | integer or null | The milestone's place in its repo's order, for the milestone sorts; `null` with no milestone | milestones.rank |
+| `tickets[].kind` | `task`, `bug` | Its kind; a sweep reads `task` | tickets.kind |
+| `tickets[].pr` | integer or null | The open pull request's number; `null` once closed or before one is opened | `open_pr.done`.pr |
+| `tickets[].hold_until` | integer (ms) or null | When its date hold ends; `null` with none | holds.until |
+| `tickets[].blocked_by` | string array | Its open blockers, `t-<n>`; `[]` with none | deps (`blocked_by`) |
+| `tickets[].created_at` | integer (ms) | When it was filed, for a row's age | tickets.created_at |
+| `tickets[].host` | string or null | The host of its newest run while `state` is `running`; `null` otherwise | runs.host |
+| `tickets[].park` | object or null | While `state` is `parked`: `{taker, reason, cause, since}`, the role or owner that takes it, the reason in words, the park alert's Cause and when it parked; `null` otherwise or with no open park | parks |
+| `tickets[].updated_at` | integer (ms) | The time of its latest event, for the "recently updated" sort; its filing time with none | events.at |
 | `tickets[].position` | string | Where it is, in a few words | `position()` over events, plus the last event's payload; for `done`, `merge.done`.pr |
 | `tickets[].tone` | `normal`, `warn`, `bad`, `good` | Colour of the position | `bad`: parked for a reason other than an edge wait; `warn`: parked on an edge (questions, surveyor); `good`: done |
 | `tickets[].labels` | string array | The ticket's labels; `improve` marks one a self-improvement run filed (roles.md section 4) | tickets.labels |
@@ -271,13 +282,11 @@ Every open ticket plus the tickets closed today. Fixture: `fixtures/tickets.json
 | `tickets[].fixes_main_by` | string or null | Who marked it; `null` when unmarked | tickets.fixes_main_by |
 | `tickets[].fixes_main_why` | string or null | Why, in one line; `null` when unmarked | tickets.fixes_main_why |
 
-An open ticket that is blocked and unclaimed is in none of the groups and is left out.
-
 Priority is shown in one place: the "urgent" chip on a Tickets row while `priority_effective` is `urgent` ("The Tickets place" under "Tickets"). Its tooltip and accessible name say why, first that applies: the ticket's own `urgent`, "set by <by>: <why>"; its mark, "marked as the fix for main by <role>: <why>"; or the ticket in `priority_from`. No "low" or "fixes main" chip is drawn, and the console has no priority write: a role sets it with `yard ticket priority` (order.md, on priority).
 
 ### GET /api/tickets/{id}
 
-One ticket. Fixture: `fixtures/tickets/*.json`. Unknown id: 404. Every ticket the store has gets a detail, listed or not: one closed before today has `group` `done`, and an open ticket that is blocked and unclaimed has `group` `null` and `position` `blocked by t-<n>`.
+One ticket. Fixture: `fixtures/tickets/*.json`. Unknown id: 404. Every ticket the store has gets a detail, listed or not: one closed before today has `group` `done`, and an open ticket that is blocked and unclaimed has `group` `null` and `position` `blocked by t-<n>` (`held` for one only held).
 
 | Field | Type | Meaning | Source |
 |---|---|---|---|
@@ -1115,10 +1124,11 @@ The look: `mocks/mac/mock-tickets.html`.
 |---|---|
 | Order | Newest first by ticket number, every ticket open or done, so any ticket is found here. A sort menu also offers oldest, recently updated (the time of the ticket's latest event), milestone order (milestone rank, then priority, then number) and "By milestone" |
 | By milestone | The list is grouped under each milestone in milestone order, then "No milestone". A group's header holds a chevron, the name, "<n> of <m> done" and a thin bar of that share, and folds; the first two open groups start open. Inside a group: parked, running, ready, blocked, held, then by priority, then by number. It is a sort, not the standing view: a count of tickets says nothing of what is working or failing, which is what a report is for |
-| A row | A state mark; the title on the first line, wrapping in full; and a quiet second line: `t-<n>`, its age, the pull request while it has one open, the milestone or "no milestone", then its chips. Chips sit on the second line after the facts and wrap with it, never on a line of their own. At the right, across both lines, what it is doing or waits on, from the ticket read's `park`, `running`, `hold_until` and `blocked_by`: a running ticket's step and host; a hold's date; "waits on t-<n>" for the first open blocker; a park, drawn in the warning ink with its role, cause and age |
+| A row | A state mark; the title on the first line, wrapping in full; and a quiet second line: `t-<n>`, its age (since `created_at`), the pull request while it has one open, the milestone or "no milestone", then its chips. Chips sit on the second line after the facts and wrap with it, never on a line of their own. At the right, across both lines, what it is doing or waits on, from the list's `park`, `host`, `position`, `hold_until` and `blocked_by`: a running ticket's step and host; a hold's date; "waits on t-<n>" for the first open blocker; a park, drawn in the warning ink with its role, cause and age |
 | Chips | "urgent" first, then labels, then "bug", each 18px tall |
 | States | Ready: nothing holds it, drawn as a grey ring. Running: a ring with a centre dot. Parked: a filled disc in the warning colour. Blocked: a ring holding a bar, for a ticket that waits on another. Held: a dashed ring, for a hold with a date. Done: a disc holding a check. Each mark has its state as its accessible name |
 | Above the list | The tabs Open, Running, Parked and Done with counts; the text filter; then the State, Labels, Milestone, Kind and Repo menus and the sort menu. The State menu lists "All states" and each state with its mark and count, so it is also the legend, and no other legend is drawn. The Labels menu shows each label's open and done counts. A menu with a choice made shows the choice and an accent border |
+| A filtered arrival | The ticket page's milestone or a label opens the list with only that filter set: the default sort, an empty text filter, and the tab that holds the ticket just left, Open for one ready, blocked or held, else Running, Parked or Done. The Labels menu chooses one label at a time; several labels are not built (D-713-1) |
 | When narrow | By the card's own width: under 1080px the filter shortens; under 920px Labels, Milestone, Kind and Repo fold into one "Filters" menu; under 760px the tabs fold into one menu naming the current tab and the filter into a search button |
 | Long titles | A title wraps in full, never cut with an ellipsis. A title too long for a row is fixed where it is written, not hidden in the list |
 | A press | From 900px, opens the ticket in a second card beside the list ("Two cards"), whose header holds `t-<n>`, "Open as a page", ⋯ and Close. Under 900px it opens the ticket's page |
@@ -1133,7 +1143,7 @@ The look: `mocks/mac/mock-ticket.html`.
 | The head | "← Tickets" on a page and nothing in the second card; the title; then the status block |
 | The status block | The state's mark, one sentence of what the ticket is doing, and where it helps a quiet second line. Running: the step and host, then "Started <time>". Merged: "Merged <date> after <n> review rounds." Ready, blocked and held: what it waits on. Parked: the block is filled in the soft warning colour with a bar at its left; the sentence is "Parked for <role>: <cause>.", the second line gives the park's reason and since when, and Unpark and Answer are at the right. They are the page's only buttons; Move to a role is in ⋯ |
 | Answer | Always drawn on a parked ticket and never disabled: a park always waits on someone, and Answer is how the owner speaks to it. With `question` set it opens that question; else it opens the ticket's newest linked thread with the box focused; with no linked thread it opens the Direct conversation with the park's taker, the box focused and starting "t-<n>: ". A job-failed park takes the second or third case |
-| The facts | In the rail, each a quiet label over its value, in this order: State, Milestone, PR, Review, Cost, Labels, Threads, Filed. Then links to Changes and the issue. A fact with no value is left out, and Cost with no recorded cost reads "<n> jobs, not recorded". The milestone and each label open Tickets filtered to it; a thread opens the thread. The app has no Tickets list yet, so it draws the milestone and labels as plain text until t-713 builds the list and the link |
+| The facts | In the rail, each a quiet label over its value, in this order: State, Milestone, PR, Review, Cost, Labels, Threads, Filed. Then links to Changes and the issue. A fact with no value is left out, and Cost with no recorded cost reads "<n> jobs, not recorded". The milestone and each label open Tickets filtered to it ("A filtered arrival" under "The Tickets place"); a thread opens the thread |
 | Sections | Problem as prose, then "Done when" and "Activity", then Decisions when it holds something, the Sessions card (see "Sessions"), then Spend, then Blocks when `blocked_by[]` or `blocks[]` holds something. Each section has a hairline above it and a heading with a quiet count: "<n> of <m>" for Done when, "<n> steps, <m> failures" for Activity |
 | Blocks | Heading "Blocks" with a quiet count of the open edges. Up to two groups: "Waits on" (`blocked_by[]`) and "Holds up" (`blocks[]`); a group with no rows is not drawn. A row is the state's mark, `t-<n>` and the title; a closed row (state `done`) is quiet, and a row opens that ticket |
 | Done when | A box per line, ticked once the ticket merges. A ticked box's accessible description, shown on hover and on focus, says who claimed it and which review confirmed it: the claim step's `source` (else its `host`), and the review's reviewers and round |

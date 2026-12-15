@@ -416,6 +416,13 @@ pub trait Git {
     /// Drop a merge left in progress, if any: the worktree is back at its head.
     fn abort_merge(&self, worktree: &Worktree) -> Result<(), PortError>;
 
+    /// In a merge of main left in progress ([`MergeMain::Conflict`]), resolve
+    /// each of `paths` to main's copy, the one at `MERGE_HEAD`, and stage it:
+    /// a path main does not have is removed. The merge stays in progress,
+    /// with any other conflicted path as it was (repos.md section 2,
+    /// `generated`).
+    fn take_main(&self, worktree: &Worktree, paths: &[String]) -> Result<(), PortError>;
+
     /// Put the branch and the worktree's tracked files at `to`, dropping any
     /// merge in progress and any uncommitted change to a tracked file.
     fn reset(&self, worktree: &Worktree, to: &CommitSha) -> Result<(), PortError>;

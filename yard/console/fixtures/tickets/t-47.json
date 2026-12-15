@@ -85,8 +85,10 @@
   "rounds": 0,
   "findings": [],
   "round_causes": [],
-  "labels": [],
-  "milestone": null,
+  "labels": [
+    "area:search"
+  ],
+  "milestone": "v0.4",
   "priority": "normal",
   "priority_effective": "urgent",
   "priority_by": null,
