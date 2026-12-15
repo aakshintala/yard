@@ -28,6 +28,9 @@ pub struct Drops {
     /// Every line written, for a test to read.
     #[cfg(test)]
     lines: Mutex<Vec<String>>,
+    /// Milliseconds a test has moved the clock on.
+    #[cfg(test)]
+    skew: std::sync::atomic::AtomicI64,
 }
 
 /// One peer and reason's window: when its last line was written, and how
@@ -56,6 +59,8 @@ impl Drops {
             now: Box::new(now),
             #[cfg(test)]
             lines: Mutex::new(Vec::new()),
+            #[cfg(test)]
+            skew: std::sync::atomic::AtomicI64::new(0),
         }
     }
 
@@ -75,6 +80,8 @@ impl Drops {
     /// window is open.
     fn line(&self, peer: &str, reason: &str) -> Option<String> {
         let now = (self.now)();
+        #[cfg(test)]
+        let now = Timestamp(now.0 + self.skew.load(std::sync::atomic::Ordering::SeqCst));
         let window = WINDOW.as_millis() as i64;
         let key = (
             peer.to_string(),
@@ -104,6 +111,13 @@ impl Drops {
             },
         );
         Some(format!("yardd: dropped {peer}: {reason}{suffix}"))
+    }
+
+    /// Move the clock on by `by`, for a test that cannot hold the clock.
+    #[cfg(test)]
+    pub fn skip(&self, by: Duration) {
+        self.skew
+            .fetch_add(by.as_millis() as i64, std::sync::atomic::Ordering::SeqCst);
     }
 
     /// Every line written so far.

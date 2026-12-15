@@ -618,3 +618,47 @@ fn an_unresolved_caller_is_logged() {
         "{lines:?}"
     );
 }
+
+/// t-825: a connection past the cap on the socket is answered busy and
+/// logged, once a window.
+#[test]
+fn a_connection_past_the_cap_on_the_socket_is_answered_busy_and_logged() {
+    use std::io::Read;
+    let mut server = quiet_server();
+    server.request_timeout = Duration::from_secs(30);
+    let shared = server.shared.clone();
+    let dir = crate::testing::temp_path("socket-cap");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("yardd.sock");
+    let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+    std::thread::spawn(move || server.serve(listener));
+    let held: Vec<UnixStream> = (0..MAX_CONNECTIONS)
+        .map(|_| UnixStream::connect(&path).unwrap())
+        .collect();
+    // The accept loop counts a connection before it takes the next, so by
+    // the time one past the cap is answered, the others are open.
+    for _ in 0..2 {
+        let mut over = UnixStream::connect(&path).unwrap();
+        over.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let mut answer = String::new();
+        over.read_to_string(&mut answer).unwrap();
+        assert!(answer.contains("connections open; try again"), "{answer}");
+    }
+    let lines = shared.drops.lines();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(
+        lines[0].starts_with("yardd: dropped unix: 128 connections are open; answered busy"),
+        "{lines:?}"
+    );
+    shared.drops.skip(crate::service::drops::WINDOW);
+    let mut over = UnixStream::connect(&path).unwrap();
+    over.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let mut answer = String::new();
+    over.read_to_string(&mut answer).unwrap();
+    let lines = shared.drops.lines();
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert!(lines[1].contains(" (1 more since "), "{lines:?}");
+    drop(held);
+    let _ = std::fs::remove_dir_all(&dir);
+}

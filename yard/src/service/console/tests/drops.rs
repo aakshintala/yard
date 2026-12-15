@@ -102,3 +102,42 @@ fn a_missing_bearer_and_a_cut_body_are_logged() {
     let reason = "400: its body ended before its Content-Length";
     assert_eq!(lines_of(&world, reason).len(), 1);
 }
+
+/// After the window, the next line for a bearer refusal and for a cut body
+/// ends with the count of the drops since the first.
+#[test]
+fn a_bearer_refusal_and_a_cut_body_are_counted_after_the_window() {
+    let world = world("drops-count", Duration::from_secs(5));
+    let post = format!(
+        "POST /v1/command HTTP/1.1\r\nHost: {}\r\nContent-Length: 2\r\n\r\n{{}}",
+        world.addr
+    );
+    let cut = format!(
+        "POST /v1/command HTTP/1.1\r\nHost: {}\r\nContent-Length: 50\r\n\r\n{{}}",
+        world.addr
+    );
+    let cut_body = || {
+        let mut stream = TcpStream::connect(world.addr).unwrap();
+        stream.write_all(cut.as_bytes()).unwrap();
+        stream.shutdown(std::net::Shutdown::Write).unwrap();
+        let mut answer = String::new();
+        stream.read_to_string(&mut answer).unwrap();
+        assert_eq!(status(&answer), "400");
+    };
+    for _ in 0..2 {
+        assert_eq!(status(&send(world.addr, post.as_bytes())), "401");
+        cut_body();
+    }
+    let bearer = "refused: 401: no Authorization: Bearer token";
+    let body = "400: its body ended before its Content-Length";
+    assert_eq!(lines_of(&world, bearer).len(), 1);
+    assert_eq!(lines_of(&world, body).len(), 1);
+    world.shared.drops.skip(crate::service::drops::WINDOW);
+    assert_eq!(status(&send(world.addr, post.as_bytes())), "401");
+    cut_body();
+    for reason in [bearer, body] {
+        let lines = lines_of(&world, reason);
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert!(lines[1].contains(" (1 more since "), "{lines:?}");
+    }
+}
