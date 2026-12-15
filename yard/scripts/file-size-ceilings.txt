@@ -1244,6 +1244,8 @@
 1816 app/src/ui_tests.rs
 # t-795: the thread knows its rail's panel is open, and its bar is told the width for the rail's control
 2948 app/src/ui/thread.rs
+# t-713: the Tickets list's keys join the drawings
+1835 app/src/ui_tests.rs
 # t-819: the verify.done initializers name the new failed and refused fields
 1974 yard/tests/position_fold.rs
 # t-819: the environment-park tests give the failed command, and the no-command and malformed-command backstop tests sit beside them, after merging main's growth on top
@@ -1278,3 +1280,11 @@
 1546 yard/src/worker/protocol.rs
 # t-798: the worker runs the MoveBranch call
 1806 yard/src/worker/runner.rs
+# t-838: the fake takes main's copy of generated files (once per path, failing on request) and commits a merge whose every conflict it took
+1642 yard/src/ports/git/fake.rs
+# t-838: the TakeMain call
+1551 yard/src/worker/protocol.rs
+# t-838: the worker runs the TakeMain call
+1809 yard/src/worker/runner.rs
+# t-838: its conductor Config literal names generated
+2899 yard/tests/job_end.rs
