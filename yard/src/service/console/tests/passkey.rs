@@ -1662,14 +1662,13 @@ fn a_sign_in_begin_request_differing_only_in_the_port_is_refused() {
     assert_eq!(status(&bare), "403", "{bare}");
 }
 
-/// t-522, D-2608 (b): registration stays on the console's origin alone,
-/// even while `[console] app_ids` is set: a credential made at
-/// `https://<rp_id>` is refused and stores nothing, and one made at the
-/// console's origin is stored.
+/// D-790-1: while `[console] app_ids` is set, the app enrols from
+/// `https://<rp_id>`, the origin its sign-in comes from: a credential made
+/// there with a good code is stored.
 #[test]
-fn enrolment_from_the_origin_without_a_port_is_refused_while_app_ids_is_set() {
+fn enrolment_from_the_origin_without_a_port_is_taken_while_app_ids_is_set() {
     let world = world_with_passkeys("app-origin-enrol");
-    let (addr, page, _) = app_console(&world);
+    let (addr, _, _) = app_console(&world);
     let before = world.store.owner_credentials().unwrap().len();
     let tablet = Authenticator::new(9);
     code(&world, "fghjk-23456", "tablet");
@@ -1682,18 +1681,34 @@ fn enrolment_from_the_origin_without_a_port_is_refused_while_app_ids_is_set() {
     let credential = tablet.create(&json_body(&options), "https://localhost");
     let body = json!({ "code": "fghjk-23456", "credential": credential });
     let answer = post(addr, "/auth/enrol", &body);
-    assert!(status(&answer).starts_with('4'), "{answer}");
-    assert_eq!(world.store.owner_credentials().unwrap().len(), before);
-    // The code is not spent by the refusal: the console's origin succeeds.
+    assert_eq!(status(&answer), "200", "{answer}");
+    assert_eq!(world.store.owner_credentials().unwrap().len(), before + 1);
+}
+
+/// D-790-1: with `[console] app_ids` empty, a credential made at
+/// `https://<rp_id>` is refused (400), stores nothing and leaves the code
+/// good: one made at the console's own origin is then stored.
+#[test]
+fn enrolment_from_the_origin_without_a_port_is_refused_while_app_ids_is_empty() {
+    let world = world_with_passkeys("app-origin-enrol-unset");
+    let addr = world.addr;
+    assert!(world.config.console.as_ref().unwrap().app_ids.is_empty());
+    let before = world.store.owner_credentials().unwrap().len();
+    let tablet = Authenticator::new(9);
+    code(&world, "fghjk-23456", "tablet");
     let options = post(
         addr,
         "/auth/enrol/options",
         &json!({ "code": "fghjk-23456" }),
     );
     assert_eq!(status(&options), "200", "{options}");
-    let credential = tablet.create(&json_body(&options), &page);
+    let credential = tablet.create(&json_body(&options), "https://localhost");
     let body = json!({ "code": "fghjk-23456", "credential": credential });
     let answer = post(addr, "/auth/enrol", &body);
+    assert_eq!(status(&answer), "400", "{answer}");
+    assert_eq!(world.store.owner_credentials().unwrap().len(), before);
+    // The code is not spent by the refusal: the console's origin succeeds.
+    let answer = enrol(addr, &tablet, "fghjk-23456");
     assert_eq!(status(&answer), "200", "{answer}");
     assert_eq!(world.store.owner_credentials().unwrap().len(), before + 1);
 }

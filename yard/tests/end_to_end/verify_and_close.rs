@@ -37,6 +37,7 @@ fn a_verify_that_repeats_a_finding_with_no_current_quote_does_not_park() {
         causes: Vec::new(),
         elsewhere: Vec::new(),
         titles: Default::default(),
+        failed: Vec::new(),
     };
     // Round 1's verify quotes a line its commit holds; round 2's repeats a
     // line the fix replaced; the retry closes the finding.
@@ -62,6 +63,7 @@ fn a_verify_that_repeats_a_finding_with_no_current_quote_does_not_park() {
         causes: Vec::new(),
         elsewhere: Vec::new(),
         titles: Default::default(),
+        failed: Vec::new(),
     };
     world
         .jobs
