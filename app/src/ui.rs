@@ -203,10 +203,6 @@ pub struct State {
     attached: Option<PathBuf>,
     /// A line over the window, and the clock when it goes.
     notice: Option<(String, f64)>,
-    /// Where the last box mounted put its place for the system's paste control, and which box.
-    paste: Option<(attach::Target, [f32; 4])>,
-    /// Where the platform has the paste control now.
-    pasting: Option<(attach::Target, [f32; 4])>,
     /// iPhone's box that is focused, drawn as a card with the tab bar hidden (`phone_box`).
     boxed: Option<attach::Target>,
     /// iPhone's box whose + menu is open.
@@ -265,8 +261,6 @@ impl State {
             pictures: crate::pictures::dir(prefs.path()),
             attached: attach::dir(prefs.path()),
             notice: None,
-            paste: None,
-            pasting: None,
             boxed: None,
             plus: None,
             width: Cell::new(0.0),
@@ -450,9 +444,6 @@ fn poll(st: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed |= system::reveal(st, tx);
     changed |= search::tick(st, now, tx);
     mac::sync(st);
-    let on_screen = narrow_target(st);
-    let on_screen = on_screen.filter(|to| phone_box::paste_shown(st, *to));
-    attach::sync_paste(st, on_screen);
     if home::pulled(st) {
         home::refresh(st);
         changed = true;

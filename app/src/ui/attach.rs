@@ -282,55 +282,6 @@ fn pasted_so_far(st: &mut State, to: Target) -> Option<u32> {
     )
 }
 
-/// What the system's paste control gave `to`'s box: each image attached as `pasted-<n>.png`.
-fn pasted_images(st: &mut State, to: Target, got: platform::Pasted, tx: &mut Tx) {
-    match got {
-        Ok(images) => {
-            let Some(n) = pasted_so_far(st, to) else {
-                return;
-            };
-            let files = images
-                .into_iter()
-                .zip(n + 1..)
-                .map(|(bytes, n)| (format!("pasted-{n}.png"), bytes))
-                .collect();
-            add(st, to, files, tx);
-        }
-        Err(why) => notice(st, why, tx),
-    }
-}
-
-/// The size of the paste control's place in the box, in points: the control shows its icon only,
-/// in a target as large as the box's other controls (app.md, The box on iPhone).
-const PASTE_SIZE: (f32, f32) = (super::phone_box::TARGET, super::phone_box::TARGET);
-
-/// Records where `to`'s paste control belongs: its place in the box was laid out at `rect`.
-fn placed(st: &mut State, to: Target, rect: [f32; 4]) {
-    st.paste = Some((to, rect));
-}
-
-/// Keeps the system's paste control over the box on screen: `on_screen` is the box the window
-/// shows, if any. It runs each frame, and tells the platform only of a change.
-pub fn sync_paste(st: &mut State, on_screen: Option<Target>) {
-    let want = st
-        .paste
-        .filter(|(to, _)| st.device.phone && !st.about && on_screen == Some(*to));
-    if want == st.pasting {
-        return;
-    }
-    st.pasting = want;
-    let Some(handle) = st.handle.clone() else {
-        return;
-    };
-    let deliver: platform::Deliver = match want {
-        Some((to, _)) => Arc::new(move |got| {
-            handle.update(move |st: &mut State, tx: &mut Tx| pasted_images(st, to, got, tx));
-        }),
-        None => Arc::new(|_| {}),
-    };
-    platform::paste_control(deliver, want.map(|(_, rect)| rect));
-}
-
 /// `n` of a name `pasted-<n>.png`.
 fn pasted(name: &str) -> Option<u32> {
     name.strip_prefix("pasted-")?
@@ -622,15 +573,6 @@ pub(super) fn send(st: &mut State, to: Target) {
         Target::Reply(id) => thread::send(st, id),
         Target::NewThread => channel::send(st),
     }
-}
-
-/// The place of the system's paste control on iPhone: a native view over it (see `sync_paste`).
-pub fn paste_slot(to: Target) -> El {
-    rune::el()
-        .key("attach-paste")
-        .w(PASTE_SIZE.0)
-        .h(PASTE_SIZE.1)
-        .on_layout(move |st: &mut State, rect| placed(st, to, rect))
 }
 
 /// The Mac's button that attaches. iPhone's box has + and its menu instead (`phone_box`).
