@@ -1238,9 +1238,17 @@
 1717 yard/src/store/mod.rs
 # t-552: the fake reads main's state at a commit and a red run's attempt
 1515 yard/src/ports/github/fake.rs
+# t-728: the job order gains measure_build, so the order literal in the launch round trip names it
+1528 yard/src/worker/protocol.rs
+# t-728: the worker's config literal names measure_build, whether a job end measures the worktree's build output
+2893 yard/tests/job_end.rs
+# t-728: the merge of main (t-762, a refused merge as its own wire kind) and this branch's measure_build fields leave the file one line over
+1534 yard/src/worker/protocol.rs
 # t-757: declares the finding_causes module and re-exports CauseReason and CauseSet
 1719 yard/src/store/mod.rs
 # t-741: the import reads the repo triage role from Config::repo_triage, carried on its settings, and the poll's ticket takes it as an argument; a test that an omitted key parks for the console triage role
 2635 yard/src/import.rs
 # t-789: the break-glass /pause page's route; its page and script live in console/actions.rs
 1786 yard/src/service/console.rs
+# t-728: the measure_build field in a test config put job_end.rs one line over
+2894 yard/tests/job_end.rs

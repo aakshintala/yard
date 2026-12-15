@@ -30,6 +30,7 @@ mod sccache;
 mod test_report;
 mod threads;
 mod witness;
+mod worktree_build;
 use witness::{Witness, wait_for_session};
 
 /// A stand-in `claude`. Run `<n>` counts itself in `claude.count` and
@@ -163,6 +164,7 @@ impl Setup {
             own_uid_sends: false,
             send_dir: None,
             cache_max_gb: None,
+            measure_build: false,
             test_threads: 4,
         }
     }
