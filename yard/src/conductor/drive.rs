@@ -57,6 +57,7 @@ mod conditions;
 mod dispatch;
 mod filing;
 mod forms;
+mod generated;
 mod merging;
 mod pick;
 mod pr;
@@ -118,6 +119,10 @@ pub struct Config {
     /// The repo's `migrations`: set, a merge of main renumbers the
     /// branch's migrations that collide with main's. `None`: none is.
     pub migrations: Option<crate::ports::git::Migrations>,
+    /// The repo's `generated`: a merge of main that conflicts in a file one
+    /// glob matches takes main's copy, and the entry's command writes it
+    /// again. Empty: generated files merge as text.
+    pub generated: Vec<crate::config::Generated>,
     /// How long the repo's merge lock lasts without renewal; renewed at a
     /// third of it. Taken only when `merge_check` is set (t-473).
     pub merge_lock_lease: Duration,

@@ -1240,6 +1240,8 @@
 1717 yard/src/store/mod.rs
 # t-552: the fake reads main's state at a commit and a red run's attempt
 1515 yard/src/ports/github/fake.rs
+# t-713: the Tickets list's keys join the drawings
+1835 app/src/ui_tests.rs
 # t-819: the verify.done initializers name the new failed and refused fields
 1974 yard/tests/position_fold.rs
 # t-819: the environment-park tests give the failed command, and the no-command and malformed-command backstop tests sit beside them, after merging main's growth on top
@@ -1276,3 +1278,13 @@
 1806 yard/src/worker/runner.rs
 # t-843: grew 1822 -> 1835 lines (the drawing lists the Needs you swipe, Select and Dismissed keys in place of the old Dismiss keys)
 1835 app/src/ui_tests.rs
+# t-838: the fake takes main's copy of generated files (once per path, failing on request) and commits a merge whose every conflict it took
+1642 yard/src/ports/git/fake.rs
+# t-838: the TakeMain call
+1551 yard/src/worker/protocol.rs
+# t-838: the worker runs the TakeMain call
+1809 yard/src/worker/runner.rs
+# t-838: its conductor Config literal names generated
+2899 yard/tests/job_end.rs
+# t-487: the ticket read gives phases and closed_at in place of steps; its route code grew one line
+1842 yard/src/service/console.rs

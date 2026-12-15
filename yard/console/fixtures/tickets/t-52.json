@@ -54,58 +54,6 @@
       }
     ]
   },
-  "steps": [
-    {
-      "at": 1796209800000,
-      "text": "Claimed on the box",
-      "state": "done"
-    },
-    {
-      "at": 1796209920000,
-      "text": "Questions: none",
-      "state": "done"
-    },
-    {
-      "at": 1796212080000,
-      "text": "Built",
-      "state": "done"
-    },
-    {
-      "at": 1796212500000,
-      "text": "Checked locally",
-      "state": "done"
-    },
-    {
-      "at": 1796212620000,
-      "text": "PR #51 opened",
-      "state": "done"
-    },
-    {
-      "at": 1796214600000,
-      "text": "CI green",
-      "state": "done"
-    },
-    {
-      "at": 1796215440000,
-      "text": "Code review: 2 findings",
-      "state": "done"
-    },
-    {
-      "at": 1796216700000,
-      "text": "Fixing 2 findings",
-      "state": "now"
-    },
-    {
-      "at": null,
-      "text": "Verify",
-      "state": "todo"
-    },
-    {
-      "at": null,
-      "text": "Merge",
-      "state": "todo"
-    }
-  ],
   "title": "Back up the store with VACUUM INTO every hour",
   "tone": "normal",
   "rounds": 0,
@@ -121,5 +69,143 @@
   "fixes_main": false,
   "fixes_main_by": null,
   "fixes_main_why": null,
-  "waiting": null
+  "waiting": null,
+  "phases": [
+    {
+      "name": "Filed",
+      "state": "done",
+      "from": 1796190000000,
+      "to": 1796209800000,
+      "outcome": "Filed",
+      "steps": [
+        {
+          "at": 1796190000000,
+          "source": "yardd",
+          "kind": "filed",
+          "text": "Filed",
+          "post": null,
+          "stands_out": null,
+          "run": null,
+          "finding": null,
+          "reason": null
+        }
+      ]
+    },
+    {
+      "name": "Build",
+      "state": "done",
+      "from": 1796209800000,
+      "to": 1796215440000,
+      "outcome": "CI green",
+      "steps": [
+        {
+          "at": 1796209800000,
+          "source": "yardd",
+          "kind": "claim.done",
+          "text": "Claimed on the box",
+          "post": null,
+          "stands_out": null,
+          "run": null,
+          "finding": null,
+          "reason": null
+        },
+        {
+          "at": 1796209920000,
+          "source": "yardd",
+          "kind": "questions.done",
+          "text": "Questions: none",
+          "post": null,
+          "stands_out": null,
+          "run": null,
+          "finding": null,
+          "reason": null
+        },
+        {
+          "at": 1796212080000,
+          "source": "yardd",
+          "kind": "build.done",
+          "text": "Built",
+          "post": null,
+          "stands_out": null,
+          "run": null,
+          "finding": null,
+          "reason": null
+        },
+        {
+          "at": 1796212500000,
+          "source": "yardd",
+          "kind": "check.done",
+          "text": "Checked locally",
+          "post": null,
+          "stands_out": null,
+          "run": null,
+          "finding": null,
+          "reason": null
+        },
+        {
+          "at": 1796212620000,
+          "source": "yardd",
+          "kind": "pr.opened",
+          "text": "PR #51 opened",
+          "post": null,
+          "stands_out": null,
+          "run": null,
+          "finding": null,
+          "reason": null
+        },
+        {
+          "at": 1796214600000,
+          "source": "yardd",
+          "kind": "ci.passed",
+          "text": "CI green",
+          "post": null,
+          "stands_out": null,
+          "run": null,
+          "finding": null,
+          "reason": null
+        }
+      ]
+    },
+    {
+      "name": "Review round 1",
+      "state": "done",
+      "from": 1796215440000,
+      "to": 1796216700000,
+      "outcome": "Code review: 2 findings",
+      "steps": [
+        {
+          "at": 1796215440000,
+          "source": "yardd",
+          "kind": "review.done",
+          "text": "Code review: 2 findings",
+          "post": null,
+          "stands_out": null,
+          "run": null,
+          "finding": null,
+          "reason": null
+        }
+      ]
+    },
+    {
+      "name": "Fix",
+      "state": "now",
+      "from": 1796216700000,
+      "to": null,
+      "outcome": "Fixing 2 review findings",
+      "steps": [
+        {
+          "at": 1796216700000,
+          "source": "yardd",
+          "kind": "running",
+          "text": "Fixing 2 findings",
+          "post": null,
+          "stands_out": null,
+          "run": null,
+          "finding": null,
+          "reason": null
+        }
+      ]
+    }
+  ],
+  "closed_at": null
 }

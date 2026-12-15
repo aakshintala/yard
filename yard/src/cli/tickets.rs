@@ -572,6 +572,12 @@ pub(super) fn run_pass(
                 .repos
                 .get(&repo)
                 .and_then(|repo| repo.migrations.clone()),
+            generated: env
+                .config
+                .repos
+                .get(&repo)
+                .map(|repo| repo.generated.clone())
+                .unwrap_or_default(),
             merge_lock_lease: env.config.merge_lock_lease(),
             rerun_failed_checks: env
                 .config

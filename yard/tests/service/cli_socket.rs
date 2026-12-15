@@ -354,3 +354,46 @@ fn an_explicit_pass_ends_the_wait_the_last_pass_ended_in() {
     assert_eq!(rows[0].ended_at, Some(rows[1].started_at), "{rows:?}");
     assert!(rows[1].ended_at.is_none());
 }
+
+/// t-837: `yard post --from <role> --file <png>` with the CLI's admin token
+/// uploads the file as the post's sender, so the post stores with it.
+#[test]
+fn a_role_post_with_a_file_through_the_socket_stores_the_file() {
+    let world = World::new("role-file-socket");
+    let socket = &world.config().service.socket;
+    let listener = yard::service::bind(socket, None).unwrap();
+    let server = world.server();
+    std::thread::spawn(move || server.serve(listener));
+
+    let png = world.dir.join("shot.png");
+    let mut bytes = b"\x89PNG\r\n\x1a\n".to_vec();
+    bytes.extend_from_slice(&[0, 0, 0, 13, b'I', b'H', b'D', b'R']);
+    std::fs::write(&png, &bytes).unwrap();
+    let png = png.to_str().unwrap();
+    let posted = run_cli(&cli(
+        &world.config_path,
+        &[
+            "post",
+            "--from",
+            "coordinator",
+            "--to",
+            "owner",
+            "--kind",
+            "note",
+            "--text",
+            "x",
+            "--file",
+            png,
+        ],
+    ))
+    .unwrap_or_else(|error| panic!("{error}"));
+    let post = posted.value["id"].as_i64().unwrap().to_string();
+    let read = run_cli(&cli(&world.config_path, &["read", "--id", &post])).unwrap();
+    assert_eq!(
+        read.value["files"].as_array().unwrap().len(),
+        1,
+        "{}",
+        read.value
+    );
+    assert_eq!(read.value["files"][0]["name"], json!("shot.png"));
+}
