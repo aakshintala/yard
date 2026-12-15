@@ -12,8 +12,10 @@ use crate::ports::job_runner::live::Order;
 use crate::ports::job_runner::{JobKind, JobOutput, JobState, Usage};
 use crate::types::{CommitSha, TicketId};
 
-/// The version both sides must run: a skewed worker is refused.
-pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+/// The version both sides must run: a skewed worker is refused. The package
+/// version and the commit built, or a hash of the sources when there is no
+/// git checkout (`build.rs`), so it differs between builds of different code.
+pub const VERSION: &str = env!("YARD_VERSION");
 
 /// The protocol both sides speak: a worker whose `register.protocol` differs
 /// from `yardd`'s is refused (`docs/design/worker.md`, section 2). Raise it
@@ -22,7 +24,7 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// messages, which the crate version does not (t-719): the test in
 /// `protocol/fingerprint.rs` fails when this module's types change and it
 /// did not.
-pub const PROTOCOL: u32 = 3;
+pub const PROTOCOL: u32 = 4;
 
 /// The commit this binary was built from, its first 12 hex characters, or
 /// `unknown` (`build.rs`).
@@ -943,6 +945,18 @@ mod tests {
     use super::*;
     use crate::ports::job_runner::live::CheckOrder;
     use crate::types::TicketId;
+
+    /// The version names the commit built, or the sources when there is no git
+    /// checkout: 12 hex digits either way, so two builds of different code are
+    /// refused to each other (D24).
+    #[test]
+    fn the_version_names_the_commit_built() {
+        let commit = VERSION
+            .strip_prefix(concat!(env!("CARGO_PKG_VERSION"), "+"))
+            .unwrap_or_else(|| panic!("{VERSION} names no commit"));
+        assert_eq!(commit.len(), 12, "{VERSION}");
+        assert!(commit.bytes().all(|b| b.is_ascii_hexdigit()), "{VERSION}");
+    }
 
     fn round_trip(message: Message, kind: &str) {
         let line = message.line();

@@ -10,7 +10,7 @@ use super::{CliError, Output, escape, word};
 use crate::config::Config;
 use crate::store::{
     Lesson, LessonKind, NewLesson, ProposedLesson, RunFilter, SessionDay, SessionEvent, SessionRun,
-    Store, Subject,
+    Store, StoreError, Subject,
 };
 use crate::types::{TicketId, Timestamp};
 
@@ -159,10 +159,11 @@ pub enum SessionCommand {
         limit: Option<usize>,
     },
     /// Start the session's next activation in a new conversation from a
-    /// full brief.
+    /// full brief. A ticket id, `t-<n>`, names its lane's author session:
+    /// the ticket's next job starts a new session.
     Reset {
-        #[arg(value_parser = parse_session)]
-        id: i64,
+        #[arg(value_parser = parse_reset_target)]
+        id: ResetTarget,
         /// The session's role or the owner. Default: the caller.
         #[arg(long)]
         by: Option<String>,
@@ -170,6 +171,25 @@ pub enum SessionCommand {
         #[arg(long)]
         why: String,
     },
+}
+
+/// What `yard session reset` names: a session, or a ticket's lane session.
+/// Untagged, so a session id stays the bare number it was on the wire.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum ResetTarget {
+    Session(i64),
+    Ticket(TicketId),
+}
+
+/// `t-<n>` is a ticket; `S-<n>` or `<n>` a session.
+fn parse_reset_target(text: &str) -> Result<ResetTarget, String> {
+    if text.starts_with(['t', 'T']) {
+        return super::parse_ticket(text)
+            .map(ResetTarget::Ticket)
+            .map_err(|error| error.to_string());
+    }
+    parse_session(text).map(ResetTarget::Session)
 }
 
 /// A session id: `S-<n>` or `<n>`.
@@ -180,6 +200,21 @@ fn parse_session(text: &str) -> Result<i64, String> {
         .ok()
         .filter(|id| *id > 0)
         .ok_or_else(|| format!("`{text}` is not a session: write S-<n>"))
+}
+
+/// The lane session `yard session reset t-<n>` resets (D-703-1): a closed
+/// ticket, or one whose first job has not started a session, has none.
+fn lane_session_to_reset(store: &Store, ticket: TicketId) -> Result<i64, CliError> {
+    if store.ticket(ticket)?.state == crate::store::TicketState::Closed {
+        return Err(StoreError::Activation(format!("{ticket} is closed")).into());
+    }
+    match store.lane_session(ticket)? {
+        Some(lane) => Ok(lane.id),
+        None => Err(StoreError::Activation(format!(
+            "{ticket} has no session to reset; its first job starts a new one"
+        ))
+        .into()),
+    }
 }
 
 /// A run id: `<n>`.
@@ -532,7 +567,16 @@ pub(super) fn session_command(command: &SessionCommand, store: &Store) -> Result
             | SessionCommand::Show { .. }
             | SessionCommand::Search { .. } => return session_log_command(command, store),
             SessionCommand::Reset { id, by, why } => {
-                let session = store.reset_session(*id, super::named(by)?, why)?;
+                let by = super::named(by)?;
+                // One transaction: a close cannot land between the check
+                // for a closed ticket and the reset.
+                let session = store.atomically(|| {
+                    let id = match *id {
+                        ResetTarget::Session(id) => id,
+                        ResetTarget::Ticket(ticket) => lane_session_to_reset(store, ticket)?,
+                    };
+                    Ok::<_, CliError>(store.reset_session(id, by, why)?)
+                })?;
                 let text = format!(
                     "S-{} starts its next activation from a full brief",
                     session.id

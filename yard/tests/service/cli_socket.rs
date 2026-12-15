@@ -117,13 +117,20 @@ pub(super) fn cli(config: &Path, args: &[&str]) -> Cli {
     Cli::try_parse_from(base.iter().chain(args)).unwrap()
 }
 
+/// `cli::run` with an empty environment: a lane's check sets `YARD_URL` and
+/// `YARD_TOKEN`, which win over `--config` (t-350, D27) and would send the
+/// command to the live `yardd` in place of this test's socket.
+pub(super) fn run_cli(cli: &Cli) -> Result<Output, cli::CliError> {
+    cli::run_in(cli, &|_| None)
+}
+
 #[test]
 fn the_cli_writes_through_the_socket_and_direct_only_when_asked() {
     let world = World::new("socket");
     let socket = &world.config().service.socket;
     let path = &world.config_path;
 
-    let error = cli::run(&cli(path, &["ticket", "list"])).unwrap_err();
+    let error = run_cli(&cli(path, &["ticket", "list"])).unwrap_err();
     assert!(error.to_string().contains("--direct"), "{error}");
 
     let listener = yard::service::bind(socket, None).unwrap();
@@ -146,25 +153,25 @@ fn the_cli_writes_through_the_socket_and_direct_only_when_asked() {
         "--body-file",
         body.to_str().unwrap(),
     ];
-    let made = cli::run(&cli(path, &new)).unwrap();
+    let made = run_cli(&cli(path, &new)).unwrap();
     assert_eq!(made.value["body"], "Make the widget.");
 
-    let done = cli::run(&cli(path, &["run", "t-1"])).unwrap();
+    let done = run_cli(&cli(path, &["run", "t-1"])).unwrap();
     assert_eq!((done.code, done.text.as_str()), (cli::EXIT_DONE, "done"));
-    let refused = cli::run(&cli(path, &["run", "t-1", "--host", "elsewhere"])).unwrap_err();
+    let refused = run_cli(&cli(path, &["run", "t-1", "--host", "elsewhere"])).unwrap_err();
     assert!(refused.to_string().contains("host elsewhere"), "{refused}");
 
-    let shown = cli::run(&cli(path, &["ticket", "show", "t-1"])).unwrap();
+    let shown = run_cli(&cli(path, &["ticket", "show", "t-1"])).unwrap();
     assert_eq!(shown.value["state"], "closed");
-    let status = cli::run(&cli(path, &["status"])).unwrap();
+    let status = run_cli(&cli(path, &["status"])).unwrap();
     assert_eq!(status.value["paused"], false);
 
-    let direct = cli::run(&cli(path, &["--direct", "pause"])).unwrap_err();
+    let direct = run_cli(&cli(path, &["--direct", "pause"])).unwrap_err();
     assert_eq!(
         direct.to_string(),
         "pause needs yardd: run it without --direct"
     );
-    let listed = cli::run(&cli(path, &["--direct", "ticket", "list"])).unwrap();
+    let listed = run_cli(&cli(path, &["--direct", "ticket", "list"])).unwrap();
     assert_eq!(listed.value.as_array().unwrap().len(), 1);
 }
 
