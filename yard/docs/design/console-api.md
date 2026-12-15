@@ -1748,7 +1748,7 @@ Each row opens a screen of its own.
 | Group | Rows |
 |---|---|
 | This device and your others | One row per passkey: its label and when it was last used. "Add a device", the "Add another passkey" flow. A passkey's screen renames it and removes it; the last one cannot be removed. A kind that is `unknown` is not drawn |
-| What you see | "Notifications": the notification sheet. "Hidden channels": the list of hidden channels by latest post, each opening its channel, or "No hidden channels" (a list still being read says "Loading", and one that cannot be read says "Could not read it", never "No hidden channels"); it also stays reachable at the foot of Channels. "Your picture": the picture sheet |
+| What you see | In the app, "Text size": its percentage, opening the steps (app.md, Text size). "Notifications": the notification sheet. "Hidden channels": the list of hidden channels by latest post, each opening its channel, or "No hidden channels" (a list still being read says "Loading", and one that cannot be read says "Could not read it", never "No hidden channels"); it also stays reachable at the foot of Channels. "Your picture": the picture sheet |
 | How Yard runs | "Models", "Limits and timeouts": the operating settings (settings.md), each with its value, its default, who set it and why. "Files": space used of `files_max_total_bytes`, read as "<used> of <limit> used", the kinds and the script hosts. "Roles": each role, opening its sheet ([A role's sheet](#a-roles-sheet)) |
 | The record | "Answers recorded for you": the list, with "Not what I said". "Backups": the last one, the nightly one, and where they go |
 | Stopping things | "Restart a role", "Stop a lane", "Restart the workers", each with its sheet. The last two are drawn in red |
