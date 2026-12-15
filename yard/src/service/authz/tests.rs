@@ -449,6 +449,11 @@ fn every_row_of_the_table_for_every_column() {
     row(&["unpark", "t-1"], &facts, "yyyyyy---");
     row(&["answer", "t-1", "--text", "A"], &facts, "-yyyy----");
     row(&["settle", "t-1", "3", "--text", "R"], &facts, "-yyyy----");
+    row(
+        &["finding", "cause", "3", "implementation", "--text", "R"],
+        &facts,
+        "-yyyy----",
+    );
     // Any role or admin orders milestones; a lane never.
     row(
         &["milestone", "rank", "v1", "1", "--why", "W"],
