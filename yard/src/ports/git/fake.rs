@@ -98,6 +98,8 @@ pub struct FakeGit {
     moves_on_ancestor: RefCell<Option<(u32, CommitSha)>>,
     /// A conflicted merge left in progress: the head, main and the paths.
     merging: RefCell<Option<(CommitSha, CommitSha, Vec<String>)>>,
+    /// The paths `take_main` resolved to main's copy, in order.
+    taken: RefCell<Vec<String>>,
     /// What a job leaves in a worktree with a merge in progress.
     repair: Cell<FakeRepair>,
     /// The parents of each merge commit, first parent first.
@@ -245,6 +247,7 @@ impl FakeGit {
             absent_on_main: RefCell::new(Vec::new()),
             moves_on_ancestor: RefCell::new(None),
             merging: RefCell::new(None),
+            taken: RefCell::new(Vec::new()),
             repair: Cell::new(FakeRepair::Merged),
             merges: RefCell::new(HashMap::new()),
             markers: RefCell::new(Vec::new()),
@@ -595,6 +598,11 @@ impl FakeGit {
     /// Whether a conflicted merge is in progress in the worktree.
     pub fn merging(&self) -> bool {
         self.merging.borrow().is_some()
+    }
+
+    /// The paths `take_main` resolved to main's copy, in order.
+    pub fn taken(&self) -> Vec<String> {
+        self.taken.borrow().clone()
     }
 
     /// Move the branch head with no record of it, as a pass that died after
@@ -1100,7 +1108,22 @@ impl Git for FakeGit {
         self.commit_messages.borrow_mut().push(message.to_string());
         let head = self.new_commit();
         let parent = self.branch_head();
-        self.parents.borrow_mut().insert(head.clone(), parent);
+        self.parents
+            .borrow_mut()
+            .insert(head.clone(), parent.clone());
+        // A merge whose every conflict `take_main` resolved commits as the
+        // merge of main, as git does with MERGE_HEAD set.
+        let merging = self.merging.borrow().clone();
+        if let Some((_, main, paths)) = merging {
+            let taken = self.taken.borrow();
+            if paths.iter().all(|path| taken.contains(path)) {
+                self.merges
+                    .borrow_mut()
+                    .insert(head.clone(), vec![parent, main]);
+                self.conflicted.borrow_mut().insert(head.clone(), paths);
+                *self.merging.borrow_mut() = None;
+            }
+        }
         *self.head.borrow_mut() = Some(head.clone());
         Ok(head)
     }
@@ -1275,6 +1298,11 @@ impl Git for FakeGit {
 
     fn abort_merge(&self, _worktree: &Worktree) -> Result<(), PortError> {
         *self.merging.borrow_mut() = None;
+        Ok(())
+    }
+
+    fn take_main(&self, _worktree: &Worktree, paths: &[String]) -> Result<(), PortError> {
+        self.taken.borrow_mut().extend(paths.iter().cloned());
         Ok(())
     }
 

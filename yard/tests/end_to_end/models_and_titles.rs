@@ -1419,6 +1419,7 @@ fn a_conflict_merging_main_at_the_ci_wait_is_repaired_by_a_fix_job_and_the_ticke
         Some(MergeConflict {
             main: sha("main1"),
             files: vec!["src/widget.rs".to_string()],
+            generated: Vec::new(),
         })
     );
     let events = world.store.events(ticket).unwrap();

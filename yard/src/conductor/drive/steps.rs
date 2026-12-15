@@ -407,7 +407,7 @@ impl Conductor<'_> {
                 return Ok(());
             }
             MergeMain::Conflict { main, paths } => {
-                self.start_merge_repair(ticket.id, main, paths)?;
+                self.start_merge_repair(ticket.id, worktree, main, paths)?;
                 return Ok(());
             }
             // The ruling's merge of main found main already in the

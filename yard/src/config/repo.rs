@@ -2,6 +2,23 @@
 
 use super::*;
 
+/// One `[repos.<name>] generated` entry: the files `paths` matches are
+/// written by `regenerate`, a shell command run in the worktree, and never
+/// merged as text.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Generated {
+    pub paths: Glob,
+    pub regenerate: String,
+}
+
+impl Generated {
+    /// The first entry of `generated` whose glob matches `path`.
+    pub fn matching<'a>(generated: &'a [Generated], path: &str) -> Option<&'a Generated> {
+        generated.iter().find(|entry| entry.paths.matches(path))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Repo {
@@ -57,6 +74,14 @@ pub struct Repo {
     /// is renumbered.
     #[serde(default)]
     pub migrations: Option<crate::ports::git::Migrations>,
+    /// Optional: files a command writes, `[{ paths = "<glob>", regenerate =
+    /// "<command>" }]` (repos.md section 2). A merge of main that conflicts
+    /// in a file one glob matches takes main's copy of it, and the
+    /// entry's command, run in the worktree once the rest is resolved,
+    /// writes it again from the merged code (contracts.md, the merge step).
+    /// Unset: generated files are merged as text, as any other.
+    #[serde(default)]
+    pub generated: Vec<Generated>,
     /// A regex with one group, the test's name, matched against each line
     /// of a check's log once it is killed at its timeout: the tests still
     /// running then. Unset: libtest's
