@@ -15,6 +15,10 @@ const OK: &str = r#"{"ok":true,"text":"Dismissed 2 alerts","dismissed":2}"#;
 
 /// The console's Needs you with two more alerts after 215, so Select has three to choose from.
 fn three_alerts(fake: &Fake) {
+    fake.serve("/api/needs-you", three().to_string());
+}
+
+fn three() -> Value {
     let mut needs: Value = serde_json::from_str(NEEDS_YOU).unwrap();
     let topics = needs["topics"].as_array_mut().unwrap();
     let alert = topics.iter().find(|t| t["id"] == 215).unwrap().clone();
@@ -25,7 +29,14 @@ fn three_alerts(fake: &Fake) {
         more["label"] = title.into();
         topics.push(more);
     }
-    fake.serve("/api/needs-you", needs.to_string());
+    needs
+}
+
+/// The same list once yardd has taken topic 215.
+fn without_215(fake: &Fake) {
+    let mut list = three();
+    list["topics"].as_array_mut().unwrap().retain(|t| t["id"] != 215);
+    fake.serve("/api/needs-you", list.to_string());
 }
 
 fn settled(st: &State) -> bool {
@@ -100,9 +111,9 @@ fn home_open_row(st: &State) -> Option<u64> {
     })
 }
 
-/// A finger drawn left across row 215.
-fn swipe_left(rt: &mut Runtime<State>) {
-    let [x, y, w, h] = rect(rt, "swipe-215");
+/// A finger drawn left across row `id`.
+fn swipe_left(rt: &mut Runtime<State>, id: u64) {
+    let [x, y, w, h] = rect(rt, &format!("swipe-{id}"));
     let (from, at) = (x + w - 20.0, y + h / 2.0);
     rt.touch(1, TouchPhase::Started, from, at, 0.0);
     for n in 1..=6 {
@@ -143,7 +154,7 @@ fn a_row_carries_no_dismiss_and_a_question_has_no_swipe() {
 fn a_row_swiped_left_shows_dismiss_and_sends_it_alone() {
     let fake = Arc::new(Fake::console());
     let mut rt = needs(&fake, PHONE);
-    swipe_left(&mut rt);
+    swipe_left(&mut rt, 215);
     assert_eq!(read(&mut rt, open_row), Some(215), "{:?}", texts(&rt));
     compare(&mut rt, "needs-swiped");
     fake.answer_writes(200, OK);
@@ -180,7 +191,7 @@ fn a_mac_trackpad_swipe_shows_dismiss() {
 fn a_refused_swipe_closes_and_says_so_under_the_title() {
     let fake = Arc::new(Fake::console());
     let mut rt = needs(&fake, PHONE);
-    swipe_left(&mut rt);
+    swipe_left(&mut rt, 215);
     fake.answer_writes(400, r#"{"ok":false,"error":"topic 215 is not an alert"}"#);
     click(&mut rt, "swipe-215-action-dismiss");
     landed(&mut rt, &fake, 1);
@@ -273,4 +284,132 @@ fn a_refused_batch_keeps_the_mode_and_its_choice_to_retry() {
     landed(&mut rt, &fake, 2);
     assert_eq!(sent(&fake)[1], json!({"topics": [215, 217]}));
     assert!(!has(&rt, "select-line"));
+}
+
+/// Whether the Needs you screen's read lists topic `id`.
+fn listed(st: &State, id: u64) -> bool {
+    st.screens.iter().any(|(_, s)| matches!(s, Screen::Needs(n) if n.owed.iter().any(|t| t.id == id)))
+}
+
+/// Waits until `n` dismissals have gone out, with their answers held or not.
+fn out(rt: &mut Runtime<State>, fake: &Fake, n: usize) {
+    until(rt, |_| sent(fake).len() == n);
+}
+
+fn said(rt: &Runtime<State>, words: &str) -> bool {
+    texts(rt).iter().any(|t| t == words)
+}
+
+#[test]
+fn a_swipe_reads_dismissing_while_out_and_a_second_tap_sends_nothing() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = needs(&fake, PHONE);
+    swipe_left(&mut rt, 215);
+    fake.hold_writes();
+    click(&mut rt, "swipe-215-action-dismiss");
+    out(&mut rt, &fake, 1);
+    assert!(said(&rt, "Dismissing\u{2026}"), "{:?}", texts(&rt));
+    // Dismiss triggered again while the write is out sends nothing.
+    rt.update(|st, _| dismiss(st, vec![215], false));
+    rt.frame(1.0 / 60.0);
+    assert!(!has(&rt, "dismissed-215"), "Dismissed waits on yardd's answer");
+    assert_eq!(sent(&fake).len(), 1);
+    fake.answer_writes(200, OK);
+    fake.release_writes();
+    landed(&mut rt, &fake, 1);
+    assert_eq!(sent(&fake).len(), 1, "the second tap sent nothing");
+    assert!(has(&rt, "dismissed-215"), "{:?}", texts(&rt));
+}
+
+#[test]
+fn a_read_landing_while_a_swipe_is_out_keeps_the_row_until_its_dismissed_is_over() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = needs(&fake, PHONE);
+    swipe_left(&mut rt, 215);
+    fake.hold_writes();
+    click(&mut rt, "swipe-215-action-dismiss");
+    out(&mut rt, &fake, 1);
+    // yardd has taken it: the next read no longer lists 215.
+    without_215(&fake);
+    rt.update(|st, _| home::refresh(st));
+    until(&mut rt, |st| !listed(st, 215));
+    assert!(said(&rt, "Dismissing\u{2026}"), "the row stays while its write is out");
+    fake.answer_writes(200, OK);
+    fake.release_writes();
+    landed(&mut rt, &fake, 1);
+    shown_until(&mut rt, f64::MAX);
+    rt.frame(1.0 / 60.0);
+    assert!(has(&rt, "dismissed-215"), "Dismissed shows for its second: {:?}", texts(&rt));
+    shown_until(&mut rt, 0.0);
+    rt.frame(1.0 / 60.0);
+    until(&mut rt, |st| !sending(st));
+    assert!(!has(&rt, "dismissed-215") && !has(&rt, "owed-215"));
+}
+
+#[test]
+fn a_batch_out_freezes_the_mode_and_its_choice_and_a_refusal_retries_all_of_it() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = needs(&fake, PHONE);
+    select_two(&mut rt);
+    fake.hold_writes();
+    click(&mut rt, "dismiss-chosen");
+    out(&mut rt, &fake, 1);
+    assert!(said(&rt, "Dismissing\u{2026}"), "{:?}", texts(&rt));
+    // Nothing changes the choice or ends the mode while the write is out, and no second goes.
+    for key in ["select-217", "select-216", "select-all", "needs-done", "dismiss-chosen"] {
+        rt.click(key);
+        rt.frame(1.0 / 60.0);
+    }
+    assert!(has(&rt, "needs-done") && has(&rt, "select-bar"));
+    assert_eq!(sent(&fake).len(), 1);
+    fake.answer_writes(400, r#"{"ok":false,"error":"topic 217 is not an alert"}"#);
+    fake.release_writes();
+    landed(&mut rt, &fake, 1);
+    assert!(has(&rt, "select-line") && has(&rt, "needs-done"), "{:?}", texts(&rt));
+    assert!(texts(&rt).contains(&"Dismiss 2".to_owned()), "{:?}", texts(&rt));
+    fake.answer_writes(200, OK);
+    click(&mut rt, "dismiss-chosen");
+    landed(&mut rt, &fake, 2);
+    assert_eq!(sent(&fake)[1], json!({"topics": [215, 217]}));
+}
+
+#[test]
+fn a_read_landing_while_a_batch_is_out_keeps_its_choice_for_a_retry() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = needs(&fake, PHONE);
+    select_two(&mut rt);
+    fake.hold_writes();
+    click(&mut rt, "dismiss-chosen");
+    out(&mut rt, &fake, 1);
+    without_215(&fake);
+    rt.update(|st, _| home::refresh(st));
+    until(&mut rt, |st| !listed(st, 215));
+    assert!(has(&rt, "select-215"), "the row stays while its write is out");
+    fake.answer_writes(400, r#"{"ok":false,"error":"down"}"#);
+    fake.release_writes();
+    landed(&mut rt, &fake, 1);
+    fake.answer_writes(200, OK);
+    click(&mut rt, "dismiss-chosen");
+    landed(&mut rt, &fake, 2);
+    assert_eq!(sent(&fake)[1], json!({"topics": [215, 217]}));
+}
+
+#[test]
+fn a_failed_swipe_keeps_its_line_when_another_row_is_swiped_and_fails() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = needs(&fake, PHONE);
+    fake.answer_writes(400, r#"{"ok":false,"error":"topic is not an alert"}"#);
+    swipe_left(&mut rt, 215);
+    click(&mut rt, "swipe-215-action-dismiss");
+    landed(&mut rt, &fake, 1);
+    assert!(has(&rt, "row-line-215"));
+    swipe_left(&mut rt, 216);
+    click(&mut rt, "swipe-216-action-dismiss");
+    landed(&mut rt, &fake, 2);
+    assert!(has(&rt, "row-line-215") && has(&rt, "row-line-216"), "{:?}", texts(&rt));
+    // The next action on 215 clears its own line and no other.
+    swipe_left(&mut rt, 215);
+    click(&mut rt, "swipe-215-action-dismiss");
+    landed(&mut rt, &fake, 3);
+    assert!(has(&rt, "row-line-216"));
 }

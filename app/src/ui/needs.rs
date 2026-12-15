@@ -52,8 +52,11 @@ pub struct Dismissing {
     shown: Vec<(u64, f64)>,
     /// Rows that have left, until a read no longer holds them.
     left: Vec<u64>,
-    /// A swiped row's refusal, under its title until the next action on it.
-    row_line: Option<(u64, String)>,
+    /// Each swiped row's refusal, under its title until the next action on that row.
+    row_lines: Vec<(u64, String)>,
+    /// The rows of a write out or showing "Dismissed", as drawn when it was sent, with their
+    /// place in the list: a read that lands in between no longer holds them, and they stay.
+    held: Vec<(usize, Owed)>,
     /// Select's refusal, over the bar's buttons.
     bar_line: Option<String>,
     /// The row swiped open.
@@ -76,7 +79,8 @@ pub(super) fn land(st: &mut State, owed: &[Owed], nav: &Nav) {
             _ => continue,
         };
         d.left.retain(held);
-        d.chosen.retain(held);
+        let sending = d.sending.clone();
+        d.chosen.retain(|id| held(id) || sending.contains(id));
     }
 }
 
@@ -115,6 +119,21 @@ fn dismissing_id(st: &State) -> Option<u64> {
     })
 }
 
+/// The list screen `id` draws.
+fn owed_on(st: &State, id: u64) -> Vec<Owed> {
+    st.screens
+        .iter()
+        .find_map(|(i, s)| match s {
+            Screen::Needs(n) if *i == id => Some(n.owed.clone()),
+            Screen::Home(h) if *i == id => match &h.read {
+                Read::Ready(l) => l.needs.as_ref().map(|n| n.topics.clone()),
+                _ => None,
+            },
+            _ => None,
+        })
+        .unwrap_or_default()
+}
+
 /// Needs you's state on screen `id`.
 fn dismissing_at(st: &mut State, id: u64) -> Option<&mut Dismissing> {
     st.screens.iter_mut().find_map(|(i, s)| match s {
@@ -145,6 +164,7 @@ fn dismiss(st: &mut State, topics: Vec<u64>, batch: bool) {
     let Some(screen) = dismissing_id(st) else {
         return;
     };
+    let owed = owed_on(st, screen);
     let Some(d) = dismissing_at(st, screen).filter(|d| d.sending.is_empty()) else {
         return;
     };
@@ -154,7 +174,12 @@ fn dismiss(st: &mut State, topics: Vec<u64>, batch: bool) {
     d.sending = topics.clone();
     d.batch = batch;
     d.bar_line = None;
-    d.row_line = None;
+    d.row_lines.retain(|(id, _)| !topics.contains(id));
+    d.held = owed
+        .into_iter()
+        .enumerate()
+        .filter(|(_, t)| topics.contains(&t.id))
+        .collect();
     let land: Land = Arc::new(move |st, answer| {
         let until = st.clock + SHOWN;
         let Some(d) = dismissing_at(st, screen) else {
@@ -167,7 +192,7 @@ fn dismiss(st: &mut State, topics: Vec<u64>, batch: bool) {
                 d.shown.extend(sent.iter().map(|id| (*id, until)));
             }
             Err(e) if d.batch => d.bar_line = Some(e.line()),
-            Err(e) => d.row_line = sent.first().map(|id| (*id, e.line())),
+            Err(e) => d.row_lines.extend(sent.first().map(|id| (*id, e.line()))),
         }
     });
     owner_cards::send(st, topics, land, false);
@@ -187,6 +212,9 @@ pub(super) fn tick(st: &mut State, now: f64, tx: &mut Tx) -> bool {
         let (over, on): (Vec<_>, Vec<_>) = d.shown.iter().partition(|(_, at)| *at <= now);
         d.left.extend(over.iter().map(|(id, _)| *id));
         d.shown = on;
+        let (sending, shown) = (&d.sending, &d.shown);
+        d.held
+            .retain(|(_, t)| sending.contains(&t.id) || shown.iter().any(|(s, _)| *s == t.id));
         if d.shown.len() == held {
             if let Some(at) = d.shown.iter().map(|(_, at)| *at).reduce(f64::min) {
                 tx.wake_at(at);
@@ -205,21 +233,26 @@ pub(super) fn tick(st: &mut State, now: f64, tx: &mut Tx) -> bool {
     left
 }
 
+/// A write is out: Select's mode and its choice stay as they are until it answers, so a refusal
+/// leaves the same rows to retry (D-843-1 (3)).
+fn locked(d: &Dismissing) -> bool {
+    !d.sending.is_empty()
+}
+
 fn select(on: bool) -> impl Fn(&mut State) + 'static {
     move |st: &mut State| {
-        let Some(d) = dismissing(st) else {
+        let Some(d) = dismissing(st).filter(|d| !locked(d)) else {
             return;
         };
         d.selecting = on;
         d.chosen.clear();
         d.bar_line = None;
-        d.row_line = None;
         drop(d.swipe.close());
     }
 }
 
 fn choose(st: &mut State, id: u64) {
-    let Some(d) = dismissing(st) else {
+    let Some(d) = dismissing(st).filter(|d| !locked(d)) else {
         return;
     };
     match d.chosen.iter().position(|c| *c == id) {
@@ -242,7 +275,7 @@ fn gone(d: &Dismissing, id: u64) -> bool {
 
 fn select_all(owed: Vec<u64>) -> impl Fn(&mut State) + 'static {
     move |st: &mut State| {
-        if let Some(d) = dismissing(st) {
+        if let Some(d) = dismissing(st).filter(|d| !locked(d)) {
             d.chosen = owed.clone();
         }
     }
@@ -271,7 +304,7 @@ fn wheel(st: &mut State, id: u64, ev: WheelEvent) -> bool {
                 return false;
             };
             if moved <= -REVEAL {
-                d.row_line = None;
+                d.row_lines.retain(|(row, _)| *row != id);
                 let width = d.swipe.config().action_width;
                 let side = SwipeSide::Trailing;
                 drop(d.swipe.step(SwipeEvent::Open { id, side, width }));
@@ -349,10 +382,13 @@ fn entry(t: &Owed, nav: &Nav, d: &Dismissing, k: &Kit) -> Option<El> {
     if !t.alert() {
         return Some(home::owed_row(t, nav, k));
     }
-    let line = match &d.row_line {
+    let line = match () {
         _ if d.sending.contains(&id) => Some(("Dismissing\u{2026}".to_owned(), k.c.text_faint)),
-        Some((row, why)) if *row == id => Some((why.clone(), k.c.danger.fg)),
-        _ => None,
+        _ => d
+            .row_lines
+            .iter()
+            .find(|(row, _)| *row == id)
+            .map(|(_, why)| (why.clone(), k.c.danger.fg)),
     };
     let line = line.map(|(words, colour)| {
         text(words)
@@ -382,7 +418,18 @@ fn entry(t: &Owed, nav: &Nav, d: &Dismissing, k: &Kit) -> Option<El> {
     )
 }
 
+/// The rows to draw: the read's, and the ones a write took that a read since no longer holds,
+/// where they were, until their "Dismissed" is over.
+fn drawn(owed: &[Owed], d: &Dismissing) -> Vec<Owed> {
+    let mut out = owed.to_vec();
+    for (at, t) in d.held.iter().filter(|(_, t)| !owed.iter().any(|o| o.id == t.id)) {
+        out.insert((*at).min(out.len()), t.clone());
+    }
+    out
+}
+
 fn list(owed: &[Owed], nav: &Nav, d: &Dismissing, k: &Kit) -> El {
+    let owed = &drawn(owed, d);
     let mut rows = col().w_full().pb(16.0);
     if let Some(line) = recorded(nav, k) {
         rows = rows.child(line);
@@ -425,6 +472,7 @@ fn bar(owed: &[Owed], d: &Dismissing, phone: bool, k: &Kit) -> El {
         .child(
             Button::new("Select all")
                 .variant(ButtonVariant::Ghost)
+                .disabled(locked(d))
                 .on_press(select_all(all))
                 .build(k)
                 .key("select-all"),
@@ -500,6 +548,7 @@ fn screen(owed: &[Owed], nav: &Nav, d: &Dismissing, k: &Kit, back: bool, wide: b
         top = top.child(
             Button::new("Done")
                 .variant(ButtonVariant::Ghost)
+                .disabled(locked(d))
                 .on_press(select(false))
                 .build(k)
                 .key("needs-done"),
@@ -508,6 +557,7 @@ fn screen(owed: &[Owed], nav: &Nav, d: &Dismissing, k: &Kit, back: bool, wide: b
         top = top.child(
             Button::new("Select")
                 .variant(ButtonVariant::Ghost)
+                .disabled(locked(d))
                 .on_press(select(true))
                 .build(k)
                 .key("needs-select"),

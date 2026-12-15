@@ -207,6 +207,29 @@ fn a_dismiss_the_console_refuses_says_so_in_the_header_until_the_next_tap() {
 }
 
 #[test]
+fn a_dismiss_out_reads_dismissing_and_a_second_tap_sends_nothing() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = opened(&fake, TALL);
+    fake.hold_writes();
+    rt.click("dismiss-60");
+    until(&mut rt, |_| {
+        sent(&fake, "/api/needs-you/dismiss").len() == 1
+    });
+    assert!(shows(&rt, "Dismissing"), "{:?}", texts(&rt));
+    rt.click("dismiss-60");
+    rt.frame(1.0 / 60.0);
+    assert!(!shows(&rt, "Dismissed"), "yardd has not answered");
+    fake.answer_writes(
+        200,
+        r#"{"ok":true,"text":"Dismissed 1 alerts","dismissed":1}"#,
+    );
+    fake.release_writes();
+    until(&mut rt, settled);
+    assert!(shows(&rt, "Dismissed"), "{:?}", texts(&rt));
+    assert_eq!(sent(&fake, "/api/needs-you/dismiss").len(), 1);
+}
+
+#[test]
 fn ask_a_role_opens_its_page_with_the_cards_first_line_quoted() {
     let fake = Arc::new(Fake::console());
     serve(&fake, |t| {
