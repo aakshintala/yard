@@ -6849,6 +6849,27 @@ fn wait_until_gone_outlasts_the_stop_wait() {
     );
 }
 
+/// A session leader that ends its session while every other member exits on
+/// TERM must return at once, not wait out `STOP_WAIT` because it counts itself.
+#[test]
+fn end_session_returns_when_only_the_leader_is_left() {
+    // SAFETY: the child only calls async-signal-safe-ish std/libc and _exits.
+    let pid = unsafe { libc::fork() };
+    if pid == 0 {
+        unsafe { libc::setsid() };
+        let me = std::process::id() as i32;
+        let mut sleeper = Command::new("sleep").arg("30").spawn().unwrap();
+        let start = Instant::now();
+        let _ = end_session(me, SIGTERM, false, STOP_WAIT);
+        let _ = sleeper.wait();
+        let fast = start.elapsed() < Duration::from_millis(500);
+        unsafe { libc::_exit(if fast { 0 } else { 1 }) };
+    }
+    let mut status = 0;
+    unsafe { libc::waitpid(pid, &mut status, 0) };
+    assert_eq!(status, 0, "end_session took about STOP_WAIT: it counted the leader");
+}
+
 /// A stand-in formatter for the format tests: every run of spaces in
 /// `lib.rs` becomes one. Its check mode, the check's guard, fails while any
 /// run is left.
