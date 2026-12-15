@@ -385,7 +385,7 @@ impl Dispatcher {
     /// order, which is order.md section 3's. Each with its key, which names
     /// why one went before another (section 6b); `ready` gives the ready
     /// list's keys.
-    fn lane_order(
+    pub(super) fn lane_order(
         &self,
         waiting: Vec<(TicketId, Option<String>)>,
         ready: &[(Ticket, crate::store::Effective)],

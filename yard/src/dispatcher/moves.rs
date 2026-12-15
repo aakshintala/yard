@@ -7,6 +7,28 @@ use crate::store::LaneMove;
 /// The wait row's `detail` of a ticket a move would give work up for.
 pub const NO_SAVE: &str = "not moved: no save after the last job";
 
+/// What one pass reads once: the tickets taking a lane, and those waiting
+/// to, per host. A move updates it, so each lane is counted once.
+struct Plan {
+    /// The tickets taking a lane now, each with its host, and the ones this
+    /// pass has moved onto a host.
+    in_flight: Vec<(String, Ticket)>,
+    /// Per host, the tickets placed there that wait for a lane and can start
+    /// this tick, in lane order.
+    reserved: BTreeMap<String, Vec<Ticket>>,
+    /// What stops a ticket starting this tick.
+    gate: Gate,
+}
+
+/// The state that keeps a ticket from starting this tick, read once.
+struct Gate {
+    not_before: HashMap<TicketId, Duration>,
+    now: Duration,
+    /// The quota a ticket not yet started is read with, and one started.
+    launching: crate::ports::job_runner::QuotaView,
+    in_flight: crate::ports::job_runner::QuotaView,
+}
+
 impl Dispatcher {
     /// Move every placed ticket that has waited `service.lane_wait_move_secs`
     /// for a lane on its host to the host with the most free lanes. Runs
@@ -14,49 +36,72 @@ impl Dispatcher {
     /// host, claimed and started in the same tick.
     pub(super) fn move_waited(&mut self) -> Result<(), StoreError> {
         let secs = self.config.service.lane_wait_move_secs;
-        if secs == 0 {
+        // Paused, nothing starts: a move would take the ticket's worktree
+        // and give it no lane.
+        if secs == 0 || self.shared.lock().paused {
             return Ok(());
         }
         let now = self.store.now();
-        let waits = self.store.open_waits()?;
-        // The tickets already given a lane on each host this tick.
-        let mut given: BTreeMap<String, i64> = BTreeMap::new();
-        for wait in &waits {
-            if wait.reason != "lane_cap" || wait.cause.as_deref() != Some("placed") {
-                continue;
-            }
+        let long = i64::try_from(secs).unwrap_or(i64::MAX).saturating_mul(1000);
+        let mut due: Vec<_> = self
+            .store
+            .open_waits()?
+            .into_iter()
+            .filter(|wait| wait.reason == "lane_cap" && wait.cause.as_deref() == Some("placed"))
+            .filter(|wait| now.0 - wait.since.0 >= long)
+            .collect();
+        if due.is_empty() {
+            return Ok(());
+        }
+        // The one that has waited longest first.
+        due.sort_by_key(|wait| (wait.since, wait.ticket));
+        let mut plan: Option<Plan> = None;
+        for wait in due {
             let Some(from) = wait.host.as_deref() else {
                 continue;
             };
-            let waited = now.0 - wait.since.0;
-            if waited < i64::try_from(secs).unwrap_or(i64::MAX).saturating_mul(1000) {
-                continue;
-            }
             let id = wait.ticket;
             if !self.may_move(id, from)? {
                 continue;
             }
+            // Before any host is looked for: a ticket whose move would give
+            // work up says so, however full the other hosts are.
+            match self.store.lane_move_saved(id, from) {
+                Ok(LaneMove::NoSave) => {
+                    if wait.detail.as_deref() != Some(NO_SAVE) {
+                        self.store.wait_detail(id, NO_SAVE)?;
+                    }
+                    continue;
+                }
+                Ok(_) => {}
+                Err(err) => {
+                    eprintln!("yardd: reading whether {id} may move from {from}: {err}");
+                    continue;
+                }
+            }
             let ticket = self.store.ticket(id)?;
-            let Some(to) = self.move_target(&ticket, from, &given)? else {
+            let plan = match &mut plan {
+                Some(plan) => plan,
+                none => none.insert(self.plan()?),
+            };
+            let Some(to) = self.move_target(&ticket, from, plan)? else {
                 continue;
             };
-            match self
-                .store
-                .move_after_lane_wait(id, from, &to, waited / 60_000)
-            {
+            let waited = (now.0 - wait.since.0) / 60_000;
+            match self.store.move_after_lane_wait(id, from, &to, waited) {
                 Ok(LaneMove::Moved(_)) => {
-                    *given.entry(to).or_default() += 1;
+                    // The lane it takes on `to` is counted once, from here on.
+                    plan.reserved.entry(from.to_string()).and_modify(|held| {
+                        held.retain(|other| other.id != id);
+                    });
+                    plan.in_flight.push((to, ticket.clone()));
                     if connected(&self.config, &self.shared, from)
                         && let Err(err) = self.lanes.remove_worktree(from, &ticket.repo, id)
                     {
                         eprintln!("yardd: removing {id}'s worktree on {from}: {err}");
                     }
                 }
-                Ok(LaneMove::NoSave) => {
-                    if wait.detail.as_deref() != Some(NO_SAVE) {
-                        self.store.wait_detail(id, NO_SAVE)?;
-                    }
-                }
+                Ok(_) => {}
                 Err(err) => eprintln!("yardd: moving {id} from {from} to {to}: {err}"),
             }
         }
@@ -64,11 +109,17 @@ impl Dispatcher {
     }
 
     /// Whether `id`, waiting for a lane on `from`, is one the "Which
-    /// tickets" row moves: open, placed on `from`, with no host mark, no
-    /// job running or pending, and not parked, held or blocked.
+    /// tickets" row moves: open, placed on `from`, a host that is up, with no
+    /// host mark, no job running or pending, and not parked, held or blocked.
     fn may_move(&self, id: TicketId, from: &str) -> Result<bool, StoreError> {
         let ticket = self.store.ticket(id)?;
         if ticket.state != TicketState::Open || ticket.host_mark.is_some() {
+            return Ok(false);
+        }
+        // Never because the host is down (worker.md section 5).
+        if !connected(&self.config, &self.shared, from)
+            || self.shared.lock().awaiting.contains(from)
+        {
             return Ok(false);
         }
         if placed(&self.store.events(id)?) != Some(from) {
@@ -80,78 +131,140 @@ impl Dispatcher {
         Ok(!stands_down(&self.store, id, false)?)
     }
 
+    /// Read the lanes taken and waited for, once for the pass.
+    fn plan(&self) -> Result<Plan, StoreError> {
+        let (config, shared, store) = (&self.config, &self.shared, &self.store);
+        let (not_before, resumed) = {
+            let state = shared.lock();
+            (state.not_before.clone(), state.harness_resumed.clone())
+        };
+        let gate = Gate {
+            not_before,
+            now: self.clock.monotonic(),
+            launching: store.quota_view(&config.quota)?.launching(),
+            in_flight: store.quota_view(&config.quota)?,
+        };
+        let in_flight = in_flight(store, config, shared, None)?;
+        // The tickets waiting for a lane on the host they are placed on,
+        // as the launch lists them.
+        let mut waiting: Vec<(TicketId, Option<String>)> = Vec::new();
+        for host in config.hosts.keys() {
+            for id in store.held_by(&holder(host))? {
+                if standing(store, id)? != Standing::Taking || resumed.contains(&id) {
+                    waiting.push((id, Some(host.clone())));
+                }
+            }
+        }
+        let ready = store.ready_ordered()?;
+        for (ticket, _) in &ready {
+            if let Some(on) = pinned(&store.events(ticket.id)?, config) {
+                waiting.push((ticket.id, Some(on)));
+            }
+        }
+        let mut reserved: BTreeMap<String, Vec<Ticket>> = BTreeMap::new();
+        for (id, host, _) in self.lane_order(waiting, &ready)? {
+            let Some(host) = host else { continue };
+            let ticket = store.ticket(id)?;
+            if self.can_start(&gate, &ticket, &host)? {
+                reserved.entry(host).or_default().push(ticket);
+            }
+        }
+        Ok(Plan {
+            in_flight,
+            reserved,
+            gate,
+        })
+    }
+
+    /// Whether `ticket`, placed on `host`, can start there this tick: not
+    /// parked, held or blocked, not in the backoff its last pass set, and
+    /// with a model entry quota leaves.
+    fn can_start(&self, gate: &Gate, ticket: &Ticket, host: &str) -> Result<bool, StoreError> {
+        let id = ticket.id;
+        if stands_down(&self.store, id, false)?
+            || gate.not_before.get(&id).is_some_and(|at| *at > gate.now)
+        {
+            return Ok(false);
+        }
+        let events = self.store.events(id)?;
+        let started = self.store.jobs(id)?.iter().any(crate::store::Job::started);
+        let view = if started {
+            &gate.in_flight
+        } else {
+            &gate.launching
+        };
+        Ok(self.out_of_quota(view, ticket, &events, host).is_none())
+    }
+
     /// The host the "Where it goes" row sends `ticket` to from `from`: a
     /// connected host that lists its repo, takes it under the host marks,
-    /// fits its pipeline, is not refusing on a gauge or on tools, and has a
-    /// lane free once its own placed tickets have theirs. The one with the
-    /// most free, ties in config order; `None` when no host has one.
+    /// fits its pipeline, is not refusing on a gauge or on tools, and where
+    /// admission would give it a lane once the tickets placed there that can
+    /// start have theirs: under the host's lanes, the repo's ceiling and a
+    /// sweep's exclusion. The one with the most lanes free then, ties in
+    /// config order; `None` when no host has one.
     fn move_target(
         &self,
         ticket: &Ticket,
         from: &str,
-        given: &BTreeMap<String, i64>,
+        plan: &Plan,
     ) -> Result<Option<String>, StoreError> {
         let (config, shared, store) = (&self.config, &self.shared, &self.store);
-        let repo = ticket.repo.as_str();
-        let in_flight = in_flight(store, config, shared, Some(ticket.id))?;
         let awaiting = shared.lock().awaiting.clone();
-        let ready = store.ready_ordered()?;
         let tiers = self.tiers(ticket)?;
         let mut best: Option<(i64, String)> = None;
         for host in config.host_order() {
             if host == from
                 || !connected(config, shared, host)
                 || awaiting.contains(host)
-                || !serves(config, shared, host, repo)
+                || !serves(config, shared, host, &ticket.repo)
                 || mark_bars(config, shared, ticket, host, false).is_some()
                 || shared.slots(host).unread()
                 || shared.slots(host).past_a_limit().is_some()
                 || self.no_tools(host)
                 || self.fit_of(&mut HashMap::new(), ticket, tiers, host) != Fit::Fits
+                || !self.can_start(&plan.gate, ticket, host)?
             {
                 continue;
             }
-            let used = in_flight.iter().filter(|(on, _)| on == host).count() as i64;
-            let own = self.placed_waiting(host, &ready)?;
-            let lanes = i64::from(caps(store, config, shared, host)?.lanes);
-            let given = given.get(host).copied().unwrap_or(0);
-            let mut free = lanes - used - own.len() as i64 - given;
-            if let Some(most) = config.repos.get(repo).and_then(|settings| settings.lanes) {
-                let mine =
-                    repo_lanes(&in_flight, host, repo) + own.iter().filter(|r| *r == repo).count();
-                free = free.min(i64::from(most) - mine as i64 - given);
+            let lanes = caps(store, config, shared, host)?.lanes as usize;
+            let mut taking = plan.in_flight.clone();
+            for own in plan.reserved.get(host).into_iter().flatten() {
+                if self.takes_lane(&taking, own, host, lanes) {
+                    taking.push((host.clone(), own.clone()));
+                }
             }
-            if free > 0 && best.as_ref().is_none_or(|(most, _)| free > *most) {
+            if !self.takes_lane(&taking, ticket, host, lanes) {
+                continue;
+            }
+            let used = taking.iter().filter(|(on, _)| on == host).count();
+            let free = (lanes - used) as i64;
+            if best.as_ref().is_none_or(|(most, _)| free > *most) {
                 best = Some((free, host.clone()));
             }
         }
         Ok(best.map(|(_, host)| host))
     }
 
-    /// The repos of the tickets placed on `host` that wait to take a lane
-    /// there this tick: the held ones waiting for one, and the ready ones
-    /// pinned there, that nothing stands down.
-    fn placed_waiting(
+    /// Whether admission would let `ticket` take a lane on `host` beside
+    /// `taking`: a lane free, the repo under its ceiling, and no sweep of
+    /// its repo in flight or in the way.
+    fn takes_lane(
         &self,
+        taking: &[(String, Ticket)],
+        ticket: &Ticket,
         host: &str,
-        ready: &[(Ticket, crate::store::Effective)],
-    ) -> Result<Vec<String>, StoreError> {
-        let mut repos = Vec::new();
-        for id in self.store.held_by(&holder(host))? {
-            if standing(&self.store, id)? == Standing::Waiting
-                && !stands_down(&self.store, id, false)?
-            {
-                repos.push(self.store.ticket(id)?.repo);
-            }
-        }
-        for (other, _) in ready {
-            if pinned(&self.store.events(other.id)?, &self.config).as_deref() == Some(host)
-                && !stands_down(&self.store, other.id, false)?
-            {
-                repos.push(other.repo.clone());
-            }
-        }
-        Ok(repos)
+        lanes: usize,
+    ) -> bool {
+        let used = taking.iter().filter(|(on, _)| on == host).count();
+        let ceiling = self
+            .config
+            .repos
+            .get(&ticket.repo)
+            .and_then(|repo| repo.lanes);
+        used < lanes
+            && ceiling.is_none_or(|most| repo_lanes(taking, host, &ticket.repo) < most as usize)
+            && !sweep_conflict(ticket, taking.iter().map(|(_, other)| other))
     }
 
     /// Whether `host`'s worker refuses jobs for want of the pinned tools

@@ -1106,3 +1106,97 @@ fn a_park_bundle_is_for_the_taker_of_an_open_workflow_edit_park_only() {
     assert_eq!(got.reference, format!("refs/yard/closed/{closing}"));
     assert!(store.park_commit(closing, "flywheel", false).is_err());
 }
+
+/// A role may mark, park or block a ticket after the dispatcher chose it
+/// for a lane wait move and before the move's transaction: the move then
+/// leaves it where it is and writes nothing.
+#[test]
+fn a_lane_wait_move_leaves_a_ticket_stopped_since_it_was_chosen() {
+    for stop in ["marked", "parked", "blocked"] {
+        let (store, _) = store();
+        let blocker = ticket(&store, "Blocker", &[]).id;
+        let blocked_by = if stop == "blocked" {
+            vec![blocker]
+        } else {
+            vec![]
+        };
+        let id = ticket(&store, "Waits", &blocked_by).id;
+        let placed = json!({ "host": "box" });
+        store
+            .append_event(id, crate::dispatcher::PLACED, &placed)
+            .unwrap();
+        match stop {
+            "marked" => {
+                store.set_host_mark(id, Some("box"), "surveyor").unwrap();
+            }
+            "parked" => {
+                park(&store, id, "ci_failed", "ci red");
+            }
+            _ => {}
+        }
+        let before = store.events(id).unwrap().len();
+        let err = store
+            .move_after_lane_wait(id, "box", "other", 30)
+            .unwrap_err();
+        assert!(matches!(err, StoreError::Refused { .. }), "{stop}: {err:?}");
+        assert_eq!(store.events(id).unwrap().len(), before, "{stop}");
+        assert!(
+            !store
+                .events(id)
+                .unwrap()
+                .iter()
+                .any(|event| event.name == crate::dispatcher::PLACEMENT_MOVED),
+            "{stop}"
+        );
+    }
+}
+
+/// The dry run says whether a move would give work up, and writes nothing.
+#[test]
+fn the_lane_wait_dry_run_reports_a_missing_save_and_writes_nothing() {
+    let (store, _) = store();
+    let id = ticket(&store, "Waits", &[]).id;
+    let placed = json!({ "host": "box" });
+    store
+        .append_event(id, crate::dispatcher::PLACED, &placed)
+        .unwrap();
+    let run = store.start_run(id, "box").unwrap();
+    let job = store
+        .new_job(run, id, crate::ports::job_runner::JobKind::Build)
+        .unwrap();
+    store
+        .finish_job(
+            job.id,
+            crate::ports::job_runner::JobState::Succeeded,
+            "log",
+            None,
+        )
+        .unwrap();
+    store.end_run(run, "done").unwrap();
+    let before = store.events(id).unwrap().len();
+    assert!(matches!(
+        store.lane_move_saved(id, "box").unwrap(),
+        LaneMove::NoSave
+    ));
+    assert_eq!(store.events(id).unwrap().len(), before);
+
+    let saved = json!({"commit": "abc123", "after_job": job.id.0});
+    store.append_event(id, "wip.saved", &saved).unwrap();
+    let before = store.events(id).unwrap().len();
+    assert!(matches!(
+        store.lane_move_saved(id, "box").unwrap(),
+        LaneMove::Ready
+    ));
+    assert_eq!(
+        store.events(id).unwrap().len(),
+        before,
+        "a dry run writes nothing"
+    );
+    assert!(
+        !store
+            .events(id)
+            .unwrap()
+            .iter()
+            .any(|e| e.name == crate::dispatcher::PLACEMENT_MOVED)
+    );
+}

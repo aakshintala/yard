@@ -392,3 +392,205 @@ fn an_only_marked_host_is_never_a_target() {
     rig.tick();
     assert_eq!(rig.moves(id).len(), 1, "the same host takes it once open");
 }
+
+/// Each move takes its target lane once: two waiting tickets and two free
+/// lanes on the other host, both move in the one tick.
+#[test]
+fn every_eligible_ticket_moves_in_one_tick_to_the_lanes_that_are_free() {
+    let mut rig = rig("move-two", |config| {
+        config.hosts.get_mut("fit-host").unwrap().lanes = 2;
+    });
+    let first = rig.waiting();
+    let second = rig.waiting();
+    rig.advance(WAIT);
+    rig.tick();
+    assert_eq!(rig.moves(first).len(), 1);
+    assert_eq!(rig.moves(second).len(), 1);
+    assert_eq!(rig.ran_on(first), [rig.to.clone()]);
+    assert_eq!(rig.ran_on(second), [rig.to.clone()]);
+}
+
+/// A third waiting ticket finds no lane once two moved there.
+#[test]
+fn moves_stop_when_the_target_lanes_are_taken() {
+    let mut rig = rig("move-three", |config| {
+        config.hosts.get_mut("fit-host").unwrap().lanes = 2;
+    });
+    let ids = [rig.waiting(), rig.waiting(), rig.waiting()];
+    rig.advance(WAIT);
+    rig.tick();
+    let moved = ids.iter().filter(|id| !rig.moves(**id).is_empty()).count();
+    assert_eq!(moved, 2);
+}
+
+/// The other host's own placed tickets reserve only the lanes admission
+/// would give them: a repo ceiling of 1 leaves a lane free for a ticket of
+/// another repo, though two of the first repo are placed there.
+#[test]
+fn a_repo_ceiling_limits_the_lanes_a_hosts_own_tickets_reserve() {
+    let mut rig = rig("move-ceiling", |config| {
+        config.hosts.get_mut("fit-host").unwrap().lanes = 2;
+        let mut other = config.repos["example/widgets"].clone();
+        other.lanes = Some(1);
+        config.repos.insert("example/other".to_string(), other);
+    });
+    let to = rig.to.clone();
+    let id = rig.waiting();
+    let mut own = Vec::new();
+    for title in ["own-1", "own-2"] {
+        let mut new = crate::store::testing::new_ticket(title, &[]);
+        new.repo = "example/other".to_string();
+        let own_id = rig.store.new_ticket(&new).unwrap().id;
+        rig.store
+            .append_event(own_id, PLACED, &json!({ "host": to }))
+            .unwrap();
+        own.push(own_id);
+    }
+    rig.advance(WAIT);
+    rig.tick();
+    assert_eq!(rig.moves(id).len(), 1, "a lane was free for it");
+    assert_eq!(rig.ran_on(id), std::slice::from_ref(&to));
+    let ran = own.iter().filter(|o| !rig.ran_on(**o).is_empty()).count();
+    assert_eq!(ran, 1, "the ceiling lets one of the other repo run");
+}
+
+/// A placed ticket on the other host that backs off cannot run this tick,
+/// so it does not hold the lane against a move.
+#[test]
+fn a_ticket_in_backoff_does_not_reserve_its_hosts_lane() {
+    let mut rig = rig("move-backoff-target", |_| {});
+    let to = rig.to.clone();
+    let id = rig.waiting();
+    let own = ticket(&rig.store, "own", &[]).id;
+    rig.store
+        .append_event(own, PLACED, &json!({ "host": to }))
+        .unwrap();
+    rig.advance(WAIT);
+    let later = rig.clock.monotonic() + Duration::from_secs(600);
+    rig.shared.lock().not_before.insert(own, later);
+    rig.tick();
+    assert_eq!(rig.moves(id).len(), 1);
+    assert_eq!(rig.ran_on(id), [to]);
+    assert_eq!(rig.ran_on(own), Vec::<String>::new());
+}
+
+/// A spare lane next to a sweep of the same repo is no target: admission
+/// would refuse the ticket there, and the move would give its worktree up
+/// for nothing.
+#[test]
+fn a_spare_lane_beside_a_conflicting_sweep_is_no_target() {
+    let mut rig = rig("move-sweep", |config| {
+        config.hosts.get_mut("fit-host").unwrap().lanes = 2;
+    });
+    let to = rig.to.clone();
+    let mut new = crate::store::testing::new_ticket("sweep", &[]);
+    new.kind = crate::store::TicketKind::Sweep;
+    let sweep = rig.store.new_ticket(&new).unwrap().id;
+    rig.store
+        .claim(sweep, &holder(&to), Duration::from_secs(3600))
+        .unwrap();
+    let id = rig.waiting();
+    rig.advance(WAIT);
+    rig.tick();
+    assert_eq!(rig.moves(id), Vec::<serde_json::Value>::new());
+    assert!(rig.lanes.removed.lock().unwrap().is_empty());
+}
+
+/// The save check does not wait for a target: with every other lane taken
+/// the row still says why the ticket would not move.
+#[test]
+fn the_no_save_detail_shows_with_no_free_host() {
+    let mut rig = rig("move-no-save-no-host", |_| {});
+    let to = rig.to.clone();
+    rig.filler(&to);
+    let id = rig.waiting();
+    let run = rig.store.start_run(id, &rig.from.clone()).unwrap();
+    let job = rig.store.new_job(run, id, JobKind::Build).unwrap();
+    rig.store
+        .finish_job(job.id, JobState::Succeeded, "log", None)
+        .unwrap();
+    rig.store.end_run(run, "done").unwrap();
+    rig.advance(WAIT);
+    rig.tick();
+    let open = rig.store.open_wait(id).unwrap().expect("still waiting");
+    assert_eq!(
+        open.detail.as_deref(),
+        Some("not moved: no save after the last job")
+    );
+}
+
+/// No move while launching is paused: the ticket would not start on the new
+/// host, and its old worktree would be gone.
+#[test]
+fn no_move_while_launching_is_paused() {
+    let mut rig = rig("move-paused", |_| {});
+    let id = rig.waiting();
+    rig.advance(WAIT);
+    rig.shared.lock().paused = true;
+    rig.tick();
+    assert_eq!(rig.moves(id), Vec::<serde_json::Value>::new());
+    assert!(rig.lanes.removed.lock().unwrap().is_empty());
+    // The pause replaced its wait row, so it waits a full wait again.
+    rig.shared.lock().paused = false;
+    rig.tick();
+    rig.advance(WAIT);
+    rig.tick();
+    assert_eq!(rig.moves(id).len(), 1);
+    assert_eq!(rig.ran_on(id), [rig.to.clone()]);
+}
+
+/// A ticket backing off after a failed pass would not start on the new
+/// host this tick, so it stays until the backoff ends.
+#[test]
+fn a_ticket_in_backoff_is_not_moved() {
+    let mut rig = rig("move-backoff", |_| {});
+    let id = rig.waiting();
+    rig.advance(WAIT);
+    let later = rig.clock.monotonic() + Duration::from_secs(600);
+    rig.shared.lock().not_before.insert(id, later);
+    rig.tick();
+    assert_eq!(rig.moves(id), Vec::<serde_json::Value>::new());
+    assert!(rig.lanes.removed.lock().unwrap().is_empty());
+    rig.shared.lock().not_before.remove(&id);
+    rig.tick();
+    assert_eq!(rig.moves(id).len(), 1);
+}
+
+/// worker.md section 5: a move is from a host that is up, never because it
+/// is down. A wait row recorded while the host was connected does not move
+/// the ticket once its worker has gone.
+#[test]
+fn a_ticket_is_not_moved_from_a_host_that_is_down() {
+    let mut rig = rig("move-from-down", |config| {
+        let host = config.hosts.get_mut("fit-host").unwrap();
+        host.worker_token = None;
+        let service = config.service.host.clone();
+        config.hosts.get_mut(&service).unwrap().worker_token = Some(PathBuf::from("token"));
+    });
+    let from = rig.from.clone();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let stream = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let _peer = listener.accept().unwrap();
+    let connection = Arc::new(Connection::new(&from, stream));
+    connection.receive(Message::Capacity {
+        lanes: Some(1),
+        builds: Some(1),
+        jobs: None,
+        repos: vec!["example/widgets".to_string()],
+        only_marked: false,
+        refuse_harness: Vec::new(),
+        check_env: Vec::new(),
+        test_threads: None,
+    });
+    assert!(rig.shared.workers.insert(connection.clone()));
+    rig.shared
+        .slots(&from)
+        .set_gauges(Some(crate::gauges::Gauges::default()));
+    let id = rig.waiting();
+
+    rig.advance(WAIT);
+    assert!(rig.shared.workers.remove(&connection));
+    rig.tick();
+    assert_eq!(rig.moves(id), Vec::<serde_json::Value>::new());
+    assert!(rig.lanes.removed.lock().unwrap().is_empty());
+}

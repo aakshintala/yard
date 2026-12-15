@@ -971,7 +971,9 @@ impl Store {
     ) -> Result<EventRow, StoreError> {
         match self.move_ticket(ticket, from, to, by, Mover::Mark { from_branch })? {
             LaneMove::Moved(row) => Ok(row),
-            LaneMove::NoSave => unreachable!("only a lane wait move stops for a save"),
+            LaneMove::NoSave | LaneMove::Ready => {
+                unreachable!("only a lane wait move stops for a save or is dry")
+            }
         }
     }
 
@@ -989,7 +991,27 @@ impl Store {
         to: &str,
         minutes: i64,
     ) -> Result<LaneMove, StoreError> {
-        self.move_ticket(ticket, from, to, YARDD, Mover::LaneWait { minutes })
+        self.move_ticket(
+            ticket,
+            from,
+            to,
+            YARDD,
+            Mover::LaneWait {
+                minutes,
+                dry: false,
+            },
+        )
+    }
+
+    /// Whether [`Store::move_after_lane_wait`] would give no work up for
+    /// `ticket`: [`LaneMove::Ready`], or [`LaneMove::NoSave`]. Writes nothing,
+    /// so the dispatcher can say why a ticket stays before any host is chosen.
+    pub fn lane_move_saved(&self, ticket: TicketId, from: &str) -> Result<LaneMove, StoreError> {
+        let mover = Mover::LaneWait {
+            minutes: 0,
+            dry: true,
+        };
+        self.move_ticket(ticket, from, "", YARDD, mover)
     }
 
     fn move_ticket(
@@ -1020,6 +1042,28 @@ impl Store {
             return Err(refuse(format!(
                 "it is placed on {now} now, not {from}; read it again and mark it once more"
             )));
+        }
+        // The dispatcher chose the ticket before this transaction began: a
+        // role may have marked, held, blocked, parked or closed it since, and
+        // a move then would override that choice.
+        if matches!(mover, Mover::LaneWait { .. }) {
+            let now = self.ticket(ticket)?;
+            let why = if now.state != super::tickets::TicketState::Open {
+                Some("it is not open")
+            } else if now.host_mark.is_some() {
+                Some("a role marked it for a host")
+            } else if crate::dispatcher::stopped(&events).is_some() {
+                Some("it is parked")
+            } else if self.is_held(ticket)? {
+                Some("it is held")
+            } else if !self.open_blockers(ticket)?.is_empty() {
+                Some("it is blocked")
+            } else {
+                None
+            };
+            if let Some(why) = why {
+                return Err(refuse(format!("{why} now, and a lane wait move leaves it")));
+            }
         }
         if let Some(stop) = open_stop(&events)
             && stop_reason(&events[stop].name, &events[stop].payload).as_deref()
@@ -1118,6 +1162,9 @@ impl Store {
                 }
             }
         };
+        if let Mover::LaneWait { dry: true, .. } = mover {
+            return Ok(LaneMove::Ready);
+        }
         if let Mover::Mark { .. } = mover {
             self.set_host_mark(ticket, Some(to), by)?;
         }
@@ -1153,7 +1200,7 @@ impl Store {
                 PARK_SEEN_HEADLINE,
             )?;
         }
-        if let Mover::LaneWait { minutes } = mover {
+        if let Mover::LaneWait { minutes, .. } = mover {
             let body = format!(
                 "Moved from {from} to {to} by {by} after {minutes} minutes waiting for a lane"
             );
@@ -1293,7 +1340,7 @@ pub fn park_headline(reason: &str) -> &'static str {
 #[derive(Debug, Clone, Copy)]
 enum Mover {
     Mark { from_branch: bool },
-    LaneWait { minutes: i64 },
+    LaneWait { minutes: i64, dry: bool },
 }
 
 /// What [`Store::move_after_lane_wait`] did.
@@ -1303,6 +1350,8 @@ pub enum LaneMove {
     Moved(EventRow),
     /// Not moved: no `wip.saved` follows the last job's end.
     NoSave,
+    /// A dry run found nothing to stop the move.
+    Ready,
 }
 
 #[cfg(test)]
