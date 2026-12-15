@@ -118,12 +118,12 @@ impl Conductor<'_> {
                 let mut events = self.events(ticket.id)?;
                 events.push(asked.clone());
                 let mut rows = vec![asked.to_record().map_err(StoreError::Json)?];
-                let parked = match place(self.shape(ticket), &Facts::fold(&events), None).position {
-                    Position::Park(mut report) => {
+                let parked = match self.placed_park(ticket, &events) {
+                    Some(mut report) => {
                         rows.push(self.parked_row(&mut report)?);
                         Some(report)
                     }
-                    _ => None,
+                    None => None,
                 };
                 self.store
                     .append_held_noting(self.held(ticket.id), &rows, note.as_deref())?;
@@ -513,6 +513,16 @@ impl Conductor<'_> {
             Step::AfterMerge => return self.after_merge(ticket, facts),
         };
         Ok(self.append(ticket.id, &event)?)
+    }
+
+    /// The park `events` place the ticket at, if any. Its own frame, so the
+    /// folded `Facts` is not on [`Self::step`]'s stack.
+    #[inline(never)]
+    fn placed_park(&self, ticket: &Ticket, events: &[Event]) -> Option<ParkReport> {
+        match place(self.shape(ticket), &Facts::fold(events), None).position {
+            Position::Park(report) => Some(report),
+            _ => None,
+        }
     }
 
     /// Launch a job of `kind` for [`Self::step`] and wait for it: each job
