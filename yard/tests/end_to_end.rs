@@ -133,6 +133,7 @@ impl World {
                 merge: Default::default(),
                 receipt_days: 3,
                 merge_lock_lease: std::time::Duration::from_secs(60),
+                rerun_failed_checks: true,
                 pull_requests: Default::default(),
                 check_timeout: std::time::Duration::from_secs(1800),
                 pipelines: Default::default(),
