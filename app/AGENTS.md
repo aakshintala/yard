@@ -68,6 +68,7 @@ target/debug/yard-app --tree tree.json
 | `src/ui/reports.rs`, `report.rs`, `report/` | Reports: the list of standing reports and "The week", and the report it opens, in the thread's place on the Mac: `week.rs` (its ranges, sentences and charts) and `standing.rs` (a repo's report whole) |
 | `src/ui/ticket.rs`, `ticket_sheet.rs`, `ticket_link.rs` | The ticket page and its "No ticket t-<n>" page, the Unpark and Move to a role sheets, and the links a post's `t-<n>` becomes |
 | `src/ui/cards.rs` | The cards a thread draws under a post: a question's options, a form card's fields and buttons, and a permission card, each with the writes that answer it |
+| `src/ui/owner_cards.rs` | The controls on the cards `yardd` writes to the owner (Ask <role>, Let it continue, Hand to a role, Dismiss, each with its line), and Needs you's Dismiss and Dismiss alerts with its confirmation |
 | `src/ui/compose.rs` | The box at the foot of a channel: its `@` and `#` panel, the roles and channel it names, and where the thread it starts goes |
 | `src/client/auth.rs` | Sign-in with the passkey, and the fresh assertion each signed write asks for |
 | `src/ui/signin.rs` | The sign-in sheet, and the session token kept in the Keychain |

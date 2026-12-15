@@ -44,6 +44,8 @@ pub struct Home {
     /// The last read got no answer from `yardd`: set by a failed read, cleared by one that lands.
     /// It outlives a read that kept the last lists, and the Loading of a retry.
     down: bool,
+    /// Needs you's Dismiss, while the Mac's main column draws it from this read.
+    pub(super) dismiss: super::owner_cards::Dismissing,
 }
 
 // Home holds one; its size does not matter.
@@ -72,6 +74,7 @@ impl Home {
             armed: true,
             height: 0.0,
             down: false,
+            dismiss: Default::default(),
         }
     }
 
