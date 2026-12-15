@@ -393,10 +393,12 @@ impl Store {
         for role in roles {
             let (last_post, last_command) = self.last_act(role)?;
             // A post is cleared by a later post of the role (by id, which
-            // millisecond ties cannot confuse) or an earlier command.
+            // millisecond ties cannot confuse) or a command at or after its time. A command carries only a
+            // millisecond, so one in the post's own millisecond cannot be
+            // ordered; it counts as the answer, never a false warning.
             let cleared = |post: &Post| {
                 last_post.is_some_and(|id| post.id < id)
-                    || last_command.is_some_and(|at| post.at < at)
+                    || last_command.is_some_and(|at| post.at <= at)
             };
             let oldest = self
                 .open_topics(role)?

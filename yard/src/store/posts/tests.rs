@@ -1118,3 +1118,31 @@ fn a_reply_in_a_taken_park_after_the_roles_last_act_is_owed() {
         }]
     );
 }
+
+/// t-832: a command stamped in the same millisecond as an owed post cannot
+/// be ordered against it and counts as after it.
+#[test]
+fn a_command_in_the_millisecond_of_an_owed_post_clears_it() {
+    let (store, clock) = store();
+    let minute = std::time::Duration::from_secs(60);
+    let token = store
+        .issue_token(
+            &crate::store::NewToken {
+                identity: "role:coordinator".to_string(),
+                hash: "cd".repeat(32),
+                scope: serde_json::json!({}),
+                bind_uid: None,
+                ticket: None,
+                claim_gen: None,
+                expires_at: None,
+            },
+            "admin",
+        )
+        .unwrap();
+    store
+        .new_post(&post("owner", "coordinator", PostKind::Note, "look at t-3"))
+        .unwrap();
+    assert!(store.token_used(token.id, "socket:1000").unwrap());
+    clock.advance(minute * 200);
+    assert_eq!(store.silent(&["coordinator"], 120).unwrap(), []);
+}
