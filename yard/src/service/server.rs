@@ -535,6 +535,13 @@ impl Server {
                 .filter(|_| !(name == "admin" && adds_for_a_role(command)))
                 // Admin uploads a post's file as the role it posts `--from`.
                 .filter(|_| !(name == "admin" && uploads_a_file(command)))
+                // Admin writes a post as a role (not the owner), the sender
+                // its `--file` uploads are made as (t-837, D-837-1).
+                .filter(|claimed| {
+                    !(name == "admin"
+                        && matches!(command, Command::Post(_))
+                        && *claimed != crate::store::OWNER)
+                })
                 // A role whose session shares yardd's uid reaches the socket
                 // as admin (identities.md): its note to the lane names the
                 // role it is, as the post to the owner it may send does.
