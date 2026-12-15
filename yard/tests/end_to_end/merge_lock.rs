@@ -294,6 +294,7 @@ fn merge_checked_as<'a>(world: &'a World, holder: &str) -> Conductor<'a> {
         config: Config {
             merge_check: Some("scripts/merge-check.sh".to_string()),
             migrations: None,
+            generated: Vec::new(),
             ..conductor.config.clone()
         },
         ..conductor
@@ -721,6 +722,7 @@ fn a_hold_set_while_the_merge_check_runs_stops_the_merge() {
         config: Config {
             merge_check: Some("scripts/merge-check.sh".to_string()),
             migrations: None,
+            generated: Vec::new(),
             ..world.conductor("lane-a").config
         },
         ..world.conductor_over("lane-a", &jobs)

@@ -63,6 +63,7 @@ screens! {
     Thread: thread,
     Ticket: ticket,
     TicketSheet: ticket_sheet,
+    Tickets: tickets,
 }
 
 pub mod attach;
@@ -393,6 +394,24 @@ fn rail_covers(st: &State) -> bool {
     thread(st.top()) && !st.widths.beside(st.width.get())
 }
 
+/// The second card's width beside the Tickets list, at first (console-api.md, "Two cards").
+const CARD: f32 = 560.0;
+/// The Tickets list keeps this much beside the card, and the card is never under `CARD_MIN`:
+/// from 900 points the card is always beside the list, so in a window too narrow for 560 it
+/// takes what the list leaves (app.md, Tickets in the app).
+const LIST_MIN: f32 = 320.0;
+const CARD_MIN: f32 = 240.0;
+
+/// The second card's width when the left column leaves `room` points for the list and the card.
+fn card_width(room: f32) -> f32 {
+    CARD.min(room - LIST_MIN).max(CARD_MIN)
+}
+
+/// Whether `screen` is a ticket in the second card beside the Tickets list.
+fn ticket_card(screen: &Screen) -> bool {
+    matches!(screen, Screen::Ticket(t) if t.card())
+}
+
 /// Whether `screen` is a thread: on a wide window it opens in the rail.
 fn thread(screen: &Screen) -> bool {
     matches!(screen, Screen::Thread(_))
@@ -459,6 +478,7 @@ fn poll(st: &mut State, now: f64, tx: &mut Tx) -> bool {
             changed |= channel::tick(st);
             changed |= system::tick(st);
             changed |= ticket::tick(st);
+            changed |= tickets::tick(st);
         }
         None => st.due = Some(now + home::EVERY),
         Some(_) => {}
@@ -725,6 +745,7 @@ pub fn view(st: &State, cx: &mut Cx<State>) -> El {
     }
     about_sheet(st, &k, cx.window_size().0, &mut layer);
     search::picker(st, &k, width, &mut layer);
+    tickets::picker(st, &k, width, &mut layer);
     phone_box::menu(st, &k, &mut layer);
     pause::layer(st, &k, width, &mut layer);
     hide::layer(st, &k, &mut layer);
@@ -795,10 +816,32 @@ fn wide(
 ) -> (El, Option<attach::Target>) {
     let above: Vec<&Screen> = st.open().skip(1).collect();
     let rail = above.last().copied().filter(|s| thread(s));
-    let at = above.iter().rposition(|s| !thread(s));
+    // A ticket opened from the Tickets list is a second card beside it, until it is opened as a
+    // page; a thread in the rail takes its place.
+    let card = above.last().copied().filter(|s| ticket_card(s));
+    let at = above.iter().rposition(|s| !thread(s) && !ticket_card(s));
     let place = at.map(|i| above[i]);
+    let side = rail.or(card);
+    let left = st.widths.left();
+    let drawn_width = side.map_or(width - left, |s| {
+        if ticket_card(s) {
+            width - left - card_width(width - left)
+        } else if !st.widths.beside(width) {
+            width - left
+        } else {
+            width - left - st.widths.thread(width)
+        }
+    });
     // A place opened over another, as Your picture over Settings, goes back to it.
     let main = match (place, at) {
+        (Some(s @ Screen::Tickets(_)), Some(i)) => {
+            // The list folds by the column it is drawn in, not the window.
+            let own = Device {
+                pane: [drawn_width, device.pane[1]],
+                ..device.clone()
+            };
+            draw(s, k, i > 0, &own)
+        }
         (Some(s), Some(i)) => draw(s, k, i > 0, device),
         _ => needs::view_home(home, k),
     };
@@ -810,7 +853,6 @@ fn wide(
     };
     // Each pane is the row's height and may shrink to it, so side by side they share the
     // window's top and foot (t-735); a pane scrolls inside, never grows the row.
-    let left = st.widths.left();
     let mut middle = el()
         .key("main")
         .grow(1.0)
@@ -823,16 +865,32 @@ fn wide(
         .h_full()
         .child(home::column(home, k, &st.device).w(left).min_h(0.0));
     let mut beside = None;
-    if let (Some(t), false) = (rail, system) {
+    if let (Some(t), false) = (side, system) {
+        let is_card = ticket_card(t);
+        let w = if is_card {
+            card_width(width - left)
+        } else if !st.widths.beside(width) {
+            0.0
+        } else {
+            st.widths.thread(width)
+        };
+        let inner = if is_card {
+            let own = Device {
+                pane: [w, device.pane[1]],
+                ..device.clone()
+            };
+            draw(t, k, false, &own)
+        } else {
+            draw(t, k, true, device)
+        };
         let drawn = el()
-            .key("rail")
+            .key(if is_card { "card" } else { "rail" })
             .h_full()
             .min_h(0.0)
             .fill(k.c.bg_base)
             .border_sides([0.0, 0.0, 0.0, 1.0], k.c.border_muted)
-            .child(draw(t, k, true, device));
-        if st.widths.beside(width) {
-            let w = st.widths.thread(width);
+            .child(inner);
+        if w > 0.0 {
             beside = Some((drawn.w(w), width - w));
         } else {
             middle = middle.child(drawn.pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)));
@@ -842,7 +900,9 @@ fn wide(
     let mut handles = vec![split::left_handle(k, &st.widths, width, left)];
     if let Some((drawn, x)) = beside {
         out = out.child(drawn);
-        handles.push(split::thread_handle(k, &st.widths, width, x));
+        if rail.is_some() {
+            handles.push(split::thread_handle(k, &st.widths, width, x));
+        }
     }
     // The handles come last, so they lie over the panes they divide.
     (out.children(handles), to)
