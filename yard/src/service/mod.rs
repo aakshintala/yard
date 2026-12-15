@@ -8,6 +8,7 @@
 
 pub mod actor;
 pub mod authz;
+pub mod backup_push;
 pub mod console;
 mod daemon;
 pub mod dead_holds;

@@ -284,10 +284,15 @@ fn trouble(sys: &client::System, now: i64) -> Vec<Row> {
         });
     }
     for t in &sys.trouble {
-        let role = home::name(&t.role);
+        let role = home::name(t.role.as_deref().unwrap_or_default());
         let since = super::when(t.since);
         let mut line = format!("Since {since}.");
         let says = match (t.kind.as_str(), t.count) {
+            ("backup_push", n) => format!(
+                "The nightly backup push has failed at {n} destination{}",
+                if n == 1 { "" } else { "s" }
+            ),
+            ("backup_push_stale", _) => "No nightly backup push has worked".to_string(),
             // console-api.md, GET /api/system: "<Role> has no daily budget: <count> posts to it
             // since <time> started nothing." The count is posts, not tickets.
             ("unstarted", n) => {
@@ -1393,6 +1398,23 @@ mod tests {
         let rows = trouble(&sys, NOW);
         let one = rows.iter().find(|r| r.says == "Design has no daily budget");
         assert!(one.unwrap().line.starts_with("1 post to it since "));
+    }
+
+    #[test]
+    fn a_backup_push_trouble_with_no_role_is_read_and_said() {
+        let mut v: serde_json::Value = serde_json::from_str(SYSTEM).unwrap();
+        v["trouble"] = serde_json::json!([
+            {"kind": "backup_push", "role": null, "count": 2, "since": 1796205000000i64, "topic": null},
+            {"kind": "backup_push_stale", "role": null, "count": 1, "since": 1796200000000i64, "topic": null},
+        ]);
+        let sys: client::System = serde_json::from_value(v).unwrap();
+        let says: Vec<String> = trouble(&sys, NOW).into_iter().map(|r| r.says).collect();
+        assert!(says.contains(&"The nightly backup push has failed at 2 destinations".to_owned()));
+        assert!(says.contains(&"No nightly backup push has worked".to_owned()));
+        assert!(
+            crate::ui::home::status(&sys)
+                .starts_with("The nightly backup push has failed at 2 destinations since")
+        );
     }
 
     #[test]
