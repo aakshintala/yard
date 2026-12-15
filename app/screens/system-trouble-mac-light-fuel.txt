@@ -41,53 +41,52 @@ system "" 300 28 900 772 bg=#e0e0e0 ink=#202020
 - "running" 374 42 47 20 bg=#e0e0e0 ink=#606060
 - "⋯" 1163 42 9 20 bg=#e0e0e0 ink=#202020
 system-list "" 300 76 900 724 bg=#e0e0e0 ink=#202020
-- "Yard is running, with 7 things to watch." 358 17 806 21 cut by the top
-- "✓" 338 55 10 12 cut by the top
-- "yardd up 6 h 20 min" 355 55 104 12 cut by the top
-- "!" 477 55 3 12 cut by the top
-- "main red in yard" 490 55 84 12 cut by the top
-- "!" 591 55 3 12 cut by the top
-- "backup 38 h ago" 605 55 87 12 cut by the top
-- "!" 710 55 3 12 cut by the top
-- "1 of 2 machines connected" 723 55 139 12 cut by the top
-- "Surveyor silent 1 h 20 min" 894 55 133 12 cut by the top
-- "0.1.0, deployed 1 Dec 04:40, 412 MB" 336 84 828 12 bg=#e0e0e0 ink=#808080
-- "!" 353 121 3 12 bg=#a04040 ink=#e0e0e0
-- "main is red in yard" 372 120 780 20 bg=#e0e0e0 ink=#202020
-- "Merges there are held until it is green. Flywheel has it; t-39 wait on it." 372 142 780 12 bg=#e0e0e0 ink=#606060
-- "!" 353 171 3 12 bg=#a04040 ink=#e0e0e0
-- "box is past its disk and memory guards" 372 170 780 20 bg=#e0e0e0 ink=#202020
-- "No new lane starts there until it is back under. Switchyard has it." 372 192 780 12 bg=#e0e0e0 ink=#606060
-- "!" 353 221 3 12 bg=#a04040 ink=#e0e0e0
-- "mac is not connected since 2 Dec 13:15" 372 220 780 20 bg=#e0e0e0 ink=#202020
-- "Its 2 lanes are idle; their tickets wait. Switchyard has it; t-44 wait on it." 372 242 780 12 bg=#e0e0e0 ink=#606060
-- "!" 353 271 3 12 bg=#a04040 ink=#e0e0e0
-- "Last night's backup failed" 372 270 780 20 bg=#e0e0e0 ink=#202020
-- "The last good one to second disk is 38 h old." 372 292 780 12 bg=#e0e0e0 ink=#606060
-- "t-49 is running longer than it should" 372 320 780 20 bg=#e0e0e0 ink=#202020
-- "It holds its lane until it ends." 372 342 780 12 bg=#e0e0e0 ink=#606060
-- "Design has no daily budget" 372 370 780 20 bg=#e0e0e0 ink=#202020
-- "3 posts to it since 2 Dec 09:50 started nothing." 372 392 780 12 bg=#e0e0e0 ink=#606060
-- "A topic waits for Surveyor to triage it" 372 420 780 20 bg=#e0e0e0 ink=#202020
-- "Since 2 Dec 10:06." 372 442 780 12 bg=#e0e0e0 ink=#606060
-- "Machines" 336 478 65 21 bg=#e0e0e0 ink=#202020
-- "1 of 2 connected" 409 483 755 12 bg=#e0e0e0 ink=#606060
-- "Machine" 336 507 80 12 bg=#e0e0e0 ink=#808080
-- "Lanes" 424 507 110 12 bg=#e0e0e0 ink=#808080
-- "Builds" 542 507 80 12 bg=#e0e0e0 ink=#808080
-- "Jobs" 630 507 90 12 bg=#e0e0e0 ink=#808080
-- "Disk" 728 507 100 12 bg=#e0e0e0 ink=#808080
-- "Memory" 836 507 100 12 bg=#e0e0e0 ink=#808080
-- "Worker" 944 507 150 12 bg=#e0e0e0 ink=#808080
-- "box" 336 525 80 20 bg=#e0e0e0 ink=#202020
-- "!" 733 529 3 12 bg=#a04040 ink=#e0e0e0
-- "9 GB free" 747 529 49 12 bg=#e0e0e0 ink=#202020
-- "!" 841 529 3 12 bg=#a04040 ink=#e0e0e0
-- "3 GB free" 855 529 49 12 bg=#e0e0e0 ink=#202020
-- "0.1.0, 4 threads" 944 529 79 12 bg=#e0e0e0 ink=#606060
-- "!" 341 555 3 12 bg=#a04040 ink=#e0e0e0
-- "mac" 358 551 26 20 bg=#e0e0e0 ink=#202020
-- "not connected since 2 Dec 13:15" 392 555 168 12 bg=#e0e0e0 ink=#a04040
+- "Yard is running, with 7 things to watch." 358 -75 806 21 empty
+- "✓" 338 -37 10 12 empty
+- "yardd up 6 h 20 min" 355 -37 104 12 empty
+- "!" 477 -37 3 12 empty
+- "main red in yard" 490 -37 84 12 empty
+- "!" 591 -37 3 12 empty
+- "backup 38 h ago" 605 -37 87 12 empty
+- "!" 710 -37 3 12 empty
+- "1 of 2 machines connected" 723 -37 139 12 empty
+- "Surveyor silent 1 h 20 min" 894 -37 133 12 empty
+- "0.1.0, deployed 1 Dec 04:40, 412 MB" 336 -8 828 12 cut by the top
+- "!" 353 29 3 12 cut by the top
+- "main is red in yard" 372 28 780 20 cut by the top
+- "Merges there are held until it is green. Flywheel has it; t-39 wait on it." 372 50 780 12 cut by the top
+- "!" 353 79 3 12 bg=#a04040 ink=#e0e0e0
+- "box is past its disk and memory guards" 372 78 780 20 bg=#e0e0e0 ink=#202020
+- "No new lane starts there until it is back under. Switchyard has it." 372 100 780 12 bg=#e0e0e0 ink=#606060
+- "!" 353 129 3 12 bg=#a04040 ink=#e0e0e0
+- "mac is not connected since 2 Dec 13:15" 372 128 780 20 bg=#e0e0e0 ink=#202020
+- "Its 2 lanes are idle; their tickets wait. Switchyard has it; t-44 wait on it." 372 150 780 12 bg=#e0e0e0 ink=#606060
+- "!" 353 179 3 12 bg=#a04040 ink=#e0e0e0
+- "Last night's backup failed" 372 178 780 20 bg=#e0e0e0 ink=#202020
+- "The last good one to second disk is 38 h old." 372 200 780 12 bg=#e0e0e0 ink=#606060
+- "t-49 is running longer than it should" 372 228 780 20 bg=#e0e0e0 ink=#202020
+- "It holds its lane until it ends." 372 250 780 12 bg=#e0e0e0 ink=#606060
+- "Design has no daily budget" 372 278 780 20 bg=#e0e0e0 ink=#202020
+- "3 posts to it since 2 Dec 09:50 started nothing." 372 300 780 12 bg=#e0e0e0 ink=#606060
+- "A topic waits for Surveyor to triage it" 372 328 780 20 bg=#e0e0e0 ink=#202020
+- "Since 2 Dec 10:06." 372 350 780 12 bg=#e0e0e0 ink=#606060
+- "Machines" 336 386 65 21 bg=#e0e0e0 ink=#202020
+- "1 of 2 connected" 409 391 755 12 bg=#e0e0e0 ink=#606060
+- "box" 348 427 384 20 bg=#e0e0e0 ink=#202020
+- "Lanes" 348 453 64 12 bg=#e0e0e0 ink=#808080
+- "Builds" 348 471 64 12 bg=#e0e0e0 ink=#808080
+- "Jobs" 348 489 64 12 bg=#e0e0e0 ink=#808080
+- "Disk" 348 507 64 14 bg=#e0e0e0 ink=#808080
+- "!" 425 508 3 12 bg=#a04040 ink=#e0e0e0
+- "9 GB free" 439 508 49 12 bg=#e0e0e0 ink=#202020
+- "Memory" 348 527 64 14 bg=#e0e0e0 ink=#808080
+- "!" 425 528 3 12 bg=#a04040 ink=#e0e0e0
+- "3 GB free" 439 528 49 12 bg=#e0e0e0 ink=#202020
+- "Worker" 348 547 64 12 bg=#e0e0e0 ink=#808080
+- "0.1.0, 4 threads" 420 547 224 12 bg=#e0e0e0 ink=#606060
+- "!" 773 431 3 12 bg=#a04040 ink=#e0e0e0
+- "mac" 790 427 26 20 bg=#e0e0e0 ink=#202020
+- "not connected since 2 Dec 13:15" 824 431 168 12 bg=#e0e0e0 ink=#a04040
 - "Work" 336 589 35 21 bg=#e0e0e0 ink=#202020
 - "3 running, 0 parked, 0 waiting" 379 593 524 12 bg=#e0e0e0 ink=#606060
 - "Running 3" 924 589 63 20 bg=#e0e0e0 ink=#202020

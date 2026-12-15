@@ -36,69 +36,69 @@ system-list "" 0 48 390 730 bg=#202020 ink=#e0e0e0
 - "Since 2 Dec 10:06." 52 535 310 12 bg=#202020 ink=#a0a0a0
 - "Machines" 16 571 65 21 bg=#202020 ink=#e0e0e0
 - "1 of 2 connected" 89 576 285 12 bg=#202020 ink=#a0a0a0
-- "box" 16 600 358 20 bg=#202020 ink=#e0e0e0
-- "Lanes" 16 625 31 12 bg=#202020 ink=#808080
-- "Builds" 106 625 32 12 bg=#202020 ink=#808080
-- "Jobs" 175 625 25 12 bg=#202020 ink=#808080
-- "Disk" 259 625 22 12 bg=#202020 ink=#808080
-- "!" 293 625 3 12 bg=#e08080 ink=#202020
-- "9 GB free" 307 625 49 12 bg=#202020 ink=#e0e0e0
-- "Memory" 16 651 43 12 bg=#202020 ink=#808080
-- "!" 70 651 3 12 bg=#e08080 ink=#202020
-- "3 GB free" 84 651 49 12 bg=#202020 ink=#e0e0e0
-- "Worker" 145 651 38 12 bg=#202020 ink=#808080
-- "0.1.0, 4 threads" 189 651 79 12 bg=#202020 ink=#a0a0a0
-- "!" 21 674 3 12 bg=#e08080 ink=#202020
-- "mac" 38 670 26 20 bg=#202020 ink=#e0e0e0
-- "not connected since 2 Dec 13:15" 72 674 168 12 bg=#202020 ink=#e08080
-- "Work" 16 706 35 21 bg=#202020 ink=#e0e0e0
-- "3 running, 0 parked, 0 waiting" 59 711 315 12 bg=#202020 ink=#a0a0a0
-- "Running 3" 28 737 63 20 bg=#202020 ink=#e0e0e0
-- "Parked 0" 117 737 55 20 bg=#202020 ink=#e0e0e0
-- "Waiting 0" 198 737 58 20 bg=#202020 ink=#e0e0e0
-- "t-49" 16 775 44 12 under the bar
-- "Console 46: System: the page" 70 771 304 20 under the bar
-- "in review" 70 793 46 12 under the bar
-- "box" 126 793 19 12 under the bar
-- "0 min" 156 793 29 12 under the bar
-- "t-41" 16 819 44 12 under the bar
-- "Console 45: System: what is running" 70 815 304 20 under the bar
-- "building" 70 837 41 12 under the bar
-- "box" 121 837 19 12 under the bar
-- "0 min" 150 837 29 12 under the bar
-- "t-39" 16 863 44 12 empty
-- "Retry the flaky upload test" 70 859 304 20 empty
-- "waiting on CI" 70 881 68 12 empty
-- "box" 148 881 19 12 empty
-- "0 min" 177 881 29 12 empty
-- "Fuel" 16 913 28 21 empty
-- "0 of 2 run out before their reset" 52 918 322 12 empty
-- "Codex" 16 942 90 20 empty
-- "44% left" 116 946 64 12 empty
-- "resets Fri 00:00" 190 946 82 12 empty
-- "Claude" 16 970 90 20 empty
-- "58% left" 116 974 64 12 empty
-- "resets Mon 09:00" 190 974 92 12 empty
-- "Answers recorded for you" 16 1006 358 21 empty
-- "What roles recorded in your name: each that still holds or waits for you, whatever its age, and the rest from the last 30 days. Nothing here needs you. Press \"Not what I said\" if one is wrong." 16 1043 358 36 empty
-- "Ship t-118 with the flag, or without it?" 28 1107 334 20 empty
-- "Yes, ship it without the flag." 28 1135 334 22 empty
-- "Covers" 28 1165 96 40 empty
-- "merging t-118 without the feature flag, for t-118 only." 136 1165 226 40 empty
-- "Lasts" 28 1213 96 20 empty
-- "Once" 136 1213 226 20 empty
-- "Recorded by" 28 1241 96 20 empty
-- "Surveyor, said 2 Dec 11:13" 136 1241 226 20 empty
-confirm-state-D-118-2 "Holds" 28 1269 334 20 empty
-- "Which disk should nightly backups go to?" 28 1329 334 20 empty
-- "Use the second disk for backups." 28 1357 334 22 empty
-- "Covers" 28 1388 96 40 empty
-- "pointing nightly backups at the second disk." 136 1388 226 40 empty
-- "Lasts" 28 1436 96 20 empty
-- "Once" 136 1436 226 20 empty
-- "Recorded by" 28 1464 96 20 empty
-- "Flywheel, said 28 Nov 21:06" 136 1464 226 20 empty
-- "Not what I said" 28 1492 334 20 empty
+- "box" 28 612 334 20 bg=#202020 ink=#e0e0e0
+- "Lanes" 28 638 64 12 bg=#202020 ink=#808080
+- "Builds" 28 656 64 12 bg=#202020 ink=#808080
+- "Jobs" 28 674 64 12 bg=#202020 ink=#808080
+- "Disk" 28 692 64 14 bg=#202020 ink=#808080
+- "!" 105 693 3 12 bg=#e08080 ink=#202020
+- "9 GB free" 119 693 49 12 bg=#202020 ink=#e0e0e0
+- "Memory" 28 712 64 14 bg=#202020 ink=#808080
+- "!" 105 713 3 12 bg=#e08080 ink=#202020
+- "3 GB free" 119 713 49 12 bg=#202020 ink=#e0e0e0
+- "Worker" 28 732 64 12 bg=#202020 ink=#808080
+- "0.1.0, 4 threads" 100 732 174 12 bg=#202020 ink=#a0a0a0
+- "!" 33 784 3 12 under the bar
+- "mac" 50 780 26 20 under the bar
+- "not connected since 2 Dec 13:15" 84 784 168 12 under the bar
+- "Work" 16 828 35 21 under the bar
+- "3 running, 0 parked, 0 waiting" 59 833 315 12 under the bar
+- "Running 3" 28 859 63 20 empty
+- "Parked 0" 117 859 55 20 empty
+- "Waiting 0" 198 859 58 20 empty
+- "t-49" 16 897 44 12 empty
+- "Console 46: System: the page" 70 893 304 20 empty
+- "in review" 70 915 46 12 empty
+- "box" 126 915 19 12 empty
+- "0 min" 156 915 29 12 empty
+- "t-41" 16 941 44 12 empty
+- "Console 45: System: what is running" 70 937 304 20 empty
+- "building" 70 959 41 12 empty
+- "box" 121 959 19 12 empty
+- "0 min" 150 959 29 12 empty
+- "t-39" 16 985 44 12 empty
+- "Retry the flaky upload test" 70 981 304 20 empty
+- "waiting on CI" 70 1003 68 12 empty
+- "box" 148 1003 19 12 empty
+- "0 min" 177 1003 29 12 empty
+- "Fuel" 16 1035 28 21 empty
+- "0 of 2 run out before their reset" 52 1040 322 12 empty
+- "Codex" 16 1064 90 20 empty
+- "44% left" 116 1068 64 12 empty
+- "resets Fri 00:00" 190 1068 82 12 empty
+- "Claude" 16 1092 90 20 empty
+- "58% left" 116 1096 64 12 empty
+- "resets Mon 09:00" 190 1096 92 12 empty
+- "Answers recorded for you" 16 1128 358 21 empty
+- "What roles recorded in your name: each that still holds or waits for you, whatever its age, and the rest from the last 30 days. Nothing here needs you. Press \"Not what I said\" if one is wrong." 16 1165 358 36 empty
+- "Ship t-118 with the flag, or without it?" 28 1229 334 20 empty
+- "Yes, ship it without the flag." 28 1257 334 22 empty
+- "Covers" 28 1287 96 40 empty
+- "merging t-118 without the feature flag, for t-118 only." 136 1287 226 40 empty
+- "Lasts" 28 1335 96 20 empty
+- "Once" 136 1335 226 20 empty
+- "Recorded by" 28 1363 96 20 empty
+- "Surveyor, said 2 Dec 11:13" 136 1363 226 20 empty
+confirm-state-D-118-2 "Holds" 28 1391 334 20 empty
+- "Which disk should nightly backups go to?" 28 1451 334 20 empty
+- "Use the second disk for backups." 28 1479 334 22 empty
+- "Covers" 28 1510 96 40 empty
+- "pointing nightly backups at the second disk." 136 1510 226 40 empty
+- "Lasts" 28 1558 96 20 empty
+- "Once" 136 1558 226 20 empty
+- "Recorded by" 28 1586 96 20 empty
+- "Flywheel, said 28 Nov 21:06" 136 1586 226 20 empty
+- "Not what I said" 28 1614 334 20 empty
 home-bar "" 0 778 390 66 bg=#202020 ink=#a0a0a0
 bar-home "" 16 786 90 44 bg=#204040 ink=#40a0e0 label="Home"
 - "Home" 45 813 31 12 bg=#204040 ink=#40a0e0

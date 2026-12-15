@@ -724,14 +724,21 @@ fn dots(key: String, used: u32, slots: u32, waiting: u32, what: &str, k: &Kit) -
     if slots == 0 {
         out = out.child(text("none").font(k.ty.small).color(k.c.text_faint));
     }
-    if waiting > 0 {
-        out = out.child(
-            text(format!("+{waiting} waiting"))
-                .font(k.ty.small)
-                .color(k.c.warning.fg),
-        );
-    }
     out
+}
+
+/// A row's waiting column: "+<n> waiting", or empty at the same width while nothing waits, so
+/// its coming and going moves nothing.
+fn waits(waiting: u32, k: &Kit) -> El {
+    let cell = el().w(k.text_size(WAIT_W)).shrink_by(0.0);
+    if waiting == 0 {
+        return cell;
+    }
+    cell.child(
+        text(format!("+{waiting} waiting"))
+            .font(k.ty.small)
+            .color(k.c.warning.fg),
+    )
 }
 
 /// Disk and Memory: a mark and "<n> GB free", bad past the host's floor and watch within twice it.
@@ -792,22 +799,22 @@ fn worker(h: &Host, k: &Kit) -> El {
     out
 }
 
-/// Machines' table columns: each one's name and width.
-const COLS: [(&str, f32); 7] = [
-    ("Machine", 80.0),
-    ("Lanes", 110.0),
-    ("Builds", 80.0),
-    ("Jobs", 90.0),
-    ("Disk", 100.0),
-    ("Memory", 100.0),
-    ("Worker", 150.0),
-];
-/// The gap between the table's columns.
-const COL_GAP: f32 = 8.0;
+/// The page's width from which Fuel's rows keep to one line.
+pub(super) const FUEL_ONE_LINE: f32 = 758.0;
+/// A host card's least width; Machines draws as many columns of cards as fit at it.
+const CARD_MIN: f32 = 300.0;
+/// The gap between host cards.
+const CARD_GAP: f32 = 12.0;
+/// A card's label column, at the default text size.
+const LABEL_W: f32 = 64.0;
+/// A card's waiting column, at the default text size.
+const WAIT_W: f32 = 80.0;
 
-/// The table's width: its columns and the gaps between them.
-pub(super) fn table() -> f32 {
-    COLS.iter().map(|(_, w)| w).sum::<f32>() + COL_GAP * (COLS.len() - 1) as f32
+/// Machines' cards across `width`: how many fit at `CARD_MIN` or more, and each one's width.
+pub(super) fn cards(width: f32) -> (usize, f32) {
+    let n = (((width + CARD_GAP) / (CARD_MIN + CARD_GAP)).floor() as usize).max(1);
+    let w = ((width - CARD_GAP * (n - 1) as f32) / n as f32).floor();
+    (n, w)
 }
 
 /// The page's own width, in points: the main column's, at most `view`'s 860 wide, less its
@@ -822,108 +829,114 @@ pub(super) fn content(pane: f32) -> f32 {
     main.min(super::system::MOST_WIDE) - 32.0
 }
 
-/// Machines: one row per host. A table when the page is wide enough for all its columns; under
-/// that each host's cells wrap under its name.
-fn machines(sys: &client::System, wide: bool, down: Option<i64>, at: i64, k: &Kit) -> El {
-    let mut body = col().w_full().gap(6.0);
-    if wide {
-        let mut head = row().w_full().gap(COL_GAP);
-        for (name, w) in COLS {
-            head = head.child(
-                text(name)
-                    .font(k.ty.small_medium)
-                    .color(k.c.text_faint)
-                    .w(w),
-            );
-        }
-        body = body.child(head);
-    }
+/// Machines: a grid of host cards, as many columns as fit at `CARD_MIN` or more each. A card is
+/// the host's name, then a row per column: the label in a fixed-width column, the value wrapping
+/// to its right, and the waiting column at the row's right.
+fn machines(sys: &client::System, width: f32, down: Option<i64>, at: i64, k: &Kit) -> El {
+    let (_, card_w) = cards(width);
+    let mut grid = row().w_full().flex_wrap().gap(CARD_GAP);
     for h in &sys.hosts {
         let key = format!("machine-{}", h.name);
         let name = text(h.name.clone())
             .font(k.ty.ui_medium)
             .color(k.c.text_base);
+        let card = col()
+            .key(key.clone())
+            .w(card_w)
+            .padding(12.0)
+            .gap(6.0)
+            .radius(8.0)
+            .border(1.0, k.c.border_muted);
         if !h.connected {
             let since = h
                 .since
                 .map_or(String::new(), |t| format!(" since {}", super::when(t)));
-            body = body.child(
-                row()
-                    .key(key)
-                    .w_full()
-                    .gap(8.0)
-                    .center_y()
-                    .flex_wrap()
-                    .child(mark(Mark::Bad, k))
-                    .child(name)
-                    .child(
-                        text(format!("not connected{since}"))
-                            .font(k.ty.small)
-                            .color(k.c.danger.fg)
-                            .wrap(),
-                    ),
+            grid = grid.child(
+                card.child(
+                    row()
+                        .w_full()
+                        .gap(8.0)
+                        .center_y()
+                        .flex_wrap()
+                        .child(mark(Mark::Bad, k))
+                        .child(name)
+                        .child(
+                            text(format!("not connected{since}"))
+                                .font(k.ty.small)
+                                .color(k.c.danger.fg)
+                                .wrap(),
+                        ),
+                ),
             );
             continue;
         }
-        let cells = [
-            dots(
-                format!("{key}-lanes"),
-                h.lanes_busy,
-                h.lanes,
-                h.waiting.lanes,
-                "lane",
-                k,
-            ),
-            dots(
-                format!("{key}-builds"),
-                h.builds_busy,
-                h.builds,
-                h.waiting.builds,
-                "build",
-                k,
-            ),
-            match h.jobs {
-                Some(cap) => dots(
-                    format!("{key}-jobs"),
-                    h.jobs_busy,
-                    cap,
-                    h.waiting.jobs,
-                    "job slot",
+        let rows = [
+            (
+                "Lanes",
+                dots(
+                    format!("{key}-lanes"),
+                    h.lanes_busy,
+                    h.lanes,
+                    h.waiting.lanes,
+                    "lane",
                     k,
                 ),
-                None => text(format!("{} running, no cap", h.jobs_busy))
-                    .font(k.ty.small)
-                    .color(k.c.text_muted),
-            },
-            gauge(h, true, k),
-            gauge(h, false, k),
-            worker(h, k),
+                h.waiting.lanes,
+            ),
+            (
+                "Builds",
+                dots(
+                    format!("{key}-builds"),
+                    h.builds_busy,
+                    h.builds,
+                    h.waiting.builds,
+                    "build",
+                    k,
+                ),
+                h.waiting.builds,
+            ),
+            (
+                "Jobs",
+                match h.jobs {
+                    Some(cap) => dots(
+                        format!("{key}-jobs"),
+                        h.jobs_busy,
+                        cap,
+                        h.waiting.jobs,
+                        "job slot",
+                        k,
+                    ),
+                    None => text(format!("{} running, no cap", h.jobs_busy))
+                        .font(k.ty.small)
+                        .color(k.c.text_muted)
+                        .wrap(),
+                },
+                h.waiting.jobs,
+            ),
+            ("Disk", gauge(h, true, k), 0),
+            ("Memory", gauge(h, false, k), 0),
+            ("Worker", worker(h, k), 0),
         ];
-        if wide {
-            let mut r = row()
-                .key(key)
-                .w_full()
-                .gap(COL_GAP)
-                .center_y()
-                .child(name.w(COLS[0].1));
-            for (cell, (_, w)) in cells.into_iter().zip(COLS.iter().skip(1)) {
-                r = r.child(el().w(*w).child(cell));
-            }
-            body = body.child(r);
-        } else {
-            let mut wrap = row().w_full().flex_wrap().gap(12.0);
-            for (cell, (label, _)) in cells.into_iter().zip(COLS.iter().skip(1)) {
-                wrap = wrap.child(
-                    row()
-                        .gap(6.0)
-                        .center_y()
-                        .child(text(*label).font(k.ty.small).color(k.c.text_faint))
-                        .child(cell),
-                );
-            }
-            body = body.child(col().key(key).w_full().gap(4.0).child(name).child(wrap));
+        let mut card = card.child(name.wrap().w_full());
+        for (label, value, waiting) in rows {
+            card = card.child(
+                row()
+                    .w_full()
+                    .gap(8.0)
+                    .child(
+                        text(label)
+                            .font(k.ty.small)
+                            .color(k.c.text_faint)
+                            .w(k.text_size(LABEL_W))
+                            .shrink_by(0.0),
+                    )
+                    .child(col().grow(1.0).min_w(0.0).child(value.w_full()))
+                    .child(waits(waiting, k)),
+            );
         }
+        grid = grid.child(card);
     }
+    let body = col().w_full().child(grid);
     let n = sys.hosts.len();
     let on = sys.hosts.iter().filter(|h| h.connected).count();
     let summary = if on == n {
@@ -1272,7 +1285,8 @@ pub(super) fn page(
     // While `yardd` does not answer the page is as of its last read: its ages and runways do not
     // run on.
     let now = if down.is_some() { at } else { (device.now)() };
-    let wide = content(device.pane[0]) >= table() && k.text_scale() <= 1.0;
+    let width = content(device.pane[0]);
+    let wide = width >= FUEL_ONE_LINE && k.text_scale() <= 1.0;
     let mut out = vec![status(s, sys, down, now, k)];
     if let Some(note) = &s.note {
         out.push(
@@ -1318,7 +1332,7 @@ pub(super) fn page(
     if down.is_none() {
         out.push(attention_card(sys, now, k));
     }
-    out.push(machines(sys, wide, down, at, k));
+    out.push(machines(sys, width, down, at, k));
     out.push(work(s, sys, now, down, at, device.pane[0] < super::WIDE, k));
     out.push(fuel(sys, now, wide, down, at, k));
     out

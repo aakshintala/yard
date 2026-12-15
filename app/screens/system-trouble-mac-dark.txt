@@ -72,67 +72,66 @@ system-list "" 300 76 900 724 bg=#202020 ink=#e0e0e0
 - "Since 2 Dec 10:06." 372 501 780 12 bg=#202020 ink=#a0a0a0
 - "Machines" 336 537 65 21 bg=#202020 ink=#e0e0e0
 - "1 of 2 connected" 409 542 755 12 bg=#202020 ink=#a0a0a0
-- "Machine" 336 566 80 12 bg=#202020 ink=#808080
-- "Lanes" 424 566 110 12 bg=#202020 ink=#808080
-- "Builds" 542 566 80 12 bg=#202020 ink=#808080
-- "Jobs" 630 566 90 12 bg=#202020 ink=#808080
-- "Disk" 728 566 100 12 bg=#202020 ink=#808080
-- "Memory" 836 566 100 12 bg=#202020 ink=#808080
-- "Worker" 944 566 150 12 bg=#202020 ink=#808080
-- "box" 336 584 80 20 bg=#202020 ink=#e0e0e0
-- "!" 733 588 3 12 bg=#e08080 ink=#202020
-- "9 GB free" 747 588 49 12 bg=#202020 ink=#e0e0e0
-- "!" 841 588 3 12 bg=#e08080 ink=#202020
-- "3 GB free" 855 588 49 12 bg=#202020 ink=#e0e0e0
-- "0.1.0, 4 threads" 944 588 79 12 bg=#202020 ink=#a0a0a0
-- "!" 341 614 3 12 bg=#e08080 ink=#202020
-- "mac" 358 610 26 20 bg=#202020 ink=#e0e0e0
-- "not connected since 2 Dec 13:15" 392 614 168 12 bg=#202020 ink=#e08080
-- "Work" 336 648 35 21 bg=#202020 ink=#e0e0e0
-- "3 running, 0 parked, 0 waiting" 379 652 524 12 bg=#202020 ink=#a0a0a0
-- "Running 3" 924 648 63 20 bg=#202020 ink=#e0e0e0
-- "Parked 0" 1012 648 55 20 bg=#202020 ink=#e0e0e0
-- "Waiting 0" 1094 648 58 20 bg=#202020 ink=#e0e0e0
-- "t-49" 336 686 44 12 bg=#202020 ink=#a0a0a0
-- "Console 46: System: the page" 390 682 650 20 bg=#202020 ink=#e0e0e0
-- "in review" 1050 686 46 12 bg=#202020 ink=#a0a0a0
-- "box" 1106 686 19 12 bg=#202020 ink=#a0a0a0
-- "0 min" 1135 686 29 12 bg=#202020 ink=#a0a0a0
-- "t-41" 336 716 44 12 bg=#202020 ink=#a0a0a0
-- "Console 45: System: what is running" 390 712 655 20 bg=#202020 ink=#e0e0e0
-- "building" 1055 716 41 12 bg=#202020 ink=#a0a0a0
-- "box" 1106 716 19 12 bg=#202020 ink=#a0a0a0
-- "0 min" 1135 716 29 12 bg=#202020 ink=#a0a0a0
-- "t-39" 336 746 44 12 bg=#202020 ink=#a0a0a0
-- "Retry the flaky upload test" 390 742 628 20 bg=#202020 ink=#e0e0e0
-- "waiting on CI" 1028 746 68 12 bg=#202020 ink=#a0a0a0
-- "box" 1106 746 19 12 bg=#202020 ink=#a0a0a0
-- "0 min" 1135 746 29 12 bg=#202020 ink=#a0a0a0
-- "Fuel" 336 782 28 21 bg=#202020 ink=#e0e0e0
-- "0 of 2 run out before their reset" 372 787 792 12 bg=#202020 ink=#a0a0a0
-- "Codex" 336 811 90 20 empty
-- "44% left" 436 815 64 12 empty
-- "resets Fri 00:00" 510 815 82 12 empty
-- "Claude" 336 839 90 20 empty
-- "58% left" 436 843 64 12 empty
-- "resets Mon 09:00" 510 843 92 12 empty
-- "Answers recorded for you" 336 875 828 21 empty
-- "What roles recorded in your name: each that still holds or waits for you, whatever its age, and the rest from the last 30 days. Nothing here needs you. Press \"Not what I said\" if one is wrong." 336 912 828 24 empty
-- "Ship t-118 with the flag, or without it?" 348 964 804 20 empty
-- "Yes, ship it without the flag." 348 992 804 22 empty
-- "Covers" 348 1022 96 20 empty
-- "merging t-118 without the feature flag, for t-118 only." 456 1022 696 20 empty
-- "Lasts" 348 1050 96 20 empty
-- "Once" 456 1050 696 20 empty
-- "Recorded by" 348 1078 96 20 empty
-- "Surveyor, said 2 Dec 11:13" 456 1078 696 20 empty
-confirm-state-D-118-2 "Holds" 348 1106 804 20 empty
-- "Which disk should nightly backups go to?" 348 1166 804 20 empty
-- "Use the second disk for backups." 348 1194 804 22 empty
-- "Covers" 348 1225 96 20 empty
-- "pointing nightly backups at the second disk." 456 1225 696 20 empty
-- "Lasts" 348 1253 96 20 empty
-- "Once" 456 1253 696 20 empty
-- "Recorded by" 348 1281 96 20 empty
-- "Flywheel, said 28 Nov 21:06" 456 1281 696 20 empty
-- "Not what I said" 348 1309 804 20 empty
+- "box" 348 578 384 20 bg=#202020 ink=#e0e0e0
+- "Lanes" 348 604 64 12 bg=#202020 ink=#808080
+- "Builds" 348 622 64 12 bg=#202020 ink=#808080
+- "Jobs" 348 640 64 12 bg=#202020 ink=#808080
+- "Disk" 348 658 64 14 bg=#202020 ink=#808080
+- "!" 425 659 3 12 bg=#e08080 ink=#202020
+- "9 GB free" 439 659 49 12 bg=#202020 ink=#e0e0e0
+- "Memory" 348 678 64 14 bg=#202020 ink=#808080
+- "!" 425 679 3 12 bg=#e08080 ink=#202020
+- "3 GB free" 439 679 49 12 bg=#202020 ink=#e0e0e0
+- "Worker" 348 698 64 12 bg=#202020 ink=#808080
+- "0.1.0, 4 threads" 420 698 224 12 bg=#202020 ink=#a0a0a0
+- "!" 773 582 3 12 bg=#e08080 ink=#202020
+- "mac" 790 578 26 20 bg=#202020 ink=#e0e0e0
+- "not connected since 2 Dec 13:15" 824 582 168 12 bg=#202020 ink=#e08080
+- "Work" 336 740 35 21 bg=#202020 ink=#e0e0e0
+- "3 running, 0 parked, 0 waiting" 379 744 524 12 bg=#202020 ink=#a0a0a0
+- "Running 3" 924 740 63 20 bg=#202020 ink=#e0e0e0
+- "Parked 0" 1012 740 55 20 bg=#202020 ink=#e0e0e0
+- "Waiting 0" 1094 740 58 20 bg=#202020 ink=#e0e0e0
+- "t-49" 336 778 44 12 bg=#202020 ink=#a0a0a0
+- "Console 46: System: the page" 390 774 650 20 bg=#202020 ink=#e0e0e0
+- "in review" 1050 778 46 12 bg=#202020 ink=#a0a0a0
+- "box" 1106 778 19 12 bg=#202020 ink=#a0a0a0
+- "0 min" 1135 778 29 12 bg=#202020 ink=#a0a0a0
+- "t-41" 336 808 44 12 empty
+- "Console 45: System: what is running" 390 804 655 20 empty
+- "building" 1055 808 41 12 empty
+- "box" 1106 808 19 12 empty
+- "0 min" 1135 808 29 12 empty
+- "t-39" 336 838 44 12 empty
+- "Retry the flaky upload test" 390 834 628 20 empty
+- "waiting on CI" 1028 838 68 12 empty
+- "box" 1106 838 19 12 empty
+- "0 min" 1135 838 29 12 empty
+- "Fuel" 336 874 28 21 empty
+- "0 of 2 run out before their reset" 372 879 792 12 empty
+- "Codex" 336 903 90 20 empty
+- "44% left" 436 907 64 12 empty
+- "resets Fri 00:00" 510 907 82 12 empty
+- "Claude" 336 931 90 20 empty
+- "58% left" 436 935 64 12 empty
+- "resets Mon 09:00" 510 935 92 12 empty
+- "Answers recorded for you" 336 967 828 21 empty
+- "What roles recorded in your name: each that still holds or waits for you, whatever its age, and the rest from the last 30 days. Nothing here needs you. Press \"Not what I said\" if one is wrong." 336 1004 828 24 empty
+- "Ship t-118 with the flag, or without it?" 348 1056 804 20 empty
+- "Yes, ship it without the flag." 348 1084 804 22 empty
+- "Covers" 348 1114 96 20 empty
+- "merging t-118 without the feature flag, for t-118 only." 456 1114 696 20 empty
+- "Lasts" 348 1142 96 20 empty
+- "Once" 456 1142 696 20 empty
+- "Recorded by" 348 1170 96 20 empty
+- "Surveyor, said 2 Dec 11:13" 456 1170 696 20 empty
+confirm-state-D-118-2 "Holds" 348 1198 804 20 empty
+- "Which disk should nightly backups go to?" 348 1258 804 20 empty
+- "Use the second disk for backups." 348 1286 804 22 empty
+- "Covers" 348 1317 96 20 empty
+- "pointing nightly backups at the second disk." 456 1317 696 20 empty
+- "Lasts" 348 1345 96 20 empty
+- "Once" 456 1345 696 20 empty
+- "Recorded by" 348 1373 96 20 empty
+- "Flywheel, said 28 Nov 21:06" 456 1373 696 20 empty
+- "Not what I said" 348 1401 804 20 empty

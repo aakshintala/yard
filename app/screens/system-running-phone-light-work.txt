@@ -5,55 +5,55 @@ back "" 16 12 55 24 bg=#e0e0e0 ink=#202020 label="Back"
 - "running" 137 14 47 20 bg=#e0e0e0 ink=#606060
 - "⋯" 353 14 9 20 bg=#e0e0e0 ink=#202020
 system-list "" 0 48 390 730 bg=#e0e0e0 ink=#202020
-- "Yard is running, with 6 things to watch." 38 -83 336 21 empty
-- "✓" 18 -45 10 12 empty
-- "yardd up 6 h 20 min" 35 -45 104 12 empty
-- "✓" 153 -45 10 12 empty
-- "main green" 170 -45 58 12 empty
-- "✓" 242 -45 10 12 empty
-- "backup 0 min ago" 259 -45 93 12 empty
-- "✓" 18 -19 10 12 empty
-- "2 machines connected" 35 -19 118 12 empty
-- "0.1.0, deployed 1 Dec 04:40, 412 MB" 16 10 358 12 cut by the top
-- "!" 33 47 3 12 bg=#a04040 ink=#e0e0e0
-- "mac is past its disk guard" 52 46 310 20 bg=#e0e0e0 ink=#202020
-- "No new lane starts there until it is back under." 52 68 310 12 bg=#e0e0e0 ink=#606060
-- "t-49 is running longer than it should" 52 96 310 20 bg=#e0e0e0 ink=#202020
-- "It holds its lane until it ends." 52 118 310 12 bg=#e0e0e0 ink=#606060
-- "github" 52 146 310 20 bg=#e0e0e0 ink=#202020
-- "Switchyard has it; t-41, t-49 wait on it." 52 168 310 12 bg=#e0e0e0 ink=#606060
-- "Failed: test (run 7 on ubuntu-latest)." 52 196 310 20 bg=#e0e0e0 ink=#202020
-- "Flywheel has it; t-39 wait on it." 52 218 310 12 bg=#e0e0e0 ink=#606060
-- "Design has no daily budget" 52 246 310 20 bg=#e0e0e0 ink=#202020
-- "3 posts to it since 2 Dec 09:50 started nothing." 52 268 310 12 bg=#e0e0e0 ink=#606060
-- "A topic waits for Surveyor to triage it" 52 296 310 20 bg=#e0e0e0 ink=#202020
-- "Since 2 Dec 10:06." 52 318 310 12 bg=#e0e0e0 ink=#606060
-- "Machines" 16 354 65 21 bg=#e0e0e0 ink=#202020
-- "2 connected" 89 359 285 12 bg=#e0e0e0 ink=#606060
-- "box" 16 383 358 20 bg=#e0e0e0 ink=#202020
-- "Lanes" 16 407 31 12 bg=#e0e0e0 ink=#808080
-- "+2 waiting" 97 407 54 12 bg=#e0e0e0 ink=#806000
-- "Builds" 163 407 32 12 bg=#e0e0e0 ink=#808080
-- "Jobs" 232 407 25 12 bg=#e0e0e0 ink=#808080
-- "Disk" 16 431 22 12 bg=#e0e0e0 ink=#808080
-- "not known" 44 431 54 12 bg=#e0e0e0 ink=#808080
-- "Memory" 111 431 43 12 bg=#e0e0e0 ink=#808080
-- "not known" 160 431 54 12 bg=#e0e0e0 ink=#808080
-- "Worker" 226 431 38 12 bg=#e0e0e0 ink=#808080
-- "0.1.0, 4 threads" 270 431 79 12 bg=#e0e0e0 ink=#606060
-- "mac" 16 449 358 20 bg=#e0e0e0 ink=#202020
-- "Lanes" 16 474 31 12 bg=#e0e0e0 ink=#808080
-- "Builds" 84 474 32 12 bg=#e0e0e0 ink=#808080
-- "Jobs" 142 474 25 12 bg=#e0e0e0 ink=#808080
-- "Disk" 204 474 22 12 bg=#e0e0e0 ink=#808080
-- "!" 238 474 3 12 bg=#a04040 ink=#e0e0e0
-- "12 GB free" 252 474 54 12 bg=#e0e0e0 ink=#202020
-- "Memory" 16 507 43 12 bg=#e0e0e0 ink=#808080
-- "✓" 67 507 10 12 bg=#008020 ink=#e0e0e0
-- "6 GB free" 84 507 49 12 bg=#e0e0e0 ink=#202020
-- "Worker" 145 507 38 12 bg=#e0e0e0 ink=#808080
-- "0.1.0, 2 threads" 189 499 139 12 bg=#e0e0e0 ink=#606060
-- "token expires in 3 days" 208 514 120 12 bg=#e0e0e0 ink=#202020
+- "Yard is running, with 6 things to watch." 38 -275 336 21 empty
+- "✓" 18 -237 10 12 empty
+- "yardd up 6 h 20 min" 35 -237 104 12 empty
+- "✓" 153 -237 10 12 empty
+- "main green" 170 -237 58 12 empty
+- "✓" 242 -237 10 12 empty
+- "backup 0 min ago" 259 -237 93 12 empty
+- "✓" 18 -211 10 12 empty
+- "2 machines connected" 35 -211 118 12 empty
+- "0.1.0, deployed 1 Dec 04:40, 412 MB" 16 -182 358 12 empty
+- "!" 33 -145 3 12 empty
+- "mac is past its disk guard" 52 -146 310 20 empty
+- "No new lane starts there until it is back under." 52 -124 310 12 empty
+- "t-49 is running longer than it should" 52 -96 310 20 empty
+- "It holds its lane until it ends." 52 -74 310 12 empty
+- "github" 52 -46 310 20 empty
+- "Switchyard has it; t-41, t-49 wait on it." 52 -24 310 12 empty
+- "Failed: test (run 7 on ubuntu-latest)." 52 4 310 20 cut by the top
+- "Flywheel has it; t-39 wait on it." 52 26 310 12 cut by the top
+- "Design has no daily budget" 52 54 310 20 bg=#e0e0e0 ink=#202020
+- "3 posts to it since 2 Dec 09:50 started nothing." 52 76 310 12 bg=#e0e0e0 ink=#606060
+- "A topic waits for Surveyor to triage it" 52 104 310 20 bg=#e0e0e0 ink=#202020
+- "Since 2 Dec 10:06." 52 126 310 12 bg=#e0e0e0 ink=#606060
+- "Machines" 16 162 65 21 bg=#e0e0e0 ink=#202020
+- "2 connected" 89 167 285 12 bg=#e0e0e0 ink=#606060
+- "box" 28 203 334 20 bg=#e0e0e0 ink=#202020
+- "Lanes" 28 229 64 12 bg=#e0e0e0 ink=#808080
+- "+2 waiting" 282 229 54 12 bg=#e0e0e0 ink=#806000
+- "Builds" 28 247 64 12 bg=#e0e0e0 ink=#808080
+- "Jobs" 28 265 64 12 bg=#e0e0e0 ink=#808080
+- "Disk" 28 283 64 12 bg=#e0e0e0 ink=#808080
+- "not known" 100 283 174 12 bg=#e0e0e0 ink=#808080
+- "Memory" 28 301 64 12 bg=#e0e0e0 ink=#808080
+- "not known" 100 301 174 12 bg=#e0e0e0 ink=#808080
+- "Worker" 28 319 64 12 bg=#e0e0e0 ink=#808080
+- "0.1.0, 4 threads" 100 319 174 12 bg=#e0e0e0 ink=#606060
+- "mac" 28 367 334 20 bg=#e0e0e0 ink=#202020
+- "Lanes" 28 393 64 12 bg=#e0e0e0 ink=#808080
+- "Builds" 28 411 64 12 bg=#e0e0e0 ink=#808080
+- "Jobs" 28 429 64 12 bg=#e0e0e0 ink=#808080
+- "Disk" 28 447 64 14 bg=#e0e0e0 ink=#808080
+- "!" 105 448 3 12 bg=#a04040 ink=#e0e0e0
+- "12 GB free" 119 448 54 12 bg=#e0e0e0 ink=#202020
+- "Memory" 28 467 64 14 bg=#e0e0e0 ink=#808080
+- "✓" 102 468 10 12 bg=#008020 ink=#e0e0e0
+- "6 GB free" 119 468 49 12 bg=#e0e0e0 ink=#202020
+- "Worker" 28 487 64 28 bg=#e0e0e0 ink=#808080
+- "0.1.0, 2 threads" 100 487 174 12 bg=#e0e0e0 ink=#606060
+- "token expires in 3 days" 119 502 120 12 bg=#e0e0e0 ink=#202020
 - "Work" 16 543 35 21 bg=#e0e0e0 ink=#202020
 - "4 running, 2 parked, 3 waiting" 59 548 315 12 bg=#e0e0e0 ink=#606060
 - "Running 4" 28 574 63 20 bg=#e0e0e0 ink=#202020

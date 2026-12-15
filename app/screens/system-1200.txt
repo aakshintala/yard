@@ -41,50 +41,55 @@ system "" 300 28 900 772 bg=#e0e0e0 ink=#202020
 - "running" 374 42 47 20 bg=#e0e0e0 ink=#606060
 - "⋯" 1163 42 9 20 bg=#e0e0e0 ink=#202020
 system-list "" 300 76 900 724 bg=#e0e0e0 ink=#202020
-- "Yard is running, with 6 things to watch." 358 -577 806 21 empty
-- "✓" 338 -539 10 12 empty
-- "yardd up 6 h 20 min" 355 -539 104 12 empty
-- "✓" 473 -539 10 12 empty
-- "main green" 490 -539 58 12 empty
-- "✓" 562 -539 10 12 empty
-- "backup 0 min ago" 579 -539 93 12 empty
-- "✓" 687 -539 10 12 empty
-- "2 machines connected" 703 -539 118 12 empty
-- "0.1.0, deployed 1 Dec 04:40, 412 MB" 336 -510 828 12 empty
-- "!" 353 -473 3 12 empty
-- "mac is past its disk guard" 372 -474 780 20 empty
-- "No new lane starts there until it is back under." 372 -452 780 12 empty
-- "t-49 is running longer than it should" 372 -424 780 20 empty
-- "It holds its lane until it ends." 372 -402 780 12 empty
-- "github" 372 -374 780 20 empty
-- "Switchyard has it; t-41, t-49 wait on it." 372 -352 780 12 empty
-- "Failed: test (run 7 on ubuntu-latest)." 372 -324 780 20 empty
-- "Flywheel has it; t-39 wait on it." 372 -302 780 12 empty
-- "Design has no daily budget" 372 -274 780 20 empty
-- "3 posts to it since 2 Dec 09:50 started nothing." 372 -252 780 12 empty
-- "A topic waits for Surveyor to triage it" 372 -224 780 20 empty
-- "Since 2 Dec 10:06." 372 -202 780 12 empty
-- "Machines" 336 -166 65 21 empty
-- "2 connected" 409 -162 755 12 empty
-- "Machine" 336 -137 80 12 empty
-- "Lanes" 424 -137 110 12 empty
-- "Builds" 542 -137 80 12 empty
-- "Jobs" 630 -137 90 12 empty
-- "Disk" 728 -137 100 12 empty
-- "Memory" 836 -137 100 12 empty
-- "Worker" 944 -137 150 12 empty
-- "box" 336 -119 80 20 empty
-- "+2 waiting" 468 -115 54 12 empty
-- "not known" 728 -115 54 12 empty
-- "not known" 836 -115 54 12 empty
-- "0.1.0, 4 threads" 944 -115 79 12 empty
-- "mac" 336 -89 80 20 empty
-- "!" 733 -85 3 12 empty
-- "12 GB free" 747 -85 54 12 empty
-- "✓" 838 -85 10 12 empty
-- "6 GB free" 855 -85 49 12 empty
-- "0.1.0, 2 threads" 944 -93 139 12 empty
-- "token expires in 3 days" 963 -78 120 12 empty
+- "Yard is running, with 6 things to watch." 358 -677 806 21 empty
+- "✓" 338 -639 10 12 empty
+- "yardd up 6 h 20 min" 355 -639 104 12 empty
+- "✓" 473 -639 10 12 empty
+- "main green" 490 -639 58 12 empty
+- "✓" 562 -639 10 12 empty
+- "backup 0 min ago" 579 -639 93 12 empty
+- "✓" 687 -639 10 12 empty
+- "2 machines connected" 703 -639 118 12 empty
+- "0.1.0, deployed 1 Dec 04:40, 412 MB" 336 -610 828 12 empty
+- "!" 353 -573 3 12 empty
+- "mac is past its disk guard" 372 -574 780 20 empty
+- "No new lane starts there until it is back under." 372 -552 780 12 empty
+- "t-49 is running longer than it should" 372 -524 780 20 empty
+- "It holds its lane until it ends." 372 -502 780 12 empty
+- "github" 372 -474 780 20 empty
+- "Switchyard has it; t-41, t-49 wait on it." 372 -452 780 12 empty
+- "Failed: test (run 7 on ubuntu-latest)." 372 -424 780 20 empty
+- "Flywheel has it; t-39 wait on it." 372 -402 780 12 empty
+- "Design has no daily budget" 372 -374 780 20 empty
+- "3 posts to it since 2 Dec 09:50 started nothing." 372 -352 780 12 empty
+- "A topic waits for Surveyor to triage it" 372 -324 780 20 empty
+- "Since 2 Dec 10:06." 372 -302 780 12 empty
+- "Machines" 336 -266 65 21 empty
+- "2 connected" 409 -262 755 12 empty
+- "box" 348 -225 384 20 empty
+- "Lanes" 348 -199 64 12 empty
+- "+2 waiting" 652 -199 54 12 empty
+- "Builds" 348 -181 64 12 empty
+- "Jobs" 348 -163 64 12 empty
+- "Disk" 348 -145 64 12 empty
+- "not known" 420 -145 224 12 empty
+- "Memory" 348 -127 64 12 empty
+- "not known" 420 -127 224 12 empty
+- "Worker" 348 -109 64 12 empty
+- "0.1.0, 4 threads" 420 -109 224 12 empty
+- "mac" 768 -225 384 20 empty
+- "Lanes" 768 -199 64 12 empty
+- "Builds" 768 -181 64 12 empty
+- "Jobs" 768 -163 64 12 empty
+- "Disk" 768 -145 64 14 empty
+- "!" 845 -144 3 12 empty
+- "12 GB free" 859 -144 54 12 empty
+- "Memory" 768 -125 64 14 empty
+- "✓" 842 -124 10 12 empty
+- "6 GB free" 859 -124 49 12 empty
+- "Worker" 768 -105 64 28 empty
+- "0.1.0, 2 threads" 840 -105 224 12 empty
+- "token expires in 3 days" 859 -90 120 12 empty
 - "Work" 336 -48 35 21 empty
 - "4 running, 2 parked, 3 waiting" 379 -43 524 12 empty
 - "Running 4" 924 -47 63 20 empty

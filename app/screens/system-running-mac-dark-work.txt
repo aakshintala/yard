@@ -41,128 +41,133 @@ system "" 300 28 900 772 bg=#202020 ink=#e0e0e0
 - "running" 374 42 47 20 bg=#202020 ink=#a0a0a0
 - "⋯" 1163 42 9 20 bg=#202020 ink=#e0e0e0
 system-list "" 300 76 900 724 bg=#202020 ink=#e0e0e0
-- "Yard is running, with 6 things to watch." 358 76 806 21 bg=#202020 ink=#e0e0e0
-- "✓" 338 114 10 12 bg=#60c080 ink=#202020
-- "yardd up 6 h 20 min" 355 114 104 12 bg=#202020 ink=#e0e0e0
-- "✓" 473 114 10 12 bg=#60c080 ink=#202020
-- "main green" 490 114 58 12 bg=#202020 ink=#e0e0e0
-- "✓" 562 114 10 12 bg=#60c080 ink=#202020
-- "backup 0 min ago" 579 114 93 12 bg=#202020 ink=#e0e0e0
-- "✓" 687 114 10 12 bg=#60c080 ink=#202020
-- "2 machines connected" 703 114 118 12 bg=#202020 ink=#e0e0e0
-- "0.1.0, deployed 1 Dec 04:40, 412 MB" 336 143 828 12 bg=#202020 ink=#808080
-- "!" 353 180 3 12 bg=#e08080 ink=#202020
-- "mac is past its disk guard" 372 179 780 20 bg=#202020 ink=#e0e0e0
-- "No new lane starts there until it is back under." 372 201 780 12 bg=#202020 ink=#a0a0a0
-- "t-49 is running longer than it should" 372 229 780 20 bg=#202020 ink=#e0e0e0
-- "It holds its lane until it ends." 372 251 780 12 bg=#202020 ink=#a0a0a0
-- "github" 372 279 780 20 bg=#202020 ink=#e0e0e0
-- "Switchyard has it; t-41, t-49 wait on it." 372 301 780 12 bg=#202020 ink=#a0a0a0
-- "Failed: test (run 7 on ubuntu-latest)." 372 329 780 20 bg=#202020 ink=#e0e0e0
-- "Flywheel has it; t-39 wait on it." 372 351 780 12 bg=#202020 ink=#a0a0a0
-- "Design has no daily budget" 372 379 780 20 bg=#202020 ink=#e0e0e0
-- "3 posts to it since 2 Dec 09:50 started nothing." 372 401 780 12 bg=#202020 ink=#a0a0a0
-- "A topic waits for Surveyor to triage it" 372 429 780 20 bg=#202020 ink=#e0e0e0
-- "Since 2 Dec 10:06." 372 451 780 12 bg=#202020 ink=#a0a0a0
-- "Machines" 336 487 65 21 bg=#202020 ink=#e0e0e0
-- "2 connected" 409 492 755 12 bg=#202020 ink=#a0a0a0
-- "Machine" 336 516 80 12 bg=#202020 ink=#808080
-- "Lanes" 424 516 110 12 bg=#202020 ink=#808080
-- "Builds" 542 516 80 12 bg=#202020 ink=#808080
-- "Jobs" 630 516 90 12 bg=#202020 ink=#808080
-- "Disk" 728 516 100 12 bg=#202020 ink=#808080
-- "Memory" 836 516 100 12 bg=#202020 ink=#808080
-- "Worker" 944 516 150 12 bg=#202020 ink=#808080
-- "box" 336 534 80 20 bg=#202020 ink=#e0e0e0
-- "+2 waiting" 468 538 54 12 bg=#202020 ink=#e0a020
-- "not known" 728 538 54 12 bg=#202020 ink=#808080
-- "not known" 836 538 54 12 bg=#202020 ink=#808080
-- "0.1.0, 4 threads" 944 538 79 12 bg=#202020 ink=#a0a0a0
-- "mac" 336 564 80 20 bg=#202020 ink=#e0e0e0
-- "!" 733 568 3 12 bg=#e08080 ink=#202020
-- "12 GB free" 747 568 54 12 bg=#202020 ink=#e0e0e0
-- "✓" 838 568 10 12 bg=#60c080 ink=#202020
-- "6 GB free" 855 568 49 12 bg=#202020 ink=#e0e0e0
-- "0.1.0, 2 threads" 944 560 139 12 bg=#202020 ink=#a0a0a0
-- "token expires in 3 days" 963 575 120 12 bg=#202020 ink=#e0e0e0
-- "Work" 336 606 35 21 bg=#202020 ink=#e0e0e0
-- "4 running, 2 parked, 3 waiting" 379 610 524 12 bg=#202020 ink=#a0a0a0
-- "Running 4" 924 606 63 20 bg=#202020 ink=#e0e0e0
-- "Parked 2" 1013 606 55 20 bg=#202020 ink=#e0e0e0
-- "Waiting 3" 1094 606 58 20 bg=#202020 ink=#e0e0e0
-- "t-41" 336 644 44 12 bg=#202020 ink=#a0a0a0
-- "Console 45: System: what is running" 390 640 655 20 bg=#202020 ink=#e0e0e0
-- "building" 1055 644 41 12 bg=#202020 ink=#a0a0a0
-- "box" 1106 644 19 12 bg=#202020 ink=#a0a0a0
-- "0 min" 1135 644 29 12 bg=#202020 ink=#a0a0a0
-- "t-49" 336 674 44 12 bg=#202020 ink=#a0a0a0
-- "Console 46: System: the page" 390 670 650 20 bg=#202020 ink=#e0e0e0
-- "in review" 1050 674 46 12 bg=#202020 ink=#a0a0a0
-- "box" 1106 674 19 12 bg=#202020 ink=#a0a0a0
-- "0 min" 1135 674 29 12 bg=#202020 ink=#a0a0a0
-- "t-39" 336 704 44 12 bg=#202020 ink=#a0a0a0
-- "Retry the flaky upload test" 390 700 628 20 bg=#202020 ink=#e0e0e0
-- "waiting on CI" 1028 704 68 12 bg=#202020 ink=#a0a0a0
-- "box" 1106 704 19 12 bg=#202020 ink=#a0a0a0
-- "0 min" 1135 704 29 12 bg=#202020 ink=#a0a0a0
-- "t-44" 336 734 44 12 bg=#202020 ink=#a0a0a0
-- "Lane cap per host" 390 730 573 20 bg=#202020 ink=#e0e0e0
-- "fixing 2 review findings" 973 734 121 12 bg=#202020 ink=#a0a0a0
-- "mac" 1103 734 22 12 bg=#202020 ink=#a0a0a0
-- "0 min" 1135 734 29 12 bg=#202020 ink=#a0a0a0
-- "Fuel" 336 770 28 21 bg=#202020 ink=#e0e0e0
-- "0 of 4 run out before their reset" 372 775 792 12 bg=#202020 ink=#a0a0a0
-- "Codex" 336 799 90 20 bg=#202020 ink=#202020
-- "31% left" 436 803 64 12 empty
-- "resets Fri 00:00" 510 803 82 12 empty
-- "Claude" 336 827 90 20 empty
-- "58% left" 436 831 64 12 empty
-- "resets Mon 09:00" 510 831 92 12 empty
-- "OpenCode" 336 855 90 20 empty
-- "74% left" 436 859 64 12 empty
-- "resets in 3 h" 510 859 64 12 empty
-- "Muse" 336 883 90 20 empty
-- "88% left" 436 887 64 12 empty
-- "resets Dec 14" 510 887 70 12 empty
-- "Answers recorded for you" 336 919 828 21 empty
-- "What roles recorded in your name: each that still holds or waits for you, whatever its age, and the rest from the last 30 days. One waits for you to confirm what was recorded. Press \"Not what I said\" if one is wrong." 336 956 828 24 empty
-confirm-D-131-1 "" 336 996 828 190 empty
-- "May I rotate the deploy key for the docs repo?" 348 1008 804 20 empty
-- "Yes, rotate the deploy key." 348 1036 804 22 empty
-- "Covers" 348 1066 96 20 empty
-- "rotating the docs repo's deploy key, once. Keep list: credentials." 456 1066 696 20 empty
-- "Lasts" 348 1094 96 20 empty
-- "Once" 456 1094 696 20 empty
-- "Recorded by" 348 1122 96 20 empty
-- "Coordinator, said 2 Dec 11:30" 456 1122 696 20 empty
-confirm-D-131-1-yes "" 348 1150 74 24 empty label="Confirm: Yes, rotate the deploy key."
-- "Confirm" 360 1152 50 20 empty
-confirm-D-131-1-no "" 430 1150 116 24 empty label="Not what I said: Yes, rotate the deploy key."
-- "Not what I said" 442 1152 92 20 empty
-- "Ship t-118 with the flag, or without it?" 348 1214 804 20 empty
-- "Yes, ship it without the flag." 348 1242 804 22 empty
-- "Covers" 348 1273 96 20 empty
-- "merging t-118 without the feature flag, for t-118 only." 456 1273 696 20 empty
-- "Lasts" 348 1301 96 20 empty
-- "Once" 456 1301 696 20 empty
-- "Recorded by" 348 1329 96 20 empty
-- "Surveyor, said 2 Dec 11:13" 456 1329 696 20 empty
-confirm-state-D-118-2 "Holds" 348 1357 804 20 empty
-- "Which disk should nightly backups go to?" 348 1417 804 20 empty
-- "Use the second disk for backups." 348 1445 804 22 empty
-- "Covers" 348 1475 96 20 empty
-- "pointing nightly backups at the second disk." 456 1475 696 20 empty
-- "Lasts" 348 1503 96 20 empty
-- "Once" 456 1503 696 20 empty
-- "Recorded by" 348 1531 96 20 empty
-- "Flywheel, said 28 Nov 21:06" 456 1531 696 20 empty
-- "Not what I said" 348 1559 804 20 empty
-- "Do docs-only tickets need your look before merging?" 348 1619 804 20 empty
-- "From now on, \u{2066}docs-only\u{2069} tickets merge on green without asking me." 348 1647 804 22 empty
-- "Covers" 348 1678 96 20 empty
-- "merging docs-only tickets once their checks are green." 456 1678 696 20 empty
-- "Lasts" 348 1706 96 20 empty
-- "Standing, until the docs move to their own repo" 456 1706 696 20 empty
-- "Recorded by" 348 1734 96 20 empty
-- "Surveyor, said 10 Sep 00:26" 456 1734 696 20 empty
-- "Holds" 348 1762 804 20 empty
+- "Yard is running, with 6 things to watch." 358 22 806 21 cut by the top
+- "✓" 338 60 10 12 cut by the top
+- "yardd up 6 h 20 min" 355 60 104 12 cut by the top
+- "✓" 473 60 10 12 cut by the top
+- "main green" 490 60 58 12 cut by the top
+- "✓" 562 60 10 12 cut by the top
+- "backup 0 min ago" 579 60 93 12 cut by the top
+- "✓" 687 60 10 12 cut by the top
+- "2 machines connected" 703 60 118 12 cut by the top
+- "0.1.0, deployed 1 Dec 04:40, 412 MB" 336 89 828 12 bg=#202020 ink=#808080
+- "!" 353 126 3 12 bg=#e08080 ink=#202020
+- "mac is past its disk guard" 372 125 780 20 bg=#202020 ink=#e0e0e0
+- "No new lane starts there until it is back under." 372 147 780 12 bg=#202020 ink=#a0a0a0
+- "t-49 is running longer than it should" 372 175 780 20 bg=#202020 ink=#e0e0e0
+- "It holds its lane until it ends." 372 197 780 12 bg=#202020 ink=#a0a0a0
+- "github" 372 225 780 20 bg=#202020 ink=#e0e0e0
+- "Switchyard has it; t-41, t-49 wait on it." 372 247 780 12 bg=#202020 ink=#a0a0a0
+- "Failed: test (run 7 on ubuntu-latest)." 372 275 780 20 bg=#202020 ink=#e0e0e0
+- "Flywheel has it; t-39 wait on it." 372 297 780 12 bg=#202020 ink=#a0a0a0
+- "Design has no daily budget" 372 325 780 20 bg=#202020 ink=#e0e0e0
+- "3 posts to it since 2 Dec 09:50 started nothing." 372 347 780 12 bg=#202020 ink=#a0a0a0
+- "A topic waits for Surveyor to triage it" 372 375 780 20 bg=#202020 ink=#e0e0e0
+- "Since 2 Dec 10:06." 372 397 780 12 bg=#202020 ink=#a0a0a0
+- "Machines" 336 433 65 21 bg=#202020 ink=#e0e0e0
+- "2 connected" 409 438 755 12 bg=#202020 ink=#a0a0a0
+- "box" 348 474 384 20 bg=#202020 ink=#e0e0e0
+- "Lanes" 348 500 64 12 bg=#202020 ink=#808080
+- "+2 waiting" 652 500 54 12 bg=#202020 ink=#e0a020
+- "Builds" 348 518 64 12 bg=#202020 ink=#808080
+- "Jobs" 348 536 64 12 bg=#202020 ink=#808080
+- "Disk" 348 554 64 12 bg=#202020 ink=#808080
+- "not known" 420 554 224 12 bg=#202020 ink=#808080
+- "Memory" 348 572 64 12 bg=#202020 ink=#808080
+- "not known" 420 572 224 12 bg=#202020 ink=#808080
+- "Worker" 348 590 64 12 bg=#202020 ink=#808080
+- "0.1.0, 4 threads" 420 590 224 12 bg=#202020 ink=#a0a0a0
+- "mac" 768 474 384 20 bg=#202020 ink=#e0e0e0
+- "Lanes" 768 500 64 12 bg=#202020 ink=#808080
+- "Builds" 768 518 64 12 bg=#202020 ink=#808080
+- "Jobs" 768 536 64 12 bg=#202020 ink=#808080
+- "Disk" 768 554 64 14 bg=#202020 ink=#808080
+- "!" 845 555 3 12 bg=#e08080 ink=#202020
+- "12 GB free" 859 555 54 12 bg=#202020 ink=#e0e0e0
+- "Memory" 768 574 64 14 bg=#202020 ink=#808080
+- "✓" 842 575 10 12 bg=#60c080 ink=#202020
+- "6 GB free" 859 575 49 12 bg=#202020 ink=#e0e0e0
+- "Worker" 768 594 64 28 bg=#202020 ink=#808080
+- "0.1.0, 2 threads" 840 594 224 12 bg=#202020 ink=#a0a0a0
+- "token expires in 3 days" 859 609 120 12 bg=#202020 ink=#e0e0e0
+- "Work" 336 652 35 21 bg=#202020 ink=#e0e0e0
+- "4 running, 2 parked, 3 waiting" 379 656 524 12 bg=#202020 ink=#a0a0a0
+- "Running 4" 924 652 63 20 bg=#202020 ink=#e0e0e0
+- "Parked 2" 1013 652 55 20 bg=#202020 ink=#e0e0e0
+- "Waiting 3" 1094 652 58 20 bg=#202020 ink=#e0e0e0
+- "t-41" 336 690 44 12 bg=#202020 ink=#a0a0a0
+- "Console 45: System: what is running" 390 686 655 20 bg=#202020 ink=#e0e0e0
+- "building" 1055 690 41 12 bg=#202020 ink=#a0a0a0
+- "box" 1106 690 19 12 bg=#202020 ink=#a0a0a0
+- "0 min" 1135 690 29 12 bg=#202020 ink=#a0a0a0
+- "t-49" 336 720 44 12 bg=#202020 ink=#a0a0a0
+- "Console 46: System: the page" 390 716 650 20 bg=#202020 ink=#e0e0e0
+- "in review" 1050 720 46 12 bg=#202020 ink=#a0a0a0
+- "box" 1106 720 19 12 bg=#202020 ink=#a0a0a0
+- "0 min" 1135 720 29 12 bg=#202020 ink=#a0a0a0
+- "t-39" 336 750 44 12 bg=#202020 ink=#a0a0a0
+- "Retry the flaky upload test" 390 746 628 20 bg=#202020 ink=#e0e0e0
+- "waiting on CI" 1028 750 68 12 bg=#202020 ink=#a0a0a0
+- "box" 1106 750 19 12 bg=#202020 ink=#a0a0a0
+- "0 min" 1135 750 29 12 bg=#202020 ink=#a0a0a0
+- "t-44" 336 780 44 12 bg=#202020 ink=#a0a0a0
+- "Lane cap per host" 390 776 573 20 bg=#202020 ink=#e0e0e0
+- "fixing 2 review findings" 973 780 121 12 bg=#202020 ink=#a0a0a0
+- "mac" 1103 780 22 12 bg=#202020 ink=#a0a0a0
+- "0 min" 1135 780 29 12 bg=#202020 ink=#a0a0a0
+- "Fuel" 336 816 28 21 empty
+- "0 of 4 run out before their reset" 372 821 792 12 empty
+- "Codex" 336 845 90 20 empty
+- "31% left" 436 849 64 12 empty
+- "resets Fri 00:00" 510 849 82 12 empty
+- "Claude" 336 873 90 20 empty
+- "58% left" 436 877 64 12 empty
+- "resets Mon 09:00" 510 877 92 12 empty
+- "OpenCode" 336 901 90 20 empty
+- "74% left" 436 905 64 12 empty
+- "resets in 3 h" 510 905 64 12 empty
+- "Muse" 336 929 90 20 empty
+- "88% left" 436 933 64 12 empty
+- "resets Dec 14" 510 933 70 12 empty
+- "Answers recorded for you" 336 965 828 21 empty
+- "What roles recorded in your name: each that still holds or waits for you, whatever its age, and the rest from the last 30 days. One waits for you to confirm what was recorded. Press \"Not what I said\" if one is wrong." 336 1002 828 24 empty
+confirm-D-131-1 "" 336 1042 828 190 empty
+- "May I rotate the deploy key for the docs repo?" 348 1054 804 20 empty
+- "Yes, rotate the deploy key." 348 1082 804 22 empty
+- "Covers" 348 1112 96 20 empty
+- "rotating the docs repo's deploy key, once. Keep list: credentials." 456 1112 696 20 empty
+- "Lasts" 348 1140 96 20 empty
+- "Once" 456 1140 696 20 empty
+- "Recorded by" 348 1168 96 20 empty
+- "Coordinator, said 2 Dec 11:30" 456 1168 696 20 empty
+confirm-D-131-1-yes "" 348 1196 74 24 empty label="Confirm: Yes, rotate the deploy key."
+- "Confirm" 360 1198 50 20 empty
+confirm-D-131-1-no "" 430 1196 116 24 empty label="Not what I said: Yes, rotate the deploy key."
+- "Not what I said" 442 1198 92 20 empty
+- "Ship t-118 with the flag, or without it?" 348 1260 804 20 empty
+- "Yes, ship it without the flag." 348 1288 804 22 empty
+- "Covers" 348 1319 96 20 empty
+- "merging t-118 without the feature flag, for t-118 only." 456 1319 696 20 empty
+- "Lasts" 348 1347 96 20 empty
+- "Once" 456 1347 696 20 empty
+- "Recorded by" 348 1375 96 20 empty
+- "Surveyor, said 2 Dec 11:13" 456 1375 696 20 empty
+confirm-state-D-118-2 "Holds" 348 1403 804 20 empty
+- "Which disk should nightly backups go to?" 348 1463 804 20 empty
+- "Use the second disk for backups." 348 1491 804 22 empty
+- "Covers" 348 1521 96 20 empty
+- "pointing nightly backups at the second disk." 456 1521 696 20 empty
+- "Lasts" 348 1549 96 20 empty
+- "Once" 456 1549 696 20 empty
+- "Recorded by" 348 1577 96 20 empty
+- "Flywheel, said 28 Nov 21:06" 456 1577 696 20 empty
+- "Not what I said" 348 1605 804 20 empty
+- "Do docs-only tickets need your look before merging?" 348 1665 804 20 empty
+- "From now on, \u{2066}docs-only\u{2069} tickets merge on green without asking me." 348 1693 804 22 empty
+- "Covers" 348 1724 96 20 empty
+- "merging docs-only tickets once their checks are green." 456 1724 696 20 empty
+- "Lasts" 348 1752 96 20 empty
+- "Standing, until the docs move to their own repo" 456 1752 696 20 empty
+- "Recorded by" 348 1780 96 20 empty
+- "Surveyor, said 10 Sep 00:26" 456 1780 696 20 empty
+- "Holds" 348 1808 804 20 empty

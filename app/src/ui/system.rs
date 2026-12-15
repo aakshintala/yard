@@ -743,6 +743,31 @@ mod tests {
         }
     }
 
+    #[test]
+    fn machines_with_18_lanes_and_14_waiting_overlap_no_other_frame() {
+        let mut system: Value = serde_json::from_str(SYSTEM).unwrap();
+        system["hosts"][0]["lanes"] = json!(18);
+        system["hosts"][0]["lanes_busy"] = json!(18);
+        system["hosts"][0]["waiting"]["lanes"] = json!(14);
+        let fake = Arc::new(Fake::console());
+        fake.serve("/api/system", system.to_string());
+        let rt = opened(&fake);
+        let rects: Vec<(String, [f32; 4])> = ["lanes", "builds", "jobs"]
+            .iter()
+            .map(|c| {
+                let key = format!("machine-box-{c}");
+                let e = rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key.as_str())).expect(&key);
+                (key, e.rect)
+            })
+            .collect();
+        for (i, (ka, a)) in rects.iter().enumerate() {
+            for (kb, b) in rects.iter().skip(i + 1) {
+                let apart = a[0] + a[2] <= b[0] + 0.5 || b[0] + b[2] <= a[0] + 0.5 || a[1] + a[3] <= b[1] + 0.5 || b[1] + b[3] <= a[1] + 0.5;
+                assert!(apart, "{ka} {a:?} overlaps {kb} {b:?}");
+            }
+        }
+    }
+
     fn system_with(state: &str) -> String {
         let mut system: Value = serde_json::from_str(SYSTEM).unwrap();
         system["recorded_answers"][0]["state"] = json!(state);
