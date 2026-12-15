@@ -1,10 +1,10 @@
 home "" 0 28 899 706 bg=#e0e0e0 ink=#202020
+home-list "" 0 28 899 706 bg=#e0e0e0 ink=#202020
 home-title "Yard" 16 40 61 34 bg=#e0e0e0 ink=#202020
 home-health "" 85 50 14 14 bg=#008020 ink=#e0e0e0 label="Yard running"
 - "✓" 88 51 10 12 bg=#008020 ink=#e0e0e0
 home-settings "" 850 45 33 24 bg=#e0e0e0 ink=#202020 label="Settings"
 - "⚙" 862 47 9 20 bg=#e0e0e0 ink=#202020
-home-list "" 0 82 899 652 bg=#e0e0e0 ink=#202020
 - "Channels" 0 82 899 32 bg=#e0e0e0 ink=#808080
 - "#" 16 122 22 20 bg=#e0e0e0 ink=#808080
 - "General" 48 122 820 20 bg=#e0e0e0 ink=#202020

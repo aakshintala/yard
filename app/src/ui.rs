@@ -451,6 +451,7 @@ fn poll(st: &mut State, now: f64, tx: &mut Tx) -> bool {
         home::refresh(st);
         changed = true;
     }
+    changed |= home::title_moved(st);
     changed |= home::open_kept(st);
     match st.due {
         Some(due) if now >= due => {

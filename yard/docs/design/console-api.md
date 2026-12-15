@@ -273,6 +273,8 @@ Every open ticket plus the tickets closed today. Fixture: `fixtures/tickets.json
 
 An open ticket that is blocked and unclaimed is in none of the groups and is left out.
 
+The app's open count on the Tickets row is the tickets here that are not `done`, plus each `waiting[]` entry of `GET /api/system` with `kind` `blocker` that is not in `tickets[]`: the open, blocked and unclaimed tickets this list leaves out. The app reads both with its Home lists and keeps the last count while either fails.
+
 Priority is shown in one place: the "urgent" chip on a Tickets row while `priority_effective` is `urgent` ("The Tickets place" under "Tickets"). Its tooltip and accessible name say why, first that applies: the ticket's own `urgent`, "set by <by>: <why>"; its mark, "marked as the fix for main by <role>: <why>"; or the ticket in `priority_from`. No "low" or "fixes main" chip is drawn, and the console has no priority write: a role sets it with `yard ticket priority` (order.md, on priority).
 
 ### GET /api/tickets/{id}

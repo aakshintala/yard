@@ -35,6 +35,8 @@ pub struct Home {
     reading: Option<u64>,
     /// The list's scroll offset, set as it scrolls: below zero is a pull past the top.
     pull: Rc<Cell<f32>>,
+    /// The large "Yard" is under the top, so the pill shows; set from `pull` each frame.
+    pill: bool,
     /// A pull reads once, and again only after the list is back at the top.
     armed: bool,
     /// The list's height, as last laid out.
@@ -75,6 +77,7 @@ impl Home {
             read,
             reading: None,
             pull: Rc::default(),
+            pill: false,
             armed: true,
             height: 0.0,
             down: false,
@@ -212,6 +215,21 @@ pub(super) fn tick_nav(st: &mut State) -> bool {
     true
 }
 
+/// The open tickets: those of `GET /api/tickets` that are not done, and the tickets that read
+/// leaves out, an open one blocked and unclaimed, which `GET /api/system` lists as waiting on a
+/// `blocker` (console-api.md, "GET /api/tickets"). `None` when either read fails.
+fn open_tickets(fetch: &dyn crate::client::Fetch, origin: &str) -> Option<u32> {
+    let all = crate::client::tickets::get(fetch, origin).ok()?;
+    let system = crate::client::system::get(fetch, origin).ok()?;
+    let open = all.iter().filter(|t| t.group != "done").count();
+    let blocked = system
+        .waiting
+        .iter()
+        .filter(|w| w.kind == "blocker" && !all.iter().any(|t| t.id == w.ticket))
+        .count();
+    Some((open + blocked) as u32)
+}
+
 /// Reads the lists again and changes nothing drawn until the answer lands. The nav is the read
 /// that must answer; Needs you and the tickets count keep what they showed when theirs fails.
 fn reread(st: &mut State) {
@@ -227,9 +245,7 @@ fn reread(st: &mut State) {
         Ok(Lists {
             nav,
             needs: needs_you::get(fetch, origin).ok(),
-            tickets: crate::client::tickets::get(fetch, origin)
-                .ok()
-                .map(|all| all.iter().filter(|t| t.group != "done").count() as u32),
+            tickets: open_tickets(fetch, origin),
         })
     };
     super::read(st, origin, get, |st, _, answer| {
@@ -264,6 +280,16 @@ fn reread(st: &mut State) {
             Err(_) => home.read = Read::Failed,
         }
     });
+}
+
+/// Whether the large "Yard" has gone under the top, or come back, since the last frame: the pill
+/// shows and hides with it. Whether the view is to be drawn again.
+pub(super) fn title_moved(st: &mut State) -> bool {
+    let Some(home) = find(st) else {
+        return false;
+    };
+    let gone = home.pull.get() > TITLE_GONE;
+    std::mem::replace(&mut home.pill, gone) != gone
 }
 
 /// Whether the list was pulled past the top since the last frame: reads once per pull.
@@ -364,8 +390,8 @@ fn health_dot(health: Option<Health>, k: &Kit) -> El {
     use super::system_page::{Mark, mark};
     let (m, word) = match health {
         None => (Mark::Good, "Running"),
-        Some(Health::Paused) => (Mark::Paused, "Paused"),
-        Some(Health::Down) => (Mark::Bad, "Down"),
+        Some(Health::Paused) => (Health::Paused.mark(), "Paused"),
+        Some(Health::Down) => (Health::Down.mark(), "Down"),
     };
     let mut out = row()
         .key("home-health")
@@ -527,6 +553,8 @@ pub(super) fn keep_place(st: &mut State, screen: &Screen) {
         },
         Screen::System(_) => "system".to_owned(),
         Screen::Needs(_) => "inbox".to_owned(),
+        Screen::Stub(s) if s.name == "Tickets" => "tickets".to_owned(),
+        Screen::Stub(s) if s.name == "Reports" => "reports".to_owned(),
         _ => return,
     };
     let _ = st.prefs.set(PLACE, &kept);
@@ -535,17 +563,12 @@ pub(super) fn keep_place(st: &mut State, screen: &Screen) {
 /// From 900 points, with nothing open beside the left column: opens the place the owner last had
 /// open, or General on first run or when that place is gone (console-api.md, "The Mac's shell,
 /// from 900px"). Once per launch, at the first frame after the lists land while the window is
-/// wide; a place the owner opened first stands for it. Returns whether it opened one.
+/// wide; while a screen is open over Home, such as Settings, it waits for Back. Returns whether it opened one.
 pub(super) fn open_kept(st: &mut State) -> bool {
     if st.width.get() < super::WIDE {
         return false;
     }
     if st.depth() != 1 {
-        if let Some(home) = find(st)
-            && matches!(home.read, Read::Ready(_))
-        {
-            home.opened = true;
-        }
         return false;
     }
     let kept = st.prefs.get::<String>(PLACE).unwrap_or_default();
@@ -579,6 +602,8 @@ pub(super) fn open_kept(st: &mut State) -> bool {
     match kept.as_str() {
         "system" => super::system::open(st),
         "inbox" if lists.needs.is_some() => open_needs(st),
+        "tickets" => open_stub("Tickets".into())(st),
+        "reports" => open_stub("Reports".into())(st),
         _ => channel::open(st, place.unwrap_or(general)),
     }
     true
@@ -819,6 +844,14 @@ impl Health {
         }
     }
 
+    /// The status mark beside Yard and on the System row (console-api.md, "One set of status marks").
+    pub(super) fn mark(self) -> super::system_page::Mark {
+        match self {
+            Health::Paused => super::system_page::Mark::Paused,
+            Health::Down => super::system_page::Mark::Bad,
+        }
+    }
+
     pub fn word(self) -> &'static str {
         match self {
             Health::Paused => "paused",
@@ -868,7 +901,7 @@ fn yard(lists: Option<&Lists>, health: Option<Health>, k: &Kit) -> El {
     if let Some(h) = health {
         let colour = h.colour(k);
         system = system
-            .child(el().w(8.0).h(8.0).radius(4.0).fill(colour).a11y_hidden())
+            .child(super::system_page::mark(h.mark(), k).a11y_hidden())
             .child(text(h.word()).font(k.ty.small).color(colour).a11y_hidden());
     }
     let reports = press_row("home-reports".into(), "Reports".into(), open_stub("Reports".into()))
@@ -933,24 +966,51 @@ pub fn view(home: &Home, k: &Kit, _back: bool, device: &Device) -> El {
         (None, Read::Ready(lists)) => col()
             .w_full()
             .pb(foot)
+            .child(header(home, true, k))
             .child(channels(&lists.nav, k))
             .child(direct(&lists.nav, k))
             .child(yard(Some(lists), health, k)),
         // Down, with no lists to draw: the System row stays the way to System.
         (Some(note), _) if health.is_some() => {
-            col().w_full().pb(foot).child(note).child(yard(None, health, k))
+            col()
+                .w_full()
+                .pb(foot)
+                .child(header(home, true, k))
+                .child(note)
+                .child(yard(None, health, k))
         }
-        (Some(note), _) => note,
+        (Some(note), _) => col().w_full().child(header(home, true, k)).child(note),
         _ => unreachable!("not_ready covers the other reads"),
     };
     col()
         .key("home")
         .w_full()
         .h_full()
-        .child(header(home, true, k))
         .children(warning(device, k))
         .child(list(home, body))
+        .children(home.pill.then(|| yard_pill(k)))
         .child(new_thread(k))
+}
+
+/// How far the list scrolls before the large "Yard" is under the top, in points.
+const TITLE_GONE: f32 = 46.0;
+
+/// The pill on the left once "Yard" has scrolled under the top: Yard's mark and "Yard". It does
+/// nothing when tapped (console-api.md, "The phone, under 900px", Home).
+fn yard_pill(k: &Kit) -> El {
+    row()
+        .key("home-pill")
+        .gap(6.0)
+        .px(10.0)
+        .py(6.0)
+        .center_y()
+        .radius(18.0)
+        .fill(k.c.bg_base)
+        .border(1.0, k.c.border_muted)
+        .shadow(4.0, 16.0, k.c.text_base.alpha(0.15))
+        .child(mark::view(None, None, "yardd", 20.0, false, k).a11y_hidden())
+        .child(text("Yard").font(k.ty.ui).color(k.c.text_base))
+        .pin(Some(16.0), Some(8.0), None, None)
 }
 
 /// The search capsule under "Yard" and its health line in the left column (console-api.md,
@@ -1104,7 +1164,7 @@ mod tests {
     }
 
     #[test]
-    fn a_place_opened_is_kept_and_a_stub_is_not() {
+    fn a_place_opened_is_kept_and_so_are_the_stubs_tickets_and_reports() {
         let mut rt = opened(kept(KEPT), MAC);
         assert_eq!(kept_place(&mut rt).as_deref(), Some("general"));
         rt.click("channel-eval");
@@ -1120,8 +1180,95 @@ mod tests {
             rt.frame(1.0 / 60.0);
             assert_eq!(place(&mut rt), "stub", "{name} is not built: it opens the stub");
             assert!(crate::ui_tests::texts(&rt).contains(&name.to_owned()));
-            assert_eq!(kept_place(&mut rt).as_deref(), Some("system"));
+            assert_eq!(kept_place(&mut rt).as_deref(), Some(name.to_lowercase().as_str()));
         }
+    }
+
+    #[test]
+    fn the_mac_opens_tickets_or_reports_when_that_was_the_last_place() {
+        for (kept_as, name) in [("tickets", "Tickets"), ("reports", "Reports")] {
+            let mut prefs = kept(KEPT);
+            prefs.set(PLACE, kept_as).unwrap();
+            let mut rt = opened(prefs, MAC);
+            assert_eq!(place(&mut rt), "stub", "{kept_as}");
+            assert!(crate::ui_tests::texts(&rt).contains(&name.to_owned()), "{kept_as}");
+        }
+    }
+
+    #[test]
+    fn settings_opened_before_the_lists_land_leaves_the_kept_place_for_back() {
+        let mut prefs = kept(KEPT);
+        prefs.set(PLACE, "system").unwrap();
+        let mut rt = runtime(&Arc::new(Fake::console()), prefs, MAC);
+        rt.update(|st, _| refresh(st));
+        rt.click("side-settings");
+        until(&mut rt, home_settled);
+        for _ in 0..10 {
+            rt.frame(1.0 / 60.0);
+        }
+        assert_eq!(place(&mut rt), "other", "Settings is still open");
+        rt.update(|st, _| super::super::back(st));
+        until(&mut rt, |st| st.depth() > 1);
+        assert_eq!(place(&mut rt), "System");
+    }
+
+    #[test]
+    fn the_tickets_count_includes_an_open_ticket_that_is_blocked_and_unclaimed() {
+        let fake = Arc::new(Fake::console());
+        let plain = crate::fixtures::system::serve("/api/system").unwrap();
+        let mut sys: serde_json::Value = serde_json::from_str(plain).unwrap();
+        sys["waiting"] = serde_json::json!([{"ticket": "t-99999", "title": "Blocked", "kind": "blocker"}]);
+        let open = crate::client::tickets::get(&*fake, KEPT)
+            .unwrap()
+            .iter()
+            .filter(|t| t.group != "done")
+            .count() as u32;
+        fake.serve("/api/system", sys.to_string());
+        let mut rt = runtime(&fake, kept(KEPT), PHONE);
+        rt.update(|st, _| refresh(st));
+        until(&mut rt, home_settled);
+        let count = read(&mut rt, |st| match st.top() {
+            Screen::Home(h) => match &h.read {
+                Read::Ready(l) => l.tickets,
+                _ => None,
+            },
+            _ => None,
+        });
+        assert_eq!(count, Some(open + 1));
+    }
+
+    #[test]
+    fn the_phone_title_scrolls_away_and_a_yard_pill_takes_its_place() {
+        let mut rt = opened(kept(KEPT), (PHONE.0, 480.0));
+        assert!(!has(&rt, "home-pill"));
+        let [_, title_y, _, _] = crate::ui_tests::rect(&rt, "home-title");
+        let list = crate::ui_tests::rect(&rt, "home-list");
+        rt.wheel(list[0] + list[2] / 2.0, list[1] + list[3] / 2.0, -4000.0);
+        for _ in 0..40 {
+            rt.frame(1.0 / 60.0);
+        }
+        let [_, moved_y, _, moved_h] = crate::ui_tests::rect(&rt, "home-title");
+        assert!(moved_y + moved_h < list[1], "title {title_y} then {moved_y}: still in view");
+        assert!(has(&rt, "home-pill"), "the pill shows once the title is under the top");
+        rt.wheel(list[0] + list[2] / 2.0, list[1] + list[3] / 2.0, 4000.0);
+        for _ in 0..40 {
+            rt.frame(1.0 / 60.0);
+        }
+        assert!(!has(&rt, "home-pill"));
+    }
+
+    #[test]
+    fn the_system_row_draws_the_paused_mark_the_header_draws() {
+        let fake = Arc::new(Fake::console());
+        let mut nav: serde_json::Value =
+            serde_json::from_str(crate::fixtures::nav::serve("/api/nav").unwrap()).unwrap();
+        nav["system"]["state"] = "paused".into();
+        fake.serve("/api/nav", nav.to_string());
+        let mut rt = runtime(&fake, kept(KEPT), PHONE);
+        rt.update(|st, _| refresh(st));
+        until(&mut rt, home_settled);
+        let bars = crate::ui_tests::texts(&rt).iter().filter(|t| *t == "‖").count();
+        assert_eq!(bars, 2, "the header's mark and the System row's");
     }
 
     #[test]
