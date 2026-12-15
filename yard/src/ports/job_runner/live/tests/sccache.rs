@@ -3,6 +3,7 @@
 //! the starter's group and session, so it dies with a job's group unless
 //! yard started it outside every job.
 
+use std::ffi::{OsStr, OsString};
 use std::fs;
 
 use super::*;
@@ -24,7 +25,21 @@ while True: c = s.accept()[0]; c.sendall(b\"pong\"); c.close()\n";
 /// `server.port` and answers every connection `pong`, so a test reaches it
 /// as a client does.
 fn server_stub(setup: &Setup) {
-    stub_with(setup, "[ \"$1\" = --start-server ] || exit 0\n");
+    let sock = setup.root.join("server.port");
+    stub_with(setup, &answering_probe(p(&sock)));
+}
+
+/// The gate of a stub whose `--show-stats` answers as sccache's does: it
+/// succeeds only once the server has written its port, so a launch that
+/// returned means a server answering. Its wait stays under `START_WAIT`,
+/// which kills a probe that takes longer.
+fn answering_probe(sock: &str) -> String {
+    format!(
+        "if [ \"$1\" != --start-server ]; then\n\
+         n=0; while [ ! -s {sock} ] && [ $n -lt 50 ]; do sleep 0.05; n=$((n+1)); done\n\
+         [ -s {sock} ]; exit\n\
+         fi\n"
+    )
 }
 
 /// The stub with `gate` ahead of its server start, to say which arguments
@@ -169,8 +184,8 @@ fn a_timed_out_check_leaves_the_shared_sccache_server_running() {
     let runner = LiveJobRunner::new(config);
     let key = "t-3-check-1-1";
     let job = runner.start(key, &setup.spec(JobKind::Check)).unwrap();
-    let before = server.pid();
     assert!(server.answers(), "yard started the server before the run");
+    let before = server.pid();
 
     assert_eq!(
         runner.wait_for(&job, wait::bound()).unwrap(),
@@ -208,10 +223,11 @@ fn a_relative_wrapper_is_started_from_the_checks_directory() {
     let port_path = setup.root.join("server.port");
     let port = p(&port_path);
     let body = format!(
-        "#!/bin/sh\nSERVER='{SERVER}'\n[ \"$1\" = --start-server ] || exit 0\n\
+        "#!/bin/sh\nSERVER='{SERVER}'\n{probe}\
          python3 -I -c \"$SERVER\" {port} </dev/null >/dev/null 2>&1 &\n\
          echo $! > {port}.pid\n\
-         n=0; while [ ! -s {port} ] && [ $n -lt 100 ]; do sleep 0.05; n=$((n+1)); done\n"
+         n=0; while [ ! -s {port} ] && [ $n -lt 100 ]; do sleep 0.05; n=$((n+1)); done\n",
+        probe = answering_probe(port),
     );
     let worktree = setup.root.join("worktree");
     fs::create_dir_all(worktree.join("tools")).unwrap();
@@ -386,5 +402,39 @@ fn a_stopped_check_leaves_a_real_sccache_server_answering() {
     assert!(
         real.run("--show-stats").success(),
         "the sccache server did not answer after the check's group was killed"
+    );
+}
+
+/// A test build's model job runs with the wrapper its cargo config or order
+/// names, as its sccache start does: the caller's `RUSTC_WRAPPER` (`yard slot
+/// run` sets it empty) is removed from the job's own command too, and the
+/// order's still reaches it.
+#[test]
+fn a_model_jobs_command_drops_the_callers_wrapper_names() {
+    let setup = Setup::new("sccache-model-command-env");
+    let runner = setup.runner();
+    let mut order = runner.prepare(&setup.spec(JobKind::Build)).unwrap();
+    order.env = vec![(
+        "CARGO_BUILD_RUSTC_WRAPPER".to_string(),
+        "sccache".to_string(),
+    )];
+    let command = runner
+        .model_command(JobKind::Build, &setup.root, &order)
+        .unwrap();
+    let env = |name: &str| {
+        command
+            .get_envs()
+            .find(|(key, _)| *key == OsStr::new(name))
+            .map(|(_, value)| value.map(OsStr::to_os_string))
+    };
+    assert_eq!(
+        env("RUSTC_WRAPPER"),
+        Some(None),
+        "inherited from the caller"
+    );
+    assert_eq!(
+        env("CARGO_BUILD_RUSTC_WRAPPER"),
+        Some(Some(OsString::from("sccache"))),
+        "the order's own was lost"
     );
 }

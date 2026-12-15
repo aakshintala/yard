@@ -17,6 +17,9 @@ use crate::client::ticket::{self as client, Unparked};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Which {
     Unpark,
+    /// Unpark with a required ruling: a park whose push changes a workflow, sent back to make
+    /// the change without editing the workflow.
+    Ruling,
     Move,
 }
 
@@ -45,7 +48,7 @@ pub fn open(st: &mut State, page: u64, ticket: String, which: Which) {
                 (r, name)
             })
             .collect(),
-        Which::Unpark => Vec::new(),
+        Which::Unpark | Which::Ruling => Vec::new(),
     };
     let sheet = TicketSheet {
         which,
@@ -85,7 +88,11 @@ fn confirm(st: &mut State) {
     let ticket = s.ticket.clone();
     let words = s.words.text.trim().to_owned();
     let job: Job = match s.which {
-        Which::Unpark => {
+        Which::Unpark | Which::Ruling => {
+            if s.which == Which::Ruling && words.is_empty() {
+                s.line = Some("Give the ruling first".into());
+                return;
+            }
             let past = s.blockers.is_some();
             Arc::new(move |f, o| {
                 client::unpark(f, &*passkey, o, &ticket, &words, past).map(Sent::Unpark)
@@ -158,6 +165,8 @@ fn landed(st: &mut State, id: u64, answer: Result<Sent, WriteError>) {
     if *st.nav.top() == id {
         super::back(st);
     }
+    // The sheet opened from a park card in a thread says so there.
+    super::owner_cards::sheet_landed(st, page, &said);
     if let Some((_, Screen::Ticket(t))) = st.screens.iter_mut().find(|(i, _)| *i == page) {
         t.line = Some(said);
     }
@@ -169,6 +178,10 @@ pub fn view(s: &TicketSheet, k: &Kit, back: bool, _device: &Device) -> El {
         Which::Unpark => (
             format!("Unpark {}", s.ticket),
             "The ticket goes back to the ready list and runs again from where it stopped.",
+        ),
+        Which::Ruling => (
+            format!("Send back {}", s.ticket),
+            "It runs again with your ruling, to make the change without editing the workflow.",
         ),
         Which::Move => (
             format!("Move {} to a role", s.ticket),
@@ -190,6 +203,7 @@ pub fn view(s: &TicketSheet, k: &Kit, back: bool, _device: &Device) -> El {
     }
     let label = match s.which {
         Which::Unpark => "A note for the ticket (optional)",
+        Which::Ruling => "Your ruling",
         Which::Move => "Why are you moving it?",
     };
     body = body.child(
