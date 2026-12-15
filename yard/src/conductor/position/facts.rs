@@ -138,6 +138,12 @@ pub struct Facts {
     /// gave a finding the cause `environment`.
     pub verify_job: Option<JobId>,
     pub verify_reading: Option<String>,
+    /// The last verify's failed command and last error line, by each
+    /// finding it gave the cause `environment` (t-819).
+    pub verify_failed: Vec<(FindingId, String)>,
+    /// The findings the last verify added to `left_open`: an unpark of an
+    /// `environment` park undoes those and no other count (t-819).
+    pub verify_counted: Vec<FindingId>,
     /// The findings surveyor settled. Settlement is final: a verify that
     /// names one, before or after, does not open it again.
     pub settled: Vec<FindingId>,

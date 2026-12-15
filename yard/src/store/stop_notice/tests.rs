@@ -130,6 +130,34 @@ fn an_environment_park_leads_with_the_job_s_summary_and_ends_with_the_whole_titl
     assert!(!post.body.contains("waits on") && !post.body.contains("has it"));
 }
 
+/// t-819: an `environment` park a verify's finding raised has no stopping
+/// job; its notice names the command that failed and its last error line.
+#[test]
+fn an_environment_park_from_a_verify_names_the_failed_command() {
+    let (store, _) = store();
+    let id = ticket(&store, "Fix it", &[]).id;
+    park(
+        &store,
+        id,
+        "environment",
+        "environment for switchyard: [3] the widget test fails\n  \
+         failed: `cargo test widget`: signal: 9, SIGKILL: kill\nhost: the box",
+    );
+    let post = notice(&store, id);
+    let head = format!(
+        "{id} stopped in build: the host or a tool failed: `cargo test widget`: signal: 9, SIGKILL: kill"
+    );
+    assert_eq!(post.headline.as_deref(), Some(head.as_str()));
+    assert!(
+        post.body.contains(
+            "The verify says the host or a tool failed, not the change:\n\
+             `cargo test widget`: signal: 9, SIGKILL: kill"
+        ),
+        "{}",
+        post.body
+    );
+}
+
 #[test]
 fn a_merge_conflict_park_names_the_first_file_and_how_many_more() {
     let (store, _) = store();
