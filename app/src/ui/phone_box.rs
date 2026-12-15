@@ -403,6 +403,10 @@ pub(crate) mod tests {
         frame(rt);
     }
 
+    /// Ends focus as the keyboard's dismissal does. The headless runtime cannot simulate iOS's
+    /// keyboard dismissal, so this blurs directly: the tap-outside and scroll tests below drive
+    /// the real gestures, and `focus_leaving_the_box_runs_within` asserts the handler all three
+    /// paths reach.
     fn blur(rt: &mut Runtime<State>) {
         rt.update(|_, tx| tx.blur());
         frame(rt);
@@ -554,6 +558,23 @@ pub(crate) mod tests {
         rt.resolve_file_dialog_files(None).unwrap();
         frame(&mut rt);
         assert!(!has(&rt, "attach-photo"), "the menu closed");
+    }
+
+    #[test]
+    fn focus_leaving_the_box_runs_within() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened(&fake, PHONE, 10);
+        let to = Target::Reply(10);
+        let ended = |rt: &mut Runtime<State>, plus: bool| {
+            rt.update(move |st, _| {
+                st.boxed = Some(to);
+                st.plus = plus.then_some(to);
+                within(st, to, false);
+            });
+            crate::ui_tests::read(rt, |st| st.boxed)
+        };
+        assert_eq!(ended(&mut rt, false), None, "focus left: the card ends");
+        assert_eq!(ended(&mut rt, true), Some(to), "to the + menu: it stays");
     }
 
     #[test]
