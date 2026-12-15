@@ -138,7 +138,7 @@ fn a_push_after_a_deploy_is_authenticated_by_the_new_binary_with_the_old_one_gon
     sandbox.git.yard = Some(helper_stub(&sandbox.root.join("deploy-new"), "new-token"));
     fs::remove_dir_all(&old_dir).unwrap();
     // The remote refuses what it was sent, but not before it was asked.
-    sandbox.git.push(&worktree).unwrap_err();
+    sandbox.git.push(&worktree, None).unwrap_err();
 
     let mut sent = Vec::new();
     while let Ok(auth) = seen.try_recv() {
