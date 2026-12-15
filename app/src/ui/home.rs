@@ -785,7 +785,13 @@ fn yard(health: Option<Health>, k: &Kit) -> El {
             .child(el().w(8.0).h(8.0).radius(4.0).fill(colour).a11y_hidden())
             .child(text(h.word()).font(k.ty.small).color(colour).a11y_hidden());
     }
-    col().w_full().child(heading("Yard", k)).child(line)
+    let reports = press_row("home-reports".into(), "Reports".into(), super::reports::open)
+        .child(text("Reports").font(k.ty.ui).color(k.c.text_base).grow(1.0));
+    col()
+        .w_full()
+        .child(heading("Yard", k))
+        .child(line)
+        .child(reports)
 }
 
 /// New thread under 900 points: a round 52 point "+" floating above the bar at the right, on
@@ -936,6 +942,14 @@ pub fn column(home: &Home, k: &Kit, device: &Device) -> El {
                 .child(
                     press_row("side-system".into(), "System".into(), super::system::open)
                         .child(text("System").font(k.ty.ui).color(k.c.text_base)),
+                )
+                .child(
+                    press_row(
+                        "side-reports".into(),
+                        "Reports".into(),
+                        super::reports::open,
+                    )
+                    .child(text("Reports").font(k.ty.ui).color(k.c.text_base)),
                 )
                 .child(
                     press_row(

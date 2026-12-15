@@ -16,10 +16,10 @@ use crate::ui::Fit as _;
 pub(super) const OLD: i64 = 24 * 3_600_000;
 
 pub struct Reports {
-    read: Read,
+    pub(super) read: Read,
 }
 
-enum Read {
+pub(super) enum Read {
     Loading,
     Ready(Vec<Listed>),
     Failed,
@@ -34,20 +34,40 @@ pub fn open(st: &mut State) {
             read: Read::Loading,
         }),
     );
+    read(st, origin);
+}
+
+fn read(st: &mut State, origin: String) {
     super::run(
         st,
         move |f| reports::standing(f, &origin),
         |st, answer, _| {
             for (_, s) in &mut st.screens {
                 if let Screen::Reports(r) = s {
-                    r.read = match &answer {
-                        Ok(list) => Read::Ready(list.clone()),
-                        Err(_) => Read::Failed,
+                    r.read = match (&answer, &r.read) {
+                        (Ok(list), _) => Read::Ready(list.clone()),
+                        // A read again that fails leaves the list drawn.
+                        (Err(_), Read::Ready(_)) => continue,
+                        (Err(_), _) => Read::Failed,
                     };
                 }
             }
         },
     );
+}
+
+/// Reads the list again on Home's schedule while it is open, and the reports open with it.
+pub(super) fn tick(st: &mut State) -> bool {
+    let open = st
+        .screens
+        .iter()
+        .any(|(_, s)| matches!(s, Screen::Reports(r) if !matches!(r.read, Read::Loading)));
+    let mut started = report::tick(st);
+    if open && let Some(origin) = st.kept() {
+        read(st, origin);
+        started = true;
+    }
+    started
 }
 
 /// The mark a listed report carries: its state's, or the watch mark once it is old.

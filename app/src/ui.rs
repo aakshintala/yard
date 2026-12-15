@@ -405,7 +405,7 @@ pub fn open_place(st: &mut State, screen: Screen) {
     if st.depth() == 1 {
         return push(st, screen);
     }
-    let rail = thread(st.top()).then(|| *st.nav.top());
+    let rail = rail(st.top()).then(|| *st.nav.top());
     drop(st.nav.pop_to_root());
     let id = st.next;
     st.next += 1;
@@ -460,6 +460,7 @@ fn poll(st: &mut State, now: f64, tx: &mut Tx) -> bool {
             changed |= channel::tick(st);
             changed |= system::tick(st);
             changed |= ticket::tick(st);
+            changed |= reports::tick(st);
         }
         None => st.due = Some(now + home::EVERY),
         Some(_) => {}

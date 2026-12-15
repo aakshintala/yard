@@ -41,6 +41,8 @@ needs-recorded "" 12 94 875 36 bg=#e0e0e0 ink=#202020 label="An answer a role re
 - "Yard" 0 754 899 32 under the bar
 home-system "" 0 786 899 36 under the bar label="System"
 - "System" 16 794 867 20 under the bar
+home-reports "" 0 822 899 36 empty label="Reports"
+- "Reports" 16 830 867 20 empty
 home-new "" 831 674 52 52 bg=#e0e0e0 ink=#202020 label="New thread"
 - "+" 852 690 9 21 bg=#e0e0e0 ink=#202020
 home-bar "" 0 734 899 66 bg=#e0e0e0 ink=#606060

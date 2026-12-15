@@ -36,13 +36,15 @@ pub fn open_week(st: &mut State) {
     if st.kept().is_none() {
         return;
     }
+    let new = week::Week::new();
+    let token = new.token;
     super::open_thread(
         st,
         Screen::Report(Report {
-            kind: Kind::Week(week::Week::new()),
+            kind: Kind::Week(new),
         }),
     );
-    week::fetch(st, Range::Week);
+    week::fetch(st, Range::Week, token);
 }
 
 /// Opens `repo`'s standing report, named `title` until it is read, and reads it whole.
@@ -54,21 +56,44 @@ pub fn open_standing(st: &mut State, repo: &str, title: &str) {
             kind: Kind::Standing(standing::Standing::new(repo, title)),
         }),
     );
-    let repo = repo.to_owned();
+    read_standing(st, &origin, repo);
+}
+
+/// Reads `repo`'s report; a failed read leaves one already drawn.
+fn read_standing(st: &mut State, origin: &str, repo: &str) {
+    let (origin, repo) = (origin.to_owned(), repo.to_owned());
     super::run(
         st,
         move |f| (repo.clone(), reports::report(f, &origin, &repo)),
         |st, (repo, answer), _| {
             for s in standings(st) {
                 if s.repo == repo {
-                    s.read = match &answer {
-                        Ok(r) => Read::Ready(Box::new(r.clone())),
-                        Err(_) => Read::Failed,
+                    s.read = match (&answer, &s.read) {
+                        (Ok(r), _) => Read::Ready(Box::new(r.clone())),
+                        (Err(_), Read::Ready(_)) => continue,
+                        (Err(_), _) => Read::Failed,
                     };
                 }
             }
         },
     );
+}
+
+/// Reads again what an open report shows, on the lists' schedule: the standing list is read by
+/// [`super::reports::tick`], and here each open week and open standing report.
+pub(super) fn tick(st: &mut State) -> bool {
+    let mut started = week::again(st);
+    let open: Vec<String> = standings(st)
+        .filter(|s| matches!(s.read, Read::Ready(_)))
+        .map(|s| s.repo.clone())
+        .collect();
+    if let Some(origin) = st.kept() {
+        for repo in open {
+            started = true;
+            read_standing(st, &origin, &repo);
+        }
+    }
+    started
 }
 
 /// Every open week.

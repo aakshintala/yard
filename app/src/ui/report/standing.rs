@@ -77,7 +77,8 @@ pub(super) fn figure(f: &Figure) -> String {
     let n = if f.value.fract() == 0.0 {
         format!("{}", f.value as i64)
     } else {
-        format!("{:.1}", f.value)
+        // As the report's owner wrote it: 0.04 is not 0.0.
+        format!("{}", f.value)
     };
     match f.unit.as_str() {
         "" => n,

@@ -11,6 +11,8 @@ change-address "" 106 84 126 24 bg=#e0e0e0 ink=#202020 label="Change address"
 home-system "" 0 140 390 36 bg=#e0e0e0 ink=#202020 label="System, down"
 - "System" 16 148 301 20 bg=#e0e0e0 ink=#202020
 - "down" 345 152 29 12 bg=#e0e0e0 ink=#a04040
+home-reports "" 0 176 390 36 bg=#e0e0e0 ink=#202020 label="Reports"
+- "Reports" 16 184 358 20 bg=#e0e0e0 ink=#202020
 home-new "" 322 718 52 52 bg=#e0e0e0 ink=#202020 label="New thread"
 - "+" 343 734 9 21 bg=#e0e0e0 ink=#202020
 home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#a04040

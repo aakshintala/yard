@@ -20,6 +20,15 @@ pub(in crate::ui) struct Week {
     pub(super) read: Read<Box<reports::Week>>,
     /// The day whose numbers a chart's box shows, while hovered or held.
     pub(super) shown: Option<(Chart, usize)>,
+    /// The read whose answer this week takes: a read started before the owner left and came
+    /// back, or chose another range, carries an older token and lands nowhere.
+    pub(super) token: u64,
+}
+
+/// A token no read has had.
+fn fresh() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
 impl Week {
@@ -28,6 +37,7 @@ impl Week {
             range: Range::Week,
             read: Read::Loading,
             shown: None,
+            token: fresh(),
         }
     }
 }
@@ -49,32 +59,60 @@ impl Chart {
     }
 }
 
-/// Reads `range`; the answer lands only on a week still showing that range.
-pub(super) fn fetch(st: &mut State, range: Range) {
+/// Reads `range` for the week holding `token`; the answer lands only on that week.
+pub(super) fn fetch(st: &mut State, range: Range, token: u64) {
     let Some(origin) = st.kept() else { return };
     crate::ui::run(
         st,
         move |f| reports::week(f, &origin, range),
-        move |st, answer, _| {
-            for w in weeks(st) {
-                if w.range == range {
-                    w.read = match &answer {
-                        Ok(r) => Read::Ready(Box::new(r.clone())),
-                        Err(_) => Read::Failed,
-                    };
-                }
-            }
-        },
+        move |st, answer, _| land(st, token, answer),
     );
 }
 
+/// Takes an answer into the week that asked for it, if that week still waits for it.
+pub(super) fn land(st: &mut State, token: u64, answer: Result<reports::Week, crate::client::ReadError>) {
+    for w in weeks(st) {
+        if w.token == token {
+            w.read = match (&answer, &w.read) {
+                (Ok(r), _) => Read::Ready(Box::new(r.clone())),
+                // A read again that fails leaves what is drawn.
+                (Err(_), Read::Ready(_)) => continue,
+                (Err(_), _) => Read::Failed,
+            };
+        }
+    }
+}
+
+/// Reads each open, read week again on the page's schedule.
+pub(super) fn again(st: &mut State) -> bool {
+    let open: Vec<(Range, u64)> = weeks(st)
+        .filter(|w| matches!(w.read, Read::Ready(_)))
+        .map(|w| (w.range, w.token))
+        .collect();
+    for (range, token) in &open {
+        fetch(st, *range, *token);
+    }
+    !open.is_empty()
+}
+
 fn choose(st: &mut State, range: Range) {
+    let token = fresh();
     for w in weeks(st) {
         w.range = range;
         w.read = Read::Loading;
         w.shown = None;
+        w.token = token;
     }
-    fetch(st, range);
+    fetch(st, range, token);
+}
+
+/// Clears the day `chart`'s box shows.
+fn clear(st: &mut State, chart: Chart) {
+    for w in weeks(st) {
+        if w.shown.is_some_and(|(c, _)| c == chart) {
+            w.shown = None;
+        }
+    }
 }
 
 /// Shows `day` of `chart` in its box, or, with `on` false, clears it if it is still shown.
@@ -423,15 +461,22 @@ fn slot(p: &Plot, i: usize, day: &Day, scale: Scale, shown: bool, k: &Kit, devic
     };
     out = out.child(inner.a11y_hidden());
     let chart = p.chart;
+    // On iPhone the hold is on the row of days, which picks the day under the finger: a day of
+    // 90 is about 3 points wide, too narrow to hold on its own.
     if device.phone {
-        out.on_long_press_drag(move |st: &mut State, d: &mut Drag, _| match d.phase {
-            Phase::Down => show(st, chart, i, true),
-            Phase::Up => show(st, chart, i, false),
-            Phase::Move => {}
-        })
+        out
     } else {
         out.on_hover_change(move |st: &mut State, inside, _| show(st, chart, i, inside))
     }
+}
+
+/// The side padding of a chart's row of days.
+const SIDE: f32 = 16.0;
+
+/// The day under `x` in a row `w` points wide holding `n` days between its side padding.
+pub(super) fn day_at(x: f32, w: f32, n: usize) -> usize {
+    let span = (w - 2.0 * SIDE).max(1.0);
+    (((x - SIDE) / span * n as f32).floor().max(0.0) as usize).min(n.saturating_sub(1))
 }
 
 fn plot(p: &Plot, w: &reports::Week, week: &Week, k: &Kit, device: &Device) -> El {
@@ -475,9 +520,16 @@ fn plot(p: &Plot, w: &reports::Week, week: &Week, k: &Kit, device: &Device) -> E
     // A phone's day is too narrow for its value and weekday at a larger text size: the foot gives
     // the first and last dates, and holding a day reads the rest.
     let tags = values && !(device.phone && k.text_scale() > 1.0);
-    let mut bars = row().w_full().px(16.0).gap(gap).items_end();
+    let mut bars = row().w_full().px(SIDE).gap(gap).items_end();
     for (i, d) in w.days.iter().enumerate() {
         bars = bars.child(slot(p, i, d, Scale { top, values: tags }, shown == Some(i), k, device));
+    }
+    if device.phone {
+        let (chart, n) = (p.chart, w.days.len());
+        bars = bars.on_long_press_drag(move |st: &mut State, d: &mut Drag, _| match d.phase {
+            Phase::Down | Phase::Move => show(st, chart, day_at(d.x, d.w, n), true),
+            Phase::Up => clear(st, chart),
+        });
     }
     out = out.child(bars);
     let foot = if tags {

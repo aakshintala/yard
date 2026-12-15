@@ -18,10 +18,13 @@ fn list(fake: &Arc<Fake>, size: (f32, f32)) -> Runtime<State> {
     rt.update(|st, _| super::super::home::refresh(st));
     until(&mut rt, home_settled);
     rt.update(|st, _| super::super::reports::open(st));
-    until(&mut rt, |st| matches!(st.top(), Screen::Reports(_)));
-    for _ in 0..30 {
-        rt.frame(1.0 / 60.0);
-    }
+    // Until the list's own read has ended, not a count of frames.
+    until(&mut rt, |st| {
+        st.screens.iter().any(|(_, s)| {
+            matches!(s, Screen::Reports(r) if !matches!(r.read, super::super::reports::Read::Loading))
+        })
+    });
+    rt.frame(1.0 / 60.0);
     rt
 }
 
@@ -357,4 +360,123 @@ fn the_sentences_and_names_read_as_the_page_does() {
     assert_eq!(week::date("soon"), "soon");
     assert_eq!(week::cause("head_moved"), "Head moved");
     assert_eq!(week::cause(""), "No cause");
+}
+
+#[test]
+fn home_opens_reports_on_iphone_and_on_the_mac() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = runtime(&fake, kept(KEPT), PHONE);
+    rt.update(|st, _| super::super::home::refresh(st));
+    until(&mut rt, home_settled);
+    assert!(has(&rt, "home-reports"));
+    let list = rect(&rt, "home-list");
+    rt.wheel(list[0] + list[2] / 2.0, list[1] + list[3] / 2.0, -2000.0);
+    for _ in 0..40 {
+        rt.frame(1.0 / 60.0);
+    }
+    rt.click("home-reports");
+    until(&mut rt, |st| matches!(st.top(), Screen::Reports(_)));
+    let mut rt = runtime(&fake, kept(KEPT), WIDE);
+    rt.update(|st, _| super::super::home::refresh(st));
+    until(&mut rt, home_settled);
+    assert!(has(&rt, "side-reports"));
+    rt.click("side-reports");
+    until(&mut rt, |st| st.open().any(|s| matches!(s, Screen::Reports(_))));
+}
+
+#[test]
+fn a_figure_keeps_the_precision_its_owner_gave() {
+    let f = |value: f64| {
+        super::standing::figure(&crate::client::reports::Figure {
+            value,
+            unit: String::new(),
+            series: vec![],
+        })
+    };
+    assert_eq!(f(0.04), "0.04");
+    assert_eq!(f(1.26), "1.26");
+    assert_eq!(f(1.9), "1.9");
+    assert_eq!(f(26.0), "26");
+}
+
+#[test]
+fn a_day_is_picked_by_where_the_finger_is_on_the_row() {
+    assert_eq!(week::day_at(16.0, 390.0, 90), 0);
+    assert_eq!(week::day_at(195.0, 390.0, 90), 45);
+    assert_eq!(week::day_at(500.0, 390.0, 90), 89);
+    assert_eq!(week::day_at(0.0, 390.0, 90), 0);
+}
+
+#[test]
+fn on_iphone_a_day_of_ninety_can_be_held() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = list(&fake, PHONE);
+    open(&mut rt, "reports-week");
+    rt.click("range-90d");
+    until(&mut rt, report_read);
+    for _ in 0..30 {
+        rt.frame(1.0 / 60.0);
+    }
+    let (x, y) = centre(&rt, "flow-day-45");
+    rt.pointer_down(x, y);
+    rt.frame(0.6);
+    let want = label(&rt, "flow-day-45").unwrap();
+    assert_eq!(said(&rt, "chart-flow-box"), want);
+    rt.pointer_up(x, y);
+    rt.frame(1.0 / 60.0);
+    assert!(said(&rt, "chart-flow-box").starts_with("90 days: "));
+}
+
+#[test]
+fn a_read_that_lands_late_does_not_overwrite_a_newer_week() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = list(&fake, PHONE);
+    open(&mut rt, "reports-week");
+    rt.update(|st, _| {
+        let old = super::weeks(st).map(|w| w.token).next().unwrap();
+        // The owner left and came back: the open week now waits on a newer read.
+        for w in super::weeks(st) {
+            w.token = old + 1000;
+            w.read = Read::Loading;
+        }
+        week::land(st, old, Err(crate::client::ReadError::NoAnswer));
+    });
+    let loading = read(&mut rt, |st| {
+        st.screens.iter().any(|(_, s)| {
+            matches!(s, Screen::Report(Report { kind: Kind::Week(w) }) if matches!(w.read, Read::Loading))
+        })
+    });
+    assert!(loading, "an old read's answer lands nowhere");
+}
+
+#[test]
+fn the_list_and_an_open_report_are_read_again_on_the_schedule() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = list(&fake, WIDE);
+    open(&mut rt, "reports-example-yard");
+    fake.serve(
+        "/api/reports/standing",
+        r#"[{"repo": "example/yard", "title": "Where yard stands, again", "by": "flywheel", "at": 1796211600000, "state": "good", "line": "Newly written."}]"#,
+    );
+    rt.frame(11.0);
+    until(&mut rt, |st| {
+        st.screens.iter().any(|(_, s)| {
+            matches!(s, Screen::Reports(r) if matches!(&r.read, super::super::reports::Read::Ready(l) if l.iter().any(|l| l.line == "Newly written.")))
+        })
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(shows(&rt, "Newly written."), "{:?}", texts(&rt));
+}
+
+#[test]
+fn choosing_another_place_keeps_the_open_report_in_the_rail() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = list(&fake, WIDE);
+    open(&mut rt, "reports-example-yard");
+    rt.click("channel-general");
+    for _ in 0..40 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert!(read(&mut rt, |st| matches!(st.top(), Screen::Report(_))));
+    assert!(has(&rt, "rail"));
 }
