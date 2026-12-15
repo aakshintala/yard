@@ -46,6 +46,10 @@ pub struct Repo {
     /// (contracts.md). Unset, the merge step runs none.
     #[serde(default)]
     pub merge_check: Option<String>,
+    /// How GitHub merges this repo's PRs: `squash` (default) or `merge`
+    /// (repos.md section 2). `rebase` and `queue` fail config load.
+    #[serde(default)]
+    pub merge_method: crate::ports::github::MergeMethod,
     /// Optional: the repo's migrations, `{ dir = "<path>", version =
     /// "YYYYMMDDHHMM" | "YYYYMMDDHHMMSS" | "number" }`. Set, a merge of main
     /// renumbers a migration the branch adds that takes a version main's

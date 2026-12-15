@@ -403,6 +403,7 @@ impl Redacting<'_> {
         Squash {
             title: self.clean(&squash.title),
             message: self.clean(&squash.message),
+            method: squash.method,
         }
     }
 }
