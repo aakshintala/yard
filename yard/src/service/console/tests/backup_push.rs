@@ -99,3 +99,36 @@ fn api_system_reads_a_gzipped_hourly_copy_as_the_last_backup() {
     }
     assert_eq!(system(&world)["backup"]["last_at"], 900);
 }
+
+/// The nightly push is read from `backup_pushed` events, so a yardd that
+/// starts again with nothing in memory still gives it.
+#[test]
+fn api_system_keeps_the_nightly_push_across_a_restart() {
+    let text = crate::config::testing::text("yard.db").replacen(
+        "\n[service]\n",
+        "\n[service]\nbackup_push = [\"vault:yard\"]\n",
+        1,
+    );
+    let world = world_from(
+        "backup-push-restart",
+        Duration::from_secs(5),
+        None,
+        None,
+        &text,
+    );
+    let start = world.clock.now().0;
+    pushed(&world, "vault:yard", true, start);
+    pushed(&world, "vault:yard", false, start + HOUR);
+    // A new run: a fresh console and shared state, holding nothing of the
+    // push; the console opens the store's file again for each read.
+    let console = Console {
+        config: world.config.clone().into(),
+        clock: world.clock.clone(),
+        shared: Arc::new(crate::service::Shared::new(1)),
+        lanes: world.lanes.clone(),
+        timeout: Duration::from_secs(5),
+    };
+    let value = console.system().unwrap();
+    assert_eq!(value["backup"]["nightly_at"], start);
+    assert_eq!(value["backup"]["nightly_ok"], false);
+}
