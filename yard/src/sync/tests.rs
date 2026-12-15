@@ -681,6 +681,33 @@ fn a_ticket_closed_before_its_issue_was_filed_gets_it_filed_and_closed() {
 }
 
 #[test]
+fn a_ticket_closed_at_once_with_an_issue_gets_its_issue_noted_and_closed() {
+    let (store, _clock) = store();
+    let github = FakeGitHub::new();
+    let id = made_in_yard(&store, "Public");
+    publish(&store, &config(), &github, REPO, &same).unwrap();
+    let number = store.ticket(id).unwrap().github_issue.unwrap();
+    let payload = serde_json::json!({"reason": "dup", "by": "surveyor"});
+    let done = store
+        .close_or_request(id, "close.requested", &payload, || Ok(()))
+        .unwrap();
+    assert!(matches!(done, crate::store::CloseDone::Closed { .. }));
+    assert_eq!(store.ticket(id).unwrap().state, TicketState::Closed);
+    assert!(github.closed_issues().is_empty());
+
+    publish(&store, &config(), &github, REPO, &same).unwrap();
+    assert_eq!(
+        github.closed_issues(),
+        vec![(number, IssueClose::NotPlanned)]
+    );
+    assert_eq!(named(&store, id, "after_merge.noted").len(), 1);
+    // Done once: the next sync posts and closes nothing more.
+    publish(&store, &config(), &github, REPO, &same).unwrap();
+    assert_eq!(github.closed_issues().len(), 1);
+    assert_eq!(named(&store, id, "after_merge.noted").len(), 1);
+}
+
+#[test]
 fn text_taken_from_an_edit_of_a_team_members_issue_is_outside_text() {
     let (store, _clock) = store();
     let github = FakeGitHub::new();
