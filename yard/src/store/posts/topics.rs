@@ -104,7 +104,12 @@ impl Store {
             let mut dismissed = 0;
             let mut done = std::collections::HashSet::new();
             for topic in topics {
-                if !done.insert(topic.root.id) || !topic.open || !topic.owed_by(OWNER) {
+                if !done.insert(topic.root.id)
+                    || !topic.open
+                    || super::resolved(&topic.replies)
+                    || super::dismissed(&topic.replies)
+                    || !topic.owed_by(OWNER)
+                {
                     continue;
                 }
                 let body = "You dismissed this alert".to_string();

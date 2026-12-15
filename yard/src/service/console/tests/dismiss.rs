@@ -207,3 +207,45 @@ fn a_question_a_park_or_a_permission_is_refused_and_nothing_is_written() {
         assert_eq!(needs_you(&world), before, "{what}: Needs you unchanged");
     }
 }
+
+#[test]
+fn a_dismissal_needs_only_the_session_even_when_writes_are_signed() {
+    let (world, phone) = enrolled_with("dismiss-signed", true);
+    let one = alert(&world, "stale:1", "A park has waited 4 hours");
+    let (code, value) = dismiss(&world, &phone, &format!(r#"{{"topics": [{one}]}}"#));
+    assert_eq!(code, "200", "{value}");
+    assert_eq!(value["dismissed"], 1, "{value}");
+    assert!(needs_you(&world).is_empty());
+}
+
+#[test]
+fn an_alert_still_owed_through_a_question_counts_once() {
+    let (world, phone) = enrolled_with("dismiss-owed", false);
+    let one = alert(&world, "stale:1", "A park has waited 4 hours");
+    world
+        .store
+        .new_post(&NewPost {
+            sender: "yardd".to_string(),
+            addressee: Some("owner".to_string()),
+            kind: PostKind::Question,
+            ticket: None,
+            reply_to: Some(one),
+            body: "Ship it?".to_string(),
+        })
+        .unwrap();
+    let body = format!(r#"{{"topics": [{one}]}}"#);
+    let (_, value) = dismiss(&world, &phone, &body);
+    assert_eq!(value["dismissed"], 1, "{value}");
+    let posts = all_posts(&world);
+    let (_, value) = dismiss(&world, &phone, &body);
+    assert_eq!(value["dismissed"], 0, "{value}");
+    assert_eq!(all_posts(&world), posts, "nothing written again");
+
+    // A resolved alert is not dismissed either.
+    let two = alert(&world, "stale:2", "Another park");
+    world.store.resolve_card("stale:2", "Ended.").unwrap();
+    let posts = all_posts(&world);
+    let (_, value) = dismiss(&world, &phone, &format!(r#"{{"topics": [{two}]}}"#));
+    assert_eq!(value["dismissed"], 0, "{value}");
+    assert_eq!(all_posts(&world), posts);
+}
