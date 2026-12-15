@@ -126,6 +126,7 @@ fn runner(root: &Path) -> LiveJobRunner {
             session_log: Default::default(),
         },
         cache_max_gb: None,
+        measure_build: false,
     })
 }
 
