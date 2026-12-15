@@ -66,7 +66,19 @@ fn rotate_in_store(config: &Config, old: &str, new: &str, days: i64) -> Result<(
 }
 
 impl Rig {
+    /// A rig whose failed rotates are tried again after 10 ms, doubling
+    /// to 200.
     fn new(name: &str, days: i64) -> Rig {
+        Rig::with_backoff(
+            name,
+            days,
+            Duration::from_millis(10),
+            Duration::from_millis(200),
+        )
+    }
+
+    /// A rig whose failed rotates pause `min`, doubling to `max`.
+    fn with_backoff(name: &str, days: i64, min: Duration, max: Duration) -> Rig {
         let dir = temp_dir(name);
         let shared = Arc::new(Shared::new(1));
         let (config, addr) = listen(&dir, shared.clone());
@@ -76,6 +88,8 @@ impl Rig {
             .unwrap();
         let mut worker = Worker::new(worker_config(&dir, &addr, OLD)).unwrap();
         worker.heartbeat = Duration::from_millis(50);
+        worker.backoff_min = min;
+        worker.backoff_max = max;
         let calls = Arc::new(AtomicUsize::new(0));
         let (counted, yard) = (calls.clone(), config.clone());
         // Each rotate's token has 30 days: it is not rotated again.
@@ -250,7 +264,8 @@ fn a_failed_rotate_is_tried_again() {
 /// try is honoured.
 #[test]
 fn a_refused_next_then_a_register_with_the_old_file_backs_off() {
-    let rig = Rig::new("rotate-refused", 3);
+    // The pause is the real one, so it still holds when it is read below.
+    let rig = Rig::with_backoff("rotate-refused", 3, BACKOFF_MIN, BACKOFF_MAX);
     let counted = rig.calls.clone();
     // A token yardd never issued: its register is refused.
     *rig.worker.rotate_with.lock().unwrap() = Some(Box::new(move |_| {

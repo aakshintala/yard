@@ -340,6 +340,7 @@ fn listen_with(dir: &Path, shared: Arc<Shared>, silence: Duration) -> (Config, S
         shared,
 
         silence,
+        register_timeout: crate::service::workers::REGISTER_TIMEOUT,
     };
     std::thread::spawn(move || listener.serve(tcp));
     (config, addr)
@@ -542,6 +543,11 @@ impl Lane {
         // yardd's listener, and a worker on the same host.
         let shared = Arc::new(Shared::new(1));
         shared.lock().awaiting.insert("lane-host".to_string());
+        // The 30 seconds between build starts on a host that reads its CPU
+        // pressure pass in 30 ms.
+        shared
+            .slots("lane-host")
+            .set_clock(Arc::new(crate::ports::clock::fake::HurriedClock::new(1000)));
         let tcp = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = tcp.local_addr().unwrap().to_string();
         let mut config = yard_config(&dir, &addr);
@@ -555,6 +561,8 @@ impl Lane {
             shared: shared.clone(),
 
             silence: crate::service::workers::SILENCE,
+
+            register_timeout: crate::service::workers::REGISTER_TIMEOUT,
         };
         std::thread::spawn(move || listener.serve(tcp));
         let relay = relayed.then(|| Relay::new(&addr));
@@ -563,7 +571,10 @@ impl Lane {
             .map_or(addr.clone(), |relay| relay.addr.clone());
         let mut worker_config = worker_config(&dir, &to, RIGHT);
         worker_config.url = url;
-        let worker = Arc::new(Worker::new(worker_config).unwrap());
+        let mut worker = Worker::new(worker_config).unwrap();
+        worker.backoff_min = Duration::from_millis(10);
+        worker.backoff_max = Duration::from_millis(200);
+        let worker = Arc::new(worker);
         let state = worker.config.state.clone();
         let serving = worker.clone();
         match relayed {

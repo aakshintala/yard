@@ -75,9 +75,10 @@ pub const LOG_ANSWER: Duration = Duration::from_secs(30);
 pub const BACKOFF_MIN: Duration = Duration::from_secs(1);
 pub const BACKOFF_MAX: Duration = Duration::from_secs(30);
 
-/// The pause after `last`, which a connection that registered resets.
-pub fn backoff(last: Option<Duration>) -> Duration {
-    last.map_or(BACKOFF_MIN, |last| (last * 2).min(BACKOFF_MAX))
+/// The pause after `last`, from `min` doubling to `max`: a connection
+/// that registered resets it.
+pub fn backoff(last: Option<Duration>, min: Duration, max: Duration) -> Duration {
+    last.map_or(min, |last| (last * 2).min(max))
 }
 
 /// Milliseconds since the epoch at `at`.
@@ -285,6 +286,11 @@ pub struct Worker {
     /// waited for; [`HEARTBEAT`] and [`SILENCE`] but in tests.
     pub heartbeat: Duration,
     pub silence: Duration,
+    /// The first pause before a reconnect or a rotate tried again, and
+    /// the most it doubles to; [`BACKOFF_MIN`] and [`BACKOFF_MAX`] but in
+    /// tests.
+    pub backoff_min: Duration,
+    pub backoff_max: Duration,
     /// Whether this one-user host has said, once, that its jobs can change
     /// their tools.
     warned: AtomicBool,

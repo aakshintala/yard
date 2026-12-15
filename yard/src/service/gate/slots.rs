@@ -100,7 +100,14 @@ pub(super) struct Taken {
     /// The clock the start spacing is read on; the system's when none is
     /// set. A test sets a fake one.
     clock: Option<Arc<dyn Clock>>,
+    /// How often a waiting build asks again who is a red main's fix;
+    /// [`REFRESH_EVERY`] when none is set. A test sets a shorter one.
+    refresh_every: Option<Duration>,
 }
+
+/// How often a waiting build asks again who is a red main's fix, when no
+/// slot has freed for it.
+pub const REFRESH_EVERY: Duration = Duration::from_secs(1);
 
 /// A ticket waiting for a job slot.
 struct Waiter {
@@ -299,6 +306,12 @@ impl BuildSlots {
     /// Read the start spacing on `clock` from now on: a test's fake clock.
     pub fn set_clock(&self, clock: Arc<dyn Clock>) {
         self.lock().clock = Some(clock);
+    }
+
+    /// Ask who is a red main's fix every `every` while a build waits: a
+    /// test's shorter [`REFRESH_EVERY`].
+    pub fn set_refresh(&self, every: Duration) {
+        self.lock().refresh_every = Some(every);
     }
 
     /// Keep this host's holds in `ledger`, so a restart finds them again.
@@ -785,7 +798,7 @@ impl BuildSlots {
     }
 
     /// [`BuildSlots::take_unless`], asking `fix_now` about once a second
-    /// whether the ticket is still a red main's fix: a mark cleared, or main
+    /// ([`REFRESH_EVERY`]) whether the ticket is still a red main's fix: a mark cleared, or main
     /// gone green, while the build waits sends it back to the plain order,
     /// and a mark set since takes it to the front (order.md, Amendment
     /// 2026-12-12). `fix_now` runs outside the slots' lock.
@@ -828,7 +841,8 @@ impl BuildSlots {
             // (and about once a second), not only as of when each began to
             // wait, so the order follows the state as the slot frees.
             let fits = taken.fits(self.cap(), &need).is_none();
-            if asked.elapsed() >= Duration::from_secs(1) || (!synced && fits) {
+            let every = taken.refresh_every.unwrap_or(REFRESH_EVERY);
+            if asked.elapsed() >= every || (!synced && fits) {
                 let others: Vec<(String, Need)> = taken
                     .waiting
                     .iter()

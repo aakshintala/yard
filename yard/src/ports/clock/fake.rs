@@ -59,3 +59,30 @@ impl Clock for FakeClock {
         self.advance(duration);
     }
 }
+
+/// The host's clocks, with monotonic time running `times` as fast as real
+/// time: for a test whose code waits out a span on [`Clock::monotonic`]
+/// that no test step can move a [`FakeClock`] past.
+pub struct HurriedClock {
+    origin: std::time::Instant,
+    times: u32,
+}
+
+impl HurriedClock {
+    pub fn new(times: u32) -> HurriedClock {
+        HurriedClock {
+            origin: std::time::Instant::now(),
+            times,
+        }
+    }
+}
+
+impl Clock for HurriedClock {
+    fn now(&self) -> Timestamp {
+        super::SystemClock.now()
+    }
+
+    fn monotonic(&self) -> Duration {
+        self.origin.elapsed() * self.times
+    }
+}

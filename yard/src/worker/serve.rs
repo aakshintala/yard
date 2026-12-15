@@ -65,6 +65,8 @@ impl Worker {
             log_every: LOG_EVERY,
             heartbeat: HEARTBEAT,
             silence: SILENCE,
+            backoff_min: BACKOFF_MIN,
+            backoff_max: BACKOFF_MAX,
             warned: AtomicBool::new(false),
             tools_gate: std::sync::RwLock::new(()),
             finished: Mutex::new(Finished::default()),
@@ -74,6 +76,11 @@ impl Worker {
             #[cfg(test)]
             hold_beat: Mutex::new(None),
         })
+    }
+
+    /// The pause after `last` on this worker's [`backoff`].
+    fn backoff(&self, last: Option<Duration>) -> Duration {
+        backoff(last, self.backoff_min, self.backoff_max)
     }
 
     /// Connect, register and serve until the connection drops or is refused.
@@ -87,7 +94,7 @@ impl Worker {
     }
 
     /// Serve until killed or told to restart: reconnect after each drop,
-    /// pausing [`BACKOFF_MIN`] and doubling to [`BACKOFF_MAX`] while
+    /// pausing `backoff_min` and doubling to `backoff_max` while
     /// attempts fail; a connection that registered starts the pause again.
     /// `Ok` means yardd sent `restart` and every call has answered.
     pub fn run(self: &Arc<Worker>) -> Result<(), WorkerError> {
@@ -118,7 +125,7 @@ impl Worker {
             if self.registered.load(Ordering::SeqCst) > before {
                 pause = None;
             }
-            let next = backoff(pause);
+            let next = self.backoff(pause);
             pause = Some(next);
             std::thread::sleep(next);
         }
@@ -499,7 +506,7 @@ impl Worker {
             // `.next` was not taken, so the rotate failed.
             let mut rotation = self.rotation.lock().unwrap_or_else(PoisonError::into_inner);
             if std::mem::take(&mut rotation.registering) {
-                let pause = backoff(rotation.failed.map(|(_, pause)| pause));
+                let pause = self.backoff(rotation.failed.map(|(_, pause)| pause));
                 rotation.failed = Some((Instant::now(), pause));
             }
             drop(rotation);
@@ -554,7 +561,7 @@ impl Worker {
                 .unwrap_or_else(PoisonError::into_inner);
             rotation.busy = false;
             if !rotated {
-                let pause = backoff(rotation.failed.map(|(_, pause)| pause));
+                let pause = worker.backoff(rotation.failed.map(|(_, pause)| pause));
                 rotation.failed = Some((Instant::now(), pause));
             }
         });

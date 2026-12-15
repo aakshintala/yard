@@ -248,6 +248,9 @@ pub struct Listener {
     pub shared: Arc<Shared>,
     /// How long a registered worker may send nothing before it is dropped.
     pub silence: Duration,
+    /// How long a peer has to send its whole `register`;
+    /// [`REGISTER_TIMEOUT`] but in tests.
+    pub register_timeout: Duration,
 }
 
 impl Listener {
@@ -311,7 +314,7 @@ impl Listener {
         };
         let mut reader = BufReader::new(Deadline {
             stream: &stream,
-            until: Some(Instant::now() + REGISTER_TIMEOUT),
+            until: Some(Instant::now() + self.register_timeout),
         });
         // The place is held until the token is proven or the peer is
         // refused and closed.
@@ -992,7 +995,7 @@ impl Listener {
             Unread::Quiet(match error.kind() {
                 std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock => format!(
                     "sent no whole register within {} s",
-                    REGISTER_TIMEOUT.as_secs()
+                    self.register_timeout.as_secs()
                 ),
                 _ => format!("reading its register failed: {error}"),
             })
@@ -1033,7 +1036,7 @@ impl Listener {
             }
             // The head proved the token: the rest has its own deadline, so
             // the time the check took is not the peer's.
-            reader.get_mut().until = Some(Instant::now() + REGISTER_TIMEOUT);
+            reader.get_mut().until = Some(Instant::now() + self.register_timeout);
             let mut rest = Vec::new();
             reader
                 .by_ref()
@@ -1506,6 +1509,8 @@ mod tests {
             shared: Arc::new(Shared::new(1)),
 
             silence: SILENCE,
+
+            register_timeout: REGISTER_TIMEOUT,
         };
         let open = Arc::new(AtomicUsize::new(0));
         let counting = open.clone();
@@ -1918,6 +1923,7 @@ mod tests {
             yard: PathBuf::from("yard"),
             shared: shared.clone(),
             silence: SILENCE,
+            register_timeout: REGISTER_TIMEOUT,
         };
         std::thread::spawn(move || listener.serve(tcp));
         (dir, addr, shared, config)
@@ -2516,6 +2522,7 @@ mod tests {
             yard: PathBuf::from("yard"),
             shared: shared.clone(),
             silence: SILENCE,
+            register_timeout: REGISTER_TIMEOUT,
         };
         std::thread::spawn(move || listener.serve(tcp));
         let store = Store::open_configured(&config(&dir, &addr, TOKEN), Arc::new(SystemClock));
@@ -2546,6 +2553,7 @@ mod tests {
             yard: PathBuf::from("yard"),
             shared: shared.clone(),
             silence: SILENCE,
+            register_timeout: REGISTER_TIMEOUT,
         };
         std::thread::spawn(move || listener.serve(tcp));
         let store =
@@ -2622,6 +2630,7 @@ mod tests {
             yard: PathBuf::from("yard"),
             shared: shared.clone(),
             silence: SILENCE,
+            register_timeout: REGISTER_TIMEOUT,
         };
         std::thread::spawn(move || listener.serve(tcp));
         let store =
@@ -2702,6 +2711,7 @@ mod tests {
             yard: PathBuf::from("yard"),
             shared: shared.clone(),
             silence: SILENCE,
+            register_timeout: REGISTER_TIMEOUT,
         };
         std::thread::spawn(move || listener.serve(tcp));
         // The answer comes after the slots close, so the cap is 0 by now.
@@ -2770,6 +2780,8 @@ mod tests {
             shared: Arc::new(Shared::new(1)),
 
             silence: SILENCE,
+
+            register_timeout: REGISTER_TIMEOUT,
         };
         let open = Arc::new(AtomicUsize::new(0));
         let counting = open.clone();
@@ -2959,6 +2971,7 @@ mod tests {
             yard: PathBuf::from("yard"),
             shared: shared.clone(),
             silence: SILENCE,
+            register_timeout: REGISTER_TIMEOUT,
         };
         std::thread::spawn(move || listener.serve(tcp));
         let store = Store::open_configured(&config, Arc::new(SystemClock)).unwrap();
@@ -3293,6 +3306,7 @@ mod tests {
             yard: PathBuf::from("yard"),
             shared: Arc::new(Shared::new(1)),
             silence: SILENCE,
+            register_timeout: REGISTER_TIMEOUT,
         };
         let clock = Arc::new(crate::ports::clock::fake::FakeClock::new(
             crate::types::Timestamp(1_000),
