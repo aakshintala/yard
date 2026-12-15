@@ -558,6 +558,11 @@ pub(super) fn run_pass(
                 .get(&repo)
                 .and_then(|repo| repo.migrations.clone()),
             merge_lock_lease: env.config.merge_lock_lease(),
+            rerun_failed_checks: env
+                .config
+                .repos
+                .get(&repo)
+                .is_none_or(|repo| repo.rerun_failed_checks),
             pull_requests: env
                 .config
                 .repos
@@ -582,6 +587,12 @@ pub(super) fn run_pass(
                 .repos
                 .get(&repo)
                 .and_then(|repo| repo.second_review_gate()),
+            close_issue: env
+                .config
+                .repos
+                .get(&repo)
+                .map(|repo| repo.close_issue)
+                .unwrap_or_default(),
             limits: crate::settings::in_force(env.config, env.store)
                 .map_or(env.config.limits, |now| now.limits),
         },

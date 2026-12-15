@@ -97,6 +97,8 @@ pub struct Thread {
     quoting: Option<u64>,
     /// What the owner has done to the thread's question, form and permission cards.
     pub(super) cards: super::cards::Cards,
+    /// The controls on `yardd`'s cards to the owner: a write out, and what the last came to.
+    pub(super) owner: super::owner_cards::Owner,
 }
 
 pub enum Read {
@@ -320,6 +322,7 @@ fn open_with(st: &mut State, origin: String, id: u64, title: String, find: Optio
         find,
         quoting: None,
         cards,
+        owner: Default::default(),
     };
     super::open_thread(st, Screen::Thread(thread));
     refresh(st, id);
@@ -1157,6 +1160,9 @@ fn post(t: &Thread, p: &Post, grouped: bool, k: &Kit) -> El {
         (_, None, Some(perm)) => cards::permission(t, p, perm, k),
         _ => body(t, p, k),
     };
+    if let Some(c) = super::owner_cards::controls(t, p, k) {
+        said = said.child(c);
+    }
     if let Some(files) = image::on_post(&t.origin, &p.files, k) {
         said = said.child(files);
     }
@@ -1280,7 +1286,7 @@ fn reply(t: &Thread, k: &Kit, device: &Device) -> El {
     let field = TextArea::new(&t.draft)
         .auto_grow(2, 8)
         .width(None)
-        .placeholder("Reply")
+        .placeholder(bar::placeholder(t, device.phone))
         .label("Reply")
         .return_inserts_newline(cfg!(target_os = "ios"))
         .on_edit(edits(id))
@@ -1288,9 +1294,12 @@ fn reply(t: &Thread, k: &Kit, device: &Device) -> El {
         .on_submit(move |st: &mut State, _: &mut Tx| send(st, id))
         .on_input_paste(move |st: &mut State, c: &rune::ClipboardContent, tx: &mut Tx| {
             attach::paste(st, to, c, tx)
-        })
-        .build(k)
-        .key("reply");
+        });
+    let field = match device.phone {
+        true => super::phone_box::area(field, to, device),
+        false => field,
+    };
+    let field = field.build(k).key("reply");
     let mut out = col()
         .key("reply-box")
         .w_full()
@@ -1320,25 +1329,21 @@ fn reply(t: &Thread, k: &Kit, device: &Device) -> El {
     if let Some(line) = quoted(t, k) {
         out = out.child(line);
     }
-    if let Some(chips) = attach::chips(&t.files, to, t.sending, k) {
-        out = out.child(chips);
-    }
+    let chips = attach::chips(&t.files, to, t.sending, k);
     let empty = t.draft.text.trim().is_empty() && t.files.is_empty();
-    let buttons = attach::buttons(to, device.phone, t.sending, k);
-    let send = match &t.cards.pick {
-        // A picked option makes Send send the answer, with the draft as its note.
-        Some(_) => Button::new("Send answer")
-            .disabled(t.sending || t.checking())
-            .on_press(move |st: &mut State| send(st, id))
-            .build(k)
-            .key("send"),
-        None => Button::new("Send")
-            .disabled(t.sending || t.checking() || empty)
-            .on_press(move |st: &mut State| send(st, id))
-            .build(k)
-            .key("send"),
-    };
-    out.child(super::compose::line(buttons, field, send, k))
+    // A picked option makes Send send the answer, with the draft as its note.
+    let label = if t.cards.pick.is_some() { "Send answer" } else { "Send" };
+    let ready = !t.sending && !t.checking() && (t.cards.pick.is_some() || !empty);
+    if device.phone {
+        return out.child(super::phone_box::reply(t, field, chips, (ready, label), device, k));
+    }
+    out = out.children(chips);
+    let send = Button::new(label)
+        .disabled(!ready)
+        .on_press(move |st: &mut State| send(st, id))
+        .build(k)
+        .key("send");
+    out.child(super::compose::line(attach::button(to, t.sending, k), field, send, k))
 }
 
 pub fn view(t: &Thread, k: &Kit, back: bool, device: &Device) -> El {
@@ -1386,6 +1391,7 @@ pub fn view(t: &Thread, k: &Kit, back: bool, device: &Device) -> El {
         .w_full()
         .h_full()
         .scroll(ScrollSpec::stick_bottom())
+        .keyboard_dismiss_mode(rune::KeyboardDismissMode::OnDrag)
         .scroll_anchor()
         .on_scroll_offset(move |at: ScrollPos| scroll.set((at, laid)))
         .on_scroll_tail_gap(AWAY, move |st: &mut State, far| away(st, id, far))
@@ -1461,7 +1467,7 @@ pub(crate) mod tests {
         let fake = Arc::new(Fake::console());
         let mut rt = opened(&fake, PHONE, 10);
         assert_eq!(draft_text(&mut rt), "");
-        assert_eq!(placeholder(&rt, "reply").as_deref(), Some("Reply"));
+        assert_eq!(placeholder(&rt, "reply").as_deref(), Some("Message #identities"));
     }
 
     fn kept_draft(rt: &mut Runtime<State>, id: u64) -> Option<String> {
@@ -1956,7 +1962,6 @@ pub(crate) mod tests {
         assert!(has(&rt, "post-99"), "the read-back found the post");
         assert_eq!(draft_text(&mut rt), "");
         assert!(read(&mut rt, |st| st.prefs.get::<Unsure>(&unsure_key(KEPT, 10)).is_none()), "the kept send is settled");
-        rt.click("send");
         rt.update(|st, _| send(st, 10));
         rt.frame(1.0 / 60.0);
         assert_eq!(writes(&fake, 10, "reply").len(), 1, "a second press posts nothing");
@@ -2412,7 +2417,7 @@ pub(crate) mod tests {
     #[test]
     fn the_reply_box_grows_to_eight_lines() {
         let fake = Arc::new(Fake::console());
-        let mut rt = opened(&fake, PHONE, 10);
+        let mut rt = opened(&fake, crate::ui_tests::MAC, 10);
         let one = rect(&rt, "reply")[3];
         rt.update(|st, _| {
             if let Screen::Thread(t) = st.top_mut() {
@@ -2524,12 +2529,14 @@ pub(crate) mod tests {
         let mut rt = opened(&fake, PHONE, 10);
         rt.frame(1.0 / 60.0);
         let at = crate::platform::placed().expect("the control is over the box");
-        assert_eq!([at[2], at[3]], [34.0, 34.0], "it takes the place the box keeps for it");
+        assert_eq!([at[2], at[3]], [44.0, 44.0], "it takes the place the box keeps for it");
         // A press hands over two images: named in turn, after any already pasted.
         crate::platform::press_paste(Ok(vec![png(4, 4), png(5, 5)]));
         rt.frame(1.0 / 60.0);
         assert_eq!(text_of(&rt, "chip-name-0").as_deref(), Some("pasted-1.png"));
         assert_eq!(text_of(&rt, "chip-name-1").as_deref(), Some("pasted-2.png"));
+        rt.click("reply");
+        rt.frame(1.0 / 60.0);
         crate::platform::press_paste(Err("That image could not be read".into()));
         rt.frame(1.0 / 60.0);
         assert!(texts(&rt).contains(&"That image could not be read".to_owned()));
@@ -2562,8 +2569,7 @@ pub(crate) mod tests {
     fn a_picked_file_shows_its_upload_s_progress_on_its_chip() {
         let fake = Arc::new(Fake::console());
         let mut rt = opened(&fake, PHONE, 10);
-        rt.click("attach-file");
-        rt.frame(1.0 / 60.0);
+        crate::ui::phone_box::tests::pick_file(&mut rt);
         assert!(rt.file_dialog().is_some(), "the picker is up");
         let path = on_disk("progress", "plan.pdf", 1000);
         rt.resolve_file_dialog_files(Some(vec![path.clone()])).unwrap();

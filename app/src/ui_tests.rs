@@ -49,6 +49,7 @@ pub(crate) fn device(size: (f32, f32), profile: Profile) -> Device {
         controls: 0.0,
         band: 0.0,
         unsaved: false,
+        boxed: Default::default(),
     }
 }
 
@@ -326,6 +327,9 @@ fn drawing(rt: &mut Runtime<State>) -> String {
         "compose-send",
         "compose-panel",
         "compose-line",
+        "phone-shell",
+        "attach-plus",
+        "attach-paste",
         "new-replies",
         "bar-search",
         "side-search",
@@ -355,6 +359,17 @@ fn drawing(rt: &mut Runtime<State>) -> String {
         "question-34",
         "form-18",
         "permission-19",
+        "owner-card-60",
+        "continue-60",
+        "hand-60",
+        "dismiss-60",
+        "owner-line-60",
+        "dismiss-215",
+        "dismiss-alerts",
+        "dismiss-alerts-ask",
+        "dismiss-alerts-confirm",
+        "dismiss-alerts-cancel",
+        "dismiss-line",
         "ticket-block",
         "ticket-rail",
         "ticket-facts",
@@ -980,15 +995,9 @@ static CLOCK: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(N
 fn an_open_home_follows_the_clock_when_it_is_drawn_again() {
     let fake = Arc::new(Fake::console());
     let device = Device {
-        phone: true,
-        profile: Profile::Ends(NOW + 15 * DAY),
         info: Info::unbundled(),
         now: || CLOCK.load(std::sync::atomic::Ordering::SeqCst),
-        zone: utc,
-        pane: [PHONE.0, PHONE.1],
-        controls: 0.0,
-        band: 0.0,
-        unsaved: false,
+        ..device(PHONE, Profile::Ends(NOW + 15 * DAY))
     };
     let mut rt = runtime_with(&fake, kept(KEPT), device, PHONE);
     rt.update(|st, _| ui::home::refresh(st));

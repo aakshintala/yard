@@ -165,11 +165,22 @@ pub struct Repo {
     /// `main_red`. Default `true`.
     #[serde(default = "default_red_main_holds_merges")]
     pub red_main_holds_merges: bool,
+    /// Whether a failed Actions check is rerun once, after main is merged
+    /// in, before its ticket parks `ci_failed` (repos.md section 2).
+    /// `false`: the failed check parks with no rerun. Default `true`.
+    #[serde(default = "default_rerun_failed_checks")]
+    pub rerun_failed_checks: bool,
     /// `[repos.<repo>.pull_requests]` (move.md, Amendment 2026-12-12, F9):
     /// whether yard opens the repo's PRs as drafts, with which labels, and
     /// the checks a draft's head is judged against. Absent: PRs open ready.
     #[serde(default)]
     pub pull_requests: PullRequests,
+    /// Whether yard closes a ticket's issue when the ticket closes
+    /// (repos.md section 2): `always`, `merged` (only on a merge) or
+    /// `never`. The resolution note is posted whichever it is. Default
+    /// `always`.
+    #[serde(default)]
+    pub close_issue: CloseIssue,
     /// `[repos.<repo>.second_review]` (move.md, "A second review for named
     /// paths"): the path prefixes whose change waits at merge for a review
     /// from a third model family or the approval of `role`. Absent: no head
@@ -243,7 +254,35 @@ pub enum JobBuildDir {
     SlotCopy,
 }
 
+/// `[repos.<name>] close_issue`: which closes of a ticket close its issue.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CloseIssue {
+    /// Every close: `completed` on a merge, `not_planned` without one.
+    #[default]
+    Always,
+    /// A merge closes it `completed`; a close without a merge leaves it open.
+    Merged,
+    /// No close does: the issue is left open for the repo's people.
+    Never,
+}
+
+impl CloseIssue {
+    /// Whether a ticket closing, `merged` or not, closes its issue.
+    pub fn closes(self, merged: bool) -> bool {
+        match self {
+            CloseIssue::Always => true,
+            CloseIssue::Merged => merged,
+            CloseIssue::Never => false,
+        }
+    }
+}
+
 fn default_red_main_holds_merges() -> bool {
+    true
+}
+
+fn default_rerun_failed_checks() -> bool {
     true
 }
 

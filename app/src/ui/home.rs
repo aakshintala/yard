@@ -44,6 +44,8 @@ pub struct Home {
     /// The last read got no answer from `yardd`: set by a failed read, cleared by one that lands.
     /// It outlives a read that kept the last lists, and the Loading of a retry.
     down: bool,
+    /// Needs you's Dismiss, while the Mac's main column draws it from this read.
+    pub(super) dismiss: super::owner_cards::Dismissing,
 }
 
 // Home holds one; its size does not matter.
@@ -72,6 +74,7 @@ impl Home {
             armed: true,
             height: 0.0,
             down: false,
+            dismiss: Default::default(),
         }
     }
 
@@ -288,8 +291,17 @@ fn hm(at: i64) -> String {
 }
 
 fn trouble(t: &Trouble) -> String {
-    let who = name(&t.role);
-    if t.kind == "untriaged" {
+    let who = name(t.role.as_deref().unwrap_or_default());
+    if t.kind == "backup_push" {
+        let n = t.count;
+        let places = if n == 1 { "destination" } else { "destinations" };
+        format!(
+            "The nightly backup push has failed at {n} {places} since {}.",
+            hm(t.since)
+        )
+    } else if t.kind == "backup_push_stale" {
+        format!("No nightly backup push has worked since {}.", hm(t.since))
+    } else if t.kind == "untriaged" {
         format!(
             "{who} has not placed a thread you started at {} or brought anyone in.",
             hm(t.since)

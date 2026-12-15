@@ -213,6 +213,7 @@ pub(super) fn conductor_config(
         pipelines: config.repo_pipelines(repo),
         merge_check: settings.and_then(|repo| repo.merge_check.clone()),
         merge_lock_lease: config.merge_lock_lease(),
+        rerun_failed_checks: settings.is_none_or(|repo| repo.rerun_failed_checks),
         pull_requests: settings
             .map(|repo| repo.pull_requests.clone())
             .unwrap_or_default(),
@@ -227,6 +228,7 @@ pub(super) fn conductor_config(
         dispatch_stop_after: config.dispatch_stop_after,
         failed_test_pattern: settings.and_then(|repo| repo.failed_test_pattern.clone()),
         second_review: settings.and_then(|repo| repo.second_review_gate()),
+        close_issue: settings.map(|repo| repo.close_issue).unwrap_or_default(),
         limits: config.limits,
     }
 }

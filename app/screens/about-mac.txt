@@ -39,7 +39,9 @@ side-settings "" 0 684 300 36 bg=#c0c0c0 ink=#202020 label="Settings"
 - "Settings" 16 692 50 20 bg=#c0c0c0 ink=#202020
 main "" 300 28 800 692 bg=#c0c0c0 ink=#202020
 needs "" 300 28 800 692 bg=#c0c0c0 ink=#202020
-- "Needs you" 316 42 768 21 bg=#c0c0c0 ink=#202020
+- "Needs you" 316 42 649 21 bg=#c0c0c0 ink=#202020
+dismiss-alerts "" 973 40 111 24 bg=#c0c0c0 ink=#202020 label="Dismiss alerts"
+- "Dismiss alerts" 985 42 87 20 bg=#c0c0c0 ink=#202020
 needs-recorded "" 300 76 800 36 bg=#c0c0c0 ink=#202020 label="An answer a role recorded in your name waits for you to confirm."
 - "An answer a role recorded in your name waits for you to confirm." 316 84 768 20 bg=#c0c0c0 ink=#202020
 - "May I install yardd as a systemd service on the box, so it starts at boot with no login?" 350 120 660 20 bg=#c0c0c0 ink=#202020
@@ -48,9 +50,11 @@ needs-recorded "" 300 76 800 36 bg=#c0c0c0 ink=#202020 label="An answer a role r
 - "When a pane is renamed, should its tab show the new name only, or the name plus the running command?" 350 170 663 20 bg=#c0c0c0 ink=#202020
 - "Surveyor in General" 350 192 663 12 bg=#c0c0c0 ink=#404040
 - "2 Dec 13:35" 1023 181 61 12 bg=#c0c0c0 ink=#606060
-- "t-38 parked twice on the same step: merge conflict after updating from main." 350 220 663 20 bg=#c0c0c0 ink=#202020
-- "Flywheel in General" 350 242 663 12 bg=#c0c0c0 ink=#404040
-- "2 Dec 13:55" 1023 231 61 12 bg=#c0c0c0 ink=#606060
+- "t-38 parked twice on the same step: merge conflict after updating from main." 350 220 574 20 bg=#c0c0c0 ink=#202020
+- "Flywheel in General" 350 242 574 12 bg=#c0c0c0 ink=#404040
+- "2 Dec 13:55" 934 231 61 12 bg=#c0c0c0 ink=#606060
+dismiss-215 "" 1012 225 72 24 bg=#c0c0c0 ink=#202020 label="Dismiss"
+- "Dismiss" 1024 227 48 20 bg=#c0c0c0 ink=#202020
 - "About Yard" 402 305 278 16 bg=#e0e0e0 ink=#202020
 about-version "Version 7.8.9" 402 339 296 20 bg=#e0e0e0 ink=#202020
 about-commit "Commit abc123def456" 402 367 296 20 bg=#e0e0e0 ink=#202020
