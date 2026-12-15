@@ -23,6 +23,8 @@
 # t-810: grew 2944 -> 2959 lines: a thread opened at a post (goto, its mark) and the post's menu; the rest is in thread/post_link.rs
 # t-810: and 2959 -> 2966: the thread's ticket repo reaches a post's links
 2966 app/src/ui/thread.rs
+# t-761: grew 2944 -> 2950 lines (a thread keeps its owner card's line and draws the card's controls under the post)
+2950 app/src/ui/thread.rs
 # t-605: every test Device names the new unsaved field
 1656 app/src/ui_tests.rs
 # t-304: the drawing helper leaves out the words a dialog covers (the Pause sheet)
@@ -1214,7 +1216,8 @@
 # t-785: the header counts of a part-read channel, and the tests that the order is by root id and the counts hold across pages
 2181 app/src/ui/channel.rs
 # t-785: the merge of main moved the base to 1810 lines, and the drawing lists channel-counts
-1811 app/src/ui_tests.rs
+# t-761: grew 1811 -> 1822 lines (the drawing lists the owner cards' and Dismiss keys)
+1822 app/src/ui_tests.rs
 # t-802: the fake git names the commits after a merge, makes a merge read clean and undoes a renumber commit
 1536 yard/src/ports/git/fake.rs
 # t-797 (DECISION-797-1): a reviewer job's token takes, claims and frees a build slot for its own job, on the review worker when the job runs there, with its tests

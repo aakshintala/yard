@@ -143,6 +143,15 @@ pub struct Thread {
     #[serde(default)]
     pub owes: Vec<String>,
     pub posts: Vec<Post>,
+    /// The thread's kind: `park` for a stop's thread, whose bar offers the owner's park writes.
+    #[serde(default)]
+    pub kind: String,
+    /// Whom the root is addressed to: `owner` for a card to the owner.
+    #[serde(default)]
+    pub to: Option<String>,
+    /// On a park thread, what the owner may do (`plain`, `push`, `unknown`, `close`); else null.
+    #[serde(default)]
+    pub park_offer: Option<String>,
     /// With `?q=`: the posts that hold the words, oldest first.
     #[serde(default)]
     pub matches: Vec<u64>,
@@ -202,6 +211,9 @@ pub struct Post {
     pub sender: String,
     pub kind: String,
     pub text: String,
+    /// Its first line, as `yardd` keeps it; the text's first line when absent.
+    #[serde(default)]
+    pub headline: Option<String>,
     /// A card's fold from `yardd`: a command and log names (Amendment 14, "The detail").
     #[serde(default)]
     pub detail: Option<String>,

@@ -68,6 +68,7 @@ target/debug/yard-app --tree tree.json
 | `src/ui/ticket.rs`, `ticket_sheet.rs` | The ticket page, opened at a decision when a `D-<t>-<n>` asks, and its "No ticket t-<n>" page, and the Unpark and Move to a role sheets |
 | `src/ui/links.rs`, `no_post.rs` | Links in a post (app.md): each reference a post names, matched outside code and links and opened where its thing lives, and the "No post #<n>" page |
 | `src/ui/cards.rs` | The cards a thread draws under a post: a question's options, a form card's fields and buttons, and a permission card, each with the writes that answer it |
+| `src/ui/owner_cards.rs` | The controls on the cards `yardd` writes to the owner (Ask <role>, Let it continue, Hand to a role, Dismiss, each with its line), and Needs you's Dismiss and Dismiss alerts with its confirmation |
 | `src/ui/compose.rs` | The box at the foot of a channel: its `@` and `#` panel, the roles and channel it names, and where the thread it starts goes |
 | `src/client/auth.rs` | Sign-in with the passkey, and the fresh assertion each signed write asks for |
 | `src/ui/signin.rs` | The sign-in sheet, and the session token kept in the Keychain |
