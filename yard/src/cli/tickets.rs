@@ -606,6 +606,17 @@ pub(super) fn run_pass(
                 None,
                 &env.store.ticket(ticket)?,
             ),
+            flake: env
+                .config
+                .repos
+                .get(&repo)
+                .map(|repo| repo.flake)
+                .unwrap_or_default(),
+            file_flake_tickets: env
+                .config
+                .repos
+                .get(&repo)
+                .is_none_or(|repo| repo.file_flake_tickets),
         },
     };
     outcome(&conductor.run(ticket)?)

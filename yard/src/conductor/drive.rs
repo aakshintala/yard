@@ -18,7 +18,7 @@ use super::position::{
 };
 use super::review_gate::{self, Act, ReviewGate};
 use super::step::{Outcome, ParkReason, ParkReport, Step, Wait};
-use crate::config::{Docs, EnvironmentHint, MergeMeasure, touches_deep};
+use crate::config::{Docs, EnvironmentHint, FlakePolicy, MergeMeasure, touches_deep};
 use crate::dispatcher::{PLACED, UNPARKED, placed};
 use crate::ports::PortError;
 use crate::ports::git::{FollowUp, Git, Located, MergeMain, Resolution, Start, Worktree};
@@ -164,6 +164,12 @@ pub struct Config {
     /// diagnose step reads when a diagnosis names a host (review-rounds.md,
     /// section 2c). A host not here is not in `[hosts]`.
     pub host_marks: std::collections::BTreeMap<String, Option<String>>,
+    /// The repo's `flake`: whether a check or CI that failed and passed its
+    /// rerun passes or fails (repos.md section 2).
+    pub flake: crate::config::FlakePolicy,
+    /// The repo's `file_flake_tickets`: whether a test's second sighting
+    /// files a flake ticket. Sightings are recorded either way.
+    pub file_flake_tickets: bool,
 }
 
 pub struct Conductor<'a> {

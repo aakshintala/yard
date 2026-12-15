@@ -21,65 +21,71 @@ system-list "" 0 48 390 730 bg=#202020 ink=#e0e0e0
 - "Machines" 16 271 65 21 bg=#202020 ink=#e0e0e0
 - "2 connected" 89 276 285 12 bg=#202020 ink=#a0a0a0
 - "box" 16 300 358 20 bg=#202020 ink=#e0e0e0
-- "Lanes" 16 325 31 12 bg=#202020 ink=#808080
-- "Builds" 106 325 32 12 bg=#202020 ink=#808080
-- "Jobs" 175 325 25 12 bg=#202020 ink=#808080
-- "Disk" 259 325 22 12 bg=#202020 ink=#808080
-- "✓" 290 325 10 12 bg=#60c080 ink=#202020
-- "180 GB free" 307 325 61 12 bg=#202020 ink=#e0e0e0
-- "Memory" 16 351 43 12 bg=#202020 ink=#808080
-- "✓" 67 351 10 12 bg=#60c080 ink=#202020
-- "39 GB free" 84 351 56 12 bg=#202020 ink=#e0e0e0
-- "Worker" 152 351 38 12 bg=#202020 ink=#808080
-- "0.1.0, 4 threads" 196 351 79 12 bg=#202020 ink=#a0a0a0
-- "mac" 16 370 358 20 bg=#202020 ink=#e0e0e0
-- "Lanes" 16 394 31 12 bg=#202020 ink=#808080
-- "none" 53 394 26 12 bg=#202020 ink=#808080
-- "Builds" 91 394 32 12 bg=#202020 ink=#808080
-- "none" 129 394 26 12 bg=#202020 ink=#808080
-- "Jobs" 167 394 25 12 bg=#202020 ink=#808080
-- "none" 198 394 26 12 bg=#202020 ink=#808080
-- "Disk" 236 394 22 12 bg=#202020 ink=#808080
-- "not known" 265 394 54 12 bg=#202020 ink=#808080
-- "Memory" 16 426 43 12 bg=#202020 ink=#808080
-- "not known" 65 426 54 12 bg=#202020 ink=#808080
-- "Worker" 131 426 38 12 bg=#202020 ink=#808080
-- "0.1.0, 2 threads" 175 418 101 12 bg=#202020 ink=#a0a0a0
-- "no token issued" 194 433 82 12 bg=#202020 ink=#e0e0e0
-- "Work" 16 462 35 21 bg=#202020 ink=#e0e0e0
-- "0 running, 0 parked, 0 waiting" 59 467 315 12 bg=#202020 ink=#a0a0a0
-- "Running 0" 28 493 63 20 bg=#202020 ink=#e0e0e0
-- "Parked 0" 117 493 55 20 bg=#202020 ink=#e0e0e0
-- "Waiting 0" 198 493 58 20 bg=#202020 ink=#e0e0e0
-- "Nothing is running." 16 523 358 20 bg=#202020 ink=#a0a0a0
-- "Fuel" 16 559 28 21 bg=#202020 ink=#e0e0e0
-- "0 of 2 run out before their reset" 52 564 322 12 bg=#202020 ink=#a0a0a0
-- "Codex" 16 588 90 20 bg=#202020 ink=#e0e0e0
-- "44% left" 116 592 64 12 bg=#202020 ink=#e0e0e0
-- "resets Fri 00:00" 190 592 82 12 bg=#202020 ink=#a0a0a0
-- "Claude" 16 616 90 20 bg=#202020 ink=#e0e0e0
-- "58% left" 116 620 64 12 bg=#202020 ink=#e0e0e0
-- "resets Mon 09:00" 190 620 92 12 bg=#202020 ink=#a0a0a0
-- "Answers recorded for you" 16 652 358 21 bg=#202020 ink=#e0e0e0
-- "What roles recorded in your name: each that still holds or waits for you, whatever its age, and the rest from the last 30 days. Nothing here needs you. Press \"Not what I said\" if one is wrong." 16 689 358 36 bg=#202020 ink=#a0a0a0
-- "Ship t-118 with the flag, or without it?" 28 753 334 20 bg=#202020 ink=#e0e0e0
-- "Yes, ship it without the flag." 28 781 334 22 under the bar
-- "Covers" 28 811 96 40 under the bar
-- "merging t-118 without the feature flag, for t-118 only." 136 811 226 40 under the bar
-- "Lasts" 28 859 96 20 empty
-- "Once" 136 859 226 20 empty
-- "Recorded by" 28 887 96 20 empty
-- "Surveyor, said 2 Dec 11:13" 136 887 226 20 empty
-confirm-state-D-118-2 "Holds" 28 915 334 20 empty
-- "Which disk should nightly backups go to?" 28 975 334 20 empty
-- "Use the second disk for backups." 28 1003 334 22 empty
-- "Covers" 28 1034 96 40 empty
-- "pointing nightly backups at the second disk." 136 1034 226 40 empty
-- "Lasts" 28 1082 96 20 empty
-- "Once" 136 1082 226 20 empty
-- "Recorded by" 28 1110 96 20 empty
-- "Flywheel, said 28 Nov 21:06" 136 1110 226 20 empty
-- "Not what I said" 28 1138 334 20 empty
+- "Lanes" 16 324 64 12 bg=#202020 ink=#808080
+- "\u{a0}" 302 324 3 12 bg=#202020 ink=#202020
+- "Builds" 16 340 64 12 bg=#202020 ink=#808080
+- "\u{a0}" 302 340 3 12 bg=#202020 ink=#202020
+- "Jobs" 16 356 64 12 bg=#202020 ink=#808080
+- "\u{a0}" 302 356 3 12 bg=#202020 ink=#202020
+- "Disk" 16 373 64 12 bg=#202020 ink=#808080
+- "✓" 90 373 10 12 bg=#60c080 ink=#202020
+- "180 GB free" 107 373 61 12 bg=#202020 ink=#e0e0e0
+- "Memory" 16 391 64 12 bg=#202020 ink=#808080
+- "✓" 90 391 10 12 bg=#60c080 ink=#202020
+- "39 GB free" 107 391 56 12 bg=#202020 ink=#e0e0e0
+- "Worker" 16 408 64 12 bg=#202020 ink=#808080
+- "0.1.0, 4 threads" 88 408 79 12 bg=#202020 ink=#a0a0a0
+- "mac" 16 426 358 20 bg=#202020 ink=#e0e0e0
+- "Lanes" 16 450 64 12 bg=#202020 ink=#808080
+- "none" 88 450 26 12 bg=#202020 ink=#808080
+- "\u{a0}" 302 450 3 12 bg=#202020 ink=#202020
+- "Builds" 16 466 64 12 bg=#202020 ink=#808080
+- "none" 88 466 26 12 bg=#202020 ink=#808080
+- "\u{a0}" 302 466 3 12 bg=#202020 ink=#202020
+- "Jobs" 16 482 64 12 bg=#202020 ink=#808080
+- "none" 88 482 26 12 bg=#202020 ink=#808080
+- "\u{a0}" 302 482 3 12 bg=#202020 ink=#202020
+- "Disk" 16 498 64 12 bg=#202020 ink=#808080
+- "not known" 88 498 54 12 bg=#202020 ink=#808080
+- "Memory" 16 514 64 12 bg=#202020 ink=#808080
+- "not known" 88 514 54 12 bg=#202020 ink=#808080
+- "Worker" 16 538 64 12 bg=#202020 ink=#808080
+- "0.1.0, 2 threads" 88 530 101 12 bg=#202020 ink=#a0a0a0
+- "no token issued" 107 545 82 12 bg=#202020 ink=#e0e0e0
+- "Work" 16 574 35 21 bg=#202020 ink=#e0e0e0
+- "0 running, 0 parked, 0 waiting" 59 579 315 12 bg=#202020 ink=#a0a0a0
+- "Running 0" 28 605 63 20 bg=#202020 ink=#e0e0e0
+- "Parked 0" 117 605 55 20 bg=#202020 ink=#e0e0e0
+- "Waiting 0" 198 605 58 20 bg=#202020 ink=#e0e0e0
+- "Nothing is running." 16 635 358 20 bg=#202020 ink=#a0a0a0
+- "Fuel" 16 671 28 21 bg=#202020 ink=#e0e0e0
+- "0 of 2 run out before their reset" 52 676 322 12 bg=#202020 ink=#a0a0a0
+- "Codex" 16 700 90 20 bg=#202020 ink=#e0e0e0
+- "44% left" 116 704 64 12 bg=#202020 ink=#e0e0e0
+- "resets Fri 00:00" 190 704 82 12 bg=#202020 ink=#a0a0a0
+- "Claude" 16 728 90 20 bg=#202020 ink=#e0e0e0
+- "58% left" 116 732 64 12 bg=#202020 ink=#e0e0e0
+- "resets Mon 09:00" 190 732 92 12 bg=#202020 ink=#a0a0a0
+- "Answers recorded for you" 16 764 358 21 under the bar
+- "What roles recorded in your name: each that still holds or waits for you, whatever its age, and the rest from the last 30 days. Nothing here needs you. Press \"Not what I said\" if one is wrong." 16 801 358 36 under the bar
+- "Ship t-118 with the flag, or without it?" 28 865 334 20 empty
+- "Yes, ship it without the flag." 28 893 334 22 empty
+- "Covers" 28 923 96 40 empty
+- "merging t-118 without the feature flag, for t-118 only." 136 923 226 40 empty
+- "Lasts" 28 971 96 20 empty
+- "Once" 136 971 226 20 empty
+- "Recorded by" 28 999 96 20 empty
+- "Surveyor, said 2 Dec 11:13" 136 999 226 20 empty
+confirm-state-D-118-2 "Holds" 28 1027 334 20 empty
+- "Which disk should nightly backups go to?" 28 1087 334 20 empty
+- "Use the second disk for backups." 28 1115 334 22 empty
+- "Covers" 28 1146 96 40 empty
+- "pointing nightly backups at the second disk." 136 1146 226 40 empty
+- "Lasts" 28 1194 96 20 empty
+- "Once" 136 1194 226 20 empty
+- "Recorded by" 28 1222 96 20 empty
+- "Flywheel, said 28 Nov 21:06" 136 1222 226 20 empty
+- "Not what I said" 28 1250 334 20 empty
 home-bar "" 0 778 390 66 bg=#202020 ink=#a0a0a0
 bar-home "" 16 786 90 44 bg=#204040 ink=#40a0e0 label="Home"
 - "Home" 45 813 31 12 bg=#204040 ink=#40a0e0

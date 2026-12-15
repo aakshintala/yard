@@ -331,6 +331,13 @@ impl Conductor<'_> {
                         return Ok(());
                     }
                 }
+                // The repo's `flake = fail`: CI green only after its rerun
+                // is a failed CI, which parks as a failure after a rerun
+                // does. Its tests are still sighted, once per commit.
+                if facts.rerun.as_ref() == Some(&commit) && self.config().flake == FlakePolicy::Fail
+                {
+                    return self.rerun_pass_parks(ticket, facts, commit);
+                }
                 if facts.rerun.as_ref() == Some(&commit) && !facts.rerun_tests.is_empty() {
                     let passed = Event::CiPassed {
                         commit: commit.clone(),
