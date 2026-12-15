@@ -662,3 +662,52 @@ fn a_connection_past_the_cap_on_the_socket_is_answered_busy_and_logged() {
     drop(held);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// `yard status` lists a held slot with its holder: ticket, job, when its
+/// command started and its age (t-848).
+#[test]
+fn status_lists_a_held_slot_with_its_ticket_job_and_age() {
+    use crate::ports::clock::{Clock, SystemClock};
+    let dir = crate::testing::temp_path("status-held");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let config = Config::parse(&crate::config::testing::text("yard.db"), &dir).unwrap();
+    let clock: Arc<dyn Clock> = Arc::new(SystemClock);
+    let store = crate::store::Store::open_configured(&config, clock.clone()).unwrap();
+    let host = config.service.host.clone();
+    let key = format!("t-9-build-1{}abc", crate::service::slot::MARK);
+    store
+        .keep_slot_hold(&crate::store::SlotHold {
+            key: key.clone(),
+            host: host.clone(),
+            ticket: Some(9),
+            repo: "example/widgets".to_string(),
+            slot: 2,
+            builds: None,
+            mem_mb: 0,
+            disk_gb: 0,
+            until_ms: None,
+            claim_by_ms: None,
+            guard_pid: None,
+            started_ms: None,
+        })
+        .unwrap();
+    store.claim_slot_hold(&key, Some(1)).unwrap();
+    let started = store.slot_holds(&host).unwrap()[0].started_ms.unwrap();
+    let shared = Shared::new(1);
+    let (value, text) = status(&config, &clock, &shared).unwrap();
+    let held = value["hosts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|h| h["name"] == host.as_str())
+        .unwrap()["held"]
+        .clone();
+    assert_eq!(held[0]["ticket"], 9, "{held}");
+    assert_eq!(held[0]["job"], "t-9-build-1", "{held}");
+    assert_eq!(held[0]["slot"], 2, "{held}");
+    assert_eq!(held[0]["started_ms"], started, "{held}");
+    assert!(held[0]["age_secs"].as_i64().is_some_and(|age| age >= 0));
+    let line = format!("held: slot 2 of example/widgets by t-9 job t-9-build-1, started {started}");
+    assert!(text.contains(&line), "{text}");
+}

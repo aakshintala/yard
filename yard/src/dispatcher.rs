@@ -292,6 +292,17 @@ impl Dispatcher {
             .chain([crate::store::REVIEW_WORKER])
         {
             self.shared.slots(host).begin_tick();
+            // A hold past its deadline or whose command is gone is freed
+            // here, so a restart's holds go at the first tick (t-848).
+            self.shared.slots(host).sweep_holds();
+        }
+        // A build directory set aside at a deadline goes once its survivors
+        // have (D-848-1).
+        for dir in crate::ports::job_runner::slots::sweep_set_aside(&self.config.worktrees) {
+            eprintln!(
+                "yardd: removed the set-aside build directory {}",
+                dir.display()
+            );
         }
         let now = self.clock.now();
         let backup = self.backup(now);

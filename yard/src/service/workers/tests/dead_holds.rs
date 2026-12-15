@@ -21,7 +21,7 @@ fn a_later_register_frees_a_hold_kept_while_the_guards_were_unknown() {
     let id = crate::store::testing::ticket(&store, "t", &[]).id;
     let run = store.start_run(id, "lane-host").unwrap();
     let job = store.new_job(run, id, JobKind::Build).unwrap().key;
-    let hold = |tag: &str, slot: u32| crate::store::SlotHold {
+    let hold = |tag: &str, slot: u32, until: i64| crate::store::SlotHold {
         key: format!("{job}{}{tag}", crate::service::slot::MARK),
         host: "lane-host".to_string(),
         ticket: Some(id.0),
@@ -30,11 +30,14 @@ fn a_later_register_frees_a_hold_kept_while_the_guards_were_unknown() {
         builds: None,
         mem_mb: 0,
         disk_gb: 0,
-        until_ms: Some(1),
+        until_ms: Some(until),
         claim_by_ms: None,
         guard_pid: None,
+        started_ms: None,
     };
-    let (dead, live) = (hold("dead", 1), hold("live", 2));
+    // The dead hold is past its end; the live one is not (t-848: a hold past
+    // its end is freed though its guard is named).
+    let (dead, live) = (hold("dead", 1, 1), hold("live", 2, i64::MAX));
     store.keep_slot_hold(&dead).unwrap();
     store.keep_slot_hold(&live).unwrap();
     let shared = Arc::new(Shared::new(1));
@@ -70,7 +73,8 @@ fn a_later_register_frees_a_hold_kept_while_the_guards_were_unknown() {
 }
 
 /// A listening yardd whose store holds one claimed hold of `lane-host` for
-/// each of `tags`, ending at `until_ms`, behind a build job that has ended, so
+/// each of `tags`, ending at `until_ms` (the one tagged `live` never ends:
+/// t-848 frees a hold past its end though its guard is named), behind a build job that has ended, so
 /// the reserve calls the worker for nothing and the connection stays up.
 struct Beating {
     dir: PathBuf,
@@ -108,9 +112,10 @@ impl Beating {
                 builds: None,
                 mem_mb: 0,
                 disk_gb: 0,
-                until_ms: Some(until_ms),
+                until_ms: Some(if *tag == "live" { i64::MAX } else { until_ms }),
                 claim_by_ms: None,
                 guard_pid: None,
+                started_ms: None,
             })
             .collect();
         for held in &holds {

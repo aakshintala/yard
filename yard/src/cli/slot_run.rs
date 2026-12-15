@@ -31,7 +31,9 @@ use serde_json::Value;
 use super::{BuildCommand, CliError, Command, Output, SlotCommand};
 use crate::ports::job_runner::live::SLOT_RUN_DROPPED_ENV;
 use crate::ports::job_runner::peak_mem::Sampler;
-use crate::ports::job_runner::slots::{SlotPaths, fill_check_env, mark_guard, unmark_guard};
+use crate::ports::job_runner::slots::{
+    SlotPaths, fill_check_env, mark_group, mark_guard, unmark_group, unmark_guard,
+};
 use crate::service::gate::CPU_HELD;
 
 /// The exit code when the command was killed at the timeout, as
@@ -282,6 +284,17 @@ fn slot_env(taken: &Value, top: &Path) -> Result<(Vec<String>, Option<SlotCopy>)
         .map_err(|error| CliError::Usage(format!("making the slot's copy: {error}")))?;
     env.push(copy::NO_GIT_LOCKS.to_string());
     Ok((env, Some(copy)))
+}
+
+/// The slot directory of the slot yardd answered with, under `worktrees`;
+/// `None` under `job_build_dir = "worktree"`.
+fn slot_dir_of(taken: &Value, worktrees: &Path) -> Option<PathBuf> {
+    if taken["job_build_dir"].as_str() == Some("worktree") {
+        return None;
+    }
+    let slot = u32::try_from(taken["slot"].as_u64()?).ok()?;
+    let repo = taken["repo"].as_str()?;
+    Some(SlotPaths::new(worktrees, Path::new(repo), slot).slot_dir)
 }
 
 /// The top of the git worktree the caller runs in.
@@ -671,6 +684,18 @@ pub fn guard_main(args: &[std::ffi::OsString]) -> i32 {
             worktrees_root(&repo).map_err(|error| error.to_string())
         });
     let record = |pids: &[u32]| record_guard(&worktrees, &key, pids);
+    // The slot's own directory, under `job_build_dir` "slot" or "slot_copy":
+    // its group file names the command's group, so a build after one left
+    // running past its deadline sets the directory aside (D-848-1).
+    let slot_dir = serde_json::from_str::<Value>(&taken.to_string_lossy())
+        .ok()
+        .zip(worktrees.as_ref().ok())
+        .and_then(|(taken, root)| slot_dir_of(&taken, root));
+    let job = key
+        .split_once(crate::service::slot::MARK)
+        .map_or(key.as_str(), |(job, _)| job)
+        .to_string();
+    let group_of = std::cell::Cell::new(None::<u32>);
     // The command's peak memory, sampled from its start until its slot is
     // freed (repos.md section 6).
     let sampler = std::cell::RefCell::new(None::<Sampler>);
@@ -743,6 +768,12 @@ pub fn guard_main(args: &[std::ffi::OsString]) -> i32 {
                 if !record(&[std::process::id(), group]) {
                     return false;
                 }
+                group_of.set(Some(group));
+                if let Some(dir) = &slot_dir
+                    && let Err(error) = mark_group(dir, group, &job)
+                {
+                    eprintln!("yard slot-guard: recording the group of {key}: {error}");
+                }
                 sampler.replace(Some(Sampler::watch(group)));
                 let (config, key) = (config.to_os_string(), key.clone());
                 within(GROUP_RECORD_WAIT, move || {
@@ -756,6 +787,9 @@ pub fn guard_main(args: &[std::ffi::OsString]) -> i32 {
                 // Before the slot is freed: another build may take its copy.
                 slot_copy.copy_back();
                 unmark();
+                if let (Some(dir), Some(group)) = (&slot_dir, group_of.get()) {
+                    unmark_group(dir, group);
+                }
                 let peak = sampler.take().and_then(Sampler::stop);
                 free_slot(&key, config, peak);
             },

@@ -224,8 +224,8 @@ pub fn fixes_red_main(store: &Store, ticket: TicketId) -> bool {
             .is_ok_and(|red| red.contains(&ticket.repo))
 }
 
-/// How long a `yard slot run`'s hold may go on after its command's timeout
-/// before a restart of yardd drops it as the guard's lost.
+/// How long a `yard slot run`'s hold may go on after its command's timeout:
+/// its deadline, past which it is freed whatever still runs (D-848-1).
 pub const HOLD_GRACE: Duration = Duration::from_secs(600);
 
 /// How long a slot taken for `yard slot run` waits for its guard to claim
@@ -254,16 +254,21 @@ pub trait HoldLedger: Send + Sync {
     /// The build that took the slot under `key` waited `waited_ms` for it
     /// (repos.md section 6).
     fn waited(&self, _key: &str, _waited_ms: i64) {}
-    /// The hold of `key` now ends at `until_ms`: its guard still runs.
-    fn extended(&self, _key: &str, _until_ms: i64) {}
+    /// `hold` passed its deadline and is freed, whatever still runs
+    /// (D-848-1): where yardd runs the host, its command's group is killed
+    /// and, if a process outlives that, its build directory set aside;
+    /// `slot.expired` is recorded.
+    fn expired(&self, hold: &crate::store::SlotHold) {
+        self.dropped(&hold.key);
+    }
     /// Whether yardd runs `host`, so its processes can be asked after.
     fn runs_here(&self, _host: &str) -> bool {
         false
     }
 }
 
-/// How often a waiting build reads the kept holds for one past its end whose
-/// guard is gone.
+/// How often the kept holds are read for one past its deadline or whose
+/// command is gone.
 const ENDS_EVERY: Duration = Duration::from_secs(5);
 
 /// Why a build may not start now.

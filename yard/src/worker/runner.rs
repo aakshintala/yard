@@ -386,6 +386,9 @@ impl Runner {
                 serde_json::to_value(slots::slot_dirs(&self.config.worktrees))
             }
             super::protocol::CacheCall::Guards => {
+                // A build directory set aside at a deadline goes once its
+                // survivors have (D-848-1); yardd asks every heartbeat.
+                slots::sweep_set_aside(&self.config.worktrees);
                 // Null when the host cannot say (no guard directory, no
                 // process list): yardd then keeps every hold.
                 let guards = slots::running_guards(&self.config.worktrees)

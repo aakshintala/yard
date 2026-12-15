@@ -398,15 +398,16 @@ pub(super) fn restore_run_holds(
     // between build starts run from its real claim, which checks the CPU
     // guard as any first claim does (repos.md section 5). One whose deadline
     // passed while yardd was down gets a fresh one, as the guard is alive.
+    // A claimed hold whose command is gone, or past its end with its guard
+    // running, is freed by the first tick's sweep (t-848).
     let kept = store.slot_holds(host)?;
     let now_ms = crate::ports::job_runner::remote::now_ms();
     for hold in kept.iter().filter(|hold| hold.key.contains(slot::MARK)) {
         let mut unclaimed_for = hold.claim_by_ms.map(|by| by - now_ms);
         let overdue = unclaimed_for.is_some_and(|left| left <= 0);
         let ended = hold.until_ms.is_some_and(|until| until < now_ms);
-        let mut seen = false;
         if overdue || ended || unclaimed_for.is_some() {
-            seen = guards.is_some_and(|guards| guards.contains(&hold.key))
+            let seen = guards.is_some_and(|guards| guards.contains(&hold.key))
                 || slot::guard_runs(config, host, hold);
             let runs = seen || guards.is_none();
             if !runs && (overdue || ended) {
@@ -419,12 +420,8 @@ pub(super) fn restore_run_holds(
                 unclaimed_for = Some(within);
             }
         }
-        // One kept only as the guards are not known keeps its end, so the
-        // pass at the worker's register drops it if its guard is gone.
-        if ended && seen {
-            let grace = i64::try_from(gate::HOLD_GRACE.as_millis()).unwrap_or(i64::MAX);
-            store.extend_slot_hold(&hold.key, now_ms.saturating_add(grace))?;
-        }
+        // One past its end whose guard runs keeps its end: the first tick
+        // expires it (D-848-1), and a restart never moves a deadline on.
         let need = gate::Need {
             ticket: hold.ticket.map(TicketId),
             repo: hold.repo.clone(),

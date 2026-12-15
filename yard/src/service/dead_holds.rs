@@ -57,14 +57,20 @@ pub fn beat(
     });
 }
 
-/// Free each claimed hold of `host` taken by a `yard slot run` whose key is
-/// not among `guards`, the guards the worker reports running, when it is past
-/// its end or its key is among `earlier`, the guards the worker named last on
-/// this connection: the guard is gone, and nothing else frees a hold on a host
-/// yardd does not run (repos.md, The command). Drops it from the store and
-/// from the host's slots in memory, whenever the worker names its guards, so a
-/// hold kept while its guards were unknown, or extended by an earlier yardd,
-/// is checked again. Returns how many were freed.
+/// How long after its claim a hold's guard is sure to be in a listing the
+/// worker sends: a listing read just before the guard recorded itself may
+/// reach yardd after the claim.
+const LISTED_WITHIN_MS: i64 = 60_000;
+
+/// Free each claimed hold of `host` taken by a `yard slot run` that is over
+/// (repos.md, The command). One past its deadline is freed whatever the
+/// worker names (D-848-1), with `slot.expired`. One whose key is not among
+/// `guards`, the guards the worker reports running, is freed when its key is
+/// among `earlier`, the guards the worker named last on this connection, or
+/// it was claimed long enough ago that a live guard would be listed: the
+/// guard is gone, as after a worker's restart, and nothing else frees a hold
+/// on a host yardd does not run. Drops it from the store and from the host's
+/// slots in memory. Returns how many were freed.
 pub fn drop_dead_holds(
     store: &Store,
     shared: &Shared,
@@ -73,19 +79,30 @@ pub fn drop_dead_holds(
     earlier: &[String],
 ) -> Result<usize, StoreError> {
     let now_ms = crate::ports::job_runner::remote::now_ms();
+    // A hold's start is the store's time, as `claim_slot_hold` writes it.
+    let stored_now = store.now().0;
     let mut freed = 0;
     for hold in store.slot_holds(host)? {
-        let ended = hold.until_ms.is_some_and(|until| until < now_ms);
-        let gone = ended || earlier.contains(&hold.key);
-        if hold.key.contains(slot::MARK)
-            && gone
-            && hold.claim_by_ms.is_none()
-            && !guards.contains(&hold.key)
-        {
-            store.drop_slot_hold(&hold.key)?;
-            shared.slots(host).free_key(&hold.key);
-            freed += 1;
+        if !hold.key.contains(slot::MARK) || hold.claim_by_ms.is_some() {
+            continue;
         }
+        let ended = hold.until_ms.is_some_and(|until| until < now_ms);
+        let named = guards.contains(&hold.key);
+        let settled = hold
+            .started_ms
+            .is_some_and(|started| stored_now - started > LISTED_WITHIN_MS);
+        if ended {
+            // A worker's processes cannot be asked after from here: a guard
+            // still named leaves its survivors unknown.
+            let survivors: Option<&[i64]> = (!named).then_some(&[]);
+            store.slot_expired(&hold, survivors, None)?;
+        } else if !named && (settled || earlier.contains(&hold.key)) {
+            store.drop_slot_hold(&hold.key)?;
+        } else {
+            continue;
+        }
+        shared.slots(host).free_key(&hold.key);
+        freed += 1;
     }
     Ok(freed)
 }
@@ -103,7 +120,7 @@ mod tests {
     /// that names the guard keeps it.
     #[test]
     fn a_later_register_frees_a_dead_hold_and_keeps_one_whose_guard_runs() {
-        let (store, _) = store();
+        let (store, clock) = store();
         let host = "box";
         let id = ticket(&store, "t", &[]).id;
         let run = store.start_run(id, host).unwrap();
@@ -117,9 +134,10 @@ mod tests {
             builds: None,
             mem_mb: 0,
             disk_gb: 0,
-            until_ms: Some(1),
+            until_ms: Some(i64::MAX),
             claim_by_ms: None,
             guard_pid: None,
+            started_ms: None,
         };
         let (dead, live) = (hold("dead", 1), hold("live", 2));
         let shared = Shared::new(8);
@@ -140,6 +158,8 @@ mod tests {
                 .slots(host)
                 .reserve_numbered(&held.key, None, need, Some(held.slot));
         }
+        // Long enough after the claims that a live guard would be listed.
+        clock.advance(std::time::Duration::from_secs(120));
         let freed =
             drop_dead_holds(&store, &shared, host, std::slice::from_ref(&live.key), &[]).unwrap();
         assert_eq!(freed, 1);
@@ -152,6 +172,78 @@ mod tests {
             .map(|held| held.key)
             .collect();
         assert_eq!(kept, vec![live.key]);
+    }
+
+    /// A hold whose command started hours past the check timeout and the kill
+    /// grace is freed even while a worker still names its guard (t-848): no
+    /// liveness report keeps a hold past its deadline.
+    #[test]
+    fn a_hold_hours_past_its_deadline_is_freed_though_its_guard_is_still_named() {
+        let (store, _) = store();
+        let host = "box";
+        let id = ticket(&store, "t", &[]).id;
+        let run = store.start_run(id, host).unwrap();
+        let job = store.new_job(run, id, JobKind::Build).unwrap().key;
+        let long_ago = crate::ports::job_runner::remote::now_ms() - 3 * 3_600_000;
+        let stuck = SlotHold {
+            key: format!("{job}{}stuck", slot::MARK),
+            host: host.to_string(),
+            ticket: Some(id.0),
+            repo: "example/widgets".to_string(),
+            slot: 1,
+            builds: None,
+            mem_mb: 0,
+            disk_gb: 0,
+            until_ms: Some(long_ago),
+            claim_by_ms: None,
+            guard_pid: None,
+            started_ms: None,
+        };
+        store.keep_slot_hold(&stuck).unwrap();
+        let shared = Shared::new(8);
+        let freed =
+            drop_dead_holds(&store, &shared, host, std::slice::from_ref(&stuck.key), &[]).unwrap();
+        assert_eq!(freed, 1, "a named guard kept a hold 3 hours past its end");
+    }
+
+    /// A worker's hold claimed over a minute ago whose guard the worker does
+    /// not name, as after a restart of the worker, is freed at the first
+    /// listing (t-848); one just claimed is left for its guard to be listed.
+    #[test]
+    fn a_settled_hold_whose_guard_is_not_named_is_freed_at_the_first_listing() {
+        let (store, clock) = store();
+        let host = "box";
+        let id = ticket(&store, "t", &[]).id;
+        let run = store.start_run(id, host).unwrap();
+        let job = store.new_job(run, id, JobKind::Build).unwrap().key;
+        let hold = |tag: &str| SlotHold {
+            key: format!("{job}{}{tag}", slot::MARK),
+            host: host.to_string(),
+            ticket: Some(id.0),
+            repo: "example/widgets".to_string(),
+            slot: 1,
+            builds: None,
+            mem_mb: 0,
+            disk_gb: 0,
+            until_ms: Some(i64::MAX),
+            claim_by_ms: None,
+            guard_pid: None,
+            started_ms: None,
+        };
+        let (old, fresh) = (hold("old"), hold("fresh"));
+        store.keep_slot_hold(&old).unwrap();
+        clock.advance(std::time::Duration::from_secs(5 * 60));
+        store.keep_slot_hold(&fresh).unwrap();
+        let shared = Shared::new(8);
+        let freed = drop_dead_holds(&store, &shared, host, &[], &[]).unwrap();
+        assert_eq!(freed, 1);
+        let kept: Vec<String> = store
+            .slot_holds(host)
+            .unwrap()
+            .into_iter()
+            .map(|held| held.key)
+            .collect();
+        assert_eq!(kept, vec![fresh.key]);
     }
 
     /// A hold that has not ended is dropped only when an earlier listing
@@ -175,6 +267,7 @@ mod tests {
             until_ms: Some(i64::MAX),
             claim_by_ms: None,
             guard_pid: None,
+            started_ms: None,
         };
         let (gone, live, unseen) = (hold("gone", 1), hold("live", 2), hold("unseen", 3));
         for held in [&gone, &live, &unseen] {
@@ -248,6 +341,7 @@ mod tests {
                     until_ms: Some(i64::MAX),
                     claim_by_ms: None,
                     guard_pid: None,
+                    started_ms: None,
                 })
                 .unwrap();
         }
@@ -291,6 +385,7 @@ mod tests {
             until_ms: Some(i64::MAX),
             claim_by_ms: None,
             guard_pid: None,
+            started_ms: None,
         };
         let (gone, live) = (hold("gone", 1), hold("live", 2));
         for held in [&gone, &live] {

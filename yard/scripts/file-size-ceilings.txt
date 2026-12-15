@@ -1284,3 +1284,9 @@
 1809 yard/src/worker/runner.rs
 # t-838: its conductor Config literal names generated
 2899 yard/tests/job_end.rs
+# t-848: slot run's guard records its command's group beside the slot directory, so a survivor past the deadline has the directory set aside
+1790 yard/src/cli/slot_run.rs
+# t-848: a hold past its deadline is expired, not extended; expire_here kills its group; the expiry and sweep tests
+1740 yard/src/service/slot.rs
+# t-848: the runner removes set-aside slot directories whose group is gone when yardd lists the guards
+1812 yard/src/worker/runner.rs

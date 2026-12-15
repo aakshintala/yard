@@ -287,16 +287,33 @@ impl gate::HoldLedger for StoreHolds {
         }
     }
 
-    fn extended(&self, key: &str, until_ms: i64) {
-        let extended = Store::open_configured(&self.config, Arc::new(SystemClock))
-            .and_then(|store| store.extend_slot_hold(key, until_ms));
-        if let Err(error) = extended {
-            eprintln!("yardd: extending the slot hold {key}: {error}");
+    fn expired(&self, hold: &crate::store::SlotHold) {
+        let left = match self.runs_here(&hold.host) {
+            true => Some(super::slot::expire_here(&self.config, hold)),
+            false => None,
+        };
+        let aside = left
+            .as_ref()
+            .and_then(|left| left.set_aside.as_ref())
+            .map(|path| path.display().to_string());
+        let recorded =
+            Store::open_configured(&self.config, Arc::new(SystemClock)).and_then(|store| {
+                let survivors = left.as_ref().map(|left| left.survivors.as_slice());
+                store.slot_expired(hold, survivors, aside.as_deref())
+            });
+        if let Err(error) = recorded {
+            eprintln!(
+                "yardd: recording the expired slot hold {}: {error}",
+                hold.key
+            );
         }
     }
 
+    /// A configured host with no worker: yardd's own processes. The review
+    /// worker is not one.
     fn runs_here(&self, host: &str) -> bool {
-        !self.config.remote(host)
+        let known = host == self.config.service.host || self.config.hosts.contains_key(host);
+        known && !self.config.remote(host)
     }
 }
 

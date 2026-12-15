@@ -340,6 +340,25 @@ pub fn guard_runs(config: &Config, host: &str, hold: &crate::store::SlotHold) ->
     !config.remote(host) && guard_alive(hold)
 }
 
+/// Expire `hold`, past its deadline on yardd's own host (D-848-1): kill its
+/// command's group and, when a process outlives that, set its build
+/// directory aside, so the slot's next build starts in a fresh one.
+pub fn expire_here(config: &Config, hold: &crate::store::SlotHold) -> slots::Expired {
+    let paths = slots::SlotPaths::new(&config.worktrees, Path::new(&hold.repo), hold.slot);
+    let group = hold.guard_pid.and_then(|pid| u32::try_from(pid).ok());
+    slots::expire_slot(&paths.slot_dir, group, true).unwrap_or_else(|error| {
+        eprintln!(
+            "yardd: setting aside {} of the expired hold {}: {error}",
+            paths.slot_dir.display(),
+            hold.key
+        );
+        slots::Expired {
+            survivors: group.map(i64::from).into_iter().collect(),
+            set_aside: None,
+        }
+    })
+}
+
 /// Whether `hold`'s recorded guard pid runs here, as a process or a group.
 pub fn guard_alive(hold: &crate::store::SlotHold) -> bool {
     let Some(pid) = hold
@@ -490,6 +509,7 @@ mod tests {
         Mutex<Vec<SlotHold>>,
         std::sync::atomic::AtomicBool,
         std::sync::atomic::AtomicBool,
+        Mutex<Vec<String>>,
     );
 
     impl Kept {
@@ -541,12 +561,9 @@ mod tests {
                 .cloned()
                 .collect()
         }
-        fn extended(&self, key: &str, until_ms: i64) {
-            for hold in self.0.lock().unwrap().iter_mut() {
-                if hold.key == key {
-                    hold.until_ms = Some(until_ms);
-                }
-            }
+        fn expired(&self, hold: &SlotHold) {
+            self.3.lock().unwrap().push(hold.key.clone());
+            self.dropped(&hold.key);
         }
         fn runs_here(&self, _host: &str) -> bool {
             !self.2.load(std::sync::atomic::Ordering::SeqCst)
@@ -963,9 +980,9 @@ mod tests {
         (ledger, shared, config, store, id, job, key)
     }
 
-    /// Assert the waiter stays blocked, the slot stays held, and the hold's end
-    /// moved to the future.
-    fn assert_kept_and_extended(
+    /// Assert the waiter gets the slot, as the hold past its deadline was
+    /// freed and recorded as expired (D-848-1).
+    fn assert_expired_and_freed(
         (ledger, shared, config, store, id, job, key): (
             Arc<Kept>,
             Arc<Shared>,
@@ -975,7 +992,6 @@ mod tests {
             String,
             String,
         ),
-        extended: bool,
     ) {
         let host = config.service.host.clone();
         let next = take(
@@ -984,27 +1000,25 @@ mod tests {
             &shared,
             id,
             &job,
-            Duration::from_millis(300),
+            Duration::from_millis(500),
             &mut never(),
         )
         .unwrap();
-        assert!(next.value.get("slot").is_none(), "{:?}", next.value);
-        assert_eq!(shared.slots(&host).in_use(), 1);
-        assert!(shared.slots(&host).number(&key).is_some());
-        let until = ledger.0.lock().unwrap()[0].until_ms.unwrap();
-        let now = crate::ports::job_runner::remote::now_ms();
-        assert_eq!(until > now, extended, "until {until}, now {now}");
+        assert_eq!(next.value["slot"], 1, "{:?}", next.value);
+        assert!(shared.slots(&host).number(&key).is_none());
+        assert_eq!(*ledger.3.lock().unwrap(), vec![key.clone()]);
+        assert!(ledger.0.lock().unwrap().iter().all(|hold| hold.key != key));
     }
 
     #[test]
-    fn a_claimed_hold_past_its_end_whose_guard_still_runs_is_extended_and_kept() {
+    fn a_claimed_hold_past_its_deadline_whose_guard_still_runs_is_freed() {
         // This test process is a running pid.
         let held = expired_claim(i64::from(std::process::id()), false);
-        assert_kept_and_extended(held, true);
+        assert_expired_and_freed(held);
     }
 
     #[test]
-    fn a_claimed_hold_past_its_end_whose_command_group_survives_is_extended_and_kept() {
+    fn a_claimed_hold_past_its_deadline_whose_command_group_survives_is_freed() {
         use std::os::unix::process::CommandExt;
         // A group leader that exits at once leaves a member running in its group.
         let mut leader = crate::testing::command("sh")
@@ -1015,16 +1029,72 @@ mod tests {
         let group = i64::from(leader.id());
         leader.wait().unwrap();
         let held = expired_claim(group, false);
-        assert_kept_and_extended(held, true);
+        assert_expired_and_freed(held);
         // SAFETY: ends the group this test started.
         unsafe { libc::kill(-(group as libc::pid_t), libc::SIGKILL) };
     }
 
     #[test]
-    fn a_claimed_hold_past_its_end_on_a_worker_host_is_kept_as_it_was() {
-        // The guard is not running, but yardd cannot ask a worker after it.
-        let held = expired_claim(i64::from(i32::MAX), true);
-        assert_kept_and_extended(held, false);
+    fn a_claimed_hold_past_its_deadline_on_a_worker_host_is_freed() {
+        // yardd cannot ask a worker after its guard; the deadline holds anyway.
+        let held = expired_claim(i64::from(std::process::id()), true);
+        assert_expired_and_freed(held);
+    }
+
+    /// A claimed hold within its deadline whose guard and command group are
+    /// gone, as after a restart, is freed at the next sweep, not recorded as
+    /// expired (t-848).
+    #[test]
+    fn a_claimed_hold_whose_command_is_gone_is_freed_at_the_next_sweep() {
+        let (ledger, shared, config, _store, _id, _job, key) =
+            expired_claim(i64::from(i32::MAX), false);
+        ledger.0.lock().unwrap()[0].until_ms = Some(i64::MAX);
+        let host = config.service.host.clone();
+        shared.slots(&host).sweep_holds();
+        assert!(shared.slots(&host).number(&key).is_none());
+        assert_eq!(shared.slots(&host).in_use(), 0);
+        assert!(ledger.3.lock().unwrap().is_empty());
+        assert!(ledger.0.lock().unwrap().is_empty());
+    }
+
+    /// At its deadline a hold on a host yardd runs has its command's
+    /// process group killed; with none left, no directory is set aside
+    /// (t-848).
+    #[test]
+    fn expiring_a_hold_here_kills_its_command_group() {
+        use std::os::unix::process::CommandExt;
+        let root = crate::testing::TempDir::new("slot", "expire-kill");
+        let config = config(&root);
+        let child = crate::testing::command("sleep")
+            .arg("30")
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let group = i64::from(child.id());
+        // Reap it as its guard would, so the killed sleeper leaves no zombie.
+        let reaped = std::thread::spawn(move || {
+            let mut child = child;
+            child.wait()
+        });
+        let hold = SlotHold {
+            key: format!("t-1-build-1{MARK}x"),
+            host: config.service.host.clone(),
+            ticket: Some(1),
+            repo: "example/widgets".to_string(),
+            slot: 1,
+            builds: None,
+            mem_mb: 0,
+            disk_gb: 0,
+            until_ms: Some(1),
+            claim_by_ms: None,
+            guard_pid: Some(group),
+            started_ms: Some(1),
+        };
+        let expired = expire_here(&config, &hold);
+        let status = reaped.join().unwrap().unwrap();
+        assert!(!status.success(), "the sleeper ran to its end");
+        assert!(expired.survivors.is_empty(), "{expired:?}");
+        assert_eq!(expired.set_aside, None);
     }
 
     #[test]
@@ -1083,6 +1153,7 @@ mod tests {
             until_ms,
             claim_by_ms: None,
             guard_pid: None,
+            started_ms: None,
         };
         let far = crate::ports::job_runner::remote::now_ms() + 3_600_000;
         store.keep_slot_hold(&hold(&key, 2, Some(far))).unwrap();
@@ -1130,6 +1201,7 @@ mod tests {
                 until_ms: Some(i64::MAX),
                 claim_by_ms: None,
                 guard_pid: None,
+                started_ms: None,
             })
             .unwrap();
         assert!(store.latest_slot_start(&host).unwrap().is_some());
@@ -1176,6 +1248,7 @@ mod tests {
                 until_ms: Some(i64::MAX),
                 claim_by_ms: Some(crate::ports::job_runner::remote::now_ms() + 50_000),
                 guard_pid: None,
+                started_ms: None,
             })
             .unwrap();
         let shared = Shared::new(4);
@@ -1232,6 +1305,7 @@ mod tests {
                 until_ms: Some(i64::MAX),
                 claim_by_ms: Some(crate::ports::job_runner::remote::now_ms() + 50_000),
                 guard_pid: None,
+                started_ms: None,
             })
             .unwrap();
         let shared = Shared::new(4);
@@ -1269,7 +1343,7 @@ mod tests {
     /// A hold taken before a restart and not yet claimed by its guard keeps
     /// its deadline, so a guard that died is given up on as before; one past
     /// its deadline, or past its end with its guard gone, is dropped, and one
-    /// past its end whose guard still runs is kept.
+    /// past its end whose guard still runs is kept with its end.
     #[test]
     fn a_restart_restores_an_unclaimed_hold_with_its_deadline_and_keeps_a_running_guards() {
         let config = config(Path::new("/tmp/yard-none"));
@@ -1289,6 +1363,7 @@ mod tests {
             until_ms: Some(now + 3_600_000),
             claim_by_ms: None,
             guard_pid: None,
+            started_ms: None,
         };
         let unclaimed = SlotHold {
             claim_by_ms: Some(now + 30_000),
@@ -1302,11 +1377,13 @@ mod tests {
         let running = SlotHold {
             until_ms: Some(1),
             guard_pid: Some(i64::from(std::process::id())),
+            started_ms: None,
             ..hold("running", 3)
         };
         let gone = SlotHold {
             until_ms: Some(1),
             guard_pid: Some(i64::from(i32::MAX)),
+            started_ms: None,
             ..hold("gone", 4)
         };
         // The command's group lives on after its leader is gone: the id
@@ -1320,6 +1397,7 @@ mod tests {
         let group = SlotHold {
             until_ms: Some(1),
             guard_pid: Some(i64::from(leader_pid)),
+            started_ms: None,
             ..hold("group", 5)
         };
         for held in [&unclaimed, &overdue, &running, &gone, &group] {
@@ -1351,9 +1429,10 @@ mod tests {
                 group.key.clone()
             ]
         );
-        // The running guard's hold is kept past its end for one more grace.
+        // The running guard's hold is kept with its end, for the first tick
+        // to expire: a restart never moves a deadline on (t-848).
         let kept = store.slot_holds(&host).unwrap().remove(1);
-        assert!(kept.until_ms.unwrap() > now);
+        assert_eq!(kept.until_ms, Some(1));
         // Once the group is gone, so is the hold.
         // SAFETY: kill takes plain integers; a negative pid names the group.
         while unsafe { libc::kill(-leader_pid, libc::SIGKILL) } == 0 {
@@ -1399,6 +1478,7 @@ mod tests {
             until_ms: Some(1),
             claim_by_ms: None,
             guard_pid,
+            started_ms: None,
         };
         let running = hold("running", 1, Some(i64::from(std::process::id())));
         let gone = hold("gone", 2, None);
@@ -1448,6 +1528,7 @@ mod tests {
             until_ms: Some(i64::MAX),
             claim_by_ms: Some(claim_by_ms),
             guard_pid: None,
+            started_ms: None,
         };
         let overdue = hold("overdue", 1, 1);
         let soon = hold("soon", 2, now + 5_000);
@@ -1513,6 +1594,7 @@ mod tests {
                 until_ms,
                 claim_by_ms,
                 guard_pid: None,
+                started_ms: None,
             };
         let ended = hold("ended", 1, Some(1), None);
         let unclaimed = hold("unclaimed", 2, Some(i64::MAX), Some(1));
@@ -1528,8 +1610,8 @@ mod tests {
         assert_eq!(slots.number(&unclaimed.key), Some(2));
     }
 
-    /// A worker host's ended hold is kept while its guards are unknown, and
-    /// extended by the grace; the worker's register then names none running:
+    /// A worker host's ended hold is kept while its guards are unknown; the
+    /// worker's register then names none running:
     /// the hold must go, as a reload on a host yardd runs drops it.
     #[test]
     fn a_hold_kept_before_the_worker_registered_is_dropped_when_it_registers_with_no_guards() {
@@ -1549,6 +1631,7 @@ mod tests {
             until_ms: Some(1),
             claim_by_ms: None,
             guard_pid: None,
+            started_ms: None,
         };
         store.keep_slot_hold(&ended).unwrap();
         let jobs = crate::ports::job_runner::fake::FakeJobRunner::new();
@@ -1572,8 +1655,8 @@ mod tests {
     }
 
     /// The same ended hold, kept while the guards are unknown, is kept again
-    /// when the worker's register names its guard running, and only then is
-    /// its end moved on by the grace.
+    /// when the worker's register names its guard running, with its end
+    /// unchanged: the next sweep expires it (t-848).
     #[test]
     fn a_hold_kept_before_the_worker_registered_stays_when_it_registers_with_its_guard() {
         let config = config(Path::new("/tmp/yard-none"));
@@ -1592,6 +1675,7 @@ mod tests {
             until_ms: Some(1),
             claim_by_ms: None,
             guard_pid: None,
+            started_ms: None,
         };
         store.keep_slot_hold(&ended).unwrap();
         let jobs = crate::ports::job_runner::fake::FakeJobRunner::new();
@@ -1614,7 +1698,7 @@ mod tests {
         assert_eq!(registered.slots(&host).number(&ended.key), Some(1));
         let kept = store.slot_holds(&host).unwrap();
         assert_eq!(kept.len(), 1);
-        assert!(kept[0].until_ms.is_some_and(|until| until > 1));
+        assert_eq!(kept[0].until_ms, Some(1), "a restart moved a deadline on");
     }
 
     #[test]
