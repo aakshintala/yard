@@ -26,12 +26,12 @@ enum Tab {
     Search,
 }
 
-/// The tab the screen drawn belongs to: Search, Inbox, the Tickets stub, else Home.
+/// The tab the screen drawn belongs to: Search, Inbox, Tickets, else Home.
 fn current(st: &State) -> Tab {
     match st.top() {
         Screen::Search(_) => Tab::Search,
         Screen::Needs(_) => Tab::Inbox,
-        Screen::Stub(s) if s.name == "Tickets" => Tab::Tickets,
+        Screen::Tickets(_) => Tab::Tickets,
         _ => Tab::Home,
     }
 }
@@ -245,14 +245,13 @@ fn open_search(st: &mut State) {
     super::search::open(st);
 }
 
-/// Inbox opens the Inbox screen from Home's read; Tickets opens as a stub until its screen is
-/// built (app/README.md).
+/// Inbox opens the Inbox screen from Home's read; Tickets opens its list.
 fn open_inbox(st: &mut State) {
     leave(st, home::open_needs);
 }
 
 fn open_tickets(st: &mut State) {
-    leave(st, |st| home::open_stub("Tickets".into())(st));
+    leave(st, super::tickets::open);
 }
 
 /// The bar for the screen drawn, `None` where it does not belong: the address field.

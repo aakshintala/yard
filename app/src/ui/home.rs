@@ -256,10 +256,10 @@ fn reread(st: &mut State) {
             Err(_) if matches!(home.read, Read::Ready(_)) => {}
             Err(_) => home.read = Read::Failed,
         }
-        if let Some(home) = find(st) {
-            if home.down {
-                home.want_inbox = false;
-            }
+        if let Some(home) = find(st)
+            && home.down
+        {
+            home.want_inbox = false;
         }
     });
 }
@@ -925,7 +925,7 @@ fn search_capsule(k: &Kit) -> El {
 }
 
 /// Home from 900 points: the left column, with a Needs you row and its count in place of the
-/// card, and System at its foot.
+/// card, and Tickets, System and Settings at its foot.
 pub fn column(home: &Home, k: &Kit, device: &Device) -> El {
     let body = not_ready(home, k).unwrap_or_else(|| match &home.read {
         Read::Ready(lists) => {
@@ -965,6 +965,10 @@ pub fn column(home: &Home, k: &Kit, device: &Device) -> El {
             col()
                 .w_full()
                 .child(el().w_full().h(1.0).fill(k.c.border_muted).a11y_hidden())
+                .child(
+                    press_row("side-tickets".into(), "Tickets".into(), super::tickets::open)
+                        .child(text("Tickets").font(k.ty.ui).color(k.c.text_base)),
+                )
                 .child(
                     press_row("side-system".into(), "System".into(), super::system::open)
                         .child(text("System").font(k.ty.ui).color(k.c.text_base)),
