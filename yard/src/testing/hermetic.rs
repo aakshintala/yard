@@ -82,6 +82,24 @@ pub(crate) fn command(program: impl AsRef<OsStr>) -> Command {
     command
 }
 
+/// git's own binary, for a test that runs git itself: `git` in the dir
+/// `git --exec-path` names, found once per process, or plain `git` when
+/// none is there. On macOS `/usr/bin/git` is the `xcrun` shim, which finds
+/// the toolchain again on every call; the binary it runs does not.
+pub(crate) fn git() -> &'static Path {
+    static GIT: OnceLock<PathBuf> = OnceLock::new();
+    GIT.get_or_init(|| {
+        let output = command("git").arg("--exec-path").output();
+        let dir = output
+            .ok()
+            .filter(|output| output.status.success())
+            .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string());
+        dir.map(|dir| Path::new(&dir).join("git"))
+            .filter(|git| git.is_file())
+            .unwrap_or_else(|| PathBuf::from("git"))
+    })
+}
+
 /// The `TMPDIR` every [`command`] child of this test process shares, made
 /// once under [`temp_root`] and removed with it.
 pub(crate) fn child_tmp() -> &'static Path {

@@ -105,7 +105,7 @@ fn reply(h: &Harness, role: &str, root: i64, body: &str) -> Result<i64, crate::s
         body: body.to_string(),
     };
     h.store
-        .new_post_headed(&new, &[], &[], Some("A stand-up reply"))
+        .new_post_headed(&new, &[], Some("A stand-up reply"))
         .map(|post| post.id)
 }
 
@@ -533,8 +533,7 @@ fn the_summary_is_one_report_to_owner_of_at_most_600_bytes_from_the_chair() {
             reply_to: None,
             body,
         };
-        h.store
-            .new_post_headed(&new, &[], &[], Some("The stand-up"))
+        h.store.new_post_headed(&new, &[], Some("The stand-up"))
     };
     assert!(summary(&h, "x".repeat(601)).is_err());
     let post = summary(&h, "One lesson applied, one dropped.".to_string()).unwrap();
@@ -877,11 +876,9 @@ fn a_bad_seen_on_a_closed_standup_is_a_usage_error_not_closed() {
         h.store.write_post_seen(
             &new,
             &[],
-            &[],
             Some("A late reply"),
             (None, None),
             None,
-            false,
             Some(seen),
             &[],
         )

@@ -102,6 +102,9 @@ pub struct Capacity {
     /// The `RUST_TEST_THREADS` each model job gets (worker.md section 6c),
     /// 0 for none; `None` from an older worker.
     pub test_threads: Option<u32>,
+    /// The host's OS as the worker reports it (`mac`, `linux`); `None`
+    /// from an older worker.
+    pub os: Option<String>,
 }
 
 impl Connection {
@@ -377,6 +380,7 @@ impl Connection {
                 refuse_harness,
                 check_env,
                 test_threads,
+                os,
             } => {
                 let capacity = Capacity {
                     lanes: *lanes,
@@ -387,6 +391,7 @@ impl Connection {
                     refuse_harness: refuse_harness.clone(),
                     check_env: check_env.clone(),
                     test_threads: *test_threads,
+                    os: os.clone(),
                 };
                 *self.capacity.lock().unwrap_or_else(PoisonError::into_inner) = Some(capacity);
                 return;

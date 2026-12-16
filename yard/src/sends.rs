@@ -605,7 +605,6 @@ mod tests {
             .new_post_with(
                 &decision(t, "Read at: none.\nUse the new crate."),
                 &[],
-                &[],
                 Some("Decide it."),
                 (None, None),
                 Some(&major),

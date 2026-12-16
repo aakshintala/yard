@@ -452,6 +452,7 @@ impl Facts {
                 }
                 Event::TicketPlaced { node, .. } => {
                     facts.placed = Some(node.clone());
+                    facts.placed_repaired = false;
                     facts.last_done = None;
                     // A placement starts the walk afresh: a command it
                     // reaches runs again.
@@ -483,6 +484,7 @@ impl Facts {
                     facts.repair_unchanged = Some(facts.head_job.unwrap_or(JobKind::Fix));
                     facts.rerun_failure = facts.check_failed.take();
                     facts.repaired = true;
+                    facts.placed_repaired = true;
                 }
                 // A repair of a repaired merge's check is that merge's one
                 // grant: a failure after it parks as the merge's (D-241-1).
@@ -493,6 +495,7 @@ impl Facts {
                     facts.repair_unchanged = None;
                     facts.head = Some(commit.clone());
                     facts.repaired = true;
+                    facts.placed_repaired = true;
                     facts.check_failed = None;
                     // A repair after the findings were judged (on a merge
                     // of main before a rerun) is code no review read, so
