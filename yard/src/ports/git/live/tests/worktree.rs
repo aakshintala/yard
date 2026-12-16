@@ -268,7 +268,7 @@ fn commit_takes_new_changed_and_deleted_files() {
 }
 
 /// A worktree recorded on another host, outside this one's roots.
-fn elsewhere() -> Worktree {
+pub(super) fn elsewhere() -> Worktree {
     Worktree {
         path: PathBuf::from("/nowhere/yard/worktrees/example/widgets/t-7"),
         branch: "yard/t-7".to_string(),
@@ -555,8 +555,13 @@ fn a_rerooted_worktree_gets_saved_uncommitted_work_back_as_changes() {
     else {
         panic!("{located:?}")
     };
-    // The real head, not the save commit, with the files as changes.
+    // The real head, not the save commit, clean until a job's start
+    // lays the save over it.
     assert_eq!(head, commit);
+    assert_eq!(sandbox.git.head(&worktree.path).unwrap(), commit);
+    assert!(!sandbox.git.changed(&worktree).unwrap());
+    let save = sandbox.git.restore_saved(&worktree).unwrap();
+    assert!(save.is_some());
     assert_eq!(sandbox.git.head(&worktree.path).unwrap(), commit);
     let mut paths = sandbox.git.uncommitted(&worktree.path).unwrap();
     paths.sort();
