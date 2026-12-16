@@ -529,3 +529,31 @@ fn a_job_of_a_yardd_with_no_tools_starts_unpinned_whatever_the_host_keeps() {
     finished(&mut yardd, &["t-1-check-1000-1", "t-1-check-1000-2"]);
     yardd.drop_connection();
 }
+
+/// t-905: a worker with a socket and no `url` asks `yardd` on the socket;
+/// the `yard gh-token` it runs must not take `YARD_URL` from the
+/// environment it inherited (a lane's: the live `yardd`).
+#[test]
+fn the_read_only_github_token_call_inherits_no_yard_url() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = temp_dir("tools-token-no-url");
+    let asked = dir.join("asked");
+    let yard = dir.join("fake-yard");
+    fs::write(
+        &yard,
+        format!("#!/bin/sh\necho \"url=$YARD_URL\" > {asked:?}\necho ghs_readonly\n"),
+    )
+    .unwrap();
+    fs::set_permissions(&yard, fs::Permissions::from_mode(0o755)).unwrap();
+    let mut config = worker_config(&dir, "127.0.0.1:1", RIGHT);
+    config.yard = yard;
+    assert!(config.url.is_none());
+    let worker = Worker::new(config).unwrap();
+    // The address is dead, so a leak here reaches nothing.
+    // SAFETY: no other test reads or sets this variable.
+    unsafe { std::env::set_var("YARD_URL", "http://127.0.0.1:1") };
+    let token = worker.github_token("o/tools");
+    unsafe { std::env::remove_var("YARD_URL") };
+    token.unwrap();
+    assert_eq!(fs::read_to_string(&asked).unwrap().trim(), "url=");
+}

@@ -329,8 +329,19 @@ impl Worker {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        if let Some(url) = &self.config.url {
-            command.env("YARD_URL", url).env_remove("YARD_CONFIG");
+        // With no `url` the worker is on `yardd`'s host and reaches it by
+        // the config its own environment names, never by a `YARD_URL` it
+        // inherited: a lane's names the live `yardd` (t-905).
+        match &self.config.url {
+            Some(url) => command.env("YARD_URL", url).env_remove("YARD_CONFIG"),
+            None => command.env_remove("YARD_URL"),
+        };
+        // A test's environment is the lane's it runs in, whose
+        // `YARD_CONFIG` names the live `yardd` too: a test worker reaches
+        // only the `url` it was given (t-905).
+        #[cfg(test)]
+        if self.config.url.is_none() {
+            command.env_remove("YARD_CONFIG");
         }
         let output = command
             .output()
