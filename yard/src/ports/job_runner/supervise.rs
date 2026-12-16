@@ -148,6 +148,9 @@ struct Args {
     send_socket: Option<PathBuf>,
     /// A split check's `check_test`, run once the command passes.
     then: Option<OsString>,
+    /// With `--then`: a limit on both halves together, besides each
+    /// half's `--timeout-ms`.
+    total: Option<Duration>,
     command: Vec<OsString>,
 }
 
@@ -167,6 +170,7 @@ fn parse(args: &[OsString]) -> Result<Args, String> {
         own_uid_sends: false,
         send_socket: None,
         then: None,
+        total: None,
         command: Vec::new(),
     };
     let mut args = args.iter();
@@ -207,6 +211,11 @@ fn parse(args: &[OsString]) -> Result<Args, String> {
             Some("--builtin") => parsed.builtin = true,
             Some("--own-uid-sends") => parsed.own_uid_sends = true,
             Some("--send-socket") => parsed.send_socket = Some(value()?.into()),
+            Some("--total-timeout-ms") => {
+                let ms = value()?;
+                let ms = ms.to_str().and_then(|ms| ms.parse().ok());
+                parsed.total = Some(Duration::from_millis(ms.ok_or("bad --total-timeout-ms")?));
+            }
             Some("--then") => parsed.then = Some(value()?),
             Some("--") => {
                 parsed.command = args.cloned().collect();
@@ -219,7 +228,7 @@ fn parse(args: &[OsString]) -> Result<Args, String> {
         || parsed.command.is_empty() != parsed.builtin
         || (parsed.builtin && parsed.then.is_some())
     {
-        return Err("usage: yard supervise --dir <job dir> [--cwd <dir>] [--tmp <dir>] [--test-report <path>] [--timeout-ms <ms>] [--job-timeout-ms <ms>] [--lease <file> [--lease-check-ms <ms>]] [--sample-every-ms <ms>] [--merge-stderr] ([--then <script>] -- <command...> | --builtin [--own-uid-sends] [--send-socket <path>])".into());
+        return Err("usage: yard supervise --dir <job dir> [--cwd <dir>] [--tmp <dir>] [--test-report <path>] [--timeout-ms <ms> [--total-timeout-ms <ms>]] [--job-timeout-ms <ms>] [--lease <file> [--lease-check-ms <ms>]] [--sample-every-ms <ms>] [--merge-stderr] ([--then <script>] -- <command...> | --builtin [--own-uid-sends] [--send-socket <path>])".into());
     }
     Ok(parsed)
 }
@@ -393,10 +402,11 @@ fn run(args: &Args) -> io::Result<String> {
     // (repos.md section 6); a peak only when a sample found the group.
     let began = Instant::now();
     let mut peak = None;
-    let mut result = spawn_wait(args, &args.command, &stdout, &stderr, &mut peak);
+    let overall = args.total.map(|total| began + total);
+    let mut result = spawn_wait(args, &args.command, &stdout, &stderr, &mut peak, overall);
     if let (Some(then), Ok("0")) = (&args.then, result.as_deref()) {
         let script = [OsString::from("/bin/sh"), "-c".into(), then.clone()];
-        result = spawn_wait(args, &script, &stdout, &stderr, &mut peak);
+        result = spawn_wait(args, &script, &stdout, &stderr, &mut peak, overall);
     }
     let measure = super::BuildMeasure {
         peak_mem_mb: peak,
@@ -417,6 +427,7 @@ fn spawn_wait(
     stdout: &File,
     stderr: &File,
     peak: &mut Option<u32>,
+    overall: Option<Instant>,
 ) -> io::Result<String> {
     let mut spawn = Command::new(&command[0]);
     spawn
@@ -439,7 +450,7 @@ fn spawn_wait(
         Some(every) => super::peak_mem::Sampler::watch_every(child.id(), every),
         None => super::peak_mem::Sampler::watch(child.id()),
     };
-    let result = wait_child(args, &mut child);
+    let result = wait_child(args, &mut child, overall);
     if let Some(mb) = sampler.stop() {
         *peak = Some(peak.map_or(mb, |peak| peak.max(mb)));
     }
@@ -447,11 +458,21 @@ fn spawn_wait(
 }
 
 /// Wait for the command `child` to end, applying the timeout and the lease.
-fn wait_child(args: &Args, child: &mut std::process::Child) -> io::Result<String> {
-    if args.timeout.is_none() && args.lease.is_none() {
+fn wait_child(
+    args: &Args,
+    child: &mut std::process::Child,
+    overall: Option<Instant>,
+) -> io::Result<String> {
+    if args.timeout.is_none() && overall.is_none() && args.lease.is_none() {
         return child.wait().map(ended);
     }
-    let deadline = args.timeout.map(|timeout| Instant::now() + timeout);
+    let started = Instant::now();
+    let deadline = args
+        .timeout
+        .map(|timeout| started + timeout)
+        .into_iter()
+        .chain(overall)
+        .min();
     let mut lease_read = Instant::now();
     loop {
         if let Some(status) = child.try_wait()? {
@@ -474,7 +495,11 @@ fn wait_child(args: &Args, child: &mut std::process::Child) -> io::Result<String
         if let Some(deadline) = deadline
             && Instant::now() >= deadline
         {
-            let timeout = args.timeout.unwrap_or_default();
+            // The limit that ended it: the combined one when it came first.
+            let timeout = match (overall, args.total) {
+                (Some(overall), Some(total)) if overall <= deadline => total,
+                _ => args.timeout.unwrap_or_default(),
+            };
             kill_group(child.id(), Some(&mut *child));
             let seconds = timeout.as_secs_f64();
             let log = match args.merge_stderr {
@@ -598,6 +623,41 @@ mod tests {
             .map(|e| e.unwrap().file_name())
             .collect();
         assert_eq!(left, ["exit"], "no temp file is left behind");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A split check's `--total-timeout-ms` ends it across the phase
+    /// boundary: the build uses part of it, and the test is killed when the
+    /// rest is gone, though its own limit is far off.
+    #[test]
+    fn the_total_limit_of_a_split_check_runs_across_both_halves() {
+        let dir = crate::testing::temp_path("total-limit");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let text = |args: &[&str]| args.iter().map(OsString::from).collect::<Vec<_>>();
+        let args = parse(&text(&[
+            "--dir",
+            dir.to_str().unwrap(),
+            "--timeout-ms",
+            "600000",
+            "--total-timeout-ms",
+            "1500",
+            "--merge-stderr",
+            "--then",
+            "sleep 120",
+            "--",
+            "/bin/sh",
+            "-c",
+            "sleep 0.5",
+        ]))
+        .unwrap();
+        let began = Instant::now();
+        let result = run(&args).unwrap();
+        assert_eq!(result, "timeout");
+        assert!(began.elapsed() < Duration::from_secs(60));
+        assert!(began.elapsed() >= Duration::from_millis(1500));
+        let log = fs::read_to_string(dir.join("stdout")).unwrap();
+        assert!(log.contains("timed out after 1.5 s"), "{log}");
         fs::remove_dir_all(&dir).unwrap();
     }
 }

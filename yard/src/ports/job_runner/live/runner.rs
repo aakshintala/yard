@@ -367,6 +367,7 @@ impl LiveJobRunner {
         key: &str,
         dir: &Path,
         cwd: &Path,
+        total: Option<Duration>,
         check: &CheckOrder,
     ) -> Result<Command, PortError> {
         let Some(split) = &check.split else {
@@ -375,7 +376,7 @@ impl LiveJobRunner {
         };
         let split = split.filled(&self.config.check_tmp.join(key), cwd);
         let shell = ["-c".to_string(), split.build];
-        self.check_command_then(key, dir, cwd, &shell, Some(&split.test), check)
+        self.check_command_then(key, dir, cwd, &shell, Some((&split.test, total)), check)
     }
 
     /// A check's command, with `then` run after it passes, under a timeout
@@ -386,7 +387,7 @@ impl LiveJobRunner {
         dir: &Path,
         cwd: &Path,
         shell: &[String],
-        then: Option<&str>,
+        then: Option<(&str, Option<Duration>)>,
         check: &CheckOrder,
     ) -> Result<Command, PortError> {
         let tmp = self.config.check_tmp.join(key);
@@ -399,8 +400,14 @@ impl LiveJobRunner {
             .arg("--timeout-ms")
             .arg(check.check_timeout_ms.to_string())
             .arg("--merge-stderr");
-        if let Some(then) = then {
+        if let Some((then, total)) = then {
             command.arg("--then").arg(then);
+            // Both halves together stay inside what is left of the limit.
+            if let Some(total) = total {
+                command
+                    .arg("--total-timeout-ms")
+                    .arg(total.as_millis().to_string());
+            }
         }
         if let Some(report) = &check.test_report {
             command.arg("--test-report").arg(report);
@@ -857,6 +864,7 @@ impl LiveJobRunner {
             return self.stop_run(rerun);
         }
         order.check_timeout_ms = u64::try_from(left.min(limit).as_millis()).unwrap_or(u64::MAX);
+        let total = (phases == 2).then_some(left);
         // The rerun runs where the check ran: in its slot's checkout, made
         // ready again for the commit it checked, with `check_env` filled for
         // that slot (repos.md section 3). A check with no slot runs in its
@@ -876,7 +884,7 @@ impl LiveJobRunner {
         };
         let mut command = match &shell {
             Some(shell) => self.check_command_for(rerun, &dir, &cwd, shell, &order)?,
-            None => self.whole_check_command(rerun, &dir, &cwd, &order)?,
+            None => self.whole_check_command(rerun, &dir, &cwd, total, &order)?,
         };
         // The rerun uses its check's tools.
         self.tools_env(&mut command, &self.dir(key), &[]);

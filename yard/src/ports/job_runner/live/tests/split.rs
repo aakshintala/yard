@@ -94,9 +94,9 @@ fn each_half_of_a_split_check_gets_its_own_timeout() {
     let setup = Setup::new("split-timeouts");
     let runner = split_runner(
         &setup,
-        "sleep 1.2; echo built > {archive}",
-        "sleep 1.2; cat {archive}",
-        Duration::from_secs(2),
+        "sleep 1.5; echo built > {archive}",
+        "sleep 1.5; cat {archive}",
+        Duration::from_millis(2500),
     );
     let (state, exit, log) = run_check(&setup, &runner);
     assert_eq!((state, exit.as_str()), (JobState::Succeeded, "0"), "{log}");

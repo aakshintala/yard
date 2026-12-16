@@ -243,7 +243,7 @@ impl LiveJobRunner {
             (JobKind::Check, Some(check)) => {
                 let rev = order.head.as_ref().map(|head| head.0.clone());
                 let (cwd, check) = self.ready_slot(key, order, check, rev.as_deref())?;
-                let mut command = self.whole_check_command(key, &dir, &cwd, &check)?;
+                let mut command = self.whole_check_command(key, &dir, &cwd, None, &check)?;
                 self.tools_env(&mut command, &dir, &[]);
                 command
             }
