@@ -261,7 +261,7 @@ impl Conductor<'_> {
                     repo: ticket.repo.clone(),
                     branch: pr_branch(ticket, need(&facts.worktree, "a worktree")?),
                     head: need(&facts.pushed, "a pushed commit")?.clone(),
-                    title: current.title.clone(),
+                    title: self.pr_title(&current, step)?,
                     body: self.pr_body(&current, None)?,
                     draft: self.config().pull_requests.draft,
                     labels: self.config().pull_requests.labels.clone(),
@@ -274,7 +274,7 @@ impl Conductor<'_> {
                 // body.
                 let edited = self.store.ticket(ticket.id)?;
                 if edited.revision != current.revision {
-                    github.set_pr_title(&ticket.repo, pr, &edited.title)?;
+                    github.set_pr_title(&ticket.repo, pr, &self.pr_title(&edited, step)?)?;
                 }
                 if self.has_role_decisions(ticket.id)? || edited.revision != current.revision {
                     let body = self.pr_body(ticket, None)?;
@@ -381,7 +381,7 @@ impl Conductor<'_> {
                 // that the check and the merge are guarded by. Read before
                 // the merge record is begun, so a failed read leaves no
                 // record open.
-                let squash = self.squash(ticket, pr, facts)?;
+                let squash = self.squash(ticket, pr, facts, step)?;
                 let mut checked_base = None;
                 if let Some(command) = &self.config().merge_check {
                     // The merge call guards the PR head only, not the base the
