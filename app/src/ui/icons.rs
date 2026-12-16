@@ -101,7 +101,7 @@ pub fn back(k: &rune_kit::Kit) -> El {
 }
 
 /// Tests only: the element keyed `key` is a glyph button named `name`, with `name` as its
-/// tooltip, a target at least `TARGET` points square, and no text inside it.
+/// tooltip, a target at least `TARGET` points square, an icon drawn inside it, and no text.
 #[cfg(test)]
 pub(crate) fn assert_glyph(rt: &rune::Runtime<super::State>, key: &str, name: &str) {
     let all = rt.elements();
@@ -121,6 +121,16 @@ pub(crate) fn assert_glyph(rt: &rune::Runtime<super::State>, key: &str, name: &s
             && t.rect[1] + t.rect[3] <= r[1] + r[3]
     });
     assert_eq!(inside.count(), 0, "{key} draws text, not its glyph");
+    let drawn = all.iter().filter(|i| {
+        i.role == "icon"
+            && i.rect[2] > 0.0
+            && i.rect[3] > 0.0
+            && i.rect[0] >= r[0]
+            && i.rect[1] >= r[1]
+            && i.rect[0] + i.rect[2] <= r[0] + r[2]
+            && i.rect[1] + i.rect[3] <= r[1] + r[3]
+    });
+    assert!(drawn.count() > 0, "{key} draws no icon");
 }
 
 #[cfg(test)]
@@ -133,20 +143,19 @@ mod tests {
     use crate::ui_tests::{MAC, PHONE, home_ready, settings_open};
     use std::sync::Arc;
 
+    /// Every glyph control this ticket changed on a screen the table can open, with the key it
+    /// draws under and its action's name: each is named, has the name as its tooltip, a 44 point
+    /// target and an icon, not text. Tickets' Back, search and Close, a ticket's More, the
+    /// finder and the image viewer's Retry are asserted in their own screens' tests.
     #[test]
-    fn homes_gear_and_settings_back_are_named_glyphs_with_a_44_point_target() {
+    fn every_changed_control_is_a_named_glyph_with_a_44_point_target_and_an_icon() {
         let mut rt = home_ready(PHONE);
         assert_glyph(&rt, "home-settings", "Settings");
         settings_open(&mut rt);
         assert_glyph(&rt, "back", "Back");
-    }
 
-    #[test]
-    fn a_mac_threads_send_attach_retry_and_remove_are_named_glyphs_with_a_44_point_target() {
         let fake = Arc::new(Fake::console());
         let mut rt = opened(&fake, MAC, 10);
-        assert_glyph(&rt, "send", "Send");
-        assert_glyph(&rt, "attach", "Attach");
         rt.update(|st: &mut State, _| {
             let Screen::Thread(t) = st.top_mut() else {
                 panic!("a thread")
@@ -155,8 +164,14 @@ mod tests {
             *t.files[1].up.lock().unwrap() = Up::Failed("Could not upload".into());
         });
         rt.frame(1.0 / 60.0);
-        assert_glyph(&rt, "chip-remove-0", "Remove a.txt");
-        assert_glyph(&rt, "chip-remove-1", "Remove b.txt");
-        assert_glyph(&rt, "chip-retry-1", "Retry");
+        for (key, name) in [
+            ("send", "Send"),
+            ("attach", "Attach"),
+            ("chip-remove-0", "Remove a.txt"),
+            ("chip-remove-1", "Remove b.txt"),
+            ("chip-retry-1", "Retry"),
+        ] {
+            assert_glyph(&rt, key, name);
+        }
     }
 }
