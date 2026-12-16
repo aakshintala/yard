@@ -1282,7 +1282,8 @@
 # t-741: the import reads the repo triage role from Config::repo_triage, carried on its settings, and the poll's ticket takes it as an argument; a test that an omitted key parks for the console triage role
 2635 yard/src/import.rs
 # t-763: the merge of main (base 1822 lines), this branch's runtime_args, which starts the app from its arguments for the --data-dir tests, and until_within, which the measure tests wait with
-1889 app/src/ui_tests.rs
+# t-834: grew 1889 -> 1901 lines
+1901 app/src/ui_tests.rs
 # t-763: the channel's list reports where it is and how far it scrolls (reach), and whether older threads remain, so --measure-state scrolling can try each channel and page up to the real top before turning
 2188 app/src/ui/channel.rs
 # t-798: the push takes the last push of the ticket as the only remote head a rewritten head may be rebuilt on (fake)
@@ -1307,7 +1308,8 @@
 # t-798: the worker runs the MoveBranch call
 1806 yard/src/worker/runner.rs
 # t-834: System's machines table decides by whether its measured columns fit, not by the text size (the column widths beside the table they size)
-1529 app/src/ui/system_page.rs
+# t-834: grew 1529 -> 1531 lines
+1531 app/src/ui/system_page.rs
 # t-834: the test device draws at its own text size, 100%, and the drawing lists the text size screen's keys
 # t-834: grew 1860 -> 1872 lines
 1872 app/src/ui_tests.rs
