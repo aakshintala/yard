@@ -1439,3 +1439,5 @@
 1844 yard/src/worker/runner.rs
 # t-914: the adopt tests for a head pushed from another clone, a refused adoption that leaves the worktree, and an edit before the reset
 1520 yard/tests/end_to_end/adoption_and_notes.rs
+# t-914: grew 1529 -> 1537 lines: the live port's reset_keep (git reset --keep) for adopt, on top of main's own growth
+1537 yard/src/ports/git/live/port.rs
