@@ -221,7 +221,7 @@ impl Conductor<'_> {
                     if lost {
                         return Err(Halt::Wait(step, Wait::HostDown(self.config().host.clone())));
                     }
-                    return Err(error.into());
+                    return Err(self.lost_or(step, job, &key, error));
                 }
             };
             match waited {
@@ -255,7 +255,7 @@ impl Conductor<'_> {
                 })?,
             }
         };
-        let result = self.jobs.result(&handle)?;
+        let result = (self.jobs.result(&handle)).map_err(|e| self.lost_or(step, job, &key, e))?;
         // An author's job that recorded its result with `yard job end` ends
         // by that result: nothing is read from its text.
         let (state, mut result, handoff_park) = self.by_handoff(step, spec, job, state, result)?;
@@ -808,6 +808,39 @@ impl Conductor<'_> {
                 _ => None,
             })
             == Some(true))
+    }
+
+    /// What a failed wait on, or read of, the job under `key` halts with.
+    /// A job its runner no longer finds, its dir or `exit` file gone with no
+    /// supervisor running it, is lost: it ends so in the store, counts toward
+    /// no failure limit, and the pass ends uncounted, so the next one starts
+    /// the step again with a new job (D-883-1, as D-857-1 for a host's
+    /// reboot). While the runner finds it, or cannot say, the error stands.
+    fn lost_or(&self, step: Step, job: JobId, key: &str, error: PortError) -> Halt {
+        if matches!(
+            error,
+            PortError::HostDown { .. } | PortError::RateLimited { .. }
+        ) {
+            return error.into();
+        }
+        if !matches!(self.jobs.find(key), Ok(None)) {
+            return error.into();
+        }
+        let log = crate::store::LOST_UNREAD;
+        if let Err(ended) =
+            self.store
+                .finish_job_using(job, JobState::Failed, log, None, &Usage::default())
+        {
+            return ended.into();
+        }
+        eprintln!("yardd: {key}: {error}: {log}");
+        // Stopping it frees the job slot it held and what is left of its
+        // checkout; a stop that fails leaves the slot to the host's next
+        // registration.
+        if let Err(stop) = self.jobs.stop(key) {
+            eprintln!("yardd: stopping lost job {key}: {stop}");
+        }
+        Halt::Wait(step, Wait::HostDown(self.config().host.clone()))
     }
 
     /// Record that `job`, whose job `key` was just stopped, failed with `log`,

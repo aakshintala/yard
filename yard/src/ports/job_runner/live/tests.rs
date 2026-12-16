@@ -1965,6 +1965,24 @@ fn a_job_whose_supervisor_died_without_an_exit_is_lost() {
     assert_eq!(setup.runs(), 1);
 }
 
+/// D-883-1: a job with no `exit` file whose supervisor still runs has not
+/// finished: the wait gives nothing yet and `find` still gives its handle,
+/// so yardd's pass waits and does not take it as lost.
+#[test]
+fn a_job_with_no_exit_while_its_supervisor_runs_is_not_finished() {
+    let setup = Setup::new("no-exit-running");
+    setup.record("DONE", "Done.");
+    fs::write(setup.bin("hold"), "").unwrap();
+    let key = "t-3-build-1-1";
+    let runner = setup.runner();
+    let job = runner.start(key, &setup.spec(JobKind::Build)).unwrap();
+    wait_for_file(&setup.bin("run-started"));
+    assert!(!setup.job_dir(key).join("exit").exists());
+    assert_eq!(runner.wait_for(&job, Duration::ZERO).unwrap(), None);
+    assert_eq!(runner.find(key).unwrap(), Some(job));
+    runner.stop(key).unwrap();
+}
+
 /// t-456: a job whose supervisor died before it wrote `record.json` takes
 /// its usage from the usage lines of its session log, priced at its model,
 /// and is recorded under its order's harness. That each runner writes such

@@ -37,6 +37,11 @@ pub struct FakeJobRunner {
     /// What runs, once, when the next `wait_for` fails: a host that lost the
     /// job answers the wait with an error, after yardd has ended the job.
     fail_wait: RefCell<Option<Box<dyn FnOnce() + Send>>>,
+    /// The error the next `wait_for` fails with, as a host whose job dir or
+    /// `exit` is gone answers, and the handles of the jobs so lost: `find`
+    /// no longer finds them.
+    lose_wait: RefCell<Option<String>>,
+    lost: RefCell<std::collections::HashSet<String>>,
     /// Whether the next `start` fails, and whether its job launched first.
     fail_start: std::cell::Cell<Option<bool>>,
     models: RefCell<HashMap<JobKind, JobModel>>,
@@ -116,6 +121,8 @@ impl FakeJobRunner {
             fail_stop: std::cell::Cell::new(false),
             fail_result: std::cell::Cell::new(false),
             fail_wait: RefCell::new(None),
+            lose_wait: RefCell::new(None),
+            lost: RefCell::new(std::collections::HashSet::new()),
             fail_start: std::cell::Cell::new(None),
             models: RefCell::new(HashMap::new()),
             lists: RefCell::new(HashMap::new()),
@@ -338,6 +345,12 @@ impl FakeJobRunner {
     /// the job does once yardd has ended it.
     pub fn fail_next_wait(&self, ended: impl FnOnce() + Send + 'static) {
         *self.fail_wait.borrow_mut() = Some(Box::new(ended));
+    }
+
+    /// Make the next `wait_for` fail with `error` and lose its job: no
+    /// supervisor runs it, so `find` returns none for it from then on.
+    pub fn lose_next_wait(&self, error: &str) {
+        *self.lose_wait.borrow_mut() = Some(error.to_string());
     }
 
     /// Make the next `result` fail, as a worker that dropped would.
@@ -642,7 +655,8 @@ impl JobRunner for FakeJobRunner {
     fn find(&self, key: &str) -> Result<Option<JobHandle>, PortError> {
         let keys = self.keys.borrow();
         let index = keys.iter().position(|known| known == key);
-        Ok(index.map(|index| JobHandle(format!("job-{}", index + 1))))
+        let found = index.map(|index| JobHandle(format!("job-{}", index + 1)));
+        Ok(found.filter(|handle| !self.lost.borrow().contains(&handle.0)))
     }
 
     fn stop(&self, key: &str) -> Result<(), PortError> {
@@ -673,6 +687,13 @@ impl JobRunner for FakeJobRunner {
             return Err(PortError::Failed {
                 port: "job_runner",
                 message: "no such file or directory".to_string(),
+            });
+        }
+        if let Some(message) = self.lose_wait.borrow_mut().take() {
+            self.lost.borrow_mut().insert(job.0.clone());
+            return Err(PortError::Failed {
+                port: "job_runner",
+                message,
             });
         }
         match self.held.get() {
