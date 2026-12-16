@@ -619,23 +619,80 @@ fn an_unresolved_caller_is_logged() {
     );
 }
 
-/// Connect to `path`, retrying a refused connect for up to ten seconds. On
-/// macOS a connect to a unix socket whose listen backlog is full is refused
-/// rather than queued, and the accept loop drains the backlog one connection
-/// at a time; under load the test's 128 connects can outrun it.
-fn connect_retrying(path: &std::path::Path) -> UnixStream {
-    let until = std::time::Instant::now() + Duration::from_secs(10);
+/// Call `connect` until it succeeds, retrying a `ConnectionRefused` every
+/// 5 ms for up to `within`. Any other error, and a refusal after the deadline,
+/// is returned.
+fn retry_refused<T>(
+    within: Duration,
+    mut connect: impl FnMut() -> std::io::Result<T>,
+) -> std::io::Result<T> {
+    let until = std::time::Instant::now() + within;
     loop {
-        match UnixStream::connect(path) {
+        match connect() {
             Err(error)
                 if error.kind() == std::io::ErrorKind::ConnectionRefused
                     && std::time::Instant::now() < until =>
             {
                 std::thread::sleep(Duration::from_millis(5));
             }
-            connected => return connected.unwrap(),
+            done => return done,
         }
     }
+}
+
+/// Connect to `path`, retrying a refused connect for up to ten seconds. On
+/// macOS a connect to a unix socket whose listen backlog is full is refused
+/// rather than queued, and the accept loop drains the backlog one connection
+/// at a time; under load the test's 128 connects can outrun it.
+fn connect_retrying(path: &std::path::Path) -> UnixStream {
+    retry_refused(Duration::from_secs(10), || UnixStream::connect(path)).unwrap()
+}
+
+/// t-882: a refused connect is retried until it succeeds.
+#[test]
+fn a_refused_connect_is_retried_until_it_succeeds() {
+    let mut calls = 0;
+    let result = retry_refused(Duration::from_secs(10), || {
+        calls += 1;
+        if calls <= 3 {
+            Err(std::io::ErrorKind::ConnectionRefused.into())
+        } else {
+            Ok(calls)
+        }
+    });
+    assert_eq!(result.unwrap(), 4);
+    assert_eq!(calls, 4);
+}
+
+/// t-882: a connect refused past the deadline is returned, not retried
+/// forever.
+#[test]
+fn a_connect_refused_past_the_deadline_is_returned() {
+    let started = std::time::Instant::now();
+    let mut calls = 0;
+    let result: std::io::Result<()> = retry_refused(Duration::from_millis(50), || {
+        calls += 1;
+        Err(std::io::ErrorKind::ConnectionRefused.into())
+    });
+    assert_eq!(
+        result.unwrap_err().kind(),
+        std::io::ErrorKind::ConnectionRefused
+    );
+    assert!(calls > 1, "{calls}");
+    assert!(started.elapsed() >= Duration::from_millis(50));
+    assert!(started.elapsed() < Duration::from_secs(5));
+}
+
+/// t-882: an error other than a refusal is returned at once.
+#[test]
+fn a_connect_error_other_than_a_refusal_is_not_retried() {
+    let mut calls = 0;
+    let result: std::io::Result<()> = retry_refused(Duration::from_secs(10), || {
+        calls += 1;
+        Err(std::io::ErrorKind::NotFound.into())
+    });
+    assert_eq!(result.unwrap_err().kind(), std::io::ErrorKind::NotFound);
+    assert_eq!(calls, 1);
 }
 
 /// t-825: a connection past the cap on the socket is answered busy and
