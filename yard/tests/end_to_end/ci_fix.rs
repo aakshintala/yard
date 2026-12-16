@@ -211,11 +211,11 @@ fn mixed_checks_send_the_round_and_name_the_one_with_no_log() {
     assert!(world.github.reruns().is_empty());
 }
 
-#[test]
-fn a_fix_job_that_says_the_failure_is_not_the_changes_parks() {
-    // A record in a file, so the fix job can end through a second
-    // connection, as `yard job end` does.
-    let dir = passes_dir("ci-fix");
+/// A world on a file, so a fix job can end through a second connection as
+/// `yard job end` does, and a ticket whose CI fix round's job reports that
+/// the failure is not the change's. Returns the database's path too.
+fn not_this_change_world(name: &str) -> (World, TicketId, std::path::PathBuf) {
+    let dir = passes_dir(name);
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("yard.db");
     let clock = Arc::new(FakeClock::new(Timestamp(1_000)));
@@ -238,13 +238,20 @@ fn a_fix_job_that_says_the_failure_is_not_the_changes_parks() {
     })
     .to_string();
     world.jobs.through_tool_for(&[JobKind::Fix]);
+    let hook = path.clone();
     world.jobs.on_start(JobKind::Fix, move |key| {
-        Store::open(&path, clock)
+        Store::open(&hook, clock.clone())
             .unwrap()
             .end_job_with_form(ticket, Some(key), key, "done", &form)
             .unwrap();
     });
     world.git.leave_unchanged();
+    (world, ticket, path)
+}
+
+#[test]
+fn a_fix_job_that_says_the_failure_is_not_the_changes_parks() {
+    let (world, ticket, _) = not_this_change_world("ci-fix");
     let report = ci_park(world.run(ticket));
     assert_eq!(report.step, Step::Fix);
     assert_eq!(
@@ -418,4 +425,157 @@ fn the_spend_brake_stops_the_ci_fix_round_with_its_note() {
     );
     assert!(events.iter().all(|event| event.name != "ci_fix.sent"));
     assert!(fixes(&world).is_empty());
+}
+
+/// The job's report and the park are one transaction: a park that cannot be
+/// written leaves no `fix.done`, so the next pass reads the report again and
+/// parks with it, instead of going on with the round over.
+#[test]
+fn a_park_that_cannot_be_written_rolls_back_fix_done_and_the_retry_parks_with_the_report() {
+    let (world, ticket, path) = not_this_change_world("ci-fix-rollback");
+    let other = rusqlite::Connection::open(&path).unwrap();
+    other
+        .execute_batch(
+            "CREATE TRIGGER reject_park BEFORE INSERT ON events WHEN NEW.name = 'parked'
+             BEGIN SELECT RAISE(ABORT, 'injected: no park'); END;",
+        )
+        .unwrap();
+    let failed = world.conductor("lane-a").run(ticket);
+    assert!(failed.is_err(), "{failed:?}");
+    let record = world.record(ticket);
+    assert!(!record.contains(&"fix.done".to_string()), "{record:?}");
+    assert!(!record.contains(&"parked".to_string()), "{record:?}");
+
+    other.execute_batch("DROP TRIGGER reject_park").unwrap();
+    let report = ci_park(world.run(ticket));
+    assert_eq!(
+        report.seen,
+        format!(
+            "CI failed on ci; fix job: not this change's: {}",
+            "x".repeat(300)
+        )
+    );
+    let record = world.record(ticket);
+    let done = record.iter().position(|name| name == "fix.done").unwrap();
+    assert_eq!(record[done + 1], "parked", "{record:?}");
+    assert_eq!(record.iter().filter(|name| *name == "parked").count(), 1);
+}
+
+/// A failed check whose log GitHub no longer holds, or has no job for, is
+/// named as having none beside the one whose log is there (D-847-1 (1)).
+#[test]
+fn a_check_whose_log_is_empty_or_missing_is_named_as_having_no_log() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world.github.open_with(CheckState::Pending);
+    world.run(ticket);
+    world.github.add_failed_log(&sha("c1"), "ci", &long_log(3));
+    world.github.add_failed_log(&sha("c1"), "lint", "  \n");
+    let mut snapshot = FakeGitHub::snapshot(&sha("c1"), CheckState::Failed);
+    for name in ["lint", "docs"] {
+        let mut other = snapshot.checks[0].clone();
+        other.name = name.to_string();
+        snapshot.checks.push(other);
+    }
+    world.github.set_pr(PrNumber(1), snapshot).unwrap();
+    world.run_with(ticket, |config| config.rerun_failed_checks = false);
+    let sent = world
+        .store
+        .events(ticket)
+        .unwrap()
+        .into_iter()
+        .find(|event| event.name == "ci_fix.sent")
+        .expect("ci_fix.sent");
+    assert_eq!(sent.payload["checks"], serde_json::json!(["ci"]));
+    assert_eq!(sent.payload["no_log"], serde_json::json!(["lint", "docs"]));
+    let fixes = fixes(&world);
+    assert_eq!(fixes.len(), 1);
+    let brief = &fixes[0].brief;
+    assert!(brief.contains("lint: failed, no log available."), "{brief}");
+    assert!(brief.contains("docs: failed, no log available."), "{brief}");
+    assert!(brief.contains(&format!("Failed tests: {TEST}.")), "{brief}");
+}
+
+/// A failed Actions job whose log is gone still gets the round, named as
+/// having none; only a failure with no Actions job parks (D-847-1 (1)).
+#[test]
+fn an_actions_job_whose_log_is_empty_still_sends_the_round_naming_it() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world.github.open_with(CheckState::Pending);
+    world.run(ticket);
+    world.github.add_failed_log(&sha("c1"), "ci", "");
+    let failed = FakeGitHub::snapshot(&sha("c1"), CheckState::Failed);
+    world.github.set_pr(PrNumber(1), failed).unwrap();
+    world.run_with(ticket, |config| config.rerun_failed_checks = false);
+    let fixes = fixes(&world);
+    assert_eq!(fixes.len(), 1);
+    let brief = &fixes[0].brief;
+    assert!(brief.contains("ci: failed, no log available."), "{brief}");
+    assert!(brief.contains("no test names could be read"), "{brief}");
+}
+
+/// The round's head that fails again parks and records its failed tests, so
+/// a later ticket failing the same test on its own commits parks with the
+/// shared list instead of sending a fix.
+#[test]
+fn a_head_that_parks_after_the_round_is_evidence_for_the_next_tickets_failure() {
+    let world = World::new();
+    let first = failed_after_rerun(&world, &long_log(3));
+    let sent = world.run_with(first, |config| config.rerun_failed_checks = false);
+    assert_eq!(fixes(&world).len(), 1, "{sent:?}");
+    world.github.add_failed_log(&sha("c2"), "ci", &long_log(3));
+    let failed = FakeGitHub::snapshot_at(&sha("c2"), CheckState::Failed, 1);
+    world.github.set_pr(PrNumber(1), failed).unwrap();
+    ci_park(world.run_with(first, |config| config.rerun_failed_checks = false));
+    let seen = world
+        .store
+        .events(first)
+        .unwrap()
+        .into_iter()
+        .find(|event| event.name == "ci_failed.seen")
+        .expect("ci_failed.seen");
+    assert_eq!(seen.payload["commit"], "c2");
+    assert_eq!(seen.payload["tests"], serde_json::json!([TEST]));
+
+    // The next ticket, on commits of its own, fails the same test.
+    let second = world.ticket(TicketKind::Task, &[]);
+    world.github.open_with(CheckState::Pending);
+    world.run_with(second, |config| config.rerun_failed_checks = false);
+    let head = world
+        .store
+        .events(second)
+        .unwrap()
+        .into_iter()
+        .find(|event| event.name == "push.done")
+        .map(|event| event.payload["commit"].as_str().unwrap().to_string())
+        .expect("push.done");
+    // The fake chains every push onto the last; this branch is cut from main.
+    world.git.add_commit(&head, "m0");
+    world.github.add_failed_log(&sha(&head), "ci", &long_log(3));
+    let failed = FakeGitHub::snapshot_at(&sha(&head), CheckState::Failed, 2);
+    world.github.set_pr(PrNumber(2), failed).unwrap();
+    let report = ci_park(world.run_with(second, |config| config.rerun_failed_checks = false));
+    assert_eq!(
+        report.seen,
+        format!("shared failure: {TEST} also on {first}")
+    );
+}
+
+/// A branch that merged another ticket's branch as its second parent holds
+/// that branch's commits: a head built on them is related, not a shared
+/// failure.
+#[test]
+fn a_head_on_a_branch_merged_as_a_second_parent_is_related() {
+    let world = World::new();
+    let ticket = failed_after_rerun(&world, &long_log(3));
+    // c1 merges main (m1) and the unmerged branch x; z1 sits on x.
+    world.git.add_commit("x", "c0");
+    world.git.add_commit("c1", "m1");
+    world.git.set_parents("c1", &["m1", "x"]);
+    world.git.add_commit("z1", "x");
+    failed_elsewhere(&world, "z1");
+    world.run(ticket);
+    assert!(world.record(ticket).contains(&"ci_fix.sent".to_string()));
+    assert_eq!(fixes(&world).len(), 1);
 }

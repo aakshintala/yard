@@ -1162,6 +1162,7 @@ impl Facts {
                 // A smell is for a reader: no step reads it.
                 | Event::PipelineSmell { .. }
                 | Event::Other { .. }
+                | Event::CiFailedSeen { .. }
                 | Event::Unknown => {}
             }
             // The losses count in a row on one head: a new head, or a check

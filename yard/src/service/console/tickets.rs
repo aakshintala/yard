@@ -1150,6 +1150,7 @@ pub(super) fn step_text(event: &Event) -> Option<String> {
         | Event::JobModelPicked { .. }
         | Event::JobStarted { .. }
         | Event::CheckStarted { .. }
+        | Event::CiFailedSeen { .. }
         | Event::Unknown => return None,
     })
 }

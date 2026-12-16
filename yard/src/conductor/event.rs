@@ -314,6 +314,15 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         refused: Option<String>,
     },
+    /// Checks on `commit` failed and yardd sent no round for it (it parks
+    /// `ci_failed`, or a brake stopped the round); `tests` are the failed
+    /// tests the logs named. Only evidence for the shared-failure rule of
+    /// other tickets: it changes nothing in the fold.
+    #[serde(rename = "ci_failed.seen")]
+    CiFailedSeen {
+        commit: CommitSha,
+        tests: Vec<String>,
+    },
     /// The PR conflicted with main at the CI wait or the merge step, and
     /// merging main into the branch made `commit`, the new head.
     #[serde(rename = "wait_ci.merged_main")]

@@ -44,12 +44,66 @@ impl Conductor<'_> {
                 .collect(),
             _ => Vec::new(),
         };
-        let (with_log, no_log): (Vec<&Check>, Vec<&Check>) =
-            failed.iter().partition(|check| check.run.is_some());
         // A suspect is a fact about the failure, park or round alike.
         self.note_cache_suspect(ticket, facts, pr)?;
-        if facts.ci_fix_sent || with_log.is_empty() {
-            return park(ParkReason::CiFailed, seen);
+        let github = self.github.for_ticket(ticket.id);
+        let pattern = self
+            .config()
+            .failed_test_pattern
+            .as_ref()
+            .and_then(|patterns| patterns.compile().ok());
+        // What GitHub still holds decides which failed check has a log: a
+        // job whose log is empty, or that it does not return, has none
+        // (D-847-1), whatever the check's run says.
+        let commit = need(&facts.pushed, "a pushed commit")?.clone();
+        let logs = if failed.iter().any(|check| check.run.is_some()) {
+            match github.failed_logs(&ticket.repo, &commit) {
+                Ok(logs) => logs,
+                // A park holds on no log; a round needs the logs.
+                Err(_) if facts.ci_fix_sent => Vec::new(),
+                Err(error) => return Err(error.into()),
+            }
+        } else {
+            Vec::new()
+        };
+        let (with_log, no_log): (Vec<&Check>, Vec<&Check>) = failed.iter().partition(|check| {
+            check.run.is_some()
+                && logs
+                    .iter()
+                    .any(|found| found.job == check.name && !found.log.trim().is_empty())
+        });
+        let mut tests: Vec<String> = Vec::new();
+        for FailedLog { job, log } in &logs {
+            if !failed.iter().any(|check| &check.name == job) {
+                continue;
+            }
+            for test in log_failed_tests(pattern.as_ref(), log) {
+                if !tests.contains(&test) {
+                    tests.push(test);
+                }
+            }
+        }
+        // A head that parks is evidence for the next ticket's comparison
+        // as much as one that is sent a round (t-847).
+        let record = || -> Result<(), Halt> {
+            if !tests.is_empty() {
+                let event = Event::CiFailedSeen {
+                    commit: commit.clone(),
+                    tests: tests.clone(),
+                };
+                self.append(ticket.id, &event)?;
+            }
+            Ok(())
+        };
+        let park_noting = |seen: String| -> Result<(), Halt> {
+            record()?;
+            park(ParkReason::CiFailed, seen)
+        };
+        // Only a failure with no Actions job at all has nothing to send; a
+        // job whose log is gone is sent, named as having none (D-847-1).
+        let actions = failed.iter().any(|check| check.run.is_some());
+        if facts.ci_fix_sent || !actions {
+            return park_noting(seen);
         }
         let names = |checks: &[&Check]| -> Vec<String> {
             let mut names: Vec<String> = Vec::new();
@@ -61,33 +115,15 @@ impl Conductor<'_> {
             names
         };
         let (checks, no_log) = (names(&with_log), names(&no_log));
-        let commit = need(&facts.pushed, "a pushed commit")?.clone();
-        let pattern = self
-            .config()
-            .failed_test_pattern
-            .as_ref()
-            .and_then(|patterns| patterns.compile().ok());
-        let github = self.github.for_ticket(ticket.id);
-        let mut tests: Vec<String> = Vec::new();
-        for FailedLog { log, .. } in github.failed_logs(&ticket.repo, &commit)? {
-            for test in log_failed_tests(pattern.as_ref(), &log) {
-                if !tests.contains(&test) {
-                    tests.push(test);
-                }
-            }
-        }
         // With no test name there is nothing to compare (D-847-1).
         let (shared, elsewhere) = self.shared_failures(ticket, facts, &tests)?;
         if !elsewhere.is_empty() {
             let elsewhere: Vec<String> = elsewhere.iter().map(TicketId::to_string).collect();
-            return park(
-                ParkReason::CiFailed,
-                format!(
-                    "shared failure: {} also on {}",
-                    shared.join(", "),
-                    elsewhere.join(", ")
-                ),
-            );
+            return park_noting(format!(
+                "shared failure: {} also on {}",
+                shared.join(", "),
+                elsewhere.join(", ")
+            ));
         }
         // The brakes count this round as any other: the user sees the
         // brake's park, and nothing records the round (D-847-1).
@@ -97,6 +133,7 @@ impl Conductor<'_> {
         let mut rounds = shape.starting(facts);
         rounds.stop &= facts.fix_owed.is_none();
         if rounds.stop {
+            record()?;
             return Err(Halt::Park(ParkReport {
                 step: Step::RerunCi,
                 reason: shape.pipeline.rounds_limit().reason,
@@ -115,6 +152,7 @@ impl Conductor<'_> {
             Some(&about),
         )?;
         if stopped {
+            record()?;
             // The stop is the ticket's park; the pass ends as one that
             // found the ticket stopped, with no error count.
             return Err(Halt::Error(ConductorError::Port(PortError::ClaimLost {
@@ -135,11 +173,11 @@ impl Conductor<'_> {
 
     /// The `tests` that also failed, within [`SHARED_WINDOW_MS`], on the
     /// CI of another ticket's head that shares none of this branch's
-    /// commits, as its `wait_ci.rerun` or `ci_fix.sent` named them, and the
+    /// commits, as its `wait_ci.rerun`, `ci_fix.sent` or `ci_failed.seen` named them, and the
     /// tickets they failed on. A head shares the branch's commits when it is
     /// in the branch's history, or holds the branch's first pushed commit.
-    /// A branch whose own commits are known (the first-parent chain down to
-    /// main) shares when any of them is in the other head's history, so a
+    /// A branch whose own commits are known (every commit of its history
+    /// that main lacks) shares when any of them is in the other head's history, so a
     /// branch that diverged after a common first commit is related. A git
     /// read that fails counts as not shared.
     fn shared_failures(
@@ -157,7 +195,7 @@ impl Conductor<'_> {
         let worktree = facts.worktree.as_ref();
         let first = facts.pushed_all.first();
         let head = facts.pushed.as_ref();
-        // The branch's own commits: the first-parent chain from its head
+        // The branch's own commits: every commit of its history that main lacks,
         // down to main. `None` when main cannot be read here.
         let mine = worktree
             .zip(head)
@@ -168,7 +206,8 @@ impl Conductor<'_> {
             }
             let (commit, theirs) = match Event::from_row(&row) {
                 Ok(Event::RerunRequested { commit, tests, .. })
-                | Ok(Event::CiFixSent { commit, tests, .. }) => (commit, tests),
+                | Ok(Event::CiFixSent { commit, tests, .. })
+                | Ok(Event::CiFailedSeen { commit, tests }) => (commit, tests),
                 _ => continue,
             };
             let both: Vec<&String> = tests.iter().filter(|test| theirs.contains(test)).collect();
@@ -217,24 +256,31 @@ impl Conductor<'_> {
         Ok((shared, elsewhere))
     }
 
-    /// The commits on the first-parent chain from `head` down to the first
-    /// one on main: what this branch holds that main does not. `None` when
-    /// the port cannot say what is on main, or the chain is over 500 long.
+    /// Every commit in `head`'s history that is not on main: what this
+    /// branch holds that main does not, through every parent, so a ticket
+    /// branch merged in as a second parent counts. `None` when the port
+    /// cannot say what is on main, or there are over 500.
     fn branch_commits(
         &self,
         worktree: &Worktree,
         repo: &str,
         head: &CommitSha,
     ) -> Option<Vec<CommitSha>> {
-        let mut chain = Vec::new();
-        let mut at = head.clone();
-        for _ in 0..500 {
-            if self.git.commit_on_base(repo, &at.0).ok()? {
-                return Some(chain);
+        let mut found: Vec<CommitSha> = Vec::new();
+        let mut open = vec![head.clone()];
+        while let Some(at) = open.pop() {
+            if found.contains(&at) {
+                continue;
             }
-            chain.push(at.clone());
-            at = self.git.parents(worktree, &at).ok()?.into_iter().next()?;
+            if self.git.commit_on_base(repo, &at.0).ok()? {
+                continue;
+            }
+            if found.len() >= 500 {
+                return None;
+            }
+            open.extend(self.git.parents(worktree, &at).ok()?);
+            found.push(at);
         }
-        None
+        Some(found)
     }
 }
