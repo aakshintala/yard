@@ -217,6 +217,9 @@ pub struct Facts {
     pub worktree_removed: bool,
     pub pr_closed: bool,
     pub branch_deleted: bool,
+    /// The unused save the close found and noted, before its delete of the
+    /// wip ref (`after_merge.save_unused`).
+    pub save_unused: bool,
     pub finished: bool,
     /// The tier the conductor raised the ticket to, when the diff first
     /// touched a deep path. See [`Facts::tier`].

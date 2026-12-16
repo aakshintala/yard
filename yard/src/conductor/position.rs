@@ -6,7 +6,9 @@ use super::pipeline::Pipeline;
 use super::rounds::Rounds;
 use super::step::{ParkReason, ParkReport, Step, Wait};
 use crate::config::Limits;
-use crate::ports::github::{Check, CheckState, PrRead, PrSnapshot, PrState, RunAttempt};
+use crate::ports::github::{
+    Check, CheckState, Mergeable, PrRead, PrSnapshot, PrState, PrWait, RunAttempt,
+};
 use crate::store::{Ticket, TicketKind};
 use crate::types::{CommitSha, FindingId};
 
@@ -210,6 +212,7 @@ pub fn place(shape: Shape, facts: &Facts, pr: Option<&PrRead>) -> Derived {
                     facts.refused.as_ref().map_or("", |(_, message)| message)
                 ),
             ),
+            Step::Merge if conflicting_without_checks(pr) => Position::Run(Step::MergeMain),
             Step::Merge => match trusted(Step::Merge, pr) {
                 Ok(snapshot) if snapshot.conflicting() => Position::Run(Step::MergeMain),
                 // Checks can go red, or be created, after `wait_ci.done`:
@@ -366,6 +369,19 @@ fn trusted(step: Step, pr: Option<&PrRead>) -> Result<&PrSnapshot, Position> {
     Err(Position::Wait { step, on })
 }
 
+/// A PR with no checks that GitHub knows conflicts with its base: GitHub
+/// starts no run on it, so a wait for checks would run out into a
+/// `ci_missing` park. It merges main instead. `Unknown` stays a wait, read
+/// again next pass, as GitHub computes it lazily.
+fn conflicting_without_checks(pr: Option<&PrRead>) -> bool {
+    matches!(
+        pr,
+        Some(PrRead::Wait(PrWait::NoChecks {
+            mergeable: Mergeable::Conflicting
+        }))
+    )
+}
+
 /// Conflicting with main: merge main, every time; a conflict goes to a
 /// repair.
 /// Green: record it. Failed: the rerun step first merges main when it moved;
@@ -377,6 +393,9 @@ fn trusted(step: Step, pr: Option<&PrRead>) -> Result<&PrSnapshot, Position> {
 /// at least the one asked for. A failed check that is not an Actions job
 /// cannot be rerun: the rerun step parks on it once main is in the branch.
 fn judge_ci(facts: &Facts, pr: Option<&PrRead>) -> Position {
+    if conflicting_without_checks(pr) {
+        return Position::Run(Step::MergeMain);
+    }
     match trusted(Step::WaitCi, pr) {
         Ok(snapshot) if snapshot.conflicting() => Position::Run(Step::MergeMain),
         Ok(snapshot) => match judge_checks(Step::WaitCi, facts, snapshot) {

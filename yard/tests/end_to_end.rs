@@ -294,6 +294,9 @@ mod rewritten;
 #[path = "end_to_end/diagnose_hosts.rs"]
 mod diagnose_hosts;
 
+#[path = "end_to_end/saved_work.rs"]
+mod saved_work;
+
 #[path = "end_to_end/ceilings_raise.rs"]
 mod ceilings_raise;
 
