@@ -942,4 +942,62 @@ fn a_github_condition_opened_by_one_unanswered_read_closes_when_a_read_answers()
         Vec::<String>::new(),
         "still open after an answered read"
     );
+    // The threshold passes with GitHub answering: no alert.
+    fake.advance(Duration::from_secs(40 * 60));
+    dispatcher.tick().unwrap();
+    assert_eq!(open(&store), Vec::<String>::new());
+    assert_eq!(github_alerts(&store), Vec::<String>::new());
+}
+
+fn github_alerts(store: &Store) -> Vec<String> {
+    use crate::store::{PostFilter, PostKind};
+    ["flywheel", "switchyard", "owner"]
+        .into_iter()
+        .flat_map(|role| {
+            store
+                .read_posts(&PostFilter {
+                    addressee: role,
+                    after: 0,
+                    kind: Some(PostKind::Alert),
+                    open_questions: false,
+                })
+                .unwrap()
+        })
+        .map(|post| post.body)
+        .filter(|body| body.contains("GitHub"))
+        .collect()
+}
+
+/// t-904: a ticket holding `github` whose wait is no longer on GitHub (its
+/// pass ended another way) is released by the sweep, which closes the
+/// condition; no alert follows at the threshold.
+#[test]
+fn a_github_condition_held_by_a_ticket_no_longer_waiting_on_github_closes() {
+    let (config, _dir) = config("github-holder-gone");
+    let repo = config.repos.keys().next().unwrap().clone();
+    let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+    let clock: Arc<dyn Clock> = fake.clone();
+    let store = Store::open(&config.database, clock.clone()).unwrap();
+    let mut new = crate::store::testing::new_ticket("t", &[]);
+    new.repo = repo.clone();
+    let id = store.new_ticket(&new).unwrap().id;
+    let main = Arc::new(Main {
+        ci: Mutex::new(BaseCi::Green),
+        down: Mutex::new(false),
+    });
+    let (mut dispatcher, shared) = on_main(&config, &clock, &main);
+    shared.lock().paused = true;
+    for name in ["github".to_string(), format!("github:{repo}")] {
+        store.condition_hold(&name, id).unwrap();
+        store.condition_alert(&name, 30, None).unwrap();
+    }
+    dispatcher.tick().unwrap();
+    let open = store.open_conditions().unwrap();
+    assert!(
+        open.iter().all(|open| !open.name.starts_with("github")),
+        "{open:?}"
+    );
+    fake.advance(Duration::from_secs(40 * 60));
+    dispatcher.tick().unwrap();
+    assert_eq!(github_alerts(&store), Vec::<String>::new());
 }

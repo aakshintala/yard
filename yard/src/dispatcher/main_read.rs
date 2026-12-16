@@ -223,7 +223,16 @@ impl Dispatcher {
                 // marked for it waits on it no more (D-164-1).
                 let unmarked = crate::store::harness_host(&open.name)
                     .is_some_and(|host| ticket.host_mark.as_deref() != Some(host));
+                // A GitHub outage is held by a ticket whose wait is on
+                // GitHub: one whose pass ended another way holds it no more
+                // (t-904).
+                let github_over = (open.name == "github" || open.name.starts_with("github:"))
+                    && self
+                        .store
+                        .open_wait(id)?
+                        .is_none_or(|wait| wait.reason != "github");
                 let idle = ticket.state == TicketState::Closed
+                    || github_over
                     || unmarked
                     || stopped(&self.store.events(id)?).is_some()
                     || (main && ticket.fixes_main && !self.store.marked_earlier(&ticket)?)
