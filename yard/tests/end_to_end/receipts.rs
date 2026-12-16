@@ -23,10 +23,11 @@ fn a_check_recovered_after_a_restart_writes_no_receipt_for_the_command_now_confi
 }
 
 /// What the check's receipt key hashes: its command line and environment,
-/// then where the head left main, the fake's base `c0`.
+/// then where the head left main, the fake's base `c0`, and the head `c1`.
 pub(super) fn check_key_command() -> Vec<String> {
     let mut command: Vec<String> = CHECK.iter().map(|part| part.to_string()).collect();
     command.push("base=c0".to_string());
+    command.push("head=c1".to_string());
     command
 }
 

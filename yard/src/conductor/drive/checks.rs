@@ -267,7 +267,7 @@ impl Conductor<'_> {
         }
         // The check's tests are chosen from its diff against the base
         // (`docs/design/ci-throughput.md`, section 4), so a pass answers only
-        // the same head on the same base. A `command` node's run and the
+        // the same head on the same base (the head's commit, not only its tree). A `command` node's run and the
         // merge check choose nothing from a diff.
         if run.is_none() && merge_check.is_none() {
             let base = self.git.merge_base(worktree, commit)?;
@@ -275,6 +275,9 @@ impl Conductor<'_> {
                 "base={}",
                 base.map(|base| base.0).unwrap_or_default()
             ));
+            // The head itself, not only its tree: a check or a build script
+            // may read the commit (`build.rs` stamps HEAD).
+            command.push(format!("head={}", commit.0));
         }
         if let Some((merge_check, merged_of)) = merge_check
             && let Some(first) = command.first_mut()

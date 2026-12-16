@@ -1162,22 +1162,20 @@ pub(super) fn checks_done(world: &World, ticket: TicketId) -> Vec<serde_json::Va
 }
 
 #[test]
-fn a_fix_that_changes_no_file_is_checked_by_the_receipt_and_runs_no_second_check() {
+fn a_fix_that_changes_no_file_is_a_new_head_and_runs_its_own_check() {
     let world = World::new();
     let ticket = world.ticket(TicketKind::Task, &[]);
     one_finding(&world);
-    // The fix's commit holds the build's files.
+    // The fix's commit holds the build's files: the same tree, another head.
     world.git.set_tree("c2", "tree-c1");
     assert_eq!(drive_receipts(&world, ticket, &|_| {}), Outcome::Done);
     assert_eq!(jobs_of(&world, JobKind::Fix).len(), 1);
-    assert_eq!(jobs_of(&world, JobKind::Check).len(), 1);
+    assert_eq!(jobs_of(&world, JobKind::Check).len(), 2);
     let checked = checks_done(&world, ticket);
     assert_eq!(checked.len(), 2);
     assert_eq!(checked[0]["commit"], "c1");
-    assert!(checked[0].get("receipt").is_none(), "{}", checked[0]);
     assert_eq!(checked[1]["commit"], "c2");
-    assert_eq!(checked[1]["receipt"], checked[0]["job"]);
-    assert_eq!(checked[1]["job"], checked[0]["job"]);
+    assert!(checked[1].get("receipt").is_none(), "{}", checked[1]);
 }
 
 /// A check that passed its rerun leaves its sighting before its receipt: a
