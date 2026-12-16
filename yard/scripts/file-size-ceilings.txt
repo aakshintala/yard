@@ -507,6 +507,8 @@
 # t-758 a resolved alert is owed by no one: the resolving event's marker and the owes_for check live beside the owing rules
 5783 yard/src/store/posts.rs
 1864 yard/src/store/standup.rs
+# t-879: open-PR count for the lane cap
+2783 yard/src/store/tickets.rs
 # t-863: a red main's fix sorts first in ready order, urgent tickets included
 2753 yard/src/store/tickets.rs
 # t-741: tests that an omitted import triage key sends topics to the console triage role
@@ -626,13 +628,13 @@
 # O10 adds red_main_holds_merges (config, reload, hold, status, tests); the key must live beside the other repo keys
 # t-667 (repos.md S7): the CPU guard's placement test module, in tests/service/cpu.rs
 # t-255: question cards (post, check, answer, reads, console) grew this file; the card code is its own module where it can be
-12757 yard/tests/service.rs
-12637 yard/tests/service.rs
+516 yard/tests/service.rs
+516 yard/tests/service.rs
 # t-640: a move after a review needs only the save after the build
-12637 yard/tests/service.rs
+516 yard/tests/service.rs
 # t-232 pipelines load from config: this file grew with the pipeline work and merges of main
-12609 yard/tests/service.rs
-12606 yard/tests/service.rs
+516 yard/tests/service.rs
+516 yard/tests/service.rs
 # t-448: the role-brief reaction line and its test over the brief template
 4984 yard/src/brief.rs
 # t-448: the `yard react` command with `--remove` and its tests
@@ -666,9 +668,9 @@
 # t-785: the header's count line joins KEYS, one line as app/AGENTS.md asks
 1749 app/src/ui_tests.rs
 # t-535: each JobSpec literal names the new token_limit field (a summary job's hard token limit)
-12609 yard/tests/service.rs
+516 yard/tests/service.rs
 # t-640: a move after a review needs only the save after the build
-12635 yard/tests/service.rs
+516 yard/tests/service.rs
 # t-565: tests that a merge call which times out is read back before the merge lock goes (merged, third try, never, open, closed); they need this file's World and merge helpers
 1462 yard/tests/end_to_end.rs
 # t-565: after merging main (main grew it after this ticket's read-back change)
@@ -676,7 +678,7 @@
 # t-565: after merging main (main grew it after this ticket's read-back change)
 1462 yard/tests/end_to_end.rs
 # t-232 pipelines load from config: this file grew with the pipeline work and merges of main
-12638 yard/tests/service.rs
+516 yard/tests/service.rs
 # t-565: after merging main (main grew it again after this ticket's read-back change)
 1232 yard/src/conductor/drive.rs
 # t-565: after merging main (main grew it again after this ticket's read-back change)
@@ -685,7 +687,7 @@
 1462 yard/tests/end_to_end.rs
 # t-535: merged with main again; the JobSpec token_limit field and the summary stop retry add lines on top of main
 # t-232 pipelines load from config: this file grew with the pipeline work and merges of main
-12638 yard/tests/service.rs
+516 yard/tests/service.rs
 # t-659: Repo gains park_clean and park_clean_after (parsing in config/park_clean.rs) and load checks the paths
 7040 yard/src/config.rs
 # t-659: clear_build takes the park_clean paths (body in live/clear.rs); its test covers skipped tracked, untagged and symlinked paths
@@ -718,9 +720,9 @@
 # t-535: names the new token_limit field in JobSpec literals, and merges of main
 1462 yard/tests/end_to_end.rs
 # t-683: each JobOutput::Verify literal names the new blocks_main field
-12644 yard/tests/service.rs
+516 yard/tests/service.rs
 # t-535: names the new token_limit field in JobSpec literals, and merges of main
-12641 yard/tests/service.rs
+516 yard/tests/service.rs
 # t-304: GET /api/system serves running[].stuck beside the ticket row it already builds
 1711 yard/src/service/console.rs
 # t-304: the park cause tests drive real server-written stops, one end-to-end test for the cause order
@@ -766,7 +768,7 @@
 1462 yard/tests/end_to_end.rs
 # t-683: each JobOutput::Verify literal names the new blocks_main field, on top of merges of main
 # t-265: the spend brake takes the factor; its tests name the default limits
-12652 yard/tests/service.rs
+516 yard/tests/service.rs
 # t-638: test_report setting and its fields, on top of merges of main
 1462 yard/tests/end_to_end.rs
 # t-659: Repo gains park_clean and park_clean_after and load checks the paths, as merged with main
@@ -821,7 +823,7 @@
 # t-646 (D-646-1): a slot take waits no longer than what is left of slot run's cap
 3385 yard/src/service/server.rs
 # t-646 (D-646-1): the slot run wait-cap test sits in its own module; service.rs only names it
-12648 yard/tests/service.rs
+516 yard/tests/service.rs
 # t-719: System's hosts[].worker gains build, protocol and refused
 1770 yard/src/service/console.rs
 # t-719: yard status shows each worker host's build, protocol and refusal
@@ -851,11 +853,11 @@
 # t-639: head.adopted gains rewritten and abandoned, named in the fold fixture's HeadAdopted
 1943 yard/tests/position_fold.rs
 # t-639: Lanes::adopt gains a rewritten parameter, passed through by the test fake
-12644 yard/tests/service.rs
+516 yard/tests/service.rs
 # t-639: after merging main, the rewritten parameter in the test fakes sits on top of main's growth
 397 yard/src/dispatcher.rs
 # t-639: after merging main, the rewritten parameter sits on top of main's growth
-12647 yard/tests/service.rs
+516 yard/tests/service.rs
 # t-642: the no_result ask that waits for tests, and a clean exit with STATUS: DONE but no form being no_result, are pinned beside the no_result retry test
 # t-265: its conductor Config literal names limits
 2829 yard/tests/job_end.rs
@@ -893,7 +895,7 @@
 # t-554: declares the severity module and re-exports Marks and Severity
 1594 yard/src/store/mod.rs
 # t-554: each JobOutput::Review literal names the new notes field (a reviewer's non-blocking notes)
-12649 yard/tests/service.rs
+516 yard/tests/service.rs
 # t-554: the merge review brief's example form now holds a blocking finding and a note
 7181 yard/src/ports/job_runner/live/tests.rs
 # t-639: after merging main's split of cli.rs, the rewritten flag and the adopted() line sit on top of it
@@ -976,7 +978,7 @@
 # t-646 (D-646-1): merge of main plus a slot take's server-side bound
 3403 yard/src/service/server.rs
 # t-646 (D-646-1): merge of main; service.rs only names the slot_wait test module
-12649 yard/tests/service.rs
+516 yard/tests/service.rs
 # t-650: the settings tests of a role-list alert key stay beside the alert-key tests and their helpers
 2120 yard/src/settings.rs
 # t-650: the copy-closing tests of the condition alerts stay beside the condition tests and their helpers
@@ -1061,7 +1063,7 @@
 # t-703: tests for `yard session reset t-<n>` on a lane, and a closed ticket's refusal
 2892 yard/tests/job_end.rs
 # t-265: the limits leave the code (settings 2) and the merge of main; a test that a set limits.spend_factor is the admission brake's factor
-12693 yard/tests/service.rs
+516 yard/tests/service.rs
 # t-554: after merging main, the notes field and module sit on top of main's growth
 2314 yard/src/cli/tests/parks.rs
 # t-554: after merging main, the notes field and module sit on top of main's growth
@@ -1075,7 +1077,7 @@
 # t-554: after merging main, the notes field and module sit on top of main's growth
 1462 yard/tests/end_to_end.rs
 # t-554: after merging main, the notes field and module sit on top of main's growth
-12650 yard/tests/service.rs
+516 yard/tests/service.rs
 # t-659: park_clean keys, the boxed read_config and the repark and low-disk retry fixes, as merged with main (D-659-10)
 7198 yard/src/config.rs
 # t-659: Lanes::clear_build takes the park_clean paths, as merged with main (D-659-10)
@@ -1091,7 +1093,7 @@
 # t-646 (D-646-1): slot run's CLI dispatch lives in cli/slot_run/bound.rs, which slot_run.rs declares
 1514 yard/src/cli/slot_run.rs
 # t-646 (D-646-1): service.rs names the slot_wait test module; set to the size after the merge of main
-12698 yard/tests/service.rs
+516 yard/tests/service.rs
 # t-208 (roles.md R17): as merged with main, the tests for the standing topic
 2830 yard/src/service/console/tests/threads.rs
 # t-208 (roles.md R17): as merged with main, the standing topics opened at start
@@ -1133,7 +1135,7 @@
 # t-646 (D-646-4): the free of a late slot hands off to the freer through a testable step; merge of main adds the peak-memory figure to the free
 1609 yard/src/cli/slot_run.rs
 # t-646 (D-646-1): merge of main; service.rs names the slot_wait test module
-12680 yard/tests/service.rs
+516 yard/tests/service.rs
 # t-304: GET /api/system serves running[].stuck and waiting[].park beside the rows it already builds
 1727 yard/src/service/console.rs
 # t-304: the drawing helper leaves a text cut by the screen top uncoloured, so a scrolled-off row no longer depends on the host rasteriser
