@@ -248,8 +248,7 @@ pub struct Listener {
     pub shared: Arc<Shared>,
     /// How long a registered worker may send nothing before it is dropped.
     pub silence: Duration,
-    /// How long a peer has to send its whole `register`;
-    /// [`REGISTER_TIMEOUT`] but in tests.
+    /// How long a peer has to send its whole `register`: [`REGISTER_TIMEOUT`].
     pub register_timeout: Duration,
 }
 
@@ -1467,6 +1466,19 @@ mod tests {
 
     const TOKEN: &str = "a-worker-token-of-thirty-two-byt";
 
+    /// A listener on `config` and `shared`, with the production timeouts.
+    fn serving(config: crate::config::Live, shared: Arc<Shared>) -> Listener {
+        let (yard, silence) = (PathBuf::from("yard"), SILENCE);
+        let register_timeout = REGISTER_TIMEOUT;
+        Listener {
+            config,
+            yard,
+            shared,
+            silence,
+            register_timeout,
+        }
+    }
+
     /// A connection to the listener at `addr` whose reads give up after the
     /// shared test wait bound ([`wait::bound`]). A reply that never comes
     /// still fails the test, through [`reply`].
@@ -1503,15 +1515,7 @@ mod tests {
         let tcp = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = tcp.local_addr().unwrap().to_string();
         let config = config(&dir, &addr, token);
-        let listener = Listener {
-            config: config.into(),
-            yard: PathBuf::from("yard"),
-            shared: Arc::new(Shared::new(1)),
-
-            silence: SILENCE,
-
-            register_timeout: REGISTER_TIMEOUT,
-        };
+        let listener = serving(config.into(), Arc::new(Shared::new(1)));
         let open = Arc::new(AtomicUsize::new(0));
         let counting = open.clone();
         std::thread::spawn(move || listener.serve_counting(tcp, counting));
@@ -1918,13 +1922,7 @@ mod tests {
             std::fs::remove_file(dir.join("yardd.token")).unwrap();
         }
         let shared = Arc::new(Shared::new(1));
-        let listener = Listener {
-            config: config.clone().into(),
-            yard: PathBuf::from("yard"),
-            shared: shared.clone(),
-            silence: SILENCE,
-            register_timeout: REGISTER_TIMEOUT,
-        };
+        let listener = serving(config.clone().into(), shared.clone());
         std::thread::spawn(move || listener.serve(tcp));
         (dir, addr, shared, config)
     }
@@ -2517,13 +2515,7 @@ mod tests {
         let tcp = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = tcp.local_addr().unwrap().to_string();
         let shared = Arc::new(Shared::new(1));
-        let listener = Listener {
-            config: crate::config::Live::from(config(&dir, &addr, TOKEN)),
-            yard: PathBuf::from("yard"),
-            shared: shared.clone(),
-            silence: SILENCE,
-            register_timeout: REGISTER_TIMEOUT,
-        };
+        let listener = serving(config(&dir, &addr, TOKEN).into(), shared.clone());
         std::thread::spawn(move || listener.serve(tcp));
         let store = Store::open_configured(&config(&dir, &addr, TOKEN), Arc::new(SystemClock));
         store.unwrap().trust_reviews("admin").unwrap();
@@ -2548,13 +2540,7 @@ mod tests {
         let tcp = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = tcp.local_addr().unwrap().to_string();
         let shared = Arc::new(Shared::new(1));
-        let listener = Listener {
-            config: crate::config::Live::from(config(&dir, &addr, TOKEN)),
-            yard: PathBuf::from("yard"),
-            shared: shared.clone(),
-            silence: SILENCE,
-            register_timeout: REGISTER_TIMEOUT,
-        };
+        let listener = serving(config(&dir, &addr, TOKEN).into(), shared.clone());
         std::thread::spawn(move || listener.serve(tcp));
         let store =
             Store::open_configured(&config(&dir, &addr, TOKEN), Arc::new(SystemClock)).unwrap();
@@ -2625,13 +2611,7 @@ mod tests {
         let tcp = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = tcp.local_addr().unwrap().to_string();
         let shared = Arc::new(Shared::new(1));
-        let listener = Listener {
-            config: crate::config::Live::from(config(&dir, &addr, TOKEN)),
-            yard: PathBuf::from("yard"),
-            shared: shared.clone(),
-            silence: SILENCE,
-            register_timeout: REGISTER_TIMEOUT,
-        };
+        let listener = serving(config(&dir, &addr, TOKEN).into(), shared.clone());
         std::thread::spawn(move || listener.serve(tcp));
         let store =
             Store::open_configured(&config(&dir, &addr, TOKEN), Arc::new(SystemClock)).unwrap();
@@ -2706,13 +2686,7 @@ mod tests {
         let addr = tcp.local_addr().unwrap().to_string();
         let shared = Arc::new(Shared::new(1));
         shared.slots("lane-host").set_cap(1);
-        let listener = Listener {
-            config: crate::config::Live::from(config(&dir, &addr, TOKEN)),
-            yard: PathBuf::from("yard"),
-            shared: shared.clone(),
-            silence: SILENCE,
-            register_timeout: REGISTER_TIMEOUT,
-        };
+        let listener = serving(config(&dir, &addr, TOKEN).into(), shared.clone());
         std::thread::spawn(move || listener.serve(tcp));
         // The answer comes after the slots close, so the cap is 0 by now.
         let answer = register_now(&addr, "lane-host", TOKEN);
@@ -2774,15 +2748,7 @@ mod tests {
         let name = std::ffi::CString::new(fifo.to_str().unwrap()).unwrap();
         assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
         config.hosts.get_mut("lane-host").unwrap().worker_token = Some(fifo);
-        let listener = Listener {
-            config: config.into(),
-            yard: PathBuf::from("yard"),
-            shared: Arc::new(Shared::new(1)),
-
-            silence: SILENCE,
-
-            register_timeout: REGISTER_TIMEOUT,
-        };
+        let listener = serving(config.into(), Arc::new(Shared::new(1)));
         let open = Arc::new(AtomicUsize::new(0));
         let counting = open.clone();
         std::thread::spawn(move || listener.serve_counting(tcp, counting));
@@ -2966,13 +2932,7 @@ mod tests {
         let mut config = config(&dir, &addr, TOKEN);
         config.jobs.briefs = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs");
         let shared = Arc::new(Shared::new(1));
-        let listener = Listener {
-            config: config.clone().into(),
-            yard: PathBuf::from("yard"),
-            shared: shared.clone(),
-            silence: SILENCE,
-            register_timeout: REGISTER_TIMEOUT,
-        };
+        let listener = serving(config.clone().into(), shared.clone());
         std::thread::spawn(move || listener.serve(tcp));
         let store = Store::open_configured(&config, Arc::new(SystemClock)).unwrap();
         store.trust_reviews("admin").unwrap();
@@ -3301,13 +3261,7 @@ mod tests {
         let tcp = TcpListener::bind("127.0.0.1:0").unwrap();
         let config = config(&dir, &tcp.local_addr().unwrap().to_string(), TOKEN);
         let host = config.service.host.clone();
-        let listener = Listener {
-            config: config.clone().into(),
-            yard: PathBuf::from("yard"),
-            shared: Arc::new(Shared::new(1)),
-            silence: SILENCE,
-            register_timeout: REGISTER_TIMEOUT,
-        };
+        let listener = serving(config.clone().into(), Arc::new(Shared::new(1)));
         let clock = Arc::new(crate::ports::clock::fake::FakeClock::new(
             crate::types::Timestamp(1_000),
         ));
