@@ -640,7 +640,7 @@
 # t-448: the role-brief reaction line and its test over the brief template
 4984 yard/src/brief.rs
 # t-448: the `yard react` command with `--remove` and its tests
-2291 yard/src/cli.rs
+2196 yard/src/cli.rs
 # t-448: the activation brief cap rises from 6600 to 6700 for the reaction line, with its doc comment and the two tests that quote the sum
 # t-301: merge of main; set to the size after the merge (the four [console] apns_* settings and their path resolution live here)
 7240 yard/src/config.rs
@@ -751,7 +751,7 @@
 1462 yard/tests/end_to_end.rs
 # t-638: test_report setting and its fields, on top of merges of main
 # t-548: merge of main; set to the size after the merge (the dispatch stop adds its field, reason, command and tests here)
-2230 yard/src/cli.rs
+2196 yard/src/cli.rs
 # t-717: a test's fake GitHub answers the two reads of main's head and push runs the main read now makes
 # t-638: test_report setting and its fields, on top of merges of main
 7065 yard/src/config.rs
@@ -865,10 +865,10 @@
 # t-683: each JobOutput::Verify literal names the new blocks_main field, on top of merges of main
 # t-544: cli.rs now holds the dispatch and the mod lines; its modules are under src/cli/. Its size at the head
 # t-646 (D-646-1): slot run passes its --max-wait and a bounded ask to slot_run::run
-2204 yard/src/cli.rs
+2196 yard/src/cli.rs
 2189 yard/src/cli.rs
 # t-555: the `deploy` command (yard deploy pick) and its needs-service arm
-2197 yard/src/cli.rs
+2196 yard/src/cli.rs
 # split from cli.rs by t-544
 1926 yard/src/cli/tests/board.rs
 # split from cli.rs by t-544
@@ -900,7 +900,7 @@
 # t-554: the merge review brief's example form now holds a blocking finding and a note
 7181 yard/src/ports/job_runner/live/tests.rs
 # t-639: after merging main's split of cli.rs, the rewritten flag and the adopted() line sit on top of it
-2216 yard/src/cli.rs
+2196 yard/src/cli.rs
 # t-639: after merging main, the head count of the file
 1462 yard/tests/end_to_end.rs
 # t-659: Lanes::clear_build takes the park_clean paths, as merged with main once more (D-659-8)
@@ -961,7 +961,7 @@
 # t-183: models M3 (readings from a feed): the feed reader, quota_key and the merge of main
 2831 yard/tests/job_end.rs
 # t-185: the `unpark --model` dispatch arm; the command itself lives in cli/park/model.rs
-2233 yard/src/cli.rs
+2196 yard/src/cli.rs
 # t-185: the explicit UnparkArgs gains `model: None`
 2304 yard/src/cli/tests/parks.rs
 # t-185: the `unpark --model` arm (a lane is refused) and its table row
@@ -975,7 +975,7 @@
 # t-730: the test order literal gains the new `every_job` field
 9424 yard/src/worker/tests.rs
 # t-646 (D-646-1): merge of main plus slot run's cap passing its bound and ask through the dispatch arm
-2248 yard/src/cli.rs
+2196 yard/src/cli.rs
 # t-646 (D-646-1): merge of main plus a slot take's server-side bound
 3403 yard/src/service/server.rs
 # t-646 (D-646-1): merge of main; service.rs only names the slot_wait test module
@@ -1001,13 +1001,13 @@
 # t-530: job result event literals gain their `node` field, and the tests of a build's recorded node, taken and reattached, with the merge of main
 1462 yard/tests/end_to_end.rs
 # t-255: merge of main; cards 1 adds the --card flag, `card check` and their dispatch on top of main
-2284 yard/src/cli.rs
+2196 yard/src/cli.rs
 # t-527: the compacted and failed-twice alerts post the rest of a long write list as replies
 # t-650: the failed-twice alert's continuation also goes to each copy's topic
 1686 yard/src/store/activations.rs
 # t-740: `yard export --topic` args (subcommand or --topic), its read routing and the client's --out write
 # t-555: merge of main; set to the size after the merge (deploy pick plus main's changes)
-2278 yard/src/cli.rs
+2196 yard/src/cli.rs
 # t-740: the `export --topic` arm (a read, as `read`) and its table row
 # t-555: merge of main; set to the size after the merge (deploy pick plus main's changes)
 2272 yard/src/service/authz.rs
@@ -1120,7 +1120,7 @@
 # t-719: Shared gains down_refused, the refusal a host-down card was last told of
 2782 yard/src/service/mod.rs
 # t-255: merge of main; set to the size after the merge (cards 1 on top of main's changes)
-2292 yard/src/cli.rs
+2196 yard/src/cli.rs
 # t-771: grew 2273 -> 2275 lines: the unpark and adopt arm, with its variant's flags in AdoptArgs, no longer fits one line
 2275 yard/src/service/authz.rs
 # t-255: merge of main; set to the size after the merge (cards 1 on top of main's changes)
@@ -1453,5 +1453,7 @@
 1892 yard/src/worker/runner.rs
 # t-859: the review order names whether its head is published (D-859-9)
 1549 yard/src/ports/job_runner/remote.rs
+# t-905: grew 1534 -> 1548 lines: git's helper with neither a URL nor a config drops an inherited YARD_URL (and YARD_CONFIG under test), so no test reaches the live yardd
+1546 yard/src/ports/git/live/plumbing.rs
 # t-909: grew 1748 -> 1766 lines: main's growth merged with the fake's refusal of a workflow-editing PR's merge
 1766 yard/src/ports/github/fake.rs
