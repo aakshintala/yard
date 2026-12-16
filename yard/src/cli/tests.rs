@@ -516,8 +516,8 @@ fn parked_on_failed(name: &str, kind: JobKind) -> World {
     world
 }
 
-/// A ticket whose PR is open, parked on its red CI: the review before
-/// the first push has passed.
+/// A ticket whose PR is open, parked on its failed fix: the review before
+/// the first push has passed, and red CI sent the fix.
 fn parked_after_the_pr_opens(name: &str) -> World {
     use crate::ports::github::CheckState;
 
@@ -525,13 +525,17 @@ fn parked_after_the_pr_opens(name: &str) -> World {
     world.new_ticket("Work", &[]);
     world.github.open_with(CheckState::Failed);
     let args = ["run", "t-1", "--host", "lane-host", "--holder", "lane-a"];
-    // GitHub refuses the rerun: the ticket parks on its red CI.
+    // GitHub refuses the rerun, and the fix for the red CI fails: the
+    // ticket parks.
     world
         .github
         .answer_next_rerun(crate::ports::github::Rerun::Refused("no".to_string()));
+    world
+        .jobs
+        .script(JobKind::Fix, JobState::Failed, JobOutput::None);
     let park = world.yard(&args).unwrap();
     assert_eq!(park.code, EXIT_PARK, "{}", park.text);
-    assert_eq!(park.value["report"]["reason"], "ci_failed");
+    assert_eq!(park.value["report"]["reason"], "job_failed");
     world
 }
 
