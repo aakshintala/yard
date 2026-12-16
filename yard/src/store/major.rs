@@ -319,7 +319,6 @@ impl Store {
         new: &NewPost,
         root: &Post,
         (verdict, id): (DecisionVerdict, i64),
-        quiet: bool,
     ) -> Result<String, StoreError> {
         let word = verdict.word();
         let refuse = |why: String| Err(StoreError::Board(format!("{word} P-{id} refused: {why}")));
@@ -327,9 +326,6 @@ impl Store {
             return refuse(format!(
                 "this thread is not about decision P-{id}; reply in the decision's own thread"
             ));
-        }
-        if quiet {
-            return refuse("a ratification or an objection is never --quiet".to_string());
         }
         let sender = new.sender.as_str();
         if !self.is_role(sender) {
@@ -396,9 +392,8 @@ impl Store {
         }
     }
 
-    /// Record `post`'s verdict, bring its writer and addressee into the
-    /// decision's topic, and reopen the topic when it was closed, so the
-    /// one the verdict goes to owes a reply.
+    /// Record `post`'s verdict and subscribe its writer to the decision's
+    /// topic; the one the verdict is sent to is tagged, so subscribed too.
     pub(super) fn record_verdict(
         &self,
         post: &Post,
@@ -411,10 +406,8 @@ impl Store {
         let Some(root) = post.topic else {
             return Ok(());
         };
-        for name in [&post.sender, &post.addressee] {
-            if name != OWNER && name != "all" && !self.is_member(root, name)? {
-                self.add_member(root, name, &post.sender)?;
-            }
+        if post.sender != OWNER {
+            self.subscribe(root, &post.sender)?;
         }
         Ok(())
     }
@@ -542,7 +535,7 @@ mod tests {
     const HEADLINE: &str = "Decide the rule";
 
     fn headed(store: &Store, new: &NewPost, asked: Option<&NewReach>) -> Result<Post, StoreError> {
-        store.new_post_with(new, &[], &[], Some(HEADLINE), (None, None), asked)
+        store.new_post_with(new, &[], Some(HEADLINE), (None, None), asked)
     }
 
     fn post(store: &Store, new: &NewPost) -> Result<Post, StoreError> {
@@ -553,8 +546,9 @@ mod tests {
         result.unwrap_err().to_string()
     }
 
-    fn owes(store: &Store, root: i64) -> Option<String> {
-        store.topic(root).unwrap().owes
+    /// Whether a post in the thread waits on `name`'s reply.
+    fn waits(store: &Store, root: i64, name: &str) -> bool {
+        store.topic(root).unwrap().waiting_on(name).is_some()
     }
 
     #[test]
@@ -725,10 +719,10 @@ mod tests {
         let store = roles_store();
         let post = decide(&store, "surveyor", Some("flywheel"), Some(major())).unwrap();
         assert_eq!(
-            store.post_activations(&post),
+            store.post_activations(&post).unwrap(),
             [PostActivation::Starts("flywheel".to_string())]
         );
-        assert_eq!(owes(&store, post.id).as_deref(), Some("flywheel"));
+        assert!(waits(&store, post.id, "flywheel"));
         assert_eq!(
             store.decision_standing(&post).unwrap(),
             DecisionStanding::Awaiting("flywheel".to_string())
@@ -740,15 +734,17 @@ mod tests {
             &format!("RATIFIED {}", post.id),
         )
         .unwrap();
-        assert_eq!(ratified.addressee, "surveyor");
-        assert_eq!(owes(&store, post.id), None);
+        assert_eq!(
+            (ratified.addressee.as_str(), &ratified.tags[..]),
+            ("all", &["surveyor".to_string()][..])
+        );
+        assert!(!waits(&store, post.id, "flywheel"));
         assert_eq!(
             store.decision_standing(&post).unwrap(),
             DecisionStanding::Stands
         );
-        // A minor decision makes no one owe.
+        // A minor decision stands without a ratify.
         let minor = decide(&store, "surveyor", Some("flywheel"), None).unwrap();
-        assert_eq!(owes(&store, minor.id), None);
         assert_eq!(
             store.decision_standing(&minor).unwrap(),
             DecisionStanding::Stands
@@ -944,7 +940,7 @@ mod tests {
     fn an_objection_to_a_minor_decision_leaves_it_in_force_and_its_author_owes() {
         let store = roles_store();
         let post = decide(&store, "surveyor", Some("flywheel"), None).unwrap();
-        // Switchyard is not a member of the topic, and may still object.
+        // Switchyard is not subscribed to the topic, and may still object.
         let objection = reply(
             &store,
             "switchyard",
@@ -952,12 +948,15 @@ mod tests {
             &format!("OBJECTION {}\nToo wide.", post.id),
         )
         .unwrap();
-        assert_eq!(objection.addressee, "surveyor");
+        assert_eq!(
+            (objection.addressee.as_str(), &objection.tags[..]),
+            ("all", &["surveyor".to_string()][..])
+        );
         assert_eq!(
             store.decision_standing(&post).unwrap(),
             DecisionStanding::Stands
         );
-        assert_eq!(owes(&store, post.id).as_deref(), Some("surveyor"));
+        assert!(waits(&store, post.id, "surveyor"));
         assert_eq!(
             store
                 .ticket_decision_posts(post.ticket.unwrap())
@@ -966,7 +965,7 @@ mod tests {
             1
         );
         // The author answers; the same role objects again: the third role
-        // is addressed and owes.
+        // is addressed, subscribed, and the post waits on it.
         reply(
             &store,
             "surveyor",
@@ -981,14 +980,17 @@ mod tests {
             &format!("OBJECTION {}\nStill.", post.id),
         )
         .unwrap();
-        assert_eq!(again.addressee, "flywheel");
+        assert_eq!(
+            (again.addressee.as_str(), &again.tags[..]),
+            ("all", &["flywheel".to_string()][..])
+        );
         assert!(
             store
-                .members(post.id)
+                .subscribers(post.id)
                 .unwrap()
                 .contains(&"flywheel".to_string())
         );
-        assert_eq!(owes(&store, post.id).as_deref(), Some("flywheel"));
+        assert!(waits(&store, post.id, "flywheel"));
     }
 
     #[test]
@@ -1009,8 +1011,11 @@ mod tests {
             &format!("OBJECTION {}", post.id),
         )
         .unwrap();
-        assert_eq!(objection.addressee, "surveyor");
-        assert_eq!(owes(&store, post.id).as_deref(), Some("surveyor"));
+        assert_eq!(
+            (objection.addressee.as_str(), &objection.tags[..]),
+            ("all", &["surveyor".to_string()][..])
+        );
+        assert!(waits(&store, post.id, "surveyor"));
         assert_eq!(
             store.decision_standing(&post).unwrap(),
             DecisionStanding::Stands
@@ -1108,7 +1113,6 @@ mod tests {
             new.ticket = ticket;
             store.new_post_with(
                 &new,
-                &[],
                 &[],
                 Some(HEADLINE),
                 (None, None),

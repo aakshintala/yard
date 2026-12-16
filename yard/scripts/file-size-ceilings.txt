@@ -1230,6 +1230,16 @@
 1599 yard/src/ports/git/fake.rs
 # t-816: a bundle call can ask for a self-contained bundle, for yardd's clone
 1538 yard/src/worker/protocol.rs
+# t-696: owes asserts became needs checks, and a titled record subscribes the owner
+1536 yard/src/store/owner_said.rs
+# t-696: subscribe and unsubscribe tests beside the other topic tests
+1973 yard/src/cli/tests/board.rs
+# t-696: the posts_to test helper follows a close, now addressed to all, through its thread
+1757 yard/src/store/conditions.rs
+# t-762: the fake's merge_main answers a refused merge (MergeBlocked), so the conductor's park on it is tested beside the other merge_main answers
+1551 yard/src/ports/git/fake.rs
+# t-762: the wire carries a refused merge of main as its own error kind, with its case in the round-trip test of every kind
+1533 yard/src/worker/protocol.rs
 # t-765: service.lane_wait_move_secs joins FIXED, the key list and the shown values, with its 0-or-range bound and tests
 2189 yard/src/settings.rs
 # t-768: slot_copy: the guard runs the command in the slot's copy and copies back before it frees; the copy itself is in cli/slot_run/copy.rs; its guard-path tests are here too
