@@ -601,7 +601,7 @@ impl LiveGit {
             {
                 return Err(push.failure(&args));
             }
-            let rebuilt = match self.merge_sibling(worktree, commit, remote)? {
+            let rebuilt = match self.merge_sibling(path, commit, remote)? {
                 Some(merged) => merged,
                 None if own_last_push.map(|own| own.0.as_str()) == Some(remote) => {
                     self.rebuild_on(worktree, commit, remote)?
@@ -626,7 +626,7 @@ impl LiveGit {
         // head that is not one is rebuilt on what the lease holds.
         let pushed = match self.contains(path, &seen, &commit.0)? {
             true => commit.clone(),
-            false if let Some(merged) = self.merge_sibling(worktree, commit, &seen)? => merged,
+            false if let Some(merged) = self.merge_sibling(path, commit, &seen)? => merged,
             false if own_last_push.map(|own| own.0.as_str()) == Some(seen.as_str()) => {
                 self.rebuild_on(worktree, commit, &seen)?
             }
@@ -663,20 +663,19 @@ impl LiveGit {
     /// [`LiveGit::rebuild_on`] writes one; else `None`. Only the first
     /// parents are compared: an amended merge of main may have a newer main
     /// as its second (D-894-1).
-    fn merge_sibling(
+    pub(super) fn merge_sibling(
         &self,
-        worktree: &Worktree,
+        path: &Path,
         commit: &CommitSha,
         remote: &str,
     ) -> Result<Option<CommitSha>, PortError> {
-        let path = &worktree.path;
         let first = |rev: &str| -> Result<Option<String>, PortError> {
             let line = self.git(path, &["rev-list", "--parents", "-n1", rev])?;
             Ok(line.split_whitespace().nth(1).map(str::to_owned))
         };
         match (first(remote)?, first(&commit.0)?) {
             (Some(ours), Some(theirs)) if ours == theirs => self
-                .write_commit(worktree, commit, &[remote, &commit.0])
+                .write_commit(path, commit, &[remote, &commit.0])
                 .map(Some),
             _ => Ok(None),
         }
@@ -693,18 +692,17 @@ impl LiveGit {
         commit: &CommitSha,
         remote: &str,
     ) -> Result<CommitSha, PortError> {
-        self.write_commit(worktree, commit, &[remote])
+        self.write_commit(&worktree.path, commit, &[remote])
     }
 
     /// A commit with the tree, message and author of `commit` and `parents`,
     /// in order, written with `git commit-tree`.
     fn write_commit(
         &self,
-        worktree: &Worktree,
+        path: &Path,
         commit: &CommitSha,
         parents: &[&str],
     ) -> Result<CommitSha, PortError> {
-        let path = &worktree.path;
         let show = |format: &str| self.git(path, &["show", "-s", "--date=raw", format, &commit.0]);
         let (name, email) = (show("--format=%an")?, show("--format=%ae")?);
         let date = show("--format=%ad")?;
