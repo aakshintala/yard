@@ -998,13 +998,11 @@ impl Store {
             body,
             topic: None,
             tags: Vec::new(),
-            cc: Vec::new(),
             decision: None,
             headline: Some(format!(
                 "Stand-up {}: read the reports, object to a change or say nothing",
                 standup_name(standup)
             )),
-            quiet: false,
             detail: None,
             card: None,
             card_text: None,
@@ -1012,7 +1010,7 @@ impl Store {
         })?;
         let roles: Vec<String> = self.routing.activating.keys().cloned().collect();
         for role in &roles {
-            self.add_member(root.id, role, YARDD)?;
+            self.subscribe(root.id, role)?;
         }
         self.conn.execute(
             "UPDATE standups SET opened_at = ?2, topic = ?3, missing = ?4 WHERE id = ?1",
@@ -1237,12 +1235,8 @@ impl Store {
         standup: i64,
         sender: &str,
         (word, id): (StandupWord, i64),
-        quiet: bool,
     ) -> Result<(), StoreError> {
         let refuse = |why: String| Err(refused(format!("{} LC-{id} refused: {why}", word.word())));
-        if quiet {
-            return refuse("an objection or a withdrawal is never --quiet".to_string());
-        }
         let Ok(change) = self.lesson_change(id) else {
             return refuse(format!("LC-{id} is not a lesson change"));
         };
@@ -1602,13 +1596,11 @@ impl Store {
                 ),
                 topic: None,
                 tags: Vec::new(),
-                cc: Vec::new(),
                 decision: None,
                 headline: Some(format!(
                     "{} {word}: reverse it or keep it with a reason",
                     entry.name()
                 )),
-                quiet: false,
                 detail: None,
                 card: None,
                 card_text: None,

@@ -32,10 +32,8 @@ impl Store {
             body: line.to_string(),
             topic: None,
             tags: Vec::new(),
-            cc: Vec::new(),
             decision: None,
             headline: Some(line.to_string()),
-            quiet: false,
             detail: None,
             card: None,
             card_text: None,
@@ -225,14 +223,15 @@ impl Store {
                 post.body,
                 post.topic,
                 serde_json::to_string(&post.tags)?,
-                serde_json::to_string(&post.cc)?,
+                // `cc` and `quiet` are kept for posts written before t-696.
+                "[]",
                 post.headline,
                 decision.map(|reach| reach.reach.word()),
                 decision.and_then(|reach| reach.repo.as_deref()),
                 decision.and_then(|reach| reach.doc.as_deref()),
                 decision.and_then(|reach| reach.doc_ticket.map(|ticket| ticket.0)),
                 decision.and_then(|reach| reach.replaces),
-                post.quiet,
+                false,
                 self.activation
                     .as_ref()
                     .filter(|(_, role)| *role == post.sender)
@@ -247,21 +246,11 @@ impl Store {
             ],
             |row| row.get(0),
         )?;
-        // The suppression is decided now, under today's routing, and kept:
-        // a later change of budget does not rewrite what happened to it.
         let post = Post { id, ..post };
-        self.record_recipients(&post)?;
-        for withheld in post_activations(&post, &self.routing) {
-            if let PostActivation::Unbudgeted(role) = withheld {
-                self.conn.execute(
-                    "INSERT OR IGNORE INTO unstarted_posts (post, role) VALUES (?1, ?2)",
-                    params![id, role],
-                )?;
-            }
-        }
-        // A root's first members are its author and addressee; an alert
+        // A root's first subscribers are its author and addressee; an alert
         // to the owner is a root, and so is one from `yardd` to a role
-        // (console-api.md Amendment 15).
+        // (console-api.md Amendment 15). A root to `all` subscribes only its
+        // writer, and `yardd`, which reads nothing, is never subscribed.
         let root = post.topic.is_none()
             && (post.kind.opens_topic()
                 || post.kind == PostKind::Decision
@@ -270,50 +259,74 @@ impl Store {
                         || (post.sender == super::super::commitments::YARDD
                             && post.addressee != "all"))));
         if root {
+            self.conn
+                .execute("INSERT INTO topic_roots (root) VALUES (?1)", [id])?;
             for name in [&post.sender, &post.addressee] {
-                if name != "all" {
-                    self.conn.execute(
-                        "INSERT OR IGNORE INTO topic_members (topic, name, since, added_by)
-                         VALUES (?1, ?2, ?3, ?4)",
-                        params![id, name, post.at.0, post.sender],
-                    )?;
+                if name != "all" && name != super::super::commitments::YARDD {
+                    self.subscribe(id, name)?;
                 }
+            }
+        }
+        // Posting in a thread subscribes its writer, and a tag the name it
+        // tags (console-api.md, The board, Subscriptions). An `event`, a
+        // close and `yardd`'s own replies subscribe no one: closing a thread
+        // is not joining it.
+        let thread = post.topic.or(root.then_some(id));
+        if let Some(thread) = thread {
+            let writes = !matches!(post.kind, PostKind::Event | PostKind::Closed)
+                && post.sender != super::super::commitments::YARDD;
+            if writes {
+                self.subscribe(thread, &post.sender)?;
+            }
+            for tag in &post.tags {
+                self.subscribe(thread, tag)?;
+            }
+        }
+        self.record_recipients(&post)?;
+        // The suppression is decided now, under today's routing, and kept:
+        // a later change of budget does not rewrite what happened to it.
+        for withheld in self.post_activations(&post)? {
+            if let PostActivation::Unbudgeted(role) = withheld {
+                self.conn.execute(
+                    "INSERT OR IGNORE INTO unstarted_posts (post, role) VALUES (?1, ?2)",
+                    params![id, role],
+                )?;
             }
         }
         Ok(post)
     }
 
-    /// Record who `post` is for, if it is to `all` (t-891): in a topic, the
-    /// topic's members now and the names it tags or copies; in no topic, or
-    /// a root, the configured roles and the owner. Run again once a write's
-    /// own membership changes are made, so a post that brings a name in is
-    /// for it; a name that joins or leaves later changes nothing. A post to
-    /// a name records nothing: it is that name's.
+    /// Record who `post` is for (t-891): in a thread, the thread's
+    /// subscribers now and the names it tags; in no thread, if it is to
+    /// `all`, the configured roles and the owner. Run again once a write's
+    /// own subscriptions are made, so a post that brings a name in is for it;
+    /// a name that subscribes or unsubscribes later changes nothing. A
+    /// thread's root records nothing, and goes to whoever is subscribed, or
+    /// to everyone when it is to `all` (a name that subscribes to a thread
+    /// gets the post it started); nor does a post in no thread to a name.
     pub(in crate::store) fn record_recipients(&self, post: &Post) -> Result<(), StoreError> {
-        if post.addressee != "all" {
-            return Ok(());
-        }
         let mut insert = self
             .conn
             .prepare_cached("INSERT OR IGNORE INTO post_recipients (post, name) VALUES (?1, ?2)")?;
         match post.topic {
-            Some(topic) => {
+            Some(thread) => {
                 self.conn.execute(
                     "INSERT OR IGNORE INTO post_recipients (post, name)
-                     SELECT ?1, name FROM topic_members WHERE topic = ?2",
-                    params![post.id, topic],
+                     SELECT ?1, name FROM subscriptions WHERE topic = ?2",
+                    params![post.id, thread],
                 )?;
-                for name in post.tags.iter().chain(&post.cc) {
+                for name in &post.tags {
                     insert.execute(params![post.id, name])?;
                 }
             }
-            None => {
+            None if post.addressee == "all" && !self.is_root(post)? => {
                 for name in
                     std::iter::once(OWNER).chain(self.routing.roles.iter().map(String::as_str))
                 {
                     insert.execute(params![post.id, name])?;
                 }
             }
+            None => {}
         }
         Ok(())
     }
@@ -333,11 +346,15 @@ impl Store {
     }
 
     /// The posts a filter selects, oldest first. A question is open while
-    /// its topic is. A post to `all` is for the names recorded when it was
-    /// written ([`Self::record_recipients`]), not for whoever is a member
-    /// now. A root, and a post in no topic, to `all` is also for every name
-    /// that is not a configured role or the owner, a lane's for one; one
-    /// written before recipients were recorded is for every name.
+    /// its topic is. A name gets a post it did not write when (console-api.md,
+    /// The board, "Who gets a post"): it is in a thread and the name
+    /// is among the recipients recorded when it was written
+    /// ([`Self::record_recipients`]), not whoever is subscribed now; or it is
+    /// in no thread and addressed to the name or to `all`. A post to `all` in
+    /// no thread is also for every name that is not a configured role or the
+    /// owner, a lane's for one. A post with no recipients recorded, written
+    /// before they were, is judged by the current subscriptions. `all` reads
+    /// the posts addressed to `all`.
     pub fn read_posts(&self, filter: &PostFilter<'_>) -> Result<Vec<Post>, StoreError> {
         if filter.addressee != "all" {
             check_name(filter.addressee)?;
@@ -354,17 +371,24 @@ impl Store {
                     p.tags, p.cc, p.headline, p.reach, p.repo, p.doc, p.doc_ticket, p.replaces,
                     p.quiet, p.detail, p.card, p.card_text, p.card_answer, p.major
              FROM posts p
-             WHERE (p.addressee = ?1
-                    OR (p.addressee = 'all'
-                        AND (?1 = 'all'
-                             OR EXISTS (SELECT 1 FROM post_recipients r
-                                        WHERE r.post = p.id AND r.name = ?1)
-                             OR (p.topic IS NULL
-                                 AND (NOT EXISTS (SELECT 1 FROM post_recipients r
-                                                  WHERE r.post = p.id)
-                                      OR (?1 <> ?6
-                                          AND NOT EXISTS (SELECT 1 FROM json_each(?5)
-                                                          WHERE value = ?1)))))))
+             WHERE (CASE WHEN ?1 = 'all' THEN p.addressee = 'all'
+                    WHEN p.sender = ?1 THEN 0
+                    WHEN EXISTS (SELECT 1 FROM post_recipients r WHERE r.post = p.id)
+                    THEN EXISTS (SELECT 1 FROM post_recipients r
+                                 WHERE r.post = p.id AND r.name = ?1)
+                         OR (p.topic IS NULL AND p.addressee = 'all'
+                             AND ?1 <> ?6
+                             AND NOT EXISTS (SELECT 1 FROM json_each(?5) WHERE value = ?1))
+                    WHEN p.topic IS NOT NULL
+                    THEN EXISTS (SELECT 1 FROM subscriptions s
+                                 WHERE s.topic = p.topic AND s.name = ?1
+                                   AND s.since <= p.at)
+                    WHEN EXISTS (SELECT 1 FROM topic_roots t WHERE t.root = p.id)
+                    THEN p.addressee = 'all'
+                         OR EXISTS (SELECT 1 FROM subscriptions s
+                                    WHERE s.topic = p.id AND s.name = ?1)
+                    ELSE p.addressee IN (?1, 'all')
+                    END)
                AND p.id > ?2
                AND (?3 IS NULL OR p.kind = ?3)
                AND (?4 = 0 OR (CASE WHEN p.topic IS NULL
@@ -389,9 +413,26 @@ impl Store {
     }
 
     /// The activations `post` starts: [`post_activations`] under this store's
-    /// routing.
-    pub fn post_activations(&self, post: &Post) -> Vec<PostActivation> {
-        post_activations(post, &self.routing)
+    /// routing, with its thread's subscribers as they are now.
+    pub fn post_activations(&self, post: &Post) -> Result<Vec<PostActivation>, StoreError> {
+        let thread = match post.topic {
+            Some(root) => Some(root),
+            None => self.is_root(post)?.then_some(post.id),
+        };
+        let mut subscribers = match thread {
+            Some(root) => self.subscribers(root)?,
+            None => Vec::new(),
+        };
+        // A root to `all` reaches every name, so it starts every role that
+        // activates, as `activate_on_post` does.
+        if post.topic.is_none() && post.addressee == "all" && thread.is_some() {
+            for role in &self.routing.starting {
+                if !subscribers.contains(role) {
+                    subscribers.push(role.clone());
+                }
+            }
+        }
+        Ok(post_activations(post, &self.routing, &subscribers))
     }
 
     /// For each role with `activations` on and no `max_tokens_per_day`, the
@@ -425,11 +466,11 @@ impl Store {
     }
 
     /// The roles of `roles` that are silent (console-api.md Amendment 23,
-    /// "A silent role"): a post a role owes on, in an open topic, has waited
-    /// longer than `minutes`, and the role has written no post in any topic
-    /// and run no command since it (t-832). `since` is the oldest such
-    /// post's time. Oldest first, then by name; a role owing nothing so old
-    /// is left out.
+    /// "A silent role"): a post sent to a role ([`Topic::waiting_on`]), in
+    /// an open thread it is subscribed to, has waited longer than `minutes`,
+    /// and the role has written no post in any thread and run no command
+    /// since it (t-832). `since` is the oldest such post's time. Oldest
+    /// first, then by name; a role with none so old is left out.
     pub fn silent(&self, roles: &[&str], minutes: u32) -> Result<Vec<Silent>, StoreError> {
         let cut = self.now().0 - i64::from(minutes) * 60_000;
         let mut silent = Vec::new();
@@ -446,7 +487,7 @@ impl Store {
             let oldest = self
                 .open_topics(role)?
                 .iter()
-                .filter_map(|topic| topic.owed_after(role, cleared).map(|post| post.at))
+                .filter_map(|topic| topic.waiting_after(role, cleared).map(|post| post.at))
                 .min();
             if let Some(since) = oldest.filter(|since| since.0 < cut) {
                 silent.push(Silent {
