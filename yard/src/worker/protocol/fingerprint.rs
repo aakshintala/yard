@@ -354,11 +354,12 @@ fn write_record(dir: &std::path::Path, now: u64) {
 }
 
 /// The entry point: with `switch` (the value of `UPDATE_PROTOCOL`) `1`,
-/// record the messages in `dir` and say so; else do nothing.
-fn record_if_asked(switch: Option<&str>, dir: &std::path::Path, now: u64) -> bool {
+/// record the current messages' fingerprint in `dir` and say so; else do
+/// nothing.
+fn record_if_asked(switch: Option<&str>, dir: &std::path::Path) -> bool {
     let asked = switch == Some("1");
     if asked {
-        write_record(dir, now);
+        write_record(dir, current().0);
     }
     asked
 }
@@ -370,7 +371,7 @@ fn protocol_is_raised_when_the_messages_change() {
     let (now, _) = current();
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/worker/protocol");
     let switch = crate::testing::opt_in("UPDATE_PROTOCOL");
-    if record_if_asked(switch.as_deref(), &dir, now) {
+    if record_if_asked(switch.as_deref(), &dir) {
         return;
     }
     let &(last, recorded) = HISTORY.last().unwrap();
@@ -569,37 +570,55 @@ fn writing_the_record_updates_both_files_and_only_when_the_messages_changed() {
     assert_eq!(std::fs::read_to_string(&version).unwrap(), version_file(3));
 }
 
-/// The entry point, on fixture files: only `UPDATE_PROTOCOL=1` writes, and the
-/// files it writes are the two beside the given directory's, with no staged
-/// file left behind.
+/// The entry point, on fixture files: only `UPDATE_PROTOCOL=1` writes; with
+/// unchanged messages it leaves both files byte-identical; with changed ones
+/// it appends one entry holding `current()`'s fingerprint; no staged file
+/// stays behind.
 #[test]
 fn only_the_opt_in_records_and_it_leaves_no_staged_file() {
+    let (now, _) = current();
+    let old = RECORD.replace("0x0000_0000_0000_0022", "0x0000_0000_0000_0023");
+    let same = RECORD.replace("0x0000_0000_0000_0022", &format!("{now:#018x}"));
+    let names = |dir: &std::path::Path| {
+        let mut names: Vec<_> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+    };
     let dir = crate::testing::TempDir::new("fingerprint", "entry");
     let (this, version) = (
         dir.path().join("fingerprint.rs"),
         dir.path().join("version.rs"),
     );
-    std::fs::write(&this, RECORD).unwrap();
+    std::fs::write(&this, &old).unwrap();
     std::fs::write(&version, version_file(2)).unwrap();
     for switch in [None, Some("0"), Some("")] {
-        assert!(!record_if_asked(switch, dir.path(), 0x99));
-        assert_eq!(std::fs::read_to_string(&this).unwrap(), RECORD);
+        assert!(!record_if_asked(switch, dir.path()));
+        assert_eq!(std::fs::read_to_string(&this).unwrap(), old);
         assert_eq!(std::fs::read_to_string(&version).unwrap(), version_file(2));
     }
-    assert!(record_if_asked(Some("1"), dir.path(), 0x99));
+    assert!(record_if_asked(Some("1"), dir.path()));
     assert_eq!(
         recorded(&std::fs::read_to_string(&this).unwrap()).last(),
-        Some(&(3, 0x99))
+        Some(&(3, now))
     );
     assert_eq!(std::fs::read_to_string(&version).unwrap(), version_file(3));
-    let mut names: Vec<_> = std::fs::read_dir(dir.path())
-        .unwrap()
-        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-        .collect();
-    names.sort();
-    assert_eq!(names, ["fingerprint.rs", "version.rs"]);
-    let real = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/worker/protocol");
-    assert!(real.join("fingerprint.rs").is_file() && real.join("version.rs").is_file());
+    assert_eq!(names(dir.path()), ["fingerprint.rs", "version.rs"]);
+    // Unchanged messages: a second run, and a run on a record already at `now`.
+    let (done, number) = (
+        std::fs::read_to_string(&this).unwrap(),
+        std::fs::read_to_string(&version).unwrap(),
+    );
+    assert!(record_if_asked(Some("1"), dir.path()));
+    assert_eq!(std::fs::read_to_string(&this).unwrap(), done);
+    assert_eq!(std::fs::read_to_string(&version).unwrap(), number);
+    std::fs::write(&this, &same).unwrap();
+    assert!(record_if_asked(Some("1"), dir.path()));
+    assert_eq!(std::fs::read_to_string(&this).unwrap(), same);
+    assert_eq!(std::fs::read_to_string(&version).unwrap(), version_file(2));
+    assert_eq!(names(dir.path()), ["fingerprint.rs", "version.rs"]);
 }
 
 /// An interruption between the two renames leaves `fingerprint.rs` new and
