@@ -28,9 +28,12 @@ pub struct CheckSplit {
 
 impl CheckSplit {
     /// The two as one shell line, which stands for the split in what keys on
-    /// a repo's check: the receipt's key and a reload's comparison.
+    /// a repo's check: the receipt's key and a reload's comparison. It opens
+    /// with the build's length (`: <bytes>;`, a shell no-op), so where the
+    /// build ends is part of the line: two splits that join to the same
+    /// words but break in different places are two lines.
     pub fn line(&self) -> String {
-        format!("{} && {}", self.build, self.test)
+        format!(": {}; {} && {}", self.build.len(), self.build, self.test)
     }
 
     /// Both commands with `{archive}` and `{source}` filled: the archive in
@@ -80,6 +83,21 @@ mod tests {
             build: "b".to_string(),
             test: "t".to_string(),
         };
-        assert_eq!(split.line(), "b && t");
+        assert_eq!(split.line(), ": 1; b && t");
+    }
+
+    /// A different break between build and test is a different line, though
+    /// both join to the same words with ` && `.
+    #[test]
+    fn two_splits_that_join_alike_have_different_lines() {
+        let one = CheckSplit {
+            build: "echo x > {archive}".to_string(),
+            test: "exit 0 && false {archive}".to_string(),
+        };
+        let other = CheckSplit {
+            build: "echo x > {archive} && exit 0".to_string(),
+            test: "false {archive}".to_string(),
+        };
+        assert_ne!(one.line(), other.line());
     }
 }

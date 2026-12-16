@@ -31,10 +31,7 @@ fn a_split_check_loads_and_its_line_runs_the_test_after_the_build() {
         split.build,
         "cargo nextest archive --archive-file {archive}"
     );
-    assert_eq!(
-        repo.check_line(),
-        format!("{} && {}", split.build, split.test)
-    );
+    assert_eq!(repo.check_line(), split.line());
 }
 
 #[test]

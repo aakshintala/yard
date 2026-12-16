@@ -87,20 +87,32 @@ fn a_failed_test_fails_the_check_with_its_exit() {
     assert!(log.contains("built\nfailing"), "{log}");
 }
 
-/// Each half has the check's timeout to itself: two halves that together
-/// outlast it pass, and a test that outlasts it alone times out.
+/// A build that outlasts the check's timeout is killed and the check times
+/// out: `check_test` never starts. (That each half's deadline starts over is
+/// the supervisor's `a_phases_deadline_starts_over_and_the_combined_one_caps_it`,
+/// on given instants, not on sleeping commands.)
 #[test]
-fn each_half_of_a_split_check_gets_its_own_timeout() {
-    let setup = Setup::new("split-timeouts");
+fn a_build_that_outlasts_the_timeout_ends_the_check_and_runs_no_test() {
+    let setup = Setup::new("split-build-times-out");
+    let ran = setup.root.join("test-ran");
     let runner = split_runner(
         &setup,
-        "sleep 1.5; echo built > {archive}",
-        "sleep 1.5; cat {archive}",
-        Duration::from_millis(2500),
+        "sleep 30 & wait",
+        &format!("touch '{}'", ran.display()),
+        Duration::from_millis(500),
     );
     let (state, exit, log) = run_check(&setup, &runner);
-    assert_eq!((state, exit.as_str()), (JobState::Succeeded, "0"), "{log}");
+    assert_eq!(
+        (state, exit.as_str()),
+        (JobState::Failed, "timeout"),
+        "{log}"
+    );
+    assert!(!ran.exists(), "the test ran after the build timed out");
+}
 
+/// A test that outlasts the check's timeout alone times out.
+#[test]
+fn a_test_that_outlasts_the_timeout_times_out() {
     let setup = Setup::new("split-test-times-out");
     let runner = split_runner(
         &setup,

@@ -457,6 +457,22 @@ fn spawn_wait(
     result
 }
 
+/// When a phase that began at `started` is killed: its own `timeout` after
+/// it began, or the combined `overall` deadline when that comes first. The
+/// phase's clock starts over for each half of a split check; `overall`
+/// does not.
+fn phase_deadline(
+    started: Instant,
+    timeout: Option<Duration>,
+    overall: Option<Instant>,
+) -> Option<Instant> {
+    timeout
+        .map(|timeout| started + timeout)
+        .into_iter()
+        .chain(overall)
+        .min()
+}
+
 /// Wait for the command `child` to end, applying the timeout and the lease.
 fn wait_child(
     args: &Args,
@@ -467,12 +483,7 @@ fn wait_child(
         return child.wait().map(ended);
     }
     let started = Instant::now();
-    let deadline = args
-        .timeout
-        .map(|timeout| started + timeout)
-        .into_iter()
-        .chain(overall)
-        .min();
+    let deadline = phase_deadline(started, args.timeout, overall);
     let mut lease_read = Instant::now();
     loop {
         if let Some(status) = child.try_wait()? {
@@ -659,5 +670,24 @@ mod tests {
         let log = fs::read_to_string(dir.join("stdout")).unwrap();
         assert!(log.contains("timed out after 1.5 s"), "{log}");
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Each half's deadline counts from its own start, and the combined one
+    /// caps both; no clock is read, the instants are given.
+    #[test]
+    fn a_phases_deadline_starts_over_and_the_combined_one_caps_it() {
+        let zero = Instant::now();
+        let at = |ms| zero + Duration::from_millis(ms);
+        let limit = Some(Duration::from_secs(2));
+        // The test half starts 1.2 s in: it has until 3.2 s, not 2 s.
+        assert_eq!(phase_deadline(at(0), limit, None), Some(at(2000)));
+        assert_eq!(phase_deadline(at(1200), limit, None), Some(at(3200)));
+        // A combined deadline at 2.5 s caps the second half.
+        assert_eq!(
+            phase_deadline(at(1200), limit, Some(at(2500))),
+            Some(at(2500))
+        );
+        assert_eq!(phase_deadline(at(0), limit, Some(at(2500))), Some(at(2000)));
+        assert_eq!(phase_deadline(at(0), None, None), None);
     }
 }
