@@ -1356,5 +1356,19 @@
 1576 yard/src/worker/protocol.rs
 # t-835: a connection reads the os its worker reports in capacity
 1526 yard/src/ports/job_runner/remote.rs
+# t-747: the fake git keeps and restores a save, can fail the unused-save look and stop after a delete
+1730 yard/src/ports/git/fake.rs
+# t-747: the worker protocol carries the restore of a kept save and the unused-save look
+1590 yard/src/worker/protocol.rs
+# t-747: the runner dispatches the restore of a kept save and the unused-save look
+1837 yard/src/worker/runner.rs
 # t-816: grew 1576 -> 1581 lines (PROTOCOL 14 merge)
 1581 yard/src/worker/protocol.rs
+# t-747: the merge of main (PROTOCOL 15) leaves the fake git file at its merged size
+1778 yard/src/ports/git/fake.rs
+# t-747: the merge of main (PROTOCOL 15) leaves the protocol file at its merged size
+1595 yard/src/worker/protocol.rs
+# t-747: the merge of main (PROTOCOL 15) leaves the runner file at its merged size
+1838 yard/src/worker/runner.rs
+# t-894: grew 1471 -> 1523 lines: the push of a sibling head as a merge of the remote tip and the head, beside the rebuild it extends
+1523 yard/src/ports/git/live/plumbing.rs
