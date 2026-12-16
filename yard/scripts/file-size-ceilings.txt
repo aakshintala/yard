@@ -1312,3 +1312,5 @@
 1570 yard/src/worker/protocol.rs
 # t-880: the runner keeps a park bundle and answers bundle_part
 1829 yard/src/worker/runner.rs
+# t-453: the merge of main left the store's module list two lines longer (the fuel module's `mod` and `pub use`)
+1734 yard/src/store/mod.rs
