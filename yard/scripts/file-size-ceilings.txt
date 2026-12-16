@@ -507,8 +507,8 @@
 # t-758 a resolved alert is owed by no one: the resolving event's marker and the owes_for check live beside the owing rules
 5783 yard/src/store/posts.rs
 1864 yard/src/store/standup.rs
-# t-327: the ticket read's blocked_by/blocks edges (D-327-4) are read beside the store's other dependency reads
-2750 yard/src/store/tickets.rs
+# t-863: a red main's fix sorts first in ready order, urgent tickets included
+2753 yard/src/store/tickets.rs
 # t-741: tests that an omitted import triage key sends topics to the console triage role
 # t-830: grew 1896 -> 1923 lines
 1923 yard/src/sync/tests.rs
@@ -1255,6 +1255,8 @@
 1533 yard/src/service/slot.rs
 # t-552: the store names the fix records of a red main
 1717 yard/src/store/mod.rs
+# t-863: the fake lists runs in progress and records a cancel or rerun for a red main's fix
+1711 yard/src/ports/github/fake.rs
 # t-552: the fake reads main's state at a commit and a red run's attempt
 1515 yard/src/ports/github/fake.rs
 # t-816: re-exports the parked_save.failed event name
@@ -1319,6 +1321,10 @@
 # t-816: grew 1809 -> 1810 lines
 1810 yard/src/worker/runner.rs
 1809 yard/src/worker/runner.rs
+# t-863: its conductor Config literal names fix_cancel
+2902 yard/tests/job_end.rs
+# t-863: the port gains active_runs, cancel_run and rerun_run with ActiveRun for a red main's fix
+1583 yard/src/ports/github/mod.rs
 # t-858: its conductor Config literal names ci_verdict
 2900 yard/tests/job_end.rs
 # t-838: its conductor Config literal names generated
@@ -1388,6 +1394,16 @@
 # t-910: grew 1496 -> 1504 lines
 1504 yard/src/ports/git/live/port.rs
 1838 yard/src/worker/runner.rs
+# t-863: the settings read lists repos.<name>.fix_cancel_after_secs, with its bound and test
+2935 yard/src/settings.rs
+# t-863: the fake can fail or move a cancel, for the cancel record's tests
+1738 yard/src/ports/github/fake.rs
+# t-863: cancel_run answers the attempt it cancelled
+1585 yard/src/ports/github/mod.rs
+# t-894: grew 1471 -> 1523 lines: the push of a sibling head as a merge of the remote tip and the head, beside the rebuild it extends
+1523 yard/src/ports/git/live/plumbing.rs
+# t-863: the fake runs a hook as a cancel is asked, for the record-first test
+1748 yard/src/ports/github/fake.rs
 # t-896: the fake clamps on top of a job's commits too
 1823 yard/src/ports/git/fake.rs
 # t-896: the ClampCeilings call
