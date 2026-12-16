@@ -107,10 +107,6 @@ pub struct Console {
     /// the rest opens in place. At least 20.
     #[serde(default = "workflow_diff_max_lines")]
     pub workflow_diff_max_lines: usize,
-    /// Under this percent left, System names the subscription that runs out
-    /// first (console-api.md Amendment 13). 1 to 100; default 20.
-    #[serde(default = "quota_warn_pct")]
-    pub quota_warn_pct: u32,
     /// Minutes a post a role owes on may wait before System calls the role
     /// silent (console-api.md Amendment 23, "A silent role"). 10 to 1440;
     /// default 120.
@@ -329,13 +325,6 @@ pub const DEFAULT_WORKFLOW_DIFF_MAX_LINES: usize = 200;
 
 fn workflow_diff_max_lines() -> usize {
     DEFAULT_WORKFLOW_DIFF_MAX_LINES
-}
-
-/// `[console] quota_warn_pct` when none is given.
-pub const DEFAULT_QUOTA_WARN_PCT: u32 = 20;
-
-fn quota_warn_pct() -> u32 {
-    DEFAULT_QUOTA_WARN_PCT
 }
 
 /// `[console] silent_minutes` when none is given.
