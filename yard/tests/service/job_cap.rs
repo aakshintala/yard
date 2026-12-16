@@ -142,6 +142,103 @@ fn a_job_held_by_the_job_cap_records_its_start_once() {
     assert!(starts <= 1, "{starts} starts recorded for a held job");
 }
 
+/// The starts recorded for `ticket`: each `job.model_picked` and
+/// `job.started` event's model and revision.
+fn recorded_starts(world: &World, ticket: TicketId) -> Vec<(Option<String>, i64)> {
+    world
+        .store
+        .events(ticket)
+        .unwrap()
+        .iter()
+        .filter(|e| e.name == "job.model_picked" || e.name == "job.started")
+        .map(|e| {
+            (
+                e.payload["model"].as_str().map(str::to_string),
+                e.payload["revision"].as_i64().unwrap(),
+            )
+        })
+        .collect()
+}
+
+/// A held job whose selected model changes records the new pick, and only
+/// one pick for each model through the passes between.
+#[test]
+fn a_held_job_records_a_new_pick_when_its_model_changes() {
+    let mut world = job_world("job-cap-model", 2, Some(1));
+    world.pending_ci();
+    let [a, b] = ["a", "b"].map(|title| world.ticket(title, TicketKind::Task));
+    world
+        .lanes
+        .jobs
+        .lock()
+        .unwrap()
+        .use_model(JobKind::Questions, "a-1", "a");
+    world.running_jobs(&[a]);
+    assert_eq!(world.tick(), [b]);
+    for _ in 0..3 {
+        world.clock.advance(WAIT);
+        world.tick();
+    }
+    assert!(!world.started_a_job(b));
+    let models = |world: &World| -> Vec<Option<String>> {
+        recorded_starts(world, b).into_iter().map(|s| s.0).collect()
+    };
+    assert_eq!(models(&world), [Some("a-1".to_string())]);
+
+    world
+        .lanes
+        .jobs
+        .lock()
+        .unwrap()
+        .use_model(JobKind::Questions, "a-2", "a");
+    for _ in 0..3 {
+        world.clock.advance(WAIT);
+        world.tick();
+    }
+    assert_eq!(
+        models(&world),
+        [Some("a-1".to_string()), Some("a-2".to_string())]
+    );
+}
+
+/// A held job whose ticket is edited records a fresh start on the new
+/// revision.
+#[test]
+fn a_held_job_records_a_new_start_when_its_ticket_is_edited() {
+    let mut world = job_world("job-cap-revision", 2, Some(1));
+    world.pending_ci();
+    let [a, b] = ["a", "b"].map(|title| world.ticket(title, TicketKind::Task));
+    world.running_jobs(&[a]);
+    assert_eq!(world.tick(), [b]);
+    for _ in 0..3 {
+        world.clock.advance(WAIT);
+        world.tick();
+    }
+    assert_eq!(recorded_starts(&world, b).len(), 1);
+
+    let at = world.store.ticket(b).unwrap().revision;
+    world
+        .store
+        .edit_ticket(
+            b,
+            &yard::store::TicketEdit {
+                at: Some(at),
+                title: None,
+                body: Some("new text"),
+                by: "owner",
+                running: true,
+            },
+        )
+        .unwrap();
+    for _ in 0..3 {
+        world.clock.advance(WAIT);
+        world.tick();
+    }
+    let starts = recorded_starts(&world, b);
+    assert_eq!(starts.len(), 2, "{starts:?}");
+    assert_eq!(starts[1].1, at + 1);
+}
+
 /// A config with no `jobs` behaves as before: the job cap is the lane cap,
 /// so a ticket in each lane runs its job.
 #[test]
