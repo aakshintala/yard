@@ -15,6 +15,9 @@
 //!   lock is released only once that park is recorded. The ticket's next
 //!   pass reads the PR before any step, as every pass does, so it takes no
 //!   merge step until GitHub answers.
+//!
+//! A 403 for a PR that changes a workflow file is a clear refusal no retry
+//! cures: the ticket parks `merge_workflow` at once (t-909).
 
 use std::time::Duration;
 
@@ -78,12 +81,44 @@ impl Conductor<'_> {
                 self.append(ticket.id, &event)?;
                 Err(Halt::Wait(Step::Merge, Wait::MergeRefused(message)))
             }
+            // Not retried: no pass can merge it while the App lacks
+            // `workflows`, which it is never given (t-909, D-909-1).
+            Err(PortError::WorkflowRefused { message, .. }) => Err(Halt::Park(
+                self.workflow_merge_park(ticket, pr, head, &message),
+            )),
             // No clear refusal: read the PR back under the lock (t-565).
             Err(error) if unanswered(&error) => match lock {
                 Some(held) => self.read_back_merge(ticket, pr, held, error),
                 None => Err(error.into()),
             },
             merged => Ok(merged?),
+        }
+    }
+
+    /// The `merge_workflow` park of `pr`, whose merge at `head` GitHub
+    /// refused with `message`: how to merge it by hand, with the head
+    /// pinned, and that an unpark then finishes the ticket.
+    fn workflow_merge_park(
+        &self,
+        ticket: &Ticket,
+        pr: PrNumber,
+        head: &CommitSha,
+        message: &str,
+    ) -> ParkReport {
+        let method = self.config.merge_method.as_str();
+        ParkReport {
+            step: Step::Merge,
+            reason: ParkReason::MergeWorkflow,
+            seen: format!(
+                "GitHub refused yard's merge of PR #{pr}: it changes a workflow file, and \
+                 yard's App has no `workflows` permission. Merge it by hand at the reviewed \
+                 head with `gh pr merge {pr} --repo {repo} --{method} --match-head-commit \
+                 {head}`, then `yard unpark {id}`: the merge pass runs again and finishes \
+                 the ticket once the PR is merged.\nGitHub said: {message}",
+                repo = ticket.repo,
+                id = ticket.id,
+            ),
+            logs: Vec::new(),
         }
     }
 

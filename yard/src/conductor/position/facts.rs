@@ -10,6 +10,36 @@ use crate::ports::job_runner::{Diagnosis, JobKind};
 use crate::store::{Cause, ReviewKind};
 use crate::types::{CommitSha, FindingId, JobId, PrNumber, Tier};
 
+/// A run `ci.cancelled_for_fix` records. The cancel endpoint takes only the
+/// run, so GitHub may have cancelled a later attempt than `attempt`: a
+/// later attempt that ended `cancelled` is that cancel too (t-913).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+pub struct CancelledRun {
+    pub run: i64,
+    /// The attempt yard cancelled, read from the run when it cancelled.
+    /// `None` in an event written without it: then any attempt of the run
+    /// that ended `cancelled` is no verdict.
+    #[serde(default)]
+    pub attempt: Option<u32>,
+}
+
+impl CancelledRun {
+    /// A failed check of `run` with `conclusion` gives no verdict: an
+    /// attempt before the one cancelled is still showing, or the attempt
+    /// cancelled or a later one ended `cancelled`. A later attempt that
+    /// failed on its own is a real failure.
+    pub fn hides(&self, run: RunAttempt, conclusion: Option<&str>) -> bool {
+        if run.run != self.run {
+            return false;
+        }
+        let cancelled = conclusion == Some("cancelled");
+        match self.attempt {
+            Some(attempt) => run.attempt < attempt || cancelled,
+            None => cancelled,
+        }
+    }
+}
+
 /// What the event record says, folded into one value.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Facts {
@@ -90,9 +120,10 @@ pub struct Facts {
     /// The Actions runs rerun on that commit, each with the attempt asked for.
     pub rerun_runs: Vec<RunAttempt>,
     /// The Actions runs cancelled for a red main's fix, each at the attempt
-    /// cancelled: a failure at that attempt or before is no verdict, and the
-    /// requeue makes the next (ci-throughput.md, section 6).
-    pub cancelled_runs: Vec<RunAttempt>,
+    /// cancelled: a failure before that attempt, or a `cancelled` one at it or
+    /// later, is no verdict, and the requeue makes the next
+    /// (ci-throughput.md, section 6).
+    pub cancelled_runs: Vec<CancelledRun>,
     /// The commit CI was last seen green on.
     pub ci_passed: Option<CommitSha>,
     /// The kinds of review recorded: the first review is done once both the
