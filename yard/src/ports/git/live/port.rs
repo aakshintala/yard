@@ -611,6 +611,14 @@ impl Git for LiveGit {
         }))
     }
 
+    fn clamp_ceilings(
+        &self,
+        worktree: &Worktree,
+        merge: &CommitSha,
+    ) -> Result<Option<CommitSha>, PortError> {
+        self.clamp_ceilings_in(worktree, merge)
+    }
+
     fn abort_merge(&self, worktree: &Worktree) -> Result<(), PortError> {
         let path = &worktree.path;
         let merging = ["rev-parse", "-q", "--verify", "MERGE_HEAD"];
