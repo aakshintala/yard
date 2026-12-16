@@ -12,6 +12,8 @@ use crate::types::{CommitSha, TicketId};
 /// The commit a branch starts from. It is the parent of the first commit made.
 const BASE: &str = "c0";
 
+mod history;
+
 /// Git with no repository behind it. Commits are named `c1`, `c2`, and so on,
 /// and `c0` is the base the branch starts from.
 pub struct FakeGit {
@@ -457,38 +459,6 @@ impl FakeGit {
     /// Every remote branch deleted so far, oldest first.
     pub fn deleted_branches(&self) -> Vec<String> {
         self.deleted.borrow().clone()
-    }
-
-    /// Give `commit` the tree `tree`, as a commit that changes no file has
-    /// its parent's.
-    pub fn set_tree(&self, commit: &str, tree: &str) {
-        self.trees
-            .borrow_mut()
-            .insert(CommitSha(commit.to_string()), tree.to_string());
-    }
-
-    /// Make `commit` a branch commit whose parent is `parent`.
-    pub fn add_commit(&self, commit: &str, parent: &str) {
-        self.parents
-            .borrow_mut()
-            .insert(CommitSha(commit.to_string()), CommitSha(parent.to_string()));
-    }
-
-    /// Make `base` where every commit left main, as when main moved and was
-    /// merged in; `None` as when they share no commit.
-    pub fn set_merge_base(&self, base: Option<&str>) {
-        *self.merge_base.borrow_mut() = base.map(|base| CommitSha(base.to_string()));
-    }
-
-    /// Give the merge commit `commit` the parents `parents`, head first.
-    pub fn set_parents(&self, commit: &str, parents: &[&str]) {
-        self.merges.borrow_mut().insert(
-            CommitSha(commit.to_string()),
-            parents
-                .iter()
-                .map(|sha| CommitSha(sha.to_string()))
-                .collect(),
-        );
     }
 
     /// From now on `changed` says what the worktree holds, as live git
@@ -1574,10 +1544,7 @@ impl Git for FakeGit {
 
     /// Main holds the base and any commit the fake did not make on a branch.
     fn commit_on_base(&self, _repo: &str, commit: &str) -> Result<bool, PortError> {
-        Ok(!self
-            .parents
-            .borrow()
-            .contains_key(&CommitSha(commit.to_string())))
+        Ok(self.on_base(commit))
     }
 
     fn is_ancestor(
