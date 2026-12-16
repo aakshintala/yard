@@ -118,7 +118,7 @@ A PR merges by its repo's `merge_method` (repos.md section 2): by default as one
 
 | Part | From |
 |---|---|
-| Title | `<PR title> (#N)`: the ticket's title as the PR shows it, and the PR's number. Closing keywords in the title are made plain text as in the body. A repo's `pr_title` and `commit_message` change the title's text before ` (#N)` (repos.md section 2) |
+| Title | `<PR title> (#N)`: the ticket's title as the PR shows it, and the PR's number. Closing keywords in the title are made plain text as in the body. A repo's `pr_title` changes the PR title's text before ` (#N)`; its `commit_message`, when set, is the whole subject, with no ` (#N)` added (repos.md section 2) |
 | Message | The PR body's template filled with the link line, the `CHANGED:` block and the `CHECK:` block only, so each shows where and under what text the PR body shows it (with the shipped template: the link line, `## What changed`, `## How to check`). A template that omits a block, or puts text around it on its line, does the same in the commit; text the template holds on lines of its own, or under another part's heading, is not sent. Nothing else: no problem text, Done when, decisions, notes or evidence (section 8) |
 | Source | The parts the PR is written from at the merge: the conductor writes the PR's title and body from them just before it merges, then sends the commit from the same parts, so a ticket edit made while CI ran cannot make the commit differ from the PR. A body edited by hand on GitHub is not sent |
 

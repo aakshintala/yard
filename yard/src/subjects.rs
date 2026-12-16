@@ -51,8 +51,8 @@ impl TryFrom<String> for Subject {
 pub struct Subjects {
     /// `pr_title`. Default: `{title}`.
     pub pr_title: Subject,
-    /// `commit_message`, the squash commit's subject before ` (#N)`.
-    /// `None`: the PR's title.
+    /// `commit_message`, the squash commit's whole subject.
+    /// `None`: `<PR title> (#N)`.
     pub commit_message: Option<Subject>,
 }
 

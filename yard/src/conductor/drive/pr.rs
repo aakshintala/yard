@@ -350,17 +350,17 @@ impl Conductor<'_> {
                 )
             })?;
         let title = self.pr_title(&current, step)?;
-        // The repo's `commit_message` gives the subject; unset, it is the
-        // PR's title (repos.md section 2, D-655-1).
+        // The repo's `commit_message` is the whole subject; unset, it is
+        // `<PR title> (#N)` (repos.md section 2, D-655-1).
         let subject = match &self.config.subjects.commit_message {
             Some(template) => self.subject(&current, template, "commit_message", step)?,
-            None => title.clone(),
+            None => format!("{title} (#{pr})"),
         };
         let github = self.github.for_ticket(ticket.id);
         github.set_pr_title(&ticket.repo, pr, &title)?;
         github.set_pr_body(&ticket.repo, pr, &body)?;
         Ok(Squash {
-            title: format!("{} (#{pr})", describe::unlink_closing(&subject)),
+            title: describe::unlink_closing(&subject).to_string(),
             message,
             method: self.config.merge_method,
         })

@@ -412,7 +412,7 @@ fn a_repos_pr_title_and_commit_message_name_the_pr_and_the_squash() {
     let (_, squash) = &world.github.squashes()[0];
     assert_eq!(
         squash.title,
-        format!("feat(#7): A full widget refuses a fourth item [{ticket}] (#1)")
+        format!("feat(#7): A full widget refuses a fourth item [{ticket}]")
     );
     // The body stays as the PR template gives it.
     assert!(squash.message.starts_with("Closes #7\n"), "{squash:?}");
