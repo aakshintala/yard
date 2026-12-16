@@ -1434,3 +1434,7 @@
 1976 yard/tests/position_fold.rs
 # t-896: the live plumbing runs the clamp script after a merge of main
 1534 yard/src/ports/git/live/plumbing.rs
+# t-823: the host-proof fold and its test, on top of main's growth
+1978 yard/tests/position_fold.rs
+# t-823: the handoff form names the diagnosed host
+1791 yard/src/store/handoffs.rs
