@@ -129,11 +129,18 @@ jobs:
           YARD_REQUIRE_BROWSERS: "1"
           YARD_TEST_BINARY_BUILT: "1"
         run: cargo nextest run --profile ci -E "$(bash scripts/quarantine-skips.sh --nextest)"
+      # binaries.json beside junit.xml: the test binaries this run built, so the yard/ci
+      # verdict can map a JUnit case to its binary (t-858, D-858-1). Same profile and
+      # filter as the run above.
+      - if: ${{ !cancelled() && steps.scope.outputs.docs_only != 'true' }}
+        run: cargo nextest list --profile ci -E "$(bash scripts/quarantine-skips.sh --nextest)" --list-type binaries-only --message-format json > target/nextest/ci/binaries.json
       - if: ${{ !cancelled() && steps.scope.outputs.docs_only != 'true' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: yard-junit-linux
-          path: yard/target/nextest/ci/junit.xml
+          path: |
+            yard/target/nextest/ci/junit.xml
+            yard/target/nextest/ci/binaries.json
       # The file viewer's browser test, by name, though quarantine.txt skips
       # it above as a flake (t-749): a verify on a host whose browser will not
       # start leaves the browser part of a claim to CI (t-662), so CI must run
@@ -266,8 +273,15 @@ jobs:
           YARD_REQUIRE_BROWSERS: "1"
           YARD_TEST_BINARY_BUILT: "1"
         run: cargo nextest run --profile ci -E "$(bash scripts/quarantine-skips.sh --nextest)"
+      # binaries.json beside junit.xml: the test binaries this run built, so the yard/ci
+      # verdict can map a JUnit case to its binary (t-858, D-858-1). Same profile and
+      # filter as the run above.
+      - if: ${{ !cancelled() && steps.scope.outputs.docs_only != 'true' }}
+        run: cargo nextest list --profile ci -E "$(bash scripts/quarantine-skips.sh --nextest)" --list-type binaries-only --message-format json > target/nextest/ci/binaries.json
       - if: ${{ !cancelled() && steps.scope.outputs.docs_only != 'true' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: yard-junit-macos
-          path: yard/target/nextest/ci/junit.xml
+          path: |
+            yard/target/nextest/ci/junit.xml
+            yard/target/nextest/ci/binaries.json

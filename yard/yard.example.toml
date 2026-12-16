@@ -22,8 +22,9 @@ worktrees = "worktrees"
 # The branch lanes merge in and PRs are opened against.
 base_branch = "main"
 # The local check, run with /bin/sh -c in the worktree. Yard's own repo runs
-# its repo-wide file checks first, from the repo root, a few seconds:
-#   check = "sh yard/scripts/repo-checks.sh && ..."
+# its scans, clippy, the build of every test target and the tests of the
+# modules the change touches (docs/design/ci-throughput.md section 4):
+#   check = "bash yard/scripts/local-check.sh"
 check = "cargo test"
 # Optional: a shell command that runs the tests named in its arguments. A
 # failed check's failing tests run again once in the worktree, and those

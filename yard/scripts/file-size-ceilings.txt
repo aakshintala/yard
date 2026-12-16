@@ -1292,3 +1292,9 @@
 1678 yard/src/ports/github/fake.rs
 # t-858: RunJob gains its seconds for measure 2's runner-hours
 1535 yard/src/ports/github/mod.rs
+# t-861: the fake's merge base for the check receipt's base
+1660 yard/src/ports/git/fake.rs
+# t-861: the MergeBase call
+1556 yard/src/worker/protocol.rs
+# t-861: the worker runs the MergeBase call
+1812 yard/src/worker/runner.rs
