@@ -12,7 +12,7 @@
 //! Tickets in the app).
 
 use rune::{El, ScrollSpec, TextEdit, col, el, row, text};
-use rune_kit::{Button, ButtonVariant, Dialog, Kit, Menu, MenuItem, TextField};
+use rune_kit::{Button, Dialog, IconButtonVariant, Kit, Menu, MenuItem, TextField};
 
 use super::ticket::{self, Kind};
 use super::{Device, Fit as _, Screen, State, WIDE};
@@ -583,20 +583,14 @@ fn above(t: &Tickets, back: bool, card: f32, k: &Kit) -> El {
     let uid = t.uid;
     let mut top = row().w_full().min_h(48.0).px(16.0).gap(10.0).center_y().flex_wrap();
     if back {
-        top = top.child(
-            Button::new("Back")
-                .variant(ButtonVariant::Ghost)
-                .on_press(super::back)
-                .build(k)
-                .key("back"),
-        );
+        top = top.child(super::icons::back(k));
     }
     top = top.child(text("Tickets").font(k.ty.body_medium).color(k.c.text_base).key("tickets-title"));
     if card < 760.0 {
         top = top.child(pill(t, Pick::Tab, k)).child(el().grow(1.0));
         top = top.child(
-            Button::new("⌕")
-                .variant(if t.finding { ButtonVariant::Neutral } else { ButtonVariant::Ghost })
+            super::icons::glyph(&super::icons::SEARCH, "Filter tickets")
+                .variant(if t.finding { IconButtonVariant::Neutral } else { IconButtonVariant::Ghost })
                 .on_press(move |st: &mut State| {
                     if let Some(t) = find(st, uid) {
                         t.finding = !t.finding;
@@ -604,7 +598,6 @@ fn above(t: &Tickets, back: bool, card: f32, k: &Kit) -> El {
                     }
                 })
                 .build(k)
-                .label("Filter tickets")
                 .key("tickets-find"),
         );
     } else {

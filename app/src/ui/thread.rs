@@ -2886,6 +2886,7 @@ pub(crate) mod tests {
         until(&mut rt, |_| image::full_failed(KEPT, 12));
         assert!(has(&rt, "image-failed"), "the screen says so");
         assert!(!has(&rt, "image-loading"));
+        crate::ui::icons::assert_glyph(&rt, "image-retry", "Retry");
         fake.file(12, &png(100, 100));
         rt.click("image-retry");
         until(&mut rt, |_| image::full_loaded(KEPT, 12));

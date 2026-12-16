@@ -70,6 +70,20 @@ pub struct Attached {
 const FRESH_MS: i64 = 30 * 60 * 1000;
 
 impl Attached {
+    /// Tests only: a file of three bytes held in memory.
+    #[cfg(test)]
+    pub(crate) fn held(name: &str) -> Self {
+        Self {
+            name: name.into(),
+            size: 3,
+            kept: name.into(),
+            id: None,
+            at: 0,
+            bytes: Some(Arc::new(b"abc".to_vec())),
+            up: Arc::default(),
+        }
+    }
+
     /// Whether its id, if it has one, is still one Yard holds, `now` being the time of the send.
     fn fresh(&self, now: i64) -> Option<u64> {
         self.id.filter(|_| (0..FRESH_MS).contains(&(now - self.at)))

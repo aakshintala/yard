@@ -126,7 +126,12 @@ pub(crate) fn assert_glyph(rt: &rune::Runtime<super::State>, key: &str, name: &s
 #[cfg(test)]
 mod tests {
     use super::assert_glyph;
-    use crate::ui_tests::{PHONE, home_ready, settings_open};
+    use crate::fixtures::Fake;
+    use crate::ui::attach::{Attached, Up};
+    use crate::ui::thread::tests::opened;
+    use crate::ui::{Screen, State};
+    use crate::ui_tests::{MAC, PHONE, home_ready, settings_open};
+    use std::sync::Arc;
 
     #[test]
     fn homes_gear_and_settings_back_are_named_glyphs_with_a_44_point_target() {
@@ -134,5 +139,24 @@ mod tests {
         assert_glyph(&rt, "home-settings", "Settings");
         settings_open(&mut rt);
         assert_glyph(&rt, "back", "Back");
+    }
+
+    #[test]
+    fn a_mac_threads_send_attach_retry_and_remove_are_named_glyphs_with_a_44_point_target() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened(&fake, MAC, 10);
+        assert_glyph(&rt, "send", "Send");
+        assert_glyph(&rt, "attach", "Attach");
+        rt.update(|st: &mut State, _| {
+            let Screen::Thread(t) = st.top_mut() else {
+                panic!("a thread")
+            };
+            t.files = vec![Attached::held("a.txt"), Attached::held("b.txt")];
+            *t.files[1].up.lock().unwrap() = Up::Failed("Could not upload".into());
+        });
+        rt.frame(1.0 / 60.0);
+        assert_glyph(&rt, "chip-remove-0", "Remove a.txt");
+        assert_glyph(&rt, "chip-remove-1", "Remove b.txt");
+        assert_glyph(&rt, "chip-retry-1", "Retry");
     }
 }

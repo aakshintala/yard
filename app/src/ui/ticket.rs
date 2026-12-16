@@ -382,8 +382,7 @@ pub fn view(t: &Ticket, k: &Kit, back: bool, device: &Device) -> El {
                     .key("ticket-page"),
             )
             .child(
-                Button::new("Close")
-                    .variant(ButtonVariant::Ghost)
+                super::icons::glyph(&super::icons::CLOSE, "Close")
                     .on_press(super::back)
                     .build(k)
                     .key("ticket-close"),
