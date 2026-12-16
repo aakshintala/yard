@@ -155,6 +155,82 @@ fn a_pr_no_open_ticket_owns_does_not_count() {
     assert_eq!(rig.admit(new), Ok(rig.config.service.host.clone()));
 }
 
+/// A PR yard saw closed without merging (a `pr_closed` park, the ticket
+/// still open) is left out until an unpark says it was reopened; a park of
+/// another reason leaves the PR counted.
+#[test]
+fn a_pr_seen_closed_without_merging_does_not_count_until_reopened() {
+    let rig = rig("open-prs-closed", |_| {});
+    rig.with_pr("a", 1);
+    rig.with_pr("b", 2);
+    let closed = rig.with_pr("c", 3);
+    let new = ticket(&rig.store, "new", &[]).id;
+    assert_eq!(rig.admit(new), Err(held(3, 3)));
+
+    let park = |reason: &str| {
+        rig.store
+            .append_event(
+                closed,
+                "parked",
+                &json!({"step": "wait_ci", "reason": reason, "seen": "x", "logs": []}),
+            )
+            .unwrap();
+    };
+    park("ci_failed");
+    assert_eq!(rig.open_prs(), OpenPrs { open: 3, limit: 3 });
+
+    park("pr_closed");
+    assert_eq!(rig.open_prs(), OpenPrs { open: 2, limit: 3 });
+    assert_eq!(rig.admit(new), Ok(rig.config.service.host.clone()));
+    // The pass this admission started ends.
+    {
+        let mut state = rig.shared.lock();
+        state.running.remove(&new);
+        state.on_host.remove(&new);
+    }
+
+    rig.store
+        .append_event(closed, "unparked", &json!({"by": "surveyor"}))
+        .unwrap();
+    assert_eq!(rig.open_prs(), OpenPrs { open: 3, limit: 3 });
+    assert_eq!(rig.admit(new), Err(held(3, 3)));
+
+    // Closed again, then a new PR opens for the ticket.
+    park("pr_closed");
+    assert_eq!(rig.open_prs().open, 2);
+    rig.store
+        .append_event(closed, "open_pr.done", &json!({"pr": 9}))
+        .unwrap();
+    assert_eq!(rig.open_prs().open, 3);
+}
+
+/// A red release run does not make main red: the fix for a red main skips
+/// the limit, a `fixes_main` ticket on a green main with a red release does
+/// not.
+#[test]
+fn a_red_release_run_does_not_lift_the_limit_for_a_fixes_main_ticket() {
+    let rig = rig("open-prs-release-red", |_| {});
+    for (title, pr) in [("a", 1), ("b", 2), ("c", 3)] {
+        rig.with_pr(title, pr);
+    }
+    let fix = ticket(&rig.store, "fix", &[]).id;
+    rig.store
+        .set_fixes_main(fix, true, "surveyor", Some("main is red"))
+        .unwrap();
+    rig.shared.lock().release.insert(
+        REPO.to_string(),
+        crate::service::hold::Release::Red(crate::service::hold::RedRun {
+            run: 1,
+            url: "https://example.test/run/1".to_string(),
+            failed: vec!["publish".to_string()],
+            since: Timestamp(1_000_000),
+        }),
+    );
+    assert_eq!(rig.admit(fix), Err(held(3, 3)));
+    rig.shared.lock().red.insert(REPO.to_string());
+    assert_eq!(rig.admit(fix), Ok(rig.config.service.host.clone()));
+}
+
 /// The limit is the lane caps of the connected hosts serving the repo,
 /// read each time: a worker that disconnects takes its lanes out of it.
 #[test]
