@@ -617,6 +617,16 @@ impl Pipeline {
             // check step runs the repair.
             NodeType::Job(Brief::Repair) => State::Run(Step::Check),
             NodeType::Job(Brief::Fix) if facts.fix_unverified && runs("fix") => State::Done("done"),
+            // A walk placed here starts here: once a fix has ended since
+            // the placement, its first visit is done and the walk goes on
+            // to the check (t-898).
+            NodeType::Job(Brief::Fix)
+                if visit == 1
+                    && facts.placed_fixed
+                    && facts.placed.as_deref() == Some(node.name.as_str()) =>
+            {
+                State::Done("done")
+            }
             // A fix answers open findings or a failing check (D-803-1): with
             // neither, on a head whose CI passed, it has nothing to answer
             // and the walk goes on.
