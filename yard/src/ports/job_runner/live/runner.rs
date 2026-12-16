@@ -581,6 +581,12 @@ impl LiveJobRunner {
         }
         // A check's process that left the session carries its mark (t-755).
         if !model && !session_stopped {
+            if let Some(cgroup) = CheckCgroup::find(dir.as_os_str()) {
+                let left = cgroup.kill(STOP_WAIT);
+                if !left.is_empty() {
+                    eprintln!("yard: {key}: still running in the check's cgroup: {left:?}");
+                }
+            }
             match kill_marked(dir.as_os_str(), STOP_WAIT, None) {
                 Ok(left) => {
                     if let Some(note) = left.note() {

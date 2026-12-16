@@ -1,0 +1,169 @@
+//! A check's own cgroup (Linux, D-755-1): the command is started inside it, so
+//! everything it starts, however it detaches or clears its environment, is
+//! listed in it, and its end kills the list. It needs the runner's unit to
+//! delegate its cgroup (`Delegate=yes`); without that, or off Linux, there is
+//! none and the other kills (group, session, descendants, mark) are all the
+//! check gets.
+
+use std::ffi::{CString, OsStr};
+use std::os::unix::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use super::*;
+
+/// The cgroup2 mount.
+const ROOT: &str = "/sys/fs/cgroup";
+
+/// The cgroup the check's processes sit in: a child of this process's own
+/// cgroup, named by the job dir so a runner that recovers a dead supervisor's
+/// check finds it again.
+#[derive(Debug, Clone)]
+pub(in crate::ports::job_runner) struct CheckCgroup {
+    path: PathBuf,
+}
+
+/// The directory this process's own cgroup is, when the host has cgroup2.
+fn own_cgroup() -> Option<PathBuf> {
+    let text = fs::read_to_string("/proc/self/cgroup").ok()?;
+    let line = text.lines().find_map(|line| line.strip_prefix("0::"))?;
+    Some(Path::new(ROOT).join(line.trim_start_matches('/')))
+}
+
+/// The name of the cgroup for the check whose job dir is `dir`.
+fn name(dir: &OsStr) -> String {
+    // FNV-1a: a short name that is the same in every process that asks.
+    let hash = dir.as_bytes().iter().fold(0xcbf29ce484222325u64, |h, b| {
+        (h ^ u64::from(*b)).wrapping_mul(0x100000001b3)
+    });
+    format!("yard-check-{hash:016x}")
+}
+
+impl CheckCgroup {
+    /// Make the cgroup for the check whose job dir is `dir` under this
+    /// process's own, or `None` when the host will not let it (not Linux, no
+    /// cgroup2, a unit that does not delegate).
+    pub(in crate::ports::job_runner) fn make(dir: &OsStr) -> Option<Self> {
+        if !cfg!(target_os = "linux") {
+            return None;
+        }
+        Self::make_under(&own_cgroup()?, dir)
+    }
+
+    /// The cgroup a recovering runner finds for `dir`, if one is left.
+    pub(in crate::ports::job_runner) fn find(dir: &OsStr) -> Option<Self> {
+        let path = own_cgroup()?.join(name(dir));
+        path.is_dir().then_some(Self { path })
+    }
+
+    fn make_under(base: &Path, dir: &OsStr) -> Option<Self> {
+        let path = base.join(name(dir));
+        match fs::create_dir(&path) {
+            Ok(()) => {}
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(_) => return None,
+        }
+        Some(Self { path })
+    }
+
+    /// Arrange for the command to move into the cgroup as it starts, before
+    /// it runs anything, so nothing it starts is outside.
+    pub(in crate::ports::job_runner) fn enter(&self, command: &mut Command) {
+        use std::os::unix::process::CommandExt;
+        let Ok(procs) = CString::new(self.path.join("cgroup.procs").as_os_str().as_bytes()) else {
+            return;
+        };
+        // SAFETY: the closure runs between fork and exec and only calls
+        // open, write and close on buffers made before the fork. A failure
+        // is ignored: the command runs outside the cgroup, as on a host
+        // with none.
+        unsafe {
+            command.pre_exec(move || {
+                let fd = libc::open(procs.as_ptr(), libc::O_WRONLY);
+                if fd >= 0 {
+                    libc::write(fd, b"0".as_ptr().cast(), 1);
+                    libc::close(fd);
+                }
+                Ok(())
+            });
+        }
+    }
+
+    /// The pids the cgroup lists.
+    fn members(&self) -> Vec<i32> {
+        fs::read_to_string(self.path.join("cgroup.procs"))
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|line| line.trim().parse().ok())
+            .collect()
+    }
+
+    /// Kill everything in the cgroup, again until it lists none or `wait` has
+    /// passed, reap what this process adopted, remove the cgroup when it is
+    /// empty, and return the pids still in it.
+    pub(in crate::ports::job_runner) fn kill(&self, wait: Duration) -> Vec<i32> {
+        let deadline = Instant::now() + wait;
+        loop {
+            // Every member at once, where the kernel has the file.
+            let _ = fs::write(self.path.join("cgroup.kill"), "1");
+            let members = self.members();
+            for pid in &members {
+                // SAFETY: kill and waitpid take plain integers; the status
+                // pointer is null. Only a child of this process is reaped.
+                unsafe {
+                    libc::kill(*pid, libc::SIGKILL);
+                    libc::waitpid(*pid, std::ptr::null_mut(), libc::WNOHANG);
+                }
+            }
+            let left = self.members();
+            if left.is_empty() {
+                let _ = fs::remove_dir(&self.path);
+                return left;
+            }
+            if Instant::now() >= deadline {
+                return left;
+            }
+            thread::sleep(POLL / 4);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::process::CommandExt;
+
+    /// Where a fake cgroup's `cgroup.procs` is written by the command as it
+    /// starts, as the kernel would, and what the kill does with its list.
+    #[test]
+    fn a_cgroup_lists_what_entered_it_and_its_kill_ends_it() {
+        let root = std::env::temp_dir().join(format!("yard-cg-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        let cg = CheckCgroup::make_under(&root, OsStr::new("/jobs/a")).unwrap();
+        assert_ne!(name(OsStr::new("/jobs/a")), name(OsStr::new("/jobs/b")));
+        // The kernel has the file in a real cgroup; here it is made first.
+        fs::write(cg.path.join("cgroup.procs"), "").unwrap();
+        // A command with a cleared environment, which only the cgroup lists.
+        let mut command = crate::testing::command("sleep");
+        command.arg("300").process_group(0);
+        cg.enter(&mut command);
+        let mut child = command.spawn().unwrap();
+        // A plain file keeps what the command wrote: the `0` it wrote for
+        // itself, where the kernel would list its pid.
+        let until = Instant::now() + Duration::from_secs(10);
+        while cg.members() != vec![0] && Instant::now() < until {
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(cg.members(), vec![0], "the command never entered");
+        fs::write(cg.path.join("cgroup.procs"), child.id().to_string()).unwrap();
+        // The fake cgroup keeps its list, so only the real kill is shown:
+        // the child dies, and the list is what is left.
+        let left = cg.kill(Duration::from_millis(300));
+        assert_eq!(left, vec![child.id() as i32]);
+        // The kill reaped it, as it does a child it adopted: nothing is left.
+        let _ = child.wait();
+        // SAFETY: kill takes plain integers; signal 0 only asks.
+        assert_ne!(unsafe { libc::kill(child.id() as i32, 0) }, 0, "not killed");
+        fs::remove_dir_all(&root).unwrap();
+    }
+}

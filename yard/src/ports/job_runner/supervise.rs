@@ -19,11 +19,13 @@
 //! However a check ends (its own exit, its timeout, the lease, or the runner
 //! going away) the supervisor kills the command's group, the rest of its
 //! session, and what the check started that left both:
+//! - Where its unit delegates a cgroup (`Delegate=yes`), the check starts in a
+//!   cgroup of its own and the end kills everything the cgroup lists
+//!   (D-755-1). It is empty-handed without the delegation, so:
 //! - On Linux the supervisor adopts orphans (`PR_SET_CHILD_SUBREAPER`), so
 //!   everything the check leaves behind stays a descendant of the supervisor,
 //!   and it kills every descendant, whatever it did to its group, session or
-//!   environment. No cgroup is made: that needs the runner's unit to delegate
-//!   one, a wider permission than this needs.
+//!   environment: the fallback where no cgroup could be made.
 //! - On every host the command carries [`CHECK_ID`] set to the job dir in its
 //!   environment, and every process of its user whose environment carries
 //!   that mark is killed too. A runner that recovers a dead supervisor's check
@@ -77,7 +79,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use super::live::{
-    CHECK_ID, adopt_orphans, kill_descendants, kill_group, kill_marked, process_start,
+    CHECK_ID, CheckCgroup, adopt_orphans, kill_descendants, kill_group, kill_marked, process_start,
 };
 
 /// Test builds only: when set, the supervisor kills itself with SIGKILL right
@@ -431,6 +433,12 @@ fn run(args: &Args) -> io::Result<String> {
     // Whatever the check starts and leaves behind stays in this process's
     // tree, so its end finds it without the environment (t-755).
     adopt_orphans();
+    // Where the host lets a cgroup be made, the check starts inside one, and
+    // its end kills the cgroup's list (D-755-1).
+    let cgroup = CheckCgroup::make(args.dir.as_os_str());
+    if let Some(cgroup) = &cgroup {
+        cgroup.enter(&mut command);
+    }
     let mut child = command.spawn()?;
     #[cfg(debug_assertions)]
     if std::env::var_os(DIE_AFTER_SPAWN).is_some() {
@@ -446,7 +454,7 @@ fn run(args: &Args) -> io::Result<String> {
     let began = Instant::now();
     let result = wait_child(args, &mut child);
     let (peak_mem_mb, run) = (sampler.stop(), began.elapsed());
-    end_all(args, child.id(), run);
+    end_all(args, child.id(), run, cgroup.as_ref());
     let measure = super::BuildMeasure {
         peak_mem_mb,
         run_ms: u32::try_from(run.as_millis()).ok(),
@@ -465,13 +473,17 @@ fn run(args: &Args) -> io::Result<String> {
 /// marked with the check's [`CHECK_ID`] (the other hosts). What outlives that
 /// is named in the log, as are orphans of this user that began meanwhile and
 /// whose environment the host hides.
-fn end_all(args: &Args, pgid: u32, ran: Duration) {
+fn end_all(args: &Args, pgid: u32, ran: Duration, cgroup: Option<&CheckCgroup>) {
     kill_group(pgid, None);
+    let in_cgroup = cgroup
+        .map(|cgroup| cgroup.kill(END_WAIT))
+        .unwrap_or_default();
     let marked = kill_marked(args.dir.as_os_str(), END_WAIT, Some(ran));
     let tree = kill_descendants(END_WAIT);
     let note = match (marked, tree) {
         (Ok(mut left), Ok(running)) => {
             left.running.extend(running);
+            left.running.extend(in_cgroup);
             left.note()
         }
         (Err(error), _) | (_, Err(error)) => Some(format!(
