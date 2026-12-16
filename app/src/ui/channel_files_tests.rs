@@ -30,6 +30,7 @@ fn coordinator(fake: &Arc<Fake>, size: (f32, f32)) -> Runtime<State> {
 fn an_entry_whose_root_has_an_image_draws_it_and_a_press_opens_it() {
     for size in [PHONE, WIDE] {
         let fake = Arc::new(Fake::console());
+        serve_root_files(&fake, |_| {});
         fake.file(5, &crate::pictures::tests::picture(600, 800, false, ::image::ImageFormat::Png));
         let mut rt = coordinator(&fake, size);
         // Thread 90's root holds image 5, 600 by 800.
@@ -48,12 +49,15 @@ fn an_entry_whose_root_has_an_image_draws_it_and_a_press_opens_it() {
     }
 }
 
-/// The coordinator's Direct threads, with thread 90's root files changed by `f`.
+/// The coordinator's Direct threads, with thread 90's root files changed by `f`. Thread 90 is the
+/// fixture's standing topic, drawn as messages; it is served here as a split thread, an entry
+/// with its root's files, which these tests are about.
 fn serve_root_files(fake: &Fake, f: impl FnOnce(&mut Value)) {
     let mut page: Value = serde_json::from_str(include_str!(
         "../../../yard/console/fixtures/direct/coordinator.json"
     ))
     .unwrap();
+    page["standing"] = Value::Null;
     f(&mut page["topics"][0]["root_files"]);
     fake.serve("/api/direct/coordinator", page.to_string());
 }
