@@ -71,9 +71,8 @@ const GIB: i64 = 1024 * MIB;
 /// The `[console]` keys, set only when the file has a `[console]` table.
 /// `files_max_total_bytes` is also at least `file_max_bytes` in force,
 /// which the merged check holds ([`merged`]).
-const CONSOLE: [(&str, Bound); 8] = [
+const CONSOLE: [(&str, Bound); 7] = [
     ("console.stuck_minutes", Bound::AtLeast(5)),
-    ("console.quota_warn_pct", Bound::Range(1, 100)),
     ("console.silent_minutes", Bound::Range(10, 1440)),
     ("console.yardd_replies_to", Bound::OneRole),
     ("console.workflow_diff_max_lines", Bound::AtLeast(20)),
@@ -92,7 +91,7 @@ pub const LIST: &str = "models.<step> and models.<step>.<small|normal|deep> (ste
      alerts.present_minutes, store.wait_days, store.github_call_days, limits.pass_errors, \
      limits.no_progress, limits.merge_refusals, limits.spend_factor, limits.saved_work_days, \
      limits.git_timeout_secs, limits.github_timeout_secs, merge_lock_lease_secs, \
-     console.stuck_minutes, console.quota_warn_pct, console.silent_minutes, \
+     console.stuck_minutes, console.silent_minutes, \
      console.yardd_replies_to, console.workflow_diff_max_lines, console.file_max_bytes, console.files_max_total_bytes, console.file_kinds, \
      dispatch_stop_after";
 
@@ -1083,7 +1082,6 @@ fn shown(config: &Config, key: &Key) -> String {
             .map(|n| n.to_string())
             .unwrap_or_default(),
         ["console", "stuck_minutes"] => config.stuck_minutes().to_string(),
-        ["console", "quota_warn_pct"] => config.quota_warn_pct().to_string(),
         ["console", "silent_minutes"] => config.silent_minutes().to_string(),
         // Absent, the role `[tickets] unknown_filer` names hears the reply.
         ["console", "yardd_replies_to"] => written(&toml::Value::String(
@@ -2458,7 +2456,6 @@ mod tests {
             ("limits.git_timeout_secs", int(30, Some(7200), "seconds")),
             ("limits.github_timeout_secs", int(5, Some(300), "seconds")),
             ("console.stuck_minutes", int(5, None, "minutes")),
-            ("console.quota_warn_pct", int(1, Some(100), "percent")),
             ("console.silent_minutes", int(10, Some(1440), "minutes")),
             ("console.yardd_replies_to", one_role),
             ("console.workflow_diff_max_lines", int(20, None, "count")),
@@ -2625,12 +2622,6 @@ mod tests {
                 "30",
             ),
             (
-                "console.quota_warn_pct",
-                &["1", "100"],
-                &["0", "101", "1.5"],
-                "20",
-            ),
-            (
                 "console.silent_minutes",
                 &["10", "1440"],
                 &["9", "1441"],
@@ -2687,7 +2678,6 @@ mod tests {
             ("limits.git_timeout_secs", "90"),
             ("limits.github_timeout_secs", "12"),
             ("limits.saved_work_days", "45"),
-            ("console.quota_warn_pct", "35"),
             ("console.silent_minutes", "240"),
             ("console.workflow_diff_max_lines", "80"),
             ("console.yardd_replies_to", "\"flywheel\""),
@@ -2700,7 +2690,6 @@ mod tests {
         assert_eq!(now.limits.git_timeout_secs, 90);
         assert_eq!(now.limits.github_timeout_secs, 12);
         assert_eq!(now.limits.saved_work_days, 45);
-        assert_eq!(now.quota_warn_pct(), 35);
         assert_eq!(now.silent_minutes(), 240);
         assert_eq!(
             now.console.as_ref().map(|c| c.workflow_diff_max_lines),

@@ -1417,6 +1417,17 @@ impl JobRunner for RemoteJobRunner {
                 ended.log
             )));
         }
+        // A job its worker stopped before it wrote anything has no files, so
+        // no local copy to mark: say so as the worker's, naming its host, not
+        // as a missing path on this side (t-849).
+        // One whose dir exists from an earlier partial copy is marked as before.
+        if ended.files.is_empty() && !self.policy.state().join(key).is_dir() {
+            return Err(failed(format!(
+                "worker {}: job {key} ended ({}) with no files to copy",
+                self.host,
+                ended.exit.trim()
+            )));
+        }
         let dir = self.policy.state().join(key);
         for file in &ended.files {
             copy(&connection, key, file, &dir)?;
@@ -1426,8 +1437,15 @@ impl JobRunner for RemoteJobRunner {
         // a closed ticket's job dirs reads (D21).
         // A job that left no files has no dir here yet.
         let exit = dir.join("exit");
-        let written = fs::create_dir_all(&dir).and_then(|()| fs::write(&exit, &ended.exit));
-        written.map_err(|e| failed(format!("{}: {e}", exit.display())))?;
+        fs::create_dir_all(&dir)
+            .and_then(|()| fs::write(&exit, &ended.exit))
+            .map_err(|e| {
+                failed(format!(
+                    "copy of job {key} from worker {}: {}: {e}",
+                    self.host,
+                    exit.display()
+                ))
+            })?;
         // A worker that predates the check's `exit` still sends it here.
         let mut output = ended.output;
         if let JobOutput::Check { exit, .. } = &mut output
