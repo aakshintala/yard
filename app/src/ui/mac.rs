@@ -303,6 +303,7 @@ pub(super) fn quit(st: &mut State, _: &mut Tx) {
 }
 
 pub(super) fn shown(st: &mut State, visible: bool, _: &mut Tx) {
+    super::measure::visible(st, visible);
     if visible {
         st.closed = false;
     }
@@ -602,7 +603,7 @@ mod tests {
             sent,
             [serde_json::json!({
                 "text": "look",
-                "work": null, "to": null, "tags": [], "cc": [], "files": [],
+                "work": null, "to": null, "tags": [], "files": [],
             })]
         );
     }

@@ -456,11 +456,13 @@ impl GitHub for LiveGitHub {
     /// for a refusal, `<status>: <message>`.
     fn rerun_failed(&self, repo: &str, commit: &CommitSha) -> Result<Rerun, PortError> {
         let runs = self.ci_runs(repo, commit)?;
-        let job_failed = |job: &Job| failed_conclusion(&job.status, job.conclusion.as_deref());
         for run in &runs {
             if run.run_attempt == 1
-                && run.status != "completed"
-                && self.jobs(repo, run.id, 1)?.iter().any(job_failed)
+                && !finished(&run.status, run.conclusion.as_deref())
+                && self
+                    .jobs(repo, run.id, 1)?
+                    .iter()
+                    .any(|job| job.failed(false))
             {
                 return Ok(Rerun::NotYet);
             }
@@ -534,7 +536,7 @@ impl GitHub for LiveGitHub {
                 continue;
             }
             for job in self.jobs(repo, run.id, run.run_attempt)? {
-                if !failed_conclusion(&job.status, job.conclusion.as_deref()) {
+                if !job.failed(true) {
                     continue;
                 }
                 let answer = self.call(

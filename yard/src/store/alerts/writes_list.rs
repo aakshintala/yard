@@ -444,7 +444,7 @@ mod tests {
         all.push_str(topic.root.detail.as_deref().unwrap());
         for reply in &topic.replies {
             assert_eq!(reply.sender, "yardd");
-            assert_eq!(reply.addressee, "surveyor");
+            assert_eq!(reply.addressee, "all");
             all.push('\n');
             all.push_str(&reply.body);
         }

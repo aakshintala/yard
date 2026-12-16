@@ -524,3 +524,30 @@ fn a_merge_of_main_git_refuses_for_local_changes_parks_once_naming_the_files() {
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "two\n");
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// t-896: a repaired merge that changed the ceilings file, with the job's
+/// own commit after it, is clamped in a commit on top; the job's commits
+/// stay as they are.
+#[test]
+fn a_clamp_after_a_follow_up_lands_as_a_commit_on_top() {
+    let world = World::new();
+    let ticket = conflicting_at_ci_wait(&world);
+    conflict_in_widget(&world);
+    world.git.set_clamp();
+
+    let report = repair_then(&world, ticket, None, &|| commit_on_top(&world));
+
+    assert!(waits_for_ci(&report), "{report:?}");
+    // c2 is the job's merge, c3 its follow-up, c4 yard's clamp on c3.
+    assert_eq!(world.git.pushed(), [sha("c1"), sha("c4")]);
+    assert_eq!(
+        world
+            .git
+            .parents(&world.worktree(ticket), &sha("c4"))
+            .unwrap(),
+        [sha("c3")]
+    );
+    let resolved = last_resolved(&world, ticket);
+    assert_eq!(resolved["commit"], "c4", "{resolved}");
+    assert_eq!(resolved["merge_commit"], "c2", "{resolved}");
+}

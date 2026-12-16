@@ -4,6 +4,7 @@ back "" 16 40 55 24 bg=#e0e0e0 ink=#202020 label="Back"
 - "Back" 28 42 31 20 bg=#e0e0e0 ink=#202020
 thread-heading "Thread" 79 42 48 21 bg=#e0e0e0 ink=#202020
 thread-place "#identities" 134 42 64 20 bg=#e0e0e0 ink=#606060 label="#identities"
+thread-actions "" 330 30 44 44 bg=#e0e0e0 ink=#202020 label="Thread actions"
 thread-posts "" 0 76 390 2186 bg=#e0e0e0 ink=#202020
 thread-top "" 16 -283 358 16 empty
 - "Wed 2 Dec 2026" 151 -255 88 12 empty
@@ -104,3 +105,4 @@ bar-search "" 285 2342 90 44 bg=#e0e0e0 ink=#606060 label="Search"
 - "open it" 117 180 45 23 bg=#e0e0e0 ink=#2080e0 label="open it"
 - "https://example.com/pull/118" 141 1338 190 23 bg=#e0e0e0 ink=#2080e0 label="https://example.com/pull/118"
 - "https://example.com/notes" 54 1540 178 23 bg=#e0e0e0 ink=#2080e0 label="https://example.com/notes"
+- "#12" 264 1540 23 23 bg=#e0e0e0 ink=#2080e0 label="#12"

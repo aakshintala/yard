@@ -5,10 +5,12 @@
 //! threads and those that need the owner. The box at the foot starts a thread there.
 
 use crate::ui::Fit as _;
+use std::cell::Cell;
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::Arc;
 
-use rune::{El, KeyEvent, ScrollSpec, TextEdit, Tx, col, el, row, text};
+use rune::{El, KeyEvent, ScrollPos, ScrollSpec, TextEdit, Tx, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, Kit};
 use serde::{Deserialize, Serialize};
 
@@ -17,9 +19,11 @@ use super::compose::{self, Draft, Named, Names, Saved};
 use super::{Device, Screen, State, home, mark};
 use crate::client::nav::Nav;
 use crate::client::picture::WriteError;
+use crate::client::thread::Post;
 use crate::client::topics::{self, Page, Row};
-use crate::client::{ReadError, direct};
+use crate::client::ReadError;
 
+mod direct;
 mod head;
 pub(super) use head::head;
 
@@ -106,6 +110,15 @@ impl Unsure {
         r.from.as_deref().is_none_or(|f| f == "owner") && r.at >= self.since
     }
 
+    /// The standing topic holds this send: a post of the owner's, at or after it, with its text.
+    fn said(&self, posts: &Result<Vec<Post>, ReadError>) -> bool {
+        posts.as_ref().is_ok_and(|posts| {
+            posts
+                .iter()
+                .any(|p| p.sender == "owner" && p.at >= self.since && p.text == self.text)
+        })
+    }
+
     /// `r` is the thread this send started: the owner's, at or after the send, with its text. A
     /// row whose text was cut holds only the first 600 bytes, so it counts once `full` has read
     /// its thread and found the whole text equal.
@@ -125,6 +138,8 @@ impl Unsure {
 struct Proof {
     full: Vec<u64>,
     failed: bool,
+    /// On a role's page, its standing topic as read with the newest page.
+    standing: Option<direct::Standing>,
 }
 
 /// Reads the thread of each row of `page` that may be the send `u` and whose text was cut.
@@ -188,8 +203,21 @@ pub struct Channel {
     /// Layouts of the list since its rows last changed. The first places the list before it
     /// sticks to the bottom, so the top is not taken as reached until the second.
     laid: u8,
+    /// Where the list is and how far it can scroll, `[offset, max]`, as the last layout since its
+    /// rows changed reported it.
+    reach: Rc<Cell<Option<[f32; 2]>>>,
     /// The console its rows were read from: the root's images are read from there.
     origin: String,
+    /// On a role's page, its standing topic with the owner, whose row is not in `rows`.
+    standing: Option<u64>,
+    /// The standing topic's posts after its root, oldest first: the conversation's messages.
+    pub messages: Vec<Post>,
+    /// The newest standing post `yardd` was told the owner has seen.
+    marked: u64,
+    /// A tell of the newest standing post is out.
+    marking: bool,
+    /// The newest message as last laid out: its id and place in window points.
+    foot: Option<(u64, [f32; 4])>,
 }
 
 impl Channel {
@@ -220,8 +248,20 @@ impl Channel {
             rects: HashMap::new(),
             stepped: None,
             laid: 0,
+            reach: Rc::default(),
             origin: String::new(),
+            standing: None,
+            messages: Vec::new(),
+            marked: 0,
+            marking: false,
+            foot: None,
         }
+    }
+
+    /// The rows changed: the list is laid out again before it is measured.
+    fn relaid(&mut self) {
+        self.laid = 0;
+        self.reach.set(None);
     }
 
     /// A box as a new one starts in this place.
@@ -275,6 +315,14 @@ fn find(st: &mut State) -> Option<&mut Channel> {
             Screen::Channel(c) => Some(c),
             _ => None,
         })
+}
+
+/// Where the open channel's list is and how far it scrolls, `[offset, max]` (`0` max when no taller
+/// than its view), once its threads are read and it is laid out with them, and whether older
+/// threads are yet to be read.
+pub(super) fn list_reach(st: &mut State) -> Option<([f32; 2], bool)> {
+    let c = find(st).filter(|c| matches!(c.read, Read::Ready))?;
+    Some((c.reach.get()?, c.next_before.is_some() || c.older))
 }
 
 /// Opens `place` from Home, and reads its threads.
@@ -374,12 +422,15 @@ fn load(st: &mut State, before: Option<i64>) {
     let spawned = rune::task::spawn("channel", move || {
         let answer = match &asked {
             Place::Channel(channel, _) => topics::get(&*fetch, &origin, channel, before),
-            Place::Role(role) => direct::get(&*fetch, &origin, role, before),
+            Place::Role(role) => crate::client::direct::get(&*fetch, &origin, role, before),
         };
-        let proof = match (&answer, &probe) {
+        let mut proof = match (&answer, &probe) {
             (Ok(page), Some(u)) => prove(&*fetch, &origin, page, u),
             _ => Proof::default(),
         };
+        if let (Ok(page), None) = (&answer, before) {
+            proof.standing = direct::read(&*fetch, &origin, page);
+        }
         handle.update(move |st, _| landed(st, &asked, before, round, answer, proof));
     });
     if spawned.is_err() {
@@ -414,8 +465,13 @@ fn landed(
             match &answer {
                 Err(_) => u.check = Check::Failed,
                 Ok(page) if page.topics.iter().any(|r| u.sent(r, &proof.full)) => sent = true,
-                // A thread that may be it could not be read: the answer is not known.
-                Ok(_) if proof.failed => u.check = Check::Failed,
+                // On a role's page the send is a reply in the standing topic.
+                Ok(_) if proof.standing.as_ref().is_some_and(|s| u.said(&s.posts)) => sent = true,
+                // A thread that may be it, or the standing topic, could not be read: the answer
+                // is not known, so the send is not offered again.
+                Ok(_) if proof.failed || proof.standing.as_ref().is_some_and(|s| s.posts.is_err()) => {
+                    u.check = Check::Failed
+                }
                 Ok(_) => u.check = Check::Missing,
             }
         }
@@ -434,8 +490,33 @@ fn landed(
     let Some(c) = find(st).filter(|c| c.place == *asked) else {
         return;
     };
+    let standing = proof.standing;
     match (answer, before) {
-        (Ok(page), None) => {
+        (Ok(mut page), None) => {
+            // The standing topic is the conversation, drawn as its messages, not as an entry.
+            c.standing = page.standing;
+            page.topics.retain(|r| Some(r.id) != page.standing);
+            let mut moved = false;
+            if let Some(s) = standing {
+                match s.posts {
+                    Ok(posts) if posts != c.messages => {
+                        c.messages = posts;
+                        moved = true;
+                    }
+                    Ok(_) => {}
+                    // The conversation cannot be shown, and a page without it would read as
+                    // an empty one: the page fails and offers to try again. A read again that
+                    // fails keeps the messages drawn.
+                    Err(_) if !matches!(c.read, Read::Ready) => {
+                        c.read = Read::Failed;
+                        return;
+                    }
+                    Err(_) => {}
+                }
+            } else if !c.messages.is_empty() {
+                c.messages.clear();
+                moved = true;
+            }
             // Older threads already read stay, below the newest page.
             let oldest = page.topics.first().map(|r| r.id);
             let mut rows: Vec<Row> = c
@@ -452,17 +533,17 @@ fn landed(
             };
             rows.extend(page.topics);
             // Nothing is redrawn, or placed again, for a read that found nothing new.
-            if rows != c.rows || next != c.next_before || !matches!(c.read, Read::Ready) {
+            if moved || rows != c.rows || next != c.next_before || !matches!(c.read, Read::Ready) {
                 c.rows = rows;
                 c.next_before = next;
-                c.laid = 0;
+                c.relaid();
             }
             c.read = Read::Ready;
         }
         (Ok(page), Some(_)) => {
-            c.laid = 0;
+            c.relaid();
             let mut rows = page.topics;
-            rows.retain(|r| c.rows.iter().all(|o| o.id != r.id));
+            rows.retain(|r| c.rows.iter().all(|o| o.id != r.id) && Some(r.id) != c.standing);
             rows.append(&mut c.rows);
             c.rows = rows;
             c.next_before = page.next_before;
@@ -470,7 +551,7 @@ fn landed(
         }
         // Older threads that fail to read stay unread; reaching the top again asks again.
         (Err(_), Some(_)) => {
-            c.laid = 0;
+            c.relaid();
             c.older = false
         }
         // A read again that fails keeps what is drawn.
@@ -487,7 +568,7 @@ fn reload(st: &mut State) {
 }
 
 /// The top of the list is on screen: read the page of older threads, when there is one.
-fn top_shown(st: &mut State) {
+pub(super) fn top_shown(st: &mut State) {
     let Some(c) = find(st) else {
         return;
     };
@@ -903,7 +984,7 @@ fn list(c: &Channel, k: &Kit) -> El {
                     ),
             )
         }
-        Read::Ready if c.rows.is_empty() => {
+        Read::Ready if c.rows.is_empty() && c.messages.is_empty() => {
             rows = rows.child(
                 text("No threads yet")
                     .font(k.ty.ui)
@@ -914,28 +995,37 @@ fn list(c: &Channel, k: &Kit) -> El {
         }
         Read::Ready => {
             let mut last = None;
-            for r in &c.rows {
-                let d = day(r.at);
+            for item in direct::merged(&c.rows, &c.messages) {
+                let d = day(item.at());
                 if last.as_ref() != Some(&d) {
                     rows = rows.child(day_line(d.clone(), k));
                     last = Some(d);
                 }
-                rows = rows.child(entry(r, &c.origin, nav, k));
+                rows = rows.child(match item {
+                    direct::Item::Thread(r) => entry(r, &c.origin, nav, k),
+                    direct::Item::Message(p) => {
+                        let newest = c.messages.last().is_some_and(|n| n.id == p.id);
+                        direct::message(p, newest, &c.origin, nav, k)
+                    }
+                });
             }
         }
     }
+    let reach = Rc::clone(&c.reach);
     col()
         .key("channel-list")
         .w_full()
         .grow(1.0)
         .min_h(0.0)
         .scroll(ScrollSpec::stick_bottom())
+        .on_scroll_offset(move |at: ScrollPos| reach.set(Some([at.offset[1], at.max[1]])))
         .keyboard_dismiss_mode(rune::KeyboardDismissMode::OnDrag)
         .on_layout(|st: &mut State, rect: [f32; 4]| {
             if let Some(c) = find(st) {
                 c.view = Some(rect);
                 c.laid = c.laid.saturating_add(1);
             }
+            direct::check(st);
         })
         .child(rows)
 }
@@ -1169,10 +1259,20 @@ mod tests {
         let fake = Arc::new(Fake::console());
         let mut rt = opened(&fake, PHONE, "role-coordinator");
         assert!(fake.asked().contains(&format!("{KEPT}/api/direct/coordinator")));
-        assert!(has(&rt, "entry-90") && has(&rt, "new-90"));
+        // Its standing topic, 90, is the conversation: the reply after the root is a message.
+        assert!(has(&rt, "message-91"));
         assert!(texts(&rt).contains(&"Coordinator".to_owned()));
         assert_eq!(channel(&mut rt, |c| c.draft.empty_text()), "Message Coordinator");
         compare(&mut rt, "role-phone");
+    }
+
+    #[test]
+    fn the_standing_topic_is_not_drawn_as_a_thread_with_a_reply_fold() {
+        // The fixture's `standing` is 90, and topic 90 has one reply: the conversation itself.
+        let fake = Arc::new(Fake::console());
+        let rt = opened(&fake, PHONE, "role-coordinator");
+        assert!(!has(&rt, "replies-90"), "the standing topic is drawn with an N-replies fold");
+        assert!(!has(&rt, "entry-90"), "the standing topic is drawn as a thread entry");
     }
 
     #[test]
@@ -1229,7 +1329,6 @@ mod tests {
                 "work": "identities",
                 "to": null,
                 "tags": ["surveyor"],
-                "cc": [],
                 "files": [],
             })]
         );
@@ -1252,7 +1351,6 @@ mod tests {
                 "work": null,
                 "to": "surveyor",
                 "tags": [],
-                "cc": [],
                 "files": [],
             })]
         );
@@ -1596,10 +1694,11 @@ mod tests {
                 serde_json::from_value(started(500, "hi", 1_900_000_000_000)).unwrap(),
             ],
             next_before: None,
+            standing: None,
         };
         rt.update(|st, _| {
             landed(st, &place, None, new, Ok(sent.clone()), Proof::default());
-            landed(st, &place, None, old, Ok(Page { topics: vec![], next_before: None }), Proof::default());
+            landed(st, &place, None, old, Ok(Page { topics: vec![], next_before: None, standing: None }), Proof::default());
         });
         let ids = channel(&mut rt, |c| c.rows.iter().map(|r| r.id).collect::<Vec<_>>());
         assert_eq!(ids, [500]);
@@ -1645,7 +1744,7 @@ mod tests {
             body,
             json!({
                 "text": "@surveyor cc @flywheel look",
-                "work": "identities", "to": null, "tags": ["surveyor"], "cc": ["flywheel"],
+                "work": "identities", "to": null, "tags": ["surveyor"],
                 "files": [],
             })
         );
@@ -1658,7 +1757,7 @@ mod tests {
             body,
             json!({
                 "text": "cc @flywheel look",
-                "work": null, "to": null, "tags": [], "cc": ["flywheel"], "files": [],
+                "work": null, "to": null, "tags": [], "files": [],
             })
         );
     }
@@ -1670,7 +1769,7 @@ mod tests {
             body,
             json!({
                 "text": "@surveyor look",
-                "work": null, "to": "surveyor", "tags": [], "cc": [], "files": [],
+                "work": null, "to": "surveyor", "tags": [], "files": [],
             })
         );
     }
@@ -1682,7 +1781,7 @@ mod tests {
             body,
             json!({
                 "text": "cc @flywheel look",
-                "work": null, "to": "surveyor", "tags": [], "cc": ["flywheel"], "files": [],
+                "work": null, "to": "surveyor", "tags": [], "files": [],
             })
         );
     }
@@ -1697,7 +1796,7 @@ mod tests {
             body,
             json!({
                 "text": "@surveyor @flywheel look",
-                "work": null, "to": ["surveyor", "flywheel"], "tags": [], "cc": [], "files": [],
+                "work": null, "to": ["surveyor", "flywheel"], "tags": [], "files": [],
             })
         );
     }
@@ -1732,7 +1831,7 @@ mod tests {
             body,
             json!({
                 "text": "look",
-                "work": "identities", "to": null, "tags": [], "cc": [], "files": [],
+                "work": "identities", "to": null, "tags": [], "files": [],
             })
         );
     }

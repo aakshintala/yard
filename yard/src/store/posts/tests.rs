@@ -27,11 +27,6 @@ fn answer(sender: &str, reply_to: i64, body: &str) -> NewPost {
     }
 }
 
-/// Who owes the next post in the topic of `id`, or none once closed.
-fn owes(store: &Store, id: i64) -> Option<String> {
-    store.topic(id).unwrap().owes
-}
-
 fn filter(addressee: &str) -> PostFilter<'_> {
     PostFilter {
         addressee,
@@ -256,7 +251,6 @@ fn a_post_body_headline_and_title_are_redacted_on_write() {
         .new_post_headed(
             &post("surveyor", "owner", PostKind::Note, "body"),
             &[],
-            &[],
             Some(leak),
         )
         .unwrap();
@@ -382,7 +376,6 @@ fn a_github_token_yardd_holds_is_redacted_from_a_post() {
     let headed = store
         .new_post_headed(
             &post("surveyor", "owner", PostKind::Note, "body"),
-            &[],
             &[],
             Some(&leak),
         )
@@ -586,27 +579,34 @@ fn a_role_sent_nothing_is_never_silent() {
 }
 
 #[test]
-fn a_reply_goes_to_the_other_party_and_the_one_that_did_not_write_last_owes() {
+fn a_reply_goes_to_all_and_answers_what_waited_on_its_writer() {
     let (store, _) = store();
     let root = store
         .new_post(&post("owner", "surveyor", PostKind::Note, "look at t-3"))
         .unwrap();
-    assert_eq!(owes(&store, root.id).as_deref(), Some("surveyor"));
+    let waits = |name| {
+        store
+            .topic(root.id)
+            .unwrap()
+            .waiting_on(name)
+            .map(|post| post.id)
+    };
+    assert_eq!(waits("surveyor"), Some(root.id));
     let first = store
         .new_post(&reply("surveyor", root.id, "looked"))
         .unwrap();
     assert_eq!(
         (first.addressee.as_str(), first.topic),
-        ("owner", Some(root.id))
+        ("all", Some(root.id))
     );
-    // A plain reply to the owner asks it nothing: nobody owes.
-    assert_eq!(owes(&store, root.id), None);
+    // A reply to everyone waits on no one.
+    assert_eq!(waits("surveyor"), None);
+    assert_eq!(waits("owner"), None);
     let second = store.new_post(&reply("owner", first.id, "and?")).unwrap();
-    assert_eq!(second.addressee, "surveyor");
-    assert_eq!(owes(&store, root.id).as_deref(), Some("surveyor"));
-    // Two posts in a row by one party: the other still owes.
-    store.new_post(&reply("owner", root.id, "well?")).unwrap();
-    assert_eq!(owes(&store, second.id).as_deref(), Some("surveyor"));
+    assert_eq!(
+        (second.addressee.as_str(), second.topic),
+        ("all", Some(root.id))
+    );
 }
 
 #[test]
@@ -631,28 +631,24 @@ fn a_reply_to_a_reply_joins_the_roots_topic() {
 }
 
 #[test]
-fn only_the_two_parties_may_reply_and_a_given_addressee_must_be_the_other() {
+fn any_configured_role_may_reply_and_a_reply_names_no_addressee() {
     let (store, _) = store();
     let root = store
         .new_post(&post("owner", "surveyor", PostKind::Note, "x"))
         .unwrap();
-    assert!(matches!(
-        store.new_post(&reply("flywheel", root.id, "me too")),
-        Err(StoreError::NotAParty { name, topic }) if name == "flywheel" && topic == root.id
-    ));
-    let to_self = NewPost {
-        addressee: Some("owner".to_string()),
-        ..reply("owner", root.id, "x")
-    };
-    assert!(matches!(
-        store.new_post(&to_self),
-        Err(StoreError::WrongAddressee { derived, .. }) if derived == "surveyor"
-    ));
+    let joined = store
+        .new_post(&reply("flywheel", root.id, "me too"))
+        .unwrap();
+    assert_eq!(joined.addressee, "all");
+    assert!(store.is_subscribed(root.id, "flywheel").unwrap());
     let named = NewPost {
         addressee: Some("surveyor".to_string()),
         ..reply("owner", root.id, "x")
     };
-    assert_eq!(store.new_post(&named).unwrap().addressee, "surveyor");
+    assert!(matches!(
+        store.new_post(&named),
+        Err(StoreError::Board(message)) if message.contains("drop --to")
+    ));
     assert_eq!(store.topic(root.id).unwrap().replies.len(), 1);
 }
 
@@ -706,10 +702,11 @@ fn an_answer_closes_a_question_and_may_name_any_post_in_its_topic() {
     let why = store
         .new_post(&reply("owner", question.id, "why?"))
         .unwrap();
-    assert!(matches!(
-        store.new_post(&answer("flywheel", why.id, "normal")),
-        Err(StoreError::NotAParty { .. })
-    ));
+    let refused = store.new_post(&answer("flywheel", why.id, "normal"));
+    assert!(
+        matches!(refused, Err(StoreError::MayNotClose { .. })),
+        "{refused:?}"
+    );
     let made = store.new_post(&answer("owner", why.id, "normal")).unwrap();
     assert_eq!(
         (made.addressee.as_str(), made.topic),
@@ -717,7 +714,6 @@ fn an_answer_closes_a_question_and_may_name_any_post_in_its_topic() {
     );
     let topic = store.topic(question.id).unwrap();
     assert!(!topic.open);
-    assert_eq!(topic.owes, None);
     let note = store
         .new_post(&post("owner", "surveyor", PostKind::Note, "x"))
         .unwrap();
@@ -797,7 +793,7 @@ fn the_author_or_the_recipient_may_close_a_topic_and_no_one_else() {
             by_author.body.as_str(),
             by_author.topic
         ),
-        (PostKind::Closed, "surveyor", "done", Some(one.id))
+        (PostKind::Closed, "all", "done", Some(one.id))
     );
     let first = store.new_post(&reply("owner", two.id, "hm")).unwrap();
     let by_recipient = store.close_topic(first.id, "owner", None).unwrap();
@@ -809,11 +805,11 @@ fn the_author_or_the_recipient_may_close_a_topic_and_no_one_else() {
             by_recipient.reply_to,
             by_recipient.topic
         ),
-        ("owner", "surveyor", "", Some(first.id), Some(two.id))
+        ("owner", "all", "", Some(first.id), Some(two.id))
     );
     for id in [one.id, two.id] {
         let topic = store.topic(id).unwrap();
-        assert!(!topic.open && topic.owes.is_none(), "{topic:?}");
+        assert!(!topic.open, "{topic:?}");
     }
 }
 
@@ -863,13 +859,11 @@ fn a_topic_for_all_takes_a_reply_from_anyone_and_only_its_author_closes_it() {
     let root = store
         .new_post(&post("owner", "all", PostKind::Question, "who?"))
         .unwrap();
-    assert_eq!(owes(&store, root.id).as_deref(), Some("all"));
     let from_lane = store.new_post(&reply("lane-t-3", root.id, "me")).unwrap();
-    assert_eq!(from_lane.addressee, "owner");
-    assert_eq!(owes(&store, root.id), None);
+    assert_eq!(from_lane.addressee, "all");
     let from_author = store.new_post(&reply("owner", from_lane.id, "ok")).unwrap();
     assert_eq!(from_author.addressee, "all");
-    assert_eq!(owes(&store, root.id).as_deref(), Some("all"));
+    assert!(store.topic(root.id).unwrap().needs("all").is_some());
     assert!(matches!(
         store.close_topic(root.id, "lane-t-3", None),
         Err(StoreError::MayNotClose { .. })
@@ -940,7 +934,6 @@ fn open_topics_reads_roots_and_replies_in_one_snapshot() {
         fire_at.store(k, Ordering::SeqCst);
         for topic in store.open_topics("owner").unwrap() {
             assert!(topic.open, "closed topic listed at call {k}: {topic:?}");
-            assert!(topic.owes.is_some(), "no one owes at call {k}: {topic:?}");
         }
     }
     fire_at.store(usize::MAX, Ordering::SeqCst);
@@ -993,7 +986,7 @@ fn open_topics_are_the_ones_a_name_takes_part_in_oldest_first() {
                 topic.root.kind,
                 topic.root.ticket,
                 topic.others("owner"),
-                topic.owes.clone(),
+                topic.needs("owner").is_some(),
             )
         })
         .collect();
@@ -1005,14 +998,14 @@ fn open_topics_are_the_ones_a_name_takes_part_in_oldest_first() {
                 PostKind::Question,
                 Some(t),
                 "surveyor".to_string(),
-                Some("owner".to_string())
+                true
             ),
             (
                 second.id,
                 PostKind::Note,
                 None,
                 "flywheel".to_string(),
-                None
+                false
             ),
         ]
     );

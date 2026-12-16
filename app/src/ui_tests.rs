@@ -15,6 +15,7 @@ use rune::{App, Env, Key, KeyEvent, Mods, Runtime};
 use crate::bundle::Info;
 use crate::client::{Answer, Fetch, NoAnswer};
 use crate::fixtures::Fake;
+use crate::flags::Flags;
 use crate::profile::Profile;
 use crate::ui::home::Read;
 use crate::ui::stub::Stub;
@@ -71,6 +72,10 @@ pub(crate) fn headless(app: App<State>, size: (f32, f32)) -> Runtime<State> {
     rt
 }
 
+pub(crate) fn device_for(size: (f32, f32)) -> Device {
+    device(size, Profile::None)
+}
+
 pub(crate) fn runtime(fake: &Arc<Fake>, prefs: Prefs, size: (f32, f32)) -> Runtime<State> {
     runtime_with(fake, prefs, device(size, Profile::None), size)
 }
@@ -98,6 +103,19 @@ fn runtime_with(
     rt
 }
 
+/// The app started as `main` starts it: its arguments through `Flags::parse` and `ui::start`.
+pub(crate) fn runtime_args(
+    fake: &Arc<Fake>,
+    args: &[&str],
+    device: Device,
+    size: (f32, f32),
+) -> Runtime<State> {
+    let flags = Flags::parse(args.iter().map(std::ffi::OsString::from)).unwrap();
+    let mut rt = headless(ui::start(Arc::clone(fake) as _, device, flags), size);
+    rt.frame(0.0);
+    rt
+}
+
 pub(crate) fn kept(origin: &str) -> Prefs {
     let mut prefs = Prefs::memory();
     prefs.set("origin", origin).unwrap();
@@ -113,6 +131,15 @@ pub(crate) fn read<T: 'static>(rt: &mut Runtime<State>, f: impl FnOnce(&State) -
 
 /// Draws frames until `done` holds: a read runs off the UI thread and lands on a frame.
 pub(crate) fn until(rt: &mut Runtime<State>, done: impl Fn(&State) -> bool) {
+    until_within(rt, Duration::from_secs(10), done);
+}
+
+/// `until` with its own limit, for a run of several reads on a host busy with the whole suite.
+pub(crate) fn until_within(
+    rt: &mut Runtime<State>,
+    limit: Duration,
+    done: impl Fn(&State) -> bool,
+) {
     let start = Instant::now();
     loop {
         rt.frame(1.0 / 60.0);
@@ -120,10 +147,7 @@ pub(crate) fn until(rt: &mut Runtime<State>, done: impl Fn(&State) -> bool) {
             rt.frame(1.0 / 60.0);
             return;
         }
-        assert!(
-            start.elapsed() < Duration::from_secs(10),
-            "the read never landed"
-        );
+        assert!(start.elapsed() < limit, "the read never landed");
         std::thread::sleep(Duration::from_millis(5));
     }
 }
@@ -313,6 +337,11 @@ fn drawing(rt: &mut Runtime<State>) -> String {
         "thread-bar",
         "thread-heading",
         "thread-place",
+        "thread-rail",
+        "thread-actions",
+        "thread-details",
+        "rail-panel",
+        "rail-body",
         "thread-top",
         "thread-about",
         "thread-continues",

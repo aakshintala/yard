@@ -64,7 +64,7 @@ fn ignored_build_output_of_any_tool_counts_once() {
     fs::write(worktree.join("build/bundle"), vec![0u8; 2 << 20]).unwrap();
     fs::write(worktree.join(".gitignore"), "build/\ntarget/\n").unwrap();
     assert!(
-        crate::testing::command("git")
+        crate::testing::command(crate::testing::git())
             .arg("-C")
             .arg(&worktree)
             .arg("init")

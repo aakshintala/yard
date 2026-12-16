@@ -553,15 +553,7 @@ mod tests {
             reply_to: None,
             body: "have a look too".to_string(),
         };
-        store.write_post(
-            &new,
-            &[role.to_string()],
-            &[],
-            None,
-            (None, None),
-            None,
-            false,
-        )
+        store.new_post_tagged(&new, &[role.to_string()])
     }
 
     /// Post to `role` from surveyor and start what it queues: the brief
