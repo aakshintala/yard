@@ -892,7 +892,7 @@ pub enum TopicCommand {
     },
     /// Rename the thread a post is in: store the title on its root and
     /// write an event naming who renamed it. A role renames a thread it is
-    /// a member of.
+    /// subscribed to.
     Rename {
         /// The topic's root, or any post in it.
         topic: i64,
@@ -928,9 +928,8 @@ pub enum TopicCommand {
         #[arg(long)]
         by: Option<String>,
     },
-    /// Reopen a closed topic you are a member of: every post and member
-    /// stays, an event says who reopened it and why, and nobody owes a reply
-    /// but the asked party of a question still unanswered.
+    /// Reopen a closed topic you are subscribed to: every post and
+    /// subscriber stays, and an event says who reopened it and why.
     Reopen {
         /// The topic's root, or any post in it.
         topic: i64,
@@ -948,6 +947,26 @@ pub enum TopicCommand {
         /// The topic's root, or any post in it.
         topic: i64,
         /// The role whose session detaches. Checked against the caller's token: it must be the
+        /// caller's own name. Default: the caller.
+        #[arg(long)]
+        by: Option<String>,
+    },
+    /// Subscribe to the thread a post is in: every later post there reaches
+    /// you through `yard wait` and starts your activation. Writes no post.
+    Subscribe {
+        /// The topic's root, or any post in it.
+        topic: i64,
+        /// The role or owner subscribing. Checked against the caller's token: it must be the
+        /// caller's own name. Default: the caller.
+        #[arg(long)]
+        by: Option<String>,
+    },
+    /// Unsubscribe from the thread a post is in: its later posts no longer
+    /// reach you, until you post or are tagged there again. Writes no post.
+    Unsubscribe {
+        /// The topic's root, or any post in it.
+        topic: i64,
+        /// The role or owner unsubscribing. Checked against the caller's token: it must be the
         /// caller's own name. Default: the caller.
         #[arg(long)]
         by: Option<String>,

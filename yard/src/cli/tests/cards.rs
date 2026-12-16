@@ -83,8 +83,6 @@ fn a_card_on_a_question_to_the_owner_is_stored_with_its_version_and_read_as_text
             "post",
             "--from",
             "owner",
-            "--to",
-            "surveyor",
             "--kind",
             "reply",
             "--reply-to",
