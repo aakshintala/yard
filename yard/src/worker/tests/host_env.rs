@@ -19,6 +19,33 @@ fn the_hosts_check_env_is_appended_to_the_repos() {
     );
 }
 
+/// worker.md section 6c: a `worker.toml` `check_env` entry that names
+/// `RUST_TEST_THREADS` goes with each model job but an activation, after the
+/// repo's, so it keeps the host's `test_threads` off the job; the host's
+/// other entries do not.
+#[test]
+fn the_hosts_check_env_naming_test_threads_goes_with_a_model_job() {
+    let dir = temp_dir("host-thread-env");
+    let mut config = worker_config(&dir, "127.0.0.1:1", RIGHT);
+    config.check_env = vec![
+        "CI".to_string(),
+        "RUST_TEST_THREADS=2".to_string(),
+        "RUST_TEST_THREADS_X=9".to_string(),
+    ];
+    let runner = runner::Runner::new(config);
+    let mut order = check_order(&dir);
+    order.check = None;
+    order.kind = JobKind::Build;
+    order.thread_env = vec!["RUST_TEST_THREADS".to_string()];
+    assert_eq!(
+        runner.with_host_env(&order).thread_env,
+        ["RUST_TEST_THREADS", "RUST_TEST_THREADS=2"]
+    );
+    order.kind = JobKind::Activation;
+    order.thread_env = Vec::new();
+    assert!(runner.with_host_env(&order).thread_env.is_empty());
+}
+
 /// A receipt's command is what the worker runs: a host entry the repo's list
 /// already holds is not appended, so repo `A=1 A=2` with host `A=1` is
 /// `A=1 A=2`, not the list of repo `A=1 A=2 A=1`.

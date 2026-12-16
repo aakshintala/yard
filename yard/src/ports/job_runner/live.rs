@@ -499,6 +499,12 @@ pub struct Order {
     /// an activation.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub env: Vec<(String, String)>,
+    /// For a model job but an activation: the `check_env` entries that name
+    /// `RUST_TEST_THREADS`, the repo's then the host's. Any one keeps the
+    /// host's `test_threads` off the job, which gets what the entries give it
+    /// instead, as a check would (worker.md section 6c).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub thread_env: Vec<String>,
     /// How long the order stays valid, in seconds, counted by the worker
     /// from the moment its `launch` arrived: one not started by then starts
     /// nothing (`docs/design/worker.md` section 5). `None`, in older orders:
@@ -925,6 +931,12 @@ fn check_env_values<'a>(
     values
 }
 
+/// Whether the `check_env` entry `entry` names `name`, as a bare inherit or
+/// `name=value`.
+pub(crate) fn names(entry: &str, name: &str) -> bool {
+    entry.split_once('=').map_or(entry, |(n, _)| n) == name
+}
+
 /// The threads a check may use: the host's `build_threads` when set
 /// (repos.md, Amendment 2026-12-12), else, when its host is divided into
 /// `builds` slots, `cores / builds`, rounded down and at least 1; each as
@@ -941,12 +953,7 @@ fn build_share(check: &CheckOrder, cores: usize) -> Vec<(&'static str, String)> 
             (cores / builds as usize).max(1).to_string()
         }
     };
-    let named = |name: &str| {
-        check
-            .check_env
-            .iter()
-            .any(|entry| entry.split_once('=').map_or(entry.as_str(), |(n, _)| n) == name)
-    };
+    let named = |name: &str| check.check_env.iter().any(|entry| names(entry, name));
     ["RUST_TEST_THREADS", "CARGO_BUILD_JOBS"]
         .into_iter()
         .filter(|name| !named(name))

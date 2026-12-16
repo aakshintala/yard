@@ -21,8 +21,8 @@
 //!
 //! Added here: [`attempt`], which runs one turn through the hub under the
 //! idle, tool idle and deadline windows and a stop, and gives the result as
-//! an [`Outcome`]; the host's `RUST_TEST_THREADS` as a line of the prompt
-//! ([`with_test_threads`]); the reading of `compaction_completed` and
+//! an [`Outcome`]; the host's `RUST_TEST_THREADS` in the session's
+//! environment through `start`'s `env` ([`session_env`]); the reading of `compaction_completed` and
 //! `fiber_started`; the job's effort as Fiber's thinking level; the usage
 //! a lost hub leaves; `cost: null` read as an unknown cost; the window a
 //! lane's session compacts at as `compaction.tokens`; and [`forget`], which
@@ -171,26 +171,19 @@ pub fn socket(spec: &Spec) -> Result<PathBuf, String> {
     hub::hub_socket_path(&home)
 }
 
-/// The prompt, with the host's `RUST_TEST_THREADS` when the job's
-/// environment sets one. The hub builds every session's environment itself
-/// and has no way to take a job's, so the limit reaches the agent as an
-/// instruction it follows on its own command line.
-fn with_test_threads(spec: &Spec) -> String {
-    let given = spec
-        .env
+/// The pairs `start` sets in the session's tool environment: the host's
+/// `RUST_TEST_THREADS` when the job's environment sets one (worker.md
+/// section 6c). The hub builds every session's environment itself and takes
+/// nothing else of the job's.
+fn session_env(spec: &Spec) -> Vec<String> {
+    spec.env
         .iter()
         .rev()
         .find(|(k, _)| k == "RUST_TEST_THREADS")
-        .map(|(_, v)| v.as_str())
-        .filter(|v| !v.is_empty());
-    match given {
-        Some(n) => format!(
-            "{}\n\nThis host limits one test run to {n} threads: run every `cargo test` as \
-             `RUST_TEST_THREADS={n} cargo test ...`.",
-            spec.prompt.trim_end()
-        ),
-        None => spec.prompt.clone(),
-    }
+        .filter(|(_, v)| !v.is_empty())
+        .map(|(k, v)| format!("{k}={v}"))
+        .into_iter()
+        .collect()
 }
 
 /// The steers of one attempt: each id with its text until the hub applies
@@ -250,9 +243,10 @@ pub(crate) fn attempt(
     let request = hub::HubRequest {
         cwd: spec.cwd.display().to_string(),
         model: spec.model.clone(),
-        prompt: with_test_threads(spec),
+        prompt: spec.prompt.clone(),
         bounds: hub::Bounds::default(),
         overrides: start_overrides(spec),
+        env: session_env(spec),
         thinking: spec.effort.clone().filter(|e| !e.is_empty()),
         add_dirs: Vec::new(),
         resume: spec.resume.clone(),

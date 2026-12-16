@@ -908,12 +908,16 @@ fn new_command_id() -> String {
 
 /// Exact driver-command bytes. `start` carries no `session_id` and no
 /// content; `subscribe`, `prompt` and `close` name the session. No `cancel`
-/// or `reply` builder exists: the client never sends them.
+/// or `reply` builder exists: the client never sends them. `env` is
+/// `start`'s list of `NAME=value` pairs the hub sets in the session's tool
+/// environment (Fiber's `docs/invocation.md`, "A session's environment"),
+/// sent only when not empty.
 fn start_command_with_overrides(
     id: &str,
     workspace: &str,
     model: &str,
     overrides: &[String],
+    env: &[String],
 ) -> String {
     let mut args = serde_json::Map::new();
     args.insert("workspace".to_string(), workspace.into());
@@ -923,6 +927,9 @@ fn start_command_with_overrides(
     args.insert("supervised".to_string(), true.into());
     if !overrides.is_empty() {
         args.insert("overrides".to_string(), serde_json::json!(overrides));
+    }
+    if !env.is_empty() {
+        args.insert("env".to_string(), serde_json::json!(env));
     }
     serde_json::json!({
         "id": id,
@@ -1779,6 +1786,7 @@ fn session_loop(
         &cwd,
         super::model_reference(&model),
         &[],
+        &[],
     )) {
         let _ = lines.send(HubSessionLine::Lost("could not send hub start".into()));
         return;
@@ -1938,6 +1946,9 @@ pub struct HubRequest {
     pub bounds: Bounds,
     /// Values passed to Fiber's `start` command as CLI configuration overrides.
     pub overrides: Vec<String>,
+    /// `NAME=value` pairs Fiber's `start` sets in a new session's tool
+    /// environment; a resumed session keeps the ones it started with.
+    pub env: Vec<String>,
     /// The thinking level a resumed session is switched to before its
     /// prompt (a new session takes it in `overrides`).
     pub thinking: Option<String>,
@@ -2052,6 +2063,7 @@ fn drive_turn(
             &req.cwd,
             &model,
             &req.overrides,
+            &req.env,
         )) {
             if lock(&shared.out).intent == Intent::None {
                 return rest.crash(lost_before_start_text(&start_id));

@@ -1208,6 +1208,7 @@ mod tests {
             job_timeout_ms: None,
             resume: None,
             env: Vec::new(),
+            thread_env: Vec::new(),
             start_within_secs: Some(60),
             harness: None,
             permission: None,

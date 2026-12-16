@@ -470,6 +470,15 @@ impl Runner {
                     check.check_env.push(name.clone());
                 }
             }
+        } else if order.kind != JobKind::Activation {
+            // A model job's `RUST_TEST_THREADS` is the host's `test_threads`
+            // unless a `check_env` entry names it (worker.md section 6c).
+            for entry in &self.config.check_env {
+                let threads = crate::ports::job_runner::live::names(entry, "RUST_TEST_THREADS");
+                if threads && !order.thread_env.contains(entry) {
+                    order.thread_env.push(entry.clone());
+                }
+            }
         }
         order
     }

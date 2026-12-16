@@ -5138,6 +5138,52 @@ fn a_model_job_gets_the_hosts_test_threads_and_a_check_does_not() {
     );
 }
 
+/// A `RUST_TEST_THREADS` the repo's `check_env` names keeps the host's
+/// `test_threads` off a model job: a value is set as given, and a bare
+/// inherit passes on the runner's own value, or leaves the job's as it is
+/// when the runner has none. Without such an entry, a value in the
+/// runner's own environment does not win either: the job gets the host's
+/// (worker.md section 6c).
+#[test]
+fn a_test_threads_the_repos_check_env_names_wins_over_the_hosts() {
+    let setup = Setup::new("test-threads-named");
+    let mut config = setup.config();
+    config.test_threads = 4;
+    config.check_env = vec!["CI".to_string(), "RUST_TEST_THREADS=7".to_string()];
+    let runner = LiveJobRunner::new(config.clone());
+    setup.record("DONE", "Built it.");
+    let order = runner.prepare(&setup.spec(JobKind::Build)).unwrap();
+    assert_eq!(order.thread_env, ["RUST_TEST_THREADS=7"]);
+    let job = runner.launch("t-3-build-1-1", &order).unwrap();
+    assert_eq!(runner.wait(&job).unwrap(), JobState::Succeeded);
+    assert_eq!(fs::read_to_string(setup.bin("run-1.threads")).unwrap(), "7");
+
+    config.check_env = vec!["RUST_TEST_THREADS".to_string()];
+    let runner = LiveJobRunner::new(config.clone());
+    let mut order = runner.prepare(&setup.spec(JobKind::Build)).unwrap();
+    assert_eq!(order.thread_env, ["RUST_TEST_THREADS"]);
+    order
+        .env
+        .push(("RUST_TEST_THREADS".to_string(), "11".to_string()));
+    let job = runner.launch("t-3-build-1-2", &order).unwrap();
+    assert_eq!(runner.wait(&job).unwrap(), JobState::Succeeded);
+    let inherited = std::env::var("RUST_TEST_THREADS").unwrap_or_else(|_| "11".to_string());
+    assert_eq!(
+        fs::read_to_string(setup.bin("run-2.threads")).unwrap(),
+        inherited
+    );
+
+    // No entry names it: the host's value, whatever the runner's own
+    // environment holds.
+    config.check_env = vec!["CI".to_string()];
+    let runner = LiveJobRunner::new(config);
+    let order = runner.prepare(&setup.spec(JobKind::Build)).unwrap();
+    assert!(order.thread_env.is_empty());
+    let job = runner.launch("t-3-build-1-3", &order).unwrap();
+    assert_eq!(runner.wait(&job).unwrap(), JobState::Succeeded);
+    assert_eq!(fs::read_to_string(setup.bin("run-3.threads")).unwrap(), "4");
+}
+
 /// A role's activation is not a lane's job: the host's `test_threads` is
 /// not set for it, so the value its order carries (which stands in for
 /// whatever the environment gave it) reaches it as it is.

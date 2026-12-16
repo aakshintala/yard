@@ -105,8 +105,8 @@ path = "/home/yard/.cargo/bin:/usr/local/bin:/usr/bin:/bin"
 # check_env = ["CARGO_BUILD_JOBS=2"]
 # Optional: RUST_TEST_THREADS for each model job this worker launches (build,
 # fix, questions, review, verify), over any value the job would otherwise
-# get, so one `cargo test` in a lane takes about this many cores. A check gets
-# none. 0 sets nothing. Default 4 (docs/design/worker.md section 6c).
+# get unless a check_env names it, so one `cargo test` in a lane takes about
+# this many cores. A check gets none. 0 sets nothing. Default 4 (docs/design/worker.md section 6c).
 # test_threads = 4
 # Optional: true makes this the review worker (deploy/INSTALL.md section 12):
 # it registers with the review scope and takes only review, behaviour review
