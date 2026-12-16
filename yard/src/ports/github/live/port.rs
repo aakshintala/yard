@@ -269,7 +269,8 @@ impl GitHub for LiveGitHub {
     }
 
     /// Merge by `squash.method` only if the head is still `head`. GitHub answers 409 when
-    /// the head moved and 405 when the PR cannot be merged.
+    /// the head moved and 405 when the PR cannot be merged, and 403 naming a
+    /// workflow when the PR changes one and the App lacks `workflows` (t-909).
     fn merge(
         &self,
         repo: &str,
@@ -303,6 +304,10 @@ impl GitHub for LiveGitHub {
                 message: message(),
             }),
             405 => Err(PortError::NotMergeable {
+                port: "github",
+                message: message(),
+            }),
+            403 if refuses_workflow(&answer.message()) => Err(PortError::WorkflowRefused {
                 port: "github",
                 message: message(),
             }),
@@ -1095,4 +1100,13 @@ impl GitHub for LiveGitHub {
     fn held_tokens(&self) -> Vec<String> {
         self.cache.held(self.clock.now())
     }
+}
+
+/// Whether a 403's `message` is GitHub refusing a change to a workflow file
+/// for want of the `workflows` permission: "refusing to allow a GitHub App to
+/// create or update workflow `<path>` without `workflows` permission".
+fn refuses_workflow(message: &str) -> bool {
+    let message = message.to_lowercase();
+    message.contains("create or update workflow")
+        && message.contains("without `workflows` permission")
 }

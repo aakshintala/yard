@@ -284,6 +284,12 @@ fn other_cause(
     let first = seen.lines().map(str::trim).find(|line| !line.is_empty())?;
     let first = first.trim_end_matches('.');
     let cause = match reason {
+        "ci_failed" if seen.starts_with("shared failure: ") => {
+            // "shared failure: <tests> also on <tickets>" (t-847).
+            let rest = first.strip_prefix("shared failure: ")?;
+            let (tests, tickets) = rest.split_once(" also on ")?;
+            format!("{tests} also fail on {tickets}")
+        }
         "ci_failed" => {
             let names = match seen.strip_prefix("CI failed on ") {
                 Some(rest) => rest.split(';').next(),
@@ -358,6 +364,10 @@ pub fn next_line(reason: &str, id: TicketId) -> String {
         "spend.stopped" => format!("Next: unpark if the rest is worth it (yard unpark {id})."),
         "workflow_edit" => "Next: the owner approves the workflow change.".to_string(),
         "pr_closed" => "Next: reopen it and unpark, or close the ticket.".to_string(),
+        "merge_workflow" => format!(
+            "Next: merge the PR by hand with --match-head-commit, as the detail says, then \
+             unpark (yard unpark {id})."
+        ),
         "stopped" => format!("Next: unpark when it should run again (yard unpark {id})."),
         "pass_failed" => format!("Next: fix yard, then unpark (yard unpark {id})."),
         "host_lost" => format!(

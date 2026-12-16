@@ -1,7 +1,6 @@
 setting "" 0 0 390 778 bg=#e0e0e0 ink=#202020
-back "" 16 12 55 24 bg=#e0e0e0 ink=#202020 label="Back"
-- "Back" 28 14 31 20 bg=#e0e0e0 ink=#202020
-- "models.fix" 79 14 295 21 bg=#e0e0e0 ink=#202020
+back "" 16 2 44 44 bg=#e0e0e0 ink=#202020 label="Back"
+- "models.fix" 68 14 306 21 bg=#e0e0e0 ink=#202020
 setting-models "" 16 56 358 76 bg=#e0e0e0 ink=#202020 label="Models, in order"
 - "≡" 16 56 25 36 bg=#e0e0e0 ink=#606060 label="Move GPT-6.1 Terra"
 - "GPT-6.1 Terra" 49 64 244 20 bg=#e0e0e0 ink=#202020
