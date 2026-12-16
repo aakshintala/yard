@@ -295,7 +295,11 @@ fn a_refused_next_then_a_register_with_the_old_file_backs_off() {
 /// must not hold until the gate opens.
 #[test]
 fn settled_on_old_holds_before_the_rotate_thread_has_run() {
-    let rig = Rig::new("rotate-slow-thread", 3);
+    let mut rig = Rig::new("rotate-slow-thread", 3);
+    // The invalid token fails the rotate once the gate opens: a pause that
+    // cannot lapse, so no heartbeat starts a second rotate and calls the
+    // gated closure again.
+    Arc::get_mut(&mut rig.worker).unwrap().rotate_pause = Duration::from_secs(3600);
     let counted = rig.calls.clone();
     let entered = Arc::new(AtomicBool::new(false));
     let open = Arc::new(AtomicBool::new(false));
@@ -326,6 +330,7 @@ fn settled_on_old_holds_before_the_rotate_thread_has_run() {
     open.store(true, Ordering::SeqCst);
     rig.settled_on(OLD);
     assert_eq!(rig.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(rig.worker.rotates_begun.load(Ordering::SeqCst), 1);
 }
 
 /// Files a rotate left, as if the worker died at that step: `token_file`
