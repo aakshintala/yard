@@ -1142,6 +1142,7 @@ pub(super) fn step_text(event: &Event) -> Option<String> {
         | Event::ResolutionNoted { .. }
         | Event::IssueClosed { .. }
         | Event::WorktreeRemoved { .. }
+        | Event::SaveUnused { .. }
         | Event::BranchDeleted { .. }
         | Event::JobModelPicked { .. }
         | Event::JobStarted { .. }

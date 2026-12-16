@@ -3,6 +3,25 @@
 use super::*;
 
 impl Conductor<'_> {
+    /// Lays a save a reroot kept aside over the worktree of an author job.
+    /// Apart from `run_job`, whose frame it would grow past the stack limit.
+    #[inline(never)]
+    fn restore_kept_save(&self, spec: &JobSpec) -> Result<(), ConductorError> {
+        if author_node(spec).is_some()
+            && let Some(worktree) = self.worktree_of(spec.ticket)?
+        {
+            self.git.restore_saved(&worktree)?;
+        }
+        Ok(())
+    }
+
+    /// The ticket's facts, boxed and folded apart from `run_job`, whose
+    /// frame they would grow past the stack limit.
+    #[inline(never)]
+    fn folded(&self, ticket: TicketId) -> Result<Box<Facts>, ConductorError> {
+        Ok(Box::new(Facts::fold(&self.events(ticket)?)))
+    }
+
     pub(super) fn run_job(
         &self,
         step: Step,
@@ -20,6 +39,10 @@ impl Conductor<'_> {
                 step,
             })?;
         }
+        // Saved work a reroot kept aside is laid over the worktree now, at a
+        // job's start, and never before a step of yardd's (parks.md section
+        // 3, t-747).
+        self.restore_kept_save(spec)?;
         let mut filled = spec.clone();
         self.fill_pick(&mut filled, step, run)?;
         // The head the job judges: a review runner fetches it by itself.
@@ -101,7 +124,7 @@ impl Conductor<'_> {
             if let Some(author) = author_node(spec) {
                 use crate::conductor::pipeline::{Brief, NodeType};
                 let ticket = self.store.ticket(spec.ticket)?;
-                let facts = Facts::fold(&self.events(spec.ticket)?);
+                let facts = self.folded(spec.ticket)?;
                 // A build's result is of the node it was sent for, which a
                 // restart on a changed config must still read back.
                 if author == "build"
