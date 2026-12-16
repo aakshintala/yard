@@ -335,18 +335,29 @@ impl LiveGit {
         args: &[S],
         env: &[(&str, &OsStr)],
     ) -> Result<Output, PortError> {
-        let shown = describe(args);
+        let mut command = Command::new("git");
+        command.arg("-C").arg(dir).args(args);
+        self.run_command(command, &describe(args), env)
+    }
+
+    /// Run `command`, shown in errors as `shown`, as [`LiveGit::run_env`]
+    /// runs git: no inherited `GIT_` name, this yard's git settings, `env`,
+    /// and the adapter's timeout. The clamp of the file-size ceilings runs
+    /// its script this way, so the git the script calls is set as ours.
+    pub(super) fn run_command(
+        &self,
+        mut command: Command,
+        shown: &str,
+        env: &[(&str, &OsStr)],
+    ) -> Result<Output, PortError> {
+        let program = command.get_program().to_string_lossy().into_owned();
         // Output goes to unlinked temp files, not pipes: a hook's background
         // child can inherit them, but nothing here waits for it to let go.
-        let (stdout, stderr) = (capture_file(&shown)?, capture_file(&shown)?);
-        let mut command = Command::new("git");
+        let (stdout, stderr) = (capture_file(shown)?, capture_file(shown)?);
         command
-            .arg("-C")
-            .arg(dir)
-            .args(args)
             .stdin(Stdio::null())
-            .stdout(duplicate(&stdout, &shown)?)
-            .stderr(duplicate(&stderr, &shown)?)
+            .stdout(duplicate(&stdout, shown)?)
+            .stderr(duplicate(&stderr, shown)?)
             // Stable messages, and never wait on a credential prompt.
             .env("LC_ALL", "C")
             .env("GIT_TERMINAL_PROMPT", "0");
@@ -364,7 +375,7 @@ impl LiveGit {
         command.envs(env.iter().copied());
         let mut child = command
             .spawn()
-            .map_err(|error| failed(format!("{shown}: cannot start git: {error}")))?;
+            .map_err(|error| failed(format!("{shown}: cannot start {program}: {error}")))?;
         let status = match wait_within(&mut child, self.timeout) {
             Ok(Some(status)) => status,
             Ok(None) => {
@@ -548,7 +559,13 @@ impl LiveGit {
     /// it updates the ref, so a branch deleted there since is never made
     /// again: the push fails with [`PortError::BranchMissing`].
     ///
-    /// A head that rewrote the remote head (a job amended or rebased a
+    /// A head beside the remote head, with the same first parent (a job
+    /// amended a pushed commit), is pushed as a merge: a commit with the
+    /// head's tree, message and author and the remote head and the head as
+    /// its parents ([`LiveGit::merge_sibling`]), whatever this ticket pushed
+    /// last. Nothing is force-pushed and the remote head stays an ancestor.
+    ///
+    /// Any other head that rewrote the remote head (a job amended or rebased a
     /// pushed commit) is rebuilt on it only when the remote head is
     /// `own_last_push`, the commit the conductor knows this ticket pushed
     /// last ([`LiveGit::rebuild_on`]): the commit pushed is then not `commit`
@@ -580,12 +597,17 @@ impl LiveGit {
             if remote.is_empty()
                 || !self.exists(path, &seen)?
                 || self.git(path, &["rev-parse", &seen])? != remote
-                || own_last_push.map(|own| own.0.as_str()) != Some(remote)
                 || self.contains(path, remote, &commit.0)?
             {
                 return Err(push.failure(&args));
             }
-            let rebuilt = self.rebuild_on(worktree, commit, remote)?;
+            let rebuilt = match self.merge_sibling(worktree, commit, remote)? {
+                Some(merged) => merged,
+                None if own_last_push.map(|own| own.0.as_str()) == Some(remote) => {
+                    self.rebuild_on(worktree, commit, remote)?
+                }
+                None => return Err(push.failure(&args)),
+            };
             let lease = format!("--force-with-lease={heads}:{remote}");
             let refspec = format!("{}:{heads}", rebuilt.0);
             self.git(path, &["push", "--quiet", &lease, REMOTE, &refspec])?;
@@ -604,6 +626,7 @@ impl LiveGit {
         // head that is not one is rebuilt on what the lease holds.
         let pushed = match self.contains(path, &seen, &commit.0)? {
             true => commit.clone(),
+            false if let Some(merged) = self.merge_sibling(worktree, commit, &seen)? => merged,
             false if own_last_push.map(|own| own.0.as_str()) == Some(seen.as_str()) => {
                 self.rebuild_on(worktree, commit, &seen)?
             }
@@ -634,6 +657,31 @@ impl LiveGit {
         Err(push.failure(&args))
     }
 
+    /// When `commit` and `remote` have the same first parent (`commit`
+    /// amends `remote`), one commit with the tree, message and author of
+    /// `commit` and `remote` then `commit` as its parents, written as
+    /// [`LiveGit::rebuild_on`] writes one; else `None`. Only the first
+    /// parents are compared: an amended merge of main may have a newer main
+    /// as its second (D-894-1).
+    fn merge_sibling(
+        &self,
+        worktree: &Worktree,
+        commit: &CommitSha,
+        remote: &str,
+    ) -> Result<Option<CommitSha>, PortError> {
+        let path = &worktree.path;
+        let first = |rev: &str| -> Result<Option<String>, PortError> {
+            let line = self.git(path, &["rev-list", "--parents", "-n1", rev])?;
+            Ok(line.split_whitespace().nth(1).map(str::to_owned))
+        };
+        match (first(remote)?, first(&commit.0)?) {
+            (Some(ours), Some(theirs)) if ours == theirs => self
+                .write_commit(worktree, commit, &[remote, &commit.0])
+                .map(Some),
+            _ => Ok(None),
+        }
+    }
+
     /// One commit with the tree, message and author of `commit` and `remote`
     /// as its only parent, written with `git commit-tree`, which runs no
     /// hook. The branch is not moved here: [`Git::move_branch`] does that
@@ -644,6 +692,17 @@ impl LiveGit {
         worktree: &Worktree,
         commit: &CommitSha,
         remote: &str,
+    ) -> Result<CommitSha, PortError> {
+        self.write_commit(worktree, commit, &[remote])
+    }
+
+    /// A commit with the tree, message and author of `commit` and `parents`,
+    /// in order, written with `git commit-tree`.
+    fn write_commit(
+        &self,
+        worktree: &Worktree,
+        commit: &CommitSha,
+        parents: &[&str],
     ) -> Result<CommitSha, PortError> {
         let path = &worktree.path;
         let show = |format: &str| self.git(path, &["show", "-s", "--date=raw", format, &commit.0]);
@@ -656,7 +715,11 @@ impl LiveGit {
             ("GIT_AUTHOR_DATE", OsStr::new(&date)),
         ];
         let tree = format!("{}^{{tree}}", commit.0);
-        let args = ["commit-tree", &tree, "-p", remote, "-m", &message];
+        let mut args = vec!["commit-tree", tree.as_str()];
+        for parent in parents {
+            args.extend(["-p", parent]);
+        }
+        args.extend(["-m", message.as_str()]);
         let rebuilt = self.git_env(path, &args, &env)?;
         Ok(CommitSha(rebuilt))
     }
