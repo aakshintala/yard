@@ -116,7 +116,7 @@ fn a_save_conflicting_with_a_merged_head_is_laid_over_as_conflict_markers() {
 }
 
 #[test]
-fn a_merge_repair_with_a_kept_save_keeps_its_merge_and_gets_the_save_after_it() {
+fn a_merge_repair_with_a_kept_save_keeps_its_merge_and_gets_the_save_beside_it() {
     let sandbox = Sandbox::new();
     rerooted_from_a_save(&sandbox);
     // Main changes a file the branch's own commit made: the merge of
@@ -127,29 +127,21 @@ fn a_merge_repair_with_a_kept_save_keeps_its_merge_and_gets_the_save_after_it() 
         panic!("main merged")
     };
     assert_eq!(paths, ["committed"]);
-    // The repair job's start: nothing is laid over the unresolved merge,
-    // and its markers are as the merge left them.
+    // The repair job's start: the save is laid beside the unresolved merge,
+    // whose markers stay as the merge left them.
     let before = fs::read_to_string(worktree.path.join("committed")).unwrap();
-    assert!(sandbox.git.restore_saved(&worktree).unwrap().is_none());
-    assert_eq!(
-        fs::read_to_string(worktree.path.join("committed")).unwrap(),
-        before
-    );
     assert!(before.contains("<<<<<<<"), "{before}");
-    assert!(!worktree.path.join("untracked").exists());
-    // The merge resolved and committed, the next job gets the save.
-    sandbox.write(&worktree.path, "committed", "resolved\n");
-    sandbox.run(&worktree.path, &["add", "committed"]);
-    sandbox.run(&worktree.path, &["commit", "--quiet", "--no-edit"]);
     assert!(sandbox.git.restore_saved(&worktree).unwrap().is_some());
+    assert!(
+        fs::read_to_string(worktree.path.join("committed"))
+            .unwrap()
+            .contains("<<<<<<<")
+    );
     assert_eq!(
         fs::read_to_string(worktree.path.join("untracked")).unwrap(),
         "two\n"
     );
-    assert_eq!(
-        fs::read_to_string(worktree.path.join("committed")).unwrap(),
-        "resolved\n"
-    );
+    assert!(sandbox.git.pending_save(&worktree.path).unwrap().is_none());
 }
 
 #[test]
@@ -244,7 +236,7 @@ fn a_save_kept_across_a_clean_merge_of_main_is_laid_over_after_the_next_move() {
 }
 
 #[test]
-fn a_save_after_a_stopped_repair_still_holds_the_save_its_merge_deferred() {
+fn a_save_after_a_stopped_repair_holds_the_work_the_repair_was_given() {
     let sandbox = Sandbox::new();
     rerooted_from_a_save(&sandbox);
     sandbox.push_to_main("other", "committed", "from main\n");
@@ -252,7 +244,7 @@ fn a_save_after_a_stopped_repair_still_holds_the_save_its_merge_deferred() {
     let MergeMain::Conflict { .. } = sandbox.git.merge_main(&worktree).unwrap() else {
         panic!("main merged")
     };
-    assert!(sandbox.git.restore_saved(&worktree).unwrap().is_none());
+    assert!(sandbox.git.restore_saved(&worktree).unwrap().is_some());
     // The repair job stops with its merge unresolved, and its worktree
     // is saved over the ref that holds the first save.
     let saved = sandbox.git.save_wip(&worktree).unwrap();
@@ -262,8 +254,8 @@ fn a_save_after_a_stopped_repair_still_holds_the_save_its_merge_deferred() {
     assert!(files.contains(&"untracked"), "{files:?}");
     assert!(files.contains(&"staged"), "{files:?}");
     assert!(sandbox.git.is_save(&clone, &saved.0).unwrap());
-    // The save is still kept for the job after the merge.
-    assert!(sandbox.git.pending_save(&worktree.path).unwrap().is_some());
+    // The repair job was given the save, so none is kept for a later job.
+    assert!(sandbox.git.pending_save(&worktree.path).unwrap().is_none());
 }
 
 #[test]
@@ -440,4 +432,64 @@ fn a_binary_conflict_in_a_directory_keeps_the_save_beside_main() {
         fs::read(worktree.path.join("dir/bin.yard-saved")).unwrap(),
         b"\0save"
     );
+}
+
+#[test]
+fn a_saved_deletion_of_a_file_main_changed_is_kept_beside_main() {
+    let sandbox = Sandbox::new();
+    sandbox.push_to_main("first", "gone", "base\n");
+    let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+    sandbox.write(&worktree.path, "committed", "one\n");
+    sandbox.git.commit(&worktree, "t-7: work").unwrap();
+    sandbox.git.push(&worktree, None).unwrap();
+    fs::remove_file(worktree.path.join("gone")).unwrap();
+    sandbox.git.save_wip(&worktree).unwrap();
+    let clone = sandbox.git.clones.join(REPO);
+    let path = worktree.path.to_str().unwrap().to_string();
+    sandbox.run(&clone, &["worktree", "remove", "--force", &path]);
+    sandbox.run(&clone, &["branch", "-D", "yard/t-7"]);
+    sandbox.push_to_main("second", "gone", "main change\n");
+    let worktree = locate_wip(&sandbox);
+    sandbox.git.merge_main(&worktree).unwrap();
+    assert!(sandbox.git.restore_saved(&worktree).unwrap().is_some());
+    assert_eq!(
+        fs::read(worktree.path.join("gone")).unwrap(),
+        b"main change\n"
+    );
+    assert!(worktree.path.join("gone.yard-saved-deleted").exists());
+}
+
+#[test]
+fn a_save_is_laid_beside_a_merge_a_repair_job_resolves() {
+    let sandbox = Sandbox::new();
+    sandbox.push_to_main("first", "c", "base\n");
+    sandbox.push_to_main("first-other", "other", "base\n");
+    let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+    sandbox.write(&worktree.path, "c", "branch\n");
+    sandbox.git.commit(&worktree, "t-7: work").unwrap();
+    sandbox.git.push(&worktree, None).unwrap();
+    sandbox.write(&worktree.path, "c", "saved\n");
+    sandbox.write(&worktree.path, "other", "saved other\n");
+    sandbox.git.save_wip(&worktree).unwrap();
+    let clone = sandbox.git.clones.join(REPO);
+    let path = worktree.path.to_str().unwrap().to_string();
+    sandbox.run(&clone, &["worktree", "remove", "--force", &path]);
+    sandbox.run(&clone, &["branch", "-D", "yard/t-7"]);
+    sandbox.push_to_main("second", "c", "main\n");
+    let worktree = locate_wip(&sandbox);
+    let MergeMain::Conflict { .. } = sandbox.git.merge_main(&worktree).unwrap() else {
+        panic!("expected a conflict")
+    };
+    assert!(sandbox.git.restore_saved(&worktree).unwrap().is_some());
+    // What the merge left alone takes the saved file; what it touched keeps
+    // the merge's, with the saved file beside it.
+    assert_eq!(
+        fs::read(worktree.path.join("other")).unwrap(),
+        b"saved other\n"
+    );
+    assert_eq!(
+        fs::read(worktree.path.join("c.yard-saved")).unwrap(),
+        b"saved\n"
+    );
+    assert!(sandbox.git.pending_save(&worktree.path).unwrap().is_none());
 }

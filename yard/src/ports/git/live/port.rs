@@ -262,19 +262,21 @@ impl Git for LiveGit {
         let Some((kept, save)) = self.pending_save(path)? else {
             return Ok(None);
         };
-        // A merge in progress (a repair job's) keeps the index its job
-        // resolves: laying files over it would refuse, or lose the
-        // resolution. The save stays kept for the next job after the merge
-        // is committed.
-        if self
-            .run(path, &["rev-parse", "--verify", "--quiet", "MERGE_HEAD"])?
-            .success
-        {
-            return Ok(None);
-        }
         // The save's change against its parent, merged onto the head as it is
         // now.
         let tree = self.merge_save(path, "HEAD", &save)?;
+        // A merge in progress (a repair job's) keeps the index its job
+        // resolves: the files go beside it, and what the merge touches comes
+        // as `.yard-saved` files.
+        let merging = self
+            .run(path, &["rev-parse", "--verify", "--quiet", "MERGE_HEAD"])?
+            .success;
+        if merging {
+            self.lay_beside_merge(path, &tree)?;
+            fs::remove_file(&kept)
+                .map_err(|error| failed(format!("{}: {error}", kept.display())))?;
+            return Ok(Some(CommitSha(save)));
+        }
         // A stop after the files were laid and before the note was removed
         // leaves them in the worktree, and `read-tree` refuses to lay them
         // again: a worktree that already holds the tree is not laid over.

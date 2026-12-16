@@ -1022,6 +1022,117 @@ impl LiveGit {
         Ok(false)
     }
 
+    /// Lays the saved `tree` over a worktree whose merge is not yet committed,
+    /// without touching its index (the merge's resolution). A path the merge
+    /// has not touched takes the saved file; a path it has touched keeps the
+    /// merge's, and the saved file comes beside it as `<path>.yard-saved`
+    /// (`.yard-saved-deleted` for a deletion).
+    pub(super) fn lay_beside_merge(&self, dir: &Path, tree: &str) -> Result<(), PortError> {
+        let listed = self.git(
+            dir,
+            &[
+                "diff-tree",
+                "-r",
+                "--no-renames",
+                "--name-status",
+                "-z",
+                "HEAD",
+                tree,
+            ],
+        )?;
+        let mut fields = listed.split('\0');
+        let mut changes = Vec::new();
+        while let (Some(status), Some(path)) = (fields.next(), fields.next()) {
+            if !status.is_empty() && !path.is_empty() {
+                changes.push((status.to_string(), path.to_string()));
+            }
+        }
+        let git_dir = PathBuf::from(self.git(dir, &["rev-parse", "--absolute-git-dir"])?);
+        let index = git_dir.join("yard-merge-index");
+        let _ = fs::remove_file(&index);
+        let env = [("GIT_INDEX_FILE", index.as_os_str())];
+        let mut beside: Vec<(String, String)> = Vec::new();
+        for (status, path) in &changes {
+            let touched = !self
+                .git(
+                    dir,
+                    &["status", "--porcelain", "--untracked-files=all", "--", path],
+                )?
+                .is_empty();
+            match (status.starts_with('D'), touched) {
+                (true, false) => {
+                    let file = dir.join(path);
+                    fs::remove_file(&file)
+                        .map_err(|error| failed(format!("{}: {error}", file.display())))?;
+                }
+                (false, false) => {
+                    let source = format!("--source={tree}");
+                    self.git(dir, &["restore", &source, "--worktree", "--", path])?;
+                }
+                (true, true) => {
+                    let note = self.deleted_note(dir)?;
+                    let name =
+                        self.beside_name(dir, &["HEAD"], &beside, path, ".yard-saved-deleted")?;
+                    beside.push((name, note));
+                }
+                (false, true) => {
+                    let blob = self.git(dir, &["rev-parse", &format!("{tree}:{path}")])?;
+                    let name =
+                        self.beside_name(dir, &["HEAD", tree], &beside, path, ".yard-saved")?;
+                    beside.push((name, blob));
+                }
+            }
+        }
+        let made = (|| {
+            for (name, blob) in &beside {
+                let entry = format!("100644,{blob},{name}");
+                self.git_env(dir, &["update-index", "--add", "--cacheinfo", &entry], &env)?;
+                self.git_env(dir, &["checkout-index", "--", name], &env)?;
+            }
+            Ok(())
+        })();
+        let _ = fs::remove_file(&index);
+        made
+    }
+
+    /// A name for a file kept beside `path`: `path` and `suffix`, then
+    /// `suffix.N`, the first that no tree in `at` and no name in `taken` uses.
+    pub(super) fn beside_name(
+        &self,
+        dir: &Path,
+        at: &[&str],
+        taken: &[(String, String)],
+        path: &str,
+        suffix: &str,
+    ) -> Result<String, PortError> {
+        let mut n = 0;
+        loop {
+            let name = match n {
+                0 => format!("{path}{suffix}"),
+                _ => format!("{path}{suffix}.{n}"),
+            };
+            if !taken.iter().any(|(taken, _)| *taken == name) && !self.occupied(dir, at, &name)? {
+                return Ok(name);
+            }
+            n += 1;
+        }
+    }
+
+    /// The blob of the note kept where the save deleted a file that the head
+    /// changed.
+    pub(super) fn deleted_note(&self, dir: &Path) -> Result<String, PortError> {
+        let git_dir = PathBuf::from(self.git(dir, &["rev-parse", "--absolute-git-dir"])?);
+        let file = git_dir.join("yard-saved-note");
+        fs::write(
+            &file,
+            "The saved work deleted the file this one is named for, and the branch changed it,\nso the file was kept. Delete it if the deletion still stands.\n",
+        )
+        .map_err(|error| failed(format!("{}: {error}", file.display())))?;
+        let made = self.git(dir, &["hash-object", "-w", &file.to_string_lossy()]);
+        let _ = fs::remove_file(&file);
+        made
+    }
+
     /// The tree of the change `save` made to its parent, merged onto the
     /// commit `onto`. A conflict in a text file is written with its markers.
     /// Git cannot mark a binary file or the like: the tree keeps `onto`'s
@@ -1052,36 +1163,27 @@ impl LiveGit {
         // an empty entry before the messages.
         let mut fields = output.stdout.split('\0');
         let tree = fields.next().unwrap_or_default().to_string();
-        let mut beside = Vec::new();
+        let mut beside: Vec<(String, String)> = Vec::new();
         for path in fields.take_while(|path| !path.is_empty()) {
-            let (Some(merged), Some(saved)) = (
-                self.blob_named(dir, &format!("{tree}:{path}"))?,
-                self.blob_named(dir, &format!("{save}:{path}"))?,
-            ) else {
+            let Some(merged) = self.blob_named(dir, &format!("{tree}:{path}"))? else {
                 continue;
             };
+            let saved = self.blob_named(dir, &format!("{save}:{path}"))?;
             // Git writes markers into a text conflict, and the file then
             // differs from both sides. A file that kept `onto`'s bytes while
-            // the save's differ was one git could not mark.
+            // the save's differ was one git could not mark; so is a file the
+            // save deleted and `onto` changed (a modify/delete conflict).
             let kept_onto =
                 self.blob_named(dir, &format!("{onto}:{path}"))? == Some(merged.clone());
-            if kept_onto && merged != saved {
-                let mut n = 0;
-                let target = loop {
-                    let name = match n {
-                        0 => format!("{path}.yard-saved"),
-                        _ => format!("{path}.yard-saved.{n}"),
-                    };
-                    let taken = beside
-                        .iter()
-                        .any(|(taken, _): &(String, String)| *taken == name);
-                    if !taken && !self.occupied(dir, &[&tree, onto, save], &name)? {
-                        break name;
-                    }
-                    n += 1;
-                };
-                beside.push((target, saved));
+            if !kept_onto || saved.as_ref() == Some(&merged) {
+                continue;
             }
+            let (suffix, blob) = match saved {
+                Some(saved) => (".yard-saved", saved),
+                None => (".yard-saved-deleted", self.deleted_note(dir)?),
+            };
+            let target = self.beside_name(dir, &[&tree, onto, save], &beside, path, suffix)?;
+            beside.push((target, blob));
         }
         if beside.is_empty() {
             return Ok(tree);
