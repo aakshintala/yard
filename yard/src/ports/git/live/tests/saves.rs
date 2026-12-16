@@ -441,3 +441,39 @@ fn a_recorded_commit_is_bundled_though_the_worktree_changed() {
     assert_eq!(bundled.commit, held);
     assert!(bundled.bundle.is_some());
 }
+
+/// t-918: a saved head beside the remote branch's head (the same first
+/// parent) is pushed as a merge, as `push_commit` does, not refused.
+#[test]
+fn a_saved_head_beside_the_remote_branch_is_pushed_as_a_merge() {
+    let sandbox = Sandbox::new();
+    let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+    let base = sandbox.run(&worktree.path, &["rev-parse", "HEAD"]);
+    sandbox.write(&worktree.path, "work", "one\n");
+    let head = sandbox.git.commit(&worktree, "t-7: work").unwrap();
+    let saved = sandbox.git.save_wip(&worktree).unwrap();
+    assert_eq!(saved, head);
+    // A sibling lands on the remote branch.
+    sandbox.run(
+        &worktree.path,
+        &["checkout", "--quiet", "--detach", base.trim()],
+    );
+    sandbox.write(&worktree.path, "other", "two\n");
+    sandbox.run(&worktree.path, &["add", "-A"]);
+    sandbox.run(&worktree.path, &["commit", "--quiet", "-m", "t-7: sibling"]);
+    sandbox.run(
+        &worktree.path,
+        &["push", "origin", "HEAD:refs/heads/fix/out"],
+    );
+    let sibling = sandbox.run(&worktree.path, &["rev-parse", "HEAD"]);
+    let result = sandbox.git.push_saved(REPO, TICKET, &saved, "fix/out");
+    assert!(result.unwrap());
+    // The branch's new head merges the sibling and the saved head.
+    sandbox.run(&worktree.path, &["fetch", "--quiet", "origin", "fix/out"]);
+    let parents = sandbox.run(
+        &worktree.path,
+        &["rev-list", "--parents", "-n1", "FETCH_HEAD"],
+    );
+    let parents: Vec<&str> = parents.split_whitespace().skip(1).collect();
+    assert_eq!(parents, [sibling.trim(), saved.0.as_str()]);
+}

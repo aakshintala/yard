@@ -1495,6 +1495,19 @@ impl Git for LiveGit {
                     ),
                 });
             }
+            // A saved head beside the branch's head (the same first parent:
+            // a job amended a pushed commit) is pushed as a merge of the
+            // two, as `push_commit` pushes one (t-894, t-918), leased on the
+            // head it was built on.
+            if !self.contains(&clone, &tip, &saved_commit)?
+                && let Some(merged) =
+                    self.merge_sibling(&clone, &CommitSha(saved_commit.clone()), &tip)?
+            {
+                let lease = format!("--force-with-lease={reference}:{tip}");
+                let refspec = format!("{}:{reference}", merged.0);
+                self.git(&clone, &["push", "--quiet", &lease, REMOTE, &refspec])?;
+                return Ok(true);
+            }
         }
         // No `+`: a branch that moved on another path refuses the push.
         let refspec = format!("{}:{reference}", saved.0);
