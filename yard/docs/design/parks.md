@@ -39,6 +39,8 @@ A job that did not finish is retried once before the ticket parks. Two cases sha
 | Ended its turn with no result recorded (`no_result`) | As before: a fresh job with the brief unchanged, plus what the first job left uncommitted and the ask to run the tests in the foreground and end through `yard job end` only after they exit. A `STATUS: DONE` in its text does not make it done |
 | Cut short (`cut`): a model job whose supervisor or host went with no end recorded (the job's `exit` is `lost`: a restart, a lost worker), or whose harness process was killed with no result line while its supervisor lived (the record says `cut`) | The same: a fresh job in a new session, even on a `continue` node, with the same brief and the same note about uncommitted work. The note is added on every runner, with the way to end only where jobs end through `yard job end` |
 
+A job whose runner recorded `exit` `lost` because its supervisor died with no `exit` written is lost, not cut (D-883-1, as worker.md rules for a job whose dir or `exit` is missing): it counts toward no failure limit, its pass ends, and the step runs again with a new job, with no retry spent. The retry rule above is for the other cuts.
+
 The retry is logged as `job.retried` with the first job's id and its rule. A second cut or no-result on the same commit, in either order, parks `job_failed` as today. A timeout, a stop, a harness that reported an error or a limit, and a check or command job are not cuts and keep their own rules; `check.lost` is unchanged.
 
 Built or filed: a GitHub 5xx or transport error waits (#189); a refused merge waits up to its cap (#189); a host with no connected worker waits (#175); a main whose CI is still running is not red (#164, #171).
@@ -172,7 +174,7 @@ What a role does with a park, all of it existing commands:
 | Send the lane to repair with a ruling | `yard unpark <ticket> --ruling <text>` on a park where a check ran and failed, or on a `merge_conflict` park; section 3a says what runs. A plain `yard unpark` runs as before |
 | Run a failed check again: the host failed it, not the change | `yard unpark <ticket> --recheck`, with or without `--ruling`, on a `job_failed` park at the check step: the check runs again before any repair; a pass goes on to push, a failure sends the lane to repair. Refused on any other park, naming its reason and step. Section 3a |
 | Lift a brake | `yard unpark` for `round_limit`, `spend.stopped` and `no_progress`. An unpark of a `round_limit` park is the acknowledgement: the ticket runs its next round, and every later one, with no `yard ack` (`yard ack` alone leaves the ticket stopped) |
-| Give up | `yard close` |
+| Give up | `yard close`. A requested close wins over the park: the next pass closes the ticket, parked or not, and runs only the close's steps (close the PR with the note, post on the issue, delete the branch), starting no job and no merge of main. Only the close's own park (its save failed, at `after_merge`) or the owner's Stop ends the request; any other park after it leaves it pending (t-895) |
 | Change what the ticket says | `yard unpark --ruling <text> --body <file>` (review-rounds.md section 1g) |
 | Hand it to another role | `yard park move <ticket> --to <role> --why <text>`: appends `park.moved`, closes the park's topic with a `closed` post from `yardd` that names the new taker and the reason, and opens a new `park` topic to that role whose body adds the old topic's id. A topic stays between two names, as the board requires |
 

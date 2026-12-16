@@ -183,7 +183,8 @@ fn idle_worktree(
 }
 
 /// Whether the ticket is closing, parked or waiting, and since when. A close
-/// request ends when the close parks, as [`Store::close_requested`] reads it:
+/// request ends when the close itself parks or the owner stops it, as
+/// [`Store::close_requested`] reads it:
 /// an unpark after that is ordinary work again.
 fn standing(
     events: &[EventRow],
@@ -199,8 +200,12 @@ fn standing(
             .rposition(|event| event.name == name)
             .filter(|at| reopened.is_none_or(|reopened| *at > reopened))
     };
-    let request = last("close.requested")
-        .filter(|at| !events[at + 1..].iter().any(|event| event.name == "parked"));
+    let request = last("close.requested").filter(|at| {
+        !events[at + 1..].iter().any(|event| {
+            event.name == "parked"
+                && (event.payload["step"] == "after_merge" || event.payload["reason"] == "stopped")
+        })
+    });
     let closing = request.into_iter().chain(last("merge.done")).max();
     if closed || closing.is_some() {
         return (
