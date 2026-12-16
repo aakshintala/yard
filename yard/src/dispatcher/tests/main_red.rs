@@ -1001,3 +1001,33 @@ fn a_github_condition_held_by_a_ticket_no_longer_waiting_on_github_closes() {
     dispatcher.tick().unwrap();
     assert_eq!(github_alerts(&store), Vec::<String>::new());
 }
+
+/// t-904: a holderless `github` condition of a repo with no `release_hold`
+/// closes when an ordinary read of main answers; no alert follows.
+#[test]
+fn an_answered_read_of_main_closes_a_holderless_github_condition() {
+    let (config, _dir) = config("github-main-answers");
+    let repo = config.repos.keys().next().unwrap().clone();
+    let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+    let clock: Arc<dyn Clock> = fake.clone();
+    let store = Store::open(&config.database, clock.clone()).unwrap();
+    for name in ["github".to_string(), format!("github:{repo}")] {
+        store.condition_open(&name, None).unwrap();
+        store.condition_alert(&name, 30, None).unwrap();
+    }
+    let main = Arc::new(Main {
+        ci: Mutex::new(BaseCi::Green),
+        down: Mutex::new(false),
+    });
+    let (mut dispatcher, shared) = on_main(&config, &clock, &main);
+    shared.lock().paused = true;
+    dispatcher.tick().unwrap();
+    let open = store.open_conditions().unwrap();
+    assert!(
+        open.iter().all(|open| !open.name.starts_with("github")),
+        "{open:?}"
+    );
+    fake.advance(Duration::from_secs(40 * 60));
+    dispatcher.tick().unwrap();
+    assert_eq!(github_alerts(&store), Vec::<String>::new());
+}

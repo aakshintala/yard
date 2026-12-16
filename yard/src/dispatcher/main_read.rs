@@ -9,6 +9,9 @@ impl Dispatcher {
     pub(super) fn read_main(&self) {
         for repo in self.config.repos.keys() {
             let ci = self.lanes.main_ci(repo);
+            if ci.is_ok() {
+                self.main_answered(repo);
+            }
             let finished = matches!(ci, Ok(BaseCi::Red));
             let red = match ci {
                 Ok(BaseCi::Red) => match self.counted_red(repo, false) {
@@ -200,6 +203,28 @@ impl Dispatcher {
             self.store.condition_detail(&name, Some(&known))?;
         }
         Ok(())
+    }
+
+    /// A read of main answered, so GitHub answers for `repo`: `github` and
+    /// `github:<repo>` that no ticket holds, as a failed read leaves them,
+    /// close, whether or not the repo has a `release_hold` (t-904). One a
+    /// ticket holds is that ticket's, closed by its pass or the sweep.
+    fn main_answered(&self, repo: &str) {
+        let names = ["github".to_string(), format!("github:{repo}")];
+        let held = match self.store.open_conditions() {
+            Ok(open) => open,
+            Err(error) => {
+                eprintln!("yardd: reading the github conditions: {error}");
+                return;
+            }
+        };
+        for open in held.iter().filter(|open| names.contains(&open.name)) {
+            if open.tickets.is_empty()
+                && let Err(error) = self.store.condition_close(&open.name)
+            {
+                eprintln!("yardd: the {} condition: {error}", open.name);
+            }
+        }
     }
 
     /// A ticket that is closed or stopped waits on nothing, and the one
