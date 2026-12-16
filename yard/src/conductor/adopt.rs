@@ -55,7 +55,9 @@ pub fn adopt(
         return Err(refused("the note is blank".to_string()));
     }
     let repo = store.ticket(ticket)?.repo;
-    let (head, descends) = verify(git, github, &repo, ticket, worktree, pushed, pr, rewritten)?;
+    let (head, descends) = verify(
+        git, github, &repo, ticket, worktree, pushed, pr, rewritten, false,
+    )?;
     let adopted_head = head.clone();
     let adopted = Event::HeadAdopted {
         from: pushed.clone(),
@@ -81,7 +83,9 @@ pub fn adopt(
                 ));
             }
         }
-        match verify(git, github, &repo, ticket, worktree, pushed, pr, rewritten) {
+        match verify(
+            git, github, &repo, ticket, worktree, pushed, pr, rewritten, true,
+        ) {
             Ok((again, again_descends)) if again == adopted_head && again_descends == descends => {
                 Ok(())
             }
@@ -110,7 +114,9 @@ fn head_moved_park(ticket: TicketId, rows: &[EventRow]) -> Result<(), String> {
 /// refusal. A head pushed from another clone is not in the worktree: when it
 /// descends from the worktree's head, or `rewritten` is given and the
 /// worktree's head holds nothing that was not pushed, the clean worktree is
-/// moved to it (fetched by `is_ancestor`, then `reset`) before the last read.
+/// moved to it (fetched by `is_ancestor`, then `reset`) before the last read,
+/// but only when `apply` is set: the check before the transaction moves
+/// nothing, and the one inside it moves the worktree last.
 /// The worktree is read last, after GitHub and the fetch `is_ancestor` makes,
 /// so an edit or a commit made while those wait is seen. One made after this
 /// last read is the next pass's to catch, as on any head: a commit is
@@ -125,6 +131,7 @@ fn verify(
     pushed: &CommitSha,
     pr: PrNumber,
     rewritten: bool,
+    apply: bool,
 ) -> Result<(CommitSha, bool), ConductorError> {
     let refused = |reason: String| ConductorError::Store(StoreError::Refused { ticket, reason });
     let head = git.current_head(worktree)?;
@@ -152,11 +159,26 @@ fn verify(
              give --rewritten to adopt a branch whose history was rewritten"
         )));
     }
+    if apply && follow {
+        // A commit made while GitHub or the ancestry was awaited is not
+        // dropped by the reset.
+        let again = git.current_head(worktree)?;
+        if again != head {
+            return Err(refused(format!(
+                "the worktree's head moved from {head} to {again} while it was checked"
+            )));
+        }
+    }
     if git.changed(worktree)? {
         return Err(refused(format!(
             "the worktree {} has uncommitted changes",
             worktree.path.display()
         )));
+    }
+    if !apply {
+        // The preliminary check moves nothing: a refused adoption leaves the
+        // worktree where it was.
+        return Ok((shown, descends));
     }
     if follow {
         git.reset(worktree, &shown)?;

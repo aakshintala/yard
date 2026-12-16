@@ -484,6 +484,29 @@ fn an_adoption_is_refused_when_the_head_moves_while_the_ancestry_is_fetched() {
 }
 
 #[test]
+fn a_commit_made_while_the_pr_head_is_fetched_is_not_reset_away() {
+    let world = World::new();
+    let (ticket, _) = parked_pushed_from_outside(&world);
+    let worktree = world.git.worktree(REPO, ticket).unwrap();
+    world.git.leave_unchanged_for(2);
+    // The first check moves nothing; a commit lands while the second fetches.
+    world.git.move_head_on_ancestor(3, sha("c9"));
+    adoption_refused(&world, ticket, "moved from c1 to c9");
+    assert_eq!(world.git.current_head(&worktree).unwrap(), sha("c9"));
+}
+
+#[test]
+fn a_refused_adoption_leaves_the_worktree_where_it_was_when_the_record_moves() {
+    let world = World::new();
+    let (ticket, _) = parked_pushed_from_outside(&world);
+    let worktree = world.git.worktree(REPO, ticket).unwrap();
+    // The worktree is dirty at the second read: nothing was moved before it.
+    world.git.leave_unchanged_for(1);
+    adoption_refused(&world, ticket, "uncommitted changes");
+    assert_eq!(world.git.current_head(&worktree).unwrap(), sha("c1"));
+}
+
+#[test]
 fn a_verify_left_behind_before_an_adoption_does_not_close_the_adopted_heads_findings() {
     let world = World::new();
     let ticket = world.ticket(TicketKind::Task, &[]);
