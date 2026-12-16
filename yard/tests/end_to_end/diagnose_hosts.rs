@@ -96,6 +96,18 @@ fn a_mac_only_bug_elsewhere_moves_to_the_mac_even_when_it_is_away() {
     assert_eq!(row.host_mark.as_deref(), Some("mac"));
     assert!(!world.record(ticket).iter().any(|name| name == "parked"));
     assert_eq!(world.job_kinds(), [JobKind::Questions, JobKind::Diagnose]);
+
+    // The pass that resumes it on the Mac builds there, its local check the
+    // proof, and parks nowhere (F-4026).
+    assert_eq!(run_on(&world, ticket, "mac", &[("mac", None)]), done());
+    let record = world.record(ticket);
+    assert!(record.iter().any(|name| name == "build.done"), "{record:?}");
+    assert!(!record.iter().any(|name| name == "parked"), "{record:?}");
+    let kinds = world.job_kinds();
+    assert!(kinds.contains(&JobKind::Build), "{kinds:?}");
+    assert!(kinds.contains(&JobKind::Check), "{kinds:?}");
+    let row = world.store.ticket(ticket).unwrap();
+    assert_eq!(row.host_mark.as_deref(), Some("mac"));
 }
 
 #[test]
@@ -198,4 +210,25 @@ fn a_hand_mark_for_the_diagnosed_host_builds_there() {
     let events = world.store.events(ticket).unwrap();
     assert!(!events.iter().any(|event| event.name == "placement.moved"));
     assert!(!world.record(ticket).iter().any(|name| name == "parked"));
+}
+
+/// F-4025: a move that would give up work whose save failed is refused,
+/// and the ticket parks naming the refusal; it is not moved from the branch.
+#[test]
+fn a_move_that_would_give_up_unsaved_work_parks_instead() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Bug, &[]);
+    mac_only(&world, Some("mac"));
+    world.git.fail_next_wip_saves(100);
+
+    let seen = parked_seen(run_on(&world, ticket, "test-host", &[("mac", None)]));
+
+    assert!(
+        seen.contains(&format!("{ticket} not moved from test-host to mac")),
+        "{seen}"
+    );
+    assert!(seen.contains("save"), "{seen}");
+    assert_eq!(world.store.ticket(ticket).unwrap().host_mark, None);
+    let events = world.store.events(ticket).unwrap();
+    assert!(!events.iter().any(|event| event.name == "placement.moved"));
 }

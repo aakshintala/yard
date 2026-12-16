@@ -611,17 +611,14 @@ impl Conductor<'_> {
                 ticket.id
             ))
         };
-        // A role may have marked it while the diagnosis ran.
-        let ticket = &self.store.ticket(ticket.id)?;
+        // A hand mark is read under the claim, in the transaction that
+        // writes the diagnosis, so a role's mark cannot land between the
+        // read and the write.
         let config = self.config();
-        let refusal = match (&ticket.host_mark, config.host_marks.get(host)) {
-            (Some(marked), _) if marked == host => None,
-            (Some(marked), _) => refused(format!(
-                "a role marked it host:{marked}, and a diagnosis does not replace a hand mark"
-            )),
-            (None, None) => refused(format!("host {host} is not in yardd's [hosts]")),
-            (None, Some(Some(why))) => refused(why.clone()),
-            (None, Some(None)) => None,
+        let refusal = match config.host_marks.get(host) {
+            None => refused(format!("host {host} is not in yardd's [hosts]")),
+            Some(Some(why)) => refused(why.clone()),
+            Some(None) => None,
         };
         if refusal.is_some() {
             return Ok(self.append(ticket.id, &diagnosed(refusal))?);
@@ -637,13 +634,23 @@ impl Conductor<'_> {
                 Ok(Some(record))
             },
             |_| {
+                // A different host's hand mark is kept, and the ticket
+                // parks (D-823-1).
+                let marked = self.store.ticket(ticket.id)?.host_mark;
+                if let Some(other) = marked.as_deref().filter(|other| *other != host) {
+                    return Err(StoreError::Refused {
+                        ticket: ticket.id,
+                        reason: format!(
+                            "a role marked it host:{other}, and a diagnosis does not replace \
+                             a hand mark"
+                        ),
+                    });
+                }
                 // The diagnose job ends with this write: a move refuses
                 // while it runs.
                 self.store.write_job_end_now(ticket.id)?;
                 let from = from.borrow();
                 match from.as_deref().filter(|from| *from != host) {
-                    // The diagnose job's own work is its test, which the
-                    // record carries: a stale save gives up nothing.
                     Some(from) => {
                         let mover = |from_branch| {
                             self.store.move_placement(
@@ -654,12 +661,12 @@ impl Conductor<'_> {
                                 from_branch,
                             )
                         };
-                        match mover(false) {
-                            Err(StoreError::Refused { .. }) => mover(true).map(drop),
-                            moved => moved.map(drop),
-                        }
+                        // A refusal is a save that failed or is stale: the
+                        // move would give unsaved work up, so the ticket
+                        // parks with the reason instead.
+                        mover(false).map(drop)
                     }
-                    None if ticket.host_mark.is_none() => self
+                    None if marked.is_none() => self
                         .store
                         .set_host_mark(ticket.id, Some(host), crate::store::YARDD)
                         .map(drop),

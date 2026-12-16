@@ -19,7 +19,9 @@ use crate::worker::protocol::{JobDirState, JobEntry};
 use std::rc::Rc;
 
 use gate::Gated;
+mod settings;
 use hold::HoldMerges;
+use settings::Settings;
 
 use super::*;
 
@@ -123,34 +125,27 @@ pub fn run_pass_on(
     };
     // The hosts this ticket may be marked for, as `yard ticket mark` reads
     // them, for a diagnosis that names one (review-rounds.md, section 2c).
-    let of = |config: &Config| conductor::Config {
-        host_marks: dispatcher::mark_refusals(config, Some(shared), &row),
-        ..conductor_config(config, &repo, host, &held_by)
+    // They depend on which workers are connected and what each lists, which
+    // change during a pass, so they are read again on every read of the
+    // config, never held with the cached settings.
+    let settings = Settings {
+        config,
+        live,
+        shared,
+        repo: &repo,
+        host,
+        held_by: &held_by,
+        row: &row,
+        cache: Default::default(),
     };
-    let cache: std::cell::RefCell<Option<(Arc<Config>, Rc<conductor::Config>)>> =
-        Default::default();
-    let fresh = || {
-        let Some(live) = live else {
-            return Rc::new(of(config));
-        };
-        let now = live.get();
-        let mut cache = cache.borrow_mut();
-        match cache.as_ref() {
-            Some((seen, held)) if Arc::ptr_eq(seen, &now) => held.clone(),
-            _ => {
-                let made = Rc::new(of(&now));
-                *cache = Some((now, made.clone()));
-                made
-            }
-        }
-    };
+    let fresh = || settings.read();
     let conductor = Conductor {
         store: ports.store,
         github: &github,
         jobs: &jobs,
         git: ports.git,
-        config: of(config),
-        fresh: live.is_some().then_some(&fresh),
+        config: settings.began(),
+        fresh: Some(&fresh),
     };
     conductor.run(ticket)
 }
