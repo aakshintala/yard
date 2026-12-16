@@ -133,7 +133,7 @@ fn rewritten_on_a_head_that_descends_adopts_as_without_it() {
 /// The names of the rows the pass after the unpark appends, and its outcome.
 fn amended(world: &World, ticket: TicketId, remote: &str) -> (Vec<String>, Outcome) {
     rerun_then(world, ticket, 1, "c1", CheckState::Pending);
-    let failed = FakeGitHub::snapshot_at(&sha("c1"), CheckState::Failed, 2);
+    let failed = failed_not_actions("c1");
     world.github.set_pr(PrNumber(1), failed).unwrap();
     let Outcome::Park(report) = world.run(ticket).outcome else {
         panic!("expected a park");
@@ -212,7 +212,7 @@ fn an_amended_head_beside_a_remote_head_with_the_same_parent_is_pushed_not_parke
 /// `c1`, with the remote branch at `remote`.
 fn parked_at_push(world: &World, ticket: TicketId, remote: &str) {
     rerun_then(world, ticket, 1, "c1", CheckState::Pending);
-    let failed = FakeGitHub::snapshot_at(&sha("c1"), CheckState::Failed, 2);
+    let failed = failed_not_actions("c1");
     world.github.set_pr(PrNumber(1), failed).unwrap();
     let Outcome::Park(_) = world.run(ticket).outcome else {
         panic!("expected a park");
@@ -231,7 +231,7 @@ fn a_failed_push_of_a_rebuild_leaves_the_branch_and_receipts_as_they_were_and_is
     let world = World::new();
     let ticket = world.ticket(TicketKind::Task, &[]);
     rerun_then(&world, ticket, 1, "c1", CheckState::Pending);
-    let failed = FakeGitHub::snapshot_at(&sha("c1"), CheckState::Failed, 2);
+    let failed = failed_not_actions("c1");
     world.github.set_pr(PrNumber(1), failed).unwrap();
     let Outcome::Park(_) = world.run(ticket).outcome else {
         panic!("expected a park");

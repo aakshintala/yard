@@ -1,6 +1,7 @@
 //! Briefs and forms: lane news, diagnoses, claims and reports.
 
 use super::*;
+use crate::conductor::position::CiFix;
 
 /// What a lane's session is given again after the harness compacts it: the
 /// ticket's id, title and body with its done-when list, every decision on
@@ -96,6 +97,52 @@ pub(super) fn ci_failure(commit: &CommitSha, logs: &[FailedLog]) -> String {
     }
     text
 }
+
+/// The line yardd's own CI fix round is sent with (repos.md,
+/// `rerun_failed_checks`).
+pub(super) const CI_FIX_LINE: &str = "Merge main first if it moved. Find the cause and fix the \
+     change or the test. If the failure is not this change's, say so and change nothing.";
+
+/// The brief section of yardd's own CI fix round on `fix`: the failed
+/// checks, the failed tests the logs named, each check with no log, and the
+/// last [`CI_LOG_LINES`] lines of each failed Actions job's log.
+pub(super) fn ci_fix_round(fix: &CiFix, logs: &[FailedLog]) -> String {
+    let mut text = format!(
+        "## CI failed\n\nCI failed on {} after its rerun, or with none, and the failure is not \
+         main's. Failed checks: {}.\n",
+        fix.commit,
+        fix.checks
+            .iter()
+            .chain(&fix.no_log)
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    match fix.tests.is_empty() {
+        true => text.push_str("Failed tests: no test names could be read; read the log.\n"),
+        false => text.push_str(&format!("Failed tests: {}.\n", fix.tests.join(", "))),
+    }
+    for check in &fix.no_log {
+        text.push_str(&format!("{check}: failed, no log available.\n"));
+    }
+    text.push_str(&format!(
+        "\n{CI_FIX_LINE} To say so, give `not_this_change` in your form with the reason, and \
+         change no file. Leave your changes uncommitted: yard commits them. There are no \
+         findings for this fix: give no `claims`.\n"
+    ));
+    for FailedLog { job, log } in logs {
+        let tail = match log.is_empty() {
+            true => "(GitHub no longer has this log)".to_string(),
+            false => last_lines(log, CI_LOG_LINES),
+        };
+        text.push_str(&format!("\n### {job}\n\n```text\n{tail}\n```\n"));
+    }
+    text
+}
+
+/// How much of the fix job's `not_this_change` reason the `seen` of its
+/// park carries, in chars.
+pub(super) const NOT_THIS_CHANGE_CHARS: usize = 300;
 
 /// How many lines of each failed CI job's log a CI fix's brief carries.
 pub(super) const CI_LOG_LINES: usize = 200;

@@ -845,6 +845,7 @@ pub(super) fn park_reason(reason: ParkReason) -> &'static str {
         ParkReason::NoIssue => "its PR title or commit format needs an issue it lacks",
         ParkReason::HostFit => "its host can run no model entry of its step",
         ParkReason::WorkflowEdit => "the change edits a workflow file",
+        ParkReason::MergeWorkflow => "merge this PR by hand: it changes a workflow file",
         ParkReason::SpecGap => "waiting on a ruling the ticket does not settle",
         ParkReason::CauseNotFound => "the diagnosis found no cause",
         ParkReason::NoCiJob => "no CI job proves the fix where the bug shows",
@@ -1053,6 +1054,12 @@ pub(super) fn step_text(event: &Event) -> Option<String> {
         }
         Event::CiPassed { .. } => "CI green".to_string(),
         Event::RerunRequested { .. } => "CI failed: rerun asked".to_string(),
+        Event::CiFixSent { tests, .. } if tests.is_empty() => {
+            "CI failed again: fix round sent".to_string()
+        }
+        Event::CiFixSent { tests, .. } => {
+            format!("CI failed again: fix round sent for {}", tests.join(", "))
+        }
         Event::JobRetried { kind, .. } => format!("Job retried once: {kind}"),
         Event::JobStopped { by, .. } => format!("Job stopped by {by}"),
         Event::JobEnded { outcome, .. } => format!("Job ended: {outcome}"),
@@ -1153,6 +1160,7 @@ pub(super) fn step_text(event: &Event) -> Option<String> {
         | Event::JobModelPicked { .. }
         | Event::JobStarted { .. }
         | Event::CheckStarted { .. }
+        | Event::CiFailedSeen { .. }
         | Event::Unknown => return None,
     })
 }
@@ -1198,7 +1206,12 @@ fn held(hold: &Hold) -> String {
 /// recorded before `measure` counted tokens.
 fn spend_seen(payload: &Value) -> String {
     let cost = |field: &str| payload[field].as_f64().unwrap_or_default();
-    match payload["measure"].as_str() {
+    // What yardd was about to do when the brake stopped it.
+    let note = match payload["note"].as_str() {
+        Some(note) => format!(" {note}"),
+        None => String::new(),
+    };
+    let seen = match payload["measure"].as_str() {
         Some("cost") => format!(
             "${:.2} spent, {:.0}% of it estimated; the median of merged tickets is ${:.2}",
             cost("cost_usd"),
@@ -1209,7 +1222,8 @@ fn spend_seen(payload: &Value) -> String {
             "{} tokens spent; the median of merged tickets is {}",
             payload["tokens"], payload["median_tokens"]
         ),
-    }
+    };
+    seen + &note
 }
 
 fn park(store: &Store, read: &Read) -> Result<Value, StoreError> {
