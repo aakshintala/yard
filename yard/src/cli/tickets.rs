@@ -304,7 +304,12 @@ pub(super) fn ticket_command(
             &store.milestone_order()?,
         ),
         TicketCommand::Return(_) => Err(CliError::NeedsService("ticket return")),
-        TicketCommand::Close(TicketCloseArgs { ticket, note, by }) => {
+        TicketCommand::Close(TicketCloseArgs {
+            ticket,
+            note,
+            into,
+            by,
+        }) => {
             let event = Event::CloseRequested {
                 reason: note.clone(),
                 by: named(by)?.to_string(),
@@ -313,7 +318,7 @@ pub(super) fn ticket_command(
             // With nothing on a host or GitHub to save or close, the close is
             // done here; otherwise yardd's next pass does it, lane or no lane
             // (D-830-1).
-            match store.close_or_request(*ticket, &name, &payload, guard)? {
+            match store.close_or_request(*ticket, *into, &name, &payload, guard)? {
                 crate::store::CloseDone::Closed { row, .. } => {
                     Output::new(row, format!("{ticket} closed"))
                 }
