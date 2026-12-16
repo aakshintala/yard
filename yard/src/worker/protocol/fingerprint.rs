@@ -46,7 +46,8 @@ const HISTORY: &[(u32, u64)] = &[
     (15, 0x46f9_c8ea_01fe_725f),
     (16, 0x1e27_5e3a_f2a4_34c5),
     (17, 0x5d14_7347_388f_b6e4),
-    (18, 0x1735_f784_bfea_b09c),
+    (18, 0x7ea6_d1dd_89e7_2bab),
+    (19, 0x24f3_9606_61d9_4153),
 ];
 
 /// `source` up to its test module (a `#[cfg(test)]` before a `mod`).
