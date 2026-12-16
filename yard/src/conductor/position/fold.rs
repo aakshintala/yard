@@ -454,6 +454,7 @@ impl Facts {
                 Event::TicketPlaced { node, .. } => {
                     facts.placed = Some(node.clone());
                     facts.placed_repaired = false;
+                    facts.placed_fixed = false;
                     facts.last_done = None;
                     // A placement starts the walk afresh: a command it
                     // reaches runs again.
@@ -739,6 +740,7 @@ impl Facts {
                     unclaimed,
                     evidence_notes,
                     claims,
+                    node,
                     ..
                 } => {
                     // A CI fix sent no findings: on a fix still waiting on its
@@ -768,6 +770,14 @@ impl Facts {
                     facts.repaired = false;
                     facts.check_failed = None;
                     facts.fix_unverified = true;
+                    // Only a fix of the placed node counts: a fix of
+                    // another node still running at the placement says
+                    // nothing of this one. A record naming no node is the
+                    // default `fix`.
+                    let fixed = node.as_deref().unwrap_or("fix");
+                    if facts.placed.as_deref() == Some(fixed) {
+                        facts.placed_fixed = true;
+                    }
                     facts.unquoted.clear();
                     facts.commands_before_fix = facts.commands.len();
                 }
