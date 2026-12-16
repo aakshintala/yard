@@ -659,13 +659,18 @@ mod tests {
         );
         // The list is sent back to the foot only with every page in and the list at its top.
         let offset = |rt: &mut Rt| rt.scroll_offset_f64("channel-list").map(|o| o.1);
-        let start = std::time::Instant::now();
+        // The budget is counted in frames, not seconds: turning round takes three trips of EVERY
+        // simulated seconds (about 900 frames), and a busy host slows each frame, not their number.
+        // Ten trips leave room for a page read that lands a trip late.
+        let budget = (10.0 * EVERY * 60.0) as usize;
+        let mut frames = 0;
         let mut before = offset(&mut rt);
         while !matches!(step_of(&mut rt), Step::In { up: true, .. }) {
             before = offset(&mut rt);
             rt.frame(1.0 / 60.0);
             std::thread::sleep(std::time::Duration::from_millis(5));
-            assert!(start.elapsed().as_secs() < 60, "never turned round");
+            frames += 1;
+            assert!(frames < budget, "never turned round in {budget} frames");
         }
         assert_eq!(open_channel(&mut rt).1, 75);
         assert!(
