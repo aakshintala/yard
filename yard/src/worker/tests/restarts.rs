@@ -207,6 +207,7 @@ fn a_yardd_restarted_mid_build_leaves_the_build_recorded_once() {
             jobs: &jobs,
             store: &lane.store,
             ticket: lane.ticket,
+            spacing: &lane.spacing,
         };
         let ports = Ports {
             store: &lane.store,
