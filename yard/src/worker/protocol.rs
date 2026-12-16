@@ -110,7 +110,8 @@ pub enum JobDirState {
 /// How a call failed, as `PortError` names it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CallError {
-    /// `failed`, `head_moved`, `rate_limited`, `not_mergeable`, `claim_lost`, `branch_missing` or `no_tools`.
+    /// `failed`, `head_moved`, `rate_limited`, `not_mergeable`, `claim_lost`, `branch_missing`,
+    /// `merge_blocked`, `workflow_refused` or `no_tools`.
     pub kind: String,
     /// The error's message without its port, which the receiving side adds.
     pub message: String,
@@ -131,6 +132,9 @@ impl CallError {
             PortError::ClaimLost { message, .. } => ("claim_lost", message.clone(), None),
             PortError::BranchMissing { message, .. } => ("branch_missing", message.clone(), None),
             PortError::MergeBlocked { message, .. } => ("merge_blocked", message.clone(), None),
+            PortError::WorkflowRefused { message, .. } => {
+                ("workflow_refused", message.clone(), None)
+            }
             // The host's name alone, so the receiver says it as its own.
             PortError::NoTools { host } => ("no_tools", host.clone(), None),
             PortError::NotImplemented { .. }
@@ -152,6 +156,7 @@ impl CallError {
             "claim_lost" => PortError::ClaimLost { port, message },
             "branch_missing" => PortError::BranchMissing { port, message },
             "merge_blocked" => PortError::MergeBlocked { port, message },
+            "workflow_refused" => PortError::WorkflowRefused { port, message },
             "no_tools" => PortError::NoTools { host: message },
             "rate_limited" => PortError::RateLimited {
                 port,
@@ -1590,6 +1595,10 @@ mod tests {
                 message: message.clone(),
             },
             PortError::MergeBlocked {
+                port,
+                message: message.clone(),
+            },
+            PortError::WorkflowRefused {
                 port,
                 message: message.clone(),
             },

@@ -1304,12 +1304,14 @@
 1732 yard/src/store/mod.rs
 # t-728: the measure_build field in a test config put job_end.rs one line over
 2894 yard/tests/job_end.rs
-# t-798: the fake's push fails on demand and move_branch moves its head
-1596 yard/src/ports/git/fake.rs
+# t-847: the fake answers commit_on_base and adds branch commits, for the CI fix round's related-head test
+1611 yard/src/ports/git/fake.rs
 # t-798: the MoveBranch call, and the Push call's own_last_push
 1546 yard/src/worker/protocol.rs
 # t-798: the worker runs the MoveBranch call
 1806 yard/src/worker/runner.rs
+# t-847: the fix form takes not_this_change, which parks yardd's own CI fix round ci_failed
+1774 yard/src/store/handoffs.rs
 # t-838: the fake takes main's copy of generated files (once per path, failing on request) and commits a merge whose every conflict it took
 # t-816: grew 1642 -> 1690 lines
 # t-816: grew 1690 -> 1708 lines
@@ -1364,6 +1366,9 @@
 # t-816: grew 1829 -> 1830 lines
 1830 yard/src/worker/runner.rs
 # t-453: the merge of main left the store's module list two lines longer (the fuel module's `mod` and `pub use`)
+1734 yard/src/store/mod.rs
+# t-847: the fake answers commit_on_base and adds branch commits, after main's merge-base growth
+1675 yard/src/ports/git/fake.rs
 # t-816: grew 1734 -> 1735 lines
 1733 yard/src/store/mod.rs
 # t-655: its conductor Config literal names subjects
@@ -1382,6 +1387,8 @@
 1581 yard/src/worker/protocol.rs
 # t-747: the merge of main (PROTOCOL 15) leaves the fake git file at its merged size
 1778 yard/src/ports/git/fake.rs
+# t-847: the fake git file after main's growth plus the commit_on_base and branch-commit fakes
+1793 yard/src/ports/git/fake.rs
 # t-747: the merge of main (PROTOCOL 15) leaves the protocol file at its merged size
 1595 yard/src/worker/protocol.rs
 # t-747: the merge of main (PROTOCOL 15) leaves the runner file at its merged size
@@ -1406,5 +1413,13 @@
 1504 yard/src/ports/git/live/port.rs
 # t-894: grew 1471 -> 1523 lines: the push of a sibling head as a merge of the remote tip and the head, beside the rebuild it extends
 1523 yard/src/ports/git/live/plumbing.rs
+# t-909: grew 1678 -> 1696 lines: the fake refuses a merge as GitHub does a workflow-editing PR's
+1696 yard/src/ports/github/fake.rs
+# t-909: grew 1595 -> 1609 lines: the `workflow_refused` error kind crosses the worker protocol, on top of main's own growth
+1609 yard/src/worker/protocol.rs
+# t-847: the wait_ci.rerun literals in the fold fixtures name the new checks field
+1976 yard/tests/position_fold.rs
 # t-896: the live plumbing runs the clamp script after a merge of main
 1534 yard/src/ports/git/live/plumbing.rs
+# t-909: grew 1748 -> 1766 lines: main's growth merged with the fake's refusal of a workflow-editing PR's merge
+1766 yard/src/ports/github/fake.rs
