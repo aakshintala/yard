@@ -1,0 +1,20 @@
+# cargo-nextest's settings for this workspace. CI runs the suite with
+# `--profile ci`: every test runs whatever fails, and the results, with each
+# test's time, are written as JUnit XML to target/nextest/ci/junit.xml, which
+# CI uploads as an artifact.
+[profile.ci]
+fail-fast = false
+
+[profile.ci.junit]
+path = "junit.xml"
+
+# The longest tests start first, so the rest run beside them and none starts
+# late and finishes last: the screen compares of every System read, and the
+# three live tests, which each build yardd. Priorities need nextest 0.9.91.
+[[profile.ci.overrides]]
+filter = "test(=ui::system_tests::each_read_is_drawn_on_the_phone_and_the_mac_light_and_dark)"
+priority = 100
+
+[[profile.ci.overrides]]
+filter = "test(/^live_tests::/)"
+priority = 90
