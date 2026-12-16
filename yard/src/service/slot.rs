@@ -159,7 +159,14 @@ fn restored_within(
 ) -> Option<Duration> {
     let deadline = std::time::Instant::now() + bound;
     loop {
-        if !shared.lock().awaiting.contains(host) {
+        // The review worker is not in `awaiting`: its holds are restored as it
+        // registers, before its connection is inserted (worker.md 6a), so it
+        // is restored once a connection to it is there.
+        let restored = match host == crate::store::REVIEW_WORKER {
+            true => shared.workers.get(host).is_some(),
+            false => !shared.lock().awaiting.contains(host),
+        };
+        if restored {
             return Some(deadline.saturating_duration_since(std::time::Instant::now()));
         }
         let left = deadline.saturating_duration_since(std::time::Instant::now());
@@ -515,6 +522,18 @@ mod tests {
         (id, job.key)
     }
 
+    /// Registers a worker connection for `host`, as its register leaves one.
+    fn connect(shared: &Shared, host: &str) -> std::net::TcpStream {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let stream = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let peer = listener.accept().unwrap().0;
+        let connection = Arc::new(crate::ports::job_runner::remote::Connection::new(
+            host, stream,
+        ));
+        assert!(shared.workers.insert(connection));
+        peer
+    }
+
     fn never() -> impl FnMut() -> bool {
         || false
     }
@@ -645,6 +664,7 @@ mod tests {
             .unwrap();
         let review = crate::store::REVIEW_WORKER;
         shared.slots(review).set_cap(1);
+        let _peer = connect(&shared, review);
         let taken = take(
             &config,
             &store,
@@ -1120,6 +1140,40 @@ mod tests {
         .unwrap();
         assert!(taken.value.get("slot").is_none(), "{:?}", taken.value);
         assert_eq!(shared.slots(&host).in_use(), 0);
+    }
+
+    /// After a restart the review worker's holds are restored as it registers;
+    /// a take before then gets no slot (t-922), and one after does.
+    #[test]
+    fn a_take_on_the_review_worker_before_it_registers_gets_no_slot() {
+        let config = config(Path::new("/tmp/yard-none"));
+        let (store, _) = store();
+        let shared = Shared::new(1);
+        let host = config.service.host.clone();
+        let id = ticket(&store, "t", &[]).id;
+        let run = store.start_run(id, &host).unwrap();
+        let job = store.new_job(run, id, JobKind::Verify).unwrap().key;
+        store
+            .order_review(&job, &crate::types::CommitSha("a".repeat(40)))
+            .unwrap();
+        let review = crate::store::REVIEW_WORKER;
+        shared.slots(review).set_cap(1);
+        let ask = || {
+            take(
+                &config,
+                &store,
+                &shared,
+                id,
+                &job,
+                Duration::ZERO,
+                &mut never(),
+            )
+        };
+        let before = ask().unwrap();
+        assert!(before.value.get("slot").is_none(), "{:?}", before.value);
+        assert_eq!(shared.slots(review).in_use(), 0);
+        let _peer = connect(&shared, review);
+        assert_eq!(ask().unwrap().value["slot"], 1);
     }
 
     /// A kept hold of a slot run, as a restart finds it.
