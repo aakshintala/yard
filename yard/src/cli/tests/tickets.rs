@@ -2167,3 +2167,61 @@ fn a_lane_wired_by_yardd_asks_the_yard_beside_it_for_credentials() {
     assert_eq!(wired("yard"), Some(bin.join("yard")));
     let _ = std::fs::remove_file(&key);
 }
+
+/// `ticket close --into` through the command: the flake ticket's test is
+/// tracked on the target, so two later sightings file nothing and are noted
+/// there, and the close records the target as `into`.
+#[test]
+fn closing_a_flake_ticket_into_another_files_nothing_on_later_sightings() {
+    use crate::store::Held;
+    use std::time::Duration;
+
+    let world = World::new("close-into-flake");
+    world.new_ticket("Work", &[]);
+    world.new_ticket("Flaky test: a", &[]);
+    world.new_ticket("Covers it", &[]);
+    let lease = Duration::from_secs(60);
+    world.store.claim(TicketId(1), "lane-a", lease).unwrap();
+
+    let closed = world
+        .yard(&[
+            "ticket", "close", "t-2", "--into", "t-3", "--note", "Covered.", "--by", "surveyor",
+        ])
+        .unwrap();
+    assert_eq!(closed.text, "t-2 closed");
+    let events = world.store.events(TicketId(2)).unwrap();
+    let asked = events.iter().find(|e| e.name == "close.requested").unwrap();
+    assert_eq!(asked.payload["into"], json!(TicketId(3)));
+
+    for commit in ["c1", "c2"] {
+        let held = Held {
+            ticket: TicketId(1),
+            holder: "lane-a",
+            lease,
+        };
+        let new = crate::store::NewTicket {
+            github_issue: None,
+            repo: "example/widgets".to_string(),
+            title: "Flaky test: a".to_string(),
+            body: String::new(),
+            kind: crate::store::TicketKind::Task,
+            internal: false,
+            tier: crate::types::Tier::Normal,
+            blocked_by: vec![],
+        };
+        let file = [("a".to_string(), new)];
+        let seen = [(
+            "flake.seen".to_string(),
+            json!({"test": "a", "commit": commit}),
+        )];
+        let filed = world
+            .store
+            .file_seen_before(held, "flake.seen", "flake.filed", &file, &seen)
+            .unwrap();
+        assert!(filed.is_empty());
+    }
+    let noted = world.store.events(TicketId(3)).unwrap();
+    let noted = noted.iter().filter(|e| e.name == "flake.sighted").count();
+    assert_eq!(noted, 2);
+    assert!(world.store.ticket(TicketId(4)).is_err());
+}

@@ -267,12 +267,31 @@ impl Store {
             tests.push(test.to_string());
         }
         for test in tests {
-            if self.flake_ticket(&test)? == Some(id) {
+            // The test is the source's while it is the current flake ticket,
+            // or while the source's own earlier `--into` handed it over (a
+            // close still under way, repeated with another target).
+            if self.flake_ticket(&test)? == Some(id) || self.handed_over_by(&test, id)? {
                 let filed = json!({ "test": test, "ticket": into, "from": id });
                 self.append_event(id, "flake.filed", &filed)?;
             }
         }
         Ok(())
+    }
+
+    /// Whether the newest filing of `test` is a hand-over from `id`.
+    fn handed_over_by(&self, test: &str, id: TicketId) -> Result<bool, StoreError> {
+        let from: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT json_extract(payload, '$.from') FROM events
+                 WHERE name = 'flake.filed' AND json_extract(payload, '$.test') = ?1
+                 ORDER BY seq DESC LIMIT 1",
+                [test],
+                |row| row.get(0),
+            )
+            .optional()?
+            .flatten();
+        Ok(from.is_some_and(|from| from == id.to_string()))
     }
 
     /// Open `ticket` again when it has just closed [`QUIET`] and a flake was

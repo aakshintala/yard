@@ -1006,6 +1006,31 @@ mod tests {
         );
     }
 
+    /// A close still under way, asked again `--into` another ticket, moves
+    /// the test to the newer target.
+    #[test]
+    fn a_repeated_close_into_another_ticket_moves_the_test_to_it() {
+        let (store, _) = store();
+        let (old, sight) = filed_flake(&store);
+        let first = ticket(&store, "first", &[]).id;
+        let second = ticket(&store, "second", &[]).id;
+        // Placed on a host: its close is asked for, not done at once.
+        store.append_event(old, "placed", &json!({})).unwrap();
+
+        close_into(&store, old, first).unwrap();
+        assert_eq!(store.ticket(old).unwrap().state, TicketState::Open);
+        assert_eq!(store.flake_ticket("a").unwrap(), Some(first));
+        close_into(&store, old, second).unwrap();
+
+        assert_eq!(store.flake_ticket("a").unwrap(), Some(second));
+        assert!(sight("c3").is_empty());
+        let on = |t| {
+            let events = store.events(t).unwrap();
+            events.iter().filter(|e| e.name == "flake.sighted").count()
+        };
+        assert_eq!((on(first), on(second)), (0, 1));
+    }
+
     /// `--into` refuses the ticket itself, a closed target and a target of
     /// another repo, and writes nothing then.
     #[test]
