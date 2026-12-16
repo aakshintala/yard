@@ -1513,10 +1513,27 @@ impl Runner {
                 GitCall::Bundle {
                     repo,
                     outgoing,
+                    kept: true,
+                    ..
+                } => json(serde_json::to_value(
+                    git.bundle_kept(&repo, ticket, outgoing)?,
+                )),
+                GitCall::Bundle {
+                    repo,
+                    outgoing,
                     whole,
+                    kept: false,
                 } => json(serde_json::to_value(
                     git.bundle_with(&repo, ticket, outgoing, whole)?,
                 )),
+                GitCall::BundlePart { repo, offset } => {
+                    json(serde_json::to_value(git.bundle_part(
+                        &repo,
+                        ticket,
+                        offset,
+                        crate::ports::git::live::bundle::BUNDLE_PART_MAX,
+                    )?))
+                }
                 GitCall::ClosedWorkflows { repo } => {
                     json(serde_json::to_value(git.closed_workflows(&repo, ticket)?))
                 }

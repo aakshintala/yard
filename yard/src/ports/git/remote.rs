@@ -35,6 +35,18 @@ pub struct RemoteGit {
     pub lane_token: LaneToken,
 }
 
+/// The lock that serializes whole park-bundle transfers of one ticket on one host.
+pub(crate) fn transfer_lock(host: &str, ticket: TicketId) -> Arc<std::sync::Mutex<()>> {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    static LOCKS: OnceLock<Mutex<HashMap<String, Arc<Mutex<()>>>>> = OnceLock::new();
+    let mut locks = LOCKS
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    locks.entry(format!("{host}/{ticket}")).or_default().clone()
+}
+
 impl RemoteGit {
     /// Send `call` about `ticket` and read the method's return value.
     fn call<T: DeserializeOwned>(&self, ticket: TicketId, call: GitCall) -> Result<T, PortError> {
@@ -468,21 +480,60 @@ impl Git for RemoteGit {
     }
 
     /// The worker hands a `bundle` call to its runner, which writes the
-    /// bundle with the lane's token; it pushes nothing.
+    /// bundle with the lane's token; it pushes nothing. The runner keeps the
+    /// bundle and it comes back in parts (`bundle_part`): one reply holding
+    /// it whole could pass the cap on a worker's line.
     fn park_bundle(
         &self,
         repo: &str,
         ticket: TicketId,
         outgoing: super::live::bundle::Outgoing,
     ) -> Result<Option<super::live::bundle::Bundled>, PortError> {
-        let repo = repo.to_string();
-        self.call(
-            ticket,
-            GitCall::Bundle {
-                repo,
-                outgoing,
-                whole: true,
-            },
-        )
+        use base64::Engine;
+        use base64::engine::general_purpose::STANDARD;
+        // The runner keeps one file per ticket, so one transfer at a time
+        // per ticket: a second would replace the file or delete it under the
+        // first.
+        let transfer = transfer_lock(&self.host, ticket);
+        let _transfer = transfer.lock().unwrap_or_else(|e| e.into_inner());
+        let call = GitCall::Bundle {
+            repo: repo.to_string(),
+            outgoing,
+            whole: true,
+            kept: true,
+        };
+        let Some(mut bundled) = self.call::<Option<super::live::bundle::Bundled>>(ticket, call)?
+        else {
+            return Ok(None);
+        };
+        let Some(bytes) = bundled.bytes.take() else {
+            return Ok(Some(bundled));
+        };
+        let mut data = Vec::new();
+        loop {
+            let part: super::live::bundle::BundlePart = self.call(
+                ticket,
+                GitCall::BundlePart {
+                    repo: repo.to_string(),
+                    offset: data.len() as u64,
+                },
+            )?;
+            let read = STANDARD
+                .decode(&part.data)
+                .map_err(|e| failed(format!("a part of {ticket}'s bundle: {e}")))?;
+            let empty = read.is_empty();
+            data.extend(read);
+            if part.eof || empty || data.len() as u64 > bytes {
+                break;
+            }
+        }
+        if data.len() as u64 != bytes {
+            return Err(failed(format!(
+                "{ticket}'s bundle came to {} bytes in parts, not the {bytes} written",
+                data.len()
+            )));
+        }
+        bundled.bundle = Some(STANDARD.encode(data));
+        Ok(Some(bundled))
     }
 }
