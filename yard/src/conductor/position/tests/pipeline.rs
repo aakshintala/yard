@@ -890,10 +890,11 @@ fn a_job_node_renamed_with_its_brief_kept_is_gone() {
 }
 
 /// A ticket placed at the repair, whose repair job ended done and whose
-/// check then passed, goes on to publish: the placement is not read again
-/// as a reason to run the check.
+/// check then passed, goes on to review (a ticket never pushed is reviewed
+/// before its first push): the placement is not read again as a reason to
+/// run the check.
 #[test]
-fn a_ticket_placed_at_repair_moves_on_to_publish_once_its_check_passes() {
+fn a_ticket_placed_at_repair_moves_on_to_review_once_its_check_passes() {
     let mut events = built_to("c1");
     events.push(Event::TicketPlaced {
         node: "repair".to_string(),
@@ -910,5 +911,5 @@ fn a_ticket_placed_at_repair_moves_on_to_publish_once_its_check_passes() {
         commit: sha("c2"),
         receipt: None,
     });
-    assert_eq!(walked(Pipeline::default_pipeline(), &events), Step::Push);
+    assert_eq!(walked(Pipeline::default_pipeline(), &events), Step::Review);
 }
