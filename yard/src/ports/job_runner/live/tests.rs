@@ -1724,7 +1724,6 @@ fn the_check_does_not_inherit_the_runners_environment() {
         .start("t-3-check-1-1", &setup.spec(JobKind::Check))
         .unwrap();
     assert_eq!(runner.wait(&job).unwrap(), JobState::Succeeded);
-
     let log = fs::read_to_string(runner.result(&job).unwrap().log).unwrap();
     let names: Vec<&str> = log
         .lines()
@@ -1752,6 +1751,7 @@ fn the_check_does_not_inherit_the_runners_environment() {
         "CARGO_PKG_NAME",
         "TMPDIR",
         "YARD_WORKTREE",
+        "YARD_CHECK_ID",
     ];
     for name in names {
         assert!(

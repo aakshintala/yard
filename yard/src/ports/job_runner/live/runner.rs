@@ -392,6 +392,8 @@ impl LiveJobRunner {
     ) -> Result<Command, PortError> {
         let tmp = self.config.check_tmp.join(key);
         let mut command = self.supervisor(dir);
+        // The supervisor ends the check once this process is not its parent.
+        command.arg("--runner").arg(std::process::id().to_string());
         command
             .arg("--cwd")
             .arg(cwd)
@@ -619,6 +621,25 @@ impl LiveJobRunner {
         // An empty lock names no supervisor: there is no session to stop.
         if !session_stopped && read(&exit)?.is_none() && !lock.trim().is_empty() {
             stop_session(lock)?;
+        }
+        // A check's process that left the session carries its mark (t-755).
+        if !model && !session_stopped {
+            if let Some(cgroup) = CheckCgroup::find(dir.as_os_str()) {
+                let left = cgroup.kill(STOP_WAIT);
+                if !left.is_empty() {
+                    eprintln!("yard: {key}: still running in the check's cgroup: {left:?}");
+                }
+            }
+            match kill_marked(dir.as_os_str(), STOP_WAIT, None) {
+                Ok(left) => {
+                    if let Some(note) = left.note() {
+                        eprintln!("yard: {key}: {note}");
+                    }
+                }
+                Err(error) => {
+                    eprintln!("yard: {key}: could not look for what the check started: {error}")
+                }
+            }
         }
         // A model job's harness ran in the supervisor's session: nothing
         // else to stop. A token file it left, killed before it removed it,
