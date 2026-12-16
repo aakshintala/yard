@@ -443,6 +443,65 @@ fn a_commit_already_on_the_base_branch_is_still_bundled() {
     assert_eq!(git_out(&fresh, &["rev-parse", "refs/heads/got"]), commit.0);
 }
 
+/// t-816: a remote job's build edits a workflow; GitHub refuses any push of
+/// it from a token without `workflows`, to the wip ref too. The ticket parks
+/// `workflow_edit` at the push, and its head must then be in yardd's own
+/// clone as `refs/yard/parked/<branch>` (D-816-1), so an approved push needs
+/// no access to the worker host. Today nothing saves it: the head exists
+/// only in the worker's worktree.
+#[test]
+fn a_workflow_edit_park_on_a_remote_worker_leaves_its_head_in_yardds_clone() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let harness = FAKE_CLAUDE.replace(
+        "echo built > widget.txt",
+        "echo built > widget.txt; mkdir -p .github/workflows; echo 'on: push' > .github/workflows/ci.yml",
+    );
+    let lane = Lane::open("parked-save", "test -f widget.txt", &harness, false);
+    // GitHub's refusal of a workflow change from a token without `workflows`.
+    let hook = lane.dir.join("remote.git/hooks/pre-receive");
+    let script = "#!/bin/sh\nwhile read old new ref; do\n  \
+        if git diff --name-only refs/heads/main \"$new\" | grep -q '^.github/workflows/'; then\n    \
+        echo 'refusing to allow an App to create or update workflow without workflows permission' >&2\n    \
+        exit 1\n  fi\ndone\n";
+    fs::write(&hook, script).unwrap();
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+
+    lane.pass();
+
+    let names = lane.names();
+    assert!(
+        names.contains(&"push.held".to_string()),
+        "the push is held: {names:?}"
+    );
+    let held = lane.payload("push.held");
+    let head = held["commit"].as_str().unwrap().to_string();
+    let branch = held["branch"].as_str().unwrap().to_string();
+    // The job-end save to the wip ref was refused, as parks.md section 3 says.
+    assert!(names.contains(&"wip.failed".to_string()), "{names:?}");
+    // The wip ref still holds an earlier head, never the parked one.
+    let wip = git_out(
+        &lane.dir.join("remote.git"),
+        &[
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            &format!("refs/yard/wip/{branch}"),
+        ],
+    );
+    assert_ne!(wip, head, "the wip ref holds the parked head");
+
+    // yardd's clone holds the parked head under `refs/yard/parked/<branch>`.
+    let clone = lane.config.clones.join(REPO);
+    let parked = format!("refs/yard/parked/{branch}");
+    assert_eq!(
+        git_out(&clone, &["rev-parse", "--verify", "--quiet", &parked]),
+        head,
+        "yardd's clone ({}) has no {parked}",
+        clone.display()
+    );
+}
+
 #[test]
 fn a_bundle_over_the_message_cap_still_reaches_the_taker() {
     // 13 MiB that does not compress, in the parked commit: base64 puts one

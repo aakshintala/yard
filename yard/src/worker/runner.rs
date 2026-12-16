@@ -1492,9 +1492,10 @@ impl Runner {
                     repo,
                     outgoing,
                     whole,
+                    entire,
                     kept: false,
                 } => json(serde_json::to_value(
-                    git.bundle_with(&repo, ticket, outgoing, whole)?,
+                    git.bundle_with(&repo, ticket, outgoing, whole, entire)?,
                 )),
                 GitCall::BundlePart { repo, offset } => {
                     json(serde_json::to_value(git.bundle_part(

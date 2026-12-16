@@ -604,6 +604,7 @@ impl Worker {
                 repo: repo.to_string(),
                 outgoing,
                 whole: false,
+                entire: false,
                 kept: false,
             };
             let message = Message::Git {
