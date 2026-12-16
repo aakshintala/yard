@@ -12,10 +12,10 @@ use crate::ports::github::GitHub;
 use crate::store::{EventRow, Store, StoreError};
 use crate::types::{CommitSha, PrNumber, TicketId};
 
-/// Adopt the head of the ticket's worktree as its pushed head and let the
+/// Adopt the PR's head on GitHub as the ticket's pushed head and let the
 /// ticket run again. Allowed only when the last record is a `head_moved`
-/// park, the worktree is clean, and its head is the PR's head on GitHub and
-/// descends from the last pushed commit, or, with `rewritten`, does not: a
+/// park, the worktree is clean and is at that head, or is moved to it (see
+/// [`verify`]), and the head descends from the last pushed commit, or, with `rewritten`, does not: a
 /// branch whose history was rewritten after review. `rewritten` permits a
 /// rewrite and claims none: a head that descends adopts as without it, and
 /// `head.adopted` records `rewritten: false`. Appends `head.adopted` and
@@ -104,9 +104,13 @@ fn head_moved_park(ticket: TicketId, rows: &[EventRow]) -> Result<(), String> {
     }
 }
 
-/// The worktree's head, and whether it descends from the last pushed commit,
-/// when the worktree is clean, the head is the PR's head on GitHub, and it
-/// descends or `rewritten` permits one that does not; else the refusal.
+/// The PR's head on GitHub, and whether it descends from the last pushed
+/// commit, when the worktree is clean, the head descends or `rewritten`
+/// permits one that does not, and the worktree is at that head; else the
+/// refusal. A head pushed from another clone is not in the worktree: when it
+/// descends from the worktree's head, or `rewritten` is given and the
+/// worktree's head holds nothing that was not pushed, the clean worktree is
+/// moved to it (fetched by `is_ancestor`, then `reset`) before the last read.
 /// The worktree is read last, after GitHub and the fetch `is_ancestor` makes,
 /// so an edit or a commit made while those wait is seen. One made after this
 /// last read is the next pass's to catch, as on any head: a commit is
@@ -125,15 +129,26 @@ fn verify(
     let refused = |reason: String| ConductorError::Store(StoreError::Refused { ticket, reason });
     let head = git.current_head(worktree)?;
     let shown = github.fetch_pr(repo, pr)?.head;
-    if shown != head {
-        return Err(refused(format!(
-            "the worktree's head {head} is not the pull request's head {shown} on GitHub"
-        )));
+    let follow = shown != head;
+    if follow && !git.is_ancestor(worktree, &head, &shown)? {
+        if !rewritten {
+            return Err(refused(format!(
+                "the worktree's head {head} is not the pull request's head {shown} on GitHub, \
+                 and {shown} does not descend from it; give --rewritten to reset the worktree \
+                 to a branch whose history was rewritten"
+            )));
+        }
+        if !git.is_ancestor(worktree, &head, pushed)? {
+            return Err(refused(format!(
+                "the worktree's head {head} is not the pull request's head {shown} on GitHub \
+                 and holds commits never pushed; resetting the worktree would drop them"
+            )));
+        }
     }
-    let descends = git.is_ancestor(worktree, pushed, &head)?;
+    let descends = git.is_ancestor(worktree, pushed, &shown)?;
     if !descends && !rewritten {
         return Err(refused(format!(
-            "the head {head} does not descend from the last pushed commit {pushed}; \
+            "the head {shown} does not descend from the last pushed commit {pushed}; \
              give --rewritten to adopt a branch whose history was rewritten"
         )));
     }
@@ -143,11 +158,14 @@ fn verify(
             worktree.path.display()
         )));
     }
+    if follow {
+        git.reset(worktree, &shown)?;
+    }
     let now = git.current_head(worktree)?;
-    if now != head {
+    if now != shown {
         return Err(refused(format!(
-            "the worktree's head moved from {head} to {now} while it was checked"
+            "the worktree's head moved from {shown} to {now} while it was checked"
         )));
     }
-    Ok((head, descends))
+    Ok((shown, descends))
 }

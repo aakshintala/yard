@@ -113,6 +113,40 @@ fn a_rebased_branch_is_adopted_with_rewritten_and_both_reviews_run_on_it_again()
 }
 
 #[test]
+fn a_rewritten_branch_pushed_from_another_clone_resets_the_worktree_to_it() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world.github.open_with(CheckState::Pending);
+    assert!(matches!(world.run(ticket).outcome, Outcome::Wait { .. }));
+    // A role rebases the branch in its own clone and pushes r1: GitHub shows
+    // it, the lane's worktree is still at the pushed c1.
+    let rebased = sha("r1");
+    let pending = FakeGitHub::snapshot(&rebased, CheckState::Pending);
+    world.github.set_pr(PrNumber(1), pending).unwrap();
+    let Outcome::Park(report) = world.run(ticket).outcome else {
+        panic!("expected a park");
+    };
+    assert_eq!(report.reason, ParkReason::HeadMoved);
+    let worktree = world.git.worktree(REPO, ticket).unwrap();
+
+    // Without the flag the worktree is left where it is.
+    let before = world.record(ticket);
+    assert!(adopt_as(&world, ticket, false).is_err());
+    assert_eq!(world.record(ticket), before);
+    assert_eq!(world.git.current_head(&worktree).unwrap(), sha("c1"));
+
+    world.git.leave_unchanged_for(2);
+    assert_eq!(
+        adopt_as(&world, ticket, true).unwrap(),
+        ["head.adopted", "unparked"]
+    );
+    assert_eq!(world.git.current_head(&worktree).unwrap(), rebased);
+    let payload = adopted(&world, ticket);
+    assert_eq!(payload["commit"], "r1");
+    assert_eq!(payload["rewritten"], true);
+}
+
+#[test]
 fn rewritten_on_a_head_that_descends_adopts_as_without_it() {
     let world = World::new();
     // c2 is committed on c1 in the worktree and pushed by hand.

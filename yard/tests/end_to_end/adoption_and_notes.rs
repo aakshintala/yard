@@ -210,9 +210,20 @@ fn a_build_that_changes_nothing_on_a_branch_with_a_commit_records_that_head() {
 /// commit the record never pushed and not an ancestor of c1: the next pass
 /// parks it `head_moved`. The worktree is clean.
 fn parked_head_moved(world: &World, head: &CommitSha) -> TicketId {
+    parked_on(world, |_| head.clone()).0
+}
+
+/// [`parked_head_moved`] on a commit pushed from another clone on top of the
+/// pushed c1: the PR shows it, the worktree is still at c1.
+fn parked_pushed_from_outside(world: &World) -> (TicketId, CommitSha) {
+    parked_on(world, |world| world.git.commit_from_outside())
+}
+
+fn parked_on(world: &World, head: impl FnOnce(&World) -> CommitSha) -> (TicketId, CommitSha) {
     let ticket = world.ticket(TicketKind::Task, &[]);
     world.github.open_with(CheckState::Pending);
     assert!(matches!(world.run(ticket).outcome, Outcome::Wait { .. }));
+    let head = &head(world);
     let shows = FakeGitHub::snapshot(head, CheckState::Passed);
     world.github.set_pr(PrNumber(1), shows).unwrap();
     let Outcome::Park(report) = world.run(ticket).outcome else {
@@ -220,7 +231,7 @@ fn parked_head_moved(world: &World, head: &CommitSha) -> TicketId {
     };
     assert_eq!(report.reason, ParkReason::HeadMoved);
     world.git.leave_unchanged();
-    ticket
+    (ticket, head.clone())
 }
 
 fn adopt(world: &World, ticket: TicketId) -> Result<Vec<String>, ConductorError> {
@@ -306,12 +317,38 @@ fn an_adopted_hand_push_is_checked_waits_on_ci_is_reviewed_and_merges() {
 }
 
 #[test]
-fn an_adoption_is_refused_when_the_worktree_head_is_not_the_pr_head() {
+fn an_adoption_is_refused_when_the_pr_head_does_not_descend_from_the_worktree_head() {
     let world = World::new();
-    let outside = world.git.commit_from_outside();
-    let ticket = parked_head_moved(&world, &outside);
-    // The worktree is still at c1; GitHub shows the outside c2.
-    adoption_refused(&world, ticket, "is not the pull request's head");
+    // GitHub shows x1, which does not descend from the worktree's c1.
+    let elsewhere = sha("x1");
+    let ticket = parked_head_moved(&world, &elsewhere);
+    adoption_refused(&world, ticket, "does not descend from it");
+    let worktree = world.git.worktree(REPO, ticket).unwrap();
+    assert_eq!(world.git.current_head(&worktree).unwrap(), sha("c1"));
+}
+
+#[test]
+fn a_dirty_worktree_is_not_moved_to_a_head_pushed_from_another_clone() {
+    let world = World::new();
+    let (ticket, _) = parked_pushed_from_outside(&world);
+    // `changed` answers true: the worktree holds an edit.
+    world.git.leave_unchanged_for(0);
+    adoption_refused(&world, ticket, "uncommitted changes");
+    let worktree = world.git.worktree(REPO, ticket).unwrap();
+    assert_eq!(world.git.current_head(&worktree).unwrap(), sha("c1"));
+}
+
+#[test]
+fn a_head_pushed_from_another_clone_is_adopted_and_the_worktree_follows() {
+    let world = World::new();
+    // A role pushes c2, a descendant of c1, from its own clone: the PR shows
+    // it, the lane's worktree is still at c1.
+    let (ticket, outside) = parked_pushed_from_outside(&world);
+    assert_eq!(outside, sha("c2"));
+    world.git.leave_unchanged_for(2);
+    assert_eq!(adopt(&world, ticket).unwrap(), ["head.adopted", "unparked"]);
+    let worktree = world.git.worktree(REPO, ticket).unwrap();
+    assert_eq!(world.git.current_head(&worktree).unwrap(), outside);
 }
 
 #[test]
