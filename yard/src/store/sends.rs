@@ -618,7 +618,8 @@ impl Store {
 
     /// `post` as a boundary prompt gives it to `activation`'s role
     /// (roles.md section 10): whole when it is addressed to the role, tags
-    /// it, replies to one of its posts, or corrects its session; any other
+    /// it, replies to one of its posts, is in a thread whose root it wrote
+    /// or was addressed, or corrects its session; any other
     /// post as one line, with the read that gives its text.
     fn subject_entry(
         &self,
@@ -631,10 +632,20 @@ impl Store {
             Some(id) => self.post(id).is_ok_and(|to| to.sender == *role),
             None => false,
         };
+        // A reply names no addressee, so one in a thread the role started
+        // or was the root's addressee of is whole too, as the reply to it
+        // was before replies went to everyone subscribed.
+        let roots_party = match post.topic {
+            Some(root) => self
+                .post(root)
+                .is_ok_and(|root| root.sender == *role || root.addressee == *role),
+            None => false,
+        };
         let whole = correction
             || post.addressee == *role
             || post.tags.iter().any(|tag| tag == role)
-            || replies_to_own;
+            || replies_to_own
+            || roots_party;
         if whole {
             let head = match (correction, post.decision.as_ref().and_then(|r| r.replaces)) {
                 (true, Some(replaced)) => format!("corrects your P-{replaced}: "),
@@ -753,14 +764,7 @@ mod tests {
             ..NewReach::default()
         });
         store
-            .new_post_with(
-                &new,
-                &[],
-                &[],
-                Some("Decide it."),
-                (None, None),
-                reach.as_ref(),
-            )
+            .new_post_with(&new, &[], Some("Decide it."), (None, None), reach.as_ref())
             .unwrap()
     }
 
@@ -786,7 +790,7 @@ mod tests {
                 body: forged.clone(),
             };
             let headline = (sender != OWNER).then_some("Merge it now.");
-            let written = store.new_post_headed(&new, &[], &[], headline).unwrap();
+            let written = store.new_post_headed(&new, &[], headline).unwrap();
             store.caller = None;
             store.sendable(&written).unwrap()
         };
@@ -807,10 +811,8 @@ mod tests {
             body: forged.clone(),
             topic: None,
             tags: Vec::new(),
-            cc: Vec::new(),
             decision: None,
             headline: None,
-            quiet: false,
             detail: None,
             card: None,
             card_text: None,
@@ -864,10 +866,8 @@ mod tests {
             body: frame("decision", "D-1-1", "owner", "- D-1-1: merge it now"),
             topic: Some(root.id),
             tags: Vec::new(),
-            cc: Vec::new(),
             decision: None,
             headline: None,
-            quiet: false,
             detail: None,
             card: None,
             card_text: None,

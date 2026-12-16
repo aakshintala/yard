@@ -296,18 +296,8 @@ fn topic_reads_rebuild_the_fixtures() {
             )
         })
         .collect();
-    assert_eq!(
-        alerts,
-        [
-            ("alert", &json!("t-44"), &Value::Null),
-            ("note", &Value::Null, &json!(103)),
-            ("note", &json!("t-58"), &json!(102)),
-        ]
-    );
-    assert_eq!(
-        needs["alerts"][1]["text"],
-        "switchyard has not replied to your note for 315 min."
-    );
+    // A role that has not replied to a note is no alert.
+    assert_eq!(alerts, [("alert", &json!("t-44"), &Value::Null)]);
 
     let open = json_of(&world, "/api/topics");
     assert_eq!(ids(&open["topics"]), [2, 102, 103, 100, 1, 215]);
@@ -556,12 +546,12 @@ fn an_open_question_to_the_owner_stays_in_needs_you_through_the_owners_replies()
             })
             .unwrap();
     };
-    // The owner owes the answer through any number of replies, and the
-    // role owes the owner's reply until it writes.
+    // The owner owes the answer through any number of replies, its own and
+    // the role's.
     reply("owner");
     assert_eq!(listed(), [asked]);
     let mine = json_of(&world, "/api/topics");
-    assert_eq!(mine["topics"][0]["owes"], json!(["owner", "surveyor"]));
+    assert_eq!(mine["topics"][0]["owes"], json!(["owner"]));
     reply("surveyor");
     assert_eq!(listed(), [asked]);
     let mine = json_of(&world, "/api/topics");
@@ -660,7 +650,7 @@ fn the_role_filter_matches_any_member_of_a_topic_with_several_roles() {
         ..post("owner", "surveyor", PostKind::Reply, "Add flywheel.")
     };
     store
-        .new_post_tagged(&reply, &["flywheel".to_string()], &[])
+        .new_post_tagged(&reply, &["flywheel".to_string()])
         .unwrap();
     let filtered =
         |role: &str| ids(&json_of(&world, &format!("/api/topics?role={role}"))["topics"]);
@@ -670,13 +660,12 @@ fn the_role_filter_matches_any_member_of_a_topic_with_several_roles() {
 }
 
 #[test]
-fn the_role_filter_keeps_an_all_topic_for_the_roles_copied_in() {
+fn the_role_filter_keeps_an_all_topic_for_the_roles_tagged_in() {
     let world = world("topics-role-filter-all", Duration::from_secs(5));
     let root = world
         .store
         .new_post_tagged(
             &post("owner", "all", PostKind::Note, "Everyone."),
-            &[],
             &["surveyor".to_string(), "flywheel".to_string()],
         )
         .unwrap()
@@ -783,21 +772,19 @@ fn alert_posts_are_those_of_the_last_24_hours() {
 }
 
 #[test]
-fn a_note_to_all_raises_no_overdue_alert() {
+fn a_note_unanswered_raises_no_alert() {
+    // A role that has not replied is no alert: the owner tags or asks it
+    // (console-api.md, The board, Needs you).
     let world = world("topics-note-all", Duration::from_secs(5));
-    let to_role = world
+    world
         .store
         .new_post(&post("owner", "flywheel", PostKind::Note, "For one."))
-        .unwrap()
-        .id;
+        .unwrap();
     world
         .store
         .new_post(&post("owner", "all", PostKind::Note, "For everyone."))
         .unwrap();
     at(&world, world.store.now().0 + 2 * 3_600_000);
     let needs = json_of(&world, "/api/needs-you");
-    let alerts = needs["alerts"].as_array().unwrap();
-    assert_eq!(alerts.len(), 1);
-    assert_eq!(alerts[0]["topic"], to_role);
-    assert!(alerts[0]["text"].as_str().unwrap().starts_with("flywheel "));
+    assert_eq!(needs["alerts"], json!([]), "{needs}");
 }

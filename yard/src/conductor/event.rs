@@ -612,6 +612,11 @@ pub enum Event {
     /// After merge, third sub-step: the worktree and its build output are gone.
     #[serde(rename = "after_merge.worktree_removed")]
     WorktreeRemoved { path: std::path::PathBuf },
+    /// After merge, before the branch's delete removes its wip ref: that ref
+    /// held a save the pushed head lacks. Recorded with the ticket's note, so
+    /// a retry after the delete still has the commit and notes nothing twice.
+    #[serde(rename = "after_merge.save_unused")]
+    SaveUnused { commit: CommitSha },
     /// After merge, the remote lane branch is gone.
     #[serde(rename = "after_merge.branch_deleted")]
     BranchDeleted { branch: String },
@@ -977,6 +982,21 @@ impl Event {
             _ => Ok(event),
         }
     }
+}
+
+/// A ticket in `wait_ci` parked so a red main's fix takes its lane:
+/// `{by, for}` (ci-throughput.md, section 6).
+pub const TICKET_EVICTED: &str = "ticket.evicted";
+/// A run of this ticket's PR cancelled to free a runner for a red main's
+/// fix: `{run, attempt, for}`. The run gives no verdict until requeued.
+pub const CI_CANCELLED_FOR_FIX: &str = "ci.cancelled_for_fix";
+/// A run cancelled for a fix, started again: `{run, attempt, for}`.
+pub const CI_REQUEUED: &str = "ci.requeued";
+
+/// Whether `name` is one of yardd's notes on a red main's fix going first.
+/// They are yardd's, not the ticket's: they neither join nor break a run.
+pub fn is_fix_first_note(name: &str) -> bool {
+    [TICKET_EVICTED, CI_CANCELLED_FOR_FIX, CI_REQUEUED].contains(&name)
 }
 
 /// The host and source of a sighting CI made, and of one recorded before

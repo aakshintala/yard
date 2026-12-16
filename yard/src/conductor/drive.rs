@@ -57,6 +57,7 @@ mod close;
 mod conditions;
 mod dispatch;
 mod filing;
+mod fix_cancel;
 mod forms;
 mod generated;
 mod merging;
@@ -112,6 +113,9 @@ pub struct Config {
     /// How many days a passed check's receipt answers a check of the same
     /// tree on this host; 0 uses none (pipeline.md section 5).
     pub receipt_days: u32,
+    /// The repo's keys on cancelling other PRs' CI for a red main's fix
+    /// (ci-throughput.md, section 6).
+    pub fix_cancel: crate::config::FixCancel,
     /// The repo's `merge_check`: a command the merge step runs on the
     /// pushed head merged with main before it merges. `None`: none runs.
     pub merge_check: Option<String>,
@@ -142,6 +146,8 @@ pub struct Config {
     pub pipelines: super::pipeline_load::RepoPipelines,
     /// The repo's `pr.md` (descriptions.md, section 7): the PR body's shape.
     pub pr_template: crate::templates::PrTemplate,
+    /// The repo's `pr_title` and `commit_message` (repos.md section 2).
+    pub subjects: crate::subjects::Subjects,
     /// The briefs this repo's jobs read (repos.md, "A repo's own briefs"),
     /// for the job-facing text the conductor adds to a brief.
     pub briefs: crate::briefs::Briefs,

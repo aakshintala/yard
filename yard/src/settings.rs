@@ -71,9 +71,8 @@ const GIB: i64 = 1024 * MIB;
 /// The `[console]` keys, set only when the file has a `[console]` table.
 /// `files_max_total_bytes` is also at least `file_max_bytes` in force,
 /// which the merged check holds ([`merged`]).
-const CONSOLE: [(&str, Bound); 8] = [
+const CONSOLE: [(&str, Bound); 7] = [
     ("console.stuck_minutes", Bound::AtLeast(5)),
-    ("console.quota_warn_pct", Bound::Range(1, 100)),
     ("console.silent_minutes", Bound::Range(10, 1440)),
     ("console.yardd_replies_to", Bound::OneRole),
     ("console.workflow_diff_max_lines", Bound::AtLeast(20)),
@@ -82,17 +81,20 @@ const CONSOLE: [(&str, Bound); 8] = [
     ("console.file_kinds", Bound::Kinds),
 ];
 
+/// The keys of a `[repos.<name>]` table an operating setting may set.
+const REPO_KEYS: [&str; 2] = ["ci_start_minutes", "fix_cancel_after_secs"];
+
 /// The list of keys a refusal names.
 pub const LIST: &str = "models.<step> and models.<step>.<small|normal|deep> (steps: diagnose, \
      build, review, behaviour, questions, fix, verify), roles.<name>.model, \
      jobs.job_timeout_secs, jobs.check_timeout_secs, waits.alert_after_minutes, \
      waits.ci_minutes, parks.absent_minutes, service.host_alert_secs, \
-     service.lane_wait_move_secs, repos.<name>.ci_start_minutes, alerts.host, alerts.github_repo, \
+     service.lane_wait_move_secs, repos.<name>.ci_start_minutes, repos.<name>.fix_cancel_after_secs, alerts.host, alerts.github_repo, \
      alerts.ci_queued, alerts.activation_failed, alerts.token_cap, alerts.owner_after_minutes, \
      alerts.present_minutes, store.wait_days, store.github_call_days, limits.pass_errors, \
      limits.no_progress, limits.merge_refusals, limits.spend_factor, limits.saved_work_days, \
      limits.git_timeout_secs, limits.github_timeout_secs, merge_lock_lease_secs, \
-     console.stuck_minutes, console.quota_warn_pct, console.silent_minutes, \
+     console.stuck_minutes, console.silent_minutes, \
      console.yardd_replies_to, console.workflow_diff_max_lines, console.file_max_bytes, console.files_max_total_bytes, console.file_kinds, \
      dispatch_stop_after";
 
@@ -203,18 +205,17 @@ impl Key {
             }
             return Ok(key(vec!["roles", role, "model"], Bound::Models, None));
         }
-        if let Some(repo) = name
-            .strip_prefix("repos.")
-            .and_then(|rest| rest.strip_suffix(".ci_start_minutes"))
-        {
+        for field in REPO_KEYS {
+            let Some(repo) = name
+                .strip_prefix("repos.")
+                .and_then(|rest| rest.strip_suffix(&format!(".{field}")))
+            else {
+                continue;
+            };
             if !file.repos.contains_key(repo) {
                 return Err(format!("{name}: repo {repo} is not in the file's [repos]"));
             }
-            return Ok(key(
-                vec!["repos", repo, "ci_start_minutes"],
-                Bound::AtLeast(1),
-                None,
-            ));
+            return Ok(key(vec!["repos", repo, field], Bound::AtLeast(1), None));
         }
         Err(not_one())
     }
@@ -246,7 +247,7 @@ impl Key {
         let repos = file
             .repos
             .keys()
-            .map(|repo| format!("repos.{repo}.ci_start_minutes"));
+            .flat_map(|repo| REPO_KEYS.map(|field| format!("repos.{repo}.{field}")));
         let fixed = FIXED
             .iter()
             .chain(&CONSOLE)
@@ -1053,10 +1054,13 @@ fn shown(config: &Config, key: &Key) -> String {
             .model
             .as_ref()
             .map_or_else(|| "none".to_string(), step),
-        ["repos", repo, _] => config
+        ["repos", repo, field] => config
             .repos
             .get(repo)
-            .map(|repo| repo.ci_start_minutes.to_string())
+            .map(|repo| match field {
+                "fix_cancel_after_secs" => repo.fix_cancel_after_secs.to_string(),
+                _ => repo.ci_start_minutes.to_string(),
+            })
             .unwrap_or_default(),
         ["jobs", "job_timeout_secs"] => config.jobs.job_timeout_secs.to_string(),
         ["jobs", "check_timeout_secs"] => config.jobs.check_timeout_secs.to_string(),
@@ -1083,7 +1087,6 @@ fn shown(config: &Config, key: &Key) -> String {
             .map(|n| n.to_string())
             .unwrap_or_default(),
         ["console", "stuck_minutes"] => config.stuck_minutes().to_string(),
-        ["console", "quota_warn_pct"] => config.quota_warn_pct().to_string(),
         ["console", "silent_minutes"] => config.silent_minutes().to_string(),
         // Absent, the role `[tickets] unknown_filer` names hears the reply.
         ["console", "yardd_replies_to"] => written(&toml::Value::String(
@@ -1405,6 +1408,11 @@ mod tests {
                 &["1", "299", "86401", "-1"],
             ),
             ("repos.example/widgets.ci_start_minutes", &["1"], &["0"]),
+            (
+                "repos.example/widgets.fix_cancel_after_secs",
+                &["1", "60"],
+                &["0"],
+            ),
             ("alerts.owner_after_minutes", &["1"], &["0"]),
             ("alerts.present_minutes", &["1", "20"], &["0", "-1"]),
             ("store.wait_days", &["1", "90"], &["0", "91"]),
@@ -2412,11 +2420,14 @@ mod tests {
                                 .map(|(role, _)| format!("roles.{role}.model")),
                         );
                     }
-                    "repos.<name>.ci_start_minutes" => keys.extend(
-                        file.repos
-                            .keys()
-                            .map(|repo| format!("repos.{repo}.ci_start_minutes")),
-                    ),
+                    "repos.<name>.ci_start_minutes" | "repos.<name>.fix_cancel_after_secs" => {
+                        let field = key.rsplit('.').next().unwrap();
+                        keys.extend(
+                            file.repos
+                                .keys()
+                                .map(|repo| format!("repos.{repo}.{field}")),
+                        );
+                    }
                     key => {
                         keys.insert(key.to_string());
                     }
@@ -2458,7 +2469,6 @@ mod tests {
             ("limits.git_timeout_secs", int(30, Some(7200), "seconds")),
             ("limits.github_timeout_secs", int(5, Some(300), "seconds")),
             ("console.stuck_minutes", int(5, None, "minutes")),
-            ("console.quota_warn_pct", int(1, Some(100), "percent")),
             ("console.silent_minutes", int(10, Some(1440), "minutes")),
             ("console.yardd_replies_to", one_role),
             ("console.workflow_diff_max_lines", int(20, None, "count")),
@@ -2494,6 +2504,14 @@ mod tests {
         assert!(!repos.is_empty());
         for name in &repos {
             want.push((name, int(1, None, "minutes")));
+        }
+        let fixes: Vec<String> = with
+            .repos
+            .keys()
+            .map(|repo| format!("repos.{repo}.fix_cancel_after_secs"))
+            .collect();
+        for name in &fixes {
+            want.push((name, int(1, None, "seconds")));
         }
         let kinds = "console.file_kinds";
 
@@ -2625,12 +2643,6 @@ mod tests {
                 "30",
             ),
             (
-                "console.quota_warn_pct",
-                &["1", "100"],
-                &["0", "101", "1.5"],
-                "20",
-            ),
-            (
                 "console.silent_minutes",
                 &["10", "1440"],
                 &["9", "1441"],
@@ -2687,7 +2699,6 @@ mod tests {
             ("limits.git_timeout_secs", "90"),
             ("limits.github_timeout_secs", "12"),
             ("limits.saved_work_days", "45"),
-            ("console.quota_warn_pct", "35"),
             ("console.silent_minutes", "240"),
             ("console.workflow_diff_max_lines", "80"),
             ("console.yardd_replies_to", "\"flywheel\""),
@@ -2700,7 +2711,6 @@ mod tests {
         assert_eq!(now.limits.git_timeout_secs, 90);
         assert_eq!(now.limits.github_timeout_secs, 12);
         assert_eq!(now.limits.saved_work_days, 45);
-        assert_eq!(now.quota_warn_pct(), 35);
         assert_eq!(now.silent_minutes(), 240);
         assert_eq!(
             now.console.as_ref().map(|c| c.workflow_diff_max_lines),

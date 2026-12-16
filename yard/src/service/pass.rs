@@ -209,6 +209,9 @@ pub(super) fn conductor_config(
         environment_hints,
         docs,
         merge,
+        fix_cancel: settings
+            .map(crate::config::Repo::fix_cancel)
+            .unwrap_or_default(),
         receipt_days: settings.map_or(0, |repo| repo.receipt_days),
         pipelines: config.repo_pipelines(repo),
         merge_check: settings.and_then(|repo| repo.merge_check.clone()),
@@ -227,6 +230,7 @@ pub(super) fn conductor_config(
             .map(|repo| repo.generated.clone())
             .unwrap_or_default(),
         pr_template: config.templates.pr(repo).clone(),
+        subjects: crate::subjects::Subjects::of(settings),
         briefs: config.briefs_for(repo),
         title_max: config.tickets.title_max,
         dispatch_stop_after: config.dispatch_stop_after,
@@ -607,6 +611,11 @@ pub(super) const STOPPED: &str = "stopped: yardd stopped the ticket; yard unpark
 /// that job's key alone, so a job of an active ticket that stopped is not
 /// stopped twice. A key whose job is no longer unfinished is dropped from
 /// `unstopped` and its slot freed.
+/// The line logged when a job's stop fails.
+pub(crate) fn stop_failure_line(ticket: TicketId, key: &str, error: &PortError) -> String {
+    format!("yardd: stopping {ticket}'s job {key}: {error}")
+}
+
 pub fn stop_jobs(
     store: &Store,
     host: &str,
@@ -635,7 +644,7 @@ pub fn stop_jobs(
                 shared.lock().unstopped.remove(&job.key);
             }
             Err(error) => {
-                eprintln!("yardd: stopping {ticket}'s job {}: {error}", job.key);
+                eprintln!("{}", stop_failure_line(ticket, &job.key, &error));
                 shared.lock().unstopped.insert(job.key, ticket);
             }
         }
@@ -752,6 +761,9 @@ impl JobRunner for FreshJobs<'_> {
     }
     fn can_resume(&self, job: &JobHandle) -> bool {
         self.held().can_resume(job)
+    }
+    fn recorded_lost(&self, job: &JobHandle) -> bool {
+        self.held().recorded_lost(job)
     }
     fn recorded_by(&self, kind: JobKind) -> Option<String> {
         self.held().recorded_by(kind)

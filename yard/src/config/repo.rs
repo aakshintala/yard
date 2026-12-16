@@ -242,6 +242,12 @@ pub struct Repo {
     /// own cap (repos.md section 5). Unset, it may use the whole host.
     #[serde(default)]
     pub lanes: Option<u32>,
+    /// `host_for_label = { "area:app" = "mac" }` (worker.md section 6): a
+    /// ticket carrying a named label is placed only on a host of that kind,
+    /// and a ticket carrying none prefers the other kinds. A kind other
+    /// than `mac` or `linux` fails load. Empty: placement ignores labels.
+    #[serde(default)]
+    pub host_for_label: BTreeMap<String, HostKind>,
     /// Optional: this repo's most builds at once on any one host.
     #[serde(default)]
     pub builds: Option<u32>,
@@ -269,6 +275,13 @@ pub struct Repo {
     pub ticket_template: Option<PathBuf>,
     #[serde(default)]
     pub pr_template: Option<PathBuf>,
+    /// The PR's title and the squash commit's subject (repos.md section
+    /// 2), templates over `{id}`, `{title}` and `{issue}`. Unset: the
+    /// ticket's title, and the PR's title.
+    #[serde(default)]
+    pub pr_title: Option<crate::subjects::Subject>,
+    #[serde(default)]
+    pub commit_message: Option<crate::subjects::Subject>,
     /// This repo's own briefs directory (repos.md, "A repo's own briefs"),
     /// resolved as `[jobs] briefs` is: a file in it wins over the same file
     /// in `[jobs] briefs` for jobs of this repo's tickets. Unset: none.
@@ -292,6 +305,55 @@ pub struct Repo {
     /// How long a park keeps them. Default 24 hours.
     #[serde(default)]
     pub park_clean_after: park_clean::ParkCleanAfter,
+    /// How long a red main's fix waits for a runner before yard cancels
+    /// other PRs' runs for it, in seconds (ci-throughput.md, section 6).
+    #[serde(default = "default_fix_cancel_after_secs")]
+    pub fix_cancel_after_secs: u64,
+    /// The share of its workflow's median time past which a run is never
+    /// cancelled for a fix.
+    #[serde(default = "default_fix_cancel_max_fraction")]
+    pub fix_cancel_max_fraction: Fraction,
+}
+
+/// A share, such as `fix_cancel_max_fraction`.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize, Serialize)]
+#[serde(transparent)]
+pub struct Fraction(pub f64);
+
+impl Eq for Fraction {}
+
+/// A repo's two keys on cancelling CI for a red main's fix.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FixCancel {
+    pub after_secs: u64,
+    pub max_fraction: Fraction,
+}
+
+impl Default for FixCancel {
+    fn default() -> Self {
+        FixCancel {
+            after_secs: default_fix_cancel_after_secs(),
+            max_fraction: default_fix_cancel_max_fraction(),
+        }
+    }
+}
+
+impl Repo {
+    /// Its `fix_cancel_after_secs` and `fix_cancel_max_fraction`.
+    pub fn fix_cancel(&self) -> FixCancel {
+        FixCancel {
+            after_secs: self.fix_cancel_after_secs,
+            max_fraction: self.fix_cancel_max_fraction,
+        }
+    }
+}
+
+fn default_fix_cancel_after_secs() -> u64 {
+    60
+}
+
+fn default_fix_cancel_max_fraction() -> Fraction {
+    Fraction(0.5)
 }
 
 /// `[repos.<name>] job_build_dir`.
@@ -335,6 +397,50 @@ fn default_red_main_holds_merges() -> bool {
 
 fn default_file_flake_tickets() -> bool {
     true
+}
+
+/// A host's kind, as its worker reports its OS (`capacity.os`), and as
+/// `[repos.<name>] host_for_label` names one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HostKind {
+    /// macOS.
+    Mac,
+    Linux,
+}
+
+impl HostKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            HostKind::Mac => "mac",
+            HostKind::Linux => "linux",
+        }
+    }
+
+    /// The kind `os`, as a worker reports it, names; `None` for any other.
+    pub fn of(os: &str) -> Option<HostKind> {
+        match os {
+            "mac" => Some(HostKind::Mac),
+            "linux" => Some(HostKind::Linux),
+            _ => None,
+        }
+    }
+}
+
+impl std::fmt::Display for HostKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// The OS this binary was built for, as a worker reports it in `capacity`
+/// and an in-process host is taken to run: `mac` for macOS, else the build
+/// target's own name (`linux`).
+pub fn own_os() -> &'static str {
+    match std::env::consts::OS {
+        "macos" => "mac",
+        other => other,
+    }
 }
 
 /// `[repos.<name>] flake`: what a pass on rerun counts as.

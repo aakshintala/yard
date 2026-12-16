@@ -87,11 +87,16 @@ pub fn live_ports(
         pipeline: None,
         ticket_template: None,
         pr_template: None,
+        pr_title: None,
+        commit_message: None,
         briefs: None,
         job_build_dir: crate::config::JobBuildDir::Slot,
         cache_max_gb: None,
         park_clean: None,
         park_clean_after: Default::default(),
+        fix_cancel_after_secs: 60,
+        fix_cancel_max_fraction: crate::config::Fraction(0.5),
+        host_for_label: Default::default(),
     });
     let git = live_git(config, yard, &repo.base_branch);
     let github = live_github(config, &repo.base_branch, tokens)?;

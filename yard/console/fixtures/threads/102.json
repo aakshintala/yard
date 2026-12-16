@@ -16,11 +16,10 @@
   "last_at": 1796212500000,
   "last_from": "owner",
   "last_id": 103,
-  "members": [
+  "subscribers": [
     "flywheel",
     "owner"
   ],
-  "muted": false,
   "owes": [],
   "park_offer": null,
   "posts": [
@@ -31,7 +30,6 @@
       "card": null,
       "card_text": null,
       "card_answer": null,
-      "cc": [],
       "detail": null,
       "files": [],
       "headline": null,
@@ -56,6 +54,7 @@
       "question": null,
       "quote": null,
       "reply_to": null,
+      "repo": null,
       "sender": "flywheel",
       "tags": [],
       "text": "flywheel wants to run Bash\n\nflywheel says: The lane's worktree holds a stale lock.\n\nrm -f .git/index.lock",
@@ -68,7 +67,6 @@
       "card": null,
       "card_text": null,
       "card_answer": null,
-      "cc": [],
       "detail": null,
       "files": [],
       "headline": null,
@@ -79,6 +77,7 @@
       "question": null,
       "quote": null,
       "reply_to": null,
+      "repo": null,
       "sender": "owner",
       "tags": [],
       "text": "Denied: Find out who holds it first.",
@@ -103,6 +102,7 @@
     "error": null
   },
   "ticket": null,
+  "ticket_repo": null,
   "title": "flywheel wants to run Bash",
   "to": "owner",
   "triage_note": false,

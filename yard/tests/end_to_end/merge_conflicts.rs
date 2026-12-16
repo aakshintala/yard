@@ -1227,6 +1227,7 @@ fn try_run_with_deep_paths(
             environment_hints: Vec::new(),
             docs: Default::default(),
             merge: Default::default(),
+            fix_cancel: Default::default(),
             receipt_days: 0,
             merge_lock_lease: std::time::Duration::from_secs(60),
             rerun_failed_checks: true,
@@ -1234,6 +1235,7 @@ fn try_run_with_deep_paths(
             check_timeout: std::time::Duration::from_secs(1800),
             pipelines: Default::default(),
             pr_template: Default::default(),
+            subjects: Default::default(),
             briefs: std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
                 .join("briefs")
                 .into(),

@@ -1321,12 +1321,14 @@ mod tests {
             | ParkReason::HostLost
             | ParkReason::HostFit
             | ParkReason::ReadyFailed
+            | ParkReason::NoIssue
             | ParkReason::WorkflowEdit
             | ParkReason::SpecGap
             | ParkReason::CauseNotFound
             | ParkReason::NoCiJob
             | ParkReason::Question
-            | ParkReason::PipelineChanged => ParkReason::ALL.contains(&reason),
+            | ParkReason::PipelineChanged
+            | ParkReason::Evicted => ParkReason::ALL.contains(&reason),
         };
         assert!(ParkReason::ALL.iter().all(|reason| listed(*reason)));
         let mut unique = park_reasons();

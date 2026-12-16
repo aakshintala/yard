@@ -60,7 +60,9 @@ pub use waits::{HeldFor, LaneKey, Refusal, Unplaced, placed_word, wait_waiting};
 mod admits;
 mod backup;
 mod fit;
+mod fix_first;
 mod hosts;
+mod kinds;
 mod launch;
 mod main_fix;
 mod main_read;
@@ -85,6 +87,7 @@ pub use hosts::{
     serves,
 };
 use hosts::{PIPELINE, Tiers, pipeline_rank, repo_lanes, resume_harness_wait};
+pub use kinds::{KindRule, host_kind, kind_rule};
 pub use main_fix::{Filed, GREEN_LOOKBACK, MainRun, read_main_run};
 pub use passes::{Medians, brake, note_stop, park_here, park_stopped, pass};
 pub(crate) use passes::{admitted_row, write_wait};
@@ -374,6 +377,15 @@ impl Dispatcher {
         self.clear_builds(now);
         let since = self.clock.monotonic();
         self.quota_feed.turn(&self.store, &self.config.quota, since);
+        // A red main's fix goes first (ci-throughput.md, section 6): an
+        // eviction that is over ends before a new one is chosen, and the
+        // lane an eviction frees goes to the fix in this tick's launch.
+        if let Err(error) = self.end_evictions() {
+            eprintln!("yardd: ending the evicted parks: {error}");
+        }
+        if let Err(error) = self.evict_for_fixes() {
+            eprintln!("yardd: evicting for a red main's fix: {error}");
+        }
         let launched = self.launch();
         self.read_guards();
         backup?;

@@ -338,24 +338,64 @@ impl Conductor<'_> {
         ticket: &Ticket,
         pr: PrNumber,
         facts: &Facts,
-    ) -> Result<Squash, ConductorError> {
+        step: Step,
+    ) -> Result<Squash, Halt> {
         let repairs = (!facts.repairs.is_empty()).then(|| merge_note(&facts.repairs));
-        let (title, body, message) =
+        let (current, body, message) =
             self.with_pr_parts(ticket, repairs.as_deref(), |ticket, parts| {
                 (
-                    ticket.title.clone(),
+                    ticket.clone(),
                     describe::render(&self.config.pr_template, parts),
                     describe::squash_message(&self.config.pr_template, parts),
                 )
             })?;
+        let title = self.pr_title(&current, step)?;
+        // The repo's `commit_message` is the whole subject; unset, it is
+        // `<PR title> (#N)` (repos.md section 2, D-655-1).
+        let subject = match &self.config.subjects.commit_message {
+            Some(template) => self.subject(&current, template, "commit_message", step)?,
+            None => format!("{title} (#{pr})"),
+        };
         let github = self.github.for_ticket(ticket.id);
         github.set_pr_title(&ticket.repo, pr, &title)?;
         github.set_pr_body(&ticket.repo, pr, &body)?;
         Ok(Squash {
-            title: format!("{} (#{pr})", describe::unlink_closing(&title)),
+            title: describe::unlink_closing(&subject).to_string(),
             message,
             method: self.config.merge_method,
         })
+    }
+
+    /// The PR's title: the repo's `pr_title` filled for `ticket`.
+    pub(super) fn pr_title(&self, ticket: &Ticket, step: Step) -> Result<String, Halt> {
+        self.subject(ticket, &self.config.subjects.pr_title, "pr_title", step)
+    }
+
+    /// `template`, the repo's `key`, filled for `ticket` as one line cut at
+    /// `title_max`. One that names `{issue}` on a ticket with no linked
+    /// issue parks `no_issue` at `step`, naming the ticket and the key.
+    fn subject(
+        &self,
+        ticket: &Ticket,
+        template: &crate::subjects::Subject,
+        key: &str,
+        step: Step,
+    ) -> Result<String, Halt> {
+        let max = self.config.title_max;
+        template
+            .render(ticket.id, &ticket.title, ticket.github_issue, max)
+            .map_err(|crate::subjects::NoIssue| {
+                Halt::Park(ParkReport {
+                    step,
+                    reason: ParkReason::NoIssue,
+                    seen: format!(
+                        "{} has no linked issue, and the repo's `{key}` uses {{issue}}: \
+                         give the ticket an issue, or change `{key}`",
+                        ticket.id
+                    ),
+                    logs: Vec::new(),
+                })
+            })
     }
 
     /// `make` given the ticket as stored now and the parts of its PR body.
@@ -476,6 +516,25 @@ impl Conductor<'_> {
         Ok(true)
     }
 
+    /// Whether `remote` and `head` have the same first parent: `head`
+    /// amends `remote`, and the push sends a merge of the two (parks.md, "A
+    /// rewritten pushed head", D-894-1). A commit this clone does not hold
+    /// is no sibling.
+    pub(super) fn siblings(
+        &self,
+        worktree: &Worktree,
+        remote: &CommitSha,
+        head: &CommitSha,
+    ) -> bool {
+        let first = |commit| {
+            self.git
+                .parents(worktree, commit)
+                .ok()
+                .and_then(|parents| parents.first().cloned())
+        };
+        matches!((first(remote), first(head)), (Some(a), Some(b)) if a == b)
+    }
+
     /// Whether a push that rebuilt `head` on `pushed`, the ticket's last
     /// push, stopped before it was recorded or before the branch moved. The
     /// push goes first, then `push.rebuilt`, then the branch moves, so a stop
@@ -496,31 +555,43 @@ impl Conductor<'_> {
         pushed: Option<&CommitSha>,
         remote: Option<&CommitSha>,
     ) -> Result<bool, ConductorError> {
-        let Some(pushed) = pushed else {
-            return Ok(false);
-        };
         let current = self.git.current_head(worktree)?;
-        let tree = self.git.tree(worktree, head)?;
-        let on_pushed = |commit: &CommitSha| -> bool {
-            // A commit this clone does not hold is nobody's rebuild of ours.
-            self.git.parents(worktree, commit).ok().as_deref() == Some(std::slice::from_ref(pushed))
-                && self.git.tree(worktree, commit).ok().as_ref() == Some(&tree)
+        // `commit` rebuilt `replaced`: its tree, and either the last push as
+        // its only parent, or a merge of a sibling of `replaced` (whoever
+        // pushed it) and `replaced`. A commit this clone does not hold is
+        // nobody's rebuild of ours.
+        let rebuilds = |commit: &CommitSha, replaced: &CommitSha| -> bool {
+            let Some(parents) = self.git.parents(worktree, commit).ok() else {
+                return false;
+            };
+            let shape = match parents.as_slice() {
+                [only] => pushed == Some(only),
+                [tip, second] => second == replaced && self.siblings(worktree, tip, replaced),
+                _ => false,
+            };
+            shape && self.git.tree(worktree, commit).ok() == self.git.tree(worktree, replaced).ok()
         };
-        if &current != head && on_pushed(head) && self.git.tree(worktree, &current)? == tree {
+        if &current != head && rebuilds(head, &current) {
             self.git.move_branch(worktree, &current, head)?;
             return Ok(true);
         }
         let commit = match remote {
             _ if &current != head => current.clone(),
-            Some(remote) if remote != pushed && remote != head => remote.clone(),
+            Some(remote) if Some(remote) != pushed && remote != head => remote.clone(),
             _ => return Ok(false),
         };
-        if !on_pushed(&commit) {
+        // The commit a rebuild replaced: the head, or for a recorded one the
+        // head the record still names.
+        if !rebuilds(&commit, head) {
             return Ok(false);
         }
+        let parents = self.git.parents(worktree, &commit)?;
+        let Some(tip) = parents.first() else {
+            return Ok(false);
+        };
         let rebuilt = Event::PushRebuilt {
             replaced: head.clone(),
-            remote: pushed.clone(),
+            remote: tip.clone(),
             commit: commit.clone(),
         };
         self.append(ticket, &rebuilt)?;

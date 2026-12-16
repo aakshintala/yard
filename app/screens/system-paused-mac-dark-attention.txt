@@ -41,7 +41,6 @@ main "" 300 28 900 772 bg=#202020 ink=#e0e0e0
 system "" 300 28 900 772 bg=#202020 ink=#e0e0e0
 - "System" 316 42 50 21 bg=#202020 ink=#e0e0e0
 - "paused" 374 42 45 20 bg=#202020 ink=#a0a0a0
-- "⋯" 1163 42 9 20 bg=#202020 ink=#e0e0e0
 system-list "" 300 76 900 724 bg=#202020 ink=#e0e0e0
 - "‖" 340 82 6 12 bg=#808080 ink=#202020
 - "Yard is paused: you paused it, “Upgrading the box tonight”. Nothing new starts; running jobs finish." 358 78 724 21 bg=#202020 ink=#e0e0e0
@@ -87,9 +86,13 @@ system-list "" 300 76 900 724 bg=#202020 ink=#e0e0e0
 - "Nothing is running." 336 383 828 20 bg=#202020 ink=#a0a0a0
 - "Fuel" 336 419 28 21 bg=#202020 ink=#e0e0e0
 - "0 of 2 run out before their reset" 372 424 792 12 bg=#202020 ink=#a0a0a0
-- "Codex" 336 448 90 20 bg=#202020 ink=#e0e0e0
-- "44% left" 436 452 64 12 bg=#202020 ink=#e0e0e0
-- "resets Fri 00:00" 510 452 82 12 bg=#202020 ink=#a0a0a0
-- "Claude" 336 476 90 20 bg=#202020 ink=#e0e0e0
-- "58% left" 436 480 64 12 bg=#202020 ink=#e0e0e0
-- "resets Mon 09:00" 510 480 92 12 bg=#202020 ink=#a0a0a0
+- "Claude" 336 449 90 20 bg=#202020 ink=#e0e0e0
+- "58% left" 436 453 64 12 bg=#202020 ink=#e0e0e0
+- "now" 510 458 134 12 bg=#202020 ink=#808080
+- "reset" 644 458 26 12 bg=#202020 ink=#808080
+- "lasts, 17% to spare" 680 453 97 12 bg=#202020 ink=#a0a0a0
+- "resets Mon 09:00" 787 453 92 12 bg=#202020 ink=#a0a0a0
+- "Codex" 336 478 90 20 bg=#202020 ink=#e0e0e0
+- "44% left" 436 482 64 12 bg=#202020 ink=#e0e0e0
+- "lasts, 32% to spare" 680 482 100 12 bg=#202020 ink=#a0a0a0
+- "resets Fri 00:00" 790 482 82 12 bg=#202020 ink=#a0a0a0

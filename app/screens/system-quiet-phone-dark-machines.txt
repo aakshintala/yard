@@ -1,9 +1,7 @@
 system "" 0 0 390 778 bg=#202020 ink=#e0e0e0
-back "" 16 12 55 24 bg=#202020 ink=#e0e0e0 label="Back"
-- "Back" 28 14 31 20 bg=#202020 ink=#e0e0e0
-- "System" 79 14 50 21 bg=#202020 ink=#e0e0e0
-- "running" 137 14 47 20 bg=#202020 ink=#a0a0a0
-- "⋯" 353 14 9 20 bg=#202020 ink=#e0e0e0
+back "" 16 2 44 44 bg=#202020 ink=#e0e0e0 label="Back"
+- "System" 68 14 50 21 bg=#202020 ink=#e0e0e0
+- "running" 126 14 47 20 bg=#202020 ink=#a0a0a0
 system-list "" 0 48 390 730 bg=#202020 ink=#e0e0e0
 - "✓" 18 53 10 12 bg=#60c080 ink=#202020
 - "Yard is running." 38 48 336 21 bg=#202020 ink=#e0e0e0
@@ -67,12 +65,16 @@ system-list "" 0 48 390 730 bg=#202020 ink=#e0e0e0
 - "0 min" 156 647 29 12 bg=#202020 ink=#a0a0a0
 - "Fuel" 16 679 28 21 bg=#202020 ink=#e0e0e0
 - "0 of 2 run out before their reset" 52 684 322 12 bg=#202020 ink=#a0a0a0
-- "Codex" 16 708 90 20 bg=#202020 ink=#e0e0e0
-- "44% left" 116 712 64 12 bg=#202020 ink=#e0e0e0
-- "resets Fri 00:00" 190 712 82 12 bg=#202020 ink=#a0a0a0
-- "Claude" 16 736 90 20 bg=#202020 ink=#e0e0e0
-- "58% left" 116 740 64 12 bg=#202020 ink=#e0e0e0
-- "resets Mon 09:00" 190 740 92 12 bg=#202020 ink=#a0a0a0
+- "Claude" 16 709 90 20 bg=#202020 ink=#e0e0e0
+- "58% left" 116 713 64 12 bg=#202020 ink=#e0e0e0
+- "now" 190 718 134 12 bg=#202020 ink=#808080
+- "reset" 324 718 26 12 bg=#202020 ink=#808080
+- "lasts, 17% to spare" 16 740 97 12 bg=#202020 ink=#a0a0a0
+- "resets Mon 09:00" 123 740 92 12 bg=#202020 ink=#a0a0a0
+- "Codex" 16 760 90 20 under the bar
+- "44% left" 116 764 64 12 bg=#202020 ink=#e0e0e0
+- "lasts, 32% to spare" 16 790 100 12 under the bar
+- "resets Fri 00:00" 126 790 82 12 under the bar
 home-bar "" 0 778 390 66 bg=#202020 ink=#a0a0a0
 bar-home "" 16 786 90 44 bg=#204040 ink=#40a0e0 label="Home"
 - "Home" 45 813 31 12 bg=#204040 ink=#40a0e0

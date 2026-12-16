@@ -626,7 +626,8 @@ pub fn resume_prompt(
 
 /// What is new on a topic subject since the session's cursor: each post in
 /// `new_posts` not written by the role, whole when it is addressed to the
-/// role, tags it or replies to one of its posts, else one line, within
+/// role, tags it, replies to one of its posts or is by the one other
+/// name subscribed to the thread, else one line, within
 /// `subject_max_bytes`. None for a subject that is not a topic, or when
 /// nothing is new: the caller shows the subject part then.
 fn new_on_topic(
@@ -664,6 +665,20 @@ fn new_on_topic(
         .filter(|post| post.sender == name)
         .map(|post| post.id)
         .collect();
+    // A reply names no addressee: in a thread of two, the other's post is
+    // to the role and whole; once a third name is in, it is a line.
+    let subscribers = store.subscribers(id)?;
+    let pair: Option<&str> = match subscribers.iter().any(|sub| sub == name) {
+        true => match &subscribers
+            .iter()
+            .filter(|sub| *sub != name)
+            .collect::<Vec<_>>()[..]
+        {
+            [other] => Some(other.as_str()),
+            _ => None,
+        },
+        false => None,
+    };
     let now = store.now();
     let mut whole_entries: Vec<String> = Vec::new();
     let entries: Vec<String> = posts
@@ -672,7 +687,8 @@ fn new_on_topic(
         .filter_map(|post| {
             let whole = post.addressee == name
                 || post.tags.iter().any(|tag| tag == name)
-                || post.reply_to.is_some_and(|to| own.contains(&to));
+                || post.reply_to.is_some_and(|to| own.contains(&to))
+                || pair == Some(post.sender.as_str());
             if whole {
                 whole_entries.push(post_entry(post, None));
                 None
@@ -1330,10 +1346,9 @@ fn subject_part(
                 .chain(&topic.replies)
                 .map(|post| post_entry(post, since))
                 .collect();
-            let state = match (topic.open, &topic.owes) {
-                (true, Some(owes)) => format!("open; {owes} owes the next post"),
-                (true, None) => "open; nobody owes the next post".to_string(),
-                (false, _) => "closed".to_string(),
+            let state = match topic.open {
+                true => format!("open; subscribed: {}", topic.others("")),
+                false => "closed".to_string(),
             };
             let lead = format!("Topic P-{} ({state}).\n\n", topic.root.id);
             (
@@ -2264,7 +2279,7 @@ fn role_entries(roles: &[RoleLine], room: usize) -> Result<Vec<String>, BriefErr
         .map(|role| {
             let budget = match role.budget {
                 true => "",
-                false => " (no daily budget: copy it in, do not tag it)",
+                false => " (no daily budget: ask the owner to tag it)",
             };
             format!("- {}{budget}:", role.name)
         })
@@ -2533,13 +2548,7 @@ mod tests {
             })
             .unwrap();
         let other = store
-            .new_post_placed(
-                &owner_note("An older thread"),
-                &[],
-                &[],
-                Some("design"),
-                None,
-            )
+            .new_post_placed(&owner_note("An older thread"), &[], Some("design"), None)
             .unwrap();
         headed(
             &store,
@@ -2583,16 +2592,15 @@ mod tests {
             "Why is CI slow?",
             "Place it, bring in who should answer, say so in one line",
             "Do not answer for them.",
-            "goes to `all` and only the tagged roles owe",
-            "alone it goes to the owner, who would owe for nothing",
+            "a tag subscribes the role",
+            "Never post the line alone and tag after.",
             "will take more than one thread and fits no scope listed",
             "tag yourself",
-            "Copy it in with `--cc <role>`",
-            "which is not quiet, ask the owner to tag it",
+            "tag the owner and ask it to tag the role",
             "- `design`: The design. Scope: Building the console. Tickets: none.\n  - Settle the subject\n",
             &format!("- P-{} (in `design`): An older thread\n", other.id),
             "- flywheel: Lands tickets.\n",
-            "- design (no daily budget: copy it in, do not tag it): Designs.\n",
+            "- design (no daily budget: ask the owner to tag it): Designs.\n",
         ] {
             assert!(subject.contains(said), "{said}\n{subject}");
         }
@@ -2679,7 +2687,6 @@ mod tests {
                 .new_post_placed(
                     &owner_note(&format!("A thread {n} {}", "t".repeat(100))),
                     &[],
-                    &[],
                     Some(&format!("work-{n}")),
                     None,
                 )
@@ -2711,7 +2718,7 @@ mod tests {
         // The last role's line is the last in the part, so nothing was cut
         // off the end, and every role is named with its budget.
         for n in 0..25 {
-            let line = format!("- role-{n} (no daily budget: copy it in, do not tag it):");
+            let line = format!("- role-{n} (no daily budget: ask the owner to tag it):");
             assert!(text.contains(&line), "{line}\n{text}");
         }
         assert!(text.trim_end().ends_with("[cut]"), "{text}");
@@ -2816,7 +2823,7 @@ mod tests {
     /// Write a role's post with [`HEADLINE`]; a question's is its title.
     fn headed(store: &Store, new: &NewPost) -> Post {
         let headline = (new.kind != PostKind::Question).then_some(HEADLINE);
-        store.new_post_headed(new, &[], &[], headline).unwrap()
+        store.new_post_headed(new, &[], headline).unwrap()
     }
 
     fn write(store: &Store, kind: PostKind, ticket: Option<TicketId>, body: &str) -> Post {
@@ -2853,7 +2860,7 @@ mod tests {
             body: body.to_string(),
         };
         store
-            .new_post_with(&new, &[], &[], Some(HEADLINE), (None, None), Some(&asked))
+            .new_post_with(&new, &[], Some(HEADLINE), (None, None), Some(&asked))
             .unwrap()
     }
 
@@ -2867,7 +2874,7 @@ mod tests {
             body: format!("RATIFIED {decision}"),
         };
         store
-            .new_post_with(&new, &[], &[], Some(HEADLINE), (None, None), None)
+            .new_post_with(&new, &[], Some(HEADLINE), (None, None), None)
             .unwrap();
     }
 
@@ -3198,7 +3205,7 @@ mod tests {
             body: format!("OBJECTION {}\nNo.", objected.id),
         };
         store
-            .new_post_with(&objection, &[], &[], Some(HEADLINE), (None, None), None)
+            .new_post_with(&objection, &[], Some(HEADLINE), (None, None), None)
             .unwrap();
         let subject = write(&store, PostKind::Note, Some(t1), "What now?");
         let part = |store: &Store| {

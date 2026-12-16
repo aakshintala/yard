@@ -571,14 +571,39 @@ fn a_fix_marked_after_another_keeps_holding_main_while_its_merge_waits_behind_it
 }
 
 #[test]
-fn a_marked_ticket_waits_for_a_lane_on_a_host_at_its_capacity() {
-    // The cap is the host's whole capacity, and it is taken.
+fn a_marked_ticket_takes_the_lane_of_a_ticket_waiting_on_ci_at_its_capacity() {
+    // The cap is the host's whole capacity, and it is taken by two tickets
+    // waiting on CI with no job: the fix evicts one (order.md section 3).
     let mut world = World::new("fixes-capacity");
     world.pending_ci();
     let [a, b] = ["a", "b"].map(|title| world.ticket(title, TicketKind::Task));
     assert_eq!(world.tick(), [a, b]);
 
     world.lanes.green.store(false, Ordering::SeqCst);
+    let fix = world.ticket("fix", TicketKind::Task);
+    mark_fixes_main(&world, fix, "test x fails on main");
+    world.clock.advance(WAIT);
+    assert!(world.tick().contains(&fix));
+    let evicted = |ticket| {
+        let events = world.store.events(ticket).unwrap();
+        events.iter().any(|event| event.name == "ticket.evicted")
+    };
+    assert!(evicted(a) || evicted(b));
+}
+
+#[test]
+fn a_marked_ticket_waits_for_a_lane_when_no_ticket_at_capacity_can_be_evicted() {
+    // Both tickets have passed CI and wait at the merge, not in wait_ci.
+    let mut world = World::new("fixes-capacity-none");
+    world.pending_ci();
+    let [a, b] = ["a", "b"].map(|title| world.ticket(title, TicketKind::Task));
+    assert_eq!(world.tick(), [a, b]);
+    world.lanes.green.store(false, Ordering::SeqCst);
+    world.clock.advance(WAIT);
+    pr_green(&world, a);
+    pr_green(&world, b);
+    world.tick();
+
     let fix = world.ticket("fix", TicketKind::Task);
     mark_fixes_main(&world, fix, "test x fails on main");
     world.clock.advance(WAIT);
