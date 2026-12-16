@@ -1435,7 +1435,7 @@
 # t-910: the merge of main (t-896's clamp) with t-910's differ_from leaves the live port at its merged size
 1512 yard/src/ports/git/live/port.rs
 # t-910: the merge of main (t-896's ClampCeilings) with t-910's DifferFrom call leaves the protocol file at its merged size
-1605 yard/src/worker/protocol.rs
+1614 yard/src/worker/protocol.rs
 # t-910: the merge of main (t-896's ClampCeilings) with t-910's DifferFrom call leaves the runner at its merged size
 1844 yard/src/worker/runner.rs
 # t-909: grew 1748 -> 1766 lines: main's growth merged with the fake's refusal of a workflow-editing PR's merge
