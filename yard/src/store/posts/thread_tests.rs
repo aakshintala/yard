@@ -1018,7 +1018,23 @@ fn a_tagged_or_copied_name_gets_the_post_to_all_that_names_it() {
             [root],
         )
         .unwrap();
-    assert_eq!(read_for(&store, "switchyard"), vec![copied.id]);
+    // As does the event that says it was added, written once it was in.
+    assert_eq!(
+        read_for(&store, "switchyard"),
+        vec![copied.id, added(&store, root)]
+    );
+}
+
+/// The id of the event saying switchyard was added to topic `root`.
+fn added(store: &Store, root: i64) -> i64 {
+    store
+        .topic(root)
+        .unwrap()
+        .replies
+        .iter()
+        .find(|post| post.kind == PostKind::Event && post.body.starts_with("switchyard added"))
+        .unwrap()
+        .id
 }
 
 #[test]
@@ -1037,8 +1053,9 @@ fn a_tagged_non_member_gets_the_post_independently_of_membership_and_cc() {
             [root],
         )
         .unwrap();
-    assert_eq!(read_for(&store, "switchyard"), vec![tagged.id]);
-    assert_eq!(picked_up(&store, "switchyard"), vec![tagged.id]);
+    let event = added(&store, root);
+    assert_eq!(read_for(&store, "switchyard"), vec![tagged.id, event]);
+    assert_eq!(picked_up(&store, "switchyard"), vec![tagged.id, event]);
 }
 
 #[test]
@@ -1099,4 +1116,162 @@ fn a_muted_member_still_gets_a_reply_to_all() {
     for member in ["flywheel", "owner"] {
         assert!(read_for(&store, member).contains(&later.id), "{member}");
     }
+}
+
+#[test]
+fn a_post_to_all_stays_for_a_member_who_left_after_it() {
+    let (store, clock) = store();
+    let (root, _) = three(&store, &clock);
+    // switchyard subscribes: a member when the post is written.
+    store.set_muted(root, "switchyard", false).unwrap();
+    clock.advance(Duration::from_millis(1));
+    let post = store.new_post(&reply("owner", root)).unwrap();
+    assert!(read_for(&store, "switchyard").contains(&post.id));
+    store
+        .conn
+        .execute(
+            "DELETE FROM topic_members WHERE topic = ?1 AND name = 'switchyard'",
+            [root],
+        )
+        .unwrap();
+    assert!(read_for(&store, "switchyard").contains(&post.id));
+}
+
+#[test]
+fn a_member_who_joins_after_a_post_to_all_does_not_get_it() {
+    let (store, clock) = store();
+    let (root, _) = three(&store, &clock);
+    clock.advance(Duration::from_millis(1));
+    let before = store.new_post(&reply("owner", root)).unwrap();
+    assert_eq!(before.addressee, "all");
+    clock.advance(Duration::from_millis(1));
+    store.set_muted(root, "switchyard", false).unwrap();
+    assert!(store.is_member(root, "switchyard").unwrap());
+    assert!(!read_for(&store, "switchyard").contains(&before.id));
+    // A post written once it is a member reaches it.
+    clock.advance(Duration::from_millis(1));
+    let after = store.new_post(&reply("surveyor", root)).unwrap();
+    assert!(read_for(&store, "switchyard").contains(&after.id));
+}
+
+#[test]
+fn a_post_that_brings_a_name_in_reaches_it_though_it_left_since() {
+    let (store, clock) = store();
+    let (root, _) = three(&store, &clock);
+    clock.advance(Duration::from_millis(1));
+    // A question brings its addressee in: it is no tag nor copy.
+    let asked = store
+        .new_post(&question("owner", "switchyard", Some(root)))
+        .unwrap();
+    let event = added(&store, root);
+    store
+        .conn
+        .execute(
+            "DELETE FROM topic_members WHERE topic = ?1 AND name = 'switchyard'",
+            [root],
+        )
+        .unwrap();
+    let ids = read_for(&store, "switchyard");
+    assert!(ids.contains(&asked.id) && ids.contains(&event), "{ids:?}");
+}
+
+#[test]
+fn a_role_configured_after_a_post_to_all_gets_no_backlog_of_it() {
+    let (store, clock) = store();
+    let report = store
+        .new_post(&NewPost {
+            kind: PostKind::Report,
+            ..note("surveyor", "all")
+        })
+        .unwrap();
+    let mut routing = crate::store::ParkRouting::default();
+    routing.roles.push("scout".to_string());
+    let store = store.with_routing(routing);
+    assert!(!read_for(&store, "scout").contains(&report.id));
+    // The roles configured then, the owner and a lane still get it.
+    for name in ["flywheel", "owner", "lane-t-1"] {
+        assert!(read_for(&store, name).contains(&report.id), "{name}");
+    }
+    clock.advance(Duration::from_millis(1));
+    let later = store
+        .new_post(&NewPost {
+            kind: PostKind::Report,
+            ..note("surveyor", "all")
+        })
+        .unwrap();
+    assert!(read_for(&store, "scout").contains(&later.id));
+}
+
+#[test]
+fn a_post_to_all_from_before_recipients_were_recorded_is_for_every_name() {
+    let (store, _) = store();
+    let report = store
+        .new_post(&NewPost {
+            kind: PostKind::Report,
+            ..note("surveyor", "all")
+        })
+        .unwrap();
+    store
+        .conn
+        .execute("DELETE FROM post_recipients WHERE post = ?1", [report.id])
+        .unwrap();
+    let mut routing = crate::store::ParkRouting::default();
+    routing.roles.push("scout".to_string());
+    let store = store.with_routing(routing);
+    assert!(read_for(&store, "scout").contains(&report.id));
+}
+
+#[test]
+fn the_migration_records_a_topic_post_for_its_members_and_the_names_it_tags() {
+    let (store, clock) = store();
+    let (root, tagged) = three(&store, &clock);
+    clock.advance(Duration::from_millis(1));
+    let copied = store
+        .new_post_tagged(&reply("owner", root), &[], &names(&["switchyard"]))
+        .unwrap();
+    let report = store
+        .new_post(&NewPost {
+            kind: PostKind::Report,
+            ..note("surveyor", "all")
+        })
+        .unwrap();
+    // A copied name that left since still gets the post that copies it.
+    store
+        .conn
+        .execute(
+            "DELETE FROM topic_members WHERE topic = ?1 AND name = 'switchyard'",
+            [root],
+        )
+        .unwrap();
+    store
+        .conn
+        .execute_batch("DROP TABLE post_recipients")
+        .unwrap();
+    let (_, sql) = crate::store::MIGRATIONS
+        .iter()
+        .find(|(name, _)| *name == "202612161200_post_recipients")
+        .unwrap();
+    store.conn.execute_batch(sql).unwrap();
+    let recipients = |post: i64| -> Vec<String> {
+        let mut statement = store
+            .conn
+            .prepare("SELECT name FROM post_recipients WHERE post = ?1 ORDER BY name")
+            .unwrap();
+        statement
+            .query_map([post], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    };
+    assert_eq!(
+        recipients(tagged.id),
+        names(&["flywheel", "owner", "surveyor"])
+    );
+    assert_eq!(
+        recipients(copied.id),
+        names(&["flywheel", "owner", "surveyor", "switchyard"])
+    );
+    // A post to `all` in no topic records nothing, and stays for every name.
+    assert!(recipients(report.id).is_empty());
+    assert!(read_for(&store, "scout").contains(&report.id));
 }

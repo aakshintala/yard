@@ -250,6 +250,7 @@ impl Store {
         // The suppression is decided now, under today's routing, and kept:
         // a later change of budget does not rewrite what happened to it.
         let post = Post { id, ..post };
+        self.record_recipients(&post)?;
         for withheld in post_activations(&post, &self.routing) {
             if let PostActivation::Unbudgeted(role) = withheld {
                 self.conn.execute(
@@ -282,6 +283,41 @@ impl Store {
         Ok(post)
     }
 
+    /// Record who `post` is for, if it is to `all` (t-891): in a topic, the
+    /// topic's members now and the names it tags or copies; in no topic, or
+    /// a root, the configured roles and the owner. Run again once a write's
+    /// own membership changes are made, so a post that brings a name in is
+    /// for it; a name that joins or leaves later changes nothing. A post to
+    /// a name records nothing: it is that name's.
+    pub(in crate::store) fn record_recipients(&self, post: &Post) -> Result<(), StoreError> {
+        if post.addressee != "all" {
+            return Ok(());
+        }
+        let mut insert = self
+            .conn
+            .prepare_cached("INSERT OR IGNORE INTO post_recipients (post, name) VALUES (?1, ?2)")?;
+        match post.topic {
+            Some(topic) => {
+                self.conn.execute(
+                    "INSERT OR IGNORE INTO post_recipients (post, name)
+                     SELECT ?1, name FROM topic_members WHERE topic = ?2",
+                    params![post.id, topic],
+                )?;
+                for name in post.tags.iter().chain(&post.cc) {
+                    insert.execute(params![post.id, name])?;
+                }
+            }
+            None => {
+                for name in
+                    std::iter::once(OWNER).chain(self.routing.roles.iter().map(String::as_str))
+                {
+                    insert.execute(params![post.id, name])?;
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// One post by id, unfiltered.
     pub fn post(&self, id: i64) -> Result<Post, StoreError> {
         let post = self.conn.query_row(
@@ -297,10 +333,11 @@ impl Store {
     }
 
     /// The posts a filter selects, oldest first. A question is open while
-    /// its topic is. A post to `all` inside a topic is for the topic's
-    /// members: a name other than `all` gets it only as a member or when the
-    /// post tags or copies it. A root, and a post in no topic, to `all` is
-    /// for every name.
+    /// its topic is. A post to `all` is for the names recorded when it was
+    /// written ([`Self::record_recipients`]), not for whoever is a member
+    /// now. A root, and a post in no topic, to `all` is also for every name
+    /// that is not a configured role or the owner, a lane's for one; one
+    /// written before recipients were recorded is for every name.
     pub fn read_posts(&self, filter: &PostFilter<'_>) -> Result<Vec<Post>, StoreError> {
         if filter.addressee != "all" {
             check_name(filter.addressee)?;
@@ -319,11 +356,15 @@ impl Store {
              FROM posts p
              WHERE (p.addressee = ?1
                     OR (p.addressee = 'all'
-                        AND (?1 = 'all' OR p.topic IS NULL
-                             OR EXISTS (SELECT 1 FROM topic_members m
-                                        WHERE m.topic = p.topic AND m.name = ?1)
-                             OR EXISTS (SELECT 1 FROM json_each(p.tags) WHERE value = ?1)
-                             OR EXISTS (SELECT 1 FROM json_each(p.cc) WHERE value = ?1))))
+                        AND (?1 = 'all'
+                             OR EXISTS (SELECT 1 FROM post_recipients r
+                                        WHERE r.post = p.id AND r.name = ?1)
+                             OR (p.topic IS NULL
+                                 AND (NOT EXISTS (SELECT 1 FROM post_recipients r
+                                                  WHERE r.post = p.id)
+                                      OR (?1 <> ?6
+                                          AND NOT EXISTS (SELECT 1 FROM json_each(?5)
+                                                          WHERE value = ?1)))))))
                AND p.id > ?2
                AND (?3 IS NULL OR p.kind = ?3)
                AND (?4 = 0 OR (CASE WHEN p.topic IS NULL
@@ -338,7 +379,9 @@ impl Store {
                 filter.addressee,
                 filter.after,
                 kind,
-                i64::from(filter.open_questions)
+                i64::from(filter.open_questions),
+                serde_json::to_string(&self.routing.roles)?,
+                OWNER,
             ],
             row_post,
         )?;
