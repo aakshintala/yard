@@ -1294,3 +1294,7 @@
 1556 yard/src/worker/protocol.rs
 # t-861: the worker runs the MergeBase call
 1812 yard/src/worker/runner.rs
+# t-880: the bundle_part call that reads a kept park bundle in parts
+1570 yard/src/worker/protocol.rs
+# t-880: the runner keeps a park bundle and answers bundle_part
+1829 yard/src/worker/runner.rs

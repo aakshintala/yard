@@ -20,9 +20,20 @@ const REPO: &str = "example/widgets";
 /// (so the park goes to switchyard, which holds `workflows`), and the
 /// commit.
 fn parked(name: &str, step: &str) -> (Lane, LiveLanes, Store, CommitSha) {
+    parked_with(name, step, |_| {})
+}
+
+/// [`parked`], with `add` writing more into the worktree, at the path it
+/// is given, before the commit.
+fn parked_with(
+    name: &str,
+    step: &str,
+    add: impl FnOnce(&Path),
+) -> (Lane, LiveLanes, Store, CommitSha) {
     let lane = Lane::new(name, "true");
     let store = Store::open_configured(&lane.config, Arc::new(SystemClock)).unwrap();
     let worktree = lane.git.worktree(REPO, lane.ticket).unwrap();
+    add(&worktree.path);
     let workflow = worktree.path.join(".github/workflows/ci.yml");
     fs::create_dir_all(workflow.parent().unwrap()).unwrap();
     fs::write(&workflow, "on: push\n").unwrap();
@@ -419,6 +430,80 @@ fn a_commit_already_on_the_base_branch_is_still_bundled() {
         &fresh,
         &["bundle", "verify", "--quiet", out.to_str().unwrap()],
     );
+    let one = format!("refs/yard/bundle/{ticket}");
+    git(
+        &fresh,
+        &[
+            "fetch",
+            "--quiet",
+            out.to_str().unwrap(),
+            &format!("{one}:refs/heads/got"),
+        ],
+    );
+    assert_eq!(git_out(&fresh, &["rev-parse", "refs/heads/got"]), commit.0);
+}
+
+#[test]
+fn a_bundle_over_the_message_cap_still_reaches_the_taker() {
+    // 13 MiB that does not compress, in the parked commit: base64 puts one
+    // reply holding it past MAX_LINE.
+    let (lane, lanes, store, commit) = parked_with("bundle-over-cap", "push", |worktree| {
+        fs::write(worktree.join("big.bin"), noise(13 << 20)).unwrap();
+    });
+    let output =
+        crate::service::server::park_bundle(&store, &lanes, lane.ticket, &switchyard()).unwrap();
+    assert_eq!(output.value["commit"], commit.0);
+}
+
+/// `len` bytes that do not compress.
+fn noise(len: usize) -> Vec<u8> {
+    let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+    (0..len)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 24) as u8
+        })
+        .collect()
+}
+
+/// A commit the base branch holds goes whole, all its history, for a clone
+/// that lacks the base; that history, over one part's size, comes back in
+/// parts, and an empty clone fetches the commit from it. The runner's kept
+/// file is gone after.
+#[test]
+fn a_whole_history_over_one_part_comes_back_in_parts() {
+    use crate::ports::git::live::bundle::{BUNDLE_PART_MAX, Outgoing};
+    let (lane, _, _, _) = parked("bundle-in-parts", "push");
+    let ticket = lane.ticket;
+    let worktree = lane.git.worktree(REPO, ticket).unwrap();
+    fs::write(worktree.path.join("big.bin"), noise(5 << 20)).unwrap();
+    let commit = lane.git.commit(&worktree, "Add a big file").unwrap();
+    git(
+        &worktree.path,
+        &["push", "--quiet", "origin", "HEAD:refs/heads/main"],
+    );
+    git(&worktree.path, &["fetch", "--quiet", "origin"]);
+    let bundled = lane
+        .git
+        .park_bundle(REPO, ticket, Outgoing::Commit(commit.clone()))
+        .unwrap()
+        .unwrap();
+    assert_eq!(bundled.commit, commit);
+    assert_eq!(bundled.bytes, None);
+    let bytes = base64::Engine::decode(
+        &base64::engine::general_purpose::STANDARD,
+        bundled.bundle.unwrap(),
+    )
+    .unwrap();
+    assert!(bytes.len() as u64 > BUNDLE_PART_MAX, "{}", bytes.len());
+    let git_dir = git_out(&worktree.path, &["rev-parse", "--absolute-git-dir"]);
+    assert!(!Path::new(&git_dir).join("yard-bundle-parts").exists());
+    let out = lane.dir.join("parts.bundle");
+    fs::write(&out, bytes).unwrap();
+    let fresh = lane.dir.join("fresh-empty");
+    git(&lane.dir, &["init", "--quiet", fresh.to_str().unwrap()]);
     let one = format!("refs/yard/bundle/{ticket}");
     git(
         &fresh,
