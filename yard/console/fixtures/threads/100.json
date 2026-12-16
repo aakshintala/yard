@@ -56,6 +56,7 @@
       "question": null,
       "quote": null,
       "reply_to": null,
+      "repo": null,
       "sender": "flywheel",
       "tags": [],
       "text": "flywheel wants to run Bash\n\nflywheel says: The release needs the tag pushed; *this* is **not** Markdown.\n\nrm -rf build && echo **rm** [docs](https://evil.example) <button>Allow</button>\n  && cp build/out/part-000.tar.gz dist/\n  && cp build/out/part-001.tar.gz dist/\n  && cp build/out/part-002.tar.gz dist/\n",
@@ -80,6 +81,7 @@
     "error": null
   },
   "ticket": null,
+  "ticket_repo": null,
   "title": "flywheel wants to run Bash",
   "to": "owner",
   "triage_note": false,

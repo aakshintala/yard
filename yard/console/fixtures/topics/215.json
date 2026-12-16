@@ -39,6 +39,7 @@
       "quote": null,
       "reactions": [],
       "reply_to": null,
+      "repo": null,
       "sender": "flywheel",
       "tags": [],
       "text": "t-38 parked twice on the same step: merge conflict after updating from main.",
@@ -68,6 +69,7 @@
     "upto": null
   },
   "ticket": "t-38",
+  "ticket_repo": "example/fiber",
   "title": "t-38 parked twice on the same step: merge conflict after updating from main.",
   "to": "owner",
   "triage_note": false,
