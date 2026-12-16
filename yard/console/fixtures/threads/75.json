@@ -45,6 +45,7 @@
       "tags": [],
       "cc": [],
       "reply_to": null,
+      "repo": null,
       "quote": null,
       "question": null,
       "answered": null,
@@ -69,6 +70,7 @@
       "tags": [],
       "cc": [],
       "reply_to": null,
+      "repo": null,
       "quote": null,
       "question": null,
       "answered": null,
@@ -93,6 +95,7 @@
       "tags": [],
       "cc": [],
       "reply_to": 75,
+      "repo": null,
       "quote": {
         "id": 75,
         "sender": "owner",

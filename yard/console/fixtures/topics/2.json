@@ -80,6 +80,7 @@
       "quote": null,
       "reactions": [],
       "reply_to": null,
+      "repo": null,
       "sender": "switchyard",
       "tags": [],
       "text": "May I install yardd as a systemd service on the box, so it starts at boot with no login?",

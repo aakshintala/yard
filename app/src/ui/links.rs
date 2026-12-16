@@ -125,31 +125,33 @@ pub fn link(body: &str, known: &Known) -> String {
     let refs = labels(body);
     let mut out = String::with_capacity(body.len());
     // The fence a code block opened with, while inside one.
-    let mut fence: Option<String> = None;
+    let mut fence: Option<Fence> = None;
     // The paragraph being gathered: consecutive lines of prose.
     let mut para = String::new();
     for line in body.split_inclusive('\n') {
-        let (lead, indented) = lead(line);
-        let mark = fence_mark(lead);
-        match &fence {
-            Some(f) => {
-                if !indented && lead.starts_with(f.as_str()) && lead_run(lead) >= f.len() {
-                    fence = None;
-                }
-                out.push_str(line);
-            }
-            None if !indented && mark.is_some() => {
+        let lead = lead(line);
+        if in_fence(&mut fence, line, &lead) {
+            out.push_str(line);
+            continue;
+        }
+        let (indented, mark) = (lead.indented, fence_mark(lead.text));
+        match () {
+            () if !indented && mark.is_some() => {
                 out.push_str(&inline(&std::mem::take(&mut para), &refs, known));
                 out.push_str(line);
-                fence = mark;
+                fence = mark.map(|mark| Fence {
+                    mark,
+                    quotes: lead.quotes,
+                    listed: lead.listed,
+                });
             }
             // Indented code cannot interrupt a paragraph.
-            None if indented && para.is_empty() => out.push_str(line),
-            None if line.trim().is_empty() => {
+            () if indented && para.is_empty() => out.push_str(line),
+            () if line.trim().is_empty() => {
                 out.push_str(&inline(&std::mem::take(&mut para), &refs, known));
                 out.push_str(line);
             }
-            None => para.push_str(line),
+            () => para.push_str(line),
         }
     }
     out.push_str(&inline(&para, &refs, known));
@@ -157,32 +159,93 @@ pub fn link(body: &str, known: &Known) -> String {
 }
 
 /// What a line says after its container marks (`>` of a quote, a list item's bullet or
-/// number) and the spaces after them, and whether that is indented code.
-fn lead(line: &str) -> (&str, bool) {
+/// number) and the spaces after them.
+struct Lead<'a> {
+    text: &'a str,
+    /// Whether that is indented code.
+    indented: bool,
+    /// How many quote marks the line has.
+    quotes: usize,
+    /// Whether a list item's bullet or number is among its marks.
+    listed: bool,
+}
+
+fn lead(line: &str) -> Lead<'_> {
     let mut rest = line;
+    let (mut quotes, mut listed) = (0, false);
     loop {
         let t = rest.trim_start_matches(' ');
         let next = if let Some(r) = t.strip_prefix('>') {
+            quotes += 1;
             Some(r)
         } else if let Some(r) = t
             .strip_prefix(['-', '*', '+'])
             .filter(|r| r.starts_with([' ', '\t']))
         {
+            listed = true;
             Some(r)
         } else {
             let digits = t.bytes().take_while(u8::is_ascii_digit).count();
-            t[digits..]
+            let r = t[digits..]
                 .strip_prefix(['.', ')'])
-                .filter(|r| digits > 0 && digits <= 9 && r.starts_with([' ', '\t']))
+                .filter(|r| digits > 0 && digits <= 9 && r.starts_with([' ', '\t']));
+            listed |= r.is_some();
+            r
         };
         match next {
             Some(r) => rest = r,
             None => break,
         }
     }
-    let lead = rest.trim_start_matches(' ');
-    let indented = rest.len() - lead.len() >= 4 || lead.starts_with('\t');
-    (lead, indented)
+    let text = rest.trim_start_matches(' ');
+    let indented = rest.len() - text.len() >= 4 || text.starts_with('\t');
+    Lead {
+        text,
+        indented,
+        quotes,
+        listed,
+    }
+}
+
+/// A fenced code block being read: its fence and the containers it sits in.
+struct Fence {
+    mark: String,
+    quotes: usize,
+    listed: bool,
+}
+
+/// Whether `line` is inside the open `fence`, closing it when the line is its closing fence
+/// (only whitespace may follow the run) and dropping it, with the line read as prose, when the
+/// quote or list item holding it has ended.
+fn in_fence(fence: &mut Option<Fence>, line: &str, lead: &Lead) -> bool {
+    let Some(f) = fence else {
+        return false;
+    };
+    let blank = line.trim().is_empty();
+    // A list item goes on while its lines are indented; a quote while its lines carry `>`.
+    let unindented = !blank && {
+        let mut rest = line;
+        for _ in 0..f.quotes.min(lead.quotes) {
+            rest = rest
+                .trim_start_matches(' ')
+                .strip_prefix('>')
+                .unwrap_or(rest);
+        }
+        !rest.starts_with([' ', '\t'])
+    };
+    if lead.quotes < f.quotes || (f.listed && !lead.listed && unindented) {
+        *fence = None;
+        return false;
+    }
+    let run = lead_run(lead.text);
+    if !lead.indented
+        && lead.text.starts_with(f.mark.as_str())
+        && run >= f.mark.len()
+        && lead.text[run..].trim().is_empty()
+    {
+        *fence = None;
+    }
+    true
 }
 
 /// The run of backticks or tildes a line opens a fenced code block with.
@@ -214,18 +277,21 @@ fn norm(label: &str) -> String {
 
 /// The labels of the reference definitions (`[label]: target`) in `body`.
 fn labels(body: &str) -> HashSet<String> {
-    let mut fence: Option<String> = None;
+    let mut fence: Option<Fence> = None;
     let mut out = HashSet::new();
     for line in body.lines() {
-        let (lead, indented) = lead(line);
-        if let Some(f) = &fence {
-            if !indented && lead.starts_with(f.as_str()) && lead_run(lead) >= f.len() {
-                fence = None;
-            }
+        let lead = lead(line);
+        if in_fence(&mut fence, line, &lead) {
             continue;
         }
-        if !indented && let Some(mark) = fence_mark(lead) {
-            fence = Some(mark);
+        if !lead.indented
+            && let Some(mark) = fence_mark(lead.text)
+        {
+            fence = Some(Fence {
+                mark,
+                quotes: lead.quotes,
+                listed: lead.listed,
+            });
             continue;
         }
         let Some(l) = line.trim_start_matches(' ').strip_prefix('[') else {
@@ -411,11 +477,11 @@ fn reference(p: &str, i: usize, known: &Known) -> Option<(usize, Option<String>)
                 .contains(role)
                 .then(|| (n + 1, Some(format!("{ROLE}{role}"))))
         }
-        b't' if word_start(p, i) => {
+        b't' if word_start(p, i) && !p[..i].ends_with('/') => {
             let n = ticket_at(p, i)?;
             linked(n, format!("{TICKET}{}", &p[i..i + n]))
         }
-        b'D' if word_start(p, i) => {
+        b'D' if word_start(p, i) && !p[..i].ends_with('/') => {
             let n = decision_at(p, i)?;
             linked(n, format!("{DECISION}{}", &p[i..i + n]))
         }
@@ -586,8 +652,55 @@ mod tests {
         ] {
             assert_eq!(l(s), s, "{s}");
         }
-        assert_eq!(l("(see/t-38)"), "(see/[t-38](yard-ticket:t-38))");
+        assert_eq!(l("(see t-38)"), "(see [t-38](yard-ticket:t-38))");
         assert_eq!(l("a-t-38"), "a-[t-38](yard-ticket:t-38)");
+    }
+
+    #[test]
+    fn a_file_path_is_text_though_it_ends_in_an_id() {
+        for s in ["src/t-123", "see ./docs/t-5/x", "a/D-810-1", "(src/t-38)"] {
+            assert_eq!(l(s), s, "{s}");
+        }
+    }
+
+    #[test]
+    fn a_fence_inside_a_quote_ends_with_the_quote() {
+        // The fence is never closed, but its quote ends, so the prose after it links.
+        assert_eq!(
+            l("> ```\n> t-38\n\nt-38 and D-810-1"),
+            "> ```\n> t-38\n\n[t-38](yard-ticket:t-38) and [D-810-1](yard-decision:D-810-1)"
+        );
+        // A quote one level deeper ends when the line carries fewer marks.
+        assert_eq!(
+            l(">> ```\n>> t-38\n> t-38\n"),
+            ">> ```\n>> t-38\n> [t-38](yard-ticket:t-38)\n"
+        );
+        // Inside the quote the code stays text.
+        assert_eq!(
+            l("> ```\n> t-38\n> ```\n> t-38"),
+            "> ```\n> t-38\n> ```\n> [t-38](yard-ticket:t-38)"
+        );
+    }
+
+    #[test]
+    fn a_fence_in_a_list_item_ends_with_the_item() {
+        assert_eq!(
+            l("- ```\n  t-38\nt-38"),
+            "- ```\n  t-38\n[t-38](yard-ticket:t-38)"
+        );
+    }
+
+    #[test]
+    fn only_whitespace_may_follow_a_closing_fence() {
+        // "```not-a-close" is code, so t-38 on the next line is text.
+        assert_eq!(
+            l("```\n```not-a-close\nt-38\n```\nt-38"),
+            "```\n```not-a-close\nt-38\n```\n[t-38](yard-ticket:t-38)"
+        );
+        assert_eq!(
+            l("```\nx\n```  \nt-38"),
+            "```\nx\n```  \n[t-38](yard-ticket:t-38)"
+        );
     }
 
     #[test]

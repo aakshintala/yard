@@ -1290,3 +1290,5 @@
 2899 yard/tests/job_end.rs
 # t-487: the ticket read gives phases and closed_at in place of steps; its route code grew one line
 1842 yard/src/service/console.rs
+# t-810: a post carries its repo for the app's PR links, and the test that proves it
+1958 yard/src/service/console/topics.rs

@@ -938,6 +938,7 @@ fn post_json(
         "sender": post.sender,
         "kind": post.kind.word(),
         "text": text_of(post),
+        "repo": post.decision.as_ref().and_then(|reach| reach.repo.clone()),
         "headline": post.headline,
         "tags": post.tags,
         "cc": post.cc,
@@ -1596,6 +1597,49 @@ mod tests {
             activity_of(&store, root.id),
             json!([entry(&taker, "working", started)])
         );
+    }
+
+    #[test]
+    fn a_repo_decision_with_no_ticket_carries_its_repo_for_the_apps_pr_links() {
+        let (store, _) = store();
+        let asked = crate::store::NewReach {
+            reach: Some(crate::store::ReachKind::Repo),
+            repo: Some("example/yard".to_string()),
+            doc: Some("docs/design/worker.md".to_string()),
+            doc_ticket: None,
+            replaces: None,
+            major: false,
+            repos: vec!["example/yard".to_string()],
+        };
+        let new = NewPost {
+            sender: "flywheel".to_string(),
+            addressee: Some("surveyor".to_string()),
+            kind: PostKind::Decision,
+            ticket: None,
+            reply_to: None,
+            body: "Merged in PR #1589".to_string(),
+        };
+        let root = store.new_post_reaching(&new, Some(&asked)).unwrap();
+        let thread = one(&store, &ROLES, root.id).unwrap().unwrap();
+        assert_eq!(thread["ticket_repo"], json!(null));
+        assert_eq!(thread["posts"][0]["repo"], json!("example/yard"));
+        // A post with no reach has none.
+        let plain = store.new_post(&NewPost {
+            kind: PostKind::Reply,
+            addressee: None,
+            reply_to: Some(root.id),
+            body: "ok".to_string(),
+            ..new
+        });
+        let plain = plain.unwrap();
+        let thread = one(&store, &ROLES, root.id).unwrap().unwrap();
+        let reply = thread["posts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|post| post["id"] == json!(plain.id))
+            .unwrap();
+        assert_eq!(reply["repo"], json!(null));
     }
 
     #[test]

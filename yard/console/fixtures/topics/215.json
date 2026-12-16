@@ -45,6 +45,7 @@
       "quote": null,
       "reactions": [],
       "reply_to": null,
+      "repo": null,
       "sender": "flywheel",
       "tags": [],
       "text": "t-38 parked twice on the same step: merge conflict after updating from main.",
