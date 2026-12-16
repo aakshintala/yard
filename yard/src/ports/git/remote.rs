@@ -8,8 +8,8 @@ use std::sync::Arc;
 use serde::de::DeserializeOwned;
 
 use super::{
-    ClosedWorkflows, Git, Located, MergeMain, MergeTree, Migrations, Renumbered, Resolution, Start,
-    WorkflowFiles, Worktree, WorktreeState,
+    ClosedWorkflows, FollowUp, Git, Located, MergeMain, MergeTree, Migrations, Renumbered,
+    Resolution, Start, WorkflowFiles, Worktree, WorktreeState,
 };
 use crate::ports::PortError;
 use crate::ports::job_runner::remote::{LaneToken, Workers};
@@ -33,6 +33,18 @@ pub struct RemoteGit {
     pub main: String,
     /// The token each call carries, for the git command's `YARD_TOKEN`.
     pub lane_token: LaneToken,
+}
+
+/// The lock that serializes whole park-bundle transfers of one ticket on one host.
+pub(crate) fn transfer_lock(host: &str, ticket: TicketId) -> Arc<std::sync::Mutex<()>> {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    static LOCKS: OnceLock<Mutex<HashMap<String, Arc<Mutex<()>>>>> = OnceLock::new();
+    let mut locks = LOCKS
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    locks.entry(format!("{host}/{ticket}")).or_default().clone()
 }
 
 impl RemoteGit {
@@ -137,8 +149,30 @@ impl Git for RemoteGit {
         self.in_worktree(worktree, |worktree| GitCall::CurrentHead { worktree })
     }
 
-    fn push(&self, worktree: &Worktree) -> Result<CommitSha, PortError> {
-        self.in_worktree(worktree, |worktree| GitCall::Push { worktree })
+    fn push(
+        &self,
+        worktree: &Worktree,
+        own_last_push: Option<&CommitSha>,
+    ) -> Result<CommitSha, PortError> {
+        let own_last_push = own_last_push.cloned();
+        self.in_worktree(worktree, |worktree| GitCall::Push {
+            worktree,
+            own_last_push,
+        })
+    }
+
+    fn move_branch(
+        &self,
+        worktree: &Worktree,
+        from: &CommitSha,
+        to: &CommitSha,
+    ) -> Result<(), PortError> {
+        let (from, to) = (from.clone(), to.clone());
+        self.in_worktree(worktree, |worktree| GitCall::MoveBranch {
+            worktree,
+            from,
+            to,
+        })
     }
 
     fn save_wip(&self, worktree: &Worktree) -> Result<CommitSha, PortError> {
@@ -153,16 +187,35 @@ impl Git for RemoteGit {
         &self,
         worktree: &Worktree,
         migrations: &Migrations,
+        merge: &CommitSha,
     ) -> Result<Option<Renumbered>, PortError> {
-        let migrations = migrations.clone();
+        let (migrations, merge) = (migrations.clone(), merge.clone());
         self.in_worktree(worktree, |worktree| GitCall::RenumberMigrations {
             worktree,
             migrations,
+            merge,
         })
     }
 
     fn abort_merge(&self, worktree: &Worktree) -> Result<(), PortError> {
         self.in_worktree(worktree, |worktree| GitCall::AbortMerge { worktree })
+    }
+
+    fn take_main(&self, worktree: &Worktree, paths: &[String]) -> Result<(), PortError> {
+        let paths = paths.to_vec();
+        self.in_worktree(worktree, |worktree| GitCall::TakeMain { worktree, paths })
+    }
+
+    fn undo_renumber(
+        &self,
+        worktree: &Worktree,
+        head: &CommitSha,
+    ) -> Result<Option<CommitSha>, PortError> {
+        let head = head.clone();
+        self.in_worktree(worktree, |worktree| GitCall::UndoRenumber {
+            worktree,
+            head,
+        })
     }
 
     fn reset(&self, worktree: &Worktree, to: &CommitSha) -> Result<(), PortError> {
@@ -186,6 +239,15 @@ impl Git for RemoteGit {
     fn tree(&self, worktree: &Worktree, commit: &CommitSha) -> Result<String, PortError> {
         let commit = commit.clone();
         self.in_worktree(worktree, |worktree| GitCall::Tree { worktree, commit })
+    }
+
+    fn merge_base(
+        &self,
+        worktree: &Worktree,
+        commit: &CommitSha,
+    ) -> Result<Option<CommitSha>, PortError> {
+        let commit = commit.clone();
+        self.in_worktree(worktree, |worktree| GitCall::MergeBase { worktree, commit })
     }
 
     fn parents(
@@ -254,6 +316,20 @@ impl Git for RemoteGit {
         self.in_worktree(worktree, |worktree| GitCall::Resolution {
             worktree,
             commit,
+        })
+    }
+
+    fn follow_up(
+        &self,
+        worktree: &Worktree,
+        merge: &CommitSha,
+        head: &CommitSha,
+    ) -> Result<FollowUp, PortError> {
+        let (merge, head) = (merge.clone(), head.clone());
+        self.in_worktree(worktree, |worktree| GitCall::FollowUp {
+            worktree,
+            merge,
+            head,
         })
     }
 
@@ -357,9 +433,15 @@ impl Git for RemoteGit {
         self.call(ticket, GitCall::RemoveWorktree { repo })
     }
 
-    fn clear_build(&self, repo: &str, ticket: TicketId) -> Result<u64, PortError> {
+    fn clear_build(
+        &self,
+        repo: &str,
+        ticket: TicketId,
+        paths: Option<&[String]>,
+    ) -> Result<Vec<crate::ports::git::ClearedPath>, PortError> {
         let repo = repo.to_string();
-        self.call(ticket, GitCall::ClearBuild { repo })
+        let paths = paths.map(<[String]>::to_vec);
+        self.call(ticket, GitCall::ClearBuild { repo, paths })
     }
 
     fn delete_branch(
@@ -398,21 +480,60 @@ impl Git for RemoteGit {
     }
 
     /// The worker hands a `bundle` call to its runner, which writes the
-    /// bundle with the lane's token; it pushes nothing.
+    /// bundle with the lane's token; it pushes nothing. The runner keeps the
+    /// bundle and it comes back in parts (`bundle_part`): one reply holding
+    /// it whole could pass the cap on a worker's line.
     fn park_bundle(
         &self,
         repo: &str,
         ticket: TicketId,
         outgoing: super::live::bundle::Outgoing,
     ) -> Result<Option<super::live::bundle::Bundled>, PortError> {
-        let repo = repo.to_string();
-        self.call(
-            ticket,
-            GitCall::Bundle {
-                repo,
-                outgoing,
-                whole: true,
-            },
-        )
+        use base64::Engine;
+        use base64::engine::general_purpose::STANDARD;
+        // The runner keeps one file per ticket, so one transfer at a time
+        // per ticket: a second would replace the file or delete it under the
+        // first.
+        let transfer = transfer_lock(&self.host, ticket);
+        let _transfer = transfer.lock().unwrap_or_else(|e| e.into_inner());
+        let call = GitCall::Bundle {
+            repo: repo.to_string(),
+            outgoing,
+            whole: true,
+            kept: true,
+        };
+        let Some(mut bundled) = self.call::<Option<super::live::bundle::Bundled>>(ticket, call)?
+        else {
+            return Ok(None);
+        };
+        let Some(bytes) = bundled.bytes.take() else {
+            return Ok(Some(bundled));
+        };
+        let mut data = Vec::new();
+        loop {
+            let part: super::live::bundle::BundlePart = self.call(
+                ticket,
+                GitCall::BundlePart {
+                    repo: repo.to_string(),
+                    offset: data.len() as u64,
+                },
+            )?;
+            let read = STANDARD
+                .decode(&part.data)
+                .map_err(|e| failed(format!("a part of {ticket}'s bundle: {e}")))?;
+            let empty = read.is_empty();
+            data.extend(read);
+            if part.eof || empty || data.len() as u64 > bytes {
+                break;
+            }
+        }
+        if data.len() as u64 != bytes {
+            return Err(failed(format!(
+                "{ticket}'s bundle came to {} bytes in parts, not the {bytes} written",
+                data.len()
+            )));
+        }
+        bundled.bundle = Some(STANDARD.encode(data));
+        Ok(Some(bundled))
     }
 }

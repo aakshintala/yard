@@ -65,7 +65,7 @@ pub struct Page {
 pub struct Row {
     pub id: u64,
     pub title: String,
-    /// `open` or `closed`: a closed thread is drawn as Done.
+    /// `open` or `closed`. The app draws both alike: threads never close in it (app.md).
     pub state: String,
     /// When it started, in milliseconds since 1970 UTC.
     pub at: i64,
@@ -81,6 +81,9 @@ pub struct Row {
     pub root_text: String,
     #[serde(default)]
     pub root_more: bool,
+    /// The root's files, in the shape of a post's (console-api.md, `topics[].root_files`).
+    #[serde(default)]
+    pub root_files: Vec<super::files::File>,
     /// Up to three roles that replied, the latest first.
     #[serde(default)]
     pub repliers: Vec<String>,
@@ -89,18 +92,14 @@ pub struct Row {
 }
 
 impl Row {
-    pub fn done(&self) -> bool {
-        self.state == "closed"
-    }
-
-    /// The owner owes in it: never once it is done.
+    /// The owner owes in it.
     pub fn needs_you(&self) -> bool {
-        !self.done() && self.owes.iter().any(|o| o == "owner")
+        self.owes.iter().any(|o| o == "owner")
     }
 
-    /// It holds posts the owner has not seen: never once it is done.
+    /// It holds posts the owner has not seen.
     pub fn new_replies(&self) -> bool {
-        !self.done() && self.unread
+        self.unread
     }
 }
 
@@ -173,7 +172,7 @@ mod tests {
         );
         let ids: Vec<u64> = page.topics.iter().map(|t| t.id).collect();
         assert_eq!(ids, [10, 75, 80, 85]);
-        assert!(page.topics[2].done());
+        assert_eq!(page.topics[2].state, "closed");
         assert_eq!(page.next_before, None);
     }
 
@@ -197,13 +196,13 @@ mod tests {
     }
 
     #[test]
-    fn a_done_thread_is_never_unread_and_never_needs_you() {
+    fn a_closed_thread_still_needs_you_and_holds_unread_posts() {
         let mut row: Row = serde_json::from_value(json!({
             "id": 1, "title": "t", "state": "closed", "at": 0, "last_at": 0,
             "owes": ["owner"], "unread": true
         }))
         .unwrap();
-        assert!(!row.needs_you() && !row.new_replies());
+        assert!(row.needs_you() && row.new_replies());
         row.state = "open".into();
         assert!(row.needs_you() && row.new_replies());
     }

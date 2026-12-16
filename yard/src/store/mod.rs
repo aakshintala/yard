@@ -6,11 +6,16 @@
 mod activations;
 pub mod alerts;
 mod archive;
+mod backup_copy;
+mod backup_events;
 mod baseline;
 mod blocks;
 mod brief_facts;
+mod builds;
 pub mod cards;
 mod claims;
+mod close_now;
+pub use close_now::CloseDone;
 mod commitments;
 mod conditions;
 mod cpu_readings;
@@ -26,6 +31,8 @@ pub use dispatch_stops::{DispatchStop, STOPPED as DISPATCH_STOPPED, error_key, s
 mod events;
 mod experiment;
 mod files;
+mod finding_causes;
+pub use finding_causes::{CauseReason, CauseSet};
 mod filings;
 pub use filings::{FLAKY_TITLE, FlakeLine, TRIAGE_ASKED};
 mod flakes;
@@ -33,15 +40,19 @@ mod github_calls;
 mod guard;
 mod handoffs;
 mod helpers;
+mod host_serving;
+pub use host_serving::{SERVES_NONE_AFTER_MS, serves_none_condition, serves_none_host};
 mod host_workers;
 mod import;
 mod improve;
+mod main_fixes;
+pub use main_fixes::{MAIN_FIX_FILED, MAIN_FIX_NOTED, MainFix};
 pub mod reviewer_forms;
 pub use improve::{IMPROVE_LABEL, ImprovePeriod, SHARED_WORDS, normal_words, shared_run};
 mod issue_sync;
 mod journal;
 mod lessons;
-mod major;
+pub mod major;
 mod marks;
 mod merge_holds;
 mod model_pins;
@@ -59,12 +70,19 @@ mod parks;
 mod pause;
 mod permissions;
 pub use permissions::{Asked, ExpiredWhy, PermissionAsk, PermissionRequest};
+mod fuel;
 mod pickups;
 mod pictures;
 mod posts;
 mod push;
+mod question_card;
 mod quota;
 mod reach;
+mod store_lock;
+#[cfg(test)]
+pub(crate) use store_lock::held_elsewhere;
+mod reactions;
+mod read_only;
 mod receipts;
 mod reloads;
 mod review_trust;
@@ -77,6 +95,7 @@ mod sends;
 mod service;
 mod session_log;
 mod session_read;
+mod severity;
 mod supersede;
 pub use session_log::{SessionEvent, SessionRun};
 pub use session_read::{RunFilter, SessionHit, SessionReader};
@@ -85,12 +104,14 @@ pub use lane_sessions::{LanePlace, LaneSession, lane_key};
 mod sessions;
 mod settings;
 pub use sessions::{Compaction, Correction, RoleSession, Write, WriteKind};
-pub use settings::{ADMIN, SettingEvent, SettingRow};
+pub use settings::{ADMIN, SettingEvent, SettingRow, holds as holds_settings};
 mod slots;
 mod stale_parks;
+mod standing;
 mod standup;
 mod stop_notice;
 mod summaries;
+pub use standing::STANDING_RESTORE_LINE;
 pub use standup::{
     ChangeOp, FigureOf, LedgerEntry, LessonChange, Measured, Outcome, ProposedLesson, REPO_FIGURES,
     ROLE_FIGURES, SUMMARY_MAX_BYTES, number, standup_line, standup_name,
@@ -100,6 +121,8 @@ mod tokens;
 mod tools;
 pub use tools::{JobOnTools, ToolsMove, ToolsWanted};
 mod triage;
+mod verdicts;
+pub use verdicts::{Forgave, VERDICT_MASKED, VERDICT_POSTED, VerdictMeasures};
 mod waits;
 mod wal;
 mod workflow_edits;
@@ -124,16 +147,20 @@ pub use activations::{
     WAKE_ON_FORMS, WakeOn,
 };
 pub use archive::{ARCHIVE_HITS, ArchiveHit, ArchiveRow};
+pub(crate) use backup_copy::pre_migration_copy_time;
+pub use backup_copy::{PRE_MIGRATION_KEEP, copy_stem, gunzip_copy, gzip_copy, hourly_copy_time};
+pub use backup_events::BackupPushed;
 pub use blocks::{BlockedReport, BlockedStat};
 pub use brief_facts::EarlierActivation;
+pub use builds::{BUILD_DAYS, Pair, RepoHostBuilds};
 pub use claims::{Claim, Held, MergeLockKeeper};
 pub use commitments::{
     Commitment, CommitmentState, TEXT_MAX_BYTES, TRIGGER_FORMS, Trigger, YARDD, age_words,
     days_from_civil, format_at, format_stamp, parse_at, parse_day, parse_stamp, stamp_before,
 };
 pub use conditions::{
-    OpenCondition, WaitStat, condition_roles, harness_condition, harness_host, release_cleared,
-    release_condition, release_headline,
+    OpenCondition, WaitStat, harness_condition, harness_host, release_cleared, release_condition,
+    release_headline,
 };
 pub use cpu_readings::{CPU_READING_DAYS, CpuPressure};
 pub use decisions::{
@@ -150,6 +177,7 @@ pub use files::{
     clean_name, files_report, kind_of, sync_files,
 };
 pub use flakes::{CAPTURE_FILED, ISSUE_REOPENED, QUIET, SightingHeld, TICKET_REOPENED};
+pub use fuel::{Fuel, reset_words};
 pub use github_calls::GithubCall;
 pub use handoffs::{
     AUTHOR_NODES, CONFIGURED_FORM, Handoff, JOB_ENDED, SESSION_NODES, earlier_handoffs_section,
@@ -177,8 +205,8 @@ pub use owner_said::{
     DECISION_RETRACTED, OwnerSaid, Retraction, SAID_AT_SLACK_MS, SessionAnswer, parse_said_at,
 };
 pub use parks::{
-    BUILD_CLEARED, PARK_BUNDLED, PARK_MOVED, Park, ParkMoves, ParkRouting, WIP_FAILED, WIP_SAVED,
-    is_annotation, is_stop_event, is_wip, last_record, open_stop,
+    BUILD_CLEARED, LaneMove, PARK_BUNDLED, PARK_MOVED, Park, ParkMoves, ParkRouting, WIP_FAILED,
+    WIP_SAVED, is_annotation, is_stop_event, is_wip, last_record, open_stop,
 };
 pub use pause::Pause;
 pub use pickups::Pickup;
@@ -195,8 +223,10 @@ pub use posts::{
     post_activations, post_headline, red_main_title, replaced_text_headline,
 };
 pub use push::{PUSH_FAILED, PUSH_REMOVED, PUSH_SUBSCRIBED, PushDevice, PushSwitches};
+pub use question_card::{ANSWER_MAX_BYTES, CardAnswer, QuestionCard};
 pub use quota::QuotaReading;
 pub use reach::{NewReach, Reach, ReachKind, RepoDecision, RepoDecisionState};
+pub use reactions::{AGREE, NOT_ONE_EMOJI, ReactionGroup, WINDOW_MS, check_emoji};
 pub use receipts::{ReceiptKey, command_hash};
 pub use review_trust::{
     REVIEW_ASKED_AGAIN, REVIEW_PASS_FENCED, REVIEW_RECEIPT, REVIEW_RECEIPT_REFUSED, REVIEW_WORKER,
@@ -206,7 +236,7 @@ pub use review_trust::{
 pub use reviews::{Cause, Causes, FINDING_DEFERRED, Finding, FindingState, ReviewKind, Verdict};
 pub use roles::RoleStatus;
 pub use rounds::{ParkStat, RoundsReport};
-pub use runs::{Job, NOT_STARTED, Run, Spent, TokenSum};
+pub use runs::{Job, LOST_ON_REGISTER, NOT_STARTED, Run, Spent, TokenSum};
 pub use search::{
     IDENTITY_TABLES, JOURNAL_VIEW, QUERY_ROWS, QUERY_TABLES, QUERY_TIME, QueryRows, QueryTable,
     SEARCH_KINDS, SEARCH_LIMIT, SearchFilter, SearchHit,
@@ -217,6 +247,7 @@ pub use sends::{
 pub use service::{
     BrakeSpend, JobCostMedians, MainChange, MergedSpend, RepoSpends, Spend, UnfinishedJob,
 };
+pub use severity::{Marks, Severity};
 pub use slots::{Caps, SlotHold};
 pub use summaries::{Pressed, SummaryEnd, SummaryJob, SummaryLimits, SummaryView, cut};
 pub use tickets::{
@@ -257,6 +288,27 @@ fn data_step(tx: &Transaction<'_>, name: &str, now: Timestamp) -> Result<(), Sto
 pub enum StoreError {
     #[error("sqlite: {0}")]
     Sqlite(#[from] rusqlite::Error),
+    #[error(
+        "yardd{} owns the store {}: it is the one writer, so run this without --direct, \
+         or stop yardd first",
+        .pid.map(|pid| format!(" (pid {pid})")).unwrap_or_default(),
+        .path.display()
+    )]
+    Owned {
+        path: std::path::PathBuf,
+        pid: Option<u32>,
+    },
+    #[error(
+        "another process has the store {} open for writing, such as a `yard --direct` command: \
+         wait for it to end, then start yardd",
+        .path.display()
+    )]
+    OpenElsewhere { path: std::path::PathBuf },
+    #[error("the store's owner lock {} cannot be used: {source}", path.display())]
+    OwnerLock {
+        path: std::path::PathBuf,
+        source: std::io::Error,
+    },
     #[error("json: {0}")]
     Json(#[from] serde_json::Error),
     #[error("the backup before a migration could not be made in {}: {source}", path.display())]
@@ -524,6 +576,9 @@ pub struct Store {
     /// Whether the post being written keeps configured host names: set
     /// around an alert whose subject is the hosts.
     keep_hosts: std::cell::Cell<bool>,
+    /// Whether the post being written keeps out of the standing topics
+    /// ([`Store::outside_standing`]).
+    no_standing: std::cell::Cell<bool>,
     /// Who takes each park: from config in `yardd` and the CLI.
     routing: ParkRouting,
     /// Each repo's `environment_hints`, added to the park of its tickets.
@@ -570,6 +625,9 @@ pub struct Store {
     /// `[owner] once_days`: how long a topic's `once` record, or a pending
     /// one, holds from when it was written.
     once_days: i64,
+    /// The shared owner lock a writer other than `yardd` holds while this
+    /// store is open, so `yardd` cannot start beside it (t-745).
+    share: Option<store_lock::Share>,
 }
 
 /// A number no other store of this process has.
@@ -622,7 +680,9 @@ impl Store {
         config: &crate::config::Config,
         clock: Arc<dyn Clock>,
     ) -> Result<Store, StoreError> {
-        let store = Store::open_backed_up(&config.database, clock, &config.service.backup_dir)?;
+        let share = store_lock::share(&config.database)?;
+        let mut store = Store::open_backed_up(&config.database, clock, &config.service.backup_dir)?;
+        store.share = share;
         // Who gets each alert, as `yard set` left it
         // (`docs/design/settings.md`).
         let routing = match store.settings()?.iter().any(|row| row.ignored.is_none()) {
@@ -680,6 +740,13 @@ impl Store {
     }
 
     fn prepare(conn: Connection, clock: Arc<dyn Clock>) -> Result<Store, StoreError> {
+        let store = Store::bare(conn, clock)?;
+        store.migrate()?;
+        Ok(store)
+    }
+
+    /// A store over `conn` as it is: nothing migrated, nothing written.
+    fn bare(conn: Connection, clock: Arc<dyn Clock>) -> Result<Store, StoreError> {
         conn.busy_timeout(Duration::from_secs(5))?;
         conn.pragma_update(None, "foreign_keys", true)?;
         let store = Store {
@@ -689,6 +756,7 @@ impl Store {
             ending: Default::default(),
             runner_up: std::cell::Cell::new(true),
             keep_hosts: std::cell::Cell::new(false),
+            no_standing: std::cell::Cell::new(false),
             routing: ParkRouting::default(),
             hints: Default::default(),
             forms: Default::default(),
@@ -703,8 +771,8 @@ impl Store {
             caller_job: None,
             quota: Default::default(),
             once_days: i64::from(decision_life::ONCE_DAYS),
+            share: None,
         };
-        store.migrate()?;
         Ok(store)
     }
 
@@ -945,21 +1013,30 @@ fn copy_name(
     Ok(Some(last))
 }
 
-/// The time in the name of a copy taken before migrating,
-/// `yard-before-<migration>-<UTC time>.db`; `None` for any other name, a
-/// `.partial` file included.
-pub(crate) fn pre_migration_copy_time(name: &str) -> Option<Timestamp> {
-    let rest = name.strip_prefix("yard-before-")?.strip_suffix(".db")?;
-    commitments::parse_file_stamp(rest.rsplit_once('-')?.1)
+/// Whether the backup at `path` reads whole: `PRAGMA quick_check` through a
+/// read-only connection, so the check writes nothing to it. The error says
+/// what failed, or the first problem the check reports.
+pub fn check_backup(path: &std::path::Path) -> Result<(), String> {
+    let flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY;
+    let conn = rusqlite::Connection::open_with_flags(path, flags)
+        .map_err(|error| format!("the backup does not open: {error}"))?;
+    let answer: String = conn
+        .query_row("PRAGMA quick_check", [], |row| row.get(0))
+        .map_err(|error| format!("the backup does not read: {error}"))?;
+    match answer.as_str() {
+        "ok" => Ok(()),
+        problem => Err(format!("the backup fails its check: {problem}")),
+    }
 }
 
-/// Write `dir/yard-before-<name from [`copy_name`]>-<UTC time>.db`
+/// Write `dir/yard-before-<name from [`copy_name`]>-<UTC time>.db.gz`
 /// when there is one. A name is never reused, and a later copy never sorts
 /// before an earlier one: the time is `now` or, when a copy already in `dir`
 /// is as new as that (two attempts in one second, or a wall clock stepped
 /// back), the second after the newest copy. The copy is written under a
-/// `.partial` name and renamed once whole, so one a crash cut short is never
-/// taken for a backup; leftovers of that kind are removed first.
+/// `.partial` name, gzipped and renamed once whole (`backup_copy`), so one a
+/// crash cut short is never taken for a backup; leftovers of that kind are
+/// removed first.
 fn back_up_before_migrating(
     conn: &Connection,
     migrations: &[(&str, &str)],
@@ -990,7 +1067,7 @@ fn back_up_before_folding(
         let entry = entry.map_err(error)?;
         let name = entry.file_name();
         let name = name.to_string_lossy();
-        if name.starts_with("yard-before-") && name.ends_with(".db.partial") {
+        if name.starts_with("yard-before-") && name.ends_with(".partial") {
             std::fs::remove_file(entry.path()).map_err(error)?;
         }
         newest = newest.max(pre_migration_copy_time(&name));
@@ -999,19 +1076,18 @@ fn back_up_before_folding(
         Some(newest) if newest.0 / 1_000 >= now.0.div_euclid(1_000) => Timestamp(newest.0 + 1_000),
         _ => now,
     };
-    let target = dir.join(format!(
-        "yard-before-{last}-{}.db",
+    let partial = dir.join(format!(
+        "yard-before-{last}-{}.db.partial",
         commitments::file_stamp(at)
     ));
-    let partial = target.with_extension("db.partial");
     let copied = conn
         .execute("VACUUM INTO ?1", [partial.to_string_lossy()])
         .map_err(StoreError::from);
-    let renamed = copied.and_then(|_| std::fs::rename(&partial, &target).map_err(error));
-    if renamed.is_err() {
+    let zipped = copied.and_then(|_| gzip_copy(&partial).map_err(error));
+    if zipped.is_err() {
         let _ = std::fs::remove_file(&partial);
     }
-    renamed
+    zipped.map(drop)
 }
 
 /// Err naming a recorded migration that `migrations` does not list.
@@ -1098,6 +1174,9 @@ pub(crate) mod testing {
                 headline: Some(headline.to_string()),
                 quiet: false,
                 detail: Some(detail.to_string()),
+                card: None,
+                card_text: None,
+                card_answer: None,
             })
             .unwrap()
     }
@@ -1370,12 +1449,20 @@ mod tests {
             .map(|entries| {
                 entries
                     .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-                    .filter(|name| name.ends_with(".db"))
+                    .filter(|name| name.ends_with(".db.gz"))
                     .collect()
             })
             .unwrap_or_default();
         found.sort();
         found
+    }
+
+    /// The gzipped copy at `path`, gunzipped beside it: the file to open.
+    pub(super) fn unzipped(path: &Path) -> std::path::PathBuf {
+        let to = path.with_extension("restored");
+        let _ = std::fs::remove_file(&to);
+        crate::store::gunzip_copy(path, &to).unwrap();
+        to
     }
 
     /// 2026-12-03T12:00:00Z.
@@ -1400,9 +1487,9 @@ mod tests {
         let store = Store::prepare(conn, Arc::new(SystemClock)).unwrap();
         store.migrate_with(&list).unwrap();
         drop(store);
-        let copy = format!("yard-before-{last}-20261203T120000Z.db");
+        let copy = format!("yard-before-{last}-20261203T120000Z.db.gz");
         assert_eq!(backups(&backup_dir), std::slice::from_ref(&copy));
-        let old = Store::open(&backup_dir.join(copy), Arc::new(SystemClock)).unwrap();
+        let old = Store::open(&unzipped(&backup_dir.join(copy)), Arc::new(SystemClock)).unwrap();
         assert_eq!(names(&old), known());
         assert_eq!(old.list_tickets().unwrap().len(), 1);
         drop(old);
@@ -1442,15 +1529,15 @@ mod tests {
         let conn = Store::connect(&path).unwrap();
         back_up_before_migrating(&conn, &upgrade, &backup_dir, NOON).unwrap();
         drop(conn);
-        let before = format!("yard-before-{last}-20261203T120000Z.db");
+        let before = format!("yard-before-{last}-20261203T120000Z.db.gz");
         assert_eq!(
             backups(&backup_dir),
             [
                 before.clone(),
-                format!("yard-before-{last}-20261203T120001Z.db")
+                format!("yard-before-{last}-20261203T120001Z.db.gz")
             ]
         );
-        let old = Store::open(&backup_dir.join(before), Arc::new(SystemClock)).unwrap();
+        let old = Store::open(&unzipped(&backup_dir.join(before)), Arc::new(SystemClock)).unwrap();
         assert_eq!(names(&old), known());
         drop(old);
         let _ = std::fs::remove_dir_all(&dir);
@@ -1492,18 +1579,20 @@ mod tests {
         let last = known().pop().unwrap();
         let cut = backup_dir.join(format!("yard-before-{last}-20261203T115959Z.db.partial"));
         std::fs::write(&cut, "half").unwrap();
+        let zipped = backup_dir.join(format!("yard-before-{last}-20261203T115959Z.db.gz.partial"));
+        std::fs::write(&zipped, "half").unwrap();
         let mut upgrade = MIGRATIONS.to_vec();
         upgrade.push(("299912312359_next", "CREATE TABLE next (x INTEGER) STRICT;"));
         let conn = Store::connect(&path).unwrap();
         back_up_before_migrating(&conn, &upgrade, &backup_dir, NOON).unwrap();
         drop(conn);
-        assert!(!cut.exists());
+        assert!(!cut.exists() && !zipped.exists());
         let mut left: Vec<String> = std::fs::read_dir(&backup_dir)
             .unwrap()
             .map(|entry| entry.unwrap().file_name().into_string().unwrap())
             .collect();
         left.sort();
-        assert_eq!(left, [format!("yard-before-{last}-20261203T120000Z.db")]);
+        assert_eq!(left, [format!("yard-before-{last}-20261203T120000Z.db.gz")]);
         assert_eq!(
             pre_migration_copy_time("yard-before-x-20261203T120000Z.db.partial"),
             None
@@ -1552,7 +1641,7 @@ mod tests {
             }
             let found = backups(&backup_dir);
             assert_eq!(found.len(), 1, "round {round}: {found:?}");
-            let copy = Connection::open(backup_dir.join(&found[0])).unwrap();
+            let copy = Connection::open(unzipped(&backup_dir.join(&found[0]))).unwrap();
             assert!(
                 !recorded(&copy).contains(&baseline::BASELINE.to_string()),
                 "round {round}: the copy was taken after the upgrade"

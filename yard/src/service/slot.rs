@@ -10,8 +10,9 @@ use serde_json::json;
 
 use super::Shared;
 use super::gate::{CLAIM_WITHIN, Need};
-use crate::cli::{CliError, Output};
+use crate::cli::{CliError, Output, SlotCommand};
 use crate::config::Config;
+use crate::ports::job_runner::JobKind;
 use crate::ports::job_runner::slots::{self, SlotDirSize};
 use crate::store::Store;
 use crate::types::TicketId;
@@ -20,6 +21,12 @@ use crate::worker::protocol::{CacheCall, Message};
 /// How long one `slot take` waits for a slot before it answers that it is
 /// still held; `yard slot run` asks again.
 pub const TAKE_WAIT: Duration = Duration::from_secs(30);
+
+/// A take's wait: [`TAKE_WAIT`], or less when the caller names the time it has
+/// left (`yard slot run`'s cap, D-646-1).
+pub fn take_wait(wait_ms: Option<u64>) -> Duration {
+    wait_ms.map_or(TAKE_WAIT, |ms| TAKE_WAIT.min(Duration::from_millis(ms)))
+}
 
 /// The marker between a job's key and a `slot run`'s own part in the key
 /// its slot is held under.
@@ -36,17 +43,21 @@ fn output(value: serde_json::Value, text: String) -> Output {
 }
 
 /// The repo of `lane`'s running job `job`; refused when `job` is not one.
-fn running_job_repo(store: &Store, lane: TicketId, job: &str) -> Result<String, CliError> {
+fn running_job_repo(
+    store: &Store,
+    lane: TicketId,
+    job: &str,
+) -> Result<(String, JobKind), CliError> {
     let running = store
         .jobs(lane)?
         .into_iter()
-        .any(|row| row.key == job && row.state.is_none());
-    if !running {
+        .find(|row| row.key == job && row.state.is_none());
+    let Some(running) = running else {
         return Err(CliError::Service(format!(
             "{job} is not a running job of {lane}: a slot is taken for the lane's own job"
         )));
-    }
-    Ok(store.ticket(lane)?.repo)
+    };
+    Ok((store.ticket(lane)?.repo, running.kind))
 }
 
 /// `yard slot take`: take a slot on `lane`'s host for its job `job`,
@@ -68,8 +79,14 @@ pub fn take(
     gone: &mut dyn FnMut() -> bool,
 ) -> Result<Output, CliError> {
     static NEXT: AtomicU64 = AtomicU64::new(1);
-    let repo = running_job_repo(store, lane, job)?;
-    let host = shared.host_of(lane, config);
+    let (repo, kind) = running_job_repo(store, lane, job)?;
+    // A reviewer's worktree is not written (repos.md section 3, slot_copy).
+    let copy_back = !matches!(kind, JobKind::Review | JobKind::Behaviour | JobKind::Verify);
+    // A job sent to the review worker runs there, so its build does too.
+    let host = match store.to_review_worker(job)? {
+        true => crate::store::REVIEW_WORKER.to_string(),
+        false => shared.host_of(lane, config),
+    };
     // Unique across restarts: a hold kept from before one keeps its key.
     let key = format!(
         "{job}{MARK}{}-{}",
@@ -106,6 +123,7 @@ pub fn take(
                 "check_env": settings.map(|settings| config.repo_check_env(settings)),
                 "job_build_dir": settings.map(|settings| settings.job_build_dir),
                 "cache_max_gb": settings.and_then(|settings| settings.cache_max_gb),
+                "copy_back": copy_back,
                 "timeout_secs": timeout.as_secs(),
             });
             Ok(output(value, format!("slot {slot} of {host}")))
@@ -114,6 +132,48 @@ pub fn take(
             json!({ "held": held.cause(), "why": held.to_string() }),
             format!("waiting for a build slot: {held}"),
         )),
+    }
+}
+
+/// The ticket whose job `command` is for, sent under the token of `name`
+/// whose scope is `scope`: a lane's, or a reviewer job's for the one job its
+/// token was minted for ([`own_job`]). Refused for any other caller.
+pub fn caller(
+    name: &str,
+    scope: Option<&serde_json::Value>,
+    command: &SlotCommand,
+) -> Result<TicketId, CliError> {
+    let ticket = |prefix: &str| name.strip_prefix(prefix).and_then(|t| t.parse().ok());
+    if let Some(lane) = ticket("lane:") {
+        return Ok(lane);
+    }
+    let Some(reviewer) = ticket("reviewer:") else {
+        return Err(CliError::Service(format!(
+            "{name} may not take a build slot: only a lane or a reviewer job does"
+        )));
+    };
+    let token_job = scope.and_then(|scope| scope.get("job")?.as_str());
+    own_job(name, token_job, command)?;
+    Ok(reviewer)
+}
+
+/// Whether `command`, sent under a reviewer job's token `name` minted for
+/// `token_job`, is for that job alone: a take names it, and a claim or free
+/// names a key held for it (`docs/design/pipeline.md`, section 2).
+pub fn own_job(name: &str, token_job: Option<&str>, command: &SlotCommand) -> Result<(), CliError> {
+    let job = match command {
+        SlotCommand::Take { job, .. } => Some(job.as_str()),
+        SlotCommand::Claim { key, .. } | SlotCommand::Free { key, .. } => {
+            key.split_once(MARK).map(|(job, _)| job)
+        }
+        SlotCommand::Run { job, .. } => Some(job.as_str()),
+    };
+    match (token_job, job) {
+        (Some(own), Some(job)) if own == job => Ok(()),
+        _ => Err(CliError::Service(format!(
+            "{name} may not take a build slot for another job: a reviewer job's token \
+             runs its own job's builds only"
+        ))),
     }
 }
 
@@ -131,12 +191,14 @@ fn owned(store: &Store, lane: TicketId, key: &str) -> Result<(), CliError> {
 }
 
 /// The hosts whose slots may hold a key: a lane's host can have changed
-/// since it took the slot.
-fn hosts(config: &Config) -> impl Iterator<Item = &String> {
+/// since it took the slot, and a reviewer job's build runs on the review
+/// worker when the job does.
+fn hosts(config: &Config) -> impl Iterator<Item = &str> {
     config
         .hosts
         .keys()
-        .chain(std::iter::once(&config.service.host))
+        .map(String::as_str)
+        .chain([config.service.host.as_str(), crate::store::REVIEW_WORKER])
 }
 
 /// `yard slot claim`: the guard of the slot `key`, running as `pid`, holds
@@ -166,18 +228,27 @@ pub fn claim(
     Ok(output(json!({ "key": key }), format!("claimed {key}")))
 }
 
-/// `yard slot free`: free the slot `key` holds, for `lane`'s own job. A key
-/// that holds none, given back already, is freed all the same.
+/// `yard slot free`: free the slot `key` holds, for `lane`'s own job, and
+/// keep the build's peak memory, `peak_mem_mb`, when its guard measured one.
+/// A key that holds none, given back already, is freed all the same.
 pub fn free(
     config: &Config,
     store: &Store,
     shared: &Shared,
     lane: TicketId,
     key: &str,
+    peak_mem_mb: Option<u32>,
 ) -> Result<Output, CliError> {
     owned(store, lane, key)?;
     for host in hosts(config) {
         shared.slots(host).free_key(key);
+    }
+    let measure = crate::ports::job_runner::BuildMeasure {
+        peak_mem_mb,
+        ..Default::default()
+    };
+    if let Err(error) = store.note_build_measure(key, &measure) {
+        eprintln!("yardd: keeping the peak memory of {key}: {error}");
     }
     Ok(output(json!({ "key": key }), format!("freed {key}")))
 }
@@ -482,6 +553,81 @@ mod tests {
         }
     }
 
+    /// A reviewer job's token takes, claims and frees a slot for the job it
+    /// was minted for, and for no other (pipeline.md, section 2).
+    #[test]
+    fn a_reviewer_job_s_token_runs_builds_for_its_own_job_only() {
+        let name = "reviewer:t-530";
+        let own = Some("t-530-verify-1");
+        let take = |job: &str| SlotCommand::Take {
+            job: job.to_string(),
+            wait_ms: None,
+        };
+        let free = |key: &str| SlotCommand::Free {
+            key: key.to_string(),
+            peak_mem_mb: None,
+        };
+        let claim = |key: &str| SlotCommand::Claim {
+            key: key.to_string(),
+            pid: None,
+        };
+        let mine = format!("t-530-verify-1{MARK}1-1");
+        let theirs = format!("t-530-build-1{MARK}1-1");
+        assert!(own_job(name, own, &take("t-530-verify-1")).is_ok());
+        assert!(own_job(name, own, &claim(&mine)).is_ok());
+        assert!(own_job(name, own, &free(&mine)).is_ok());
+        assert!(own_job(name, own, &take("t-530-build-1")).is_err());
+        assert!(own_job(name, own, &claim(&theirs)).is_err());
+        assert!(own_job(name, own, &free(&theirs)).is_err());
+        assert!(own_job(name, own, &free("no-mark")).is_err());
+        // A token that names no job takes nothing.
+        assert!(own_job(name, None, &take("t-530-verify-1")).is_err());
+        // By the caller's token: a lane for any job of its own (yardd checks
+        // the job is the lane's), a reviewer for its token's job only.
+        let scope = serde_json::json!({ "job": "t-530-verify-1" });
+        let lane = caller("lane:t-530", None, &take("t-530-build-1"));
+        assert_eq!(lane.unwrap(), TicketId(530));
+        let verify = caller(name, Some(&scope), &take("t-530-verify-1"));
+        assert_eq!(verify.unwrap(), TicketId(530));
+        assert!(caller(name, Some(&scope), &take("t-530-build-1")).is_err());
+        assert!(caller(name, None, &take("t-530-verify-1")).is_err());
+        assert!(caller("worker:box", None, &take("t-530-build-1")).is_err());
+    }
+
+    /// A verify sent to the review worker takes its build slot there, where
+    /// it runs, and frees it there.
+    #[test]
+    fn a_job_sent_to_the_review_worker_takes_its_slot_there() {
+        let config = config(Path::new("/tmp/yard-none"));
+        let (store, _) = store();
+        let shared = Shared::new(1);
+        let host = config.service.host.clone();
+        let id = ticket(&store, "t", &[]).id;
+        let run = store.start_run(id, &host).unwrap();
+        let job = store.new_job(run, id, JobKind::Verify).unwrap().key;
+        store
+            .order_review(&job, &crate::types::CommitSha("a".repeat(40)))
+            .unwrap();
+        let review = crate::store::REVIEW_WORKER;
+        shared.slots(review).set_cap(1);
+        let taken = take(
+            &config,
+            &store,
+            &shared,
+            id,
+            &job,
+            Duration::ZERO,
+            &mut never(),
+        )
+        .unwrap();
+        let key = taken.value["key"].as_str().unwrap().to_string();
+        assert!(taken.text.ends_with(review), "{}", taken.text);
+        assert_eq!(shared.slots(review).in_use(), 1);
+        assert_eq!(shared.slots(&host).in_use(), 0);
+        free(&config, &store, &shared, id, &key, None).unwrap();
+        assert_eq!(shared.slots(review).in_use(), 0);
+    }
+
     #[test]
     fn a_slot_run_waits_while_every_slot_is_held_and_takes_one_when_it_frees() {
         let config = config(Path::new("/tmp/yard-none"));
@@ -557,8 +703,8 @@ mod tests {
         )
         .unwrap();
         let key = taken.value["key"].as_str().unwrap();
-        assert!(free(&config, &store, &shared, id, key).is_err());
-        assert!(free(&config, &store, &shared, id, &job).is_err());
+        assert!(free(&config, &store, &shared, id, key, None).is_err());
+        assert!(free(&config, &store, &shared, id, &job, None).is_err());
         assert_eq!(shared.slots(&host).in_use(), 1);
     }
 
@@ -648,8 +794,8 @@ mod tests {
         assert!(shared.slots(&host).number(&kept).is_some());
         // Freeing what is already free is not an error: a guard's retry
         // after its first free went through must end.
-        free(&config, &store, &shared, id, &kept).unwrap();
-        free(&config, &store, &shared, id, &kept).unwrap();
+        free(&config, &store, &shared, id, &kept, None).unwrap();
+        free(&config, &store, &shared, id, &kept, None).unwrap();
         assert_eq!(shared.slots(&host).in_use(), 0);
     }
 
@@ -696,8 +842,51 @@ mod tests {
         // The guard names the command's group once it runs: kept over its own.
         claim(&config, &store, &shared, id, &key, Some(9)).unwrap();
         assert_eq!(ledger.0.lock().unwrap()[0].guard_pid, Some(9));
-        free(&config, &store, &shared, id, &key).unwrap();
+        free(&config, &store, &shared, id, &key, None).unwrap();
         assert!(ledger.0.lock().unwrap().is_empty());
+    }
+
+    /// The peak memory a guard reports when it frees its slot lands on the
+    /// build that hold began (repos.md section 6), and the build counts as a
+    /// job build because the guard claimed it.
+    #[test]
+    fn a_free_with_a_peak_records_it_on_the_build_of_the_hold() {
+        let config = config(Path::new("/tmp/yard-none"));
+        let (store, _) = store();
+        let shared = Shared::new(1);
+        let ledger = Arc::new(Kept::default());
+        shared.keep_holds(ledger.clone());
+        let host = config.service.host.clone();
+        let (id, job) = lane(&store, &host);
+        let taken = take(
+            &config,
+            &store,
+            &shared,
+            id,
+            &job,
+            Duration::ZERO,
+            &mut never(),
+        )
+        .unwrap();
+        let key = taken.value["key"].as_str().unwrap().to_string();
+        let hold = ledger.0.lock().unwrap()[0].clone();
+        store.keep_slot_hold(&hold).unwrap();
+        claim(&config, &store, &shared, id, &key, Some(7)).unwrap();
+        // The ledger the daemon keeps writes this claim to the store.
+        store.claim_slot_hold(&key, Some(7)).unwrap();
+        free(&config, &store, &shared, id, &key, Some(3072)).unwrap();
+        store.drop_slot_hold(&key).unwrap();
+
+        let figures = store.repo_host_builds(&Default::default()).unwrap();
+        assert_eq!(figures.len(), 1);
+        assert_eq!(figures[0].job_builds, 1);
+        assert_eq!(
+            figures[0].peak_mem_mb,
+            Some(crate::store::Pair {
+                mid: 3072,
+                high: 3072
+            })
+        );
     }
 
     /// A guard killed outright leaves its hold claimed, past its end, with no
@@ -1339,6 +1528,95 @@ mod tests {
         assert_eq!(slots.number(&unclaimed.key), Some(2));
     }
 
+    /// A worker host's ended hold is kept while its guards are unknown, and
+    /// extended by the grace; the worker's register then names none running:
+    /// the hold must go, as a reload on a host yardd runs drops it.
+    #[test]
+    fn a_hold_kept_before_the_worker_registered_is_dropped_when_it_registers_with_no_guards() {
+        let config = config(Path::new("/tmp/yard-none"));
+        let host = config.service.host.clone();
+        let (store, _) = store();
+        let (id, job) = lane(&store, &host);
+        let ended = SlotHold {
+            key: format!("{job}{MARK}ended"),
+            host: host.clone(),
+            ticket: Some(id.0),
+            repo: "example/widgets".to_string(),
+            slot: 1,
+            builds: None,
+            mem_mb: 0,
+            disk_gb: 0,
+            until_ms: Some(1),
+            claim_by_ms: None,
+            guard_pid: None,
+        };
+        store.keep_slot_hold(&ended).unwrap();
+        let jobs = crate::ports::job_runner::fake::FakeJobRunner::new();
+        let first = Shared::new(8);
+        crate::service::reserve_unfinished(&store, &config, &host, &first, &jobs, None, None)
+            .unwrap();
+        assert_eq!(first.slots(&host).number(&ended.key), Some(1));
+        let registered = Shared::new(8);
+        crate::service::reserve_unfinished(
+            &store,
+            &config,
+            &host,
+            &registered,
+            &jobs,
+            Some(&[]),
+            Some(&[]),
+        )
+        .unwrap();
+        assert_eq!(registered.slots(&host).number(&ended.key), None);
+        assert!(store.slot_holds(&host).unwrap().is_empty());
+    }
+
+    /// The same ended hold, kept while the guards are unknown, is kept again
+    /// when the worker's register names its guard running, and only then is
+    /// its end moved on by the grace.
+    #[test]
+    fn a_hold_kept_before_the_worker_registered_stays_when_it_registers_with_its_guard() {
+        let config = config(Path::new("/tmp/yard-none"));
+        let host = config.service.host.clone();
+        let (store, _) = store();
+        let (id, job) = lane(&store, &host);
+        let ended = SlotHold {
+            key: format!("{job}{MARK}ended"),
+            host: host.clone(),
+            ticket: Some(id.0),
+            repo: "example/widgets".to_string(),
+            slot: 1,
+            builds: None,
+            mem_mb: 0,
+            disk_gb: 0,
+            until_ms: Some(1),
+            claim_by_ms: None,
+            guard_pid: None,
+        };
+        store.keep_slot_hold(&ended).unwrap();
+        let jobs = crate::ports::job_runner::fake::FakeJobRunner::new();
+        let first = Shared::new(8);
+        crate::service::reserve_unfinished(&store, &config, &host, &first, &jobs, None, None)
+            .unwrap();
+        assert_eq!(store.slot_holds(&host).unwrap()[0].until_ms, Some(1));
+        let registered = Shared::new(8);
+        let running = [ended.key.clone()];
+        crate::service::reserve_unfinished(
+            &store,
+            &config,
+            &host,
+            &registered,
+            &jobs,
+            Some(&[]),
+            Some(&running),
+        )
+        .unwrap();
+        assert_eq!(registered.slots(&host).number(&ended.key), Some(1));
+        let kept = store.slot_holds(&host).unwrap();
+        assert_eq!(kept.len(), 1);
+        assert!(kept[0].until_ms.is_some_and(|until| until > 1));
+    }
+
     #[test]
     fn cache_clear_is_refused_while_a_build_of_the_repo_runs_and_removes_the_cache_after() {
         let root = crate::testing::TempDir::new("slot", "cache-clear");
@@ -1369,6 +1647,7 @@ mod tests {
             &shared,
             id,
             taken.value["key"].as_str().unwrap(),
+            None,
         )
         .unwrap();
         clear_cache(&config, &shared, repo, None).unwrap();

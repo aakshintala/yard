@@ -24,11 +24,15 @@ use super::{CHECK_ENV, LiveJobRunner, POLL, check_env_values, failed, sccache_wr
 
 /// How long a job's launch waits for `sccache --start-server` to answer.
 /// sccache waits for its server to come up and gives up on its own; this is
-/// the bound should it hang.
-#[cfg(not(test))]
-const START_WAIT: Duration = Duration::from_secs(30);
+/// the bound should it hang. A runner's own may differ
+/// ([`LiveJobRunner::with_sccache_wait`], tests only).
+pub(super) const START_WAIT: Duration = Duration::from_secs(30);
+
+/// The wrapper variables a test build's model job does not inherit from its
+/// caller, both for the sccache start and for the job itself: the two must
+/// agree on the wrapper.
 #[cfg(test)]
-const START_WAIT: Duration = Duration::from_secs(3);
+pub(super) const CALLER_WRAPPER_NAMES: [&str; 2] = ["RUSTC_WRAPPER", "CARGO_BUILD_RUSTC_WRAPPER"];
 
 /// The environment a job's cargo runs with, by name.
 pub(super) type JobEnv = HashMap<OsString, OsString>;
@@ -52,6 +56,15 @@ impl LiveJobRunner {
             // The server outlives the job: it gets none of yard's own.
             .filter(|(name, _)| !name.to_string_lossy().starts_with("YARD_"))
             .collect();
+        // A test's worker is the test process, whose environment is its
+        // caller's: `yard slot run` sets the wrapper names empty, and a Mac
+        // shell may name the machine's sccache. Either would decide over the
+        // test's own cargo config, so a test's model job takes its wrapper
+        // from that config or its order alone.
+        #[cfg(test)]
+        for name in CALLER_WRAPPER_NAMES {
+            env.remove(OsStr::new(name));
+        }
         env.insert("PATH".into(), self.config.path.clone());
         for (name, value) in order_env {
             env.insert(name.into(), value.into());
@@ -85,8 +98,9 @@ impl LiveJobRunner {
             // answer is the proof. Both run detached, so whichever starts
             // the server leaves it outside the job's group.
             let tmp = &self.config.check_tmp;
-            let _ = run_detached(&wrapper, "--start-server", cwd, tmp, env);
-            run_detached(&wrapper, "--show-stats", cwd, tmp, env).map_err(|why| {
+            let wait = self.sccache_wait;
+            let _ = run_detached(&wrapper, "--start-server", cwd, tmp, env, wait);
+            run_detached(&wrapper, "--show-stats", cwd, tmp, env, wait).map_err(|why| {
                 failed(format!(
                     "the shared sccache server does not answer through {wrapper}: {why}"
                 ))
@@ -100,13 +114,14 @@ impl LiveJobRunner {
 /// leader of a new session, and wait for it. A server it spawns inherits
 /// that session and group, which no job's stop reaches. An error says the
 /// command could not run, exited unsuccessfully, or was still running at
-/// [`START_WAIT`] and was killed.
+/// `wait` and was killed.
 fn run_detached(
     wrapper: &str,
     arg: &str,
     cwd: &Path,
     tmp: &Path,
     env: &JobEnv,
+    wait: Duration,
 ) -> Result<(), String> {
     let _ = fs::create_dir_all(tmp);
     let mut command = Command::new(wrapper);
@@ -130,14 +145,14 @@ fn run_detached(
     let mut child = command
         .spawn()
         .map_err(|error| format!("{arg} could not run: {error}"))?;
-    let deadline = Instant::now() + START_WAIT;
+    let deadline = Instant::now() + wait;
     loop {
         match child.try_wait() {
             Ok(None) if Instant::now() < deadline => thread::sleep(POLL),
             Ok(None) => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err(format!("{arg} took over {} s", START_WAIT.as_secs()));
+                return Err(format!("{arg} took over {} s", wait.as_secs()));
             }
             Ok(Some(status)) if status.success() => return Ok(()),
             Ok(Some(status)) => return Err(format!("{arg} {status}")),

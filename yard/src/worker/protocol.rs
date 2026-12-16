@@ -12,8 +12,29 @@ use crate::ports::job_runner::live::Order;
 use crate::ports::job_runner::{JobKind, JobOutput, JobState, Usage};
 use crate::types::{CommitSha, TicketId};
 
-/// The version both sides must run: a skewed worker is refused.
-pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+/// The version both sides must run: a skewed worker is refused. The package
+/// version and the commit built, or a hash of the sources when there is no
+/// git checkout (`build.rs`), so it differs between builds of different code.
+pub const VERSION: &str = env!("YARD_VERSION");
+
+/// The protocol both sides speak: a worker whose `register.protocol` differs
+/// from `yardd`'s is refused (`docs/design/worker.md`, section 2). Raise it
+/// with any change to a message either side sends: a new message or call, a
+/// new required field, a changed meaning. `PROTOCOL` changes with the
+/// messages, which the crate version does not (t-719): the test in
+/// `protocol/fingerprint.rs` fails when this module's types change and it
+/// did not.
+pub const PROTOCOL: u32 = 12;
+
+/// The commit this binary was built from, its first 12 hex characters, or
+/// `unknown` (`build.rs`).
+pub const BUILD: &str = match option_env!("YARD_BUILD") {
+    Some(build) => build,
+    None => "unknown",
+};
+
+/// What a `register` that names no build is shown as.
+pub const UNKNOWN_BUILD: &str = "unknown";
 
 /// A job dir under the worker's state root, as `register` lists it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -109,6 +130,7 @@ impl CallError {
             PortError::Failed { message, .. } => ("failed", message.clone(), None),
             PortError::ClaimLost { message, .. } => ("claim_lost", message.clone(), None),
             PortError::BranchMissing { message, .. } => ("branch_missing", message.clone(), None),
+            PortError::MergeBlocked { message, .. } => ("merge_blocked", message.clone(), None),
             // The host's name alone, so the receiver says it as its own.
             PortError::NoTools { host } => ("no_tools", host.clone(), None),
             PortError::NotImplemented { .. }
@@ -129,6 +151,7 @@ impl CallError {
             "not_mergeable" => PortError::NotMergeable { port, message },
             "claim_lost" => PortError::ClaimLost { port, message },
             "branch_missing" => PortError::BranchMissing { port, message },
+            "merge_blocked" => PortError::MergeBlocked { port, message },
             "no_tools" => PortError::NoTools { host: message },
             "rate_limited" => PortError::RateLimited {
                 port,
@@ -203,6 +226,10 @@ pub enum GitCall {
     },
     Push {
         worktree: Worktree,
+        /// The commit this ticket last pushed, the only remote head a head
+        /// that rewrote it may be rebuilt on.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        own_last_push: Option<CommitSha>,
     },
     SaveWip {
         worktree: Worktree,
@@ -213,9 +240,20 @@ pub enum GitCall {
     AbortMerge {
         worktree: Worktree,
     },
+    TakeMain {
+        worktree: Worktree,
+        paths: Vec<String>,
+    },
     RenumberMigrations {
         worktree: Worktree,
         migrations: crate::ports::git::Migrations,
+        merge: CommitSha,
+    },
+    /// [`crate::ports::git::Git::undo_renumber`]: the reply is the commit
+    /// the worktree went back to, if it did.
+    UndoRenumber {
+        worktree: Worktree,
+        head: CommitSha,
     },
     Reset {
         worktree: Worktree,
@@ -232,11 +270,22 @@ pub enum GitCall {
         worktree: Worktree,
         to: CommitSha,
     },
+    /// [`crate::ports::git::Git::move_branch`]: the branch moved to a
+    /// rebuilt commit once its push is recorded.
+    MoveBranch {
+        worktree: Worktree,
+        from: CommitSha,
+        to: CommitSha,
+    },
     Parents {
         worktree: Worktree,
         commit: CommitSha,
     },
     Tree {
+        worktree: Worktree,
+        commit: CommitSha,
+    },
+    MergeBase {
         worktree: Worktree,
         commit: CommitSha,
     },
@@ -261,6 +310,11 @@ pub enum GitCall {
     Resolution {
         worktree: Worktree,
         commit: CommitSha,
+    },
+    FollowUp {
+        worktree: Worktree,
+        merge: CommitSha,
+        head: CommitSha,
     },
     ChangedPaths {
         worktree: Worktree,
@@ -310,10 +364,13 @@ pub enum GitCall {
     RemoveWorktree {
         repo: String,
     },
-    /// Delete the build output in the ticket's worktree; the reply is the
-    /// bytes freed ([`crate::ports::git::Git::clear_build`]).
+    /// Delete the build output in the ticket's worktree at `paths`; the
+    /// reply is each path cleared or skipped
+    /// ([`crate::ports::git::Git::clear_build`]).
     ClearBuild {
         repo: String,
+        #[serde(default)]
+        paths: Option<Vec<String>>,
     },
     DeleteBranch {
         repo: String,
@@ -344,6 +401,18 @@ pub enum GitCall {
         /// `yard park bundle` hands it to a clone that may lack it.
         #[serde(default)]
         whole: bool,
+        /// Keep the bundle (always whole) in a file and answer its size in
+        /// `bytes`, not its bytes: yardd reads it with `bundle_part`, so no
+        /// reply passes the cap on a worker's line.
+        #[serde(default)]
+        kept: bool,
+    },
+    /// The next part of the bundle a `bundle` call with `kept` kept: up to
+    /// 4 MiB from `offset`. The runner answers a `BundlePart`, and removes
+    /// the file once a part reaches its end.
+    BundlePart {
+        repo: String,
+        offset: u64,
     },
 }
 
@@ -354,21 +423,26 @@ impl GitCall {
             GitCall::Changed { worktree }
             | GitCall::Commit { worktree, .. }
             | GitCall::CurrentHead { worktree }
-            | GitCall::Push { worktree }
+            | GitCall::Push { worktree, .. }
             | GitCall::SaveWip { worktree }
             | GitCall::MergeMain { worktree }
             | GitCall::AbortMerge { worktree }
+            | GitCall::TakeMain { worktree, .. }
             | GitCall::RenumberMigrations { worktree, .. }
+            | GitCall::UndoRenumber { worktree, .. }
             | GitCall::Reset { worktree, .. }
             | GitCall::StrayPaths { worktree }
             | GitCall::DiscardStrays { worktree, .. }
+            | GitCall::MoveBranch { worktree, .. }
             | GitCall::Parents { worktree, .. }
             | GitCall::Tree { worktree, .. }
+            | GitCall::MergeBase { worktree, .. }
             | GitCall::ConflictMarkers { worktree, .. }
             | GitCall::IsMainMerge { worktree, .. }
             | GitCall::ReproducesMerge { worktree, .. }
             | GitCall::MergeTree { worktree, .. }
             | GitCall::Resolution { worktree, .. }
+            | GitCall::FollowUp { worktree, .. }
             | GitCall::ChangedPaths { worktree }
             | GitCall::PushedPaths { worktree, .. }
             | GitCall::Workflows { worktree }
@@ -392,7 +466,8 @@ impl GitCall {
             | GitCall::SaveClosed { .. }
             | GitCall::DeleteClosed { .. }
             | GitCall::ClosedWorkflows { .. }
-            | GitCall::Bundle { .. } => None,
+            | GitCall::Bundle { .. }
+            | GitCall::BundlePart { .. } => None,
         }
     }
 
@@ -441,6 +516,7 @@ impl GitCall {
                     outgoing: Outgoing::Closed | Outgoing::Commit(_),
                     ..
                 }
+                | GitCall::BundlePart { .. }
         )
     }
 }
@@ -509,6 +585,10 @@ pub struct Scope {
     pub review: bool,
 }
 
+fn is_zero(n: &u32) -> bool {
+    *n == 0
+}
+
 /// One lives per line read or written, briefly, so the size of `Launch`
 /// costs nothing worth a box.
 #[allow(clippy::large_enum_variant)]
@@ -520,6 +600,14 @@ pub enum Message {
         host: String,
         token: String,
         version: String,
+        /// The protocol the worker speaks ([`PROTOCOL`]). A worker from
+        /// before it sends none: protocol 0, which no `yardd` speaks.
+        #[serde(default, skip_serializing_if = "is_zero")]
+        protocol: u32,
+        /// The commit the worker was built from ([`BUILD`]); absent from a
+        /// worker before it, shown as [`UNKNOWN_BUILD`].
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        build: String,
         /// The worker's roots, which may differ from `yard.toml`'s.
         clones: PathBuf,
         worktrees: PathBuf,
@@ -685,6 +773,11 @@ pub enum Message {
         running: u32,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         gauges: Option<crate::gauges::Gauges>,
+        /// The keys of the slot guards the runner finds running, as
+        /// `register.guards`; `None` when it could not tell, which drops no
+        /// hold (repos.md, The command).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        guards: Option<Vec<String>>,
     },
     HeartbeatAck {
         seq: u64,
@@ -860,6 +953,10 @@ impl Message {
 }
 
 #[cfg(test)]
+#[path = "protocol/fingerprint.rs"]
+mod fingerprint;
+
+#[cfg(test)]
 mod tests {
     /// A register over any number of ended dirs stays under the budget and
     /// keeps every unfinished one.
@@ -886,6 +983,18 @@ mod tests {
     use super::*;
     use crate::ports::job_runner::live::CheckOrder;
     use crate::types::TicketId;
+
+    /// The version names the commit built, or the sources when there is no git
+    /// checkout: 12 hex digits either way, so two builds of different code are
+    /// refused to each other (D24).
+    #[test]
+    fn the_version_names_the_commit_built() {
+        let commit = VERSION
+            .strip_prefix(concat!(env!("CARGO_PKG_VERSION"), "+"))
+            .unwrap_or_else(|| panic!("{VERSION} names no commit"));
+        assert_eq!(commit.len(), 12, "{VERSION}");
+        assert!(commit.bytes().all(|b| b.is_ascii_hexdigit()), "{VERSION}");
+    }
 
     fn round_trip(message: Message, kind: &str) {
         let line = message.line();
@@ -931,6 +1040,8 @@ mod tests {
             host: "box".to_string(),
             token: "secret".to_string(),
             version: VERSION.to_string(),
+            protocol: PROTOCOL,
+            build: BUILD.to_string(),
             clones: PathBuf::from("/c"),
             worktrees: PathBuf::from("/w"),
             guards: Some(Vec::new()),
@@ -1084,6 +1195,7 @@ mod tests {
             ending: None,
             every_job: None,
             token_limit: None,
+            measure_build: false,
         };
         let key = "t-1-check-1-1".to_string();
         let token = Some("yard_lane_x".to_string());
@@ -1314,6 +1426,7 @@ mod tests {
                 seq: 7,
                 running: 2,
                 gauges: None,
+                guards: None,
             },
             "heartbeat",
         );
@@ -1339,6 +1452,7 @@ mod tests {
                 seq: 8,
                 running: 0,
                 gauges: Some(gauges),
+                guards: Some(vec!["t-1-build-1~slot".to_string()]),
             },
             "heartbeat",
         );
@@ -1436,6 +1550,10 @@ mod tests {
                 held_by: crate::ports::HeldBy::Port,
             },
             PortError::BranchMissing {
+                port,
+                message: message.clone(),
+            },
+            PortError::MergeBlocked {
                 port,
                 message: message.clone(),
             },

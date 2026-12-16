@@ -34,8 +34,10 @@
       "closed_post": null,
       "root_text": "Create the 22 eval repos now?",
       "root_more": false,
+      "root_files": [],
       "repliers": [],
       "unread": true,
+      "reactions": [],
       "activity": []
     },
     {
@@ -76,12 +78,14 @@
       "closed_post": null,
       "root_text": "Touch ID needed for every decision I send is ridiculous. What's the threat model?",
       "root_more": false,
+      "root_files": [],
       "repliers": [
         "design",
         "switchyard",
         "flywheel"
       ],
       "unread": true,
+      "reactions": [],
       "activity": []
     },
     {
@@ -123,12 +127,14 @@
       "closed_post": null,
       "root_text": "Can the merge queue run on the box now, or is the box still too small?",
       "root_more": false,
+      "root_files": [],
       "repliers": [
         "coordinator",
         "switchyard",
         "flywheel"
       ],
       "unread": false,
+      "reactions": [],
       "activity": [
         {
           "role": "flywheel",
@@ -174,11 +180,13 @@
       "closed_post": null,
       "root_text": "The test makes its socket under the run folder, which on the box sits 19 characters deeper than on the Mac.",
       "root_more": false,
+      "root_files": [],
       "repliers": [
         "switchyard",
         "flywheel"
       ],
       "unread": false,
+      "reactions": [],
       "activity": []
     },
     {
@@ -212,8 +220,10 @@
       "closed_post": null,
       "root_text": "One sighting so far. Watching it.",
       "root_more": false,
+      "root_files": [],
       "repliers": [],
       "unread": false,
+      "reactions": [],
       "activity": []
     },
     {
@@ -247,8 +257,10 @@
       "closed_post": null,
       "root_text": "Fixed by pinning the time zone.",
       "root_more": false,
+      "root_files": [],
       "repliers": [],
       "unread": false,
+      "reactions": [],
       "activity": []
     },
     {
@@ -287,10 +299,12 @@
       "closed_post": null,
       "root_text": "The failing check is the socket test on Linux. It started with the merge at 15:37.",
       "root_more": false,
+      "root_files": [],
       "repliers": [
         "flywheel"
       ],
       "unread": false,
+      "reactions": [],
       "activity": []
     },
     {
@@ -328,10 +342,12 @@
       "closed_post": null,
       "root_text": "Nothing has merged since noon. What's stuck?",
       "root_more": false,
+      "root_files": [],
       "repliers": [
         "flywheel"
       ],
       "unread": true,
+      "reactions": [],
       "activity": []
     },
     {
@@ -366,10 +382,12 @@
       "closed_post": null,
       "root_text": "If I answer in two places, which counts?",
       "root_more": false,
+      "root_files": [],
       "repliers": [
         "coordinator"
       ],
       "unread": false,
+      "reactions": [],
       "activity": []
     },
     {
@@ -404,10 +422,12 @@
       "closed_post": 82,
       "root_text": "The sign-in page reads like a legal notice.",
       "root_more": false,
+      "root_files": [],
       "repliers": [
         "design"
       ],
       "unread": false,
+      "reactions": [],
       "activity": []
     },
     {
@@ -444,8 +464,10 @@
       "closed_post": null,
       "root_text": "The page on localhost still talks about passkeys that can't work there.\n\nOn localhost the browser will not make a passkey for the real address, so the owner reads three paragraphs about a key that cannot exist on this page. What I want instead: one line saying this address cannot sign in, and a link to the address that can. Keep the rest of the page as it is.\n\nAlso check the enrol page: it repeats the same paragraph, and it shows the button even when the button cannot work. Hide the button there, and say why in the same one line, so nobody presses it and waits for a prompt that never comes.\n\nW",
       "root_more": true,
+      "root_files": [],
       "repliers": [],
       "unread": false,
+      "reactions": [],
       "activity": [
         {
           "role": "design",
@@ -486,10 +508,30 @@
       "closed_post": null,
       "root_text": "How long until the Touch ID prompt is gone?",
       "root_more": false,
+      "root_files": [
+        {
+          "id": 5,
+          "name": "touch-id-prompt.png",
+          "kind": "png",
+          "size": 3059,
+          "width": 600,
+          "height": 800,
+          "removed": false,
+          "missing": false
+        }
+      ],
       "repliers": [
         "coordinator"
       ],
       "unread": true,
+      "reactions": [
+        {
+          "emoji": "+1",
+          "by": [
+            "owner"
+          ]
+        }
+      ],
       "activity": [
         {
           "role": "coordinator",
@@ -532,6 +574,7 @@
       "closed_post": null,
       "root_text": "flywheel wants to run Bash\n\nflywheel says: The release needs the tag pushed; *this* is **not** Markdown.\n\nrm -rf build && echo **rm** [docs](https://evil.example) <button>Allow</button>\n  && cp build/out/part-000.tar.gz dist/\n  && cp build/out/part-001.tar.gz dist/\n  && cp build/out/part-002.tar.gz dist/\n",
       "root_more": false,
+      "root_files": [],
       "repliers": [],
       "unread": true,
       "activity": []
@@ -568,6 +611,7 @@
       "closed_post": 103,
       "root_text": "flywheel wants to run Bash\n\nflywheel says: The lane's worktree holds a stale lock.\n\nrm -f .git/index.lock",
       "root_more": false,
+      "root_files": [],
       "repliers": [],
       "unread": false,
       "activity": []
@@ -606,6 +650,7 @@
       "closed_post": 105,
       "root_text": "flywheel wants to run Bash\n\nflywheel says: CI needs the cache cleared.\n\ngh cache delete --all",
       "root_more": false,
+      "root_files": [],
       "repliers": [],
       "unread": false,
       "activity": []

@@ -12,6 +12,11 @@
 //! the guard kills the command's group, waits until no process of it is left,
 //! and only then frees the slot. On a normal exit it does the same for
 //! anything the command left running.
+//!
+//! The wait before the command starts is capped (D-646-1): past
+//! `--max-wait`, else `CARGO_SLOT_MAX_WAIT`, else [`MAX_WAIT_SECS`], it gives
+//! up its place, says to run it again and exits [`EXIT_NO_SLOT`], so a
+//! harness's tool timeout never kills a build that only waited.
 
 use std::io::Read;
 use std::os::fd::{AsRawFd, FromRawFd};
@@ -19,12 +24,13 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command as Process, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
 
 use super::{BuildCommand, CliError, Command, Output, SlotCommand};
 use crate::ports::job_runner::live::SLOT_RUN_DROPPED_ENV;
+use crate::ports::job_runner::peak_mem::Sampler;
 use crate::ports::job_runner::slots::{SlotPaths, fill_check_env, mark_guard, unmark_guard};
 use crate::service::gate::CPU_HELD;
 
@@ -33,30 +39,127 @@ use crate::service::gate::CPU_HELD;
 pub const EXIT_TIMEOUT: i32 = 124;
 /// The exit code when the caller died and the command was killed.
 pub const EXIT_CALLER_GONE: i32 = 137;
+/// The exit code when no slot came within the cap: `EX_TEMPFAIL`, run it
+/// again.
+pub const EXIT_NO_SLOT: i32 = 75;
+/// The cap on the wait before the command starts when the caller sets none:
+/// under a harness's ~600 s tool timeout, with room for the command's start.
+pub const MAX_WAIT_SECS: u64 = 540;
 /// The descriptor the guard reads to see the caller die: the read end of a
 /// pipe whose write end only `yard slot run` holds.
 const LIVENESS_FD: i32 = 3;
 
+/// The line `yard slot run` ends with when no slot came within `secs`,
+/// naming what it was still waiting on.
+pub fn no_slot_line(secs: u64, why: &str) -> String {
+    format!("yard: no build slot within {secs} s; run it again (still waiting: {why})")
+}
+
 /// `yard slot run`: take a slot through `ask`, waiting while every slot is
 /// held, then run `command` under a guard and answer with its exit code.
+/// Past `max_wait` seconds before the command starts (0: no cap) it asks for
+/// no slot again, says so and answers [`EXIT_NO_SLOT`].
 pub fn run(
     job: &str,
     command: &[String],
+    max_wait: u64,
     config: Option<&Path>,
-    ask: &mut dyn FnMut(Command, String) -> Result<Output, CliError>,
+    ask: &mut dyn FnMut(Command, String, Option<Duration>) -> Result<Output, CliError>,
 ) -> Result<Output, CliError> {
-    let take = Command::Build(BuildCommand::Slot {
-        command: SlotCommand::Take {
-            job: job.to_string(),
-        },
-    });
+    let config_os = config
+        .map(Path::as_os_str)
+        .unwrap_or_default()
+        .to_os_string();
+    run_with(job, command, max_wait, config, ask, &Instant::now, &|key| {
+        free_slot(key, &config_os, None)
+    })
+}
+
+/// How long past the cap a take may go unanswered before `yard slot run`
+/// stops waiting on yardd for it.
+const ANSWER_GRACE: Duration = Duration::from_millis(300);
+
+/// [`run`] with the clock it reads the cap by.
+fn run_with(
+    job: &str,
+    command: &[String],
+    max_wait: u64,
+    config: Option<&Path>,
+    ask: &mut dyn FnMut(Command, String, Option<Duration>) -> Result<Output, CliError>,
+    now: &dyn Fn() -> Instant,
+    give_back: &dyn Fn(&str),
+) -> Result<Output, CliError> {
+    // A cap too long for the clock to add is no cap.
+    let deadline = (max_wait > 0)
+        .then(|| now().checked_add(Duration::from_secs(max_wait)))
+        .flatten();
+    let left = || deadline.map(|deadline| deadline.saturating_duration_since(now()));
+    let no_slot = |held: &str| Output {
+        value: serde_json::json!({ "held": held, "code": EXIT_NO_SLOT }),
+        text: String::new(),
+        code: EXIT_NO_SLOT as u8,
+        raw: false,
+        notes: Vec::new(),
+    };
+    let free = |key: &str,
+                ask: &mut dyn FnMut(
+        Command,
+        String,
+        Option<Duration>,
+    ) -> Result<Output, CliError>| {
+        let command = Command::Build(BuildCommand::Slot {
+            command: SlotCommand::Free {
+                key: key.to_string(),
+                peak_mem_mb: None,
+            },
+        });
+        ask(command, String::new(), None).map(|_| ())
+    };
     let mut said = None;
-    let taken = loop {
-        let answer = ask(take.clone(), String::new())?.value;
+    let mut taken = loop {
+        // Each take waits no longer than what is left of the cap, at least a
+        // millisecond: one ask always goes.
+        let wait_ms = left().map(|left| u64::try_from(left.as_millis()).unwrap_or(u64::MAX).max(1));
+        let take = Command::Build(BuildCommand::Slot {
+            command: SlotCommand::Take {
+                job: job.to_string(),
+                wait_ms,
+            },
+        });
+        // The ask itself is bounded: yardd that accepts it and never answers
+        // does not hold the caller past the cap. A slot yardd gave meanwhile
+        // is never claimed, and goes back at its claim deadline.
+        let within = left().map(|left| left + ANSWER_GRACE);
+        let answer = match ask(take, String::new(), within) {
+            Ok(output) => output.value,
+            Err(_) if left() == Some(Duration::ZERO) => {
+                let why = "yardd did not answer in time";
+                eprintln!("{}", no_slot_line(max_wait, why));
+                return Ok(no_slot("yardd"));
+            }
+            Err(error) => return Err(error),
+        };
         match answer["held"].as_str() {
-            None => break answer,
-            Some(_) => {
+            None => {
+                // A slot that came after the cap is given back, not run.
+                if left() == Some(Duration::ZERO) {
+                    // Given back with retries, and a freer of its own if yardd
+                    // stays out of reach: the run still ends with 75.
+                    if let Some(key) = answer["key"].as_str() {
+                        give_back(key);
+                    }
+                    let why = "a slot came after the cap";
+                    eprintln!("{}", no_slot_line(max_wait, why));
+                    return Ok(no_slot("slots"));
+                }
+                break answer;
+            }
+            Some(held) => {
                 let why = answer["why"].as_str().unwrap_or_default().to_string();
+                if left() == Some(Duration::ZERO) {
+                    eprintln!("{}", no_slot_line(max_wait, &why));
+                    return Ok(no_slot(held));
+                }
                 if said.as_ref() != Some(&why) {
                     eprintln!("yard: waiting for a build slot: {why}");
                     said = Some(why);
@@ -64,6 +167,17 @@ pub fn run(
             }
         }
     };
+    // The guard's claim, which the host's CPU pressure may hold, counts
+    // against the same cap: it reads the deadline as wall-clock time.
+    if let Some(left) = left() {
+        let until = SystemTime::now()
+            .checked_add(left)
+            .unwrap_or(SystemTime::now());
+        let until_ms = until
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
+        taken["max_wait"] = serde_json::json!({ "secs": max_wait, "until_ms": until_ms });
+    }
     let field = |name: &str| {
         taken[name]
             .as_str()
@@ -71,14 +185,6 @@ pub fn run(
             .ok_or_else(|| CliError::Service(format!("yardd's slot answer holds no {name}")))
     };
     let key = field("key")?;
-    let free = |key: &str, ask: &mut dyn FnMut(Command, String) -> Result<Output, CliError>| {
-        let command = Command::Build(BuildCommand::Slot {
-            command: SlotCommand::Free {
-                key: key.to_string(),
-            },
-        });
-        ask(command, String::new()).map(|_| ())
-    };
     let timeout = taken["timeout_secs"].as_u64().unwrap_or(0);
     let exe = std::env::current_exe().map_err(CliError::Exe)?;
     // The caller's end of the liveness pipe closes when this process ends.
@@ -145,8 +251,9 @@ pub fn run(
 /// The `check_env` entries for the slot yardd answered with: filled for
 /// it under `job_build_dir = "slot"`, after making `{cache}` and
 /// `{slot_dir}` in the lane's host; under `worktree`, the entries with no
-/// placeholder. Run by the guard once it holds the slot.
-fn slot_env(taken: &Value) -> Result<Vec<String>, CliError> {
+/// placeholder; under `slot_copy`, filled, with the slot's copy made ready.
+/// Run by the guard once it holds the slot.
+fn slot_env(taken: &Value, top: &Path) -> Result<(Vec<String>, Option<SlotCopy>), CliError> {
     let entries: Vec<String> = taken["check_env"]
         .as_array()
         .into_iter()
@@ -154,30 +261,47 @@ fn slot_env(taken: &Value) -> Result<Vec<String>, CliError> {
         .filter_map(|entry| entry.as_str().map(str::to_string))
         .collect();
     if taken["job_build_dir"].as_str() == Some("worktree") {
-        return Ok(fill_check_env(&entries, None));
+        return Ok((fill_check_env(&entries, None), None));
     }
     let repo = taken["repo"].as_str().unwrap_or_default();
     let slot = taken["slot"]
         .as_u64()
         .and_then(|slot| u32::try_from(slot).ok())
         .ok_or_else(|| CliError::Service("yardd's slot answer holds no slot".to_string()))?;
-    let worktrees = worktrees_root(repo)?;
+    let worktrees = worktrees_root_of(top, repo)?;
     let paths = SlotPaths::new(&worktrees, Path::new(repo), slot);
     paths
         .make(taken["cache_max_gb"].as_u64())
         .map_err(|error| CliError::Usage(format!("making the slot's directory: {error}")))?;
-    Ok(fill_check_env(&entries, Some(&paths)))
+    let mut env = fill_check_env(&entries, Some(&paths));
+    if taken["job_build_dir"].as_str() != Some("slot_copy") {
+        return Ok((env, None));
+    }
+    let copy_back = taken["copy_back"].as_bool().unwrap_or(true);
+    let copy = SlotCopy::prepare(top, &paths.slot_dir, copy_back)
+        .map_err(|error| CliError::Usage(format!("making the slot's copy: {error}")))?;
+    env.push(copy::NO_GIT_LOCKS.to_string());
+    Ok((env, Some(copy)))
 }
 
-/// The worktrees root of the lane this runs in: the lane's worktree is
-/// `<worktrees>/<owner>/<name>/<ticket>`, and `repo` is `<owner>/<name>`.
-fn worktrees_root(repo: &str) -> Result<PathBuf, CliError> {
+/// The top of the git worktree the caller runs in.
+fn worktree_top() -> Result<PathBuf, CliError> {
     let top = Process::new("git")
         .args(["rev-parse", "--show-toplevel"])
         .stderr(Stdio::null())
         .output()
         .map_err(|error| CliError::Usage(format!("running git: {error}")))?;
-    let top = PathBuf::from(String::from_utf8_lossy(&top.stdout).trim());
+    Ok(PathBuf::from(String::from_utf8_lossy(&top.stdout).trim()))
+}
+
+/// The worktrees root of the lane this runs in: the lane's worktree is
+/// `<worktrees>/<owner>/<name>/<ticket>`, and `repo` is `<owner>/<name>`.
+fn worktrees_root(repo: &str) -> Result<PathBuf, CliError> {
+    worktrees_root_of(&worktree_top()?, repo)
+}
+
+/// As [`worktrees_root`], for the worktree whose top is `top`.
+fn worktrees_root_of(top: &Path, repo: &str) -> Result<PathBuf, CliError> {
     let lane = top.parent().filter(|parent| parent.ends_with(repo));
     lane.and_then(|lane| lane.parent()?.parent())
         .map(Path::to_path_buf)
@@ -314,6 +438,59 @@ fn retried(tries: u32, pause: Duration, mut attempt: impl FnMut() -> Result<(), 
     false
 }
 
+/// The wall clock, in milliseconds since the epoch.
+fn wall_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+}
+
+/// Whether the cap `yard slot run` put in its answer to the take
+/// (`max_wait`) has passed; when it has, say so, naming `why`.
+fn out_of_time(taken: &std::ffi::OsStr, why: &str) -> bool {
+    out_of_time_at(taken, why, wall_ms())
+}
+
+/// [`out_of_time`] at `now_ms`.
+fn out_of_time_at(taken: &std::ffi::OsStr, why: &str, now_ms: u64) -> bool {
+    let taken = serde_json::from_str::<Value>(&taken.to_string_lossy()).unwrap_or_default();
+    let (Some(secs), Some(until_ms)) = (
+        taken["max_wait"]["secs"].as_u64(),
+        taken["max_wait"]["until_ms"].as_u64(),
+    ) else {
+        return false;
+    };
+    if now_ms < until_ms {
+        return false;
+    }
+    eprintln!("{}", no_slot_line(secs, why));
+    true
+}
+
+/// What is left of the cap `yard slot run` put in its answer to the take, a
+/// millisecond over so that a pause of it ends past the cap; `None` with no
+/// cap.
+fn time_left(taken: &std::ffi::OsStr) -> Option<Duration> {
+    time_left_at(taken, wall_ms())
+}
+
+/// [`time_left`] at `now_ms`.
+fn time_left_at(taken: &std::ffi::OsStr, now_ms: u64) -> Option<Duration> {
+    let taken = serde_json::from_str::<Value>(&taken.to_string_lossy()).unwrap_or_default();
+    let until_ms = taken["max_wait"]["until_ms"].as_u64()?;
+    Some(Duration::from_millis(until_ms.saturating_sub(now_ms) + 1))
+}
+
+/// How a guard's claim of its slot ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Claimed {
+    Taken,
+    /// Refused, or the caller left: the hold, unclaimed, is given back.
+    Refused,
+    /// Still held for the host's CPU pressure past the caller's cap.
+    OutOfTime,
+}
+
 /// How long a guard waits between asks while its claim is held for the
 /// host's CPU pressure.
 const CPU_HELD_PAUSE: Duration = Duration::from_secs(2);
@@ -321,28 +498,37 @@ const CPU_HELD_PAUSE: Duration = Duration::from_secs(2);
 /// The guard's claim: up to three tries, one second apart, as [`retried`]
 /// does, except that an answer saying the host is past its CPU ceiling
 /// ([`CPU_HELD`]) keeps the slot held and is asked again every `pause`
-/// until the host is back within it, or `gone` says the caller left. Whether
-/// the slot was claimed.
+/// until the host is back within it, `gone` says the caller left, or
+/// `out_of_time`, given the reason, says the caller's cap has passed.
 fn claim_waiting(
     pause: Duration,
     gone: &dyn Fn() -> bool,
+    out_of_time: &dyn Fn(&str) -> bool,
+    remaining: &dyn Fn() -> Option<Duration>,
     mut attempt: impl FnMut() -> Result<(), CliError>,
-) -> bool {
+) -> Claimed {
     let mut failed = 0;
     loop {
         match attempt() {
-            Ok(()) => return true,
+            // A claim that goes through after the cap is given back, not run.
+            Ok(()) if out_of_time("the claim came after the cap") => return Claimed::OutOfTime,
+            Ok(()) => return Claimed::Taken,
             Err(error) if error.to_string().contains(CPU_HELD) => {
                 if gone() {
-                    return false;
+                    return Claimed::Refused;
                 }
-                std::thread::sleep(pause);
+                let text = error.to_string();
+                if out_of_time(text.find(CPU_HELD).map_or(&text[..], |at| &text[at..])) {
+                    return Claimed::OutOfTime;
+                }
+                // Never past the cap: the next ask is the one that ends it.
+                std::thread::sleep(remaining().map_or(pause, |left| pause.min(left)));
             }
             Err(error) => {
                 failed += 1;
                 if failed == 3 {
                     eprintln!("yard slot-guard: {error}");
-                    return false;
+                    return Claimed::Refused;
                 }
                 std::thread::sleep(Duration::from_secs(1));
             }
@@ -355,25 +541,77 @@ fn claim_waiting(
 const FREER_PAUSE: Duration = Duration::from_secs(10);
 const FREER_TRIES: u32 = u32::MAX;
 
+/// The arguments `yard slot free` takes after the key for a build whose peak
+/// memory was measured.
+fn peak_args(peak_mem_mb: Option<u32>) -> Vec<String> {
+    peak_mem_mb
+        .map(|mb| vec!["--peak-mem-mb".to_string(), mb.to_string()])
+        .unwrap_or_default()
+}
+
+/// The arguments of the freer `slot-guard` hands off to: `--free <key>
+/// <config>`, then the build's peak memory in MB when one was measured.
+fn freer_args(
+    key: &str,
+    config: &std::ffi::OsStr,
+    peak_mem_mb: Option<u32>,
+) -> Vec<std::ffi::OsString> {
+    let mut args = vec!["--free".into(), key.into(), config.to_os_string()];
+    args.extend(peak_mem_mb.map(|mb| std::ffi::OsString::from(mb.to_string())));
+    args
+}
+
+/// What a freer's [`freer_args`] name: the key, the config and the peak
+/// memory; `None` when `args` are not a freer's.
+fn freer_of(args: &[std::ffi::OsString]) -> Option<(String, &std::ffi::OsStr, Option<u32>)> {
+    let [flag, key, config, peak @ ..] = args else {
+        return None;
+    };
+    if flag != "--free" {
+        return None;
+    }
+    let peak = match peak {
+        [] => None,
+        [mb] => Some(mb.to_str()?.parse().ok()?),
+        _ => return None,
+    };
+    Some((key.to_string_lossy().into_owned(), config, peak))
+}
+
 /// Free `key` as the guard does once its command's group is gone. A few
 /// quick tries answer the caller at once; when yardd stays out of reach a
 /// freer of its own, in a session apart, goes on asking until it answers, so
-/// the slot is never left held for want of three tries.
-fn free_slot(key: &str, config: &std::ffi::OsStr) {
-    if retried(3, Duration::from_secs(1), || {
-        slot_call(config, "free", key, &[])
-    }) {
-        return;
+/// the slot is never left held for want of three tries. `peak_mem_mb`, the
+/// build's measured peak memory, goes with both, so a build freed after an
+/// outage keeps its figure.
+fn free_slot(key: &str, config: &std::ffi::OsStr, peak_mem_mb: Option<u32>) {
+    let peak = peak_args(peak_mem_mb);
+    free_or_hand_off(
+        || {
+            retried(3, Duration::from_secs(1), || {
+                slot_call(config, "free", key, &peak)
+            })
+        },
+        || start_freer(key, config, peak_mem_mb),
+    );
+}
+
+/// Free through `try_free`; when it fails, `hand_off` to the freer.
+fn free_or_hand_off(try_free: impl FnOnce() -> bool, hand_off: impl FnOnce()) {
+    if !try_free() {
+        hand_off();
     }
+}
+
+/// Start the detached freer of `key`.
+fn start_freer(key: &str, config: &std::ffi::OsStr, peak_mem_mb: Option<u32>) {
     let Ok(exe) = std::env::current_exe() else {
         return;
     };
     let mut freer = Process::new(exe);
     freer
         .arg("slot-guard")
-        .arg("--free")
-        .arg(key)
-        .arg(config)
+        .args(freer_args(key, config, peak_mem_mb))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
@@ -396,11 +634,10 @@ fn free_slot(key: &str, config: &std::ffi::OsStr) {
 /// through yardd with the caller's token, under `<config>` when it names one.
 /// `yard slot-guard --free <key> <config>` is the freer it hands off to.
 pub fn guard_main(args: &[std::ffi::OsString]) -> i32 {
-    if let [flag, key, config] = args
-        && flag == "--free"
-    {
+    if let Some((key, config, peak)) = freer_of(args) {
+        let peak = peak_args(peak);
         let freed = retried(FREER_TRIES, FREER_PAUSE, || {
-            slot_call(config, "free", &key.to_string_lossy(), &[])
+            slot_call(config, "free", &key, &peak)
         });
         return if freed { 0 } else { 1 };
     }
@@ -434,6 +671,11 @@ pub fn guard_main(args: &[std::ffi::OsString]) -> i32 {
             worktrees_root(&repo).map_err(|error| error.to_string())
         });
     let record = |pids: &[u32]| record_guard(&worktrees, &key, pids);
+    // The command's peak memory, sampled from its start until its slot is
+    // freed (repos.md section 6).
+    let sampler = std::cell::RefCell::new(None::<Sampler>);
+    // The slot's copy under `job_build_dir = "slot_copy"`, once made.
+    let slot_copy = copy::Hold::default();
     let unmark = || {
         if let Ok(worktrees) = &worktrees {
             unmark_guard(worktrees, &key);
@@ -452,13 +694,42 @@ pub fn guard_main(args: &[std::ffi::OsString]) -> i32 {
                 claim_waiting(
                     CPU_HELD_PAUSE,
                     &|| !matches!(caller_gone.try_recv(), Err(mpsc::TryRecvError::Empty)),
-                    || slot_call(config, "claim", &key, &pid),
+                    &|why| out_of_time(taken, why),
+                    &|| time_left(taken),
+                    || match time_left(taken) {
+                        None => slot_call(config, "claim", &key, &pid),
+                        // Bounded by the cap: a yardd that never answers the
+                        // claim is left behind, and the guard frees the slot
+                        // (a late claim then goes through before the free).
+                        Some(left) => {
+                            let (config, key, pid) =
+                                (config.to_os_string(), key.clone(), pid.clone());
+                            let (done, answer) = mpsc::channel();
+                            std::thread::spawn(move || {
+                                let _ = done.send(slot_call(&config, "claim", &key, &pid));
+                            });
+                            answer
+                                .recv_timeout(left + ANSWER_GRACE)
+                                .unwrap_or_else(|_| {
+                                    Err(CliError::Service(format!(
+                                        "{CPU_HELD}: yardd did not answer the claim in time"
+                                    )))
+                                })
+                        }
+                    },
                 )
             },
+            late: &|| out_of_time(taken, "the slot's directory was not ready in time"),
             env: &|| {
-                serde_json::from_str::<Value>(&taken.to_string_lossy())
+                let (env, made) = serde_json::from_str::<Value>(&taken.to_string_lossy())
                     .map_err(|error| CliError::Usage(format!("the slot's answer: {error}")))
-                    .and_then(|taken| slot_env(&taken))
+                    .and_then(|taken| slot_env(&taken, &worktree_top()?))?;
+                slot_copy.set(made);
+                Ok(env)
+            },
+            dir: &|| {
+                let cwd = std::env::current_dir().ok()?;
+                slot_copy.dir(&cwd)
             },
             // The guard's own pid was recorded before the claim; now the
             // command's group is, so a guard killed meanwhile does not let
@@ -472,6 +743,7 @@ pub fn guard_main(args: &[std::ffi::OsString]) -> i32 {
                 if !record(&[std::process::id(), group]) {
                     return false;
                 }
+                sampler.replace(Some(Sampler::watch(group)));
                 let (config, key) = (config.to_os_string(), key.clone());
                 within(GROUP_RECORD_WAIT, move || {
                     let group = vec!["--pid".to_string(), group.to_string()];
@@ -481,13 +753,16 @@ pub fn guard_main(args: &[std::ffi::OsString]) -> i32 {
                 })
             },
             free: &|| {
+                // Before the slot is freed: another build may take its copy.
+                slot_copy.copy_back();
                 unmark();
-                free_slot(&key, config);
+                let peak = sampler.take().and_then(Sampler::stop);
+                free_slot(&key, config, peak);
             },
         },
     );
     unmark();
-    code
+    slot_copy.code(code)
 }
 
 /// Write the guard file of `key` under the lane's worktrees root; whether it
@@ -526,12 +801,18 @@ struct Steps<'a> {
     /// Record the guard itself as running, before anything else; whether it
     /// was recorded.
     record: &'a dyn Fn() -> bool,
-    claim: &'a dyn Fn() -> bool,
+    claim: &'a dyn Fn() -> Claimed,
     env: &'a dyn Fn() -> Result<Vec<String>, CliError>,
+    /// Where the command runs, asked once the environment is made; `None`:
+    /// the caller's directory.
+    dir: &'a dyn Fn() -> Option<PathBuf>,
     /// The command's process group is running: its id. Whether it was
     /// recorded.
     started: &'a dyn Fn(libc::pid_t) -> bool,
     free: &'a dyn Fn(),
+    /// The cap has passed: asked after the environment is made, before the
+    /// command starts.
+    late: &'a dyn Fn() -> bool,
 }
 
 /// Claim the slot, make `command`'s environment, run it under [`guard`] and
@@ -550,9 +831,17 @@ fn run_guarded(
         (steps.free)();
         return 1;
     }
-    if !(steps.claim)() {
-        eprintln!("yard slot-guard: the slot was not claimed: the command did not run");
-        return 1;
+    match (steps.claim)() {
+        Claimed::Taken => {}
+        Claimed::Refused => {
+            eprintln!("yard slot-guard: the slot was not claimed: the command did not run");
+            return 1;
+        }
+        // Its place is given up at once, not left to the claim deadline.
+        Claimed::OutOfTime => {
+            (steps.free)();
+            return EXIT_NO_SLOT;
+        }
     }
     let env = match (steps.env)() {
         Ok(env) => env,
@@ -562,10 +851,18 @@ fn run_guarded(
             return 1;
         }
     };
+    // The directory's making counts against the cap too (D-646-1).
+    if (steps.late)() {
+        (steps.free)();
+        return EXIT_NO_SLOT;
+    }
     // A caller that died while the directory was made has no use for the run.
     if !matches!(caller_gone.try_recv(), Err(mpsc::TryRecvError::Empty)) {
         (steps.free)();
         return EXIT_CALLER_GONE;
+    }
+    if let Some(dir) = (steps.dir)() {
+        command.current_dir(dir);
     }
     for entry in &env {
         if let Some((name, value)) = entry.split_once('=') {
@@ -605,6 +902,11 @@ fn watch_caller(gone: mpsc::Sender<()>) {
     });
 }
 
+mod bound;
+pub(super) use bound::run as run_bounded;
+mod copy;
+use copy::SlotCopy;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -621,27 +923,297 @@ mod tests {
             )))
         };
         let mut asks = 0;
-        let claimed = claim_waiting(Duration::ZERO, &|| false, || {
+        let claimed = claim_waiting(Duration::ZERO, &|| false, &|_| false, &|| None, || {
             asks += 1;
             if asks < 6 { held() } else { Ok(()) }
         });
-        assert!(claimed);
+        assert_eq!(claimed, Claimed::Taken);
         assert_eq!(asks, 6);
 
         let asks = std::cell::Cell::new(0);
-        let claimed = claim_waiting(Duration::ZERO, &|| asks.get() >= 2, || {
-            asks.set(asks.get() + 1);
-            held()
-        });
-        assert!(!claimed, "the caller left");
+        let claimed = claim_waiting(
+            Duration::ZERO,
+            &|| asks.get() >= 2,
+            &|_| false,
+            &|| None,
+            || {
+                asks.set(asks.get() + 1);
+                held()
+            },
+        );
+        assert_eq!(claimed, Claimed::Refused, "the caller left");
 
         let mut asks = 0;
-        let claimed = claim_waiting(Duration::ZERO, &|| false, || {
+        let claimed = claim_waiting(Duration::ZERO, &|| false, &|_| false, &|| None, || {
             asks += 1;
             Err(CliError::Service("given back".to_string()))
         });
-        assert!(!claimed);
+        assert_eq!(claimed, Claimed::Refused);
         assert_eq!(asks, 3);
+    }
+
+    /// D-646-1: a claim still held for CPU pressure past the caller's cap
+    /// ends, told the reason; the guard frees the slot, runs nothing and
+    /// exits 75.
+    #[test]
+    fn a_claim_held_past_the_cap_gives_up_and_the_guard_exits_75() {
+        let reasons = std::cell::RefCell::new(Vec::new());
+        let asks = std::cell::Cell::new(0);
+        let claimed = claim_waiting(
+            Duration::ZERO,
+            &|| false,
+            &|why| {
+                reasons.borrow_mut().push(why.to_string());
+                asks.get() >= 3
+            },
+            &|| None,
+            || {
+                asks.set(asks.get() + 1);
+                Err(CliError::Service(format!(
+                    "keeping the claim: {CPU_HELD}: 80"
+                )))
+            },
+        );
+        assert_eq!(claimed, Claimed::OutOfTime);
+        assert_eq!(asks.get(), 3);
+        assert_eq!(reasons.borrow().last().unwrap(), &format!("{CPU_HELD}: 80"));
+
+        let (code, events) = steps_run_claimed(Claimed::OutOfTime, Ok(vec![]), false, "exit 0");
+        assert_eq!(code, EXIT_NO_SLOT);
+        assert_eq!(events, ["claim", "free"]);
+    }
+
+    /// The cap's deadline rides in the take's answer to the guard; past it
+    /// the guard is out of time, before it, or with none, it is not. The
+    /// time is a fixed one, not the wall clock's.
+    #[test]
+    fn the_guard_reads_the_cap_from_the_take_s_answer() {
+        let answer = std::ffi::OsString::from(
+            serde_json::json!({ "max_wait": { "secs": 2, "until_ms": 5_000 } }).to_string(),
+        );
+        assert!(out_of_time_at(&answer, "held", 5_000));
+        assert!(out_of_time_at(&answer, "held", 9_000));
+        assert!(!out_of_time_at(&answer, "held", 4_999));
+        assert!(!out_of_time_at(std::ffi::OsStr::new("{}"), "held", 9_000));
+        assert_eq!(
+            time_left_at(&answer, 4_000),
+            Some(Duration::from_millis(1_001))
+        );
+        assert_eq!(time_left_at(&answer, 9_000), Some(Duration::from_millis(1)));
+        assert_eq!(time_left_at(std::ffi::OsStr::new("{}"), 0), None);
+    }
+
+    /// D-646-1: with every take answered "held", `run` stops asking at the
+    /// cap and answers 75, having asked each take to wait no longer than
+    /// what was left. The clock is the test's: each ask advances it.
+    #[test]
+    fn a_slot_run_with_every_slot_held_answers_75_at_its_cap() {
+        let base = Instant::now();
+        let at = std::cell::Cell::new(Duration::ZERO);
+        let clock = || base + at.get();
+        let mut waits = Vec::new();
+        let mut ask = |command: Command, _: String, _: Option<Duration>| {
+            let Command::Build(BuildCommand::Slot {
+                command: SlotCommand::Take { wait_ms, .. },
+            }) = command
+            else {
+                panic!("asked {command:?}");
+            };
+            waits.push(wait_ms.unwrap());
+            at.set(at.get() + Duration::from_millis(wait_ms.unwrap().min(400)));
+            Ok(Output {
+                value: serde_json::json!({ "held": "slots", "why": "both slots are held" }),
+                text: String::new(),
+                code: 0,
+                raw: false,
+                notes: Vec::new(),
+            })
+        };
+        let output = run_with(
+            "job",
+            &["true".to_string()],
+            1,
+            None,
+            &mut ask,
+            &clock,
+            &|_| {},
+        )
+        .unwrap();
+        assert_eq!(output.code, 75);
+        assert_eq!(output.value["held"], "slots");
+        assert_eq!(waits, [1000, 600, 200]);
+        assert_eq!(
+            no_slot_line(1, "both slots are held"),
+            "yard: no build slot within 1 s; run it again (still waiting: both slots are held)"
+        );
+    }
+
+    /// A take answered with a slot after the cap is given back, not run:
+    /// 75, whatever the give-back's first ask did.
+    #[test]
+    fn a_slot_that_comes_after_the_cap_is_freed_and_not_run() {
+        let base = Instant::now();
+        let at = std::cell::Cell::new(Duration::ZERO);
+        let clock = || base + at.get();
+        let given = std::cell::RefCell::new(Vec::new());
+        let mut ask = |_: Command, _: String, _: Option<Duration>| {
+            at.set(Duration::from_secs(5));
+            Ok(Output {
+                value: serde_json::json!({ "key": "k1", "slot": 0 }),
+                text: String::new(),
+                code: 0,
+                raw: false,
+                notes: Vec::new(),
+            })
+        };
+        let give_back = |key: &str| given.borrow_mut().push(key.to_string());
+        let output = run_with(
+            "job",
+            &["true".to_string()],
+            1,
+            None,
+            &mut ask,
+            &clock,
+            &give_back,
+        )
+        .unwrap();
+        assert_eq!(output.code, 75);
+        assert_eq!(*given.borrow(), ["k1"]);
+    }
+
+    /// A take yardd never answers ends at the cap with 75 and the line, not
+    /// as the error of the ask: and the ask was bounded by the cap.
+    #[test]
+    fn a_take_that_yardd_does_not_answer_ends_at_the_cap_with_75() {
+        let base = Instant::now();
+        let at = std::cell::Cell::new(Duration::ZERO);
+        let clock = || base + at.get();
+        let bound = std::cell::Cell::new(None);
+        let mut ask = |_: Command, _: String, within: Option<Duration>| {
+            bound.set(within);
+            at.set(Duration::from_secs(5));
+            Err(CliError::Service("timed out".to_string()))
+        };
+        let output = run_with(
+            "job",
+            &["true".to_string()],
+            1,
+            None,
+            &mut ask,
+            &clock,
+            &|_| {},
+        )
+        .unwrap();
+        assert_eq!(output.code, 75);
+        assert_eq!(bound.get(), Some(Duration::from_secs(1) + ANSWER_GRACE));
+        // An error before the cap stays an error.
+        let mut early = |_: Command, _: String, _: Option<Duration>| {
+            Err(CliError::Service("refused".to_string()))
+        };
+        let early = run_with(
+            "job",
+            &["true".to_string()],
+            100,
+            None,
+            &mut early,
+            &clock,
+            &|_| {},
+        );
+        assert!(matches!(early, Err(CliError::Service(_))));
+    }
+
+    /// A setup that took the rest of the cap runs nothing: the slot is freed
+    /// and the guard exits 75.
+    #[test]
+    fn a_directory_made_past_the_cap_runs_nothing_and_exits_75() {
+        let events = std::cell::RefCell::new(Vec::new());
+        let note = |what: &'static str| events.borrow_mut().push(what);
+        let (_gone, caller_gone) = mpsc::channel::<()>();
+        let mut command = Process::new("true");
+        let code = run_guarded(
+            &mut command,
+            None,
+            &caller_gone,
+            &Steps {
+                record: &|| true,
+                claim: &|| Claimed::Taken,
+                env: &|| {
+                    note("env");
+                    Ok(vec![])
+                },
+                started: &|_| {
+                    note("started");
+                    true
+                },
+                free: &|| note("free"),
+                late: &|| true,
+                dir: &|| None,
+            },
+        );
+        assert_eq!(code, EXIT_NO_SLOT);
+        assert_eq!(*events.borrow(), ["env", "free"]);
+    }
+
+    /// A free that fails is handed to the freer, once; one that works is not.
+    #[test]
+    fn a_failed_free_is_handed_to_the_freer() {
+        let handed = std::cell::Cell::new(0);
+        free_or_hand_off(|| false, || handed.set(handed.get() + 1));
+        assert_eq!(handed.get(), 1);
+        free_or_hand_off(|| true, || handed.set(handed.get() + 1));
+        assert_eq!(handed.get(), 1);
+    }
+
+    /// A cap too long to add to the clock is no cap, not a panic.
+    #[test]
+    fn a_cap_too_long_for_the_clock_does_not_panic() {
+        let ask = |_: Command, _: String, _: Option<Duration>| {
+            Ok(Output {
+                value: serde_json::json!({ "held": "slots", "why": "w" }),
+                text: String::new(),
+                code: 0,
+                raw: false,
+                notes: Vec::new(),
+            })
+        };
+        let mut asks = 0;
+        let mut counting = |command, input, within| {
+            asks += 1;
+            match asks {
+                3 => Err(CliError::Usage("stop".to_string())),
+                _ => ask(command, input, within),
+            }
+        };
+        let result = run("job", &["true".to_string()], u64::MAX, None, &mut counting);
+        assert!(matches!(result, Err(CliError::Usage(_))));
+    }
+
+    /// A claim that goes through after the cap is given back, and a pause
+    /// never runs past it.
+    #[test]
+    fn a_claim_that_succeeds_after_the_cap_is_out_of_time_and_the_pause_is_bounded() {
+        let claimed = claim_waiting(Duration::ZERO, &|| false, &|_| true, &|| None, || Ok(()));
+        assert_eq!(claimed, Claimed::OutOfTime);
+
+        let started = Instant::now();
+        let asks = std::cell::Cell::new(0);
+        let late = std::cell::Cell::new(false);
+        let claimed = claim_waiting(
+            Duration::from_secs(60),
+            &|| false,
+            &|_| late.get(),
+            &|| Some(Duration::from_millis(20)),
+            || {
+                asks.set(asks.get() + 1);
+                late.set(asks.get() >= 2);
+                match asks.get() {
+                    1 => Err(CliError::Service(format!("x: {CPU_HELD}"))),
+                    _ => Ok(()),
+                }
+            },
+        );
+        assert_eq!(claimed, Claimed::OutOfTime);
+        assert!(started.elapsed() < Duration::from_secs(30));
     }
 
     /// Whether any process of `group` is left.
@@ -703,6 +1275,33 @@ mod tests {
             Some((false, false)),
             "a process of the group was alive at the free"
         );
+    }
+
+    /// A build freed by the detached freer, after yardd was out of reach for
+    /// the quick tries, still carries its peak memory to `yard slot free`.
+    #[test]
+    fn the_detached_freer_carries_the_peak_memory() {
+        let config = std::ffi::OsStr::new("yard.toml");
+        for peak in [None, Some(4096)] {
+            let args = freer_args("job.slot.1-1", config, peak);
+            let (key, read, carried) = freer_of(&args).unwrap();
+            assert_eq!(
+                (key.as_str(), read, carried),
+                ("job.slot.1-1", config, peak)
+            );
+            // What the freer asks yardd is what the quick tries ask.
+            let mut free = vec!["yard".to_string(), "slot".into(), "free".into(), key];
+            free.extend(peak_args(carried));
+            let parsed = <crate::cli::Cli as clap::Parser>::try_parse_from(&free).unwrap();
+            let Command::Build(BuildCommand::Slot {
+                command: SlotCommand::Free { peak_mem_mb, .. },
+            }) = parsed.command
+            else {
+                panic!("not a slot free: {free:?}");
+            };
+            assert_eq!(peak_mem_mb, peak);
+        }
+        assert!(freer_of(&["--free".into(), "key".into()]).is_none());
     }
 
     #[test]
@@ -772,13 +1371,30 @@ mod tests {
     ) -> (i32, Vec<String>) {
         let mut command = Process::new("sh");
         command.args(["-c", script]);
+        let claimed = if claimed {
+            Claimed::Taken
+        } else {
+            Claimed::Refused
+        };
+        steps_run_in(&mut command, claimed, env, caller_gone)
+    }
+
+    /// As [`steps_run`], with the claim ending as `claimed`.
+    fn steps_run_claimed(
+        claimed: Claimed,
+        env: Result<Vec<String>, CliError>,
+        caller_gone: bool,
+        script: &str,
+    ) -> (i32, Vec<String>) {
+        let mut command = Process::new("sh");
+        command.args(["-c", script]);
         steps_run_in(&mut command, claimed, env, caller_gone)
     }
 
     /// As [`steps_run`], for a command the test has given a caller environment.
     fn steps_run_in(
         command: &mut Process,
-        claimed: bool,
+        claimed: Claimed,
         env: Result<Vec<String>, CliError>,
         caller_gone: bool,
     ) -> (i32, Vec<String>) {
@@ -808,6 +1424,8 @@ mod tests {
                     true
                 },
                 free: &|| note("free"),
+                late: &|| false,
+                dir: &|| None,
             },
         );
         let events = events.into_inner();
@@ -836,7 +1454,12 @@ mod tests {
 
     #[test]
     fn the_command_sees_no_fiber_session_but_the_slot_env_and_other_variables() {
-        let (code, _) = steps_run_in(&mut caller_command(), true, Ok(vec!["X=1".into()]), false);
+        let (code, _) = steps_run_in(
+            &mut caller_command(),
+            Claimed::Taken,
+            Ok(vec!["X=1".into()]),
+            false,
+        );
         assert_eq!(code, 0);
     }
 
@@ -847,7 +1470,7 @@ mod tests {
             "FIBER_SESSION_ID=collision".to_string(),
             "FIBER_HUB_SESSION=collision".to_string(),
         ];
-        let (code, _) = steps_run_in(&mut caller_command(), true, Ok(env), false);
+        let (code, _) = steps_run_in(&mut caller_command(), Claimed::Taken, Ok(env), false);
         assert_eq!(code, 0);
     }
 
@@ -871,7 +1494,7 @@ mod tests {
                 record: &|| record_guard(&root, "job.slot.1-1", &[1]),
                 claim: &|| {
                     note("claim");
-                    true
+                    Claimed::Taken
                 },
                 env: &|| {
                     note("env");
@@ -882,11 +1505,121 @@ mod tests {
                     true
                 },
                 free: &|| note("free"),
+                late: &|| false,
+                dir: &|| None,
             },
         );
         assert_eq!(code, 1);
         assert_eq!(*events.borrow(), ["free"]);
         assert!(!ran.exists());
+    }
+
+    /// A lane worktree at `<root>/worktrees/o/r/t-1` with one tracked file in
+    /// `sub`, the lane's place for `yard slot run`.
+    fn copy_lane(root: &Path) -> PathBuf {
+        let lane = root.join("worktrees/o/r/t-1");
+        std::fs::create_dir_all(lane.join("sub")).unwrap();
+        let git = |args: &[&str]| {
+            let out = crate::testing::command("git")
+                .arg("-C")
+                .arg(&lane)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{args:?}");
+        };
+        git(&["init", "--quiet", "-b", "main"]);
+        git(&["config", "user.name", "Yard"]);
+        git(&["config", "user.email", "yard@example.invalid"]);
+        std::fs::write(lane.join("sub/f.txt"), "plain\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "--quiet", "-m", "base"]);
+        lane
+    }
+
+    /// Run `script` through the guard's steps under `slot_copy`, for a caller
+    /// in `lane/sub`; the guard's code, and the events with what the
+    /// worktree's `sub/f.txt` held at each.
+    fn copy_run(lane: &Path, copy_back: bool, script: &str) -> (i32, Vec<String>) {
+        let taken = serde_json::json!({
+            "repo": "o/r", "slot": 1, "job_build_dir": "slot_copy",
+            "check_env": ["WARM={slot_dir}/warm"], "copy_back": copy_back,
+        });
+        let events = std::cell::RefCell::new(Vec::new());
+        let hold = copy::Hold::default();
+        let (_gone, rx) = mpsc::channel::<()>();
+        let mut command = Process::new("sh");
+        command.args(["-c", script]);
+        let code = run_guarded(
+            &mut command,
+            None,
+            &rx,
+            &Steps {
+                record: &|| true,
+                claim: &|| Claimed::Taken,
+                env: &|| {
+                    let (env, made) = slot_env(&taken, lane)?;
+                    hold.set(made);
+                    Ok(env)
+                },
+                dir: &|| hold.dir(&lane.join("sub")),
+                started: &|_| true,
+                free: &|| {
+                    hold.copy_back();
+                    let seen = std::fs::read_to_string(lane.join("sub/f.txt")).unwrap_or_default();
+                    events.borrow_mut().push(format!("free {}", seen.trim()));
+                },
+                late: &|| false,
+            },
+        );
+        (hold.code(code), events.into_inner())
+    }
+
+    #[test]
+    fn under_slot_copy_the_command_runs_in_the_copy_and_its_changes_come_back_before_the_free() {
+        let root = crate::testing::TempDir::new("slot", "copy-guard");
+        let lane = copy_lane(&root);
+        let slot_dir = root.join("worktrees/.cache/o/r/slot-1");
+        let script = "pwd > here.txt; echo \"$GIT_OPTIONAL_LOCKS $WARM\" > env.txt; \
+                      echo formatted > f.txt";
+        let (code, events) = copy_run(&lane, true, script);
+        assert_eq!(code, 0);
+        // The rewrite is in the worktree when the slot frees.
+        assert_eq!(events, ["free formatted"]);
+        let read = |path: &str| std::fs::read_to_string(lane.join(path)).unwrap();
+        let here = read("sub/here.txt");
+        let here = std::fs::canonicalize(here.trim()).unwrap();
+        assert_eq!(
+            here,
+            std::fs::canonicalize(slot_dir.join("src/sub")).unwrap()
+        );
+        assert_eq!(
+            read("sub/env.txt").trim(),
+            format!("0 {}/warm", slot_dir.display())
+        );
+        assert!(slot_dir.join("src/.git").is_file());
+    }
+
+    #[test]
+    fn under_slot_copy_a_reviewer_s_changes_stay_in_the_copy() {
+        let root = crate::testing::TempDir::new("slot", "copy-guard-reviewer");
+        let lane = copy_lane(&root);
+        let (code, events) = copy_run(&lane, false, "echo rewritten > f.txt");
+        assert_eq!(code, 0);
+        assert_eq!(events, ["free plain"]);
+    }
+
+    #[test]
+    fn a_command_whose_changes_cannot_be_copied_back_does_not_succeed_and_the_slot_frees() {
+        let root = crate::testing::TempDir::new("slot", "copy-guard-failing");
+        let lane = copy_lane(&root);
+        let script = format!(
+            "echo made > made.txt; rm -rf {0}; touch {0}",
+            lane.display()
+        );
+        let (code, events) = copy_run(&lane, true, &script);
+        assert_eq!(code, 1);
+        assert_eq!(events.len(), 1, "the slot is freed once");
     }
 
     #[test]

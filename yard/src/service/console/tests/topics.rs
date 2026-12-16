@@ -146,10 +146,12 @@ fn to_fix(world: &World, id: TicketId, fixes: u32) {
             questions: Vec::new(),
             description: Default::default(),
             warning: None,
+            node: None,
         },
         Event::Built {
             job: JobId(1),
             commit: sha("c"),
+            node: None,
         },
         Event::PrOpened { pr: PrNumber(5) },
     ];
@@ -167,6 +169,7 @@ fn to_fix(world: &World, id: TicketId, fixes: u32) {
             unclaimed: Vec::new(),
             claims: Vec::new(),
             evidence_notes: Vec::new(),
+            node: None,
         });
         events.extend(checked(&commit));
         events.push(Event::Verified {
@@ -181,6 +184,8 @@ fn to_fix(world: &World, id: TicketId, fixes: u32) {
             open: vec![FindingId(i64::from(round) + 1)],
             surveyor: Vec::new(),
             causes: Default::default(),
+            failed: Vec::new(),
+            refused: Vec::new(),
         });
     }
     append(world, id, &events);
@@ -713,6 +718,7 @@ fn a_round_alert_follows_the_round_that_is_starting() {
             unclaimed: Vec::new(),
             claims: Vec::new(),
             evidence_notes: Vec::new(),
+            node: None,
         }],
     );
     // Round 4 starts: alert before its fix completes. Round 6 is stopped

@@ -15,7 +15,7 @@ use yard::ports::clock::fake::FakeClock;
 use yard::ports::git::fake::FakeGit;
 use yard::ports::github::fake::FakeGitHub;
 use yard::ports::github::redact::{Redacting, Redactor};
-use yard::ports::github::{CheckState, GitHub};
+use yard::ports::github::{CheckState, GitHub, MergeMethod};
 use yard::ports::job_runner::fake::FakeJobRunner;
 use yard::ports::job_runner::{JobKind, JobOutput, JobState};
 use yard::store::{Cause, DecisionKind, NewTicket, Store, TicketKind};
@@ -39,6 +39,8 @@ struct World {
     /// The repo's `pr_title` and `commit_message`; the defaults unless a
     /// test sets them.
     subjects: Subjects,
+    /// The repo's `merge_method`; `squash` unless a test sets it.
+    merge_method: MergeMethod,
 }
 
 impl Drop for World {
@@ -65,6 +67,7 @@ impl World {
             git: FakeGit::new(),
             pr_template: PrTemplate::default(),
             subjects: Subjects::default(),
+            merge_method: MergeMethod::default(),
         }
     }
 
@@ -106,7 +109,9 @@ impl World {
             git: &self.git,
             config: Config {
                 merge_check: None,
+                merge_method: self.merge_method,
                 migrations: None,
+                generated: Vec::new(),
                 quota: Default::default(),
                 models: Default::default(),
                 holder: "lane-a".to_string(),
@@ -124,6 +129,7 @@ impl World {
                 receipt_days: 0,
                 pipelines: Default::default(),
                 merge_lock_lease: std::time::Duration::from_secs(60),
+                rerun_failed_checks: true,
                 pull_requests: Default::default(),
                 check_timeout: std::time::Duration::from_secs(1800),
                 pr_template: self.pr_template.clone(),
@@ -135,6 +141,11 @@ impl World {
                 dispatch_stop_after: 5,
                 failed_test_pattern: None,
                 second_review: None,
+                flake: Default::default(),
+                file_flake_tickets: true,
+                ci_verdict: None,
+                close_issue: Default::default(),
+                limits: Default::default(),
             },
         };
         conductor.run(ticket).unwrap()
@@ -163,6 +174,7 @@ impl World {
                 "The widget drops its fourth item.".to_string(),
                 Cause::TestGap,
             )],
+            notes: Vec::new(),
         };
         self.jobs
             .script(JobKind::Review, JobState::Succeeded, review);
@@ -297,6 +309,7 @@ fn the_squash_commit_closes_only_through_the_link_line() {
     let (pr, squash) = &squashes[0];
     assert_eq!(*pr, PR);
     assert_eq!(squash.title, "A full widget refuses a fourth item (#1)");
+    assert_eq!(squash.method, MergeMethod::Squash);
     assert_eq!(
         squash.message,
         "Closes #7\n\n\
@@ -312,6 +325,54 @@ fn the_squash_commit_closes_only_through_the_link_line() {
         squash.message
     );
     assert!(!squash.message.contains("Done when"), "{}", squash.message);
+}
+
+#[test]
+fn a_merge_repo_merges_with_a_merge_commit_carrying_the_same_title_and_message() {
+    let mut world = World::new("mergemethod");
+    world.merge_method = MergeMethod::Merge;
+    let ticket = world.ticket(TICKET, Some(7));
+    world.build_says(ticket, CHANGED, CHECK);
+
+    world.run(ticket);
+
+    let squashes = world.github.squashes();
+    assert_eq!(squashes.len(), 1, "{squashes:?}");
+    let (_, merge) = &squashes[0];
+    assert_eq!(merge.method, MergeMethod::Merge);
+    assert_eq!(merge.title, "A full widget refuses a fourth item (#1)");
+    assert_eq!(
+        merge.message,
+        "Closes #7\n\n\
+         ## What changed\n\n\
+         - A full widget refuses a fourth item with an error.\n\n\
+         ## How to check\n\n\
+         - `cargo test widget_full`: 1 test passes"
+    );
+}
+
+#[test]
+fn a_merge_repos_branch_commits_never_close_an_issue_the_ticket_title_names() {
+    let mut world = World::new("mergebranchcommit");
+    world.merge_method = MergeMethod::Merge;
+    let ticket = world.ticket_titled("Fixes #12 in the widget", TICKET, Some(7));
+    world.build_says(ticket, CHANGED, CHECK);
+
+    world.run(ticket);
+
+    // The conductor's own commit carries the ticket's title, and under
+    // `merge` it reaches main: no closing keyword stays live in it.
+    let commits = world.git.commit_messages();
+    assert!(!commits.is_empty(), "{commits:?}");
+    for message in &commits {
+        assert!(!message.contains("Fixes #12"), "{commits:?}");
+    }
+    assert!(
+        commits
+            .iter()
+            .any(|message| message.contains("Fixes `#12`")),
+        "{commits:?}"
+    );
 }
 
 #[test]

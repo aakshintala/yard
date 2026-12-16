@@ -50,7 +50,7 @@ Do not use "hub", "session", "keeper" or "delegate" for yard's own parts: they a
 - It runs on the box, started at boot by systemd with no login.
 - It takes its repos from configuration and assumes nothing about Fiber.
 - Store rule: tables hold only what GitHub does not have: tickets, plans, decisions, reviews, runs, jobs, events, slots, dependency edges, claims, messages, role state. A PR's head, checks and merge state are read from GitHub; any cache of them sits in a separate table that can be dropped at any time.
-- Backups: a scheduled copy to the box's second disk made with `VACUUM INTO` or the backup API (a plain file copy of a WAL database can be torn), and a nightly dump pushed one way to a private GitHub repo.
+- Backups: an hourly gzipped copy made with `VACUUM INTO` (a plain file copy of a WAL database can be torn), and a nightly copy pushed one way off the host: to another host over SSH, or to a cloud drive through `rclone` (contracts.md, the store).
 - Every conductor pass runs in `yardd`; a lane host runs only a worker (`yard worker`, see `docs/design/worker.md`), which writes no events. A network break does not stop a Mac lane's running jobs: they keep running in the worker's supervisors and their passes resume when the worker reconnects.
 - `yardd` and the conductor report their versions; a version skew between the box and a Mac lane host is an alert.
 - Why SQLite and not Postgres, Dolt or beads: one writer, small data, no extra server, in-memory tests. Dolt and beads need `dolt sql-server` for concurrent writers, have no Rust embedding and change their on-disk format often. Taken from beads: dependency edges, a ready list, and a claim with a lease. Revisit Postgres only if several processes or hosts must write directly.
@@ -121,7 +121,7 @@ Alerts and brakes:
 ### 4.5 Reviews
 
 - One review job covers the Standards and Spec axes, following the `code-review` skill. The test-reliability rules appear once. With fences gone, this review judges whether the diff stays within the ticket's scope.
-- A behaviour review runs on every PR. Every finding blocks: the lane fixes it or refutes it with evidence, and a scoped verify judges. No ruling is needed to close a refutation.
+- A behaviour review runs on every PR. Every blocking finding blocks (a reviewer's `note` is posted on the PR and never a fix; review-rounds.md, section 1j): the lane fixes it or refutes it with evidence, and a scoped verify judges. No ruling is needed to close a refutation.
 - A behaviour finding blocks only when the PR introduced or changed that behaviour; the scoped verify decides that too. Older defects are filed as tickets.
 - A `spec_gap` finding parks for the role that filed the ticket, which rules with `yard unpark --ruling`.
 - Reviews come from a different model family than the author.

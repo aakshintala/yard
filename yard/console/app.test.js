@@ -126,7 +126,7 @@ test("a ticket page with more than one page of closed topics can show the rest",
   const page = boot({ fixtures: true, fetch: async url => /topics\.json/.test(url) ? { ok: true, status: 200, text: async () => JSON.stringify({ topics: closed }) } : down() });
   await tick();
   page.run(`state.open = { kind: "t", id: "t-49" }`);
-  const t = { id: "t-49", repo: "fiber", title: "x", position: "p", group: "ready", done_when: [], steps: [], decisions: [] };
+  const t = { id: "t-49", repo: "fiber", title: "x", position: "p", group: "ready", done_when: [], decisions: [] };
   const first = JSON.parse(page.run(`fixtureTopics("topics?state=closed&ticket=t-49", ${JSON.stringify(JSON.stringify({ topics: closed }))})`));
   assert.equal(first.topics.length, 20);
   const html = page.run(`ticketView(${JSON.stringify(t)}, [{ topics: [] }, ${JSON.stringify(first)}])`);
@@ -967,6 +967,21 @@ test("on a question with a whole change, the answer buttons follow the change", 
   assert.match(html, /The whole change[\s\S]*<div class="picks"[\s\S]*<\/section>$/, "the change, then the buttons, closing the card");
 });
 
+/* ---------- t-255: a question with a card is answered by the card, never by an option button ---------- */
+test("an open card question draws no option buttons and shows the card's text form; the same question without a card keeps its buttons", async () => {
+  const page = boot({ fixtures: true, fetch: down });
+  await tick();
+  const text = "Day: 2026-12-10\n[Schedule it] [Not this week]";
+  const p = qpost({ options: [{ key: "A", label: "Thursday", recommended: false, body: ["Quiet."] }] },
+    { card: { v: 1 }, card_text: text, card_answer: null, card_rule: false, sender: "surveyor" });
+  const draw = post => { const t = { state: "open", owes: ["owner"], posts: [post] }; return page.run(`questionHtml(${JSON.stringify(post)}, ${JSON.stringify(t)}, { thread: ${JSON.stringify(t)}, posts: [], ids: new Set() })`); };
+  const withCard = draw(p);
+  assert.doesNotMatch(withCard, /data-pick|class="picks"/, "no option button beside a card");
+  assert.match(withCard, /class="opt"/, "the option stays as text");
+  assert.match(withCard, /class="cardtext md"[^]*Day: 2026-12-10[^]*\[Schedule it\] \[Not this week\]/, "the text form is shown");
+  assert.match(draw({ ...p, card: null, card_text: null }), /data-pick="A"/, "no card: the buttons stay");
+});
+
 /* ---------- t-484: a role's question to merge past a failing check ---------- */
 test("a question to the owner while its ticket is parked on a failing check carries the console's line with the pull request; no other does", async () => {
   const page = boot({ fixtures: true, fetch: down });
@@ -1434,14 +1449,20 @@ test("System shows the cards, today's merges from nav, and held workers at the t
   assert.doesNotMatch(none.el("#thread").innerHTML, /holding a worker/);
 });
 
-test("System's Workers card gives a host's worker token one line, the expired one in the warning colour", async () => {
+test("System's Workers card gives a host's worker token one line and a refused worker its reason, the bad ones in the warning colour", async () => {
   const soon = await systemAt(() => {});
   assert.match(soon.el("#thread").innerHTML, /<dt>Mac, worker token<\/dt><dd class="">Worker token expires in 3 days<\/dd>/);
-  assert.doesNotMatch(soon.el("#thread").innerHTML, /Box, worker token/, "a token with more than 7 days left says nothing");
-  const unissued = await systemAt(j => { j.hosts[1].worker_token = { state: "not_issued" }; });
-  assert.match(unissued.el("#thread").innerHTML, /<dd class="">Worker token not issued<\/dd>/);
-  const expired = await systemAt(j => { j.hosts[1].worker_token = { state: "expired" }; });
-  assert.match(expired.el("#thread").innerHTML, /<dd class="bad">Worker token expired<\/dd>/);
+  assert.doesNotMatch(soon.el("#thread").innerHTML, /Box, worker token|worker refused/, "a token with more than 7 days left, or a worker that registered, says nothing");
+  assert.match((await systemAt(j => { j.hosts[1].worker_token = { state: "not_issued" }; })).el("#thread").innerHTML, /<dd class="">Worker token not issued<\/dd>/);
+  const why = "worker build 170a8577 speaks protocol 0; yardd 1232c6ff needs 1: upgrade the worker";
+  assert.match((await systemAt(j => { j.hosts[1].worker.refused = why; })).el("#thread").innerHTML, new RegExp(`<dt>Mac, worker refused</dt><dd class="bad">${why}</dd>`));
+  assert.match((await systemAt(j => { j.hosts[1].worker_token = { state: "expired" }; })).el("#thread").innerHTML, /<dd class="bad">Worker token expired<\/dd>/);
+});
+
+test("System's Workers card names a host that serves none of the ready repos, in the warning colour (D-820-1)", async () => {
+  assert.doesNotMatch((await systemAt(() => {})).el("#thread").innerHTML, /takes nothing/, "a host serving a ready repo says nothing");
+  const none = await systemAt(j => { j.hosts[1].serves_none = "Serves none of yard (no clone)"; });
+  assert.match(none.el("#thread").innerHTML, /<dt>Mac, takes nothing<\/dt><dd class="bad">Serves none of yard \(no clone\)<\/dd>/);
 });
 
 test("System states each role with no daily budget whose posts started nothing, at the top", async () => {
@@ -1454,6 +1475,19 @@ test("System states each role with no daily budget whose posts started nothing, 
   assert.match(one.el("#thread").innerHTML, /Flywheel has no daily budget: 1 post to it since/);
   const none = await systemAt(j => { j.trouble = []; });
   assert.doesNotMatch(none.el("#thread").innerHTML, /no daily budget/);
+});
+
+test("System states a nightly backup push that failed, and one that has not worked in 25 hours, at the top", async () => {
+  const page = await systemAt(j => { j.trouble = [
+    { kind: "backup_push", role: null, count: 2, since: 1796205000000, topic: null },
+    { kind: "backup_push_stale", role: null, count: 1, since: 1796200000000, topic: null },
+  ]; });
+  const html = page.el("#thread").innerHTML;
+  assert.match(html, /The nightly backup push has failed at 2 destinations since \d\d:\d\d\./);
+  assert.match(html, /No nightly backup push has worked since \d\d:\d\d\./);
+  assert.ok(html.indexOf("nightly backup push") < html.indexOf("<h2>System</h2>"), "the lines are at the top");
+  const one = await systemAt(j => { j.trouble = [{ kind: "backup_push", role: null, count: 1, since: 1796205000000, topic: null }]; });
+  assert.match(one.el("#thread").innerHTML, /failed at 1 destination since/);
 });
 
 test("a paused yard is stated at the top with who paused and why, and the time once launching.since is served", async () => {
@@ -1753,7 +1787,7 @@ test("a role's post with no headline, in a thread the owner is not in, is drawn 
 
 test("a card shows its text open and its detail closed under Show the detail, as written and never as Markdown", async () => {
   const page = await at("#needs");
-  const card = post({ sender: "yardd", kind: "park", card: true, headline: "Fix it (t-5) is stopped: CI failed",
+  const card = post({ sender: "yardd", kind: "park", card_rule: true, headline: "Fix it (t-5) is stopped: CI failed",
     text: "Fix it (t-5) is stopped: CI failed\n\nIt waits on **you**.", detail: "reason: ci_failed\nseen: *not* <b>bold</b>" });
   const html = page.run(`postHtml(${JSON.stringify(card)}, { posts: [], ids: new Set() })`);
   assert.match(html, /<p class="head">Fix it \(t-5\) is stopped: CI failed<\/p>/);
@@ -1769,12 +1803,12 @@ test("a card shows its text open and its detail closed under Show the detail, as
 test("a card with no detail, such as a GitHub outage, shows what it means and that nothing is needed, not a closed disclosure", async () => {
   const page = await at("#needs");
   const text = "GitHub has not answered for o/r for 45 minutes\n\n2 tickets wait.\n\nNothing is needed from you: Yard carries on when it answers.";
-  const card = post({ sender: "yardd", kind: "alert", card: true, headline: "GitHub has not answered for o/r for 45 minutes", text, detail: null });
+  const card = post({ sender: "yardd", kind: "alert", card_rule: true, headline: "GitHub has not answered for o/r for 45 minutes", text, detail: null });
   const html = page.run(`postHtml(${JSON.stringify(card)}, { posts: [], ids: new Set() })`);
   assert.match(html, /<div class="body"><div class="md"><p>2 tickets wait\.<\/p>\n?<p>Nothing is needed from you/);
   assert.doesNotMatch(html, /<details/);
   // A post from before cards, with the same shape and no card flag, is drawn whole, with no fold (Amendment 2026-12-07 (16)).
-  const old = page.run(`postHtml(${JSON.stringify({ ...card, card: false })}, { posts: [], ids: new Set() })`);
+  const old = page.run(`postHtml(${JSON.stringify({ ...card, card_rule: false })}, { posts: [], ids: new Set() })`);
   assert.doesNotMatch(old, /<details/);
   assert.match(old, /<div class="text md"><p>GitHub has not answered for o\/r for 45 minutes<\/p>\n<p>2 tickets wait\.<\/p>/);
 });
@@ -1782,7 +1816,7 @@ test("a card with no detail, such as a GitHub outage, shows what it means and th
 test("a card's [max_tokens_per_day](#settings) draws as a same-page link, with no new tab and no button", async () => {
   const page = await at("#needs");
   const text = "Builder has used its tokens for today\n\nIts work waits until 05:00.\n\nThe cap is the setting [max_tokens_per_day](#settings).\n\nAsk builder: starts a thread to builder with this card quoted";
-  const card = post({ sender: "yardd", kind: "alert", card: true, headline: "Builder has used its tokens for today", text, detail: null });
+  const card = post({ sender: "yardd", kind: "alert", card_rule: true, headline: "Builder has used its tokens for today", text, detail: null });
   const html = page.run(`postHtml(${JSON.stringify(card)}, { posts: [], ids: new Set() })`);
   assert.match(html, /<a href="#settings">max_tokens_per_day<\/a>/);
   assert.doesNotMatch(html, /\]\(#|data-go="settings"|Open Settings/);
@@ -2052,7 +2086,7 @@ test("the switch and other controls with no border keep the focus outline", () =
 const sectionsOf = html => { const r = parseHtml(html), s = r.kids.find(n => n.attrs.class === "screen"); return (s || r).kids.filter(n => n.attrs["data-part"]); };
 const parts = html => sectionsOf(html).map(n => n.attrs["data-part"]);
 
-test("a ticket page leads with its problem and outcome and ends with its steps, closed unless parked", async () => {
+test("a ticket page leads with its problem and outcome and ends with its threads", async () => {
   const page = boot({ fixtures: true, fetch: down, wide: true });
   await tick();
   /* Through renderOpen, the path the app takes: what the test reads is what was mounted in the thread column. */
@@ -2069,15 +2103,13 @@ test("a ticket page leads with its problem and outcome and ends with its steps, 
   const before = (html, ...marks) => marks.slice(1).forEach((m, i) => assert.ok(html.indexOf(marks[i]) >= 0 && html.indexOf(marks[i]) < html.indexOf(m), `${marks[i]} before ${m}`));
   const t44 = fixture("tickets/t-44.json");
   const html = view(t44, { topics: [] }, { topics: closedTopics(1, { ticket: "t-44" }), next_before: null });
-  assert.deepEqual(parts(html), ["problem", "after", "done-when", "review", "decisions", "sessions", "topics", "steps"]);
-  assert.match(html, /<details class="card" data-part="steps"><summary>/);   // in flight: closed
+  assert.deepEqual(parts(html), ["problem", "after", "done-when", "review", "decisions", "sessions", "topics"]);
   const spent = view({ ...t44, spend: fixture("tickets/t-33.json").spend }, { topics: [] }, { topics: [], next_before: null });
-  assert.deepEqual(parts(spent), ["problem", "after", "done-when", "review", "spend", "decisions", "sessions", "steps"]);   // Spend, when a job gave any, after Review
+  assert.deepEqual(parts(spent), ["problem", "after", "done-when", "review", "spend", "decisions", "sessions"]);   // Spend, when a job gave any, after Review
   before(html, `class="qtitle">${page.run(`esc(${JSON.stringify(t44.title)})`)}<`, `class="pos`, 'data-part="problem"');   // title, then position, then Problem
   const t49 = fixture("tickets/t-49.json");
   const parked = view(t49, { topics: [] }, { topics: [], next_before: null });
-  assert.deepEqual(parts(parked), ["intro", "review", "decisions", "sessions", "steps"]);
-  assert.match(parked, /data-part="steps" open>/);
+  assert.deepEqual(parts(parked), ["intro", "review", "decisions", "sessions"]);
   before(parked, `class="qtitle">${page.run(`esc(${JSON.stringify(t49.title)})`)}<`, `class="pos`, "Parked</h3>", 'data-part="intro"');   // the park before what it is for
 });
 
@@ -2097,20 +2129,13 @@ function parseHtml(html) {
   return root;
 }
 
-test("the ticket page drawn into the thread column has its sections in order, and Steps open only while parked", async () => {
+test("the ticket page drawn into the thread column has its sections in order, with no steps", async () => {
   const sections = async id => {
     const page = await at(`#needs/t/${id}`);
-    const parts = sectionsOf(page.el("#thread").innerHTML);
-    return { order: parts.map(n => n.attrs["data-part"]), steps: parts.find(n => n.attrs["data-part"] === "steps") };
+    return sectionsOf(page.el("#thread").innerHTML).map(n => n.attrs["data-part"]);
   };
-  const flight = await sections("t-44");
-  assert.deepEqual(flight.order, ["problem", "after", "done-when", "review", "decisions", "sessions", "steps"]);
-  assert.equal(flight.steps.tag, "details");
-  assert.equal("open" in flight.steps.attrs, false);
-  const parked = await sections("t-49");
-  assert.deepEqual(parked.order, ["intro", "review", "decisions", "sessions", "topics", "steps"]);
-  assert.equal(parked.steps.tag, "details");
-  assert.equal("open" in parked.steps.attrs, true);
+  assert.deepEqual(await sections("t-44"), ["problem", "after", "done-when", "review", "decisions", "sessions"]);
+  assert.deepEqual(await sections("t-49"), ["intro", "review", "decisions", "sessions", "topics"]);
 });
 
 test("a ticket with no topic shows no Threads section", async () => {
@@ -3150,6 +3175,16 @@ test("System shows each role's misses by the role and by others, over its last 7
   assert.match(html, /<h3>Misses marked, last 7 days<\/h3><table><thead><tr><th>Role<\/th><th>By the role<\/th><th>By others<\/th><\/tr><\/thead>/);
   assert.match(html, /<td>Flywheel<\/td><td>1<\/td><td>1<\/td>/);
   assert.match(html, /<td>Surveyor<\/td><td>0<\/td><td>0<\/td>/);
+});
+
+test("System shows a builds row per repo and host, a dash for no data, and one line with none", async () => {
+  const page = await liveAt("#system", []);
+  const html = page.el("#thread").innerHTML;
+  assert.match(html, /<h3>Builds, last 7 days<\/h3><table><thead><tr><th>Repo<\/th><th>Host<\/th><th>Checks per ticket, mean \/ p90<\/th><th>Check, min<\/th>/);
+  assert.match(html, /<td>example\/fiber<\/td><td>Box<\/td><td>2\.4 \/ 4<\/td><td>11\.5 \/ 19<\/td><td>3 \/ 6\.5<\/td><td>62\.3<\/td><td>1\.5 \/ 8<\/td><td>6\.2 \/ 9\.8<\/td><td>slot-0 14\.2, slot-1 12\.9<\/td><td>17 \/ 140\.5<\/td><td>2<\/td><td>1\.4 \/ 3\.1<\/td><\/tr>/);
+  assert.match(html, /<td>example\/yard<\/td><td>Mac<\/td><td>–<\/td><td>4 \/ 7\.5<\/td><td>–<\/td><td>8\.1<\/td><td>0 \/ 0\.5<\/td><td>–<\/td><td>–<\/td><td>0 \/ 0<\/td><td>0<\/td><td>–<\/td><\/tr>/);
+  page.run("data.system.repo_hosts = []");
+  assert.match(page.run("systemHtml(data.system)"), /<h3>Builds, last 7 days<\/h3><p>No checks in the last 7 days<\/p>/);
 });
 
 test("System shows fix rounds by cause over the last 7 days, and says so with none", async () => {
@@ -4426,7 +4461,7 @@ test("a role's post in a thread the owner is not in is drawn in full, with Show 
   assert.match(postOf(html, 52), /<div class="text md"><p>The path was too long for Linux\. Fixed in the config\.<\/p>/);
   assert.doesNotMatch(html, /Show the detail|<p class="head">/, "no role's post is headline first or folded");
   // A card from yardd in the same thread keeps its detail fold (Amendment 14); a role's post beside it has none.
-  const card = post({ id: 53, sender: "yardd", kind: "alert", card: true, headline: "Socket test (t-9) is stopped: CI failed", text: "Socket test (t-9) is stopped: CI failed\n\nIt waits on a role.", detail: "seen: socket path 126 bytes" });
+  const card = post({ id: 53, sender: "yardd", kind: "alert", card_rule: true, headline: "Socket test (t-9) is stopped: CI failed", text: "Socket test (t-9) is stopped: CI failed\n\nIt waits on a role.", detail: "seen: socket path 126 bytes" });
   const role = post({ id: 54, sender: "flywheel", headline: "First line", text: "First line\nSecond line" });
   const drawn = page.run(`(() => { const t = JSON.parse(JSON.stringify(data["topics/50"])); t.posts.push(${JSON.stringify(card)}, ${JSON.stringify(role)}); return postsHtml(threadCtx(t)); })()`);
   assert.match(postOf(drawn, 53), /<details><summary><span class="more">Show the detail<\/span>[^]*<pre class="detail">seen: socket path 126 bytes<\/pre><\/details>/);
@@ -6201,9 +6236,25 @@ test("notifications: System shows the key's fingerprint and when it was made, an
   assert.match(html, /<dt>Made<\/dt><dd>[^<,]+, \d\d:\d\d<\/dd>/);
   assert.match(html, /data-push="sheet">Notifications</);
   assert.match(page.run(`pushCard(${JSON.stringify({ ...fixture("push.json"), devices: [] })})`), /Off on every device/);
+  assert.doesNotMatch(html, /push-app-off/, "an unset app setting is the sheet's, not System's");
+  const refused = "Push to the app is off: [console] apns_key_file can be read by its group or others: make it readable by yardd alone (chmod 600)";
+  assert.match(page.run(`pushCard(${JSON.stringify({ ...fixture("push.json"), app_off: refused, app_key_refused: true })})`), /id="push-app-off">Push to the app is off: \[console\] apns_key_file can be read/);
   page.run(`data.push = ${JSON.stringify(fixture("push.json"))}`);
   assert.match(page.run(`systemHtml(${JSON.stringify(fixture("system.json"))})`), /id="push-fingerprint">3f9a 0c41 d27e 88b5/);
   assert.ok(page.run(`systemSources().length === 0 && (state.view = "system", systemSources().includes("push"))`), "System polls the read");
+});
+
+test("notifications: the sheet says which app setting is unset, and never the key's path", async () => {
+  const page = boot({ fixtures: true, fetch: down });
+  page.run(`data.push = ${JSON.stringify(fixture("push.json"))}; pushSheet()`);
+  assert.match(page.el("#sheet-body").innerHTML, /<h4>Devices<\/h4>.*id="push-app-off">Push to the app is off: set apns_key_id, apns_topic in \[console\]<\/p>/s);
+  const mixed = [...fixture("push.json").devices, { id: 3, kind: "apns", label: "Owner iPhone, app", added_at: 1796200000000, last_sent_at: null, failing: false }];
+  page.run(`data.push = ${JSON.stringify({ ...fixture("push.json"), devices: mixed })}; pushSheet()`);
+  assert.doesNotMatch(page.el("#sheet-body").innerHTML, /Owner iPhone, app/, "the app's devices give way to the explanation while push to the app is off");
+  assert.match(page.el("#sheet-body").innerHTML, /iPhone, Safari/, "the browsers' devices stay");
+  page.run(`data.push = ${JSON.stringify({ ...fixture("push.json"), app_off: null, devices: mixed })}; pushSheet()`);
+  assert.doesNotMatch(page.el("#sheet-body").innerHTML, /push-app-off/);
+  assert.match(page.el("#sheet-body").innerHTML, /Owner iPhone, app/, "set up, the app's devices are listed");
 });
 
 test("notifications: the icon's badge follows the Needs you count and clears at zero", async () => {

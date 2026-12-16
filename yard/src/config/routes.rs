@@ -1,0 +1,436 @@
+//! Who takes what `yardd` routes by role name: the roles `[alerts]` names
+//! for each alert and condition, the role `[questions]` names for each
+//! question kind, and each role's ratifier (yard#650). Today's routes are
+//! the defaults; a name that is not a configured role fails the load.
+
+use serde::de::Error as _;
+use serde::{Deserialize, Deserializer};
+
+use super::Config;
+
+/// One role or a list of roles, as an `[alerts]` key takes them. The first
+/// takes the alert; each of the others gets a copy, and the copy is closed
+/// with the alert. A role named twice counts once.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RoleList(Vec<String>);
+
+impl RoleList {
+    pub fn of(names: &[&str]) -> RoleList {
+        RoleList(names.iter().map(|name| name.to_string()).collect())
+    }
+
+    /// The role that takes the alert.
+    pub fn first(&self) -> &str {
+        &self.0[0]
+    }
+
+    /// The roles sent the same.
+    pub fn rest(&self) -> &[String] {
+        &self.0[1..]
+    }
+
+    pub fn names(&self) -> &[String] {
+        &self.0
+    }
+
+    /// The list as the file writes it: a name alone, or an array of names.
+    pub fn value(&self) -> toml::Value {
+        match self.0.as_slice() {
+            [name] => toml::Value::String(name.clone()),
+            names => toml::Value::Array(names.iter().cloned().map(toml::Value::String).collect()),
+        }
+    }
+}
+
+impl PartialEq<&str> for RoleList {
+    fn eq(&self, other: &&str) -> bool {
+        self.0.len() == 1 && self.0[0] == *other
+    }
+}
+
+impl<'de> Deserialize<'de> for RoleList {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<RoleList, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum OneOrMany {
+            One(String),
+            Many(Vec<String>),
+        }
+        let listed = match OneOrMany::deserialize(deserializer)
+            .map_err(|_| D::Error::custom("a role's name or a list of role names"))?
+        {
+            OneOrMany::One(name) => vec![name],
+            OneOrMany::Many(names) => names,
+        };
+        // A role named twice takes one alert and one copy.
+        let mut names: Vec<String> = Vec::with_capacity(listed.len());
+        for name in listed {
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        }
+        if names.is_empty() {
+            return Err(D::Error::custom("an empty list names no role"));
+        }
+        Ok(RoleList(names))
+    }
+}
+
+/// `[alerts]` (console-api.md Amendment 15): the roles each alert and
+/// condition from `yardd` goes to, and how long it may go unanswered by its
+/// role before the owner gets it.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Alerts {
+    /// A host is down, and its disk, memory and harness conditions.
+    #[serde(default = "machines")]
+    pub host: RoleList,
+    /// GitHub does not answer for a repo.
+    #[serde(default = "machines")]
+    pub github_repo: RoleList,
+    /// A required check has been queued too long.
+    #[serde(default = "machines")]
+    pub ci_queued: RoleList,
+    /// A role reached its day's token cap.
+    #[serde(default = "pacing")]
+    pub token_cap: RoleList,
+    /// An activation ended badly twice.
+    #[serde(default = "machines")]
+    pub activation_failed: RoleList,
+    /// A repo's main is red (`main:<repo>`).
+    #[serde(default = "pacing")]
+    pub main: RoleList,
+    /// A repo's release run is red (`release:<repo>`).
+    #[serde(default = "pacing")]
+    pub release: RoleList,
+    /// A provider's quota holds tickets (`quota:<kind>`).
+    #[serde(default = "pacing")]
+    pub quota: RoleList,
+    /// A repo's CI does not start (`ci:<repo>`).
+    #[serde(default = "machines")]
+    pub ci: RoleList,
+    /// No host can run a step's harness (`fit:<step>`). Unset, `host`'s.
+    #[serde(default)]
+    pub fit: Option<RoleList>,
+    /// GitHub does not answer at all (`github`).
+    #[serde(default = "github")]
+    pub github: RoleList,
+    /// A check outside a repo's `main_checks` failed on main.
+    #[serde(default = "pacing")]
+    pub check_outside_main: RoleList,
+    /// Minutes an alert may go unanswered by its role before the owner gets
+    /// it. At least 1.
+    #[serde(default = "owner_after_minutes")]
+    pub owner_after_minutes: u32,
+    /// Minutes a role counts as present after its last `yard wait` ended or
+    /// its last write, and every role after `yardd` starts. At least 1.
+    #[serde(default = "present_minutes")]
+    pub present_minutes: u32,
+}
+
+impl Default for Alerts {
+    fn default() -> Alerts {
+        Alerts {
+            host: machines(),
+            github_repo: machines(),
+            ci_queued: machines(),
+            token_cap: pacing(),
+            activation_failed: machines(),
+            main: pacing(),
+            release: pacing(),
+            quota: pacing(),
+            ci: machines(),
+            fit: None,
+            github: github(),
+            check_outside_main: pacing(),
+            owner_after_minutes: owner_after_minutes(),
+            present_minutes: present_minutes(),
+        }
+    }
+}
+
+impl Alerts {
+    /// Each role key with its roles, as the config names them.
+    pub fn roles(&self) -> Vec<(&'static str, &RoleList)> {
+        let mut roles = vec![
+            ("host", &self.host),
+            ("github_repo", &self.github_repo),
+            ("ci_queued", &self.ci_queued),
+            ("token_cap", &self.token_cap),
+            ("activation_failed", &self.activation_failed),
+            ("main", &self.main),
+            ("release", &self.release),
+            ("quota", &self.quota),
+            ("ci", &self.ci),
+            ("github", &self.github),
+            ("check_outside_main", &self.check_outside_main),
+        ];
+        roles.extend(self.fit.as_ref().map(|fit| ("fit", fit)));
+        roles
+    }
+
+    /// The roles condition `name` goes to, or `None` for a condition no
+    /// key routes: the owner takes it.
+    pub fn condition(&self, name: &str) -> Option<&RoleList> {
+        let (kind, rest) = name.split_once(':').unwrap_or((name, ""));
+        Some(match kind {
+            "github" if rest.is_empty() => &self.github,
+            "github" => &self.github_repo,
+            "ci-queued" => &self.ci_queued,
+            "host" => &self.host,
+            "fit" => self.fit.as_ref().unwrap_or(&self.host),
+            "ci" => &self.ci,
+            "main" => &self.main,
+            "release" => &self.release,
+            "quota" => &self.quota,
+            _ => return None,
+        })
+    }
+}
+
+fn machines() -> RoleList {
+    RoleList::of(&["switchyard"])
+}
+
+fn pacing() -> RoleList {
+    RoleList::of(&["flywheel"])
+}
+
+fn github() -> RoleList {
+    RoleList::of(&["switchyard", "flywheel"])
+}
+
+fn owner_after_minutes() -> u32 {
+    60
+}
+
+fn present_minutes() -> u32 {
+    20
+}
+
+/// `[questions]` (pipeline.md section 2): the role a job's question of each
+/// kind parks for, in place of a `parks` list holding `question` and the
+/// default. The kinds are fixed; naming another fails the load.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Questions {
+    pub design: Option<String>,
+    pub process: Option<String>,
+    pub tools: Option<String>,
+}
+
+impl Questions {
+    /// The role `[questions]` names for `kind`, if it names one.
+    pub fn role(&self, kind: &str) -> Option<&str> {
+        let role = match kind {
+            "design" => &self.design,
+            "process" => &self.process,
+            "tools" => &self.tools,
+            _ => return None,
+        };
+        role.as_deref()
+    }
+}
+
+/// Who ratifies a major decision of `role`'s own area when `--to` is left
+/// out and `[roles.<role>] ratifier` is unset (roles.md section 2b):
+/// flywheel for surveyor's, surveyor for flywheel's and switchyard's.
+pub fn default_ratifier(role: &str) -> Option<&'static str> {
+    match role {
+        "surveyor" => Some("flywheel"),
+        "flywheel" | "switchyard" => Some("surveyor"),
+        _ => None,
+    }
+}
+
+impl Config {
+    /// Each role's ratifier: its `ratifier`, else [`default_ratifier`].
+    pub fn ratifiers(&self) -> std::collections::BTreeMap<String, String> {
+        self.role_names()
+            .into_iter()
+            .filter_map(|name| {
+                let ratifier = self
+                    .role(name)
+                    .ratifier
+                    .or_else(|| default_ratifier(name).map(String::from))?;
+                Some((name.to_string(), ratifier))
+            })
+            .collect()
+    }
+}
+
+/// Why `config` routes something to a role it does not configure: an
+/// `[alerts]` or `[questions]` key, or a ratifier that is no role or the
+/// role itself.
+pub(super) fn check(config: &Config) -> Result<(), String> {
+    let roles = config.role_names();
+    for (key, list) in config.alerts.roles() {
+        if let Some(role) = list
+            .names()
+            .iter()
+            .find(|role| !roles.contains(&role.as_str()))
+        {
+            return Err(format!(
+                "[alerts] {key} = {role:?} names no configured role"
+            ));
+        }
+    }
+    for kind in ["design", "process", "tools"] {
+        if let Some(role) = config.questions.role(kind)
+            && !roles.contains(&role)
+        {
+            return Err(format!(
+                "[questions] {kind} = {role:?} names no configured role"
+            ));
+        }
+    }
+    for (name, role) in config.roles.iter().flatten() {
+        match role.ratifier.as_deref() {
+            Some(ratifier) if ratifier == name => {
+                return Err(format!(
+                    "[roles.{name}] ratifier = {ratifier:?} is the role itself: a role never \
+                     ratifies its own decision"
+                ));
+            }
+            Some(ratifier) if !roles.contains(&ratifier) => {
+                return Err(format!(
+                    "[roles.{name}] ratifier = {ratifier:?} names no configured role"
+                ));
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::*;
+    use crate::config::testing;
+
+    fn parse(extra: &str) -> Result<Config, String> {
+        let text = format!("{}\n{extra}", testing::text("yard.db"));
+        Config::parse(&text, Path::new("")).map_err(|error| error.to_string())
+    }
+
+    #[test]
+    fn todays_config_routes_as_today() {
+        let config = parse("").unwrap();
+        let alerts = &config.alerts;
+        for name in ["main:r", "release:r", "quota:build"] {
+            assert_eq!(alerts.condition(name), Some(&RoleList::of(&["flywheel"])));
+        }
+        for name in [
+            "ci:r",
+            "host:box:disk",
+            "fit:build",
+            "github:r",
+            "ci-queued:r",
+        ] {
+            assert_eq!(alerts.condition(name), Some(&RoleList::of(&["switchyard"])));
+        }
+        let github = RoleList::of(&["switchyard", "flywheel"]);
+        assert_eq!(alerts.condition("github"), Some(&github));
+        assert_eq!(alerts.condition("other:x"), None);
+        assert_eq!(alerts.check_outside_main, "flywheel");
+        assert_eq!(config.questions, Questions::default());
+        let ratifiers = config.ratifiers();
+        assert_eq!(ratifiers["surveyor"], "flywheel");
+        assert_eq!(ratifiers["flywheel"], "surveyor");
+        assert_eq!(ratifiers["switchyard"], "surveyor");
+    }
+
+    #[test]
+    fn roles_named_otherwise_take_each_alert_question_and_ratification() {
+        let config = parse(
+            "[roles.ops]\nratifier = \"design\"\n\n[roles.pace]\n\n[roles.design]\n\
+             ratifier = \"pace\"\n\n[alerts]\nmain = \"pace\"\nrelease = [\"pace\", \"ops\"]\n\
+             quota = \"pace\"\nci = \"ops\"\nfit = \"design\"\ngithub = [\"ops\"]\n\
+             host = \"ops\"\ncheck_outside_main = \"design\"\n\n\
+             [questions]\ndesign = \"design\"\nprocess = \"pace\"\ntools = \"ops\"\n",
+        )
+        .unwrap();
+        let alerts = &config.alerts;
+        assert_eq!(alerts.condition("main:r"), Some(&RoleList::of(&["pace"])));
+        let release = alerts.condition("release:r").unwrap();
+        assert_eq!(
+            (release.first(), release.rest()),
+            ("pace", &["ops".to_string()][..])
+        );
+        assert_eq!(alerts.condition("quota:build").unwrap().first(), "pace");
+        assert_eq!(alerts.condition("ci:r").unwrap().first(), "ops");
+        assert_eq!(alerts.condition("fit:build").unwrap().first(), "design");
+        assert_eq!(alerts.condition("host:box:disk").unwrap().first(), "ops");
+        assert_eq!(alerts.condition("github"), Some(&RoleList::of(&["ops"])));
+        assert_eq!(alerts.check_outside_main, "design");
+        assert_eq!(config.questions.role("design"), Some("design"));
+        assert_eq!(config.questions.role("process"), Some("pace"));
+        assert_eq!(config.questions.role("tools"), Some("ops"));
+        let ratifiers = config.ratifiers();
+        assert_eq!(ratifiers["ops"], "design");
+        assert_eq!(ratifiers["design"], "pace");
+        assert!(
+            !ratifiers.contains_key("pace"),
+            "no ratifier: --to is needed"
+        );
+        let routing = config.park_routing();
+        assert_eq!(routing.questions, config.questions);
+        assert_eq!(routing.ratifiers, ratifiers);
+    }
+
+    #[test]
+    fn a_role_named_twice_in_a_list_counts_once() {
+        let config = parse("[alerts]\nmain = [\"flywheel\", \"flywheel\"]\n").unwrap();
+        assert_eq!(config.alerts.main, "flywheel");
+        let config = parse(
+            "[roles.ops]\n\n[alerts]\nmain = [\"flywheel\", \"ops\", \"flywheel\", \"ops\"]\n",
+        )
+        .unwrap();
+        assert_eq!(config.alerts.main.names(), ["flywheel", "ops"]);
+        assert_eq!(
+            config.alerts.main.value(),
+            toml::Value::Array(vec!["flywheel".into(), "ops".into()])
+        );
+    }
+
+    #[test]
+    fn a_route_to_an_unconfigured_role_fails_the_load() {
+        for (extra, expect) in [
+            (
+                "[alerts]\nmain = \"nobody\"\n",
+                "[alerts] main = \"nobody\" names no configured role",
+            ),
+            (
+                "[alerts]\ngithub = [\"switchyard\", \"nobody\"]\n",
+                "[alerts] github = \"nobody\" names no configured role",
+            ),
+            ("[alerts]\nfit = \"nobody\"\n", "[alerts] fit = \"nobody\""),
+            (
+                "[alerts]\ncheck_outside_main = \"nobody\"\n",
+                "[alerts] check_outside_main = \"nobody\"",
+            ),
+            ("[alerts]\nquota = []\n", "an empty list names no role"),
+            (
+                "[questions]\ntools = \"nobody\"\n",
+                "[questions] tools = \"nobody\" names no configured role",
+            ),
+            (
+                "[questions]\nlegal = \"surveyor\"\n",
+                "unknown field `legal`",
+            ),
+            (
+                "[roles.ops]\nratifier = \"nobody\"\n",
+                "[roles.ops] ratifier = \"nobody\" names no configured role",
+            ),
+            (
+                "[roles.surveyor]\nratifier = \"surveyor\"\n",
+                "[roles.surveyor] ratifier = \"surveyor\" is the role itself",
+            ),
+        ] {
+            let error = parse(extra).unwrap_err();
+            assert!(error.contains(expect), "{extra}: {error}");
+        }
+    }
+}

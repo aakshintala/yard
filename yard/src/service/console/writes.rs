@@ -13,8 +13,8 @@ use serde_json::{Value, json};
 
 use crate::store::OWNER;
 use crate::store::{
-    DecisionKind, NewPost, NewWork, PostKind, Pressed, QuestionBody, Store, StoreError,
-    SummaryLimits, check_title,
+    ANSWER_MAX_BYTES, DecisionKind, NewPost, NewWork, PostKind, Pressed, QuestionBody,
+    QuestionCard, Store, StoreError, SummaryLimits, check_title,
 };
 use crate::types::TicketId;
 
@@ -62,6 +62,13 @@ pub enum Target {
     Files,
     /// `DELETE /api/files/{id}`: remove a file. `Console` answers it.
     File(String),
+    /// `POST /api/posts/{id}/reactions`: the owner reacts to a post
+    /// (console-api.md Amendment 22).
+    React(String),
+    /// `DELETE /api/posts/{id}/reactions`: the owner takes a reaction back.
+    /// [`Target::of`] names the path [`Target::React`]; the route makes a
+    /// `DELETE` of it this.
+    Unreact(String),
     /// `POST /api/permissions/{id}`: the owner's answer to a tool call a
     /// role's session asked for (harness.md, H12; D-283-1, 3).
     Permission(String),
@@ -71,6 +78,9 @@ pub enum Target {
     /// `POST /api/passkeys/{id}`: rename or remove a passkey. `Console`
     /// answers it, not [`run`].
     Passkey(String),
+    /// `POST /api/needs-you/dismiss`: the owner takes alerts out of Needs
+    /// you (console-api.md, Needs you, Dismiss). A session write.
+    Dismiss,
 }
 
 impl Target {
@@ -90,6 +100,7 @@ impl Target {
             ["files", id] => return Some(Target::File(id.to_string())),
             ["permissions", id] => return Some(Target::Permission(id.to_string())),
             ["passkeys", id] => return Some(Target::Passkey(id.to_string())),
+            ["needs-you", "dismiss"] => return Some(Target::Dismiss),
             _ => {}
         }
         let [base, id, action] = parts[..] else {
@@ -113,6 +124,7 @@ impl Target {
             ("decisions", "retract") => Some(Target::Retract(id)),
             ("decisions", "confirm") => Some(Target::Confirm(id)),
             ("decisions", "end") => Some(Target::End(id)),
+            ("posts", "reactions") => Some(Target::React(id)),
             _ => None,
         }
     }
@@ -336,6 +348,13 @@ struct Hidden {
     hidden: bool,
 }
 
+/// `POST /api/needs-you/dismiss`: the alert roots to dismiss.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Dismiss {
+    topics: Vec<i64>,
+}
+
 /// `POST /api/works/{slug}/hidden`: `yard work hide` or `show` by `owner`
 /// (console-api.md, Amendment 2026-12-06 (10)). 404 for a slug no work has,
 /// 400 `general` for General.
@@ -365,6 +384,12 @@ fn hidden_write(store: &Store, slug: &str, body: &[u8]) -> Result<(Value, Option
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Summarise {}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Reaction {
+    emoji: String,
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -441,13 +466,87 @@ pub fn slug_of(name: &str) -> String {
 /// The body as `T`. Serde reads a struct from an array too, by position, so
 /// the body must first be an object.
 fn parse<T: DeserializeOwned>(body: &[u8]) -> Result<T, Refusal> {
-    let bad =
-        |error: String| Refusal::new(400, format!("the body is not the JSON asked for: {error}"));
-    let value: Value = serde_json::from_slice(body).map_err(|error| bad(error.to_string()))?;
+    let value: Value = serde_json::from_slice(body).map_err(|error| bad_body(error.to_string()))?;
     if !value.is_object() {
-        return Err(bad("it must be an object".into()));
+        return Err(bad_body("it must be an object".into()));
     }
-    serde_json::from_value(value).map_err(|error| bad(error.to_string()))
+    from_value(value)
+}
+
+/// A body already read as an object, as `T`.
+fn from_value<T: DeserializeOwned>(value: Value) -> Result<T, Refusal> {
+    serde_json::from_value(value).map_err(|error| bad_body(error.to_string()))
+}
+
+fn bad_body(error: String) -> Refusal {
+    Refusal::new(400, format!("the body is not the JSON asked for: {error}"))
+}
+
+/// The owner's press of a card's button.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Press {
+    /// The button's id.
+    source: String,
+    /// Every field's value as the owner left it, by key.
+    values: serde_json::Map<String, Value>,
+}
+
+/// Answer `question`, which carries `card`, with the press `asked`, whose
+/// request body was `size` bytes (console-cards.md, Pressing a button):
+/// the button's `says` and a line per changed field, and the press as
+/// `card_answer`. A card is the only way to answer its question by button,
+/// so an `option` is refused.
+fn card_answer(
+    store: &Store,
+    question: &crate::store::Post,
+    card: &Value,
+    asked: Value,
+    size: usize,
+    signed: bool,
+) -> Result<(Value, Option<i64>), Refusal> {
+    if size > ANSWER_MAX_BYTES {
+        return Err(Refusal::new(
+            400,
+            format!(
+                "the answer is {size} bytes as sent, more than {ANSWER_MAX_BYTES}: shorten the text"
+            ),
+        ));
+    }
+    if asked.get("option").is_some() {
+        return Err(Refusal::new(
+            400,
+            format!(
+                "question {} has a card: answer it by a button, with source and values, not option",
+                question.id
+            ),
+        ));
+    }
+    let Press { source, values } = from_value(asked)?;
+    let card = QuestionCard::parse_stored(card).map_err(|why| {
+        eprintln!(
+            "yardd: console: the card on question {}: {why}",
+            question.id
+        );
+        Refusal::new(500, "Internal Server Error")
+    })?;
+    let answer = card
+        .answer(&source, &values)
+        .map_err(|why| Refusal::new(400, why))?;
+    let post = store.new_post(&NewPost {
+        sender: OWNER.to_string(),
+        addressee: None,
+        kind: PostKind::Answer,
+        ticket: None,
+        reply_to: Some(question.id),
+        body: answer.text.clone(),
+    })?;
+    store.put_card_answer(post.id, answer.stored(signed))?;
+    let reply = json!({
+        "ok": true,
+        "text": format!("Answered {} with {}", post.addressee, source),
+    });
+    Ok((reply, Some(post.id)))
 }
 
 #[derive(Deserialize)]
@@ -514,6 +613,7 @@ pub fn run(
     triage: &str,
     target: &Target,
     body: &[u8],
+    signed: bool,
     limits: SummaryLimits,
 ) -> Result<(Value, Option<i64>), Refusal> {
     match target {
@@ -576,6 +676,15 @@ pub fn run(
             Ok((json!({ "ok": true, "text": "Renamed" }), Some(event.id)))
         }
         Target::Hidden(slug) => hidden_write(store, slug, body),
+        Target::Dismiss => {
+            let Dismiss { topics } = parse(body)?;
+            let dismissed = store.dismiss_alerts(&topics)?;
+            let text = format!("Dismissed {dismissed} alerts");
+            Ok((
+                json!({ "ok": true, "text": text, "dismissed": dismissed }),
+                None,
+            ))
+        }
         Target::Mute(id) => {
             let Mute { muted } = parse(body)?;
             store.set_muted(post_id(id)?, OWNER, muted)?;
@@ -584,6 +693,16 @@ pub fn run(
                 false => "Unmuted",
             };
             Ok((json!({ "ok": true, "text": text }), None))
+        }
+        Target::React(id) => {
+            let Reaction { emoji } = parse(body)?;
+            store.react(post_id(id)?, OWNER, &emoji)?;
+            Ok((json!({ "ok": true, "text": "Reacted" }), None))
+        }
+        Target::Unreact(id) => {
+            let Reaction { emoji } = parse(body)?;
+            store.unreact(post_id(id)?, OWNER, &emoji)?;
+            Ok((json!({ "ok": true, "text": "Removed" }), None))
         }
         Target::Seen(id) => {
             let Seen { post } = parse(body)?;
@@ -610,7 +729,7 @@ pub fn run(
             let event = store.reopen_topic(post_id(id)?, OWNER, None)?;
             Ok((json!({ "ok": true, "text": "Reopened" }), Some(event.id)))
         }
-        Target::Answer(id) => answer_write(store, id, body),
+        Target::Answer(id) => answer_write(store, id, body, signed),
         Target::Note(name) => {
             let Text { text } = parse(body)?;
             if !roles.contains(&name.as_str()) {
@@ -841,20 +960,21 @@ fn open_write(
         }
     };
     let post = store.joined(|| {
-        let post = store.new_post_placed(
-            &NewPost {
-                sender: OWNER.to_string(),
-                addressee: Some(addressee.clone()),
-                kind: PostKind::Note,
-                ticket: None,
-                reply_to: from,
-                body: text,
-            },
-            &tags,
-            &cc,
-            work.as_deref(),
-            None,
-        )?;
+        let new = NewPost {
+            sender: OWNER.to_string(),
+            addressee: Some(addressee.clone()),
+            kind: PostKind::Note,
+            ticket: None,
+            reply_to: from,
+            body: text,
+        };
+        let write = || store.new_post_placed(&new, &tags, &cc, work.as_deref(), None);
+        // A note to be triaged opens its own thread; a Direct one lands in
+        // the role's standing topic (roles.md section 10).
+        let post = match triaged {
+            true => store.outside_standing(write)?,
+            false => write()?,
+        };
         if triaged {
             store.mark_triage(post.id)?;
         }
@@ -870,7 +990,7 @@ fn open_write(
             0 | 1 => addressee,
             _ => named.join(", "),
         }),
-        "topic": post.id,
+        "topic": post.topic.unwrap_or(post.id),
     });
     Ok((reply, Some(post.id)))
 }
@@ -1042,12 +1162,13 @@ fn reply_write(store: &Store, id: &str, body: &[u8]) -> Result<(Value, Option<i6
 }
 
 /// [`run`]'s `Answer` write, in its own frame (t-470).
-fn answer_write(store: &Store, id: &str, body: &[u8]) -> Result<(Value, Option<i64>), Refusal> {
-    let Choice {
-        option,
-        text,
-        files,
-    } = parse(body)?;
+fn answer_write(
+    store: &Store,
+    id: &str,
+    body: &[u8],
+    signed: bool,
+) -> Result<(Value, Option<i64>), Refusal> {
+    let asked: Value = parse(body)?;
     let id = post_id(id)?;
     let topic = store.topic(id).map_err(|error| match error {
         StoreError::NotInTopic(id) => StoreError::NotAQuestion(id),
@@ -1058,12 +1179,28 @@ fn answer_write(store: &Store, id: &str, body: &[u8]) -> Result<(Value, Option<i
     }
     // `{id}` names a question inside the thread, or any post of a
     // topic whose root is the question.
-    let asked = store.post(id)?;
-    let question = match (asked.kind, topic.root.kind) {
-        (PostKind::Question, _) => asked,
+    let named = store.post(id)?;
+    let question = match (named.kind, topic.root.kind) {
+        (PostKind::Question, _) => named,
         (_, PostKind::Question) => topic.root.clone(),
         _ => return Err(StoreError::NotAQuestion(id).into()),
     };
+    if let Some(card) = &question.card {
+        // A second answer is refused (console-cards.md, Pressing a button).
+        if topic.is_answered(&question) {
+            return Err(Refusal::coded(
+                409,
+                "answered",
+                &format!("question {} is answered already", question.id),
+            ));
+        }
+        return card_answer(store, &question, card, asked, body.len(), signed);
+    }
+    let Choice {
+        option,
+        text,
+        files,
+    } = from_value(asked)?;
     // A question from before bodies were checked has no options.
     let options = QuestionBody::parse(&question.body)
         .map(|question| question.options)

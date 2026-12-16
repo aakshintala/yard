@@ -1,0 +1,481 @@
+//! Reading failed CI, rerunning it, and the runs still pending.
+
+use super::*;
+
+/// Page `page` of the Actions runs on c1: (id, attempt, status, conclusion).
+fn runs_on_c1(page: u32, runs: &[(i64, u32, &str, &str)]) -> Reply {
+    let runs: Vec<String> = runs
+        .iter()
+        .map(|(id, attempt, status, conclusion)| {
+            format!(
+                r#"{{"id": {id}, "run_attempt": {attempt}, "status": "{status}",
+                    "conclusion": {conclusion}}}"#
+            )
+        })
+        .collect();
+    reply(
+        &format!("GET /repos/example/widgets/actions/runs?head_sha=c1&per_page=100&page={page}"),
+        200,
+        &format!(
+            r#"{{"total_count": {}, "workflow_runs": [{}]}}"#,
+            runs.len(),
+            runs.join(",")
+        ),
+    )
+}
+
+/// Page `page` of the first attempt's jobs of `run`: (id, status, conclusion).
+fn first_attempt_jobs(run: i64, page: u32, jobs: &[(i64, &str, &str)]) -> Reply {
+    let jobs: Vec<String> = jobs
+        .iter()
+        .map(|(id, status, conclusion)| {
+            format!(r#"{{"id": {id}, "status": "{status}", "conclusion": {conclusion}}}"#)
+        })
+        .collect();
+    reply(
+        &format!(
+            "GET /repos/example/widgets/actions/runs/{run}/attempts/1/jobs?per_page=100&page={page}"
+        ),
+        200,
+        &format!(
+            r#"{{"total_count": {}, "jobs": [{}]}}"#,
+            jobs.len(),
+            jobs.join(",")
+        ),
+    )
+}
+
+fn rerun_post(run: i64, status: u16, body: &str) -> Reply {
+    reply(
+        &format!("POST /repos/example/widgets/actions/runs/{run}/rerun-failed-jobs"),
+        status,
+        body,
+    )
+}
+
+fn rerun_c1(stub: &Stub, test: &str) -> Rerun {
+    let h = harness(stub, test);
+    h.github
+        .rerun_failed(REPO, &CommitSha("c1".to_string()))
+        .unwrap()
+}
+
+fn posts(stub: &Stub) -> Vec<String> {
+    let lines = stub.lines().into_iter();
+    lines
+        .filter(|line| line.starts_with("POST /repos"))
+        .collect()
+}
+
+const FAILURE: &str = r#""failure""#;
+const SUCCESS: &str = r#""success""#;
+
+#[test]
+fn rerun_failed_reruns_each_failed_first_attempt_once_and_names_the_failed_tests() {
+    let log = "2026-12-01T10:00:00Z test store::a ... ok\n\
+               2026-12-01T10:00:01Z test store::b ... FAILED\n";
+    let stub = Stub::start(vec![
+        installation(),
+        token(1),
+        // Run 1 failed on its first attempt; run 2 passed; run 3 was rerun
+        // already, by an earlier call that crashed before it was recorded.
+        runs_on_c1(
+            1,
+            &[
+                (1, 1, "completed", FAILURE),
+                (2, 1, "completed", SUCCESS),
+                (3, 2, "in_progress", "null"),
+            ],
+        ),
+        first_attempt_jobs(
+            1,
+            1,
+            &[(11, "completed", SUCCESS), (12, "completed", FAILURE)],
+        ),
+        reply("GET /repos/example/widgets/actions/jobs/12/logs", 200, log),
+        rerun_post(1, 201, "{}"),
+        first_attempt_jobs(3, 1, &[(31, "completed", FAILURE)]),
+        // An expired log names nothing and fails nothing.
+        reply(
+            "GET /repos/example/widgets/actions/jobs/31/logs",
+            410,
+            r#"{"message": "Gone"}"#,
+        ),
+    ]);
+    assert_eq!(
+        rerun_c1(&stub, "rerun"),
+        Rerun::Requested {
+            runs: vec![
+                RunAttempt { run: 1, attempt: 2 },
+                RunAttempt { run: 3, attempt: 2 }
+            ],
+            tests: vec!["store::b".to_string()],
+        }
+    );
+    assert_eq!(
+        posts(&stub),
+        ["POST /repos/example/widgets/actions/runs/1/rerun-failed-jobs"]
+    );
+}
+
+#[test]
+fn a_failed_job_whose_log_names_no_test_is_named_by_its_workflow_and_job() {
+    let stub = Stub::start(vec![
+        installation(),
+        token(1),
+        reply(
+            "GET /repos/example/widgets/actions/runs?head_sha=c1&per_page=100&page=1",
+            200,
+            r#"{"total_count": 1, "workflow_runs": [{"id": 1, "name": "CI",
+                "run_attempt": 1, "status": "completed", "conclusion": "failure"}]}"#,
+        ),
+        reply(
+            "GET /repos/example/widgets/actions/runs/1/attempts/1/jobs?per_page=100&page=1",
+            200,
+            r#"{"total_count": 2, "jobs": [
+                {"id": 11, "name": "lint", "status": "completed", "conclusion": "failure"},
+                {"id": 12, "name": "test", "status": "completed", "conclusion": "failure"}]}"#,
+        ),
+        reply(
+            "GET /repos/example/widgets/actions/jobs/11/logs",
+            200,
+            "error: unused\n",
+        ),
+        reply(
+            "GET /repos/example/widgets/actions/jobs/12/logs",
+            200,
+            "test store::b ... FAILED\n",
+        ),
+        rerun_post(1, 201, "{}"),
+    ]);
+    let Rerun::Requested { tests, .. } = rerun_c1(&stub, "rerun-job-name") else {
+        panic!("expected a rerun");
+    };
+    assert_eq!(tests, ["job:CI/lint", "store::b"]);
+}
+
+fn one_failed_job_run(log: Reply) -> Vec<Reply> {
+    vec![
+        installation(),
+        token(1),
+        reply(
+            "GET /repos/example/widgets/actions/runs?head_sha=c1&per_page=100&page=1",
+            200,
+            r#"{"total_count": 1, "workflow_runs": [{"id": 1, "name": "CI",
+                "run_attempt": 1, "status": "completed", "conclusion": "failure"}]}"#,
+        ),
+        reply(
+            "GET /repos/example/widgets/actions/runs/1/attempts/1/jobs?per_page=100&page=1",
+            200,
+            r#"{"total_count": 1, "jobs": [
+                {"id": 12, "name": "console", "status": "completed", "conclusion": "failure"}]}"#,
+        ),
+        log,
+        rerun_post(1, 201, "{}"),
+    ]
+}
+
+/// CI reads a failed job's log with the repo's `failed_test_pattern`, the
+/// patterns of a list one by one, past GitHub's timestamp on each line.
+#[test]
+fn ci_reads_failed_jobs_with_the_repos_failed_test_pattern() {
+    let log = "2026-12-01T10:00:00.1234567Z test store::a ... FAILED\n\
+               2026-12-01T10:00:01.1234567Z app.test.js: FAIL the role sheet shows a day\n\
+               2026-12-01T10:00:02.1234567Z FAIL headless Chrome: timed out\n";
+    let stub = Stub::start(one_failed_job_run(reply(
+        "GET /repos/example/widgets/actions/jobs/12/logs",
+        200,
+        log,
+    )));
+    let h = harness(&stub, "rerun-pattern");
+    let patterns = TestPatterns::Many(vec![
+        r"^test (\S+) \.\.\. FAILED$".to_string(),
+        r"^app\.test\.js: FAIL (.+)$".to_string(),
+        r"^FAIL (headless Chrome):".to_string(),
+    ]);
+    let github = h.github.with_failed_test_patterns(HashMap::from([(
+        REPO.to_string(),
+        patterns.compile().unwrap(),
+    )]));
+    let Rerun::Requested { tests, .. } = github
+        .rerun_failed(REPO, &CommitSha("c1".to_string()))
+        .unwrap()
+    else {
+        panic!("expected a rerun");
+    };
+    assert_eq!(
+        tests,
+        ["store::a", "the role sheet shows a day", "headless Chrome"]
+    );
+}
+
+/// A failed job whose log cannot be had still counts: it is named by its
+/// workflow and job, so a retry it passes records a flake.
+#[test]
+fn a_failed_job_with_no_log_is_named_by_its_workflow_and_job() {
+    let stub = Stub::start(one_failed_job_run(reply(
+        "GET /repos/example/widgets/actions/jobs/12/logs",
+        404,
+        r#"{"message": "Not Found"}"#,
+    )));
+    let Rerun::Requested { tests, .. } = rerun_c1(&stub, "rerun-no-log") else {
+        panic!("expected a rerun");
+    };
+    assert_eq!(tests, ["job:CI/console"]);
+}
+
+#[test]
+fn a_failed_run_with_a_job_still_running_is_not_rerun_yet() {
+    let stub = Stub::start(vec![
+        installation(),
+        token(1),
+        // Run 1 has a failed job and one still running, so it has no
+        // conclusion; run 2 failed and completed, and waits for run 1.
+        runs_on_c1(
+            1,
+            &[(1, 1, "in_progress", "null"), (2, 1, "completed", FAILURE)],
+        ),
+        first_attempt_jobs(
+            1,
+            1,
+            &[(11, "completed", FAILURE), (12, "in_progress", "null")],
+        ),
+    ]);
+    assert_eq!(rerun_c1(&stub, "rerun-not-yet"), Rerun::NotYet);
+    assert!(posts(&stub).is_empty());
+}
+
+#[test]
+fn a_run_that_timed_out_was_cancelled_or_failed_to_start_is_rerun() {
+    for conclusion in ["timed_out", "cancelled", "startup_failure"] {
+        let conclusion = format!(r#""{conclusion}""#);
+        let stub = Stub::start(vec![
+            installation(),
+            token(1),
+            runs_on_c1(1, &[(1, 1, "completed", &conclusion)]),
+            first_attempt_jobs(1, 1, &[(11, "completed", &conclusion)]),
+            reply("GET /repos/example/widgets/actions/jobs/11/logs", 200, ""),
+            rerun_post(1, 201, "{}"),
+        ]);
+        let rerun = rerun_c1(&stub, "rerun-other-failures");
+        let runs = vec![RunAttempt { run: 1, attempt: 2 }];
+        let tests = Vec::new();
+        assert_eq!(rerun, Rerun::Requested { runs, tests }, "{conclusion}");
+    }
+}
+
+#[test]
+fn a_rerun_github_refuses_or_no_run_to_rerun_is_refused() {
+    for status in [403, 404, 422] {
+        let stub = Stub::start(vec![
+            installation(),
+            token(1),
+            runs_on_c1(1, &[(1, 1, "completed", FAILURE)]),
+            first_attempt_jobs(1, 1, &[]),
+            rerun_post(
+                1,
+                status,
+                r#"{"message": "This workflow run cannot be rerun"}"#,
+            ),
+        ]);
+        let Rerun::Refused(reason) = rerun_c1(&stub, "rerun-refused") else {
+            panic!("expected a refusal for {status}");
+        };
+        assert_eq!(
+            reason,
+            format!("{status}: This workflow run cannot be rerun")
+        );
+    }
+    let stub = Stub::start(vec![installation(), token(1), runs_on_c1(1, &[])]);
+    assert_eq!(
+        rerun_c1(&stub, "rerun-none"),
+        Rerun::Refused("no failed GitHub Actions run on c1 to rerun".to_string())
+    );
+}
+
+#[test]
+fn rerun_failed_reads_every_page_of_runs_and_of_jobs() {
+    // A full first page of passing runs, then the failed run on page two.
+    let passing: Vec<(i64, u32, &str, &str)> =
+        (100..200).map(|id| (id, 1, "completed", SUCCESS)).collect();
+    // A full first page of passing jobs, then the failed job on page two.
+    let jobs: Vec<(i64, &str, &str)> = (1000..1100).map(|id| (id, "completed", SUCCESS)).collect();
+    let log = "test widgets::late ... FAILED\n";
+    let stub = Stub::start(vec![
+        installation(),
+        token(1),
+        runs_on_c1(1, &passing),
+        runs_on_c1(2, &[(1, 1, "completed", FAILURE)]),
+        first_attempt_jobs(1, 1, &jobs),
+        first_attempt_jobs(1, 2, &[(12, "completed", FAILURE)]),
+        reply("GET /repos/example/widgets/actions/jobs/12/logs", 200, log),
+        rerun_post(1, 201, "{}"),
+    ]);
+    let runs = vec![RunAttempt { run: 1, attempt: 2 }];
+    let tests = vec!["widgets::late".to_string()];
+    assert_eq!(
+        rerun_c1(&stub, "rerun-pages"),
+        Rerun::Requested { runs, tests }
+    );
+}
+
+#[test]
+fn past_reruns_reads_the_runs_past_their_first_attempt_and_asks_for_nothing() {
+    let log = "test widgets::late ... FAILED\n";
+    let stub = Stub::start(vec![
+        installation(),
+        token(1),
+        // Run 1 failed its first attempt and nobody reran it, run 2 passed,
+        // run 3 was rerun, and run 4 is a first attempt still failing.
+        runs_on_c1(
+            1,
+            &[
+                (1, 1, "completed", FAILURE),
+                (2, 1, "completed", SUCCESS),
+                (3, 2, "completed", SUCCESS),
+                (4, 1, "in_progress", "null"),
+            ],
+        ),
+        first_attempt_jobs(3, 1, &[(31, "completed", FAILURE)]),
+        reply("GET /repos/example/widgets/actions/jobs/31/logs", 200, log),
+    ]);
+    let h = harness(&stub, "past-reruns");
+    let found = h
+        .github
+        .past_reruns(REPO, &CommitSha("c1".to_string()))
+        .unwrap();
+    assert_eq!(found.runs, [RunAttempt { run: 3, attempt: 2 }]);
+    assert_eq!(found.tests, ["widgets::late"]);
+    assert!(posts(&stub).is_empty());
+}
+
+#[test]
+fn a_failed_actions_check_carries_its_run_and_attempt() {
+    let runs = r#"{"total_count": 3, "check_runs": [
+        {"id": 51, "name": "test", "status": "completed", "conclusion": "failure",
+         "app": {"slug": "github-actions"}},
+        {"id": 52, "name": "lint", "status": "completed", "conclusion": "success",
+         "app": {"slug": "github-actions"}},
+        {"id": 53, "name": "other", "status": "completed", "conclusion": "failure",
+         "app": {"slug": "other-ci"}}]}"#;
+    let mut script = vec![installation(), token(1)];
+    script.extend(read(
+        pull(7, "open", "null", "c1"),
+        runs.to_string(),
+        statuses(&[("legacy", "failure")]),
+    ));
+    script.push(reply(
+        "GET /repos/example/widgets/actions/jobs/51",
+        200,
+        r#"{"id": 51, "run_id": 9, "run_attempt": 2}"#,
+    ));
+    let stub = Stub::start(script);
+    let h = harness(&stub, "fetch-run");
+    let checks = h.github.fetch_pr(REPO, PrNumber(7)).unwrap().checks;
+    let attempt = Some(RunAttempt { run: 9, attempt: 2 });
+    assert_eq!(
+        checks,
+        [
+            Check {
+                run: attempt,
+                ..check("test", CheckState::Failed)
+            },
+            check("lint", CheckState::Passed),
+            check("other", CheckState::Failed),
+            Check {
+                conclusion: None,
+                ..check("legacy", CheckState::Failed)
+            },
+        ]
+    );
+}
+
+/// parks.md P2: an alert names a check's run and the platform its job runs
+/// on, which is the job's runner labels.
+#[test]
+fn a_failed_actions_check_names_the_platform_its_job_runs_on() {
+    let runs = r#"{"total_count": 1, "check_runs": [
+        {"id": 51, "name": "test", "status": "completed", "conclusion": "failure",
+         "app": {"slug": "github-actions"}}]}"#;
+    let mut script = vec![installation(), token(1)];
+    script.extend(read(
+        pull(7, "open", "null", "c1"),
+        runs.to_string(),
+        statuses(&[]),
+    ));
+    script.push(reply(
+        "GET /repos/example/widgets/actions/jobs/51",
+        200,
+        r#"{"id": 51, "run_id": 9, "run_attempt": 2, "labels": ["ubuntu-latest"]}"#,
+    ));
+    let stub = Stub::start(script);
+    let h = harness(&stub, "fetch-platform");
+    let checks = h.github.fetch_pr(REPO, PrNumber(7)).unwrap().checks;
+    assert_eq!(checks[0].platform.as_deref(), Some("ubuntu-latest"));
+    assert_eq!(checks[0].named(), "test (run 9 on ubuntu-latest)");
+}
+
+/// parks.md P2: `pending_runs` reads the run and platform of each unfinished
+/// Actions check, which `fetch_pr` leaves unread to save a call each.
+#[test]
+fn pending_runs_names_the_run_and_platform_of_each_unfinished_actions_check() {
+    let runs = r#"{"total_count": 3, "check_runs": [
+        {"id": 61, "name": "test (macos-14)", "status": "queued", "conclusion": null,
+         "app": {"slug": "github-actions"}},
+        {"id": 62, "name": "lint", "status": "completed", "conclusion": "success",
+         "app": {"slug": "github-actions"}},
+        {"id": 63, "name": "docs", "status": "in_progress", "conclusion": null,
+         "app": {"slug": "other-ci"}}]}"#;
+    let mut script = vec![installation(), token(1)];
+    script.extend([
+        reply(
+            "GET /repos/example/widgets/commits/c1/check-runs?per_page=100&page=1",
+            200,
+            runs,
+        ),
+        reply(
+            "GET /repos/example/widgets/commits/c1/status?per_page=100&page=1",
+            200,
+            &statuses(&[]),
+        ),
+        reply(
+            "GET /repos/example/widgets/actions/jobs/61",
+            200,
+            r#"{"id": 61, "run_id": 8, "run_attempt": 1, "labels": ["self-hosted", "macOS"]}"#,
+        ),
+    ]);
+    let stub = Stub::start(script);
+    let h = harness(&stub, "pending-runs");
+    let pending = h.github.pending_runs(REPO, "c1").unwrap();
+    let named: Vec<String> = pending.iter().map(Check::named).collect();
+    assert_eq!(
+        named,
+        ["test (macos-14) (run 8 on self-hosted/macOS)", "docs"]
+    );
+}
+
+/// A head with more than a page of runs: the run on page 2 is read too, as
+/// a verdict decided without it could pass over a failed run.
+#[test]
+fn commit_runs_reads_every_page() {
+    let first: Vec<(i64, u32, &str, &str)> =
+        (1..=100).map(|id| (id, 1, "completed", SUCCESS)).collect();
+    let stub = Stub::start(vec![
+        installation(),
+        token(1),
+        runs_on_c1(1, &first),
+        runs_on_c1(2, &[(101, 1, "completed", FAILURE)]),
+    ]);
+    let h = harness(&stub, "commit-runs-pages");
+    let runs = h.github.commit_runs(REPO, "c1").unwrap();
+    assert_eq!(runs.len(), 101);
+    let last = runs.last().unwrap();
+    assert_eq!(
+        last.run,
+        RunAttempt {
+            run: 101,
+            attempt: 1
+        }
+    );
+    assert_eq!(last.conclusion.as_deref(), Some("failure"));
+}

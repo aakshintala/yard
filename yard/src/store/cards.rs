@@ -9,7 +9,9 @@
 
 use rusqlite::{OptionalExtension, params};
 
-use super::posts::{CLOSES, HEADLINE_MAX, NewPost, OWNER, Post, PostKind};
+use super::posts::{
+    CLOSES, HEADLINE_MAX, NewPost, OWNER, Post, PostKind, RESOLVED_DETAIL, RESOLVES,
+};
 use super::{Store, StoreError};
 use crate::types::{TicketId, Timestamp};
 
@@ -44,7 +46,7 @@ pub fn fill(text: impl Into<String>) -> Part {
 const CUT_MIN: usize = 4;
 
 /// `text` cut at a character boundary to at most `max` bytes, ending "…".
-fn cut(text: &str, max: usize) -> String {
+pub(crate) fn cut(text: &str, max: usize) -> String {
     if text.len() <= max {
         return text.to_string();
     }
@@ -426,7 +428,8 @@ impl Store {
         Ok(Some(post))
     }
 
-    /// The open topic root from `yardd` to the owner keyed by `key`.
+    /// The open, unresolved topic root from `yardd` to the owner keyed by
+    /// `key`.
     pub fn open_card(&self, key: &str) -> Result<Option<i64>, StoreError> {
         self.open_card_or_legacy(key, None)
     }
@@ -448,6 +451,7 @@ impl Store {
                                         AND substr(r.body, 1, length(?2)) = ?2))
                        AND NOT EXISTS (SELECT 1 FROM posts c
                                        WHERE c.topic = r.id AND {CLOSES})
+                       AND NOT EXISTS (SELECT 1 FROM posts e WHERE {RESOLVES})
                      ORDER BY r.id DESC LIMIT 1"
                 ),
                 params![key_line(key), legacy.unwrap_or(""), OWNER],
@@ -477,6 +481,53 @@ impl Store {
         Ok(Some(closed))
     }
 
+    /// The card keyed by `key` has ended, but its thread goes on: write the
+    /// clearing line `text` in it as an `event` from `yardd`, which takes the
+    /// alert out of Needs you and leaves the thread open for replies
+    /// (console-api.md, "When it ends": resolving closes nothing). Nothing
+    /// when none is open. Returns the event.
+    pub fn resolve_card(&self, key: &str, text: &str) -> Result<Option<Post>, StoreError> {
+        let tx = self.join()?;
+        let Some(root) = self.open_card(key)? else {
+            return Ok(None);
+        };
+        let root = self.post(root)?;
+        let event = self.topic_event(&root, Some(root.id), text.to_string())?;
+        self.conn.execute(
+            "UPDATE posts SET detail = ?2 WHERE id = ?1",
+            params![event.id, RESOLVED_DETAIL],
+        )?;
+        if let Some(tx) = tx {
+            tx.commit()?;
+        }
+        Ok(Some(Post {
+            detail: Some(RESOLVED_DETAIL.to_string()),
+            ..event
+        }))
+    }
+
+    /// The card keyed by `key` (or the post [`Store::open_card_or_legacy`]
+    /// finds by `legacy`) gains a line: `text` in its thread as an `event`
+    /// from `yardd`, which changes nothing else about it. Nothing when none
+    /// is open. Returns the event.
+    pub fn note_card(
+        &self,
+        key: &str,
+        legacy: Option<&str>,
+        text: &str,
+    ) -> Result<Option<Post>, StoreError> {
+        let tx = self.join()?;
+        let Some(root) = self.open_card_or_legacy(key, legacy)? else {
+            return Ok(None);
+        };
+        let root = self.post(root)?;
+        let event = self.topic_event(&root, Some(root.id), text.to_string())?;
+        if let Some(tx) = tx {
+            tx.commit()?;
+        }
+        Ok(Some(event))
+    }
+
     /// Close every open failing-check card of `ticket` but the one for the
     /// head `keep`, with `why` saying what ended.
     pub fn close_red_checks(
@@ -502,6 +553,7 @@ impl Store {
              WHERE r.topic IS NULL AND r.sender = 'yardd' AND r.addressee = ?1
                AND r.detail IS NOT NULL
                AND NOT EXISTS (SELECT 1 FROM posts c WHERE c.topic = r.id AND {CLOSES})
+               AND NOT EXISTS (SELECT 1 FROM posts e WHERE {RESOLVES})
              ORDER BY r.id"
         ))?;
         let rows: Vec<(i64, String)> = statement
@@ -687,6 +739,15 @@ pub fn host_card(
     }
 }
 
+/// `card` for a host whose worker `yardd` refused at `register`: the reason
+/// is the card's evidence and its meaning, so the alert says what to do
+/// (t-719).
+pub fn host_refused(mut card: Card, reason: &str) -> Card {
+    card.means = format!("{} Its worker was refused: {reason}.", card.means);
+    card.evidence.push(format!("Refused: {reason}"));
+    card
+}
+
 /// How a host alert written before cards had a detail starts.
 pub fn host_legacy_prefix(host: &str, review: bool) -> String {
     match review {
@@ -849,116 +910,6 @@ pub fn failed_twice_card(role: &str, doing: Vec<Part>, reason: &str, looker: &st
     }
 }
 
-/// The most of an activation's writes the evidence line of its alert lists;
-/// a longer list is whole under the detail, since the card's text is cut
-/// to fit its post.
-const WRITES_LINE_MAX: usize = 1000;
-
-/// The lines of a compacted activation's alert that list its writes
-/// (`docs/design/roles.md`, section 10): what it wrote between the
-/// compaction and the stop is among them. A list too long for the line has
-/// its first writes there and all of them in [`writes_detail`].
-pub fn writes_evidence(id: i64, writes: &[String]) -> String {
-    let joined = writes.join(", ");
-    match (writes.is_empty(), joined.len() <= WRITES_LINE_MAX) {
-        (true, _) => format!("A-{id} wrote nothing to the store"),
-        (false, true) => format!("A-{id} wrote: {joined}"),
-        (false, false) => {
-            let mut shown = 0;
-            let mut size = 0;
-            for write in writes {
-                size += write.len() + 2;
-                if size > WRITES_LINE_MAX {
-                    break;
-                }
-                shown += 1;
-            }
-            format!(
-                "A-{id} wrote (every write is listed under the detail): {}, and {} more",
-                writes[..shown].join(", "),
-                writes.len() - shown
-            )
-        }
-    }
-}
-
-/// Every write of a list [`writes_evidence`] cut, one to a line, for the
-/// card's detail; none for a list that line holds whole. `room` is what
-/// the detail may take of the post ([`fit_detail`] cuts the rest): a list
-/// longer than it is grouped by what was written, with runs of consecutive
-/// numbers as `P-5..P-9`, so that no write is cut.
-pub fn writes_detail(id: i64, writes: &[String], room: usize) -> Option<String> {
-    if writes.join(", ").len() <= WRITES_LINE_MAX {
-        return None;
-    }
-    let lines = writes.join("\n");
-    if lines.len() + 32 <= room {
-        return Some(format!("A-{id} wrote:\n{lines}"));
-    }
-    let mut groups: Vec<(&str, Vec<&str>)> = Vec::new();
-    for write in writes {
-        let (what, ident) = write.rsplit_once(' ').unwrap_or(("", write));
-        match groups.iter_mut().find(|(seen, _)| *seen == what) {
-            Some((_, idents)) => idents.push(ident),
-            None => groups.push((what, vec![ident])),
-        }
-    }
-    let lines: Vec<String> = groups
-        .iter()
-        .map(|(what, idents)| format!("{what} {}", runs(idents)).trim().to_string())
-        .collect();
-    Some(format!("A-{id} wrote, grouped:\n{}", lines.join("\n")))
-}
-
-/// `idents` joined by commas, each run of three or more consecutive numbers
-/// with one prefix (`P-5`, `P-6`, `P-7`) as `P-5..P-7`.
-fn runs(idents: &[&str]) -> String {
-    let split = |ident: &str| {
-        let (prefix, number) = ident.rsplit_once('-')?;
-        Some((prefix.to_string(), number.parse::<u64>().ok()?))
-    };
-    let mut out = Vec::new();
-    let mut at = 0;
-    while at < idents.len() {
-        let mut end = at;
-        if let Some((prefix, first)) = split(idents[at]) {
-            while idents.get(end + 1).and_then(|next| split(next))
-                == Some((prefix.clone(), first + (end - at) as u64 + 1))
-            {
-                end += 1;
-            }
-        }
-        match end - at >= 2 {
-            true => out.push(format!("{}..{}", idents[at], idents[end])),
-            false => out.extend(idents[at..=end].iter().map(|ident| ident.to_string())),
-        }
-        at = end + 1;
-    }
-    out.join(", ")
-}
-
-/// An activation was stopped because its session was compacted without
-/// its state put back, and was started again fresh. `doing` is what it was
-/// doing in words; `writes` its writes.
-pub fn compacted_card(role: &str, id: i64, doing: Vec<Part>, writes: &[String]) -> Card {
-    let mut parts = vec![fill(cap(role)), words(" was compacted on ")];
-    parts.extend(doing);
-    parts.push(words(" and was started again fresh"));
-    let mut card = Card {
-        first: first_line(&parts),
-        means: "What it wrote after the compaction may rest on context it had lost.".to_string(),
-        act: vec![format!("{} checks each write listed below.", cap(role))],
-        evidence: vec![
-            "The harness compacted its session and yard activation restore did not run".to_string(),
-            writes_evidence(id, writes),
-        ],
-        detail: None,
-        key: None,
-    };
-    card.detail = writes_detail(id, writes, POST_MAX_BYTES.saturating_sub(card.body().len()));
-    card
-}
-
 /// A role recorded an answer in the owner's name.
 pub fn recorded_answer_card(role: &str, text: &str, said: Timestamp, now: Timestamp) -> Card {
     Card {
@@ -982,33 +933,6 @@ pub fn recorded_answer_card(role: &str, text: &str, said: Timestamp, now: Timest
 mod tests {
     use super::*;
     use crate::store::OWNER;
-
-    #[test]
-    fn a_list_over_the_details_room_is_grouped_and_loses_no_write() {
-        // 6000 writes at 12 bytes a line are 72 KB, over the post's room.
-        let writes: Vec<String> = (0..6000)
-            .map(|n| format!("post P-{}", 1000 + 2 * n))
-            .collect();
-        assert!(writes.join("\n").len() > POST_MAX_BYTES);
-        let card = compacted_card("surveyor", 7, vec![words("t-1")], &writes);
-        let stored = card.stored_detail();
-        assert!(card.body().len() + stored.len() <= POST_MAX_BYTES);
-        assert!(!stored.contains('…'), "the detail was cut");
-        let listed: std::collections::HashSet<&str> = stored
-            .split(|c: char| c == ',' || c.is_whitespace())
-            .collect();
-        for write in &writes {
-            let ident = write.rsplit(' ').next().unwrap();
-            assert!(listed.contains(ident), "{ident} missing from the detail");
-        }
-    }
-
-    #[test]
-    fn consecutive_writes_are_a_range_in_a_grouped_detail() {
-        let writes: Vec<String> = (1..=9000).map(|n| format!("post P-{n}")).collect();
-        let detail = writes_detail(1, &writes, 20_000).unwrap();
-        assert_eq!(detail, "A-1 wrote, grouped:\npost P-1..P-9000");
-    }
 
     #[test]
     fn a_line_that_fits_is_left_whole() {
@@ -1243,6 +1167,23 @@ mod tests {
             ]
         );
         assert_eq!(card.detail.as_deref(), Some("reason: ci_failed"));
+    }
+
+    #[test]
+    fn a_host_card_names_why_its_worker_was_refused() {
+        let since = Timestamp(NOW.0 - 2 * HOUR);
+        let why = "worker build a speaks protocol 0; yardd b needs 1: upgrade the worker";
+        let card = host_refused(
+            host_card("lane-host", false, since, NOW, 3, "switchyard"),
+            why,
+        );
+        assert!(
+            card.means
+                .ends_with(&format!("Its worker was refused: {why}.")),
+            "{}",
+            card.means
+        );
+        assert_eq!(card.evidence.last().unwrap(), &format!("Refused: {why}"));
     }
 
     #[test]

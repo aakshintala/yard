@@ -19,9 +19,13 @@ use parks::red_main_fix;
 mod adopted_output;
 mod basics;
 mod board;
+mod cards;
+mod charter;
 mod commands;
 mod decisions;
+mod environment_evidence;
 mod export;
+mod finding_cause;
 mod model_move;
 mod parks;
 mod red_main_verify;
@@ -127,9 +131,14 @@ impl World {
     /// Give `flywheel` activations: a charter, a model and a budget.
     fn activate_flywheel(&mut self) {
         let charter = self.dir.join("charter.md");
-        std::fs::write(&charter, "# Flywheel\n\nLand tickets.\n").unwrap();
+        let text = format!(
+            "# Flywheel\n\nLand tickets.\n{}",
+            crate::config::testing::MAY_DECIDE
+        );
+        std::fs::write(&charter, text).unwrap();
         let path = self.dir.join("yard.toml");
         let text = std::fs::read_to_string(&path).unwrap()
+            + &crate::config::testing::authority(&self.dir)
             + &format!(
                 "\n[roles.flywheel]\ncharter = {:?}\nmax_tokens_per_day = 1000000\n\
                      model = {{ model = \"model-a\", effort = \"medium\", family = \"family-a\" }}\n",
@@ -295,6 +304,7 @@ fn parked_on_round_limit(name: &str, bodies: &[&str]) -> (World, Vec<i64>) {
             .iter()
             .map(|body| (body.clone(), Cause::Implementation))
             .collect(),
+        notes: Vec::new(),
     };
     world
         .jobs
@@ -311,6 +321,7 @@ fn parked_on_round_limit(name: &str, bodies: &[&str]) -> (World, Vec<i64>) {
             causes: Vec::new(),
             elsewhere: Vec::new(),
             titles: Default::default(),
+            failed: Vec::new(),
         };
         world
             .jobs
@@ -331,6 +342,7 @@ fn parked_on_surveyor(name: &str) -> World {
     let review = JobOutput::Review {
         blocks_main: Vec::new(),
         findings: vec![("doc line a user sees".to_string(), Cause::Implementation)],
+        notes: Vec::new(),
     };
     world
         .jobs
@@ -346,6 +358,7 @@ fn parked_on_surveyor(name: &str) -> World {
         causes: Vec::new(),
         elsewhere: Vec::new(),
         titles: Default::default(),
+        failed: Vec::new(),
     };
     world
         .jobs
@@ -554,11 +567,11 @@ fn pass(world: &World, jobs: &dyn JobRunner) -> Result<Output, CliError> {
         jobs,
         git: &world.git,
     };
-    let run = Command::Run {
+    let run = Command::Run(RunArgs {
         ticket: TicketId(1),
         host: Some("lane-host".to_string()),
         holder: None,
-    };
+    });
     execute(&run, &env, &mut "".as_bytes())
 }
 
@@ -898,11 +911,11 @@ fn retried(
         sleep: &sleep,
     };
     let request = Request {
-        command: Command::Wait {
+        command: Command::Wait(WaitArgs {
             for_name: "surveyor".to_string(),
             after: 7,
             timeout,
-        },
+        }),
         stdin: String::new(),
         token: None,
     };
@@ -912,7 +925,7 @@ fn retried(
         &pace,
         &request,
         &mut |request, within| {
-            let Command::Wait { after, timeout, .. } = &request.command else {
+            let Command::Wait(WaitArgs { after, timeout, .. }) = &request.command else {
                 panic!("not a wait");
             };
             assert_eq!(*after, 7, "a retry keeps --after");
@@ -987,6 +1000,7 @@ fn parked_on_questions(name: &str) -> World {
         questions: vec!["Fade or cut?".to_string()],
         description: Default::default(),
         warning: None,
+        node: None,
     };
     let park = Event::Parked(ParkReport {
         step: Step::Questions,

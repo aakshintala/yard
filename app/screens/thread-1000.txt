@@ -4,7 +4,7 @@ home-status "Design has no daily budget: 3 posts to it since 09:50 started nothi
 side-search "" 16 95 268 32 bg=#e0e0e0 ink=#606060 label="Search"
 - "Search" 28 101 209 20 bg=#e0e0e0 ink=#606060
 - "⌘K" 247 105 25 12 bg=#e0e0e0 ink=#808080
-home-list "" 0 135 300 592 bg=#e0e0e0 ink=#202020
+home-list "" 0 135 300 556 bg=#e0e0e0 ink=#202020
 needs-you "" 0 135 300 36 bg=#e0e0e0 ink=#806000 label="Needs you"
 - "Needs you" 16 143 251 20 bg=#e0e0e0 ink=#806000
 - "3" 277 147 7 12 bg=#e0e0e0 ink=#806000
@@ -31,13 +31,17 @@ needs-you "" 0 135 300 36 bg=#e0e0e0 ink=#806000 label="Needs you"
 - "Release notes" 48 577 236 20 bg=#e0e0e0 ink=#202020
 - "≈" 16 613 22 20 bg=#e0e0e0 ink=#808080
 - "Flaky tests" 48 613 236 20 bg=#e0e0e0 ink=#202020
+side-tickets "" 0 692 300 36 bg=#e0e0e0 ink=#202020 label="Tickets"
+- "Tickets" 16 700 44 20 bg=#e0e0e0 ink=#202020
 side-system "" 0 728 300 36 bg=#e0e0e0 ink=#202020 label="System"
 - "System" 16 736 46 20 bg=#e0e0e0 ink=#202020
 side-settings "" 0 764 300 36 bg=#e0e0e0 ink=#202020 label="Settings"
 - "Settings" 16 772 50 20 bg=#e0e0e0 ink=#202020
 main "" 300 28 700 772 bg=#e0e0e0 ink=#202020
 needs "" 300 28 700 772 bg=#e0e0e0 ink=#202020
+dismiss-alerts "" 873 40 111 24 bg=#e0e0e0 ink=#e0e0e0 label="Dismiss alerts"
 needs-recorded "" 300 76 700 36 bg=#e0e0e0 ink=#e0e0e0 label="An answer a role recorded in your name waits for you to confirm."
+dismiss-215 "" 912 225 72 24 bg=#e0e0e0 ink=#202020 label="Dismiss"
 rail "" 300 28 700 772 bg=#e0e0e0 ink=#202020
 thread "" 300 28 700 772 bg=#e0e0e0 ink=#202020
 thread-bar "" 300 28 700 48 bg=#e0e0e0 ink=#202020
@@ -88,12 +92,12 @@ mark-owner "" 316 -406 28 28 empty
 - "coordinator" 365 -117 76 22 empty
 - "Can the merge wait for your answer?" 461 -117 405 22 empty
 - "It holds the merge" 886 -117 774 22 empty
-- "•" 354 -73 32 75 bg=#e0e0e0 ink=#e0e0e0
+- "•" 354 -73 32 75 cut by the top
 - "Changed" 386 -73 598 22 empty
 - "•" 386 -46 32 22 empty
 - "\u{2066}identities.md\u{2069}, section 4" 418 -46 566 22 empty
-- "•" 386 -20 32 22 bg=#e0e0e0 ink=#e0e0e0
-- "the \u{2066}console's\u{2069} answer path" 418 -20 566 22 bg=#e0e0e0 ink=#e0e0e0
+- "•" 386 -20 32 22 cut by the top
+- "the \u{2066}console's\u{2069} answer path" 418 -20 566 22 cut by the top
 - "•" 354 7 32 22 bg=#e0e0e0 ink=#e0e0e0
 - "Unchanged: \u{2066}sign-in\u{2069} by passkey" 386 7 598 22 bg=#e0e0e0 ink=#e0e0e0
 - "yard decision record --owner-said D-118-2 --text \"Keep the touch off for answers; keep it for sign-in and for every keep-list action\"" 367 54 1037 20 bg=#e0e0e0 ink=#202020

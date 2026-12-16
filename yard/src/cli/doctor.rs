@@ -17,8 +17,8 @@ use crate::config::{Config, Harness};
 use crate::ports::git::live::LiveGit;
 use crate::ports::job_runner::JobKind;
 use crate::ports::job_runner::live::{
-    ENDING_BRIEF, EVERY_JOB_BRIEF, MERGE_BRIEF, MERGE_REVIEW_BRIEF, REPAIR_BRIEF, RESUMED_BRIEF,
-    TASK_QUESTIONS_BRIEF,
+    ENDING_BRIEF, EVERY_JOB_BRIEF, MERGE_BRIEF, MERGE_GENERATED_BRIEF, MERGE_REVIEW_BRIEF,
+    REPAIR_BRIEF, RESUMED_BRIEF, TASK_QUESTIONS_BRIEF,
 };
 
 /// One thing checked and what is wrong with it, if anything.
@@ -79,6 +79,7 @@ pub fn brief_files() -> Vec<String> {
     files.extend(
         [
             MERGE_BRIEF,
+            MERGE_GENERATED_BRIEF,
             MERGE_REVIEW_BRIEF,
             TASK_QUESTIONS_BRIEF,
             REPAIR_BRIEF,
@@ -87,6 +88,7 @@ pub fn brief_files() -> Vec<String> {
             EVERY_JOB_BRIEF,
             crate::conductor::EXISTING_WORK_BRIEF,
             crate::brief::PREAMBLE_FILE,
+            crate::briefs::CARDS_FILE,
             crate::brief::TRIAGE_FILE,
             crate::improve::PREAMBLE_FILE,
             crate::standup::BRIEF_FILE,
@@ -115,13 +117,16 @@ pub fn start_checks(config: &Config) -> Vec<Check> {
         .iter()
         .map(|(key, dir)| Check::new(*key, writable(dir)))
         .collect();
-    // The database itself, when it is there already.
+    // The database itself, when it is there already. Asked with `access`,
+    // which opens no descriptor: `yard config reload` runs these checks in
+    // a running `yardd`, and closing any descriptor of the store drops every
+    // lock its SQLite connections hold on it (t-745;
+    // sqlite.org/howtocorrupt.html, 2.2).
     if config.database.exists() {
-        let open = OpenOptions::new().write(true).open(&config.database);
-        let open = open
-            .map(drop)
-            .map_err(|error| format!("{}: {error}", config.database.display()));
-        checks[0].problem = checks[0].problem.take().or(open.err());
+        checks[0].problem = checks[0]
+            .problem
+            .take()
+            .or(may_write(&config.database).err());
     }
     for file in brief_files() {
         let path = config.jobs.briefs.join(&file);
@@ -131,6 +136,23 @@ pub fn start_checks(config: &Config) -> Vec<Check> {
         checks.push(Check::new(format!("[jobs] briefs {file}"), read));
     }
     checks
+}
+
+/// Whether this process may write `path`, asked of the kernel with no
+/// descriptor opened on it.
+fn may_write(path: &Path) -> Result<(), String> {
+    use std::os::unix::ffi::OsStrExt;
+    let name = std::ffi::CString::new(path.as_os_str().as_bytes())
+        .map_err(|error| format!("{}: {error}", path.display()))?;
+    // SAFETY: `name` is a NUL-terminated string that outlives the call.
+    match unsafe { libc::access(name.as_ptr(), libc::W_OK) } {
+        0 => Ok(()),
+        _ => Err(format!(
+            "{}: {}",
+            path.display(),
+            std::io::Error::last_os_error()
+        )),
+    }
 }
 
 /// `files/` against the database (console-api.md, Amendment 2026-12-06
@@ -584,10 +606,12 @@ fn executable(program: &Path, path: &OsString) -> Result<(), String> {
 pub fn token_checks(config: &Config, worker: Option<&crate::worker::WorkerConfig>) -> Vec<Check> {
     use crate::service::workers::{TokenState, token_state};
     let mut checks = Vec::new();
-    // Opened only once yardd has made it: doctor writes no store.
+    // Opened only once yardd has made it, and read-only: opening it as
+    // `yardd` does would migrate and write a store that `yardd` may be
+    // running on (contracts.md, Rules 1).
     let store = match config.database.exists() {
-        true => crate::store::Store::open_configured(
-            config,
+        true => crate::store::Store::open_read_only(
+            &config.database,
             std::sync::Arc::new(crate::ports::clock::SystemClock),
         )
         .map_err(|e| e.to_string()),
@@ -751,11 +775,11 @@ fn key_check(
 /// The App keys the running `yardd` loaded, from its status.
 fn yardd_keys(config: &Config) -> Result<Vec<String>, String> {
     let request = crate::service::server::Request {
-        command: crate::cli::Command::Status {
+        command: crate::cli::Command::Status(crate::cli::StatusArgs {
             role: None,
             doing: None,
             waiting: Vec::new(),
-        },
+        }),
         stdin: String::new(),
         token: None,
     };

@@ -3,8 +3,10 @@
 //! `yard-review` and `yard-verify` blocks: checked when the job ends, so a
 //! fault is corrected in the same session, and read back by the conductor.
 //!
-//! A review's form: `{"findings": [{"text": "...", "cause": "..."}, ...]}`,
-//! with outcome `approved` when the list is empty and `findings` when not.
+//! A review's form: `{"findings": [{"text": "...", "cause": "...",
+//! "severity": "..."}, ...]}`, with outcome `approved` when the list is
+//! empty and `findings` when not. `severity` is `blocks` or `note`; a
+//! finding with none blocks (review-rounds.md, section 1j).
 //!
 //! A verify's form names each finding it was sent as closed or open:
 //! `{"findings": {"7": "open", "8": "closed"}}`, and optionally `new`
@@ -15,7 +17,9 @@
 //! finding), `elsewhere` (defects in code the fix did not touch) and
 //! `quotes` (for each finding kept open, `{"file", "line", "why"}`) and
 //! `titles` (the title of each ticket filed, by finding id or
-//! `elsewhere:<index>`). Its
+//! `elsewhere:<index>`), and `failed` (for each finding given the cause
+//! `environment`, `{"command", "error"}`: the command that failed and its
+//! last error line, without which that cause is refused, t-819). Its
 //! outcome is `approved` when nothing is open and nothing new, and
 //! `findings` otherwise.
 
@@ -24,7 +28,7 @@ use std::collections::BTreeMap;
 use serde::Deserialize;
 use serde_json::Value;
 
-use super::Cause;
+use super::{Cause, Severity};
 use crate::ports::job_runner::{JobOutput, Quote};
 use crate::types::FindingId;
 
@@ -39,6 +43,9 @@ struct ReviewItem {
     /// 2026-12-12).
     #[serde(default)]
     blocks_main: bool,
+    /// Absent reads as `blocks` (review-rounds.md, section 1j).
+    #[serde(default)]
+    severity: Severity,
 }
 
 /// A verify's word on one finding it was sent.
@@ -93,6 +100,18 @@ struct VerifyForm {
     quotes: BTreeMap<String, Quote>,
     #[serde(default)]
     titles: BTreeMap<String, String>,
+    #[serde(default)]
+    failed: BTreeMap<String, Failed>,
+}
+
+/// The evidence for a verify's cause `environment`: the command that failed
+/// and its last error line, as a fix job's `environment` stop gives in
+/// `details` (t-819).
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Failed {
+    command: String,
+    error: String,
 }
 
 /// The fault of a field that does not decode.
@@ -120,6 +139,13 @@ fn decode_fields(form: &Value, fields: &[&str]) -> Vec<String> {
             "causes" => serde_json::from_value::<BTreeMap<String, Cause>>(value.clone()).map(drop),
             "quotes" => serde_json::from_value::<BTreeMap<String, Quote>>(value.clone()).map(drop),
             "titles" => serde_json::from_value::<BTreeMap<String, String>>(value.clone()).map(drop),
+            "failed" => serde_json::from_value::<BTreeMap<String, Failed>>(value.clone())
+                .map(drop)
+                .map_err(|error| {
+                    serde::de::Error::custom(format!(
+                        "must map each finding id to {{\"command\", \"error\"}}: {error}"
+                    ))
+                }),
             _ => Ok(()),
         }
     };
@@ -144,23 +170,24 @@ pub fn review_findings(form: &Value) -> Result<Vec<(String, Cause)>, Vec<String>
     })
 }
 
-/// A review's form as the conductor records it: its findings, and the
-/// places of those marked `blocks_main`; or one line per fault.
+/// A review's form as the conductor records it: its blocking findings, the
+/// places among them of those marked `blocks_main`, and its notes; or one
+/// line per fault.
 pub fn review_output(form: &Value) -> Result<JobOutput, Vec<String>> {
-    let items = review_items(form)?;
-    let blocks_main = items
+    let (blocking, notes): (Vec<ReviewItem>, Vec<ReviewItem>) = review_items(form)?
+        .into_iter()
+        .partition(|item| item.severity == Severity::Blocks);
+    let blocks_main = blocking
         .iter()
         .enumerate()
         .filter(|(_, item)| item.blocks_main)
         .map(|(n, _)| n)
         .collect();
-    let findings = items
-        .into_iter()
-        .map(|item| (item.text, item.cause))
-        .collect();
+    let pair = |item: ReviewItem| (item.text, item.cause);
     Ok(JobOutput::Review {
-        findings,
+        findings: blocking.into_iter().map(pair).collect(),
         blocks_main,
+        notes: notes.into_iter().map(pair).collect(),
     })
 }
 
@@ -170,7 +197,7 @@ fn review_items(form: &Value) -> Result<Vec<ReviewItem>, Vec<String>> {
         shape(
             "findings",
             serde::de::Error::custom(format!(
-                "must be a list of {{\"text\", \"cause\"}}: {error}"
+                "must be a list of {{\"text\", \"cause\", \"severity\"}}: {error}"
             )),
         )
     })?;
@@ -215,6 +242,7 @@ pub fn verify_verdict(form: &Value, sent: &[FindingId]) -> Result<JobOutput, Vec
             "elsewhere",
             "quotes",
             "titles",
+            "failed",
         ],
     );
     if !faults.is_empty() {
@@ -305,6 +333,49 @@ pub fn verify_verdict(form: &Value, sent: &[FindingId]) -> Result<JobOutput, Vec
             None => faults.push(format!("`causes`: {key:?} is not a finding id")),
         }
     }
+    // A cause `environment` says the host or a tool failed: it names the
+    // command and its last error line, or it is refused (t-819).
+    let mut failed = Vec::new();
+    for (key, given) in &parsed.failed {
+        let Some(id) = id_of(key) else {
+            faults.push(format!("`failed`: {key:?} is not a finding id"));
+            continue;
+        };
+        if !causes.contains(&(id, Cause::Environment)) {
+            faults.push(format!(
+                "`failed`: finding {id} is not given the cause `environment` in `causes`"
+            ));
+        } else if given.command.trim().is_empty() || given.error.trim().is_empty() {
+            faults.push(format!(
+                "`failed`: finding {id} needs both the command and its last error line"
+            ));
+        } else {
+            // One line each: the park's notice and `seen` read the evidence
+            // a line at a time, so a command that spans lines is joined at
+            // its line breaks. Spaces inside a line stay: they may sit in a
+            // quoted argument.
+            let one_line = |text: &str| {
+                let lines = text.lines().map(str::trim).filter(|line| !line.is_empty());
+                lines.collect::<Vec<_>>().join(" ")
+            };
+            failed.push((
+                id,
+                format!("`{}`: {}", one_line(&given.command), one_line(&given.error)),
+            ));
+        }
+    }
+    for (id, _) in causes
+        .iter()
+        .filter(|(_, cause)| *cause == Cause::Environment)
+    {
+        if !parsed.failed.keys().any(|key| id_of(key) == Some(*id)) {
+            faults.push(format!(
+                "`causes`: finding {id} is given `environment` with no failed command: give \
+                 `failed`: {{\"{id}\": {{\"command\": <the command that failed>, \"error\": \
+                 <its last error line>}}}}, or the cause the evidence shows"
+            ));
+        }
+    }
     let mut quotes = Vec::new();
     for (key, quote) in parsed.quotes {
         match id_of(&key) {
@@ -336,6 +407,7 @@ pub fn verify_verdict(form: &Value, sent: &[FindingId]) -> Result<JobOutput, Vec
             reading: None,
             quotes,
             titles: parsed.titles,
+            failed,
         }),
         false => Err(faults),
     }
@@ -346,8 +418,11 @@ pub fn verify_verdict(form: &Value, sent: &[FindingId]) -> Result<JobOutput, Vec
 /// them. `sent` is what a verify was sent.
 pub fn faults(node: &str, outcome: &str, form: &Value, sent: &[FindingId]) -> Vec<String> {
     let (any, faults) = match node {
-        "review" => match review_findings(form) {
-            Ok(findings) => (!findings.is_empty(), Vec::new()),
+        // Notes leave nothing open: only a blocking finding asks for
+        // `findings` (review-rounds.md, section 1j).
+        "review" => match review_output(form) {
+            Ok(JobOutput::Review { findings, .. }) => (!findings.is_empty(), Vec::new()),
+            Ok(_) => (false, Vec::new()),
             Err(faults) => return faults,
         },
         "verify" => match verify_verdict(form, sent) {
@@ -414,11 +489,103 @@ mod tests {
             JobOutput::Review {
                 findings,
                 blocks_main,
+                notes,
             } => {
                 assert_eq!(findings.len(), 2);
                 assert_eq!(blocks_main, vec![1]);
+                assert!(notes.is_empty());
             }
             other => panic!("{other:?}"),
+        }
+    }
+
+    /// t-554: a finding's severity splits it: a `note` goes apart from the
+    /// blocking findings, one with no severity blocks, and `blocks_main`
+    /// places count among the blocking ones. A review whose findings are all
+    /// notes leaves nothing open, so it ends `approved`.
+    #[test]
+    fn a_review_form_keeps_its_notes_apart_from_its_blocking_findings() {
+        let form = json!({"findings": [
+            {"text": "a.rs:1: the name says less than it does", "cause": "implementation", "severity": "note"},
+            {"text": "a.rs:2: drops the fourth item", "cause": "implementation", "severity": "blocks"},
+            {"text": "a.rs:3: no test for the claim", "cause": "test_gap"},
+            {"text": "a.rs:4: main's test still fails", "cause": "implementation", "blocks_main": true},
+        ]});
+        assert!(faults("review", "findings", &form, &[]).is_empty());
+        match review_output(&form).unwrap() {
+            JobOutput::Review {
+                findings,
+                blocks_main,
+                notes,
+            } => {
+                let texts: Vec<&str> = findings.iter().map(|(text, _)| text.as_str()).collect();
+                assert_eq!(
+                    texts,
+                    [
+                        "a.rs:2: drops the fourth item",
+                        "a.rs:3: no test for the claim",
+                        "a.rs:4: main's test still fails"
+                    ]
+                );
+                assert_eq!(blocks_main, vec![2]);
+                assert_eq!(
+                    notes,
+                    vec![(
+                        "a.rs:1: the name says less than it does".to_string(),
+                        Cause::Implementation
+                    )]
+                );
+            }
+            other => panic!("{other:?}"),
+        }
+        let notes_only = json!({"findings": [
+            {"text": "a.rs:1: a better way", "cause": "implementation", "severity": "note"},
+        ]});
+        assert!(faults("review", "approved", &notes_only, &[]).is_empty());
+        assert_eq!(
+            faults("review", "findings", &notes_only, &[]),
+            vec!["outcome `findings`: the form leaves no finding open; end with `approved`"]
+        );
+        let unknown = json!({"findings": [
+            {"text": "a.rs:1", "cause": "implementation", "severity": "minor"},
+        ]});
+        assert!(review_findings(&unknown).is_err());
+    }
+
+    /// Every review brief defines the two severities as the ticket does, and
+    /// its example form, with a blocking finding and a note, parses into one
+    /// finding and one note (review-rounds.md, section 1j).
+    #[test]
+    fn the_review_briefs_define_the_two_severities() {
+        let blocks = "- `blocks`: the change breaks something it claims or touches, loses data, \
+            opens a security hole, or has no test for a claim.";
+        let note = "- `note`: anything else (naming, structure, style, a better way).";
+        for brief in ["review", "review-behaviour", "review-merge"] {
+            let path =
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("briefs/{brief}.md"));
+            let text = std::fs::read_to_string(path).unwrap();
+            assert!(text.contains(blocks), "{brief}");
+            assert!(text.contains(note), "{brief}");
+            assert!(
+                text.contains("A finding with no severity counts as blocking."),
+                "{brief}"
+            );
+            let example = text
+                .split("```json\n")
+                .nth(1)
+                .and_then(|rest| rest.split("\n```").next())
+                .unwrap();
+            let form: Value = serde_json::from_str(example).unwrap();
+            assert!(
+                faults("review", "findings", &form, &[]).is_empty(),
+                "{brief}"
+            );
+            match review_output(&form).unwrap() {
+                JobOutput::Review {
+                    findings, notes, ..
+                } => assert_eq!((findings.len(), notes.len()), (1, 1), "{brief}"),
+                other => panic!("{other:?}"),
+            }
         }
     }
 
@@ -511,6 +678,7 @@ mod tests {
             preexisting,
             reading,
             titles,
+            failed,
         } = verify_verdict(&form, &sent()).unwrap()
         else {
             panic!("not a verify");
@@ -525,6 +693,7 @@ mod tests {
         assert_eq!(titles["elsewhere:0"], "An old bug in b stops");
         assert!(preexisting.is_empty());
         assert_eq!(reading, None);
+        assert!(failed.is_empty());
         assert!(faults("verify", "findings", &form, &sent()).is_empty());
         let closed = json!({"findings": {"7": "closed", "8": "closed"}});
         assert!(faults("verify", "approved", &closed, &sent()).is_empty());
@@ -605,6 +774,119 @@ mod tests {
             assert!(
                 faults.iter().any(|line| line.starts_with(fault)),
                 "{form}: {faults:?}"
+            );
+        }
+    }
+
+    /// t-819: a verify that gives a finding the cause `environment` with
+    /// no failed command and last error line is refused, as a fix job's
+    /// `environment` stop is refused without `details`.
+    #[test]
+    fn a_verify_environment_cause_without_a_command_is_refused() {
+        let form = json!({
+            "findings": {"7": "open", "8": "closed"},
+            "causes": {"7": "environment"}
+        });
+        let faults = verify_verdict(&form, &sent());
+        assert!(faults.is_err(), "accepted: {faults:?}");
+        let faults = faults.err().unwrap();
+        assert!(
+            faults
+                .iter()
+                .any(|f| f.starts_with("`causes`: finding 7") && f.contains("no failed command")),
+            "{faults:?}"
+        );
+    }
+
+    /// t-819: with the failed command and its last error line, the cause
+    /// `environment` stands, and the verdict carries them.
+    #[test]
+    fn a_verify_environment_cause_with_a_command_is_kept() {
+        let form = json!({
+            "findings": {"7": "open", "8": "closed"},
+            "causes": {"7": "environment"},
+            "failed": {"7": {"command": "cargo test store", "error": "No space left on device"}}
+        });
+        let JobOutput::Verify { causes, failed, .. } = verify_verdict(&form, &sent()).unwrap()
+        else {
+            panic!("not a verify");
+        };
+        assert_eq!(causes, vec![(FindingId(7), Cause::Environment)]);
+        assert_eq!(
+            failed,
+            vec![(
+                FindingId(7),
+                "`cargo test store`: No space left on device".to_string()
+            )]
+        );
+    }
+
+    /// t-819: a failed command that spans lines is kept whole, on one line,
+    /// so the park's notice names all of it.
+    #[test]
+    fn a_verify_failed_command_over_several_lines_is_joined_on_one() {
+        let form = json!({"findings": {"7": "open", "8": "open"},
+            "causes": {"7": "environment"},
+            "failed": {"7": {"command": "cargo build &&\n  cargo test", "error": "no space\nleft on device"}}});
+        let JobOutput::Verify { failed, .. } = verify_verdict(&form, &sent()).unwrap() else {
+            panic!("not a verify");
+        };
+        assert_eq!(
+            failed,
+            vec![(
+                FindingId(7),
+                "`cargo build && cargo test`: no space left on device".to_string()
+            )]
+        );
+    }
+
+    /// t-819: spaces inside a line stay, since they may sit in a quoted
+    /// argument: the notice names the command that failed, not another.
+    #[test]
+    fn a_verify_failed_command_keeps_the_spaces_inside_a_quoted_argument() {
+        let form = json!({"findings": {"7": "open", "8": "open"},
+            "causes": {"7": "environment"},
+            "failed": {"7": {"command": "grep 'a  b' file", "error": "no match for 'a  b'"}}});
+        let JobOutput::Verify { failed, .. } = verify_verdict(&form, &sent()).unwrap() else {
+            panic!("not a verify");
+        };
+        assert_eq!(
+            failed,
+            vec![(
+                FindingId(7),
+                "`grep 'a  b' file`: no match for 'a  b'".to_string()
+            )]
+        );
+    }
+
+    /// t-819: `failed` names only a finding given `environment`, with both
+    /// parts filled.
+    #[test]
+    fn a_verify_failed_entry_needs_an_environment_cause_and_both_parts() {
+        let cases = [
+            (
+                json!({"findings": {"7": "open", "8": "open"},
+                       "failed": {"7": {"command": "cargo test", "error": "killed"}}}),
+                "`failed`: finding 7 is not given the cause `environment`",
+            ),
+            (
+                json!({"findings": {"7": "open", "8": "open"},
+                       "causes": {"7": "environment"},
+                       "failed": {"7": {"command": "cargo test", "error": " "}}}),
+                "`failed`: finding 7 needs both",
+            ),
+            (
+                json!({"findings": {"7": "open", "8": "open"},
+                       "causes": {"7": "environment"},
+                       "failed": {"7": "cargo test"}}),
+                "`failed`: must map",
+            ),
+        ];
+        for (form, fault) in cases {
+            let faults = verify_verdict(&form, &sent()).err().unwrap();
+            assert!(
+                faults.iter().any(|f| f.starts_with(fault)),
+                "{fault}: {faults:?}"
             );
         }
     }

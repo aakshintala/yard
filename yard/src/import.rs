@@ -186,6 +186,8 @@ struct Settings<'a> {
     plan: Option<Regex>,
     rules: Vec<Rule>,
     unmapped: String,
+    /// The repo's triage role, as `Config::repo_triage` resolves it.
+    triage: String,
 }
 
 fn compile(pattern: &str) -> Result<Regex, ImportError> {
@@ -208,12 +210,13 @@ fn settings<'a>(config: &'a Config, repo: &str) -> Result<Settings<'a>, ImportEr
         )));
     }
     let roles = config.role_names();
+    let triage = config.repo_triage(repo);
     let unmapped = import
         .unmapped_blocker
         .clone()
-        .unwrap_or_else(|| import.triage.clone());
+        .unwrap_or_else(|| triage.to_string());
     let mut takers = vec![
-        ("triage", import.triage.as_str()),
+        ("triage", triage),
         ("scheduler", import.scheduler.as_str()),
         ("unmapped_blocker", unmapped.as_str()),
     ];
@@ -251,6 +254,7 @@ fn settings<'a>(config: &'a Config, repo: &str) -> Result<Settings<'a>, ImportEr
             })
             .collect::<Result<_, ImportError>>()?,
         unmapped,
+        triage: triage.to_string(),
     })
 }
 
@@ -473,7 +477,8 @@ fn kind_of(import: &Import, issue: &Issue) -> (TicketKind, Option<String>) {
 /// The ticket the issue poll makes of a new issue (D-165-1, item 5): the
 /// import's kind, carried labels, milestone and `diagnose_first`, no state
 /// label read, parked `imported` for the triage role.
-pub fn polled_ticket(settings: &Repo, repo: &str, issue: &Issue) -> ImportedTicket {
+/// `triage` is the repo's, from `Config::repo_triage`.
+pub fn polled_ticket(settings: &Repo, repo: &str, triage: &str, issue: &Issue) -> ImportedTicket {
     let import = &settings.import;
     let (kind, conflict) = kind_of(import, issue);
     let outside = !settings.team_logins.contains(&issue.author);
@@ -510,7 +515,7 @@ pub fn polled_ticket(settings: &Repo, repo: &str, issue: &Issue) -> ImportedTick
         holds: Vec::new(),
         blocked_by: Vec::new(),
         gates: Vec::new(),
-        park: Some((import.triage.clone(), seen)),
+        park: Some((triage.to_string(), seen)),
         rulings: Vec::new(),
         plan: None,
     }
@@ -673,7 +678,7 @@ pub fn plan(
         let mut parks = Parks::default();
         let (kind, conflict) = kind_of(import, issue);
         if let Some(seen) = conflict {
-            parks.kinds = Some((import.triage.clone(), seen));
+            parks.kinds = Some((settings.triage.clone(), seen));
         }
         // State: park over blocked over ready; of two parks, owner's, else
         // the label first in byte order.
@@ -710,7 +715,7 @@ pub fn plan(
         match chosen.map(|(_, state)| *state) {
             None => {
                 parks.unlabelled = Some((
-                    import.triage.clone(),
+                    settings.triage.clone(),
                     "The issue has no state label.".to_string(),
                 ));
             }
@@ -915,7 +920,7 @@ pub fn plan(
         archive.push(archive_rows(repo, issue, true, &comments));
     }
     archive.retain(|rows| !rows.is_empty());
-    let planned = blockers_first(planned, &import.triage);
+    let planned = blockers_first(planned, &settings.triage);
     let mut new_gates: Vec<String> = Vec::new();
     for title in planned
         .iter()
@@ -931,7 +936,7 @@ pub fn plan(
         issues: planned,
         new_gates,
         warnings,
-        triage: import.triage.clone(),
+        triage: settings.triage.clone(),
         archive,
     })
 }
@@ -1564,6 +1569,24 @@ then = { park = "owner" }
             .filter(|t| t.body == GATE_BODY)
             .count();
         assert_eq!(gates, 1);
+    }
+
+    /// D-741-1: with `import.triage` omitted, a park for the repo's triage
+    /// role goes to `[console] triage`.
+    #[test]
+    fn an_import_without_a_triage_key_parks_for_the_console_triage_role() {
+        let (store, _) = store();
+        let text = crate::config::testing::text("yard.db")
+            + IMPORT
+            + "\n[console]\nlisten = \"127.0.0.1:7878\"\ntriage = \"switchyard\"\n";
+        let console = Config::parse(&text, Path::new("etc")).unwrap();
+        assert_eq!(console.repo_triage(REPO), "switchyard");
+        super::github(&store, &console, &github(), REPO, &[], false, "surveyor").unwrap();
+        let eight = ticket(&store, 8);
+        assert_eq!(last_park(&store, eight.id)["for"], "switchyard");
+        let parks = store.parks().unwrap();
+        let park = parks.iter().find(|p| p.ticket == eight.id).unwrap();
+        assert_eq!(park.taker, "switchyard");
     }
 
     #[test]

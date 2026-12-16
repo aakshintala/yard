@@ -538,6 +538,9 @@ impl Store {
         };
         check_text(text)?;
         let tx = self.transaction()?;
+        if let Some(why) = self.removed_role(role)? {
+            return Err(StoreError::Board(why));
+        }
         if let Some(id) = trigger.ticket() {
             let ticket = self.ticket(id)?;
             if ticket.state == TicketState::Closed {
@@ -621,6 +624,9 @@ impl Store {
         };
         check_text(text)?;
         let tx = self.transaction()?;
+        if let Some(why) = self.removed_role(role)? {
+            return Err(StoreError::Board(why));
+        }
         let held: Vec<String> = self
             .commitments(Some(role), &[CommitmentState::Open])?
             .iter()
@@ -981,6 +987,9 @@ impl Store {
             ))),
             quiet: false,
             detail: None,
+            card: None,
+            card_text: None,
+            card_answer: None,
         })?;
         let state = match commitment.repeat {
             true => CommitmentState::Open,

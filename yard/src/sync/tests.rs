@@ -43,6 +43,19 @@ fn config_import(labels: &str, only_label: Option<&str>, triage: &str, import: &
     Config::parse(&text, Path::new("etc")).unwrap()
 }
 
+/// The repo's config with no `import.triage` and `[console] triage` set to
+/// `switchyard`, so the repo's triage role is the console's (D-741-1).
+fn config_console_triage() -> Config {
+    let text = crate::config::testing::text("yard.db").replacen(
+        "[repos.\"example/widgets\"]\n",
+        "[repos.\"example/widgets\"]\nlabels = [\"bug\"]\nonly_label = \"yard\"\n\
+         team_logins = [\"member\"]\n",
+        1,
+    ) + "\n[repos.\"example/widgets\".import]\nkind = { \"bug\" = \"bug\" }\n\
+         \n[console]\nlisten = \"127.0.0.1:7878\"\ntriage = \"switchyard\"\n";
+    Config::parse(&text, Path::new("etc")).unwrap()
+}
+
 fn issue(number: i64, author: &str, labels: &[&str]) -> Issue {
     Issue {
         number: IssueNumber(number),
@@ -149,13 +162,13 @@ fn an_outside_comment_is_archived_and_topiced_and_in_no_brief() {
     // A second poll posts nothing again.
     assert!(run_poll(&store, &github).topics.is_empty());
 
-    let role = Role::default();
     for subject in [format!("topic:{}", post.id), format!("post:{}", post.id)] {
         let brief = build(
             &store,
             "surveyor",
-            &role,
+            &Role::default(),
             Subject::parse(&subject).unwrap(),
+            "",
             "",
             "",
             &crate::brief::Triage::default(),
@@ -665,6 +678,33 @@ fn a_ticket_closed_before_its_issue_was_filed_gets_it_filed_and_closed() {
         github.closed_issues(),
         vec![(number, IssueClose::NotPlanned)]
     );
+}
+
+#[test]
+fn a_ticket_closed_at_once_with_an_issue_gets_its_issue_noted_and_closed() {
+    let (store, _clock) = store();
+    let github = FakeGitHub::new();
+    let id = made_in_yard(&store, "Public");
+    publish(&store, &config(), &github, REPO, &same).unwrap();
+    let number = store.ticket(id).unwrap().github_issue.unwrap();
+    let payload = serde_json::json!({"reason": "dup", "by": "surveyor"});
+    let done = store
+        .close_or_request(id, "close.requested", &payload, || Ok(()))
+        .unwrap();
+    assert!(matches!(done, crate::store::CloseDone::Closed { .. }));
+    assert_eq!(store.ticket(id).unwrap().state, TicketState::Closed);
+    assert!(github.closed_issues().is_empty());
+
+    publish(&store, &config(), &github, REPO, &same).unwrap();
+    assert_eq!(
+        github.closed_issues(),
+        vec![(number, IssueClose::NotPlanned)]
+    );
+    assert_eq!(named(&store, id, "after_merge.noted").len(), 1);
+    // Done once: the next sync posts and closes nothing more.
+    publish(&store, &config(), &github, REPO, &same).unwrap();
+    assert_eq!(github.closed_issues().len(), 1);
+    assert_eq!(named(&store, id, "after_merge.noted").len(), 1);
 }
 
 #[test]
@@ -1331,7 +1371,7 @@ fn a_local_edit_of_an_imported_ticket_is_written_not_taken_for_an_outside_edit()
     let (store, _clock) = store();
     let github = FakeGitHub::new();
     let issue = issue(1, "stranger", &["yard"]);
-    let imported = crate::import::polled_ticket(&config().repos[REPO], REPO, &issue);
+    let imported = crate::import::polled_ticket(&config().repos[REPO], REPO, "surveyor", &issue);
     let id = store
         .import_ticket(&imported, "surveyor")
         .unwrap()
@@ -1804,4 +1844,80 @@ fn a_sighting_posted_before_the_hold_was_set_does_not_end_it() {
     github.add_comment(IssueNumber(1), comment_at(2, "tester", "New.", LATER));
     run_poll(&store, &github);
     assert!(store.holds(id).unwrap().is_empty());
+}
+
+/// D-741-1: a repo with no `import.triage` sends its imported parks and
+/// its triage topics to `[console] triage`, not to surveyor.
+#[test]
+fn a_repo_without_import_triage_uses_the_console_triage_role() {
+    let (store, _clock) = store();
+    let config = config_console_triage();
+    let github = FakeGitHub::new();
+    github.add_issue(issue(1, "stranger", &["yard"]));
+    github.add_issue(issue(2, "member", &["yard"]));
+    let made = poll(&store, &config, &github, REPO, &same).unwrap().made;
+    for id in &made {
+        let park = store.open_park(*id).unwrap().expect("parked imported");
+        assert_eq!(park.addressee, "switchyard", "{id:?}");
+    }
+    let id = made[0];
+    github.add_comment(IssueNumber(2), comment(1, "stranger", "Outside."));
+    let topics = poll(&store, &config, &github, REPO, &same).unwrap().topics;
+    assert_eq!(topics.len(), 1);
+    assert_eq!(store.post(topics[0]).unwrap().addressee, "switchyard");
+    // Replaced text after triage reaches the same role.
+    triage(&store, id);
+    github.edit_issue(IssueNumber(1), |issue| issue.body = "Rewritten.".into());
+    poll(&store, &config, &github, REPO, &same).unwrap();
+    let replaced: Vec<_> = store
+        .posts_since(crate::types::Timestamp(0))
+        .unwrap()
+        .into_iter()
+        .filter(|post| {
+            post.headline
+                .as_deref()
+                .is_some_and(|headline| headline.starts_with("Outside text replaced on #1"))
+        })
+        .collect();
+    assert_eq!(replaced.len(), 1);
+    assert_eq!(replaced[0].addressee, "switchyard");
+}
+
+/// D-741-1: the publish path shows text it keeps to `[console] triage` when
+/// the repo sets no `import.triage`.
+#[test]
+fn a_publish_tells_the_console_triage_role_when_the_repo_sets_none() {
+    let (store, _clock) = store();
+    let config = config_console_triage();
+    let github = FakeGitHub::new();
+    github.add_issue(issue(1, "stranger", &["yard"]));
+    let id = poll(&store, &config, &github, REPO, &same).unwrap().made[0];
+    triage(&store, id);
+    github.edit_issue(IssueNumber(1), |issue| issue.body = "Outside edit.".into());
+    let at = store.ticket(id).unwrap().revision;
+    store
+        .edit_ticket(
+            id,
+            &TicketEdit {
+                at: Some(at),
+                title: None,
+                body: Some("Yard's new body."),
+                by: "switchyard",
+                running: false,
+            },
+        )
+        .unwrap();
+    publish(&store, &config, &github, REPO, &same).unwrap();
+    let told: Vec<_> = store
+        .posts_since(crate::types::Timestamp(0))
+        .unwrap()
+        .into_iter()
+        .filter(|post| {
+            post.headline
+                .as_deref()
+                .is_some_and(|h| h.starts_with("Outside text replaced"))
+        })
+        .collect();
+    assert_eq!(told.len(), 1);
+    assert_eq!(told[0].addressee, "switchyard");
 }

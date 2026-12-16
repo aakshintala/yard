@@ -35,7 +35,10 @@
       "kind": "alert",
       "text": "One sighting so far. Watching it.",
       "detail": null,
-      "card": false,
+      "card_rule": false,
+      "card": null,
+      "card_text": null,
+      "card_answer": null,
       "headline": "One sighting so far. Watching it.",
       "tags": [],
       "cc": [],
@@ -46,7 +49,8 @@
       "to": null,
       "picked_up": [],
       "picked_up_by_all": false,
-      "files": []
+      "files": [],
+      "reactions": []
     }
   ],
   "summary": {
@@ -63,7 +67,9 @@
   "reading": [],
   "root_text": "One sighting so far. Watching it.",
   "root_more": false,
+  "root_files": [],
   "repliers": [],
   "unread": false,
+  "reactions": [],
   "activity": []
 }

@@ -3,8 +3,8 @@
 //! the starter's group and session, so it dies with a job's group unless
 //! yard started it outside every job.
 
+use std::ffi::{OsStr, OsString};
 use std::fs;
-use std::process::Command;
 
 use super::*;
 
@@ -25,7 +25,21 @@ while True: c = s.accept()[0]; c.sendall(b\"pong\"); c.close()\n";
 /// `server.port` and answers every connection `pong`, so a test reaches it
 /// as a client does.
 fn server_stub(setup: &Setup) {
-    stub_with(setup, "[ \"$1\" = --start-server ] || exit 0\n");
+    let sock = setup.root.join("server.port");
+    stub_with(setup, &answering_probe(p(&sock)));
+}
+
+/// The gate of a stub whose `--show-stats` answers as sccache's does: it
+/// succeeds only once the server has written its port, so a launch that
+/// returned means a server answering. Its wait stays under `START_WAIT`,
+/// which kills a probe that takes longer.
+fn answering_probe(sock: &str) -> String {
+    format!(
+        "if [ \"$1\" != --start-server ]; then\n\
+         n=0; while [ ! -s {sock} ] && [ $n -lt 50 ]; do sleep 0.05; n=$((n+1)); done\n\
+         [ -s {sock} ]; exit\n\
+         fi\n"
+    )
 }
 
 /// The stub with `gate` ahead of its server start, to say which arguments
@@ -83,7 +97,7 @@ impl Server {
 impl Drop for Server {
     fn drop(&mut self) {
         if let Some(pid) = self.pid() {
-            let _ = Command::new("kill").args(["-9", &pid]).status();
+            let _ = crate::testing::command("kill").args(["-9", &pid]).status();
         }
     }
 }
@@ -170,8 +184,8 @@ fn a_timed_out_check_leaves_the_shared_sccache_server_running() {
     let runner = LiveJobRunner::new(config);
     let key = "t-3-check-1-1";
     let job = runner.start(key, &setup.spec(JobKind::Check)).unwrap();
-    let before = server.pid();
     assert!(server.answers(), "yard started the server before the run");
+    let before = server.pid();
 
     assert_eq!(
         runner.wait_for(&job, wait::bound()).unwrap(),
@@ -209,10 +223,11 @@ fn a_relative_wrapper_is_started_from_the_checks_directory() {
     let port_path = setup.root.join("server.port");
     let port = p(&port_path);
     let body = format!(
-        "#!/bin/sh\nSERVER='{SERVER}'\n[ \"$1\" = --start-server ] || exit 0\n\
+        "#!/bin/sh\nSERVER='{SERVER}'\n{probe}\
          python3 -I -c \"$SERVER\" {port} </dev/null >/dev/null 2>&1 &\n\
          echo $! > {port}.pid\n\
-         n=0; while [ ! -s {port} ] && [ $n -lt 100 ]; do sleep 0.05; n=$((n+1)); done\n"
+         n=0; while [ ! -s {port} ] && [ $n -lt 100 ]; do sleep 0.05; n=$((n+1)); done\n",
+        probe = answering_probe(port),
     );
     let worktree = setup.root.join("worktree");
     fs::create_dir_all(worktree.join("tools")).unwrap();
@@ -246,6 +261,24 @@ fn a_failed_start_is_followed_by_a_detached_probe_that_starts_the_server() {
     let _ = runner.wait(&job);
 }
 
+/// A probe slower than the old 3 s test limit still starts the job: the
+/// runner's default limit is the product's, not a test-only cut.
+#[test]
+fn a_probe_slower_than_three_seconds_still_starts_the_job() {
+    let setup = Setup::new("sccache-slow-probe");
+    stub_with(
+        &setup,
+        "[ \"$1\" = --start-server ] && exit 1\n[ \"$1\" = --show-stats ] || exit 0\nsleep 4\n",
+    );
+    let server = Server(setup.root.join("server.pid"));
+    let runner = LiveJobRunner::new(setup.config());
+    let job = runner
+        .start("t-3-check-1-1", &setup.spec(JobKind::Check))
+        .unwrap();
+    assert!(server.answers(), "no server after a slow probe");
+    let _ = runner.wait(&job);
+}
+
 /// A probe that never answers: the job does not start, with an error naming
 /// the wrapper, rather than race its own cargo to the server.
 #[test]
@@ -255,7 +288,7 @@ fn a_probe_that_hangs_fails_the_jobs_start() {
         &setup,
         "[ \"$1\" = --show-stats ] && exec sleep 600\n[ \"$1\" = --start-server ] && exit 1\nexit 0\n",
     );
-    let runner = LiveJobRunner::new(setup.config());
+    let runner = LiveJobRunner::new(setup.config()).with_sccache_wait(Duration::from_secs(3));
     let error = runner
         .start("t-3-check-1-1", &setup.spec(JobKind::Check))
         .unwrap_err()
@@ -288,7 +321,7 @@ struct RealServer {
 
 impl RealServer {
     fn run(&self, arg: &str) -> std::process::ExitStatus {
-        Command::new(&self.wrapper)
+        crate::testing::command(&self.wrapper)
             .arg(arg)
             .envs(self.env.iter().cloned())
             .stdin(std::process::Stdio::null())
@@ -308,15 +341,17 @@ impl Drop for RealServer {
 /// With the real sccache on `PATH`: yard starts its server before a check,
 /// the check's group is killed, and `sccache --show-stats` still answers.
 /// The server is the test's own: a port and cache dir under the test's root.
-/// Prints a skip line and passes when sccache is not installed.
+/// Prints a skip line and passes unless the host opts in with
+/// `YARD_TEST_REAL_SCCACHE` and sccache is installed.
 #[test]
 fn a_stopped_check_leaves_a_real_sccache_server_answering() {
-    let found = std::env::var_os("PATH").and_then(|path| {
-        std::env::split_paths(&path)
-            .map(|dir| dir.join("sccache"))
-            .find(|file| file.is_file())
-    });
-    let Some(found) = found else {
+    // This runs the host's own sccache binary, whose behaviour follows the
+    // host's install and config, so it runs only when the host opts in.
+    if crate::testing::opt_in("YARD_TEST_REAL_SCCACHE").is_none() {
+        eprintln!("skipped: YARD_TEST_REAL_SCCACHE is not set");
+        return;
+    }
+    let Some(found) = crate::testing::find_tool("sccache") else {
         eprintln!("skipped: sccache is not on PATH");
         return;
     };
@@ -367,5 +402,39 @@ fn a_stopped_check_leaves_a_real_sccache_server_answering() {
     assert!(
         real.run("--show-stats").success(),
         "the sccache server did not answer after the check's group was killed"
+    );
+}
+
+/// A test build's model job runs with the wrapper its cargo config or order
+/// names, as its sccache start does: the caller's `RUSTC_WRAPPER` (`yard slot
+/// run` sets it empty) is removed from the job's own command too, and the
+/// order's still reaches it.
+#[test]
+fn a_model_jobs_command_drops_the_callers_wrapper_names() {
+    let setup = Setup::new("sccache-model-command-env");
+    let runner = setup.runner();
+    let mut order = runner.prepare(&setup.spec(JobKind::Build)).unwrap();
+    order.env = vec![(
+        "CARGO_BUILD_RUSTC_WRAPPER".to_string(),
+        "sccache".to_string(),
+    )];
+    let command = runner
+        .model_command(JobKind::Build, &setup.root, &order)
+        .unwrap();
+    let env = |name: &str| {
+        command
+            .get_envs()
+            .find(|(key, _)| *key == OsStr::new(name))
+            .map(|(_, value)| value.map(OsStr::to_os_string))
+    };
+    assert_eq!(
+        env("RUSTC_WRAPPER"),
+        Some(None),
+        "inherited from the caller"
+    );
+    assert_eq!(
+        env("CARGO_BUILD_RUSTC_WRAPPER"),
+        Some(Some(OsString::from("sccache"))),
+        "the order's own was lost"
     );
 }

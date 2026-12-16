@@ -1,0 +1,1311 @@
+//! Loading the config: its errors, `[roles]`'s standup keys, and the checks
+//! and accessors on [`Config`].
+
+use super::*;
+
+/// Why a config with no `PATH` for its jobs does not load: `key` names
+/// the key (`[jobs] path` in yard.toml, `path` in a worker's file), and the
+/// message gives this process's own `PATH` as a line to copy in, since
+/// nothing falls back to it.
+pub fn no_jobs_path(key: &str) -> String {
+    let here = std::env::var_os("PATH").unwrap_or_default();
+    let line = path_line(&here.to_string_lossy());
+    format!(
+        "{key} is not set: it is the PATH every job and check runs with, and nothing \
+         falls back to this process's own. This process's PATH, to copy in: {line}"
+    )
+}
+
+/// `path = <path>` as a TOML line, quoted as the file needs it.
+pub fn path_line(path: &str) -> String {
+    let mut quoted = String::new();
+    for c in path.chars() {
+        match c {
+            '"' => quoted.push_str("\\\""),
+            '\\' => quoted.push_str("\\\\"),
+            c if c.is_control() => quoted.push_str(&format!("\\u{:04X}", c as u32)),
+            c => quoted.push(c),
+        }
+    }
+    format!("path = \"{quoted}\"")
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum ConfigError {
+    #[error("config {path}: {source}")]
+    Read {
+        path: PathBuf,
+        source: std::io::Error,
+    },
+    #[error("config {path}: {source}")]
+    Parse {
+        path: PathBuf,
+        source: Box<toml::de::Error>,
+    },
+    #[error("config {path}: {message}")]
+    Template { path: PathBuf, message: String },
+    #[error("config {path}: {message}")]
+    Roles { path: PathBuf, message: String },
+}
+
+/// Names that are not roles: the owner, yardd's own uid and every
+/// addressee. A role name also lands in URL paths and identity names, so
+/// it is held to a plain charset.
+const RESERVED_NAMES: [&str; 4] = [crate::store::OWNER, "admin", "all", "yardd"];
+
+/// Why a job `yardd` starts as its own child has no network API to reach.
+pub const NO_JOB_API_URL: &str = "no address for yardd's network API, which a job yardd starts \
+     on its own host reaches it at as its lane: set [client] url or [console] listen";
+
+/// The keys of `[roles]` that are settings, not a role's table.
+pub const STANDUP_KEYS: [&str; 2] = ["standup_chair", "standup_wait_minutes"];
+
+/// The default `[roles] standup_wait_minutes`.
+pub const DEFAULT_STANDUP_WAIT_MINUTES: u64 = 30;
+
+/// `[roles] standup_chair` and `standup_wait_minutes` (roles.md section 4).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Standup {
+    /// The role that chairs the stand-up; `flywheel`, whose area it is,
+    /// when unset.
+    pub chair: String,
+    /// Minutes after the stand-up opens that the chair's activation starts
+    /// though the others have not all ended.
+    pub wait_minutes: u64,
+}
+
+impl Default for Standup {
+    fn default() -> Standup {
+        Standup {
+            chair: "flywheel".to_string(),
+            wait_minutes: DEFAULT_STANDUP_WAIT_MINUTES,
+        }
+    }
+}
+
+/// Take `[roles] standup_chair` and `standup_wait_minutes` out of the
+/// file's `[roles]` table: `None` when it has neither, so the text
+/// deserializes as written; else their values.
+fn standup_keys(table: &mut toml::Table) -> Result<Option<(Standup, bool)>, toml::de::Error> {
+    let Some(toml::Value::Table(roles)) = table.get_mut("roles") else {
+        return Ok(None);
+    };
+    if !STANDUP_KEYS.iter().any(|key| roles.contains_key(*key)) {
+        return Ok(None);
+    }
+    let mut standup = Standup::default();
+    let given = roles.contains_key("standup_chair");
+    match roles.remove("standup_chair") {
+        Some(toml::Value::String(chair)) => standup.chair = chair,
+        Some(_) => {
+            return Err(serde::de::Error::custom(
+                "[roles] standup_chair is a role's name, a string",
+            ));
+        }
+        None => {}
+    }
+    match roles.remove("standup_wait_minutes") {
+        Some(toml::Value::Integer(minutes)) if minutes >= 1 => {
+            standup.wait_minutes = minutes as u64
+        }
+        Some(_) => {
+            return Err(serde::de::Error::custom(
+                "[roles] standup_wait_minutes is a whole number of minutes, at least 1",
+            ));
+        }
+        None => {}
+    }
+    Ok(Some((standup, given)))
+}
+
+/// Put `value` at `path` in `table`, making the tables on the way. A step
+/// that is there and is not a table is refused.
+fn put(table: &mut toml::Table, path: &[String], value: toml::Value) -> Result<(), String> {
+    let Some((last, ways)) = path.split_last() else {
+        return Err("an empty key".to_string());
+    };
+    let mut at = table;
+    for (n, step) in ways.iter().enumerate() {
+        let next = at
+            .entry(step.clone())
+            .or_insert_with(|| toml::Value::Table(toml::Table::new()));
+        at = match next {
+            toml::Value::Table(table) => table,
+            _ => return Err(format!("{} is not a table", path[..=n].join("."))),
+        };
+    }
+    // An empty list is a set role model of none (settings.md): the key goes.
+    match value.as_array().is_some_and(Vec::is_empty) {
+        true => at.remove(last),
+        false => at.insert(last.clone(), value),
+    };
+    Ok(())
+}
+
+/// The role names of a config with no `[roles]` table.
+pub const DEFAULT_ROLES: [&str; 3] = ["surveyor", "flywheel", "switchyard"];
+
+impl Config {
+    /// The hosts in the order the config file lists them.
+    pub fn host_order(&self) -> Vec<&String> {
+        let mut hosts: Vec<&String> = self.hosts.keys().collect();
+        hosts.sort_by_key(|host| self.host_order.iter().position(|h| h == *host));
+        hosts
+    }
+
+    /// Whether `host`'s jobs and git run in its worker: it has a
+    /// `worker_token`.
+    pub fn remote(&self, host: &str) -> bool {
+        self.hosts
+            .get(host)
+            .is_some_and(|host| host.worker_token.is_some())
+    }
+
+    /// Whether `yardd` starts some job as its own child: the service host,
+    /// or another host, has no `worker_token`.
+    pub fn runs_in_process(&self) -> bool {
+        std::iter::once(&self.service.host)
+            .chain(self.hosts.keys())
+            .any(|host| !self.remote(host))
+    }
+
+    /// The address a job `yardd` starts as its own child reaches its
+    /// network API at, as `YARD_URL`: `[client] url` when set, else
+    /// `http://` and `[console] listen`. With neither, why there is none:
+    /// such a job may not start, since its `yard` would otherwise reach the
+    /// socket as `yardd`'s own user, which is admin.
+    pub fn job_api_url(&self) -> Result<String, String> {
+        if let Some(url) = &self.client.url {
+            return Ok(url.clone());
+        }
+        match &self.console {
+            Some(console) => Ok(format!("http://{}", console.listen)),
+            None => Err(NO_JOB_API_URL.to_string()),
+        }
+    }
+
+    /// Why review trust (identities.md ticket 6) cannot hold under this
+    /// config, or `None` when it can: `enforce` is not `on`, or `yardd`
+    /// runs some host's jobs as its own children, which makes them admin.
+    /// `yard review trust-on` is refused for it, and once trust is on
+    /// `yardd` will not start with it.
+    pub fn review_trust_refusal(&self) -> Option<String> {
+        let service = &self.service.host;
+        let in_process = std::iter::once(service)
+            .chain(self.hosts.keys())
+            .find(|host| !self.remote(host));
+        if let Some(host) = in_process {
+            return Some(format!(
+                "yardd runs host {host}'s jobs as its own children, which makes them admin: \
+                 give it a worker_token"
+            ));
+        }
+        if self.identity.enforce != Enforce::On {
+            return Some("[identity] enforce is not \"on\"".to_string());
+        }
+        None
+    }
+}
+
+/// The config as the table deserializes, with `[roles]`'s two settings
+/// read out first. Its own frame, so `parse_with`'s holds one `Config`
+/// rather than one per arm.
+#[inline(never)]
+fn deserialize(
+    text: &str,
+    mut table: toml::Table,
+    as_written: bool,
+) -> Result<(Config, Standup, bool), toml::de::Error> {
+    Ok(match standup_keys(&mut table)? {
+        // As written, so an error names its line.
+        None if as_written => (toml::from_str(text)?, Standup::default(), false),
+        None => (
+            toml::Value::Table(table).try_into()?,
+            Standup::default(),
+            false,
+        ),
+        Some((standup, given)) => (toml::Value::Table(table).try_into()?, standup, given),
+    })
+}
+
+impl Config {
+    /// The roles: the keys of `[roles]` in the order the file gives them,
+    /// then the [`DEFAULT_ROLES`] it leaves out, which stay roles. The names
+    /// `yard status --role` takes and the console lists; the order is the
+    /// "config order" of `docs/design/parks.md` section 2.
+    pub fn role_names(&self) -> Vec<&str> {
+        let mut names: Vec<&str> = Vec::new();
+        if let Some(roles) = &self.roles {
+            let listed = self
+                .role_order
+                .iter()
+                .map(String::as_str)
+                .filter(|name| roles.contains_key(*name));
+            // A role added after parsing, as tests do, comes after the file's.
+            let added = roles.keys().map(String::as_str);
+            for name in listed.chain(added) {
+                if !names.contains(&name) {
+                    names.push(name);
+                }
+            }
+        }
+        for name in DEFAULT_ROLES {
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        }
+        names
+    }
+
+    /// Who takes each park, from the roles' `parks` lists and grants.
+    pub fn park_routing(&self) -> crate::store::ParkRouting {
+        let roles: Vec<String> = self.role_names().into_iter().map(String::from).collect();
+        let mut parks = BTreeMap::new();
+        let mut workflows = Vec::new();
+        for name in &roles {
+            for reason in self.role(name).parks {
+                parks.insert(reason, name.clone());
+            }
+            if self
+                .grants(name)
+                .is_some_and(|grants| grants.contains(&Grant::Workflows))
+            {
+                workflows.push(name.clone());
+            }
+        }
+        crate::store::ParkRouting {
+            unbudgeted: self.unbudgeted_roles(),
+            budgeted: self
+                .roles
+                .iter()
+                .flatten()
+                .filter(|(_, role)| role.max_tokens_per_day.is_some())
+                .map(|(name, _)| name.clone())
+                .collect(),
+            starting: self
+                .roles
+                .iter()
+                .flatten()
+                .filter(|(_, role)| role.activations)
+                .map(|(name, _)| name.clone())
+                .collect(),
+            triage: self.triage().to_string(),
+            repo_triage: self
+                .repos
+                .keys()
+                .map(|name| (name.clone(), self.repo_triage(name).to_string()))
+                .collect(),
+            roles,
+            parks,
+            workflows,
+            unknown_filer: self.tickets.unknown_filer.clone(),
+            yardd_replies_to: self
+                .console
+                .as_ref()
+                .and_then(|console| console.yardd_replies_to.clone()),
+            alerts: self.alerts.clone(),
+            questions: self.questions.clone(),
+            ratifiers: self.ratifiers(),
+            workflow_diff_max_lines: self
+                .console
+                .as_ref()
+                .map_or(DEFAULT_WORKFLOW_DIFF_MAX_LINES, |console| {
+                    console.workflow_diff_max_lines
+                }),
+            activating: self
+                .activating_roles()
+                .into_iter()
+                .map(|(name, role)| {
+                    let activating = crate::store::Activating {
+                        wake_on: role.wake_on.clone(),
+                        max_parallel: role.max_parallel,
+                        max_minutes: role.activation_max_minutes,
+                        max_tokens_per_day: role.max_tokens_per_day,
+                        improve_every_hours: role.improve_every_hours,
+                        always_max_bytes: role.lessons_always_max_bytes,
+                    };
+                    (name.to_string(), activating)
+                })
+                .collect(),
+            attach_stale_secs: self
+                .roles
+                .iter()
+                .flatten()
+                .map(|(name, role)| (name.clone(), role.attach_stale_secs))
+                .collect(),
+            charters: self
+                .roles
+                .iter()
+                .flatten()
+                .filter_map(|(name, role)| Some((name.clone(), role.charter.clone()?)))
+                .collect(),
+            standup: self.standup.clone(),
+        }
+    }
+
+    /// The roles `yardd` starts activations for: a `[roles.<name>]` table
+    /// with `activations` on, a charter and a model. A table without a
+    /// charter or model cannot build a brief or start a job, so it stays a
+    /// long session.
+    pub fn activating_roles(&self) -> Vec<(&str, &Role)> {
+        self.roles
+            .iter()
+            .flatten()
+            .filter(|(_, role)| role.activations && role.charter.is_some() && role.model.is_some())
+            .map(|(name, role)| (name.as_str(), role))
+            .collect()
+    }
+
+    /// The roles with a `[roles.<name>]` table, `activations` on and no
+    /// `max_tokens_per_day`: a role's tag of one is refused, and a role's
+    /// post to one starts no activation.
+    pub fn unbudgeted_roles(&self) -> Vec<String> {
+        let tables = self.roles.iter().flatten();
+        tables
+            .filter(|(_, role)| role.activations && role.max_tokens_per_day.is_none())
+            .map(|(name, _)| name.clone())
+            .collect()
+    }
+
+    /// What a load warns about without failing: each activating role with
+    /// no `max_tokens_per_day`.
+    pub fn warnings(&self) -> Vec<String> {
+        self.unbudgeted_roles()
+            .into_iter()
+            .map(|name| {
+                format!(
+                    "role {name} has activations on and no max_tokens_per_day: \
+                     a role's tag of it is refused and a role's post to it starts \
+                     nothing until [roles.{name}] sets one"
+                )
+            })
+            .collect()
+    }
+
+    /// What a load from a file warns about in `generated`: each glob that
+    /// matches no file git tracks in the repo's clone under `clones`
+    /// (repos.md section 2). A repo with no clone on this host, or whose
+    /// clone git cannot list, is not checked.
+    pub fn generated_warnings(&self) -> Vec<String> {
+        let mut warnings = Vec::new();
+        for (name, repo) in &self.repos {
+            if repo.generated.is_empty() {
+                continue;
+            }
+            let Some(tracked) = tracked_files(&self.clones.join(name)) else {
+                continue;
+            };
+            for entry in &repo.generated {
+                if !tracked.iter().any(|path| entry.paths.matches(path)) {
+                    warnings.push(format!(
+                        "[repos.{name:?}] generated {:?} matches no file tracked in the repo",
+                        entry.paths.as_str()
+                    ));
+                }
+            }
+        }
+        warnings
+    }
+
+    /// What a load from a file warns about until each role's table is
+    /// moved: one line per `[roles.<name>]` table in the config file, naming
+    /// the role and the file it moves to (`docs/design/roles.md`, Amendment
+    /// 2026-12-09). None for a config parsed from text.
+    pub fn move_warnings(&self) -> Vec<String> {
+        if self.source.is_none() {
+            return Vec::new();
+        }
+        self.roles
+            .iter()
+            .flatten()
+            .map(|(name, _)| name)
+            .filter(|name| !self.role_files.contains_key(*name))
+            .map(|name| {
+                format!(
+                    "role {name}'s table is in the config file: move it to \
+                     {ROLES_DIR}/{name}.toml (deploy/INSTALL.md, \"Moving a role to roles.d\")"
+                )
+            })
+            .collect()
+    }
+
+    /// What an upload may be: `[console]`'s file settings, or their
+    /// defaults with no console, and the floor of the disk `files/` is on:
+    /// the `[[disks]]` entry, of a host that runs in `yardd` (no
+    /// `worker_token`), whose path holds the database, else the lanes disk's
+    /// floor. A worker host's disks are another machine's.
+    pub fn file_limits(&self) -> crate::store::FileLimits {
+        let dir = self.database.parent().unwrap_or(Path::new(""));
+        let floor_gb = self
+            .hosts
+            .values()
+            .filter(|host| host.worker_token.is_none())
+            .flat_map(|host| &host.disks)
+            .filter(|disk| dir.starts_with(&disk.path))
+            .max_by_key(|disk| disk.path.components().count())
+            .map_or(crate::gauges::LANES_DISK_MIN_FREE_GB, |disk| {
+                disk.min_free_gb
+            });
+        let defaults = crate::store::FileLimits {
+            floor_bytes: floor_gb * 1_000_000_000,
+            ..Default::default()
+        };
+        match &self.console {
+            Some(console) => crate::store::FileLimits {
+                max_bytes: console.file_max_bytes,
+                max_total: console.files_max_total_bytes,
+                kinds: console.file_kinds.iter().copied().collect(),
+                ..defaults
+            },
+            None => defaults,
+        }
+    }
+
+    /// `[console] file_script_hosts`, or its default with no console.
+    pub fn file_script_hosts(&self) -> Vec<String> {
+        self.console
+            .as_ref()
+            .map_or_else(file_script_hosts, |console| {
+                console.file_script_hosts.clone()
+            })
+    }
+
+    /// `[console] triage`, or `surveyor` with no console.
+    pub fn triage(&self) -> &str {
+        self.console
+            .as_ref()
+            .map_or(DEFAULT_TRIAGE, |console| console.triage.as_str())
+    }
+
+    /// The role that triages `repo`: its `[repos.<repo>.import] triage`
+    /// when set, else `[console] triage`, else `surveyor` (D-741-1). Every
+    /// reader of a repo's triage role goes through here: the milestone ask
+    /// (order.md section 7), the import's and the poll's parks and topics,
+    /// and the `spec_gap` taker (parks.md section 2), through
+    /// `ParkRouting::repo_triage`, which holds this for each repo.
+    pub fn repo_triage(&self, repo: &str) -> &str {
+        self.repos
+            .get(repo)
+            .and_then(|settings| settings.import.triage.as_deref())
+            .unwrap_or_else(|| self.triage())
+    }
+
+    /// `[console] summary_reserve_tokens` and `max_summary_tokens_per_day`,
+    /// or their defaults with no console.
+    pub fn summary_limits(&self) -> crate::store::SummaryLimits {
+        match &self.console {
+            Some(console) => crate::store::SummaryLimits {
+                reserve: console.summary_reserve_tokens,
+                per_day: console.max_summary_tokens_per_day,
+            },
+            None => crate::store::SummaryLimits {
+                reserve: summary_reserve_tokens(),
+                per_day: max_summary_tokens_per_day(),
+            },
+        }
+    }
+
+    /// `[console] silent_minutes`, or its default with no console.
+    pub fn silent_minutes(&self) -> u32 {
+        self.console
+            .as_ref()
+            .map_or(DEFAULT_SILENT_MINUTES, |console| console.silent_minutes)
+    }
+
+    /// `[console] stuck_minutes`, or its default with no console.
+    pub fn stuck_minutes(&self) -> u32 {
+        self.console
+            .as_ref()
+            .map_or(DEFAULT_STUCK_MINUTES, |console| console.stuck_minutes)
+    }
+
+    /// `[console] start_command`, or none.
+    pub fn start_command(&self) -> Option<&str> {
+        self.console
+            .as_ref()
+            .and_then(|console| console.start_command.as_deref())
+    }
+
+    /// `[console] idle_close_days`, or its default with no console.
+    pub fn idle_close_days(&self) -> u32 {
+        self.console
+            .as_ref()
+            .map_or_else(idle_close_days, |console| console.idle_close_days)
+    }
+
+    /// The settings of role `name`: its table, or the defaults.
+    pub fn role(&self, name: &str) -> Role {
+        let table = self.roles.as_ref().and_then(|roles| roles.get(name));
+        table.cloned().unwrap_or_default()
+    }
+
+    /// The grants of role `name`: a built-in's defaults plus its `may` and
+    /// less its `may_not`, or a configured role's `may`. None for a name
+    /// that is neither a built-in nor a `[roles.<name>]` table: no role.
+    pub fn grants(&self, name: &str) -> Option<BTreeSet<Grant>> {
+        let table = self.roles.as_ref().and_then(|roles| roles.get(name));
+        if table.is_none() && !DEFAULT_ROLES.contains(&name) {
+            return None;
+        }
+        let role = table.cloned().unwrap_or_default();
+        let mut grants: BTreeSet<Grant> = Grant::defaults(name).iter().copied().collect();
+        grants.extend(role.may);
+        for grant in role.may_not {
+            grants.remove(&grant);
+        }
+        Some(grants)
+    }
+
+    /// Read and check the config file.
+    pub fn load(path: &Path) -> Result<Config, ConfigError> {
+        Ok(Config::load_with_file(path)?.0)
+    }
+
+    /// [`Config::load`], with the file's keys as it read them: a reload
+    /// names the keys that changed from them (`docs/design/settings.md`).
+    pub fn load_with_file(path: &Path) -> Result<(Config, toml::Table), ConfigError> {
+        let text = std::fs::read_to_string(path).map_err(|source| ConfigError::Read {
+            path: path.to_path_buf(),
+            source,
+        })?;
+        // Absolute, so git and the conductor, run from other dirs, agree.
+        let absolute = std::path::absolute(path).map_err(|source| ConfigError::Read {
+            path: path.to_path_buf(),
+            source,
+        })?;
+        let base = absolute.parent().unwrap_or(Path::new("/"));
+        let (text, role_files) = with_role_files(&text, path, &base.join(ROLES_DIR))?;
+        let mut config = Config::parse(&text, base).map_err(|source| ConfigError::Parse {
+            path: path.to_path_buf(),
+            source: Box::new(source),
+        })?;
+        config.templates = crate::templates::Templates::load(
+            config.jobs.templates.as_deref(),
+            &base.join("templates"),
+            config.repos.iter().map(|(name, repo)| {
+                (
+                    name.as_str(),
+                    repo.ticket_template.as_deref(),
+                    repo.pr_template.as_deref(),
+                )
+            }),
+        )
+        .map_err(|message| ConfigError::Template {
+            path: path.to_path_buf(),
+            message,
+        })?;
+        config.source = Some(absolute);
+        config.role_files = role_files;
+        let generated = config.generated_warnings();
+        for warning in config
+            .warnings()
+            .into_iter()
+            .chain(config.move_warnings())
+            .chain(generated)
+        {
+            eprintln!("yard: config {}: {warning}", path.display());
+        }
+        // It parsed as a config, so it parses as a table.
+        let file = text.parse::<toml::Table>().unwrap_or_default();
+        Ok((config, file))
+    }
+
+    /// The pipelines of `repo`'s tickets: its `pipeline` over what config
+    /// loaded. A repo config does not name runs the defaults.
+    pub fn repo_pipelines(&self, repo: &str) -> crate::conductor::pipeline_load::RepoPipelines {
+        crate::conductor::pipeline_load::RepoPipelines {
+            loaded: self.pipelines.clone(),
+            setting: self.repos.get(repo).and_then(|repo| repo.pipeline.clone()),
+        }
+    }
+
+    /// The shape of `ticket` on its repo's pipeline for its kind.
+    pub fn shape(&self, ticket: &crate::store::Ticket) -> crate::conductor::Shape {
+        crate::conductor::Shape::from(ticket)
+            .on(self.repo_pipelines(&ticket.repo).for_kind(ticket.kind))
+            .under(self.limits)
+    }
+
+    /// Each repo's `milestones`, for the one read that seeds the store's
+    /// `milestones` table (`Store::seed_milestones`).
+    pub fn milestones(&self) -> crate::store::Milestones {
+        self.repos
+            .iter()
+            .map(|(name, repo)| (name.clone(), repo.milestones.clone()))
+            .collect()
+    }
+
+    /// Parse config text, reading relative paths against `base`.
+    pub fn parse(text: &str, base: &Path) -> Result<Config, toml::de::Error> {
+        Config::parse_with(text, base, &[])
+    }
+
+    /// Parse config text with `sets` applied over it, each a key's path and
+    /// the TOML value put there, and check the whole as a load does
+    /// (`docs/design/settings.md`).
+    #[allow(clippy::large_stack_frames)] // t-350 and the dispatch_stop_after check grew `Config` and the frame past the lint; a load runs it once
+    pub fn parse_with(
+        text: &str,
+        base: &Path,
+        sets: &[(Vec<String>, toml::Value)],
+    ) -> Result<Config, toml::de::Error> {
+        let mut table: toml::Table = toml::from_str(text)?;
+        for (path, value) in sets {
+            put(&mut table, path, value.clone()).map_err(serde::de::Error::custom)?;
+        }
+        // `[roles]` holds settings beside the roles' tables: read them out
+        // first, so the rest deserializes as the role tables it is.
+        let (authority, authority_given) = authority::take(&mut table)?;
+        let as_written = sets.is_empty() && !authority_given;
+        let (mut config, standup, chair_given) = deserialize(text, table, as_written)?;
+        config.file = std::sync::Arc::new((text.to_string(), base.to_path_buf()));
+        config.standup = standup;
+        config.authority = authority;
+        if config.jobs.path.is_empty() {
+            return Err(serde::de::Error::custom(no_jobs_path("[jobs] path")));
+        }
+        config.host_order = table_order(text, "hosts")?;
+        config.pipelines = crate::conductor::pipeline_load::load(text)
+            .map_err(|faults| serde::de::Error::custom(faults.join("\n")))?;
+        let refused: Vec<String> = config
+            .repos
+            .iter()
+            .filter_map(|(name, repo)| Some((name, repo.pipeline.as_ref()?)))
+            .flat_map(|(name, setting)| config.pipelines.refuse_choice(name, setting))
+            .collect();
+        if !refused.is_empty() {
+            return Err(serde::de::Error::custom(refused.join("\n")));
+        }
+        for (name, repo) in &config.repos {
+            repo.import.check().map_err(|error| {
+                serde::de::Error::custom(format!("[repos.{name:?}.import] {error}"))
+            })?;
+            if let Some(hold) = &repo.release_hold {
+                hold.check().map_err(|error| {
+                    serde::de::Error::custom(format!("[repos.{name:?}.release_hold] {error}"))
+                })?;
+            }
+            repo.pull_requests.check().map_err(|error| {
+                serde::de::Error::custom(format!("[repos.{name:?}.pull_requests] {error}"))
+            })?;
+            if repo.ci_verdict.is_some() {
+                repo.check_ci_verdict().map_err(|error| {
+                    serde::de::Error::custom(format!("[repos.{name:?}] {error}"))
+                })?;
+            }
+            if let Some(second) = &repo.second_review {
+                second.check().map_err(|error| {
+                    serde::de::Error::custom(format!("[repos.{name:?}.second_review] {error}"))
+                })?;
+            }
+            park_clean::check_park_clean(repo.park_clean.as_deref().unwrap_or_default())
+                .map_err(|error| serde::de::Error::custom(format!("[repos.{name:?}] {error}")))?;
+            if let Some(patterns) = &repo.failed_test_pattern {
+                patterns.compile().map_err(|error| {
+                    serde::de::Error::custom(format!("[repos.{name:?}] {error}"))
+                })?;
+            }
+            if let Some(pattern) = &repo.running_test_pattern {
+                crate::ports::github::FailedTestPattern::for_key("running_test_pattern", pattern)
+                    .map_err(|error| {
+                        serde::de::Error::custom(format!("[repos.{name:?}] {error}"))
+                    })?;
+            }
+            // A report is a path inside the checkout: none outside it is read.
+            if let Some(report) = &repo.test_report {
+                let path = Path::new(report);
+                let outside = path.is_absolute()
+                    || path
+                        .components()
+                        .any(|c| c == std::path::Component::ParentDir);
+                if report.trim().is_empty() || outside {
+                    return Err(serde::de::Error::custom(format!(
+                        "[repos.{name:?}] test_report {report:?} is not a path inside the worktree"
+                    )));
+                }
+            }
+            for entry in &repo.generated {
+                if entry.regenerate.trim().is_empty() {
+                    return Err(serde::de::Error::custom(format!(
+                        "[repos.{name:?}] generated {:?} has an empty regenerate command",
+                        entry.paths.as_str()
+                    )));
+                }
+            }
+        }
+        config.role_order = table_order(text, "roles")?;
+        config.role_order.retain(|name| !authority::is_key(name));
+        // A chair named must be a configured role (roles.md section 4).
+        if chair_given
+            && !config
+                .roles
+                .iter()
+                .flatten()
+                .any(|(name, _)| *name == config.standup.chair)
+        {
+            return Err(serde::de::Error::custom(format!(
+                "[roles] standup_chair {:?} is not a configured role: name one with a \
+                 [roles.<name>] table",
+                config.standup.chair
+            )));
+        }
+        // With two moved roles a stand-up runs, and its chair must be one of
+        // them: else each stand-up would close with no chair's turn, measure
+        // or summary, whether the chair was named or left to its default.
+        let moved = config.activating_roles();
+        if moved.len() >= 2 && !moved.iter().any(|(name, _)| *name == config.standup.chair) {
+            return Err(serde::de::Error::custom(format!(
+                "[roles] standup_chair {:?} is not one of the {} roles that start activations: \
+                 name one of them with standup_chair",
+                config.standup.chair,
+                moved.len()
+            )));
+        }
+        // The wait counts toward the activation's timeout, so it must fit in
+        // every role's (harness.md, Amendment 2026-12-05).
+        let wait = config.owner.permission_wait_secs;
+        if wait == 0 {
+            return Err(serde::de::Error::custom(
+                "[owner] permission_wait_secs must be at least 1",
+            ));
+        }
+        for (name, role) in config.roles.iter().flatten() {
+            if wait > role.activation_max_minutes * 60 {
+                return Err(serde::de::Error::custom(format!(
+                    "[owner] permission_wait_secs {wait} is above role {name}'s activation \
+                     timeout of {} minutes: a permission wait counts toward it",
+                    role.activation_max_minutes
+                )));
+            }
+        }
+        let resolve = |path: &mut PathBuf| *path = base.join(&*path);
+        let jobs = &mut config.jobs;
+        for path in [
+            &mut config.database,
+            &mut config.clones,
+            &mut config.worktrees,
+            &mut jobs.state,
+            &mut jobs.briefs,
+            &mut jobs.check_tmp,
+            &mut config.service.socket,
+            &mut config.service.backup_dir,
+        ] {
+            resolve(path);
+        }
+        if let Some(path) = config
+            .console
+            .as_mut()
+            .and_then(|c| c.apns_key_file.as_mut())
+        {
+            resolve(path);
+        }
+        for (table, app) in [
+            ("agents", &mut config.github.agents),
+            ("reviewer", &mut config.github.reviewer),
+        ] {
+            match (&mut app.key_path, &app.key_credential) {
+                (Some(path), None) => resolve(path),
+                (None, Some(name))
+                    if !name.is_empty() && Path::new(name).file_name() == Some(name.as_ref()) => {}
+                (None, Some(name)) => {
+                    return Err(serde::de::Error::custom(format!(
+                        "[github.{table}] key_credential {name:?} is not a file name"
+                    )));
+                }
+                _ => {
+                    return Err(serde::de::Error::custom(format!(
+                        "[github.{table}]: set exactly one of key_path and key_credential"
+                    )));
+                }
+            }
+        }
+        for host in config.hosts.values_mut() {
+            if let Some(token) = &mut host.worker_token {
+                resolve(token);
+            }
+            for disk in &mut host.disks {
+                resolve(&mut disk.path);
+            }
+        }
+        if let Some(name) = config
+            .roles
+            .iter()
+            .flatten()
+            .map(|(name, _)| name)
+            .find(|name| {
+                name.is_empty()
+                    || name.len() > MAX_NAME_BYTES
+                    || RESERVED_NAMES.contains(&name.as_str())
+                    || !name.bytes().all(|b| {
+                        b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_'
+                    })
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "[roles.{name:?}]: a role name is lowercase letters, digits, - and _, \
+                 at most {MAX_NAME_BYTES} bytes, and not owner, admin, all or yardd"
+            )));
+        }
+        if let Some(repo) = config.repos.keys().find(|repo| repo.len() > MAX_REPO_BYTES) {
+            return Err(serde::de::Error::custom(format!(
+                "[repos.{repo:?}]: a repo name is at most {MAX_REPO_BYTES} bytes"
+            )));
+        }
+        if let Some(path) = &mut config.jobs.templates {
+            resolve(path);
+        }
+        for repo in config.repos.values_mut() {
+            for path in [
+                &mut repo.ticket_template,
+                &mut repo.pr_template,
+                &mut repo.briefs,
+            ]
+            .into_iter()
+            .flatten()
+            {
+                resolve(path);
+            }
+        }
+        config.authority.path.iter_mut().for_each(resolve);
+        for (name, role) in config.roles.iter_mut().flatten() {
+            if let Some(path) = &mut role.charter {
+                resolve(path);
+            }
+            role.authority_max_bytes = config.authority.max_bytes;
+            role.check(name).map_err(serde::de::Error::custom)?;
+        }
+        (config.authority.check_roles(&config.roles)).map_err(serde::de::Error::custom)?;
+        config
+            .models
+            .check_families()
+            .map_err(serde::de::Error::custom)?;
+        let mut pooled = BTreeSet::new();
+        if let Some(twice) = config
+            .models
+            .pool
+            .iter()
+            .find(|entry| !pooled.insert(entry.model.as_str()))
+        {
+            return Err(serde::de::Error::custom(format!(
+                "[[models.pool]] lists model {:?} twice: a pool row is a model's one entry",
+                twice.model
+            )));
+        }
+        config.quota.check().map_err(serde::de::Error::custom)?;
+        for pattern in &config.session_log.remove {
+            regex::Regex::new(pattern).map_err(|error| {
+                serde::de::Error::custom(format!("[session_log] remove {pattern:?}: {error}"))
+            })?;
+        }
+        if !(MIN_MERGE_LOCK_LEASE_SECS..=600).contains(&config.merge_lock_lease_secs) {
+            return Err(serde::de::Error::custom(format!(
+                "merge_lock_lease_secs is {}: it is from {MIN_MERGE_LOCK_LEASE_SECS} to 600",
+                config.merge_lock_lease_secs
+            )));
+        }
+        let move_secs = config.service.lane_wait_move_secs;
+        if move_secs != 0 && !LANE_WAIT_MOVE_SECS.contains(&move_secs) {
+            return Err(serde::de::Error::custom(format!(
+                "[service] lane_wait_move_secs is {move_secs}: it is 0, which turns the move off, \
+                 or {} to {}",
+                LANE_WAIT_MOVE_SECS.start(),
+                LANE_WAIT_MOVE_SECS.end()
+            )));
+        }
+        if !(2..=50).contains(&config.dispatch_stop_after) {
+            return Err(serde::de::Error::custom(format!(
+                "dispatch_stop_after is {}: it is from 2 to 50",
+                config.dispatch_stop_after
+            )));
+        }
+        if !(1..=90).contains(&config.store.wait_days) {
+            return Err(serde::de::Error::custom(format!(
+                "[store] wait_days is {}: it is from 1 to 90",
+                config.store.wait_days
+            )));
+        }
+        if config.store.github_call_days == 0 {
+            return Err(serde::de::Error::custom(
+                "[store] github_call_days is 0: it is at least 1",
+            ));
+        }
+        if config.service.backup_retry_secs == 0 {
+            return Err(serde::de::Error::custom(
+                "[service] backup_retry_secs is 0: it is at least 1, or a failed backup \
+                 is tried again every tick",
+            ));
+        }
+        if config.owner.once_days == 0 {
+            return Err(serde::de::Error::custom(
+                "[owner] once_days is 0: it is at least 1",
+            ));
+        }
+        if config.parks.stale_hours == 0 {
+            return Err(serde::de::Error::custom(
+                "[parks] stale_hours is 0: it is at least 1",
+            ));
+        }
+        if config.parks.absent_minutes == 0 {
+            return Err(serde::de::Error::custom(
+                "[parks] absent_minutes is 0: it is at least 1",
+            ));
+        }
+        let mut listed: BTreeMap<&str, &str> = BTreeMap::new();
+        for (name, role) in config.roles.iter().flatten() {
+            for reason in &role.parks {
+                if let Some(first) = listed.insert(reason, name) {
+                    return Err(serde::de::Error::custom(format!(
+                        "park reason {reason} is in the parks of both [roles.{first}] and \
+                         [roles.{name}]: a reason has one taker"
+                    )));
+                }
+            }
+        }
+        if config.service.worker_listen.is_none()
+            && let Some((name, _)) = config
+                .hosts
+                .iter()
+                .find(|(_, host)| host.worker_token.is_some())
+        {
+            return Err(serde::de::Error::custom(format!(
+                "host {name} has a worker_token but [service] worker_listen is missing: \
+                 its worker has nowhere to connect"
+            )));
+        }
+        let in_process = config
+            .hosts
+            .get(&config.service.host)
+            .is_none_or(|host| host.worker_token.is_none());
+        // A worker rotates its token with fewer than 7 days left: a token of
+        // under 14 would rotate within a week of each rotate.
+        if config.identity.worker_token_days < MIN_WORKER_TOKEN_DAYS {
+            return Err(serde::de::Error::custom(format!(
+                "[identity] worker_token_days = {} is under {MIN_WORKER_TOKEN_DAYS}: a worker \
+                 rotates its token with 7 days left",
+                config.identity.worker_token_days
+            )));
+        }
+        if config.identity.enforce == Enforce::On && in_process {
+            return Err(serde::de::Error::custom(format!(
+                "[identity] enforce = \"on\" while yardd runs jobs and checks as its own \
+                 children, which makes them admin: give host {} a worker_token, or use \
+                 \"off\" or \"warn\"",
+                config.service.host
+            )));
+        }
+        if let Some(path) = &mut config.client.token_file {
+            resolve(path);
+        }
+        if let Some(tools) = &config.tools {
+            if !config.repos.contains_key(&tools.repo) {
+                return Err(serde::de::Error::custom(format!(
+                    "[tools] repo {:?} is not one of [repos]",
+                    tools.repo
+                )));
+            }
+            if let Some(role) = tools
+                .notify
+                .iter()
+                .flatten()
+                .find(|role| !config.role_names().contains(&role.as_str()))
+            {
+                return Err(serde::de::Error::custom(format!(
+                    "[tools] notify names {role:?}, which is not a configured role"
+                )));
+            }
+            if tools.forbid.iter().any(String::is_empty) {
+                return Err(serde::de::Error::custom(
+                    "[tools] forbid holds an empty string, which every file holds",
+                ));
+            }
+        }
+        config.check_harnesses().map_err(serde::de::Error::custom)?;
+        for (key, secs) in [
+            ("idle_secs", config.jobs.idle_secs),
+            ("tool_idle_secs", config.jobs.tool_idle_secs),
+        ] {
+            if secs == 0 {
+                return Err(serde::de::Error::custom(format!(
+                    "[jobs] {key} is 0: it is at least 1"
+                )));
+            }
+        }
+        if !config.role_names().contains(&config.triage()) {
+            return Err(serde::de::Error::custom(format!(
+                "[console] triage {:?} is not a configured role",
+                config.triage()
+            )));
+        }
+        let bytes = config.role(config.triage()).subject_max_bytes;
+        if bytes < MIN_TRIAGE_SUBJECT_BYTES {
+            return Err(serde::de::Error::custom(format!(
+                "[roles.{}] subject_max_bytes is {bytes}, less than the \
+                 {MIN_TRIAGE_SUBJECT_BYTES} bytes the triage role's subject needs for its \
+                 instructions and the roles' charters",
+                config.triage()
+            )));
+        }
+        routes::check(&config).map_err(serde::de::Error::custom)?;
+        if config.alerts.owner_after_minutes == 0 {
+            return Err(serde::de::Error::custom(
+                "[alerts] owner_after_minutes is 0: it is at least 1",
+            ));
+        }
+        if config.alerts.present_minutes == 0 {
+            return Err(serde::de::Error::custom(
+                "[alerts] present_minutes is 0: it is at least 1",
+            ));
+        }
+        if let Some(console) = &config.console {
+            if let Some(role) = &console.yardd_replies_to
+                && !config.role_names().contains(&role.as_str())
+            {
+                return Err(serde::de::Error::custom(format!(
+                    "[console] yardd_replies_to = {role:?} names no configured role"
+                )));
+            }
+            if console.workflow_diff_max_lines < 20 {
+                return Err(serde::de::Error::custom(format!(
+                    "[console] workflow_diff_max_lines is {}: it is at least 20",
+                    console.workflow_diff_max_lines
+                )));
+            }
+            if !SILENT_MINUTES.contains(&console.silent_minutes) {
+                return Err(serde::de::Error::custom(format!(
+                    "[console] silent_minutes is {}: it is {} to {}",
+                    console.silent_minutes,
+                    SILENT_MINUTES.start(),
+                    SILENT_MINUTES.end()
+                )));
+            }
+            if console.stuck_minutes < limits::MIN_STUCK_MINUTES {
+                return Err(serde::de::Error::custom(format!(
+                    "[console] stuck_minutes is {}: it is at least {}",
+                    console.stuck_minutes,
+                    limits::MIN_STUCK_MINUTES
+                )));
+            }
+        }
+        config.limits.check().map_err(serde::de::Error::custom)?;
+        // A fallback title is a word and `…`, so a limit under 2 cannot hold
+        // one (`docs/design/descriptions.md`, section 7).
+        if config.tickets.title_max < 2 {
+            return Err(serde::de::Error::custom(format!(
+                "[tickets] title_max is {}: it is at least 2",
+                config.tickets.title_max
+            )));
+        }
+        let filer = &config.tickets.unknown_filer;
+        if filer.is_empty() {
+            return Err(serde::de::Error::custom(
+                "[tickets] unknown_filer is required: name the role that hears of tickets \
+                 whose filer is not a role",
+            ));
+        }
+        if !config.role_names().contains(&filer.as_str()) {
+            return Err(serde::de::Error::custom(format!(
+                "[tickets] unknown_filer = {filer:?} names no configured role"
+            )));
+        }
+        // The note is a post to this name, and a post's addressee starts
+        // with a letter.
+        if !filer.starts_with(|c: char| c.is_ascii_lowercase()) {
+            return Err(serde::de::Error::custom(format!(
+                "[tickets] unknown_filer = {filer:?} cannot be written to: a role that \
+                 hears of tickets starts with a lowercase letter"
+            )));
+        }
+        Ok(config)
+    }
+
+    pub fn lease(&self) -> Duration {
+        self.lease_override
+            .unwrap_or(Duration::from_secs(self.lease_secs))
+    }
+
+    pub fn merge_lock_lease(&self) -> Duration {
+        Duration::from_secs(self.merge_lock_lease_secs)
+    }
+
+    /// The roles a tools deploy's note and alerts go to: `[tools] notify`,
+    /// else every role.
+    pub fn tools_notify(&self) -> Vec<String> {
+        match self.tools.as_ref().and_then(|tools| tools.notify.clone()) {
+            Some(roles) => roles,
+            None => self.role_names().into_iter().map(str::to_string).collect(),
+        }
+    }
+
+    /// The harness that serves `model`, by name.
+    pub fn harness_for(&self, model: &str) -> Option<(&str, &Harness)> {
+        self.harness
+            .iter()
+            .find(|(_, harness)| harness.serves(model))
+            .map(|(name, harness)| (name.as_str(), harness))
+    }
+
+    /// The names of every model the file holds, in `[models]` and in the
+    /// roles' lists: the pool a stored model list may name from
+    /// (`docs/design/settings.md`, "`yard set`").
+    pub fn model_pool(&self) -> std::collections::BTreeSet<String> {
+        let roles = self
+            .roles
+            .iter()
+            .flatten()
+            .filter_map(|(_, role)| role.model.as_ref());
+        self.models
+            .steps()
+            .into_iter()
+            .map(|(_, step)| step)
+            .chain(roles)
+            .flat_map(|step| Tier::ALL.iter().flat_map(|tier| step.get(*tier)))
+            .map(|entry| entry.model.clone())
+            .collect()
+    }
+
+    /// The entry named `model` that `[models]` lists or `[[models.pool]]`
+    /// holds, the pool's first: what `yard role add --model` puts in a new
+    /// role's `model` (`docs/design/roles.md`, Amendment 2026-12-09).
+    pub fn model_entry(&self, model: &str) -> Option<Model> {
+        let steps = self.models.steps();
+        let listed = steps
+            .iter()
+            .flat_map(|(_, step)| Tier::ALL.iter().flat_map(|tier| step.get(*tier)));
+        self.models
+            .pool
+            .iter()
+            .chain(listed)
+            .find(|entry| entry.model == model)
+            .cloned()
+    }
+
+    /// Every model of every list, `[models]` and the roles', is served by
+    /// exactly one harness, and every harness is one yard can drive.
+    fn check_harnesses(&self) -> Result<(), String> {
+        for name in self.harness.keys() {
+            if harness::Driver::named(name).is_none() {
+                return Err(format!(
+                    "[harness.{name}]: yard has no driver for harness {name:?} (it drives {})",
+                    harness::Driver::NAMES.join(", ")
+                ));
+            }
+        }
+        let steps = self
+            .models
+            .steps()
+            .into_iter()
+            .map(|(step, list)| (format!("[models] {step}"), list));
+        let roles = self.roles.iter().flatten().filter_map(|(name, role)| {
+            Some((format!("[roles.{name}] model"), role.model.as_ref()?))
+        });
+        for (place, step) in steps.chain(roles) {
+            for entry in Tier::ALL.iter().flat_map(|tier| step.get(*tier)) {
+                let model = entry.model.as_str();
+                let serving: Vec<&str> = self
+                    .harness
+                    .iter()
+                    .filter(|(_, harness)| harness.serves(model))
+                    .map(|(name, _)| name.as_str())
+                    .collect();
+                match serving[..] {
+                    [] => {
+                        return Err(format!(
+                            "{place}: model {model:?} is served by no harness: add it, or a \
+                             prefix of it, to the models of a [harness.<name>]"
+                        ));
+                    }
+                    [_] => {}
+                    [first, second, ..] => {
+                        return Err(format!(
+                            "model {model:?} matches the models of both [harness.{first}] \
+                             and [harness.{second}]: a model is served by one harness"
+                        ));
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub fn check_timeout(&self) -> Duration {
+        Duration::from_secs(self.jobs.check_timeout_secs)
+    }
+
+    /// The briefs a job of a ticket in `repo` reads: `[jobs] briefs`, with
+    /// the repo's own `briefs` over it, file by file (repos.md, "A repo's
+    /// own briefs"). A repo not configured reads `[jobs] briefs` alone.
+    pub fn briefs_for(&self, repo: &str) -> crate::briefs::Briefs {
+        let own = self.repos.get(repo).and_then(|repo| repo.briefs.as_deref());
+        crate::briefs::Briefs::new(&self.jobs.briefs, own)
+    }
+
+    /// `repo`'s check timeout, or the global one.
+    pub fn repo_check_timeout(&self, repo: &Repo) -> Duration {
+        repo.check_timeout_secs
+            .map_or_else(|| self.check_timeout(), Duration::from_secs)
+    }
+
+    /// `repo`'s base-run timeout, or its check timeout.
+    pub fn repo_base_timeout(&self, repo: &Repo) -> Duration {
+        repo.base_timeout_secs
+            .map_or_else(|| self.repo_check_timeout(repo), Duration::from_secs)
+    }
+
+    /// `repo`'s check environment names, or the global ones.
+    pub fn repo_check_env(&self, repo: &Repo) -> Vec<String> {
+        repo.check_env
+            .clone()
+            .unwrap_or_else(|| self.jobs.check_env.clone())
+    }
+
+    pub fn job_timeout(&self) -> Duration {
+        Duration::from_secs(self.jobs.job_timeout_secs)
+    }
+}
+
+/// The keys of `[hosts]` or `[roles]`, in the order the file gives them.
+/// Read as key spans, so a comment on a header or any valid TOML spelling of
+/// the key does not change the order.
+fn table_order(text: &str, table: &str) -> Result<Vec<String>, toml::de::Error> {
+    type Keys = BTreeMap<toml::Spanned<String>, serde::de::IgnoredAny>;
+    #[derive(Deserialize)]
+    struct Tables {
+        #[serde(default)]
+        hosts: Keys,
+        #[serde(default)]
+        roles: Keys,
+    }
+    let tables: Tables = toml::from_str(text)?;
+    let mut keys: Vec<_> = match table {
+        "hosts" => tables.hosts,
+        _ => tables.roles,
+    }
+    .into_keys()
+    .collect();
+    keys.sort_by_key(|key| key.span().start);
+    Ok(keys.into_iter().map(toml::Spanned::into_inner).collect())
+}
+
+/// The files git tracks in the clone at `clone`, or `None` when there is no
+/// clone there or git cannot list it.
+fn tracked_files(clone: &Path) -> Option<Vec<String>> {
+    if !clone.is_dir() {
+        return None;
+    }
+    let output = std::process::Command::new("git")
+        .arg("-C")
+        .arg(clone)
+        .args(["ls-files", "-z"])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    Some(
+        text.split('\0')
+            .filter(|path| !path.is_empty())
+            .map(str::to_string)
+            .collect(),
+    )
+}
