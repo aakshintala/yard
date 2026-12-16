@@ -296,37 +296,37 @@ impl Store {
         Ok(post)
     }
 
-    /// Record who `post` is for (t-891): in a thread, the thread's
-    /// subscribers now and the names it tags; in no thread, if it is to
-    /// `all` (a root too), the configured roles and the owner. Run again once a write's
-    /// own subscriptions are made, so a post that brings a name in is for it;
-    /// a name that subscribes or unsubscribes later changes nothing. A
-    /// thread's root to a name records nothing, and goes to whoever is
-    /// subscribed (a name that subscribes to a thread gets the post it
-    /// started); nor does a post in no thread to a name.
+    /// Record who `post` is for (t-891): in a thread, or a root, the
+    /// thread's subscribers now and the names it tags; if it is to `all` in
+    /// no thread, a root too, the configured roles and the owner. Run again
+    /// once a write's own subscriptions are made, so a post that brings a
+    /// name in is for it; a name that subscribes or unsubscribes later
+    /// changes nothing, except that a name subscribed to a thread now also
+    /// gets its root (see `read_posts`). A post in no thread to a name
+    /// records nothing: it is that name's.
     pub(in crate::store) fn record_recipients(&self, post: &Post) -> Result<(), StoreError> {
         let mut insert = self
             .conn
             .prepare_cached("INSERT OR IGNORE INTO post_recipients (post, name) VALUES (?1, ?2)")?;
-        match post.topic {
-            Some(thread) => {
-                self.conn.execute(
-                    "INSERT OR IGNORE INTO post_recipients (post, name)
-                     SELECT ?1, name FROM subscriptions WHERE topic = ?2",
-                    params![post.id, thread],
-                )?;
-                for name in &post.tags {
-                    insert.execute(params![post.id, name])?;
-                }
+        let thread = match post.topic {
+            Some(thread) => Some(thread),
+            None => self.is_root(post)?.then_some(post.id),
+        };
+        if let Some(thread) = thread {
+            self.conn.execute(
+                "INSERT OR IGNORE INTO post_recipients (post, name)
+                 SELECT ?1, name FROM subscriptions WHERE topic = ?2",
+                params![post.id, thread],
+            )?;
+            for name in &post.tags {
+                insert.execute(params![post.id, name])?;
             }
-            None if post.addressee == "all" => {
-                for name in
-                    std::iter::once(OWNER).chain(self.routing.roles.iter().map(String::as_str))
-                {
-                    insert.execute(params![post.id, name])?;
-                }
+        }
+        if post.topic.is_none() && post.addressee == "all" {
+            for name in std::iter::once(OWNER).chain(self.routing.roles.iter().map(String::as_str))
+            {
+                insert.execute(params![post.id, name])?;
             }
-            None => {}
         }
         Ok(())
     }
@@ -376,6 +376,9 @@ impl Store {
                     WHEN EXISTS (SELECT 1 FROM post_recipients r WHERE r.post = p.id)
                     THEN EXISTS (SELECT 1 FROM post_recipients r
                                  WHERE r.post = p.id AND r.name = ?1)
+                         OR (p.topic IS NULL
+                             AND EXISTS (SELECT 1 FROM subscriptions s
+                                         WHERE s.topic = p.id AND s.name = ?1))
                          OR (p.topic IS NULL AND p.addressee = 'all'
                              AND ?1 <> ?6
                              AND NOT EXISTS (SELECT 1 FROM json_each(?5) WHERE value = ?1))

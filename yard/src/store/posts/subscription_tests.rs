@@ -692,3 +692,17 @@ fn the_migration_records_a_threads_posts_for_its_subscribers_tags_and_copies() {
     assert!(recorded(broadcast).is_empty());
     assert!(gets(&store, "newcomer").contains(&broadcast));
 }
+
+#[test]
+fn a_root_to_a_name_stays_with_who_it_was_for_and_goes_to_a_later_subscriber() {
+    let (store, _) = store();
+    let store = store.with_routing(routing());
+    let root = store.new_post(&note("surveyor", "switchyard")).unwrap().id;
+    // Recorded when written, so leaving does not take it back.
+    store.unsubscribe_topic(root, "switchyard").unwrap();
+    assert_eq!(gets(&store, "switchyard"), [root]);
+    // A name that subscribes later gets the post that started the thread.
+    assert!(gets(&store, "design").is_empty());
+    store.subscribe_topic(root, "design").unwrap();
+    assert_eq!(gets(&store, "design"), [root]);
+}
