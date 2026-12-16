@@ -1,9 +1,8 @@
 //! The live runner against a stand-in `claude` harness ([`FAKE_CLAUDE`]): a
 //! shell script each test writes into its `bin`, which the config's
 //! `[harness.claude]` names, serving the `example/` models. Each run counts
-//! itself in `claude.count`, keeps its argv, environment and first stdin
-//! line, and prints the stream the test set with [`Setup::record`] or wrote
-//! to `claude.stdout`.
+//! itself in `claude.count`, keeps its argv, environment and first stdin line,
+//! and prints the stream the test set with [`Setup::record`] or `claude.stdout`.
 //!
 //! The text of every record ends, as a real model's does, with the
 //! `STATUS: <status>` line the harness layer tells the model to end with.
@@ -27,6 +26,7 @@ mod measure;
 mod merge_generated;
 mod pasted_text;
 mod sccache;
+mod stale_lock;
 mod test_report;
 mod threads;
 mod witness;
@@ -1965,30 +1965,6 @@ fn a_job_whose_supervisor_died_without_an_exit_is_lost() {
     assert_eq!(setup.runs(), 1);
     // D-883-1: its result says it was lost, so yardd counts no failure.
     assert!(runner.recorded_lost(&job));
-}
-
-/// t-888: a first stop finds a job whose supervisor died with no `exit` (its
-/// lock kept) gone, so it ends lost; a live supervisor, or one that wrote
-/// `exit`, is not.
-#[test]
-fn a_stale_lock_with_no_exit_reads_as_a_gone_supervisor() {
-    let setup = Setup::new("supervisor-gone");
-    setup.record("DONE", "Done.");
-    fs::write(setup.bin("hold"), "").unwrap();
-    let key = "t-3-build-1-1";
-    let runner = setup.runner();
-    runner.start(key, &setup.spec(JobKind::Build)).unwrap();
-    wait_for_file(&setup.bin("run-started"));
-    assert!(!runner.supervisor_gone(key), "a live supervisor");
-    kill_supervisor(&setup, key);
-    let until = Instant::now() + Duration::from_secs(10);
-    while !runner.supervisor_gone(key) {
-        assert!(Instant::now() < until, "never read as gone");
-        thread::sleep(Duration::from_millis(50));
-    }
-    fs::write(setup.root.join(format!("state/{key}/exit")), "done").unwrap();
-    assert!(!runner.supervisor_gone(key), "an exit was written");
-    assert!(!runner.supervisor_gone("t-9-build-1-1"), "no such job");
 }
 
 /// D-883-1: a job with no `exit` file whose supervisor still runs has not

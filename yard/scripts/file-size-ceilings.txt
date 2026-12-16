@@ -1408,3 +1408,5 @@
 1523 yard/src/ports/git/live/plumbing.rs
 # t-896: the live plumbing runs the clamp script after a merge of main
 1534 yard/src/ports/git/live/plumbing.rs
+# t-888: the remote runner forwards supervisor_gone to the runner that holds the key
+1546 yard/src/ports/job_runner/remote.rs
