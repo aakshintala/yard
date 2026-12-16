@@ -1418,7 +1418,7 @@ impl Console {
             "waiting": tickets::waiting(&store)?,
             "mains": mains,
             "conditions": conditions,
-            "quota": [],
+            "quota": fuel::quota(&store)?,
             "models": rounds::models(&store)?,
             "backup": {
                 "last_at": newest_backup(&config.service.backup_dir).map(|at| at.0),
@@ -1824,6 +1824,7 @@ mod actions;
 mod activity;
 mod builds;
 mod files;
+mod fuel;
 mod passkey;
 mod phases;
 mod push;

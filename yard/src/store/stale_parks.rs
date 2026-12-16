@@ -509,7 +509,10 @@ mod tests {
             "resolving closes nothing"
         );
         assert!(thread.open, "the thread stays open");
-        assert!(!thread.owed_by(OWNER), "the owner owes nothing on it");
+        assert!(
+            thread.needs(OWNER).is_none(),
+            "nothing on it needs the owner"
+        );
         line.body.clone()
     }
 

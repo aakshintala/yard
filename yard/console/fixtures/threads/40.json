@@ -16,11 +16,10 @@
   "last_at": 1796200600000,
   "last_from": "owner",
   "last_id": 41,
-  "members": [
+  "subscribers": [
     "coordinator",
     "owner"
   ],
-  "muted": false,
   "owes": [],
   "park_offer": null,
   "posts": [
@@ -83,7 +82,6 @@
       "card_answer": null,
       "card_rule": false,
       "card_text": "Day: 2026-12-10\nMachines to restart (any of: The box, The Mac): The box, The Mac\nAnything to keep running: (empty)\n[Schedule it] [Not this week]",
-      "cc": [],
       "detail": null,
       "files": [],
       "headline": "Schedule the maintenance window this week?",
@@ -127,7 +125,6 @@
       },
       "card_rule": false,
       "card_text": null,
-      "cc": [],
       "detail": null,
       "files": [],
       "headline": null,

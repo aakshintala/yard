@@ -51,42 +51,39 @@ settings-list "" 300 76 800 603 bg=#e0e0e0 ink=#202020
 - "Add a device" 316 198 755 20 bg=#e0e0e0 ink=#202020
 - "›" 1079 198 5 20 bg=#e0e0e0 ink=#808080
 - "What you see" 300 228 800 32 bg=#e0e0e0 ink=#808080
-- "Text size" 316 270 718 20 bg=#e0e0e0 ink=#202020
-- "100%" 1042 274 29 12 bg=#e0e0e0 ink=#606060
+- "Notifications" 316 270 755 20 bg=#e0e0e0 ink=#202020
 - "›" 1079 270 5 20 bg=#e0e0e0 ink=#808080
-- "Notifications" 316 310 755 20 bg=#e0e0e0 ink=#202020
+- "Hidden channels" 316 310 755 20 bg=#e0e0e0 ink=#202020
 - "›" 1079 310 5 20 bg=#e0e0e0 ink=#808080
-- "Hidden channels" 316 350 755 20 bg=#e0e0e0 ink=#202020
+settings-picture "" 300 340 800 40 bg=#e0e0e0 ink=#202020 label="Your picture"
+- "Your picture" 316 350 755 20 bg=#e0e0e0 ink=#202020
 - "›" 1079 350 5 20 bg=#e0e0e0 ink=#808080
-settings-picture "" 300 380 800 40 bg=#e0e0e0 ink=#202020 label="Your picture"
-- "Your picture" 316 390 755 20 bg=#e0e0e0 ink=#202020
-- "›" 1079 390 5 20 bg=#e0e0e0 ink=#808080
-- "How Yard runs" 300 420 800 32 bg=#e0e0e0 ink=#808080
-- "Models" 316 462 696 20 bg=#e0e0e0 ink=#202020
-- "5 settings" 1020 466 51 12 bg=#e0e0e0 ink=#606060
+- "How Yard runs" 300 380 800 32 bg=#e0e0e0 ink=#808080
+- "Models" 316 422 696 20 bg=#e0e0e0 ink=#202020
+- "5 settings" 1020 426 51 12 bg=#e0e0e0 ink=#606060
+- "›" 1079 422 5 20 bg=#e0e0e0 ink=#808080
+- "Limits and timeouts" 316 462 691 20 bg=#e0e0e0 ink=#202020
+- "16 settings" 1015 466 56 12 bg=#e0e0e0 ink=#606060
 - "›" 1079 462 5 20 bg=#e0e0e0 ink=#808080
-- "Limits and timeouts" 316 502 692 20 bg=#e0e0e0 ink=#202020
-- "17 settings" 1016 506 55 12 bg=#e0e0e0 ink=#606060
+- "Files" 316 502 626 20 bg=#e0e0e0 ink=#202020
+- "240 MB of 4.7 GB used" 950 506 121 12 bg=#e0e0e0 ink=#606060
 - "›" 1079 502 5 20 bg=#e0e0e0 ink=#808080
-- "Files" 316 542 626 20 bg=#e0e0e0 ink=#202020
-- "240 MB of 4.7 GB used" 950 546 121 12 bg=#e0e0e0 ink=#606060
+- "Roles" 316 542 755 20 bg=#e0e0e0 ink=#202020
 - "›" 1079 542 5 20 bg=#e0e0e0 ink=#808080
-- "Roles" 316 582 755 20 bg=#e0e0e0 ink=#202020
-- "›" 1079 582 5 20 bg=#e0e0e0 ink=#808080
-- "The record" 300 612 800 32 bg=#e0e0e0 ink=#808080
-- "Answers recorded for you" 316 654 740 20 bg=#e0e0e0 ink=#202020
-- "4" 1064 658 7 12 bg=#e0e0e0 ink=#606060
+- "The record" 300 572 800 32 bg=#e0e0e0 ink=#808080
+- "Answers recorded for you" 316 614 740 20 bg=#e0e0e0 ink=#202020
+- "4" 1064 618 7 12 bg=#e0e0e0 ink=#606060
+- "›" 1079 614 5 20 bg=#e0e0e0 ink=#808080
+- "Backups" 316 654 660 20 bg=#e0e0e0 ink=#202020
+- "Last 2 Dec 14:00" 984 658 87 12 bg=#e0e0e0 ink=#606060
 - "›" 1079 654 5 20 bg=#e0e0e0 ink=#808080
-- "Backups" 316 694 660 20 bg=#e0e0e0 ink=#202020
-- "Last 2 Dec 14:00" 984 698 87 12 bg=#e0e0e0 ink=#202020
-- "›" 1079 694 5 20 bg=#e0e0e0 ink=#e0e0e0
-- "Stopping things" 300 724 800 32 cut by the foot
-- "Restart a role" 316 766 755 20 cut by the foot
-- "›" 1079 766 5 20 cut by the foot
-- "Stop a lane" 316 806 755 20 cut by the foot
-- "›" 1079 806 5 20 cut by the foot
-- "Restart the workers" 316 846 755 20 cut by the foot
-- "›" 1079 846 5 20 cut by the foot
+- "Stopping things" 300 684 800 32 bg=#e0e0e0 ink=#202020
+- "Restart a role" 316 726 755 20 empty
+- "›" 1079 726 5 20 empty
+- "Stop a lane" 316 766 755 20 empty
+- "›" 1079 766 5 20 empty
+- "Restart the workers" 316 806 755 20 empty
+- "›" 1079 806 5 20 empty
 settings-foot "" 300 680 800 40 bg=#e0e0e0 ink=#202020
 settings-version "" 316 688 85 24 bg=#e0e0e0 ink=#202020 label="Yard 7.8.9"
 - "Yard 7.8.9" 328 690 61 20 bg=#e0e0e0 ink=#202020

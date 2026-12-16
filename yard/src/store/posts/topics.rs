@@ -3,7 +3,8 @@
 use super::*;
 
 impl Store {
-    /// Every topic, open or closed, whoever its members are, oldest first.
+    /// Every topic, open or closed, whoever its subscribers are, oldest
+    /// first.
     // debt: reads every topic with its posts; read a page in SQL once the
     // board holds thousands of topics.
     pub fn all_topics(&self) -> Result<Vec<Topic>, StoreError> {
@@ -15,7 +16,7 @@ impl Store {
             .conn
             .prepare(&format!(
                 "SELECT {COLUMNS} FROM posts r WHERE r.topic IS NULL
-                   AND EXISTS (SELECT 1 FROM topic_members m WHERE m.topic = r.id)
+                   AND EXISTS (SELECT 1 FROM topic_roots t WHERE t.root = r.id)
                  ORDER BY r.id"
             ))?
             .query_map([], row_post)?
@@ -31,7 +32,7 @@ impl Store {
     pub fn continued_in(&self, root: i64) -> Result<Vec<i64>, StoreError> {
         let mut statement = self.conn.prepare(
             "SELECT r.id FROM posts r WHERE r.topic IS NULL
-               AND EXISTS (SELECT 1 FROM topic_members m WHERE m.topic = r.id)
+               AND EXISTS (SELECT 1 FROM topic_roots t WHERE t.root = r.id)
                AND r.reply_to IN (SELECT id FROM posts WHERE id = ?1 OR topic = ?1)
              ORDER BY r.id",
         )?;
@@ -66,9 +67,7 @@ impl Store {
             body,
             topic: Some(root.id),
             tags: Vec::new(),
-            cc: Vec::new(),
             decision: None,
-            quiet: false,
             detail: None,
             card: None,
             card_text: None,
@@ -106,9 +105,9 @@ impl Store {
             for topic in topics {
                 if !done.insert(topic.root.id)
                     || !topic.open
-                    || super::resolved(&topic.replies)
-                    || super::dismissed(&topic.replies)
-                    || !topic.owed_by(OWNER)
+                    || topic.resolved
+                    || topic.dismissed
+                    || topic.needs(OWNER).is_none()
                 {
                     continue;
                 }
@@ -125,9 +124,7 @@ impl Store {
                     body,
                     topic: Some(topic.root.id),
                     tags: Vec::new(),
-                    cc: Vec::new(),
                     decision: None,
-                    quiet: false,
                     detail: Some(super::DISMISSED_DETAIL.to_string()),
                     card: None,
                     card_text: None,
@@ -135,7 +132,7 @@ impl Store {
                 })?;
                 // Count only a thread that left: one still owed through
                 // another obligation (an open question) stays in Needs you.
-                if !self.topic(topic.root.id)?.owed_by(OWNER) {
+                if self.topic(topic.root.id)?.needs(OWNER).is_none() {
                     dismissed += 1;
                 }
             }
@@ -143,44 +140,106 @@ impl Store {
         })
     }
 
-    pub(in crate::store) fn is_member(&self, root: i64, name: &str) -> Result<bool, StoreError> {
+    /// Whether `name` is subscribed to the thread of root `root`.
+    pub fn is_subscribed(&self, root: i64, name: &str) -> Result<bool, StoreError> {
         Ok(self.conn.query_row(
-            "SELECT EXISTS (SELECT 1 FROM topic_members WHERE topic = ?1 AND name = ?2)",
+            "SELECT EXISTS (SELECT 1 FROM subscriptions WHERE topic = ?1 AND name = ?2)",
             params![root, name],
             |row| row.get(0),
         )?)
     }
 
-    pub(in crate::store) fn add_member(
-        &self,
-        root: i64,
-        name: &str,
-        by: &str,
-    ) -> Result<(), StoreError> {
+    /// Subscribe `name` to the thread of root `root`; a name already
+    /// subscribed keeps its time. Writes no post.
+    pub(in crate::store) fn subscribe(&self, root: i64, name: &str) -> Result<(), StoreError> {
         self.conn.execute(
-            "INSERT OR IGNORE INTO topic_members (topic, name, since, added_by)
-             VALUES (?1, ?2, ?3, ?4)",
-            params![root, name, self.now().0, by],
+            "INSERT OR IGNORE INTO subscriptions (topic, name, since) VALUES (?1, ?2, ?3)",
+            params![root, name, self.now().0],
         )?;
         Ok(())
     }
 
+    /// The subscribers of the thread of root `root`, with when each
+    /// subscribed, in that order, ties broken by name.
+    pub(in crate::store) fn subscriptions(
+        &self,
+        root: i64,
+    ) -> Result<Vec<(String, Timestamp)>, StoreError> {
+        let mut statement = self.conn.prepare(
+            "SELECT name, since FROM subscriptions WHERE topic = ?1 ORDER BY since, name",
+        )?;
+        let rows = statement.query_map([root], |row| Ok((row.get(0)?, Timestamp(row.get(1)?))))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// The subscribers of the thread of root `root`, in the order they
+    /// subscribed, ties broken by name.
+    pub fn subscribers(&self, root: i64) -> Result<Vec<String>, StoreError> {
+        Ok(self
+            .subscriptions(root)?
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect())
+    }
+
+    /// `yard topic subscribe`: subscribe `name`, a configured role or the
+    /// owner, to the thread `id` is in (console-api.md, The board,
+    /// Subscriptions). Subscribing again changes nothing. Returns the
+    /// root's id.
+    pub fn subscribe_topic(&self, id: i64, name: &str) -> Result<i64, StoreError> {
+        self.check_subscriber(name)?;
+        let tx = self.join()?;
+        let root = self.topic_root(id)?;
+        self.subscribe(root.id, name)?;
+        if let Some(tx) = tx {
+            tx.commit()?;
+        }
+        Ok(root.id)
+    }
+
+    /// `yard topic unsubscribe`: `name` stops getting the posts of the
+    /// thread `id` is in. Unsubscribing a thread `name` is not subscribed
+    /// to changes nothing. Returns the root's id.
+    pub fn unsubscribe_topic(&self, id: i64, name: &str) -> Result<i64, StoreError> {
+        self.check_subscriber(name)?;
+        let tx = self.join()?;
+        let root = self.topic_root(id)?;
+        self.conn.execute(
+            "DELETE FROM subscriptions WHERE topic = ?1 AND name = ?2",
+            params![root.id, name],
+        )?;
+        if let Some(tx) = tx {
+            tx.commit()?;
+        }
+        Ok(root.id)
+    }
+
+    /// A name that may subscribe: the owner or a configured role.
+    fn check_subscriber(&self, name: &str) -> Result<(), StoreError> {
+        check_name(name)?;
+        match name == OWNER || self.routing.roles.iter().any(|role| role == name) {
+            true => Ok(()),
+            false => Err(StoreError::Board(format!(
+                "{name} may not subscribe: only a configured role or the owner may"
+            ))),
+        }
+    }
+
     /// Whether `post`, in no topic, is a root: a question, a note or a
-    /// park, an alert to the owner written since topics had members, or an
-    /// alert from `yardd` to a role written since Amendment 15.
-    pub(in crate::store) fn is_root(&self, post: &Post) -> Result<bool, StoreError> {
+    /// park, or a decision or alert recorded as a root when written (an
+    /// alert to the owner written since topics had members, or one from
+    /// `yardd` to a role written since Amendment 15).
+    pub fn is_root(&self, post: &Post) -> Result<bool, StoreError> {
         Ok(post.topic.is_none()
             && match post.kind {
                 kind if kind.opens_topic() => true,
                 // A decision written since R19 (roles.md section 2b) is a
                 // root: its ratification and objections reply in it.
-                PostKind::Decision => self.is_member(post.id, &post.sender)?,
-                PostKind::Alert
-                    if post.addressee == OWNER
-                        || post.sender == super::super::commitments::YARDD =>
-                {
-                    self.is_member(post.id, &post.sender)?
-                }
+                PostKind::Decision | PostKind::Alert => self.conn.query_row(
+                    "SELECT EXISTS (SELECT 1 FROM topic_roots WHERE root = ?1)",
+                    [post.id],
+                    |row| row.get(0),
+                )?,
                 _ => false,
             })
     }
@@ -189,7 +248,7 @@ impl Store {
     /// (empty when none) that replies to `id` and carries the root's ticket.
     /// The root's author closes a topic; in a topic of two names its
     /// recipient may too. The owner may close any topic, and `yardd` closes
-    /// by its own rules. A member role closes a topic once its work there is
+    /// by its own rules. A subscribed role closes a topic once its work there is
     /// finished ([`Self::check_role_may_finish`]), which
     /// appends the event "<Role> marked this thread done". Fails, writing nothing, on a closed topic and on a
     /// post in no topic.
@@ -220,13 +279,13 @@ impl Store {
         }
         // A stand-up is closed by its chair (roles.md section 4).
         let standup = self.standup_of_topic(root.id)?;
-        // A member role finishes a thread the owner started (console-api.md,
+        // A subscribed role finishes a thread the owner started (console-api.md,
         // Amendment 2026-12-08 (22), "Who closes").
         // `yardd`'s own roots (alerts) keep their close rules.
         let finishes = standup.is_none()
             && root.sender != "yardd"
             && self.routing.roles.iter().any(|role| role == by)
-            && self.is_member(root.id, by)?;
+            && self.is_subscribed(root.id, by)?;
         match standup {
             Some(_) => self.check_standup_close(by)?,
             None if finishes => self.check_role_may_finish(&root, by)?,
@@ -235,24 +294,19 @@ impl Store {
         self.check_alert_close(&root, by)?;
         // An activation closes only what it has read, as it replies.
         self.check_seen(by, Some(root.id), seen)?;
-        let addressee = self
-            .addressee_in(&root, by, &[])
-            .unwrap_or_else(|_| root.sender.clone());
         let post = self.insert_post(Post {
             id: 0,
             at: self.now(),
             sender: by.to_string(),
-            addressee,
+            addressee: "all".to_string(),
             kind: PostKind::Closed,
             ticket: root.ticket,
             reply_to: Some(id),
             body: text.unwrap_or_default().to_string(),
             topic: Some(root.id),
             tags: Vec::new(),
-            cc: Vec::new(),
             decision: None,
             headline: Some(closed_headline(by, text)),
-            quiet: false,
             detail: None,
             card: None,
             card_text: None,
@@ -278,10 +332,9 @@ impl Store {
 
     /// Reopen the closed topic `id` is in, by appending an `event` from
     /// `yardd` whose `reply_to` is the post that closed it. Every post and
-    /// member stays; the event makes no one owe and starts nothing, and an
-    /// unanswered question is owed again by the fold (console-api.md,
-    /// Amendment 2026-12-05 (3)). The owner reopens any topic, with no why;
-    /// a configured role reopens one it is a member of and says why. Fails,
+    /// subscriber stays; the event starts nothing, and an unanswered
+    /// question is open again (console-api.md, Amendment 2026-12-05 (3)). The owner reopens any topic, with no why;
+    /// a configured role reopens one it is subscribed to and says why. Fails,
     /// writing nothing, on an open topic and on a keyed thread whose key its
     /// stream holds open in another thread.
     pub fn reopen_topic(&self, id: i64, by: &str, why: Option<&str>) -> Result<Post, StoreError> {
@@ -306,7 +359,7 @@ impl Store {
                         "{role} may not reopen a thread: only a configured role or the owner may"
                     )));
                 }
-                if !self.is_member(root.id, role)? {
+                if !self.is_subscribed(root.id, role)? {
                     return Err(StoreError::NotAParty {
                         name: role.to_string(),
                         topic: root.id,
@@ -347,7 +400,7 @@ impl Store {
 
     /// Rename the thread `id` is in: store `title` on its root, trimmed,
     /// and append an `event` naming who renamed it and the old title. The
-    /// owner renames any thread; a role, one it is a member of. Posts stay
+    /// owner renames any thread; a role, one it is subscribed to. Posts stay
     /// as written. Fails, writing nothing, on a title [`check_title`]
     /// refuses and on a closed topic.
     pub fn rename_topic(&self, id: i64, by: &str, title: &str) -> Result<Post, StoreError> {
@@ -361,7 +414,7 @@ impl Store {
         let topic = self.topic(id)?;
         let root = &topic.root;
         self.refuse_closed(root.id)?;
-        if by != OWNER && !self.is_member(root.id, by)? {
+        if by != OWNER && !self.is_subscribed(root.id, by)? {
             return Err(StoreError::NotAParty {
                 name: by.to_string(),
                 topic: root.id,
@@ -423,26 +476,26 @@ impl Store {
         self.read_topic(root)
     }
 
-    /// The topic of root `root`: its replies, members and stored title.
+    /// The topic of root `root`: its replies, subscribers and stored title.
     pub(super) fn read_topic(&self, root: Post) -> Result<Topic, StoreError> {
         let replies = self.topic_replies(root.id)?;
-        let members = self.members(root.id)?;
+        let subscriptions = self.subscriptions(root.id)?;
         let title =
             self.conn
                 .query_row("SELECT title FROM posts WHERE id = ?1", [root.id], |row| {
                     row.get(0)
                 })?;
-        let mut topic = Topic::new(root, replies, members);
+        let mut topic = Topic::new(root, replies, subscriptions);
         topic.stored_title = title;
         Ok(topic)
     }
 
-    /// The open topics `name` is a member of, oldest first.
+    /// The open topics `name` is subscribed to, oldest first.
     pub fn open_topics(&self, name: &str) -> Result<Vec<Topic>, StoreError> {
         self.topics_of(name, true)
     }
 
-    /// The closed topics `name` is a member of, oldest first.
+    /// The closed topics `name` is subscribed to, oldest first.
     pub fn closed_topics(&self, name: &str) -> Result<Vec<Topic>, StoreError> {
         self.topics_of(name, false)
     }
@@ -468,7 +521,7 @@ impl Store {
             .conn
             .prepare(&format!(
                 "SELECT {columns}
-                 FROM posts r JOIN topic_members m ON m.topic = r.id AND m.name = ?1
+                 FROM posts r JOIN subscriptions m ON m.topic = r.id AND m.name = ?1
                  WHERE r.topic IS NULL
                    AND ?2 = NOT EXISTS (SELECT 1 FROM posts c WHERE c.topic = r.id AND {CLOSES})
                  ORDER BY r.id"

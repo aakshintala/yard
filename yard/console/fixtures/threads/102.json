@@ -16,11 +16,10 @@
   "last_at": 1796212500000,
   "last_from": "owner",
   "last_id": 103,
-  "members": [
+  "subscribers": [
     "flywheel",
     "owner"
   ],
-  "muted": false,
   "owes": [],
   "park_offer": null,
   "posts": [
@@ -31,7 +30,6 @@
       "card": null,
       "card_text": null,
       "card_answer": null,
-      "cc": [],
       "detail": null,
       "files": [],
       "headline": null,
@@ -68,7 +66,6 @@
       "card": null,
       "card_text": null,
       "card_answer": null,
-      "cc": [],
       "detail": null,
       "files": [],
       "headline": null,
