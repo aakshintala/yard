@@ -1639,8 +1639,7 @@ fn the_merge_brief_runs_the_check_and_the_touched_files_tests() {
 }
 
 /// t-553: `reproduce.local` means reproduced on the job's own host, and
-/// `ci_job` names the CI job whose environment it fails in. t-823: a host
-/// where the bug shows is preferred over a CI job.
+/// `ci_job` names the CI job it fails in; t-823: a `host` is preferred.
 #[test]
 fn the_diagnose_brief_reads_local_as_reproduced_here() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs/diagnose.md");
