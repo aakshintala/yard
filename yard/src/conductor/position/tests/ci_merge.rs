@@ -196,11 +196,13 @@ fn a_merge_before_a_rerun_keeps_the_lane_s_job_with_a_repair_of_its_own() {
 fn a_second_rerun_on_the_same_commit_adds_its_runs_and_tests() {
     let mut events = waiting_for_ci();
     events.push(Event::RerunRequested {
+        checks: Vec::new(),
         commit: sha("c1"),
         tests: vec!["a".to_string()],
         runs: vec![RunAttempt { run: 1, attempt: 2 }],
     });
     events.push(Event::RerunRequested {
+        checks: Vec::new(),
         commit: sha("c1"),
         tests: vec!["a".to_string(), "b".to_string()],
         runs: vec![

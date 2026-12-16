@@ -302,6 +302,7 @@ fn unparked(ruling: Option<&str>) -> Event {
 /// GitHub accepted a rerun of Actions run `run` on `commit`, to attempt 2.
 fn rerun(commit: &str, run: i64) -> Event {
     Event::RerunRequested {
+        checks: Vec::new(),
         commit: sha(commit),
         tests: Vec::new(),
         runs: vec![RunAttempt { run, attempt: 2 }],
