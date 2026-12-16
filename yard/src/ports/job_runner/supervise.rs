@@ -47,7 +47,9 @@
 //!   or `cleanup` when the temp dir could not be removed, written last and
 //!   with write-then-rename, after the temp dir is gone.
 //! - `measure`: for a command, what its build measured as JSON: its peak
-//!   memory and run time (repos.md section 6), written before `exit`.
+//!   memory and run time (repos.md section 6), written before `exit`. The
+//!   memory is sampled every second, or every `--sample-every-ms <ms>` when
+//!   given (tests shorten it).
 //! - `timeout`: with `--job-timeout-ms`, for a model job that ran past its
 //!   limit: the note the job's log ends with (see [`super::builtin`]).
 //!
@@ -151,6 +153,9 @@ struct Args {
     /// How often the lease is read: [`LEASE_CHECK`] unless
     /// `--lease-check-ms` says otherwise.
     lease_check: Duration,
+    /// How often a command's memory is sampled: every second unless
+    /// `--sample-every-ms` says otherwise (tests shorten it).
+    sample_every: Option<Duration>,
     merge_stderr: bool,
     /// A check's: the pid of the runner that started this supervisor. The
     /// check ends, `lost`, once the supervisor's parent is any other
@@ -176,6 +181,7 @@ fn parse(args: &[OsString]) -> Result<Args, String> {
         job_timeout: None,
         lease: None,
         lease_check: LEASE_CHECK,
+        sample_every: None,
         merge_stderr: false,
         runner: None,
         builtin: false,
@@ -211,6 +217,12 @@ fn parse(args: &[OsString]) -> Result<Args, String> {
                 let ms = ms.filter(|ms| *ms > 0).ok_or("bad --lease-check-ms")?;
                 parsed.lease_check = Duration::from_millis(ms);
             }
+            Some("--sample-every-ms") => {
+                let ms = value()?;
+                let ms = ms.to_str().and_then(|ms| ms.parse().ok());
+                let ms = ms.filter(|ms| *ms > 0).ok_or("bad --sample-every-ms")?;
+                parsed.sample_every = Some(Duration::from_millis(ms));
+            }
             Some("--merge-stderr") => parsed.merge_stderr = true,
             Some("--runner") => {
                 let pid = value()?;
@@ -228,7 +240,7 @@ fn parse(args: &[OsString]) -> Result<Args, String> {
         }
     }
     if parsed.dir.as_os_str().is_empty() || parsed.command.is_empty() != parsed.builtin {
-        return Err("usage: yard supervise --dir <job dir> [--cwd <dir>] [--tmp <dir>] [--test-report <path>] [--timeout-ms <ms>] [--job-timeout-ms <ms>] [--lease <file> [--lease-check-ms <ms>]] [--merge-stderr] [--runner <pid>] (-- <command...> | --builtin [--own-uid-sends] [--send-socket <path>])".into());
+        return Err("usage: yard supervise --dir <job dir> [--cwd <dir>] [--tmp <dir>] [--test-report <path>] [--timeout-ms <ms>] [--job-timeout-ms <ms>] [--lease <file> [--lease-check-ms <ms>]] [--sample-every-ms <ms>] [--merge-stderr] [--runner <pid>] (-- <command...> | --builtin [--own-uid-sends] [--send-socket <path>])".into());
     }
     Ok(parsed)
 }
@@ -427,7 +439,10 @@ fn run(args: &Args) -> io::Result<String> {
     }
     // What the build measured goes in `measure` before `exit` is written
     // (repos.md section 6); a peak only when a sample found the group.
-    let sampler = super::peak_mem::Sampler::watch(child.id());
+    let sampler = match args.sample_every {
+        Some(every) => super::peak_mem::Sampler::watch_every(child.id(), every),
+        None => super::peak_mem::Sampler::watch(child.id()),
+    };
     let began = Instant::now();
     let result = wait_child(args, &mut child);
     let (peak_mem_mb, run) = (sampler.stop(), began.elapsed());
