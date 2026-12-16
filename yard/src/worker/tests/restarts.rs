@@ -311,6 +311,7 @@ fn a_connection_dropped_for_longer_than_a_wait_slice_keeps_the_claim() {
                 jobs: &lane.jobs,
                 store: &store,
                 ticket: lane.ticket,
+                spacing: &lane.spacing,
             };
             let jobs = Slices {
                 jobs: &ends,
