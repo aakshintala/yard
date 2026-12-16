@@ -1459,3 +1459,5 @@
 1766 yard/src/ports/github/fake.rs
 # t-922: a slot take waits while a restarted host's holds are not yet restored, with its tests
 1831 yard/src/service/slot.rs
+# t-922: a slot take on the review worker waits until it registers, with its test and a connection helper
+1885 yard/src/service/slot.rs
