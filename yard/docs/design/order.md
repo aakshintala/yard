@@ -209,7 +209,7 @@ When both causes are on, both must clear before an unmarked ticket merges.
 
 - For each repo with the setting, `yardd` lists the workflow's runs on the default branch every 5 minutes, and reads a run's jobs once, when the run completes or gains an attempt. It reads no logs.
 - The state is rebuilt from GitHub and kept in memory. After `yardd` starts, a repo with the setting merges nothing but a marked ticket until the first read succeeds.
-- A read that fails changes nothing: the last state read stands, and the failure is the `github` condition's, as for any read.
+- A read that fails changes nothing: the last state read stands, and the failure is the `github` condition's, as for any read. A read that answers closes `github` and `github:<repo>`, whoever opened them, as a pass past an outage does; what is open is read from the store, so a restart of `yardd` between the failure and the answer does not leave them open (t-904). The idle-holder sweep also releases a ticket's hold on `github` or `github:<repo>` once its open wait is not on GitHub, so the last such ticket's pass ending another way closes them (t-904). A read of main that answers closes any of the two that no ticket holds, for a repo with no `release_hold` (one with it has its release read keep them; `github` stays while any repo has one) (t-904).
 - Among the runs listed, `yardd` goes back from the newest until one counts, and at most 20 runs. When none of the 20 counts, nothing is held.
 
 #### What a role and the owner see
