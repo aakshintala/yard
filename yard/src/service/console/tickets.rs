@@ -236,6 +236,13 @@ fn state(read: &Read, held: bool) -> &'static str {
     }
 }
 
+/// One ticket's `state`, as `GET /api/tickets` gives it.
+pub(super) fn state_of(store: &Store, ticket: Ticket) -> Result<&'static str, StoreError> {
+    let ready: Vec<TicketId> = store.ready_list()?.iter().map(|t| t.id).collect();
+    let held = ticket.state != TicketState::Closed && !store.holds(ticket.id)?.is_empty();
+    Ok(state(&read(store, ticket, &ready)?, held))
+}
+
 /// `merging` on `GET /api/system`: the tickets in flight at the merge step
 /// (`now`), and those at the CI wait that would go to it once CI passes on
 /// their head (`waiting`): every review approves, as after a merge of main.

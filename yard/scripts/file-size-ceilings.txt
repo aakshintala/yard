@@ -1358,3 +1358,7 @@
 1526 yard/src/ports/job_runner/remote.rs
 # t-816: grew 1576 -> 1581 lines (PROTOCOL 14 merge)
 1581 yard/src/worker/protocol.rs
+# t-900: the console declares the refs module that builds a thread read's refs[]
+1844 yard/src/service/console.rs
+# t-900: the thread read carries refs[]
+1909 yard/src/service/console/topics.rs
