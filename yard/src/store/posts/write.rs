@@ -404,6 +404,9 @@ impl Store {
                 false => {}
             }
         }
+        // The names this write brought in are among the post's recipients
+        // (D-891-1, 2).
+        self.record_recipients(&post)?;
         self.fire_on_post(&post)?;
         if let Some(tx) = tx {
             tx.commit()?;
