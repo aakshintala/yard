@@ -348,11 +348,20 @@ fn linux_ci_runs_the_two_user_worker_test_with_a_lane_user() {
     let workflow = fs::read_to_string(&workflow).unwrap();
     let name = "worker::tests::confined::\
         a_job_launched_through_the_worker_and_runner_cannot_read_the_workers_token_or_environment";
-    let at = workflow
-        .find(name)
-        .expect("the workflow does not run the two-user worker test");
-    // Only the shell command that names the test counts: join its continued lines.
-    let joined = workflow[..at].replace("\\\n", " ");
-    let command = joined.lines().last().unwrap();
-    assert!(command.contains("YARD_TEST_LANE_USER=yard-test-lane"));
+    // Only a shell command counts, not a comment: join continued lines, drop
+    // comment lines, and look for the one command that names the test.
+    let joined = workflow.replace("\\\n", " ");
+    let ran = joined
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.starts_with('#'))
+        .any(|line| {
+            line.contains(name)
+                && line.contains("--exact")
+                && line.contains("YARD_TEST_LANE_USER=yard-test-lane")
+        });
+    assert!(
+        ran,
+        "no uncommented command runs the two-user worker test with --exact and the lane user"
+    );
 }
