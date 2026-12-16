@@ -414,6 +414,19 @@ impl Drop for World {
 
 const WAIT: Duration = Duration::from_secs(61);
 
+/// The example config with the repo held to `repo_lanes` lanes on a host that
+/// has eight. A test of lane order, whose parked tickets keep their pull
+/// requests open, needs this: the repo's open ticket PRs hold new starts at
+/// the host's lane count (order.md section 3), so a host of `repo_lanes` lanes
+/// would hold every ticket behind a parked one's PR.
+fn repo_lanes_of_eight(text: String, repo_lanes: u32) -> String {
+    text.replacen("lanes = 2\n", "lanes = 8\n", 1).replacen(
+        "[repos.\"example/widgets\"]\n",
+        &format!("[repos.\"example/widgets\"]\nlanes = {repo_lanes}\n"),
+        1,
+    )
+}
+
 #[path = "service/lanes.rs"]
 mod lanes;
 
