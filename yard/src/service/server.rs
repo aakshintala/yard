@@ -691,13 +691,27 @@ impl Server {
                 // ticket with no worktree has nothing to read; one whose
                 // worktree cannot be read is not stopped, since the stop
                 // would be recorded without what it must record.
-                let state = self.lanes.worktree_state(*ticket).map_err(|error| {
-                    CliError::Service(format!(
-                        "{ticket}'s worktree could not be read, so no job was stopped: {error}"
-                    ))
-                })?;
+                // A host with no connection cannot be read: its stop is judged
+                // by the lease, and records no worktree (D-857-1).
+                let state = match self.lanes.worktree_state(*ticket) {
+                    Ok(state) => state,
+                    Err(crate::conductor::ConductorError::Port(
+                        crate::ports::PortError::HostDown { .. },
+                    )) => None,
+                    Err(error) => {
+                        return Err(CliError::Service(format!(
+                            "{ticket}'s worktree could not be read, so no job was stopped: {error}"
+                        )));
+                    }
+                };
+                let now = self.clock.now().0;
                 stop_jobs(&store, *ticket, by, why, state, &|key| {
-                    self.lanes.stop_job(*ticket, key)
+                    super::hosts::stop_or_lease(
+                        self.lanes.stop_job(*ticket, key),
+                        &self.config.get(),
+                        &self.shared,
+                        now,
+                    )
                 })
             }
             Command::Job {
