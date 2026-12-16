@@ -516,6 +516,25 @@ impl Conductor<'_> {
         Ok(true)
     }
 
+    /// Whether `remote` and `head` have the same first parent: `head`
+    /// amends `remote`, and the push sends a merge of the two (parks.md, "A
+    /// rewritten pushed head", D-894-1). A commit this clone does not hold
+    /// is no sibling.
+    pub(super) fn siblings(
+        &self,
+        worktree: &Worktree,
+        remote: &CommitSha,
+        head: &CommitSha,
+    ) -> bool {
+        let first = |commit| {
+            self.git
+                .parents(worktree, commit)
+                .ok()
+                .and_then(|parents| parents.first().cloned())
+        };
+        matches!((first(remote), first(head)), (Some(a), Some(b)) if a == b)
+    }
+
     /// Whether a push that rebuilt `head` on `pushed`, the ticket's last
     /// push, stopped before it was recorded or before the branch moved. The
     /// push goes first, then `push.rebuilt`, then the branch moves, so a stop
@@ -536,31 +555,43 @@ impl Conductor<'_> {
         pushed: Option<&CommitSha>,
         remote: Option<&CommitSha>,
     ) -> Result<bool, ConductorError> {
-        let Some(pushed) = pushed else {
-            return Ok(false);
-        };
         let current = self.git.current_head(worktree)?;
-        let tree = self.git.tree(worktree, head)?;
-        let on_pushed = |commit: &CommitSha| -> bool {
-            // A commit this clone does not hold is nobody's rebuild of ours.
-            self.git.parents(worktree, commit).ok().as_deref() == Some(std::slice::from_ref(pushed))
-                && self.git.tree(worktree, commit).ok().as_ref() == Some(&tree)
+        // `commit` rebuilt `replaced`: its tree, and either the last push as
+        // its only parent, or a merge of a sibling of `replaced` (whoever
+        // pushed it) and `replaced`. A commit this clone does not hold is
+        // nobody's rebuild of ours.
+        let rebuilds = |commit: &CommitSha, replaced: &CommitSha| -> bool {
+            let Some(parents) = self.git.parents(worktree, commit).ok() else {
+                return false;
+            };
+            let shape = match parents.as_slice() {
+                [only] => pushed == Some(only),
+                [tip, second] => second == replaced && self.siblings(worktree, tip, replaced),
+                _ => false,
+            };
+            shape && self.git.tree(worktree, commit).ok() == self.git.tree(worktree, replaced).ok()
         };
-        if &current != head && on_pushed(head) && self.git.tree(worktree, &current)? == tree {
+        if &current != head && rebuilds(head, &current) {
             self.git.move_branch(worktree, &current, head)?;
             return Ok(true);
         }
         let commit = match remote {
             _ if &current != head => current.clone(),
-            Some(remote) if remote != pushed && remote != head => remote.clone(),
+            Some(remote) if Some(remote) != pushed && remote != head => remote.clone(),
             _ => return Ok(false),
         };
-        if !on_pushed(&commit) {
+        // The commit a rebuild replaced: the head, or for a recorded one the
+        // head the record still names.
+        if !rebuilds(&commit, head) {
             return Ok(false);
         }
+        let parents = self.git.parents(worktree, &commit)?;
+        let Some(tip) = parents.first() else {
+            return Ok(false);
+        };
         let rebuilt = Event::PushRebuilt {
             replaced: head.clone(),
-            remote: pushed.clone(),
+            remote: tip.clone(),
             commit: commit.clone(),
         };
         self.append(ticket, &rebuilt)?;
