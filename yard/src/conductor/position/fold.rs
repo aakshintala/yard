@@ -992,7 +992,12 @@ impl Facts {
                     // waived the proof (review-rounds.md, section 2c).
                     if let Some(job) = ci_job {
                         facts.ci_job = Some(job.clone());
-                        facts.proof_host = None;
+                        // A host diagnosis cleared `proof_needed` because
+                        // the host's check was the proof; a CI job in its
+                        // place must be required again.
+                        if facts.proof_host.take().is_some() {
+                            facts.proof_needed = true;
+                        }
                     }
                     if *waive_proof {
                         facts.proof_needed = false;

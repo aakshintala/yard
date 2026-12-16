@@ -546,3 +546,23 @@ fn a_platform_only_cause_on_a_marked_host_builds_and_a_refused_one_parks() {
     events.push(unparked_proof(None, true));
     assert_eq!(bug(&events), Position::Run(Step::Build));
 }
+
+/// t-823: a host diagnosis clears `proof_needed`; a role who names a CI
+/// job in its place (after the mark changed) makes that job the proof
+/// again, so a skipped or absent job cannot pass the wait.
+#[test]
+fn a_ci_job_named_in_place_of_a_host_proof_is_required_again() {
+    let host = Facts::fold(&[claimed(), asked(&[]), on_host(None)]);
+    assert!(!host.proof_needed);
+    assert_eq!(host.proof_host.as_deref(), Some("mac"));
+
+    let named = Facts::fold(&[
+        claimed(),
+        asked(&[]),
+        on_host(None),
+        unparked_proof(Some("check-macos"), false),
+    ]);
+    assert!(named.proof_needed);
+    assert_eq!(named.proof_host, None);
+    assert_eq!(named.proof_job(), Some("check-macos"));
+}
