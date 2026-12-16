@@ -1023,20 +1023,17 @@ fn an_outage_that_clears_inside_the_window_never_reaches_the_owner() {
 
 /// `yardd`'s posts of `kind` to `to`, oldest first.
 fn yardd_posts(world: &World, to: &str, kind: yard::store::PostKind) -> Vec<String> {
-    // A close is addressed to `all`, its thread's subscribers: it belongs to
-    // `to` when the post that started its thread went to `to`.
+    // A close goes to `all`: it is `to`'s when its thread's root went to `to`.
     let posts = world.store.posts_since(yard::types::Timestamp(0)).unwrap();
     let roots: Vec<i64> = posts
         .iter()
-        .filter(|post| post.addressee == to)
-        .map(|post| post.id)
+        .filter(|p| p.addressee == to)
+        .map(|p| p.id)
         .collect();
     posts
         .into_iter()
         .filter(|post| post.kind == kind && post.sender == "yardd")
-        .filter(|post| {
-            post.addressee == to || post.topic.is_some_and(|topic| roots.contains(&topic))
-        })
+        .filter(|post| post.addressee == to || post.topic.is_some_and(|t| roots.contains(&t)))
         .map(|post| post.body)
         .collect()
 }
