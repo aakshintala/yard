@@ -4,7 +4,7 @@
 
 use crate::ui::Fit as _;
 use rune::{El, Tx, col, row, text};
-use rune_kit::{Button, ButtonVariant, Kit};
+use rune_kit::Kit;
 
 use super::{Device, Screen, State, attach};
 use crate::client::thread::holding;
@@ -32,13 +32,7 @@ pub fn open(st: &mut State, n: u64, tx: &mut Tx) {
 pub fn view(p: &NoPost, k: &Kit, back: bool, _device: &Device) -> El {
     let mut bar = row().w_full().min_h(48.0).px(16.0).gap(8.0).center_y();
     if back {
-        bar = bar.child(
-            Button::new("Back")
-                .variant(ButtonVariant::Ghost)
-                .on_press(super::back)
-                .build(k)
-                .key("back"),
-        );
+        bar = bar.child(super::icons::back(k));
     }
     let line = text(format!("No post #{}", p.post))
         .font(k.ty.ui)
