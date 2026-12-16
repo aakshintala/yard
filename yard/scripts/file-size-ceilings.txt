@@ -1344,8 +1344,8 @@
 1734 yard/src/store/mod.rs
 # t-655: its conductor Config literal names subjects
 2901 yard/tests/job_end.rs
-# t-848: merged with main's park-bundle parts (bundle_part, kept) on top of CacheCall::Expire
-1592 yard/src/worker/protocol.rs
+# t-848: merged with main's park-bundle parts (bundle_part, kept) and the capacity os field on top of CacheCall::Expire
+1598 yard/src/worker/protocol.rs
 # t-848: merged with main's park-bundle parts: the runner keeps a bundle and answers bundle_part beside Expire
 1844 yard/src/worker/runner.rs
 # t-835: the worker's capacity message gains its os, and the remote host's reading of it

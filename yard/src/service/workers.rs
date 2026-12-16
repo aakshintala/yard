@@ -525,14 +525,13 @@ impl Listener {
                 let freed = Store::open_configured(&self.config.get(), Arc::new(SystemClock))
                     .map_err(ServiceError::from)
                     .and_then(|store| {
-                        let connected = store.now().0;
                         super::dead_holds::drop_dead_holds(
                             &store,
                             &self.shared,
                             &self.config.get(),
                             &host,
                             named,
-                            (&[], connected),
+                            (&[], store.now().0),
                         )
                         .map_err(ServiceError::from)
                     });
