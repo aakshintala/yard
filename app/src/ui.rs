@@ -18,6 +18,7 @@ use rune_kit::{Button, Checkbox, Dialog, Kit, NavigationStack, NavigationStackSt
 
 use crate::bundle::{self, Info};
 use crate::client::{Fetch, Http, ReadError};
+use crate::flags::Flags;
 use crate::platform::{self, Passkey};
 use crate::profile::{self, Profile};
 
@@ -77,6 +78,7 @@ mod hide;
 pub mod links;
 pub mod mac;
 pub mod mark;
+mod measure;
 mod owner_cards;
 mod pause;
 mod phone_box;
@@ -236,6 +238,11 @@ pub struct State {
     placed: Option<WindowPlacement>,
     /// The last write to the app's settings failed; the value stays in memory for this run.
     unsaved: bool,
+    /// A sign-in keeps its token in the Keychain; not in a `--data-dir` copy, which writes no
+    /// credential.
+    pub(crate) keep_session: bool,
+    /// The state `--measure-state` puts the window in (`measure.rs`).
+    measure: Option<measure::Run>,
 }
 
 /// A stack holding `root` alone. Under test a push and a pop finish at once, so a test sees
@@ -284,6 +291,8 @@ impl State {
             badge: None,
             placed: None,
             unsaved: false,
+            keep_session: true,
+            measure: None,
             spare_zoom: StageZoom::default(),
             asked: HashSet::new(),
             #[cfg(test)]
@@ -494,6 +503,7 @@ fn poll(st: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed |= system::reveal(st, tx);
     changed |= answers::reveal(st, tx);
     changed |= search::tick(st, now, tx);
+    changed |= measure::step(st, now, tx);
     mac::sync(st);
     if home::pulled(st) {
         home::refresh(st);
@@ -980,6 +990,18 @@ fn keys(st: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
 
 /// The app on `device`, reading through `fetch` and keeping its origin in `prefs`.
 pub fn app(fetch: Arc<dyn Fetch>, prefs: Prefs, device: Device) -> App<State> {
+    app_with(fetch, prefs, device, Flags::default())
+}
+
+/// The app as `main` starts it: the prefs are the ones `flags` names (`--data-dir`, else the
+/// default), and the flags reach the state.
+pub fn start(fetch: Arc<dyn Fetch>, device: Device, flags: Flags) -> App<State> {
+    let prefs = flags.prefs(APP_ID);
+    app_with(fetch, prefs, device, flags)
+}
+
+/// The app with its own flags and the `prefs` given: a `--data-dir` copy writes no credential.
+pub fn app_with(fetch: Arc<dyn Fetch>, prefs: Prefs, device: Device, flags: Flags) -> App<State> {
     let spec = AppSpec::<State> {
         min_size: Some((320.0, 480.0)),
         poll: Some(poll),
@@ -1006,18 +1028,23 @@ pub fn app(fetch: Arc<dyn Fetch>, prefs: Prefs, device: Device) -> App<State> {
     let ready = handle.clone();
     let clock = handle.clone();
     let count = handle.clone();
-    app.init(move || State::new(fetch, prefs, device, Some(handle)))
-        // A kept origin goes straight to Home, which reads once the first frame is up.
-        .on_ready(move |_| {
-            ready.update(|st, _| {
-                signin::restore(st);
-                home::refresh(st);
-            });
-            keep_clock_fresh(clock.clone());
-            if cfg!(target_os = "macos") {
-                mac::keep_count_fresh(count.clone());
-            }
-        })
+    app.init(move || {
+        let mut st = State::new(fetch, prefs, device, Some(handle.clone()));
+        st.keep_session = flags.data_dir.is_none();
+        st.measure = flags.measure.map(|m| measure::Run::new(m, Some(handle)));
+        st
+    })
+    // A kept origin goes straight to Home, which reads once the first frame is up.
+    .on_ready(move |_| {
+        ready.update(|st, _| {
+            signin::restore(st);
+            home::refresh(st);
+        });
+        keep_clock_fresh(clock.clone());
+        if cfg!(target_os = "macos") {
+            mac::keep_count_fresh(count.clone());
+        }
+    })
 }
 
 /// Test only: counts the answers a read has posted to the UI thread, so a test waits for the
