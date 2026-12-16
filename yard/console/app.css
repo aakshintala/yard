@@ -108,9 +108,8 @@ body.resizing, body.resizing * { cursor: col-resize !important; user-select: non
 .t.ask .last { color: var(--ink); }
 .needs-tag { font-weight: 700; }
 .t.unread .title::after { content: ""; display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--owner); margin-left: 8px; vertical-align: middle; }
-.trow.is-muted .t { opacity: .78; }
-.trow.is-muted .t.unread .title::after { display: none; }
-.mlabel { display: inline-block; margin-left: 8px; font-size: 12px; font-weight: 400; border: 1px solid var(--rule); border-radius: 5px; padding: 0 5px; color: var(--quiet); vertical-align: middle; }
+.mlabel { display: inline-flex; margin-left: 6px; color: var(--quiet); vertical-align: middle; }
+.mlabel svg { width: 14px; height: 14px; }
 .rowacts { position: absolute; right: 12px; bottom: 6px; display: flex; gap: 2px; opacity: 0; }
 .trow:hover .rowacts, .trow:focus-within .rowacts { opacity: 1; }
 .ico { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-width: 34px; height: 34px; padding: 0 7px; background: none; border: 0; border-radius: 8px; color: var(--quiet); }
@@ -148,8 +147,6 @@ body.resizing, body.resizing * { cursor: col-resize !important; user-select: non
 .etag.ask { background: var(--lamp); color: #1C2A24; font-weight: 700; }   /* yellow: what the owner owes, and nothing else */
 .etag.done { border: 1px solid var(--rule); color: var(--quiet); }
 .trow.is-done .ew { opacity: .6; }
-.trow.entry.is-muted .ew > * { opacity: .78; }
-.trow.entry.is-muted .t.e, .trow.entry.is-muted .t.e > * { opacity: 1; }   /* dimmed once, by the entry */
 .showmore { display: block; margin: -4px 0 4px 52px; background: none; border: 0; padding: 4px 0; color: var(--owner); font-weight: 700; font-size: 14px; }
 .chat .older { display: block; margin: 0 auto 12px; }
 .chat .rowacts { bottom: auto; top: 6px; }
@@ -396,9 +393,8 @@ textarea:focus, select:focus, input:not([type=checkbox]):not([type=radio]):focus
 .picker li + .note { border-top: 1px solid var(--rule); margin-top: 4px; }
 .picker li { display: flex; align-items: center; gap: 6px; padding: 2px 8px; }
 .picker .tagit { flex: 1; display: flex; align-items: center; gap: 10px; background: none; border: 0; border-radius: 8px; padding: 6px 8px; text-align: left; }
-.picker .tagit:hover, .picker .ccit:hover, .picker .tagit.marked { background: var(--ballast); }
+.picker .tagit:hover, .picker .tagit.marked { background: var(--ballast); }
 .picker .tagit .lbl { color: var(--quiet); font-size: 14px; }
-.picker .ccit { background: none; border: 1px solid var(--rule); border-radius: 8px; padding: 4px 10px; font-size: 14px; color: var(--quiet); }
 
 .post > .question, .post > .perm { grid-column: 2; }
 .post > .after { grid-column: 2; }
@@ -582,7 +578,7 @@ dl.keys { grid-template-columns: max-content 1fr; gap: 8px 14px; }
   .picker { left: 16px; width: calc(100% - 32px); }
   .formbody, .screen { padding: 18px 16px; }
   .archbar { padding: 12px 16px 16px; position: sticky; bottom: 0; background: var(--sheet); }
-  .new, .sum, .send, .pick, .picker .tagit, .picker .ccit, .choice, .perm .qshow { min-height: 44px; }
+  .new, .sum, .send, .pick, .picker .tagit, .choice, .perm .qshow { min-height: 44px; }
   .x { min-width: 44px; min-height: 44px; }
   .attach { min-height: 44px; padding: 10px; }
   .attach .lbl { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }   /* the glyph alone on a phone; the name stays for a screen reader */
@@ -599,11 +595,9 @@ dl.keys { grid-template-columns: max-content 1fr; gap: 8px 14px; }
   /* Show more stands above the swipe layer, opaque and full width so no action shows through, and slides with its entry. */
   .showmore { position: relative; z-index: 1; width: 100%; margin: -4px 0 0; padding: 4px 0 4px 52px; text-align: left; background: var(--sheet); }
   .chattools .new { min-height: 44px; }
-  .trow.is-muted .t { opacity: 1; }
-  .trow.is-muted .t > * { opacity: .78; }   /* the row stays opaque over the swipe actions */
   .swipe { display: flex; justify-content: space-between; position: absolute; inset: 0; }
   .sw { border: 0; min-width: 96px; font-weight: 700; font-size: 15px; }
-  .sw.mute { background: var(--quiet); color: #fff; }
+  .sw.unsub { background: var(--quiet); color: #fff; }
 }
 @media (prefers-reduced-motion: no-preference) { .t, .work button, .pick { transition: background-color .12s; } }
 

@@ -505,13 +505,6 @@ impl Config {
         }
     }
 
-    /// `[console] quota_warn_pct`, or its default with no console.
-    pub fn quota_warn_pct(&self) -> u32 {
-        self.console
-            .as_ref()
-            .map_or(DEFAULT_QUOTA_WARN_PCT, |console| console.quota_warn_pct)
-    }
-
     /// `[console] silent_minutes`, or its default with no console.
     pub fn silent_minutes(&self) -> u32 {
         self.console
@@ -697,6 +690,11 @@ impl Config {
             repo.pull_requests.check().map_err(|error| {
                 serde::de::Error::custom(format!("[repos.{name:?}.pull_requests] {error}"))
             })?;
+            if repo.ci_verdict.is_some() {
+                repo.check_ci_verdict().map_err(|error| {
+                    serde::de::Error::custom(format!("[repos.{name:?}] {error}"))
+                })?;
+            }
             if let Some(second) = &repo.second_review {
                 second.check().map_err(|error| {
                     serde::de::Error::custom(format!("[repos.{name:?}.second_review] {error}"))
@@ -1072,12 +1070,6 @@ impl Config {
                 return Err(serde::de::Error::custom(format!(
                     "[console] workflow_diff_max_lines is {}: it is at least 20",
                     console.workflow_diff_max_lines
-                )));
-            }
-            if !(1..=100).contains(&console.quota_warn_pct) {
-                return Err(serde::de::Error::custom(format!(
-                    "[console] quota_warn_pct is {}: it is 1 to 100",
-                    console.quota_warn_pct
                 )));
             }
             if !SILENT_MINUTES.contains(&console.silent_minutes) {

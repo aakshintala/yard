@@ -50,6 +50,7 @@ screens! {
     Home: home,
     Image: image,
     Needs: needs,
+    NoPost: no_post,
     Notifications: notifications,
     Passkey: passkey,
     Picture: picture,
@@ -66,12 +67,14 @@ screens! {
     Tickets: tickets,
 }
 
+pub mod answers;
 pub mod attach;
 pub mod bar;
 pub mod cards;
 pub mod compose;
 pub mod enrol;
 mod hide;
+pub mod links;
 pub mod mac;
 pub mod mark;
 mod owner_cards;
@@ -80,7 +83,6 @@ mod phone_box;
 pub mod signin;
 pub mod split;
 mod system_page;
-pub mod ticket_link;
 
 #[cfg(test)]
 mod foot_tests;
@@ -172,6 +174,8 @@ pub struct State {
     next: u64,
     /// The frame clock, in seconds, at the last frame.
     clock: f64,
+    /// The post whose menu is open, and where it opened.
+    post_menu: Option<(u64, rune::PointerPress)>,
     /// When Home reads again by itself.
     due: Option<f64>,
     /// Where pictures are kept between launches, by their hash.
@@ -183,6 +187,12 @@ pub struct State {
     pub tried: u32,
     /// Bumped by each thread opened: tells one screen of a thread from the next of the same one.
     opened: u64,
+    /// The answer to a Needs you dismiss whose screen closed before it landed: the next Needs you
+    /// opened shows it (`owner_cards::dismiss_needs`).
+    needs_said: Option<String>,
+    /// A Needs you dismiss is out: a Needs you opened meanwhile begins as sending, and takes its
+    /// answer when it lands.
+    needs_out: bool,
     /// When an open thread reads again by itself: every [`thread::EVERY`] seconds.
     thread_due: Option<f64>,
     /// What an edit lands in when its thread has closed under it.
@@ -294,8 +304,11 @@ impl State {
             screens: vec![(0, screen)],
             next: 1,
             clock: 0.0,
+            post_menu: None,
             due: None,
             opened: 0,
+            needs_said: None,
+            needs_out: false,
             thread_due: None,
             spare: TextEdit::default(),
             going: HashMap::new(),
@@ -420,7 +433,14 @@ fn thread(screen: &Screen) -> bool {
 /// Opens a place picked on Home: a channel, a role's page, Needs you or System. On a narrow
 /// window Home is at the bottom, so this is a push. On a wide one the place replaces the one in
 /// the main column and an open thread stays in the rail.
-pub fn open_place(st: &mut State, screen: Screen) {
+pub fn open_place(st: &mut State, mut screen: Screen) {
+    if let Screen::Needs(n) = &mut screen {
+        n.dismiss.line = st.needs_said.take().or(n.dismiss.line.take());
+        if st.needs_out {
+            n.dismiss.sending = true;
+            n.dismiss.line = Some("Sending".into());
+        }
+    }
     if st.depth() == 1 {
         return push(st, screen);
     }
@@ -462,7 +482,9 @@ fn poll(st: &mut State, now: f64, tx: &mut Tx) -> bool {
     st.prune();
     changed |= st.screens.len() != held;
     changed |= thread::reveal(st, tx);
+    changed |= thread::fade(st, now);
     changed |= system::reveal(st, tx);
+    changed |= answers::reveal(st, tx);
     changed |= search::tick(st, now, tx);
     mac::sync(st);
     if home::pulled(st) {
@@ -476,6 +498,7 @@ fn poll(st: &mut State, now: f64, tx: &mut Tx) -> bool {
             changed |= home::tick(st);
             changed |= channel::tick(st);
             changed |= system::tick(st);
+            changed |= answers::tick(st);
             changed |= ticket::tick(st);
             changed |= tickets::tick(st);
         }
@@ -748,6 +771,7 @@ pub fn view(st: &State, cx: &mut Cx<State>) -> El {
     phone_box::menu(st, &k, &mut layer);
     pause::layer(st, &k, width, &mut layer);
     hide::layer(st, &k, &mut layer);
+    thread::menu(st, &k, &mut layer);
     setting::layer(st, &k, &mut layer);
     signin::sheet(st, &k, cx.window_size().0, &mut layer);
     enrol::sheet(st, &k, cx.window_size().0, &mut layer);

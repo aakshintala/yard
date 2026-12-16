@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn yard_topic_rename_titles_a_thread_its_role_is_a_member_of() {
+fn yard_topic_rename_titles_a_thread_its_role_is_subscribed_to() {
     let world = World::new("rename");
     let root = world
         .yard(&[
@@ -33,7 +33,7 @@ fn yard_topic_rename_titles_a_thread_its_role_is_a_member_of() {
         .unwrap()
         .text;
     assert!(open.ends_with("\tGreeting"), "{open}");
-    // Not a member, and a title over the bound: refused, nothing written.
+    // Not subscribed, and a title over the bound: refused, nothing written.
     assert!(rename("switchyard", "Mine").is_err());
     assert!(rename("flywheel", &"x".repeat(121)).is_err());
     let topic = world.store.topic(root.parse().unwrap()).unwrap();
@@ -48,7 +48,7 @@ fn yard_topic_rename_titles_a_thread_its_role_is_a_member_of() {
 }
 
 #[test]
-fn a_tag_adds_a_member_and_reads_print_members_and_owes_comma_separated() {
+fn a_tag_subscribes_and_reads_print_subscribers_comma_separated_and_unread() {
     let world = World::new("tags");
     let post = |args: &[&str]| world.yard(&[&["post"], args].concat()).map(|out| out.text);
     let root = post(&[
@@ -74,12 +74,12 @@ fn a_tag_adds_a_member_and_reads_print_members_and_owes_comma_separated() {
         .text;
     assert_eq!(
         open,
-        format!("{root}\tnote\t-\tsurveyor,switchyard\tflywheel,switchyard\thi")
+        format!("{root}\tnote\t-\tsurveyor,switchyard\tunread\thi")
     );
     let topic = world.yard(&["read", "--topic", &root]).unwrap().text;
     assert_eq!(
         topic.lines().next().unwrap(),
-        format!("topic\t{root}\topen\tflywheel,switchyard")
+        format!("topic\t{root}\topen\tflywheel,surveyor,switchyard")
     );
     // An unknown name is refused, and so is a lane's tag.
     for (from, tag) in [("surveyor", "nobody"), ("lane-t-1", "flywheel")] {
@@ -101,7 +101,7 @@ fn a_tag_adds_a_member_and_reads_print_members_and_owes_comma_separated() {
     assert!(
         !world
             .store
-            .members(root.parse().unwrap())
+            .subscribers(root.parse().unwrap())
             .unwrap()
             .contains(&"owner".to_string())
     );
@@ -1103,7 +1103,6 @@ fn an_activations_close_is_refused_while_a_newer_post_is_unread() {
             &root,
             "--text",
             "wait, one more thing",
-            "--quiet",
         ])
         .unwrap()
         .text;
@@ -1320,7 +1319,7 @@ fn a_question_post_is_scanned_for_plain_text_layout_too() {
 }
 
 #[test]
-fn a_post_to_a_role_with_no_budget_says_so_on_stderr_and_succeeds_and_quiet_asks_no_one() {
+fn a_post_to_a_role_with_no_budget_says_so_on_stderr_and_succeeds() {
     let mut world = World::new("unbudgeted");
     world
         .config
@@ -1350,27 +1349,21 @@ fn a_post_to_a_role_with_no_budget_says_so_on_stderr_and_succeeds_and_quiet_asks
         .yard(&[&["post", "--from", "owner", "--to", "flywheel"][..], &note].concat())
         .unwrap();
     assert!(owners.notes.is_empty());
-    let reply = ["post", "--kind", "reply", "--reply-to", "1", "--text", "ok"];
-    let quiet = world
-        .yard(&[&reply[..], &["--from", "flywheel", "--quiet"]].concat())
-        .unwrap();
-    assert_eq!(quiet.value["addressee"], "all");
-    assert_eq!(quiet.value["quiet"], true);
-    assert!(quiet.notes.is_empty());
-    let refused = world
-        .yard(
-            &[
-                &["post", "--from", "surveyor", "--to", "flywheel", "--quiet"][..],
-                &note,
-            ]
-            .concat(),
-        )
-        .unwrap_err();
-    assert!(refused.to_string().contains("--quiet"), "{refused}");
+    // `--quiet` and `--cc` are gone: refused as unknown flags.
+    for gone in [&["--quiet"][..], &["--cc", "switchyard"]] {
+        let args = [
+            &["yard", "post", "--from", "surveyor", "--to", "flywheel"][..],
+            gone,
+            &note,
+        ]
+        .concat();
+        let refused = Cli::try_parse_from(args).err().unwrap();
+        assert!(refused.to_string().contains(gone[0]), "{refused}");
+    }
 }
 
 #[test]
-fn react_stores_and_removes_a_reaction_and_refuses_a_non_member_and_a_non_emoji() {
+fn react_stores_and_removes_a_reaction_and_refuses_an_unconfigured_name_and_a_non_emoji() {
     let world = World::new("react");
     world
         .yard(&[
@@ -1388,7 +1381,7 @@ fn react_stores_and_removes_a_reaction_and_refuses_a_non_member_and_a_non_emoji(
     let on = |world: &World| world.store.reactions_on(&[1]).unwrap().remove(&1);
     assert_eq!(on(&world).unwrap().len(), 1);
     let stranger = world
-        .yard(&["react", "1", "+1", "--from", "switchyard"])
+        .yard(&["react", "1", "+1", "--from", "stranger"])
         .unwrap_err();
     assert!(
         matches!(stranger, CliError::Store(StoreError::NotAParty { .. })),
@@ -1650,7 +1643,7 @@ fn a_read_of_questions_with_another_kind_is_a_usage_error_before_the_config_is_r
 }
 
 #[test]
-fn read_for_and_wait_for_give_a_reply_to_all_only_to_its_topics_members() {
+fn read_for_and_wait_for_give_a_reply_to_all_only_to_its_topics_subscribers() {
     let world = World::new("board-members");
     let root = world
         .store
@@ -1666,7 +1659,6 @@ fn read_for_and_wait_for_give_a_reply_to_all_only_to_its_topics_members() {
                 ..board_post("surveyor", "all", "flywheel, see this")
             },
             &["flywheel".to_string()],
-            &[],
         )
         .unwrap();
     assert_eq!(reply.addressee, "all");
@@ -1683,9 +1675,17 @@ fn read_for_and_wait_for_give_a_reply_to_all_only_to_its_topics_members() {
     for name in ["switchyard", "flywheel"] {
         let read = ids(&["read", "--for", name]);
         let wait = ids(&["wait", "--for", name, "--after", "0", "--timeout", "0"]);
-        let member = name == "flywheel";
-        assert_eq!(read.contains(&reply_id), member, "read {name}: {read:?}");
-        assert_eq!(wait.contains(&reply_id), member, "wait {name}: {wait:?}");
+        let subscribed = name == "flywheel";
+        assert_eq!(
+            read.contains(&reply_id),
+            subscribed,
+            "read {name}: {read:?}"
+        );
+        assert_eq!(
+            wait.contains(&reply_id),
+            subscribed,
+            "wait {name}: {wait:?}"
+        );
     }
     assert!(world.store.pickups_by("switchyard").unwrap().is_empty());
     assert_eq!(world.store.pickups_by("flywheel").unwrap().len(), 2);
@@ -1765,7 +1765,9 @@ fn a_wait_returns_at_once_with_posts_already_there_and_at_a_timeout_with_none() 
             .unwrap()
             .is_empty()
     );
-    let made = store.new_post(&board_post("owner", "all", "hi")).unwrap();
+    let made = store
+        .new_post(&board_post("surveyor", "all", "hi"))
+        .unwrap();
     assert_eq!(
         board_wait(&store, &clock, &idle, None).unwrap(),
         vec![made.clone()]
