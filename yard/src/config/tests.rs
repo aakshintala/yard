@@ -547,6 +547,38 @@ fn flake_keys_load_and_default_to_pass_on_rerun_and_filing() {
     assert!(Config::parse(&unknown, Path::new("")).is_err());
 }
 
+/// `host_for_label` loads a label's host kind (worker.md section 6),
+/// defaults to none, and refuses a kind that is not `mac` or `linux`.
+#[test]
+fn host_for_label_loads_and_refuses_an_unknown_kind() {
+    let text = testing::text("yard.db");
+    let config = Config::parse(&text, Path::new("")).unwrap();
+    assert!(config.repos["example/widgets"].host_for_label.is_empty());
+
+    let set = |kind: &str| {
+        let with = text.replacen(
+            "main_checks = [\"ci\"]\n",
+            &format!("main_checks = [\"ci\"]\nhost_for_label = {{ \"area:app\" = \"{kind}\" }}\n"),
+            1,
+        );
+        assert_ne!(with, text);
+        with
+    };
+    let config = Config::parse(&set("mac"), Path::new("")).unwrap();
+    let rules = &config.repos["example/widgets"].host_for_label;
+    assert_eq!(rules.get("area:app"), Some(&HostKind::Mac));
+    let config = Config::parse(&set("linux"), Path::new("")).unwrap();
+    let rules = &config.repos["example/widgets"].host_for_label;
+    assert_eq!(rules.get("area:app"), Some(&HostKind::Linux));
+
+    for refused in ["windows", "macos", "Mac"] {
+        assert!(
+            Config::parse(&set(refused), Path::new("")).is_err(),
+            "{refused}"
+        );
+    }
+}
+
 /// `rerun_failed_checks` loads, default `true` (repos.md section 2).
 #[test]
 fn rerun_failed_checks_loads_and_defaults_to_true() {
@@ -1174,6 +1206,7 @@ fn a_deep_path_prefix_matches_whole_components_only() {
         cache_max_gb: None,
         park_clean: None,
         park_clean_after: Default::default(),
+        host_for_label: Default::default(),
     };
     let touches = |paths: &[&str]| {
         let paths: Vec<String> = paths.iter().map(|path| path.to_string()).collect();
