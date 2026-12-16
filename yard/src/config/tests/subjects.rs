@@ -27,12 +27,19 @@ fn custom_pr_title_and_commit_message_load_and_absent_keys_keep_the_defaults() {
     .unwrap();
     assert_ne!(custom, defaults);
     assert_eq!(
-        custom.pr_title.render(crate::types::TicketId(1), "Add x", None, 72),
+        custom
+            .pr_title
+            .render(crate::types::TicketId(1), "Add x", None, 72),
         Ok("feat: Add x".to_string())
     );
     let commit = custom.commit_message.expect("commit_message loads");
     assert_eq!(
-        commit.render(crate::types::TicketId(1), "Add x", Some(crate::types::IssueNumber(7)), 72),
+        commit.render(
+            crate::types::TicketId(1),
+            "Add x",
+            Some(crate::types::IssueNumber(7)),
+            72
+        ),
         Ok("PROJ-7: Add x".to_string())
     );
 }
