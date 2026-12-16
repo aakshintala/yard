@@ -59,13 +59,6 @@
       }
     ]
   },
-  "steps": [
-    {
-      "at": 1796213700000,
-      "text": "Merged, PR #5296",
-      "state": "done"
-    }
-  ],
   "title": "Keep pane focus after closing a split",
   "tone": "good",
   "rounds": 0,
@@ -83,5 +76,48 @@
   "fixes_main": false,
   "fixes_main_by": null,
   "fixes_main_why": null,
-  "waiting": null
+  "waiting": null,
+  "phases": [
+    {
+      "name": "Filed",
+      "state": "done",
+      "from": 1796190000000,
+      "to": 1796213700000,
+      "outcome": "Filed",
+      "steps": [
+        {
+          "at": 1796190000000,
+          "source": "yardd",
+          "kind": "filed",
+          "text": "Filed",
+          "post": null,
+          "stands_out": null,
+          "run": null,
+          "finding": null,
+          "reason": null
+        }
+      ]
+    },
+    {
+      "name": "Merged",
+      "state": "merged",
+      "from": 1796213700000,
+      "to": 1796213700000,
+      "outcome": "PR #5296",
+      "steps": [
+        {
+          "at": 1796213700000,
+          "source": "yardd",
+          "kind": "merged",
+          "text": "Merged, PR #5296",
+          "post": null,
+          "stands_out": null,
+          "run": null,
+          "finding": null,
+          "reason": null
+        }
+      ]
+    }
+  ],
+  "closed_at": 1796213700000
 }

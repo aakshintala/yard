@@ -162,6 +162,9 @@ pub struct FakeGit {
     /// The tree of each commit given one; any other commit's is
     /// `tree-<sha>`, its own.
     trees: RefCell<HashMap<CommitSha, String>>,
+    /// Where every commit left main: `c0`, the fake's base, until
+    /// [`FakeGit::set_merge_base`] says otherwise.
+    merge_base: RefCell<Option<CommitSha>>,
     /// Once [`FakeGit::track_changes`] is called, whether the worktree holds
     /// a change: what `changed` answers, before any other rule.
     dirty: Cell<Option<bool>>,
@@ -282,6 +285,7 @@ impl FakeGit {
             #[cfg(test)]
             on_push_saved: RefCell::new(None),
             trees: RefCell::new(HashMap::new()),
+            merge_base: RefCell::new(Some(CommitSha(BASE.to_string()))),
             dirty: Cell::new(None),
             strays: RefCell::new(Vec::new()),
             discards: RefCell::new(Vec::new()),
@@ -433,6 +437,12 @@ impl FakeGit {
         self.trees
             .borrow_mut()
             .insert(CommitSha(commit.to_string()), tree.to_string());
+    }
+
+    /// Make `base` where every commit left main, as when main moved and was
+    /// merged in; `None` as when they share no commit.
+    pub fn set_merge_base(&self, base: Option<&str>) {
+        *self.merge_base.borrow_mut() = base.map(|base| CommitSha(base.to_string()));
     }
 
     /// Give the merge commit `commit` the parents `parents`, head first.
@@ -1384,6 +1394,14 @@ impl Git for FakeGit {
             .get(commit)
             .cloned()
             .unwrap_or_else(|| format!("tree-{}", commit.0)))
+    }
+
+    fn merge_base(
+        &self,
+        _worktree: &Worktree,
+        _commit: &CommitSha,
+    ) -> Result<Option<CommitSha>, PortError> {
+        Ok(self.merge_base.borrow().clone())
     }
 
     fn parents(

@@ -568,6 +568,20 @@ impl Git for LiveGit {
         Ok(line.trim().to_string())
     }
 
+    fn merge_base(
+        &self,
+        worktree: &Worktree,
+        commit: &CommitSha,
+    ) -> Result<Option<CommitSha>, PortError> {
+        let main = format!("refs/remotes/{REMOTE}/{}", self.main);
+        let args = ["merge-base", commit.0.as_str(), main.as_str()];
+        let output = self.run(&worktree.path, &args)?;
+        // Exit 1 with nothing printed: no common commit. Main not fetched
+        // fails too; either way the check had no base to diff against.
+        let base = output.stdout.trim();
+        Ok((output.success && !base.is_empty()).then(|| CommitSha(base.to_string())))
+    }
+
     fn parents(
         &self,
         worktree: &Worktree,

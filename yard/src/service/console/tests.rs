@@ -88,8 +88,12 @@ impl Lanes for Stops {
         }
     }
 
-    fn stop_job(&self, _: TicketId, _: &str) -> Result<(), crate::conductor::ConductorError> {
-        Ok(())
+    fn stop_job(
+        &self,
+        _: TicketId,
+        _: &str,
+    ) -> Result<crate::cli::JobStop, crate::conductor::ConductorError> {
+        Ok(crate::cli::JobStop::Stopped)
     }
 
     fn worktree_state(
@@ -1309,6 +1313,7 @@ mod hidden;
 mod parks;
 mod passkey;
 mod pause;
+mod phases;
 mod pictures;
 mod push;
 mod roles;

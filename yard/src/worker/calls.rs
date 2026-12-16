@@ -605,6 +605,7 @@ impl Worker {
                 outgoing,
                 whole: false,
                 entire: false,
+                kept: false,
             };
             let message = Message::Git {
                 id: 0,

@@ -451,6 +451,17 @@ pub trait Git {
     /// them.
     fn tree(&self, worktree: &Worktree, commit: &CommitSha) -> Result<String, PortError>;
 
+    /// Where `commit` left main as the clone last fetched it
+    /// (`origin/<main>`): `git merge-base`, the base a check's diff is taken
+    /// against, which its receipt is keyed by (`docs/design/pipeline.md`,
+    /// "Receipts"). `None` when they share no commit or main is not
+    /// fetched. No fetch.
+    fn merge_base(
+        &self,
+        worktree: &Worktree,
+        commit: &CommitSha,
+    ) -> Result<Option<CommitSha>, PortError>;
+
     /// The parents of `commit`, first parent first.
     fn parents(&self, worktree: &Worktree, commit: &CommitSha)
     -> Result<Vec<CommitSha>, PortError>;
