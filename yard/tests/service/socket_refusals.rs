@@ -829,7 +829,7 @@ fn a_role_sharing_the_uid_may_post_a_lane_note_under_every_enforce() {
         world.ticket("a", TicketKind::Task);
         let ask = |from: &str, to: &str, extra: &[&str]| {
             let mut args = vec![
-                "post", "--from", from, "--to", to, "--kind", "note", "--text", "go",
+                "post", "--from", from, "--to", to, "--kind", "post", "--text", "go",
             ];
             args.extend(extra);
             ask_as(&world, &args, own(), None)
@@ -838,7 +838,7 @@ fn a_role_sharing_the_uid_may_post_a_lane_note_under_every_enforce() {
         assert!(matches!(lane, Response::Ok(_)), "{enforce}: {lane:?}");
         let stored = world
             .store
-            .posts_from("surveyor", Timestamp(0), &[yard::store::PostKind::Note])
+            .posts_from("surveyor", Timestamp(0), &[yard::store::PostKind::Post])
             .unwrap();
         assert_eq!(stored.len(), 1, "{enforce}");
         assert_eq!(stored[0].addressee, "lane", "{enforce}");
@@ -875,7 +875,7 @@ fn a_role_sharing_the_uid_may_post_a_lane_note_under_every_enforce() {
         // A role naming another role is refused for a role's own caller.
         let surveyor = role_token(&world, "surveyor");
         let args = [
-            "post", "--from", "flywheel", "--to", "lane", "--kind", "note", "--text", "go",
+            "post", "--from", "flywheel", "--to", "lane", "--kind", "post", "--text", "go",
             "--ticket", "t-1",
         ];
         let other = ask_as(&world, &args, role_uid(), Some(&surveyor));

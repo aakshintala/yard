@@ -111,7 +111,7 @@ pub(super) fn hold_passed(world: &World, ticket: TicketId) -> Vec<String> {
 /// The bodies of `yardd`'s reports to the owner.
 pub(super) fn reports(world: &World) -> Vec<String> {
     let mut posts = world.store.posts_since(Timestamp(0)).unwrap();
-    posts.retain(|post| post.kind == yard::store::PostKind::Report && post.sender == "yardd");
+    posts.retain(|post| post.kind == yard::store::PostKind::Post && post.sender == "yardd");
     posts.into_iter().map(|post| post.body).collect()
 }
 

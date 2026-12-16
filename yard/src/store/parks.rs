@@ -10,7 +10,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use super::commitments::YARDD;
-use super::posts::{COLUMNS, row_post};
+use super::posts::{CLOSES, COLUMNS, row_post};
 use super::{EventRow, Post, PostKind, Store, StoreError};
 use crate::types::{TicketId, Timestamp};
 
@@ -497,7 +497,7 @@ impl Store {
             "SELECT {COLUMNS} FROM posts r
              WHERE r.kind = 'park' AND r.body LIKE ?1
                AND NOT EXISTS (SELECT 1 FROM posts c
-                               WHERE c.topic = r.id AND c.kind IN ('answer', 'closed'))"
+                               WHERE c.topic = r.id AND {CLOSES})"
         );
         let find = |conn: &rusqlite::Connection| -> Result<Vec<Post>, StoreError> {
             Ok(conn
@@ -543,7 +543,7 @@ impl Store {
                     "SELECT {COLUMNS} FROM posts r
                      WHERE r.kind = 'park' AND r.ticket = ?1
                        AND NOT EXISTS (SELECT 1 FROM posts c
-                                       WHERE c.topic = r.id AND c.kind IN ('answer', 'closed'))
+                                       WHERE c.topic = r.id AND {CLOSES})
                      ORDER BY r.id DESC LIMIT 1"
                 ),
                 [ticket.0],
@@ -558,7 +558,7 @@ impl Store {
         let mut statement = self.conn.prepare(&format!(
             "SELECT {COLUMNS} FROM posts r
              WHERE r.ticket = ?1 AND r.topic IS NULL
-               AND r.kind IN ('question', 'note', 'park', 'permission', 'decision', 'alert')
+               AND r.kind IN ('question', 'post', 'park', 'permission', 'decision', 'alert')
              ORDER BY r.id DESC"
         ))?;
         for post in statement.query_map([ticket.0], row_post)? {
@@ -593,20 +593,19 @@ impl Store {
             kind: super::PostKind::Decision,
             ticket: Some(ticket),
             reply_to: None,
-            body: text.to_string(),
+            body: super::headed(&format!("A note for the next job on {ticket}"), text),
         };
         let reach = super::NewReach {
             replaces,
             ..super::NewReach::default()
         };
-        let headline = format!("A note for the next job on {ticket}");
-        self.new_post_with(&new, &[], Some(&headline), (None, None), Some(&reach))
+        self.new_post_with(&new, &[], (None, None), Some(&reach))
     }
 
     /// Close the ticket's open park topic, if it has one, with `text`.
     pub(super) fn close_park(&self, ticket: TicketId, text: &str) -> Result<(), StoreError> {
         if let Some(root) = self.open_park(ticket)? {
-            self.close_topic(root.id, YARDD, Some(text))?;
+            self.resolve_topic(root.id, YARDD, Some(text))?;
         }
         Ok(())
     }
@@ -726,7 +725,7 @@ impl Store {
                     self.yardd_post(
                         root.ticket,
                         &root.addressee,
-                        PostKind::Reply,
+                        PostKind::Post,
                         Some(root.id),
                         (PARK_SEEN_HEADLINE, Some(format!("seen: {body}"))),
                         PARK_SEEN_HEADLINE,
@@ -741,7 +740,7 @@ impl Store {
             } => {
                 if let Some(old) = close {
                     let text = format!("closed: the ticket parked again with {reason}");
-                    self.close_topic(old.id, YARDD, Some(&text))?;
+                    self.resolve_topic(old.id, YARDD, Some(&text))?;
                 }
                 if reason != "ci_failed" {
                     self.close_red_checks(
@@ -786,11 +785,10 @@ impl Store {
             kind,
             ticket,
             reply_to: topic,
-            body: body.to_string(),
+            body: super::headed(headline, body),
             topic,
             tags: Vec::new(),
             decision: None,
-            headline: Some(super::posts::fit_headline(headline)),
             detail,
             card: None,
             card_text: None,
@@ -954,7 +952,7 @@ impl Store {
         });
         let row = self.append_event(ticket, PARK_MOVED, &payload)?;
         let text = format!("moved to {to} by {by}: {why}");
-        self.close_topic(root.id, YARDD, Some(&text))?;
+        self.resolve_topic(root.id, YARDD, Some(&text))?;
         let count = events
             .iter()
             .filter(|event| stop_reason(&event.name, &event.payload).as_deref() == Some(&reason))
@@ -1228,7 +1226,7 @@ impl Store {
             self.yardd_post(
                 Some(ticket),
                 &root.addressee,
-                PostKind::Reply,
+                PostKind::Post,
                 Some(root.id),
                 (&format!("Moved from {from} to {to} by {by}"), None),
                 PARK_SEEN_HEADLINE,
@@ -1248,14 +1246,9 @@ impl Store {
                 addressee: root
                     .as_ref()
                     .map_or_else(|| "all".to_string(), |root| root.addressee.clone()),
-                kind: if root.is_some() {
-                    PostKind::Reply
-                } else {
-                    PostKind::Note
-                },
+                kind: PostKind::Post,
                 ticket: Some(ticket),
                 reply_to: root.as_ref().map(|root| root.id),
-                headline: Some(super::posts::fit_headline(&body)),
                 body,
                 topic: root.as_ref().map(|root| root.id),
                 tags: Vec::new(),
@@ -1289,7 +1282,7 @@ impl Store {
                 "SELECT {COLUMNS} FROM posts r
                  WHERE r.kind = 'park'
                    AND NOT EXISTS (SELECT 1 FROM posts c
-                                   WHERE c.topic = r.id AND c.kind IN ('answer', 'closed'))
+                                   WHERE c.topic = r.id AND {CLOSES})
                  ORDER BY r.ticket, r.id"
             ))?
             .query_map(params![], row_post)?

@@ -289,8 +289,9 @@ fn with_one_entry_twenty_tickets_wait_without_parking_and_run_after_the_backoff(
     assert!(store.open_conditions().unwrap().is_empty());
     let posts = quota_posts(&store);
     assert_eq!(posts.len(), 2, "{posts:?}");
-    assert_eq!(posts[1].kind, crate::store::PostKind::Closed);
+    assert!(crate::store::resolves(&posts[1]), "{posts:?}");
     assert_eq!(posts[1].reply_to, Some(posts[0].id));
+    assert!(!store.topic(posts[0].id).unwrap().open);
 }
 
 /// models.md section 4 (F-1207): a ticket whose pass left it waiting on

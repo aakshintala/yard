@@ -370,7 +370,7 @@ fn the_third_and_sixth_repair_on_a_ticket_each_report_to_the_taker_of_merge_conf
             .read_posts(&PostFilter {
                 addressee: "flywheel",
                 after: 0,
-                kind: Some(PostKind::Report),
+                kind: Some(PostKind::Post),
                 open_questions: false,
             })
             .unwrap()
@@ -417,7 +417,7 @@ fn a_third_repair_whose_report_cannot_be_made_is_not_recorded_and_reports_once_r
             .read_posts(&PostFilter {
                 addressee: "flywheel",
                 after: 0,
-                kind: Some(PostKind::Report),
+                kind: Some(PostKind::Post),
                 open_questions: false,
             })
             .unwrap()

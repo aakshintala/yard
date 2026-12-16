@@ -27,7 +27,7 @@ fn a_park_moved_to_the_owner_says_who_moved_it_and_why_with_both_controls() {
         first.starts_with(&format!("{id} stopped in build: ")),
         "{first}"
     );
-    assert_eq!(root.headline.as_deref(), Some(first));
+    assert_eq!(Some(root.headline().as_str()), Some(first));
     assert!(
         root.body.contains("Flywheel handed it to you at ")
             && root.body.contains(": only you can merge past it"),
@@ -560,9 +560,9 @@ fn the_same_reason_again_keeps_the_topic_and_a_new_reason_opens_one() {
         (replies[0].sender.as_str(), replies[0].detail.as_deref()),
         ("yardd", Some("seen: second"))
     );
-    assert_eq!(replies[0].headline.as_deref(), Some(PARK_SEEN_HEADLINE));
+    assert_eq!(Some(replies[0].headline().as_str()), Some(PARK_SEEN_HEADLINE));
     assert_eq!(
-        store.post(root.id).unwrap().headline.as_deref(),
+        Some(store.post(root.id).unwrap().headline().as_str()),
         Some("t-1 stopped in build: The build job failed")
     );
     // The same `seen` again posts nothing.
@@ -573,11 +573,11 @@ fn the_same_reason_again_keeps_the_topic_and_a_new_reason_opens_one() {
     assert!(!store.topic(root.id).unwrap().open);
     let closed = store.topic(root.id).unwrap().replies.pop().unwrap();
     assert_eq!(
-        closed.headline.as_deref(),
+        Some(closed.headline().as_str()),
         Some("closed: the ticket parked again with pass_failed")
     );
     assert_eq!(
-        store.open_park(id).unwrap().unwrap().headline.as_deref(),
+        Some(store.open_park(id).unwrap().unwrap().headline().as_str()),
         Some("t-1 stopped in build: Yard itself failed three times on this")
     );
     assert_eq!(taker(&store, id, &row), "switchyard");
@@ -639,76 +639,33 @@ fn a_park_move_closes_the_topic_and_opens_one_to_the_new_taker() {
 }
 
 #[test]
-fn only_yardd_closes_a_park_topic() {
+fn only_yardd_resolves_a_park_topic() {
     let (store, _) = store();
     let id = ticket(&store, "one", &[]).id;
     park(&store, id, "ci_failed", "ci red");
     let root = store.open_park(id).unwrap().unwrap();
     for by in ["flywheel", "owner"] {
-        let error = store.close_topic(root.id, by, None).unwrap_err();
-        assert!(matches!(error, StoreError::ParkClosedByHand(_)), "{error}");
+        let error = store.resolve_topic(root.id, by, None).unwrap_err();
+        assert!(matches!(error, StoreError::Board(_)), "{error}");
+        assert!(error.to_string().contains("a thread never closes"), "{error}");
     }
     assert!(store.open_park(id).unwrap().is_some());
     // The taker's reply subscribes the taker.
     let reply = NewPost {
         sender: "flywheel".to_string(),
         addressee: None,
-        kind: PostKind::Reply,
+        kind: PostKind::Post,
         ticket: Some(id),
         reply_to: Some(root.id),
         body: "looking".to_string(),
     };
     store.new_post(&reply).unwrap();
     assert!(store.topic(root.id).unwrap().is_subscribed("flywheel"));
-    // The park ends the topic.
+    // The park's end resolves the topic.
     store
         .append_event(id, "unparked", &json!({"by": "flywheel"}))
         .unwrap();
     assert!(!store.topic(root.id).unwrap().open);
-}
-
-#[test]
-fn the_owner_reopens_a_closed_park_topic_and_it_needs_no_one() {
-    let (store, _) = store();
-    let id = ticket(&store, "one", &[]).id;
-    park(&store, id, "ci_failed", "ci red");
-    let root = store.open_park(id).unwrap().unwrap();
-    store
-        .append_event(id, "unparked", &json!({"by": "flywheel"}))
-        .unwrap();
-    assert!(!store.topic(root.id).unwrap().open);
-    store.reopen_topic(root.id, "owner", None).unwrap();
-    let topic = store.topic(root.id).unwrap();
-    assert!(topic.open);
-    assert!(topic.needs("owner").is_none());
-    assert!(topic.waiting_on("owner").is_none());
-}
-
-#[test]
-fn a_reopened_park_waits_on_the_owner_from_the_post_that_tags_it_not_the_root() {
-    let (store, _) = store();
-    let id = ticket(&store, "one", &[]).id;
-    park(&store, id, "ci_failed", "ci red");
-    let root = store.open_park(id).unwrap().unwrap();
-    store
-        .append_event(id, "unparked", &json!({"by": "flywheel"}))
-        .unwrap();
-    store.reopen_topic(root.id, "owner", None).unwrap();
-    let tag = store
-        .new_post_tagged(
-            &NewPost {
-                sender: "flywheel".to_string(),
-                addressee: None,
-                kind: PostKind::Reply,
-                ticket: Some(id),
-                reply_to: Some(root.id),
-                body: "Your call.".to_string(),
-            },
-            &["owner".to_string()],
-        )
-        .unwrap();
-    let topic = store.topic(root.id).unwrap();
-    assert_eq!(topic.waiting_on("owner").map(|post| post.id), Some(tag.id));
 }
 
 #[test]
@@ -879,7 +836,7 @@ fn a_park_with_long_seen_text_keeps_the_post_size_limit() {
 }
 
 #[test]
-fn a_card_the_owner_closed_and_reopened_closes_itself_when_its_cause_ends() {
+fn a_card_shows_resolved_when_its_cause_ends_and_still_takes_posts() {
     let (store, _) = store();
     let key = "host lane-host";
     let post = store
@@ -895,13 +852,31 @@ fn a_card_the_owner_closed_and_reopened_closes_itself_when_its_cause_ends() {
         )
         .unwrap()
         .expect("a new card");
-    store.close_topic(post.id, OWNER, Some("done")).unwrap();
-    assert_eq!(store.open_card(key).unwrap(), None, "closed by the owner");
-    store.reopen_topic(post.id, OWNER, None).unwrap();
-    assert_eq!(store.open_card(key).unwrap(), Some(post.id), "reopened");
+    // The owner cannot resolve it: only its cause ending does.
+    let error = store.resolve_topic(post.id, OWNER, Some("done")).unwrap_err();
+    assert!(error.to_string().contains("a thread never closes"), "{error}");
+    assert_eq!(store.open_card(key).unwrap(), Some(post.id));
     let closed = store.close_card(key, None, "It is back").unwrap();
     assert!(closed.is_some());
-    assert!(!store.topic(post.id).unwrap().open);
+    let topic = store.topic(post.id).unwrap();
+    assert!(!topic.open, "resolved");
+    let last = topic.replies.last().unwrap();
+    assert!(crate::store::resolves(last), "{last:?}");
+    assert_eq!(last.body, "It is back");
+    // A resolved thread is not closed: a post still lands in it.
+    store
+        .new_post(&NewPost {
+            sender: OWNER.into(),
+            addressee: None,
+            kind: PostKind::Post,
+            ticket: None,
+            reply_to: Some(post.id),
+            body: "Thanks".into(),
+        })
+        .unwrap();
+    let topic = store.topic(post.id).unwrap();
+    assert_eq!(topic.replies.len(), 2);
+    assert!(!topic.open, "it stays resolved");
 }
 
 #[test]
@@ -1249,7 +1224,7 @@ fn a_lane_wait_move_replies_in_the_tickets_newest_topic() {
         .new_post(&NewPost {
             sender: "flywheel".to_string(),
             addressee: Some("surveyor".to_string()),
-            kind: PostKind::Note,
+            kind: PostKind::Post,
             ticket: Some(id),
             reply_to: None,
             body: "older".to_string(),
@@ -1259,7 +1234,7 @@ fn a_lane_wait_move_replies_in_the_tickets_newest_topic() {
         .new_post(&NewPost {
             sender: "flywheel".to_string(),
             addressee: Some("surveyor".to_string()),
-            kind: PostKind::Note,
+            kind: PostKind::Post,
             ticket: Some(id),
             reply_to: None,
             body: "newer".to_string(),
@@ -1273,7 +1248,7 @@ fn a_lane_wait_move_replies_in_the_tickets_newest_topic() {
         .into_iter()
         .find(|post| post.body == MOVE_LINE)
         .expect("the move line");
-    assert_eq!(line.kind, PostKind::Reply);
+    assert_eq!(line.kind, PostKind::Post);
     assert_eq!(line.reply_to, Some(root.id));
     assert_eq!(line.topic, Some(root.id));
     assert_eq!(line.ticket, Some(id));
@@ -1293,7 +1268,7 @@ fn a_lane_wait_move_opens_a_topic_when_the_ticket_has_none() {
         .new_post(&NewPost {
             sender: "flywheel".to_string(),
             addressee: Some("surveyor".to_string()),
-            kind: PostKind::Note,
+            kind: PostKind::Post,
             ticket: Some(other),
             reply_to: None,
             body: "elsewhere".to_string(),
@@ -1307,7 +1282,7 @@ fn a_lane_wait_move_opens_a_topic_when_the_ticket_has_none() {
         .into_iter()
         .find(|post| post.body == MOVE_LINE)
         .expect("the move line");
-    assert_eq!(line.kind, PostKind::Note);
+    assert_eq!(line.kind, PostKind::Post);
     assert_eq!(line.ticket, Some(id));
     assert_eq!(line.reply_to, None);
     assert_eq!(line.topic, None);

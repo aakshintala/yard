@@ -222,9 +222,10 @@ fn a_dismissal_needs_only_the_session_even_when_writes_are_signed() {
 fn an_alert_still_owed_through_a_question_counts_once() {
     let (world, phone) = enrolled_with("dismiss-owed", false);
     let one = alert(&world, "stale:1", "A park has waited 4 hours");
+    // A question inside a thread, as one written before t-695 stands.
     world
         .store
-        .new_post(&NewPost {
+        .insert_old_post(&NewPost {
             sender: "yardd".to_string(),
             addressee: Some("owner".to_string()),
             kind: PostKind::Question,

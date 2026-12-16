@@ -1172,7 +1172,7 @@ fn the_token_checks_write_nothing_to_a_live_store() {
     live.new_post(&crate::store::NewPost {
         sender: crate::store::OWNER.to_string(),
         addressee: Some("coordinator".to_string()),
-        kind: crate::store::PostKind::Note,
+        kind: crate::store::PostKind::Post,
         ticket: None,
         reply_to: None,
         body: "live".to_string(),

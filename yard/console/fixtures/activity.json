@@ -1,24 +1,6 @@
 {
   "items": [
     {
-      "at": 1796220360000,
-      "kind": "report",
-      "post": {
-        "at": 1796220360000,
-        "decision": null,
-        "id": 12,
-        "kind": "report",
-        "lines": [
-          "Next free slots: t-55"
-        ],
-        "sender": "flywheel",
-        "ticket": null
-      },
-      "source": "flywheel",
-      "text": null,
-      "ticket": null
-    },
-    {
       "at": 1796219760000,
       "kind": "park",
       "post": null,
@@ -142,12 +124,12 @@
     },
     {
       "at": 1796197200000,
-      "kind": "report",
+      "kind": "alert",
       "post": {
         "at": 1796197200000,
         "decision": null,
         "id": 2,
-        "kind": "report",
+        "kind": "alert",
         "lines": [
           "Nightly backup pushed 03:00",
           "Store 41 MB"

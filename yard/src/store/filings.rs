@@ -420,7 +420,7 @@ impl Store {
             let post = self.new_post(&super::NewPost {
                 sender: super::YARDD.to_string(),
                 addressee: Some(triage.to_string()),
-                kind: super::PostKind::Note,
+                kind: super::PostKind::Post,
                 ticket: Some(id),
                 reply_to: None,
                 body: triage_post(id, &ticket.title),

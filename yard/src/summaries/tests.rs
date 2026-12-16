@@ -43,7 +43,7 @@ impl Harness {
         let new = NewPost {
             sender: "owner".to_string(),
             addressee: Some("flywheel".to_string()),
-            kind: PostKind::Note,
+            kind: PostKind::Post,
             ticket: None,
             reply_to: None,
             body: body.to_string(),
@@ -59,7 +59,7 @@ impl Harness {
         let new = NewPost {
             sender: sender.to_string(),
             addressee: None,
-            kind: PostKind::Reply,
+            kind: PostKind::Post,
             ticket: None,
             reply_to: Some(to),
             body: body.to_string(),
@@ -97,7 +97,7 @@ fn a_job_that_succeeds_stores_its_text_cut_to_600_bytes_and_charges_what_it_used
     assert!(spec.brief.contains("Should the cap be daily?"));
     assert!(
         spec.brief
-            .contains("### flywheel (reply)\n\nYes, by UTC day.")
+            .contains("### flywheel (post)\n\nYes, by UTC day.")
     );
     assert!(h.store.topic_summary(topic).unwrap().pending.is_some());
 
@@ -408,7 +408,6 @@ fn a_job_that_cannot_start_fails_and_keeps_its_reserve() {
 #[test]
 fn the_brief_gives_a_question_its_context_options_arguments_and_recommendation() {
     let h = Harness::new();
-    let topic = h.note("The root");
     let question = serde_json::json!({
         "topic": "yard", "keep_list": false,
         "title": "Which approach should we take?",
@@ -426,11 +425,12 @@ fn the_brief_gives_a_question_its_context_options_arguments_and_recommendation()
         addressee: Some("owner".to_string()),
         kind: PostKind::Question,
         ticket: None,
-        reply_to: Some(topic),
+        reply_to: None,
         body: question.to_string(),
     };
+    // A question is a root to the owner only, so it is its own thread.
     let asked = h.store.new_post(&new).unwrap().id;
-    let text = brief(&h.store, topic, asked).unwrap().text;
+    let text = brief(&h.store, asked, asked).unwrap().text;
     for part in [
         "Which approach should we take?",
         "- Two weeks left",
@@ -449,13 +449,13 @@ fn the_brief_gives_a_question_its_context_options_arguments_and_recommendation()
 fn the_brief_keeps_the_root_and_the_newest_posts_that_fit() {
     let h = Harness::new();
     let topic = h.note("The root");
-    let filler = "x".repeat(6000);
+    let filler = format!("Filler\n{}", "x".repeat(6000));
     for _ in 0..12 {
         h.reply_as("owner", topic, &filler);
     }
     let last = h.reply(topic, "The newest");
     let text = brief(&h.store, topic, last).unwrap().text;
-    assert!(text.starts_with("### owner (note)\n\nThe root"));
+    assert!(text.starts_with("### owner (post)\n\nThe root"));
     assert!(text.contains("earlier posts are left out"));
     assert!(text.trim_end().ends_with("The newest"));
     assert!(text.len() <= BRIEF_MAX_BYTES);
@@ -465,7 +465,7 @@ fn the_brief_keeps_the_root_and_the_newest_posts_that_fit() {
 fn a_long_post_is_sent_whole_and_the_summary_covers_it() {
     let h = Harness::new();
     let topic = h.note("The root");
-    let long = format!("{} Decision: ship it.", "x".repeat(9000));
+    let long = format!("Long\n{} Decision: ship it.", "x".repeat(9000));
     let last = h.reply_as("owner", topic, &long);
     let brief = brief(&h.store, topic, last).unwrap();
     assert!(brief.text.contains("Decision: ship it."));
@@ -476,7 +476,11 @@ fn a_long_post_is_sent_whole_and_the_summary_covers_it() {
 fn a_newest_post_too_long_to_send_leaves_the_summary_stale() {
     let h = Harness::new();
     let topic = h.note("The root");
-    let last = h.reply_as("owner", topic, &"x".repeat(BRIEF_MAX_BYTES));
+    let last = h.reply_as(
+        "owner",
+        topic,
+        &format!("Long\n{}", "x".repeat(BRIEF_MAX_BYTES)),
+    );
     assert_eq!(brief(&h.store, topic, last).unwrap().covered, topic);
     let job = h.press(topic);
     h.jobs.script_text(

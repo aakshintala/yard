@@ -232,7 +232,7 @@ fn the_board_commands_work_direct_and_refuse_what_the_contract_refuses() {
             "x",
         ],
         vec![
-            "--direct", "post", "--from", "owner", "--to", "owner", "--kind", "note",
+            "--direct", "post", "--from", "owner", "--to", "owner", "--kind", "post",
         ],
     ] {
         assert!(
@@ -249,17 +249,17 @@ fn the_board_commands_work_direct_and_refuse_what_the_contract_refuses() {
             "owner",
             "--open-questions",
             "--kind",
-            "note",
+            "post",
         ],
         vec![
-            "--direct", "post", "--from", "all", "--to", "owner", "--kind", "note", "--text", "x",
+            "--direct", "post", "--from", "all", "--to", "owner", "--kind", "post", "--text", "x",
         ],
         vec![
-            "--direct", "post", "--from", "owner", "--to", "owner", "--kind", "note", "--text",
+            "--direct", "post", "--from", "owner", "--to", "owner", "--kind", "post", "--text",
             "  ",
         ],
         vec![
-            "--direct", "post", "--from", "owner", "--to", "owner", "--kind", "note", "--text",
+            "--direct", "post", "--from", "owner", "--to", "owner", "--kind", "post", "--text",
             "x", "--ticket", "t-99",
         ],
         vec![
@@ -329,7 +329,7 @@ fn a_topic_is_replied_to_read_listed_and_closed_through_the_cli() {
         "--from",
         "owner",
         "--kind",
-        "reply",
+        "post",
         "--reply-to",
         "1",
         "--text",
@@ -343,7 +343,7 @@ fn a_topic_is_replied_to_read_listed_and_closed_through_the_cli() {
             "--from",
             "flywheel",
             "--kind",
-            "reply",
+            "post",
             "--reply-to",
             "1",
             "--text",
@@ -435,7 +435,7 @@ fn an_admin_posts_a_file_as_a_role_through_the_socket_under_enforce_on() {
             "--to",
             "owner",
             "--kind",
-            "note",
+            "post",
             "--text",
             "x",
             "--file",

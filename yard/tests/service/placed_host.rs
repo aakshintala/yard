@@ -146,7 +146,7 @@ fn a_lane_token_is_refused_placing_a_thread_and_a_non_keeper_role_places_it() {
     let root = ok(
         "flywheel",
         &[
-            "post", "--from", "flywheel", "--to", "owner", "--kind", "note", "--text", "hi",
+            "post", "--from", "flywheel", "--to", "owner", "--kind", "post", "--text", "hi",
             "--work", "flakes", "--key", "t::a",
         ],
     )
@@ -193,7 +193,7 @@ fn under_on_a_role_marks_a_miss_on_its_own_post_with_its_own_token() {
         .new_post(&yard::store::NewPost {
             sender: "surveyor".to_string(),
             addressee: Some("owner".to_string()),
-            kind: yard::store::PostKind::Note,
+            kind: yard::store::PostKind::Post,
             ticket: None,
             reply_to: None,
             body: "t-4 is done".to_string(),
@@ -228,7 +228,7 @@ fn a_post_with_an_activation_token_is_stamped_and_counted_as_an_unprompted_note(
         .with_routing(world.config().park_routing());
     let surveyor = role_token(&world, "surveyor");
     let args = [
-        "post", "--from", "surveyor", "--to", "owner", "--kind", "note", "--text", "look",
+        "post", "--from", "surveyor", "--to", "owner", "--kind", "post", "--text", "look",
     ];
     let Response::Ok(root) = ask_as(&world, &args, role_uid(), Some(&surveyor)) else {
         panic!("the topic was not opened");
@@ -258,8 +258,8 @@ fn a_post_with_an_activation_token_is_stamped_and_counted_as_an_unprompted_note(
     let post = |token: &str, reply_to: Option<&str>| {
         let mut args = vec!["post", "--from", "coordinator", "--text", "status"];
         match reply_to {
-            Some(root) => args.extend(["--kind", "reply", "--reply-to", root]),
-            None => args.extend(["--kind", "note", "--to", "surveyor"]),
+            Some(root) => args.extend(["--kind", "post", "--reply-to", root]),
+            None => args.extend(["--kind", "post", "--to", "surveyor"]),
         }
         match ask_as(&world, &args, role_uid(), Some(token)) {
             Response::Ok(output) => output.text,
@@ -366,7 +366,7 @@ fn job_wait_is_refused_to_a_role_token_outside_an_activation() {
         .with_routing(world.config().park_routing());
     let opener = role_token(&world, "surveyor");
     let open = [
-        "post", "--from", "surveyor", "--to", "owner", "--kind", "note", "--text", "look",
+        "post", "--from", "surveyor", "--to", "owner", "--kind", "post", "--text", "look",
     ];
     let Response::Ok(root) = ask_as(&world, &open, role_uid(), Some(&opener)) else {
         panic!("the topic was not opened");
@@ -411,7 +411,7 @@ fn a_journal_line_needs_an_activation_token_and_a_role_reads_only_its_own() {
         .with_routing(world.config().park_routing());
     let opener = role_token(&world, "surveyor");
     let open = [
-        "post", "--from", "surveyor", "--to", "owner", "--kind", "note", "--text", "look",
+        "post", "--from", "surveyor", "--to", "owner", "--kind", "post", "--text", "look",
     ];
     let Response::Ok(root) = ask_as(&world, &open, role_uid(), Some(&opener)) else {
         panic!("the topic was not opened");
@@ -483,7 +483,7 @@ fn a_role_searches_and_queries_the_store_and_a_lane_may_not() {
             "--to",
             "owner",
             "--kind",
-            "note",
+            "post",
             "--text",
             "the flaky check again",
         ];
@@ -559,7 +559,7 @@ fn an_improve_token_runs_only_the_runs_writes_and_its_refusals_are_recorded() {
             "--to",
             to,
             "--kind",
-            "note",
+            "post",
             "--text",
             text,
         ])

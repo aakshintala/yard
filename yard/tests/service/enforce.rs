@@ -531,7 +531,7 @@ fn a_role_resumes_another_names_pause_with_a_reason_but_not_the_owners() {
         .read_posts(&PostFilter {
             addressee: "flywheel",
             after: 0,
-            kind: Some(PostKind::Report),
+            kind: Some(PostKind::Post),
             open_questions: false,
         })
         .unwrap();
@@ -543,7 +543,7 @@ fn a_role_resumes_another_names_pause_with_a_reason_but_not_the_owners() {
         reports[0].body
     );
     let mut actions = world.store.posts_since(Timestamp(0)).unwrap();
-    actions.retain(|post| post.kind == PostKind::Action);
+    actions.retain(|post| post.kind == PostKind::Post);
     let last = actions.last().unwrap();
     assert_eq!(
         (last.sender.as_str(), last.body.as_str()),
@@ -559,7 +559,7 @@ fn a_role_resumes_another_names_pause_with_a_reason_but_not_the_owners() {
         .read_posts(&PostFilter {
             addressee: "admin",
             after: 0,
-            kind: Some(PostKind::Report),
+            kind: Some(PostKind::Post),
             open_questions: false,
         })
         .unwrap();

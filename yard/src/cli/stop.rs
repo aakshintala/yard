@@ -28,8 +28,8 @@ pub fn stop_headline(ticket: TicketId, by: &str, why: &str) -> String {
 /// role's `parks` list holds `stopped`; an open `stopped` park keeps its
 /// own taker) that `by` stopped `jobs` of it and
 /// why; nothing when no job was stopped or that role is the stopper.
-/// The post's headline is [`stop_headline`] (the owner's posts carry none);
-/// its body holds the whole of `why`.
+/// The post's first line is [`stop_headline`]; the rest of its body holds
+/// the whole of `why`.
 pub fn report_stop(
     store: &Store,
     ticket: TicketId,
@@ -45,12 +45,11 @@ pub fn report_stop(
         return Ok(());
     }
     let jobs: Vec<String> = jobs.iter().map(ToString::to_string).collect();
-    let headline = (by != OWNER).then(|| stop_headline(ticket, by, why));
     store.new_post_headed(
         &NewPost {
             sender: by.to_string(),
             addressee: Some(taker),
-            kind: PostKind::Report,
+            kind: PostKind::Post,
             ticket: Some(ticket),
             reply_to: None,
             body: format!(
@@ -59,7 +58,7 @@ pub fn report_stop(
             ),
         },
         &[],
-        headline.as_deref(),
+        &stop_headline(ticket, by, why),
     )?;
     Ok(())
 }

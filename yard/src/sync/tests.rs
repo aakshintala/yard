@@ -1106,9 +1106,7 @@ fn text_written_over_after_triage_is_shown_to_triage_and_out_of_briefs() {
             .unwrap()
             .into_iter()
             .filter(|post| {
-                post.headline
-                    .as_deref()
-                    .is_some_and(|headline| headline.starts_with("Outside text replaced on #1"))
+                post.headline().starts_with("Outside text replaced on #1")
             })
             .collect()
     };
@@ -1874,9 +1872,7 @@ fn a_repo_without_import_triage_uses_the_console_triage_role() {
         .unwrap()
         .into_iter()
         .filter(|post| {
-            post.headline
-                .as_deref()
-                .is_some_and(|headline| headline.starts_with("Outside text replaced on #1"))
+            post.headline().starts_with("Outside text replaced on #1")
         })
         .collect();
     assert_eq!(replaced.len(), 1);
@@ -1913,9 +1909,7 @@ fn a_publish_tells_the_console_triage_role_when_the_repo_sets_none() {
         .unwrap()
         .into_iter()
         .filter(|post| {
-            post.headline
-                .as_deref()
-                .is_some_and(|h| h.starts_with("Outside text replaced"))
+            post.headline().starts_with("Outside text replaced")
         })
         .collect();
     assert_eq!(told.len(), 1);

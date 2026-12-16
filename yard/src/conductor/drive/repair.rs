@@ -519,7 +519,7 @@ impl Conductor<'_> {
         Ok(NewPost {
             sender: REPORT_SENDER.to_string(),
             addressee: Some(self.store.park_taker("merge_conflict", ticket.id)?),
-            kind: PostKind::Report,
+            kind: PostKind::Post,
             ticket: Some(ticket.id),
             reply_to: None,
             body,

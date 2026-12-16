@@ -3,10 +3,11 @@
 use super::*;
 
 impl Store {
-    /// Record a press of a button: an `action` post from `by` (`owner` for
-    /// the console) to `all`, about `ticket` when the press named one, whose
-    /// body and headline are `line`, one plain line saying what the press
-    /// did.
+    /// Record a press of a button: a `post` from `by` (`owner` for the
+    /// console) to `all`, about `ticket` when the press named one, whose
+    /// body is `line`, one plain line saying what the press did. It starts
+    /// no thread: it is a record of the press, as an `action` post was
+    /// before t-695.
     pub fn action_post(
         &self,
         by: &str,
@@ -21,42 +22,64 @@ impl Store {
         if let Some(ticket) = ticket {
             self.ticket(ticket)?;
         }
-        let post = self.insert_post(Post {
-            id: 0,
-            at: self.now(),
-            sender: by.to_string(),
-            addressee: "all".to_string(),
-            kind: PostKind::Action,
-            ticket,
-            reply_to: None,
-            body: line.to_string(),
-            topic: None,
-            tags: Vec::new(),
-            decision: None,
-            headline: Some(line.to_string()),
-            detail: None,
+        let post = self.insert_row(
+            Post {
+                id: 0,
+                at: self.now(),
+                sender: by.to_string(),
+                addressee: "all".to_string(),
+                kind: PostKind::Post,
+                ticket,
+                reply_to: None,
+                body: line.to_string(),
+                topic: None,
+                tags: Vec::new(),
+                decision: None,
+                detail: None,
             card: None,
             card_text: None,
             card_answer: None,
-        })?;
+            },
+            false,
+        )?;
         if let Some(tx) = tx {
             tx.commit()?;
         }
         Ok(post)
     }
 
-    /// The headline stored with a post: `None` for a kind that carries none.
-    pub fn post_headline(&self, id: i64) -> Result<Option<String>, StoreError> {
-        let headline = self
-            .conn
-            .query_row("SELECT headline FROM posts WHERE id = ?1", [id], |row| {
-                row.get(0)
-            })
-            .optional()?;
-        Ok(headline.flatten())
+    /// Write `new` as a row past the board's rules, as a post written before
+    /// t-695 may stand: a question inside a thread, say. For the tests of
+    /// such old rows.
+    #[cfg(test)]
+    pub fn insert_old_post(&self, new: &NewPost) -> Result<Post, StoreError> {
+        let topic = match new.reply_to {
+            Some(id) => Some(self.post(id)?.topic.unwrap_or(id)),
+            None => None,
+        };
+        self.insert_row(
+            Post {
+                id: 0,
+                at: self.now(),
+                sender: new.sender.clone(),
+                addressee: new.addressee.clone().unwrap_or_else(|| "all".to_string()),
+                kind: new.kind,
+                ticket: new.ticket,
+                reply_to: new.reply_to,
+                body: new.body.clone(),
+                topic,
+                tags: Vec::new(),
+                decision: None,
+                detail: None,
+                card: None,
+                card_text: None,
+                card_answer: None,
+            },
+            true,
+        )
     }
 
-    /// The store with `redactor` run over every post's body and headline
+    /// The store with `redactor` run over every post's body
     /// before it is stored.
     pub fn with_redactor(mut self, redactor: Known) -> Store {
         self.redactor = Some(redactor);
@@ -194,24 +217,32 @@ impl Store {
     }
 
     /// Insert `post`, ignoring its id, and return it with the id given. Its
-    /// body and headline go through the redactor first, whoever wrote it.
+    /// body goes through the redactor first, whoever wrote it.
     pub(in crate::store) fn insert_post(&self, post: Post) -> Result<Post, StoreError> {
+        self.insert_row(post, true)
+    }
+
+    /// [`Store::insert_post`] for a post that opens no thread whatever its
+    /// kind: a standup's summary, which asks nothing.
+    pub(in crate::store) fn insert_unrooted(&self, post: Post) -> Result<Post, StoreError> {
+        self.insert_row(post, false)
+    }
+
+    /// [`Store::insert_post`]; a post of a kind that opens a thread opens
+    /// one only when `roots`.
+    fn insert_row(&self, post: Post, roots: bool) -> Result<Post, StoreError> {
         let post = Post {
             body: self.redacted_body(post.kind, &post.body),
-            headline: post
-                .headline
-                .as_deref()
-                .map(|headline| self.redacted(headline)),
             detail: post.detail.as_deref().map(|detail| self.redacted(detail)),
             ..post
         };
         let decision = post.decision.as_ref();
         let id: i64 = self.conn.query_row(
             "INSERT INTO posts (at, sender, addressee, kind, ticket, reply_to, body, topic, tags, cc,
-                                headline, reach, repo, doc, doc_ticket, replaces, quiet, activation,
+                                reach, repo, doc, doc_ticket, replaces, quiet, activation,
                                 detail, lane, major)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18,
-                     ?19, ?20, ?21)
+                     ?19, ?20)
              RETURNING id",
             params![
                 post.at.0,
@@ -225,7 +256,6 @@ impl Store {
                 serde_json::to_string(&post.tags)?,
                 // `cc` and `quiet` are kept for posts written before t-696.
                 "[]",
-                post.headline,
                 decision.map(|reach| reach.reach.word()),
                 decision.and_then(|reach| reach.repo.as_deref()),
                 decision.and_then(|reach| reach.doc.as_deref()),
@@ -251,7 +281,9 @@ impl Store {
         // to the owner is a root, and so is one from `yardd` to a role
         // (console-api.md Amendment 15). A root to `all` subscribes only its
         // writer, and `yardd`, which reads nothing, is never subscribed.
-        let root = post.topic.is_none()
+        let root = roots
+            && post.topic.is_none()
+            && (post.kind != PostKind::Post || post.reply_to.is_none())
             && (post.kind.opens_topic()
                 || post.kind == PostKind::Decision
                 || (post.kind == PostKind::Alert
@@ -268,12 +300,12 @@ impl Store {
             }
         }
         // Posting in a thread subscribes its writer, and a tag the name it
-        // tags (console-api.md, The board, Subscriptions). An `event`, a
-        // close and `yardd`'s own replies subscribe no one: closing a thread
-        // is not joining it.
+        // tags (console-api.md, The board, Subscriptions). An `event` and
+        // `yardd`'s own replies subscribe no one: resolving a thread is not
+        // joining it.
         let thread = post.topic.or(root.then_some(id));
         if let Some(thread) = thread {
-            let writes = !matches!(post.kind, PostKind::Event | PostKind::Closed)
+            let writes = post.kind != PostKind::Event
                 && post.sender != super::super::commitments::YARDD;
             if writes {
                 self.subscribe(thread, &post.sender)?;
@@ -298,7 +330,7 @@ impl Store {
     /// One post by id, unfiltered.
     pub fn post(&self, id: i64) -> Result<Post, StoreError> {
         let post = self.conn.query_row(
-            &format!("SELECT {COLUMNS} FROM posts WHERE id = ?1"),
+            &format!("SELECT {COLUMNS} FROM posts WHERE id = ?1 AND kind <> 'closed'"),
             [id],
             row_post,
         );
@@ -309,8 +341,9 @@ impl Store {
         }
     }
 
-    /// The posts a filter selects, oldest first. A question is open while
-    /// its topic is. A name gets a post it did not write when (console-api.md,
+    /// The posts a filter selects, oldest first, leaving out the `closed`
+    /// rows threads had before t-695. An open question is one to the owner
+    /// that is not answered and whose thread `yardd` has not resolved. A name gets a post it did not write when (console-api.md,
     /// The board, "Who gets a post"): the post is in a thread the name is
     /// subscribed to; it is a thread's root addressed to `all`, or one the
     /// name is subscribed to; or it is in no thread and addressed to the
@@ -331,7 +364,7 @@ impl Store {
         };
         let mut statement = self.conn.prepare(&format!(
             "SELECT p.id, p.at, p.sender, p.addressee, p.kind, p.ticket, p.reply_to, p.body, p.topic,
-                    p.tags, p.cc, p.headline, p.reach, p.repo, p.doc, p.doc_ticket, p.replaces,
+                    p.tags, p.cc, p.reach, p.repo, p.doc, p.doc_ticket, p.replaces,
                     p.quiet, p.detail, p.card, p.card_text, p.card_answer, p.major
              FROM posts p
              WHERE (CASE WHEN ?1 = 'all' THEN p.addressee = 'all'
@@ -347,12 +380,10 @@ impl Store {
                     ELSE p.addressee IN (?1, 'all')
                     END)
                AND p.id > ?2
+               AND p.kind <> 'closed'
                AND (?3 IS NULL OR p.kind = ?3)
-               AND (?4 = 0 OR (CASE WHEN p.topic IS NULL
-                    THEN NOT EXISTS (SELECT 1 FROM posts c WHERE c.topic = p.id AND {CLOSES})
-                    ELSE NOT EXISTS (SELECT 1 FROM posts a WHERE a.kind = 'answer' AND a.reply_to = p.id)
-                         AND NOT EXISTS (SELECT 1 FROM posts c WHERE c.topic = p.topic AND {CLOSES})
-                    END))
+               AND (?4 = 0 OR (p.topic IS NULL AND p.addressee = 'owner'
+                    AND NOT EXISTS (SELECT 1 FROM posts c WHERE c.topic = p.id AND {CLOSES})))
              ORDER BY p.id"
         ))?;
         let rows = statement.query_map(
@@ -482,12 +513,13 @@ impl Store {
     ) -> Result<Vec<Post>, StoreError> {
         let mut statement = self.conn.prepare(
             "SELECT p.id, p.at, p.sender, p.addressee, p.kind, p.ticket, p.reply_to, p.body, p.topic,
-                    p.tags, p.cc, p.headline, p.reach, p.repo, p.doc, p.doc_ticket, p.replaces,
+                    p.tags, p.cc, p.reach, p.repo, p.doc, p.doc_ticket, p.replaces,
                     p.quiet, p.detail, p.card, p.card_text, p.card_answer, p.major
              FROM posts p
-             WHERE (?1 IS NOT NULL AND (p.ticket = ?1
+             WHERE ((?1 IS NOT NULL AND (p.ticket = ?1
                     OR p.topic IN (SELECT id FROM posts WHERE ticket = ?1)))
-                OR (?2 IS NOT NULL AND COALESCE(p.topic, p.id) = ?2)
+                OR (?2 IS NOT NULL AND COALESCE(p.topic, p.id) = ?2))
+               AND p.kind <> 'closed'
              ORDER BY p.id DESC",
         )?;
         let rows = statement.query_map(params![ticket.map(|t| t.0), topic], row_post)?;
@@ -497,7 +529,7 @@ impl Store {
     /// Every post with an id above `id`, oldest first.
     pub fn posts_after(&self, id: i64) -> Result<Vec<Post>, StoreError> {
         let mut statement = self.conn.prepare(&format!(
-            "SELECT {COLUMNS} FROM posts WHERE id > ?1 ORDER BY id"
+            "SELECT {COLUMNS} FROM posts WHERE id > ?1 AND kind <> 'closed' ORDER BY id"
         ))?;
         let rows = statement.query_map([id], row_post)?;
         Ok(rows.collect::<Result<_, _>>()?)
@@ -515,7 +547,7 @@ impl Store {
     /// Every post from `since` on, whoever it is for, oldest first.
     pub fn posts_since(&self, since: Timestamp) -> Result<Vec<Post>, StoreError> {
         let mut statement = self.conn.prepare(&format!(
-            "SELECT {COLUMNS} FROM posts WHERE at >= ?1 ORDER BY id"
+            "SELECT {COLUMNS} FROM posts WHERE at >= ?1 AND kind <> 'closed' ORDER BY id"
         ))?;
         let rows = statement.query_map([since.0], row_post)?;
         Ok(rows.collect::<Result<_, _>>()?)

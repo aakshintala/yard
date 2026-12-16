@@ -222,7 +222,7 @@ fn every_post_is_refused_to_a_lane_under_every_enforce() {
         "--to",
         "lane",
         "--kind",
-        "note",
+        "post",
         "--ticket",
         "t-1",
         "--text",
@@ -232,7 +232,7 @@ fn every_post_is_refused_to_a_lane_under_every_enforce() {
     row(&note, &facts, "yyyyy----");
     assert!(always_applied(&command(&note)));
     let other = [
-        "post", "--from", "surveyor", "--to", "flywheel", "--kind", "note", "--text", "x",
+        "post", "--from", "surveyor", "--to", "flywheel", "--kind", "post", "--text", "x",
     ];
     row(&other, &facts, "yyyyy----");
     // A post to a role is a lane's refusal alone, which `Server::refuse`
@@ -522,7 +522,7 @@ fn every_row_of_the_table_for_every_column() {
     ])));
     row(
         &[
-            "post", "--from", "x", "--to", "all", "--kind", "note", "--text", "T",
+            "post", "--from", "x", "--to", "all", "--kind", "post", "--text", "T",
         ],
         &facts,
         "yyyyy----",
@@ -539,7 +539,7 @@ fn every_row_of_the_table_for_every_column() {
     row(&["export", "--topic", "1"], &facts, "yyyyyy---");
     assert!(!always_applied(&command(&["export", "--topic", "1"])));
     row(&["wait", "--for", "x", "--after", "0"], &facts, "yyyyyy---");
-    row(&["close", "1", "--by", "x"], &facts, "yyyyy----");
+    row(&["resolve", "1", "--by", "x"], &facts, "yyyyy----");
     // Pieces of work and streams: a role or the owner, never a lane.
     row(&["work", "list"], &facts, "yyyyyyyy-");
     let open = ["work", "open", "--name", "N", "--slug", "n", "--scope", "S"];
@@ -672,9 +672,9 @@ fn the_rows_the_later_designs_added() {
         &facts,
         "yyyyy----",
     );
-    // A lane: `read` and `wait`, never `post` or `close`, whatever the
+    // A lane: `read` and `wait`, never `post` or `resolve`, whatever the
     // post's kind.
-    for kind in ["note", "question", "report", "decision"] {
+    for kind in ["post", "question", "alert", "decision"] {
         let post = [
             "post", "--from", "x", "--to", "all", "--kind", kind, "--text", "T",
         ];
@@ -688,7 +688,7 @@ fn the_rows_the_later_designs_added() {
         "--reply-to",
         "1",
         "--kind",
-        "reply",
+        "post",
         "--text",
         "T",
     ];
@@ -697,7 +697,7 @@ fn the_rows_the_later_designs_added() {
     row(&["topic", "subscribe", "1"], &facts, "yyyyy----");
     row(&["topic", "unsubscribe", "1"], &facts, "yyyyy----");
     row(&["read", "--for", "x"], &facts, "yyyyyy---");
-    row(&["close", "1", "--by", "x"], &facts, "yyyyy----");
+    row(&["resolve", "1", "--by", "x"], &facts, "yyyyy----");
     // Lists are open to everyone.
     row(
         &["commitment", "list", "--role", "flywheel"],
@@ -1230,7 +1230,7 @@ fn a_role_named_only_in_the_config_holds_every_role_command() {
         &["ack", "t-1"],
         &["answer", "t-1", "--text", "A"],
         &[
-            "post", "--from", "x", "--to", "all", "--kind", "note", "--text", "T",
+            "post", "--from", "x", "--to", "all", "--kind", "post", "--text", "T",
         ],
     ] {
         assert_eq!(

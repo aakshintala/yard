@@ -35,7 +35,7 @@ fn propose(world: &World, diff: &str) -> String {
 /// [`propose`] with `more` flags, such as `--ticket`.
 fn propose_on(world: &World, diff: &str, more: &[&str]) -> String {
     // `--text=`: a diff's first line starts with dashes.
-    let text = format!("--text={diff}");
+    let text = format!("--text=Add a standing rule\n{diff}");
     let mut args = vec![
         "post",
         "--from",
@@ -44,8 +44,6 @@ fn propose_on(world: &World, diff: &str, more: &[&str]) -> String {
         "switchyard",
         "--kind",
         "decision",
-        "--headline",
-        "Add a standing rule",
         &text,
     ];
     args.extend(more);
@@ -60,11 +58,9 @@ fn ratify(world: &World, decision: &str) -> i64 {
         "--from",
         "switchyard",
         "--kind",
-        "reply",
+        "post",
         "--reply-to",
         decision,
-        "--headline",
-        "Ratified",
         "--text",
         &text,
     ]);
@@ -276,7 +272,7 @@ fn a_charter_edit_to_the_owner_is_posted_and_is_never_applied() {
     let world = charted("charter-owner");
     let diff =
         "--- a/charter.md\n+++ b/charter.md\n@@ -7,1 +7,2 @@\n - Its own lane.\n+- Every merge.\n";
-    let text = format!("--text={diff}");
+    let text = format!("--text=Widen what flywheel decides\n{diff}");
     let post = world.value(&[
         "post",
         "--from",
@@ -285,8 +281,6 @@ fn a_charter_edit_to_the_owner_is_posted_and_is_never_applied() {
         "owner",
         "--kind",
         "decision",
-        "--headline",
-        "Widen what flywheel decides",
         &text,
     ]);
     assert_eq!(post["addressee"], "owner");
@@ -314,8 +308,6 @@ fn a_decision_a_standing_replacement_cancelled_is_refused() {
         "decision",
         "--ticket",
         &ticket,
-        "--headline",
-        "Drop the rule",
         "--replaces",
         &format!("P-{decision}"),
         "--text",

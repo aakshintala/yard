@@ -8,7 +8,7 @@ fn note(sender: &str, to: &str) -> NewPost {
     NewPost {
         sender: sender.to_string(),
         addressee: Some(to.to_string()),
-        kind: PostKind::Note,
+        kind: PostKind::Post,
         ticket: None,
         reply_to: None,
         body: "hello".to_string(),
@@ -18,20 +18,10 @@ fn note(sender: &str, to: &str) -> NewPost {
 fn reply(sender: &str, reply_to: i64) -> NewPost {
     NewPost {
         addressee: None,
-        kind: PostKind::Reply,
+        kind: PostKind::Post,
         reply_to: Some(reply_to),
         body: "noted".to_string(),
         ..note(sender, "all")
-    }
-}
-
-fn question(sender: &str, to: &str, reply_to: Option<i64>) -> NewPost {
-    NewPost {
-        kind: PostKind::Question,
-        reply_to,
-        body: r#"{"topic":"t","keep_list":false,"title":"?","context":[],"options":[],"recommendation":"r"}"#
-            .to_string(),
-        ..note(sender, to)
     }
 }
 
@@ -100,12 +90,6 @@ fn starting_being_the_addressee_posting_and_a_tag_subscribe() {
         subscribed(&store, root),
         names(&["design", "flywheel", OWNER, "surveyor", "switchyard"])
     );
-    // A question in the thread subscribes its addressee.
-    let other = store.new_post(&note("surveyor", "design")).unwrap().id;
-    store
-        .new_post(&question("surveyor", OWNER, Some(other)))
-        .unwrap();
-    assert!(store.is_subscribed(other, OWNER).unwrap());
     // A root to `all` subscribes only its writer.
     let all = store.new_post(&note("surveyor", "all")).unwrap().id;
     assert_eq!(subscribed(&store, all), names(&["surveyor"]));
@@ -281,14 +265,24 @@ fn the_migration_subscribes_each_member_but_a_muted_one_and_drops_topic_members(
 }
 
 #[test]
-fn a_question_in_a_thread_to_a_new_subscriber_with_no_budget_is_stored_and_starts_nothing() {
+fn a_post_in_a_thread_with_a_subscriber_with_no_budget_is_stored_and_starts_nothing() {
     let (store, _) = store();
     let store = store.with_routing(routing());
     let root = store.new_post(&note("surveyor", "switchyard")).unwrap().id;
     assert!(!store.is_subscribed(root, "flywheel").unwrap());
-    let asked = store
-        .new_post(&question("surveyor", "flywheel", Some(root)))
+    // Only the owner tags a role with no daily budget, and starts it.
+    let tagged = store
+        .new_post_tagged(&reply(OWNER, root), &names(&["flywheel"]))
         .unwrap();
+    assert!(
+        starts(&store, &tagged).contains(&PostActivation::Starts("flywheel".into())),
+        "{:?}",
+        starts(&store, &tagged)
+    );
+    assert!(store.is_subscribed(root, "flywheel").unwrap());
+    // A role's post in the thread is stored and starts the subscribers but
+    // flywheel, which it counts as unstarted.
+    let asked = store.new_post(&reply("surveyor", root)).unwrap();
     assert_eq!(
         starts(&store, &asked),
         [
@@ -296,12 +290,7 @@ fn a_question_in_a_thread_to_a_new_subscriber_with_no_budget_is_stored_and_start
             PostActivation::Starts("switchyard".into())
         ]
     );
-    assert!(store.is_subscribed(root, "flywheel").unwrap());
-    // The same question once flywheel is subscribed behaves the same; each
-    // post starts the thread's other subscribers too.
-    let again = store
-        .new_post(&question("switchyard", "flywheel", Some(root)))
-        .unwrap();
+    let again = store.new_post(&reply("switchyard", root)).unwrap();
     assert_eq!(
         starts(&store, &again),
         [

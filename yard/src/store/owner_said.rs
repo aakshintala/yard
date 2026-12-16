@@ -290,13 +290,13 @@ impl Store {
                     &NewPost {
                         sender: said.recorded_by.to_string(),
                         addressee: Some(said.recorded_by.to_string()),
-                        kind: PostKind::Note,
+                        kind: PostKind::Post,
                         ticket: None,
                         reply_to: None,
                         body: format!("The owner said: \"{}\"", said.text),
                     },
                     &[],
-                    Some(title),
+                    title,
                 )?;
                 // The thread holds the owner's words to confirm: the owner
                 // is subscribed, so its record reaches them.
@@ -538,7 +538,7 @@ impl Store {
         let mut card =
             super::cards::recorded_answer_card(said.recorded_by, text, said.said_at, now);
         card.detail = Some(decision.name());
-        self.write_card(PostKind::Report, super::posts::OWNER, ticket, None, &card)?;
+        self.write_card(PostKind::Post, super::posts::OWNER, ticket, None, &card)?;
         if let Some(root) = &root {
             let body = format!("{} recorded your answer: \"{text}\"", said.recorded_by);
             self.topic_event(root, None, body)?;
@@ -939,7 +939,7 @@ impl Store {
                 ),
             },
             &[],
-            Some(RETRACTED_HEADLINE),
+            RETRACTED_HEADLINE,
         )?;
         if let Some(topic) = decision.topic {
             let root = self.post(topic)?;
@@ -1022,7 +1022,7 @@ mod tests {
             .record_owner_said(&said(Some(id), None, store.now()))
             .unwrap();
         let reports = store.posts_since(Timestamp(0)).unwrap();
-        let report = reports.iter().find(|p| p.kind == PostKind::Report).unwrap();
+        let report = reports.iter().find(|p| p.kind == PostKind::Post).unwrap();
         assert_eq!(
             (report.sender.as_str(), report.addressee.as_str()),
             (YARDD, "owner")
@@ -1031,8 +1031,8 @@ mod tests {
         assert!(report.body.contains("\"Yes, install it.\""));
         assert_eq!(report.topic, None);
         assert_eq!(
-            report.headline.as_deref(),
-            Some("Surveyor recorded an answer as yours")
+            report.headline(),
+            "Surveyor recorded an answer as yours"
         );
     }
 
@@ -1470,8 +1470,9 @@ mod tests {
 
         // Two answers in one topic: the root question's answer, later, holds.
         let root = question(&store, None);
+        // A question inside a thread, as one written before t-695 stands.
         let nested = store
-            .new_post(&NewPost {
+            .insert_old_post(&NewPost {
                 sender: "surveyor".into(),
                 addressee: Some("owner".into()),
                 kind: PostKind::Question,

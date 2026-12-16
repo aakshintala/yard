@@ -62,17 +62,10 @@ fn without_events(mut topic: Topic) -> Topic {
     topic
 }
 
-/// The post that closed a closed topic: its last `closed` post or answer,
-/// as nothing but an `event` follows a close.
+/// The post that settled a settled topic: its last answer to the root, or
+/// `yardd`'s event resolving it, which a reader without events still has.
 fn closing(topic: &Topic) -> Option<&Post> {
-    match topic.open {
-        true => None,
-        false => topic
-            .replies
-            .iter()
-            .rev()
-            .find(|post| matches!(post.kind, PostKind::Closed | PostKind::Answer)),
-    }
+    topic.settled_by.as_ref()
 }
 
 fn last_at(topic: &Topic) -> Timestamp {
@@ -731,7 +724,7 @@ fn thread_summary(store: &Store, roles: &[&str], thread: &Thread) -> Result<Valu
         "closed_at": closing.map(|post| post.at.0),
         "closed_by": closing.map(|post| post.sender.clone()),
         "work": thread.work.as_ref().map(|work| work.slug.clone()),
-        "headline": last.headline,
+        "headline": last.headline(),
         "subscribers": topic.subscribers,
         "root_tags": topic.root.tags,
         "triage_note": thread.triage_note,
@@ -853,10 +846,11 @@ fn quote_json(post: &Post, topic: &Topic, quotes: &HashMap<i64, i64>) -> Value {
         return Value::Null;
     };
     let text = text_of(quoted);
-    let line = quoted
-        .headline
-        .as_deref()
-        .unwrap_or_else(|| first_line(&text));
+    let headline = quoted.headline();
+    let line = match headline.is_empty() {
+        true => first_line(&text),
+        false => headline.as_str(),
+    };
     json!({
         "id": quoted.id,
         "sender": quoted.sender,
@@ -889,7 +883,7 @@ fn post_json(
         "sender": post.sender,
         "kind": post.kind.word(),
         "text": text_of(post),
-        "headline": post.headline,
+        "headline": post.headline(),
         "tags": post.tags,
         "reply_to": post.reply_to,
         "quote": quote_json(post, topic, quotes),
@@ -1318,11 +1312,7 @@ mod tests {
         let new = NewPost {
             sender: sender.to_string(),
             addressee: reply_to.is_none().then(|| to.to_string()),
-            kind: if reply_to.is_some() {
-                PostKind::Reply
-            } else {
-                PostKind::Note
-            },
+            kind: PostKind::Post,
             ticket: None,
             reply_to,
             body: "Text.".to_string(),
@@ -1519,7 +1509,7 @@ mod tests {
         let reply = NewPost {
             sender: OWNER.to_string(),
             addressee: None,
-            kind: PostKind::Reply,
+            kind: PostKind::Post,
             ticket: Some(ticket),
             reply_to: Some(root.id),
             body: "Go on.".to_string(),
@@ -1726,7 +1716,7 @@ mod tests {
             (json!("working"), json!("has_it"))
         );
         // A closed thread has none.
-        store.close_topic(other, OWNER, None).unwrap();
+        store.resolve_topic(other, "yardd", None).unwrap();
         let after = nav(&store, &ROLES, false).unwrap()["direct"].clone();
         assert_eq!(
             after
@@ -1759,13 +1749,13 @@ mod tests {
     #[test]
     fn a_reply_counts_the_roles_still_owing_from_an_earlier_post() {
         let (store, _clock) = store();
-        // An unanswered question to flywheel, then the owner's reply to all
-        // that tags switchyard: both owe, so both must pick it up.
+        // A thread to flywheel, then the owner's reply to all that tags
+        // switchyard: both owe, so both must pick it up.
         let root = store
             .new_post(&NewPost {
                 sender: "switchyard".to_string(),
                 addressee: Some("flywheel".to_string()),
-                kind: PostKind::Question,
+                kind: PostKind::Post,
                 ticket: None,
                 reply_to: None,
                 body: "Which?".to_string(),
