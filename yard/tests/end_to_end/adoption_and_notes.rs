@@ -587,7 +587,7 @@ fn a_commit_made_just_after_an_adoption_is_moved_checked_and_reviewed_before_the
 fn parked_ci_failed(world: &World) -> TicketId {
     let ticket = world.ticket(TicketKind::Task, &[]);
     rerun_then(world, ticket, 1, "c1", CheckState::Pending);
-    let failed = FakeGitHub::snapshot_at(&sha("c1"), CheckState::Failed, 2);
+    let failed = failed_not_actions("c1");
     world.github.set_pr(PrNumber(1), failed).unwrap();
     let Outcome::Park(report) = world.run(ticket).outcome else {
         panic!("expected a park");
