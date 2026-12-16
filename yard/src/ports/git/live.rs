@@ -94,6 +94,11 @@ pub const GLOBAL_CONFIG: &str = ".yard-git/config";
 /// no lane token's.
 const ALLOWED_PROTOCOLS: &str = "file:https";
 
+/// The file in a worktree's own git dir that holds the save a reroot kept
+/// aside for the next job (`restore_saved`). Never in the tree, so no
+/// commit or save takes it, and it goes with the worktree.
+const KEPT_SAVE: &str = "yard-kept-save";
+
 /// Where a worktree is made while saved files are laid over it, beside its
 /// real path, which it takes by a move once they are.
 fn restoring(path: &Path) -> PathBuf {
