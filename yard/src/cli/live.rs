@@ -77,6 +77,8 @@ pub fn live_ports(
         second_review: None,
         flake: Default::default(),
         file_flake_tickets: true,
+        ci_verdict: None,
+        ci_test_jobs: Vec::new(),
         lanes: None,
         builds: None,
         build_mem_gb: 0,
