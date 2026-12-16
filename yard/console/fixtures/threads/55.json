@@ -15,10 +15,9 @@
   "last": "One sighting so far. Watching it.",
   "closed_at": null,
   "closed_by": null,
-  "muted": false,
   "work": "flaky-tests",
   "headline": "One sighting so far. Watching it.",
-  "members": [
+  "subscribers": [
     "flywheel"
   ],
   "root_tags": [],
@@ -41,7 +40,6 @@
       "card_answer": null,
       "headline": "One sighting so far. Watching it.",
       "tags": [],
-      "cc": [],
       "reply_to": null,
       "quote": null,
       "question": null,

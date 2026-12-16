@@ -564,7 +564,7 @@ pub(super) mod tests {
                 Screen::Setting(s) => !s.busy,
                 Screen::Passkey(p) => !p.busy,
                 Screen::Act(a) => !a.busy && !a.reading,
-                Screen::Section(s) => !s.busy,
+                Screen::Section(s) => !s.cards.sending(),
                 _ => true,
             })
         });
@@ -932,22 +932,30 @@ pub(super) mod tests {
     #[test]
     fn not_what_i_said_asks_before_it_takes_an_answer_back() {
         let fake = Arc::new(Fake::console());
-        fake.answer_writes(200, r#"{"ok":true,"text":"It no longer counts","reparked":null}"#);
+        // After the write the console reports the answer taken back.
+        let mut after: Value = serde_json::from_str(crate::fixtures::system::SYSTEM).unwrap();
+        after["recorded_answers"][0]["state"] = json!("retracted");
+        fake.after_write("/api/system", after.to_string());
         let mut rt = settings(&fake);
         reach(&mut rt, "settings-answers");
         click(&mut rt, "settings-answers");
-        assert!(!has(&rt, "retract-D-P412-1"), "a retracted answer has no button");
-        click(&mut rt, "retract-D-131-1");
+        settled(&mut rt);
+        assert!(!has(&rt, "confirm-D-P412-1-no"), "a retracted answer has no button");
+        click(&mut rt, "confirm-D-131-1-no");
         assert!(fake.written().is_empty(), "the first press only asks");
-        assert!(has(&rt, "retract-ask-D-131-1"));
+        assert!(has(&rt, "confirm-send-D-131-1"));
         compare(&mut rt, "section-answers-confirm-phone");
-        click(&mut rt, "retract-cancel-D-131-1");
-        assert!(!has(&rt, "retract-ask-D-131-1") && fake.written().is_empty());
-        click(&mut rt, "retract-D-131-1");
-        click(&mut rt, "retract-confirm-D-131-1");
+        click(&mut rt, "confirm-cancel-D-131-1");
+        assert!(!has(&rt, "confirm-send-D-131-1") && fake.written().is_empty());
+        click(&mut rt, "confirm-D-131-1-no");
+        click(&mut rt, "confirm-send-D-131-1");
         settled(&mut rt);
         assert_eq!(sent(&fake), [(format!("{KEPT}/api/decisions/D-131-1/retract"), json!({}))]);
-        assert!(texts(&rt).contains(&"It no longer counts".to_owned()));
+        // The outcome: the read after the write draws the card with its "Not what I said" tag
+        // and no button, no second press and no error.
+        assert!(!has(&rt, "confirm-send-D-131-1") && !has(&rt, "confirm-error"));
+        assert!(!has(&rt, "confirm-D-131-1-no"), "a retracted answer has no button");
+        assert!(texts(&rt).contains(&"Not what I said".to_owned()), "{:?}", texts(&rt));
     }
 
     #[test]
@@ -1360,8 +1368,9 @@ pub(super) mod tests {
         click(&mut rt, "back");
         reach(&mut rt, "settings-answers");
         click(&mut rt, "settings-answers");
-        click(&mut rt, "retract-D-131-1");
-        click(&mut rt, "retract-confirm-D-131-1");
+        settled(&mut rt);
+        click(&mut rt, "confirm-D-131-1-no");
+        click(&mut rt, "confirm-send-D-131-1");
         sheet_open(&mut rt);
     }
 

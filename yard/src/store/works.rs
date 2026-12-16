@@ -492,8 +492,6 @@ impl Store {
             body,
             topic: Some(root.id),
             tags: Vec::new(),
-            cc: Vec::new(),
-            quiet: false,
             detail: None,
             card: None,
             card_text: None,
@@ -576,7 +574,7 @@ mod tests {
         slug: &str,
         key: Option<&str>,
     ) -> Result<Post, StoreError> {
-        store.new_post_placed(&note(from, "owner"), &[], &[], Some(slug), key)
+        store.new_post_placed(&note(from, "owner"), &[], Some(slug), key)
     }
 
     #[test]
@@ -650,7 +648,7 @@ mod tests {
         };
         let thread_in = |id, slug: &str| {
             store
-                .new_post_placed(&about(id), &[], &[], Some(slug), None)
+                .new_post_placed(&about(id), &[], Some(slug), None)
                 .unwrap()
         };
         let alert = |id: Option<crate::types::TicketId>| {
@@ -730,7 +728,7 @@ mod tests {
             body: "R".into(),
         };
         refused(
-            store.new_post_placed(&reply, &[], &[], Some("design"), None),
+            store.new_post_placed(&reply, &[], Some("design"), None),
             "--work is valid only on a topic root",
         );
         // Nothing was written by the refusals.
@@ -823,7 +821,7 @@ mod tests {
             "a key belongs to a stream's thread",
         );
         refused(
-            store.new_post_placed(&note("flywheel", "owner"), &[], &[], None, Some("k")),
+            store.new_post_placed(&note("flywheel", "owner"), &[], None, Some("k")),
             "a key belongs to a stream's thread",
         );
         // Closed, the key is free again.
@@ -854,11 +852,10 @@ mod tests {
         let back = store.place_topic(root.id, None, "owner").unwrap();
         assert_eq!(back.body, "Moved from The design to General by owner");
         assert_eq!(store.work_of(root.id).unwrap(), None);
-        // The event makes no one owe: the note still waits on surveyor.
-        assert_eq!(
-            store.topic(root.id).unwrap().owes.as_deref(),
-            Some("surveyor")
-        );
+        // The event waits on no one: the note still waits on surveyor.
+        let topic = store.topic(root.id).unwrap();
+        assert!(topic.waiting_on("surveyor").is_some());
+        assert!(topic.waiting_on("owner").is_none());
         // A closed thread is not placed.
         store.close_topic(root.id, "owner", None).unwrap();
         refused(
@@ -906,13 +903,7 @@ mod tests {
         store.open_work(&work("design", "flywheel")).unwrap();
         let one = post_in(&store, "flywheel", "design", None).unwrap();
         let two = store
-            .new_post_placed(
-                &note("switchyard", "surveyor"),
-                &[],
-                &[],
-                Some("design"),
-                None,
-            )
+            .new_post_placed(&note("switchyard", "surveyor"), &[], Some("design"), None)
             .unwrap();
         let closed = post_in(&store, "flywheel", "design", None).unwrap();
         store.close_topic(closed.id, "flywheel", None).unwrap();

@@ -1024,11 +1024,54 @@ impl GitHub for LiveGitHub {
         Ok(self
             .jobs(repo, run.run, run.attempt)?
             .into_iter()
-            .map(|job| super::super::RunJob {
-                name: job.name,
-                conclusion: job.conclusion,
+            .map(|job| {
+                let seconds = match (
+                    job.started_at
+                        .as_deref()
+                        .and_then(crate::store::parse_stamp),
+                    job.completed_at
+                        .as_deref()
+                        .and_then(crate::store::parse_stamp),
+                ) {
+                    (Some(start), Some(end)) => {
+                        (end.0.saturating_sub(start.0).max(0) / 1000) as u64
+                    }
+                    _ => 0,
+                };
+                super::super::RunJob {
+                    name: job.name,
+                    conclusion: job.conclusion,
+                    seconds,
+                }
             })
             .collect())
+    }
+
+    fn commit_runs(
+        &self,
+        repo: &str,
+        commit: &str,
+    ) -> Result<Vec<super::super::CommitRun>, PortError> {
+        self.list_commit_runs(repo, commit)
+    }
+
+    fn run_artifact(
+        &self,
+        repo: &str,
+        run: crate::ports::github::RunAttempt,
+        name: &str,
+    ) -> Result<Option<super::super::ArtifactFiles>, PortError> {
+        self.read_artifact(repo, run, name)
+    }
+
+    fn post_ci_status(
+        &self,
+        repo: &str,
+        commit: &CommitSha,
+        state: &str,
+        description: &str,
+    ) -> Result<(), PortError> {
+        self.post_verdict(repo, commit, state, description)
     }
 
     fn set_ticket(&self, ticket: Option<TicketId>) {

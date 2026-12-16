@@ -514,6 +514,13 @@ impl Server {
                 "{name} may not mark a ticket as fixing main"
             )));
         }
+        // A lane never posts: its text can come from a repository
+        // (console-api.md, The board, "Who may post").
+        if name.starts_with("lane:") && matches!(command, Command::Post(_)) {
+            return Err(CliError::Service(format!(
+                "{name} may not post to the board: a lane asks through its job's result"
+            )));
+        }
         // Nor files a ticket with a host mark, as it may not run `ticket mark`.
         if name.starts_with("lane:") && authz::sets_host_mark(command) {
             return Err(CliError::Service(format!(
@@ -691,13 +698,27 @@ impl Server {
                 // ticket with no worktree has nothing to read; one whose
                 // worktree cannot be read is not stopped, since the stop
                 // would be recorded without what it must record.
-                let state = self.lanes.worktree_state(*ticket).map_err(|error| {
-                    CliError::Service(format!(
-                        "{ticket}'s worktree could not be read, so no job was stopped: {error}"
-                    ))
-                })?;
+                // A host with no connection cannot be read: its stop is judged
+                // by the lease, and records no worktree (D-857-1).
+                let state = match self.lanes.worktree_state(*ticket) {
+                    Ok(state) => state,
+                    Err(crate::conductor::ConductorError::Port(
+                        crate::ports::PortError::HostDown { .. },
+                    )) => None,
+                    Err(error) => {
+                        return Err(CliError::Service(format!(
+                            "{ticket}'s worktree could not be read, so no job was stopped: {error}"
+                        )));
+                    }
+                };
+                let now = self.clock.now().0;
                 stop_jobs(&store, *ticket, by, why, state, &|key| {
-                    self.lanes.stop_job(*ticket, key)
+                    super::hosts::stop_or_lease(
+                        self.lanes.stop_job(*ticket, key),
+                        &self.config.get(),
+                        &self.shared,
+                        now,
+                    )
                 })
             }
             Command::Job {
