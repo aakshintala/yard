@@ -115,8 +115,9 @@ fn a_test_threads_the_repos_check_env_names_wins_over_the_hosts() {
     let job = runner.launch("t-3-build-1-2", &order).unwrap();
     assert_eq!(runner.wait(&job).unwrap(), JobState::Succeeded);
     let threads = fs::read_to_string(setup.bin("run-2.threads")).unwrap();
-    let inherited = std::env::var("RUST_TEST_THREADS").unwrap_or_else(|_| "11".to_string());
-    assert_eq!(threads, inherited);
+    // The exact inherited value is checked by
+    // `a_bare_test_threads_entry_inherits_the_workers_own_value`, which
+    // gives the lookup; here the host's value must not be applied.
     assert_ne!(threads, "9973");
 
     config.test_threads = 4;
