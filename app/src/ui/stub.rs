@@ -3,7 +3,7 @@
 
 use crate::ui::Fit as _;
 use rune::{El, col, row, text};
-use rune_kit::{Button, ButtonVariant, Kit};
+use rune_kit::{Kit};
 
 use super::Device;
 
@@ -23,11 +23,7 @@ pub fn view(stub: &Stub, k: &Kit, back: bool, _device: &Device) -> El {
     let mut bar = row().w_full().min_h(48.0).px(16.0).gap(8.0).center_y();
     if back {
         bar = bar.child(
-            Button::new("Back")
-                .variant(ButtonVariant::Ghost)
-                .on_press(super::back)
-                .build(k)
-                .key("back"),
+            super::icons::back(k),
         );
     }
     bar = bar.child(
