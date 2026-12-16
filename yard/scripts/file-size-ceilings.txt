@@ -1431,3 +1431,7 @@
 1546 yard/src/ports/git/live/plumbing.rs
 # t-909: grew 1748 -> 1766 lines: main's growth merged with the fake's refusal of a workflow-editing PR's merge
 1766 yard/src/ports/github/fake.rs
+# t-446: an order's test fixture names the new thread_env, the check_env entries that keep the host's test_threads off a model job
+1610 yard/src/worker/protocol.rs
+# t-446: the worker adds its own check_env entries naming RUST_TEST_THREADS to a model job's order
+1850 yard/src/worker/runner.rs
