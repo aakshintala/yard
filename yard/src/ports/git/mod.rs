@@ -764,7 +764,9 @@ pub trait Git {
     /// branch, on the remote branch `branch`, from the repo's clone and with
     /// no worktree (move.md section 8). Never forces: a branch that holds
     /// `saved` already is left alone and gives false, and one that has moved
-    /// past it on another path fails. True when it pushed.
+    /// past it on another path fails. A branch whose head is beside `saved`
+    /// (the same first parent) gets a merge of the two, as a worktree's push
+    /// does (parks.md, "A head beside the remote head"). True when it pushed.
     fn push_saved(
         &self,
         _repo: &str,
