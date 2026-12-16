@@ -29,7 +29,7 @@ question-34 "" 54 -145 320 277 bg=#e0e0e0 ink=#202020
 - "A. Move now with 2 workers" 140 -39 147 12 empty
 - "Show" 315 -43 35 20 empty
 - "The \u{2066}box's\u{2069} disk is fast enough that 2 workers keep up with a normal day." 66 75 296 45 bg=#e0e0e0 ink=#202020
-- "Switchyard copied in design." 16 138 358 12 bg=#e0e0e0 ink=#808080
+- "Switchyard copied in design." 16 138 358 12 bg=#e0e0e0 ink=#e0e0e0
 - "Coordinator" 54 166 74 20 bg=#e0e0e0 ink=#202020
 - "10:40" 134 170 29 12 bg=#e0e0e0 ink=#e0e0e0
 - "Same cause as \u{2066}#50\u{2069}: the run \u{2066}folder's\u{2069} path was too long. The config fix is in." 54 188 320 45 bg=#e0e0e0 ink=#202020
@@ -51,7 +51,7 @@ mark-owner "" 16 244 28 28 bg=#e0e0e0 ink=#606080
 - "Merges are slower for about a week." 94 506 268 22 bg=#e0e0e0 ink=#202020
 - "B" 72 540 7 12 bg=#e0e0e0 ink=#202020
 - "Wait for the third worker next week" 94 536 268 20 bg=#e0e0e0 ink=#202020
-- "Flywheel recommends this." 94 560 268 20 bg=#e0e0e0 ink=#c0c0c0
+- "Flywheel recommends this." 94 560 268 20 bg=#e0e0e0 ink=#e0e0e0
 - "B: no slowdown, and a week is short." 94 584 268 22 bg=#e0e0e0 ink=#e0e0e0
 - "No slowdown." 94 611 268 22 bg=#e0e0e0 ink=#e0e0e0
 - "The Mac stays busy with merges another week." 94 637 268 45 bg=#e0e0e0 ink=#e0e0e0
