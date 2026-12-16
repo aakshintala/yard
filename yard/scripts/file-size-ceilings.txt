@@ -1430,3 +1430,7 @@
 1534 yard/src/ports/git/live/plumbing.rs
 # t-859: the review checkout reads an unpushed head from its wip ref; the merge of main grew runner.rs further
 1882 yard/src/worker/runner.rs
+# t-859: the review checkout refuses an unpublished head its wip ref does not hold (D-859-9)
+1892 yard/src/worker/runner.rs
+# t-859: the review order names whether its head is published (D-859-9)
+1549 yard/src/ports/job_runner/remote.rs

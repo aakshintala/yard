@@ -1131,6 +1131,7 @@ impl RemoteJobRunner {
             commit,
             base_branch: self.policy.check_order().base_branch,
             wip_ref: Some(crate::ports::git::wip_ref(&format!("yard/{}", spec.ticket))),
+            published: spec.lane.head_published,
             fetch_token: None,
             nonce,
         });

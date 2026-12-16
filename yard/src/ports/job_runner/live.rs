@@ -625,6 +625,12 @@ pub struct ReviewOrder {
     /// is fetched by its sha. `None`, in older orders: the sha alone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wip_ref: Option<String>,
+    /// Whether a push already carried `commit` to its branch. When it did
+    /// not, the head is only on `wip_ref`: a missing ref, or one at another
+    /// commit, fails the order as a host error and the sha is never
+    /// fetched in its place. Absent, in older orders: not published.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub published: bool,
     /// A 1-hour `contents` read token the review worker asked `yardd` for
     /// and adds as it forwards the launch: set only in the `git fetch`'s
     /// environment, and never written to disk.

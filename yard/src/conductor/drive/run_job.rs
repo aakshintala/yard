@@ -53,6 +53,11 @@ impl Conductor<'_> {
         if spec.command.is_some() {
             filled.head = None;
         }
+        if is_reviewer(kind) {
+            if let Some(head) = &filled.head {
+                filled.lane.head_published = self.folded(spec.ticket)?.pushed_all.contains(head);
+            }
+        }
         // The turn after one that recorded no result: a fresh job given
         // the brief, what the first left uncommitted, and the way to end.
         let unfinished_before = self.last_retried_for(spec, NO_RESULT, None)?

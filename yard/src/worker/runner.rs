@@ -556,8 +556,9 @@ impl Runner {
         let base_ref = format!("+refs/heads/{base}:refs/remotes/origin/{base}");
         // A head not pushed yet is on the wip ref, where its job saved it:
         // take it from there only when the ref is at the ordered commit.
-        // Otherwise (a pushed head, or a ref that has moved on) fetch the
-        // commit by its sha, and fail the review when the remote has none.
+        // Otherwise a head already pushed is fetched by its sha, and the
+        // review fails when the remote has none; a head not pushed fails
+        // below, whatever the remote still holds by its sha (D-859-9).
         let saved = match review.wip_ref.as_deref() {
             Some(wip)
                 if wip.starts_with("refs/yard/wip/")
@@ -582,6 +583,15 @@ impl Runner {
             }
             _ => false,
         };
+        // A head no push has carried to its branch is only on its wip ref:
+        // when the ref did not give it, the sha is not fetched in its place.
+        if !saved && !review.published {
+            return Err(failed(format!(
+                "review of {commit}: its head is unpublished and the wip ref {} does not \
+                 hold it",
+                review.wip_ref.as_deref().unwrap_or("(none)")
+            )));
+        }
         if !saved {
             git(
                 &dir,

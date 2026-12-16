@@ -64,6 +64,7 @@ fn a_review_runner_fetches_the_head_into_a_private_checkout_of_its_own() {
             commit: CommitSha(sha.to_string()),
             base_branch: "main".to_string(),
             wip_ref: None,
+            published: true,
             fetch_token: Some(LaneToken("yard-test-fetch-token".to_string())),
             nonce: None,
         }),
@@ -159,7 +160,7 @@ fn a_review_runner_reads_an_unpushed_head_from_its_wip_ref_only_when_it_is_the_o
     config.review = true;
     config.remote = Some(dir.join("remote").display().to_string());
     let runner = runner::Runner::new(config.clone());
-    let checkout = |sha: &str, wip_ref: Option<&str>| {
+    let checkout = |sha: &str, wip_ref: Option<&str>, published: bool| {
         let order = Order {
             kind: JobKind::Review,
             check: None,
@@ -168,6 +169,7 @@ fn a_review_runner_reads_an_unpushed_head_from_its_wip_ref_only_when_it_is_the_o
                 commit: CommitSha(sha.to_string()),
                 base_branch: "main".to_string(),
                 wip_ref: wip_ref.map(str::to_string),
+                published,
                 fetch_token: None,
                 nonce: None,
             }),
@@ -177,12 +179,41 @@ fn a_review_runner_reads_an_unpushed_head_from_its_wip_ref_only_when_it_is_the_o
     };
 
     // Only the wip ref holds the head, and it is at the ordered commit.
-    let made = checkout(&unpushed, Some(wip)).unwrap();
+    let made = checkout(&unpushed, Some(wip), false).unwrap();
     assert_eq!(head_of(&made.worktree), unpushed);
     // A wip ref at another commit is not the ordered head: refused.
     let ordered = "0123456789abcdef0123456789abcdef01234567";
-    let refused = checkout(ordered, Some(wip)).unwrap_err().to_string();
+    let refused = checkout(ordered, Some(wip), false).unwrap_err().to_string();
+    assert!(refused.contains("unpublished"), "{refused}");
+    // A published head the remote has none of fails at the fetch.
+    let refused = checkout(ordered, Some(wip), true).unwrap_err().to_string();
     assert!(refused.contains("git fetch"), "{refused}");
+
+    // D-859-9: the remote serves any commit it holds by its sha, so the
+    // ordered head below is fetchable. An unpublished head still fails when
+    // its wip ref is at a descendant, or is missing: a host error, never a
+    // fetch by sha.
+    git(
+        &origin,
+        &["config", "uploadpack.allowAnySHA1InWant", "true"],
+    );
+    git(&origin, &["checkout", "--quiet", "--detach", &unpushed]);
+    let descendant = commit("built again");
+    git(&origin, &["update-ref", wip, &descendant]);
+    git(&origin, &["checkout", "--quiet", "main"]);
+    let moved = checkout(&unpushed, Some(wip), false)
+        .unwrap_err()
+        .to_string();
+    assert!(moved.contains("unpublished"), "{moved}");
+    git(&origin, &["update-ref", "-d", wip]);
+    let missing = checkout(&unpushed, Some(wip), false)
+        .unwrap_err()
+        .to_string();
+    assert!(missing.contains("unpublished"), "{missing}");
+    // The same order for a head a push already published is fetched by its
+    // sha, which the remote still holds.
+    let made = checkout(&unpushed, Some(wip), true).unwrap();
+    assert_eq!(head_of(&made.worktree), unpushed);
 }
 
 /// `docs/design/pipeline.md`, P4: a review job the review worker's runner
@@ -257,6 +288,7 @@ fn a_review_job_holds_its_reviewer_token_and_never_the_review_workers() {
             commit: CommitSha(sha),
             base_branch: "main".to_string(),
             wip_ref: None,
+            published: true,
             fetch_token: Some(LaneToken("yard-test-fetch-token".to_string())),
             nonce: None,
         }),
