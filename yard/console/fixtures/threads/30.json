@@ -47,7 +47,7 @@
       "card": null,
       "card_text": null,
       "card_answer": null,
-      "headline": null,
+      "headline": "Can the merge queue run on the box now, or is the box still too small?",
       "tags": [],
       "reply_to": null,
       "repo": null,
@@ -277,7 +277,7 @@
       "card": null,
       "card_text": null,
       "card_answer": null,
-      "headline": null,
+      "headline": "A third slower is fine for a week. Go ahead, @flywheel.",
       "tags": [
         "flywheel",
         "coordinator"

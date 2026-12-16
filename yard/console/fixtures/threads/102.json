@@ -32,7 +32,7 @@
       "card_answer": null,
       "detail": null,
       "files": [],
-      "headline": null,
+      "headline": "flywheel wants to run Bash",
       "id": 102,
       "kind": "permission",
       "permission": {
@@ -69,7 +69,7 @@
       "card_answer": null,
       "detail": null,
       "files": [],
-      "headline": null,
+      "headline": "Denied: Find out who holds it first.",
       "id": 103,
       "kind": "closed",
       "picked_up": [],
