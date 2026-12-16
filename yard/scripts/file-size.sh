@@ -29,7 +29,7 @@
 #
 # Yard clamps after a merge of main (t-896; pipeline.md section 5, "A merge
 # of main changed the ceilings file"): file-size-clamp.sh lowers each entry the
-# union merge kept above its file's size, and yard amends the merge with it.
+# union merge kept above its file's size, and yard amends the merge with it, or commits it on top of a repair job's later commits; main's own line is lowered only for a file the branch changed.
 #
 # Changes to the ceilings file (D-663-1), checked on a pull request against
 # the ceilings file at the merge-base:

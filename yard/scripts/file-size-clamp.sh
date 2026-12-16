@@ -12,9 +12,10 @@
 # file-size.sh still takes the largest.
 #
 # With <main> given, a commit, each entry line the ceilings file has at
-# <main> is kept as it is, as often as it is there: those are main's, and a
-# PR may not change main's lines for a file it did not change. Only the
-# lines the branch brought are lowered.
+# <main> is kept as it is, as often as it is there, for a file the branch
+# did not change from <main>: those are main's, and a PR may not lower the
+# entry of a file it did not change. For a file the branch changed, every
+# line is lowered, main's too: the PR may lower it to the file's size.
 #
 # It changes nothing else: no entry is raised or deleted, an entry for a
 # path that is not a file is left as it is, and every reason line, blank
@@ -52,11 +53,27 @@ awk '
     fi
   done >"$sizes"
 
+# The paths whose file differs from <main>'s: the branch changed them.
+touched=$(mktemp)
+trap 'rm -f "$sizes" "$kept" "$out" "$touched"' EXIT
+if [ -n "$main" ]; then
+  while IFS= read -r line; do
+    path="${line#* }"
+    if ! git diff --quiet "$main" -- "$path" 2>/dev/null; then
+      printf '%s\n' "$path"
+    fi
+  done <"$sizes" >"$touched"
+fi
+
 awk -v out="$out" '
   FILENAME == ARGV[1] { p = $0; sub(/^[0-9]+ /, "", p); size[p] = $1 + 0; next }
-  FILENAME == ARGV[2] { mains[$0]++; next }
+  FILENAME == ARGV[2] { touched[$0] = 1; next }
+  FILENAME == ARGV[3] { mains[$0]++; next }
   /^[[:space:]]*(#|$)/ { print > out; next }
-  mains[$0] > 0 { mains[$0]--; print > out; next }
+  mains[$0] > 0 {
+    p = $0; sub(/^[[:space:]]*[0-9]+[[:space:]]+/, "", p)
+    if (!(p in touched)) { mains[$0]--; print > out; next }
+  }
   /^[[:space:]]*[0-9]+[[:space:]]+/ {
     p = $0; sub(/^[[:space:]]*[0-9]+[[:space:]]+/, "", p)
     if ((p in size) && $1 + 0 > size[p]) {
@@ -65,7 +82,7 @@ awk -v out="$out" '
       next
     }
   }
-  { print > out }' "$sizes" "$kept" "$ceilings"
+  { print > out }' "$sizes" "$touched" "$kept" "$ceilings"
 
 if ! cmp -s "$out" "$ceilings"; then
   cat "$out" >"$ceilings"

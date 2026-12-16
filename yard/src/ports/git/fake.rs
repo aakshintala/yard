@@ -605,8 +605,9 @@ impl FakeGit {
         *self.renumber.borrow_mut() = renumbers;
     }
 
-    /// The next `clamp_ceilings` that finds the head a merge amends it as
-    /// a new commit, once, as a clamp of an over-size ceiling would.
+    /// The next `clamp_ceilings` on a merge amends it as a new commit, once,
+    /// as a clamp of an over-size ceiling would: a commit on top when the
+    /// head is above the merge.
     pub fn set_clamp(&self) {
         self.clamp.set(true);
     }
@@ -1401,11 +1402,18 @@ impl Git for FakeGit {
     ) -> Result<Option<CommitSha>, PortError> {
         let is_merge = self.main_merges.borrow().contains_key(merge)
             || self.merges.borrow().contains_key(merge);
-        if !self.clamp.get() || &self.branch_head() != merge || !is_merge {
+        if !self.clamp.get() || !is_merge {
             return Ok(None);
         }
+        let head = self.branch_head();
         self.clamp.set(false);
         let commit = self.new_commit();
+        if &head != merge {
+            // A commit on top of the job's commits: a plain one.
+            self.parents.borrow_mut().insert(commit.clone(), head);
+            *self.head.borrow_mut() = Some(commit.clone());
+            return Ok(Some(commit));
+        }
         self.parents
             .borrow_mut()
             .insert(commit.clone(), merge.clone());

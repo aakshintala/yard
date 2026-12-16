@@ -89,22 +89,21 @@ impl Conductor<'_> {
     /// the job's commits after it, the renumber is a commit of its own on
     /// top (t-802). With no renumber needed, or none that can be done
     /// mechanically, the head stays `head` and a clash fails the check as
-    /// before. First, when `merged` is the head and changed the ceilings
-    /// file, its entries above their files' sizes are clamped in an amend
-    /// of the merge (t-896; pipeline.md section 5), which the renumber then
-    /// amends in turn.
+    /// before. First, when `merged` changed the ceilings file, its entries
+    /// above their files' sizes are clamped, in an amend of the merge when
+    /// it is the head and in a commit on top otherwise (t-896; pipeline.md
+    /// section 5), which the renumber then amends or builds on in turn.
     pub(super) fn renumber(
         &self,
         worktree: &Worktree,
         merged: &CommitSha,
         head: &CommitSha,
     ) -> Result<(CommitSha, Vec<Event>), ConductorError> {
-        let clamped = match merged == head {
-            true => self.git.clamp_ceilings(worktree, merged)?,
-            false => None,
-        };
+        // Amended when the merge is the head, else on top of the job's commits.
+        let clamped = self.git.clamp_ceilings(worktree, merged)?;
         let (merged, head) = match &clamped {
-            Some(clamped) => (clamped, clamped),
+            Some(clamped) if merged == head => (clamped, clamped),
+            Some(clamped) => (merged, clamped),
             None => (merged, head),
         };
         let Some(migrations) = &self.config.migrations else {

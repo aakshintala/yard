@@ -1370,8 +1370,8 @@
 1595 yard/src/worker/protocol.rs
 # t-747: the merge of main (PROTOCOL 15) leaves the runner file at its merged size
 1838 yard/src/worker/runner.rs
-# t-896: the fake's clamp of the ceilings after a merge of main
-1815 yard/src/ports/git/fake.rs
+# t-896: the fake clamps on top of a job's commits too
+1823 yard/src/ports/git/fake.rs
 # t-896: the ClampCeilings call
 1600 yard/src/worker/protocol.rs
 # t-896: the ClampCeilings call

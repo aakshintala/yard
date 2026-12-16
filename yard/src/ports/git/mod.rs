@@ -449,12 +449,13 @@ pub trait Git {
         head: &CommitSha,
     ) -> Result<Option<CommitSha>, PortError>;
 
-    /// When `merge`, a merge commit, is the head, the worktree is clean, the
-    /// merge changed [`CEILINGS_FILE`] from its first parent and the tree
-    /// has [`CLAMP_SCRIPT`]: run the script with the merge's second parent,
-    /// main, and amend the merge with the entries it lowered (t-896). The
-    /// amended merge, or `None`, with nothing changed, when it lowered
-    /// nothing, failed, or changed any other file.
+    /// When `merge`, a merge commit, is the head or below it, the worktree
+    /// is clean, the merge changed [`CEILINGS_FILE`] from its first parent
+    /// and the tree has [`CLAMP_SCRIPT`]: run the script with the merge's
+    /// second parent, main, and record the entries it lowered (t-896): the
+    /// merge amended when it is the head, a commit on top of the job's
+    /// commits otherwise. The new head, or `None`, with nothing changed,
+    /// when it lowered nothing, failed, or changed any other file.
     fn clamp_ceilings(
         &self,
         worktree: &Worktree,
