@@ -136,7 +136,7 @@ The app has its own text size, on iPhone and the Mac, set in Settings, What you 
 | Item | Rule |
 |---|---|
 | The steps | 85%, 100%, 115%, 130%, 150%, 175% and 200% of the kit's sizes. The default is 115% on the Mac, which draws the kit's 13 pt rows at 15 pt, and 100% on iPhone |
-| With the device's size | It multiplies the device's own text size (`Kit::with_text_scale`), so a larger system setting still makes text larger. The kit holds the product to its top of 3.0, so past that a larger step or system size changes nothing |
+| With the device's size | It multiplies the device's own text size (`Kit::with_text_scale`), so a larger system setting still makes text larger. The kit's range of 0.5 to 3.0 holds the device's size as set, not its product with the step: past 3.0 the type grows by the rest, so the system's largest at the Mac's 115% draws at 3.45 |
 | What it scales | Every text: rows, labels, headers, tables and posts. Spacing follows the kit's text-scaled metrics. Icons and the window's chrome do not change |
 | Where it is kept | On the device, as the window's size is, and kept between launches. It is not sent to `yardd`, so the phone and the Mac each keep their own |
 | The Settings row | "Text size", its value as a percentage, opening a screen with the seven steps as a list, the current one checked, and a line of sample text drawn at the step under the pointer or the selection. "Actual size" resets it |

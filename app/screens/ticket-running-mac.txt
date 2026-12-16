@@ -84,17 +84,17 @@ ticket-block "" 324 130 512 58 bg=#e0e0e0 ink=#202020
 - "Review round 2" 444 692 305 12 bg=#e0e0e0 ink=#606060
 - "2 Dec 13:30" 758 692 62 12 bg=#e0e0e0 ink=#808080
 - "▾" 827 688 9 20 bg=#e0e0e0 ink=#808080
-- "2 Dec 13:30" 348 720 62 20 cut by the foot
-- "Code review round 2: 1 finding" 418 720 418 20 cut by the foot
-- "Decisions" 324 768 65 21 cut by the foot
-- "2" 397 773 439 12 cut by the foot
-- "D-44-2: Replay sends events oldest first, one batch per 200 events." 324 797 512 20 cut by the foot
-- "Decided by Flywheel, ratified by Switchyard, replaced by D-44-3" 324 819 512 12 cut by the foot
-- "D-44-3: Replay sends events oldest first, one batch per 500 events." 324 839 512 20 cut by the foot
-- "Decided by Flywheel, ratified by Switchyard" 324 861 512 12 cut by the foot
-- "Sessions" 324 901 60 21 cut by the foot
-- "0" 392 906 444 12 cut by the foot
-- "No sessions yet." 324 930 512 20 cut by the foot
+- "2 Dec 13:30" 348 720 62 20 empty
+- "Code review round 2: 1 finding" 418 720 418 20 empty
+- "Decisions" 324 768 65 21 empty
+- "2" 397 773 439 12 empty
+- "D-44-2: Replay sends events oldest first, one batch per 200 events." 324 797 512 20 empty
+- "Decided by Flywheel, ratified by Switchyard, replaced by D-44-3" 324 819 512 12 empty
+- "D-44-3: Replay sends events oldest first, one batch per 500 events." 324 839 512 20 empty
+- "Decided by Flywheel, ratified by Switchyard" 324 861 512 12 empty
+- "Sessions" 324 901 60 21 empty
+- "0" 392 906 444 12 empty
+- "No sessions yet." 324 930 512 20 empty
 ticket-rail "" 860 76 240 644 bg=#e0e0e0 ink=#202020
 - "State" 876 84 208 12 bg=#e0e0e0 ink=#606060
 - "◉" 876 98 9 20 bg=#e0e0e0 ink=#202020 label="Running"

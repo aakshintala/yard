@@ -77,8 +77,8 @@ system-list "" 0 48 390 730 bg=#e0e0e0 ink=#202020
 - "resets Dec 14" 190 808 70 12 under the bar
 - "Claude" 16 832 90 20 under the bar
 - "58% left" 116 836 64 12 under the bar
-- "lasts, 48% to spare" 16 862 100 12 cut by the foot
-- "resets Mon 09:00" 126 862 92 12 cut by the foot
+- "lasts, 48% to spare" 16 862 100 12 empty
+- "resets Mon 09:00" 126 862 92 12 empty
 home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#606060
 bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#2080e0 label="Home"
 - "Home" 45 813 31 12 bg=#e0e0e0 ink=#2080e0

@@ -131,9 +131,6 @@ pub struct Device {
     /// The app's own text size, in percent of the device's (`text_size`): the device's first step
     /// in `State::device`, which Actual size goes back to, and the step drawn once drawn.
     pub text_size: u32,
-    /// The device's own text scale before the app's step, as last drawn (1.0 until then): the
-    /// steps screen draws its sample from it, since the kit holds the product to its top.
-    pub system_scale: f32,
 }
 
 impl Device {
@@ -151,7 +148,6 @@ impl Device {
             unsaved: false,
             boxed: phone_box::Focus::default(),
             text_size: text_size::first(cfg!(target_os = "ios")),
-            system_scale: 1.0,
         }
     }
 }
@@ -734,8 +730,7 @@ pub fn view(st: &State, cx: &mut Cx<State>) -> El {
     // Text follows the device's text size times the app's own (app.md, Accessibility, Text size).
     let device_scale = cx.system_text_scale();
     text_size::set_plain(st.device.text_size as f32 / 100.0);
-    let k =
-        Kit::neutral(cx.system_dark()).with_text_scale(device_scale * st.text_size as f32 / 100.0);
+    let k = text_size::kit(cx.system_dark(), device_scale, st.text_size);
     let [safe_top, right, bottom, left] = cx.safe_area();
     // An image opened at full size covers the window, on Rune's stack, at any width, with the
     // window's controls over it as in an image viewer (D-430-1); its bar keeps clear of them.
@@ -756,7 +751,6 @@ pub fn view(st: &State, cx: &mut Cx<State>) -> El {
         band,
         unsaved: st.unsaved,
         text_size: st.text_size,
-        system_scale: device_scale,
         boxed: phone_box::Focus {
             on: st.boxed,
             menu: st.plus,

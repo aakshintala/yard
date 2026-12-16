@@ -34,16 +34,16 @@ confirm-state-D-118-2 "Holds" 28 418 46 16 bg=#e0e0e0 ink=#008020
 - "Once" 136 799 226 20 under the bar
 - "Recorded by" 28 827 96 20 under the bar
 - "Flywheel, said 28 Nov 21:06" 136 827 226 20 under the bar
-- "Holds" 28 887 46 16 cut by the foot
-- "Do docs-only tickets need your look before merging?" 28 911 334 20 cut by the foot
-- "From now on, \u{2066}docs-only\u{2069} tickets merge on green without asking me." 28 939 334 45 cut by the foot
-- "Covers" 28 992 96 40 cut by the foot
-- "merging docs-only tickets once their checks are green." 136 992 226 40 cut by the foot
-- "Lasts" 28 1040 96 40 cut by the foot
-- "Standing, until the docs move to their own repo" 136 1040 226 40 cut by the foot
-- "Recorded by" 28 1088 96 20 cut by the foot
-- "Surveyor, said 10 Sep 00:26" 136 1088 226 20 cut by the foot
-- "Not what I said" 40 1118 92 20 cut by the foot
+- "Holds" 28 887 46 16 empty
+- "Do docs-only tickets need your look before merging?" 28 911 334 20 empty
+- "From now on, \u{2066}docs-only\u{2069} tickets merge on green without asking me." 28 939 334 45 empty
+- "Covers" 28 992 96 40 empty
+- "merging docs-only tickets once their checks are green." 136 992 226 40 empty
+- "Lasts" 28 1040 96 40 empty
+- "Standing, until the docs move to their own repo" 136 1040 226 40 empty
+- "Recorded by" 28 1088 96 20 empty
+- "Surveyor, said 10 Sep 00:26" 136 1088 226 20 empty
+- "Not what I said" 40 1118 92 20 empty
 home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#606060
 bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#2080e0 label="Home"
 - "Home" 45 813 31 12 bg=#e0e0e0 ink=#2080e0

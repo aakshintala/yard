@@ -1086,11 +1086,15 @@ fn body(t: &Thread, p: &Post, k: &Kit) -> El {
         let open = t.detail.contains(&p.id);
         out = out.child(
             row().child(
-                Button::new(if open { "Hide the detail" } else { "Show the detail" })
-                    .variant(ButtonVariant::Ghost)
-                    .on_press(toggle(|t| &mut t.detail, t.id, p.id))
-                    .build(k)
-                    .key(format!("show-detail-{}", p.id)),
+                super::wrapping(
+                    (if open { "Hide the detail" } else { "Show the detail" }).to_owned(),
+                    k,
+                    |b| {
+                        b.variant(ButtonVariant::Ghost)
+                            .on_press(toggle(|t| &mut t.detail, t.id, p.id))
+                    },
+                )
+                .key(format!("show-detail-{}", p.id)),
             ),
         );
         if open {

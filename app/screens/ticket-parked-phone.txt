@@ -50,11 +50,11 @@ ticket-facts "" 16 242 358 156 bg=#e0e0e0 ink=#202020
 - "Parked: the job failed twice" 112 775 262 20 under the bar
 - "Decisions" 16 823 65 21 under the bar
 - "1" 89 828 285 12 under the bar
-- "D-38-1: An expired lease frees the ticket; the old lane's worktree is kept until the next claim." 16 852 358 40 cut by the foot
-- "Decided by Flywheel, ratified by Surveyor" 16 894 358 12 cut by the foot
-- "Sessions" 16 934 60 21 cut by the foot
-- "0" 84 939 290 12 cut by the foot
-- "No sessions yet." 16 963 358 20 cut by the foot
+- "D-38-1: An expired lease frees the ticket; the old lane's worktree is kept until the next claim." 16 852 358 40 empty
+- "Decided by Flywheel, ratified by Surveyor" 16 894 358 12 empty
+- "Sessions" 16 934 60 21 empty
+- "0" 84 939 290 12 empty
+- "No sessions yet." 16 963 358 20 empty
 home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#606060
 bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#2080e0 label="Home"
 - "Home" 45 813 31 12 bg=#e0e0e0 ink=#2080e0

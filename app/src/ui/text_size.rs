@@ -5,8 +5,8 @@
 use std::cell::Cell;
 
 use rune::prefs::Prefs;
-use rune::{El, ScrollSpec, Tx, col, row, text};
-use rune_kit::{Button, ButtonVariant, Kit};
+use rune::{El, ScrollSpec, TextStyle, Tx, col, row, text};
+use rune_kit::{Button, ButtonVariant, Kit, Type};
 
 use super::settings::{head, heading};
 use super::{Device, Screen, State};
@@ -43,6 +43,50 @@ pub(super) fn set_plain(scale: f32) {
 /// Whether `k` draws text larger than the device's first step does.
 pub(super) fn larger_than_plain(k: &Kit) -> bool {
     k.text_scale() > PLAIN.with(Cell::get) + 1e-3
+}
+
+/// The range the kit draws a text scale in (`Kit::with_text_scale` clamps to it).
+const KIT_RANGE: (f32, f32) = (0.5, 3.0);
+
+/// The kit at the device's text scale `device` times the app's `step`. The range applies to the
+/// device's scale as the person set it, not to its product with the step: past the kit's top the
+/// type grows by the rest, so 3.0 at 115% draws at 3.45, three times the size at 1.0 and 115%.
+pub(super) fn kit(dark: bool, device: f32, step: u32) -> Kit {
+    let device = if device.is_finite() && device > 0.0 {
+        device.clamp(KIT_RANGE.0, KIT_RANGE.1)
+    } else {
+        1.0
+    };
+    let total = device * step as f32 / 100.0;
+    let mut k = Kit::neutral(dark).with_text_scale(total.min(KIT_RANGE.1));
+    let more = total / total.min(KIT_RANGE.1);
+    if more > 1.0 {
+        k.ty = Type {
+            ui: scale_style(k.ty.ui, more),
+            ui_medium: scale_style(k.ty.ui_medium, more),
+            ui_compact: scale_style(k.ty.ui_compact, more),
+            small: scale_style(k.ty.small, more),
+            small_medium: scale_style(k.ty.small_medium, more),
+            body: scale_style(k.ty.body, more),
+            body_medium: scale_style(k.ty.body_medium, more),
+            text_small: scale_style(k.ty.text_small, more),
+            text_small_medium: scale_style(k.ty.text_small_medium, more),
+            text_xsmall: scale_style(k.ty.text_xsmall, more),
+            text_xsmall_medium: scale_style(k.ty.text_xsmall_medium, more),
+            mono: scale_style(k.ty.mono, more),
+        };
+    }
+    k
+}
+
+/// `t` with its size, line height and tracking multiplied by `by`.
+fn scale_style(t: TextStyle, by: f32) -> TextStyle {
+    TextStyle {
+        size: t.size * by,
+        line_height: t.line_height * by,
+        tracking: t.tracking * by,
+        ..t
+    }
 }
 
 /// Draws at `to` and keeps it, unless it is already the step.
@@ -143,16 +187,15 @@ fn step_row(step: u32, now: u32, k: &Kit) -> El {
 pub fn view(s: &TextSize, k: &Kit, back: bool, device: &Device) -> El {
     let now = device.text_size;
     let shown = s.pointed.unwrap_or(now);
-    // The sample at `shown` times the device's own size, not the kit's scale, which the kit has
-    // already held to its top at `now`.
-    let at = k.with_text_scale(device.system_scale * shown as f32 / 100.0);
+    // `k` draws at `now` times the device's size; the sample at `shown` is that type by the ratio.
+    let body = scale_style(k.ty.body, shown as f32 / now as f32);
     let mut steps = col().key("text-size-steps").w_full();
     for step in STEPS {
         steps = steps.child(step_row(step, now, k));
     }
     let sample = text("Yard keeps the threads, tickets and roles of the factory.")
         .key("text-size-sample")
-        .font(at.ty.body)
+        .font(body)
         .color(k.c.text_base)
         .wrap()
         .px(16.0)
@@ -305,14 +348,29 @@ mod tests {
     }
 
     #[test]
-    fn the_sample_is_the_pointed_step_times_the_devices_size_when_the_kit_holds_the_product() {
-        // The device at 200% and the app at 200%: the product is 4, which the kit draws as 3.
-        // Pointing at 100% draws the sample as the app does once 100% is kept: at 2.0, not at
-        // the 1.5 that 3 divided by 200% and multiplied by 100% gives.
+    fn the_sample_is_the_pointed_step_times_the_devices_size_even_past_the_kits_top() {
+        // The device at 200% and the app at 200%: the product is 4, past the kit's top of 3.
+        // Pointing at 100% draws the sample as the app does once 100% is kept: at 2.0.
         assert_eq!(sample(2.0, 200, Some(100)), sample(2.0, 100, None));
-        // The device at 300% and the app at 200%: pointing at 85% is 2.55, not 1.275.
+        // The device at 300% and the app at 200%: pointing at 85% is 2.55.
         assert_eq!(sample(3.0, 200, Some(85)), sample(3.0, 85, None));
-        assert_ne!(sample(3.0, 200, Some(85)), sample(3.0, 200, None));
+        assert!(sample(3.0, 200, Some(85)) < sample(3.0, 200, None));
+    }
+
+    #[test]
+    fn the_device_size_is_held_to_the_kits_range_and_the_step_multiplies_it_past_the_top() {
+        let body = |device: f32, step: u32| kit(false, device, step).ty.body.size;
+        // At the Mac's 115%, 3.0 draws three times the size 1.0 does: 3.45, not the 3.0 cap.
+        assert!((body(3.0, 115) / body(1.0, 115) - 3.0).abs() < 1e-4);
+        assert!((body(3.0, 115) / body(3.0, 100) - 1.15).abs() < 1e-4);
+        // Under the top the kit's own scaling is used as it is.
+        assert_eq!(body(1.5, 115), Kit::neutral(false).with_text_scale(1.725).ty.body.size);
+        // A device size past 3.0 is held to it before the step multiplies it; nonsense is 1.0.
+        assert_eq!(body(5.0, 115), body(3.0, 115));
+        assert_eq!(body(f32::NAN, 115), body(1.0, 115));
+        // The line height and the tracking follow the size.
+        let (a, b) = (kit(false, 3.0, 115).ty.body, kit(false, 1.0, 115).ty.body);
+        assert!((a.line_height / b.line_height - 3.0).abs() < 1e-4);
     }
 
     #[test]
