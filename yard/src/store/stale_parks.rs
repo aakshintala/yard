@@ -250,6 +250,17 @@ mod tests {
     }
 
     #[test]
+    fn a_park_whose_ticket_has_an_open_blocker_is_not_alerted() {
+        let (store, clock) = store();
+        let (id, _) = parked(&store);
+        let other = ticket(&store, "Deploy the fix", &[]).id;
+        store.block(id, other).unwrap();
+        store.waiter_opened("flywheel", None).unwrap();
+        clock.advance(HOUR * 5);
+        assert!(alerts(&store).is_empty(), "an open blocker stands");
+    }
+
+    #[test]
     fn a_post_from_the_taker_at_three_hours_restarts_the_clock() {
         let (store, clock) = store();
         let (id, topic) = parked(&store);
