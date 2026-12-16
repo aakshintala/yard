@@ -334,6 +334,14 @@ impl Drop for TempDir {
 /// Names the built `yard` binary for a test process another test runs.
 pub(crate) const YARD_TEST_BINARY: &str = "YARD_TEST_BINARY";
 
+/// Set by a host whose test run has already built `yard` beside the test
+/// binaries, as `cargo nextest run` and `cargo test` do for the integration
+/// tests: a library test then runs that binary and builds nothing. Under
+/// cargo-nextest every test is its own process, so without it each test that
+/// needs the binary would start its own cargo build. CI sets it; a host that
+/// sets it without that build runs whatever binary is there.
+pub(crate) const YARD_TEST_BINARY_BUILT: &str = "YARD_TEST_BINARY_BUILT";
+
 /// What a test sets [`YARD_TEST_BINARY`] to for a child test process: the
 /// binary, with this process's id before it. The child trusts the value only
 /// when that id is its parent's, so a host that sets the variable itself, with
@@ -367,6 +375,8 @@ pub(crate) fn handed_by(value: &OsStr, parent: u32) -> Option<PathBuf> {
 /// which also keeps an old one from standing in. A test process run by
 /// another test, whose cargo may not work, is handed the binary its parent
 /// built, through [`handed`], and builds nothing.
+/// A host that set [`YARD_TEST_BINARY_BUILT`] has built it already, and
+/// nothing is built either.
 pub(crate) fn yard_binary() -> PathBuf {
     if let Some(built) = option_env!("CARGO_BIN_EXE_yard") {
         return PathBuf::from(built);
@@ -379,7 +389,9 @@ pub(crate) fn yard_binary() -> PathBuf {
             }
             let exe = std::env::current_exe().unwrap();
             let yard = exe.parent().unwrap().parent().unwrap().join("yard");
-            build_yard(&yard);
+            if opt_in(YARD_TEST_BINARY_BUILT).is_none() {
+                build_yard(&yard);
+            }
             yard
         })
         .clone()
