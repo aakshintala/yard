@@ -217,6 +217,9 @@ pub fn form(node: &str) -> Option<Form> {
                 STATE,
                 shaped("claims", Shape::Claims, Need::No, &[Reviewer]),
                 shaped("evidence", Shape::Evidence, Need::No, &[Reviewer]),
+                // Yardd's own CI fix round: why the failure is not the
+                // change's, which parks the ticket `ci_failed`.
+                text("not_this_change", Need::No, None, &[Reviewer, Role]),
             ],
         ),
         "repair" => author(

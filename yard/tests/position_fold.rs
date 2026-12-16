@@ -1008,6 +1008,7 @@ impl World {
                     })
                     .collect();
                 Event::RerunRequested {
+                    checks: Vec::new(),
                     commit: pushed,
                     tests: vec!["flaky::test".to_string()],
                     runs,
@@ -1272,6 +1273,7 @@ fn any_event(rng: &mut Rng) -> Event {
         10 => Event::PrOpened { pr: PrNumber(5) },
         11 => Event::CiPassed { commit },
         12 => Event::RerunRequested {
+            checks: Vec::new(),
             commit,
             tests: vec!["a".to_string()],
             runs: vec![RunAttempt {
