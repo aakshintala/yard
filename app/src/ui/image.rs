@@ -422,6 +422,11 @@ fn file_row(origin: &str, f: &File, k: &Kit) -> El {
         )
 }
 
+/// Whether the post draws an image tile: its text then ends above a block that is not text.
+pub fn has_tile(list: &[File]) -> bool {
+    list.iter().any(|f| f.image().is_some() && !f.removed && !f.missing)
+}
+
 /// The files on a post: its images in a wrapping row, then a row for each other file.
 pub fn on_post(origin: &str, list: &[File], k: &Kit) -> Option<El> {
     if list.is_empty() {

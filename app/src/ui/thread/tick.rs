@@ -11,7 +11,7 @@ use crate::client::thread::Post;
 use crate::ui::{State, home};
 
 /// Stands in the source for the tick until the Markdown's text hook draws it there: a
-/// private-use character no post carries.
+/// private-use character [`after_last_word`] refuses a post that carries.
 const MARK: char = '\u{E000}';
 
 /// The tick's height against the text's size: Inter's x-height.
@@ -37,10 +37,17 @@ pub fn carries(p: &Post) -> bool {
 
 /// `src` with the tick's stand-in after its last word, held to that word by a no-break space,
 /// or `None` when the text ends in a block that is not text (a code block, an image, a table
-/// or a rule): then the tick goes on its own line after it ([`own_line`]).
+/// or a rule), or already holds the stand-in character: then the tick goes on its own line
+/// after it ([`own_line`]).
 pub fn after_last_word(src: &str) -> Option<String> {
     let src = src.trim_end();
-    let shown = format!("{src}\u{00A0}{MARK}");
+    // The hook draws the last stand-in of each block: a post's own copy would get a tick too.
+    if src.contains(MARK) {
+        return None;
+    }
+    // A Setext heading's underline is not text: the stand-in goes at the end of the line above.
+    let at = setext_line_end(src).unwrap_or(src.len());
+    let shown = format!("{}\u{00A0}{MARK}{}", &src[..at], &src[at..]);
     let parse = |s: &str| parse_with(s, Dialect::new().html_as_text(true));
     let (before, after) = (parse(src), parse(&shown));
     // The stand-in must not change what the text is, as it would turn a `---` heading's line
@@ -48,6 +55,15 @@ pub fn after_last_word(src: &str) -> Option<String> {
     let same = before.len() == after.len()
         && std::iter::zip(&before, &after).all(|(a, b)| std::mem::discriminant(a) == std::mem::discriminant(b));
     (same && ends_in_mark(&after)).then_some(shown)
+}
+
+/// Where the line above a Setext heading's underline (`===` or `---` under a text line) ends.
+fn setext_line_end(src: &str) -> Option<usize> {
+    let (above, last) = src.rsplit_once('\n')?;
+    let under = last.trim();
+    let underline = !under.is_empty() && (under.chars().all(|c| c == '=') || under.chars().all(|c| c == '-'));
+    let text = above.rsplit('\n').next().unwrap_or_default();
+    (underline && !text.trim().is_empty() && last.len() - last.trim_start().len() < 4).then_some(above.len())
 }
 
 /// Whether the last text the blocks draw is a paragraph or heading ending in the stand-in.
@@ -80,7 +96,7 @@ pub fn hook(md: Markdown, t: &Thread, p: &Post, k: &Kit) -> Markdown {
 }
 
 /// The tick on a line of its own, at its start, after a post that ends in a block that is not
-/// text, or in files.
+/// text, or in an image file.
 pub fn own_line(t: &Thread, p: &Post, k: &Kit) -> El {
     let size = k.ty.body.size * X_HEIGHT;
     row()
@@ -306,12 +322,62 @@ mod tests {
         let (_fake, mut rt) = open(false, PHONE);
         assert!(!has(&rt, "tick-said-801"));
         let [x, y, w, h] = rect(&rt, "tick-801");
-        rt.pointer_down(x + w / 2.0, y + h / 2.0);
-        rt.frame(0.6);
-        rt.pointer_up(x + w / 2.0, y + h / 2.0);
+        let (x, y) = (x + w / 2.0, y + h / 2.0);
+        rt.touch(1, rune::TouchPhase::Started, x, y, 10.0);
+        for i in 1..=45 {
+            rt.touch(1, rune::TouchPhase::Moved, x, y, 10.0 + f64::from(i) / 60.0);
+            rt.frame(1.0 / 60.0);
+        }
+        rt.touch(1, rune::TouchPhase::Ended, x, y, 10.8);
         rt.frame(1.0 / 60.0);
         let said = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("tick-said-801"));
         assert_eq!(said.and_then(|e| e.text).as_deref(), Some("Sent"));
+        assert!(!has(&rt, "post-copy-link"), "the post's own menu stays shut");
+    }
+
+    /// A thread of the owner's posts that end in other things than plain text.
+    fn endings() -> String {
+        let image = serde_json::json!({"id": 7, "name": "wide.png", "kind": "png", "size": 3000,
+            "width": 1600, "height": 800, "removed": false, "missing": false});
+        let page = serde_json::json!({"id": 8, "name": "timeline.html", "kind": "html", "size": 300,
+            "width": null, "height": null, "removed": false, "missing": false});
+        let mut posts = vec![
+            owner_post(821, 0, "Here it is", true),
+            owner_post(822, 1, "Yes, drop the touch.", true),
+            owner_post(823, 2, "Title\n---", true),
+            owner_post(824, 3, "A \u{E000} first.\n\nThen the last.", true),
+        ];
+        posts[0]["files"] = serde_json::json!([image]);
+        posts[1]["files"] = serde_json::json!([page]);
+        serde_json::json!({"id": 800, "title": "The rollout", "state": "open", "kind": "note",
+            "to": "design", "members": ["owner", "design"], "posts": posts})
+        .to_string()
+    }
+
+    #[test]
+    fn a_tick_follows_the_words_unless_an_image_or_a_stand_in_character_ends_the_post() {
+        let fake = Arc::new(Fake::console());
+        fake.serve("/api/topics/800", endings());
+        let rt = opened(&fake, PHONE, 800);
+        // After an image: at the start of the line below it.
+        let [tx, ty, ..] = rect(&rt, "tick-821");
+        let [bx, ..] = rect(&rt, "body-821");
+        let [_, iy, _, ih] = rect(&rt, "file-7");
+        assert!((tx - bx).abs() < 0.5 && ty >= iy + ih, "tick-821 at {tx},{ty}, the image ends at {}", iy + ih);
+        // A document is a row below the text: the tick still ends the words.
+        let [tx, ty, tw, th] = rect(&rt, "tick-822");
+        let [bx, by, bw, bh] = rect(&rt, "body-822");
+        assert!(tx > bx && tx + tw < bx + bw && ty >= by && ty + th <= by + bh, "tick-822 at {tx},{ty}");
+        // A Setext heading: after its words, not under it.
+        let [tx, ty, tw, th] = rect(&rt, "tick-823");
+        let [bx, by, bw, bh] = rect(&rt, "body-823");
+        assert!(tx > bx && tx + tw < bx + bw && ty >= by && ty + th <= by + bh, "tick-823 at {tx},{ty}");
+        // The post's own stand-in character does not make a second tick.
+        let count = rt.elements().into_iter().filter(|e| e.key.as_deref() == Some("tick-824")).count();
+        assert_eq!(count, 1, "one tick");
+        let [tx, ty, ..] = rect(&rt, "tick-824");
+        let [bx, by, _, bh] = rect(&rt, "body-824");
+        assert!((tx - bx).abs() < 0.5 && ty >= by + bh, "tick-824 on a line of its own");
     }
 
     #[test]
@@ -325,6 +391,9 @@ mod tests {
         assert_eq!(at_end("Run this:\n\n```\ncargo test"), None);
         assert_eq!(at_end("![a](b.png)"), None);
         assert_eq!(at_end("| a |\n|---|\n| b |"), None);
-        assert_eq!(at_end("Title\n---"), None);
+        assert_eq!(at_end("Done.\n\n---"), None);
+        assert_eq!(after_last_word("Title\n---").as_deref(), Some("Title\u{A0}\u{E000}\n---"));
+        assert_eq!(after_last_word("a\nb\n===").as_deref(), Some("a\nb\u{A0}\u{E000}\n==="));
+        assert_eq!(at_end("A \u{E000} here"), None);
     }
 }

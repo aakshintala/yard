@@ -52,33 +52,33 @@ thread-place "#identities" 434 42 64 20 bg=#e0e0e0 ink=#606060 label="#identitie
 thread-rail "" 933 30 44 44 bg=#e0e0e0 ink=#202020 label="Thread details, 1 waiting on you"
 - "1" 979 46 5 12 bg=#e0e0e0 ink=#806000
 thread-posts "" 300 76 700 652 bg=#e0e0e0 ink=#202020
-thread-top "" 316 -1553 668 16 empty
-- "Wed 2 Dec 2026" 606 -1525 88 12 empty
-mark-owner "" 316 -1497 28 28 empty
-- "Y" 326 -1489 8 12 empty
-- "You" 354 -1497 24 20 empty
-- "11:10" 384 -1493 24 12 empty
-- "Touch ID needed for every decision I send is ridiculous. \u{2066}What's\u{2069} the threat model?\u{a0}\u{e000}" 354 -1475 630 22 empty
-tick-10 "" 894 -1466 8 8 empty label="Picked up by Surveyor, 11:10"
-- "Surveyor put this in Identities and added design." 316 -1446 668 12 empty
-- "Design" 354 -1418 43 20 empty
-- "11:14" 403 -1414 24 12 empty
-- "The prompt proves your device made one approval. The roles' sessions run as the same user that owns \u{2066}yard's\u{2069} records, so a session that set out to forge an answer would not go through the console at all." 354 -1396 630 67 empty
-- "\u{2066}Sign-in\u{2069} by passkey stays. <img src=\"\u{2066}https://example.invalid/x.png\u{2069}\"> \u{2066}<script>alert(1)</script>\u{2069} is how a page would try to load more, and this one does not. Nor do" 354 -1317 630 45 empty
-- "a diagram" 354 -1248 66 22 empty
-- ", run it or open it." 354 -1202 630 22 empty
-- "PDF" 364 -460 35 22 empty
-- "rollout-plan.pdf" 409 -459 95 20 empty
-- "182.0 KB" 514 -455 46 12 empty
-mark-owner "" 316 -418 28 28 empty
-- "Y" 326 -410 8 12 empty
-- "You" 354 -418 24 20 empty
-- "11:21" 384 -414 23 12 empty
-- "Yes, drop the \u{2066}per-answer\u{2069} touch." 354 -396 630 22 empty
-- "HTML" 364 -361 46 22 empty
-- "timeline.html" 420 -360 78 20 empty
-- "6.1 KB" 508 -356 31 12 empty
-tick-13 "" 354 -327 8 8 empty label="Picked up by Design, 11:21\nPicked up by Switchyard, 11:21"
+thread-top "" 316 -1541 668 16 empty
+- "Wed 2 Dec 2026" 606 -1513 88 12 empty
+mark-owner "" 316 -1485 28 28 empty
+- "Y" 326 -1477 8 12 empty
+- "You" 354 -1485 24 20 empty
+- "11:10" 384 -1481 24 12 empty
+- "Touch ID needed for every decision I send is ridiculous. \u{2066}What's\u{2069} the threat model?\u{a0}\u{e000}" 354 -1463 630 22 empty
+tick-10 "" 894 -1455 8 8 empty label="Picked up by Surveyor, 11:10"
+- "Surveyor put this in Identities and added design." 316 -1435 668 12 empty
+- "Design" 354 -1407 43 20 empty
+- "11:14" 403 -1403 24 12 empty
+- "The prompt proves your device made one approval. The roles' sessions run as the same user that owns \u{2066}yard's\u{2069} records, so a session that set out to forge an answer would not go through the console at all." 354 -1385 630 67 empty
+- "\u{2066}Sign-in\u{2069} by passkey stays. <img src=\"\u{2066}https://example.invalid/x.png\u{2069}\"> \u{2066}<script>alert(1)</script>\u{2069} is how a page would try to load more, and this one does not. Nor do" 354 -1305 630 45 empty
+- "a diagram" 354 -1237 66 22 empty
+- ", run it or open it." 354 -1190 630 22 empty
+- "PDF" 364 -448 35 22 empty
+- "rollout-plan.pdf" 409 -447 95 20 empty
+- "182.0 KB" 514 -443 46 12 empty
+mark-owner "" 316 -406 28 28 empty
+- "Y" 326 -398 8 12 empty
+- "You" 354 -406 24 20 empty
+- "11:21" 384 -402 23 12 empty
+- "Yes, drop the \u{2066}per-answer\u{2069} touch.\u{a0}\u{e000}" 354 -384 630 22 empty
+tick-13 "" 571 -376 8 8 empty label="Picked up by Design, 11:21\nPicked up by Switchyard, 11:21"
+- "HTML" 364 -349 46 22 empty
+- "timeline.html" 420 -348 78 20 empty
+- "6.1 KB" 508 -344 31 12 empty
 - "Design" 354 -307 43 20 empty
 - "11:40" 403 -303 26 12 empty
 - "Written up as a design change. \u{2066}I've\u{2069} asked switchyard, flywheel and coordinator one question each." 354 -285 630 45 empty
@@ -134,9 +134,9 @@ question-18 "" 354 324 630 392 bg=#e0e0e0 ink=#202020
 reply "" 389 741 532 51 bg=#e0e0e0 ink=#808080
 send "" 928 741 56 24 bg=#e0e0e0 ink=#808080 label="Send"
 - "Send" 940 743 32 20 bg=#e0e0e0 ink=#808080
-- "https://example.invalid/x.png" 600 -1317 192 23 empty label="https://example.invalid/x.png"
-- "run it" 362 -1202 34 23 empty label="run it"
-- "open it" 417 -1202 45 23 empty label="open it"
+- "https://example.invalid/x.png" 600 -1305 192 23 empty label="https://example.invalid/x.png"
+- "run it" 362 -1190 34 23 empty label="run it"
+- "open it" 417 -1190 45 23 empty label="open it"
 - "https://example.com/pull/118" 441 110 190 23 bg=#e0e0e0 ink=#2080e0 label="https://example.com/pull/118"
 - "https://example.com/notes" 545 245 178 23 bg=#e0e0e0 ink=#2080e0 label="https://example.com/notes"
 - "#12" 755 245 23 23 bg=#e0e0e0 ink=#2080e0 label="#12"

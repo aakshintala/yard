@@ -1062,7 +1062,7 @@ fn body(t: &Thread, p: &Post, k: &Kit) -> (El, bool) {
         shown,
         &links::Known::of(t.nav.as_ref(), ticket_repo, p.repo.as_deref()),
     );
-    let ticked = (tick::carries(p) && p.files.is_empty()).then(|| tick::after_last_word(&shown)).flatten();
+    let ticked = (tick::carries(p) && !image::has_tile(&p.files)).then(|| tick::after_last_word(&shown)).flatten();
     let shown = ticked.clone().unwrap_or(shown);
     let mut markdown = Markdown::new(&shown)
         .highlights(marks(t, p, &shown))
