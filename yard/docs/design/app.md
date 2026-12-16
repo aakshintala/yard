@@ -171,7 +171,9 @@ The Mac app's memory and idle CPU, measured as `app-footprint.md` says, stay wit
 |---|---|---|
 | At rest, window open, a window filling a 16-inch Retina screen | 140 MB | 1% |
 | After an hour of normal use, the same window | 200 MB (OPEN: provisional until measured) | 1% |
-| Hidden or minimised | 140 MB, lowered once the drawing surfaces are released (`app-footprint.md`, Causes and targets) | 0.5% (OPEN: provisional until measured) |
+| Hidden, a window hide (`--measure-state hidden`) | 80 MB: measured 67 MB, one drawing surface kept (`app-footprint.md`, Hidden and minimised). Lowered to 40 MB once Rune releases it (t-924) | 0.5%: measured 0.02% |
+| Minimised | 120 MB: measured 99 MB, two drawing surfaces kept. Lowered to 40 MB once Rune releases them (t-924) | 0.5%: measured 0.02% |
+| Hidden by Command-H | OPEN: Rune has no whole-app hide yet (The toolkit); measured once it ships | OPEN |
 
 The footprint is `footprint -p`, the number Activity Monitor shows; resident size is not the measure, since most of the footprint sits compressed. Rejected: a budget on resident size, which moves with the system's memory pressure and not with the app.
 
