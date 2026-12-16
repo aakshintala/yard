@@ -144,6 +144,7 @@ impl LiveGitHub {
         let mut finished_runs: HashMap<i64, Option<String>> = HashMap::new();
         for run in &runs {
             let mut state = run.state();
+            let mut conclusion = run.conclusion.clone();
             let actions = run.app.as_ref().is_some_and(|app| app.slug == ACTIONS);
             let (run_attempt, platform) = match state {
                 CheckState::Failed if actions => self.job_run(repo, run.id)?,
@@ -155,7 +156,7 @@ impl LiveGitHub {
             if state == CheckState::Pending
                 && let Some(attempt) = &run_attempt
             {
-                let conclusion = match finished_runs.get(&attempt.run) {
+                let conclusion_of_run = match finished_runs.get(&attempt.run) {
                     Some(known) => known.clone(),
                     None => {
                         let read = self.run_conclusion(repo, attempt.run)?;
@@ -163,12 +164,14 @@ impl LiveGitHub {
                         read
                     }
                 };
-                if let Some(conclusion) = conclusion {
-                    state = if matches!(conclusion.as_str(), "success" | "neutral" | "skipped") {
+                if let Some(ended) = conclusion_of_run {
+                    state = if matches!(ended.as_str(), "success" | "neutral" | "skipped") {
                         CheckState::Passed
                     } else {
                         CheckState::Failed
                     };
+                    // The verdict came from the run: carry how it ended.
+                    conclusion = Some(ended);
                 }
             }
             let (run_attempt, platform) = if state == CheckState::Pending && !pending {
@@ -182,7 +185,7 @@ impl LiveGitHub {
                 run: run_attempt,
                 queued: run.queued(),
                 platform,
-                conclusion: run.conclusion.clone(),
+                conclusion,
             });
         }
         let statuses = statuses.iter().map(|status| Check {
