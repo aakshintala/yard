@@ -338,24 +338,64 @@ impl Conductor<'_> {
         ticket: &Ticket,
         pr: PrNumber,
         facts: &Facts,
-    ) -> Result<Squash, ConductorError> {
+        step: Step,
+    ) -> Result<Squash, Halt> {
         let repairs = (!facts.repairs.is_empty()).then(|| merge_note(&facts.repairs));
-        let (title, body, message) =
+        let (current, body, message) =
             self.with_pr_parts(ticket, repairs.as_deref(), |ticket, parts| {
                 (
-                    ticket.title.clone(),
+                    ticket.clone(),
                     describe::render(&self.config.pr_template, parts),
                     describe::squash_message(&self.config.pr_template, parts),
                 )
             })?;
+        let title = self.pr_title(&current, step)?;
+        // The repo's `commit_message` is the whole subject; unset, it is
+        // `<PR title> (#N)` (repos.md section 2, D-655-1).
+        let subject = match &self.config.subjects.commit_message {
+            Some(template) => self.subject(&current, template, "commit_message", step)?,
+            None => format!("{title} (#{pr})"),
+        };
         let github = self.github.for_ticket(ticket.id);
         github.set_pr_title(&ticket.repo, pr, &title)?;
         github.set_pr_body(&ticket.repo, pr, &body)?;
         Ok(Squash {
-            title: format!("{} (#{pr})", describe::unlink_closing(&title)),
+            title: describe::unlink_closing(&subject).to_string(),
             message,
             method: self.config.merge_method,
         })
+    }
+
+    /// The PR's title: the repo's `pr_title` filled for `ticket`.
+    pub(super) fn pr_title(&self, ticket: &Ticket, step: Step) -> Result<String, Halt> {
+        self.subject(ticket, &self.config.subjects.pr_title, "pr_title", step)
+    }
+
+    /// `template`, the repo's `key`, filled for `ticket` as one line cut at
+    /// `title_max`. One that names `{issue}` on a ticket with no linked
+    /// issue parks `no_issue` at `step`, naming the ticket and the key.
+    fn subject(
+        &self,
+        ticket: &Ticket,
+        template: &crate::subjects::Subject,
+        key: &str,
+        step: Step,
+    ) -> Result<String, Halt> {
+        let max = self.config.title_max;
+        template
+            .render(ticket.id, &ticket.title, ticket.github_issue, max)
+            .map_err(|crate::subjects::NoIssue| {
+                Halt::Park(ParkReport {
+                    step,
+                    reason: ParkReason::NoIssue,
+                    seen: format!(
+                        "{} has no linked issue, and the repo's `{key}` uses {{issue}}: \
+                         give the ticket an issue, or change `{key}`",
+                        ticket.id
+                    ),
+                    logs: Vec::new(),
+                })
+            })
     }
 
     /// `make` given the ticket as stored now and the parts of its PR body.
@@ -419,6 +459,7 @@ impl Conductor<'_> {
             },
         };
         let evidence = Facts::fold(&self.events(ticket.id)?).evidence;
+        let forgiven = self.forgiven_note(ticket.id)?;
         Ok(make(
             ticket,
             &describe::Parts {
@@ -431,6 +472,7 @@ impl Conductor<'_> {
                 decisions,
                 evidence,
                 repairs,
+                forgiven: forgiven.as_deref(),
                 note: None,
             },
         ))

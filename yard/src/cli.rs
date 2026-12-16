@@ -221,6 +221,11 @@ pub enum Command {
     Approve(ApproveArgs),
 
     /// Let yardd launch a ticket whose last record is a park or a spend stop.
+    ///
+    /// An unpark of a `job_failed` park at the check runs the check again
+    /// with no repair job: the repair's park limit is spent. To get a
+    /// repair after a ruling, run `yard ticket place <ticket> repair
+    /// --decision <id>` first, then unpark.
     Unpark(UnparkArgs),
     /// Leave guidance for a ticket's next job: a `ticket` decision, which
     /// every later brief on the ticket carries. It goes to the park's taker
@@ -844,7 +849,10 @@ pub fn run_in(cli: &Cli, env: &dyn Fn(&str) -> Option<String>) -> Result<Output,
             return permission::ask(stdin, &mut ask);
         }
         Command::Post(PostArgs {
-            files, file_ids, ..
+            files,
+            file_ids,
+            from,
+            ..
         }) if !files.is_empty() => {
             if files.len() + file_ids.len() > crate::store::FILES_PER_POST {
                 return Err(CliError::Usage(format!(
@@ -855,7 +863,9 @@ pub fn run_in(cli: &Cli, env: &dyn Fn(&str) -> Option<String>) -> Result<Output,
             let mut command = cli.command.clone();
             let mut ids = file_ids.clone();
             for path in files {
-                ids.push(file::upload(path, None, &mut ask)?);
+                // Uploaded as the post's sender, so the post can take it
+                // whoever's token carries it (t-837).
+                ids.push(file::upload(path, Some(from), &mut ask)?);
             }
             if let Command::Post(PostArgs {
                 files, file_ids, ..
@@ -1897,6 +1907,26 @@ pub fn execute_store_on(
             let event = store.reopen_topic(*topic, named(by)?, Some(why))?;
             let text = event.body.clone();
             Output::new(event, text)
+        }
+        Command::Topic {
+            command: TopicCommand::Subscribe { topic, by },
+        } => {
+            let by = named(by)?;
+            let root = store.subscribe_topic(*topic, by)?;
+            Output::new(
+                json!({ "topic": root, "name": by, "subscribed": true }),
+                format!("{by} subscribed to topic {root}"),
+            )
+        }
+        Command::Topic {
+            command: TopicCommand::Unsubscribe { topic, by },
+        } => {
+            let by = named(by)?;
+            let root = store.unsubscribe_topic(*topic, by)?;
+            Output::new(
+                json!({ "topic": root, "name": by, "subscribed": false }),
+                format!("{by} unsubscribed from topic {root}"),
+            )
         }
         Command::Topic {
             command: TopicCommand::Detach { topic, by },

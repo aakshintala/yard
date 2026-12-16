@@ -602,7 +602,7 @@ mod tests {
             sent,
             [serde_json::json!({
                 "text": "look",
-                "work": null, "to": null, "tags": [], "cc": [], "files": [],
+                "work": null, "to": null, "tags": [], "files": [],
             })]
         );
     }

@@ -52,6 +52,12 @@ pub const TASK_QUESTIONS_BRIEF: &str = "questions-task.md";
 /// dir, in place of the fix brief.
 pub const MERGE_BRIEF: &str = "merge.md";
 
+/// The section of the merge brief, in the briefs dir, that names the
+/// generated files a merge took from main's copy and the commands that
+/// write them again; its `{{regenerate}}` lists them. A merge with none
+/// leaves the merge brief's `{{generated}}` empty.
+pub const MERGE_GENERATED_BRIEF: &str = "merge-generated.md";
+
 /// The brief of the review of a merge of main's resolution, in the briefs
 /// dir, in place of the review brief.
 pub const MERGE_REVIEW_BRIEF: &str = "review-merge.md";
@@ -85,6 +91,30 @@ pub(super) fn repair_section(template: &str, failure: &CheckFailure, output: &st
         .replace("{{log}}", &failure.log)
 }
 
+/// The merge brief's section on the generated files taken from main:
+/// `template`'s `{{regenerate}}` lists each entry's files and its command.
+/// Empty when the merge took none.
+pub(super) fn generated_section(template: &str, generated: &[Regenerate]) -> String {
+    let list: String = generated
+        .iter()
+        .map(|entry| {
+            let paths: String = entry
+                .paths
+                .iter()
+                .map(|path| format!("  - `{path}`\n"))
+                .collect();
+            format!(
+                "- `{}`, written by `{}`:\n{paths}",
+                entry.glob, entry.command
+            )
+        })
+        .collect();
+    format!(
+        "{}\n\n",
+        template.trim_end().replace("{{regenerate}}", &list)
+    )
+}
+
 /// The last [`REPAIR_LINES`] lines of the check's log at `log`, read only
 /// when the log resolves, symlinks followed, to a file inside `state`, the
 /// job dirs. `yardd` never opens a path a worker could have named: a log
@@ -111,7 +141,9 @@ pub(super) fn check_output(state: &Path, log: &str) -> String {
 /// filled. The brief goes in last, so text in it is never taken for a
 /// placeholder.
 /// `base` is the repo's base branch, the value of `{{base}}`.
-pub(super) fn fill(template: &str, spec: &JobSpec, base: &str) -> String {
+/// `generated` is the value of `{{generated}}`, the filled
+/// [`MERGE_GENERATED_BRIEF`] section or empty.
+pub(super) fn fill(template: &str, spec: &JobSpec, base: &str, generated: &str) -> String {
     let findings: String = spec
         .findings
         .iter()
@@ -148,6 +180,7 @@ pub(super) fn fill(template: &str, spec: &JobSpec, base: &str) -> String {
             ("{{main}}", main.as_str()),
             ("{{base}}", base),
             ("{{files}}", files.as_str()),
+            ("{{generated}}", generated),
             ("{{findings}}", findings.as_str()),
             ("{{docs}}", spec.docs.as_str()),
             ("{{brief}}", spec.brief.as_str()),

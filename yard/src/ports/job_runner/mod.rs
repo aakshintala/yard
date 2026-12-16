@@ -346,6 +346,22 @@ impl fmt::Debug for LaneToken {
 pub struct MergeConflict {
     pub main: crate::types::CommitSha,
     pub files: Vec<String>,
+    /// The conflicted files the repo's `generated` matches, taken from
+    /// main's copy and not in `files`: the job regenerates them once the
+    /// rest is resolved (repos.md section 2). Empty for most merges.
+    pub generated: Vec<Regenerate>,
+}
+
+/// Generated files a merge of main took from main's copy, and the command
+/// that writes them again from the merged code.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Regenerate {
+    /// The `generated` entry's glob, as written in the repo's settings.
+    pub glob: String,
+    /// The conflicted files it matched.
+    pub paths: Vec<String>,
+    /// The entry's `regenerate`, a shell command run in the worktree.
+    pub command: String,
 }
 
 /// A failed local check, as a repair job is told of it.
@@ -952,6 +968,10 @@ impl JobRunner for FreshJobs<'_> {
         self.held.can_resume(job)
     }
 
+    fn recorded_lost(&self, job: &JobHandle) -> bool {
+        self.held.recorded_lost(job)
+    }
+
     fn same_harness(&self, job: &JobHandle, model: &str) -> bool {
         self.held.same_harness(job, model)
     }
@@ -1080,6 +1100,15 @@ pub trait JobRunner {
     /// Whether the ended job `job` can be resumed: its session kept, so a
     /// new prompt reaches the same model with what it already did.
     fn can_resume(&self, job: &JobHandle) -> bool {
+        let _ = job;
+        false
+    }
+
+    /// Whether the job ended `lost`: its supervisor died with no `exit`
+    /// written, so no failure counts for it and its step runs again
+    /// (D-883-1). Read from the job's own `exit`, so it is no part of a
+    /// result, and worker messages stay as they were. Default: no.
+    fn recorded_lost(&self, job: &JobHandle) -> bool {
         let _ = job;
         false
     }

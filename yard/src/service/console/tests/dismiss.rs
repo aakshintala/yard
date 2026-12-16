@@ -94,10 +94,10 @@ fn a_dismissed_alert_leaves_needs_you_and_a_later_resolution_still_clears_it() {
     assert_eq!(needs_you(&world), vec![kept], "the dismissed alerts left");
     assert_eq!(count(&world), (1, json!(1)), "and the count and the badge");
 
-    // The thread stays, open, with its members and the owner's event.
+    // The thread stays, open, with its subscribers and the owner's event.
     let thread = world.store.topic(one).unwrap();
     assert!(thread.open, "dismissing closes nothing");
-    assert!(thread.members.iter().any(|member| member == "owner"));
+    assert!(thread.subscribers.iter().any(|member| member == "owner"));
     let event = thread.replies.last().unwrap();
     assert_eq!(
         (event.kind, event.sender.as_str(), event.body.as_str()),

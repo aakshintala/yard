@@ -1307,7 +1307,6 @@ mod tests {
                 "work": "identities",
                 "to": null,
                 "tags": ["surveyor"],
-                "cc": [],
                 "files": [],
             })]
         );
@@ -1330,7 +1329,6 @@ mod tests {
                 "work": null,
                 "to": "surveyor",
                 "tags": [],
-                "cc": [],
                 "files": [],
             })]
         );
@@ -1724,7 +1722,7 @@ mod tests {
             body,
             json!({
                 "text": "@surveyor cc @flywheel look",
-                "work": "identities", "to": null, "tags": ["surveyor"], "cc": ["flywheel"],
+                "work": "identities", "to": null, "tags": ["surveyor"],
                 "files": [],
             })
         );
@@ -1737,7 +1735,7 @@ mod tests {
             body,
             json!({
                 "text": "cc @flywheel look",
-                "work": null, "to": null, "tags": [], "cc": ["flywheel"], "files": [],
+                "work": null, "to": null, "tags": [], "files": [],
             })
         );
     }
@@ -1749,7 +1747,7 @@ mod tests {
             body,
             json!({
                 "text": "@surveyor look",
-                "work": null, "to": "surveyor", "tags": [], "cc": [], "files": [],
+                "work": null, "to": "surveyor", "tags": [], "files": [],
             })
         );
     }
@@ -1761,7 +1759,7 @@ mod tests {
             body,
             json!({
                 "text": "cc @flywheel look",
-                "work": null, "to": "surveyor", "tags": [], "cc": ["flywheel"], "files": [],
+                "work": null, "to": "surveyor", "tags": [], "files": [],
             })
         );
     }
@@ -1776,7 +1774,7 @@ mod tests {
             body,
             json!({
                 "text": "@surveyor @flywheel look",
-                "work": null, "to": ["surveyor", "flywheel"], "tags": [], "cc": [], "files": [],
+                "work": null, "to": ["surveyor", "flywheel"], "tags": [], "files": [],
             })
         );
     }
@@ -1811,7 +1809,7 @@ mod tests {
             body,
             json!({
                 "text": "look",
-                "work": "identities", "to": null, "tags": [], "cc": [], "files": [],
+                "work": "identities", "to": null, "tags": [], "files": [],
             })
         );
     }

@@ -13,6 +13,7 @@
     }
   ],
   "blocks": [],
+  "closed_at": null,
   "decisions": [],
   "done_when": [],
   "findings": [],
@@ -30,6 +31,28 @@
   "milestone": null,
   "note": null,
   "park": null,
+  "phases": [
+    {
+      "from": 1796190000000,
+      "name": "Filed",
+      "outcome": "Blocked by t-50",
+      "state": "now",
+      "steps": [
+        {
+          "at": 1796190000000,
+          "finding": null,
+          "kind": "filed",
+          "post": null,
+          "reason": null,
+          "run": null,
+          "source": "yardd",
+          "stands_out": null,
+          "text": "Filed"
+        }
+      ],
+      "to": null
+    }
+  ],
   "position": "blocked by t-50",
   "pr": null,
   "pr_url": null,
@@ -73,7 +96,6 @@
       }
     ]
   },
-  "steps": [],
   "threads": [],
   "title": "Blocked",
   "tone": "normal",

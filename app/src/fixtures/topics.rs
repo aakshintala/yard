@@ -8,13 +8,17 @@ pub const TOPICS: &str = fixture!("topics.json");
 
 /// `?role=<name>`: the open threads the role is a member of, newest last post first, as the
 /// server filters (a role added by a tag is a member, whoever the root was from and to).
+fn subscribers(t: &Value) -> &[Value] {
+    t.get("subscribers").or_else(|| t.get("members")).and_then(Value::as_array).map_or(&[], Vec::as_slice)
+}
+
 fn with_role(topics: &str, role: &str) -> String {
     let all: Value = serde_json::from_str(topics).expect("the fixture is JSON");
     let mut rows: Vec<Value> = all["topics"]
         .as_array()
         .into_iter()
         .flatten()
-        .filter(|t| t["state"] == "open" && t["members"].as_array().is_some_and(|m| m.iter().any(|r| r == role)))
+        .filter(|t| t["state"] == "open" && subscribers(t).iter().any(|r| r == role))
         .cloned()
         .collect();
     rows.sort_by_key(|t| std::cmp::Reverse(t["last_at"].as_i64()));
@@ -23,8 +27,8 @@ fn with_role(topics: &str, role: &str) -> String {
 
 /// Direct: no piece of work, and the owner and one role its only members.
 fn direct(t: &Value) -> bool {
-    let members = t["members"].as_array().map_or(0, Vec::len);
-    t["work"].is_null() && members == 2 && t["members"].as_array().is_some_and(|m| m.contains(&"owner".into()))
+    let members = subscribers(t);
+    t["work"].is_null() && members.len() == 2 && members.contains(&"owner".into())
 }
 
 /// The page `query` gives over `threads`, the `topics` of a `GET /api/topics` answer.

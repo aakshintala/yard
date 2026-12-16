@@ -40,6 +40,7 @@ pub fn live_ports(
         merge_check: None,
         merge_method: Default::default(),
         migrations: None,
+        generated: Vec::new(),
         base_branch: "main".to_string(),
         check: "false".to_string(),
         check_tests: None,
@@ -76,6 +77,8 @@ pub fn live_ports(
         second_review: None,
         flake: Default::default(),
         file_flake_tickets: true,
+        ci_verdict: None,
+        ci_test_jobs: Vec::new(),
         lanes: None,
         builds: None,
         build_mem_gb: 0,
@@ -84,11 +87,14 @@ pub fn live_ports(
         pipeline: None,
         ticket_template: None,
         pr_template: None,
+        pr_title: None,
+        commit_message: None,
         briefs: None,
         job_build_dir: crate::config::JobBuildDir::Slot,
         cache_max_gb: None,
         park_clean: None,
         park_clean_after: Default::default(),
+        host_for_label: Default::default(),
     });
     let git = live_git(config, yard, &repo.base_branch);
     let github = live_github(config, &repo.base_branch, tokens)?;

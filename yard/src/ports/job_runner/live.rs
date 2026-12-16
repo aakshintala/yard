@@ -57,7 +57,7 @@ use super::slots;
 use super::supervise::{self, LOCKED, STOPPED, TIMED_OUT};
 use super::{
     CheckEnd, CheckFailure, JobHandle, JobKind, JobModel, JobOutput, JobResult, JobRunner, JobSpec,
-    JobState, LaneToken, Pick, QuotaView, Usage,
+    JobState, LaneToken, Pick, QuotaView, Regenerate, Usage,
 };
 use crate::config::Harness;
 use crate::ports::PortError;
@@ -845,6 +845,10 @@ pub struct LiveJobRunner {
     /// before a job may each run: [`sccache::START_WAIT`], but in tests that
     /// give their own.
     sccache_wait: Duration,
+    /// The peak memory sampler's interval its supervisors are told, for a
+    /// test whose measured runs are shorter than the second it takes.
+    #[cfg(test)]
+    sample_every: Option<Duration>,
 }
 
 /// Lane tokens in memory, by job key.

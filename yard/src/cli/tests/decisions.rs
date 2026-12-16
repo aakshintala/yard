@@ -16,7 +16,7 @@ fn an_owner_reply_to_a_keep_list_question_wakes_yard_wait_for_the_configured_rol
     };
     let ticket = crate::store::testing::ticket(&store, "Build the app", &[]).id;
     let (question, reply) = owner_replies_to_yardds_question(&store, ticket);
-    assert_eq!(reply.addressee, "coordinator");
+    assert_eq!(reply.addressee, "all");
     assert_eq!(reply.tags, ["coordinator"]);
     let woke = wait_output(
         &store,
@@ -29,7 +29,7 @@ fn an_owner_reply_to_a_keep_list_question_wakes_yard_wait_for_the_configured_rol
     .unwrap();
     assert_eq!(woke.value["posts"][0]["id"], reply.id, "{}", woke.value);
     let topic = store.topic(question.id).unwrap();
-    assert!(topic.owed_by("coordinator"));
+    assert!(topic.waiting_on("coordinator").is_some());
     // A reply in words does not answer the question.
     assert!(topic.open);
     assert!(
@@ -70,14 +70,14 @@ fn an_owner_reply_to_yardd_goes_to_the_parks_taker_else_the_unknown_filer() {
     // No park and no setting: the role `unknown_filer` names.
     let ticket = crate::store::testing::ticket(&store, "Build the app", &[]).id;
     let (_, reply) = owner_replies_to_yardds_question(&store, ticket);
-    assert_eq!(reply.addressee, "surveyor");
+    assert_eq!(reply.tags, ["surveyor"]);
     // A `workflow_edit` park goes to switchyard, which reads the reply.
     let parked = crate::store::testing::ticket(&store, "Edit a workflow", &[]).id;
     let payload =
         serde_json::json!({"step": "push", "reason": "workflow_edit", "seen": "s", "logs": []});
     store.append_event(parked, "parked", &payload).unwrap();
     let (_, reply) = owner_replies_to_yardds_question(&store, parked);
-    assert_eq!(reply.addressee, "switchyard");
+    assert_eq!(reply.tags, ["switchyard"]);
     assert_eq!(reply.tags, ["switchyard"]);
 }
 

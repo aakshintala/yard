@@ -7,22 +7,6 @@
       "text": "t-44 is starting review round 4; round 6 waits for a role to acknowledge.",
       "ticket": "t-44",
       "topic": null
-    },
-    {
-      "at": 1796202000000,
-      "kind": "note",
-      "state": "open",
-      "text": "switchyard has not replied to your note for 315 min.",
-      "ticket": null,
-      "topic": 103
-    },
-    {
-      "at": 1796200000000,
-      "kind": "note",
-      "state": "open",
-      "text": "flywheel has not replied to your note for 348 min.",
-      "ticket": "t-58",
-      "topic": 102
     }
   ],
   "topics": [

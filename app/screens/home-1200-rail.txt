@@ -4,7 +4,7 @@ home-status "Design has no daily budget: 3 posts to it since 09:50 started nothi
 side-search "" 16 95 268 32 bg=#e0e0e0 ink=#606060 label="Search"
 - "Search" 28 101 209 20 bg=#e0e0e0 ink=#606060
 - "⌘K" 247 105 25 12 bg=#e0e0e0 ink=#808080
-home-list "" 0 135 300 592 bg=#e0e0e0 ink=#202020
+home-list "" 0 135 300 556 bg=#e0e0e0 ink=#202020
 needs-you "" 0 135 300 36 bg=#e0e0e0 ink=#806000 label="Needs you"
 - "Needs you" 16 143 251 20 bg=#e0e0e0 ink=#806000
 - "3" 277 147 7 12 bg=#e0e0e0 ink=#806000
@@ -31,6 +31,8 @@ needs-you "" 0 135 300 36 bg=#e0e0e0 ink=#806000 label="Needs you"
 - "Release notes" 48 577 236 20 bg=#e0e0e0 ink=#202020
 - "≈" 16 613 22 20 bg=#e0e0e0 ink=#808080
 - "Flaky tests" 48 613 236 20 bg=#e0e0e0 ink=#202020
+side-tickets "" 0 692 300 36 bg=#e0e0e0 ink=#202020 label="Tickets"
+- "Tickets" 16 700 44 20 bg=#e0e0e0 ink=#202020
 side-system "" 0 728 300 36 bg=#e0e0e0 ink=#202020 label="System"
 - "System" 16 736 46 20 bg=#e0e0e0 ink=#202020
 side-settings "" 0 764 300 36 bg=#e0e0e0 ink=#202020 label="Settings"
@@ -60,6 +62,8 @@ back "" 776 40 55 24 bg=#e0e0e0 ink=#202020 label="Back"
 - "Back" 788 42 31 20 bg=#e0e0e0 ink=#202020
 thread-heading "Thread" 839 42 48 21 bg=#e0e0e0 ink=#202020
 thread-place "#eval" 894 42 33 20 bg=#e0e0e0 ink=#606060 label="#eval"
+thread-rail "" 1133 30 44 44 bg=#e0e0e0 ink=#202020 label="Thread details, 1 waiting on you"
+- "1" 1179 46 5 12 bg=#e0e0e0 ink=#806000
 thread-posts "" 760 76 440 652 bg=#e0e0e0 ink=#202020
 thread-top "" 776 -368 408 16 empty
 - "Wed 2 Dec 2026" 936 -340 88 12 empty

@@ -162,24 +162,76 @@ impl LiveGit {
         self.set_worktree_credentials(path)
     }
 
+    /// Write the worktree's helper settings in one step: a lane job's git
+    /// may read the file at any moment, and between the separate writes a
+    /// helper-less state shows, or the empty reset with no helper after it.
+    /// The edits are made to a copy under git's own lock name and moved over
+    /// the file, so a reader sees the old settings or the new, and a git
+    /// that writes the file meanwhile is waited for.
     pub(super) fn set_worktree_credentials(&self, path: &Path) -> Result<(), PortError> {
         let helper = self.credential_helper();
+        let args = [
+            "rev-parse",
+            "--path-format=absolute",
+            "--git-path",
+            "config.worktree",
+        ];
+        let file = PathBuf::from(self.git(path, &args)?);
+        let lock = file.with_file_name("config.worktree.lock");
+        let mut tries = 0;
+        loop {
+            match fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&lock)
+            {
+                Ok(_) => break,
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists && tries < 100 => {
+                    tries += 1;
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                Err(error) => return Err(failed(format!("{}: {error}", lock.display()))),
+            }
+        }
+        let written = self.edit_credentials(path, &file, &lock, &helper);
+        if written.is_err() {
+            let _ = fs::remove_file(&lock);
+        }
+        written
+    }
+
+    /// Copy `file` to `lock`, set the helper settings in the copy and move
+    /// it over `file`.
+    fn edit_credentials(
+        &self,
+        path: &Path,
+        file: &Path,
+        lock: &Path,
+        helper: &str,
+    ) -> Result<(), PortError> {
+        if file.exists() {
+            fs::copy(file, lock).map_err(|error| failed(format!("{}: {error}", lock.display())))?;
+        }
         // The empty value drops any helper set before this one.
         for (key, values) in [
-            (CREDENTIAL_HELPER, vec!["", helper.as_str()]),
+            (CREDENTIAL_HELPER, vec!["", helper]),
             (USE_HTTP_PATH, vec!["true"]),
         ] {
+            let lock = lock.to_string_lossy();
             // Exit 5: nothing to unset.
-            let unset = ["config", "--worktree", "--unset-all", key];
+            let unset = ["config", "--file", lock.as_ref(), "--unset-all", key];
             let unset = self.run(path, &unset)?;
             if !unset.success && unset.code != Some(5) {
                 return Err(unset.failure(&["config", "--unset-all", key]));
             }
             for value in values {
-                self.git(path, &["config", "--worktree", "--add", key, value])?;
+                self.git(
+                    path,
+                    &["config", "--file", lock.as_ref(), "--add", key, value],
+                )?;
             }
         }
-        Ok(())
+        fs::rename(lock, file).map_err(|error| failed(format!("{}: {error}", file.display())))
     }
 
     /// Where the ticket's worktree is and the branch it is on: a function of
@@ -313,21 +365,17 @@ impl LiveGit {
         let mut child = command
             .spawn()
             .map_err(|error| failed(format!("{shown}: cannot start git: {error}")))?;
-        let deadline = Instant::now() + self.timeout;
-        let status = loop {
-            match child.try_wait() {
-                Ok(Some(status)) => break status,
-                Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(5)),
-                Ok(None) => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err(failed(format!(
-                        "{shown}: timed out after {:?}",
-                        self.timeout
-                    )));
-                }
-                Err(error) => return Err(failed(format!("{shown}: {error}"))),
+        let status = match wait_within(&mut child, self.timeout) {
+            Ok(Some(status)) => status,
+            Ok(None) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(failed(format!(
+                    "{shown}: timed out after {:?}",
+                    self.timeout
+                )));
             }
+            Err(error) => return Err(failed(format!("{shown}: {error}"))),
         };
         Ok(Output {
             success: status.success(),
@@ -359,9 +407,25 @@ impl LiveGit {
     }
 
     /// The lock of the clone `worktree` belongs to: its repo is the
-    /// worktree's path below the root, less the ticket.
+    /// worktree's path below the root, less the ticket. Every caller fetches
+    /// or pushes, so the worktree's credential helper is set again to this
+    /// yard's when it names another: a worktree made before a deploy would
+    /// otherwise run the old binary, which may not read the new config.
     pub(super) fn lock_clone_of(&self, worktree: &Worktree) -> Result<CloneLock, PortError> {
-        self.lock_clone_at(&worktree.path)
+        let lock = self.lock_clone_at(&worktree.path)?;
+        self.refresh_worktree_credentials(&worktree.path)?;
+        Ok(lock)
+    }
+
+    /// Set the worktree's helper again unless it is already this yard's.
+    fn refresh_worktree_credentials(&self, path: &Path) -> Result<(), PortError> {
+        let args = ["config", "--worktree", "--get-all", CREDENTIAL_HELPER];
+        let current = self.run(path, &args)?;
+        let expected = format!("\n{}\n", self.credential_helper());
+        if current.success && current.stdout == expected {
+            return Ok(());
+        }
+        self.set_worktree_credentials(path)
     }
 
     /// The lock of the clone the lane worktree at `path` belongs to.
@@ -1116,5 +1180,40 @@ impl LiveGit {
         Ok(self
             .run(dir, &["rev-parse", "--verify", "--quiet", &commit])?
             .success)
+    }
+}
+
+/// Wait for `child` to end, up to `timeout`: its status, or `None` when it
+/// still runs at `timeout`, unreaped so the caller can kill it. A thread
+/// blocks in `waitid` with `WNOWAIT`, which sees the exit without reaping,
+/// so the caller learns of it at once instead of at its next poll, and the
+/// pid stays the child's until the caller's own `wait`: a kill after the
+/// timeout can never reach a process that took the pid over.
+pub(super) fn wait_within(
+    child: &mut std::process::Child,
+    timeout: Duration,
+) -> std::io::Result<Option<std::process::ExitStatus>> {
+    let pid = child.id() as libc::id_t;
+    let (ended, exited) = std::sync::mpsc::channel();
+    thread::spawn(move || {
+        loop {
+            // SAFETY: waitid writes only into `info`, which lives on this
+            // thread's stack for the call.
+            let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+            let options = libc::WEXITED | libc::WNOWAIT;
+            let result = unsafe { libc::waitid(libc::P_PID, pid, &mut info, options) };
+            if result == -1
+                && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted
+            {
+                continue;
+            }
+            // Ended, or already reaped by the caller after a timeout.
+            let _ = ended.send(());
+            return;
+        }
+    });
+    match exited.recv_timeout(timeout) {
+        Ok(()) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => child.wait().map(Some),
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => child.try_wait(),
     }
 }
