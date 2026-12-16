@@ -66,6 +66,8 @@ impl Worker {
             log_every: LOG_EVERY,
             heartbeat: HEARTBEAT,
             silence: SILENCE,
+            backoff_min: BACKOFF_MIN,
+            backoff_max: BACKOFF_MAX,
             warned: AtomicBool::new(false),
             tools_gate: std::sync::RwLock::new(()),
             finished: Mutex::new(Finished::default()),
@@ -75,6 +77,11 @@ impl Worker {
             #[cfg(test)]
             hold_beat: Mutex::new(None),
         })
+    }
+
+    /// The pause after `last` on this worker's [`backoff`].
+    fn backoff(&self, last: Option<Duration>) -> Duration {
+        backoff(last, self.backoff_min, self.backoff_max)
     }
 
     /// Connect, register and serve until the connection drops or is refused.
@@ -88,7 +95,7 @@ impl Worker {
     }
 
     /// Serve until killed or told to restart: reconnect after each drop,
-    /// pausing [`BACKOFF_MIN`] and doubling to [`BACKOFF_MAX`] while
+    /// pausing `backoff_min` and doubling to `backoff_max` while
     /// attempts fail; a connection that registered starts the pause again.
     /// `Ok` means yardd sent `restart` and every call has answered.
     pub fn run(self: &Arc<Worker>) -> Result<(), WorkerError> {
@@ -119,7 +126,7 @@ impl Worker {
             if self.registered.load(Ordering::SeqCst) > before {
                 pause = None;
             }
-            let next = backoff(pause);
+            let next = self.backoff(pause);
             pause = Some(next);
             std::thread::sleep(next);
         }
@@ -525,9 +532,9 @@ impl Worker {
 
     /// The pause before the next rotate after one that failed, `last` the
     /// failure before it: [`backoff`]'s, from [`Worker::rotate_pause`].
-    fn rotate_pause(&self, last: Option<(Instant, Duration)>) -> Duration {
+    pub(super) fn rotate_pause(&self, last: Option<(Instant, Duration)>) -> Duration {
         last.map_or(self.rotate_pause, |(_, pause)| {
-            (pause * 2).min(BACKOFF_MAX.max(self.rotate_pause))
+            (pause * 2).min(self.backoff_max.max(self.rotate_pause))
         })
     }
 
@@ -735,6 +742,7 @@ impl Worker {
             refuse_harness: self.config.refuse_harness.clone(),
             check_env: self.config.check_env.clone(),
             test_threads: Some(self.config.test_threads),
+            os: Some(crate::config::own_os().to_string()),
         });
     }
 

@@ -81,6 +81,7 @@ target/debug/yard-app --tree tree.json
 | `src/ui/text_size.rs` | The app's own text size: its seven steps, the one kept on the device, the steps screen Settings' "Text size" opens, and the Mac's Larger Text, Smaller Text and Actual Size |
 | `src/ui/split.rs` | The Mac's column widths: the left column and the thread, the boundaries that drag them, the widths kept on the device, and whether the thread fits beside the channel |
 | `src/ui/thread/bar.rs` | The thread's bar: Back, "Thread" and its place, which opens it; no title |
+| `src/ui/thread/rail.rs` | The thread's rail: Waiting on you, Decisions, the tickets it made and mentioned, and the threads it continues; a panel under the bar's glyph from 900 points, and the first line of the ⋯ sheet under 900 |
 | `src/ui/thread/post_link.rs` | A thread opened at a post by its `#<n>`, scrolled to it and marked for 2 seconds, and the post's menu with Copy link: a right-click on the Mac, a long press on iPhone |
 | `src/ui/thread/finder.rs` | Find in thread: the find bar, its field, the count and its Previous, Next and Close |
 | `src/main.rs` | Starts the app |

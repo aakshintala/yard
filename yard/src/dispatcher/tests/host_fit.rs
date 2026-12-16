@@ -352,6 +352,39 @@ fn a_close_request_runs_on_a_ready_ticket_no_host_fits() {
     assert!(store.open_conditions().unwrap().is_empty());
 }
 
+/// t-895: a ticket parked with an open PR, then asked to close, gets a
+/// pass on the next tick: the dispatcher launches the close past the park.
+/// A park written after the request leaves it pending too.
+#[test]
+fn a_parked_ticket_asked_to_close_is_launched_by_the_next_tick() {
+    for park_first in [true, false] {
+        let (config, _dir) = config(&format!("fit-parked-close-{park_first}"));
+        let clock: Arc<dyn Clock> =
+            Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+        let store = Store::open(&config.database, clock.clone()).unwrap();
+        let id = ticket(&store, "parked", &[]).id;
+        let park = json!({"reason": "merge_conflict", "step": "check"});
+        let close = json!({"reason": "abandon", "by": "owner"});
+        if park_first {
+            store.append_event(id, "parked", &park).unwrap();
+            store.request_close(id, "close.requested", &close).unwrap();
+        } else {
+            store.request_close(id, "close.requested", &close).unwrap();
+            store.append_event(id, "parked", &park).unwrap();
+        }
+        let lanes = Arc::new(RefusesSteps {
+            refusing: Vec::new(),
+            ran_on: Mutex::new(Vec::new()),
+        });
+        let mut dispatcher =
+            Dispatcher::new(config, clock, lanes.clone(), Arc::new(Shared::new(4))).unwrap();
+
+        assert_eq!(dispatcher.tick().unwrap(), [id], "park first {park_first}");
+        dispatcher.settle();
+        assert_eq!(lanes.ran_on.lock().unwrap().len(), 1, "{park_first}");
+    }
+}
+
 /// models.md M6, D-502-1: a ready ticket already placed on a host runs
 /// there, to park `host_fit` at the step the host refuses: placement
 /// does not hold it back behind `fit:<step>`.

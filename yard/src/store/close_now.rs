@@ -4,7 +4,7 @@
 use rusqlite::params;
 use serde_json::{Value, json};
 
-use super::{EventRow, Store, StoreError, TicketState};
+use super::{EventRow, Store, StoreError, Ticket, TicketState};
 use crate::types::TicketId;
 
 /// What a close did.
@@ -34,9 +34,13 @@ impl Store {
     /// transaction, and any claim is dropped. Any other ticket gets the
     /// request, as [`Store::request_close_checked`] writes it, and yardd's
     /// next pass runs the close steps.
+    ///
+    /// With `into`, `id` closes as covered by that open ticket of its repo,
+    /// recorded as the close's `into` ([`Store::close_into`]).
     pub fn close_or_request(
         &self,
         id: TicketId,
+        into: Option<TicketId>,
         name: &str,
         payload: &Value,
         check: impl FnOnce() -> Result<(), String>,
@@ -47,6 +51,12 @@ impl Store {
         if ticket.state == TicketState::Closed {
             return Err(StoreError::Closed(id));
         }
+        let mut payload = payload.clone();
+        if let Some(into) = into {
+            self.refuse_target(&ticket, into)?;
+            payload["into"] = json!(into);
+        }
+        let payload = &payload;
         // Placed, claimed, merged or with a PR: some of its work is on a
         // host or on GitHub. A live claim is a pass under way.
         let started = tx.query_row(
@@ -62,6 +72,9 @@ impl Store {
         let note_owed = ticket.github_issue.is_some() && !ticket.internal;
         let at_once = !started && ticket.branch.is_none() && self.unfinished_jobs(id)?.is_empty();
         let row = self.append_event(id, name, payload)?;
+        if let Some(into) = into {
+            self.close_into(id, into)?;
+        }
         tx.execute("DELETE FROM claims WHERE ticket_id = ?1", [id.0])?;
         if !at_once {
             tx.commit()?;
@@ -80,5 +93,27 @@ impl Store {
         self.reopen_if_sighted_in_close(id)?;
         tx.commit()?;
         Ok(CloseDone::Closed { row, unblocked })
+    }
+
+    /// Refuse `into` as the ticket `ticket` closes into unless it is
+    /// another open ticket of the same repo (identities.md, `ticket close`).
+    fn refuse_target(&self, ticket: &Ticket, into: TicketId) -> Result<(), StoreError> {
+        let target = self.ticket(into)?;
+        let reason = if into == ticket.id {
+            format!("{into} cannot close into itself")
+        } else if target.state == TicketState::Closed {
+            format!("{into} is closed: --into takes an open ticket")
+        } else if target.repo != ticket.repo {
+            format!(
+                "{into} is of repo {}, not {}: --into takes a ticket of the same repo",
+                target.repo, ticket.repo
+            )
+        } else {
+            return Ok(());
+        };
+        Err(StoreError::Refused {
+            ticket: ticket.id,
+            reason,
+        })
     }
 }

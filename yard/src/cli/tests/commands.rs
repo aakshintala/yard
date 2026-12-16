@@ -299,6 +299,7 @@ fn bad_arguments_are_refused_before_the_store_is_touched() {
             "ticket", "new", "--repo", "r", "--title", "t", "--kind", "epic",
         ],
         &["ticket", "close", "t-1"],
+        &["ticket", "close", "t-1", "--note", "x", "--into", "t-x"],
         &["ticket", "block", "t-1"],
         &["claim", "t-1", "--holder", "lane-a"],
         &["post"],
@@ -316,6 +317,7 @@ fn by_is_optional_and_still_parses() {
         &["answer", "t-1", "--text", "A"],
         &["settle", "t-1", "3", "--text", "R"],
         &["ticket", "close", "t-1", "--note", "x"],
+        &["ticket", "close", "t-1", "--note", "x", "--into", "t-2"],
         &["ticket", "tier", "t-1", "deep"],
     ] {
         let base = ["yard", "--config", "unused.toml"];
