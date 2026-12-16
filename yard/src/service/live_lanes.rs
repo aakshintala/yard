@@ -382,13 +382,34 @@ impl Lanes for LiveLanes {
         Ok(git.park_bundle(&repo, ticket, outgoing)?)
     }
 
-    fn stop_job(&self, ticket: TicketId, key: &str) -> Result<(), ConductorError> {
+    fn stop_job(&self, ticket: TicketId, key: &str) -> Result<crate::cli::JobStop, ConductorError> {
         let store = Store::open_configured(&self.config.get(), Arc::new(SystemClock))?
             .with_held_tokens(self.tokens.clone());
         let repo = store.ticket(ticket)?.repo;
         let live = live_ports(&self.config.get(), &self.yard, Some(&repo), &self.tokens)?;
         let host = &ticket_host(&store, &self.config.get(), ticket)?;
-        Ok(self.jobs(host, live.jobs)?.stop(key)?)
+        let jobs = self.jobs(host, live.jobs)?;
+        // Asked before the stop, which leaves a worker a tombstone under the
+        // key. A job launched on this host that it does not have is gone
+        // (t-857); one not launched yet may be launching, and one sent to the
+        // review worker runs there.
+        let job = store
+            .unfinished_jobs(ticket)?
+            .into_iter()
+            .find(|job| job.key == key);
+        let launched_here = match &job {
+            Some(job) => {
+                (job.handle.is_some() || !store.is_claimed(ticket)?)
+                    && !store.job_to_review_worker(job.id)?
+            }
+            None => false,
+        };
+        let gone = launched_here && jobs.find(key)?.is_none();
+        jobs.stop(key)?;
+        Ok(match gone {
+            true => crate::cli::JobStop::Gone(format!("{host} has no such job")),
+            false => crate::cli::JobStop::Stopped,
+        })
     }
 }
 
