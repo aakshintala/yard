@@ -994,7 +994,7 @@ impl Listener {
             Unread::Quiet(match error.kind() {
                 std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock => format!(
                     "sent no whole register within {} s",
-                    self.register_timeout.as_secs()
+                    self.register_timeout.as_secs_f64()
                 ),
                 _ => format!("reading its register failed: {error}"),
             })

@@ -66,9 +66,9 @@ fn connect_and_close(addr: &str) {
 /// logged, and the sixteen timeouts of one peer make one line.
 #[test]
 fn idle_peers_are_capped_and_closed_once_the_register_time_is_up() {
-    // Long enough that no idle peer is closed before the one over the cap
-    // is refused.
-    let within = Duration::from_secs(1);
+    // The idle peers are all connected and counted, then the one over the
+    // cap is refused, within this: the listener takes each at once.
+    let within = Duration::from_millis(300);
     let (dir, addr, shared, open) = watched_within("idle", Drops::default(), within);
     let idle: Vec<TcpStream> = (0..MAX_UNREGISTERED)
         .map(|_| TcpStream::connect(&addr).unwrap())
@@ -95,10 +95,10 @@ fn idle_peers_are_capped_and_closed_once_the_register_time_is_up() {
         assert_eq!(stream.read(&mut byte).unwrap(), 0);
     }
     assert!(started.elapsed() < within + Duration::from_secs(2));
-    let quiet = lines_of(&shared, "sent no whole register within 1 s");
+    let quiet = lines_of(&shared, "sent no whole register within 0.3 s");
     assert_eq!(
         quiet,
-        ["yardd: dropped 127.0.0.1: sent no whole register within 1 s"]
+        ["yardd: dropped 127.0.0.1: sent no whole register within 0.3 s"]
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
