@@ -1374,3 +1374,5 @@
 1838 yard/src/worker/runner.rs
 # t-894: grew 1471 -> 1523 lines: the push of a sibling head as a merge of the remote tip and the head, beside the rebuild it extends
 1523 yard/src/ports/git/live/plumbing.rs
+# t-864: drawing() names a text cut by the window's foot (its glyph tips differ between the Mac and Linux rasterisers), which took the file past 1865 lines
+1872 app/src/ui_tests.rs

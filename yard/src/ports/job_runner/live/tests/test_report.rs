@@ -1,5 +1,7 @@
 //! t-638: a repo that sets `test_report` has its check's failed and flaky
 //! tests read from the run's JUnit report, never from its log's text.
+//! t-864: with none set, a rerun by name that runs no failed test leaves it
+//! failed, and a failure of another runner is flaky when the rerun exits 0.
 
 use super::*;
 
@@ -183,4 +185,87 @@ fn a_successful_targeted_rerun_flakes_only_what_its_report_shows_passing() {
         assert_eq!(flaky, flaky_want, "{name}");
         assert_eq!(test_report.as_deref(), problem, "{name}");
     }
+}
+
+/// A rerun by name that passes without running a failed test (a
+/// `check_tests` that matches none of it, as one for another directory of
+/// the repo does) does not show it passing: it stays failed and the check
+/// fails, and only the test the rerun shows passing is flaky (t-864).
+#[test]
+fn a_rerun_that_passes_without_running_a_failed_test_leaves_it_failed() {
+    let setup = Setup::new("check-rerun-none");
+    let lane = setup.repo();
+    let mut config = setup.config();
+    config.check = setup.script(
+        "check.sh",
+        "echo 'test widgets::a ... FAILED'; echo 'test widgets::b ... FAILED'; exit 101\n",
+    );
+    config.check_tests = Some(setup.script(
+        "check_tests.sh",
+        "echo 'running 1 test'; echo 'test widgets::a ... ok'; echo 'running 0 tests'\n",
+    ));
+    let runner = LiveJobRunner::new(config);
+    let key = "t-3-check-1-1";
+    let spec = JobSpec {
+        models: None,
+        head: None,
+        token: None,
+        worktree: lane,
+        ..setup.spec(JobKind::Check)
+    };
+    let job = runner.start(key, &spec).unwrap();
+    assert_eq!(
+        runner.wait_for(&job, MINUTE).unwrap(),
+        Some(JobState::Failed)
+    );
+    let JobOutput::Check { failed, flaky, .. } = runner.result(&job).unwrap().output else {
+        panic!("expected a check");
+    };
+    assert_eq!(flaky, ["widgets::a"]);
+    assert_eq!(failed, ["widgets::b"]);
+}
+
+/// A repo whose runner prints no libtest line (its own `failed_test_pattern`:
+/// nextest's `FAIL`, the console's `app.test.js: FAIL <name>`) has no `ok`
+/// line to look for: a rerun by name that exits 0 makes each such failure
+/// flaky, while a libtest failure beside them that the rerun never ran stays
+/// failed (t-864).
+#[test]
+fn a_rerun_that_passes_makes_a_failure_of_another_runner_flaky() {
+    let setup = Setup::new("check-rerun-other-runner");
+    let lane = setup.repo();
+    let mut config = setup.config();
+    config.failed_test_pattern = Some(TestPatterns::Many(vec![
+        r"^test (\S+) \.\.\. FAILED$".to_string(),
+        r"^\s*FAIL \[[^\]]*\] (?:\S+ )?(\S+)$".to_string(),
+        r"^app\.test\.js: FAIL (.+)$".to_string(),
+    ]));
+    config.check = setup.script(
+        "check.sh",
+        "echo 'test widgets::a ... FAILED'; echo '        FAIL [   0.004s] widgets store::b'; \
+         echo 'app.test.js: FAIL drawing the card'; exit 101\n",
+    );
+    config.check_tests = Some(setup.script(
+        "check_tests.sh",
+        "echo 'running 0 tests'; echo '        PASS [   0.004s] widgets store::b'\n",
+    ));
+    let runner = LiveJobRunner::new(config);
+    let key = "t-3-check-1-1";
+    let spec = JobSpec {
+        models: None,
+        head: None,
+        token: None,
+        worktree: lane,
+        ..setup.spec(JobKind::Check)
+    };
+    let job = runner.start(key, &spec).unwrap();
+    assert_eq!(
+        runner.wait_for(&job, MINUTE).unwrap(),
+        Some(JobState::Failed)
+    );
+    let JobOutput::Check { failed, flaky, .. } = runner.result(&job).unwrap().output else {
+        panic!("expected a check");
+    };
+    assert_eq!(flaky, ["store::b", "drawing the card"]);
+    assert_eq!(failed, ["widgets::a"]);
 }
