@@ -903,3 +903,70 @@ fn a_ticket_placed_at_repair_moves_on_to_publish_once_its_check_passes() {
     });
     assert_eq!(walked(Pipeline::default_pipeline(), &events), Step::Push);
 }
+
+/// t-898: a ticket placed at the fix, whose fix ended and was verified,
+/// goes on past the fix: the placement is not read again as a reason to
+/// run the fix.
+#[test]
+fn a_ticket_placed_at_fix_does_not_rerun_it_once_it_has_ended() {
+    let mut events = built_to("c1");
+    events.push(Event::TicketPlaced {
+        node: "fix".to_string(),
+        by: "flywheel".to_string(),
+        decision: "D-1-1".to_string(),
+    });
+    events.push(round(1).remove(0));
+    events.push(Event::Checked {
+        job: JobId(5),
+        commit: sha("f1"),
+        receipt: None,
+    });
+    events.push(Event::Verified {
+        unquoted: Vec::new(),
+        node: None,
+        warning: None,
+        reading: None,
+        job: JobId(6),
+        commit: sha("f1"),
+        open: Vec::new(),
+        surveyor: Vec::new(),
+        causes: Default::default(),
+        failed: Vec::new(),
+        refused: Vec::new(),
+    });
+    assert_ne!(walked(Pipeline::default_pipeline(), &events), Step::Fix);
+}
+
+/// t-898: a new placement at the fix clears the fix that ended before it:
+/// the walk runs the fix again.
+#[test]
+fn a_new_placement_at_fix_runs_the_fix_again() {
+    let mut events = built_to("c1");
+    let placed = Event::TicketPlaced {
+        node: "fix".to_string(),
+        by: "flywheel".to_string(),
+        decision: "D-1-1".to_string(),
+    };
+    events.push(placed.clone());
+    events.push(round(1).remove(0));
+    events.push(Event::Checked {
+        job: JobId(5),
+        commit: sha("f1"),
+        receipt: None,
+    });
+    events.push(Event::Verified {
+        unquoted: Vec::new(),
+        node: None,
+        warning: None,
+        reading: None,
+        job: JobId(6),
+        commit: sha("f1"),
+        open: Vec::new(),
+        surveyor: Vec::new(),
+        causes: Default::default(),
+        failed: Vec::new(),
+        refused: Vec::new(),
+    });
+    events.push(placed);
+    assert_eq!(walked(Pipeline::default_pipeline(), &events), Step::Fix);
+}
