@@ -24,7 +24,7 @@ pub const VERSION: &str = env!("YARD_VERSION");
 /// messages, which the crate version does not (t-719): the test in
 /// `protocol/fingerprint.rs` fails when this module's types change and it
 /// did not.
-pub const PROTOCOL: u32 = 10;
+pub const PROTOCOL: u32 = 11;
 
 /// The commit this binary was built from, its first 12 hex characters, or
 /// `unknown` (`build.rs`).
@@ -1141,6 +1141,7 @@ mod tests {
             check: Some(CheckOrder {
                 builds: None,
                 build_threads: None,
+                split: None,
                 check: "cargo test".to_string(),
                 check_tests: None,
                 base_branch: "main".to_string(),

@@ -27,6 +27,7 @@ mod measure;
 mod merge_generated;
 mod pasted_text;
 mod sccache;
+mod split;
 mod test_report;
 mod threads;
 mod witness;
@@ -142,6 +143,7 @@ impl Setup {
             briefs: Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs").into(),
             models,
             check: "true".to_string(),
+            check_split: None,
             check_tests: None,
             format: None,
             base_branch: "main".to_string(),
@@ -3578,6 +3580,7 @@ fn an_order_carries_its_repos_timeouts_to_the_runner() {
     let order = CheckOrder {
         builds: Some(5),
         build_threads: None,
+        split: None,
         check: "true".to_string(),
         check_tests: None,
         base_branch: "develop".to_string(),
@@ -5775,6 +5778,7 @@ fn a_check_gets_its_share_of_the_cores_unless_check_env_names_it() {
         test_report: None,
         cache_max_gb: None,
         build_threads: None,
+        split: None,
     };
     let share = |builds, check_env, cores| super::build_share(&order(builds, check_env), cores);
     let both = |n: &str| {

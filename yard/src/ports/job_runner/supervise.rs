@@ -37,6 +37,12 @@
 //! is past, or the file is gone, it stops the command and records `exit` as
 //! `lost`.
 //!
+//! With `--then <script>`, for a split check (`super::split`), once the
+//! command exits 0 it runs `/bin/sh -c <script>` in the same directory and
+//! environment, into the same log and under a timeout of its own: `exit` is
+//! the command's when it failed, else the script's, and `measure` covers
+//! both.
+//!
 //! With `--builtin` and no command, it runs a model job in its harness
 //! itself, as [`super::builtin`] describes, and applies the job's limit, the
 //! lease and the harness's idle windows while it runs.
@@ -135,6 +141,8 @@ struct Args {
     /// A builtin job's supervisor listens here too, for a worker that
     /// cannot enter the job's directory.
     send_socket: Option<PathBuf>,
+    /// A split check's `check_test`, run once the command passes.
+    then: Option<OsString>,
     command: Vec<OsString>,
 }
 
@@ -152,6 +160,7 @@ fn parse(args: &[OsString]) -> Result<Args, String> {
         builtin: false,
         own_uid_sends: false,
         send_socket: None,
+        then: None,
         command: Vec::new(),
     };
     let mut args = args.iter();
@@ -186,6 +195,7 @@ fn parse(args: &[OsString]) -> Result<Args, String> {
             Some("--builtin") => parsed.builtin = true,
             Some("--own-uid-sends") => parsed.own_uid_sends = true,
             Some("--send-socket") => parsed.send_socket = Some(value()?.into()),
+            Some("--then") => parsed.then = Some(value()?),
             Some("--") => {
                 parsed.command = args.cloned().collect();
                 break;
@@ -193,8 +203,11 @@ fn parse(args: &[OsString]) -> Result<Args, String> {
             _ => return Err(format!("unknown argument {arg:?}")),
         }
     }
-    if parsed.dir.as_os_str().is_empty() || parsed.command.is_empty() != parsed.builtin {
-        return Err("usage: yard supervise --dir <job dir> [--cwd <dir>] [--tmp <dir>] [--test-report <path>] [--timeout-ms <ms>] [--job-timeout-ms <ms>] [--lease <file> [--lease-check-ms <ms>]] [--merge-stderr] (-- <command...> | --builtin [--own-uid-sends] [--send-socket <path>])".into());
+    if parsed.dir.as_os_str().is_empty()
+        || parsed.command.is_empty() != parsed.builtin
+        || (parsed.builtin && parsed.then.is_some())
+    {
+        return Err("usage: yard supervise --dir <job dir> [--cwd <dir>] [--tmp <dir>] [--test-report <path>] [--timeout-ms <ms>] [--job-timeout-ms <ms>] [--lease <file> [--lease-check-ms <ms>]] [--merge-stderr] ([--then <script>] -- <command...> | --builtin [--own-uid-sends] [--send-socket <path>])".into());
     }
     Ok(parsed)
 }
@@ -364,35 +377,56 @@ fn run(args: &Args) -> io::Result<String> {
         true => stdout.try_clone()?,
         false => File::create(args.dir.join("stderr"))?,
     };
-    let mut command = Command::new(&args.command[0]);
-    command
-        .args(&args.command[1..])
-        .stdin(Stdio::null())
-        .stdout(stdout)
-        .stderr(stderr)
-        // Its own process group, so a timeout kills everything it started.
-        .process_group(0);
-    if let Some(cwd) = &args.cwd {
-        command.current_dir(cwd);
-    }
-    let mut child = command.spawn()?;
-    #[cfg(debug_assertions)]
-    if std::env::var_os(DIE_AFTER_SPAWN).is_some() {
-        // SAFETY: kill takes plain integers and touches no memory.
-        unsafe { kill(std::process::id() as i32, 9) };
-    }
     // What the build measured goes in `measure` before `exit` is written
     // (repos.md section 6); a peak only when a sample found the group.
-    let sampler = super::peak_mem::Sampler::watch(child.id());
     let began = Instant::now();
-    let result = wait_child(args, &mut child);
+    let mut peak = None;
+    let mut result = spawn_wait(args, &args.command, &stdout, &stderr, &mut peak);
+    if let (Some(then), Ok("0")) = (&args.then, result.as_deref()) {
+        let script = [OsString::from("/bin/sh"), "-c".into(), then.clone()];
+        result = spawn_wait(args, &script, &stdout, &stderr, &mut peak);
+    }
     let measure = super::BuildMeasure {
-        peak_mem_mb: sampler.stop(),
+        peak_mem_mb: peak,
         run_ms: u32::try_from(began.elapsed().as_millis()).ok(),
         ..Default::default()
     };
     if let Ok(text) = serde_json::to_string(&measure) {
         let _ = write_atomic(&args.dir.join(MEASURE), &text);
+    }
+    result
+}
+
+/// Start `command` with its output on `stdout` and `stderr`, in its own
+/// process group, and wait for it, sampling its memory into `peak`.
+fn spawn_wait(
+    args: &Args,
+    command: &[OsString],
+    stdout: &File,
+    stderr: &File,
+    peak: &mut Option<u32>,
+) -> io::Result<String> {
+    let mut spawn = Command::new(&command[0]);
+    spawn
+        .args(&command[1..])
+        .stdin(Stdio::null())
+        .stdout(stdout.try_clone()?)
+        .stderr(stderr.try_clone()?)
+        // Its own process group, so a timeout kills everything it started.
+        .process_group(0);
+    if let Some(cwd) = &args.cwd {
+        spawn.current_dir(cwd);
+    }
+    let mut child = spawn.spawn()?;
+    #[cfg(debug_assertions)]
+    if std::env::var_os(DIE_AFTER_SPAWN).is_some() {
+        // SAFETY: kill takes plain integers and touches no memory.
+        unsafe { kill(std::process::id() as i32, 9) };
+    }
+    let sampler = super::peak_mem::Sampler::watch(child.id());
+    let result = wait_child(args, &mut child);
+    if let Some(mb) = sampler.stop() {
+        *peak = Some(peak.map_or(mb, |peak| peak.max(mb)));
     }
     result
 }

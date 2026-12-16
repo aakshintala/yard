@@ -879,10 +879,10 @@ fn an_app_takes_exactly_one_of_key_path_and_key_credential() {
 
 #[test]
 fn a_missing_key_is_an_error() {
-    let text = testing::text("yard.db").replacen("check = \"cargo test\"\n", "", 1);
+    let text = testing::text("yard.db").replacen("base_branch = \"main\"\n", "", 1);
     let error = Config::parse(&text, Path::new("")).unwrap_err();
     assert!(
-        error.to_string().contains("missing field `check`"),
+        error.to_string().contains("missing field `base_branch`"),
         "{error}"
     );
 }

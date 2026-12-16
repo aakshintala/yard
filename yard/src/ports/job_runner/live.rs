@@ -274,6 +274,9 @@ pub struct LiveConfig {
     pub models: HashMap<(JobKind, Tier), Vec<Model>>,
     /// The repo's check command, run with `/bin/sh -c` in the worktree.
     pub check: String,
+    /// The repo's `check_build` and `check_test`, when it splits its check;
+    /// `check` is then the two as one line.
+    pub check_split: Option<super::CheckSplit>,
     /// The repo's command that runs the tests named in its arguments. A
     /// failed check's failing tests run again with it on the base branch,
     /// and with none set a failed check gets no base run.
@@ -671,12 +674,18 @@ pub struct CheckOrder {
     /// Amendment 2026-12-12). Absent: the division stands.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub build_threads: Option<u32>,
+    /// The repo's `check_build` and `check_test`, when it splits its check:
+    /// `check` is then the two as one line, and the check runs them one
+    /// after the other, each under `check_timeout_ms` (`split.rs`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub split: Option<super::CheckSplit>,
 }
 
 impl LiveConfig {
     /// This config with a check's repo settings in place of its own.
     pub fn with_check(mut self, check: &CheckOrder) -> LiveConfig {
         self.check = check.check.clone();
+        self.check_split = check.split.clone();
         self.check_tests = check.check_tests.clone();
         self.base_branch = check.base_branch.clone();
         self.check_timeout = Duration::from_millis(check.check_timeout_ms);

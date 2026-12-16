@@ -7,6 +7,7 @@ fn order(builds: Option<u32>, build_threads: Option<u32>, check_env: &[&str]) ->
     CheckOrder {
         builds,
         build_threads,
+        split: None,
         check: "true".to_string(),
         check_tests: None,
         test_report: None,

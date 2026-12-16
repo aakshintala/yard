@@ -5,6 +5,7 @@ use super::*;
 mod generated;
 mod models_and_roles;
 mod sections;
+mod split_check;
 
 /// `[roles] standup_chair` and `standup_wait_minutes` sit beside the
 /// roles' tables; a chair that is not a configured role fails the load
@@ -1118,6 +1119,8 @@ fn a_deep_path_prefix_matches_whole_components_only() {
         generated: Vec::new(),
         base_branch: "main".to_string(),
         check: "true".to_string(),
+        check_build: None,
+        check_test: None,
         check_tests: None,
         format: None,
         check_timeout_secs: None,
