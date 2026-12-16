@@ -120,6 +120,8 @@ mod tokens;
 mod tools;
 pub use tools::{JobOnTools, ToolsMove, ToolsWanted};
 mod triage;
+mod verdicts;
+pub use verdicts::{Forgave, VERDICT_MASKED, VERDICT_POSTED, VerdictMeasures};
 mod waits;
 mod wal;
 mod workflow_edits;
@@ -232,7 +234,7 @@ pub use review_trust::{
 pub use reviews::{Cause, Causes, FINDING_DEFERRED, Finding, FindingState, ReviewKind, Verdict};
 pub use roles::RoleStatus;
 pub use rounds::{ParkStat, RoundsReport};
-pub use runs::{Job, NOT_STARTED, Run, Spent, TokenSum};
+pub use runs::{Job, LOST_ON_REGISTER, NOT_STARTED, Run, Spent, TokenSum};
 pub use search::{
     IDENTITY_TABLES, JOURNAL_VIEW, QUERY_ROWS, QUERY_TABLES, QUERY_TIME, QueryRows, QueryTable,
     SEARCH_KINDS, SEARCH_LIMIT, SearchFilter, SearchHit,
