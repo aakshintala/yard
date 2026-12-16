@@ -314,6 +314,7 @@ impl Store {
                 self.subscribe(thread, tag)?;
             }
         }
+        self.record_recipients(&post)?;
         // The suppression is decided now, under today's routing, and kept:
         // a later change of budget does not rewrite what happened to it.
         for withheld in self.post_activations(&post)? {
@@ -325,6 +326,45 @@ impl Store {
             }
         }
         Ok(post)
+    }
+
+    /// Record who `post` is for (t-891): in a thread, or a root, the
+    /// thread's subscribers now and the names it tags; if it is to `all` in
+    /// no thread, a root too, the configured roles and the owner. Run again
+    /// once a write's own subscriptions are made, so a post that brings a
+    /// name in is for it; a name that subscribes or unsubscribes later
+    /// changes nothing. A post in no thread to a name
+    /// records nothing: it is that name's.
+    pub(in crate::store) fn record_recipients(&self, post: &Post) -> Result<(), StoreError> {
+        let mut insert = self
+            .conn
+            .prepare_cached("INSERT OR IGNORE INTO post_recipients (post, name) VALUES (?1, ?2)")?;
+        let thread = match post.topic {
+            Some(thread) => Some(thread),
+            None => self.is_root(post)?.then_some(post.id),
+        };
+        if let Some(thread) = thread {
+            self.conn.execute(
+                "INSERT OR IGNORE INTO post_recipients (post, name)
+                 SELECT ?1, name FROM subscriptions WHERE topic = ?2",
+                params![post.id, thread],
+            )?;
+            for name in &post.tags {
+                insert.execute(params![post.id, name])?;
+                // A reply that tags a name brings it into the thread: the
+                // root is the context it needs, so the root is its too.
+                if post.topic.is_some() {
+                    insert.execute(params![thread, name])?;
+                }
+            }
+        }
+        if post.topic.is_none() && post.addressee == "all" {
+            for name in std::iter::once(OWNER).chain(self.routing.roles.iter().map(String::as_str))
+            {
+                insert.execute(params![post.id, name])?;
+            }
+        }
+        Ok(())
     }
 
     /// One post by id, unfiltered.
@@ -343,14 +383,15 @@ impl Store {
 
     /// The posts a filter selects, oldest first, leaving out the `closed`
     /// rows threads had before t-695. An open question is one to the owner
-    /// that is not answered and whose thread `yardd` has not resolved. A name gets a post it did not write when (console-api.md,
-    /// The board, "Who gets a post"): the post is in a thread the name is
-    /// subscribed to; it is a thread's root addressed to `all`, or one the
-    /// name is subscribed to; or it is in no thread and addressed to the
-    /// name or to `all`. `all` reads the posts addressed to `all`. Delivery
-    /// reads the current subscriptions, not a record made when the post was
-    /// written, so an unsubscribe drops a post not yet picked up: moved to
-    /// its own ticket (D-696-5), as it needs a store change.
+    /// that is not answered and whose thread `yardd` has not resolved. A name
+    /// gets a post it did not write when (console-api.md, The board, "Who
+    /// gets a post"): it is in a thread and the name is among the recipients
+    /// recorded when it was written ([`Self::record_recipients`]), not
+    /// whoever is subscribed now; or it is in no thread and addressed to the
+    /// name or to `all`. A post to `all` in no thread is also for every name
+    /// that is not a configured role or the owner, a lane's for one. A post
+    /// with no recipients recorded, written before they were, is judged by
+    /// the current subscriptions. `all` reads the posts addressed to `all`.
     pub fn read_posts(&self, filter: &PostFilter<'_>) -> Result<Vec<Post>, StoreError> {
         if filter.addressee != "all" {
             check_name(filter.addressee)?;
@@ -369,6 +410,12 @@ impl Store {
              FROM posts p
              WHERE (CASE WHEN ?1 = 'all' THEN p.addressee = 'all'
                     WHEN p.sender = ?1 THEN 0
+                    WHEN EXISTS (SELECT 1 FROM post_recipients r WHERE r.post = p.id)
+                    THEN EXISTS (SELECT 1 FROM post_recipients r
+                                 WHERE r.post = p.id AND r.name = ?1)
+                         OR (p.topic IS NULL AND p.addressee = 'all'
+                             AND ?1 <> ?6
+                             AND NOT EXISTS (SELECT 1 FROM json_each(?5) WHERE value = ?1))
                     WHEN p.topic IS NOT NULL
                     THEN EXISTS (SELECT 1 FROM subscriptions s
                                  WHERE s.topic = p.topic AND s.name = ?1
@@ -391,7 +438,9 @@ impl Store {
                 filter.addressee,
                 filter.after,
                 kind,
-                i64::from(filter.open_questions)
+                i64::from(filter.open_questions),
+                serde_json::to_string(&self.routing.roles)?,
+                OWNER,
             ],
             row_post,
         )?;

@@ -289,6 +289,9 @@ fn done() -> Report {
 #[path = "end_to_end/rewritten.rs"]
 mod rewritten;
 
+#[path = "end_to_end/ceilings_clamp.rs"]
+mod ceilings_clamp;
+
 #[path = "end_to_end/saved_work.rs"]
 mod saved_work;
 

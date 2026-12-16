@@ -514,8 +514,8 @@ fn a_name_subscribed_later_does_not_get_the_replies_written_before() {
     store.subscribe_topic(root, "design").unwrap();
     clock.advance(Duration::from_secs(10));
     let late = store.new_post(&reply("surveyor", root)).unwrap().id;
-    // The root stays: it is the thread a name subscribes to.
-    assert_eq!(gets(&store, "design"), [root, late]);
+    // The root was written before it subscribed: not its post either (D-891-2).
+    assert_eq!(gets(&store, "design"), [late]);
     assert!(!gets(&store, "design").contains(&early));
 }
 
@@ -575,4 +575,136 @@ fn the_owners_root_to_all_queues_an_activation_for_every_role_including_an_unbud
         queued(&store),
         names(&["flywheel", "surveyor", "switchyard"])
     );
+}
+
+/// `routing()` with one more configured role.
+fn routing_with(extra: &str) -> ParkRouting {
+    let mut routing = routing();
+    routing.roles.push(extra.to_string());
+    routing
+}
+
+#[test]
+fn an_unsubscribe_after_a_post_keeps_it_and_a_subscribe_after_it_does_not_add_it() {
+    let (store, clock) = store();
+    let store = store.with_routing(routing());
+    let root = store.new_post(&note("surveyor", "switchyard")).unwrap().id;
+    store.subscribe_topic(root, "design").unwrap();
+    clock.advance(Duration::from_secs(10));
+    let before = store.new_post(&reply("surveyor", root)).unwrap().id;
+    clock.advance(Duration::from_secs(10));
+    store.unsubscribe_topic(root, "design").unwrap();
+    store.subscribe_topic(root, "flywheel").unwrap();
+    // Even a post at the same instant as the subscribe is not flywheel's.
+    assert!(gets(&store, "design").contains(&before));
+    assert!(!gets(&store, "flywheel").contains(&before));
+}
+
+#[test]
+fn a_post_that_tags_a_name_is_for_it_though_it_unsubscribes_after() {
+    let (store, _) = store();
+    let store = store.with_routing(routing());
+    let root = store.new_post(&note("surveyor", "switchyard")).unwrap().id;
+    let tagging = store
+        .new_post_tagged(&reply("surveyor", root), &names(&["design"]))
+        .unwrap()
+        .id;
+    store.unsubscribe_topic(root, "design").unwrap();
+    assert!(gets(&store, "design").contains(&tagging));
+}
+
+#[test]
+fn a_role_configured_after_a_broadcast_gets_no_backlog_of_it() {
+    let (store, _) = store();
+    let store = store.with_routing(routing());
+    let root = store.new_post(&note("surveyor", "all")).unwrap().id;
+    let report = store
+        .new_post(&NewPost {
+            kind: PostKind::Post,
+            ..note("surveyor", "all")
+        })
+        .unwrap()
+        .id;
+    assert_eq!(gets(&store, "design"), [root, report]);
+    let store = store.with_routing(routing_with("newcomer"));
+    assert_eq!(gets(&store, "design"), [root, report]);
+    assert_eq!(gets(&store, "newcomer"), Vec::<i64>::new());
+    // A lane, no configured role, still gets it.
+    assert_eq!(gets(&store, "lane-t-1"), [root, report]);
+}
+
+#[test]
+fn the_migration_records_a_threads_posts_for_its_subscribers_tags_and_copies() {
+    let (store, _) = store();
+    let store = store.with_routing(routing());
+    let root = store.new_post(&note("surveyor", "switchyard")).unwrap().id;
+    let post = store.new_post(&reply("surveyor", root)).unwrap().id;
+    let broadcast = store
+        .new_post(&NewPost {
+            kind: PostKind::Post,
+            ..note("surveyor", "all")
+        })
+        .unwrap()
+        .id;
+    store
+        .conn
+        .execute(
+            "UPDATE posts SET tags = '[\"flywheel\"]', cc = '[\"design\"]' WHERE id = ?1",
+            [post],
+        )
+        .unwrap();
+    store
+        .conn
+        .execute_batch("DROP TABLE post_recipients")
+        .unwrap();
+    let (_, sql) = crate::store::MIGRATIONS
+        .iter()
+        .find(|(name, _)| *name == "202612161200_post_recipients")
+        .unwrap();
+    store.conn.execute_batch(sql).unwrap();
+    let recorded = |post: i64| -> Vec<String> {
+        let mut statement = store
+            .conn
+            .prepare("SELECT name FROM post_recipients WHERE post = ?1 ORDER BY name")
+            .unwrap();
+        statement
+            .query_map([post], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    };
+    assert_eq!(
+        recorded(post),
+        names(&["design", "flywheel", "surveyor", "switchyard"])
+    );
+    // A broadcast in no thread from before records nothing: every name has it.
+    assert!(recorded(broadcast).is_empty());
+    assert!(gets(&store, "newcomer").contains(&broadcast));
+}
+
+#[test]
+fn a_root_to_a_name_stays_with_who_it_was_for_and_not_a_later_subscriber() {
+    let (store, _) = store();
+    let store = store.with_routing(routing());
+    let root = store.new_post(&note("surveyor", "switchyard")).unwrap().id;
+    // Recorded when written, so leaving does not take it back.
+    store.unsubscribe_topic(root, "switchyard").unwrap();
+    assert_eq!(gets(&store, "switchyard"), [root]);
+    // A name that subscribes later does not get the post that started it.
+    store.subscribe_topic(root, "design").unwrap();
+    assert!(gets(&store, "design").is_empty());
+}
+
+#[test]
+fn a_role_tagged_in_a_root_gets_it_and_one_configured_after_a_root_to_all_does_not() {
+    let (store, _) = store();
+    let store = store.with_routing(routing());
+    let to_all = store.new_post(&note("surveyor", "all")).unwrap().id;
+    let tagged = store
+        .new_post_tagged(&note("surveyor", "switchyard"), &names(&["design"]))
+        .unwrap()
+        .id;
+    assert_eq!(gets(&store, "design"), [to_all, tagged]);
+    let store = store.with_routing(routing_with("newcomer"));
+    assert!(gets(&store, "newcomer").is_empty());
 }
