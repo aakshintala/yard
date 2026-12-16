@@ -140,6 +140,7 @@ impl World {
                 check_timeout: std::time::Duration::from_secs(1800),
                 pipelines: Default::default(),
                 pr_template: Default::default(),
+                subjects: Default::default(),
                 briefs: std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
                     .join("briefs")
                     .into(),
@@ -149,6 +150,7 @@ impl World {
                 second_review: None,
                 flake: Default::default(),
                 file_flake_tickets: true,
+                ci_verdict: None,
                 close_issue: Default::default(),
                 limits: Default::default(),
             },
@@ -358,6 +360,9 @@ mod merge_generated;
 #[path = "end_to_end/red_main.rs"]
 mod red_main;
 use red_main::{holders_of, review_worker_runs, trust_on_at, with_limits, world_on_file};
+
+#[path = "end_to_end/ci_verdict.rs"]
+mod ci_verdict;
 
 #[path = "end_to_end/merge_lock.rs"]
 mod merge_lock;

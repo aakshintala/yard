@@ -194,7 +194,6 @@ fn world_from(
         triage: "surveyor".to_string(),
         yardd_replies_to: None,
         workflow_diff_max_lines: crate::config::DEFAULT_WORKFLOW_DIFF_MAX_LINES,
-        quota_warn_pct: crate::config::DEFAULT_QUOTA_WARN_PCT,
         silent_minutes: crate::config::DEFAULT_SILENT_MINUTES,
         stuck_minutes: crate::config::DEFAULT_STUCK_MINUTES,
         start_command: None,
@@ -238,7 +237,6 @@ fn world_from(
             triage: "surveyor".to_string(),
             yardd_replies_to: None,
             workflow_diff_max_lines: crate::config::DEFAULT_WORKFLOW_DIFF_MAX_LINES,
-            quota_warn_pct: crate::config::DEFAULT_QUOTA_WARN_PCT,
             silent_minutes: crate::config::DEFAULT_SILENT_MINUTES,
             stuck_minutes: crate::config::DEFAULT_STUCK_MINUTES,
             start_command: None,
@@ -1309,6 +1307,7 @@ mod dismiss;
 mod drops;
 mod fiber_end;
 mod files;
+mod fuel;
 mod hidden;
 mod parks;
 mod passkey;
@@ -1354,6 +1353,7 @@ fn api_system_applies_the_workers_ceiling_to_the_caps() {
         refuse_harness: Vec::new(),
         check_env: Vec::new(),
         test_threads: None,
+        os: None,
     });
     assert_eq!(caps(), (json!(1), json!(0)));
 }

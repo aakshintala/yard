@@ -27,7 +27,7 @@ fn reply(sender: &str, root: i64, body: &str) -> NewPost {
 fn thread(store: &Store) -> Post {
     let new = note("surveyor", "flywheel", "Merge is safe\nsecond line");
     store
-        .new_post_headed(&new, &[], &[], Some("Merge is safe"))
+        .new_post_headed(&new, &[], Some("Merge is safe"))
         .unwrap()
 }
 
@@ -117,21 +117,21 @@ fn reacting_twice_or_removing_what_is_not_there_does_nothing() {
 }
 
 #[test]
-fn a_non_member_is_refused_and_the_owner_is_not_made_one() {
+fn an_unconfigured_name_is_refused_and_a_reaction_subscribes_no_one() {
     let (store, _) = store();
     let root = thread(&store);
     assert!(matches!(
-        store.react(root.id, "switchyard", "+1"),
+        store.react(root.id, "stranger", "+1"),
         Err(StoreError::NotAParty { .. })
     ));
     assert!(matches!(
-        store.unreact(root.id, "switchyard", "+1"),
+        store.unreact(root.id, "stranger", "+1"),
         Err(StoreError::NotAParty { .. })
     ));
-    let members = store.members(root.id).unwrap();
+    let subscribers = store.subscribers(root.id).unwrap();
     store.react(root.id, OWNER, "👀").unwrap();
-    assert_eq!(store.members(root.id).unwrap(), members);
-    assert_eq!(chips(&store, root.id), vec![chip("👀", &[OWNER])]);
+    store.react(root.id, "switchyard", "+1").unwrap();
+    assert_eq!(store.subscribers(root.id).unwrap(), subscribers);
 }
 
 #[test]

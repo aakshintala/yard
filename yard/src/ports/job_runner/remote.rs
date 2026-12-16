@@ -102,6 +102,9 @@ pub struct Capacity {
     /// The `RUST_TEST_THREADS` each model job gets (worker.md section 6c),
     /// 0 for none; `None` from an older worker.
     pub test_threads: Option<u32>,
+    /// The host's OS as the worker reports it (`mac`, `linux`); `None`
+    /// from an older worker.
+    pub os: Option<String>,
 }
 
 impl Connection {
@@ -377,6 +380,7 @@ impl Connection {
                 refuse_harness,
                 check_env,
                 test_threads,
+                os,
             } => {
                 let capacity = Capacity {
                     lanes: *lanes,
@@ -387,6 +391,7 @@ impl Connection {
                     refuse_harness: refuse_harness.clone(),
                     check_env: check_env.clone(),
                     test_threads: *test_threads,
+                    os: os.clone(),
                 };
                 *self.capacity.lock().unwrap_or_else(PoisonError::into_inner) = Some(capacity);
                 return;
@@ -1417,6 +1422,17 @@ impl JobRunner for RemoteJobRunner {
                 ended.log
             )));
         }
+        // A job its worker stopped before it wrote anything has no files, so
+        // no local copy to mark: say so as the worker's, naming its host, not
+        // as a missing path on this side (t-849).
+        // One whose dir exists from an earlier partial copy is marked as before.
+        if ended.files.is_empty() && !self.policy.state().join(key).is_dir() {
+            return Err(failed(format!(
+                "worker {}: job {key} ended ({}) with no files to copy",
+                self.host,
+                ended.exit.trim()
+            )));
+        }
         let dir = self.policy.state().join(key);
         for file in &ended.files {
             copy(&connection, key, file, &dir)?;
@@ -1425,7 +1441,13 @@ impl JobRunner for RemoteJobRunner {
         // the job ended, as its own dir has one, which the tick's removal of
         // a closed ticket's job dirs reads (D21).
         let exit = dir.join("exit");
-        fs::write(&exit, &ended.exit).map_err(|e| failed(format!("{}: {e}", exit.display())))?;
+        fs::write(&exit, &ended.exit).map_err(|e| {
+            failed(format!(
+                "copy of job {key} from worker {}: {}: {e}",
+                self.host,
+                exit.display()
+            ))
+        })?;
         // A worker that predates the check's `exit` still sends it here.
         let mut output = ended.output;
         if let JobOutput::Check { exit, .. } = &mut output
