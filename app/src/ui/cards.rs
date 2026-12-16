@@ -762,7 +762,8 @@ fn option(p: &Post, q: &Question, o: &QuestionOption, a: Option<&Answer>, k: &Ki
 
 /// A question's card, in place of its post's text: the question in bold, the context, each
 /// option, then the answer buttons while the owner owes it. Answered, it folds to one row: a
-/// tick, the question, the option chosen, and Show. A form card on it draws under it.
+/// tick (the owner's answer's receipt tick), the question, the option chosen, and Show. A form
+/// card on it draws under it.
 pub fn question(t: &Thread, thread: &client::Thread, p: &Post, q: &Question, k: &Kit) -> El {
     let id = t.id;
     let a = answer_of(p, q, &thread.posts);
@@ -774,24 +775,23 @@ pub fn question(t: &Thread, thread: &client::Thread, p: &Post, q: &Question, k: 
         .filter(|a| !a.note.is_empty())
         .map(|a| md(&a.note, format!("qnote-{}", p.id), k));
     if answered && form.is_none() && !t.cards.unfolded.contains(&p.id) {
-        let mut head = row()
-            .w_full()
-            .gap(8.0)
-            .center_y()
-            .child(
-                rune::icon(&super::icons::CHECK, super::icons::GLYPH)
-                    .color(k.c.success.fg)
-                    .role("image")
-                    .label("Answered"),
-            )
-            .child(
-                text(p.text.clone())
-                    .font(k.ty.ui_medium)
-                    .color(k.c.text_base)
-                    .wrap()
-                    .grow(1.0)
-                    .min_w(0.0),
-            );
+        // The owner's own answer is folded into the card, so its receipt tick stands here in
+        // place of the plain check (app.md, How the app draws cards).
+        let tick = match a.as_ref().map(|a| a.post) {
+            Some(x) if x.sender == "owner" => super::thread::tick_mark(x, k),
+            _ => rune::icon(&super::icons::CHECK, super::icons::GLYPH)
+                .color(k.c.success.fg)
+                .role("image")
+                .label("Answered"),
+        };
+        let mut head = row().w_full().gap(8.0).center_y().child(tick).child(
+            text(p.text.clone())
+                .font(k.ty.ui_medium)
+                .color(k.c.text_base)
+                .wrap()
+                .grow(1.0)
+                .min_w(0.0),
+        );
         if let Some(o) = a.as_ref().and_then(|a| a.opt) {
             head = head.child(
                 el().px(8.0)
@@ -1459,6 +1459,18 @@ mod tests {
         assert!(!has(&rt, "pick-34-A"));
         click(&mut rt, "unfold-34");
         assert!(!has(&rt, "option-34-A"));
+    }
+
+    #[test]
+    fn an_owner_option_answer_folded_into_its_card_shows_its_receipt_tick() {
+        let fake = Arc::new(Fake::console());
+        serve(&fake, 30, |t| post(t, 35)["sender"] = json!("owner"));
+        let rt = opened(&fake, TALL, 30);
+        assert!(has(&rt, "chip-34"), "the question is folded");
+        assert!(
+            has(&rt, "tick-35"),
+            "the folded row carries the answer's receipt tick"
+        );
     }
 
     #[test]
