@@ -1218,7 +1218,7 @@ fn block_and_unblock_edit_edges_and_refuse_a_cycle() {
 }
 
 #[test]
-fn close_requests_the_close_and_the_next_pass_closes_the_ticket() {
+fn close_closes_a_ticket_nothing_of_which_is_on_a_host_in_the_command() {
     let world = World::new("close");
     world.new_ticket("A", &[]);
     world.new_ticket("B", &["--blocked-by", "t-1"]);
@@ -1238,14 +1238,7 @@ fn close_requests_the_close_and_the_next_pass_closes_the_ticket() {
         requested.value["payload"],
         json!({"reason": "Won't do: superseded by t-2.", "by": "surveyor"})
     );
-    assert_eq!(
-        requested.text,
-        "t-1 close requested; the next `yard run t-1` closes it"
-    );
-    assert_eq!(world.value(&["ticket", "show", "t-1"])["state"], "open");
-
-    let done = world.yard(&["run", "t-1", "--host", "lane-host"]).unwrap();
-    assert_eq!(done.code, EXIT_DONE);
+    assert_eq!(requested.text, "t-1 closed");
     assert_eq!(world.value(&["ticket", "show", "t-1"])["state"], "closed");
     assert!(world.jobs.started().is_empty());
     let again = world.yard(&[&close[..], &["--by", "surveyor"]].concat());
@@ -1341,11 +1334,11 @@ fn a_blank_resolution_note_is_refused() {
 fn a_close_while_a_pass_runs_ends_that_pass_with_the_claim_lost() {
     let world = World::new("close-claimed");
     world.new_ticket("Work", &[]);
-    let close = TicketCommand::Close {
+    let close = TicketCommand::Close(TicketCloseArgs {
         ticket: TicketId(1),
         note: "Abandoned.".to_string(),
         by: Some("surveyor".to_string()),
-    };
+    });
     let jobs = During {
         jobs: &world.jobs,
         during: std::cell::RefCell::new(Some(Box::new(|| {
@@ -1366,11 +1359,11 @@ fn a_close_while_a_pass_runs_ends_that_pass_with_the_claim_lost() {
         jobs: &jobs,
         git: &world.git,
     };
-    let run = Command::Run {
+    let run = Command::Run(RunArgs {
         ticket: TicketId(1),
         host: Some("lane-host".to_string()),
         holder: Some("lane-a".to_string()),
-    };
+    });
 
     let error = execute(&run, &env, &mut "".as_bytes()).unwrap_err();
 
@@ -1521,11 +1514,11 @@ fn a_second_pass_over_a_ticket_on_one_host_exits_at_once() {
 fn a_closing_pass_waits_while_another_pass_holds_the_ticket() {
     let world = World::new("close-waits");
     world.new_ticket("Work", &[]);
-    let close = TicketCommand::Close {
+    let close = TicketCommand::Close(TicketCloseArgs {
         ticket: TicketId(1),
         note: "Abandoned.".to_string(),
         by: Some("surveyor".to_string()),
-    };
+    });
     let second = std::cell::RefCell::new(None);
     let jobs = During {
         jobs: &world.jobs,
@@ -1669,6 +1662,46 @@ fn pipeline_check_refuses_a_file_and_lists_the_tickets_it_would_park() {
         .to_string();
     assert!(refused.contains("no review node"), "{refused}");
     assert!(refused.contains("wait_ci `pass` → merge"), "{refused}");
+}
+
+/// t-530: a file that renames the build node, its brief kept, would park
+/// a ticket whose last result is the build's: `--against-open` names it.
+#[test]
+fn pipeline_check_against_open_names_a_ticket_whose_job_node_was_renamed() {
+    let world = World::new("pipeline-check-rename");
+    world.new_ticket("Work", &[]);
+    append_to_t1(
+        &world,
+        &Event::Built {
+            job: crate::types::JobId(1),
+            commit: crate::types::CommitSha("c1".to_string()),
+            node: None,
+        },
+    );
+    let file = world.dir.join("pipeline.toml");
+    let path = file.to_str().unwrap();
+    std::fs::write(&file, ONE_REVIEW).unwrap();
+    let kept = world
+        .yard(&["pipeline", "check", path, "--against-open"])
+        .unwrap();
+    assert_eq!(kept.value["parks"], serde_json::json!([]), "{}", kept.text);
+    std::fs::write(
+        &file,
+        ONE_REVIEW.replace("[pipeline.default.build]", "[pipeline.default.make]"),
+    )
+    .unwrap();
+    let renamed = world
+        .yard(&["pipeline", "check", path, "--against-open"])
+        .unwrap();
+    assert_eq!(renamed.value["parks"][0]["ticket"], "t-1");
+    assert_eq!(renamed.value["parks"][0]["node"], "build");
+    assert!(
+        renamed
+            .text
+            .contains("t-1 (example/widgets): its last node build is not in pipeline default"),
+        "{}",
+        renamed.text
+    );
 }
 
 /// `yard ticket place`: a role puts a ticket at a node of its pipeline
@@ -2041,6 +2074,24 @@ fn ticket_new_refuses_a_repo_the_config_does_not_name_and_names_those_it_does() 
         "repo example/other is not in the config; the config has: example/widgets"
     );
     assert_eq!(world.value(&["ticket", "list"]), json!([]));
+}
+
+/// `ticket new --host` reads the workers yardd hears, so `--direct` refuses
+/// it and files nothing; `--help` lists the flag.
+#[test]
+fn ticket_new_with_a_host_needs_yardd_and_its_help_lists_the_flag() {
+    let world = World::new("new-host-direct");
+    let new = ["ticket", "new", "--repo", "example/widgets", "--title", "X"];
+    let error = world.yard(&[&new[..], &["--host", "lane-host"]].concat());
+    assert!(
+        matches!(error, Err(CliError::NeedsService("ticket new --host"))),
+        "{error:?}"
+    );
+    assert_eq!(world.value(&["ticket", "list"]), json!([]));
+    let help = Cli::try_parse_from(["yard", "ticket", "new", "--help"])
+        .unwrap_err()
+        .to_string();
+    assert!(help.contains("--host <HOST>"), "{help}");
 }
 
 #[test]

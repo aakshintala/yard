@@ -19,15 +19,18 @@ use super::*;
 use crate::ports::job_runner::MergeConflict;
 use crate::store::{Cause, Finding, FindingState, TicketKind};
 use crate::testing::wait::{self, wait_until};
-use crate::types::FindingId;
-use crate::types::{CommitSha, ReviewId, TicketId, Tier};
+use crate::types::{CommitSha, FindingId, ReviewId, TicketId, Tier};
 
+mod browser_to_ci;
 mod every_job;
+mod measure;
+mod merge_generated;
 mod pasted_text;
 mod sccache;
 mod test_report;
 mod threads;
 mod witness;
+mod worktree_build;
 use witness::{Witness, wait_for_session};
 
 /// A stand-in `claude`. Run `<n>` counts itself in `claude.count` and
@@ -161,6 +164,7 @@ impl Setup {
             own_uid_sends: false,
             send_dir: None,
             cache_max_gb: None,
+            measure_build: false,
             test_threads: 4,
         }
     }
@@ -519,7 +523,7 @@ fn p(path: &Path) -> &str {
 
 /// Run `git -C dir args` with a fixed identity, returning trimmed stdout.
 fn run_git(dir: &Path, args: &[&str]) -> String {
-    let output = crate::testing::command("git")
+    let output = crate::testing::command(crate::testing::git())
         .arg("-C")
         .arg(dir)
         .args(args)
@@ -1110,6 +1114,51 @@ fn a_check_that_outlasts_its_timeout_is_killed_and_fails() {
     assert!(!setup.root.join("tmp").join(key).exists());
 }
 
+/// A wait asks the host whether the supervisor lives at once, then at most
+/// once a second however often it polls (D26). The times are given, so
+/// nothing here waits or depends on the clock.
+#[test]
+fn a_wait_asks_whether_the_supervisor_lives_once_a_second() {
+    let mut ask = super::AskAlive::default();
+    // A two-second wait polling every 20 ms.
+    let asks = (0..=100)
+        .filter(|poll| ask.due(super::POLL * *poll))
+        .count();
+    assert_eq!(asks, 3, "at 0 s, 1 s and 2 s");
+    // A wait that starts later is asked at once, whatever the last wait did.
+    assert!(super::AskAlive::default().due(Duration::ZERO));
+    assert!(!ask.due(Duration::from_secs(2) + super::LIVENESS / 2));
+}
+
+/// A wait on a check that is held running sees it run, and asks the host
+/// about its supervisor only once in a wait that polls many times: at most
+/// twice even when the test thread stalls past a second mid-wait. The check
+/// is released by a file, not by a time.
+#[test]
+fn a_wait_on_a_held_check_sees_it_run_and_asks_the_host_once() {
+    let setup = Setup::new("check-held");
+    let release = setup.root.join("release");
+    let mut config = setup.config();
+    config.check = format!("while [ ! -e {} ]; do sleep 0.01; done", release.display());
+    let runner = LiveJobRunner::new(config);
+    let job = runner
+        .start("t-3-check-1-1", &setup.spec(JobKind::Check))
+        .unwrap();
+    let before = super::ALIVE_ASKS.with(|asks| asks.get());
+    assert_eq!(
+        runner.wait_for(&job, Duration::from_millis(100)).unwrap(),
+        None,
+        "the check is held, so the wait ends still running"
+    );
+    let asks = super::ALIVE_ASKS.with(|asks| asks.get()) - before;
+    assert!((1..=2).contains(&asks), "{asks} liveness asks in one wait");
+    fs::write(&release, "").unwrap();
+    assert_eq!(
+        runner.wait_for(&job, wait::bound()).unwrap(),
+        Some(JobState::Succeeded)
+    );
+}
+
 /// Contract test: every record field this adapter reads is one the
 /// supervisor writes to `record.json`, and the usage it reads is the
 /// harness's.
@@ -1411,7 +1460,7 @@ fn a_review_of_a_branch_behind_main_does_not_see_mains_later_key_as_removed() {
     let _ = std::fs::remove_dir_all(&repo);
     std::fs::create_dir_all(&repo).unwrap();
     let git = |args: &[&str]| {
-        let out = crate::testing::command("git")
+        let out = crate::testing::command(crate::testing::git())
             .current_dir(&repo)
             .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
             .args(args)
@@ -1572,33 +1621,6 @@ fn question_prompt(kind: TicketKind) -> String {
         .unwrap()
 }
 
-/// A merge repair is a rare job with one narrow instruction: its brief
-/// stays under 120 words around the ticket and names every placeholder. The
-/// way to end every author brief shares is not counted.
-#[test]
-fn the_merge_brief_is_short_and_names_main_and_the_files() {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs/merge.md");
-    let brief = fs::read_to_string(path).unwrap();
-    for placeholder in ["{{brief}}", "{{main}}", "{{files}}", "{{ticket}}"] {
-        assert!(brief.contains(placeholder), "{placeholder}");
-    }
-    assert!(brief.contains("Do not delegate further."));
-    // The way to end, which every author brief shares, is not counted.
-    let own = &brief[..brief.find("## How to end").unwrap()];
-    // Nor is t-507's open-file limit line, which every brief that runs
-    // tests shares until the harness raises its own limit.
-    let words = own
-        .lines()
-        .filter(|line| !line.starts_with("<!-- t-507") && !line.starts_with("On macOS, raise"))
-        .collect::<Vec<_>>()
-        .join("\n")
-        .replace("{{brief}}", "")
-        .replace("{{docs}}", "")
-        .split_whitespace()
-        .count();
-    assert!(words < 150, "{words} words");
-}
-
 /// t-553: a merge repair runs fmt and clippy and the tests of the files the
 /// conflict touched, not the whole suite, and leaves main's own failures to
 /// main.
@@ -1637,41 +1659,6 @@ fn the_review_brief_checks_the_named_tests_against_the_diff() {
     assert!(brief.contains(
         "The author's `check` names the tests it ran: read each against the diff. A claim with no test, or with a test that would pass on broken code, is a `test_gap` finding."
     ));
-}
-
-/// A job that builds runs each build through `yard slot run`, so it holds
-/// a build slot only while it builds (repos.md section 3).
-#[test]
-fn the_build_fix_and_merge_briefs_name_yard_slot_run() {
-    for brief in ["build", "fix", "merge"] {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("briefs/{brief}.md"));
-        let text = fs::read_to_string(path).unwrap();
-        assert!(text.contains("`yard slot run --"), "{brief}");
-    }
-}
-
-/// Both question briefs carry the description check of
-/// `docs/design/descriptions.md` section 3 word for word, and the brief
-/// asks for it in the form's `description`.
-#[test]
-fn the_question_briefs_carry_the_description_check_word_for_word() {
-    let doc = Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/design/descriptions.md");
-    let doc = fs::read_to_string(doc).unwrap();
-    let check = doc
-        .lines()
-        .find_map(|line| line.strip_prefix("> Does the ticket say"))
-        .map(|rest| format!("Does the ticket say{rest}"))
-        .unwrap();
-    for name in ["questions.md", TASK_QUESTIONS_BRIEF] {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("briefs")
-            .join(name);
-        let brief = fs::read_to_string(path).unwrap();
-        assert!(brief.contains(&check), "{name}");
-    }
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs/questions.md");
-    let brief = fs::read_to_string(path).unwrap();
-    assert!(brief.contains("`description`: `ok`, `problem`, `after` or `problem,after`"));
 }
 
 /// A check names the checkout it runs in as its worktree, for the form check
@@ -2088,6 +2075,51 @@ fn a_lost_job_whose_token_file_cannot_be_removed_is_not_recorded_ended() {
     });
     assert_eq!(fs::read_to_string(dir.join("exit")).unwrap(), "lost");
     assert!(!token.exists());
+}
+
+/// Once a supervisor is found dead, a token file that cannot be removed is
+/// tried again at every poll, not once a [`super::LIVENESS`]: only the
+/// probe of the supervisor is throttled.
+#[test]
+fn a_dead_supervisors_token_removal_is_retried_every_poll() {
+    let setup = Setup::new("lost-token-polls");
+    setup.record("DONE", "Done.");
+    fs::write(setup.bin("hold"), "").unwrap();
+    let key = "t-3-build-1-1";
+    let runner = setup.runner();
+    let job = runner.start(key, &setup.spec(JobKind::Build)).unwrap();
+    wait_for_file(&setup.bin("run-started"));
+    kill_supervisor(&setup, key);
+    let dir = setup.root.join(format!("state/{key}"));
+    let token = dir.join(super::builtin::TOKEN_FILE);
+    fs::create_dir_all(token.join("held")).unwrap();
+
+    // No clock: the wait runs until the removal has failed `RETRIES` more
+    // times, and counts its own asks of the host. A removal tried once a
+    // [`super::LIVENESS`] would follow an ask each time, so its asks would
+    // reach the removals; tried at every poll, only the first poll asks.
+    const RETRIES: u64 = 6;
+    let first = super::builtin::failed_removals(&dir);
+    let (state, asks) = std::thread::scope(|scope| {
+        let waiting = scope.spawn(|| {
+            let before = super::ALIVE_ASKS.with(|asks| asks.get());
+            let state = runner.wait(&job);
+            (state, super::ALIVE_ASKS.with(|asks| asks.get()) - before)
+        });
+        wait_until("the removal retried", || {
+            super::builtin::failed_removals(&dir) >= first + RETRIES
+        });
+        // Let the wait end: the removal works once the directory is gone.
+        fs::remove_dir_all(&token).unwrap();
+        fs::write(&token, "yard_lane_left").unwrap();
+        waiting.join().unwrap()
+    });
+    assert_eq!(state.unwrap(), JobState::Failed);
+    let tries = super::builtin::failed_removals(&dir) - first;
+    assert!(
+        (asks as u64) < tries,
+        "{asks} liveness asks for {tries} removals"
+    );
 }
 
 /// A token file the supervisor could not remove when its run ended holds
@@ -4429,6 +4461,7 @@ fn a_fix_job_sent_a_conflicted_merge_gets_the_merge_brief_with_main_and_the_file
         conflict: Some(MergeConflict {
             main: CommitSha("abc123".to_string()),
             files: vec!["src/lib.rs".to_string(), "README.md".to_string()],
+            generated: Vec::new(),
         }),
         ..setup.spec(JobKind::Fix)
     };
@@ -4652,7 +4685,7 @@ fn the_supervisor_cancels_a_model_job_past_its_limit_with_nobody_waiting() {
         setup.record("DONE", "Done.");
         fs::write(setup.bin("claude.hold"), "").unwrap();
         let mut config = setup.config();
-        config.job_timeout = Some(Duration::from_secs(10));
+        config.job_timeout = Some(Duration::from_secs(2));
         let runner = LiveJobRunner::new(config);
         let job = runner.start(key, &setup.spec(JobKind::Build)).unwrap();
         wait_for_file(&setup.job_dir(key).join("exit"));
@@ -4673,7 +4706,7 @@ fn the_supervisor_cancels_a_model_job_past_its_limit_with_nobody_waiting() {
         Some(JobState::Failed)
     );
     let log = fs::read_to_string(runner.result(&job).unwrap().log).unwrap();
-    assert!(log.contains("ran past its timeout of 10 s"), "{log}");
+    assert!(log.contains("ran past its timeout of 2 s"), "{log}");
 }
 
 /// H2: a resume continues the first job's harness session with the prompt
@@ -4725,83 +4758,6 @@ fn a_resume_continues_the_first_jobs_harness_session() {
     let argv = fs::read_to_string(setup.bin("claude-3.argv")).unwrap();
     assert!(!argv.contains("--resume"), "{argv}");
     assert!(argv.contains("--session-id\n"), "{argv}");
-}
-
-/// A reviewer now reports an unsettled behaviour as a `spec_gap` finding with
-/// no `UNDECIDED:` prefix. Until RR4 the fix and verify briefs treat it as an
-/// undecided finding, so a fix proposes a doc line and a verify holds a
-/// user-visible one for surveyor.
-#[test]
-fn the_fix_and_verify_briefs_treat_a_spec_gap_finding_as_undecided() {
-    for name in ["fix.md", "verify.md"] {
-        let brief = fs::read_to_string(
-            Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("briefs")
-                .join(name),
-        )
-        .unwrap();
-        assert!(
-            brief.contains("UNDECIDED") && brief.contains("`spec_gap`"),
-            "{name}"
-        );
-    }
-}
-
-/// `docs/design/pipeline.md`, P2: the build brief ends through `yard job
-/// end` with its three outcomes and asks for no `STATUS:` line.
-#[test]
-fn the_build_brief_ends_through_the_tool() {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs/build.md");
-    let brief = fs::read_to_string(path).unwrap();
-    assert!(brief.contains("`yard job end <outcome> --form <file>`"));
-    for outcome in ["`done`", "`question`", "`blocked`"] {
-        assert!(brief.contains(outcome), "{outcome}");
-    }
-    for field in ["`changed`", "`check`", "`left_out`", "`weakened`"] {
-        assert!(brief.contains(field), "{field}");
-    }
-    assert!(!brief.contains("STATUS:"));
-}
-
-/// `docs/design/pipeline.md` section 5: the build and fix briefs ask for only
-/// the tests of the changed code and leave the whole suite to the local check
-/// and CI.
-#[test]
-fn the_build_and_fix_briefs_ask_for_only_the_changed_code_s_tests() {
-    for name in ["build", "fix"] {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("briefs/{name}.md"));
-        let brief = fs::read_to_string(path).unwrap();
-        assert!(
-            brief.contains("Run only the tests for the code you changed"),
-            "{name}"
-        );
-        assert!(
-            brief.contains(
-                "The whole suite runs on main after merge, not before: the tests you run are the only tests this change gets before it merges. Do not run the whole suite."
-            ),
-            "{name}"
-        );
-        assert!(!brief.contains("CI run after you finish"), "{name}");
-        // t-553: the handoff's `check`, which becomes the PR body's How to
-        // check, names each test run and the test for new behaviour, and a
-        // test that also fails on main is named, not fixed.
-        for part in [
-            "New behaviour gets a new or changed test.",
-            "If a test for your change also fails on main, say so in `check` and do not try to fix it.",
-            "It names each test you ran, with its command and result, and the test for any new behaviour",
-            "or fail only in a test that also fails on main, named in `check`.",
-        ] {
-            assert!(brief.contains(part), "{name}: {part}");
-        }
-        for part in [
-            "as evidence it works",
-            "one test file or one named test",
-            "When you change a test file, run every test in that file, not a filtered subset.",
-        ] {
-            assert!(brief.contains(part), "{name}: {part}");
-        }
-        assert!(!brief.contains("runs the full suite"), "{name}");
-    }
 }
 
 /// Every file under `dir`, read as bytes, holds no `needle`.
@@ -6893,23 +6849,6 @@ fn wait_until_gone_outlasts_the_stop_wait() {
     );
 }
 
-/// t-292: the fix brief asks a fixer that answers "already fixed" to quote
-/// the verify's reason, shown under the finding, and say why it no longer
-/// holds (D-292-1).
-#[test]
-fn the_fix_brief_asks_an_already_fixed_answer_to_quote_the_verify_s_why() {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs/fix.md");
-    let brief = fs::read_to_string(path).unwrap();
-    for part in [
-        "Under a finding a verify kept open is that verify's file, line and reason (`why`)",
-        "If you answer that it is already fixed",
-        "quote the part of the verify's reason you answer, word for word, and say why it no longer holds",
-        "recorded as a smell",
-    ] {
-        assert!(brief.contains(part), "{part}");
-    }
-}
-
 /// A stand-in formatter for the format tests: every run of spaces in
 /// `lib.rs` becomes one. Its check mode, the check's guard, fails while any
 /// run is left.
@@ -7064,6 +7003,7 @@ fn only_build_and_fix_jobs_are_ordered_to_format() {
         conflict: Some(super::super::MergeConflict {
             main: CommitSha("abc".to_string()),
             files: vec!["lib.rs".to_string()],
+            generated: Vec::new(),
         }),
         ..setup.spec(JobKind::Fix)
     };

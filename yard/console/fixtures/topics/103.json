@@ -16,14 +16,7 @@
   "last_at": 1796202000000,
   "last_from": "owner",
   "last_id": 103,
-  "members": [
-    "owner",
-    "switchyard"
-  ],
-  "muted": false,
-  "owes": [
-    "switchyard"
-  ],
+  "owes": [],
   "park_offer": null,
   "posts": [
     {
@@ -33,7 +26,6 @@
       "card_answer": null,
       "card_rule": false,
       "card_text": null,
-      "cc": [],
       "detail": null,
       "files": [],
       "headline": null,
@@ -45,6 +37,7 @@
       "quote": null,
       "reactions": [],
       "reply_to": null,
+      "repo": null,
       "sender": "owner",
       "tags": [],
       "text": "Check the Mac's free disk before the next Mac lane. It was at 88% yesterday.",
@@ -56,11 +49,16 @@
   "reading": [],
   "repliers": [],
   "replies": 0,
+  "root_files": [],
   "root_more": false,
   "root_tags": [],
   "root_text": "Check the Mac's free disk before the next Mac lane. It was at 88% yesterday.",
   "sightings_7d": null,
   "state": "open",
+  "subscribers": [
+    "owner",
+    "switchyard"
+  ],
   "summary": {
     "at": null,
     "error": null,
@@ -69,6 +67,7 @@
     "upto": null
   },
   "ticket": null,
+  "ticket_repo": null,
   "title": "Check the Mac's free disk before the next Mac lane. It was at 88% yesterday.",
   "to": "switchyard",
   "triage_note": false,

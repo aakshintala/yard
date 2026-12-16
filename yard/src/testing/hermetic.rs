@@ -82,6 +82,24 @@ pub(crate) fn command(program: impl AsRef<OsStr>) -> Command {
     command
 }
 
+/// git's own binary, for a test that runs git itself: `git` in the dir
+/// `git --exec-path` names, found once per process, or plain `git` when
+/// none is there. On macOS `/usr/bin/git` is the `xcrun` shim, which finds
+/// the toolchain again on every call; the binary it runs does not.
+pub(crate) fn git() -> &'static Path {
+    static GIT: OnceLock<PathBuf> = OnceLock::new();
+    GIT.get_or_init(|| {
+        let output = command("git").arg("--exec-path").output();
+        let dir = output
+            .ok()
+            .filter(|output| output.status.success())
+            .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string());
+        dir.map(|dir| Path::new(&dir).join("git"))
+            .filter(|git| git.is_file())
+            .unwrap_or_else(|| PathBuf::from("git"))
+    })
+}
+
 /// The `TMPDIR` every [`command`] child of this test process shares, made
 /// once under [`temp_root`] and removed with it.
 pub(crate) fn child_tmp() -> &'static Path {
@@ -334,6 +352,14 @@ impl Drop for TempDir {
 /// Names the built `yard` binary for a test process another test runs.
 pub(crate) const YARD_TEST_BINARY: &str = "YARD_TEST_BINARY";
 
+/// Set by a host whose test run has already built `yard` beside the test
+/// binaries, as `cargo nextest run` and `cargo test` do for the integration
+/// tests: a library test then runs that binary and builds nothing. Under
+/// cargo-nextest every test is its own process, so without it each test that
+/// needs the binary would start its own cargo build. CI sets it; a host that
+/// sets it without that build runs whatever binary is there.
+pub(crate) const YARD_TEST_BINARY_BUILT: &str = "YARD_TEST_BINARY_BUILT";
+
 /// What a test sets [`YARD_TEST_BINARY`] to for a child test process: the
 /// binary, with this process's id before it. The child trusts the value only
 /// when that id is its parent's, so a host that sets the variable itself, with
@@ -367,6 +393,8 @@ pub(crate) fn handed_by(value: &OsStr, parent: u32) -> Option<PathBuf> {
 /// which also keeps an old one from standing in. A test process run by
 /// another test, whose cargo may not work, is handed the binary its parent
 /// built, through [`handed`], and builds nothing.
+/// A host that set [`YARD_TEST_BINARY_BUILT`] has built it already, and
+/// nothing is built either.
 pub(crate) fn yard_binary() -> PathBuf {
     if let Some(built) = option_env!("CARGO_BIN_EXE_yard") {
         return PathBuf::from(built);
@@ -379,7 +407,9 @@ pub(crate) fn yard_binary() -> PathBuf {
             }
             let exe = std::env::current_exe().unwrap();
             let yard = exe.parent().unwrap().parent().unwrap().join("yard");
-            build_yard(&yard);
+            if opt_in(YARD_TEST_BINARY_BUILT).is_none() {
+                build_yard(&yard);
+            }
             yard
         })
         .clone()
@@ -506,6 +536,17 @@ pub(crate) fn build_env(
 pub(crate) fn build_command(cargo: &OsStr, yard: &Path) -> Command {
     let mut command = Command::new(cargo);
     command.args(build_args(yard)).env_clear();
+    command.envs(build_env(compiled_host()));
+    command
+}
+
+/// `program` from the toolchain, such as `rustc`, in the environment
+/// [`build_command`] gives cargo: the pinned `PATH`, `HOME` and rustup
+/// settings, and nothing else of the host's. For a test that compiles a file
+/// itself, as one compiling `build.rs` does.
+pub(crate) fn toolchain_command(program: impl AsRef<OsStr>) -> Command {
+    let mut command = Command::new(program);
+    command.env_clear();
     command.envs(build_env(compiled_host()));
     command
 }

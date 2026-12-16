@@ -105,7 +105,7 @@ fn reply(h: &Harness, role: &str, root: i64, body: &str) -> Result<i64, crate::s
         body: body.to_string(),
     };
     h.store
-        .new_post_headed(&new, &[], &[], Some("A stand-up reply"))
+        .new_post_headed(&new, &[], Some("A stand-up reply"))
         .map(|post| post.id)
 }
 
@@ -533,8 +533,7 @@ fn the_summary_is_one_report_to_owner_of_at_most_600_bytes_from_the_chair() {
             reply_to: None,
             body,
         };
-        h.store
-            .new_post_headed(&new, &[], &[], Some("The stand-up"))
+        h.store.new_post_headed(&new, &[], Some("The stand-up"))
     };
     assert!(summary(&h, "x".repeat(601)).is_err());
     let post = summary(&h, "One lesson applied, one dropped.".to_string()).unwrap();
@@ -642,7 +641,12 @@ fn a_standup_token_permits_a_reply_in_its_topic_and_refuses_unpark() {
 fn a_chair_that_starts_no_activations_fails_config_load_beside_two_moved_roles() {
     let dir = crate::testing::TempDir::new("activation-charter", "chair");
     let charter = dir.join("charter.md");
-    std::fs::write(&charter, "# Flywheel\n\nLand tickets.\n").unwrap();
+    let text = format!(
+        "# Flywheel\n\nLand tickets.\n{}",
+        crate::config::testing::MAY_DECIDE
+    );
+    std::fs::write(&charter, text).unwrap();
+    let authority = crate::config::testing::authority_file(dir.path());
     let moved = |name: &str| {
         format!(
             "[roles.{name}]\ncharter = {:?}\nmodel = {{ model = \"m\", effort = \"medium\", \
@@ -652,7 +656,7 @@ fn a_chair_that_starts_no_activations_fails_config_load_beside_two_moved_roles()
     };
     let text = crate::config::testing::text("yard.db")
         + &format!(
-            "\n[roles]\nstandup_chair = \"switchyard\"\n\n{}\n{}\n[roles.switchyard]\n\
+            "\n[roles]\nauthority = {authority:?}\nstandup_chair = \"switchyard\"\n\n{}\n{}\n[roles.switchyard]\n\
              activations = false\n",
             moved(ROLE),
             moved(OTHER)
@@ -795,16 +799,13 @@ fn a_late_ticket_and_an_applied_charter_edit_are_in_the_next_standups_ledger() {
     let first = root(&h);
     // Flywheel's run still runs; it files a ticket after the open.
     acting(&mut h, Some((fly, ROLE)));
-    let filed = crate::store::testing::ticket(&h.store, "filed late", &[]);
+    crate::store::testing::ticket(&h.store, "filed late", &[]);
     acting(&mut h, None);
     let decision = h.post(ROLE, OTHER, PostKind::Note, None);
-    // The diff is ratified at once, but only an apply is an edit.
+    // The diff is ratified at once, but only an apply is an edit: the record
+    // `yard role charter apply` writes.
     h.store
-        .append_event(
-            filed.id,
-            "charter.changed",
-            &json!({"role": OTHER, "by": ROLE, "decision": decision, "bytes": 3}),
-        )
+        .record_charter_changed(OTHER, ROLE, decision, 3, "old")
         .unwrap();
     h.store.close_topic(first.id, ROLE, None).unwrap();
     h.jobs.hold(false);
@@ -875,11 +876,9 @@ fn a_bad_seen_on_a_closed_standup_is_a_usage_error_not_closed() {
         h.store.write_post_seen(
             &new,
             &[],
-            &[],
             Some("A late reply"),
             (None, None),
             None,
-            false,
             Some(seen),
             &[],
         )

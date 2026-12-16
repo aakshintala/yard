@@ -6,6 +6,7 @@ pub mod compactions;
 pub mod fake;
 pub mod format;
 pub mod live;
+pub mod peak_mem;
 pub mod permission;
 pub mod pin;
 pub mod reading;
@@ -345,6 +346,22 @@ impl fmt::Debug for LaneToken {
 pub struct MergeConflict {
     pub main: crate::types::CommitSha,
     pub files: Vec<String>,
+    /// The conflicted files the repo's `generated` matches, taken from
+    /// main's copy and not in `files`: the job regenerates them once the
+    /// rest is resolved (repos.md section 2). Empty for most merges.
+    pub generated: Vec<Regenerate>,
+}
+
+/// Generated files a merge of main took from main's copy, and the command
+/// that writes them again from the merged code.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Regenerate {
+    /// The `generated` entry's glob, as written in the repo's settings.
+    pub glob: String,
+    /// The conflicted files it matched.
+    pub paths: Vec<String>,
+    /// The entry's `regenerate`, a shell command run in the worktree.
+    pub command: String,
 }
 
 /// A failed local check, as a repair job is told of it.
@@ -525,6 +542,37 @@ pub struct Usage {
     pub compactions: Option<u32>,
     #[serde(default)]
     pub last_context: Option<u64>,
+    /// What a check's build measured as it ran (repos.md section 6).
+    #[serde(default)]
+    pub build: BuildMeasure,
+    /// The build output a model job left in its lane's worktree when it
+    /// ended, in MB (repos.md section 6, `worktree_build_gb`): measured for
+    /// a repo whose `job_build_dir` is not `worktree`. `None` when not
+    /// measured.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree_build_mb: Option<u32>,
+}
+
+/// What a build measured as it ran (repos.md section 6); a field it did not
+/// measure is `None`. Small fields, as a [`Usage`] is copied often.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BuildMeasure {
+    /// The most memory a run's process group held at once, in MB: the summed
+    /// resident memory of the group, sampled every second. `None` for a run
+    /// that ended before its first sample.
+    #[serde(default)]
+    pub peak_mem_mb: Option<u32>,
+    /// The same for a check's rerun and its base run, which are builds of
+    /// their own in the check's slot.
+    #[serde(default)]
+    pub rerun_peak_mem_mb: Option<u32>,
+    #[serde(default)]
+    pub base_peak_mem_mb: Option<u32>,
+    /// A check's own run, and its base run, in ms.
+    #[serde(default)]
+    pub run_ms: Option<u32>,
+    #[serde(default)]
+    pub base_ms: Option<u32>,
 }
 
 // A cost is read from JSON, which has no NaN.
@@ -613,6 +661,13 @@ pub enum JobOutput {
         /// A title missing, empty or too long falls back when filed.
         #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
         titles: std::collections::BTreeMap<String, String>,
+        /// For each finding the verify gave the cause `environment`, the
+        /// command that failed and its last error line, as
+        /// "`<command>`: <error>" (t-819). A cause `environment` with none is
+        /// refused by the form; one that arrives without it anyway is
+        /// dropped by the conductor.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        failed: Vec<(FindingId, String)>,
     },
     /// A question pass: one entry per question no doc answers, and its
     /// `DESCRIPTION:` line: which of the ticket's two opening parts it found

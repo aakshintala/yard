@@ -7,43 +7,22 @@ pub enum TicketCommand {
     #[command(visible_alias = "file")]
     New(NewArgs),
     /// Print one ticket and the open tickets that block it.
-    Show {
-        #[arg(value_parser = parse_ticket)]
-        ticket: TicketId,
-    },
+    Show(TicketShowArgs),
+
     /// Print the parts a ticket's body opens with: the repo's `ticket.md`
     /// with `--repo`, else the one in `[jobs] templates`.
-    Template {
-        /// `<owner>/<name>`, a configured repo.
-        #[arg(long)]
-        repo: Option<String>,
-    },
+    Template(TicketTemplateArgs),
+
     /// Print every ticket, or those that carry every `--label` and the
     /// `--milestone`. Exact matches.
-    List {
-        /// A label the ticket carries. Repeat for several: all must match.
-        #[arg(long)]
-        label: Vec<String>,
-        #[arg(long)]
-        milestone: Option<String>,
-    },
+    List(TicketListArgs),
+
     /// Add a label to a ticket, or take it off with --remove.
-    Label {
-        #[arg(value_parser = parse_ticket)]
-        ticket: TicketId,
-        label: String,
-        #[arg(long)]
-        remove: bool,
-    },
+    Label(TicketLabelArgs),
+
     /// Set a ticket's milestone, or clear it with --clear.
-    Milestone {
-        #[arg(value_parser = parse_ticket)]
-        ticket: TicketId,
-        #[arg(required_unless_present = "clear", conflicts_with = "clear")]
-        milestone: Option<String>,
-        #[arg(long)]
-        clear: bool,
-    },
+    Milestone(TicketMilestoneArgs),
+
     /// Hold a ticket off the ready list until a condition that ends by
     /// itself. --clear alone removes every such hold; with a kind, that one.
     /// --merge-only instead lets every step run and holds the merge until
@@ -55,41 +34,16 @@ pub enum TicketCommand {
     /// closes none, and hold the ticket until the next sighting, when it
     /// diagnoses again. Refused, writing nothing, unless the ticket's open
     /// park is `cause_not_found`.
-    Capture {
-        #[arg(value_parser = parse_ticket)]
-        ticket: TicketId,
-        /// The capture ticket's title.
-        #[arg(long)]
-        title: String,
-        /// A file holding the capture ticket's body, or `-` for stdin: what
-        /// to capture and why. yardd adds the ticket's id, `Refs #<issue>`
-        /// and what the diagnoses ruled out.
-        #[arg(long, required = true)]
-        body_file: Option<PathBuf>,
-        /// The role ruling. Checked against the caller's token: it must be
-        /// the caller's own name. Default: the caller.
-        #[arg(long)]
-        by: Option<String>,
-    },
+    Capture(TicketCaptureArgs),
+
     /// Put a ticket at a node of its pipeline (`docs/design/pipeline.md`,
     /// "How the position is derived"): the walk starts there from now on.
     /// The remedy for a `pipeline_changed` park, which it releases. A role's,
     /// under a decision recorded on the ticket. The merge guard still reads
     /// the head: a ticket placed at the merge merges only a reviewed head
     /// with no open finding.
-    Place {
-        #[arg(value_parser = parse_ticket)]
-        ticket: TicketId,
-        /// A node of the ticket's pipeline (`yard pipeline show`).
-        node: String,
-        /// The decision on this ticket that says why, `D-<ticket>-<n>`.
-        #[arg(long)]
-        decision: String,
-        /// The role placing it. Checked against the caller's token: it must
-        /// be the caller's own name. Default: the caller.
-        #[arg(long)]
-        by: Option<String>,
-    },
+    Place(TicketPlaceArgs),
+
     /// Print the ready list: open tickets with no open blocker and no live claim.
     Ready,
     /// Send a ticket back to the old tools (`docs/design/move.md`, section
@@ -98,43 +52,16 @@ pub enum TicketCommand {
     /// the trial label taken off. Then the ticket closes, reason `returned`;
     /// its issue stays open. Refused on a running ticket and one with no
     /// issue.
-    Return {
-        #[arg(value_parser = parse_ticket)]
-        ticket: TicketId,
-        /// Why it goes back. Written into the comment.
-        #[arg(long, value_parser = parse_why)]
-        why: String,
-        /// The role sending it back. Checked against the caller's token: it
-        /// must be the caller's own name. Default: the caller.
-        #[arg(long)]
-        by: Option<String>,
-    },
+    Return(TicketReturnArgs),
+
     /// Ask for a ticket to close with no merge, and drop any claim on it.
     /// The next `yard run` posts the note on the issue and closes it.
-    Close {
-        #[arg(value_parser = parse_ticket)]
-        ticket: TicketId,
-        /// Why it closes: won't-do, duplicate, split, abandoned.
-        #[arg(long, value_parser = parse_note)]
-        note: String,
-        /// The role deciding the close. Checked against the caller's token: it must be the caller's own name.
-        /// Default: the caller.
-        #[arg(long)]
-        by: Option<String>,
-    },
+    Close(TicketCloseArgs),
+
     /// Set a ticket's review tier. The conductor may raise it to deep later,
     /// when the diff touches a deep path; a tier here never lowers that.
-    Tier {
-        #[arg(value_parser = parse_ticket)]
-        ticket: TicketId,
-        /// small, normal or deep.
-        #[arg(value_parser = parse_tier)]
-        tier: Tier,
-        /// The role setting the tier. Checked against the caller's token: it must be the caller's own name.
-        /// Default: the caller.
-        #[arg(long)]
-        by: Option<String>,
-    },
+    Tier(TicketTierArgs),
+
     /// Change an open ticket's title or body. Any role or admin may, whoever
     /// filed it; the event keeps the text it replaced. Blockers, holds and
     /// marks keep their own commands.
@@ -142,38 +69,14 @@ pub enum TicketCommand {
     /// Set a ticket's priority: urgent starts before every ticket that is
     /// not, low only when no other ticket of its repo is ready. A level the
     /// owner set is changed only by the owner.
-    Priority {
-        #[arg(value_parser = parse_ticket)]
-        ticket: TicketId,
-        /// urgent, normal or low.
-        #[arg(value_parser = parse_priority)]
-        level: Priority,
-        /// Why, one line of at most 200 bytes. Required for urgent.
-        #[arg(long)]
-        why: Option<String>,
-        /// The role setting it. Checked against the caller's token: it must be the caller's own name.
-        /// Default: the caller.
-        #[arg(long)]
-        by: Option<String>,
-    },
+    Priority(TicketPriorityArgs),
+
     /// Mark a ticket as the fix for its repo's red main, or clear the mark.
     /// While main is red a marked ticket is urgent, starts, and merges in
     /// spite of the hold; while main is green the mark adds nothing. The
     /// mark is cleared when the ticket closes.
-    FixesMain {
-        #[arg(value_parser = parse_ticket)]
-        ticket: TicketId,
-        /// Clear the mark instead of setting it.
-        #[arg(long)]
-        clear: bool,
-        /// Why, one line of at most 200 bytes. Required when setting.
-        #[arg(long)]
-        why: Option<String>,
-        /// The role setting it. Checked against the caller's token: it must be the caller's own name.
-        /// Default: the caller.
-        #[arg(long)]
-        by: Option<String>,
-    },
+    FixesMain(TicketFixesMainArgs),
+
     /// Mark a ticket for the one host it runs on, `host:<name>`, replacing
     /// any host mark it had; `host --clear` removes it. A marked ticket runs
     /// on no other host, and a host whose worker sets `only_marked` takes
@@ -193,20 +96,10 @@ pub enum TicketCommand {
     /// `run --clear` puts it back on the ready list.
     Mark(MarkArgs),
     /// Make a ticket wait on another. Refuses a cycle.
-    Block {
-        #[arg(value_parser = parse_ticket)]
-        ticket: TicketId,
-        /// The ticket that must close first.
-        #[arg(long, value_parser = parse_ticket)]
-        by: TicketId,
-    },
+    Block(TicketBlockArgs),
+
     /// Remove a ticket's wait on another.
-    Unblock {
-        #[arg(value_parser = parse_ticket)]
-        ticket: TicketId,
-        #[arg(long, value_parser = parse_ticket)]
-        by: TicketId,
-    },
+    Unblock(TicketUnblockArgs),
 }
 
 /// The flags of `yard react`, in a struct of their own so clap's builder for
@@ -231,9 +124,9 @@ pub struct PostArgs {
     /// Who writes it: a name.
     #[arg(long)]
     pub from: String,
-    /// Who it is for: a name, or `all`. A reply or answer goes to the
-    /// other party of its topic, so needs none; when given it must be
-    /// that party. `lane` with `--kind note --ticket <id>` is a note for
+    /// Who it is for: a name, or `all`. A reply goes to everyone
+    /// subscribed to its thread and takes none; an answer goes to its
+    /// question's writer, so needs none, and when given it must be that. `lane` with `--kind note --ticket <id>` is a note for
     /// the job doing the ticket's work now: sent to it while it runs, or
     /// put in the next author-side job's brief, once. A role or the
     /// owner writes one, never a lane.
@@ -286,15 +179,11 @@ pub struct PostArgs {
     /// section 2b, when the author has one.
     #[arg(long)]
     pub major: bool,
-    /// Tag a configured role or `owner`: it must answer, and becomes a
-    /// member of the topic. Repeat for each. Only a role or the owner,
-    /// as a member, may tag; nothing in the body tags.
+    /// Tag a configured role or `owner`: the post is sent to it, and it
+    /// is subscribed to the thread. Repeat for each. Only a role or the
+    /// owner may tag; nothing in the body tags.
     #[arg(long = "tag")]
     pub tags: Vec<String>,
-    /// Copy in a configured role or `owner`: it becomes a member and owes
-    /// nothing. Repeat for each.
-    #[arg(long = "cc")]
-    pub cc: Vec<String>,
     /// On a topic root: the piece of work or stream, by slug, the topic
     /// opens in, current or finished.
     #[arg(long)]
@@ -310,12 +199,6 @@ pub struct PostArgs {
     /// owner's posts carry none: both refuse it.
     #[arg(long)]
     pub headline: Option<String>,
-    /// A reply that asks nothing: addressed to `all`, it makes no one
-    /// owe and starts no one. Only a role's `--kind reply`, with no
-    /// `--tag`, not to a question, and not while a question to the
-    /// writer in the topic is unanswered.
-    #[arg(long)]
-    pub quiet: bool,
     /// The newest post in the thread you have read (`seen:` of `yard
     /// read --topic` or `yard wait`): a reply, answer or question in a
     /// thread is refused, exit 3, while a newer post by someone else
@@ -732,6 +615,14 @@ pub struct NewArgs {
     #[arg(long)]
     #[serde(default)]
     pub fixes_main: bool,
+    /// Mark the ticket for the one host it runs on, `host:<name>`, as it is
+    /// filed (a role or admin; it needs yardd). Refused, filing nothing, as
+    /// `yard ticket mark` refuses the mark: a host not in [hosts], one that
+    /// does not list the repo, and an `outside` ticket for an
+    /// `only_marked` host.
+    #[arg(long)]
+    #[serde(default)]
+    pub host: Option<String>,
     /// Never publish this ticket to GitHub.
     #[arg(long)]
     pub internal: bool,

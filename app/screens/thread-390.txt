@@ -62,7 +62,7 @@ mark-owner "" 16 -721 28 28 empty
 - "Fine by me. Resume should ask \"are you sure\" when the pause had a reason or main is red." 54 -127 320 45 empty
 - "Switchyard" 54 -70 69 20 empty
 - "11:58" 129 -66 25 12 empty
-- "A direct write to the record would be refused by the permission rules. A click on a web page looks harmless to them. See \u{2066}https://example.com/notes\u{2069} and \u{2066}#12\u{2069}." 54 -48 320 90 bg=#e0e0e0 ink=#202020
+- "A direct write to the record would be refused by the permission rules. A click on a web page looks harmless to them. See \u{2066}https://example.com/notes\u{2069} and \u{2066}#12\u{2069}." 54 -48 320 90 cut by the top
 - "Coordinator reviewed the change and is holding the merge for your answer." 16 48 358 24 bg=#e0e0e0 ink=#808080
 - "Design" 54 88 43 20 bg=#e0e0e0 ink=#202020
 - "12:06" 103 92 28 12 bg=#e0e0e0 ink=#808080
@@ -83,26 +83,22 @@ question-18 "" 54 110 320 584 bg=#e0e0e0 ink=#202020
 - "One touch per approval, which is what you objected to." 94 511 268 45 bg=#e0e0e0 ink=#202020
 - "A, Keep it off, and use the console in a browser no agent drives" 78 572 272 40 bg=#e0e0e0 ink=#202020
 - "B, Keep the touch for approvals and buttons only" 78 634 272 40 bg=#e0e0e0 ink=#202020
-- "Photo" 28 735 36 20 bg=#e0e0e0 ink=#202020
-- "File" 92 735 22 20 bg=#e0e0e0 ink=#202020
-reply "" 172 719 138 51 bg=#e0e0e0 ink=#808080
-send "" 318 719 56 24 bg=#e0e0e0 ink=#808080 label="Send"
-- "Send" 330 721 32 20 bg=#e0e0e0 ink=#808080
-home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#202020
-bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#202020 label="Home"
-- "⌂" 56 792 9 21 bg=#e0e0e0 ink=#202020
-- "Home" 45 813 31 12 bg=#e0e0e0 ink=#202020
-bar-inbox "" 106 786 90 44 bg=#e0e0e0 ink=#202020 label="Inbox"
-- "✉" 146 792 9 21 bg=#e0e0e0 ink=#202020
+phone-shell "" 16 719 358 51 bg=#e0e0e0 ink=#202020
+attach-plus "" 20 723 44 44 bg=#e0e0e0 ink=#202020 label="Attach"
+- "+" 35 734 15 22 bg=#e0e0e0 ink=#202020
+reply "" 68 728 302 34 bg=#e0e0e0 ink=#808080
+home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#606060
+bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#2080e0 label="Home"
+- "Home" 45 813 31 12 bg=#e0e0e0 ink=#2080e0
+bar-inbox "" 106 786 90 44 bg=#e0e0e0 ink=#606060 label="Inbox"
 - "Inbox" 136 813 29 12 bg=#e0e0e0 ink=#606060
-bar-tickets "" 195 786 90 44 bg=#e0e0e0 ink=#202020 label="Tickets"
-- "◇" 232 792 15 21 bg=#e0e0e0 ink=#202020
+bar-tickets "" 195 786 90 44 bg=#e0e0e0 ink=#606060 label="Tickets"
 - "Tickets" 221 813 38 12 bg=#e0e0e0 ink=#606060
-bar-search "" 285 786 90 44 bg=#e0e0e0 ink=#202020 label="Search"
-- "⌕" 325 792 9 21 bg=#e0e0e0 ink=#202020
+bar-search "" 285 786 90 44 bg=#e0e0e0 ink=#606060 label="Search"
 - "Search" 311 813 37 12 bg=#e0e0e0 ink=#606060
 - "https://example.invalid/x.png" 90 -1478 192 23 empty label="https://example.invalid/x.png"
 - "run it" 62 -1341 34 23 empty label="run it"
 - "open it" 117 -1341 45 23 empty label="open it"
 - "https://example.com/pull/118" 141 -183 190 23 empty label="https://example.com/pull/118"
 - "https://example.com/notes" 54 19 178 23 bg=#e0e0e0 ink=#202020 label="https://example.com/notes"
+- "#12" 264 19 23 23 bg=#e0e0e0 ink=#e0e0e0 label="#12"

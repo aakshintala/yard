@@ -249,8 +249,10 @@ fn the_activation_preamble_says_how_to_ratify_cite_a_commit_and_ask_the_owner() 
         .lines()
         .find(|line| line.starts_with("| `reply` |"))
         .unwrap();
-    assert!(reply_row.contains("`--quiet`") && reply_row.contains("\"no objection\""));
-    assert!(reply_row.contains("Never on a ratification"), "{reply_row}");
+    assert!(
+        reply_row.contains("reaches everyone subscribed to the thread"),
+        "{reply_row}"
+    );
     assert!(activation.contains("You keep no state of your own."));
     for said in [
         "the authority file above",
@@ -278,21 +280,6 @@ fn the_activation_preamble_says_how_to_ratify_cite_a_commit_and_ask_the_owner() 
             .all(|o| !o.body.is_empty() && o.for_.is_none() && o.against.is_none())
     );
     assert!(!activation.contains("`for` and `against`"));
-}
-
-#[test]
-fn the_activation_preamble_says_when_to_post_quiet_and_what_a_reply_must_ask() {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs/activation.md");
-    let activation = std::fs::read_to_string(path).unwrap();
-    let replies = activation.split("## Replies\n\n").nth(1).unwrap();
-    let lines: Vec<&str> = replies
-        .lines()
-        .take_while(|line| !line.is_empty())
-        .collect();
-    assert_eq!(lines.len(), 3, "{lines:#?}");
-    assert!(lines[0].starts_with("Do not acknowledge.") && lines[0].contains("`--quiet`"));
-    assert!(lines[1].contains("starts the role it goes to") && lines[1].contains("one question"));
-    assert!(lines[2].starts_with("A reply that gives what someone asked for is never quiet"));
 }
 
 #[test]

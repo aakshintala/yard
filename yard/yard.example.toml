@@ -21,7 +21,10 @@ worktrees = "worktrees"
 [repos."example/widgets"]
 # The branch lanes merge in and PRs are opened against.
 base_branch = "main"
-# The local check, run with /bin/sh -c in the worktree.
+# The local check, run with /bin/sh -c in the worktree. Yard's own repo runs
+# its scans, clippy, the build of every test target and the tests of the
+# modules the change touches (docs/design/ci-throughput.md section 4):
+#   check = "bash yard/scripts/local-check.sh"
 check = "cargo test"
 # Optional: a shell command that runs the tests named in its arguments. A
 # failed check's failing tests run again once in the worktree, and those
@@ -64,8 +67,9 @@ check_tests = "cargo test -- --exact"
 # pushed head merged with the base branch as fetched then. It runs as the
 # check does (a build slot, check_env, check_timeout_secs) and is meant to
 # take seconds. A failure sends the lane's last build or fix job back once
-# with its output, then parks job_failed. Unset, none runs. Yard's own repo:
-#   merge_check = "sh yard/scripts/merge-check.sh"
+# with its output, then parks job_failed. Unset, none runs. Yard's own repo
+# runs its repo-wide file checks, merge-check.sh among them:
+#   merge_check = "sh yard/scripts/repo-checks.sh"
 # merge_check = "scripts/merge-check.sh"
 # Optional: GitHub logins whose comment on a ticket's issue is a sighting:
 # it ends the ticket's `sighting` hold. Default none.
@@ -104,6 +108,12 @@ merge_uncounted = ["Cargo.lock"]
 # Optional: globs of files in which any line a resolution adds or drops
 # resets the reviews, such as docs that state invariants. Default none.
 # merge_always_full = ["docs/contracts.md"]
+# Optional: generated files, each a glob and the command that writes them.
+# When main is merged into a branch, a conflicted file a glob matches takes
+# main's copy, and the command, run from the worktree's root, writes it
+# again from the merged code. A glob matching no tracked file is a warning.
+# Default none.
+# generated = [{ paths = "app/screens/*.txt", regenerate = "cd app && UPDATE_SCREENS=1 cargo test -q" }]
 # Optional: this repo's most lanes and builds on any one host, under the
 # host's own. Default none: the host's whole caps.
 # lanes = 1  # one lane of this repo at a time
@@ -117,6 +127,15 @@ merge_uncounted = ["Cargo.lock"]
 # the same tree, command and tools on the same host, which then does not
 # run. 0 turns receipts off. Default 3.
 # receipt_days = 3
+# Optional: the build directories, relative to the worktree root, an idle
+# worktree loses when its ticket closes, after a park of park_clean_after
+# (<n>h or <n>d), or on a low disk. Each must be a real directory holding
+# cargo's CACHEDIR.TAG with no tracked file under it. An absolute path, or one
+# with `..`, fails config load. Unset, every cargo-tagged `target` directory at
+# any depth goes; park_clean_after defaults to "24h". Yard's own repo:
+#   park_clean = ["yard/target", "app/target"]
+# park_clean = ["target"]
+# park_clean_after = "24h"
 # Optional: the pipeline this repo's tickets run, a `[pipeline.<name>]`
 # below, or one per kind: `{ task = "default", bug = "default", sweep =
 # "sweep" }`. Unset: the built-in `default`, today's order
@@ -354,12 +373,29 @@ tick_secs = 30
 # Optional: how long after a pass ends in a wait before it runs again, in
 # seconds. Default 60.
 wait_secs = 60
-# Where yardd writes backups of the database (VACUUM INTO).
+# Where yardd writes backups of the database (VACUUM INTO), each gzipped
+# as yard-<ms>.db.gz. To go back, gunzip the newest and restore it.
 backup_dir = "backups"
 # Optional: how often, in seconds. Default 3600.
 backup_secs = 3600
-# Optional: how many backups to keep. Default 24.
-backup_keep = 24
+# Optional: how long after a failed backup the next is tried, in seconds.
+# Default 300.
+backup_retry_secs = 300
+# Optional: how many hourly backups to keep. Default 6. The newest 3 copies
+# taken before a migration (yard-before-*) are kept apart from these.
+backup_keep = 6
+# Optional: where a copy goes each night, in order. "<host>:<dir>" is copied
+# with rsync over SSH as the user yardd runs as; "rclone:<remote>:<dir>" with
+# rclone to a remote set up with `rclone config`. Each gets daily/,
+# weekly/ (Sundays, UTC) and files/. Absent or empty, nothing is pushed.
+# backup_push = ["backup-host:/srv/yard", "rclone:offsite:yard"]
+# Optional: how many nightly copies each destination keeps. Default 7.
+backup_push_days = 7
+# Optional: how many Sunday copies each destination keeps. Default 4.
+backup_push_weeks = 4
+# Optional: how long one push may take, in seconds; past that it is stopped
+# and counts as failed. Default 1800.
+backup_push_secs = 1800
 # Optional: the address yardd listens on for workers, the box's tailnet
 # address. Absent, no listener runs. Required by any host with worker_token.
 worker_listen = "100.64.0.1:7879"
@@ -370,6 +406,10 @@ worker_lease_secs = 7200
 # Optional: how long a host's worker may be gone before yard status shows
 # it down and yardd logs an alert, in seconds. Default 3600.
 host_alert_secs = 3600
+# Optional: how long a placed ticket waits for a lane on its host before
+# yardd moves it to a host with a free one, in seconds. 0 turns the move off;
+# otherwise 300 to 86400. An operating setting (yard set). Default 1800.
+lane_wait_move_secs = 1800
 # Optional: the group the socket is given (mode 0660), so its members reach
 # it. Absent, the socket keeps yardd's own group. The box sets yard-clients
 # (deploy/INSTALL.md).
@@ -428,9 +468,6 @@ worker_token_days = 30
 # summary_reserve_tokens = 20000
 # Tokens thread summaries may use in a UTC day.
 # max_summary_tokens_per_day = 200000
-# Under this percent left, System names the subscription that runs out
-# first. 1 to 100.
-# quota_warn_pct = 20
 # Minutes a post a role owes on may wait before System calls the role
 # silent. 10 to 1440.
 # silent_minutes = 120
@@ -485,6 +522,12 @@ worker_token_days = 30
 # [roles]
 # standup_chair = "flywheel"
 # standup_wait_minutes = 30
+# The authority file, the owner's alone: carried whole before the charter in
+# every brief, and yard role charter apply never writes it. Required once a
+# role has a charter. Its cap counts in each role's sum within
+# brief_max_bytes.
+# authority = "authority.md"
+# authority_max_bytes = 6000
 #
 # roles.d/coordinator.toml, every key optional:
 # Open commitments the role may have at most. Default 30.
@@ -511,6 +554,12 @@ worker_token_days = 30
 # The charter file, relative to this file, not to roles.d; a role needs
 # one for a brief.
 # charter = "roles.d/coordinator.md"
+# The role that ratifies a major decision this role makes in its own area
+# when `yard post --kind decision --major` leaves out --to
+# (docs/design/roles.md, section 2b). Another configured role, not this one.
+# Defaults: flywheel for surveyor, surveyor for flywheel and switchyard; any
+# other role has none and needs --to.
+# ratifier = "surveyor"
 # The models the role runs on, a [models] step: one table, a list, or a
 # table of small, normal and deep (docs/design/models.md, section 1).
 # model = { model = "claude-opus-5-5", effort = "medium", family = "anthropic" }
@@ -546,9 +595,12 @@ ci_minutes = 60
 
 # How long the store keeps what it records (docs/design/settings.md). A
 # closed row of why a ticket waited (docs/design/worker.md, section 6b) or of
-# a wait condition is deleted once it is wait_days old: from 1 to 90.
+# a wait condition is deleted once it is wait_days old: from 1 to 90. A row of
+# the log of GitHub requests is deleted once it is github_call_days old: at
+# least 1.
 [store]
 wait_days = 90
+github_call_days = 30
 
 # How a job that fails on a provider's limit is seen (docs/design/models.md,
 # sections 2 to 4). A failed job whose output matches one of limit_patterns,
@@ -584,10 +636,13 @@ stale_hours = 4
 absent_minutes = 30
 
 # Who gets the alerts a role acts on (docs/design/console-api.md, Amendment
-# 15): each key names a configured role. The owner gets one when the role is
+# 15): each key names a configured role, or a list of them where the first
+# takes the alert and the rest get a copy. The owner gets one when the role is
 # what it is about, cannot be reached (no connected `yard wait` and no
 # activation that can start), hands it on with `yard alert hand`, or has not
-# answered it for owner_after_minutes (at least 1).
+# answered it for owner_after_minutes (at least 1). The keys after it route the
+# wait conditions' alerts (docs/design/parks.md, section 1); `fit` unset goes
+# to the role `host` names.
 # [alerts]
 # host = "switchyard"
 # github_repo = "switchyard"
@@ -595,6 +650,21 @@ absent_minutes = 30
 # token_cap = "flywheel"
 # activation_failed = "switchyard"
 # owner_after_minutes = 60
+# main = "flywheel"
+# release = "flywheel"
+# quota = "flywheel"
+# ci = "switchyard"
+# fit = "switchyard"
+# github = ["switchyard", "flywheel"]
+# check_outside_main = "flywheel"
+
+# Who takes a question park, by its kind (docs/design/pipeline.md, section 2).
+# A kind named here wins over a role whose `parks` lists `question`; the
+# kinds are design, process and tools.
+# [questions]
+# design = "surveyor"
+# process = "flywheel"
+# tools = "switchyard"
 
 # Optional: pipelines beside the built-in `default` (docs/design/pipeline.md,
 # section 1). Each node is a table under its pipeline, in walk order, with a

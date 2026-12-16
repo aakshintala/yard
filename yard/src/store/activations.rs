@@ -462,15 +462,13 @@ impl Store {
 
     /// Queue the activations `post` starts (section 3): a `post` subject
     /// for a `note` from `owner`, or an `alert` or `decision` outside a
-    /// topic, addressed to the role; a `topic` subject for each role the
-    /// post makes owe the next post in its topic, unless a live session is
+    /// topic, addressed to the role; a `topic` subject for each role
+    /// subscribed to its topic but its writer, unless a live session is
     /// attached to it; the park subject for a post in a parked ticket's
     /// park topic (D-169-1, 4); and a `due` subject for a `wake_on` match.
     /// For the caller's transaction.
     pub(super) fn activate_on_post(&self, post: &Post) -> Result<(), StoreError> {
-        // A quiet reply asks no one and starts no one (section 3).
         if self.routing.activating.is_empty()
-            || post.quiet
             || matches!(
                 post.kind,
                 PostKind::Event | PostKind::Action | PostKind::Due | PostKind::Park
@@ -534,14 +532,16 @@ impl Store {
         if topic.root.kind == PostKind::Park {
             return self.activate_in_park(&topic.root, post);
         }
-        let owes = topic.owes.clone().unwrap_or_default();
-        for role in owes.split(',').filter(|role| !role.is_empty()) {
-            if role != post.sender && started != Some(role) && startable(role) {
+        let all = topic.root.id == post.id && post.addressee == "all";
+        let extra =
+            (self.routing.starting.iter()).filter(|role| all && !topic.subscribers.contains(role));
+        for role in topic.subscribers.iter().chain(extra) {
+            if *role != post.sender && started != Some(role.as_str()) && startable(role) {
                 self.queue_activation(
                     role,
                     Subject::of(SubjectKind::Topic, Some(topic.root.id)),
                     topic.root.ticket,
-                    false,
+                    post.sender == OWNER && self.is_standing_topic(topic.root.id)?,
                     YARDD,
                 )?;
             }
@@ -1331,18 +1331,22 @@ impl Store {
                             more = list.more;
                         }
                     }
+                    let key = failed_key(&row.role, subject);
                     let post = self.raise_alert(super::alerts::Raise {
                         kind: super::alerts::AlertKind::ActivationFailed,
-                        key: failed_key(&row.role, subject),
+                        key: key.clone(),
                         card,
                         ticket: row.ticket,
                         subject: Some(row.role.clone()),
                         away: None,
                     })?;
                     // A list too long for the detail goes on in the alert's
-                    // topic (D-527-1).
+                    // topic, and in each copy's (D-527-1).
                     if let Some(post) = post {
                         self.continue_card(&post, &more)?;
+                        for copy in self.alert_copies(&key)? {
+                            self.continue_card(&self.post(copy)?, &more)?;
+                        }
                     }
                 }
                 false => {

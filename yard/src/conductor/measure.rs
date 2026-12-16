@@ -1,12 +1,13 @@
 //! Whether a merge of main's resolution is read by one `merge` review or
 //! resets the code and behaviour reviews (conductor-holes.md section 4).
-//! Pure: it reads a [`Resolution`] and the repo's [`MergeMeasure`].
+//! Pure: it reads a [`Resolution`], the files of the job's commits after
+//! the merge (t-802) and the repo's [`MergeMeasure`].
 
 use serde::{Deserialize, Serialize};
 
 use crate::config::MergeMeasure;
 use crate::config::glob::any_matches;
-use crate::ports::git::Resolution;
+use crate::ports::git::{Remerged, Resolution};
 
 /// Which measure reset the reviews: the first that holds, in this order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -46,12 +47,18 @@ pub struct Measured {
     pub full: Option<Full>,
 }
 
-pub fn measure(resolution: &Resolution, config: &MergeMeasure) -> Measured {
+/// `follow_up` is the diff from the merge commit to the head the job left,
+/// when the job committed after its merge: its lines count under the same
+/// rules, but it is never a change to a file that did not conflict, which
+/// reads the merge commit alone.
+pub fn measure(resolution: &Resolution, follow_up: &[Remerged], config: &MergeMeasure) -> Measured {
     let mut measured = Measured::default();
     let mut always_full = false;
     let mut unconflicted = false;
     for file in &resolution.remerged {
         unconflicted |= !file.conflicted;
+    }
+    for file in resolution.remerged.iter().chain(follow_up) {
         if any_matches(&config.always_full, &file.path) && file.added + file.removed > 0 {
             always_full = true;
         }
@@ -81,7 +88,6 @@ pub fn measure(resolution: &Resolution, config: &MergeMeasure) -> Measured {
 mod tests {
     use super::*;
     use crate::config::Glob;
-    use crate::ports::git::Remerged;
 
     fn file(path: &str, conflicted: bool, added: u32, removed: u32) -> Remerged {
         Remerged {
@@ -110,10 +116,10 @@ mod tests {
     #[test]
     fn a_resolution_under_the_limit_keeps_the_reviews() {
         let both = resolution(vec![file("src/a.rs", true, 0, 0)], &[]);
-        let measured = measure(&both, &MergeMeasure::default());
+        let measured = measure(&both, &[], &MergeMeasure::default());
         assert_eq!(measured, Measured::default());
         let at = resolution(vec![file("a", true, 20, 0), file("b", true, 10, 30)], &[]);
-        let measured = measure(&at, &MergeMeasure::default());
+        let measured = measure(&at, &[], &MergeMeasure::default());
         assert_eq!(
             (measured.added, measured.dropped, measured.full),
             (30, 30, None)
@@ -136,14 +142,14 @@ mod tests {
             ),
         ];
         for (resolution, full) in cases {
-            assert_eq!(measure(&resolution, &config).full, Some(full));
+            assert_eq!(measure(&resolution, &[], &config).full, Some(full));
         }
         let limit = MergeMeasure {
             limit: 100,
             ..MergeMeasure::default()
         };
         let small = resolution(vec![file("a", true, 100, 100)], &[]);
-        assert_eq!(measure(&small, &limit).full, None);
+        assert_eq!(measure(&small, &[], &limit).full, None);
     }
 
     #[test]
@@ -160,15 +166,42 @@ mod tests {
             ],
             &[],
         );
-        let measured = measure(&lock, &config);
+        let measured = measure(&lock, &[], &config);
         assert_eq!(
             (measured.added, measured.dropped, measured.full),
             (1, 1, None)
         );
 
         let doc = resolution(vec![file("docs/contracts.md", true, 1, 0)], &[]);
-        assert_eq!(measure(&doc, &config).full, Some(Full::AlwaysFull));
+        assert_eq!(measure(&doc, &[], &config).full, Some(Full::AlwaysFull));
         let kept = resolution(vec![file("docs/contracts.md", true, 0, 0)], &[]);
-        assert_eq!(measure(&kept, &config).full, None);
+        assert_eq!(measure(&kept, &[], &config).full, None);
+    }
+
+    /// The job's commits after its merge count their lines under the same
+    /// rules, and a change there is not a change to an unconflicted file.
+    #[test]
+    fn a_follow_up_adds_its_lines_and_never_counts_as_unconflicted() {
+        let config = MergeMeasure {
+            limit: 30,
+            uncounted: globs(&["Cargo.lock"]),
+            always_full: globs(&["docs/*.md"]),
+        };
+        let merge = resolution(vec![file("a", true, 10, 2)], &[]);
+        let format = [file("b", false, 3, 3)];
+        assert_eq!(
+            measure(&merge, &format, &config),
+            Measured {
+                added: 13,
+                dropped: 5,
+                full: None
+            }
+        );
+        let large = [file("b", false, 21, 0)];
+        assert_eq!(measure(&merge, &large, &config).full, Some(Full::Added));
+        let lock = [file("Cargo.lock", false, 500, 500)];
+        assert_eq!(measure(&merge, &lock, &config).full, None);
+        let doc = [file("docs/spec.md", false, 1, 0)];
+        assert_eq!(measure(&merge, &doc, &config).full, Some(Full::AlwaysFull));
     }
 }

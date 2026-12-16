@@ -88,8 +88,12 @@ impl Lanes for Stops {
         }
     }
 
-    fn stop_job(&self, _: TicketId, _: &str) -> Result<(), crate::conductor::ConductorError> {
-        Ok(())
+    fn stop_job(
+        &self,
+        _: TicketId,
+        _: &str,
+    ) -> Result<crate::cli::JobStop, crate::conductor::ConductorError> {
+        Ok(crate::cli::JobStop::Stopped)
     }
 
     fn worktree_state(
@@ -190,7 +194,6 @@ fn world_from(
         triage: "surveyor".to_string(),
         yardd_replies_to: None,
         workflow_diff_max_lines: crate::config::DEFAULT_WORKFLOW_DIFF_MAX_LINES,
-        quota_warn_pct: crate::config::DEFAULT_QUOTA_WARN_PCT,
         silent_minutes: crate::config::DEFAULT_SILENT_MINUTES,
         stuck_minutes: crate::config::DEFAULT_STUCK_MINUTES,
         start_command: None,
@@ -205,6 +208,10 @@ fn world_from(
             .map(|h| h.to_string())
             .collect(),
         push_contact: push_contact.clone(),
+        apns_key_file: None,
+        apns_key_id: None,
+        apns_team_id: None,
+        apns_topic: None,
     });
     let fake = Arc::new(FakeClock::new(Timestamp(1_000_000)));
     let clock: Arc<dyn Clock> = fake.clone();
@@ -230,7 +237,6 @@ fn world_from(
             triage: "surveyor".to_string(),
             yardd_replies_to: None,
             workflow_diff_max_lines: crate::config::DEFAULT_WORKFLOW_DIFF_MAX_LINES,
-            quota_warn_pct: crate::config::DEFAULT_QUOTA_WARN_PCT,
             silent_minutes: crate::config::DEFAULT_SILENT_MINUTES,
             stuck_minutes: crate::config::DEFAULT_STUCK_MINUTES,
             start_command: None,
@@ -245,6 +251,10 @@ fn world_from(
                 .map(|h| h.to_string())
                 .collect(),
             push_contact,
+            apns_key_file: None,
+            apns_key_id: None,
+            apns_team_id: None,
+            apns_topic: None,
         });
     }
     let lanes = Arc::new(Stops::default());
@@ -1291,18 +1301,26 @@ fn a_client_that_sends_slowly_is_dropped_at_its_deadline() {
 }
 
 mod activity;
+mod backup_push;
 mod command;
+mod dismiss;
+mod drops;
 mod fiber_end;
 mod files;
+mod fuel;
 mod hidden;
 mod parks;
 mod passkey;
+mod pause;
+mod phases;
 mod pictures;
 mod push;
 mod roles;
 mod rounds;
+mod serves_none;
 mod sessions;
 mod settings;
+mod standing;
 mod system;
 mod threads;
 mod tickets;

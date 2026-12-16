@@ -119,10 +119,15 @@ impl Rig {
         rotate::read_token(&self.token_file())
     }
 
-    /// The worker registered with `token`, which `token_file` alone holds.
+    /// The worker registered with `token`, which `token_file` alone holds,
+    /// and no rotate is under way: one the register began on its own thread
+    /// has ended, and the register after it was answered.
     fn settled_on(&self, token: &str) {
         wait_until("the worker to register with one token file", || {
+            let rotation = self.worker.rotation.lock().unwrap();
             self.worker.live.load(Ordering::SeqCst) != 0
+                && !rotation.busy
+                && !rotation.registering
                 && self.worker.token() == token
                 && self.file().as_deref() == Some(token)
                 && !self.next_file().exists()
@@ -159,8 +164,14 @@ fn a_worker_with_under_seven_days_rotates_and_registers_with_the_new_token() {
     assert!(!rig.live(OLD), "the new token's register revokes the old");
     assert!(rig.live(&new));
     assert_eq!(rig.calls.load(Ordering::SeqCst), 1);
-    let connection = rig.shared.workers.get("lane-host").unwrap();
-    assert!(connection.alive());
+    // The token files settle before the register with the new token puts
+    // the connection back in the table: wait for it there.
+    wait_until("the new token's connection in the table", || {
+        rig.shared
+            .workers
+            .get("lane-host")
+            .is_some_and(|connection| connection.alive())
+    });
 }
 
 /// A rotated token that has under seven days too is not rotated again
@@ -244,7 +255,10 @@ fn a_failed_rotate_is_tried_again() {
 /// try is honoured.
 #[test]
 fn a_refused_next_then_a_register_with_the_old_file_backs_off() {
-    let rig = Rig::new("rotate-refused", 3);
+    let mut rig = Rig::new("rotate-refused", 3);
+    // Heartbeats consider a rotate every 50 ms: a pause that cannot lapse
+    // during the test, however slow the host, so one rotate begins.
+    Arc::get_mut(&mut rig.worker).unwrap().rotate_pause = Duration::from_secs(3600);
     let counted = rig.calls.clone();
     // A token yardd never issued: its register is refused.
     *rig.worker.rotate_with.lock().unwrap() = Some(Box::new(move |_| {
@@ -253,6 +267,10 @@ fn a_refused_next_then_a_register_with_the_old_file_backs_off() {
     }));
     rig.serve();
     rig.settled_on(OLD);
+    wait_until("the failed rotate to be recorded", || {
+        let rotation = rig.worker.rotation.lock().unwrap();
+        rotation.failed.is_some() && !rotation.registering && !rotation.busy
+    });
     assert_eq!(rig.calls.load(Ordering::SeqCst), 1);
     {
         let rotation = rig.worker.rotation.lock().unwrap();
@@ -268,6 +286,50 @@ fn a_refused_next_then_a_register_with_the_old_file_backs_off() {
     // The ack's expiry is still under seven days, but the pause holds.
     let soon = i64::try_from(epoch_ms(SystemTime::now())).unwrap() + DAY;
     rig.worker.consider_rotate(0, soon);
+    assert_eq!(rig.worker.rotates_begun.load(Ordering::SeqCst), 1);
+}
+
+/// After the first register, token and files already hold `OLD` before the
+/// rotate thread `consider_rotate` spawned has asked yardd. The rotate is held
+/// at a gate, so the in-flight state is certain, not timed: then `settled_on`
+/// must not hold until the gate opens.
+#[test]
+fn settled_on_old_holds_before_the_rotate_thread_has_run() {
+    let mut rig = Rig::new("rotate-slow-thread", 3);
+    // The invalid token fails the rotate once the gate opens: a pause that
+    // cannot lapse, so no heartbeat starts a second rotate and calls the
+    // gated closure again.
+    Arc::get_mut(&mut rig.worker).unwrap().rotate_pause = Duration::from_secs(3600);
+    let counted = rig.calls.clone();
+    let entered = Arc::new(AtomicBool::new(false));
+    let open = Arc::new(AtomicBool::new(false));
+    let (entered_in, open_in) = (entered.clone(), open.clone());
+    *rig.worker.rotate_with.lock().unwrap() = Some(Box::new(move |_| {
+        entered_in.store(true, Ordering::SeqCst);
+        while !open_in.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        counted.fetch_add(1, Ordering::SeqCst);
+        Ok("yard_worker_lane-host-never-issued-token".to_string())
+    }));
+    rig.serve();
+    wait_until("the rotate to be in flight", || {
+        entered.load(Ordering::SeqCst)
+    });
+    // Token and files already hold OLD, yet the rotate has not answered.
+    wait_until("the first register", || {
+        rig.worker.live.load(Ordering::SeqCst) != 0
+            && rig.worker.token() == OLD
+            && rig.file().as_deref() == Some(OLD)
+    });
+    {
+        let rotation = rig.worker.rotation.lock().unwrap();
+        assert!(rotation.busy, "the rotate is in flight, so busy");
+    }
+    assert_eq!(rig.calls.load(Ordering::SeqCst), 0);
+    open.store(true, Ordering::SeqCst);
+    rig.settled_on(OLD);
+    assert_eq!(rig.calls.load(Ordering::SeqCst), 1);
     assert_eq!(rig.worker.rotates_begun.load(Ordering::SeqCst), 1);
 }
 
@@ -384,6 +446,8 @@ fn a_register_refused_while_the_host_is_connected_keeps_both_files() {
         host: "lane-host".to_string(),
         token: OLD.to_string(),
         version: protocol::VERSION.to_string(),
+        protocol: protocol::PROTOCOL,
+        build: protocol::BUILD.to_string(),
         clones: PathBuf::from("clones"),
         worktrees: PathBuf::from("worktrees"),
         guards: Some(Vec::new()),
@@ -617,7 +681,10 @@ fn a_rotate_leaves_a_running_job_and_a_waiting_push_whole() {
                 id,
                 ticket: TicketId(1),
                 base_branch: "main".to_string(),
-                call: GitCall::Push { worktree },
+                call: GitCall::Push {
+                    worktree,
+                    own_last_push: None,
+                },
                 token: None,
             })
         })

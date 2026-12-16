@@ -1,0 +1,1243 @@
+//! System as console-api.md's "System" draws it, Pause and Resume, and hiding a channel.
+
+use std::sync::Arc;
+
+use rune::{Key, Runtime, TextEdit};
+use serde_json::{Value, json};
+
+use super::system::{Read, find};
+use super::{Screen, State, home};
+use crate::fixtures::Fake;
+use crate::fixtures::system::{PAUSED, QUIET, QUOTA, SYSTEM, TROUBLE};
+use crate::ui_tests::{
+    DAY, KEPT, NOW, PHONE, WIDE, compare, has, home_settled, kept, press, read, rect, runtime,
+    runtime_on, texts, until,
+};
+
+fn settled(st: &State) -> bool {
+    find_ref(st).is_some_and(|s| !matches!(s.read, Read::Loading) && !s.busy() && !s.acting)
+}
+
+fn find_ref(st: &State) -> Option<&super::system::System> {
+    st.open().find_map(|s| match s {
+        Screen::System(s) => Some(s),
+        _ => None,
+    })
+}
+
+fn home_on(fake: &Arc<Fake>, size: (f32, f32)) -> Runtime<State> {
+    let mut rt = runtime(fake, kept(KEPT), size);
+    rt.update(|st, _| home::refresh(st));
+    until(&mut rt, home_settled);
+    rt
+}
+
+/// System opened over `body`, drawn.
+fn system(body: &str, size: (f32, f32)) -> (Arc<Fake>, Runtime<State>) {
+    let fake = Arc::new(Fake::console());
+    fake.serve("/api/system", body);
+    let rt = home_on(&fake, size);
+    (fake, opened(rt))
+}
+
+fn opened(mut rt: Runtime<State>) -> Runtime<State> {
+    rt.update(|st, _| super::system::open(st));
+    until(&mut rt, settled);
+    rt.frame(1.0 / 60.0);
+    rt
+}
+
+/// The device's clock for the tests that move it.
+static CLOCK: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(NOW);
+
+fn clock() -> i64 {
+    CLOCK.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// `body` with `edit` applied to it.
+fn edited(body: &str, edit: impl FnOnce(&mut Value)) -> String {
+    let mut v: Value = serde_json::from_str(body).unwrap();
+    edit(&mut v);
+    v.to_string()
+}
+
+/// Whether the element keyed `key` is inside the System list's window.
+fn in_window(rt: &Runtime<State>, key: &str) -> bool {
+    let [_, top, _, h] = rect(rt, key);
+    let [_, list_top, _, list_h] = rect(rt, "system-list");
+    top >= list_top && top + h <= list_top + list_h
+}
+
+/// The key of the Needs attention row that says `says`.
+fn attention_row(rt: &Runtime<State>, says: &str) -> String {
+    rt.elements()
+        .into_iter()
+        .filter(|e| !e.exiting)
+        .find(|e| {
+            e.key
+                .as_deref()
+                .is_some_and(|k| k.starts_with("attention-"))
+                && e.label.as_deref().is_some_and(|l| l.starts_with(says))
+        })
+        .and_then(|e| e.key)
+        .unwrap_or_else(|| panic!("no attention row {says:?}: {:?}", texts(rt)))
+}
+
+/// The id of the ticket page on top, if one is.
+fn top_ticket(rt: &mut Runtime<State>) -> Option<String> {
+    read(rt, |st| match st.top() {
+        Screen::Ticket(t) => Some(t.id.clone()),
+        _ => None,
+    })
+}
+
+fn click(rt: &mut Runtime<State>, key: &str) {
+    assert!(has(rt, key), "no {key}: {:?}", texts(rt));
+    let target = key.to_owned();
+    rt.update(move |_, tx| tx.scroll_into_view_in("system-list", &target));
+    rt.frame(1.0 / 60.0);
+    rt.click(key);
+    rt.frame(1.0 / 60.0);
+}
+
+fn shows(rt: &Runtime<State>, words: &str) -> bool {
+    texts(rt).iter().any(|t| t == words)
+}
+
+fn sent(fake: &Fake, tail: &str) -> Vec<Value> {
+    fake.written()
+        .into_iter()
+        .filter(|(_, url, _)| url.ends_with(tail))
+        .map(|(_, _, body)| serde_json::from_slice(&body).unwrap())
+        .collect()
+}
+
+#[test]
+fn each_read_is_drawn_on_the_phone_and_the_mac_light_and_dark() {
+    // This variant of Quota has one subscription whose fuel
+    // lasts, one that runs out before its reset, and one with no rate (D-304: Fuel's runway).
+    let runway = edited(QUOTA, |v| {
+        v["quota"][0]["rate_per_day"] = 5.0.into();
+        v["quota"][0]["resets_at"] = (NOW + 2 * DAY).into();
+        v["quota"][1]["rate_per_day"] = 20.0.into();
+        v["quota"][1]["resets_at"] = (NOW + 3 * DAY).into();
+        v["quota"][2]["rate_per_day"] = serde_json::Value::Null;
+        v["quota"][2]["resets_at"] = serde_json::Value::Null;
+    });
+    for (body, name) in [
+        (SYSTEM, "running"),
+        (TROUBLE, "trouble"),
+        (PAUSED, "paused"),
+        (QUOTA, "quota"),
+        (QUIET, "quiet"),
+        (runway.as_str(), "runway"),
+    ] {
+        for (size, on) in [(PHONE, "phone"), (WIDE, "mac")] {
+            for dark in [false, true] {
+                let (_, mut rt) = system(body, size);
+                rt.set_system_dark(dark);
+                rt.frame(1.0 / 60.0);
+                let shade = if dark { "dark" } else { "light" };
+                for key in [
+                    "system-word",
+                    "system-more",
+                    "system-sentence",
+                    "system-vitals",
+                    "system-facts",
+                ] {
+                    assert!(has(&rt, key), "{name} {on}: no {key}");
+                }
+                compare(&mut rt, &format!("system-{name}-{on}-{shade}"));
+                if name == "runway" {
+                    // The runway's bar is drawn for a subscription that lasts and one that runs
+                    // out, and for none whose rate is not known.
+                    rt.update(|_, tx| tx.scroll_into_view_in("system-list", "system-fuel"));
+                    rt.frame(1.0 / 60.0);
+                    assert!(has(&rt, "fuel-Claude-runway") && has(&rt, "fuel-Codex-runway"));
+                    assert!(!has(&rt, "fuel-Muse-runway"));
+                    for words in ["lasts, 48% to spare", "Codex runs out"] {
+                        assert!(
+                            texts(&rt)
+                                .iter()
+                                .any(|t| t.starts_with(words) || t.contains(words)),
+                            "{on} {shade}: no {words:?}: {:?}",
+                            texts(&rt)
+                        );
+                    }
+                }
+                // Each section is compared where it is on screen, not off it.
+                for (key, part) in [
+                    ("system-attention", "attention"),
+                    ("system-machines", "machines"),
+                    ("system-work", "work"),
+                    ("system-fuel", "fuel"),
+                ] {
+                    let target = key.to_owned();
+                    rt.update(move |_, tx| tx.scroll_into_view_in("system-list", &target));
+                    rt.frame(1.0 / 60.0);
+                    assert!(has(&rt, key), "{name} {on}: no {key}");
+                    assert!(in_window(&rt, key), "{name} {on}: {key} is off screen");
+                    compare(&mut rt, &format!("system-{name}-{on}-{shade}-{part}"));
+                }
+                if body == SYSTEM {
+                    // Work's other two lists, each drawn while on screen.
+                    for (button, part) in [("work-parked", "parked"), ("work-waiting", "waiting")] {
+                        click(&mut rt, button);
+                        titles_are_readable(&rt, on, part);
+                        compare(&mut rt, &format!("system-{name}-{on}-{shade}-work-{part}"));
+                    }
+                }
+                assert_eq!(
+                    has(&rt, "system-resume"),
+                    name == "paused",
+                    "{name} {on}: Resume only while paused"
+                );
+                assert!(!has(&rt, "system-start") && !has(&rt, "system-last-known"));
+            }
+        }
+    }
+}
+
+/// Each ticket in Work's list of `part` shows its title with width, and every word of its row sits
+/// inside the window (finding 3224: on the phone the cause, taker and age took the title's width).
+fn titles_are_readable(rt: &Runtime<State>, on: &str, part: &str) {
+    let all: Value = serde_json::from_str(SYSTEM).unwrap();
+    let kind = |k: &str| {
+        if part == "parked" {
+            k == "owner" || k == "role"
+        } else {
+            k == "ready"
+        }
+    };
+    let titles: Vec<&str> = all["waiting"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|w| kind(w["kind"].as_str().unwrap_or_default()))
+        .map(|w| w["title"].as_str().unwrap())
+        .collect();
+    assert!(!titles.is_empty(), "no {part} rows to check");
+    let window = if on == "phone" { PHONE.0 } else { WIDE.0 };
+    let drawn = rt.elements();
+    for title in titles {
+        let e = drawn
+            .iter()
+            .filter(|e| !e.exiting)
+            .find(|e| e.text.as_deref() == Some(title))
+            .unwrap_or_else(|| panic!("{on} {part}: no title {title:?}"));
+        assert!(
+            e.rect[2] > 40.0,
+            "{on} {part}: {title:?} is {} wide",
+            e.rect[2]
+        );
+        assert!(
+            e.rect[0] + e.rect[2] <= window,
+            "{on} {part}: {title:?} runs past the window"
+        );
+    }
+    for key in drawn.iter().filter(|e| !e.exiting).filter(|e| {
+        e.key
+            .as_deref()
+            .is_some_and(|k| k.starts_with(&format!("{part}-")))
+    }) {
+        assert!(
+            key.rect[0] + key.rect[2] <= window + 0.5,
+            "{on} {part}: a row runs past the window: {:?}",
+            key.key
+        );
+    }
+    // The row's words each end inside the window, the age among them.
+    if on == "phone" {
+        for e in drawn.iter().filter(|e| !e.exiting && e.text.is_some()) {
+            let [x, y, w, _] = e.rect;
+            let [_, top, _, h] = rect(rt, "system-list");
+            if y >= top && y <= top + h {
+                assert!(
+                    x + w <= window + 0.5,
+                    "{part}: {:?} ends at {}",
+                    e.text,
+                    x + w
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn the_head_says_the_state_in_one_word_and_more_opens_pause() {
+    let (_, mut rt) = system(SYSTEM, WIDE);
+    assert!(shows(&rt, "System") && shows(&rt, "running"));
+    click(&mut rt, "system-more");
+    assert!(has(&rt, "system-menu-pause") && shows(&rt, "Pause Yard…"));
+    click(&mut rt, "system-menu-pause");
+    assert!(read(&mut rt, |st| find_ref(st)
+        .is_some_and(|s| s.pause.is_some())));
+    let (_, rt) = system(PAUSED, WIDE);
+    assert!(shows(&rt, "paused"));
+}
+
+#[test]
+fn the_pause_sheet_sends_its_reason_or_none_and_is_off_over_200_bytes() {
+    let (fake, mut rt) = system(SYSTEM, PHONE);
+    click(&mut rt, "system-more");
+    click(&mut rt, "system-menu-pause");
+    for words in [
+        "Pause Yard",
+        "Nothing new starts; running jobs finish.",
+        "Why (optional)",
+        "Cancel",
+        "Pause",
+    ] {
+        assert!(shows(&rt, words), "no {words:?}: {:?}", texts(&rt));
+    }
+    let labels: Vec<String> = rt.elements().into_iter().filter_map(|e| e.label).collect();
+    assert!(labels.iter().any(|l| l == "Why (optional)"), "{labels:?}");
+    assert!(!has(&rt, "pause-over"));
+    compare(&mut rt, "system-pause-sheet");
+
+    rt.update(|st, _| find(st).unwrap().pause = Some(TextEdit::new("é".repeat(101))));
+    rt.frame(1.0 / 60.0);
+    assert!(has(&rt, "pause-over") && shows(&rt, "At most 200 bytes"));
+    compare(&mut rt, "system-pause-over");
+    rt.click("pause-go");
+    rt.frame(1.0 / 60.0);
+    assert!(
+        sent(&fake, "/api/actions/pause").is_empty(),
+        "Pause is off over the limit"
+    );
+
+    // One space and 200 bytes is 201 typed: the sheet says over, and Enter sends nothing either.
+    rt.update(|st, _| {
+        find(st).unwrap().pause = Some(TextEdit::new(format!(" {}", "a".repeat(200))));
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(has(&rt, "pause-over"));
+    rt.click("pause-why");
+    rt.frame(1.0 / 60.0);
+    press(&mut rt, Key::Enter);
+    rt.frame(1.0 / 60.0);
+    assert!(
+        sent(&fake, "/api/actions/pause").is_empty(),
+        "Enter is off over the limit"
+    );
+    assert!(read(&mut rt, |st| find_ref(st).is_some_and(|s| !s.acting)));
+
+    rt.update(|st, _| find(st).unwrap().pause = Some(TextEdit::new("  deploy window  ")));
+    rt.frame(1.0 / 60.0);
+    rt.click("pause-go");
+    until(&mut rt, |st| {
+        settled(st) && find_ref(st).is_some_and(|s| s.pause.is_none())
+    });
+    assert_eq!(
+        sent(&fake, "/api/actions/pause"),
+        [json!({ "reason": "deploy window" })]
+    );
+
+    click(&mut rt, "system-more");
+    click(&mut rt, "system-menu-pause");
+    rt.click("pause-go");
+    until(&mut rt, |st| {
+        settled(st) && find_ref(st).is_some_and(|s| s.pause.is_none())
+    });
+    assert_eq!(sent(&fake, "/api/actions/pause")[1], json!({}));
+
+    click(&mut rt, "system-more");
+    click(&mut rt, "system-menu-pause");
+    rt.click("pause-cancel");
+    rt.frame(1.0 / 60.0);
+    assert!(!has(&rt, "pause-why"));
+    assert_eq!(sent(&fake, "/api/actions/pause").len(), 2);
+}
+
+#[test]
+fn paused_says_who_and_why_and_without_a_reason_drops_it() {
+    let (_, rt) = system(PAUSED, WIDE);
+    let said: Vec<String> = texts(&rt)
+        .into_iter()
+        .filter(|t| t.starts_with("Yard is paused: "))
+        .collect();
+    assert_eq!(said.len(), 1, "{:?}", texts(&rt));
+    assert!(
+        said[0].contains("paused it, “")
+            && said[0].ends_with("Nothing new starts; running jobs finish.")
+    );
+    let mut sys: Value = serde_json::from_str(PAUSED).unwrap();
+    sys["launching"]["reason"] = Value::Null;
+    let (_, rt) = system(&sys.to_string(), WIDE);
+    assert!(
+        texts(&rt).iter().any(|t| t.starts_with("Yard is paused: ")
+            && t.ends_with(" paused it. Nothing new starts; running jobs finish.")),
+        "{:?}",
+        texts(&rt)
+    );
+}
+
+#[test]
+fn resume_sends_and_a_confirm_asks_again_with_its_reasons() {
+    let (fake, mut rt) = system(PAUSED, WIDE);
+    fake.answer_writes(
+        409,
+        r#"{"error":"confirm","detail":["main is red in yard"]}"#,
+    );
+    click(&mut rt, "system-resume");
+    until(&mut rt, |st| {
+        settled(st) && find_ref(st).is_some_and(|s| s.resume.is_some())
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(shows(&rt, "Resume Yard?") && shows(&rt, "main is red in yard"));
+    compare(&mut rt, "system-resume-confirm");
+    fake.answer_writes(200, r#"{"ok":true}"#);
+    rt.click("resume-go");
+    until(&mut rt, |st| {
+        settled(st) && find_ref(st).is_some_and(|s| s.resume.is_none())
+    });
+    assert_eq!(
+        sent(&fake, "/api/actions/resume"),
+        [json!({}), json!({ "confirm": true })]
+    );
+}
+
+/// Leaves System and opens it again, as another screen.
+fn reopened(rt: &mut Runtime<State>) {
+    rt.update(|st, _| crate::ui::back(st));
+    for _ in 0..40 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert!(read(rt, |st| find_ref(st).is_none()), "System was left");
+    rt.update(|st, _| super::system::open(st));
+    until(rt, settled);
+    rt.frame(1.0 / 60.0);
+}
+
+fn release_and_wait(rt: &mut Runtime<State>, fake: &Fake) {
+    let seen = crate::ui::posted::count();
+    fake.release_writes();
+    assert!(
+        crate::ui::posted::wait_past(seen, std::time::Duration::from_secs(10)),
+        "no answer was posted after the writes were released"
+    );
+    for _ in 0..10 {
+        rt.frame(1.0 / 60.0);
+    }
+}
+
+#[test]
+fn a_late_sign_in_refusal_of_a_resume_does_not_resume_the_system_opened_since() {
+    let (fake, mut rt) = system(PAUSED, WIDE);
+    fake.answer_writes(401, r#"{"ok":false,"error":"sign_in"}"#);
+    fake.hold_writes();
+    click(&mut rt, "system-resume");
+    assert!(fake.wait_for_writes(1, std::time::Duration::from_secs(10)));
+    reopened(&mut rt);
+    release_and_wait(&mut rt, &fake);
+    assert!(
+        !read(&mut rt, |st| st.signin.open),
+        "an old refusal opened sign-in on the page opened since"
+    );
+    assert_eq!(sent(&fake, "/api/actions/resume").len(), 1);
+    assert!(read(&mut rt, |st| find_ref(st)
+        .is_some_and(|s| !s.acting && s.note.is_none())));
+}
+
+#[test]
+fn a_late_answer_to_a_pause_does_not_close_the_sheet_opened_since() {
+    let (fake, mut rt) = system(SYSTEM, WIDE);
+    click(&mut rt, "system-more");
+    click(&mut rt, "system-menu-pause");
+    fake.answer_writes(200, r#"{"ok":true}"#);
+    fake.hold_writes();
+    rt.click("pause-go");
+    assert!(fake.wait_for_writes(1, std::time::Duration::from_secs(10)));
+    reopened(&mut rt);
+    click(&mut rt, "system-more");
+    click(&mut rt, "system-menu-pause");
+    assert!(has(&rt, "pause-why"));
+    release_and_wait(&mut rt, &fake);
+    assert!(
+        has(&rt, "pause-why"),
+        "an old answer closed the new sheet: {:?}",
+        texts(&rt)
+    );
+    assert!(read(&mut rt, |st| find_ref(st).is_some_and(|s| !s.acting)));
+}
+
+#[test]
+fn work_switches_between_running_parked_and_waiting() {
+    let (_, mut rt) = system(SYSTEM, WIDE);
+    let rows = |rt: &Runtime<State>, lead: &str| {
+        rt.elements()
+            .into_iter()
+            .filter(|e| !e.exiting)
+            .filter_map(|e| e.key)
+            .filter(|k| k.starts_with(lead))
+            .count()
+    };
+    assert!(rows(&rt, "running-") > 0 && rows(&rt, "parked-") == 0);
+    for (button, lead) in [
+        ("work-parked", "parked-"),
+        ("work-waiting", "waiting-"),
+        ("work-running", "running-"),
+    ] {
+        click(&mut rt, button);
+        assert!(rows(&rt, lead) > 0, "{button}");
+        for other in ["running-", "parked-", "waiting-"]
+            .into_iter()
+            .filter(|o| *o != lead)
+        {
+            assert_eq!(rows(&rt, other), 0, "{button} shows {other}");
+        }
+    }
+}
+
+#[test]
+fn a_read_that_fails_keeps_the_last_and_draws_yardd_not_answering() {
+    let (fake, mut rt) = system(SYSTEM, WIDE);
+    fake.fall_silent();
+    rt.update(|st, _| super::system::refresh(st));
+    until(&mut rt, |st| {
+        find_ref(st).is_some_and(|s| s.failed_at.is_some() && !s.busy())
+    });
+    rt.frame(1.0 / 60.0);
+    let all = texts(&rt);
+    assert!(
+        all.iter()
+            .any(|t| t.starts_with("yardd is not answering since ")),
+        "{all:?}"
+    );
+    assert!(all.iter().any(|t| t.starts_with("Last known at ")));
+    assert!(has(&rt, "system-last-known") && has(&rt, "system-start"));
+    assert!(!has(&rt, "system-attention"));
+    for heading in ["Machines", "Work", "Fuel"] {
+        assert!(all.iter().any(|t| t.contains(", as of ")), "{heading}");
+    }
+    assert_eq!(
+        all.iter().filter(|t| t.contains(", as of ")).count(),
+        3,
+        "{all:?}"
+    );
+    compare(&mut rt, "system-not-answering");
+}
+
+/// The start line of the page drawn when the read fails, over `body`.
+fn start_line(body: &str) -> String {
+    let (fake, mut rt) = system(body, WIDE);
+    fake.fall_silent();
+    rt.update(|st, _| super::system::refresh(st));
+    until(&mut rt, |st| {
+        find_ref(st).is_some_and(|s| s.failed_at.is_some() && !s.busy())
+    });
+    rt.frame(1.0 / 60.0);
+    texts(&rt)
+        .into_iter()
+        .find(|t| t.starts_with("Start it on "))
+        .unwrap_or_default()
+}
+
+#[test]
+fn the_start_line_counts_running_jobs_not_tickets() {
+    // Three tickets run in the fixture, on hosts using four job slots: four jobs.
+    let said = start_line(SYSTEM);
+    assert!(
+        said.ends_with(" The 4 running jobs pick up where they left off."),
+        "{said}"
+    );
+    // A held lane has a ticket and no job; one job on one ticket reads in the singular.
+    let one = start_line(&edited(SYSTEM, |v| {
+        v["hosts"][0]["jobs_busy"] = 1.into();
+        v["hosts"][1]["jobs_busy"] = 0.into();
+    }));
+    assert!(
+        one.ends_with(" The 1 running job picks up where it left off."),
+        "{one}"
+    );
+    let none = start_line(&edited(SYSTEM, |v| {
+        v["hosts"][0]["jobs_busy"] = 0.into();
+        v["hosts"][1]["jobs_busy"] = 0.into();
+    }));
+    assert!(
+        none.starts_with("Start it on ") && !none.contains("running job"),
+        "{none}"
+    );
+}
+
+/// The nav with `slug` hidden.
+fn hiding(fake: &Fake, slug: &str) {
+    let mut nav: Value = serde_json::from_str(crate::fixtures::nav::NAV).unwrap();
+    for w in nav["works"].as_array_mut().unwrap() {
+        w["hidden"] = (w["slug"] == slug).into();
+    }
+    fake.serve("/api/nav", nav.to_string());
+}
+
+#[test]
+fn hide_is_under_more_on_a_channel_and_sends_hidden() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = home_on(&fake, WIDE);
+    assert!(!has(&rt, "channels-hidden"));
+    rt.click("channel-flaky-tests");
+    until(
+        &mut rt,
+        |st| matches!(st.top(), Screen::Channel(c) if c.nav.is_some()),
+    );
+    rt.frame(1.0 / 60.0);
+    assert!(has(&rt, "channel-more") && !has(&rt, "channel-show"));
+    rt.click("channel-more");
+    rt.frame(1.0 / 60.0);
+    assert!(has(&rt, "channel-hide"));
+    compare(&mut rt, "channel-hide-menu");
+    rt.click("channel-hide");
+    let mut tries = 0;
+    while sent(&fake, "/hidden").is_empty() && tries < 200 {
+        rt.frame(1.0 / 60.0);
+        tries += 1;
+    }
+    let urls: Vec<String> = fake.written().into_iter().map(|(_, u, _)| u).collect();
+    assert!(
+        urls.iter()
+            .any(|u| u.ends_with("/api/works/flaky-tests/hidden")),
+        "{urls:?}"
+    );
+    assert_eq!(sent(&fake, "/hidden"), [json!({ "hidden": true })]);
+}
+
+/// The channel `flaky-tests` open from Home, its nav read.
+fn flaky(fake: &Arc<Fake>) -> Runtime<State> {
+    let mut rt = home_on(fake, WIDE);
+    rt.click("channel-flaky-tests");
+    until(
+        &mut rt,
+        |st| matches!(st.top(), Screen::Channel(c) if c.nav.is_some()),
+    );
+    rt.frame(1.0 / 60.0);
+    rt
+}
+
+/// Whether the open channel shows `flaky-tests` as hidden, and the line under its header.
+fn channel_state(rt: &mut Runtime<State>) -> (bool, Option<String>) {
+    let hidden = |st: &State| match st.top() {
+        Screen::Channel(c) => c
+            .nav
+            .as_ref()
+            .and_then(|n| n.works.iter().find(|w| w.slug == "flaky-tests"))
+            .map(|w| w.hidden),
+        _ => None,
+    };
+    let line = |st: &State| match st.top() {
+        Screen::Channel(c) => c.line.clone(),
+        _ => None,
+    };
+    (read(rt, |st| hidden(st) == Some(true)), read_with(rt, line))
+}
+
+fn read_with<T>(rt: &mut Runtime<State>, get: impl Fn(&State) -> T) -> T {
+    let mut out = None;
+    read(rt, |st| {
+        out = Some(get(st));
+        true
+    });
+    out.unwrap()
+}
+
+#[test]
+fn a_second_press_while_a_hide_is_out_is_ignored_and_the_late_answer_cannot_undo_show() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = flaky(&fake);
+    fake.hold_writes();
+    rt.click("channel-more");
+    rt.frame(1.0 / 60.0);
+    rt.click("channel-hide");
+    let mut tries = 0;
+    while sent(&fake, "/hidden").is_empty() && tries < 200 {
+        rt.frame(1.0 / 60.0);
+        tries += 1;
+    }
+    // Hide is out: More is off, and a Show (or a second Hide) sent by any path is not sent.
+    assert!(read(&mut rt, |st| st.hiding == ["flaky-tests"]));
+    rt.update(|st, _| {
+        super::hide::set(st, "flaky-tests".into(), false, false);
+        super::hide::set(st, "flaky-tests".into(), true, false);
+    });
+    rt.click("channel-more");
+    rt.frame(1.0 / 60.0);
+    assert!(!read(&mut rt, |st| st.channel_more));
+    assert_eq!(sent(&fake, "/hidden"), [json!({ "hidden": true })]);
+    fake.release_writes();
+    until(&mut rt, |st| st.hiding.is_empty());
+    assert_eq!(channel_state(&mut rt), (true, None));
+    // The answer is in: Show is sent now, and its answer is the last word.
+    rt.frame(1.0 / 60.0);
+    rt.click("channel-show");
+    until(&mut rt, |st| st.hiding.is_empty());
+    assert_eq!(
+        sent(&fake, "/hidden"),
+        [json!({ "hidden": true }), json!({ "hidden": false })]
+    );
+    assert_eq!(channel_state(&mut rt), (false, None));
+}
+
+/// A hide whose reply is lost; `after` is the nav the console serves once it is stored.
+fn lost_hide(stored: bool) -> (Arc<Fake>, Runtime<State>) {
+    let fake = Arc::new(Fake::console());
+    let mut rt = flaky(&fake);
+    fake.lose_writes(stored);
+    if stored {
+        hiding(&fake, "flaky-tests");
+    }
+    fake.hold_reads("/api/nav");
+    rt.click("channel-more");
+    rt.frame(1.0 / 60.0);
+    rt.click("channel-hide");
+    let mut tries = 0;
+    while sent(&fake, "/hidden").is_empty() && tries < 200 {
+        rt.frame(1.0 / 60.0);
+        tries += 1;
+    }
+    (fake, rt)
+}
+
+#[test]
+fn a_hide_whose_reply_was_lost_stays_uncertain_until_the_nav_says_it_was_taken() {
+    let (fake, mut rt) = lost_hide(true);
+    // The check is waiting on its read: the owner is told it is checking, not that it failed,
+    // and the channel is held.
+    until(
+        &mut rt,
+        |st| matches!(st.top(), Screen::Channel(c) if c.line.as_deref().is_some_and(|l| l.starts_with("Yard did not answer. Checking"))),
+    );
+    assert!(read(&mut rt, |st| st.hiding == ["flaky-tests"]));
+    assert!(!texts(&rt).iter().any(|t| t.starts_with("Not sent")));
+    fake.release_reads();
+    until(&mut rt, |st| st.hiding.is_empty());
+    rt.frame(1.0 / 60.0);
+    assert_eq!(channel_state(&mut rt), (true, None));
+    assert!(has(&rt, "channel-show"), "{:?}", texts(&rt));
+    assert!(!texts(&rt).iter().any(|t| t.starts_with("Not sent")));
+}
+
+#[test]
+fn a_hide_that_never_arrived_says_not_sent_once_the_nav_shows_it_unchanged() {
+    let (fake, mut rt) = lost_hide(false);
+    until(
+        &mut rt,
+        |st| matches!(st.top(), Screen::Channel(c) if c.line.as_deref().is_some_and(|l| l.starts_with("Yard did not answer. Checking"))),
+    );
+    fake.release_reads();
+    until(&mut rt, |st| st.hiding.is_empty());
+    rt.frame(1.0 / 60.0);
+    assert_eq!(
+        channel_state(&mut rt),
+        (false, Some("Not sent: Yard did not answer".into()))
+    );
+    assert!(has(&rt, "channel-more"), "{:?}", texts(&rt));
+}
+
+#[test]
+fn the_hidden_channels_row_opens_the_list_and_a_hidden_channel_shows_in_sidebar() {
+    let fake = Arc::new(Fake::console());
+    hiding(&fake, "flaky-tests");
+    let mut rt = home_on(&fake, PHONE);
+    assert!(has(&rt, "channels-hidden") && !has(&rt, "channel-flaky-tests"));
+    compare(&mut rt, "home-hidden-channels-row");
+    rt.click("channels-hidden");
+    rt.frame(1.0 / 60.0);
+    assert!(read(&mut rt, |st| matches!(st.top(), Screen::Hidden(_))));
+    until(&mut rt, |st| matches!(st.top(), Screen::Hidden(_)));
+    rt.frame(1.0 / 60.0);
+    rt.click("hidden-flaky-tests");
+    until(
+        &mut rt,
+        |st| matches!(st.top(), Screen::Channel(c) if c.nav.is_some()),
+    );
+    rt.frame(1.0 / 60.0);
+    assert!(has(&rt, "channel-show") && shows(&rt, "Show in sidebar") && !has(&rt, "channel-more"));
+    compare(&mut rt, "channel-show-in-sidebar");
+    rt.click("channel-show");
+    let mut tries = 0;
+    while sent(&fake, "/hidden").is_empty() && tries < 200 {
+        rt.frame(1.0 / 60.0);
+        tries += 1;
+    }
+    assert_eq!(
+        sent(&fake, "/api/works/flaky-tests/hidden"),
+        [json!({ "hidden": false })]
+    );
+}
+
+#[test]
+fn a_host_with_no_job_cap_and_a_worker_with_no_threads_yet_is_drawn() {
+    let body = edited(SYSTEM, |v| {
+        v["hosts"][0]["jobs"] = Value::Null;
+        v["hosts"][0]["worker"]["threads"] = Value::Null;
+    });
+    let (_, mut rt) = system(&body, WIDE);
+    assert!(read(&mut rt, |st| find_ref(st).is_some_and(|s| matches!(
+        s.read,
+        Read::Ready(_)
+    ) && s
+        .failed_at
+        .is_none())));
+    assert!(!has(&rt, "system-last-known"), "{:?}", texts(&rt));
+    assert!(
+        texts(&rt).iter().any(|t| t.ends_with("running, no cap")),
+        "{:?}",
+        texts(&rt)
+    );
+    assert!(shows(&rt, "0.1.0"), "{:?}", texts(&rt));
+}
+
+#[test]
+fn a_stale_backup_alone_is_a_thing_to_watch_not_a_quiet_yard() {
+    let stale = NOW - 40 * 3_600_000;
+    let body = edited(QUIET, |v| v["backup"]["last_at"] = stale.into());
+    let (_, rt) = system(&body, WIDE);
+    assert!(
+        texts(&rt).iter().any(|t| t
+            .starts_with("Yard is running, with one thing to watch: The last backup is ")),
+        "{:?}",
+        texts(&rt)
+    );
+    assert!(!shows(&rt, "Yard is running."));
+    let (_, rt) = system(QUIET, WIDE);
+    assert!(shows(&rt, "Yard is running."));
+}
+
+#[test]
+fn a_red_main_keeps_its_role_and_tickets_and_opens_the_ticket() {
+    let (_, mut rt) = system(TROUBLE, WIDE);
+    let key = attention_row(&rt, "main is red in yard");
+    assert!(
+        texts(&rt)
+            .iter()
+            .any(|t| t.contains("has it; t-39 wait on it")),
+        "{:?}",
+        texts(&rt)
+    );
+    click(&mut rt, &key);
+    assert_eq!(top_ticket(&mut rt).as_deref(), Some("t-39"));
+}
+
+#[test]
+fn a_ticket_row_opens_the_ticket() {
+    let (_, mut rt) = system(SYSTEM, WIDE);
+    click(&mut rt, "work-parked");
+    click(&mut rt, "parked-t-47");
+    assert_eq!(top_ticket(&mut rt).as_deref(), Some("t-47"));
+}
+
+#[test]
+fn a_fuel_shortage_row_and_a_full_host_row_scroll_to_their_sections() {
+    let body = edited(SYSTEM, |v| {
+        v["quota"][1]["rate_per_day"] = 20.0.into();
+        v["quota"][1]["resets_at"] = (NOW + 3 * DAY).into();
+        v["hosts"][0]["lanes_busy"] = 4.into();
+    });
+    for (says, section) in [
+        ("Codex runs out", "system-fuel"),
+        ("All 4 lanes on box are taken", "system-machines"),
+    ] {
+        // A window too short to hold the page, so each section starts off screen, and tall
+        // enough to hold Machines' row per column on a phone.
+        let (_, mut rt) = system(&body, (PHONE.0, 520.0));
+        let key = attention_row(&rt, says);
+        assert!(!in_window(&rt, section), "{section} starts on screen");
+        click(&mut rt, &key);
+        rt.frame(1.0 / 60.0);
+        assert!(in_window(&rt, section), "{says}: {section} is off screen");
+    }
+}
+
+#[test]
+fn memory_is_watched_within_twice_the_hosts_own_floor() {
+    // 64000 MB with 30% free is 18.75 GB: under twice a 20% floor (25 GB), over twice a 10% one.
+    let free = |floor: u32| {
+        let body = edited(QUIET, |v| {
+            v["hosts"][0]["gauges"]["min_avail_mem_pct"] = floor.into();
+            v["hosts"][0]["gauges"]["memory"]["avail_mb"] = 19_200.into();
+        });
+        let (_, rt) = system(&body, WIDE);
+        let all = rt.elements();
+        let at = all
+            .iter()
+            .position(|e| e.text.as_deref() == Some("19 GB free"))
+            .unwrap_or_else(|| panic!("no memory gauge: {:?}", texts(&rt)));
+        all[..at]
+            .iter()
+            .rev()
+            .find_map(|e| {
+                e.label
+                    .clone()
+                    .filter(|l| ["Down", "Watch", "Fine"].contains(&l.as_str()))
+            })
+            .unwrap()
+    };
+    assert_eq!(free(20), "Watch");
+    assert_eq!(free(10), "Fine");
+}
+
+#[test]
+fn while_yardd_is_down_machines_work_and_fuel_stay_as_of_the_last_read() {
+    let body = edited(SYSTEM, |v| {
+        v["quota"][0]["rate_per_day"] = 5.0.into();
+        v["quota"][0]["resets_at"] = (NOW + 2 * DAY).into();
+        v["quota"][1]["rate_per_day"] = 20.0.into();
+        v["quota"][1]["resets_at"] = (NOW + 3 * DAY).into();
+    });
+    let fake = Arc::new(Fake::console());
+    fake.serve("/api/system", &body);
+    CLOCK.store(NOW, std::sync::atomic::Ordering::SeqCst);
+    let mut rt = runtime_on(&fake, kept(KEPT), WIDE, clock);
+    rt.update(|st, _| home::refresh(st));
+    until(&mut rt, home_settled);
+    let mut rt = opened(rt);
+    fake.fall_silent();
+    rt.update(|st, _| super::system::refresh(st));
+    until(&mut rt, |st| {
+        find_ref(st).is_some_and(|s| s.failed_at.is_some() && !s.busy())
+    });
+    rt.frame(1.0 / 60.0);
+    let before = texts(&rt);
+    assert!(before.iter().any(|t| t.contains("runs out")), "{before:?}");
+    CLOCK.store(NOW + 3 * DAY, std::sync::atomic::Ordering::SeqCst);
+    // What the periodic tick does: an update that changes nothing but draws again.
+    rt.update(|_, _| {});
+    rt.frame(1.0 / 60.0);
+    assert_eq!(texts(&rt), before);
+    CLOCK.store(NOW, std::sync::atomic::Ordering::SeqCst);
+}
+
+#[test]
+fn a_parked_row_shows_its_cause_though_the_read_has_no_why() {
+    let (_, mut rt) = system(SYSTEM, WIDE);
+    click(&mut rt, "work-parked");
+    assert!(
+        texts(&rt)
+            .iter()
+            .any(|t| t.contains("Which disk takes the nightly backup")),
+        "{:?}",
+        texts(&rt)
+    );
+    assert!(
+        texts(&rt)
+            .iter()
+            .any(|t| t.contains("The builder has questions before it can go on")),
+        "{:?}",
+        texts(&rt)
+    );
+}
+
+/// The tooltip drawn after hovering the element keyed `key`.
+fn hovered(rt: &mut Runtime<State>, key: &str) -> Option<String> {
+    let target = key.to_owned();
+    rt.update(move |_, tx| tx.scroll_into_view_in("system-list", &target));
+    rt.frame(1.0 / 60.0);
+    let [x, y, w, h] = rect(rt, key);
+    rt.pointer_move(x + w / 2.0, y + h / 2.0);
+    rt.frame(1.0 / 60.0);
+    rt.frame(rt.help_delay);
+    rt.frame(0.5);
+    rt.help_tooltip().map(|(text, _)| text.to_owned())
+}
+
+/// The accessible name of the element keyed `key`.
+fn named(rt: &Runtime<State>, key: &str) -> Option<String> {
+    rt.elements()
+        .into_iter()
+        .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+        .and_then(|e| e.label)
+}
+
+#[test]
+fn hovering_a_slot_count_or_a_burn_rate_shows_its_tooltip_and_keeps_its_name() {
+    let body = edited(SYSTEM, |v| {
+        v["quota"][0]["rate_per_day"] = 5.0.into();
+        v["quota"][0]["resets_at"] = (NOW + 2 * DAY).into();
+    });
+    let (_, mut rt) = system(&body, WIDE);
+    for key in ["machine-box-lanes", "machine-box-builds"] {
+        let name = named(&rt, key).unwrap_or_else(|| panic!("{key} has no name"));
+        assert!(name.contains("lanes") || name.contains("builds"), "{name}");
+        assert_eq!(hovered(&mut rt, key), Some(name), "{key}");
+    }
+    let name = named(&rt, "fuel-Claude").expect("Fuel's row keeps its name");
+    let tip = hovered(&mut rt, "fuel-Claude").expect("no burn-rate tooltip");
+    assert_eq!(tip, "5.0% a day over the last 24 hours");
+    assert_ne!(tip, name);
+}
+
+#[test]
+fn a_full_machine_row_names_only_the_tickets_waiting_on_its_lanes() {
+    // t-59 has no recorded wait; t-60 waits on another host's lanes; t-61 on something else.
+    let body = edited(SYSTEM, |v| {
+        v["hosts"][0]["lanes_busy"] = 4.into();
+        let waits = v["waiting"].as_array_mut().unwrap();
+        let ready = |id: &str, host: &str, reason: &str| {
+            json!({"ticket": id, "title": id, "kind": "ready", "on": null, "since": 1,
+                   "why": {"reason": reason, "host": host, "cause": "unplaced",
+                           "detail": "x", "since": 1}, "park": null})
+        };
+        waits.push(ready("t-60", "mac", "lane_cap"));
+        waits.push(ready("t-61", "box", "host_fit"));
+    });
+    let (_, rt) = system(&body, WIDE);
+    attention_row(&rt, "All 4 lanes on box are taken");
+    let lines: Vec<String> = texts(&rt)
+        .into_iter()
+        .filter(|t| t.ends_with("wait for a lane."))
+        .collect();
+    assert_eq!(lines, ["t-57, t-58 wait for a lane."], "{:?}", texts(&rt));
+}
+
+#[test]
+fn each_stuck_ticket_has_its_trouble_row_that_opens_it_and_counts() {
+    let body = edited(QUIET, |v| {
+        v["stuck"] = 2.into();
+        for r in v["running"].as_array_mut().unwrap() {
+            r["stuck"] = true.into();
+        }
+    });
+    let (_, mut rt) = system(&body, WIDE);
+    assert!(
+        shows(&rt, "Yard is running, with 2 things to watch."),
+        "{:?}",
+        texts(&rt)
+    );
+    for ticket in ["t-41", "t-49"] {
+        let key = attention_row(&rt, &format!("{ticket} is running longer than it should"));
+        click(&mut rt, &key);
+        assert_eq!(top_ticket(&mut rt).as_deref(), Some(ticket));
+        rt.update(|st, _| crate::ui::back(st));
+        for _ in 0..40 {
+            rt.frame(1.0 / 60.0);
+        }
+    }
+    // One stuck job whose ticket holds no lane is still counted, in one row of its own.
+    let body = edited(QUIET, |v| {
+        v["stuck"] = 1.into();
+    });
+    let (_, rt) = system(&body, WIDE);
+    attention_row(&rt, "A job is running longer than it should");
+}
+
+/// Whether Machines is drawn as a table (a header row above the hosts) in a window of `size`, and
+/// the right edge of the widest text drawn.
+fn machines_table(size: (f32, f32)) -> (bool, f32) {
+    let (_, mut rt) = system(SYSTEM, size);
+    rt.update(|_, tx| tx.scroll_into_view_in("system-list", "machine-box"));
+    rt.frame(1.0 / 60.0);
+    let row = rect(&rt, "machine-box")[1];
+    let all = rt.elements();
+    let header = all
+        .iter()
+        .any(|e| !e.exiting && e.text.as_deref() == Some("Worker") && e.rect[1] < row);
+    let right = all
+        .iter()
+        .filter(|e| !e.exiting && e.text.is_some() && e.rect[2] > 0.0)
+        .map(|e| e.rect[0] + e.rect[2])
+        .fold(0.0, f32::max);
+    (header, right)
+}
+
+#[test]
+fn machines_is_a_table_only_when_the_content_column_holds_all_its_columns() {
+    // Beside the 300-point left column a 900-point window leaves 600, 568 inside the padding:
+    // under the table's 758. 1200 leaves 860 at most, 828 inside it.
+    let (table, right) = machines_table((900.0, 800.0));
+    assert!(!table, "a table in 568 points");
+    assert!(
+        right <= 900.5,
+        "a cell runs off a 900-point window: {right}"
+    );
+    let (table, right) = machines_table(WIDE);
+    assert!(table, "no table in 828 points");
+    assert!(right <= 1200.5, "{right}");
+    // Without the left column the phone's whole width is what there is.
+    let (table, _) = machines_table(PHONE);
+    assert!(!table);
+    assert!(super::system_page::content(900.0) < super::system_page::table());
+    assert!(super::system_page::content(1200.0) >= super::system_page::table());
+}
+
+/// The frames of mac's Machines rows on a phone, each from the top of mac's block, and the
+/// block's height, with `waiting` tickets waiting on its lanes.
+fn mac_rows(fake: &Arc<Fake>, rt: &mut Runtime<State>, waiting: u32) -> (Vec<[f32; 4]>, f32) {
+    mac_rows_of(fake, rt, waiting, None)
+}
+
+/// `mac_rows` with `lanes` slots on mac, when given.
+fn mac_rows_of(
+    fake: &Arc<Fake>,
+    rt: &mut Runtime<State>,
+    waiting: u32,
+    lanes: Option<u32>,
+) -> (Vec<[f32; 4]>, f32) {
+    let body = edited(SYSTEM, |v| {
+        v["hosts"][1]["waiting"]["lanes"] = waiting.into();
+        if let Some(n) = lanes {
+            v["hosts"][1]["lanes"] = n.into();
+        }
+    });
+    fake.serve("/api/system", &body);
+    rt.update(|st, _| super::system::refresh(st));
+    until(rt, settled);
+    rt.update(|_, tx| tx.scroll_into_view_in("system-list", "machine-mac"));
+    rt.frame(1.0 / 60.0);
+    let [x, y, _, h] = rect(rt, "machine-mac");
+    let shown = texts(rt).contains(&format!("+{waiting} waiting"));
+    assert_eq!(shown, waiting > 0, "{:?}", texts(rt));
+    let rows = ["lanes", "builds", "jobs", "disk", "memory", "worker"]
+        .map(|r| {
+            let [rx, ry, w, rh] = rect(rt, &format!("machine-mac-row-{r}"));
+            [rx - x, ry - y, w, rh]
+        })
+        .to_vec();
+    (rows, h)
+}
+
+#[test]
+fn a_phones_machines_rows_stay_put_as_waits_come_and_go() {
+    let (fake, mut rt) = system(SYSTEM, PHONE);
+    let (before, height) = mac_rows(&fake, &mut rt, 0);
+    // Six rows, one under the other, with their values in one column.
+    for pair in before.windows(2) {
+        assert!(pair[1][1] >= pair[0][1] + pair[0][3], "{before:?}");
+    }
+    let value = |r: &str| rect(&rt, &format!("machine-mac-{r}"))[0];
+    assert_eq!(value("lanes"), value("builds"));
+    let (waits, waits_height) = mac_rows(&fake, &mut rt, 3);
+    assert_eq!(waits_height, height, "the host's block changes height");
+    assert_eq!(waits[0][3], before[0][3], "the Lanes row changes height");
+    assert_eq!(waits[1..], before[1..], "a row below Lanes moves");
+    let (after, after_height) = mac_rows(&fake, &mut rt, 0);
+    assert_eq!((after, after_height), (before, height));
+}
+
+#[test]
+fn a_phones_wait_text_does_not_wrap_even_with_many_dots() {
+    let (fake, mut rt) = system(SYSTEM, PHONE);
+    let (before, height) = mac_rows_of(&fake, &mut rt, 0, Some(22));
+    let (waits, waits_height) = mac_rows_of(&fake, &mut rt, 1, Some(22));
+    assert_eq!(waits_height, height, "the host's block changes height");
+    assert_eq!(waits, before, "a row changes with the wait");
+}
+
+/// The colour at the point `(x, y)`, in points, of what is drawn.
+fn pixel(rt: &mut Runtime<State>, at: [f32; 2]) -> [u8; 3] {
+    let root = rect(rt, "kit-root");
+    let (w, _, rgba) = rt
+        .capture_subtree_pixels("kit-root")
+        .expect("the screen renders with no window")
+        .to_rgba()
+        .expect("the render has pixels");
+    let scale = w as f32 / root[2];
+    let i = ((at[1] * scale) as usize * w as usize + (at[0] * scale) as usize) * 4;
+    [rgba[i], rgba[i + 1], rgba[i + 2]]
+}
+
+fn apart(a: [u8; 3], b: [u8; 3]) -> i32 {
+    (0..3).map(|i| (a[i] as i32 - b[i] as i32).abs()).sum()
+}
+
+#[test]
+fn a_watch_mark_is_a_triangle_holding_an_exclamation_mark() {
+    for dark in [false, true] {
+        let (_, mut rt) = system(TROUBLE, WIDE);
+        rt.set_system_dark(dark);
+        rt.frame(1.0 / 60.0);
+        for _ in 0..60 {
+            rt.frame(1.0 / 60.0);
+        }
+        let mark = rt
+            .elements()
+            .into_iter()
+            .filter(|e| !e.exiting && e.label.as_deref() == Some("Watch"))
+            .map(|e| e.rect)
+            .find(|[_, y, _, h]| {
+                let [_, top, _, list_h] = rect(&rt, "system-list");
+                *y >= top && y + h <= top + list_h
+            })
+            .expect("a Watch mark on screen");
+        assert_eq!(&mark[2..], &[14.0, 14.0]);
+        let at = |rt: &mut Runtime<State>, x: f32, y: f32| pixel(rt, [mark[0] + x, mark[1] + y]);
+        // Where the triangle is, the warning colour: its apex and its foot.
+        let apex = at(&mut rt, 7.0, 3.6);
+        let foot = at(&mut rt, 3.0, 11.5);
+        assert!(
+            apart(apex, foot) < 48,
+            "{dark}: apex {apex:?}, foot {foot:?}"
+        );
+        // Where it is not, the page: the corners a disc or a rounded square would fill, and the
+        // bar and dot of the "!".
+        for (x, y) in [(1.5, 3.5), (12.5, 3.5), (0.5, 0.5), (13.5, 0.5)] {
+            let out = at(&mut rt, x, y);
+            assert!(
+                apart(out, apex) > 120,
+                "{dark}: ({x}, {y}) is {out:?}, drawn like the triangle {apex:?}"
+            );
+        }
+        for (x, y) in [(7.0, 6.5), (7.0, 10.5)] {
+            let sign = at(&mut rt, x, y);
+            assert!(
+                apart(sign, apex) > 120,
+                "{dark}: the sign at ({x}, {y}) is {sign:?}, drawn like the triangle {apex:?}"
+            );
+        }
+    }
+}
+
+/// A pause or resume whose reply is lost, then the read that follows it.
+fn lost_write(body: &str, then: &str, stored: bool, press: &[&str]) -> (Arc<Fake>, Runtime<State>) {
+    let (fake, mut rt) = system(body, WIDE);
+    fake.lose_writes(stored);
+    fake.after_write("/api/system", then);
+    for key in press {
+        click(&mut rt, key);
+    }
+    until(&mut rt, |st| {
+        settled(st) && find_ref(st).is_some_and(|s| s.unanswered.is_none())
+    });
+    rt.frame(1.0 / 60.0);
+    (fake, rt)
+}
+
+#[test]
+fn a_pause_whose_reply_was_lost_but_was_taken_shows_paused_and_closes_the_sheet() {
+    let (_, mut rt) = lost_write(
+        SYSTEM,
+        PAUSED,
+        true,
+        &["system-more", "system-menu-pause", "pause-go"],
+    );
+    assert!(
+        !has(&rt, "pause-why"),
+        "the sheet is open: {:?}",
+        texts(&rt)
+    );
+    assert!(has(&rt, "system-resume"), "{:?}", texts(&rt));
+    assert!(!texts(&rt).iter().any(|t| t.starts_with("Not sent")));
+    assert!(read(&mut rt, |st| find_ref(st).is_some_and(|s| s.note.is_none())));
+}
+
+#[test]
+fn a_resume_whose_reply_was_lost_but_was_taken_shows_running() {
+    let (_, mut rt) = lost_write(PAUSED, SYSTEM, true, &["system-resume"]);
+    assert!(!has(&rt, "system-resume"), "{:?}", texts(&rt));
+    assert!(!texts(&rt).iter().any(|t| t.starts_with("Not sent")));
+    assert!(read(&mut rt, |st| find_ref(st).is_some_and(|s| s.note.is_none())));
+}
+
+#[test]
+fn a_pause_that_never_arrived_says_so_once_the_read_shows_yard_still_running() {
+    let (_, rt) = lost_write(
+        SYSTEM,
+        SYSTEM,
+        false,
+        &["system-more", "system-menu-pause", "pause-go"],
+    );
+    assert!(has(&rt, "pause-why"), "the sheet closed: {:?}", texts(&rt));
+    assert!(
+        shows(&rt, "Not sent: Yard did not answer"),
+        "{:?}",
+        texts(&rt)
+    );
+    assert!(!has(&rt, "system-resume"));
+}

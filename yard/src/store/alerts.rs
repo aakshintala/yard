@@ -8,6 +8,8 @@
 //! goes quiet past `[alerts] owner_after_minutes`. The card is the one
 //! Amendment 14 gives, its "what it means" opening with why it came.
 
+mod owner_pass;
+mod presence;
 pub(super) mod writes_list;
 
 use rusqlite::{OptionalExtension, params};
@@ -52,8 +54,9 @@ impl AlertKind {
         }
     }
 
-    /// The role `[alerts]` sends it to.
-    pub fn role(self, alerts: &crate::config::Alerts) -> &str {
+    /// The roles `[alerts]` sends it to: the first takes it, the rest get
+    /// a copy.
+    pub fn roles(self, alerts: &crate::config::Alerts) -> &crate::config::RoleList {
         match self {
             AlertKind::Host => &alerts.host,
             AlertKind::GithubRepo => &alerts.github_repo,
@@ -143,7 +146,8 @@ impl Store {
             if self.open_alert(&raise.key)?.is_some() {
                 return Ok(None);
             }
-            let role = raise.kind.role(&self.routing.alerts).to_string();
+            let roles = raise.kind.roles(&self.routing.alerts);
+            let role = roles.first().to_string();
             let opening = match raise.subject.as_deref() == Some(role.as_str()) {
                 true => Some(format!("This is about {role}, which would have had it.")),
                 false if !self.reachable(&role, raise.away.as_deref())? => Some(format!(
@@ -153,8 +157,8 @@ impl Store {
                 false => None,
             };
             self.conn.execute(
-                "INSERT INTO role_alerts (kind, key, role, ticket, card, at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                "INSERT INTO role_alerts (kind, key, role, ticket, card, at, away)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
                 params![
                     raise.kind.word(),
                     raise.key,
@@ -162,9 +166,12 @@ impl Store {
                     raise.ticket.map(|ticket| ticket.0),
                     serde_json::to_string(&raise.card)?,
                     self.now().0,
+                    raise.away,
                 ],
             )?;
             let id = self.conn.last_insert_rowid();
+            // An alert the owner has at once has no role thread, so it has
+            // its own card and is not a line of a batch.
             let post = match opening {
                 Some(opening) => self.owner_card_of(id, &opening, None)?,
                 None => {
@@ -178,8 +185,45 @@ impl Store {
                     post
                 }
             };
+            // The roles after the first get the role's card as it is, each a
+            // topic of its own that the alert's end closes.
+            for to in roles.rest() {
+                let card = role_card(&raise.card).keyed(&raise.key);
+                let copy = self.write_card(PostKind::Alert, to, raise.ticket, None, &card)?;
+                self.keep_alert_copy(&raise.key, copy.id)?;
+            }
             Ok(Some(post))
         })
+    }
+
+    /// Post `post` is a copy of the alert for cause `key`.
+    pub(super) fn keep_alert_copy(&self, key: &str, post: i64) -> Result<(), StoreError> {
+        self.conn.execute(
+            "INSERT INTO alert_copies (key, post) VALUES (?1, ?2)",
+            params![key, post],
+        )?;
+        Ok(())
+    }
+
+    /// The posts of the copies written for the alert of cause `key`, as
+    /// `[alerts]` named their roles when it was raised.
+    pub(super) fn alert_copies(&self, key: &str) -> Result<Vec<i64>, StoreError> {
+        Ok(self
+            .conn
+            .prepare("SELECT post FROM alert_copies WHERE key = ?1 ORDER BY post")?
+            .query_map([key], |row| row.get(0))?
+            .collect::<Result<_, _>>()?)
+    }
+
+    /// Close each open copy of the alert of cause `key` with `text`, and
+    /// forget them.
+    fn close_alert_copies(&self, key: &str, text: &str) -> Result<(), StoreError> {
+        for copy in self.alert_copies(key)? {
+            self.close_if_open(copy, text)?;
+        }
+        self.conn
+            .execute("DELETE FROM alert_copies WHERE key = ?1", [key])?;
+        Ok(())
     }
 
     /// The alert for cause `key` that has not ended, if any.
@@ -221,10 +265,11 @@ impl Store {
             .optional()?)
     }
 
-    /// Whether `role` can be reached: it has a connected `yard wait` (one
-    /// from `away` does not count), or an activation can start for it.
+    /// Whether `role` can be reached: it is present ([`Store::present`]; a
+    /// `yard wait` from `away` does not count), or an activation can start
+    /// for it.
     pub fn reachable(&self, role: &str, away: Option<&str>) -> Result<bool, StoreError> {
-        Ok(self.connected(role, away)? || self.can_start(role)?)
+        Ok(self.present(role, away)? || self.can_start(role)?)
     }
 
     /// Whether an activation of `role` can start now on a post from
@@ -264,7 +309,7 @@ impl Store {
     pub fn connected(&self, name: &str, away: Option<&str>) -> Result<bool, StoreError> {
         Ok(self.conn.query_row(
             "SELECT EXISTS (SELECT 1 FROM waiters WHERE name = ?1
-               AND (closed_at IS NULL OR closed_at >= ?2)
+               AND (closed_at IS NULL OR (closed_at >= ?2 AND NOT lost))
                AND (?3 IS NULL OR addr IS NULL OR (?3 <> ?4 AND addr <> ?3)))",
             params![name, self.now().0 - WAIT_GRACE_MS, away, ANY_REMOTE],
             |row| row.get(0),
@@ -273,13 +318,15 @@ impl Store {
 
     /// A `yard wait --for <name>` from `addr` (none for the service's own
     /// socket) opened. Returns its row, which [`Store::waiter_closed`]
-    /// closes. Rows that closed past the grace are dropped.
+    /// closes. Rows that closed past both the grace and `[alerts]
+    /// present_minutes` are dropped: a later one still makes its role
+    /// present.
     pub fn waiter_opened(&self, name: &str, addr: Option<&str>) -> Result<i64, StoreError> {
         self.joined(|| {
             let now = self.now().0;
             self.conn.execute(
                 "DELETE FROM waiters WHERE closed_at IS NOT NULL AND closed_at < ?1",
-                [now - WAIT_GRACE_MS],
+                [now - WAIT_GRACE_MS.max(self.present_ms())],
             )?;
             self.conn.execute(
                 "INSERT INTO waiters (name, addr, opened_at) VALUES (?1, ?2, ?3)",
@@ -301,8 +348,14 @@ impl Store {
     /// `yardd` started: the connection of each wait an earlier run left open
     /// is gone, so none counts as connected, not even for the grace after.
     pub fn waiters_reset(&self) -> Result<(), StoreError> {
-        self.conn
-            .execute("DELETE FROM waiters WHERE closed_at IS NULL", [])?;
+        // The wait ended when `yardd` was last seen: a role's last wait
+        // ended time stays in the store for `present_minutes`.
+        self.conn.execute(
+            "UPDATE waiters SET lost = 1,
+               closed_at = MAX(opened_at, COALESCE((SELECT MAX(last_seen_at) FROM yardd_runs), 0))
+             WHERE closed_at IS NULL",
+            [],
+        )?;
         Ok(())
     }
 
@@ -359,7 +412,7 @@ impl Store {
         )?;
         self.continue_card(&post, &more)?;
         if let Some(role) = handed_by {
-            self.add_member(post.id, role, YARDD)?;
+            self.subscribe(post.id, role)?;
         }
         self.conn.execute(
             "UPDATE role_alerts SET owner = ?2, handed_by = ?3 WHERE id = ?1",
@@ -427,16 +480,21 @@ impl Store {
                     "UPDATE role_alerts SET ended_at = ?2 WHERE id = ?1",
                     params![alert.id, self.now().0],
                 )?;
-                for root in alert.post.into_iter().chain(alert.owner) {
+                for root in alert
+                    .post
+                    .into_iter()
+                    .chain(self.owner_card_done(alert.owner)?)
+                {
                     self.close_if_open(root, text)?;
                 }
+                self.close_alert_copies(&alert.key, text)?;
             }
             Ok(alerts.len())
         })
     }
 
     /// Close topic `root` from `yardd` with `text` when it is open.
-    fn close_if_open(&self, root: i64, text: &str) -> Result<(), StoreError> {
+    pub(super) fn close_if_open(&self, root: i64, text: &str) -> Result<(), StoreError> {
         if self.refuse_closed(root).is_ok() {
             self.close_topic(root, YARDD, Some(text))?;
         }
@@ -454,68 +512,59 @@ impl Store {
             .collect::<Result<_, _>>()?)
     }
 
-    /// Send the owner each alert whose cause is open and whose role has not
-    /// written on it for `minutes`, counted from the alert or the role's
-    /// last post on it, whichever is later. Returns the cards written.
-    pub fn alert_owner_quiet(&self, minutes: u32) -> Result<Vec<Post>, StoreError> {
-        let ids: Vec<i64> = self
-            .conn
-            .prepare(
-                "SELECT id FROM role_alerts
-                 WHERE ended_at IS NULL AND owner IS NULL AND post IS NOT NULL ORDER BY id",
-            )?
-            .query_map([], |row| row.get(0))?
-            .collect::<Result<_, _>>()?;
-        let mut written = Vec::new();
-        for id in ids {
-            written.extend(self.quiet_card(id, minutes)?);
-        }
-        Ok(written)
-    }
-
     /// The owner's card of alert `id`, when it is still due: read under the
     /// write lock, so a reply, a hand-on or an end since the list was made
-    /// decides it as it stands now.
+    /// decides it as it stands now. The owner pass reads the same opening.
+    #[cfg(test)]
     pub(crate) fn quiet_card(&self, id: i64, minutes: u32) -> Result<Option<Post>, StoreError> {
-        self.joined(|| {
-            let Some(alert) = self
-                .conn
-                .query_row(
-                    &format!(
-                        "SELECT {ROW} FROM role_alerts
-                         WHERE id = ?1 AND ended_at IS NULL AND owner IS NULL"
-                    ),
-                    [id],
-                    row_alert,
-                )
-                .optional()?
-            else {
-                return Ok(None);
-            };
-            let Some(root) = alert.post else {
-                return Ok(None);
-            };
-            let last: Option<i64> = self.conn.query_row(
-                "SELECT MAX(at) FROM posts WHERE topic = ?1 AND sender = ?2",
-                params![root, alert.role],
-                |row| row.get(0),
-            )?;
-            let now = self.now().0;
-            let since = last.map_or(alert.at, |last| last.max(alert.at));
-            if now - since < i64::from(minutes) * 60_000 {
-                return Ok(None);
-            }
-            let role = cap(&alert.role);
-            let had = duration_words(now - alert.at);
-            let opening = match last {
-                Some(last) => format!(
-                    "{role} has had this for {had} and last answered {} ago.",
-                    duration_words(now - last)
-                ),
-                None => format!("{role} has had this for {had} and has not answered."),
-            };
-            self.owner_card_of(id, &opening, None).map(Some)
+        self.joined(|| match self.quiet_opening(id, minutes)? {
+            Some(opening) => self.owner_card_of(id, &opening, None).map(Some),
+            None => Ok(None),
         })
+    }
+
+    /// The opening line of the owner's card of alert `id` when it has gone
+    /// quiet: its cause is open, the owner has no card of it, and its role
+    /// has not written on it for `minutes`, counted from the alert or the
+    /// role's last post on it, whichever is later.
+    fn quiet_opening(&self, id: i64, minutes: u32) -> Result<Option<String>, StoreError> {
+        let Some(alert) = self
+            .conn
+            .query_row(
+                &format!(
+                    "SELECT {ROW} FROM role_alerts
+                         WHERE id = ?1 AND ended_at IS NULL AND owner IS NULL"
+                ),
+                [id],
+                row_alert,
+            )
+            .optional()?
+        else {
+            return Ok(None);
+        };
+        let Some(root) = alert.post else {
+            return Ok(None);
+        };
+        let last: Option<i64> = self.conn.query_row(
+            "SELECT MAX(at) FROM posts WHERE topic = ?1 AND sender = ?2",
+            params![root, alert.role],
+            |row| row.get(0),
+        )?;
+        let now = self.now().0;
+        let since = last.map_or(alert.at, |last| last.max(alert.at));
+        if now - since < i64::from(minutes) * 60_000 {
+            return Ok(None);
+        }
+        let role = cap(&alert.role);
+        let had = duration_words(now - alert.at);
+        let opening = match last {
+            Some(last) => format!(
+                "{role} has had this for {had} and last answered {} ago.",
+                duration_words(now - last)
+            ),
+            None => format!("{role} has had this for {had} and has not answered."),
+        };
+        Ok(Some(opening))
     }
 
     /// Refuse `by`'s close of `root` while the fault it reports is open: a
@@ -525,9 +574,19 @@ impl Store {
         if by == OWNER || by == YARDD || root.sender != YARDD || root.kind != PostKind::Alert {
             return Ok(());
         }
-        let open_alert = self
-            .alert_of_post(root.id)?
-            .is_some_and(|alert| alert.ended_at.is_none() && AlertKind::end_seen(&alert.kind));
+        let copy_of: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT key FROM alert_copies WHERE post = ?1",
+                [root.id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let open_alert = match copy_of {
+            Some(key) => self.open_alert(&key)?,
+            None => self.alert_of_post(root.id)?,
+        }
+        .is_some_and(|alert| alert.ended_at.is_none() && AlertKind::end_seen(&alert.kind));
         let open_condition: bool = self.conn.query_row(
             "SELECT EXISTS (SELECT 1 FROM conditions c JOIN posts a ON a.id = c.alert
                WHERE a.id = ?1 OR (a.sender = 'yardd' AND a.kind = 'alert' AND a.body = ?2))",
@@ -554,7 +613,20 @@ impl Store {
         if by == OWNER || by == YARDD {
             return Ok(());
         }
-        let Some(alert) = self.alert_of_post(root.id)? else {
+        // A role's close of a copy is a close of the alert it copies.
+        let copy_of: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT key FROM alert_copies WHERE post = ?1",
+                [root.id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let alert = match copy_of {
+            Some(key) => self.open_alert(&key)?,
+            None => self.alert_of_post(root.id)?,
+        };
+        let Some(alert) = alert else {
             return Ok(());
         };
         if alert.ended_at.is_some() {
@@ -564,17 +636,42 @@ impl Store {
             "UPDATE role_alerts SET ended_at = ?2, closed_by = ?3 WHERE id = ?1",
             params![alert.id, self.now().0, by],
         )?;
-        if let Some(card) = alert.owner {
-            let line = text
-                .filter(|text| !text.trim().is_empty())
-                .map_or_else(|| format!("{} closed this", cap(by)), str::to_string);
-            self.close_if_open(card, &line)?;
+        let line = text
+            .filter(|text| !text.trim().is_empty())
+            .map_or_else(|| format!("{} closed this", cap(by)), str::to_string);
+        // The primary's topic, when a copy's holder closed the alert. A card
+        // for several alerts closes with the last of them.
+        let owner = self.owner_card_done(alert.owner)?;
+        for root in alert.post.into_iter().chain(owner) {
+            self.close_if_open(root, &line)?;
         }
+        self.close_alert_copies(&alert.key, &line)?;
         Ok(())
     }
 
     /// The role that handed the owner's card `root` on, if one did.
     pub(super) fn handed_by(&self, root: i64) -> Result<Option<String>, StoreError> {
         Ok(self.alert_of_card(root)?.and_then(|alert| alert.handed_by))
+    }
+}
+
+#[cfg(test)]
+mod present_tests {
+    use std::time::Duration;
+
+    use crate::store::testing::store;
+
+    /// console-api.md, Alerts a role acts on: a role is present for
+    /// `present_minutes` (20) after its last `yard wait` ended.
+    #[test]
+    fn a_role_five_minutes_after_its_wait_ended_is_present() {
+        let (store, clock) = store();
+        let wait = store.waiter_opened("flywheel", None).unwrap();
+        store.waiter_closed(wait).unwrap();
+        clock.advance(Duration::from_secs(5 * 60));
+        assert!(
+            store.reachable("flywheel", None).unwrap(),
+            "a role between two waits is present"
+        );
     }
 }

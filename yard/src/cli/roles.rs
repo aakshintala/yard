@@ -1,31 +1,69 @@
 use super::*;
 
+mod charter;
+
+/// The `role` commands `execute_store_on` leaves to this file: a role is
+/// added or removed by the service, and a charter edit is applied here.
+pub fn role_rest(
+    command: &RoleCommand,
+    store: &Store,
+    config: &Config,
+) -> Result<Output, CliError> {
+    match command {
+        RoleCommand::Charter {
+            command: CharterCommand::Apply { role, decision, by },
+        } => charter::apply(store, config, role, *decision, named(by)?),
+        RoleCommand::Add { .. } => Err(CliError::NeedsService("role add")),
+        RoleCommand::Remove { .. } => Err(CliError::NeedsService("role remove")),
+        RoleCommand::Mark { .. } | RoleCommand::Picture { .. } => {
+            unreachable!("matched in execute_store_on")
+        }
+    }
+}
+
+impl RoleCommand {
+    /// The name a `role` command claims with `--by`, held to the caller's.
+    pub fn claimed(&self) -> Option<&str> {
+        match self {
+            Self::Mark { by, .. }
+            | Self::Picture { by, .. }
+            | Self::Charter {
+                command: CharterCommand::Apply { by, .. },
+            } => by.as_deref(),
+            _ => None,
+        }
+    }
+}
+
 /// The `by` of a command whose record carries one: `ack`, `unpark`,
 /// `adopt`, `answer`, `settle`, `ticket close`, `ticket tier`, `ticket edit`,
 /// `ticket priority`, `miss` and `session record`.
 pub fn by_of(command: &mut Command) -> Option<&mut Option<String>> {
     match command {
-        Command::Miss { by, .. }
+        Command::Miss(MissArgs { by, .. })
         | Command::Milestone {
             command: MilestoneCommand::Rank { by, .. },
         }
         | Command::Session {
             command: SessionCommand::Record { by, .. } | SessionCommand::Reset { by, .. },
         }
-        | Command::Ack { by, .. }
-        | Command::Approve { by, .. }
-        | Command::Pause { by, .. }
+        | Command::Ack(AckArgs { by, .. })
+        | Command::Approve(ApproveArgs { by, .. })
+        | Command::Pause(PauseArgs { by, .. })
         | Command::Unpark(UnparkArgs { by, .. })
-        | Command::Adopt { by, .. }
+        | Command::Adopt(AdoptArgs { by, .. })
         | Command::Import {
             command: ImportCommand::Github { by, .. },
         }
-        | Command::Export {
+        | Command::Export(ExportArgs {
             command: Some(ExportCommand::Github { by, .. }),
             ..
-        }
+        })
         | Command::Answer(AnswerArgs { by, .. })
         | Command::Settle(SettleArgs { by, .. })
+        | Command::Finding {
+            command: crate::cli::FindingCommand::Cause { by, .. },
+        }
         | Command::Decision {
             command:
                 DecisionCommand::Record { by, .. }
@@ -49,14 +87,14 @@ pub fn by_of(command: &mut Command) -> Option<&mut Option<String>> {
         }
         | Command::Ticket {
             command:
-                TicketCommand::Close { by, .. }
-                | TicketCommand::Return { by, .. }
-                | TicketCommand::Tier { by, .. }
+                TicketCommand::Close(TicketCloseArgs { by, .. })
+                | TicketCommand::Return(TicketReturnArgs { by, .. })
+                | TicketCommand::Tier(TicketTierArgs { by, .. })
                 | TicketCommand::Edit(EditArgs { by, .. })
-                | TicketCommand::Capture { by, .. }
-                | TicketCommand::Place { by, .. }
-                | TicketCommand::Priority { by, .. }
-                | TicketCommand::FixesMain { by, .. }
+                | TicketCommand::Capture(TicketCaptureArgs { by, .. })
+                | TicketCommand::Place(TicketPlaceArgs { by, .. })
+                | TicketCommand::Priority(TicketPriorityArgs { by, .. })
+                | TicketCommand::FixesMain(TicketFixesMainArgs { by, .. })
                 | TicketCommand::Hold(HoldArgs { by, .. })
                 | TicketCommand::Mark(MarkArgs { by, .. }),
         }
@@ -66,7 +104,7 @@ pub fn by_of(command: &mut Command) -> Option<&mut Option<String>> {
         | Command::Diagnose {
             command: DiagnoseCommand::Again { by, .. },
         }
-        | Command::Note { by, .. }
+        | Command::Note(NoteArgs { by, .. })
         | Command::Work {
             command:
                 WorkCommand::Open { by, .. }
@@ -79,13 +117,20 @@ pub fn by_of(command: &mut Command) -> Option<&mut Option<String>> {
                 | TopicCommand::Rename { by, .. }
                 | TopicCommand::Attach { by, .. }
                 | TopicCommand::Reopen { by, .. }
-                | TopicCommand::Detach { by, .. },
+                | TopicCommand::Detach { by, .. }
+                | TopicCommand::Subscribe { by, .. }
+                | TopicCommand::Unsubscribe { by, .. },
         }
         | Command::Activation {
             command: ActivationCommand::Start { by, .. },
         }
         | Command::Role {
-            command: RoleCommand::Mark { by, .. } | RoleCommand::Picture { by, .. },
+            command:
+                RoleCommand::Mark { by, .. }
+                | RoleCommand::Picture { by, .. }
+                | RoleCommand::Charter {
+                    command: CharterCommand::Apply { by, .. },
+                },
         }
         | Command::Ledger {
             command: LedgerCommand::Measure { by, .. } | LedgerCommand::Outcome { by, .. },

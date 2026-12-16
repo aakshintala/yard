@@ -5,15 +5,22 @@
 //!   in the key directory beside the database, never a row. Its private half
 //!   is never printed, exported or sent.
 //! - [`notice_for`]: what a new post sends, by the rules: an alert to the
-//!   owner or to all, a post that leaves the owner owing, and, with the
-//!   fourth switch on, any other post in a thread the owner is in. Never a
-//!   post the owner wrote, an `event` line or anything in a muted thread.
+//!   owner or to all, a post that puts its thread in Needs you or tags the
+//!   owner, and, with
+//!   the fourth switch on, any other post in a thread the owner is
+//!   subscribed to. Never a post the owner wrote, an `event` line or
+//!   anything in a thread the owner is not subscribed to.
 //! - [`Pusher`]: the thread that finds what to send and sends it, each
 //!   request held to [`SEND_LIMIT`], so a push service that never answers
 //!   delays no post and no read.
 //!
 //! The payload is the role, the title and the thread's id, and nothing else,
-//! encrypted to the device's key (RFC 8291) by `web-push-native`.
+//! encrypted to the device's key (RFC 8291) by `web-push-native`. The Yard
+//! app is sent through Apple's push service instead, with fixed words in
+//! place of the title ([`apns`]).
+
+pub mod apns;
+mod h2;
 
 use std::collections::{HashMap, HashSet};
 use std::io::Write as _;
@@ -405,18 +412,26 @@ pub fn notice_for(store: &Store, post: &Post) -> Result<Option<Notice>, StoreErr
         Err(err) => return Err(err),
     };
     let root = topic.root.id;
-    if store.muted(root, OWNER)? {
+    // A post reaches the owner only in a thread the owner is subscribed to
+    // (console-api.md, The board, Who gets a post).
+    if !topic.is_subscribed(OWNER) {
         return Ok(None);
     }
     let title = topic.title();
     let why = if post.kind == PostKind::Alert && to_owner {
         Why::Alert
-    } else if topic.entered_owing_at(post.id, OWNER) {
+    } else if topic.needs(OWNER).is_some_and(|needs| needs.id == post.id)
+        || (post.tags.iter().any(|tag| tag == OWNER)
+            && topic
+                .waiting_on(OWNER)
+                .is_some_and(|first| first.id == post.id))
+    {
+        // A thread entering Needs you, or a post tagging the owner
+        // (console-api.md, Notifications, What is sent): the first since
+        // the owner last wrote there, so a second tag sends nothing new.
         Why::NeedsYou
-    } else if topic.members.iter().any(|member| member == OWNER) {
-        Why::Reply
     } else {
-        return Ok(None);
+        Why::Reply
     };
     Ok(Some(Notice::in_thread(
         why,
@@ -538,6 +553,9 @@ pub fn parse_retry_after(value: &str, now: SystemTime) -> Option<Duration> {
     Some(Duration::from_secs(u64::try_from(at - now).unwrap_or(0)))
 }
 
+/// A request to a push service.
+type PushRequest = ureq::http::Request<Vec<u8>>;
+
 /// How a request reaches a push service.
 pub trait Transport: Send + Sync {
     /// Send `request`; `Err` when no answer came, within the limit or at all.
@@ -548,6 +566,7 @@ pub trait Transport: Send + Sync {
 /// its limit.
 pub struct Live {
     agent: ureq::Agent,
+    limit: Duration,
 }
 
 impl Live {
@@ -559,12 +578,16 @@ impl Live {
             .user_agent("yard")
             .build()
             .into();
-        Live { agent }
+        Live { agent, limit }
     }
 }
 
 impl Transport for Live {
     fn send(&self, request: ureq::http::Request<Vec<u8>>) -> Result<Answer, String> {
+        // Apple's push service, for the app, takes HTTP/2 alone.
+        if request.version() == ureq::http::Version::HTTP_2 {
+            return h2::send(request, self.limit);
+        }
         let response = self.agent.run(request).map_err(|error| error.to_string())?;
         let retry_after = response
             .headers()
@@ -652,6 +675,10 @@ pub struct Pusher {
     /// When each thread was last sent a notification.
     last_per_thread: HashMap<i64, Duration>,
     retries: Vec<Retry>,
+    /// The signed token sends to the app carry.
+    tokens: apns::Tokens,
+    /// Why push to the app was last found off, logged once per change.
+    apns_off: Option<String>,
 }
 
 /// How often the sender looks for what to send.
@@ -682,6 +709,8 @@ impl Pusher {
                 .collect(),
             last_per_thread: HashMap::new(),
             retries: Vec::new(),
+            tokens: apns::Tokens::default(),
+            apns_off: None,
         };
         // A key that cannot be read is no reason not to start: each send
         // reports it.
@@ -784,15 +813,16 @@ impl Pusher {
             return Ok(());
         };
         // The rules are asked again: the owner may have switched the kind
-        // off, muted the thread or opened the console.
+        // off, unsubscribed from the thread or opened the console.
         if self.held_back(store, &retry.notice, Some(device.id), now)? {
             return Ok(());
         }
         self.send(store, key, &device, &retry.notice, retry.failed)
     }
 
-    /// Whether the rules hold `notice` back now: its switch is off, its
-    /// thread is muted (a permission card excepted), or, with `device`, that
+    /// Whether the rules hold `notice` back now: its switch is off, the
+    /// owner is no longer subscribed to its thread (a permission card
+    /// excepted), or, with `device`, that
     /// device's console is in view. A test is held back by none.
     fn held_back(
         &self,
@@ -805,7 +835,7 @@ impl Pusher {
             return Ok(true);
         }
         if let (Some(thread), Why::NeedsYou | Why::Alert | Why::Reply) = (notice.thread, notice.why)
-            && store.muted(thread, OWNER)?
+            && !store.is_subscribed(thread, OWNER)?
         {
             return Ok(true);
         }
@@ -813,7 +843,7 @@ impl Pusher {
     }
 
     /// Send `notice` to each device the rules let it reach: the switches and
-    /// mute, then one per thread in a minute, then the devices not in view.
+    /// subscription, then one per thread in a minute, then the devices not in view.
     /// A test passes every rule; a permission card passes the minute. The
     /// minute counts only a notification that is sent.
     pub fn notify(&mut self, store: &Store, notice: &Notice) -> Result<(), StoreError> {
@@ -833,18 +863,23 @@ impl Pusher {
         {
             return Ok(());
         }
-        if self
+        // A browser is sent to only with a contact; the app only while
+        // every `apns_*` setting is set and its key loads.
+        let contact = self
             .config
             .console
             .as_ref()
-            .is_none_or(|console| console.push_contact.is_none())
-        {
+            .is_some_and(|console| console.push_contact.is_some());
+        let app = store.push_devices()?.iter().any(|device| device.is_app())
+            && self.apns_settings().is_some();
+        if !contact && !app {
             return Ok(());
         }
         let key = self.key(store)?;
         let mut devices = Vec::new();
         for device in store.push_devices()? {
-            if !self.held_back(store, notice, Some(device.id), now)? {
+            let reached = if device.is_app() { app } else { contact };
+            if reached && !self.held_back(store, notice, Some(device.id), now)? {
                 devices.push(device);
             }
         }
@@ -858,6 +893,67 @@ impl Pusher {
             self.last_per_thread.insert(thread, now);
         }
         Ok(())
+    }
+
+    /// The app's settings and key, or `None` while push to the app is off.
+    /// Why it is off is logged once each time it changes: the line names
+    /// settings, never the key's path or contents.
+    fn apns_settings(&mut self) -> Option<apns::Settings> {
+        match apns::Settings::load(&self.config) {
+            Ok(settings) => {
+                self.apns_off = None;
+                Some(settings)
+            }
+            Err(line) => {
+                if self.apns_off.as_ref() != Some(&line) {
+                    eprintln!("yardd: notifications: {line}");
+                    self.apns_off = Some(line);
+                }
+                None
+            }
+        }
+    }
+
+    /// The request that carries `notice` to `device`: `Ok(None)` when it
+    /// cannot go now (no contact for a browser, push to the app off), `Err`
+    /// when the device itself is at fault.
+    fn request_for(
+        &mut self,
+        store: &Store,
+        key: &PushKey,
+        device: &PushDevice,
+        notice: &Notice,
+        ttl: u64,
+    ) -> Result<Result<Option<PushRequest>, String>, StoreError> {
+        let Some(console) = self.config.console.clone() else {
+            return Ok(Ok(None));
+        };
+        if !device.is_app() {
+            let Some(contact) = &console.push_contact else {
+                return Ok(Ok(None));
+            };
+            return Ok(request(key, contact, &console.push_hosts, device, notice, ttl).map(Some));
+        }
+        let Some(settings) = self.apns_settings() else {
+            return Ok(Ok(None));
+        };
+        let badge = crate::service::console::topics::needs_you_count(store)?;
+        let now = self.clock.now();
+        let token = match self.tokens.token(&settings, now) {
+            Ok(token) => token,
+            Err(why) => return Ok(Err(why)),
+        };
+        let to = apns::To {
+            device: &device.endpoint,
+            environment: device.environment.as_deref().unwrap_or(""),
+            hosts: &console.push_hosts,
+            topic: &settings.topic,
+            token: &token,
+            badge,
+            ttl,
+            now,
+        };
+        Ok(apns::request(&to, notice).map(Some))
     }
 
     /// The key pair, made first when there is none, after ending each
@@ -885,17 +981,12 @@ impl Pusher {
         notice: &Notice,
         failed: usize,
     ) -> Result<(), StoreError> {
-        let Some(console) = &self.config.console else {
-            return Ok(());
-        };
-        let Some(contact) = &console.push_contact else {
-            return Ok(());
-        };
         let Some(ttl) = notice.ttl(self.clock.now()) else {
             return Ok(());
         };
-        let request = match request(key, contact, &console.push_hosts, device, notice, ttl) {
-            Ok(request) => request,
+        let request = match self.request_for(store, key, device, notice, ttl)? {
+            Ok(Some(request)) => request,
+            Ok(None) => return Ok(()),
             Err(why) => {
                 eprintln!("yardd: notifications: device {}: {why}", device.id);
                 return store.push_failed(device.id, None);

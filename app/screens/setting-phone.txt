@@ -2,25 +2,26 @@ setting "" 0 0 390 778 bg=#e0e0e0 ink=#202020
 back "" 16 12 55 24 bg=#e0e0e0 ink=#202020 label="Back"
 - "Back" 28 14 31 20 bg=#e0e0e0 ink=#202020
 - "jobs.job_timeout_secs" 79 14 295 21 bg=#e0e0e0 ink=#202020
-setting-value "" 16 56 285 28 bg=#e0e0e0 ink=#202020
-- "7200" 24 62 269 16 bg=#e0e0e0 ink=#202020 label="Value"
-setting-bound "60 to 86400" 309 64 65 12 bg=#e0e0e0 ink=#606060
-setting-why "" 16 92 358 28 bg=#e0e0e0 ink=#808080
-setting-set "" 16 128 44 24 bg=#e0e0e0 ink=#202020 label="Set"
-- "Set" 28 130 20 20 bg=#e0e0e0 ink=#202020
-setting-clear "" 68 128 119 24 bg=#e0e0e0 ink=#202020 label="Use the default"
-- "Use the default" 80 130 95 20 bg=#e0e0e0 ink=#202020
-- "Default 3600" 16 160 358 12 bg=#e0e0e0 ink=#606060
-home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#202020
-bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#202020 label="Home"
-- "⌂" 56 792 9 21 bg=#e0e0e0 ink=#202020
-- "Home" 45 813 31 12 bg=#e0e0e0 ink=#202020
-bar-inbox "" 106 786 90 44 bg=#e0e0e0 ink=#202020 label="Inbox"
-- "✉" 146 792 9 21 bg=#e0e0e0 ink=#202020
+setting-value "" 16 56 216 28 bg=#e0e0e0 ink=#202020
+- "7200" 24 62 200 16 bg=#e0e0e0 ink=#202020 label="Value"
+setting-unit "seconds" 240 60 52 20 bg=#e0e0e0 ink=#606060
+setting-less "" 301 58 33 24 bg=#e0e0e0 ink=#202020 label="Less"
+- "−" 313 60 9 20 bg=#e0e0e0 ink=#202020
+setting-more "" 341 58 33 24 bg=#e0e0e0 ink=#202020 label="More"
+- "+" 353 60 9 20 bg=#e0e0e0 ink=#202020
+setting-bound "60 to 86400" 16 92 358 12 bg=#e0e0e0 ink=#606060
+setting-why "" 16 112 358 28 bg=#e0e0e0 ink=#808080
+setting-set "" 16 148 44 24 bg=#e0e0e0 ink=#202020 label="Set"
+- "Set" 28 150 20 20 bg=#e0e0e0 ink=#202020
+setting-clear "" 68 148 119 24 bg=#e0e0e0 ink=#202020 label="Use the default"
+- "Use the default" 80 150 95 20 bg=#e0e0e0 ink=#202020
+- "Default 3600" 16 180 358 12 bg=#e0e0e0 ink=#606060
+home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#606060
+bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#2080e0 label="Home"
+- "Home" 45 813 31 12 bg=#e0e0e0 ink=#2080e0
+bar-inbox "" 106 786 90 44 bg=#e0e0e0 ink=#606060 label="Inbox"
 - "Inbox" 136 813 29 12 bg=#e0e0e0 ink=#606060
-bar-tickets "" 195 786 90 44 bg=#e0e0e0 ink=#202020 label="Tickets"
-- "◇" 232 792 15 21 bg=#e0e0e0 ink=#202020
+bar-tickets "" 195 786 90 44 bg=#e0e0e0 ink=#606060 label="Tickets"
 - "Tickets" 221 813 38 12 bg=#e0e0e0 ink=#606060
-bar-search "" 285 786 90 44 bg=#e0e0e0 ink=#202020 label="Search"
-- "⌕" 325 792 9 21 bg=#e0e0e0 ink=#202020
+bar-search "" 285 786 90 44 bg=#e0e0e0 ink=#606060 label="Search"
 - "Search" 311 813 37 12 bg=#e0e0e0 ink=#606060

@@ -1,0 +1,393 @@
+//! Job dirs whose supervisor died are lost, and how the runner ends them.
+
+use super::*;
+
+/// A check's job dir `key` under `state` with `lock` and no `exit`.
+fn locked_check(state: &Path, key: &str, lock: &str) -> PathBuf {
+    let at = state.join(key);
+    fs::create_dir_all(&at).unwrap();
+    fs::write(at.join("kind"), "check").unwrap();
+    fs::write(at.join("lock"), lock).unwrap();
+    at
+}
+
+/// worker.md section 5: a job dir whose `lock` names a process that has
+/// ended, with no `exit`, is `lost`; one whose holder lives is `running`, as
+/// is one a stop took. An empty lock is `running` for its first minute and
+/// `lost` after.
+#[test]
+fn a_job_dir_whose_lock_holder_died_is_listed_lost() {
+    use crate::ports::job_runner::live::process_start;
+    let dir = temp_dir("dir-state-lost");
+    let state = dir.join("state");
+    let me = std::process::id();
+    let mine = format!("{me} {}", process_start(me).unwrap());
+    let state_of = |key: &str, lock: &str| runner::dir_state(&locked_check(&state, key, lock));
+    assert_eq!(
+        state_of("t-1-check-1-1", &format!("{} {NO_START}", dead_pid())),
+        JobDirState::Lost
+    );
+    assert_eq!(state_of("t-1-check-1-2", &mine), JobDirState::Running);
+    // A live pid that something else took after the supervisor ended.
+    assert_eq!(
+        state_of("t-1-check-1-3", &format!("{me} {NO_START}")),
+        JobDirState::Lost
+    );
+    // A host that gives no start time: the pid alone.
+    assert_eq!(
+        state_of("t-1-check-1-4", &me.to_string()),
+        JobDirState::Running
+    );
+    assert_eq!(
+        state_of("t-1-check-1-5", &dead_pid().to_string()),
+        JobDirState::Lost
+    );
+    assert_eq!(state_of("t-1-check-1-6", STOPPED), JobDirState::Running);
+    let empty = locked_check(&state, "t-1-check-1-7", "");
+    // The lock's age is fixed and the clock is given, so no wall clock is read.
+    let written = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+    fs::File::options()
+        .write(true)
+        .open(empty.join("lock"))
+        .unwrap()
+        .set_modified(written)
+        .unwrap();
+    let at = |after: Duration| runner::dir_state_at(&empty, written + after);
+    assert_eq!(at(Duration::ZERO), JobDirState::Running);
+    assert_eq!(
+        at(runner::EMPTY_LOCK_GRACE - Duration::from_secs(1)),
+        JobDirState::Running
+    );
+    assert_eq!(
+        at(runner::EMPTY_LOCK_GRACE + Duration::from_secs(1)),
+        JobDirState::Lost
+    );
+    // An `exit` ends it, whatever the lock says.
+    fs::write(state.join("t-1-check-1-1").join("exit"), "lost").unwrap();
+    assert_eq!(
+        runner::dir_state(&state.join("t-1-check-1-1")),
+        JobDirState::Ended
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// A job whose supervisor died with no `exit` is listed `lost` in
+/// `register.jobs`, and a heartbeat's `running` counts only the one whose
+/// supervisor holds its lock.
+#[test]
+fn a_job_whose_supervisor_died_is_registered_lost_and_not_counted_running() {
+    use crate::ports::job_runner::live::process_start;
+    let dir = temp_dir("register-lost");
+    let (worker, listener, mut yardd, thread) = connected_with(&dir, 7200, |worker| {
+        worker.heartbeat = Duration::from_millis(50);
+    });
+    // The runner serves the worker, so it has looked at the job dirs it
+    // started with: these come after, and nothing in it waits on them.
+    let state = worker.config.state.clone();
+    let lost = "t-1-check-1000-1";
+    locked_check(&state, lost, &format!("{} {NO_START}", dead_pid()));
+    let held = "t-2-check-1000-1";
+    let me = std::process::id();
+    locked_check(
+        &state,
+        held,
+        &format!("{me} {}", process_start(me).unwrap()),
+    );
+    let mut running = || {
+        yardd.until("a heartbeat", |line| match line {
+            Message::Heartbeat { running, .. } => Some(running),
+            _ => None,
+        })
+    };
+    let until = Instant::now() + Duration::from_secs(120);
+    while running() != 1 {
+        assert!(Instant::now() < until, "no heartbeat counted the held job");
+    }
+    for _ in 0..3 {
+        assert_eq!(running(), 1, "the lost job is not counted running");
+    }
+    yardd.drop_connection();
+    thread.join().unwrap();
+    let serving = worker.clone();
+    let _again = serve_in_thread(serving);
+    let (_yardd, register) = accept_with(&listener, 7200, Vec::new());
+    let Message::Register { jobs, .. } = register else {
+        unreachable!()
+    };
+    let listed = |key: &str| jobs.iter().find(|job| job.key == key).map(|job| job.state);
+    assert_eq!(listed(lost), Some(JobDirState::Lost));
+    assert_eq!(listed(held), Some(JobDirState::Running));
+    assert!(!state.join(lost).join("exit").exists());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// A runner that starts with a job dir listed `lost` waits on it as on a
+/// running one: the wait writes its `exit` as `lost`.
+#[test]
+fn a_runner_ends_a_lost_job_it_started_with_as_lost() {
+    let dir = temp_dir("runner-start-lost");
+    let config = worker_config(&dir, "127.0.0.1:1", RIGHT);
+    let key = "t-1-check-1000-1";
+    let at = locked_check(&config.state, key, &format!("{} {NO_START}", dead_pid()));
+    assert_eq!(runner::dir_state(&at), JobDirState::Lost);
+    let _runner = runner_for(&config);
+    let exit = at.join("exit");
+    wait_until("the lost job's exit", || exit.exists());
+    assert_eq!(fs::read_to_string(&exit).unwrap().trim(), "lost");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// A job dir whose empty `lock` is past its grace is listed `lost`, and the
+/// runner's wait ends it as `lost` too: an empty lock names no session to stop.
+#[test]
+fn a_runner_ends_an_old_empty_lock_job_as_lost() {
+    let dir = temp_dir("runner-empty-lock");
+    let config = worker_config(&dir, "127.0.0.1:1", RIGHT);
+    let key = "t-1-check-1000-1";
+    let at = locked_check(&config.state, key, "");
+    let old = std::time::SystemTime::now() - runner::EMPTY_LOCK_GRACE - Duration::from_secs(600);
+    fs::File::options()
+        .write(true)
+        .open(at.join("lock"))
+        .unwrap()
+        .set_modified(old)
+        .unwrap();
+    assert_eq!(runner::dir_state(&at), JobDirState::Lost);
+    let _runner = runner_for(&config);
+    let exit = at.join("exit");
+    wait_until("the lost job's exit", || exit.exists());
+    assert_eq!(fs::read_to_string(&exit).unwrap().trim(), "lost");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// A heartbeat that read the jobs while one ran, held until that job's
+/// `finished` has gone, does not count it when it is sent after.
+#[test]
+fn a_heartbeat_read_before_a_finished_and_sent_after_it_does_not_count_the_job() {
+    let dir = temp_dir("beat-across-finished");
+    let lane = dir.join("lane");
+    fs::create_dir_all(&lane).unwrap();
+    let (worker, _listener, mut yardd, _thread) = connected_with(&dir, 7200, |worker| {
+        worker.heartbeat = Duration::from_millis(50);
+    });
+    let (built, held) = std::sync::mpsc::channel();
+    let (release, released) = std::sync::mpsc::channel();
+    *worker.hold_beat.lock().unwrap() = Some((built, released));
+    let key = "t-1-check-1000-1";
+    // The job stays up until the test makes `release`, not for a time.
+    let mut order = check_order(&lane);
+    order.check.as_mut().unwrap().check =
+        "touch ran; while [ ! -e release ]; do sleep 0.05; done".to_string();
+    let reply = launched(&mut yardd, 1, key, order);
+    assert!(matches!(reply, Message::Started { .. }), "{reply:?}");
+    held.recv_timeout(Duration::from_secs(30))
+        .expect("a heartbeat to read the job running");
+    wait_until("the job to run", || lane.join("ran").exists());
+    let lock = fs::read_to_string(worker.config.state.join(key).join("lock")).unwrap();
+    let pid: libc::pid_t = lock.split_whitespace().next().unwrap().parse().unwrap();
+    // SAFETY: kill takes plain integers; the pid is the job's supervisor.
+    assert_eq!(unsafe { libc::kill(pid, libc::SIGKILL) }, 0);
+    yardd.until("the job to finish", |line| match line {
+        Message::Finished { key: got, .. } if got == key => Some(()),
+        _ => None,
+    });
+    release.send(()).unwrap();
+    fs::write(lane.join("release"), "").unwrap();
+    let running = yardd.until("the held heartbeat", |line| match line {
+        Message::Heartbeat { running, .. } => Some(running),
+        _ => None,
+    });
+    assert_eq!(
+        running, 0,
+        "a heartbeat sent after the finish counted the job"
+    );
+    yardd.drop_connection();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// A job whose supervisor is killed ends as it did: its `exit` is written
+/// `lost`, and `finished` goes out once.
+#[test]
+fn a_job_whose_supervisor_is_killed_finishes_lost_once() {
+    let dir = temp_dir("supervisor-killed");
+    let lane = dir.join("lane");
+    fs::create_dir_all(&lane).unwrap();
+    let (worker, _listener, mut yardd, _thread) = connected_with(&dir, 7200, |worker| {
+        worker.heartbeat = Duration::from_millis(50);
+    });
+    let key = "t-1-check-1000-1";
+    let reply = launched(&mut yardd, 1, key, check_order(&lane));
+    assert!(matches!(reply, Message::Started { .. }), "{reply:?}");
+    wait_until("the job to run", || lane.join("ran").exists());
+    let lock = fs::read_to_string(worker.config.state.join(key).join("lock")).unwrap();
+    let pid: libc::pid_t = lock.split_whitespace().next().unwrap().parse().unwrap();
+    // SAFETY: kill takes plain integers; the pid is the job's supervisor.
+    assert_eq!(unsafe { libc::kill(pid, libc::SIGKILL) }, 0);
+    let ended = yardd.until("the job to finish", |line| match line {
+        Message::Finished { key: got, ended } if got == key => Some(ended),
+        _ => None,
+    });
+    assert_eq!(ended.exit.trim(), "lost");
+    let exit = worker.config.state.join(key).join("exit");
+    assert_eq!(fs::read_to_string(&exit).unwrap().trim(), "lost");
+    let mut beats = 0;
+    yardd.until("five heartbeats after the finish", |line| match line {
+        Message::Finished { key: got, .. } if got == key => panic!("{key} finished twice"),
+        Message::Heartbeat { running, .. } => {
+            assert_eq!(running, 0);
+            beats += 1;
+            (beats >= 5).then_some(())
+        }
+        _ => None,
+    });
+    yardd.drop_connection();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// A bare `refused` sends the reader to yardd's log; a proven refusal's
+/// reason is logged as yardd gave it.
+#[test]
+fn a_bare_refusal_says_the_reason_is_in_yardds_log() {
+    assert_eq!(
+        WorkerError::Refused("refused".to_string()).to_string(),
+        "yardd refused the register; the reason is in yardd's log"
+    );
+    assert_eq!(
+        WorkerError::Refused("worker version 1 is not yardd's 2".to_string()).to_string(),
+        "yardd refused this worker: worker version 1 is not yardd's 2"
+    );
+}
+
+/// A ticket placed on `lane-host`, with a run there.
+fn placed_ticket(store: &Store) -> (TicketId, crate::types::RunId) {
+    let ticket = store
+        .new_ticket(&NewTicket {
+            github_issue: None,
+            repo: "example/widgets".to_string(),
+            title: "Work".to_string(),
+            body: String::new(),
+            kind: TicketKind::Task,
+            internal: false,
+            blocked_by: Vec::new(),
+            tier: Tier::Normal,
+        })
+        .unwrap()
+        .id;
+    let placed = serde_json::json!({"host": "lane-host"});
+    store
+        .append_event(ticket, crate::dispatcher::PLACED, &placed)
+        .unwrap();
+    let run = store.start_run(ticket, "lane-host").unwrap();
+    (ticket, run)
+}
+
+/// t-857, D-857-1: a host that registers again without a job the store runs
+/// there (it rebooted) has it ended as lost, failed, with no park; the
+/// ticket's next pass reserves a new job, not the lost one. A job with no
+/// handle on a claimed ticket is left, as a pass may be launching it.
+#[test]
+fn a_job_a_rebooted_host_no_longer_has_ends_lost_and_the_next_pass_starts_anew() {
+    use crate::ports::job_runner::JobState;
+    use crate::store::Held;
+    let dir = temp_dir("reboot-lost");
+    // yardd already served this host once: no start-up wait is left.
+    let shared = Arc::new(Shared::new(1));
+    let (config, addr) = listen(&dir, shared.clone());
+    let store = Store::open(&config.database, Arc::new(SystemClock)).unwrap();
+    let lease = Duration::from_secs(600);
+    // A pass waits on a job the host ran before it rebooted.
+    let (ticket, run) = placed_ticket(&store);
+    store.claim(ticket, "lane-host", lease).unwrap();
+    let lost = store.new_job(run, ticket, JobKind::Build).unwrap();
+    store.set_job_handle(lost.id, &lost.key).unwrap();
+    // A pass on another ticket has reserved a job and not yet launched it.
+    let (launching, other_run) = placed_ticket(&store);
+    store.claim(launching, "lane-host", lease).unwrap();
+    let starting = store.new_job(other_run, launching, JobKind::Build).unwrap();
+    let relay = Relay::new(&addr);
+    let worker = Arc::new(Worker::new(worker_config(&dir, &relay.addr, RIGHT)).unwrap());
+    let _serving = Serving {
+        relay,
+        thread: Some(serve_in_thread(worker)),
+    };
+    wait_until("the worker registers", || {
+        shared.workers.get("lane-host").is_some()
+    });
+    let jobs = store.jobs(ticket).unwrap();
+    let ended = jobs.iter().find(|job| job.id == lost.id).unwrap();
+    assert_eq!(ended.state, Some(JobState::Failed));
+    assert_eq!(ended.log.as_deref(), Some(crate::service::LOST_ON_REGISTER));
+    let parked = crate::dispatcher::parked(&store, &[ticket]).unwrap();
+    assert!(parked.is_empty(), "parked: {parked:?}");
+    let held = Held {
+        ticket,
+        holder: "lane-host",
+        lease,
+    };
+    let (next, left_behind) = store.reserve_job(held, run, JobKind::Build).unwrap();
+    assert!(!left_behind, "the lost job was reserved again");
+    assert_ne!(next.id, lost.id);
+    let unfinished = store.unfinished_jobs_on("lane-host").unwrap();
+    assert!(
+        unfinished.iter().any(|job| job.key == starting.key),
+        "{unfinished:?}"
+    );
+}
+
+/// t-857: `yard job stop` on a job the host's worker does not have (the
+/// host rebooted) ends it in the store as lost, and says so.
+#[test]
+fn a_job_stop_on_a_job_the_host_does_not_have_ends_it_in_the_store() {
+    use crate::ports::job_runner::JobState;
+    use crate::service::{Lanes, LiveLanes, tokens::LaneTokens};
+    let dir = temp_dir("stop-unknown");
+    let shared = Arc::new(Shared::new(1));
+    let (config, addr) = listen(&dir, shared.clone());
+    let store = Store::open(&config.database, Arc::new(SystemClock)).unwrap();
+    let relay = Relay::new(&addr);
+    let worker = Arc::new(Worker::new(worker_config(&dir, &relay.addr, RIGHT)).unwrap());
+    let _serving = Serving {
+        relay,
+        thread: Some(serve_in_thread(worker)),
+    };
+    wait_until("the worker registers", || {
+        shared.workers.get("lane-host").is_some()
+    });
+    // A job the store says runs there, which the worker has no dir for.
+    let (ticket, run) = placed_ticket(&store);
+    store
+        .claim(ticket, "lane-host", Duration::from_secs(600))
+        .unwrap();
+    let job = store.new_job(run, ticket, JobKind::Build).unwrap();
+    store.set_job_handle(job.id, &job.key).unwrap();
+    let lanes = LiveLanes {
+        config: crate::config::Live::from(config.clone()),
+        yard: yard_binary(),
+        workers: shared.workers.clone(),
+        tokens: Default::default(),
+        lane_tokens: LaneTokens::default(),
+    };
+    let by = Some("owner".to_string());
+    let stopped = crate::cli::stop_jobs(&store, ticket, &by, "stuck", None, &|key| {
+        lanes.stop_job(ticket, key)
+    })
+    .unwrap();
+    assert!(
+        stopped.text.contains("lane-host has no such job"),
+        "{}",
+        stopped.text
+    );
+    assert!(
+        stopped.text.contains("ended in the store as lost"),
+        "{}",
+        stopped.text
+    );
+    let row = store
+        .jobs(ticket)
+        .unwrap()
+        .into_iter()
+        .find(|row| row.id == job.id)
+        .unwrap();
+    assert_eq!(row.state, Some(JobState::Failed));
+    assert!(store.unfinished_jobs(ticket).unwrap().is_empty());
+}

@@ -24,6 +24,10 @@
 //! - `exit`: how the command ended, `0`, `exit <n>`, `signal` or `timeout`,
 //!   or `cleanup` when the temp dir could not be removed, written last and
 //!   with write-then-rename, after the temp dir is gone.
+//! - `measure`: for a command, what its build measured as JSON: its peak
+//!   memory and run time (repos.md section 6), written before `exit`. The
+//!   memory is sampled every second, or every `--sample-every-ms <ms>` when
+//!   given (tests shorten it).
 //! - `timeout`: with `--job-timeout-ms`, for a model job that ran past its
 //!   limit: the note the job's log ends with (see [`super::builtin`]).
 //!
@@ -56,6 +60,10 @@ use super::live::{kill_group, process_start};
 /// after it spawns the command.
 #[cfg(debug_assertions)]
 pub const DIE_AFTER_SPAWN: &str = "YARD_TEST_DIE_AFTER_SPAWN";
+
+/// The file in the job dir that holds what a command's build measured, a
+/// [`super::BuildMeasure`] as JSON.
+pub const MEASURE: &str = "measure";
 
 /// The exit code when another supervisor already holds the job dir.
 pub const LOCKED: i32 = 3;
@@ -121,6 +129,9 @@ struct Args {
     /// How often the lease is read: [`LEASE_CHECK`] unless
     /// `--lease-check-ms` says otherwise.
     lease_check: Duration,
+    /// How often a command's memory is sampled: every second unless
+    /// `--sample-every-ms` says otherwise (tests shorten it).
+    sample_every: Option<Duration>,
     merge_stderr: bool,
     builtin: bool,
     /// A builtin job's `ctl` takes a `send` from the supervisor's own user
@@ -142,6 +153,7 @@ fn parse(args: &[OsString]) -> Result<Args, String> {
         job_timeout: None,
         lease: None,
         lease_check: LEASE_CHECK,
+        sample_every: None,
         merge_stderr: false,
         builtin: false,
         own_uid_sends: false,
@@ -176,6 +188,12 @@ fn parse(args: &[OsString]) -> Result<Args, String> {
                 let ms = ms.filter(|ms| *ms > 0).ok_or("bad --lease-check-ms")?;
                 parsed.lease_check = Duration::from_millis(ms);
             }
+            Some("--sample-every-ms") => {
+                let ms = value()?;
+                let ms = ms.to_str().and_then(|ms| ms.parse().ok());
+                let ms = ms.filter(|ms| *ms > 0).ok_or("bad --sample-every-ms")?;
+                parsed.sample_every = Some(Duration::from_millis(ms));
+            }
             Some("--merge-stderr") => parsed.merge_stderr = true,
             Some("--builtin") => parsed.builtin = true,
             Some("--own-uid-sends") => parsed.own_uid_sends = true,
@@ -188,7 +206,7 @@ fn parse(args: &[OsString]) -> Result<Args, String> {
         }
     }
     if parsed.dir.as_os_str().is_empty() || parsed.command.is_empty() != parsed.builtin {
-        return Err("usage: yard supervise --dir <job dir> [--cwd <dir>] [--tmp <dir>] [--test-report <path>] [--timeout-ms <ms>] [--job-timeout-ms <ms>] [--lease <file> [--lease-check-ms <ms>]] [--merge-stderr] (-- <command...> | --builtin [--own-uid-sends] [--send-socket <path>])".into());
+        return Err("usage: yard supervise --dir <job dir> [--cwd <dir>] [--tmp <dir>] [--test-report <path>] [--timeout-ms <ms>] [--job-timeout-ms <ms>] [--lease <file> [--lease-check-ms <ms>]] [--sample-every-ms <ms>] [--merge-stderr] (-- <command...> | --builtin [--own-uid-sends] [--send-socket <path>])".into());
     }
     Ok(parsed)
 }
@@ -375,6 +393,27 @@ fn run(args: &Args) -> io::Result<String> {
         // SAFETY: kill takes plain integers and touches no memory.
         unsafe { kill(std::process::id() as i32, 9) };
     }
+    // What the build measured goes in `measure` before `exit` is written
+    // (repos.md section 6); a peak only when a sample found the group.
+    let sampler = match args.sample_every {
+        Some(every) => super::peak_mem::Sampler::watch_every(child.id(), every),
+        None => super::peak_mem::Sampler::watch(child.id()),
+    };
+    let began = Instant::now();
+    let result = wait_child(args, &mut child);
+    let measure = super::BuildMeasure {
+        peak_mem_mb: sampler.stop(),
+        run_ms: u32::try_from(began.elapsed().as_millis()).ok(),
+        ..Default::default()
+    };
+    if let Ok(text) = serde_json::to_string(&measure) {
+        let _ = write_atomic(&args.dir.join(MEASURE), &text);
+    }
+    result
+}
+
+/// Wait for the command `child` to end, applying the timeout and the lease.
+fn wait_child(args: &Args, child: &mut std::process::Child) -> io::Result<String> {
     if args.timeout.is_none() && args.lease.is_none() {
         return child.wait().map(ended);
     }
@@ -389,7 +428,7 @@ fn run(args: &Args) -> io::Result<String> {
         {
             lease_read = Instant::now();
             if lease_past(lease) {
-                kill_group(child.id(), Some(&mut child));
+                kill_group(child.id(), Some(&mut *child));
                 let log = match args.merge_stderr {
                     true => "stdout",
                     false => "stderr",
@@ -402,7 +441,7 @@ fn run(args: &Args) -> io::Result<String> {
             && Instant::now() >= deadline
         {
             let timeout = args.timeout.unwrap_or_default();
-            kill_group(child.id(), Some(&mut child));
+            kill_group(child.id(), Some(&mut *child));
             let seconds = timeout.as_secs_f64();
             let log = match args.merge_stderr {
                 true => "stdout",

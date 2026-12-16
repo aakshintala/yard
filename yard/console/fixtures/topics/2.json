@@ -16,11 +16,6 @@
   "last_at": 1796190000000,
   "last_from": "switchyard",
   "last_id": 2,
-  "members": [
-    "owner",
-    "switchyard"
-  ],
-  "muted": false,
   "owes": [
     "owner"
   ],
@@ -33,7 +28,6 @@
       "card_answer": null,
       "card_rule": false,
       "card_text": null,
-      "cc": [],
       "detail": null,
       "files": [],
       "headline": "May I install yardd as a systemd service on the box, so it starts at boot with no login?",
@@ -80,6 +74,7 @@
       "quote": null,
       "reactions": [],
       "reply_to": null,
+      "repo": null,
       "sender": "switchyard",
       "tags": [],
       "text": "May I install yardd as a systemd service on the box, so it starts at boot with no login?",
@@ -126,11 +121,16 @@
   "reading": [],
   "repliers": [],
   "replies": 0,
+  "root_files": [],
   "root_more": false,
   "root_tags": [],
   "root_text": "May I install yardd as a systemd service on the box, so it starts at boot with no login?",
   "sightings_7d": null,
   "state": "open",
+  "subscribers": [
+    "owner",
+    "switchyard"
+  ],
   "summary": {
     "at": null,
     "error": null,
@@ -139,6 +139,7 @@
     "upto": null
   },
   "ticket": null,
+  "ticket_repo": null,
   "title": "May I install yardd as a systemd service on the box, so it starts at boot with no login?",
   "to": "owner",
   "triage_note": false,

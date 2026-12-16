@@ -130,6 +130,34 @@ fn an_environment_park_leads_with_the_job_s_summary_and_ends_with_the_whole_titl
     assert!(!post.body.contains("waits on") && !post.body.contains("has it"));
 }
 
+/// t-819: an `environment` park a verify's finding raised has no stopping
+/// job; its notice names the command that failed and its last error line.
+#[test]
+fn an_environment_park_from_a_verify_names_the_failed_command() {
+    let (store, _) = store();
+    let id = ticket(&store, "Fix it", &[]).id;
+    park(
+        &store,
+        id,
+        "environment",
+        "environment for switchyard: [3] the widget test fails\n  \
+         failed: `cargo test widget`: signal: 9, SIGKILL: kill\nhost: the box",
+    );
+    let post = notice(&store, id);
+    let head = format!(
+        "{id} stopped in build: the host or a tool failed: `cargo test widget`: signal: 9, SIGKILL: kill"
+    );
+    assert_eq!(post.headline.as_deref(), Some(head.as_str()));
+    assert!(
+        post.body.contains(
+            "The verify says the host or a tool failed, not the change:\n\
+             `cargo test widget`: signal: 9, SIGKILL: kill"
+        ),
+        "{}",
+        post.body
+    );
+}
+
 #[test]
 fn a_merge_conflict_park_names_the_first_file_and_how_many_more() {
     let (store, _) = store();
@@ -431,4 +459,142 @@ fn a_spend_stop_and_a_round_limit_park_lead_with_their_cause_from_the_real_recor
     let post = notice(&store, moved);
     assert!(post.headline.unwrap().contains("someone else pushed to"));
     assert!(post.body.contains("GitHub shows head abc"));
+}
+
+/// D-304-10: the Parked row on `GET /api/system` and the notice read one
+/// function, so for every reason the notice handles, from real stop records, the
+/// row's cause is the notice's.
+#[test]
+fn a_parked_row_names_the_cause_its_notice_names_for_every_reason() {
+    let conflict = "merging main abc1234 conflicts in a.rs, b.rs, and the repair failed";
+    let cases = [
+        (
+            "merge_conflict",
+            conflict,
+            "conflicts with main in a.rs and 1 more file",
+        ),
+        ("ci_failed", "failed checks: ci", "ci failed after a fix"),
+        (
+            "ci_missing",
+            "no workflow run was created for abc1234; no check started on abc1234 in 31 minutes, and the PR conflicts with main",
+            "no check started on abc1234: the PR conflicts with main",
+        ),
+        (
+            "merge_refused",
+            "Required review missing.\nmore",
+            "GitHub refused the merge: Required review missing",
+        ),
+        (
+            "head_moved",
+            "GitHub shows head abc",
+            "someone else pushed to",
+        ),
+        (
+            "finding_stuck",
+            "the cast\nmore",
+            "still open after two fixes: the cast",
+        ),
+        ("round_limit", "", "6 rounds without progress"),
+        ("no_progress", "", "6 rounds without progress"),
+        (
+            "no_progress",
+            "the last 3 events are the same: fix.done {}",
+            "3 rounds without progress",
+        ),
+        ("nothing_built", "", "the builder made no change"),
+        (
+            "pr_closed",
+            "",
+            "its pull request was closed without merging",
+        ),
+        (
+            "workflow_edit",
+            "The push of abc edits a.yml. Push it.",
+            "it edits a.yml",
+        ),
+        (
+            "pass_failed",
+            "3 passes in a row ended in an error; the last: disk full",
+            "yard failed three times on this: disk full",
+        ),
+        (
+            "host_lost",
+            "lost box at 10:00: no word from it",
+            "lost box at 10:00: no word from it",
+        ),
+        ("spend.stopped", "", "reached its spending limit of $16.00"),
+        ("stopped", "", "stopped by flywheel: not now"),
+        (
+            "something_new",
+            "it happened",
+            "Work stopped and needs a decision",
+        ),
+    ];
+    for (reason, seen, cause) in cases {
+        let (store, _) = store();
+        let id = ticket(&store, "Fix it", &[]).id;
+        match reason {
+            "spend.stopped" => {
+                let payload = json!({"measure": "cost", "tokens": 9, "median_tokens": 1,
+                    "cost_usd": 40.0, "median_cost_usd": 2.0});
+                store.append_event(id, "spend.stopped", &payload).unwrap();
+            }
+            "stopped" => {
+                let said = json!({"by": "flywheel", "why": "not now\nmore"});
+                store.append_event(id, "job.stopped", &said).unwrap();
+                park(&store, id, reason, seen);
+            }
+            _ => park(&store, id, reason, seen),
+        }
+        let row = stop_row(&store, id);
+        let notice_cause = store.stop_notice(&row, reason).unwrap().cause;
+        let parked = store.parks().unwrap();
+        let listed = parked.iter().find(|park| park.ticket == id).unwrap();
+        assert_eq!(listed.cause, notice_cause, "{reason}");
+        assert!(notice_cause.starts_with(cause), "{reason}: {notice_cause}");
+    }
+}
+
+/// A job-written park: the row names the stopping job's summary, and the notice's
+/// later-job rule holds for it: a later job that stopped without a summary does
+/// not borrow an earlier job's.
+#[test]
+fn a_parked_row_takes_the_summary_of_the_job_that_stopped_and_no_earlier_one() {
+    let (store, _) = store();
+    let id = parked_after_job(
+        &store,
+        "Fix it",
+        &blocked(Some("the box was overloaded")),
+        "environment",
+    );
+    let row = stop_row(&store, id);
+    assert_eq!(store.parks().unwrap()[0].cause, "the box was overloaded");
+    assert_eq!(
+        store.stop_notice(&row, "environment").unwrap().cause,
+        "the box was overloaded"
+    );
+
+    store
+        .append_event(id, "unparked", &json!({"by": "flywheel"}))
+        .unwrap();
+    let run = store.start_run(id, "test-host").unwrap();
+    let job = store.new_job(run, id, JobKind::Build).unwrap();
+    store
+        .append_event(id, "job.started", &json!({"job": job.id.0, "revision": 1}))
+        .unwrap();
+    park(&store, id, "job_failed", "it crashed");
+    let row = stop_row(&store, id);
+    let expected = store.stop_notice(&row, "job_failed").unwrap().cause;
+    assert_eq!(expected, "The build job failed");
+    assert_eq!(store.parks().unwrap()[0].cause, expected);
+}
+
+/// The newest stop event of `id`.
+fn stop_row(store: &Store, id: TicketId) -> EventRow {
+    store
+        .events(id)
+        .unwrap()
+        .into_iter()
+        .rfind(|event| crate::store::parks::is_stop_event(&event.name))
+        .expect("a stop event")
 }

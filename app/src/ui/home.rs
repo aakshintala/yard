@@ -44,6 +44,8 @@ pub struct Home {
     /// The last read got no answer from `yardd`: set by a failed read, cleared by one that lands.
     /// It outlives a read that kept the last lists, and the Loading of a retry.
     down: bool,
+    /// Needs you's Dismiss, while the Mac's main column draws it from this read.
+    pub(super) dismiss: super::owner_cards::Dismissing,
 }
 
 // Home holds one; its size does not matter.
@@ -72,6 +74,7 @@ impl Home {
             armed: true,
             height: 0.0,
             down: false,
+            dismiss: Default::default(),
         }
     }
 
@@ -288,8 +291,17 @@ fn hm(at: i64) -> String {
 }
 
 fn trouble(t: &Trouble) -> String {
-    let who = name(&t.role);
-    if t.kind == "untriaged" {
+    let who = name(t.role.as_deref().unwrap_or_default());
+    if t.kind == "backup_push" {
+        let n = t.count;
+        let places = if n == 1 { "destination" } else { "destinations" };
+        format!(
+            "The nightly backup push has failed at {n} {places} since {}.",
+            hm(t.since)
+        )
+    } else if t.kind == "backup_push_stale" {
+        format!("No nightly backup push has worked since {}.", hm(t.since))
+    } else if t.kind == "untriaged" {
         format!(
             "{who} has not placed a thread you started at {} or brought anyone in.",
             hm(t.since)
@@ -647,6 +659,12 @@ fn channels(nav: &Nav, k: &Kit) -> El {
         }
         out = out.child(line);
     }
+    if nav.works.iter().any(|w| w.hidden) {
+        out = out.child(
+            press_row("channels-hidden".into(), "Hidden channels".into(), super::hidden::open)
+                .child(text("Hidden channels").font(k.ty.ui).color(k.c.text_muted).grow(1.0).truncate()),
+        );
+    }
     out
 }
 
@@ -887,7 +905,7 @@ fn search_capsule(k: &Kit) -> El {
 }
 
 /// Home from 900 points: the left column, with a Needs you row and its count in place of the
-/// card, and System at its foot.
+/// card, and Tickets, System and Settings at its foot.
 pub fn column(home: &Home, k: &Kit, device: &Device) -> El {
     let body = not_ready(home, k).unwrap_or_else(|| match &home.read {
         Read::Ready(lists) => {
@@ -927,6 +945,10 @@ pub fn column(home: &Home, k: &Kit, device: &Device) -> El {
             col()
                 .w_full()
                 .child(el().w_full().h(1.0).fill(k.c.border_muted).a11y_hidden())
+                .child(
+                    press_row("side-tickets".into(), "Tickets".into(), super::tickets::open)
+                        .child(text("Tickets").font(k.ty.ui).color(k.c.text_base)),
+                )
                 .child(
                     press_row("side-system".into(), "System".into(), super::system::open)
                         .child(text("System").font(k.ty.ui).color(k.c.text_base)),

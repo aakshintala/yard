@@ -1,0 +1,664 @@
+use super::*;
+use crate::config::Config;
+use crate::ports::github::live::TokenCache;
+use serde_json::Value;
+use std::io::BufRead;
+
+#[test]
+fn gh_token_answers_a_scoped_token_and_logs_its_calls_with_the_actor() {
+    use crate::ports::github::live::stub::{Stub, reply};
+    use crate::ports::github::live::tests::key_file;
+    let stub = Stub::start(vec![
+        reply(
+            "GET /repos/example/widgets/installation",
+            200,
+            r#"{"id": 42, "app_slug": "agents"}"#,
+        ),
+        reply(
+            "POST /app/installations/42/access_tokens",
+            201,
+            r#"{"token": "ghs_1", "expires_at": "2026-12-01T13:00:00Z"}"#,
+        ),
+    ]);
+    let dir = crate::testing::temp_path("gh-token");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let key = key_file("server-gh-token");
+    let text = crate::config::testing::text("yard.db")
+        .replacen(
+            "api = \"https://api.github.com\"",
+            &format!("api = {:?}", stub.url),
+            1,
+        )
+        .replacen("\"keys/agents.pem\"", &format!("{key:?}"), 1);
+    let config = Config::parse(&text, &dir).unwrap();
+    let lane = actor::Actor::Identity("lane:t-1".to_string());
+
+    let tokens = TokenCache::default();
+    let output = gh_token(&config, &lane, "example/widgets", false, false, &tokens).unwrap();
+
+    assert_eq!(output.text, "ghs_1");
+    // The conductor's adapter shares the cache, so its redactor sees the
+    // issued token and no job can put it in a PR body.
+    let conductor = crate::cli::live_github(&config, "main", &tokens).unwrap();
+    assert_eq!(
+        crate::ports::github::GitHub::held_tokens(&conductor),
+        ["ghs_1"]
+    );
+    assert_eq!(
+        output.value,
+        json!({ "token": "ghs_1", "expires_at": "2026-12-01T13:00:00Z" })
+    );
+    let sent: serde_json::Value = serde_json::from_str(&stub.sent()[1].body).unwrap();
+    assert_eq!(sent["permissions"], json!({ "contents": "read" }));
+    assert_eq!(sent["repositories"], json!(["widgets"]));
+    let store =
+        Store::open_configured(&config, Arc::new(crate::ports::clock::SystemClock)).unwrap();
+    let calls = store.github_calls(crate::types::Timestamp(0)).unwrap();
+    assert_eq!(calls.len(), 3);
+    assert!(
+        calls
+            .iter()
+            .all(|(_, call)| call.actor.as_deref() == Some("lane:t-1"))
+    );
+    assert_eq!(calls[2].1.outcome.as_deref(), Some("granted"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A lane-host worker's token is the conductor's set; asked `--read-only`
+/// it is a lane's, `contents` read, so a fetch the worker has a runner
+/// make never puts a write token where jobs run (D-213-5, worker.md
+/// section 3).
+#[test]
+fn a_workers_read_only_gh_token_is_contents_read_and_nothing_wider() {
+    use crate::ports::github::live::stub::{Stub, reply};
+    use crate::ports::github::live::tests::key_file;
+    let stub = Stub::start(vec![
+        reply(
+            "GET /repos/example/widgets/installation",
+            200,
+            r#"{"id": 42, "app_slug": "agents"}"#,
+        ),
+        reply(
+            "POST /app/installations/42/access_tokens",
+            201,
+            r#"{"token": "ghs_1", "expires_at": "2026-12-01T13:00:00Z"}"#,
+        ),
+        reply(
+            "POST /app/installations/42/access_tokens",
+            201,
+            r#"{"token": "ghs_2", "expires_at": "2026-12-01T13:00:00Z"}"#,
+        ),
+    ]);
+    let dir = crate::testing::temp_path("gh-token-ro");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let key = key_file("server-gh-token-ro");
+    let text = crate::config::testing::text("yard.db")
+        .replacen(
+            "api = \"https://api.github.com\"",
+            &format!("api = {:?}", stub.url),
+            1,
+        )
+        .replacen("\"keys/agents.pem\"", &format!("{key:?}"), 1);
+    let config = Config::parse(&text, &dir).unwrap();
+    let worker = actor::Actor::Identity("worker:mac".to_string());
+    let tokens = TokenCache::default();
+    gh_token(&config, &worker, "example/widgets", false, true, &tokens).unwrap();
+    let sent: serde_json::Value = serde_json::from_str(&stub.sent()[1].body).unwrap();
+    assert_eq!(sent["permissions"], json!({ "contents": "read" }));
+    // Asked for nothing narrower, the worker's set is the conductor's.
+    gh_token(&config, &worker, "example/widgets", false, false, &tokens).unwrap();
+    let sent: serde_json::Value = serde_json::from_str(&stub.sent()[2].body).unwrap();
+    assert_eq!(sent["permissions"]["contents"], "write");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A git smart-HTTP stand-in for GitHub that holds `token` to the
+/// `contents` permission the App API granted it: a read lists refs, and
+/// a push is refused with 403 unless it was granted `write`. Serves until
+/// `stop` is set. Returns its address.
+///
+/// `permissions` is read at each request, since a job may ask the App for
+/// its token after the stand-in is up.
+pub(crate) fn git_server(
+    token: &'static str,
+    permissions: impl Fn() -> Value + Send + 'static,
+    stop: Arc<std::sync::atomic::AtomicBool>,
+) -> String {
+    use base64::Engine;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    listener.set_nonblocking(true).unwrap();
+    let pkt = |text: &str| format!("{:04x}{text}", text.len() + 4);
+    std::thread::spawn(move || {
+        while !stop.load(Ordering::SeqCst) {
+            let Ok((stream, _)) = listener.accept() else {
+                std::thread::sleep(Duration::from_millis(5));
+                continue;
+            };
+            stream.set_nonblocking(false).unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut request = String::new();
+            reader.read_line(&mut request).unwrap_or_default();
+            let mut authorization = None;
+            loop {
+                let mut header = String::new();
+                reader.read_line(&mut header).unwrap_or_default();
+                match header.trim().split_once(':') {
+                    None => break,
+                    Some((name, value)) if name.eq_ignore_ascii_case("authorization") => {
+                        authorization = value.trim().strip_prefix("Basic ").map(str::to_string);
+                    }
+                    Some(_) => {}
+                }
+            }
+            let given = authorization.as_ref().map(|encoded| {
+                let bytes = base64::engine::general_purpose::STANDARD.decode(encoded);
+                String::from_utf8_lossy(&bytes.unwrap_or_default()).to_string()
+            });
+            let write = permissions()["contents"] == "write";
+            let (status, content_type, body) = match given {
+                None => ("401 Unauthorized", "text/plain", String::new()),
+                Some(given) if given != format!("x-access-token:{token}") => {
+                    ("403 Forbidden", "application/json", "{}".to_string())
+                }
+                Some(_) if request.contains("/info/refs?service=git-upload-pack") => {
+                    let refs = pkt(
+                        "0000000000000000000000000000000000000000 capabilities^{}\0side-band-64k\n",
+                    );
+                    let body = format!("{}0000{refs}0000", pkt("# service=git-upload-pack\n"));
+                    (
+                        "200 OK",
+                        "application/x-git-upload-pack-advertisement",
+                        body,
+                    )
+                }
+                Some(_) if request.contains("/info/refs?service=git-receive-pack") && !write => {
+                    let message = r#"{"message":"Write access to repository not granted."}"#;
+                    ("403 Forbidden", "application/json", message.to_string())
+                }
+                // A granted write would go on to a POST this stand-in
+                // does not serve: the push then fails with 404, not 403.
+                Some(_) => ("404 Not Found", "text/plain", String::new()),
+            };
+            let challenge = match status.starts_with("401") {
+                true => "WWW-Authenticate: Basic realm=\"stub\"\r\n",
+                false => "",
+            };
+            let reply = format!(
+                "HTTP/1.1 {status}\r\n{challenge}Content-Type: {content_type}\r\n\
+                 Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = (&stream).write_all(reply.as_bytes());
+        }
+    });
+    addr
+}
+
+/// What a lane does with the token `yard gh-token` gives it (worker.md
+/// W6): it reads its repo and git's push with it is refused. The token is
+/// minted through `gh_token` against a stand-in GitHub API, which records
+/// the permissions asked; the stand-in git server grants what the API
+/// did. No network beyond loopback and no credential.
+#[test]
+fn a_lane_token_lists_its_repo_and_a_push_with_it_is_refused() {
+    use crate::ports::github::live::stub::{Stub, reply};
+    use crate::ports::github::live::tests::key_file;
+    const TOKEN: &str = "ghs_laneTokenForTheRefusalTest0123456789";
+    let api = Stub::serve(|line| match line {
+        "GET /repos/example/widgets/installation" => {
+            reply("", 200, r#"{"id": 42, "app_slug": "agents"}"#)
+        }
+        "POST /app/installations/42/access_tokens" => {
+            let body = json!({"token": TOKEN, "expires_at": "2099-01-01T00:00:00Z"});
+            reply("", 201, &body.to_string())
+        }
+        _ => reply("", 404, "{}"),
+    });
+    let dir = crate::testing::temp_path("lane-push");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let key = key_file("lane-push");
+    let text = crate::config::testing::text("yard.db")
+        .replacen(
+            "api = \"https://api.github.com\"",
+            &format!("api = {:?}", api.url),
+            1,
+        )
+        .replacen("\"keys/agents.pem\"", &format!("{key:?}"), 1);
+    let config = Config::parse(&text, &dir).unwrap();
+    let lane = actor::Actor::Identity("lane:t-1".to_string());
+    let minted = gh_token(
+        &config,
+        &lane,
+        "example/widgets",
+        false,
+        false,
+        &TokenCache::default(),
+    )
+    .unwrap();
+    assert_eq!(minted.text, TOKEN);
+    let asked = api
+        .sent()
+        .into_iter()
+        .find(|sent| {
+            sent.line
+                .starts_with("POST /app/installations/42/access_tokens")
+        })
+        .unwrap();
+    let asked: Value = serde_json::from_str(&asked.body).unwrap();
+    assert_eq!(asked["permissions"], json!({ "contents": "read" }));
+
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let granted = asked["permissions"].clone();
+    let addr = git_server(TOKEN, move || granted.clone(), stop.clone());
+    let url = format!("http://x-access-token:{TOKEN}@{addr}/example/widgets.git");
+    let git = |args: &[&str]| {
+        crate::testing::command("git")
+            .args(args)
+            .current_dir(&dir)
+            // The test server speaks plain http; a lane's own environment
+            // allows only file and https.
+            .env("GIT_ALLOW_PROTOCOL", "file:http")
+            .env("GIT_AUTHOR_NAME", "lane")
+            .env("GIT_AUTHOR_EMAIL", "lane@example.test")
+            .env("GIT_COMMITTER_NAME", "lane")
+            .env("GIT_COMMITTER_EMAIL", "lane@example.test")
+            .output()
+            .unwrap()
+    };
+    assert!(git(&["init", "--quiet"]).status.success());
+    assert!(
+        git(&["commit", "--quiet", "--allow-empty", "-m", "work"])
+            .status
+            .success()
+    );
+    let listed = git(&["ls-remote", &url]);
+    let pushed = git(&["push", &url, "HEAD:refs/heads/yard-lane-test"]);
+    stop.store(true, Ordering::SeqCst);
+
+    assert!(
+        listed.status.success(),
+        "the lane token cannot read: {}",
+        String::from_utf8_lossy(&listed.stderr)
+    );
+    let stderr = String::from_utf8_lossy(&pushed.stderr).replace(TOKEN, "<token>");
+    assert!(!pushed.status.success(), "the push went through: {stderr}");
+    assert!(
+        stderr.contains("403"),
+        "refused for another reason: {stderr}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_token_gh_token_issued_is_redacted_from_a_pr_body_the_conductor_sends() {
+    use crate::ports::github::GitHub;
+    use crate::ports::github::live::stub::{Stub, reply};
+    use crate::ports::github::live::tests::key_file;
+    use crate::ports::github::redact::{Redacting, Redactor};
+    const SCOPED: &str = "ghs_scopedTokenForTheLane0123456789";
+    // The first token is the scoped one; the conductor's own is another.
+    let minted = AtomicUsize::new(0);
+    let stub = Stub::serve(move |line| match line {
+        "GET /repos/example/widgets/installation" => {
+            reply("", 200, r#"{"id": 42, "app_slug": "agents"}"#)
+        }
+        "POST /app/installations/42/access_tokens" => {
+            let token = match minted.fetch_add(1, Ordering::SeqCst) {
+                0 => SCOPED,
+                _ => "ghs_theConductorsOwnToken0123456789",
+            };
+            let body = json!({"token": token, "expires_at": "2099-01-01T00:00:00Z"});
+            reply("", 201, &body.to_string())
+        }
+        _ => reply("", 200, "{}"),
+    });
+    let dir = crate::testing::temp_path("gh-redact");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let key = key_file("server-gh-redact");
+    let text = crate::config::testing::text("yard.db")
+        .replacen(
+            "api = \"https://api.github.com\"",
+            &format!("api = {:?}", stub.url),
+            1,
+        )
+        .replacen("\"keys/agents.pem\"", &format!("{key:?}"), 1);
+    let config = Config::parse(&text, &dir).unwrap();
+    let lane = actor::Actor::Identity("lane:t-1".to_string());
+    // yardd's one cache: `gh-token` and every conductor pass share it.
+    let tokens = Shared::new(1).tokens.clone();
+
+    let output = gh_token(&config, &lane, "example/widgets", false, false, &tokens).unwrap();
+    assert_eq!(output.text, SCOPED);
+
+    // A pass's adapter, wrapped in the redactor `run_pass` builds.
+    let conductor = crate::cli::live_github(&config, "main", &tokens).unwrap();
+    let redactor = Redactor::from_config(&config, Box::new(|_| false));
+    let github = Redacting {
+        github: &conductor,
+        redactor: &redactor,
+    };
+    github
+        .set_pr_body(
+            "example/widgets",
+            crate::types::PrNumber(7),
+            &format!("the job used {SCOPED} to push"),
+        )
+        .unwrap();
+
+    let sent = stub.sent();
+    let patch = sent
+        .iter()
+        .find(|sent| sent.line == "PATCH /repos/example/widgets/pulls/7")
+        .unwrap();
+    let body: Value = serde_json::from_str(&patch.body).unwrap();
+    assert_eq!(body["body"], "the job used [redacted] to push");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_refused_or_unconfigured_gh_token_request_still_leaves_a_row() {
+    let dir = crate::testing::temp_path("gh-refused");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let text = crate::config::testing::text("yard.db");
+    let config = Config::parse(&text, &dir).unwrap();
+    let surveyor = actor::Actor::Identity("surveyor".to_string());
+    let lane = actor::Actor::Identity("lane:t-1".to_string());
+
+    assert!(
+        gh_token(
+            &config,
+            &surveyor,
+            "example/widgets",
+            false,
+            false,
+            &TokenCache::default()
+        )
+        .is_err()
+    );
+    assert!(
+        gh_token(
+            &config,
+            &lane,
+            "example/unknown",
+            false,
+            false,
+            &TokenCache::default()
+        )
+        .is_err()
+    );
+
+    let store =
+        Store::open_configured(&config, Arc::new(crate::ports::clock::SystemClock)).unwrap();
+    let rows: Vec<_> = store
+        .github_calls(crate::types::Timestamp(0))
+        .unwrap()
+        .into_iter()
+        .map(|(_, call)| (call.actor, call.route, call.outcome))
+        .collect();
+    let row = |actor: &str, repo: &str, outcome: &str| {
+        (
+            Some(actor.to_string()),
+            repo.to_string(),
+            Some(outcome.to_string()),
+        )
+    };
+    assert_eq!(
+        rows,
+        [
+            row("surveyor", "example/widgets", "refused"),
+            row("lane:t-1", "example/unknown", "unconfigured"),
+        ]
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A lane or a caller with no token is refused an import under `off` and
+/// `warn`; a role and admin are admitted.
+#[test]
+fn the_import_refuses_a_lane_and_a_stranger_under_off_and_warn() {
+    use crate::conductor::ConductorError;
+    use crate::ports::github::BaseCi;
+    struct NoLanes;
+    impl Lanes for NoLanes {
+        fn pass(
+            &self,
+            _: crate::types::TicketId,
+            _: &Shared,
+        ) -> Result<crate::conductor::Report, ConductorError> {
+            unreachable!("no pass")
+        }
+        fn main_ci(&self, _: &str) -> Result<BaseCi, ConductorError> {
+            Ok(BaseCi::Green)
+        }
+        fn adopt(
+            &self,
+            _: crate::types::TicketId,
+            _: &str,
+            _: &str,
+            _: bool,
+        ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
+            unreachable!("no adoption")
+        }
+    }
+    let command = crate::cli::Cli::try_parse_from([
+        "yard",
+        "--config",
+        "c",
+        "import",
+        "github",
+        "example/widgets",
+        "--dry-run",
+    ])
+    .unwrap()
+    .command;
+    for enforce in ["off", "warn"] {
+        let text = crate::config::testing::text("yard.db").replacen(
+            "enforce = \"off\"",
+            &format!("enforce = \"{enforce}\""),
+            1,
+        );
+        let config = Config::parse(&text, std::path::Path::new("")).unwrap();
+        let server = Server {
+            config: config.into(),
+            clock: Arc::new(crate::ports::clock::fake::FakeClock::new(
+                crate::types::Timestamp(0),
+            )),
+            lanes: Arc::new(NoLanes),
+            shared: Arc::new(Shared::new(1)),
+            request_timeout: Duration::from_secs(1),
+            response_timeout: Duration::from_secs(1),
+        };
+        let caller = |actor| actor::Caller {
+            actor,
+            token: actor::Presented::None,
+        };
+        let identity = |name: &str| caller(actor::Actor::Identity(name.to_string()));
+        let admit = |who: actor::Caller| server.admit(&command, "", &who);
+        assert!(admit(identity("lane:t-1")).is_err());
+        assert!(admit(caller(actor::Actor::Uid(501))).is_err());
+        assert!(admit(identity("role:surveyor")).is_ok());
+        assert!(admit(caller(actor::Actor::Admin)).is_ok());
+    }
+}
+
+#[test]
+fn a_post_names_its_sender_so_warn_logs_a_mismatch() {
+    let cli = crate::cli::Cli::try_parse_from([
+        "yard", "--config", "c", "post", "--from", "surveyor", "--to", "all", "--kind", "note",
+        "--text", "x",
+    ])
+    .unwrap();
+    assert_eq!(claimed_name(&cli.command), Some("surveyor"));
+}
+
+/// A server on the test config that runs no pass and has no store to read.
+fn quiet_server() -> Server {
+    use crate::conductor::ConductorError;
+    struct NoLanes;
+    impl Lanes for NoLanes {
+        fn pass(
+            &self,
+            _: crate::types::TicketId,
+            _: &Shared,
+        ) -> Result<crate::conductor::Report, ConductorError> {
+            unreachable!("no pass")
+        }
+        fn main_ci(&self, _: &str) -> Result<crate::ports::github::BaseCi, ConductorError> {
+            unreachable!("no main")
+        }
+        fn adopt(
+            &self,
+            _: crate::types::TicketId,
+            _: &str,
+            _: &str,
+            _: bool,
+        ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
+            unreachable!("no adoption")
+        }
+    }
+    let text = crate::config::testing::text("yard.db");
+    let config = Config::parse(&text, std::path::Path::new("")).unwrap();
+    Server {
+        config: config.into(),
+        clock: Arc::new(crate::ports::clock::fake::FakeClock::new(
+            crate::types::Timestamp(0),
+        )),
+        lanes: Arc::new(NoLanes),
+        shared: Arc::new(Shared::new(1)),
+        request_timeout: Duration::from_secs(1),
+        response_timeout: Duration::from_secs(1),
+    }
+}
+
+/// t-825: a request that is not JSON is answered with the error and logged
+/// as from `unix`, the peer's name before any token is read.
+#[test]
+fn a_bad_request_on_the_socket_is_answered_and_logged() {
+    use std::io::Write;
+    let server = quiet_server();
+    let (mut client, ours) = UnixStream::pair().unwrap();
+    client.write_all(b"not json\n").unwrap();
+    server.connection(ours);
+    let mut answer = String::new();
+    std::io::BufReader::new(client)
+        .read_line(&mut answer)
+        .unwrap();
+    assert!(answer.contains("bad request: "), "{answer}");
+    let lines = server.shared.drops.lines();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(
+        lines[0].starts_with("yardd: dropped unix: bad request: "),
+        "{lines:?}"
+    );
+}
+
+/// t-825: a command admission refuses is logged with the caller's name,
+/// after `unix` on the socket and after the address on the network.
+#[test]
+fn an_admission_refusal_names_the_caller_and_where_from() {
+    let server = quiet_server();
+    let command = crate::cli::Cli::try_parse_from([
+        "yard",
+        "--config",
+        "c",
+        "import",
+        "github",
+        "example/widgets",
+        "--dry-run",
+    ])
+    .unwrap()
+    .command;
+    let request = Request {
+        command,
+        stdin: String::new(),
+        token: None,
+    };
+    let lane = || {
+        Ok(actor::Caller {
+            actor: actor::Actor::Identity("lane:t-1".to_string()),
+            token: actor::Presented::None,
+        })
+    };
+    let socket = server.respond_as(&request, lane(), None, &mut || false);
+    assert!(matches!(socket, Response::Error(_)), "{socket:?}");
+    let network = server.respond_as(&request, lane(), Some("10.0.0.5:4242"), &mut || false);
+    assert!(matches!(network, Response::Error(_)), "{network:?}");
+    let lines = server.shared.drops.lines();
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert!(lines[0].starts_with("yardd: dropped unix (lane:t-1): refused import: "));
+    assert!(lines[1].starts_with("yardd: dropped 10.0.0.5 (lane:t-1): refused import: "));
+}
+
+/// t-825: a request whose caller cannot be resolved (here a store that
+/// cannot be read) is refused and logged as from `unix`, with the reason.
+#[test]
+fn an_unresolved_caller_is_logged() {
+    let server = quiet_server();
+    let command = crate::cli::Cli::try_parse_from(["yard", "--config", "c", "status"])
+        .unwrap()
+        .command;
+    let request = Request {
+        command,
+        stdin: String::new(),
+        token: None,
+    };
+    let error = crate::cli::CliError::UnknownHost("down".to_string());
+    let response = server.respond_as(&request, Err(error), None, &mut || false);
+    assert!(matches!(response, Response::Error(_)), "{response:?}");
+    let lines = server.shared.drops.lines();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(
+        lines[0].starts_with("yardd: dropped unix: refused "),
+        "{lines:?}"
+    );
+}
+
+/// t-825: a connection past the cap on the socket is answered busy and
+/// logged, once a window.
+#[test]
+fn a_connection_past_the_cap_on_the_socket_is_answered_busy_and_logged() {
+    use std::io::Read;
+    let mut server = quiet_server();
+    server.request_timeout = Duration::from_secs(30);
+    let shared = server.shared.clone();
+    let dir = crate::testing::temp_path("socket-cap");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("yardd.sock");
+    let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+    std::thread::spawn(move || server.serve(listener));
+    let held: Vec<UnixStream> = (0..MAX_CONNECTIONS)
+        .map(|_| UnixStream::connect(&path).unwrap())
+        .collect();
+    // The accept loop counts a connection before it takes the next, so by
+    // the time one past the cap is answered, the others are open.
+    for _ in 0..2 {
+        let mut over = UnixStream::connect(&path).unwrap();
+        over.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let mut answer = String::new();
+        over.read_to_string(&mut answer).unwrap();
+        assert!(answer.contains("connections open; try again"), "{answer}");
+    }
+    let lines = shared.drops.lines();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(
+        lines[0].starts_with("yardd: dropped unix: 128 connections are open; answered busy"),
+        "{lines:?}"
+    );
+    shared.drops.skip(crate::service::drops::WINDOW);
+    let mut over = UnixStream::connect(&path).unwrap();
+    over.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let mut answer = String::new();
+    over.read_to_string(&mut answer).unwrap();
+    let lines = shared.drops.lines();
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert!(lines[1].contains(" (1 more since "), "{lines:?}");
+    drop(held);
+    let _ = std::fs::remove_dir_all(&dir);
+}

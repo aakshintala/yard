@@ -6,6 +6,7 @@
   "from": "owner",
   "to": "surveyor",
   "ticket": null,
+  "ticket_repo": null,
   "label": "identities",
   "keep_list": false,
   "title": "Which answer wins",
@@ -15,11 +16,9 @@
   "last": "Good.",
   "closed_at": null,
   "closed_by": null,
-  "muted": true,
   "work": "identities",
   "headline": null,
-  "members": [
-    "owner",
+  "subscribers": [
     "coordinator"
   ],
   "root_tags": [],
@@ -42,8 +41,8 @@
       "card_answer": null,
       "headline": null,
       "tags": [],
-      "cc": [],
       "reply_to": null,
+      "repo": null,
       "quote": null,
       "question": null,
       "answered": null,
@@ -66,8 +65,8 @@
       "card_answer": null,
       "headline": "Merged. Your latest answer holds, wherever you gave it.",
       "tags": [],
-      "cc": [],
       "reply_to": null,
+      "repo": null,
       "quote": null,
       "question": null,
       "answered": null,
@@ -90,8 +89,8 @@
       "card_answer": null,
       "headline": null,
       "tags": [],
-      "cc": [],
       "reply_to": 75,
+      "repo": null,
       "quote": {
         "id": 75,
         "sender": "owner",
@@ -120,6 +119,7 @@
   "reading": [],
   "root_text": "If I answer in two places, which counts?",
   "root_more": false,
+  "root_files": [],
   "repliers": [
     "coordinator"
   ],

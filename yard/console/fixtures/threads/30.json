@@ -6,6 +6,7 @@
   "from": "owner",
   "to": "surveyor",
   "ticket": null,
+  "ticket_repo": null,
   "label": "fiber-cutover",
   "keep_list": false,
   "title": "Moving the merge queue to the box",
@@ -18,10 +19,9 @@
   "last": "A third slower is fine for a week. Go ahead, @flywheel.",
   "closed_at": null,
   "closed_by": null,
-  "muted": false,
   "work": "fiber-cutover",
   "headline": null,
-  "members": [
+  "subscribers": [
     "owner",
     "surveyor",
     "flywheel",
@@ -49,8 +49,8 @@
       "card_answer": null,
       "headline": null,
       "tags": [],
-      "cc": [],
       "reply_to": null,
+      "repo": null,
       "quote": null,
       "question": null,
       "answered": null,
@@ -78,8 +78,8 @@
       "card_answer": null,
       "headline": "Surveyor put this in Fiber cutover and added flywheel.",
       "tags": [],
-      "cc": [],
       "reply_to": null,
+      "repo": null,
       "quote": null,
       "question": null,
       "answered": null,
@@ -102,8 +102,8 @@
       "card_answer": null,
       "headline": "The box can take the queue, but it has 2 workers to the Mac's 6, so merges would be about a third slower.",
       "tags": [],
-      "cc": [],
       "reply_to": null,
+      "repo": null,
       "quote": null,
       "question": null,
       "answered": null,
@@ -126,8 +126,8 @@
       "card_answer": null,
       "headline": "Flywheel recorded your answer: \"Install it on the box. Then restart the queue, and tell me when the first lane has picked up a ticket from the new…",
       "tags": [],
-      "cc": [],
       "reply_to": null,
+      "repo": null,
       "quote": null,
       "question": null,
       "answered": null,
@@ -150,8 +150,8 @@
       "card_answer": null,
       "headline": "Move the queue now, or after the third box worker?",
       "tags": [],
-      "cc": [],
       "reply_to": 30,
+      "repo": null,
       "quote": null,
       "question": {
         "context": [
@@ -203,8 +203,8 @@
       "card_answer": null,
       "headline": "A, move now. The box's disk is fast enough that 2 workers keep up with a normal day.",
       "tags": [],
-      "cc": [],
       "reply_to": 34,
+      "repo": null,
       "quote": null,
       "question": null,
       "answered": null,
@@ -227,8 +227,8 @@
       "card_answer": null,
       "headline": "Switchyard copied in design.",
       "tags": [],
-      "cc": [],
       "reply_to": null,
+      "repo": null,
       "quote": null,
       "question": null,
       "answered": null,
@@ -251,10 +251,8 @@
       "card_answer": null,
       "headline": "Two merges failed on the box last week for the same reason as the socket test. I'll hold fiber merges during the move.",
       "tags": [],
-      "cc": [
-        "design"
-      ],
       "reply_to": null,
+      "repo": null,
       "quote": {
         "id": 32,
         "sender": "flywheel",
@@ -284,10 +282,8 @@
         "flywheel",
         "coordinator"
       ],
-      "cc": [
-        "design"
-      ],
       "reply_to": 32,
+      "repo": null,
       "quote": {
         "id": 32,
         "sender": "flywheel",
@@ -326,6 +322,7 @@
   ],
   "root_text": "Can the merge queue run on the box now, or is the box still too small?",
   "root_more": false,
+  "root_files": [],
   "repliers": [
     "coordinator",
     "switchyard",

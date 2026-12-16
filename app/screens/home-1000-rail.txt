@@ -4,7 +4,7 @@ home-status "Design has no daily budget: 3 posts to it since 09:50 started nothi
 side-search "" 16 95 268 32 bg=#e0e0e0 ink=#606060 label="Search"
 - "Search" 28 101 209 20 bg=#e0e0e0 ink=#606060
 - "⌘K" 247 105 25 12 bg=#e0e0e0 ink=#808080
-home-list "" 0 135 300 592 bg=#e0e0e0 ink=#202020
+home-list "" 0 135 300 556 bg=#e0e0e0 ink=#202020
 needs-you "" 0 135 300 36 bg=#e0e0e0 ink=#806000 label="Needs you"
 - "Needs you" 16 143 251 20 bg=#e0e0e0 ink=#806000
 - "3" 277 147 7 12 bg=#e0e0e0 ink=#806000
@@ -31,13 +31,17 @@ needs-you "" 0 135 300 36 bg=#e0e0e0 ink=#806000 label="Needs you"
 - "Release notes" 48 577 236 20 bg=#e0e0e0 ink=#202020
 - "≈" 16 613 22 20 bg=#e0e0e0 ink=#808080
 - "Flaky tests" 48 613 236 20 bg=#e0e0e0 ink=#202020
+side-tickets "" 0 692 300 36 bg=#e0e0e0 ink=#202020 label="Tickets"
+- "Tickets" 16 700 44 20 bg=#e0e0e0 ink=#202020
 side-system "" 0 728 300 36 bg=#e0e0e0 ink=#202020 label="System"
 - "System" 16 736 46 20 bg=#e0e0e0 ink=#202020
 side-settings "" 0 764 300 36 bg=#e0e0e0 ink=#202020 label="Settings"
 - "Settings" 16 772 50 20 bg=#e0e0e0 ink=#202020
 main "" 300 28 700 772 bg=#e0e0e0 ink=#202020
 needs "" 300 28 700 772 bg=#e0e0e0 ink=#202020
+dismiss-alerts "" 873 40 111 24 bg=#e0e0e0 ink=#e0e0e0 label="Dismiss alerts"
 needs-recorded "" 300 76 700 36 bg=#e0e0e0 ink=#202020 label="An answer a role recorded in your name waits for you to confirm."
+dismiss-215 "" 912 225 72 24 bg=#e0e0e0 ink=#202020 label="Dismiss"
 rail "" 300 28 700 772 bg=#e0e0e0 ink=#202020
 thread "" 300 28 700 772 bg=#e0e0e0 ink=#202020
 thread-bar "" 300 28 700 48 bg=#e0e0e0 ink=#202020
@@ -52,8 +56,8 @@ thread-top "" 316 -144 668 16 empty
 - "12:10" 434 -84 26 12 empty
 - "Asks you" 366 -54 606 12 empty
 - "Create the 22 eval repos now?" 366 -34 606 20 empty
-- "•" 366 -6 10 22 bg=#e0e0e0 ink=#e0e0e0
-- "The eval needs one private repo per task, 22 in all." 382 -6 590 22 bg=#e0e0e0 ink=#e0e0e0
+- "•" 366 -6 10 22 cut by the top
+- "The eval needs one private repo per task, 22 in all." 382 -6 590 22 cut by the top
 - "•" 366 25 10 22 bg=#e0e0e0 ink=#e0e0e0
 - "Each repo is empty until a run writes to it." 382 25 590 22 bg=#e0e0e0 ink=#202020
 - "A" 372 59 8 12 bg=#e0e0e0 ink=#e0e0e0

@@ -1,0 +1,1079 @@
+//! The live runner's own steps: lane tokens, job dirs and inputs, the
+//! commands that start supervisors, waiting on them, and a check's rerun
+//! and base runs.
+
+use super::*;
+
+impl LiveJobRunner {
+    pub fn new(config: LiveConfig) -> LiveJobRunner {
+        let mut git = LiveGit::new(config.clones.clone(), config.worktrees.clone());
+        git.yard = Some(crate::ports::git::live::cli_binary(&config.yard));
+        git.credential_config = config.credential_config.clone();
+        git.credential_socket = config.own_uid_sends;
+        git.url = config.url.clone();
+        git.token = config.token.clone();
+        LiveJobRunner {
+            config,
+            git,
+            tokens: Tokens::default(),
+            through_tool: false,
+            send_mid_run: true,
+            build_threads: None,
+            sccache_wait: super::sccache::START_WAIT,
+            #[cfg(test)]
+            sample_every: None,
+        }
+    }
+
+    /// This runner with `wait` as the limit on each detached sccache
+    /// command before a job: a test's hung probe ends sooner, and a test on a
+    /// loaded machine gives its probe longer.
+    #[cfg(test)]
+    pub(crate) fn with_sccache_wait(mut self, wait: Duration) -> LiveJobRunner {
+        self.sccache_wait = wait;
+        self
+    }
+
+    /// This runner with its supervisors sampling a build's memory every
+    /// `every` rather than every second.
+    #[cfg(test)]
+    pub(crate) fn with_sample_every(mut self, every: Duration) -> LiveJobRunner {
+        self.sample_every = Some(every);
+        self
+    }
+
+    /// This runner with `[hosts.<name>] build_threads` as given, for a host
+    /// that runs in `yardd` (repos.md, Amendment 2026-12-12).
+    pub fn with_build_threads(mut self, build_threads: Option<u32>) -> LiveJobRunner {
+        self.build_threads = build_threads;
+        self
+    }
+
+    /// This runner with `[hosts.<name>] send_mid_run` as given: false
+    /// answers every `send` `ended` (`docs/design/harness.md` section 2).
+    pub fn with_send_mid_run(mut self, send_mid_run: bool) -> LiveJobRunner {
+        self.send_mid_run = send_mid_run;
+        self
+    }
+
+    /// This runner with `[hosts.<name>] test_threads` as given, for a host
+    /// that runs in `yardd` (worker.md section 6c).
+    pub fn with_test_threads(mut self, test_threads: u32) -> LiveJobRunner {
+        self.config.test_threads = test_threads;
+        self
+    }
+
+    /// This runner for `yardd`: its jobs end through `yard job end`.
+    pub fn through_tool(mut self) -> LiveJobRunner {
+        self.through_tool = true;
+        self
+    }
+
+    /// This runner sharing `tokens` with others, so a runner made to wait on a
+    /// check finds the token the one that launched it was given.
+    pub fn with_tokens(mut self, tokens: Tokens) -> LiveJobRunner {
+        self.tokens = tokens;
+        self
+    }
+
+    /// `command` with `YARD_TOKEN` set to `token`, or removed when there is
+    /// none, so a `check_env` that names it passes on nothing of yardd's.
+    /// With a token, [`Self::reach_as_lane`] too.
+    pub(super) fn with_lane_token(
+        &self,
+        mut command: Command,
+        token: Option<&LaneToken>,
+    ) -> Result<Command, PortError> {
+        match token {
+            Some(token) => {
+                command.env("YARD_TOKEN", &token.0);
+                self.reach_as_lane(&mut command)?;
+            }
+            None => {
+                command.env_remove("YARD_TOKEN");
+            }
+        };
+        Ok(command)
+    }
+
+    /// Point a job that carries a lane token at `yardd`'s network API
+    /// (`YARD_URL`, no `YARD_CONFIG`), so its `yard` reaches `yardd` as the
+    /// lane whatever `yardd`'s own environment holds. With no address in
+    /// the config this fails with the reason, and the job does not start.
+    pub(super) fn reach_as_lane(&self, command: &mut Command) -> Result<(), PortError> {
+        if let Some(url) = self.api_url()? {
+            reach_at(command, url);
+        }
+        Ok(())
+    }
+
+    /// The network API address a lane job gets: `None` on a worker, an
+    /// error when `yardd`'s config gives none.
+    pub(super) fn api_url(&self) -> Result<Option<&str>, PortError> {
+        match &self.config.api_url {
+            None => Ok(None),
+            Some(Ok(url)) => Ok(Some(url)),
+            Some(Err(why)) => Err(failed(why.clone())),
+        }
+    }
+
+    pub(super) fn forget_token(&self, key: &str) {
+        let mut tokens = self.tokens.lock().unwrap_or_else(PoisonError::into_inner);
+        tokens.remove(key);
+    }
+
+    /// The git adapter as lane `key`'s: with the token its check was
+    /// launched with, which this runner keeps for the check's base run. A
+    /// runner rebuilt to wait on the check has none of its own.
+    pub(super) fn git_for(&self, key: &str) -> LiveGit {
+        let mut git = self.git.clone();
+        if let Some(token) = self.lane_token(key) {
+            git.token = Some(token.0);
+        }
+        git
+    }
+
+    /// Whether the job under `key` was launched with a lane token this
+    /// runner no longer holds: it restarted since, and tokens are never on
+    /// disk.
+    pub(super) fn lost_token(&self, key: &str) -> bool {
+        self.dir(key).join(TOKENED).exists() && self.lane_token(key).is_none()
+    }
+
+    pub(super) fn lane_token(&self, key: &str) -> Option<LaneToken> {
+        let tokens = self.tokens.lock().unwrap_or_else(PoisonError::into_inner);
+        tokens.get(key).cloned()
+    }
+
+    /// The root of the job dirs.
+    pub fn state(&self) -> &Path {
+        &self.config.state
+    }
+
+    /// The `PATH` model jobs and the check run with.
+    pub fn path(&self) -> &std::ffi::OsStr {
+        &self.config.path
+    }
+
+    pub(super) fn dir(&self, key: &str) -> PathBuf {
+        self.config.state.join(key)
+    }
+
+    pub(super) fn kind(&self, key: &str) -> Result<JobKind, PortError> {
+        let path = self.dir(key).join("kind");
+        let text = read(&path)?.ok_or_else(|| failed(format!("no job under key {key}")))?;
+        serde_json::from_value(Value::String(text.trim().to_string()))
+            .map_err(|_| failed(format!("{}: not a job kind: {text}", path.display())))
+    }
+
+    /// The pick over the list of `spec`'s kind at its tier. `None` for a
+    /// kind with no list.
+    pub(super) fn pick_entry(&self, spec: &JobSpec) -> Option<Pick> {
+        self.pick_refusing(spec, &self.config.harness.refuse)
+    }
+
+    /// The pick as on a host that refuses the harnesses `refused`: an entry
+    /// whose harness it refuses is passed over, with that reason.
+    pub fn pick_refusing(&self, spec: &JobSpec, refused: &[String]) -> Option<Pick> {
+        // A pipeline node's `models` names the step whose list the job walks.
+        let key = spec.models.unwrap_or(spec.kind);
+        let lists = |tier| self.config.models.get(&(key, tier)).map(Vec::as_slice);
+        let (list, spec) = super::super::pin::walked(spec, lists)?;
+        Some(pick_refused(&list, &spec, |entry| {
+            let harness = self.config.harness.serving(&entry.model)?;
+            refused.contains(&harness.name).then_some(harness.name)
+        }))
+    }
+
+    /// The `--model` argument for `spec`'s job: the picked entry, or why
+    /// none may run.
+    pub(super) fn model(&self, spec: &JobSpec, refused: &[String]) -> Result<String, PortError> {
+        let (kind, tier) = (spec.kind, spec.tier);
+        match self.pick_refusing(spec, refused) {
+            None => Err(failed(format!(
+                "no model configured for {kind} jobs at tier {tier}"
+            ))),
+            Some(Pick {
+                chosen: Some(entry),
+                ..
+            }) => Ok(entry.model),
+            Some(Pick { skipped, .. }) => Err(failed(unusable(kind, tier, &skipped))),
+        }
+    }
+
+    /// Write the job's inputs once: into a temp dir beside the job dir,
+    /// renamed into place whole. When another runner's rename got there
+    /// first, its inputs stand and this one's are dropped.
+    #[cfg(test)]
+    pub(super) fn write_inputs(&self, key: &str, spec: &JobSpec) -> Result<(), PortError> {
+        let order = self.prepare(spec)?;
+        self.write_order(key, &order)
+    }
+
+    pub(super) fn write_order(&self, key: &str, order: &Order) -> Result<(), PortError> {
+        self.write_dir(key, |temp| fill_inputs(temp, order))
+    }
+
+    /// Write a job dir once: `fill` writes its files into a new temp dir
+    /// beside it, which is renamed into place whole.
+    pub(super) fn write_dir(
+        &self,
+        key: &str,
+        fill: impl FnOnce(&Path) -> Result<(), PortError>,
+    ) -> Result<(), PortError> {
+        static COUNT: AtomicUsize = AtomicUsize::new(0);
+        let state = &self.config.state;
+        fs::create_dir_all(state).map_err(io_failed(state))?;
+        // Keys hold no `.`, so this never names a job dir.
+        let n = COUNT.fetch_add(1, Ordering::Relaxed);
+        let temp = state.join(format!(".{key}.{}.{n}.tmp", std::process::id()));
+        let written = fs::create_dir(&temp)
+            .map_err(io_failed(&temp))
+            .and_then(|()| fill(&temp));
+        let dir = self.dir(key);
+        let renamed = written.and_then(|()| match fs::rename(&temp, &dir) {
+            Err(_) if dir.join("kind").is_file() => Ok(()),
+            renamed => renamed.map_err(io_failed(&dir)),
+        });
+        let _ = supervise::remove_tree(&temp);
+        renamed
+    }
+
+    /// `yard supervise` for the job dir `dir`, held to the host's lease when
+    /// the config names one.
+    pub(super) fn supervisor(&self, dir: &Path) -> Command {
+        let mut command = supervise::command(&self.config.yard, dir);
+        #[cfg(test)]
+        if let Some(every) = self.sample_every {
+            let ms = every.as_millis().max(1);
+            command.arg("--sample-every-ms").arg(ms.to_string());
+        }
+        if let Some((lease, every)) = &self.config.lease {
+            command.arg("--lease").arg(lease);
+            if *every != supervise::LEASE_CHECK {
+                let ms = every.as_millis().max(1);
+                command.arg("--lease-check-ms").arg(ms.to_string());
+            }
+        }
+        command
+    }
+
+    /// The supervisor command for a model job: `yard supervise --builtin`,
+    /// which starts and holds the order's harness itself.
+    pub(super) fn model_command(
+        &self,
+        kind: JobKind,
+        dir: &Path,
+        order: &Order,
+    ) -> Result<Command, PortError> {
+        if order.model.is_none() {
+            return Err(failed(format!("the order for a {kind} job names no model")));
+        }
+        harness_of(order)?;
+        let mut command = self.supervisor(dir);
+        if let Some(limit) = order.job_timeout_ms {
+            command.arg("--job-timeout-ms").arg(limit.to_string());
+        }
+        // The supervisor reads the order and the resumed job's session from
+        // the job dirs itself.
+        if let Some(from) = &order.resume {
+            self.resumable_id(from)?;
+        }
+        command.arg("--builtin");
+        if self.config.own_uid_sends {
+            command.arg("--own-uid-sends");
+        }
+        if let (Some(sends), Some(key)) = (&self.config.send_dir, dir.file_name()) {
+            command.arg("--send-socket").arg(sends.join(key));
+        }
+        command.env("PATH", &self.config.path);
+        self.git_env(&mut command)?;
+        // As `model_job_env` does for the sccache start: a test's job takes
+        // its wrapper from its cargo config or its order, not its caller.
+        #[cfg(test)]
+        for name in super::sccache::CALLER_WRAPPER_NAMES {
+            command.env_remove(name);
+        }
+        for (name, value) in &order.env {
+            command.env(name, value);
+        }
+        // The host's limit on one `cargo test`, not a default: it is set
+        // last, over the order's and the host's own value.
+        if kind != JobKind::Activation && self.config.test_threads > 0 {
+            command.env("RUST_TEST_THREADS", self.config.test_threads.to_string());
+        }
+        let skills = order.tools.as_ref().map_or(&[][..], |tools| &tools.skills);
+        self.tools_env(&mut command, dir, skills);
+        Ok(command)
+    }
+
+    /// Point `command` at the tools of the job whose dir is `dir`, when it
+    /// has a [`TOOLS_LINK`]: `<link>/bin` first on `PATH`, `YARD_TOOLS` at the
+    /// link, no `.pyc` written into the version, and each of `skills` at
+    /// `<link>/skills`. Every path goes through the link, so a script a job
+    /// runs later finds the version the link names then.
+    pub(super) fn tools_env(&self, command: &mut Command, dir: &Path, skills: &[String]) {
+        let link = dir.join(TOOLS_LINK);
+        if fs::symlink_metadata(&link).is_err() {
+            return;
+        }
+        let paths =
+            std::iter::once(link.join("bin")).chain(std::env::split_paths(&self.config.path));
+        if let Ok(path) = std::env::join_paths(paths) {
+            command.env("PATH", path);
+        }
+        command
+            .env("YARD_TOOLS", &link)
+            .env("PYTHONDONTWRITEBYTECODE", "1");
+        for name in skills {
+            command.env(name, link.join("skills"));
+        }
+    }
+
+    /// The supervisor command for a check run in `cwd`: `/bin/sh` with `shell`
+    /// as its arguments, a clean environment and a per-job `TMPDIR` the
+    /// supervisor makes and removes.
+    /// A base run's command: this runner's check settings, under the base
+    /// run's own timeout.
+    pub(super) fn base_command(
+        &self,
+        key: &str,
+        dir: &Path,
+        cwd: &Path,
+        shell: &[String],
+        check: &CheckOrder,
+    ) -> Result<Command, PortError> {
+        let mut order = check.clone();
+        order.check_timeout_ms = order.base_timeout_ms.unwrap_or(order.check_timeout_ms);
+        self.check_command_for(key, dir, cwd, shell, &order)
+    }
+
+    pub(super) fn check_command_for(
+        &self,
+        key: &str,
+        dir: &Path,
+        cwd: &Path,
+        shell: &[String],
+        check: &CheckOrder,
+    ) -> Result<Command, PortError> {
+        let tmp = self.config.check_tmp.join(key);
+        let mut command = self.supervisor(dir);
+        command
+            .arg("--cwd")
+            .arg(cwd)
+            .arg("--tmp")
+            .arg(&tmp)
+            .arg("--timeout-ms")
+            .arg(check.check_timeout_ms.to_string())
+            .arg("--merge-stderr");
+        if let Some(report) = &check.test_report {
+            command.arg("--test-report").arg(report);
+        }
+        command.env_clear();
+        let names = CHECK_ENV
+            .into_iter()
+            .chain(check.check_env.iter().map(String::as_str));
+        for (name, value) in check_env_values(names, &self.config.path) {
+            command.env(name, value);
+        }
+        let cores = std::thread::available_parallelism().map_or(1, |cores| cores.get());
+        for (name, value) in build_share(check, cores) {
+            command.env(name, value);
+        }
+        command.env("TMPDIR", &tmp);
+        // The checkout the check runs in (a slot's, not the lane's), for
+        // the form check of a `yard job end` it runs. Canonical, so it is
+        // the path `pwd` prints there even with a link above it (`/tmp` on
+        // macOS).
+        let worktree = fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
+        command.env("YARD_WORKTREE", worktree);
+        self.git_env(&mut command)?;
+        command.args(["--", "/bin/sh"]);
+        // A cargo that finds no sccache server starts one inside this run's
+        // group, which a stop kills, and with this run's `TMPDIR`, which is
+        // removed when it ends: so the shared server is started first,
+        // outside the run (`sccache.rs`).
+        self.start_sccache(cwd, &self.check_job_env(&check.check_env))?;
+        command.args(shell);
+        Ok(command)
+    }
+
+    /// Give a job what every git process yard starts gets: yard's own git
+    /// config in place of the host's, and on another host the network API
+    /// and the lane's token in place of a config path.
+    pub(super) fn git_env(&self, command: &mut Command) -> Result<(), PortError> {
+        for (name, value) in self.git.env()? {
+            match value {
+                Some(value) => command.env(name, value),
+                None => command.env_remove(name),
+            };
+        }
+        Ok(())
+    }
+
+    /// Start the supervisor and return once it holds the job's lock, or
+    /// another supervisor does.
+    pub(super) fn spawn_supervisor(
+        &self,
+        dir: &Path,
+        mut command: Command,
+    ) -> Result<(), PortError> {
+        let log_path = dir.join("supervise.log");
+        let log = fs::File::create(&log_path).map_err(io_failed(&log_path))?;
+        let mut child = command
+            .stderr(log)
+            .spawn()
+            .map_err(|error| failed(format!("starting yard supervise: {error}")))?;
+        let lock = dir.join("lock");
+        let deadline = Instant::now() + LOCK_WAIT;
+        let outcome = loop {
+            if lock.exists() {
+                break Ok(());
+            }
+            let status = child.try_wait();
+            match status.map_err(|e| failed(format!("waiting on yard supervise: {e}")))? {
+                Some(status) if lock.exists() || status.code() == Some(LOCKED) => break Ok(()),
+                Some(status) => {
+                    let log = fs::read_to_string(&log_path).unwrap_or_default();
+                    let log = log.trim();
+                    break Err(failed(format!("yard supervise: {status}: {log}")));
+                }
+                None if Instant::now() >= deadline => {
+                    break Err(failed("yard supervise did not lock its job".to_string()));
+                }
+                None => thread::sleep(POLL / 4),
+            }
+        };
+        // Reap it when it ends, so it never lingers as a zombie of ours.
+        thread::spawn(move || child.wait());
+        outcome
+    }
+
+    /// How the supervisor recorded the job ended, waiting at most `timeout`:
+    /// `None` while it still runs. A supervisor gone with no `exit` written
+    /// is recorded as `lost`. A job is not taken as ended while its token
+    /// file is left, whether the supervisor wrote `exit` or died without it:
+    /// the removal is tried again every [`POLL`] until it works or `timeout`
+    /// is spent, and the job reads as still running meanwhile, not as a
+    /// failure.
+    pub(super) fn supervised(
+        &self,
+        key: &str,
+        timeout: Duration,
+    ) -> Result<Option<String>, PortError> {
+        let dir = self.dir(key);
+        let exit = dir.join("exit");
+        let token = dir.join(builtin::TOKEN_FILE);
+        let until = Instant::now() + timeout;
+        // `exit` is read at every poll; whether the supervisor lives, which
+        // starts `ps`, at most once a [`LIVENESS`].
+        let begun = Instant::now();
+        let mut ask_alive = AskAlive::default();
+        // Once the supervisor is found dead it stays dead: the probe is not
+        // throttled again, so a token file's removal is retried every poll.
+        let mut dead = false;
+        // Set once `end_job` has stopped the session and stopped only at the
+        // token file: a retry then tries the removal and nothing else, so no
+        // `ps` is started at each poll.
+        let mut session_stopped = false;
+        loop {
+            let kept = if let Some(ended) = read(&exit)? {
+                match builtin::remove_token(&dir) {
+                    Ok(()) => return Ok(Some(ended)),
+                    Err(error) => io_failed(&token)(error),
+                }
+            } else {
+                let lock = dir.join("lock");
+                let lock = read(&lock)?.ok_or_else(|| failed(format!("no job under key {key}")))?;
+                if lock.trim() == STOPPED {
+                    // A stop took the lock and its `exit` may not be written yet.
+                    self.end(key, &lock, "stopped", "the job was stopped")?;
+                    return Ok(Some("stopped".to_string()));
+                }
+                if !dead && (!ask_alive.due(begun.elapsed()) || alive(&lock)) {
+                    let now = Instant::now();
+                    if now >= until {
+                        return Ok(None);
+                    }
+                    thread::sleep(POLL.min(until - now));
+                    continue;
+                }
+                dead = true;
+                // It may have written `exit` just before it ended.
+                if let Some(ended) = read(&exit)? {
+                    match builtin::remove_token(&dir) {
+                        Ok(()) => return Ok(Some(ended)),
+                        Err(error) => io_failed(&token)(error),
+                    }
+                } else {
+                    match self.end_job(key, &lock, "lost", LOST_NOTE, session_stopped) {
+                        Ok(()) => return Ok(Some("lost".to_string())),
+                        Err(EndError::TokenKept(error)) => {
+                            session_stopped = true;
+                            error
+                        }
+                        Err(EndError::Other(error)) => return Err(error),
+                    }
+                }
+            };
+            let now = Instant::now();
+            if now >= until {
+                eprintln!("yard: {key} has not ended: {kept}; trying again");
+                return Ok(None);
+            }
+            thread::sleep(POLL.min(until - now));
+        }
+    }
+
+    /// Stop the supervisor's session and what it started: kill the session
+    /// and see it empty, then remove a check's temp dir. Then, unless the supervisor
+    /// wrote `exit`, record `ended` with `note`. Any step that fails is an
+    /// error and nothing is recorded.
+    ///
+    /// A `lock` a stop took (see [`supervise`]) names no supervisor and
+    /// nothing was started: only `exit` is written, as `stopped`.
+    pub(super) fn end(
+        &self,
+        key: &str,
+        lock: &str,
+        ended: &str,
+        note: &str,
+    ) -> Result<(), PortError> {
+        self.end_job(key, lock, ended, note, false)
+            .map_err(PortError::from)
+    }
+
+    /// [`Self::end`], saying whether it stopped at a token file it could not
+    /// remove: the job is then still to end, and the removal is tried again.
+    ///
+    /// `session_stopped` says an earlier call stopped the session and left
+    /// only the token file: the session is not stopped again.
+    pub(super) fn end_job(
+        &self,
+        key: &str,
+        lock: &str,
+        ended: &str,
+        note: &str,
+        session_stopped: bool,
+    ) -> Result<(), EndError> {
+        let dir = self.dir(key);
+        let exit = dir.join("exit");
+        if lock.trim() == STOPPED {
+            if read(&exit)?.is_some() {
+                return Ok(());
+            }
+            return Ok(supervise::write_atomic(&exit, STOPPED).map_err(io_failed(&exit))?);
+        }
+        let model = self.kind(key)? != JobKind::Check;
+        if model && !session_stopped && read(&exit)?.is_none() && builtin::stop(&dir) {
+            // Asked to stop, the supervisor stops its harness and records
+            // the end; its session is killed after, if it has not.
+            let until = Instant::now() + CTL_STOP_WAIT;
+            while read(&exit)?.is_none() && Instant::now() < until {
+                thread::sleep(POLL / 4);
+            }
+        }
+        // An empty lock names no supervisor: there is no session to stop.
+        if !session_stopped && read(&exit)?.is_none() && !lock.trim().is_empty() {
+            stop_session(lock)?;
+        }
+        // A model job's harness ran in the supervisor's session: nothing
+        // else to stop. A token file it left, killed before it removed it,
+        // goes with it.
+        if model {
+            builtin::remove_token(&dir)
+                .map_err(|e| EndError::TokenKept(io_failed(&dir.join(builtin::TOKEN_FILE))(e)))?;
+        }
+        if !model {
+            let tmp = self.config.check_tmp.join(key);
+            supervise::remove_tree(&tmp).map_err(io_failed(&tmp))?;
+        }
+        // The supervisor may have written `exit` just before it was stopped.
+        if read(&exit)?.is_some() {
+            return Ok(());
+        }
+        let _ = supervise::append(&dir.join("stdout"), &format!("\nyard: {note}\n"));
+        Ok(supervise::write_atomic(&exit, ended).map_err(io_failed(&exit))?)
+    }
+
+    /// The harness session id a job resuming the ended model job `key`
+    /// continues, when its stream showed one.
+    pub(super) fn resumable_id(&self, key: &str) -> Result<String, PortError> {
+        check_key(key)?;
+        let id = match self.kind(key)? {
+            JobKind::Check => None,
+            _ => builtin::session(&self.dir(key)),
+        };
+        id.ok_or_else(|| failed(format!("job {key} has no harness session to resume")))
+    }
+
+    /// The model job's record once it has ended, waiting at most `timeout`:
+    /// `None` while it runs, `Err(state)` when it is decided without one.
+    /// The record is the one its supervisor kept.
+    pub(super) fn ended_record(
+        &self,
+        key: &str,
+        timeout: Duration,
+    ) -> Result<Option<Result<Option<Value>, JobState>>, PortError> {
+        let Some(ended) = self.supervised(key, timeout)? else {
+            return Ok(None);
+        };
+        if ended.trim() != "0" {
+            return Ok(Some(Err(JobState::Failed)));
+        }
+        Ok(Some(Ok(builtin::read_record(&self.dir(key)))))
+    }
+
+    /// The lane worktree a check ran in, as its inputs recorded it.
+    pub(super) fn lane(&self, key: &str) -> Result<PathBuf, PortError> {
+        let path = self.dir(key).join("worktree");
+        let lane =
+            read(&path)?.ok_or_else(|| failed(format!("{}: no worktree", path.display())))?;
+        Ok(PathBuf::from(lane))
+    }
+
+    /// The tests a check's log names as failed. Empty when it has no log.
+    pub(crate) fn check_failed(&self, key: &str) -> Result<Vec<String>, PortError> {
+        Ok(self.check_named(key)?.0)
+    }
+
+    /// The tests a check's log names as failed (its test report, when the
+    /// repo sets `test_report`), and, when it was killed at its timeout, the
+    /// tests its log names as still running then. Each empty when it has no
+    /// log or report.
+    pub(super) fn check_named(&self, key: &str) -> Result<(Vec<String>, Vec<String>), PortError> {
+        let log = read(&self.dir(key).join("stdout"))?.unwrap_or_default();
+        let named = match (self.report(key), &self.config.failed_test_pattern) {
+            (Some(report), _) => report.failed(),
+            (None, Some(patterns)) => patterns.compile().map_err(failed)?.failed_tests(&log),
+            (None, None) => failed_tests(&log),
+        };
+        if !self.timed_out_check(key)? {
+            return Ok((named, Vec::new()));
+        }
+        let pattern = self
+            .config
+            .running_test_pattern
+            .as_deref()
+            .unwrap_or(RUNNING_TEST_PATTERN);
+        let running = FailedTestPattern::for_key("running_test_pattern", pattern)
+            .map_err(failed)?
+            .failed_tests(&log)
+            .into_iter()
+            // A test that warned and then finished before the kill (libtest's
+            // `test <name> ... ok`) is not the hang.
+            .filter(|test| {
+                !named.contains(test)
+                    && !log
+                        .lines()
+                        .any(|line| line.contains(&format!("test {test} ... ")))
+            })
+            .collect();
+        Ok((named, running))
+    }
+
+    /// The test report the run under `key` left, when the repo sets one.
+    pub(super) fn report(&self, key: &str) -> Option<Report> {
+        let _ = self.config.test_report.as_ref()?;
+        Some(Report::of_dir(&self.dir(key)))
+    }
+
+    /// What was wrong with the check's report, else its rerun's: `None` when
+    /// each that ran was read, or the repo sets none.
+    pub(super) fn report_problem(&self, key: &str) -> Result<Option<String>, PortError> {
+        let rerun = rerun_key(key);
+        let reran = read(&self.dir(&rerun).join("exit"))?.is_some();
+        let problem = |key: &str| self.report(key).and_then(|report| report.problem());
+        Ok(problem(key).or_else(|| reran.then(|| problem(&rerun)).flatten()))
+    }
+
+    /// Whether the check (or base run) under `key` was killed at its timeout.
+    pub(super) fn timed_out_check(&self, key: &str) -> Result<bool, PortError> {
+        let exit = read(&self.dir(key).join("exit"))?.unwrap_or_default();
+        Ok(CheckEnd::of(&exit) == CheckEnd::TimedOut)
+    }
+
+    /// What a failed check leaves for the rest of the failed-check path
+    /// after its rerun: the tests that failed again, and those that passed
+    /// on the rerun (flaky). A check with no rerun keeps every test its log
+    /// names. A rerun that passed leaves none failed: each test it ran by
+    /// name is flaky, and one that ran the whole check names none (the
+    /// conductor records that as the check's own flake). A rerun that failed
+    /// as a run leaves flaky each test of the check that its log shows passing
+    /// (its own `test <name> ... ok` line): a test it never reached, because
+    /// an earlier command failed first, is not shown to pass, and stays
+    /// failed. With `test_report` set, the rerun's report says which passed;
+    /// one with no readable report shows none passing. A rerun
+    /// that ended some other way (lost, timed out, stopped) leaves them all
+    /// failed. A test the rerun names failed that the first run did not goes
+    /// on beside the first run's unresolved ones. When every test is flaky
+    /// yet the rerun failed, what the rerun itself names failed goes on.
+    pub(crate) fn after_rerun(&self, key: &str) -> Result<(Vec<String>, Vec<String>), PortError> {
+        let first = self.check_failed(key)?;
+        let rerun = rerun_key(key);
+        let Some(again) = read(&self.dir(&rerun).join("exit"))? else {
+            return Ok((first, Vec::new()));
+        };
+        if again.trim() == "0" {
+            // With a report, only a test it shows passing is flaky.
+            let report = self.report(&rerun);
+            let pass = |t: &String| report.as_ref().is_none_or(|r| r.passes(t));
+            return Ok(match self.rerun_names(key)? {
+                Some(_) => (Vec::new(), first.into_iter().filter(pass).collect()),
+                None => (Vec::new(), Vec::new()),
+            });
+        }
+        if CheckEnd::of(&again) != CheckEnd::Failed {
+            return Ok((first, Vec::new()));
+        }
+        let named = self.check_failed(&rerun)?;
+        let log = read(&self.dir(&rerun).join("stdout"))?.unwrap_or_default();
+        let report = self.report(&rerun);
+        let (flaky, still): (Vec<String>, Vec<String>) = first.into_iter().partition(|test| {
+            !named.contains(test)
+                && match &report {
+                    Some(report) => report.passes(test),
+                    None => passes_in(&log, test),
+                }
+        });
+        if still.is_empty() {
+            return Ok((named, flaky));
+        }
+        // A test the rerun names that the first run did not is a failure
+        // too: it goes on beside the first run's unresolved ones.
+        let fresh: Vec<String> = named
+            .into_iter()
+            .filter(|test| !still.contains(test))
+            .collect();
+        Ok((still.into_iter().chain(fresh).collect(), flaky))
+    }
+
+    /// The tests a failed check's rerun runs by name, or `None` when it runs
+    /// the whole check: when the check's recorded order has no `check_tests`
+    /// or its log names no failed test.
+    pub(super) fn rerun_names(&self, key: &str) -> Result<Option<Vec<String>>, PortError> {
+        let names = self.check_failed(key)?;
+        let tests = self.recorded_check_order(key)?.check_tests;
+        Ok((tests.is_some() && !names.is_empty()).then_some(names))
+    }
+
+    /// The check settings the order of `key` recorded; this runner's own when
+    /// it recorded none.
+    pub(super) fn recorded_check_order(&self, key: &str) -> Result<CheckOrder, PortError> {
+        let recorded = read(&self.dir(key).join(ORDER))?;
+        let recorded = recorded.and_then(|text| serde_json::from_str::<Order>(&text).ok());
+        Ok(recorded
+            .and_then(|order| order.check)
+            .unwrap_or_else(|| self.check_order()))
+    }
+
+    /// Start a failed check's rerun, once, in the checkout the check ran in
+    /// (its slot's, or its lane's worktree) on the head it checked: its failed tests with the check's `check_tests`, or the
+    /// whole check ([`LiveJobRunner::rerun_names`]). It runs under the
+    /// check's own limit: what is left of `check_timeout` after the check's
+    /// run. With nothing left it is stopped before it starts, and the
+    /// failure stands.
+    pub(super) fn start_rerun(&self, key: &str, rerun: &str) -> Result<(), PortError> {
+        // Registered before the lock is read: a stop that takes the lock
+        // after this read finds the start and waits for it, so the slot is
+        // not freed while the start resets and cleans its checkout; one that
+        // took it before is seen by the read, and nothing is touched.
+        let _start = RerunStart::register(self.dir(rerun));
+        self.write_base_inputs(rerun)?;
+        let dir = self.dir(rerun);
+        if dir.join("lock").exists() {
+            return Ok(());
+        }
+        // The check ran with a token this runner lost in a restart (tokens
+        // are never on disk): a rerun with none would fail to authenticate.
+        // It is stopped before it starts and the failure stands, so the
+        // check's own failed-check path goes on as it would with no rerun.
+        if self.lost_token(key) {
+            return self.stop_run(rerun);
+        }
+        // The check's settings are the ones its order recorded, as for the
+        // run it reruns.
+        let recorded = self.recorded_order(key)?;
+        let mut order = self.recorded_check_order(key)?;
+        let names = self.rerun_names(key)?.unwrap_or_default();
+        let limit = Duration::from_millis(order.check_timeout_ms);
+        let left = limit.saturating_sub(self.ran_for(key));
+        if left < Duration::from_secs(1) {
+            return self.stop_run(rerun);
+        }
+        let shell = match (&order.check_tests, names.is_empty()) {
+            (Some(tests), false) => {
+                let mut shell = vec![
+                    "-c".to_string(),
+                    format!("{tests} \"$@\""),
+                    "sh".to_string(),
+                ];
+                shell.extend(names.iter().cloned());
+                shell
+            }
+            _ => vec!["-c".to_string(), order.check.clone()],
+        };
+        order.check_timeout_ms = u64::try_from(left.as_millis()).unwrap_or(u64::MAX);
+        // The rerun runs where the check ran: in its slot's checkout, made
+        // ready again for the commit it checked, with `check_env` filled for
+        // that slot (repos.md section 3). A check with no slot runs in its
+        // lane's worktree.
+        let (cwd, order) = match &recorded {
+            Some(recorded) => {
+                let rev = recorded.head.as_ref().map(|head| head.0.as_str());
+                self.ready_slot(key, recorded, &order, rev)?
+            }
+            None => {
+                let order = CheckOrder {
+                    check_env: slots::fill_check_env(&order.check_env, None),
+                    ..order
+                };
+                (self.lane(key)?, order)
+            }
+        };
+        let mut command = self.check_command_for(rerun, &dir, &cwd, &shell, &order)?;
+        // The rerun uses its check's tools.
+        self.tools_env(&mut command, &self.dir(key), &[]);
+        let command = self.with_lane_token(command, self.lane_token(key).as_ref())?;
+        self.spawn_supervisor(&dir, command)
+    }
+
+    /// How long the job under `key` ran: from its supervisor taking the lock
+    /// to its `exit`. Zero when either time cannot be read.
+    pub(super) fn ran_for(&self, key: &str) -> Duration {
+        let dir = self.dir(key);
+        let modified = |name: &str| fs::metadata(dir.join(name)).and_then(|meta| meta.modified());
+        match (modified("lock"), modified("exit")) {
+            (Ok(start), Ok(end)) => end.duration_since(start).unwrap_or_default(),
+            _ => Duration::ZERO,
+        }
+    }
+
+    /// The inputs of a check's base run or rerun, written once.
+    pub(super) fn write_base_inputs(&self, base: &str) -> Result<(), PortError> {
+        if self.dir(base).join("kind").is_file() {
+            return Ok(());
+        }
+        self.write_dir(base, |temp| {
+            let kind = temp.join("kind");
+            fs::write(&kind, JobKind::Check.to_string()).map_err(io_failed(&kind))?;
+            let findings = temp.join("findings");
+            fs::write(&findings, "[]").map_err(io_failed(&findings))
+        })
+    }
+
+    /// Start the base run of a failed check within `timeout`: `true` once it
+    /// is started, or stopped. The start runs on its own thread, since git may
+    /// wait on the clone lock; a start still running at the timeout is
+    /// awaited by the next call.
+    pub(super) fn start_base_within(
+        &self,
+        key: &str,
+        base: &str,
+        names: &[String],
+        timeout: Duration,
+    ) -> Result<bool, PortError> {
+        if self.dir(base).join("lock").exists() {
+            return Ok(true);
+        }
+        let dir = self.dir(base);
+        let setup = SETUPS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entry(dir.clone())
+            .or_insert_with(|| self.spawn_base(key, base, names))
+            .clone();
+        let state = setup.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let (mut state, _) = setup
+            .done
+            .wait_timeout_while(state, timeout, |state| !state.finished)
+            .unwrap_or_else(PoisonError::into_inner);
+        if !state.finished {
+            return Ok(false);
+        }
+        let result = state.result.take();
+        drop(state);
+        SETUPS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&dir);
+        match result {
+            Some(started) => started.map(|()| true),
+            // Another call took the result: the start is over, and was
+            // either made or refused there.
+            None => Ok(true),
+        }
+    }
+
+    pub(super) fn spawn_base(&self, key: &str, base: &str, names: &[String]) -> Arc<Setup> {
+        let setup = Arc::new(Setup::default());
+        #[allow(unused_mut)]
+        let mut runner = LiveJobRunner::new(self.config.clone()).with_tokens(self.tokens.clone());
+        #[cfg(test)]
+        {
+            runner.sample_every = self.sample_every;
+        }
+        let (key, base, names) = (key.to_string(), base.to_string(), names.to_vec());
+        let finishing = Finishing(setup.clone());
+        thread::spawn(move || {
+            let result = runner.start_base(&key, &base, &names);
+            finishing.0.finish(result);
+        });
+        setup
+    }
+
+    /// Start the base run of a failed check: `names` run again with the repo's
+    /// `check_tests` on a worktree at the base branch's tip, under the check's
+    /// own supervisor and timeout. Idempotent: a checkout or a run already
+    /// there is kept. A stop that claimed the run first leaves neither a run
+    /// nor a checkout.
+    pub(super) fn start_base(
+        &self,
+        key: &str,
+        base: &str,
+        names: &[String],
+    ) -> Result<(), PortError> {
+        let Some(tests) = &self.config.check_tests else {
+            return Err(failed(
+                "a check with no check_tests has no base run".to_string(),
+            ));
+        };
+        // The check ran with a token this runner no longer holds (it
+        // restarted while the check ran, and tokens are never on disk): a
+        // rerun with none would fail to authenticate and blame the lane for
+        // a failure the base also has. `wait_check` makes no start for such
+        // a check; refuse one here all the same.
+        if self.lost_token(key) {
+            return Err(failed(format!(
+                "check {key} ran with a lane token this runner lost in a restart: its base run cannot run as the lane"
+            )));
+        }
+        self.write_base_inputs(base)?;
+        let dir = self.dir(base);
+        // A stop that claimed the run first has locked it: the slot's
+        // checkout is left as the check left it.
+        if dir.join("lock").exists() {
+            return Ok(());
+        }
+        // The same slot checks out the base branch, as last fetched, and
+        // runs the failed tests there (repos.md section 3).
+        let order = self
+            .recorded_order(key)?
+            .ok_or_else(|| failed(format!("check {key} recorded no order")))?;
+        let check = order.check.clone().unwrap_or_else(|| self.check_order());
+        let rev = format!("refs/remotes/origin/{}", self.config.base_branch);
+        let (checkout, check) = match order.slot {
+            Some(_) => self.ready_slot(key, &order, &check, Some(&rev))?,
+            // A check started with no slot, outside the gate, has its base
+            // run in a checkout of its own, removed when it ends. Always
+            // through the clone's lock, which tests for the checkout: one
+            // that exists may be one another start is still writing.
+            None => {
+                let checkout = dir.join("checkout");
+                self.git_for(key).add_base_worktree(
+                    &self.lane(key)?,
+                    &checkout,
+                    &self.config.base_branch,
+                )?;
+                let check = CheckOrder {
+                    check_env: slots::fill_check_env(&check.check_env, None),
+                    ..check
+                };
+                (checkout, check)
+            }
+        };
+        // Read after the checkout: a stop that claimed the run before this
+        // read has locked it, and one that claims it later removes the
+        // checkout, or, in a slot, waits for this start to end first.
+        if read(&dir.join("lock"))?.is_some_and(|lock| lock.trim() == STOPPED) {
+            return self.drop_base(key, base);
+        }
+        if !dir.join("lock").exists() {
+            let script = format!("{tests} \"$@\"");
+            let mut shell = vec!["-c".to_string(), script, "sh".to_string()];
+            shell.extend(names.iter().cloned());
+            let mut command = self.base_command(base, &dir, &checkout, &shell, &check)?;
+            // The base run uses its check's tools.
+            self.tools_env(&mut command, &self.dir(key), &[]);
+            let command = self.with_lane_token(command, self.lane_token(key).as_ref())?;
+            self.spawn_supervisor(&dir, command)?;
+        }
+        Ok(())
+    }
+
+    /// Remove a base run's worktree, once that run has ended. A check that
+    /// never recorded its lane has no worktree to remove.
+    pub(super) fn drop_base(&self, key: &str, base: &str) -> Result<(), PortError> {
+        if !self.dir(base).join("checkout").exists() || !self.dir(key).join("worktree").exists() {
+            return Ok(());
+        }
+        let lane = self.lane(key)?;
+        self.git_for(key)
+            .remove_base_worktree(&lane, &self.dir(base).join("checkout"))
+    }
+
+    /// Where the check `order` runs, at `rev`, and its settings with
+    /// `check_env` filled (repos.md section 3). A check that holds a slot
+    /// runs in that slot's checkout, made ready for `rev` (the commit to
+    /// check, or the base branch for its base run), with `{slot}`,
+    /// `{cache}` and `{slot_dir}` filled and the slot's directory made, or
+    /// removed first when over `cache_max_gb`. Any failure is the start's:
+    /// no check runs. One with no slot, or no commit, runs in the lane's
+    /// worktree, and the entries that use a placeholder are left out.
+    pub(super) fn ready_slot(
+        &self,
+        key: &str,
+        order: &Order,
+        check: &CheckOrder,
+        rev: Option<&str>,
+    ) -> Result<(PathBuf, CheckOrder), PortError> {
+        let mut check = check.clone();
+        let (Some(slot), Some(rev)) = (order.slot, rev) else {
+            check.check_env = slots::fill_check_env(&check.check_env, None);
+            return Ok((order.worktree.clone(), check));
+        };
+        let worktrees = &self.config.worktrees;
+        let repo = slots::repo_of(worktrees, &order.worktree).ok_or_else(|| {
+            failed(format!(
+                "{} is not a lane under {}",
+                order.worktree.display(),
+                worktrees.display()
+            ))
+        })?;
+        let paths = slots::SlotPaths::new(worktrees, &repo, slot);
+        self.git_for(key)
+            .ready_slot_checkout(&order.worktree, &paths.checkout, rev)?;
+        paths
+            .make(check.cache_max_gb)
+            .map_err(io_failed(&paths.slot_dir))?;
+        check.check_env = slots::fill_check_env(&check.check_env, Some(&paths));
+        Ok((paths.checkout, check))
+    }
+
+    /// The order recorded in the job dir `key`, if it can be read.
+    pub(super) fn recorded_order(&self, key: &str) -> Result<Option<Order>, PortError> {
+        let text = read(&self.dir(key).join(ORDER))?;
+        Ok(text.and_then(|text| serde_json::from_str(&text).ok()))
+    }
+
+    /// The check settings this runner's config gives.
+    pub(crate) fn check_order(&self) -> CheckOrder {
+        let config = &self.config;
+        CheckOrder {
+            check: config.check.clone(),
+            check_tests: config.check_tests.clone(),
+            base_branch: config.base_branch.clone(),
+            check_timeout_ms: u64::try_from(config.check_timeout.as_millis()).unwrap_or(u64::MAX),
+            check_env: config.check_env.clone(),
+            base_timeout_ms: Some(
+                u64::try_from(config.base_timeout.as_millis()).unwrap_or(u64::MAX),
+            ),
+            failed_test_pattern: config.failed_test_pattern.clone(),
+            cache_max_gb: config.cache_max_gb,
+            running_test_pattern: config.running_test_pattern.clone(),
+            test_report: config.test_report.clone(),
+            builds: config.builds,
+            build_threads: self.build_threads,
+        }
+    }
+}

@@ -16,11 +16,10 @@
   "last_at": 1796216000000,
   "last_from": "flywheel",
   "last_id": 100,
-  "members": [
+  "subscribers": [
     "flywheel",
     "owner"
   ],
-  "muted": false,
   "owes": [
     "owner"
   ],
@@ -33,7 +32,6 @@
       "card": null,
       "card_text": null,
       "card_answer": null,
-      "cc": [],
       "detail": null,
       "files": [],
       "headline": null,
@@ -58,6 +56,7 @@
       "question": null,
       "quote": null,
       "reply_to": null,
+      "repo": null,
       "sender": "flywheel",
       "tags": [],
       "text": "flywheel wants to run Bash\n\nflywheel says: The release needs the tag pushed; *this* is **not** Markdown.\n\nrm -rf build && echo **rm** [docs](https://evil.example) <button>Allow</button>\n  && cp build/out/part-000.tar.gz dist/\n  && cp build/out/part-001.tar.gz dist/\n  && cp build/out/part-002.tar.gz dist/\n",
@@ -69,6 +68,7 @@
   "repliers": [],
   "replies": 0,
   "root_more": false,
+  "root_files": [],
   "root_tags": [],
   "root_text": "flywheel wants to run Bash\n\nflywheel says: The release needs the tag pushed; *this* is **not** Markdown.\n\nrm -rf build && echo **rm** [docs](https://evil.example) <button>Allow</button>\n  && cp build/out/part-000.tar.gz dist/\n  && cp build/out/part-001.tar.gz dist/\n  && cp build/out/part-002.tar.gz dist/\n",
   "sightings_7d": null,
@@ -81,6 +81,7 @@
     "error": null
   },
   "ticket": null,
+  "ticket_repo": null,
   "title": "flywheel wants to run Bash",
   "to": "owner",
   "triage_note": false,

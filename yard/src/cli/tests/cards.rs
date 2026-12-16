@@ -83,8 +83,6 @@ fn a_card_on_a_question_to_the_owner_is_stored_with_its_version_and_read_as_text
             "post",
             "--from",
             "owner",
-            "--to",
-            "surveyor",
             "--kind",
             "reply",
             "--reply-to",
@@ -233,4 +231,101 @@ fn a_card_question_answered_in_session_has_no_card_answer_and_closes_as_any() {
         posts.iter().all(|post| post.card_answer.is_none()),
         "{posts:?}"
     );
+}
+
+/// What roles are told (console-cards.md): `briefs/cards.md` holds three
+/// worked cards, a pick with a note, several values, and a date with a
+/// number, and `yard card check` passes each.
+#[test]
+fn each_worked_card_in_the_briefs_passes_card_check() {
+    let world = World::new("card-worked");
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs/cards.md");
+    let text = std::fs::read_to_string(path).unwrap();
+    let cards: Vec<&str> = text
+        .split("```json\n")
+        .skip(1)
+        .map(|block| &block[..block.find("```").unwrap()])
+        .collect();
+    assert_eq!(cards.len(), 3, "{cards:#?}");
+    let mut types = Vec::new();
+    for (n, card) in cards.iter().enumerate() {
+        let file = world.dir.join(format!("worked-{n}.json"));
+        std::fs::write(&file, card).unwrap();
+        let checked = world
+            .yard(&["card", "check", file.to_str().unwrap()])
+            .unwrap_or_else(|error| panic!("card {}: {error}", n + 1));
+        assert_eq!(checked.value["ok"], true);
+        assert!(checked.text.contains('['), "{}", checked.text);
+        let value: Value = serde_json::from_str(card).unwrap();
+        let fields: Vec<String> = value["fields"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|field| field["type"].as_str().unwrap().to_string())
+            .collect();
+        types.push(fields);
+    }
+    let has = |n: usize, kind: &str| types[n].iter().any(|t| t == kind);
+    assert!(has(0, "pick") && has(0, "text"), "{:?}", types[0]);
+    assert!(types[1].len() >= 3, "{:?}", types[1]);
+    assert!(has(2, "date") && has(2, "number"), "{:?}", types[2]);
+}
+
+/// Every production entry point that builds an activation brief fills the
+/// Cards section with the worked cards' path: `yard activation brief` and
+/// the activation's own `brief_of`, for an ordinary subject and for improve.
+#[test]
+fn every_activation_brief_entry_point_names_the_worked_cards() {
+    let mut world = World::new("cards-brief-entries");
+    let charter = world.dir.join("charter.md");
+    world.config.authority.path = Some(crate::config::testing::authority_file(&world.dir));
+    std::fs::write(&charter, "## Standing rules\n\n- Rule one.\n").unwrap();
+    let briefs = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("briefs");
+    world.config.jobs.briefs = briefs.clone();
+    let role = crate::config::Role {
+        charter: Some(charter.clone()),
+        ..crate::config::Role::default()
+    };
+    world.config.roles = Some([("coordinator".to_string(), role)].into());
+    let note = world.value(&[
+        "post",
+        "--from",
+        "surveyor",
+        "--to",
+        "coordinator",
+        "--kind",
+        "alert",
+        "--text",
+        "Down.",
+    ]);
+    let post = format!("post:{}", note["id"]);
+    let named = format!(
+        "Three worked cards: `{}`.",
+        briefs.join("cards.md").display()
+    );
+    for subject in [post.as_str(), "improve"] {
+        let printed = world
+            .yard(&[
+                "activation",
+                "brief",
+                "--role",
+                "coordinator",
+                "--subject",
+                subject,
+            ])
+            .unwrap();
+        assert!(printed.text.contains(&named), "{subject}: {}", printed.text);
+        assert!(!printed.text.contains("{{cards}}"), "{subject}");
+        let parsed = crate::store::Subject::parse(subject).unwrap();
+        let built = crate::activations::brief_of(
+            &world.store,
+            &world.config,
+            "coordinator",
+            &charter,
+            parsed,
+        )
+        .unwrap();
+        assert!(built.text().contains(&named), "{subject}: {}", built.text());
+        assert!(!built.text().contains("{{cards}}"), "{subject}");
+    }
 }

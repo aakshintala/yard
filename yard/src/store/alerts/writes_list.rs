@@ -444,7 +444,7 @@ mod tests {
         all.push_str(topic.root.detail.as_deref().unwrap());
         for reply in &topic.replies {
             assert_eq!(reply.sender, "yardd");
-            assert_eq!(reply.addressee, "surveyor");
+            assert_eq!(reply.addressee, "all");
             all.push('\n');
             all.push_str(&reply.body);
         }
@@ -469,11 +469,22 @@ mod tests {
     /// A store where surveyor activates and switchyard, which takes the
     /// alerts of a failed activation, is waiting.
     fn routed() -> (Store, std::sync::Arc<crate::ports::clock::fake::FakeClock>) {
+        routed_to(&["switchyard"])
+    }
+
+    /// [`routed`], with `[alerts] activation_failed` listing `takers`, each
+    /// of them waiting.
+    fn routed_to(takers: &[&str]) -> (Store, std::sync::Arc<crate::ports::clock::fake::FakeClock>) {
         let (store, clock) = crate::store::testing::store();
         let mut routing = ParkRouting {
-            roles: vec!["surveyor".to_string(), "switchyard".to_string()],
+            roles: ["surveyor"]
+                .iter()
+                .chain(takers)
+                .map(|r| r.to_string())
+                .collect(),
             ..ParkRouting::default()
         };
+        routing.alerts.activation_failed = crate::config::RoleList::of(takers);
         routing.activating.insert(
             "surveyor".to_string(),
             Activating {
@@ -486,7 +497,9 @@ mod tests {
             },
         );
         let store = store.with_routing(routing);
-        store.waiter_opened("switchyard", None).unwrap();
+        for taker in takers {
+            store.waiter_opened(taker, None).unwrap();
+        }
         (store, clock)
     }
 
@@ -626,6 +639,43 @@ mod tests {
         let alert = failed_twice(&store, &writes);
         let expected: HashSet<String> = writes.iter().cloned().collect();
         assert_eq!(topic_writes(&store, alert.id), expected);
+    }
+
+    /// F-3475: a list too long for the detail goes on in the topic of every
+    /// copy, not the first role's alone.
+    #[test]
+    fn a_long_list_continues_in_each_copys_topic() {
+        let (store, _) = routed_to(&["switchyard", "pace"]);
+        let writes = long_list();
+        let alert = failed_twice(&store, &writes);
+        let [copy] = alerts_to(&store, "pace").try_into().unwrap();
+        assert_ne!(copy.id, alert.id);
+        let expected: HashSet<String> = writes.iter().cloned().collect();
+        assert_eq!(topic_writes(&store, alert.id), expected);
+        assert_eq!(topic_writes(&store, copy.id), expected);
+    }
+
+    /// F-3474: a failed activation's alert is resolved by a role, and the
+    /// holder of a copy is one: its close ends the alert, closes the
+    /// primary's topic and the owner's card, and lets a repeat raise anew.
+    #[test]
+    fn a_roles_close_of_its_copy_ends_the_failed_activation_alert() {
+        let (store, _) = routed_to(&["switchyard", "pace"]);
+        let alert = failed_twice(&store, &[]);
+        let card = store
+            .hand_alert(alert.id, "switchyard", "the box needs hands")
+            .unwrap();
+        let [copy] = alerts_to(&store, "pace").try_into().unwrap();
+        let [key] = <[String; 1]>::try_from(
+            store
+                .open_alert_keys(crate::store::alerts::AlertKind::ActivationFailed)
+                .unwrap(),
+        )
+        .unwrap();
+        store.close_topic(copy.id, "pace", Some("fixed")).unwrap();
+        assert!(store.open_alert(&key).unwrap().is_none());
+        assert!(!store.topic(alert.id).unwrap().open);
+        assert!(!store.topic(card.id).unwrap().open);
     }
 
     /// F-3304: the owner's card of a failed-twice alert, handed on, holds

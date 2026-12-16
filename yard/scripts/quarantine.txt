@@ -4,14 +4,6 @@
 # Lines starting with # and blank lines are ignored.
 ports::job_runner::live::tests::sccache::a_failed_start_is_followed_by_a_detached_probe_that_starts_the_server t-737
 service::console::tests::files::an_html_file_runs_in_the_viewer_and_reaches_nothing t-749
-# Fails on macOS every run since 12-13 (t-750).
-a_form_ending_job_gets_no_status_instruction_and_its_status_line_is_not_read t-750
-# Fail on macOS main CI since 12-13; the module reads the caller's sccache env (t-751).
-ports::job_runner::live::tests::sccache::a_model_jobs_order_env_naming_the_wrapper_has_the_server_started t-751
-ports::job_runner::live::tests::sccache::a_relative_wrapper_is_started_from_the_checks_directory t-751
-ports::job_runner::live::tests::sccache::a_stopped_check_leaves_the_shared_sccache_server_running t-751
-ports::job_runner::live::tests::sccache::a_stopped_model_job_leaves_the_shared_sccache_server_running t-751
-# Overflows its 1.5 MiB stack on macOS since #1157 and aborts the lib test binary (t-771).
-cli::tests::basics::a_ticket_command_parses_in_a_bounded_stack t-771
-# Races yardd's close on macOS: set_read_timeout gets EINVAL (t-773).
-a_connection_over_the_cap_gets_an_error_and_an_idle_one_is_closed t-773
+ui::enrol::tests::enrolled_from_sign_in_it_returns_to_sign_in_and_signs_in_only_when_pressed t-842
+worker::tests::rotation::a_refused_next_then_a_register_with_the_old_file_backs_off t-850
+service::server::tests::a_connection_past_the_cap_on_the_socket_is_answered_busy_and_logged t-882

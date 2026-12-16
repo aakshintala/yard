@@ -36,6 +36,7 @@ pub mod session_log;
 pub mod settings;
 pub mod standup;
 pub mod store;
+pub mod subjects;
 pub mod summaries;
 pub mod sync;
 pub mod templates;

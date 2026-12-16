@@ -6,6 +6,9 @@
 //! decision written since R19 is a topic root, so its ratification and its
 //! objections are replies in its topic.
 
+mod charter_changes;
+pub mod charter_diff;
+
 use std::path::Path;
 
 use rusqlite::params;
@@ -141,16 +144,6 @@ pub enum DecisionStanding {
     Replaced,
 }
 
-/// Who ratifies a major decision of `author`'s own area when `--to` is left
-/// out: flywheel for surveyor's, surveyor for flywheel's and switchyard's.
-fn own_area_ratifier(author: &str) -> Option<&'static str> {
-    match author {
-        "surveyor" => Some("flywheel"),
-        "flywheel" | "switchyard" => Some("surveyor"),
-        _ => None,
-    }
-}
-
 fn refused(reason: impl Into<String>) -> StoreError {
     StoreError::ReachRefused(reason.into())
 }
@@ -170,28 +163,26 @@ impl Store {
             .optional()?)
     }
 
-    /// The role whose charter `body` is a diff of: a `+++` header naming
-    /// the charter file `[roles.<name>] charter` names, and a hunk.
-    pub(super) fn charter_of(&self, body: &str) -> Option<String> {
-        if !body.lines().any(|line| line.starts_with("@@")) {
-            return None;
-        }
-        body.lines().find_map(|line| {
-            let path = line.strip_prefix("+++ ")?.split('\t').next()?.trim();
-            let path = path
-                .strip_prefix("b/")
-                .or_else(|| path.strip_prefix("a/"))
-                .unwrap_or(path);
-            if path.is_empty() || path == "/dev/null" {
-                return None;
-            }
-            let diffed = Path::new(path);
-            self.routing
-                .charters
-                .iter()
-                .find(|(_, charter)| charter.ends_with(diffed))
-                .map(|(role, _)| role.clone())
-        })
+    /// The role whose charter `body` is a diff of: a `---` and `+++` header
+    /// pair naming the charter file `[roles.<name>] charter` names, and hunks.
+    pub fn charter_of(&self, body: &str) -> Option<String> {
+        let diffed = Path::new(charter_diff::target(body)?);
+        self.routing
+            .charters
+            .iter()
+            .find(|(_, charter)| charter.ends_with(diffed))
+            .map(|(role, _)| role.clone())
+    }
+
+    /// The role whose charter `body` edits, when `body` is a diff that
+    /// applies to that charter as the file now stands: the test the `improve`
+    /// scope's charter exception makes, so a body that only looks like a diff
+    /// is a general decision.
+    pub fn charter_edit_of(&self, body: &str) -> Option<String> {
+        let role = self.charter_of(body)?;
+        let text = std::fs::read_to_string(self.routing.charters.get(&role)?).ok()?;
+        charter_diff::patch(&text, body).ok()?;
+        Some(role)
     }
 
     /// The ratifier section 2b gives a major decision by `author` with no
@@ -201,9 +192,9 @@ impl Store {
     /// default.
     fn default_ratifier(&self, author: &str, charter: Option<&str>) -> Option<String> {
         let own_area = || {
-            own_area_ratifier(author)
+            (self.routing.ratifiers.get(author))
                 .filter(|role| self.is_role(role))
-                .map(String::from)
+                .cloned()
         };
         match charter {
             Some(own) if own != author || own_area().is_none() => self
@@ -256,7 +247,11 @@ impl Store {
                  address it with --to to the role whose area it touches"
             )));
         }
-        if !self.is_role(&ratifier) {
+        // A charter edit to the owner is the proposal of a change to
+        // `## May decide`, which only the owner applies: no role ratifies it,
+        // and `yard role charter apply` refuses it as unratified.
+        let to_owner = charter.is_some() && ratifier == OWNER;
+        if !to_owner && !self.is_role(&ratifier) {
             return Err(refused(format!(
                 "a major decision is addressed with --to to the role that ratifies it, and \
                  {ratifier} is not a configured role"
@@ -324,7 +319,6 @@ impl Store {
         new: &NewPost,
         root: &Post,
         (verdict, id): (DecisionVerdict, i64),
-        quiet: bool,
     ) -> Result<String, StoreError> {
         let word = verdict.word();
         let refuse = |why: String| Err(StoreError::Board(format!("{word} P-{id} refused: {why}")));
@@ -332,9 +326,6 @@ impl Store {
             return refuse(format!(
                 "this thread is not about decision P-{id}; reply in the decision's own thread"
             ));
-        }
-        if quiet {
-            return refuse("a ratification or an objection is never --quiet".to_string());
         }
         let sender = new.sender.as_str();
         if !self.is_role(sender) {
@@ -401,9 +392,8 @@ impl Store {
         }
     }
 
-    /// Record `post`'s verdict, bring its writer and addressee into the
-    /// decision's topic, and reopen the topic when it was closed, so the
-    /// one the verdict goes to owes a reply.
+    /// Record `post`'s verdict and subscribe its writer to the decision's
+    /// topic; the one the verdict is sent to is tagged, so subscribed too.
     pub(super) fn record_verdict(
         &self,
         post: &Post,
@@ -416,10 +406,8 @@ impl Store {
         let Some(root) = post.topic else {
             return Ok(());
         };
-        for name in [&post.sender, &post.addressee] {
-            if name != OWNER && name != "all" && !self.is_member(root, name)? {
-                self.add_member(root, name, &post.sender)?;
-            }
+        if post.sender != OWNER {
+            self.subscribe(root, &post.sender)?;
         }
         Ok(())
     }
@@ -540,14 +528,14 @@ mod tests {
 
     fn charter_diff(file: &str) -> String {
         format!(
-            "Read at: none.\n--- a/{file}\n+++ b/{file}\n@@ -1,2 +1,3 @@\n ## Standing rules\n+- Never retry a red CI twice.\n"
+            "Read at: none.\n--- a/{file}\n+++ b/{file}\n@@ -1,1 +1,2 @@\n ## Standing rules\n+- Never retry a red CI twice.\n"
         )
     }
 
     const HEADLINE: &str = "Decide the rule";
 
     fn headed(store: &Store, new: &NewPost, asked: Option<&NewReach>) -> Result<Post, StoreError> {
-        store.new_post_with(new, &[], &[], Some(HEADLINE), (None, None), asked)
+        store.new_post_with(new, &[], Some(HEADLINE), (None, None), asked)
     }
 
     fn post(store: &Store, new: &NewPost) -> Result<Post, StoreError> {
@@ -558,8 +546,9 @@ mod tests {
         result.unwrap_err().to_string()
     }
 
-    fn owes(store: &Store, root: i64) -> Option<String> {
-        store.topic(root).unwrap().owes
+    /// Whether a post in the thread waits on `name`'s reply.
+    fn waits(store: &Store, root: i64, name: &str) -> bool {
+        store.topic(root).unwrap().waiting_on(name).is_some()
     }
 
     #[test]
@@ -682,6 +671,27 @@ mod tests {
         ));
     }
 
+    /// roles.md section 2b: `[roles.<name>] ratifier` names the own-area
+    /// ratifier of roles named otherwise; a role with none needs `--to`.
+    #[test]
+    fn a_configured_ratifier_takes_a_major_decision_with_no_to() {
+        let (store, _) = store();
+        let store = store.with_routing(ParkRouting {
+            roles: vec!["ops".into(), "design".into(), "pace".into()],
+            ratifiers: [("ops", "design"), ("design", "pace")]
+                .iter()
+                .map(|(role, ratifier)| (role.to_string(), ratifier.to_string()))
+                .collect(),
+            ..ParkRouting::default()
+        });
+        for (author, ratifier) in [("ops", "design"), ("design", "pace")] {
+            let post = decide(&store, author, None, Some(major())).unwrap();
+            assert_eq!(post.addressee, ratifier, "{author}");
+        }
+        let error = refusal(decide(&store, "pace", None, Some(major())));
+        assert!(error.contains("--to"), "{error}");
+    }
+
     #[test]
     fn a_role_with_no_own_area_default_gets_the_charter_default() {
         let (store, _) = store();
@@ -709,10 +719,10 @@ mod tests {
         let store = roles_store();
         let post = decide(&store, "surveyor", Some("flywheel"), Some(major())).unwrap();
         assert_eq!(
-            store.post_activations(&post),
+            store.post_activations(&post).unwrap(),
             [PostActivation::Starts("flywheel".to_string())]
         );
-        assert_eq!(owes(&store, post.id).as_deref(), Some("flywheel"));
+        assert!(waits(&store, post.id, "flywheel"));
         assert_eq!(
             store.decision_standing(&post).unwrap(),
             DecisionStanding::Awaiting("flywheel".to_string())
@@ -724,15 +734,17 @@ mod tests {
             &format!("RATIFIED {}", post.id),
         )
         .unwrap();
-        assert_eq!(ratified.addressee, "surveyor");
-        assert_eq!(owes(&store, post.id), None);
+        assert_eq!(
+            (ratified.addressee.as_str(), &ratified.tags[..]),
+            ("all", &["surveyor".to_string()][..])
+        );
+        assert!(!waits(&store, post.id, "flywheel"));
         assert_eq!(
             store.decision_standing(&post).unwrap(),
             DecisionStanding::Stands
         );
-        // A minor decision makes no one owe.
+        // A minor decision stands without a ratify.
         let minor = decide(&store, "surveyor", Some("flywheel"), None).unwrap();
-        assert_eq!(owes(&store, minor.id), None);
         assert_eq!(
             store.decision_standing(&minor).unwrap(),
             DecisionStanding::Stands
@@ -928,7 +940,7 @@ mod tests {
     fn an_objection_to_a_minor_decision_leaves_it_in_force_and_its_author_owes() {
         let store = roles_store();
         let post = decide(&store, "surveyor", Some("flywheel"), None).unwrap();
-        // Switchyard is not a member of the topic, and may still object.
+        // Switchyard is not subscribed to the topic, and may still object.
         let objection = reply(
             &store,
             "switchyard",
@@ -936,12 +948,15 @@ mod tests {
             &format!("OBJECTION {}\nToo wide.", post.id),
         )
         .unwrap();
-        assert_eq!(objection.addressee, "surveyor");
+        assert_eq!(
+            (objection.addressee.as_str(), &objection.tags[..]),
+            ("all", &["surveyor".to_string()][..])
+        );
         assert_eq!(
             store.decision_standing(&post).unwrap(),
             DecisionStanding::Stands
         );
-        assert_eq!(owes(&store, post.id).as_deref(), Some("surveyor"));
+        assert!(waits(&store, post.id, "surveyor"));
         assert_eq!(
             store
                 .ticket_decision_posts(post.ticket.unwrap())
@@ -950,7 +965,7 @@ mod tests {
             1
         );
         // The author answers; the same role objects again: the third role
-        // is addressed and owes.
+        // is addressed, subscribed, and the post waits on it.
         reply(
             &store,
             "surveyor",
@@ -965,14 +980,17 @@ mod tests {
             &format!("OBJECTION {}\nStill.", post.id),
         )
         .unwrap();
-        assert_eq!(again.addressee, "flywheel");
+        assert_eq!(
+            (again.addressee.as_str(), &again.tags[..]),
+            ("all", &["flywheel".to_string()][..])
+        );
         assert!(
             store
-                .members(post.id)
+                .subscribers(post.id)
                 .unwrap()
                 .contains(&"flywheel".to_string())
         );
-        assert_eq!(owes(&store, post.id).as_deref(), Some("flywheel"));
+        assert!(waits(&store, post.id, "flywheel"));
     }
 
     #[test]
@@ -993,8 +1011,11 @@ mod tests {
             &format!("OBJECTION {}", post.id),
         )
         .unwrap();
-        assert_eq!(objection.addressee, "surveyor");
-        assert_eq!(owes(&store, post.id).as_deref(), Some("surveyor"));
+        assert_eq!(
+            (objection.addressee.as_str(), &objection.tags[..]),
+            ("all", &["surveyor".to_string()][..])
+        );
+        assert!(waits(&store, post.id, "surveyor"));
         assert_eq!(
             store.decision_standing(&post).unwrap(),
             DecisionStanding::Stands
@@ -1092,7 +1113,6 @@ mod tests {
             new.ticket = ticket;
             store.new_post_with(
                 &new,
-                &[],
                 &[],
                 Some(HEADLINE),
                 (None, None),

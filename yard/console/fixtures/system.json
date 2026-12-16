@@ -21,8 +21,12 @@
       },
       "worker": {
         "version": "0.1.0",
+        "build": "1232c6ff",
+        "protocol": 1,
+        "refused": null,
         "threads": 4
       },
+      "serves_none": null,
       "worker_token": null
     },
     {
@@ -64,12 +68,44 @@
       },
       "worker": {
         "version": "0.1.0",
+        "build": "1232c6ff",
+        "protocol": 1,
+        "refused": null,
         "threads": 2
       },
+      "serves_none": null,
       "worker_token": {
         "state": "expires_soon",
         "days": 3
       }
+    }
+  ],
+  "repo_hosts": [
+    {
+      "repo": "example/fiber",
+      "host": "box",
+      "checks_per_ticket": { "mean": 2.4, "p90": 4.0 },
+      "check_minutes": { "median": 11.5, "p90": 19.0, "base_median": 3.0, "base_p90": 6.5 },
+      "slot_busy_pct": 62.3,
+      "slot_wait_minutes": { "median": 1.5, "p90": 8.0 },
+      "build_peak_mem_gb": { "median": 6.2, "max": 9.8 },
+      "slot_dir_gb": [{ "dir": "slot-0", "gb": 14.2 }, { "dir": "slot-1", "gb": 12.9 }],
+      "job_builds": { "count": 17, "slot_minutes": 140.5 },
+      "cache_suspect": 2,
+      "worktree_build_gb": { "median": 1.4, "max": 3.1 }
+    },
+    {
+      "repo": "example/yard",
+      "host": "mac",
+      "checks_per_ticket": null,
+      "check_minutes": { "median": 4.0, "p90": 7.5, "base_median": null, "base_p90": null },
+      "slot_busy_pct": 8.1,
+      "slot_wait_minutes": { "median": 0.0, "p90": 0.5 },
+      "build_peak_mem_gb": null,
+      "slot_dir_gb": [],
+      "job_builds": { "count": 0, "slot_minutes": 0.0 },
+      "cache_suspect": 0,
+      "worktree_build_gb": null
     }
   ],
   "launching": {
@@ -90,7 +126,11 @@
       "kind": "owner",
       "on": "owner",
       "since": 1796201000000,
-      "why": null
+      "why": null,
+      "park": {
+        "reason": "Waiting on a ruling the ticket does not settle",
+        "cause": "Which disk takes the nightly backup"
+      }
     },
     {
       "ticket": "t-47",
@@ -98,7 +138,11 @@
       "kind": "role",
       "on": "surveyor",
       "since": 1796203000000,
-      "why": null
+      "why": null,
+      "park": {
+        "reason": "Waiting on surveyor",
+        "cause": "The builder has questions before it can go on"
+      }
     },
     {
       "ticket": "t-55",
@@ -106,7 +150,8 @@
       "kind": "blocker",
       "on": "t-41, t-49",
       "since": 1796204000000,
-      "why": null
+      "why": null,
+      "park": null
     },
     {
       "ticket": "t-57",
@@ -120,7 +165,8 @@
         "cause": "unplaced",
         "detail": "box has 4 of 4 lanes in use",
         "since": 1796205000000
-      }
+      },
+      "park": null
     },
     {
       "ticket": "t-58",
@@ -134,7 +180,8 @@
         "cause": "unplaced",
         "detail": "box has 4 of 4 lanes in use",
         "since": 1796206000000
-      }
+      },
+      "park": null
     },
     {
       "ticket": "t-59",
@@ -142,7 +189,8 @@
       "kind": "ready",
       "on": null,
       "since": 1796207000000,
-      "why": null
+      "why": null,
+      "park": null
     }
   ],
   "mains": [
@@ -184,22 +232,38 @@
     {
       "name": "Claude",
       "left": 58,
-      "reset": "resets Mon 09:00"
+      "reset": "resets Mon 09:00",
+      "resets_at": 1796608800000,
+      "rate_per_day": 9.0,
+      "at_reset": 18,
+      "runs_out_at": null
     },
     {
       "name": "Codex",
       "left": 31,
-      "reset": "resets Fri 00:00"
+      "reset": "resets Fri 00:00",
+      "resets_at": 1796392800000,
+      "rate_per_day": 6.0,
+      "at_reset": 19,
+      "runs_out_at": null
     },
     {
       "name": "OpenCode",
       "left": 74,
-      "reset": "resets in 3 h"
+      "reset": "resets in 3 h",
+      "resets_at": 1796230800000,
+      "rate_per_day": 20.0,
+      "at_reset": 72,
+      "runs_out_at": null
     },
     {
       "name": "Muse",
       "left": 88,
-      "reset": "resets Dec 14"
+      "reset": "resets Dec 14",
+      "resets_at": 1797256800000,
+      "rate_per_day": null,
+      "at_reset": null,
+      "runs_out_at": null
     }
   ],
   "models": {
@@ -363,7 +427,8 @@
       "group": "Console",
       "step": "building",
       "host": "box",
-      "since": 1796218500000
+      "since": 1796218500000,
+      "stuck": false
     },
     {
       "ticket": "t-49",
@@ -371,7 +436,8 @@
       "group": "Console",
       "step": "in review",
       "host": "box",
-      "since": 1796217000000
+      "since": 1796217000000,
+      "stuck": true
     },
     {
       "ticket": "t-39",
@@ -379,7 +445,8 @@
       "group": "Release notes",
       "step": "waiting on CI",
       "host": "box",
-      "since": 1796219280000
+      "since": 1796219280000,
+      "stuck": false
     },
     {
       "ticket": "t-44",
@@ -387,7 +454,8 @@
       "group": "yard",
       "step": "fixing 2 review findings",
       "host": "mac",
-      "since": 1796219520000
+      "since": 1796219520000,
+      "stuck": false
     }
   ],
   "roles_running": [

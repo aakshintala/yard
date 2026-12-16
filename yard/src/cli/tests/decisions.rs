@@ -16,7 +16,7 @@ fn an_owner_reply_to_a_keep_list_question_wakes_yard_wait_for_the_configured_rol
     };
     let ticket = crate::store::testing::ticket(&store, "Build the app", &[]).id;
     let (question, reply) = owner_replies_to_yardds_question(&store, ticket);
-    assert_eq!(reply.addressee, "coordinator");
+    assert_eq!(reply.addressee, "all");
     assert_eq!(reply.tags, ["coordinator"]);
     let woke = wait_output(
         &store,
@@ -29,7 +29,7 @@ fn an_owner_reply_to_a_keep_list_question_wakes_yard_wait_for_the_configured_rol
     .unwrap();
     assert_eq!(woke.value["posts"][0]["id"], reply.id, "{}", woke.value);
     let topic = store.topic(question.id).unwrap();
-    assert!(topic.owed_by("coordinator"));
+    assert!(topic.waiting_on("coordinator").is_some());
     // A reply in words does not answer the question.
     assert!(topic.open);
     assert!(
@@ -70,14 +70,14 @@ fn an_owner_reply_to_yardd_goes_to_the_parks_taker_else_the_unknown_filer() {
     // No park and no setting: the role `unknown_filer` names.
     let ticket = crate::store::testing::ticket(&store, "Build the app", &[]).id;
     let (_, reply) = owner_replies_to_yardds_question(&store, ticket);
-    assert_eq!(reply.addressee, "surveyor");
+    assert_eq!(reply.tags, ["surveyor"]);
     // A `workflow_edit` park goes to switchyard, which reads the reply.
     let parked = crate::store::testing::ticket(&store, "Edit a workflow", &[]).id;
     let payload =
         serde_json::json!({"step": "push", "reason": "workflow_edit", "seen": "s", "logs": []});
     store.append_event(parked, "parked", &payload).unwrap();
     let (_, reply) = owner_replies_to_yardds_question(&store, parked);
-    assert_eq!(reply.addressee, "switchyard");
+    assert_eq!(reply.tags, ["switchyard"]);
     assert_eq!(reply.tags, ["switchyard"]);
 }
 
@@ -751,6 +751,7 @@ fn read_decisions_outside_an_activation_prints_nothing_new() {
 fn read_decisions_takes_the_ticket_and_repo_a_brief_names_when_it_leaves_decisions_out() {
     let mut world = World::new("read-decisions-scope");
     let charter = world.dir.join("charter.md");
+    world.config.authority.path = Some(crate::config::testing::authority_file(&world.dir));
     std::fs::write(&charter, "## Standing rules\n\n- Rule one.\n").unwrap();
     world.config.jobs.briefs = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("briefs");
     let role = crate::config::Role {
@@ -771,8 +772,7 @@ fn read_decisions_takes_the_ticket_and_repo_a_brief_names_when_it_leaves_decisio
         args.extend(more);
         world.yard(&args).unwrap()
     };
-    // Twelve on the ticket pass the cap of ten; eight repo rules pass
-    // the budget.
+    // Twelve on the ticket pass the cap of ten; eight repo rules pass the budget.
     let rulings: Vec<String> = (1..=12).map(|n| format!("Ruling {n}.")).collect();
     for text in &rulings {
         post(text, &["--ticket", &ticket]);

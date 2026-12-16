@@ -34,6 +34,9 @@ pub struct FakeJobRunner {
     stopped: RefCell<Vec<String>>,
     fail_stop: std::cell::Cell<bool>,
     fail_result: std::cell::Cell<bool>,
+    /// What runs, once, when the next `wait_for` fails: a host that lost the
+    /// job answers the wait with an error, after yardd has ended the job.
+    fail_wait: RefCell<Option<Box<dyn FnOnce() + Send>>>,
     /// Whether the next `start` fails, and whether its job launched first.
     fail_start: std::cell::Cell<Option<bool>>,
     models: RefCell<HashMap<JobKind, JobModel>>,
@@ -112,6 +115,7 @@ impl FakeJobRunner {
             stopped: RefCell::new(Vec::new()),
             fail_stop: std::cell::Cell::new(false),
             fail_result: std::cell::Cell::new(false),
+            fail_wait: RefCell::new(None),
             fail_start: std::cell::Cell::new(None),
             models: RefCell::new(HashMap::new()),
             lists: RefCell::new(HashMap::new()),
@@ -330,6 +334,12 @@ impl FakeJobRunner {
         self.fail_stop.set(true);
     }
 
+    /// Make the next `wait_for` run `ended`, then fail, as a host that lost
+    /// the job does once yardd has ended it.
+    pub fn fail_next_wait(&self, ended: impl FnOnce() + Send + 'static) {
+        *self.fail_wait.borrow_mut() = Some(Box::new(ended));
+    }
+
     /// Make the next `result` fail, as a worker that dropped would.
     pub fn fail_next_result(&self) {
         self.fail_result.set(true);
@@ -520,6 +530,7 @@ fn default_output(kind: JobKind) -> JobOutput {
             causes: Vec::new(),
             elsewhere: Vec::new(),
             titles: Default::default(),
+            failed: Vec::new(),
         },
         JobKind::Questions => JobOutput::Questions {
             questions: Vec::new(),
@@ -657,6 +668,13 @@ impl JobRunner for FakeJobRunner {
         job: &JobHandle,
         _: std::time::Duration,
     ) -> Result<Option<JobState>, PortError> {
+        if let Some(ended) = self.fail_wait.borrow_mut().take() {
+            ended();
+            return Err(PortError::Failed {
+                port: "job_runner",
+                message: "no such file or directory".to_string(),
+            });
+        }
         match self.held.get() {
             true => Ok(None),
             false => self.wait(job).map(Some),

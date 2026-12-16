@@ -8,13 +8,14 @@ use std::collections::BTreeMap;
 
 use serde_json::{Value, json};
 
+use super::phases::{Tail, phases};
 use crate::conductor::{Event, Facts, ParkReason, ParkReport, Position, Shape, Step, place};
 use crate::config::Models;
 use crate::dispatcher::{SPEND_STOPPED, STOPS};
 use crate::ports::job_runner::JobKind;
 use crate::store::{
-    Cause, DecisionKind, Effective, EventRow, FindingState, OWNER, PostFilter, PostKind, Spent,
-    Store, StoreError, Ticket, TicketState,
+    Cause, DecisionKind, Effective, EventRow, FindingState, Hold, OWNER, PostFilter, PostKind,
+    Spent, Store, StoreError, Ticket, TicketKind, TicketState, format_at,
 };
 use crate::types::{FindingId, TicketId, Timestamp};
 
@@ -61,12 +62,10 @@ struct Read {
     rows: Vec<EventRow>,
     events: Vec<Event>,
     facts: Facts,
-    /// `None` for an open ticket that is blocked and unclaimed: the list
-    /// leaves it out, and it belongs to no segment.
+    /// `None` for an open ticket that is blocked or held and unclaimed: it
+    /// belongs to no segment of the frozen page.
     group: Option<Group>,
-    /// Whether the list shows it: every group but an old closed ticket.
-    listed: bool,
-    /// The open tickets blocking it.
+    /// The open tickets blocking it; empty for a closed ticket.
     blockers: Vec<TicketId>,
     /// When it closed, for a done ticket: its last `after_merge.done` or
     /// `close.requested`.
@@ -76,12 +75,7 @@ struct Read {
     harness_wait: Option<String>,
 }
 
-fn read(
-    store: &Store,
-    ticket: Ticket,
-    ready: &[TicketId],
-    today: Timestamp,
-) -> Result<Read, StoreError> {
+fn read(store: &Store, ticket: Ticket, ready: &[TicketId]) -> Result<Read, StoreError> {
     let rows = store.events(ticket.id)?;
     let events: Vec<Event> = rows
         .iter()
@@ -93,12 +87,18 @@ fn read(
         })
         .collect();
     let facts = Facts::fold(&events);
+    // The history keeps a close a reopen undid: only a closed ticket has one.
     let closed_at = rows
         .iter()
         .rev()
         .find(|row| CLOSES.contains(&row.name.as_str()))
-        .map(|row| row.at);
-    let mut blockers = Vec::new();
+        .map(|row| row.at)
+        .filter(|_| ticket.state == TicketState::Closed);
+    let blockers = if ticket.state == TicketState::Closed {
+        Vec::new()
+    } else {
+        store.open_blockers(ticket.id)?
+    };
     let group = if ticket.state == TicketState::Closed {
         Some(Group::Done)
     } else if store.is_claimed(ticket.id)? {
@@ -112,13 +112,8 @@ fn read(
         // A close request drops the claim, and the closing pass is in flight.
         Some(Group::Flight)
     } else {
-        // Blocked and unclaimed.
-        blockers = store.open_blockers(ticket.id)?;
+        // Blocked or held, and unclaimed.
         None
-    };
-    let listed = match group {
-        Some(Group::Done) => closed_at.is_some_and(|at| at >= today),
-        group => group.is_some(),
     };
     let harness_wait = match group {
         Some(Group::Flight) => store
@@ -133,40 +128,112 @@ fn read(
         events,
         facts,
         group,
-        listed,
         blockers,
         closed_at,
         harness_wait,
     })
 }
 
-/// The reads for every ticket the list shows, newest first within each
-/// group: flight, parked, ready, then done by close time.
+/// The reads for every ticket, open or closed (D-713-1), newest first within
+/// each group: flight, parked, ready, then those blocked or held, then done
+/// by close time.
 fn read_all(store: &Store) -> Result<Vec<Read>, StoreError> {
-    let today = start_of_day(store);
     let ready: Vec<TicketId> = store.ready_list()?.iter().map(|t| t.id).collect();
     let mut reads = Vec::new();
     for ticket in store.list_tickets()? {
-        let read = read(store, ticket, &ready, today)?;
-        if read.listed {
-            reads.push(read);
-        }
+        reads.push(read(store, ticket, &ready)?);
     }
     reads.sort_by_key(|read| {
         let at = read.closed_at.filter(|_| read.group == Some(Group::Done));
-        (read.group, Reverse(at), Reverse(read.ticket.id.0))
+        // Blocked and held tickets come after ready and before done.
+        let segment = read.group.map_or(3, |group| match group {
+            Group::Done => 4,
+            group => group as u8,
+        });
+        (segment, Reverse(at), Reverse(read.ticket.id.0))
     });
     Ok(reads)
 }
 
-/// `GET /api/tickets`.
+/// `GET /api/tickets`: every ticket, open or closed, with the fields the
+/// Tickets place filters and sorts by (D-713-1).
 pub fn list(store: &Store) -> Result<Value, StoreError> {
     let effective = store.effective_priorities()?;
-    let tickets: Vec<Value> = read_all(store)?
-        .iter()
-        .map(|read| summary(read, &effective))
+    let ranks: BTreeMap<(String, String), i64> = store
+        .milestone_list(None)?
+        .into_iter()
+        .map(|m| ((m.repo, m.name), m.rank))
         .collect();
+    // Each parked ticket's open park, for the row's taker, cause and age.
+    let mut parks: BTreeMap<TicketId, crate::store::Park> = BTreeMap::new();
+    for park in store.parks()? {
+        parks.entry(park.ticket).or_insert(park);
+    }
+    let mut tickets = Vec::new();
+    for read in read_all(store)? {
+        let mut row = summary(&read, &effective);
+        let ticket = &read.ticket;
+        let open = ticket.state != TicketState::Closed;
+        let holds = if open {
+            store.holds(ticket.id)?
+        } else {
+            Vec::new()
+        };
+        let hold_until = holds.iter().find_map(|hold| match hold {
+            Hold::Date { until } => Some(until.0),
+            _ => None,
+        });
+        let rank = ticket
+            .milestone
+            .as_ref()
+            .and_then(|name| ranks.get(&(ticket.repo.clone(), name.clone())));
+        // A running ticket's host: the host of its newest run.
+        let host = match read.group {
+            Some(Group::Flight) => store.runs(ticket.id)?.pop().map(|run| run.host),
+            _ => None,
+        };
+        let park = parks
+            .get(&ticket.id)
+            .filter(|_| read.group == Some(Group::Parked));
+        let fields = json!({
+            "state": state(&read, !holds.is_empty()),
+            "created_at": ticket.created_at.0,
+            "host": host,
+            "park": park.map(|park| json!({
+                "taker": park.taker,
+                "reason": park_words(&park.reason),
+                "cause": park.cause,
+                "since": park.since.0,
+            })),
+            // A sweep is a task to the list: it filters by task or bug.
+            "kind": if ticket.kind == TicketKind::Bug { "bug" } else { "task" },
+            "pr": read.facts.pr.filter(|_| open).map(|pr| pr.0),
+            "hold_until": hold_until,
+            "blocked_by": read.blockers.iter().map(ToString::to_string).collect::<Vec<_>>(),
+            "updated_at": read.rows.last().map_or(ticket.created_at.0, |row| row.at.0),
+            "milestone_rank": rank,
+        });
+        if let (Value::Object(row), Value::Object(fields)) = (&mut row, fields) {
+            row.extend(fields);
+        }
+        tickets.push(row);
+    }
     Ok(json!({ "tickets": tickets }))
+}
+
+/// A list row's `state`: its group's, and for an open ticket in none, blocked
+/// while an open ticket blocks it, else held while a hold has not ended, else
+/// ready (D-713-1).
+fn state(read: &Read, held: bool) -> &'static str {
+    match read.group {
+        Some(Group::Done) => "done",
+        Some(Group::Flight) => "running",
+        Some(Group::Parked) => "parked",
+        Some(Group::Ready) => "ready",
+        None if !read.blockers.is_empty() => "blocked",
+        None if held => "held",
+        None => "ready",
+    }
 }
 
 /// `merging` on `GET /api/system`: the tickets in flight at the merge step
@@ -202,15 +269,39 @@ fn running_step(position: Position) -> Option<Step> {
     }
 }
 
+/// One `waiting[]` row before it is written: rank, since, ticket, kind, `on`
+/// and `park`.
+type Row<'a> = (
+    u8,
+    Timestamp,
+    TicketId,
+    &'a str,
+    Option<String>,
+    Option<Value>,
+);
+
+/// A park's reason in words, as the ticket read's `park.reason` gives it.
+fn park_words(reason: &str) -> String {
+    if reason == SPEND_STOPPED {
+        return "Stopped by the spend brake".to_string();
+    }
+    match serde_json::from_value::<ParkReason>(json!(reason)) {
+        Ok(reason) => capitalised(park_reason(reason)),
+        Err(_) => capitalised(reason),
+    }
+}
+
 /// `waiting` on `GET /api/system`: each parked ticket with its taker, then
 /// each open ticket that is not parked and has an open blocker, then each
 /// ready ticket with no lane (kind `ready`, `on` the host its wait names);
 /// the owner's first, then a role's, then the blocked, then the ready,
 /// oldest first in each. Each carries `why`, its open row of `ticket_waits`
 /// as the ticket read's `waiting` gives it, null with none (console-api.md
-/// Amendment 23, D-489-1).
+/// Amendment 23, D-489-1). A parked row also carries `park`, `{reason,
+/// cause}`: the reason in words and the park alert's Cause (D-304-3); the
+/// others carry null.
 pub fn waiting(store: &Store) -> Result<Vec<Value>, StoreError> {
-    let mut rows: Vec<(u8, Timestamp, TicketId, &str, Option<String>)> = Vec::new();
+    let mut rows: Vec<Row<'_>> = Vec::new();
     let mut parked = std::collections::BTreeSet::new();
     // The kind of a wait on the owner is the decision kind's word, not the
     // owner's name: the console compares it with its own constant for it.
@@ -224,7 +315,15 @@ pub fn waiting(store: &Store) -> Result<Vec<Value>, StoreError> {
             OWNER => (0, owner_kind),
             _ => (1, "role"),
         };
-        rows.push((rank, park.since, park.ticket, kind, Some(park.taker)));
+        let words = park_words(&park.reason);
+        rows.push((
+            rank,
+            park.since,
+            park.ticket,
+            kind,
+            Some(park.taker),
+            Some(json!({ "reason": words, "cause": park.cause })),
+        ));
     }
     for ticket in store.list_tickets()? {
         if ticket.state != TicketState::Open || parked.contains(&ticket.id) {
@@ -239,6 +338,7 @@ pub fn waiting(store: &Store) -> Result<Vec<Value>, StoreError> {
                 ticket.id,
                 "blocker",
                 Some(on.join(", ")),
+                None,
             ));
         }
     }
@@ -254,11 +354,11 @@ pub fn waiting(store: &Store) -> Result<Vec<Value>, StoreError> {
         let wait = waits.get(&ticket.id);
         let since = wait.map_or(ticket.created_at, |wait| wait.since);
         let on = wait.and_then(|wait| wait.host.clone());
-        rows.push((3, since, ticket.id, "ready", on));
+        rows.push((3, since, ticket.id, "ready", on, None));
     }
     rows.sort_by_key(|(rank, since, ticket, ..)| (*rank, *since, *ticket));
     rows.into_iter()
-        .map(|(_, since, ticket, kind, on)| {
+        .map(|(_, since, ticket, kind, on, park)| {
             Ok(json!({
                 "ticket": ticket.to_string(),
                 "title": store.ticket(ticket)?.title,
@@ -266,6 +366,7 @@ pub fn waiting(store: &Store) -> Result<Vec<Value>, StoreError> {
                 "on": on,
                 "since": since.0,
                 "why": waits.get(&ticket).map_or(Value::Null, |wait| wait.json()),
+                "park": park,
             }))
         })
         .collect()
@@ -300,10 +401,18 @@ fn title_group(title: &str) -> Option<&str> {
 /// running or a lane held and not parked. `step` is where it is in words;
 /// `since` is when its newest job still running started, else its newest
 /// run, else its last record.
-pub fn running(store: &Store, ticket: TicketId, host: &str) -> Result<Value, StoreError> {
-    let today = start_of_day(store);
-    let read = read(store, store.ticket(ticket)?, &[], today)?;
-    let since = match store.unfinished_jobs(ticket)?.last() {
+pub fn running(
+    store: &Store,
+    ticket: TicketId,
+    host: &str,
+    stuck_before: Timestamp,
+) -> Result<Value, StoreError> {
+    let read = read(store, store.ticket(ticket)?, &[])?;
+    let jobs = store.unfinished_jobs(ticket)?;
+    // A job started before `stuck_before` is one `stuck` counts: the page
+    // names its ticket.
+    let stuck = jobs.iter().any(|job| job.started_at < stuck_before);
+    let since = match jobs.last() {
         Some(job) => job.started_at,
         None => match store.runs(ticket)?.last() {
             Some(run) => run.started_at,
@@ -320,6 +429,7 @@ pub fn running(store: &Store, ticket: TicketId, host: &str) -> Result<Value, Sto
         "step": doing(&read),
         "host": host,
         "since": since.0,
+        "stuck": stuck,
     }))
 }
 
@@ -331,16 +441,8 @@ pub fn one(store: &Store, models: &Models, id: TicketId) -> Result<Option<Value>
         Err(StoreError::NoTicket(_)) => return Ok(None),
         Err(error) => return Err(error),
     };
-    let today = start_of_day(store);
     let ready: Vec<TicketId> = store.ready_list()?.iter().map(|t| t.id).collect();
-    detail(
-        store,
-        models,
-        &read(store, ticket, &ready, today)?,
-        &ready,
-        today,
-    )
-    .map(Some)
+    detail(store, models, &read(store, ticket, &ready)?, &ready).map(Some)
 }
 
 fn summary(read: &Read, effective: &BTreeMap<TicketId, Effective>) -> Value {
@@ -383,7 +485,6 @@ fn detail(
     models: &Models,
     read: &Read,
     ready: &[TicketId],
-    today: Timestamp,
 ) -> Result<Value, StoreError> {
     let ticket = &read.ticket;
     let mut value = summary(read, &store.effective_priorities()?);
@@ -437,10 +538,12 @@ fn detail(
         "round_causes": round_causes,
         "note": null,
         "done_when": done_when(&ticket.body),
-        "steps": steps(read),
+        "phases": phases(store, ticket.id, ticket.created_at, &read.rows, &read.events, tail(store, read)?)?,
+        // When it closed: its last `after_merge.done` or `close.requested`.
+        "closed_at": read.closed_at.map(|at| at.0),
         "park": park(store, read)?,
-        "blocked_by": edges(store, &store.blocked_by(ticket.id)?, ready, today)?,
-        "blocks": edges(store, &store.blocks(ticket.id)?, ready, today)?,
+        "blocked_by": edges(store, &store.blocked_by(ticket.id)?, ready)?,
+        "blocks": edges(store, &store.blocks(ticket.id)?, ready)?,
         "question": question,
         "decisions": decisions,
         "threads": threads(store, ticket.id)?,
@@ -732,6 +835,7 @@ pub(super) fn park_reason(reason: ParkReason) -> &'static str {
         ParkReason::Denied => "a guard refused a command",
         ParkReason::HostLost => "its host was forgotten",
         ParkReason::ReadyFailed => "GitHub would not mark its draft pull request ready",
+        ParkReason::NoIssue => "its PR title or commit format needs an issue it lacks",
         ParkReason::HostFit => "its host can run no model entry of its step",
         ParkReason::WorkflowEdit => "the change edits a workflow file",
         ParkReason::SpecGap => "waiting on a ruling the ticket does not settle",
@@ -759,6 +863,7 @@ fn edge(reason: ParkReason) -> bool {
 
 fn position(read: &Read) -> (String, &'static str) {
     match read.group {
+        None if read.blockers.is_empty() => ("held".to_string(), "normal"),
         None => {
             let by: Vec<String> = read.blockers.iter().map(ToString::to_string).collect();
             (format!("blocked by {}", by.join(", ")), "normal")
@@ -850,41 +955,13 @@ fn capitalised(text: &str) -> String {
     })
 }
 
-/// The common path's milestones, as the steps list shows the ones to come.
-const MILESTONES: [(Step, &str); 8] = [
-    (Step::Claim, "Claim"),
-    (Step::Questions, "Question pass"),
-    (Step::Build, "Build"),
-    (Step::Check, "Local check"),
-    (Step::OpenPr, "Open the PR"),
-    (Step::WaitCi, "CI"),
-    (Step::Review, "Code review"),
-    (Step::Merge, "Merge"),
-];
-
-/// The milestone a step belongs to.
-fn milestone(step: Step) -> usize {
-    let as_step = match step {
-        Step::Diagnose => Step::Build,
-        Step::Push => Step::OpenPr,
-        Step::RerunCi | Step::MergeMain => Step::WaitCi,
-        Step::Fix | Step::Verify => Step::Review,
-        Step::AfterMerge => Step::Merge,
-        step => step,
-    };
-    MILESTONES
-        .iter()
-        .position(|(milestone, _)| *milestone == as_step)
-        .unwrap_or(MILESTONES.len())
-}
-
 /// A commit as a reader sees it: its first seven characters.
 fn short(commit: &crate::types::CommitSha) -> &str {
     commit.0.get(..7).unwrap_or(&commit.0)
 }
 
-/// One line for an event, or `None` for one the steps leave out.
-fn step_text(event: &Event) -> Option<String> {
+/// One line for an event, or `None` for one the phases leave out.
+pub(super) fn step_text(event: &Event) -> Option<String> {
     Some(match event {
         Event::Claimed { holder, .. } => {
             let host = holder.strip_prefix("run@").unwrap_or(holder);
@@ -948,6 +1025,9 @@ fn step_text(event: &Event) -> Option<String> {
             "Worktree made again on this host from the pushed branch".to_string()
         }
         Event::Pushed { .. } => "Pushed".to_string(),
+        Event::PushRebuilt { .. } => {
+            "A rewritten head rebuilt on the pushed one, same tree".to_string()
+        }
         Event::HeadAdopted {
             commit,
             abandoned: Some(old),
@@ -1023,6 +1103,9 @@ fn step_text(event: &Event) -> Option<String> {
             }
         }
         Event::FindingsSettled { by, .. } => format!("Findings settled by {by}"),
+        Event::FindingsCauseSet { cause, by, .. } => {
+            format!("Findings' cause set to {cause} by {by}")
+        }
         Event::Merged { .. } => "Merged".to_string(),
         Event::MergeRefused { count, .. } => format!("GitHub refused the merge ({count})"),
         Event::MergeCheckFailed { .. } => "Merge check failed".to_string(),
@@ -1065,28 +1148,41 @@ fn step_text(event: &Event) -> Option<String> {
     })
 }
 
-fn steps(read: &Read) -> Vec<Value> {
-    let mut steps: Vec<Value> = read
-        .events
-        .iter()
-        .zip(&read.rows)
-        .filter_map(|(event, row)| {
-            let text = step_text(event)?;
-            let stopped = matches!(event, Event::Parked(_))
-                || matches!(event, Event::Other { name, .. } if name == SPEND_STOPPED);
-            let state = if stopped { "bad" } else { "done" };
-            Some(json!({ "at": row.at.0, "text": text, "state": state }))
-        })
-        .collect();
-    if read.group == Some(Group::Flight) {
-        let at = read.rows.last().map(|row| row.at.0);
-        steps.push(json!({ "at": at, "text": capitalised(&doing(read)), "state": "now" }));
-        let now = milestone(current(read));
-        for (_, text) in MILESTONES.iter().skip(now + 1) {
-            steps.push(json!({ "at": null, "text": text, "state": "todo" }));
+/// Where the ticket is now, for its last phase: what it is doing in
+/// flight, why it parked, or what an open ticket that is not claimed waits
+/// on.
+fn tail(store: &Store, read: &Read) -> Result<Tail, StoreError> {
+    let (position, _) = position(read);
+    let (state, outcome) = match read.group {
+        Some(Group::Done) => ("done", None),
+        Some(Group::Parked) => ("parked", Some(capitalised(&position))),
+        // Not ready and blocked by no open ticket: held (order.md).
+        None if read.blockers.is_empty() => {
+            let holds: Vec<String> = store.holds(read.ticket.id)?.iter().map(held).collect();
+            let waits = match holds.is_empty() {
+                true => capitalised(&position),
+                false => format!("Held {}", holds.join(" and ")),
+            };
+            ("now", Some(waits))
         }
+        _ => ("now", Some(capitalised(&position))),
+    };
+    let running =
+        (read.group == Some(Group::Flight)).then(|| (current(read), capitalised(&doing(read))));
+    Ok(Tail {
+        state,
+        outcome,
+        running,
+    })
+}
+
+/// A hold in a few words, after "Held".
+fn held(hold: &Hold) -> String {
+    match hold {
+        Hold::Date { until } => format!("until {} UTC", &format_at(*until)[..10]),
+        Hold::Sighting => "until the next sighting on its issue".to_string(),
+        Hold::Issue { issue } => format!("until issue #{issue} closes"),
     }
-    steps
 }
 
 /// What a `spend.stopped` payload says, by the measure the brake used. A stop
@@ -1136,15 +1232,10 @@ fn park(store: &Store, read: &Read) -> Result<Value, StoreError> {
 
 /// `blocked_by[]` or `blocks[]`: each ticket as `{ticket, title, state}`,
 /// `state` being its `group` as the list gives it.
-fn edges(
-    store: &Store,
-    ids: &[TicketId],
-    ready: &[TicketId],
-    today: Timestamp,
-) -> Result<Vec<Value>, StoreError> {
+fn edges(store: &Store, ids: &[TicketId], ready: &[TicketId]) -> Result<Vec<Value>, StoreError> {
     ids.iter()
         .map(|id| {
-            let other = read(store, store.ticket(*id)?, ready, today)?;
+            let other = read(store, store.ticket(*id)?, ready)?;
             Ok(json!({
                 "ticket": id.to_string(),
                 "title": other.ticket.title,
@@ -1172,6 +1263,8 @@ mod tests {
             unquoted: Vec::new(),
             node: None,
             warning: warning.map(str::to_string),
+            failed: Vec::new(),
+            refused: Vec::new(),
         };
         assert_eq!(step_text(&verified(None)).unwrap(), "Verified");
         assert_eq!(

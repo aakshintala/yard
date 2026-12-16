@@ -8,6 +8,9 @@ use super::{Held, Store, StoreError, parsed, text};
 use crate::ports::job_runner::{JobKind, JobModel, JobState, Usage};
 use crate::types::{CommitSha, JobId, RunId, TicketId, Tier, Timestamp};
 
+/// The log of a job ended because its host registered again without it.
+pub const LOST_ON_REGISTER: &str = "lost: the host lost the job: it restarted";
+
 /// One conductor invocation on a ticket.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Run {
@@ -228,6 +231,9 @@ fn job_from(row: &Row<'_>) -> rusqlite::Result<Job> {
             duration_ms: None,
             compactions: None,
             last_context: None,
+            build: Default::default(),
+            // Read for the System table alone, by its own query.
+            worktree_build_mb: None,
         },
         tier: match row.get::<_, Option<String>>(20)? {
             Some(_) => Some(parsed(row, 20)?),
@@ -460,6 +466,28 @@ impl Store {
         )?)
     }
 
+    /// Record the name of the `job` node the conductor sent `job` for, when
+    /// it is dispatched. The first name stays: a pass that finds the job
+    /// still running after a restart on a changed config is not sending it
+    /// again.
+    pub fn set_job_producer(&self, job: JobId, node: &str) -> Result<(), StoreError> {
+        self.conn.execute(
+            "UPDATE jobs SET producer = COALESCE(producer, ?2) WHERE id = ?1",
+            params![job.0, node],
+        )?;
+        Ok(())
+    }
+
+    /// The node recorded by [`Store::set_job_producer`]; none for a job from
+    /// before it was recorded.
+    pub fn job_producer(&self, job: JobId) -> Result<Option<String>, StoreError> {
+        Ok(self.conn.query_row(
+            "SELECT producer FROM jobs WHERE id = ?1",
+            params![job.0],
+            |row| row.get(0),
+        )?)
+    }
+
     /// The ticket's newest job of `kind` that has not ended, from any run.
     pub fn unfinished_job(
         &self,
@@ -579,7 +607,7 @@ impl Store {
                  cache_write_tokens = ?9, cost_usd = ?10, cost_estimated = ?11,
                  session_id = ?12, harness = ?13, harness_version = ?14,
                  model_reported = ?15, retries = ?16, sends_refused = ?17,
-                 cost_source = ?18
+                 cost_source = ?18, worktree_build_mb = ?19
              WHERE id = ?1",
             params![
                 job.0,
@@ -600,8 +628,19 @@ impl Store {
                 usage.retries,
                 usage.sends_refused,
                 usage.cost_source(),
+                usage.worktree_build_mb,
             ],
         )?;
+        // A check's measures go on the build that held its slot, under the
+        // job's key (repos.md section 6).
+        if usage.build != Default::default() {
+            let key: String =
+                self.conn
+                    .query_row("SELECT key FROM jobs WHERE id = ?1", [job.0], |row| {
+                        row.get(0)
+                    })?;
+            self.note_build_measure(&key, &usage.build)?;
+        }
         // A run stored while the job ran holds what the job row knew then:
         // the session and harness are known only now.
         self.conn.execute(

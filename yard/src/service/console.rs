@@ -29,6 +29,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
+use super::drops::tcp_peer;
 use super::{Lanes, Shared};
 use crate::dispatcher::host_lanes;
 use crate::ports::clock::Clock;
@@ -319,31 +320,37 @@ impl Console {
                     continue;
                 }
             };
+            let peer = tcp_peer(&stream);
             if open.fetch_add(1, Ordering::SeqCst) >= MAX_CONNECTIONS {
                 open.fetch_sub(1, Ordering::SeqCst);
+                let reason = format!("{MAX_CONNECTIONS} connections are open");
+                console.shared.drops.note(&peer, &reason);
                 continue;
             }
-            let (console, ours) = (console.clone(), open.clone());
+            let (us, ours) = (console.clone(), open.clone());
             let waits = waits.clone();
             // No thread for it: the connection drops, the loop goes on.
             let spawned = std::thread::Builder::new().spawn(move || {
                 // The origin in force when the request arrives, so a reload
                 // of `console.origin` takes effect with no restart.
-                let config = console.config.get();
+                let config = us.config.get();
                 let origin = config.console.as_ref().and_then(|c| c.origin.clone());
                 let rp_id = config.console.as_ref().and_then(|c| c.rp_id.clone());
                 let names = Names::new(listen, origin.as_deref(), rp_id.as_deref());
-                console.connection(&stream, &names, &waits);
+                us.connection(&stream, &names, &waits);
                 ours.fetch_sub(1, Ordering::SeqCst);
             });
             if let Err(error) = spawned {
                 open.fetch_sub(1, Ordering::SeqCst);
-                eprintln!("yardd: console connection: {error}");
+                let reason = format!("no thread for its connection: {error}");
+                console.shared.drops.note(&peer, &reason);
             }
         }
     }
 
     fn connection(&self, stream: &TcpStream, names: &Names, waits: &AtomicUsize) {
+        let peer = tcp_peer(stream);
+        let dropped = |reason: &str| self.shared.drops.note(&peer, reason);
         let mut request = Timed::new(stream, self.timeout);
         let (
             method,
@@ -383,6 +390,7 @@ impl Console {
                 fetch,
             ),
             Incoming::Refuse(status, head_only) => {
+                dropped(&format!("{status}: {}", refused_head(status)));
                 // The path may not be known, so every refusal is `no-store`.
                 let mut answer = Timed::new(stream, self.timeout);
                 let _ = write(&mut answer, &Answer::error(status, true), head_only, true);
@@ -394,6 +402,7 @@ impl Console {
                 rest,
                 head_only,
             } => {
+                dropped(&format!("{status}: {reason}"));
                 let answer = writes::Refusal::coded(status, "size", &reason).answer();
                 let mut out = Timed::new(stream, self.timeout);
                 let _ = write(&mut out, &answer, head_only, true);
@@ -403,20 +412,19 @@ impl Console {
                 let _ = std::io::copy(&mut (&mut request).take(rest as u64), &mut std::io::sink());
                 return;
             }
-            Incoming::Drop => return,
+            Incoming::Drop => {
+                return dropped("closed or fell silent before its request head was whole");
+            }
         };
         // Read the whole body, also when no endpoint takes it, so closing
         // does not reset the connection before the client reads the answer.
         let length = body.len() + rest;
-        if (&mut request)
-            .take(rest as u64)
-            .read_to_end(&mut body)
-            .is_err()
-        {
-            return;
+        if let Err(error) = (&mut request).take(rest as u64).read_to_end(&mut body) {
+            return dropped(&format!("its body was not read: {error}"));
         }
         // A body cut short by the client's end of stream is no request.
         if body.len() < length {
+            dropped("400: its body ended before its Content-Length");
             let mut answer = Timed::new(stream, self.timeout);
             let _ = write(
                 &mut answer,
@@ -444,7 +452,10 @@ impl Console {
                 &mut || peer_closed(stream),
             );
             let mut out = Timed::new(stream, self.timeout);
-            let _ = write(&mut out, &answer, method == "HEAD", true);
+            if let Err(error) = write(&mut out, &answer, method == "HEAD", true) {
+                // Logged through the limiter `drops::tests` tests, as an OS failure cannot be made on demand.
+                dropped(&format!("its answer could not be written: {error}"));
+            }
             return;
         }
         let api = path.starts_with("/api/") || path.starts_with("/auth/");
@@ -463,6 +474,7 @@ impl Console {
                 .as_ref()
                 .is_some_and(|host| names.association.contains(host));
         let answer = if !association && !host.is_some_and(|host| names.hosts.contains(&host)) {
+            dropped("421: its Host names no address of the console");
             Answer::error(421, api)
         } else if path.starts_with("/api/") && method != "GET" && method != "HEAD" && !routed(path)
         {
@@ -476,6 +488,7 @@ impl Console {
             .filter(|_| sessions::Route::of(path).is_none())
             .map(|token| self.live(token))
         {
+            dropped(&format!("{}: {}", refusal.status, refusal.error));
             refusal.answer()
         } else if bearer.is_none()
             && method != "GET"
@@ -486,6 +499,7 @@ impl Console {
             && path != FILES_BLOCKED
             && !origin.is_some_and(|origin| names.origins.contains(&origin))
         {
+            dropped("403: its Origin is not the console's");
             Answer::error(403, api)
         } else {
             self.route(&Request {
@@ -504,7 +518,10 @@ impl Console {
             })
         };
         let mut out = Timed::new(stream, self.timeout);
-        let _ = write(&mut out, &answer, method == "HEAD", api);
+        if let Err(error) = write(&mut out, &answer, method == "HEAD", api) {
+            // As above: logged through the limiter `drops::tests` tests.
+            dropped(&format!("its answer could not be written: {error}"));
+        }
     }
 
     fn route(&self, request: &Request<'_>) -> Answer {
@@ -637,6 +654,7 @@ impl Console {
             "/enrol.js" => Answer::asset("text/javascript; charset=utf-8", ENROL_JS),
             "/origin.js" => Answer::asset("text/javascript; charset=utf-8", ORIGIN_JS),
             "/viewer.js" => Answer::asset("text/javascript; charset=utf-8", VIEWER_JS),
+            "/pause" | "/pause.js" => self.pause_page(request),
             "/sw.js" => Answer::asset("text/javascript; charset=utf-8", SW_JS),
             "/manifest.webmanifest" => Answer::asset("application/manifest+json", MANIFEST),
             "/icon.png" => Answer::asset("image/png", ICON),
@@ -835,6 +853,10 @@ impl Console {
         }
         let bearer = bearer(authorization).filter(|token| !token.is_empty());
         let Some(bearer) = bearer else {
+            self.shared.drops.note(
+                super::server::from_ip(from),
+                "refused: 401: no Authorization: Bearer token",
+            );
             return error(401, "unauthorized");
         };
         let json = content_type
@@ -863,7 +885,7 @@ impl Console {
         };
         // A wait holds its connection and a thread for as long as it lasts, so
         // only so many at once: the rest of the slots stay for everything else.
-        let waiting = matches!(request.command, crate::cli::Command::Wait { .. });
+        let waiting = matches!(request.command, crate::cli::Command::Wait(_));
         if waiting && waits.fetch_add(1, Ordering::SeqCst) >= MAX_WAITS {
             waits.fetch_sub(1, Ordering::SeqCst);
             return error(503, "busy: too many waits at once, retry");
@@ -1084,14 +1106,23 @@ impl Console {
                 .unwrap_or(0)
         };
         let workers = &self.shared.workers;
+        let open = store.open_conditions()?;
         let mut hosts = Vec::new();
         let mut running = Vec::new();
+        // Each host's build slots and slot directories, for `repo_hosts`.
+        let mut host_builds = std::collections::BTreeMap::new();
+        let mut host_dirs = std::collections::BTreeMap::new();
         for name in config.hosts.keys() {
             let caps = crate::dispatcher::caps(&store, &config, &self.shared, name)?;
             let jobs =
                 crate::dispatcher::job_caps(&store, &config, &self.shared, name, caps.lanes)?;
             let slots = self.shared.slots(name);
             let builds_busy = slots.in_use();
+            host_builds.insert(name.clone(), caps.builds);
+            host_dirs.insert(
+                name.clone(),
+                super::slot::slot_dirs(&config, &self.shared, name),
+            );
             let guards = slots.gauges_json();
             let connected = crate::dispatcher::connected(&config, &self.shared, name);
             // A host inside yardd is connected while yardd runs and runs
@@ -1101,6 +1132,9 @@ impl Console {
                     up_since,
                     json!({
                         "version": crate::worker::protocol::VERSION,
+                        "build": crate::worker::protocol::BUILD,
+                        "protocol": crate::worker::protocol::PROTOCOL,
+                        "refused": null,
                         "threads": crate::config::Host::test_threads_of(&config, name),
                     }),
                 ),
@@ -1114,11 +1148,25 @@ impl Console {
                         },
                     },
                     match workers.sent(name) {
-                        Some(sent) => json!({"version": sent.version, "threads": sent.threads}),
-                        None => store.host_worker(name)?.map_or(
-                            Value::Null,
-                            |kept| json!({"version": kept.version, "threads": kept.threads}),
-                        ),
+                        // The build and protocol its register named, and
+                        // why yardd refused it, if it did (t-719).
+                        Some(sent) => json!({
+                            "version": sent.version,
+                            "build": sent.build,
+                            "protocol": sent.protocol,
+                            "refused": sent.refused,
+                            "threads": sent.threads,
+                        }),
+                        // After a restart the store keeps the version alone.
+                        None => store.host_worker(name)?.map_or(Value::Null, |kept| {
+                            json!({
+                                "version": kept.version,
+                                "build": null,
+                                "protocol": null,
+                                "refused": null,
+                                "threads": kept.threads,
+                            })
+                        }),
                     },
                 ),
             };
@@ -1133,7 +1181,12 @@ impl Console {
             );
             // What runs: each ticket taking a lane here, parked ones left out.
             for ticket in &lanes.taking {
-                running.push(tickets::running(&store, *ticket, name)?);
+                running.push(tickets::running(
+                    &store,
+                    *ticket,
+                    name,
+                    Timestamp(self.clock.now().0 - stuck_ms),
+                )?);
             }
             hosts.push(json!({
                 "name": name,
@@ -1159,7 +1212,42 @@ impl Console {
                     true => super::workers::TokenState::json(super::workers::token_state(&store, name)?),
                     false => Value::Null,
                 },
+                // What its open `host:<name>:serves_none` names (D-820-1).
+                "serves_none": open.iter()
+                    .find(|o| o.name == crate::store::serves_none_condition(name))
+                    .map(|o| o.detail.clone()),
             }));
+        }
+        // A review worker yardd refused is not connected, and System says why
+        // (t-719). One that is connected, or never refused, is not listed.
+        let review = crate::store::REVIEW_WORKER;
+        if let Some(sent) = workers.sent(review).filter(|sent| sent.refused.is_some())
+            && workers.get(review).is_none()
+        {
+            {
+                hosts.push(json!({
+                    "name": review,
+                    "lanes": 0,
+                    "lanes_busy": 0,
+                    "lanes_held_parked": 0,
+                    "builds": 0,
+                    "builds_busy": 0,
+                    "past": [],
+                    "connected": false,
+                    "since": workers.down_since(review),
+                    "jobs": 0,
+                    "jobs_busy": 0,
+                    "waiting": {"lanes": 0, "builds": 0, "jobs": 0},
+                    "worker": {
+                        "version": sent.version,
+                        "build": sent.build,
+                        "protocol": sent.protocol,
+                        "refused": sent.refused,
+                        "threads": sent.threads,
+                    },
+                    "worker_token": null,
+                }));
+            }
         }
         let roles = config.role_names();
         let silent: Vec<Value> = store
@@ -1290,8 +1378,35 @@ impl Console {
                 "topic": null,
             }));
         }
+        // The nightly push: a destination whose last push failed, from that
+        // failure, and no push that worked anywhere in 25 hours (contracts.md,
+        // the store, "Off-host push").
+        let destinations = &config.service.backup_push;
+        let pushes = store.backup_pushes(destinations)?;
+        let now = self.clock.now();
+        let pushed = super::backup_push::trouble(&pushes, destinations, now);
+        if let Some((count, since)) = pushed.failing {
+            trouble.push(json!({
+                "kind": "backup_push",
+                "role": null,
+                "count": count,
+                "since": since.0,
+                "topic": null,
+            }));
+        }
+        if let Some(since) = pushed.stale {
+            trouble.push(json!({
+                "kind": "backup_push_stale",
+                "role": null,
+                "count": 1,
+                "since": since.0,
+                "topic": null,
+            }));
+        }
+        let nightly = super::backup_push::nightly(&pushes, destinations);
         Ok(json!({
             "hosts": hosts,
+            "repo_hosts": builds::repo_hosts(&store, &host_builds, &host_dirs)?,
             "launching": {
                 "on": !state.paused,
                 "paused_by": if state.paused { state.paused_by.clone() } else { None },
@@ -1303,13 +1418,13 @@ impl Console {
             "waiting": tickets::waiting(&store)?,
             "mains": mains,
             "conditions": conditions,
-            "quota": [],
+            "quota": fuel::quota(&store)?,
             "models": rounds::models(&store)?,
             "backup": {
                 "last_at": newest_backup(&config.service.backup_dir).map(|at| at.0),
                 "target": "a directory on the yardd host",
-                "nightly_at": null,
-                "nightly_ok": null,
+                "nightly_at": nightly.at.map(|at| at.0),
+                "nightly_ok": nightly.ok,
             },
             "passkeys": passkeys,
             "recorded_answers": recorded_answers,
@@ -1388,18 +1503,12 @@ fn query_of(target: &str) -> &str {
     target.split_once('?').map_or("", |(_, query)| query)
 }
 
-/// The time of the newest `yard-<ms>.db` in `dir`.
+/// The time of the newest hourly copy in `dir`, `yard-<ms>.db.gz` or one
+/// from before gzip, `yard-<ms>.db`.
 fn newest_backup(dir: &Path) -> Option<Timestamp> {
     std::fs::read_dir(dir)
         .ok()?
-        .filter_map(|entry| {
-            let name = entry.ok()?.file_name();
-            let name = name.to_str()?;
-            name.strip_prefix("yard-")?
-                .strip_suffix(".db")?
-                .parse()
-                .ok()
-        })
+        .filter_map(|entry| crate::store::hourly_copy_time(entry.ok()?.file_name().to_str()?))
         .max()
         .map(Timestamp)
 }
@@ -1646,6 +1755,15 @@ fn read_request(stream: &mut impl Read, file_max: impl FnOnce() -> u64) -> Incom
     }
 }
 
+/// Why [`read_request`] refused a head with `status`, for the drop log.
+fn refused_head(status: u16) -> String {
+    match status {
+        431 => format!("its request head is over {MAX_HEAD} bytes"),
+        413 => "its body is over the limit for its path".to_string(),
+        _ => "its request head is malformed".to_string(),
+    }
+}
+
 fn refuse(status: u16, head: &[u8]) -> Incoming {
     Incoming::Refuse(status, head.starts_with(b"HEAD "))
 }
@@ -1704,8 +1822,11 @@ fn write(
 
 mod actions;
 mod activity;
+mod builds;
 mod files;
+mod fuel;
 mod passkey;
+mod phases;
 mod push;
 mod roles;
 mod rounds;
@@ -1715,7 +1836,7 @@ mod settings;
 use passkey::CHALLENGE_LIFE;
 pub use passkey::relying_party;
 mod tickets;
-mod topics;
+pub(crate) mod topics;
 mod writes;
 
 #[cfg(test)]
