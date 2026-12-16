@@ -529,3 +529,61 @@ fn a_name_subscribed_later_does_not_get_the_replies_written_before() {
     assert_eq!(gets(&store, "design"), [root, late]);
     assert!(!gets(&store, "design").contains(&early));
 }
+
+/// `routing()` with the activation entries `yardd` queues from: flywheel
+/// has no daily budget.
+fn activating_routing() -> ParkRouting {
+    let entry = |budget| crate::store::Activating {
+        wake_on: Vec::new(),
+        max_parallel: 3,
+        max_minutes: 30,
+        max_tokens_per_day: budget,
+        improve_every_hours: 0,
+        always_max_bytes: 8000,
+    };
+    let mut routing = routing();
+    for (name, budget) in [
+        ("surveyor", Some(1000)),
+        ("switchyard", Some(1000)),
+        ("flywheel", None),
+    ] {
+        routing.activating.insert(name.into(), entry(budget));
+    }
+    routing
+}
+
+/// The roles with an activation queued, in name order.
+fn queued(store: &Store) -> Vec<String> {
+    let mut roles: Vec<String> = store
+        .activations(None, None)
+        .unwrap()
+        .into_iter()
+        .map(|row| row.role)
+        .collect();
+    roles.sort();
+    roles
+}
+
+#[test]
+fn a_root_to_all_queues_an_activation_for_each_budgeted_role_but_its_writer() {
+    let (store, _) = store();
+    let store = store.with_routing(activating_routing());
+    let root = store.new_post(&note("surveyor", "all")).unwrap().id;
+    // switchyard is queued though not subscribed; flywheel, with no
+    // budget, is not started by a role; the writer is not.
+    assert_eq!(queued(&store), names(&["switchyard"]));
+    // A reply starts only the subscribers: switchyard is not one.
+    store.new_post(&reply("design", root)).unwrap();
+    assert_eq!(queued(&store), names(&["surveyor", "switchyard"]));
+}
+
+#[test]
+fn the_owners_root_to_all_queues_an_activation_for_every_role_including_an_unbudgeted_one() {
+    let (store, _) = store();
+    let store = store.with_routing(activating_routing());
+    store.new_post(&note(OWNER, "all")).unwrap();
+    assert_eq!(
+        queued(&store),
+        names(&["flywheel", "surveyor", "switchyard"])
+    );
+}

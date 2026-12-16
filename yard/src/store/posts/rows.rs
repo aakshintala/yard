@@ -314,7 +314,10 @@ impl Store {
     /// The board, "Who gets a post"): the post is in a thread the name is
     /// subscribed to; it is a thread's root addressed to `all`, or one the
     /// name is subscribed to; or it is in no thread and addressed to the
-    /// name or to `all`. `all` reads the posts addressed to `all`.
+    /// name or to `all`. `all` reads the posts addressed to `all`. Delivery
+    /// reads the current subscriptions, not a record made when the post was
+    /// written, so an unsubscribe drops a post not yet picked up: moved to
+    /// its own ticket (D-696-5), as it needs a store change.
     pub fn read_posts(&self, filter: &PostFilter<'_>) -> Result<Vec<Post>, StoreError> {
         if filter.addressee != "all" {
             check_name(filter.addressee)?;
