@@ -735,6 +735,7 @@ impl Worker {
             refuse_harness: self.config.refuse_harness.clone(),
             check_env: self.config.check_env.clone(),
             test_threads: Some(self.config.test_threads),
+            os: Some(crate::config::own_os().to_string()),
         });
     }
 

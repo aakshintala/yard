@@ -1963,6 +1963,26 @@ fn a_job_whose_supervisor_died_without_an_exit_is_lost() {
     assert_eq!(exit, "lost");
     assert_eq!(runner.start(key, &setup.spec(JobKind::Build)).unwrap(), job);
     assert_eq!(setup.runs(), 1);
+    // D-883-1: its result says it was lost, so yardd counts no failure.
+    assert!(runner.recorded_lost(&job));
+}
+
+/// D-883-1: a job with no `exit` file whose supervisor still runs has not
+/// finished: the wait gives nothing yet and `find` still gives its handle,
+/// so yardd's pass waits and does not take it as lost.
+#[test]
+fn a_job_with_no_exit_while_its_supervisor_runs_is_not_finished() {
+    let setup = Setup::new("no-exit-running");
+    setup.record("DONE", "Done.");
+    fs::write(setup.bin("hold"), "").unwrap();
+    let key = "t-3-build-1-1";
+    let runner = setup.runner();
+    let job = runner.start(key, &setup.spec(JobKind::Build)).unwrap();
+    wait_for_file(&setup.bin("run-started"));
+    assert!(!setup.job_dir(key).join("exit").exists());
+    assert_eq!(runner.wait_for(&job, Duration::ZERO).unwrap(), None);
+    assert_eq!(runner.find(key).unwrap(), Some(job));
+    runner.stop(key).unwrap();
 }
 
 /// t-456: a job whose supervisor died before it wrote `record.json` takes
@@ -6847,6 +6867,64 @@ fn wait_until_gone_outlasts_the_stop_wait() {
         Instant::now() >= gone_at,
         "returned while a member remained"
     );
+}
+
+/// Set by the leader test below for the process it starts under `setsid`.
+const LEADER_CHILD: &str = "YARD_TEST_RUNNER_LEADER_CHILD";
+
+/// A session leader ending its session returns at once, not after `STOP_WAIT`.
+#[test]
+fn end_session_returns_when_only_the_leader_is_left() {
+    use std::os::unix::process::CommandExt;
+    let module = module_path!().split_once("::").unwrap().1;
+    let child = format!("{module}::a_session_leader_ends_its_session");
+    let mut command = crate::testing::command(std::env::current_exe().unwrap());
+    command
+        .args(["--exact", child.as_str(), "--test-threads=1"])
+        .env(LEADER_CHILD, "1");
+    // SAFETY: setsid is async-signal-safe and touches no memory.
+    unsafe { command.pre_exec(|| Ok(()).inspect(|_| _ = libc::setsid())) };
+    let out = command.output().unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "the leader counted itself\n{text}");
+    assert!(text.contains("1 passed"), "the child ran nothing: {text}");
+}
+
+/// The child of the test above. Without [`LEADER_CHILD`] it passes at once.
+#[test]
+fn a_session_leader_ends_its_session() {
+    // hermetic: the test above sets it for this child.
+    if std::env::var_os(LEADER_CHILD).is_none() {
+        return;
+    }
+    let mut sleeper = crate::testing::command("sleep").arg("30").spawn().unwrap();
+    let start = Instant::now();
+    let _ = end_session(std::process::id() as i32, SIGTERM, false, STOP_WAIT);
+    let took = start.elapsed();
+    let _ = sleeper.wait();
+    assert!(took < Duration::from_millis(500), "took {took:?}");
+}
+
+/// A timeout kill of a job that exits on TERM ends within 500 ms of a job that
+/// ends by itself at the same moment.
+#[test]
+fn a_timeout_kill_of_a_term_responsive_job_returns_at_once() {
+    let run = |name: &str, check: &str, timeout_ms: u64| {
+        let setup = Setup::new(name);
+        let mut config = setup.config();
+        config.check = check.to_string();
+        config.check_timeout = Duration::from_millis(timeout_ms);
+        let runner = LiveJobRunner::new(config);
+        let start = Instant::now();
+        let spec = setup.spec(JobKind::Check);
+        let job = runner.start("t-3-check-1-1", &spec).unwrap();
+        runner.wait_for(&job, wait::bound()).unwrap();
+        start.elapsed()
+    };
+    let by_itself = run("check-ends-itself", "sleep 0.2", 30_000);
+    let killed = run("check-timeout-fast", "sleep 30 & wait", 200);
+    let extra = killed.saturating_sub(by_itself);
+    assert!(extra.as_millis() < 500, "the kill took {extra:?} more");
 }
 
 /// A stand-in formatter for the format tests: every run of spaces in

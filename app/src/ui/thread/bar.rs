@@ -42,14 +42,23 @@ pub(super) fn placeholder(t: &Thread, phone: bool) -> String {
 }
 
 /// The header: Back, "Thread" and the place, which opens it. No title (D-734-1).
-pub(super) fn bar(t: &Thread, thread: Option<&client::Thread>, back: bool, k: &Kit) -> El {
+/// From 900 points (`wide`) the rail's glyph ends it; under 900 the ⋯ of the thread's actions.
+pub(super) fn bar(
+    t: &Thread,
+    thread: Option<&client::Thread>,
+    back: bool,
+    wide: bool,
+    k: &Kit,
+) -> El {
     let mut bar = row()
         .key("thread-bar")
         .w_full()
         .min_h(48.0)
         .px(16.0)
         .gap(8.0)
-        .center_y();
+        .center_y()
+        // At a large text size the rail's control takes a line of its own, not the side.
+        .flex_wrap();
     if back {
         bar = bar.child(
             Button::new("Back")
@@ -86,6 +95,7 @@ pub(super) fn bar(t: &Thread, thread: Option<&client::Thread>, back: bool, k: &K
         );
     }
     bar.child(el().grow(1.0))
+        .children(thread.and_then(|th| super::rail::control(t, th, wide, k)))
 }
 
 #[cfg(test)]

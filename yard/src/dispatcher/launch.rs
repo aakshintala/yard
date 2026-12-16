@@ -136,6 +136,27 @@ impl Dispatcher {
                     Some(_) => None,
                     None => pinned(&self.store.events(id)?, &self.config),
                 };
+                // The repo's `host_for_label` now keeps it off the host it is
+                // placed on or holds a claim on (set, or changed, since): it
+                // waits there, and its worktree is not moved from under it. A
+                // pass already running is not interrupted, and a close runs.
+                if !closing.contains(&id)
+                    && !busy.contains(&id)
+                    && let Some(on) = host.clone().or_else(|| pinned.clone())
+                    && self.config.hosts.contains_key(&on)
+                    && let Some(why) = kind_rule(&self.config, &ticket)
+                        .bars_placed(&on, host_kind(&self.config, &self.shared, &on))
+                {
+                    if !backing_off {
+                        let row = match state.paused {
+                            true => paused_row(id)?,
+                            false => Some(Waiting::new(Reason::Host).on(&on).detail(&why)),
+                        };
+                        rows.push((id, row));
+                    }
+                    unplaced.insert(id, (ticket.repo.clone(), why));
+                    continue;
+                }
                 match pinned {
                     // Its host left the config: it waits, as on a host that is
                     // down, and is never run here instead.
@@ -287,6 +308,10 @@ impl Dispatcher {
                 {
                     // Its own pass, running, records its own waits.
                     let row = self.refusal_row(why, id, &keys, &lane_given, taking.contains(&id));
+                    // A lane wait the repo's `host_for_label` kept on one
+                    // kind of host says so (worker.md section 6).
+                    let rule = kind_rule(&self.config, &ticket);
+                    let row = row.map(|row| kinds::with_lane_note(&rule, row));
                     rows.push((id, row));
                 }
                 if let Ok(on) = &admitted

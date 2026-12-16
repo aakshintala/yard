@@ -863,3 +863,31 @@ fn a_judged_conflicting_pr_with_no_checks_merges_main_not_a_wait() {
         Position::Wait { .. }
     ));
 }
+
+/// A close requested while a pass was at work, which then parks merge_conflict,
+/// is still pending: the unpark runs the close, not the walk's merge of main.
+#[test]
+fn a_close_requested_before_a_park_is_still_pending_after_the_unpark() {
+    let events = vec![
+        claimed(),
+        asked(&[]),
+        Event::Built {
+            job: JobId(1),
+            commit: sha("c1"),
+            node: None,
+        },
+        Event::CloseRequested {
+            reason: "abandon".to_string(),
+            by: "owner".to_string(),
+        },
+        Event::Parked(ParkReport {
+            step: Step::Check,
+            reason: ParkReason::MergeConflict,
+            seen: String::new(),
+            logs: Vec::new(),
+        }),
+        unparked(None),
+    ];
+    let open = pr_read("c1", PrState::Open, &[CheckState::Passed]);
+    assert_eq!(at(&events, Some(&open)), Position::Run(Step::AfterMerge));
+}
