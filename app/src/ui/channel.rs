@@ -1101,7 +1101,7 @@ pub fn view(c: &Channel, k: &Kit, back: bool, device: &Device) -> El {
 mod files_tests;
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use rune::{Key, Runtime};
     use serde_json::{Value, json};
 
@@ -1128,7 +1128,7 @@ mod tests {
     }
 
     /// Home, then the row keyed `row`, with its threads read.
-    fn opened(fake: &Arc<Fake>, size: (f32, f32), row: &str) -> Runtime<State> {
+    pub(crate) fn opened(fake: &Arc<Fake>, size: (f32, f32), row: &str) -> Runtime<State> {
         let mut rt = home(fake, size);
         rt.click(row);
         rt.frame(1.0 / 60.0);
