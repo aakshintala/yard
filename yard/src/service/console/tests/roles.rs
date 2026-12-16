@@ -31,7 +31,6 @@ fn write(
                 body: body.to_string(),
             },
             &[],
-            &[],
             (sender != "owner" && kind != PostKind::Question)
                 .then(|| body.lines().next().unwrap_or_default()),
         )
