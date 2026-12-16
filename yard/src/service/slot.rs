@@ -336,17 +336,18 @@ pub fn guard_runs(config: &Config, host: &str, hold: &crate::store::SlotHold) ->
     !config.remote(host) && build_runs(config, hold)
 }
 
-/// Whether anything of `hold`'s build runs on this host: the pid its claim
-/// recorded, as a process or a group, or its guard, which frees the slot only
-/// after it has copied the build back, and is named in `.guards` until then.
+/// Whether `hold`'s build runs on this host: its command's process group has
+/// a member (its leader the one recorded when it started), or its guard is
+/// copying the build back, which it does before it frees the slot.
 ///
 /// The guard records its own pid at its claim, and the command's group (the
-/// command's pid) once the command runs, so the one recorded is checked as a
-/// process and as a group; once the command's group is the one recorded, the
-/// guard file says whether the guard still runs.
+/// command's pid) once the command runs, in its `.guards` file.
 pub fn build_runs(config: &Config, hold: &crate::store::SlotHold) -> bool {
-    guard_alive(hold)
-        || slots::running_guards(&config.worktrees).is_ok_and(|running| running.contains(&hold.key))
+    // The guard file, when there is one, says it: the command's group has a
+    // member, or the guard is copying back. A live guard whose command is gone
+    // does not keep the hold (D-848-4). Without a file, the pid the claim
+    // recorded.
+    slots::guard_state(&config.worktrees, &hold.key).unwrap_or_else(|| guard_alive(hold))
 }
 
 /// Whether `hold`, a run's, is past its deadline: its `until_ms`, or the
@@ -1253,9 +1254,8 @@ mod tests {
         assert!(deadline_passed(&config, &ended, 5, 1));
     }
 
-    /// Its guard, which copies the build back before the slot is freed, keeps
-    /// a hold whose command's group is gone; with the guard gone too it is
-    /// not running (t-848).
+    /// Before its command starts, its live guard keeps a hold; with the guard
+    /// gone too it is not running (t-848).
     #[test]
     fn a_hold_is_running_while_its_guard_file_names_a_live_guard() {
         let root = crate::testing::TempDir::new("slot", "build-runs");
@@ -1286,6 +1286,42 @@ mod tests {
         assert!(!guard_runs(&config, &hold.host, &hold));
         let _ = hung.kill();
         let _ = hung.wait();
+    }
+
+    /// The command is the hold's liveness, never its guard (D-848-4): a
+    /// guard hung after its command exited, its file still there, does not
+    /// keep the hold, so the next tick frees it; one copying the build back
+    /// does, and a command whose group is alive does, whatever its guard.
+    #[test]
+    fn a_hung_guard_with_a_marked_file_and_an_exited_command_does_not_keep_the_hold() {
+        use std::os::unix::process::CommandExt;
+        let root = crate::testing::TempDir::new("slot", "hung-marked");
+        let config = config(&root);
+        let me = std::process::id();
+        let mut command = crate::testing::command("sh")
+            .args(["-c", "exec cat > /dev/null"])
+            .stdin(std::process::Stdio::piped())
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let group = command.id();
+        let hold = hold_of(&config, "x", Some(i64::from(group)));
+        // The guard (this process) lives; the command runs.
+        slots::mark_guard(&root, &hold.key, &[me, group]).unwrap();
+        assert!(build_runs(&config, &hold));
+        assert!(guard_runs(&config, &hold.host, &hold));
+        // The guard is dead and the command runs on.
+        slots::mark_guard(&root, &hold.key, &[999_999_999, group]).unwrap();
+        assert!(build_runs(&config, &hold));
+        // The command exits; its hung guard is alive, marked, not copying.
+        slots::mark_guard(&root, &hold.key, &[me, group]).unwrap();
+        drop(command.stdin.take());
+        command.wait().unwrap();
+        assert!(!build_runs(&config, &hold));
+        assert!(!guard_runs(&config, &hold.host, &hold));
+        // Copying back, it keeps the hold.
+        slots::mark_guard_copying(&root, &hold.key, &[me, group]).unwrap();
+        assert!(build_runs(&config, &hold));
     }
 
     /// At its deadline a survivor that cannot be killed (here a zombie, whose

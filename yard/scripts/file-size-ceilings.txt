@@ -1394,10 +1394,10 @@
 1576 yard/src/worker/protocol.rs
 # t-835: a connection reads the os its worker reports in capacity
 1526 yard/src/ports/job_runner/remote.rs
-# t-848 (review fixes): the guard's copy-back fence and its tests, beside the code that takes the slot lock
-1817 yard/src/cli/slot_run.rs
-# t-848 (review fixes): the end-to-end expiry test through the production ledger, the hung-guard test and the worker-host tests stay beside the deadline code they cover
-2149 yard/src/service/slot.rs
+# t-848 (review fixes): the guard's copy-back fence and its tests, beside the code that takes the slot lock; the guard marks its file `copy` there (D-848-4)
+1826 yard/src/cli/slot_run.rs
+# t-848 (review fixes): the end-to-end expiry test through the production ledger, the hung-guard tests (a still-marked guard with an exited command, D-848-4) and the worker-host tests stay beside the deadline code they cover
+2185 yard/src/service/slot.rs
 # t-848 (review fixes): CacheCall::Expire carries the hold's start (started_ms) and its round-trip test follows, on top of main's growth
 1625 yard/src/worker/protocol.rs
 # t-848 (review fixes): the runner passes the hold's start to expiry, on top of main's growth

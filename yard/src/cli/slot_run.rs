@@ -32,7 +32,8 @@ use super::{BuildCommand, CliError, Command, Output, SlotCommand};
 use crate::ports::job_runner::live::SLOT_RUN_DROPPED_ENV;
 use crate::ports::job_runner::peak_mem::Sampler;
 use crate::ports::job_runner::slots::{
-    self, SlotPaths, fill_check_env, mark_group, mark_guard, unmark_group, unmark_guard,
+    self, SlotPaths, fill_check_env, mark_group, mark_guard, mark_guard_copying, unmark_group,
+    unmark_guard,
 };
 use crate::service::gate::CPU_HELD;
 
@@ -810,7 +811,15 @@ pub fn guard_main(args: &[std::ffi::OsString]) -> i32 {
                 // Before the slot is freed: another build may take its copy.
                 // The slot's lock is held for it: the slot's expiry waits.
                 slot_copy.copy_back(|| match slot_paths.borrow().as_ref() {
-                    Some(paths) => enter_copy_back(paths, group_of.get(), &job),
+                    Some(paths) => {
+                        // From here the guard, not the command, keeps the
+                        // hold: its command's group is empty (D-848-4).
+                        if let (Ok(worktrees), Some(group)) = (&worktrees, group_of.get()) {
+                            let _ =
+                                mark_guard_copying(worktrees, &key, &[std::process::id(), group]);
+                        }
+                        enter_copy_back(paths, group_of.get(), &job)
+                    }
                     None => Err("the slot's directory was never made".to_string()),
                 });
                 unmark();

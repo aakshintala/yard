@@ -59,6 +59,46 @@ fn a_heartbeat_names_the_guards_the_runner_finds_running_now() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// A guard that lives on after its command's group is empty is not named
+/// (D-848-4): yardd frees its hold at the next tick. One copying the build
+/// back is, and a command that runs is, whatever its guard.
+#[test]
+fn a_heartbeat_does_not_name_a_live_guard_whose_command_is_over() {
+    use crate::ports::job_runner::slots::{mark_guard, mark_guard_copying};
+    use std::os::unix::process::CommandExt;
+    let dir = temp_dir("heartbeat-guards-command");
+    let me = std::process::id();
+    // A group id past any real one is a command that has exited.
+    let gone = i32::MAX as u32;
+    let mut command = crate::testing::command("sh")
+        .args(["-c", "exec cat > /dev/null"])
+        .stdin(std::process::Stdio::piped())
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    let group = command.id();
+    let (_worker, theirs, mut yardd) = beating(&dir, |_| {});
+    mark_guard(&theirs, "job.slot.1-1", &[me, gone]).unwrap();
+    mark_guard_copying(&theirs, "job.slot.1-2", &[me, gone]).unwrap();
+    mark_guard(&theirs, "job.slot.1-3", &[999_999_999, group]).unwrap();
+    let guards = yardd.until(
+        "a heartbeat naming the command's guard",
+        |line| match line {
+            Message::Heartbeat {
+                guards: Some(guards),
+                ..
+            } if guards.contains(&"job.slot.1-3".to_string()) => Some(guards),
+            _ => None,
+        },
+    );
+    assert!(!guards.contains(&"job.slot.1-1".to_string()), "{guards:?}");
+    assert!(guards.contains(&"job.slot.1-2".to_string()), "{guards:?}");
+    drop(command.stdin.take());
+    command.wait().unwrap();
+    yardd.drop_connection();
+    let _ = fs::remove_dir_all(&dir);
+}
+
 /// A runner that cannot say which guards run is not one with none: its
 /// heartbeats name no guards (`None`, not an empty list), so yardd drops no
 /// hold on them.

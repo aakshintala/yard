@@ -184,7 +184,19 @@ fn alive(pid: libc::pid_t) -> bool {
 /// `slot_dir`, and when the command started: a group id read back later
 /// names this command only while its leader is no younger than that.
 pub fn mark_group(slot_dir: &Path, group: u32, job: &str) -> io::Result<()> {
-    fs::write(group_file(slot_dir), format!("{group} {job} {}", now_ms()))
+    let leader = process_identity(group.try_into().unwrap_or(0))
+        .map_or(String::new(), |identity| format!(" {identity}"));
+    fs::write(
+        group_file(slot_dir),
+        format!("{group} {job} {}{leader}", now_ms()),
+    )
+}
+
+/// The identity of the group leader that [`mark_group`] recorded in
+/// `slot_dir`'s group file, when it could be read then.
+fn read_identity(slot_dir: &Path) -> Option<String> {
+    let text = fs::read_to_string(group_file(slot_dir)).ok()?;
+    text.split_whitespace().nth(3).map(str::to_string)
 }
 
 /// What a group file says: the group, its job, and when the command started.
@@ -261,19 +273,54 @@ fn process_start_ms(pid: libc::pid_t) -> Option<i64> {
     Some(now_ms() - (days * 86_400 + seconds) * 1_000)
 }
 
-/// Whether process group `group` is the command that started at `started_ms`
-/// and still runs: the group exists, and its leader (the command itself),
-/// when it is still a process, started no later than the command did. A
-/// leader that started after the command is another command that was given
-/// the id once the original group was gone. A group whose leader has gone is
-/// taken for the original: the id of a group with members is not reused.
-fn is_the_command(group: libc::pid_t, started_ms: Option<i64>) -> bool {
+/// A token naming when process `pid` started, which no later process of the
+/// same pid shares: the start time in clock ticks since boot from
+/// `/proc/<pid>/stat` (field 22) on Linux, else `ps`'s `lstart`, with its
+/// blanks as `_`. `None` when there is no such process (a zombie is one).
+pub fn process_identity(pid: libc::pid_t) -> Option<String> {
+    if pid <= 0 {
+        return None;
+    }
+    if let Ok(stat) = fs::read_to_string(format!("/proc/{pid}/stat")) {
+        // The command name, in parentheses, may hold blanks: count after it.
+        let after = stat.rsplit_once(')')?.1;
+        return after
+            .split_whitespace()
+            .nth(19)
+            .map(|ticks| format!("t{ticks}"));
+    }
+    let out = std::process::Command::new("ps")
+        .args(["-o", "lstart=", "-p", &pid.to_string()])
+        .env("LC_ALL", "C")
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    let words: Vec<&str> = text.split_whitespace().collect();
+    (!words.is_empty()).then(|| words.join("_"))
+}
+
+/// Whether process group `group` is the command whose leader's identity was
+/// recorded as `identity` and still runs: the group has a member and its
+/// leader is there with that very start time. A leader that is gone, or
+/// started at another time, means the original command is gone and the id
+/// belongs to something else (D-848-4). A command with no identity recorded
+/// (a group file of an earlier release, or a hold that never had one) is told
+/// by when it started: its leader is no younger than `started_ms` plus
+/// a slack, and a leader that cannot be read, or no start, is not it.
+fn is_the_command(group: libc::pid_t, started_ms: Option<i64>, identity: Option<&str>) -> bool {
     if group <= 1 || !alive(-group) {
         return false;
     }
-    match (started_ms, process_start_ms(group)) {
-        (Some(started), Some(leader)) => leader <= started + START_SLACK_MS,
-        _ => true,
+    let Some(now) = process_identity(group) else {
+        return false;
+    };
+    match identity {
+        Some(recorded) => now == recorded,
+        None => started_ms
+            .zip(process_start_ms(group))
+            .is_some_and(|(started, leader)| leader <= started + START_SLACK_MS),
     }
 }
 
@@ -361,7 +408,14 @@ fn expire_locked(
         forget();
         return Ok(left);
     };
-    if !is_the_command(group, started_ms) {
+    // The identity the group file recorded, when it is this command's.
+    let identity = marker
+        .as_ref()
+        .filter(|(marked, marked_job, _)| {
+            libc::pid_t::try_from(*marked) == Ok(group) && *marked_job == job
+        })
+        .and_then(|_| read_identity(&slot_dir));
+    if !is_the_command(group, started_ms, identity.as_deref()) {
         forget();
         return Ok(left);
     }
@@ -546,13 +600,33 @@ fn guards_dir(worktrees: &Path) -> PathBuf {
 }
 
 /// Record that the guard of `key` runs as `pids`: its own pid, then the
-/// command's process group too once it runs.
+/// command's process group too once it runs, with its leader's identity
+/// ([`process_identity`]) so a pid that is later someone else's is not taken
+/// for the command.
 pub fn mark_guard(worktrees: &Path, key: &str, pids: &[u32]) -> io::Result<()> {
+    write_guard(worktrees, key, pids, false)
+}
+
+/// [`mark_guard`] for a guard that has begun to copy its build back: it
+/// keeps the hold while it lives, though its command's group is empty.
+pub fn mark_guard_copying(worktrees: &Path, key: &str, pids: &[u32]) -> io::Result<()> {
+    write_guard(worktrees, key, pids, true)
+}
+
+fn write_guard(worktrees: &Path, key: &str, pids: &[u32], copying: bool) -> io::Result<()> {
     let dir = guards_dir(worktrees);
     fs::create_dir_all(&dir)?;
-    let text: Vec<String> = pids.iter().map(u32::to_string).collect();
+    let mut lines: Vec<String> = pids.iter().take(1).map(u32::to_string).collect();
+    if let Some(group) = pids.get(1) {
+        let identity = process_identity(libc::pid_t::try_from(*group).unwrap_or(0))
+            .map_or(String::new(), |identity| format!(" {identity}"));
+        lines.push(format!("{group}{identity}"));
+    }
+    if copying {
+        lines.push("copy".to_string());
+    }
     let temp = dir.join(format!(".{key}.{}", std::process::id()));
-    fs::write(&temp, text.join("\n"))?;
+    fs::write(&temp, lines.join("\n"))?;
     fs::rename(temp, dir.join(key))
 }
 
@@ -561,11 +635,50 @@ pub fn unmark_guard(worktrees: &Path, key: &str) {
     let _ = fs::remove_file(guards_dir(worktrees).join(key));
 }
 
+/// Whether the build a guard file describes runs: before its command starts,
+/// while its guard lives; after, while the command's group has a member and
+/// its leader is the one recorded, or, once the guard has begun to copy the
+/// build back, while the guard lives. A guard that is hung with its command
+/// gone, outside a copy-back, does not keep the hold (D-848-4).
+fn guard_file_runs(text: &str) -> bool {
+    let mut lines = text.lines().map(str::trim).filter(|line| !line.is_empty());
+    let guard = lines
+        .next()
+        .and_then(|line| line.split_whitespace().next()?.parse::<libc::pid_t>().ok());
+    let guard_alive = guard.is_some_and(|pid| pid > 0 && (alive(pid) || alive(-pid)));
+    let copying = text.lines().any(|line| line.trim() == "copy");
+    let command = text.lines().map(str::trim).filter(|l| !l.is_empty()).nth(1);
+    let Some(command) = command.filter(|line| *line != "copy") else {
+        return guard_alive;
+    };
+    let mut words = command.split_whitespace();
+    let group = words
+        .next()
+        .and_then(|group| group.parse::<libc::pid_t>().ok());
+    let identity = words.next();
+    let command_runs = group.is_some_and(|group| {
+        group > 1
+            && alive(-group)
+            && identity
+                .is_none_or(|recorded| process_identity(group).is_some_and(|now| now == recorded))
+    });
+    command_runs || (copying && guard_alive)
+}
+
+/// Whether the guard file of `key` says its build runs; `None` when there is
+/// none. A file that cannot be read is taken to run.
+pub fn guard_state(worktrees: &Path, key: &str) -> Option<bool> {
+    match fs::read_to_string(guards_dir(worktrees).join(key)) {
+        Ok(text) => Some(guard_file_runs(&text)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(_) => Some(true),
+    }
+}
+
 /// The keys of the guards on this host still running: those of the guard
-/// files under `worktrees` with one pid alive as a process or a process
-/// group. A guard removes its file once it has copied its build back, so a
-/// guard hung after that (freeing the slot) is not named: its command and its
-/// cleanup are over, and the hold is not kept for it.
+/// files under `worktrees` that [`guard_file_runs`] says run. A guard removes
+/// its file once it has copied its build back, and one hung after its command
+/// ended, outside a copy-back, is not named: the hold is not kept for it.
 /// A file whose pids are all gone is left by a guard that was killed; it is
 /// removed. A file that cannot be read is kept and its guard counted as
 /// running: nothing says its pids are gone. An error is a guard directory
@@ -592,11 +705,7 @@ pub fn running_guards(worktrees: &Path) -> io::Result<Vec<String>> {
                 continue;
             }
         };
-        let runs = text
-            .split_whitespace()
-            .filter_map(|pid| pid.parse::<libc::pid_t>().ok())
-            .any(|pid| pid > 0 && (alive(pid) || alive(-pid)));
-        match runs {
+        match guard_file_runs(&text) {
             true => keys.push(key),
             false => {
                 let _ = fs::remove_file(entry.path());
@@ -673,21 +782,51 @@ mod tests {
         assert_eq!(paths.checkout, Path::new("/w/.slots/o/r/2"));
     }
 
+    /// A guard file counts while its command's group has the leader it
+    /// recorded, or while the guard itself copies the build back (D-848-4):
+    /// a live guard whose command is over does not.
     #[test]
-    fn a_guard_file_is_running_while_one_of_its_pids_lives() {
+    fn a_guard_file_is_running_while_its_command_or_its_copy_back_is() {
         let root = crate::testing::TempDir::new("slots", "guards");
-        mark_guard(&root, "job.slot.1-1", &[std::process::id()]).unwrap();
+        let mut command = spawn_group_on_pipe("exec cat > /dev/null");
+        let group = command.id();
+        let me = std::process::id();
+        // Before its command starts, a guard alone counts.
+        mark_guard(&root, "job.slot.1-1", &[me]).unwrap();
         // A pid past any real one stands for a guard that was killed.
         mark_guard(&root, "job.slot.1-2", &[999_999_999]).unwrap();
-        mark_guard(&root, "job.slot.1-3", &[999_999_999, std::process::id()]).unwrap();
+        // The command runs, whether or not its guard lives.
+        mark_guard(&root, "job.slot.1-3", &[999_999_999, group]).unwrap();
+        // The guard lives, hung, and the command's group is empty.
+        mark_guard(&root, "job.slot.1-5", &[me, i32::MAX as u32]).unwrap();
+        // The guard copies the build back: it keeps the hold.
+        mark_guard_copying(&root, "job.slot.1-6", &[me, i32::MAX as u32]).unwrap();
+        // The group lives but its leader is not the one recorded.
+        fs::write(
+            root.join(".guards/job.slot.1-7"),
+            format!("{me}\n{group} WRONG"),
+        )
+        .unwrap();
         assert_eq!(
             running_guards(&root).unwrap(),
-            ["job.slot.1-1", "job.slot.1-3"]
+            ["job.slot.1-1", "job.slot.1-3", "job.slot.1-6"]
         );
-        // The dead one's file is gone; a freed guard's file is removed.
-        assert!(!root.join(".guards/job.slot.1-2").exists());
+        // A file that does not count is removed, as a freed guard's is.
+        for gone in ["job.slot.1-2", "job.slot.1-5", "job.slot.1-7"] {
+            assert!(!root.join(".guards").join(gone).exists(), "{gone}");
+        }
+        assert_eq!(guard_state(&root, "job.slot.1-3"), Some(true));
+        assert_eq!(guard_state(&root, "job.slot.1-5"), None);
         unmark_guard(&root, "job.slot.1-1");
-        assert_eq!(running_guards(&root).unwrap(), ["job.slot.1-3"]);
+        assert_eq!(
+            running_guards(&root).unwrap(),
+            ["job.slot.1-3", "job.slot.1-6"]
+        );
+
+        // The command exits: its guard, still alive, no longer counts.
+        drop(command.stdin.take());
+        command.wait().unwrap();
+        assert_eq!(running_guards(&root).unwrap(), ["job.slot.1-6"]);
     }
 
     #[test]
@@ -878,7 +1017,7 @@ mod tests {
         paths.make(None).unwrap();
         fs::remove_file(group_file(&paths.slot_dir)).unwrap();
         fs::write(paths.slot_dir.join("old"), "built").unwrap();
-        let survivor = spawn_group("sleep 30");
+        let survivor = spawn_group_on_pipe("exec cat > /dev/null");
         let group = survivor.id();
 
         let held = Held {
@@ -907,7 +1046,7 @@ mod tests {
         let mut paths = SlotPaths::new(&root, Path::new("o/r"), 1);
         paths.make(None).unwrap();
         let first = paths.slot_dir.clone();
-        let survivor = spawn_group("sleep 30");
+        let survivor = spawn_group_on_pipe("exec cat > /dev/null");
         let group = survivor.id();
         mark_group(&paths.slot_dir, group, "t-1-build-1").unwrap();
         // A non-empty directory in the way makes the rename fail.
@@ -996,7 +1135,8 @@ mod tests {
         let root = crate::testing::TempDir::new("slots", "late-expiry");
         let mut paths = SlotPaths::new(&root, Path::new("o/r"), 1);
         paths.make(None).unwrap();
-        let a = spawn_group("sleep 30");
+        let mut a = spawn_group_on_pipe("exec cat > /dev/null");
+        let _keep_a = a.stdin.take();
         let a_group = a.id();
         let a_done = reaper(a);
         let started = Some(now_ms());
@@ -1004,7 +1144,7 @@ mod tests {
         // A frees its slot; B makes it and starts its command.
         unmark_group(&paths.slot_dir, a_group);
         paths.make(None).unwrap();
-        let mut b = spawn_group("sleep 30");
+        let mut b = spawn_group_on_pipe("exec cat > /dev/null");
         let b_group = b.id();
         let held = Held {
             group: a_group,
@@ -1023,7 +1163,8 @@ mod tests {
 
         // After, B's marker is not A's either.
         mark_group(&paths.slot_dir, b_group, "t-2-build-1").unwrap();
-        let again = spawn_group("sleep 30");
+        let mut again = spawn_group_on_pipe("exec cat > /dev/null");
+        let _keep_again = again.stdin.take();
         let again_group = again.id();
         let again_done = reaper(again);
         let held = Held {
@@ -1048,7 +1189,7 @@ mod tests {
         let mut paths = SlotPaths::new(&root, Path::new("o/r"), 1);
         paths.make(None).unwrap();
         fs::write(paths.slot_dir.join("old"), "built").unwrap();
-        let mut other = spawn_group("sleep 30");
+        let mut other = spawn_group_on_pipe("exec cat > /dev/null");
         let group = other.id();
         let an_hour_ago = now_ms() - 3_600_000;
 
@@ -1087,7 +1228,8 @@ mod tests {
         let mut paths = SlotPaths::new(&root, Path::new("o/r"), 1);
         paths.make(None).unwrap();
         fs::write(paths.slot_dir.join("old"), "built").unwrap();
-        let survivor = spawn_group("sleep 30");
+        let mut survivor = spawn_group_on_pipe("exec cat > /dev/null");
+        let _keep = survivor.stdin.take();
         let group = survivor.id();
         let done = reaper(survivor);
         mark_group(&paths.slot_dir, group, "t-1-build-1").unwrap();
@@ -1124,5 +1266,72 @@ mod tests {
         // This test's process is the hung guard: alive, with no file.
         unmark_guard(&root, "job.slot.1-1");
         assert!(running_guards(&root).unwrap().is_empty());
+    }
+
+    /// The group id in a marker names the leader it started with. A group
+    /// whose leader started otherwise is another command: it is not
+    /// signalled, and the marker is forgotten (D-848-4).
+    #[test]
+    fn a_marker_whose_group_id_now_belongs_to_another_command_signals_nothing() {
+        let root = crate::testing::TempDir::new("slots", "identity");
+        let mut paths = SlotPaths::new(&root, Path::new("o/r"), 1);
+        paths.make(None).unwrap();
+        fs::write(paths.slot_dir.join("old"), "built").unwrap();
+        let mut other = spawn_group_on_pipe("exec cat > /dev/null");
+        let group = other.id();
+        // The marker is recent, so the timestamps alone would not tell.
+        fs::write(
+            group_file(&paths.slot_dir),
+            format!("{group} t-1-build-1 {} WRONG", now_ms()),
+        )
+        .unwrap();
+        let left = expire_slot(&paths.cache, 1, None, true, SHORT).unwrap();
+        assert!(left.survivors.is_empty() && left.set_aside.is_none());
+        assert!(other.try_wait().unwrap().is_none(), "the other was killed");
+        assert!(paths.slot_dir.join("old").exists());
+        assert!(!group_file(&paths.slot_dir).exists());
+        drop(other.stdin.take());
+        other.wait().unwrap();
+    }
+
+    /// The recorded identity is the one the leader has: the command is
+    /// killed, and a survivor of another start is not.
+    #[test]
+    fn a_marker_with_the_leader_s_identity_is_killed_at_expiry() {
+        let root = crate::testing::TempDir::new("slots", "identity-match");
+        let mut paths = SlotPaths::new(&root, Path::new("o/r"), 1);
+        paths.make(None).unwrap();
+        let mut command = spawn_group_on_pipe("exec cat > /dev/null");
+        let _keep = command.stdin.take();
+        let group = command.id();
+        mark_group(&paths.slot_dir, group, "t-1-build-1").unwrap();
+        assert!(read_identity(&paths.slot_dir).is_some());
+        let done = reaper(command);
+        expire_slot(&paths.cache, 1, None, true, SHORT).unwrap();
+        assert!(!done.join().unwrap().success());
+    }
+
+    /// A group whose leader has exited but which still has a member is not
+    /// the command a marker names: nothing is signalled.
+    #[test]
+    fn a_group_whose_leader_is_gone_is_not_signalled() {
+        let root = crate::testing::TempDir::new("slots", "no-leader");
+        let mut paths = SlotPaths::new(&root, Path::new("o/r"), 1);
+        paths.make(None).unwrap();
+        // The leader starts a member that holds the pipe, then exits and is
+        // reaped; the member keeps the group.
+        let mut leader = spawn_group_on_pipe("exec 3<&0; cat <&3 >/dev/null & exit 0");
+        let group = leader.id();
+        let pipe = leader.stdin.take();
+        mark_group(&paths.slot_dir, group, "t-1-build-1").unwrap();
+        leader.wait().unwrap();
+        assert!(alive(-(group as libc::pid_t)));
+        assert!(process_identity(group as libc::pid_t).is_none());
+
+        let left = expire_slot(&paths.cache, 1, None, true, SHORT).unwrap();
+        assert!(left.survivors.is_empty() && left.set_aside.is_none());
+        assert!(alive(-(group as libc::pid_t)), "the member was killed");
+        drop(pipe);
+        until("the member exits", || !alive(-(group as libc::pid_t)));
     }
 }
