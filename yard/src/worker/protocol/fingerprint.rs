@@ -328,20 +328,29 @@ fn regenerate(source: &str, now: u64) -> (String, String) {
     (text, version_file(last + 1))
 }
 
+/// What `UPDATE_PROTOCOL=1` does: regenerate `fingerprint.rs` and
+/// `version.rs` in `dir` for messages whose fingerprint is `now`, writing a
+/// file only when its text changes.
+fn write_record(dir: &std::path::Path, now: u64) {
+    let (this, version) = (dir.join("fingerprint.rs"), dir.join("version.rs"));
+    let (text, number) = regenerate(&std::fs::read_to_string(&this).unwrap(), now);
+    for (path, new) in [(this, text), (version, number)] {
+        if std::fs::read_to_string(&path).ok().as_deref() != Some(new.as_str()) {
+            std::fs::write(&path, new).unwrap();
+        }
+    }
+}
+
 /// The messages are the ones `PROTOCOL` was recorded with. With
 /// `UPDATE_PROTOCOL=1`, it records them instead: see the module doc.
 #[test]
 fn protocol_is_raised_when_the_messages_change() {
     let (now, _) = current();
     if crate::testing::opt_in("UPDATE_PROTOCOL").as_deref() == Some("1") {
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/worker/protocol");
-        let (this, version) = (dir.join("fingerprint.rs"), dir.join("version.rs"));
-        let (text, number) = regenerate(&std::fs::read_to_string(&this).unwrap(), now);
-        for (path, new) in [(this, text), (version, number)] {
-            if std::fs::read_to_string(&path).ok().as_deref() != Some(new.as_str()) {
-                std::fs::write(&path, new).unwrap();
-            }
-        }
+        write_record(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/worker/protocol"),
+            now,
+        );
         return;
     }
     let &(last, recorded) = HISTORY.last().unwrap();
@@ -509,4 +518,33 @@ fn the_fingerprint_follows_a_wire_trait_impl() {
         )
         .0
     );
+}
+
+/// The entry point's writes, on fixture files: changed messages rewrite both
+/// files, and the same messages again leave both byte-identical.
+#[test]
+fn writing_the_record_updates_both_files_and_only_when_the_messages_changed() {
+    let dir = crate::testing::TempDir::new("fingerprint", "record");
+    let (this, version) = (
+        dir.path().join("fingerprint.rs"),
+        dir.path().join("version.rs"),
+    );
+    std::fs::write(&this, RECORD).unwrap();
+    std::fs::write(&version, version_file(2)).unwrap();
+
+    write_record(dir.path(), 0x22);
+    assert_eq!(std::fs::read_to_string(&this).unwrap(), RECORD);
+    assert_eq!(std::fs::read_to_string(&version).unwrap(), version_file(2));
+
+    write_record(dir.path(), 0x99);
+    let after = std::fs::read_to_string(&this).unwrap();
+    assert_eq!(
+        after,
+        RECORD.replace("0022),\n];", "0022),\n    (3, 0x0000_0000_0000_0099),\n];")
+    );
+    assert_eq!(std::fs::read_to_string(&version).unwrap(), version_file(3));
+
+    write_record(dir.path(), 0x99);
+    assert_eq!(std::fs::read_to_string(&this).unwrap(), after);
+    assert_eq!(std::fs::read_to_string(&version).unwrap(), version_file(3));
 }
