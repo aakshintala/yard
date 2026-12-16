@@ -138,6 +138,8 @@ pub struct FakeGit {
     saves: Cell<u32>,
     /// The next `state` fails, as a worktree git cannot read.
     fail_state: Cell<bool>,
+    fail_unused_save: Cell<bool>,
+    fail_after_delete: Cell<bool>,
     /// What the remerge diff of every merge a job finishes shows, when set:
     /// its files, the binary conflicted files and the undone changes. Unset,
     /// each conflicted file shows with no line added or removed.
@@ -153,6 +155,12 @@ pub struct FakeGit {
     locate: RefCell<Option<Located>>,
     /// The `start` each `locate` was called with, in order.
     located_starts: RefCell<Vec<Start>>,
+    /// The save a reroot kept aside, which `restore_saved` lays and clears.
+    kept_save: RefCell<Option<CommitSha>>,
+    /// Each save `restore_saved` laid, in order.
+    restored: RefCell<Vec<CommitSha>>,
+    /// What `unused_save` answers.
+    unused_save: RefCell<Option<CommitSha>>,
     /// Each remote branch `push_saved` wrote, with its head.
     branches: RefCell<HashMap<String, CommitSha>>,
     /// Called with the branch at the start of each `push_saved`. Unit tests
@@ -274,6 +282,8 @@ impl FakeGit {
             fail_save: Cell::new(false),
             saves: Cell::new(0),
             fail_state: Cell::new(false),
+            fail_unused_save: Cell::new(false),
+            fail_after_delete: Cell::new(false),
             remerge: RefCell::new(None),
             follow_up: RefCell::new(Vec::new()),
             diff_stat: RefCell::new(
@@ -281,6 +291,9 @@ impl FakeGit {
             ),
             locate: RefCell::new(None),
             located_starts: RefCell::new(Vec::new()),
+            kept_save: RefCell::new(None),
+            restored: RefCell::new(Vec::new()),
+            unused_save: RefCell::new(None),
             branches: RefCell::new(HashMap::new()),
             #[cfg(test)]
             on_push_saved: RefCell::new(None),
@@ -392,6 +405,17 @@ impl FakeGit {
     /// Make the next `state` fail, as a worktree git cannot read.
     pub fn fail_next_state(&self) {
         self.fail_state.set(true);
+    }
+
+    /// Make the next `unused_save` fail, as a fetch of the wip ref that fails.
+    pub fn fail_next_unused_save(&self) {
+        self.fail_unused_save.set(true);
+    }
+
+    /// Make the next `delete_branch` delete the branch and its wip ref, then
+    /// fail, as a process that stopped before it recorded the delete.
+    pub fn fail_next_delete_after_deleting(&self) {
+        self.fail_after_delete.set(true);
     }
 
     /// How many times a close tried to save a worktree.
@@ -718,6 +742,21 @@ impl FakeGit {
         self.located_starts.borrow().clone()
     }
 
+    /// A save kept aside, as a reroot at a step of yardd's leaves it.
+    pub fn keep_save(&self, save: CommitSha) {
+        *self.kept_save.borrow_mut() = Some(save);
+    }
+
+    /// Each save `restore_saved` laid over the worktree, in order.
+    pub fn restored(&self) -> Vec<CommitSha> {
+        self.restored.borrow().clone()
+    }
+
+    /// What `unused_save` answers from now on.
+    pub fn set_unused_save(&self, save: Option<CommitSha>) {
+        *self.unused_save.borrow_mut() = save;
+    }
+
     /// How many times `worktree` was called: each returns the ticket's one
     /// worktree, made or found.
     pub fn worktree_calls(&self) -> u32 {
@@ -897,6 +936,29 @@ impl Git for FakeGit {
             *self.head.borrow_mut() = Some(commit.clone());
         }
         Ok(located)
+    }
+
+    fn restore_saved(&self, _worktree: &Worktree) -> Result<Option<CommitSha>, PortError> {
+        let save = self.kept_save.borrow_mut().take();
+        if let Some(save) = &save {
+            self.restored.borrow_mut().push(save.clone());
+        }
+        Ok(save)
+    }
+
+    fn unused_save(
+        &self,
+        _repo: &str,
+        _ticket: TicketId,
+        _head: Option<&CommitSha>,
+    ) -> Result<Option<CommitSha>, PortError> {
+        if self.fail_unused_save.replace(false) {
+            return Err(PortError::Failed {
+                port: "git",
+                message: "git fetch: connection reset".to_string(),
+            });
+        }
+        Ok(self.unused_save.borrow().clone())
     }
 
     fn worktree(&self, _repo: &str, ticket: TicketId) -> Result<Worktree, PortError> {
@@ -1524,10 +1586,18 @@ impl Git for FakeGit {
         imported: Option<&str>,
     ) -> Result<String, PortError> {
         let branch = imported.map_or_else(|| located(ticket).branch, str::to_string);
+        // The wip ref goes with the branch, and the save in it.
+        self.unused_save.borrow_mut().take();
         let mut deleted = self.deleted.borrow_mut();
         // Deleting a branch already gone adds nothing.
         if !deleted.contains(&branch) {
             deleted.push(branch.clone());
+        }
+        if self.fail_after_delete.replace(false) {
+            return Err(PortError::Failed {
+                port: "git",
+                message: "stopped after the delete".to_string(),
+            });
         }
         Ok(branch)
     }
