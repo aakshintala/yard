@@ -33,11 +33,7 @@ fn a_libtest_name_runs_in_yard_and_in_app_and_a_failure_in_either_fails_the_scri
         ),
     )
     .unwrap();
-    std::process::Command::new("chmod")
-        .arg("+x")
-        .arg(&cargo)
-        .status()
-        .unwrap();
+    std::fs::set_permissions(&cargo, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     let path = format!("{}:{}", bin.display(), hermetic::SYSTEM_PATH);
     let run = |fail_in: &str| {
         hermetic::command("bash")
