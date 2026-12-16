@@ -320,19 +320,27 @@ impl Worker {
     /// writes, is never asked for, since the token goes to the runner where
     /// jobs run.
     pub(super) fn github_token(&self, repo: &str) -> Result<String, String> {
-        use std::process::{Command, Stdio};
-        let mut command = Command::new(&self.config.yard);
-        command
-            .args(["gh-token", "--read-only", "--repo", repo])
-            .env("YARD_TOKEN", self.token())
-            .env_remove("YARD_GIT_TOKEN")
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        if let Some(url) = &self.config.url {
-            command.env("YARD_URL", url).env_remove("YARD_CONFIG");
+        // A worker with a `url` or a `socket` asks that address itself, in
+        // this process: no child inherits an address from the environment
+        // (t-905). Only a worker with neither, on `yardd`'s host, runs
+        // `yard gh-token`, which reaches `yardd` by the config its own
+        // environment names.
+        if self.config.url.is_some() || self.config.socket.is_some() {
+            let command = crate::cli::Command::GhToken(crate::cli::GhTokenArgs {
+                repo: repo.to_string(),
+                workflows: false,
+                read_only: true,
+                job: None,
+            });
+            let token = super::link::ask_yardd(&self.config, &self.token(), command)
+                .map_err(|error| format!("yardd gave no GitHub token for {repo}: {error}"))?;
+            return match token.is_empty() {
+                true => Err(format!("yardd gave no GitHub token for {repo}")),
+                false => Ok(token),
+            };
         }
-        let output = command
+        let output = self
+            .github_token_command(repo)
             .output()
             .map_err(|e| format!("{}: {e}", self.config.yard.display()))?;
         let token = String::from_utf8_lossy(&output.stdout).trim().to_string();
@@ -343,6 +351,34 @@ impl Worker {
                 String::from_utf8_lossy(&output.stderr).trim()
             )),
         }
+    }
+
+    /// The `yard gh-token` [`Worker::github_token`] runs, not yet run.
+    pub(super) fn github_token_command(&self, repo: &str) -> std::process::Command {
+        use std::process::{Command, Stdio};
+        let mut command = Command::new(&self.config.yard);
+        command
+            .args(["gh-token", "--read-only", "--repo", repo])
+            .env("YARD_TOKEN", self.token())
+            .env_remove("YARD_GIT_TOKEN")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        // With no `url` the worker is on `yardd`'s host and reaches it by
+        // the config its own environment names, never by a `YARD_URL` it
+        // inherited: a lane's names the live `yardd` (t-905).
+        match &self.config.url {
+            Some(url) => command.env("YARD_URL", url).env_remove("YARD_CONFIG"),
+            None => command.env_remove("YARD_URL"),
+        };
+        // A test's environment is the lane's it runs in, whose
+        // `YARD_CONFIG` names the live `yardd` too: a test worker reaches
+        // only the `url` it was given (t-905).
+        #[cfg(test)]
+        if self.config.url.is_none() {
+            command.env_remove("YARD_CONFIG");
+        }
+        command
     }
 
     /// Remove each version no pending or running job names, keeping

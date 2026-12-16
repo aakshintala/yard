@@ -954,7 +954,14 @@ fn send_within(
     request: &Request,
     within: Option<Duration>,
 ) -> Result<Output, CliError> {
-    send_to_within(config, request, std::env::var("YARD_URL").ok(), within)
+    // A test names its own address, by `config` or `send_to`: the `YARD_URL`
+    // it inherited is a lane's, which names the live `yardd` (t-905).
+    let inherited = if cfg!(test) {
+        None
+    } else {
+        std::env::var("YARD_URL").ok()
+    };
+    send_to_within(config, request, inherited, within)
 }
 
 /// [`send`], with `env` standing for `YARD_URL`.
