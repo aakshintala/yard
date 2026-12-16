@@ -1386,6 +1386,9 @@ impl Runner {
                 GitCall::Tree { worktree, commit } => {
                     json(serde_json::to_value(git.tree(&worktree, &commit)?))
                 }
+                GitCall::MergeBase { worktree, commit } => {
+                    json(serde_json::to_value(git.merge_base(&worktree, &commit)?))
+                }
                 GitCall::Parents { worktree, commit } => {
                     json(serde_json::to_value(git.parents(&worktree, &commit)?))
                 }
