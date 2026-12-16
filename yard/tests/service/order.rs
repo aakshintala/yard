@@ -138,9 +138,7 @@ fn with_one_lane_a_low_ticket_in_an_earlier_milestone_starts_before_a_normal_one
 /// running ticket.
 #[test]
 fn urgent_goes_before_the_milestone_and_a_new_rank_applies_at_the_next_tick() {
-    let mut world = World::with("milestone-rank", |text| {
-        text.replacen("lanes = 2\n", "lanes = 1\n", 1)
-    });
+    let mut world = World::with("milestone-rank", |text| repo_lanes_of_eight(text, 1));
     world.pending_ci();
     let earlier = world.ticket("earlier", TicketKind::Task);
     let urgent = world.ticket("urgent", TicketKind::Task);
