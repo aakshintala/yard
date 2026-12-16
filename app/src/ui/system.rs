@@ -3,7 +3,7 @@
 //! the owner are not on System: their confirm cards are in Settings (`answers.rs`).
 
 use rune::{El, ScrollSpec, TextEdit, Tx, col, row, text};
-use rune_kit::{Button, ButtonVariant, Kit};
+use rune_kit::{Button, Kit};
 
 use super::{Device, Screen, State, system_page};
 use crate::client::picture::WriteError;
