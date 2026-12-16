@@ -202,6 +202,18 @@ impl Git for RemoteGit {
         })
     }
 
+    fn clamp_ceilings(
+        &self,
+        worktree: &Worktree,
+        merge: &CommitSha,
+    ) -> Result<Option<CommitSha>, PortError> {
+        let merge = merge.clone();
+        self.in_worktree(worktree, |worktree| GitCall::ClampCeilings {
+            worktree,
+            merge,
+        })
+    }
+
     fn abort_merge(&self, worktree: &Worktree) -> Result<(), PortError> {
         self.in_worktree(worktree, |worktree| GitCall::AbortMerge { worktree })
     }
@@ -360,6 +372,21 @@ impl Git for RemoteGit {
 
     fn diff_stat(&self, worktree: &Worktree) -> Result<String, PortError> {
         self.in_worktree(worktree, |worktree| GitCall::DiffStat { worktree })
+    }
+
+    fn restore_saved(&self, worktree: &Worktree) -> Result<Option<CommitSha>, PortError> {
+        self.in_worktree(worktree, |worktree| GitCall::RestoreSaved { worktree })
+    }
+
+    fn unused_save(
+        &self,
+        repo: &str,
+        ticket: TicketId,
+        head: Option<&CommitSha>,
+    ) -> Result<Option<CommitSha>, PortError> {
+        let repo = repo.to_string();
+        let head = head.cloned();
+        self.call(ticket, GitCall::UnusedSave { repo, head })
     }
 
     fn uncommitted(&self, worktree: &Worktree) -> Result<String, PortError> {

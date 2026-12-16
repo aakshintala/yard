@@ -212,10 +212,12 @@ fn a_git_call_waits_for_its_child_and_leaves_a_late_one_to_kill() {
 }
 
 mod branches;
+mod clamp;
 mod credentials;
 mod deploy;
 mod files;
 mod follow_up;
+mod kept;
 mod merge;
 mod renumber;
 mod saves;

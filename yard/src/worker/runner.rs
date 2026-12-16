@@ -1353,6 +1353,9 @@ impl Runner {
                 GitCall::MergeMain { worktree } => {
                     json(serde_json::to_value(git.merge_main(&worktree)?))
                 }
+                GitCall::ClampCeilings { worktree, merge } => {
+                    json(serde_json::to_value(git.clamp_ceilings(&worktree, &merge)?))
+                }
                 GitCall::AbortMerge { worktree } => {
                     json(serde_json::to_value(git.abort_merge(&worktree)?))
                 }
@@ -1480,6 +1483,14 @@ impl Runner {
                     git.clear_build(&repo, ticket, paths.as_deref())?,
                 )),
                 GitCall::State { repo } => json(serde_json::to_value(git.state(&repo, ticket)?)),
+                GitCall::UnusedSave { repo, head } => json(serde_json::to_value(git.unused_save(
+                    &repo,
+                    ticket,
+                    head.as_ref(),
+                )?)),
+                GitCall::RestoreSaved { worktree } => {
+                    json(serde_json::to_value(git.restore_saved(&worktree)?))
+                }
                 GitCall::Bundle {
                     repo,
                     outgoing,

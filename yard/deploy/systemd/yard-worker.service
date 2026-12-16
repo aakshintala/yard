@@ -31,6 +31,9 @@ Restart=always
 RestartSec=5
 # Jobs belong to the runner and outlive the worker anyway; only the worker
 # process is stopped.
+# The unit's cgroup is the supervisor's: each check gets a child cgroup of it
+# and its end kills the cgroup's list (t-755).
+Delegate=yes
 KillMode=process
 # A process killed for memory does not stop the worker.
 OOMPolicy=continue

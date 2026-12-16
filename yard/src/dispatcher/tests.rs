@@ -412,11 +412,13 @@ fn a_ticket_counts_as_running_until_its_pass_failed_park_is_written() {
     watching.running.lock().unwrap().clear();
 
     fail_out(&config, &shared, &clock, id);
+    // The last read is the park's append. Taken before the store is reopened,
+    // as opening may read the clock too.
+    let last_read = watching.running.lock().unwrap().last().copied();
 
     let store = Store::open(&config.database, clock.clone()).unwrap();
     assert_eq!(store.events(id).unwrap().last().unwrap().name, "parked");
-    // The last read is the park's append.
-    assert_eq!(watching.running.lock().unwrap().last(), Some(&true));
+    assert_eq!(last_read, Some(true));
     assert!(!shared.lock().running.contains(&id));
     assert!(!shared.lock().errors.contains_key(&id));
 }
