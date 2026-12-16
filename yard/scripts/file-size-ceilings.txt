@@ -1247,7 +1247,7 @@
 # t-552: the store names the fix records of a red main
 1717 yard/src/store/mod.rs
 # t-863: the fake lists runs in progress and records a cancel or rerun for a red main's fix
-1579 yard/src/ports/github/fake.rs
+1711 yard/src/ports/github/fake.rs
 # t-858: the fake holds runs, artifacts and posted yard/ci statuses for the CI verdict
 1646 yard/src/ports/github/fake.rs
 # t-713: the Tickets list's keys join the drawings
@@ -1293,7 +1293,9 @@
 # t-838: the worker runs the TakeMain call
 1809 yard/src/worker/runner.rs
 # t-863: its conductor Config literal names fix_cancel
-2900 yard/tests/job_end.rs
+2902 yard/tests/job_end.rs
+# t-863: the port gains active_runs, cancel_run and rerun_run with ActiveRun for a red main's fix
+1583 yard/src/ports/github/mod.rs
 # t-858: its conductor Config literal names ci_verdict
 2900 yard/tests/job_end.rs
 # t-838: its conductor Config literal names generated
