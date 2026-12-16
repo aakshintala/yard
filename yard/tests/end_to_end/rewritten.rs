@@ -305,3 +305,61 @@ fn a_rebuild_whose_branch_was_moved_but_event_lost_is_recorded_not_taken_for_new
     assert!(!rows.contains(&"worktree.moved".to_string()), "{rows:?}");
     assert!(!rows.contains(&"check.done".to_string()), "{rows:?}");
 }
+
+/// t-894: a push of a sibling head landed as `m1`, parents `x1` (not this
+/// ticket's last push, `c1`) and the amended `a1`, with `a1`'s tree.
+fn merged_sibling(world: &World, ticket: TicketId) {
+    parked_at_push(world, ticket, "x1");
+    world.git.set_parents("x1", &["p0"]);
+    world.git.set_parents("a1", &["p0"]);
+    world.git.set_parents("m1", &["x1", "a1"]);
+    world.git.set_tree("m1", "tree-a1");
+    world.git.set_remote_head(Some("m1"));
+}
+
+#[test]
+fn a_sibling_merge_that_landed_without_its_event_is_recorded_though_another_pushed_the_tip() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    merged_sibling(&world, ticket);
+    unpark(&world, ticket);
+    let before = world.record(ticket).len();
+    world.run(ticket);
+    let rows = world.record(ticket)[before..].to_vec();
+    assert!(rows.contains(&"push.rebuilt".to_string()), "{rows:?}");
+    assert!(!rows.contains(&"worktree.moved".to_string()), "{rows:?}");
+    assert!(!rows.contains(&"check.done".to_string()), "{rows:?}");
+    let events = world.store.events(ticket).unwrap();
+    let rebuilt = events.iter().find(|e| e.name == "push.rebuilt").unwrap();
+    assert_eq!(rebuilt.payload["remote"], "x1");
+    assert_eq!(
+        world.git.current_head(&world.worktree(ticket)).unwrap(),
+        sha("m1")
+    );
+}
+
+#[test]
+fn a_sibling_merge_recorded_but_not_yet_moved_to_moves_the_branch_and_keeps_receipts() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    merged_sibling(&world, ticket);
+    receipts::append(
+        &world,
+        ticket,
+        &Event::PushRebuilt {
+            replaced: sha("a1"),
+            remote: sha("x1"),
+            commit: sha("m1"),
+        },
+    );
+    unpark(&world, ticket);
+    let before = world.record(ticket).len();
+    world.run(ticket);
+    let rows = world.record(ticket)[before..].to_vec();
+    assert!(!rows.contains(&"worktree.moved".to_string()), "{rows:?}");
+    assert!(!rows.contains(&"check.done".to_string()), "{rows:?}");
+    assert_eq!(
+        world.git.current_head(&world.worktree(ticket)).unwrap(),
+        sha("m1")
+    );
+}
