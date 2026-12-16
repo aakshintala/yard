@@ -1337,3 +1337,5 @@
 1734 yard/src/store/mod.rs
 # t-655: its conductor Config literal names subjects
 2901 yard/tests/job_end.rs
+# t-823: the diagnose result gains a host field, which two job_end.rs test configs name
+2903 yard/tests/job_end.rs
