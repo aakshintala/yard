@@ -118,6 +118,30 @@ fn with_lanes_4_and_jobs_2_four_tickets_are_claimed_and_two_jobs_run() {
     );
 }
 
+/// A job held by a full job cap through many passes records at most one
+/// `job.model_picked` or `job.started`, not one per pass.
+#[test]
+fn a_job_held_by_the_job_cap_records_its_start_once() {
+    let mut world = job_world("job-cap-once", 2, Some(1));
+    world.pending_ci();
+    let [a, b] = ["a", "b"].map(|title| world.ticket(title, TicketKind::Task));
+    world.running_jobs(&[a]);
+    assert_eq!(world.tick(), [b]);
+    for _ in 0..6 {
+        world.clock.advance(WAIT);
+        world.tick();
+    }
+    assert!(!world.started_a_job(b));
+    let starts = world
+        .store
+        .events(b)
+        .unwrap()
+        .iter()
+        .filter(|e| e.name == "job.model_picked" || e.name == "job.started")
+        .count();
+    assert!(starts <= 1, "{starts} starts recorded for a held job");
+}
+
 /// A config with no `jobs` behaves as before: the job cap is the lane cap,
 /// so a ticket in each lane runs its job.
 #[test]
