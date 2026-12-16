@@ -308,6 +308,7 @@ impl Conductor<'_> {
                         let event = Event::RerunRequested {
                             commit,
                             tests,
+                            checks: Vec::new(),
                             runs,
                         };
                         self.append(ticket.id, &event)?;
