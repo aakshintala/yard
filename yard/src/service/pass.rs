@@ -376,6 +376,53 @@ pub fn reserve_unfinished(
     Ok(())
 }
 
+/// `end_lost_jobs` on a registration of `host` after its first, telling
+/// each job it ended. A failure is told, and the worker still registers.
+pub(super) fn end_lost(config: &Config, host: &str, shared: &Shared, listed: &[JobEntry]) {
+    if shared.lock().awaiting.contains(host) {
+        return;
+    }
+    let clock = Arc::new(crate::ports::clock::SystemClock);
+    let lost = Store::open_configured(config, clock)
+        .and_then(|store| end_lost_jobs(&store, host, shared, listed));
+    match lost {
+        Ok(keys) => keys
+            .iter()
+            .for_each(|key| eprintln!("yardd: {host} registered without job {key}: ended as lost")),
+        Err(error) => eprintln!("yardd: ending {host}'s lost jobs: {error}"),
+    }
+}
+
+/// The log of a job ended because its host registered again without it.
+pub const LOST_ON_REGISTER: &str = "lost: the host lost the job: it restarted";
+
+/// On a worker host's registration after its first since yardd started,
+/// listing `listed`: end as lost each job the store has unfinished there
+/// that the worker no longer has, so the ticket's next pass starts a new
+/// one with no park and no fix round (worker.md section 5). One with no
+/// handle on a claimed ticket is left: a pass may be launching it now.
+fn end_lost_jobs(
+    store: &Store,
+    host: &str,
+    shared: &Shared,
+    listed: &[JobEntry],
+) -> Result<Vec<String>, StoreError> {
+    let mut ended = Vec::new();
+    for job in store.unfinished_jobs_on(host)? {
+        if job.to_review_worker || listed.iter().any(|entry| entry.key == job.key) {
+            continue;
+        }
+        if job.handle.is_none() && store.is_claimed(job.ticket)? {
+            continue;
+        }
+        shared.slots(host).free_key(&job.key);
+        store.end_job_unfenced(&job.key, LOST_ON_REGISTER, (None, Usage::default()))?;
+        shared.lock().unstopped.remove(&job.key);
+        ended.push(job.key);
+    }
+    Ok(ended)
+}
+
 /// Take up again the slot holds the store kept for `host`, as `slots`' pool
 /// holds them, and return them all (repos.md section 3). Shared by a lane
 /// host's restart and the review worker's registration.

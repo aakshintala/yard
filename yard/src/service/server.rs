@@ -686,8 +686,14 @@ impl Server {
                         "{ticket}'s worktree could not be read, so no job was stopped: {error}"
                     ))
                 })?;
+                let now = self.clock.now().0;
                 stop_jobs(&store, *ticket, by, why, state, &|key| {
-                    self.lanes.stop_job(*ticket, key)
+                    super::hosts::stop_or_lease(
+                        self.lanes.stop_job(*ticket, key),
+                        &self.config.get(),
+                        &self.shared,
+                        now,
+                    )
                 })
             }
             Command::Job {

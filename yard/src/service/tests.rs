@@ -304,3 +304,83 @@ fn adopting_a_ticket_placed_on_a_remote_host_reads_its_worktree_through_that_hos
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// D-857-1: `yard job stop` on a job of a host whose worker is not
+/// connected, by the lease, at a given time. Past the lease the job ends in
+/// the store as lost; within it the stop is refused naming when the lease
+/// ends; a host taking only marked tickets (the Mac) is refused until it
+/// registers.
+#[test]
+fn a_job_stop_on_a_host_with_no_worker_ends_the_job_only_past_its_lease() {
+    use crate::cli::{JobStop, stop_jobs};
+    use crate::service::hosts::{lease_end, stop_or_lease};
+    let dir = temp_dir("stop-down");
+    let config = Config::parse(&crate::config::testing::text("yard.db"), &dir).unwrap();
+    let store = Store::open_configured(&config, Arc::new(SystemClock)).unwrap();
+    let shared = Shared::new(1);
+    let host = "lane-host";
+    // Its worker said it takes any ticket, then went; its last ack is fixed.
+    shared.workers.note_capacity(host, None, false);
+    shared.workers.acked_at(host, 1_000_000);
+    let end = lease_end(&config, &shared, host);
+    let by = Some("owner".to_string());
+    let stop_at = |now: i64| {
+        let id = crate::store::testing::ticket(&store, "t", &[]).id;
+        let run = store.start_run(id, host).unwrap();
+        let job = store
+            .new_job(run, id, crate::ports::job_runner::JobKind::Build)
+            .unwrap();
+        let down = || {
+            Err(ConductorError::Port(PortError::HostDown {
+                host: host.to_string(),
+            }))
+        };
+        let stopped = stop_jobs(&store, id, &by, "stuck", None, &|_| {
+            stop_or_lease(down(), &config, &shared, now)
+        });
+        let state = store
+            .jobs(id)
+            .unwrap()
+            .into_iter()
+            .find(|row| row.id == job.id)
+            .unwrap();
+        (stopped, state)
+    };
+    use crate::types::Timestamp;
+    let at = crate::store::cards::clock_words(Timestamp(end), Timestamp(end - 60_000));
+
+    let (refused, job) = stop_at(end - 60_000);
+    let refused = refused.unwrap_err().to_string();
+    assert!(
+        refused.contains(&format!("its lease ends at {at}, in 60 s")),
+        "{refused}"
+    );
+    assert_eq!(
+        job.state, None,
+        "a stop within the lease left the job running"
+    );
+
+    let (stopped, job) = stop_at(end);
+    let text = stopped.unwrap().text;
+    let at = crate::store::cards::clock_words(Timestamp(end), Timestamp(end));
+    let said =
+        format!("the host is unreachable and its lease ended at {at}, so the job has stopped");
+    assert!(text.contains(&said), "{text}");
+    assert_eq!(job.state, Some(crate::ports::job_runner::JobState::Failed));
+    assert_eq!(job.log, Some(format!("lost: {said}")));
+
+    // The Mac: its jobs can outlive the lease, so even long past it the stop
+    // is refused until its worker registers.
+    shared.workers.note_capacity(host, None, true);
+    let (refused, job) = stop_at(end + 86_400_000);
+    let refused = refused.unwrap_err().to_string();
+    assert!(refused.contains("not connected"), "{refused}");
+    assert!(refused.contains("when it registers"), "{refused}");
+    assert_eq!(job.state, None, "the Mac's job was ended while it may run");
+    // What the runner said is kept for any other outcome.
+    assert_eq!(
+        stop_or_lease(Ok(JobStop::Stopped), &config, &shared, end).unwrap(),
+        JobStop::Stopped
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

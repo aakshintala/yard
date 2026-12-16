@@ -138,8 +138,9 @@ impl Lanes for FakeLanes {
         yard::service::stop_jobs(&store, host, shared, &*jobs, ticket, keys)
     }
 
-    fn stop_job(&self, _ticket: TicketId, key: &str) -> Result<(), ConductorError> {
-        Ok(self.jobs.lock().unwrap().stop(key)?)
+    fn stop_job(&self, _ticket: TicketId, key: &str) -> Result<yard::cli::JobStop, ConductorError> {
+        self.jobs.lock().unwrap().stop(key)?;
+        Ok(yard::cli::JobStop::Stopped)
     }
 
     fn delete_closed(&self, ticket: TicketId) -> Result<(), ConductorError> {

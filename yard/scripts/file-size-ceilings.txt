@@ -1284,3 +1284,5 @@
 1809 yard/src/worker/runner.rs
 # t-838: its conductor Config literal names generated
 2899 yard/tests/job_end.rs
+# t-857: Workers keeps a worker's only_marked after it drops, for a stop while it is down
+1504 yard/src/ports/job_runner/remote.rs

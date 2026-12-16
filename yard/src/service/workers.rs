@@ -498,7 +498,7 @@ impl Listener {
             if connection
                 .gated(|| {
                     if let Message::Capacity { test_threads, .. } = &message {
-                        self.shared.workers.note_threads(&host, *test_threads);
+                        self.shared.workers.heard(&host, &message);
                         self.keep_worker(|store| store.worker_threads(&host, *test_threads));
                     }
                     connection.receive(message)
@@ -646,7 +646,7 @@ impl Listener {
             message => {
                 let capacity = matches!(message, Message::Capacity { .. });
                 if let Message::Capacity { test_threads, .. } = &message {
-                    self.shared.workers.note_threads(host, *test_threads);
+                    self.shared.workers.heard(host, &message);
                     self.keep_worker(|store| store.worker_threads(host, *test_threads));
                 }
                 // Before the answer reaches the call that waits on it, so a
@@ -1224,6 +1224,8 @@ impl Listener {
             .collect();
         slots.reconcile_jobs(&keys);
         if host != REVIEW_WORKER {
+            // A registration after the first: a job it no longer has is lost.
+            super::pass::end_lost(&self.config.get(), host, &self.shared, listed);
             return Ok(());
         }
         let store = Store::open_configured(&self.config.get(), Arc::new(SystemClock))?;
