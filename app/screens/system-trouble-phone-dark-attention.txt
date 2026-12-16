@@ -76,12 +76,16 @@ system-list "" 0 48 390 730 bg=#202020 ink=#e0e0e0
 - "0 min" 177 937 29 12 empty
 - "Fuel" 16 969 28 21 empty
 - "0 of 2 run out before their reset" 52 974 322 12 empty
-- "Codex" 16 998 90 20 empty
-- "44% left" 116 1002 64 12 empty
-- "resets Fri 00:00" 190 1002 82 12 empty
-- "Claude" 16 1026 90 20 empty
-- "58% left" 116 1030 64 12 empty
-- "resets Mon 09:00" 190 1030 92 12 empty
+- "Claude" 16 999 90 20 empty
+- "58% left" 116 1003 64 12 empty
+- "now" 190 1008 134 12 empty
+- "reset" 324 1008 26 12 empty
+- "lasts, 17% to spare" 16 1030 97 12 empty
+- "resets Mon 09:00" 123 1030 92 12 empty
+- "Codex" 16 1050 90 20 empty
+- "44% left" 116 1054 64 12 empty
+- "lasts, 32% to spare" 16 1080 100 12 empty
+- "resets Fri 00:00" 126 1080 82 12 empty
 home-bar "" 0 778 390 66 bg=#202020 ink=#a0a0a0
 bar-home "" 16 786 90 44 bg=#204040 ink=#40a0e0 label="Home"
 - "Home" 45 813 31 12 bg=#204040 ink=#40a0e0
