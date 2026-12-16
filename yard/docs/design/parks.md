@@ -77,7 +77,7 @@ The `parked` event gains `for`: who takes it, a role in every case but the one t
 | `nothing_built` (#124) | surveyor | The ticket is done already, or says too little to build |
 | `job_failed` | flywheel | A lane that cannot go on |
 | `finding_stuck` (review-rounds.md, #141) | flywheel | A finding two verifies left open: the lane cannot go on |
-| `ci_failed` | flywheel | The same |
+| `ci_failed` | flywheel | The same. It parks after yardd's own CI fix round (repos.md, `rerun_failed_checks`): when the round's head fails CI again, the fix job says the failure is not the change's, or no failed check is an Actions job. Or on a shared failure: a failing test also failed in the last 6 hours on another ticket's unrelated head, and `seen` names the tests and tickets |
 | `merge_conflict` | flywheel | A merge repair failed: the job failed, left uncommitted changes, made no merge commit or left markers, or the repaired merge fails the local check after the one repair it sends the lane's last build or fix; `seen` names the way. Or the conflict was at the claim step, the one place that gets no repair (contracts.md, Conductor). Every conflict elsewhere is repaired, with no cap; the taker also gets a `report` at a ticket's third repair and every third after |
 | `merge_refused` | flywheel | |
 | `head_moved` | flywheel | Someone pushed to the lane's branch |
@@ -93,6 +93,7 @@ The `parked` event gains `for`: who takes it, a role in every case but the one t
 | `pass_failed` | switchyard | The conductor itself failed three times: a defect in yard or its host |
 | `host_lost` (worker.md) | switchyard | A host failed, not the change: `yard host forget` gave up the host the ticket was placed on, and its worktree with it |
 | `ready_failed` (move.md (Draft pull requests)) | switchyard | GitHub would not mark a draft PR ready at the merge step: it refused (403, 404, 422), or an error that may clear failed again after one retry. `seen` holds GitHub's status and message. Usually the App's installation lacks `pull_requests: write`, which `yard doctor` reports; widening it is the owner's |
+| `merge_workflow` (t-909) | coordinator | Merges are its area. A PR that edits `.github/workflows/` passed every gate, and GitHub refused the App's merge with 403: the App lacks `workflows`, and is never given it. It parks at once, with no retry. `seen` names the PR, GitHub's message and the hand merge with the head pinned (`gh pr merge <pr> --repo <repo> --<method> --match-head-commit <head>`). Next: merge the PR by hand so, then unpark. The unpark runs the merge pass again, with no path of its own: a merged PR finishes as any merged PR does, and one still open meets the 403 and parks `merge_workflow` again. The owner is not the taker |
 | `workflow_edit` (identities.md) | The first role in config order that holds the `workflows` grant; `owner` when none does | Only a holder can push the change; with no holder, only the owner can |
 
 Two routes stay fixed, and only their fallbacks are config: `spec_gap` falls back last to the repo's `[repos.<name>.import] triage` role, else `[console] triage`, and `host_fit` (models.md (A host that cannot run a ticket's steps)) goes to the role `[alerts] host` names, whatever a role's `parks` lists. A `question` park goes first to the role `[questions]` names for its kind (pipeline.md section 2).

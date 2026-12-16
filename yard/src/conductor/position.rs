@@ -64,7 +64,7 @@ impl Shape {
 
     /// The next round, about to start, under the limit of the pipeline's
     /// rounds node.
-    fn starting(self, facts: &Facts) -> Rounds {
+    pub(crate) fn starting(self, facts: &Facts) -> Rounds {
         self.pipeline
             .rounds_limit()
             .starting(self.round(facts) + 1, facts.acknowledged)
@@ -479,17 +479,24 @@ pub(super) fn failed_checks(facts: &Facts, checks: &[Check]) -> (Option<String>,
         .iter()
         .filter(|check| check.state == CheckState::Failed)
     {
-        let Check { name, run, .. } = check;
+        let Check {
+            name,
+            run,
+            conclusion,
+            ..
+        } = check;
         let Some(run) = run else {
             cannot.push(name.as_str());
             continue;
         };
         // A run cancelled for a red main's fix is no failure: it waits for
-        // its requeue, as a rerun's old attempt does.
+        // its requeue, as a rerun's old attempt does. GitHub cancels whichever
+        // attempt is current, so a later attempt ended `cancelled` is that
+        // cancel too; one that failed is judged.
         if facts
             .cancelled_runs
             .iter()
-            .any(|cancelled| cancelled.run == run.run && run.attempt <= cancelled.attempt)
+            .any(|cancelled| cancelled.hides(*run, conclusion.as_deref()))
         {
             stale = true;
             continue;

@@ -191,6 +191,7 @@ It has three uses, and each field is for one or more of them.
 | `state`: where the work stands, and the next thing to do | every author form | A fresh author session only |
 | `claims`: per finding sent, `fixed`, `not_a_defect` or `cannot`, with one line | `fix` | The verifier, as today's finding lines |
 | `evidence`: per finding that asks for one, at most 20 lines | `fix` | The verifier (review-rounds.md section 3) |
+| `not_this_change`: in yardd's own CI fix round, why the failure is not the change's; the ticket parks `ci_failed` with it (repos.md, `rerun_failed_checks`) | `fix` | Reviewers, roles |
 | `question`, `kind`, `checked`; `blocked` | every author form, with that outcome | The role the park goes to |
 | `questions`, `description` | `questions` | As today |
 | `findings` | the review and verify forms | As today's blocks |
