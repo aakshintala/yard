@@ -52,6 +52,8 @@ pub struct FakeGitHub {
     merge_times_out: Cell<Option<(PrState, u32)>>,
     /// Run before every PR read, answered or not.
     on_read: RefCell<Option<Box<dyn FnMut() + Send>>>,
+    /// The PR read after which the PR shows another snapshot.
+    pr_after_read: RefCell<Option<(u32, PrNumber, PrSnapshot)>>,
     /// How many of the next PR reads fail, as GitHub not answering does.
     read_failures: Cell<u32>,
     /// How many PR reads were asked, answered or not.
@@ -174,6 +176,7 @@ impl FakeGitHub {
             die_after_merge: Cell::new(false),
             merge_times_out: Cell::new(None),
             on_read: RefCell::new(None),
+            pr_after_read: RefCell::new(None),
             read_failures: Cell::new(0),
             pr_reads: Cell::new(0),
             read_cost: Cell::new(std::time::Duration::ZERO),
@@ -636,6 +639,12 @@ impl FakeGitHub {
         *self.on_read.borrow_mut() = Some(Box::new(act));
     }
 
+    /// After the `nth` PR read from now (1 is the next), the PR shows
+    /// `snapshot`, as a push to the branch between two reads would.
+    pub fn set_pr_after_read(&self, nth: u32, pr: PrNumber, snapshot: PrSnapshot) {
+        *self.pr_after_read.borrow_mut() = Some((self.pr_reads.get() + nth, pr, snapshot));
+    }
+
     /// Make the next `reads` PR reads fail, as GitHub not answering does;
     /// `u32::MAX` for every one.
     pub fn fail_next_reads(&self, reads: u32) {
@@ -922,6 +931,14 @@ impl GitHub for FakeGitHub {
 
     fn fetch_pr(&self, _repo: &str, pr: PrNumber) -> Result<PrSnapshot, PortError> {
         self.pr_reads.set(self.pr_reads.get() + 1);
+        let due = self
+            .pr_after_read
+            .borrow()
+            .as_ref()
+            .is_some_and(|(nth, ..)| *nth < self.pr_reads.get());
+        if due && let Some((_, moved, snapshot)) = self.pr_after_read.borrow_mut().take() {
+            self.set_pr(moved, snapshot)?;
+        }
         if let Some(act) = self.on_read.borrow_mut().as_mut() {
             act();
         }

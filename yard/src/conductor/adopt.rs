@@ -56,7 +56,7 @@ pub fn adopt(
     }
     let repo = store.ticket(ticket)?.repo;
     let (head, descends) = verify(
-        git, github, &repo, ticket, worktree, pushed, pr, rewritten, false,
+        git, github, &repo, ticket, worktree, pushed, pr, rewritten, None,
     )?;
     let adopted_head = head.clone();
     let adopted = Event::HeadAdopted {
@@ -84,7 +84,15 @@ pub fn adopt(
             }
         }
         match verify(
-            git, github, &repo, ticket, worktree, pushed, pr, rewritten, true,
+            git,
+            github,
+            &repo,
+            ticket,
+            worktree,
+            pushed,
+            pr,
+            rewritten,
+            Some(&adopted_head),
         ) {
             Ok((again, again_descends)) if again == adopted_head && again_descends == descends => {
                 Ok(())
@@ -131,7 +139,7 @@ fn verify(
     pushed: &CommitSha,
     pr: PrNumber,
     rewritten: bool,
-    apply: bool,
+    apply: Option<&CommitSha>,
 ) -> Result<(CommitSha, bool), ConductorError> {
     let refused = |reason: String| ConductorError::Store(StoreError::Refused { ticket, reason });
     let head = git.current_head(worktree)?;
@@ -159,7 +167,7 @@ fn verify(
              give --rewritten to adopt a branch whose history was rewritten"
         )));
     }
-    if apply && follow {
+    if apply.is_some() && follow {
         // A commit made while GitHub or the ancestry was awaited is not
         // dropped by the reset.
         let again = git.current_head(worktree)?;
@@ -175,13 +183,20 @@ fn verify(
             worktree.path.display()
         )));
     }
-    if !apply {
+    let Some(expected) = apply else {
         // The preliminary check moves nothing: a refused adoption leaves the
         // worktree where it was.
         return Ok((shown, descends));
+    };
+    if &shown != expected {
+        // GitHub moved since the preliminary check: refuse before the
+        // worktree is moved to a head that was never checked.
+        return Err(refused(format!(
+            "the pull request's head changed from {expected} to {shown} while the adoption was checked"
+        )));
     }
     if follow {
-        git.reset(worktree, &shown)?;
+        git.reset_keep(worktree, &shown)?;
     }
     let now = git.current_head(worktree)?;
     if now != shown {

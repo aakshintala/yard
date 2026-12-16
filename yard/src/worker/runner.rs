@@ -1377,6 +1377,9 @@ impl Runner {
                 GitCall::Reset { worktree, to } => {
                     json(serde_json::to_value(git.reset(&worktree, &to)?))
                 }
+                GitCall::ResetKeep { worktree, to } => {
+                    json(serde_json::to_value(git.reset_keep(&worktree, &to)?))
+                }
                 GitCall::StrayPaths { worktree } => {
                     json(serde_json::to_value(git.stray_paths(&worktree)?))
                 }

@@ -656,6 +656,14 @@ impl Git for LiveGit {
         Ok(())
     }
 
+    fn reset_keep(&self, worktree: &Worktree, to: &CommitSha) -> Result<(), PortError> {
+        self.git(
+            &worktree.path,
+            &["reset", "--quiet", "--keep", to.0.as_str()],
+        )?;
+        Ok(())
+    }
+
     fn stray_paths(&self, worktree: &Worktree) -> Result<Vec<String>, PortError> {
         self.stray_paths_in(worktree)
     }

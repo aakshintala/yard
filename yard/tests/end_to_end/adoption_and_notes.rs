@@ -496,6 +496,36 @@ fn a_commit_made_while_the_pr_head_is_fetched_is_not_reset_away() {
 }
 
 #[test]
+fn an_edit_made_before_the_reset_is_not_overwritten() {
+    let world = World::new();
+    let (ticket, _) = parked_pushed_from_outside(&world);
+    let worktree = world.git.worktree(REPO, ticket).unwrap();
+    world.git.leave_unchanged_for(2);
+    // Clean at both reads of `changed`, edited before the reset moves it.
+    world.git.edit_before_reset_keep();
+    adoption_refused(&world, ticket, "overwritten");
+    assert_eq!(world.git.current_head(&worktree).unwrap(), sha("c1"));
+}
+
+#[test]
+fn an_adoption_is_refused_before_the_worktree_moves_when_the_pr_advances_between_the_checks() {
+    let world = World::new();
+    let (ticket, _) = parked_pushed_from_outside(&world);
+    let worktree = world.git.worktree(REPO, ticket).unwrap();
+    world.git.leave_unchanged_for(2);
+    // The preliminary check reads the PR once; the next read shows c3, a
+    // descendant of the head it checked.
+    let later = world.git.commit_from_outside();
+    world.github.set_pr_after_read(
+        1,
+        PrNumber(1),
+        FakeGitHub::snapshot(&later, CheckState::Passed),
+    );
+    adoption_refused(&world, ticket, "changed from");
+    assert_eq!(world.git.current_head(&worktree).unwrap(), sha("c1"));
+}
+
+#[test]
 fn a_refused_adoption_leaves_the_worktree_where_it_was_when_the_record_moves() {
     let world = World::new();
     let (ticket, _) = parked_pushed_from_outside(&world);

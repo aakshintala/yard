@@ -263,6 +263,11 @@ pub enum GitCall {
         worktree: Worktree,
         to: CommitSha,
     },
+    /// [`crate::ports::git::Git::reset_keep`].
+    ResetKeep {
+        worktree: Worktree,
+        to: CommitSha,
+    },
     /// [`crate::ports::git::Git::stray_paths`]: the paths a discard would
     /// remove; the reply is the list.
     StrayPaths {
@@ -451,6 +456,7 @@ impl GitCall {
             | GitCall::RenumberMigrations { worktree, .. }
             | GitCall::UndoRenumber { worktree, .. }
             | GitCall::Reset { worktree, .. }
+            | GitCall::ResetKeep { worktree, .. }
             | GitCall::StrayPaths { worktree }
             | GitCall::DiscardStrays { worktree, .. }
             | GitCall::MoveBranch { worktree, .. }
