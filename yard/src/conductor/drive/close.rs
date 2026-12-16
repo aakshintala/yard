@@ -137,6 +137,8 @@ impl Conductor<'_> {
             (None, None) => format!("yard/{}", ticket.id),
         };
         self.git.delete_parked(&ticket.repo, &branch, None)?;
+        self.git
+            .delete_parked(&ticket.repo, &closed_parked(ticket.id), None)?;
         // Closing, the event and the release are one transaction: a closed
         // ticket with no `after_merge.done` could never be claimed again to
         // finish.
@@ -164,10 +166,19 @@ impl Conductor<'_> {
             let commit = commit.unwrap_or_else(|| CommitSha("the worktree as it stands".into()));
             self.store
                 .hold_close(self.held(ticket.id), &commit, &reference, &paths)?;
+            // The commit goes to yardd's clone, so the taker pushes it from
+            // there and never needs the lane's host (D-816-1).
+            let name = closed_parked(ticket.id);
+            let parked = crate::ports::git::parked_ref(&name);
+            let kept = self.keep_head(ticket, &commit, &name)?;
+            let kept = match &kept {
+                Ok(clone) => Ok((clone.as_path(), parked.as_str())),
+                Err(error) => Err(error.as_str()),
+            };
             let mut report = ParkReport {
                 step: Step::AfterMerge,
                 reason: ParkReason::WorkflowEdit,
-                seen: close_workflow_seen(ticket.id, &reference, &commit, &paths, refusal),
+                seen: close_workflow_seen(ticket.id, &reference, &commit, &paths, refusal, kept),
                 logs: Vec::new(),
             };
             let (name, payload) = self.parked_row(&mut report)?;

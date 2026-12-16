@@ -1116,6 +1116,20 @@ mod workflow_edit {
             assert!(report.seen.contains(named), "{named}: {}", report.seen);
         }
         assert_eq!(world.git.save_attempts(), 0);
+        // D-816-1: yardd's clone keeps the close's commit, so the taker
+        // pushes it from there and never needs the lane's host.
+        assert!(
+            world
+                .git
+                .parked()
+                .contains(&("closed/t-1".to_string(), sha("saved-t-1")))
+        );
+        let push = format!(
+            "git -C 'clones/{REPO}' push origin \
+             'refs/yard/parked/closed/t-1:refs/yard/closed/t-1'"
+        );
+        assert!(report.seen.contains(&push), "{push}: {}", report.seen);
+        assert!(!report.seen.contains("yard park bundle"), "{}", report.seen);
         let events = world.store.events(ticket).unwrap();
         let park = events.last().unwrap();
         // The reason's taker, not the closer.
@@ -1164,6 +1178,7 @@ mod workflow_edit {
             "{record:?}"
         );
         assert_eq!(record.last().unwrap(), "after_merge.done");
+        assert_eq!(world.git.parked(), []);
         assert_eq!(
             world.store.ticket(ticket).unwrap().state,
             TicketState::Closed
@@ -1273,7 +1288,7 @@ mod workflow_edit {
         let branch = format!("yard/{ticket}");
         assert_eq!(world.git.parked(), [(branch.clone(), sha("c1"))]);
         let parked = format!("refs/yard/parked/{branch}");
-        let push = format!("git -C clones/{REPO} push origin {parked}:refs/heads/{branch}");
+        let push = format!("git -C 'clones/{REPO}' push origin '{parked}:refs/heads/{branch}'");
         for named in [format!("{parked} at c1"), push] {
             assert!(report.seen.contains(&named), "{named}: {}", report.seen);
         }
@@ -1289,6 +1304,33 @@ mod workflow_edit {
             .git
             .set_workflow_files(&[file(&edited, Some(&edited))]);
         assert_eq!(world.run(ticket), done());
+        assert_eq!(world.git.parked(), []);
+    }
+
+    /// An approved unpark records `push.done` itself, so no push step runs to
+    /// drop the head: the ref is gone by the pass after it, with the ticket
+    /// still waiting on CI and nowhere near a merge or a close.
+    #[test]
+    fn an_approved_unpark_drops_the_kept_head_before_the_ticket_merges() {
+        let remote = Arc::new(Mutex::new(None));
+        let world = world(remote.clone());
+        let ticket = world.ticket(TicketKind::Task, &[]);
+        let edited = CI.replace("cargo test", "cargo test --all");
+        world.git.set_workflow_files(&[file(&edited, None)]);
+        let Outcome::Park(_) = world.run(ticket).outcome else {
+            panic!("expected a park");
+        };
+        assert_eq!(world.git.parked().len(), 1);
+
+        *remote.lock().unwrap() = Some(sha("c1"));
+        world.store.unpark(ticket, "switchyard", || Ok(())).unwrap();
+        world
+            .git
+            .set_workflow_files(&[file(&edited, Some(&edited))]);
+        world.github.open_with(CheckState::Pending);
+        let report = world.run(ticket);
+        assert!(matches!(report.outcome, Outcome::Wait { .. }), "{report:?}");
+        assert!(world.record(ticket).contains(&"open_pr.done".to_string()));
         assert_eq!(world.git.parked(), []);
     }
 

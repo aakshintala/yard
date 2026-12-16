@@ -486,7 +486,8 @@ impl Git for RemoteGit {
     /// The worker's runner writes the head as a bundle, which yardd fetches
     /// into its own clone; nothing is pushed. A bundle that leaves out the
     /// base branch is tried first; when yardd's clone lacks what it leaves
-    /// out, the whole history comes instead.
+    /// out, the remote's heads are fetched into it and the same bundle is
+    /// tried again, and only then does the whole history come instead.
     fn save_parked(
         &self,
         repo: &str,
@@ -513,15 +514,20 @@ impl Git for RemoteGit {
                 ))),
             }
         };
-        match self
-            .home
-            .receive_parked(repo, ticket, branch, &bundle(false)?)
-        {
-            Ok(clone) => Ok(clone),
-            Err(_) => self
-                .home
-                .receive_parked(repo, ticket, branch, &bundle(true)?),
+        let first = bundle(false)?;
+        if let Ok(clone) = self.home.receive_parked(repo, ticket, branch, &first) {
+            return Ok(clone);
         }
+        // yardd's clone may be behind the base branch the bundle leaves out:
+        // fetch it and try the same bundle again, so the whole history, which
+        // a worker message may be too large to carry, comes last.
+        if self.home.refresh_base(repo).is_ok()
+            && let Ok(clone) = self.home.receive_parked(repo, ticket, branch, &first)
+        {
+            return Ok(clone);
+        }
+        self.home
+            .receive_parked(repo, ticket, branch, &bundle(true)?)
     }
 
     fn delete_parked(

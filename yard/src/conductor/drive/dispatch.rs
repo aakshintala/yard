@@ -11,6 +11,13 @@ impl Conductor<'_> {
         facts: &Facts,
         pr: Option<&PrRead>,
     ) -> Result<(), Halt> {
+        // An approved unpark records `push.done` itself, so the push step
+        // that drops the kept head never runs: the next step drops it.
+        if step != Step::Push
+            && let (Some(pushed), Some(worktree)) = (&facts.pushed, &facts.worktree)
+        {
+            self.drop_parked(ticket, worktree, pushed)?;
+        }
         // The families that wrote the change: a review or verify may not run
         // on one of them.
         let authors = self.store.author_families(ticket.id)?;
@@ -649,23 +656,37 @@ impl Conductor<'_> {
         question: Option<i64>,
         branch: &str,
     ) -> Halt {
-        let kept = match self.git.save_parked(&ticket.repo, ticket.id, head, branch) {
-            Ok(clone) => Ok(clone),
+        let kept = match self.keep_head(ticket, head, branch) {
+            Ok(kept) => kept,
+            Err(halt) => return halt,
+        };
+        Halt::Park(workflow_edit(step, head, edits, question, branch, kept))
+    }
+
+    /// Keep `head` in yardd's clone under the parked ref of `branch`: the
+    /// clone's path, or the error that kept it out, recorded as
+    /// `parked_save.failed` (the park stands either way). Only the store
+    /// failing is a `Halt`.
+    pub(super) fn keep_head(
+        &self,
+        ticket: &Ticket,
+        head: &CommitSha,
+        branch: &str,
+    ) -> Result<Result<PathBuf, String>, Halt> {
+        match self.git.save_parked(&ticket.repo, ticket.id, head, branch) {
+            Ok(clone) => Ok(Ok(clone)),
             Err(error) => {
                 let error = error.to_string();
                 let payload =
                     serde_json::json!({ "commit": head.0, "branch": branch, "error": error });
-                if let Err(halt) = self.store.append_held(
+                self.store.append_held(
                     self.held(ticket.id),
                     crate::store::PARKED_SAVE_FAILED,
                     &payload,
-                ) {
-                    return halt.into();
-                }
-                Err(error)
+                )?;
+                Ok(Err(error))
             }
-        };
-        Halt::Park(workflow_edit(step, head, edits, question, branch, kept))
+        }
     }
 
     /// Drop the head a held push kept for the lane's branch once the branch

@@ -443,6 +443,23 @@ impl LiveGit {
         Ok(clone)
     }
 
+    /// Fetch the remote's heads into yardd's own clone of `repo` (a bare one
+    /// is made when yardd has none), so a bundle that leaves out what the
+    /// base branch held on the worker finds it here: the bundle then need
+    /// not carry the whole history.
+    pub fn refresh_base(&self, repo: &str) -> Result<(), PortError> {
+        let relative = repo_path(repo)?;
+        let _clone = self.lock_clone(&relative)?;
+        let clone = self.clones.join(&relative);
+        let clone = match clone.exists() {
+            true => clone,
+            false => self.bare_repo(repo)?,
+        };
+        let heads = format!("+refs/heads/*:refs/remotes/{REMOTE}/*");
+        self.git(&clone, &["fetch", "--quiet", "--prune", REMOTE, &heads])?;
+        Ok(())
+    }
+
     /// [`Git::delete_parked`], in yardd's own clone of `repo`.
     pub(super) fn drop_parked(
         &self,
@@ -761,7 +778,7 @@ mod tests {
         assert!(lacking.is_err(), "{lacking:?}");
         assert!(!stand.git.exists(&bare, &parked).unwrap());
 
-        run(&bare, &["fetch", "--quiet", "origin", "main"]);
+        stand.git.refresh_base(REPO).unwrap();
         let clone = stand
             .git
             .receive_parked(REPO, TICKET, "yard/t-1", &bundled)

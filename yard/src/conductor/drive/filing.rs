@@ -162,26 +162,53 @@ pub(super) fn workflow_sent_back(paths: &[String]) -> String {
     )
 }
 
+/// The name a close's saved commit is kept under in yardd's clone, in place
+/// of a lane branch: [`crate::ports::git::parked_ref`] of it.
+pub(super) fn closed_parked(ticket: TicketId) -> String {
+    format!("closed/{ticket}")
+}
+
+/// `text` single-quoted for a POSIX shell: a branch name or a path may hold
+/// a space or `$(...)`, and a role copies these commands.
+pub(super) fn shell_quote(text: &str) -> String {
+    format!("'{}'", text.replace('\'', r"'\''"))
+}
+
 /// The `seen` of the `workflow_edit` park a close's save opens: the ref, the
-/// commit and the paths, and what the taker does.
+/// commit and the paths, and what the taker does. `kept` is where yardd's
+/// clone keeps the commit as `parked`, or why it does not (D-816-1).
 pub(super) fn close_workflow_seen(
     ticket: TicketId,
     reference: &str,
     commit: &CommitSha,
     paths: &[String],
     refusal: Option<&str>,
+    kept: Result<(&Path, &str), &str>,
 ) -> String {
     let paths = match paths.is_empty() {
         true => "a workflow".to_string(),
         false => paths.join(", "),
     };
-    let mut seen = format!(
+    let head = format!(
         "The close saves the worktree to {reference}, and commit {} edits {paths}, which no \
-         token without `workflows` may push. Get it with `yard park bundle {ticket} --out \
-         <file>`, push it to {reference} with `yard gh-token --workflows`, then `yard unpark \
-         {ticket}`: yardd saves the worktree again and the close goes on.",
+         token without `workflows` may push.",
         commit.0
     );
+    let mut seen = match kept {
+        Ok((clone, parked)) => format!(
+            "{head} yardd's clone holds it as {parked}. On yardd's host, a role whose \
+             credential has `workflows` (`yard gh-token --workflows`) runs `git -C {} push \
+             origin {}`, then `yard unpark {ticket}`: yardd saves the worktree again and the \
+             close goes on.",
+            shell_quote(&clone.display().to_string()),
+            shell_quote(&format!("{parked}:{reference}"))
+        ),
+        Err(error) => format!(
+            "{head} yardd's clone could not keep it ({error}): get it with `yard park bundle \
+             {ticket} --out <file>`, push it to {reference} with `yard gh-token --workflows`, \
+             then `yard unpark {ticket}`: yardd saves the worktree again and the close goes on."
+        ),
+    };
     if let Some(refusal) = refusal {
         seen.push_str(&format!("\nGitHub refused the save: {refusal}"));
     }
@@ -212,9 +239,10 @@ pub(super) fn workflow_edit(
             format!(
                 "The push of {sha} edits {paths}. yardd's clone holds it as {parked} at {sha}. \
                  On yardd's host, a role whose credential has `workflows` (`yard gh-token \
-                 --workflows`) runs `git -C {} push origin {parked}:refs/heads/{branch}`, then \
-                 `yard unpark`; yardd checks the remote branch is at it.",
-                clone.display()
+                 --workflows`) runs `git -C {} push origin {}`, then `yard unpark`; yardd \
+                 checks the remote branch is at it.",
+                shell_quote(&clone.display().to_string()),
+                shell_quote(&format!("{parked}:refs/heads/{branch}"))
             )
         }
         Err(error) => format!(
@@ -631,10 +659,76 @@ mod workflow_edit_text_tests {
         assert!(seen.contains("refs/yard/parked/yard/t-1"), "{seen}");
         assert!(
             seen.contains(
-                "git -C clones/repo push origin refs/yard/parked/yard/t-1:refs/heads/yard/t-1"
+                "git -C 'clones/repo' push origin 'refs/yard/parked/yard/t-1:refs/heads/yard/t-1'"
             ),
             "{seen}"
         );
         assert!(!seen.contains("yard park bundle"), "{seen}");
+    }
+
+    /// A role copies the command: a clone path with a space stays one
+    /// argument, and a branch such as `$(id)` is text, not a substitution.
+    #[test]
+    fn the_push_command_quotes_the_clone_path_and_the_branch() {
+        let edits = super::super::super::WorkflowEdits {
+            paths: vec![".github/workflows/yard.yml".to_string()],
+            permissions: Vec::new(),
+            changes: Vec::new(),
+        };
+        let report = workflow_edit(
+            Step::Push,
+            &CommitSha("abc".to_string()),
+            &edits,
+            None,
+            "$(id)'x",
+            Ok(PathBuf::from("my clones/repo")),
+        );
+        let seen = &report.seen;
+        assert!(
+            seen.contains(
+                r"git -C 'my clones/repo' push origin 'refs/yard/parked/$(id)'\''x:refs/heads/$(id)'\''x'"
+            ),
+            "{seen}"
+        );
+    }
+
+    #[test]
+    fn a_close_park_names_the_kept_ref_and_the_quoted_push_or_the_bundle_route() {
+        let paths = vec![".github/workflows/ci.yml".to_string()];
+        let commit = CommitSha("abc".to_string());
+        let clone = Path::new("my clones/repo");
+        let kept = close_workflow_seen(
+            TicketId(7),
+            "refs/yard/closed/t-7",
+            &commit,
+            &paths,
+            None,
+            Ok((clone, "refs/yard/parked/closed/t-7")),
+        );
+        assert!(
+            kept.contains(
+                "git -C 'my clones/repo' push origin \
+                 'refs/yard/parked/closed/t-7:refs/yard/closed/t-7'"
+            ),
+            "{kept}"
+        );
+        assert!(!kept.contains("yard park bundle"), "{kept}");
+        let lost = close_workflow_seen(
+            TicketId(7),
+            "refs/yard/closed/t-7",
+            &commit,
+            &paths,
+            None,
+            Err("never arrived"),
+        );
+        assert!(lost.contains("yard park bundle t-7"), "{lost}");
+        assert!(lost.contains("never arrived"), "{lost}");
+    }
+
+    #[test]
+    fn shell_quote_keeps_one_argument() {
+        assert_eq!(shell_quote("a b"), "'a b'");
+        assert_eq!(shell_quote("it's"), r"'it'\''s'");
+        assert_eq!(shell_quote("$(id)"), "'$(id)'");
     }
 }
