@@ -1373,6 +1373,8 @@
 1581 yard/src/worker/protocol.rs
 # t-747: the merge of main (PROTOCOL 15) leaves the fake git file at its merged size
 1778 yard/src/ports/git/fake.rs
+# t-847: the fake git file after main's growth plus the commit_on_base and branch-commit fakes
+1793 yard/src/ports/git/fake.rs
 # t-747: the merge of main (PROTOCOL 15) leaves the protocol file at its merged size
 1595 yard/src/worker/protocol.rs
 # t-747: the merge of main (PROTOCOL 15) leaves the runner file at its merged size
