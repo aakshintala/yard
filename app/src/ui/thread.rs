@@ -1121,6 +1121,12 @@ fn body(t: &Thread, p: &Post, k: &Kit) -> (El, bool) {
     (out, ticked.is_some())
 }
 
+/// The tick on a folded question card, in place of the plain check: the owner's answer's tick,
+/// the same bare check as under a post (`tick.rs`).
+pub(super) fn tick_mark(t: &Thread, p: &Post, k: &Kit) -> El {
+    tick::glyph(t, p, k)
+}
+
 /// One post: the writer's mark, name and time over the text, or the text alone when it follows
 /// the same writer within five minutes.
 fn post(t: &Thread, p: &Post, grouped: bool, k: &Kit) -> El {

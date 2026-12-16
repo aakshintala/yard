@@ -488,15 +488,18 @@ impl Conductor<'_> {
         // An `environment` park comes from the findings only when it is
         // not a blocked job's: a fix waits on no job while such a finding is
         // open, and a blocked verify parks at `verify`.
-        let from_findings = matches!(
+        // The round limit of yardd's own CI fix round is the rerun step's,
+        // not the findings'.
+        let from_findings = (matches!(
             report.reason,
             ParkReason::RoundLimit
                 | ParkReason::Surveyor
                 | ParkReason::FindingStuck
                 | ParkReason::SpecGap
-        ) || (report.reason == ParkReason::Environment
-            && report.step == Step::Fix
-            && !facts.environment_findings().is_empty());
+        ) && report.step != Step::RerunCi)
+            || (report.reason == ParkReason::Environment
+                && report.step == Step::Fix
+                && !facts.environment_findings().is_empty());
         let mut written = true;
         let mut failure = None;
         self.store.append_held_if(self.held(ticket.id), |rows| {

@@ -164,11 +164,13 @@ fn a_merge_before_a_rerun_keeps_the_lane_s_job_with_a_repair_of_its_own() {
 fn a_second_rerun_on_the_same_commit_adds_its_runs_and_tests() {
     let mut events = waiting_for_ci();
     events.push(Event::RerunRequested {
+        checks: Vec::new(),
         commit: sha("c1"),
         tests: vec!["a".to_string()],
         runs: vec![RunAttempt { run: 1, attempt: 2 }],
     });
     events.push(Event::RerunRequested {
+        checks: Vec::new(),
         commit: sha("c1"),
         tests: vec!["a".to_string(), "b".to_string()],
         runs: vec![
@@ -521,10 +523,11 @@ fn t239_ruling_on_check_job_failed_park_reruns_check_not_repair() {
     assert_eq!(at(&ruled, None), Position::Run(Step::Check));
 }
 
-/// A ruling on a check-step park with no failed check (a lost check)
-/// reruns the check, as a plain unpark does.
+/// A ruling on a check-step park with no failed check recorded (one that
+/// ran to no result) still reaches a model job: the repair runs with the
+/// park's log and the ruling (t-912). A plain unpark reruns the check.
 #[test]
-fn a_ruling_on_a_check_park_with_no_failed_check_reruns_the_check() {
+fn a_ruling_on_a_check_park_with_no_failed_check_starts_the_repair() {
     let mut events = vec![
         claimed(),
         asked(&[]),
@@ -542,7 +545,15 @@ fn a_ruling_on_a_check_park_with_no_failed_check_reruns_the_check() {
         unparked(Some("D-1-1")),
     ];
     assert_eq!(at(&events, None), Position::Run(Step::Check));
-    assert_eq!(Facts::fold(&events).answering, None);
+    let facts = Facts::fold(&events);
+    assert_eq!(facts.answering.as_deref(), Some("D-1-1"));
+    let failed = facts
+        .check_failed
+        .expect("the repair has a failure to answer");
+    assert_eq!((failed.commit, failed.log.as_str()), (sha("c1"), "log-1"));
+    events.pop();
+    events.push(unparked(None));
+    assert_eq!(Facts::fold(&events).check_failed, None);
     events.pop();
     events.push(unparked(None));
     assert_eq!(at(&events, None), Position::Run(Step::Check));
@@ -624,7 +635,7 @@ fn a_ruling_on_a_merge_conflict_park_of_a_closed_pr_parks_pr_closed() {
 /// A plain unpark reruns the check on a head whose repair changed
 /// nothing; the rerun fails and parks with its own log and the one it
 /// reran. A ruling then keeps that failure for the repair, with the new
-/// log; a lost check keeps none.
+/// log; a rerun that recorded no failure gives the repair the park's log.
 #[test]
 fn a_ruling_after_a_failed_rerun_keeps_the_failure_for_the_repair() {
     let mut events = parked_after_an_unchanged_repair();
@@ -647,7 +658,8 @@ fn a_ruling_after_a_failed_rerun_keeps_the_failure_for_the_repair() {
     assert_eq!(facts.answering.as_deref(), Some("D-1-1"));
     assert_eq!(at(&events, None), Position::Run(Step::Check));
 
-    // A rerun that was lost, not failed, names no failed check.
+    // A rerun whose failure no record holds: the ruling still reaches the
+    // repair, with the park's own log (t-912).
     let mut lost = parked_after_an_unchanged_repair();
     lost.push(unparked(None));
     lost.push(Event::Parked(ParkReport {
@@ -658,8 +670,8 @@ fn a_ruling_after_a_failed_rerun_keeps_the_failure_for_the_repair() {
     }));
     lost.push(unparked(Some("D-1-1")));
     let facts = Facts::fold(&lost);
-    assert!(facts.check_failed.is_none());
-    assert_eq!(facts.answering, None);
+    assert_eq!(facts.check_failed.map(|f| f.log).as_deref(), Some("log-3"));
+    assert_eq!(facts.answering.as_deref(), Some("D-1-1"));
 }
 
 /// A `merge_conflict` park at the claim has none of the ticket in the

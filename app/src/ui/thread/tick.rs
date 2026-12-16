@@ -104,13 +104,15 @@ pub fn hook(md: Markdown, t: &Thread, p: &Post, k: &Kit, mark: char) -> Markdown
     .on_inline_text_key(key)
 }
 
+/// The tick as a bare mark, to stand in a row of its own making (a folded question's answer).
+pub fn glyph(t: &Thread, p: &Post, k: &Kit) -> El {
+    mark(t.id, p.id, &label(p), icon(k.glyph.check, k.ty.body.size * X_HEIGHT).color(ink(p, k)))
+}
+
 /// The tick on a line of its own, at its start, after a post that ends in a block that is not
 /// text, or in an image file.
 pub fn own_line(t: &Thread, p: &Post, k: &Kit) -> El {
-    let size = k.ty.body.size * X_HEIGHT;
-    row()
-        .w_full()
-        .child(mark(t.id, p.id, &label(p), icon(k.glyph.check, size).color(ink(p, k))))
+    row().w_full().child(glyph(t, p, k))
 }
 
 /// The tick's words under the post, while a long press holds them open.
