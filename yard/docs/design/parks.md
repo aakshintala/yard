@@ -292,13 +292,13 @@ UNVERIFIED: that a role activation clears a `job_failed` or `ci_failed` park as 
 
 ### 3a. A ruling on a failed check or a merge conflict
 
-`yard unpark --ruling` on these two parks starts a repair job, not a bare rerun of the check, so the ruling reaches a job that can act on it. The job's brief names the park it answers (its `seq`, reason, step and `seen`) and holds the ruling's text. A plain `yard unpark` with no ruling does what it did: the check reruns, or the merge is tried again.
+`yard unpark --ruling` on these two parks starts a repair job, not a bare rerun of the check, so the ruling reaches a job that can act on it. The rule: an unpark that carries a ruling always starts a model job that receives it. The job's brief names the park it answers (its `seq`, reason, step and `seen`) and holds the ruling's text. A plain `yard unpark` with no ruling does what it did: the check reruns, or the merge is tried again.
 
 | Park | What a ruling starts |
 |---|---|
 | `job_failed` at the check step, where the local check ran and failed: a repair that changed nothing, or a rerun that failed again after a plain unpark | The check repair, on the job that made the head, with the failed check's log. A rerun that failed again names its own log, so a ruling after it repairs the newest failure |
-| `job_failed` at the check step, where the check was lost, timed out or never ran (no failed log) | The check runs again, as a plain unpark does: there is nothing for a repair to read |
-| `merge_conflict`, past the claim | Current main is merged on top of the branch as it stands, an earlier repaired merge included. No reset: a pushed merge is never rewritten or force-pushed. A conflict starts the merge repair; a clean merge starts no repair and goes to the check |
+| `job_failed` at the check step with no failure recorded: the check failed again after its repair, or timed out or ran to no result | The check repair, on the job that made the head, with the park's log. A ruling is never spent on a job with no prompt, so it never reruns the check bare (t-912). A `yard ticket place` at the job's node before the ruled unpark starts the same job |
+| `merge_conflict`, past the claim | Current main is merged on top of the branch as it stands, an earlier repaired merge included. No reset: a pushed merge is never rewritten or force-pushed. A conflict starts the merge repair; a clean merge starts no repair and goes to the check. A conflict only in `generated` files, whose regenerate command already failed, goes to a fix job with the ruling, the generated paths and the park naming the failed command, not to the command again (t-912) |
 | `merge_conflict` at the claim | As a plain unpark: nothing of the ticket is in the worktree, so the claim's merge is tried again |
 
 When the merge finds current main already in the branch (nothing to merge), the ruling still reaches a repair:

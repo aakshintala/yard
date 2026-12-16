@@ -208,6 +208,11 @@ impl Conductor<'_> {
             .filter(|file| !generated.contains(file))
             .cloned()
             .collect();
+        // Only the regenerate command runs when nothing else conflicts,
+        // unless a ruling released the park: a ruling always reaches a model
+        // job, so the fix job runs with it, the generated paths and the park
+        // naming the command's failure in its brief (t-912).
+        let mechanical = text.is_empty() && !regenerates.is_empty() && facts.answering.is_none();
         let mut why_failed = None;
         // The newest fix job started on `main`: running, it is waited on;
         // finished, it is judged, unless its failure was a refusal whose retry
@@ -223,7 +228,7 @@ impl Conductor<'_> {
             .find(|job| job.kind == JobKind::Fix && job.commit.as_ref() == Some(main));
         let has_job = newest.is_some();
         let finished = match newest {
-            _ if text.is_empty() && !regenerates.is_empty() => None,
+            _ if mechanical => None,
             Some(job)
                 if job.state.is_some() && !job.never_started() && !self.asked_question(job.id) =>
             {
@@ -237,7 +242,7 @@ impl Conductor<'_> {
         };
         let (job, state, log) = match finished {
             Some(done) => (done.id, done.state, done.log.unwrap_or_default()),
-            None if text.is_empty() && !regenerates.is_empty() => {
+            None if mechanical => {
                 let (job, state, log, why) =
                     self.regenerate_merge(ticket, run, worktree, head, main, &regenerates)?;
                 why_failed = why;
