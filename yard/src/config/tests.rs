@@ -222,7 +222,7 @@ fn a_repo_s_pipeline_loads_from_config_and_a_refused_one_fails_the_load() {
     let refused = picked.replace("findings = \"fix\"", "findings = \"merge\"");
     let error = Config::parse(&refused, dir).unwrap_err().to_string();
     assert!(
-        error.contains("only a review's `approved` leads to a merge"),
+        error.contains("only a review's `approved` or a wait_ci's `pass` leads to a merge"),
         "{error}"
     );
 }
@@ -243,7 +243,7 @@ fail = "repair"
 
 [pipeline.lint.check]
 type = "check"
-pass = "publish"
+pass = "review"
 fail = "repair"
 
 [pipeline.lint.repair]
@@ -252,19 +252,19 @@ brief = "repair"
 limit = { park = 2, reason = "job_failed" }
 done = "lint"
 
+[pipeline.lint.review]
+type = "review"
+kind = "code"
+approved = "publish"
+findings = "fix"
+
 [pipeline.lint.publish]
 type = "publish"
 done = "wait_ci"
 
 [pipeline.lint.wait_ci]
 type = "wait_ci"
-pass = "review"
-
-[pipeline.lint.review]
-type = "review"
-kind = "code"
-approved = "merge"
-findings = "fix"
+pass = "merge"
 
 [pipeline.lint.fix]
 type = "job"

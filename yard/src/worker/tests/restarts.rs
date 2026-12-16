@@ -200,10 +200,16 @@ fn a_yardd_restarted_mid_build_leaves_the_build_recorded_once() {
     };
     let lane = in_thread(move || {
         use crate::service::{Ports, run_pass};
+        // The reviews before the push end themselves, as the lane's do.
+        let ends = EndsItself {
+            jobs: &jobs,
+            store: &lane.store,
+            ticket: lane.ticket,
+        };
         let ports = Ports {
             store: &lane.store,
             github: &lane.github,
-            jobs: &jobs,
+            jobs: &ends,
             git: &git,
         };
         let _ = run_pass(ports, &lane.config, &shared, "lane-host", lane.ticket);
@@ -227,6 +233,9 @@ struct Slices<'a> {
     jobs: &'a dyn JobRunner,
     clock: &'a crate::ports::clock::fake::FakeClock,
     empty: &'a std::sync::atomic::AtomicU64,
+    /// The clock the host spaces build starts on: each start finds the
+    /// last one long past, so the reviews' fix is not held back.
+    spacing: &'a crate::ports::clock::fake::FakeClock,
 }
 
 impl JobRunner for Slices<'_> {
@@ -241,6 +250,7 @@ impl JobRunner for Slices<'_> {
         key: &str,
         spec: &crate::ports::job_runner::JobSpec,
     ) -> Result<JobHandle, PortError> {
+        self.spacing.advance(crate::gauges::START_SPACING * 2);
         self.jobs.start(key, spec)
     }
     fn find(&self, key: &str) -> Result<Option<JobHandle>, PortError> {
@@ -301,6 +311,8 @@ fn a_connection_dropped_for_longer_than_a_wait_slice_keeps_the_claim() {
     let ticket = lane.ticket;
     let clock = Arc::new(FakeClock::new(SystemClock.now()));
     let empty = Arc::new(AtomicU64::new(0));
+    let spacing = Arc::new(FakeClock::new(SystemClock.now()));
+    lane.shared.slots("lane-host").set_clock(spacing.clone());
     let passing = {
         let (clock, empty) = (clock.clone(), empty.clone());
         in_thread(move || {
@@ -315,6 +327,7 @@ fn a_connection_dropped_for_longer_than_a_wait_slice_keeps_the_claim() {
                 jobs: &ends,
                 clock: &clock,
                 empty: &empty,
+                spacing: &spacing,
             };
             let ports = Ports {
                 store: &store,
