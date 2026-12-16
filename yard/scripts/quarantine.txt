@@ -7,3 +7,4 @@ service::console::tests::files::an_html_file_runs_in_the_viewer_and_reaches_noth
 service::workers::tests::dead_holds::a_later_register_frees_a_hold_kept_while_the_guards_were_unknown t-840
 ui::enrol::tests::enrolled_from_sign_in_it_returns_to_sign_in_and_signs_in_only_when_pressed t-842
 worker::tests::rotation::a_refused_next_then_a_register_with_the_old_file_backs_off t-850
+service::server::tests::a_connection_past_the_cap_on_the_socket_is_answered_busy_and_logged t-882

@@ -282,10 +282,12 @@ fn workflow_runs_and_run_jobs_read_the_runs_of_a_workflow_on_a_branch_and_their_
             super::super::super::RunJob {
                 name: "preflight".to_string(),
                 conclusion: Some("success".to_string()),
+                seconds: 0,
             },
             super::super::super::RunJob {
                 name: "publish (linux)".to_string(),
                 conclusion: Some("skipped".to_string()),
+                seconds: 0,
             },
         ]
     );

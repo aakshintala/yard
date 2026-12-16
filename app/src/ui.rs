@@ -68,6 +68,7 @@ screens! {
     Tickets: tickets,
 }
 
+pub mod answers;
 pub mod attach;
 pub mod bar;
 pub mod cards;
@@ -185,6 +186,12 @@ pub struct State {
     pub tried: u32,
     /// Bumped by each thread opened: tells one screen of a thread from the next of the same one.
     opened: u64,
+    /// The answer to a Needs you dismiss whose screen closed before it landed: the next Needs you
+    /// opened shows it (`owner_cards::dismiss_needs`).
+    needs_said: Option<String>,
+    /// A Needs you dismiss is out: a Needs you opened meanwhile begins as sending, and takes its
+    /// answer when it lands.
+    needs_out: bool,
     /// When an open thread reads again by itself: every [`thread::EVERY`] seconds.
     thread_due: Option<f64>,
     /// What an edit lands in when its thread has closed under it.
@@ -298,6 +305,8 @@ impl State {
             clock: 0.0,
             due: None,
             opened: 0,
+            needs_said: None,
+            needs_out: false,
             thread_due: None,
             spare: TextEdit::default(),
             going: HashMap::new(),
@@ -428,7 +437,14 @@ fn rail(screen: &Screen) -> bool {
 /// Opens a place picked on Home: a channel, a role's page, Needs you or System. On a narrow
 /// window Home is at the bottom, so this is a push. On a wide one the place replaces the one in
 /// the main column and an open thread stays in the rail.
-pub fn open_place(st: &mut State, screen: Screen) {
+pub fn open_place(st: &mut State, mut screen: Screen) {
+    if let Screen::Needs(n) = &mut screen {
+        n.dismiss.line = st.needs_said.take().or(n.dismiss.line.take());
+        if st.needs_out {
+            n.dismiss.sending = true;
+            n.dismiss.line = Some("Sending".into());
+        }
+    }
     if st.depth() == 1 {
         return push(st, screen);
     }
@@ -472,6 +488,7 @@ fn poll(st: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed |= st.screens.len() != held;
     changed |= thread::reveal(st, tx);
     changed |= system::reveal(st, tx);
+    changed |= answers::reveal(st, tx);
     changed |= search::tick(st, now, tx);
     mac::sync(st);
     if home::pulled(st) {
@@ -485,6 +502,7 @@ fn poll(st: &mut State, now: f64, tx: &mut Tx) -> bool {
             changed |= home::tick(st);
             changed |= channel::tick(st);
             changed |= system::tick(st);
+            changed |= answers::tick(st);
             changed |= ticket::tick(st);
             changed |= reports::tick(st);
             changed |= tickets::tick(st);
@@ -1028,8 +1046,11 @@ pub(crate) mod posted {
         BUMPED.notify_all();
     }
 
-    /// Blocks until the count is not `seen`.
-    pub(crate) fn wait_past(seen: u64) {
-        drop(BUMPED.wait_while(COUNT.lock().unwrap(), |n| *n == seen));
+    /// Blocks until the count is not `seen`, or for `timeout` at most. True when it moved.
+    pub(crate) fn wait_past(seen: u64, timeout: std::time::Duration) -> bool {
+        let (count, _) = BUMPED
+            .wait_timeout_while(COUNT.lock().unwrap(), timeout, |n| *n == seen)
+            .unwrap();
+        *count != seen
     }
 }

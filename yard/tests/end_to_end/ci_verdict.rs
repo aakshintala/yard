@@ -1,0 +1,387 @@
+use super::*;
+
+use yard::config::{CiVerdict, CiVerdictGate, FlakePolicy, TestJob};
+use yard::ports::github::{CommitCi, CommitRun, RunAttempt};
+
+// The `yard/ci` verdict (`docs/design/ci-throughput.md`, section 1) as the
+// conductor reads it: forgiven failures pass, and each read judges again
+// against main's list then.
+
+const JOB: &str = "test (linux)";
+const ARTIFACT: &str = "yard-junit-linux";
+const BINARY: &str = "yard::end_to_end";
+
+fn gate() -> CiVerdictGate {
+    CiVerdictGate {
+        mode: CiVerdict::KnownFailing,
+        test_jobs: vec![TestJob {
+            job: JOB.to_string(),
+            artifact: ARTIFACT.to_string(),
+        }],
+    }
+}
+
+fn verdict_conductor(world: &World) -> Conductor<'_> {
+    let mut conductor = world.conductor("lane-a");
+    conductor.config.ci_verdict = Some(gate());
+    conductor
+}
+
+/// Run `run` on `commit`, completed as `conclusion`, its test job's artifact
+/// failing the tests in `failed` and passing `widget::holds_three`.
+fn put_run(world: &World, commit: &str, run: i64, event: &str, failed: &[&str]) {
+    put_run_at(
+        &world.github,
+        commit,
+        RunAttempt { run, attempt: 1 },
+        event,
+        failed,
+        &[],
+    );
+}
+
+/// [`put_run`] at an attempt, with `flaky` tests that passed on nextest's retry.
+fn put_run_at(
+    github: &FakeGitHub,
+    commit: &str,
+    at: RunAttempt,
+    event: &str,
+    failed: &[&str],
+    flaky: &[&str],
+) {
+    let conclusion = if failed.is_empty() {
+        "success"
+    } else {
+        "failure"
+    };
+    github.put_commit_run(
+        commit,
+        CommitRun {
+            workflow: "yard".to_string(),
+            run: at,
+            event: event.to_string(),
+            status: "completed".to_string(),
+            conclusion: Some(conclusion.to_string()),
+        },
+    );
+    github.set_run_jobs(at, &[(JOB, conclusion)]);
+    let mut cases = String::from(
+        "    <testcase name=\"widget::holds_three\" classname=\"yard::end_to_end\"></testcase>\n",
+    );
+    for test in failed {
+        cases.push_str(&format!(
+            "    <testcase name=\"{test}\" classname=\"{BINARY}\"><failure type=\"test failure\">panicked</failure></testcase>\n"
+        ));
+    }
+    for test in flaky {
+        cases.push_str(&format!(
+            "    <testcase name=\"{test}\" classname=\"{BINARY}\"><flakyFailure type=\"test failure\"/></testcase>\n"
+        ));
+    }
+    let junit = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<testsuites name=\"nextest-run\">\n  <testsuite name=\"{BINARY}\">\n{cases}  </testsuite>\n</testsuites>\n"
+    );
+    let binaries = format!(
+        r#"{{"rust-build-meta": {{}}, "rust-binaries": {{"{BINARY}": {{"binary-id": "{BINARY}", "binary-name": "end_to_end", "kind": "test", "build-platform": "target"}}}}}}"#
+    );
+    github.put_artifact(
+        at,
+        ARTIFACT,
+        &[
+            ("junit.xml", junit.as_str()),
+            ("binaries.json", binaries.as_str()),
+        ],
+    );
+}
+
+/// main at `head`, decided, failing `failed`.
+fn main_at(world: &World, head: &str, run: i64, failed: &[&str]) {
+    let ci = if failed.is_empty() {
+        CommitCi::Green
+    } else {
+        CommitCi::Ended("failure".to_string())
+    };
+    world.github.set_history(vec![(sha(head), ci)]);
+    put_run(world, head, run, "push", failed);
+}
+
+/// The PR at `c1` with its test job failed on run 1, failing `failed`.
+fn pr_failing(world: &World, failed: &[&str]) -> TicketId {
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world.github.open_with(CheckState::Pending);
+    assert!(matches!(
+        world.run(ticket).outcome,
+        Outcome::Wait {
+            on: Wait::ChecksPending,
+            ..
+        }
+    ));
+    let mut snapshot = FakeGitHub::snapshot(&sha("c1"), CheckState::Failed);
+    snapshot.checks[0].name = JOB.to_string();
+    world.github.set_pr(PrNumber(1), snapshot).unwrap();
+    put_run(world, "c1", 1, "pull_request", failed);
+    ticket
+}
+
+fn statuses(world: &World) -> Vec<(String, String)> {
+    world
+        .github
+        .ci_statuses()
+        .into_iter()
+        .map(|(head, state, _)| (head.0, state))
+        .collect()
+}
+
+#[test]
+fn a_head_failing_only_what_main_fails_now_passes_and_merges() {
+    let world = World::new();
+    main_at(&world, "m-red", 9, &["widget::flaky_clock"]);
+    let ticket = pr_failing(&world, &["widget::flaky_clock"]);
+
+    let conductor = verdict_conductor(&world);
+    assert_eq!(drive_with(&world, &conductor, ticket), Outcome::Done);
+    assert_eq!(
+        statuses(&world),
+        [("c1".to_string(), "success".to_string())]
+    );
+    assert!(world.github.reruns().is_empty());
+    assert!(jobs_of(&world, JobKind::Fix).is_empty());
+    let record = world.record(ticket);
+    assert!(record.contains(&"verdict.posted".to_string()), "{record:?}");
+    assert!(record.contains(&"merge.done".to_string()), "{record:?}");
+}
+
+#[test]
+fn a_head_failing_what_main_does_not_fail_gets_a_failure_and_no_merge() {
+    let world = World::new();
+    main_at(&world, "m-red", 9, &["widget::flaky_clock"]);
+    let ticket = pr_failing(&world, &["widget::holds_four"]);
+
+    let conductor = verdict_conductor(&world);
+    let outcome = conductor.run(ticket).unwrap().outcome;
+    assert_ne!(outcome, Outcome::Done);
+    assert_eq!(
+        statuses(&world),
+        [("c1".to_string(), "failure".to_string())]
+    );
+    assert!(!world.record(ticket).contains(&"merge.done".to_string()));
+}
+
+#[test]
+fn a_forgiven_head_is_judged_again_at_the_merge_and_a_main_gone_green_merges_main_in() {
+    let world = World::new();
+    main_at(&world, "m-red", 9, &["widget::flaky_clock"]);
+    let ticket = pr_failing(&world, &["widget::flaky_clock"]);
+    // main's fix merges after the verdict forgave the failure and before
+    // this PR merges: the failure is the PR's now.
+    put_run(&world, "m-green", 10, "push", &[]);
+    world
+        .github
+        .set_history_after_next_read(vec![(sha("m-green"), CommitCi::Green)]);
+    world.git.set_merge_main(MergeMain::Merged(sha("m1")));
+    // CI on the head with main merged in passes.
+    put_run(&world, "m1", 2, "pull_request", &[]);
+
+    let conductor = verdict_conductor(&world);
+    assert_eq!(drive_with(&world, &conductor, ticket), Outcome::Done);
+    assert_eq!(
+        statuses(&world),
+        [
+            ("c1".to_string(), "success".to_string()),
+            ("c1".to_string(), "failure".to_string()),
+            ("m1".to_string(), "success".to_string()),
+        ]
+    );
+    let record = world.record(ticket);
+    assert!(
+        record.contains(&"wait_ci.merged_main_before_rerun".to_string()),
+        "{record:?}"
+    );
+    assert_eq!(world.git.pushed(), [sha("c1"), sha("m1")]);
+    assert!(world.github.reruns().is_empty());
+}
+
+#[test]
+fn a_same_commit_rerun_of_main_turning_green_is_not_forgiven_at_the_merge() {
+    let world = World::new();
+    main_at(&world, "m-red", 9, &["widget::flaky_clock"]);
+    let ticket = pr_failing(&world, &["widget::flaky_clock"]);
+    // After the verdict read main, its run 9 is rerun on the same commit
+    // and passes: the merge-time read (the second) must not reuse the old
+    // list.
+    world.github.after_history_read(2, |github| {
+        put_run_at(
+            github,
+            "m-red",
+            RunAttempt { run: 9, attempt: 2 },
+            "push",
+            &[],
+            &[],
+        );
+    });
+    world.git.set_merge_main(MergeMain::Merged(sha("m1")));
+    put_run(&world, "m1", 2, "pull_request", &[]);
+
+    let conductor = verdict_conductor(&world);
+    assert_eq!(drive_with(&world, &conductor, ticket), Outcome::Done);
+    assert_eq!(
+        statuses(&world),
+        [
+            ("c1".to_string(), "success".to_string()),
+            ("c1".to_string(), "failure".to_string()),
+            ("m1".to_string(), "success".to_string()),
+        ]
+    );
+    let record = world.record(ticket);
+    assert!(
+        record.contains(&"wait_ci.merged_main_before_rerun".to_string()),
+        "{record:?}"
+    );
+}
+
+fn flaky_head(world: &World) -> TicketId {
+    main_at(world, "m-green", 9, &[]);
+    let ticket = pr_failing(world, &[]);
+    put_run_at(
+        &world.github,
+        "c1",
+        RunAttempt { run: 1, attempt: 1 },
+        "pull_request",
+        &[],
+        &["widget::flaky_clock"],
+    );
+    let mut snapshot = FakeGitHub::snapshot(&sha("c1"), CheckState::Passed);
+    snapshot.checks[0].name = JOB.to_string();
+    world.github.set_pr(PrNumber(1), snapshot).unwrap();
+    ticket
+}
+
+fn sightings(world: &World, ticket: TicketId) -> Vec<String> {
+    let events = world.store.events(ticket).unwrap();
+    events
+        .into_iter()
+        .filter(|e| e.name == "flake.seen")
+        .map(|e| e.payload["commit"].to_string())
+        .collect()
+}
+
+#[test]
+fn a_nextest_retry_flake_is_sighted_once_under_either_policy() {
+    for policy in [FlakePolicy::PassOnRerun, FlakePolicy::Fail] {
+        let world = World::new();
+        let ticket = flaky_head(&world);
+        let mut conductor = verdict_conductor(&world);
+        conductor.config.flake = policy;
+        conductor.run(ticket).unwrap();
+        // The same head read again records nothing new.
+        conductor.run(ticket).unwrap();
+        assert_eq!(sightings(&world, ticket), ["\"c1\""], "{policy:?}");
+    }
+}
+
+#[test]
+fn a_forgiven_failure_is_listed_in_full_in_the_pr_body() {
+    let world = World::new();
+    main_at(&world, "m-red", 9, &["widget::flaky_clock"]);
+    let ticket = pr_failing(&world, &["widget::flaky_clock"]);
+    let conductor = verdict_conductor(&world);
+    assert_eq!(drive_with(&world, &conductor, ticket), Outcome::Done);
+    let body = world.github.body(PrNumber(1)).unwrap();
+    assert!(body.contains("## Known failing on main"), "{body}");
+    assert!(
+        body.contains("yard/test (linux): yard::end_to_end widget::flaky_clock"),
+        "{body}"
+    );
+}
+
+#[test]
+fn a_build_only_failure_records_what_main_was_and_the_runner_seconds() {
+    let world = World::new();
+    main_at(&world, "m-red", 9, &["widget::flaky_clock"]);
+    let ticket = pr_failing(&world, &[]);
+    // A non-test job failed on the head: the verdict fails, and main's
+    // state is recorded for measure 1.
+    world.github.set_run_jobs(
+        RunAttempt { run: 1, attempt: 1 },
+        &[(JOB, "success"), ("clippy", "failure")],
+    );
+    world
+        .github
+        .set_run_job_seconds(RunAttempt { run: 1, attempt: 1 }, 600);
+    let conductor = verdict_conductor(&world);
+    conductor.run(ticket).unwrap();
+    let events = world.store.events(ticket).unwrap();
+    let posted = events
+        .iter()
+        .find(|e| e.name == "verdict.posted")
+        .expect("a verdict was posted");
+    assert_eq!(posted.payload["state"], "failure");
+    assert_eq!(posted.payload["main_commit"], "m-red");
+    assert_eq!(posted.payload["main_failing"].as_array().unwrap().len(), 1);
+    assert_eq!(posted.payload["runner_seconds"][0][2], 1200);
+}
+
+#[test]
+fn a_main_red_only_on_a_build_job_is_recorded_red_with_no_failing_tests() {
+    let world = World::new();
+    // main's decided head: every test passed, its build job failed.
+    main_at(&world, "m-red", 9, &[]);
+    world.github.put_commit_run(
+        "m-red",
+        CommitRun {
+            workflow: "yard".to_string(),
+            run: RunAttempt { run: 9, attempt: 1 },
+            event: "push".to_string(),
+            status: "completed".to_string(),
+            conclusion: Some("failure".to_string()),
+        },
+    );
+    world.github.set_run_jobs(
+        RunAttempt { run: 9, attempt: 1 },
+        &[(JOB, "success"), ("build", "failure")],
+    );
+    let ticket = pr_failing(&world, &[]);
+    world.github.set_run_jobs(
+        RunAttempt { run: 1, attempt: 1 },
+        &[(JOB, "success"), ("clippy", "failure")],
+    );
+    verdict_conductor(&world).run(ticket).unwrap();
+    let events = world.store.events(ticket).unwrap();
+    let posted = events
+        .iter()
+        .find(|e| e.name == "verdict.posted")
+        .expect("a verdict was posted");
+    assert_eq!(posted.payload["state"], "failure");
+    assert_eq!(posted.payload["main_commit"], "m-red");
+    assert_eq!(posted.payload["main_failing"].as_array().unwrap().len(), 0);
+    assert_eq!(posted.payload["main_red"], true);
+}
+
+#[test]
+fn an_attempt_that_uploaded_no_report_is_not_judged_by_an_earlier_attempts() {
+    let world = World::new();
+    main_at(&world, "m-red", 9, &["widget::flaky_clock"]);
+    // Attempt 1 failed only what main fails and uploaded its report; the
+    // rerun, attempt 2, failed its test job and uploaded none.
+    let ticket = pr_failing(&world, &["widget::flaky_clock"]);
+    let second = RunAttempt { run: 1, attempt: 2 };
+    world.github.put_commit_run(
+        "c1",
+        CommitRun {
+            workflow: "yard".to_string(),
+            run: second,
+            event: "pull_request".to_string(),
+            status: "completed".to_string(),
+            conclusion: Some("failure".to_string()),
+        },
+    );
+    world.github.set_run_jobs(second, &[(JOB, "failure")]);
+    verdict_conductor(&world).run(ticket).unwrap();
+    let events = world.store.events(ticket).unwrap();
+    let posted = events
+        .iter()
+        .find(|e| e.name == "verdict.posted")
+        .expect("a verdict was posted");
+    assert_eq!(posted.payload["state"], "failure");
+    assert!(posted.payload["forgiven"].as_array().unwrap().is_empty());
+}
